@@ -1,6 +1,6 @@
 import {
   h, s, div, icon, muted, mono, status, tag, section, row, panel, actions, button,
-  alert, link, empty, table, stat, select, count, ago, date, now, confirmAction,
+  alert, link, empty, table, stat, select, count, ago, date, confirmAction,
 } from './ui.js';
 import { jobsOf, queued, running, jobTable, syncInfo, registrationIndex } from './github.js';
 
@@ -16,10 +16,10 @@ function availability(d) {
   return status('Online', 'pass');
 }
 
-function meter(value) {
-  if (!valid(value)) return muted('—');
+function meter(value, label = true) {
+  if (!valid(value)) return label && muted('—');
   return div('meter', s('svg', { viewBox: '0 0 100 6', 'aria-hidden': true, preserveAspectRatio: 'none' },
-    s('rect', { width: value, height: 6, rx: 2 })), mono(pct(value)));
+    s('rect', { width: value, height: 6, rx: 2 })), label && mono(pct(value)));
 }
 
 function activity(d) {
@@ -36,7 +36,7 @@ function deviceList(ctx, devices) {
   return table('Devices', ['Device', 'Status', 'CPU', 'Memory', 'Disk', 'Runners', 'Last seen'],
     devices.map(d => [
       [link(d.alias, ctx.href('device/' + d.id)), div('secondary', platform(d))],
-      availability(d), ...metrics.map(([key]) => meter(d[key])), activity(d), ago(d.last_seen),
+      availability(d), ...metrics.map(([key]) => meter(d[key])), activity(d), ago(d.last_seen, ctx.asOf),
     ]));
 }
 
@@ -113,7 +113,7 @@ function chart(samples, key, label, start, end) {
 }
 
 function historyPanel(ctx, samples) {
-  const end = now();
+  const end = ctx.asOf;
   const start = end - Number(ctx.filters.range);
   const visible = samples.filter(p => p.at >= start && p.at <= end).sort((a, b) => a.at - b.at);
   const picker = select('History interval', [['3600', '1 hour'], ['86400', '24 hours'], ['604800', '7 days']],
@@ -138,11 +138,11 @@ export function devicePage(ctx, { device: d, samples }, devices, gh) {
   const jobs = jobsOf(gh).filter(job => match(job)?.id === d.id);
   return [
     actions(link('All devices', ctx.href('devices')), icon('chevron-right'), tag(d.mode), availability(d)),
-    section(d.alias, row(platform(d), mono(d.id), muted('Last seen · ', ago(d.last_seen)),
+    section(d.alias, row(platform(d), mono(d.id), muted('Last seen · ', ago(d.last_seen, ctx.asOf)),
       ctx.owner && button('Revoke device', revoke, 'danger'))),
     !d.last_seen ? alert(['Waiting for the first report. Start ', mono('agentsmith report run'), ' on the device.']) :
       !d.online && alert('Last known readings. Check the connection or wake the device to resume reporting.'),
-    div('stats three', metrics.map(([key, label]) => stat(label, pct(d[key]), meter(d[key])))),
+    div('stats three', metrics.map(([key, label]) => stat(label, pct(d[key]), meter(d[key], false)))),
     historyPanel(ctx, samples || []),
     d.mode === 'ci' && section('Runner activity', panel(activity(d)),
       d.runners?.length ? table('Runner activity', ['Repository', 'Runner ID', 'State'],

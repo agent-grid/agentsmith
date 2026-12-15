@@ -34,7 +34,7 @@ export const alert = (text, ...controls) =>
 export const stat = (label, value, sub) =>
   div('stat', muted(label), div('figure', value), div('sub', sub));
 export const status = (label, tone = 'offline') =>
-  h('span', { class: 'state ' + tone }, h('i', { 'aria-hidden': true }), label);
+  h('span', { class: 'state ' + tone }, h('i', { 'aria-hidden': 'true' }), label);
 export const count = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
 export const now = () => Math.floor(Date.now() / 1000);
 
@@ -48,9 +48,9 @@ export function duration(seconds) {
 
 const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 export const date = at => at > 0 ? stamp.format(at * 1000) : '—';
-export function ago(at) {
+export function ago(at, asOf = now()) {
   if (!(at > 0)) return muted('Never');
-  const elapsed = now() - at;
+  const elapsed = asOf - at;
   const text = elapsed < -60 || elapsed >= 86400 ? date(at) :
     elapsed < 5 ? 'Just now' : duration(elapsed) + ' ago';
   return h('time', { title: date(at), datetime: new Date(at * 1000).toISOString() }, text);
@@ -73,7 +73,10 @@ export function select(label, options, selected, change) {
 
 export function copyBox(value, name = 'Copy') {
   const result = h('span', { role: 'status', class: 'muted' });
-  return div('copy', h('code', {}, value), actions(button(name, async () => {
+  // Keep each command flag together without changing the copied text.
+  const parts = value.split(/(\B--[a-z]+(?=\s))/g).map((part, i) =>
+    i % 2 ? h('span', { class: 'flag' }, part) : part);
+  return div('copy', h('code', {}, parts), actions(button(name, async () => {
     try {
       await navigator.clipboard.writeText(value);
       result.textContent = 'Copied';
@@ -128,11 +131,15 @@ const errors = {
   invalid_invite: 'This invitation is no longer valid. Ask the owner for a new one.',
   expired: 'This request expired. Start again with a new code.',
   denied: 'Approval was denied. Start again to retry.',
-  invalid_name: 'Check the workspace name and try again.',
+  invalid_name: 'Choose a different workspace name. Use up to 80 printable characters and leave out credentials, tokens and keys.',
+  device_limit: 'Device limit reached. Remove a device before trying to pair another.',
 };
 
+export const sessionEnded = error =>
+  error.status === 401 || (error.status === 403 && error.code === 'account_denied');
+
 export class APIError extends Error {
-  constructor(status, code) {
+  constructor(status, code, retryAfter) {
     const message = Object.hasOwn(errors, code) ? errors[code] : ({
       400: 'Check the details and try again. Codes must be unused and unexpired.',
       401: 'Your session ended. Sign in again.',
@@ -147,6 +154,7 @@ export class APIError extends Error {
     super(message || 'Could not complete the request. Check your connection and try again.');
     this.status = status;
     this.code = code;
+    if (status === 429 && /^[1-9]\d{0,4}$/.test(retryAfter)) this.retryAfter = Number(retryAfter);
   }
 }
 
@@ -164,17 +172,17 @@ export async function api(path, method = 'GET', body = {}, signal) {
     if (response.ok && path.endsWith('/export')) return await response.blob();
     const data = response.status === 204 ? {} : await response.json();
     if (response.ok) return data;
-    throw new APIError(response.status, data?.error);
+    throw new APIError(response.status, data?.error, response.headers.get('Retry-After'));
   } catch (error) {
     if (error instanceof APIError || signal?.aborted) throw error;
-    throw new APIError(response?.status);
+    throw new APIError(response?.status, undefined, response?.headers.get('Retry-After'));
   }
 }
 
-export function problem(where, error, retry) {
+export function problem(where, error, retry, scroll = true) {
   const message = error instanceof APIError ? error.message : 'Could not display this view. Try again.';
   const el = alert(message, retry && button('Retry', retry));
   el.setAttribute('role', 'alert');
   where.replaceChildren(el);
-  el.scrollIntoView({ block: 'nearest' });
+  if (scroll) el.scrollIntoView({ block: 'nearest' });
 }

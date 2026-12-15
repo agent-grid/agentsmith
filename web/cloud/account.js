@@ -1,7 +1,7 @@
 import {
   h, div, actions, row, section, panel, api, button, submit, form, field, secretField,
   muted, mono, date, tag, dialog, confirmAction, copyBox, alert, empty,
-  status, icon,
+  status, icon, sessionEnded,
 } from './ui.js';
 
 const direct = new Map([['google', 'Google'], ['github', 'GitHub']]);
@@ -151,6 +151,7 @@ function validPlan(data) {
 // hide existing devices or replace an in-progress pairing form.
 export function planPanel(ctx) {
   const { signal } = ctx.controller;
+  const shared = ctx.authMode === 'agentgrid';
   const info = h('div', { class: 'grow', role: 'status' }, 'Checking your plan…');
   const refresh = button('Refresh plan', () => check(true), '', 'refresh-cw');
   const action = h('a', { target: '_blank', rel: 'noopener noreferrer',
@@ -160,12 +161,19 @@ export function planPanel(ctx) {
   let returning = false;
   let request = 0;
 
-  function show(data) {
-    const valid = validPlan(data);
-    ctx.canPair = valid && data.used < data.limit;
-    if (ctx.lookupButton) ctx.lookupButton.disabled = !ctx.canPair;
+  function pairing(reason) {
+    ctx.pairReason = reason;
+    ctx.canPair = !reason;
+    ctx.updateLookup?.();
+    ctx.updateReview?.();
     if (ctx.canPair) ctx.limitWarning?.remove();
-    const url = valid && planURL(data);
+  }
+
+  function show(data) {
+    const valid = validPlan(data) && (shared || data.plan === 'free');
+    pairing(!valid ? 'Plan unavailable. Refresh your plan before pairing.' :
+      data.used >= data.limit ? 'Device limit reached. Make space before pairing another device.' : '');
+    const url = valid && shared && planURL(data);
     action.hidden = !url;
     if (url) {
       action.className = data.plan === 'free' ? 'button primary' : 'button';
@@ -185,35 +193,37 @@ export function planPanel(ctx) {
     const message = used > limit ? 'Over the device limit. Your existing devices are kept.' :
       used === limit ? 'Device limit reached.' : '';
     info.replaceChildren(div('actions', h('strong', {}, title), mono(used + ' of ' + limit + ' devices'),
-      h('meter', { min: 0, max: limit, value: Math.min(used, limit), 'aria-hidden': true })),
+      h('meter', { min: 0, max: limit, value: Math.min(used, limit), 'aria-hidden': 'true' })),
     div('muted', 'Across all workspaces you own, including offline devices.'));
-    if (!verified) info.append(div('warn', 'Pro status unverified. The Free limit applies until you refresh.'));
+    if (shared && !verified) info.append(div('warn', 'Plan verification unavailable. The Free limit applies until verification succeeds.'));
     if (message) {
       const needed = used - limit + 1;
       info.append(div('', h('strong', { class: 'warn' }, message),
         ' To add another device, remove ' + needed + (needed === 1 ? ' device' : ' devices'),
         url && limit === 3 && used < 25 ? ' or upgrade to Pro for 25 devices.' : '.'));
     }
-    if (ctx.page === 'account') info.append(div('secondary',
-      'Free covers 3 devices and Pro covers 25. Upgrade in either product to get Pro in both AgentGrid desktop and AgentSmith Cloud. No separate purchase or trial required.'));
+    if (shared && ctx.page === 'account') info.append(div('secondary', data.plan === 'free' ?
+      'Free covers 3 devices and Pro covers 25. Upgrade in either product to get Pro in both AgentGrid desktop and AgentSmith Cloud. No separate purchase or trial required.' :
+      'Your AgentGrid Pro plan covers both AgentGrid desktop and AgentSmith Cloud.'));
     if (url) info.append(div('secondary', 'Use the same AgentGrid account in the new tab. We’ll check your plan when you return.'));
+    return verified;
   }
 
   async function check(recheck) {
     const id = ++request;
-    if (ctx.lookupButton) ctx.lookupButton.disabled = true;
-    ctx.canPair = false;
+    pairing('Checking your device allowance…');
+    info.setAttribute('aria-live', !recheck && ctx.view ? 'off' : 'polite');
     refresh.disabled = true;
     panel.setAttribute('aria-busy', 'true');
     try {
       const data = await api(recheck ? 'plan/refresh' : 'plan', recheck ? 'POST' : 'GET', {}, signal);
       if (ctx.active() && id === request) {
-        show(data);
-        if (recheck && validPlan(data) && data.verified) info.append(div('secondary', 'Plan refreshed.'));
+        const verified = show(data);
+        if (recheck && verified) info.append(div('secondary', 'Plan refreshed.'));
       }
     } catch (error) {
       if (!ctx.active()) return;
-      if (error.status === 401 || (error.status === 403 && error.code === 'account_denied')) {
+      if (sessionEnded(error)) {
         return ctx.logout('Your session ended. Sign in again.');
       }
       if (id === request) show(null);
@@ -266,7 +276,7 @@ export function accountPage(ctx) {
   return [
     section('Account security',
       shared && row('AgentGrid', 'Manage sign-in and recovery in AgentGrid. Connect the read-only GitHub App separately to view Actions jobs.'),
-      row(shared ? ['Cloud ID · ', mono(ctx.account.id)] : mono(ctx.account.id),
+      row(['Cloud ID · ', mono(ctx.account.id)],
         ctx.account.fresh === true ? status('Recently verified', 'pass') : 'Verification required for sensitive actions',
         button('Verify identity', () => reauth(ctx)))),
     ctx.authMode === 'direct' && [identities(ctx), recoveryCodes(ctx)],
@@ -285,7 +295,7 @@ function workspaceForm(ctx, join) {
     ctx.mutate('POST', join ? 'invites/accept' : 'workspaces', join ? { code: value } : { name: value },
       ({ id }) => ctx.reload(join ? 'Joined as a viewer.' : 'Workspace created.', '#/' + id + '/overview'));
   }, field(join ? 'Invitation code' : 'Workspace name', input,
-    join ? 'Get a single-use code from the owner.' : 'Only you have access until you invite viewers.'),
+    join ? 'Get a single-use code from the owner.' : 'Use a short, recognizable name without credentials, tokens or keys. Only you have access until you invite viewers.'),
   actions(submit(label))));
 }
 
@@ -309,7 +319,7 @@ function members(ctx, data) {
     confirmAction(label, detail, () => ctx.mutate('DELETE', ctx.path + path, {}, 'Access updated.'))));
   const invites = data.invites || [];
   return [
-    section('Members', row('Share this workspace', 'Viewers see device metrics and runner counts. To see jobs and runner details, they must connect GitHub and have repository access.',
+    section('Members', row('Share this workspace', 'Find your Cloud ID on Account. Viewers see device metrics and runner counts. To see jobs and runner details, they must connect GitHub and have repository access.',
       button('Invite viewer', () => invite(ctx), 'primary', 'plus')),
     data.members.map(m => row(mono(m.id), m.id === ctx.account.id ? 'You' : null,
       tag(m.role), m.role === 'viewer' && remove('Remove viewer',

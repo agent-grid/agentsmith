@@ -47,11 +47,9 @@ function reset(hosted) {
   state = structuredClone({ loggedIn: true, hosted, account, workspaces: [ws, team], devices: [build, laptop], github,
     invites: [], members: [{ id: uid, role: 'owner' }, { id: viewer, role: 'viewer' }], calls: [] });
   state.discovery = { json: { providers: hosted ? ['agentgrid'] : ['google', 'github'] } };
-  if (hosted) {
-    state.account.providers = ['agentgrid'];
-    state.plan = { ...free };
-    state.planReads = 0;
-  }
+  if (hosted) state.account.providers = ['agentgrid'];
+  state.plan = { ...free, upgrade_url: hosted ? pricing : '' };
+  state.planReads = 0;
 }
 
 async function route(method, path, body, params, headers) {
@@ -94,11 +92,11 @@ async function route(method, path, body, params, headers) {
   }
   if (!state.loggedIn) return error(401, 'unauthorized');
   if (path === '/api/plan' || path === '/api/plan/refresh') {
-    assert(state.hosted);
     assert.equal(params.size, 0);
     assert.deepEqual(body, {});
     assert.equal(method, path === '/api/plan' ? 'GET' : 'POST');
     if (method === 'GET') state.planReads++;
+    if (method === 'POST' && state.holdPlan) await state.holdPlan;
     if (state.planFailure) return error(state.planFailure, state.planError || 'TEST_UNTRUSTED');
     return ok(state.plan);
   }
@@ -119,6 +117,7 @@ async function route(method, path, body, params, headers) {
   }
   if (path === '/api/workspaces' && method === 'GET') return ok({ workspaces });
   if (path === '/api/workspaces') {
+    if (state.createError) return state.createError;
     const entry = { ...ws, id: '1'.repeat(32), name: body.name };
     workspaces.push(entry);
     return ok({ id: entry.id });
@@ -153,7 +152,7 @@ async function route(method, path, body, params, headers) {
     const selected = devices.find(d => d.id === parts[1]);
     if (method === 'DELETE') {
       assert(!viewing);
-      if (state.hosted) state.plan.used--;
+      state.plan.used--;
       devices.splice(devices.indexOf(selected), 1);
       return ok();
     }
@@ -164,7 +163,11 @@ async function route(method, path, body, params, headers) {
     if (suffix === 'pair/lookup') return ok({ ...build, match: '012345' });
     if (suffix === 'pair/approve') {
       assert(body.match === '012345');
-      if (state.hosted && state.plan.used >= state.plan.limit) return error(409, 'device_limit');
+      if (state.approvalDenied) {
+        state.loggedIn = false;
+        return error(403, 'account_denied');
+      }
+      if (state.plan.used >= state.plan.limit) return error(409, 'device_limit');
       devices.push(build);
     }
     return ok();
@@ -223,6 +226,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
 
   await test('fleet', async () => {
     await see('Unattributed');
+    await see('Success');
     await layout('overview');
     await check('document.querySelectorAll("table a[href*=device]").length === 3');
     await check('!document.querySelector("a[href^=javascript]")');
@@ -244,6 +248,10 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await click('Devices');
     await click('build-1');
     await see('Resource history');
+    await viewport(1366);
+    await layout('detail-wide');
+    await check('[...document.querySelectorAll(".stats .stat")].every(e => !e.querySelector(".sub .mono, .sub .muted"))');
+    await viewport(360);
     await change('[aria-label="History interval"]', '3600');
     await click('Latest readings · up to 60 samples');
     await check('document.querySelectorAll("details tbody tr").length > 50');
@@ -260,12 +268,14 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
 
   await test('pair', async () => {
     state.devices = [];
+    state.plan.used = 0;
     await viewport(390);
     await click('Refresh');
     await see('No devices yet');
     await layout('empty');
     await click('Add device');
     await see('Pair from the device');
+    await see('0 of 3 devices');
     await gone('Local directory');
     await layout('setup');
     await change('[placeholder="12 characters"]', 'BADTESTCODEA');
@@ -288,6 +298,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await click('Look up device');
     await see('012345');
     await check('document.querySelector("dialog button[type=submit]").disabled');
+    await layout('match');
     await action('Deny');
     await see('Pairing denied.');
     await change('[placeholder="12 characters"]', 'TESTPAIRCODE');
@@ -407,7 +418,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await check('document.activeElement.matches("dialog a.primary")');
     await key('Enter', 13);
     await see('Recently verified');
-    await check('location.hash === "#/account" && !document.querySelector("dialog[open]")');
+    await check('location.hash === "#/' + wid + '/account" && !document.querySelector("dialog[open]")');
     assert.deepEqual(state.calls, ['POST /api/logout']);
     await viewport(1366);
     await evaluate('document.querySelector("[aria-label=Dark]").click()');
@@ -443,6 +454,156 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await onlyShared('login');
   });
 
+  const beginApproval = async () => {
+    await click('Add device');
+    await change('[placeholder="12 characters"]', 'TESTPAIRCODE');
+    await click('Look up device');
+    await see('012345');
+    await evaluate('document.querySelector("dialog input").click()');
+  };
+
+  await test('plan-approval-denied', async () => {
+    await beginApproval();
+    state.approvalDenied = true;
+    await action('Approve device');
+    await wait('!document.querySelector(".shell") || document.querySelector("dialog .problem")?.innerText', 'approval result');
+    await check('!document.querySelector(".shell, .plan, dialog[open]")');
+    await see('Your session ended');
+    await see('Continue with AgentGrid');
+    await gone('Build team');
+    await gone('012345');
+    assert.equal(state.devices.length, 2);
+  });
+
+  await test('direct-limit', async () => {
+    await beginApproval();
+    state.plan.used = 3;
+    await action('Approve device');
+    await wait('document.querySelector(".problem .attention") != null', 'approval conflict');
+    await check('!document.querySelector("dialog[open]")');
+    await see('Pairing stopped at the device limit');
+    await see('3 of 3 devices');
+    await check('document.querySelector(".plan strong").textContent === "Free"');
+    await check('!document.querySelector(".plan a[href]")');
+    await check('document.querySelector("form button[type=submit]").disabled');
+    await check('document.querySelector("form [role=status]").innerText.includes("limit")');
+    await click('Account');
+    await see('Account security');
+    await see('3 of 3 devices');
+    await gone('AgentGrid');
+    await layout('direct-full');
+  });
+
+  const visible = () => evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+  const preventNavigation = () => evaluate('document.addEventListener("click", e => { if (e.target.closest(".plan a")) e.preventDefault(); }, true)');
+
+  await test('plan-approval-refresh', async () => {
+    await click('Add device');
+    await see('Look up device');
+    await preventNavigation();
+    await click('Upgrade to AgentGrid Pro');
+    await change('[placeholder="12 characters"]', 'TESTPAIRCODE');
+    await click('Look up device');
+    await see('012345');
+    await evaluate('document.querySelector("dialog input").click()');
+    const disabled = 'document.querySelector("dialog button[type=submit]").disabled';
+    await check('!' + disabled);
+    let release;
+    state.holdPlan = new Promise(resolve => { release = resolve; });
+    try {
+      await visible();
+      await check(disabled);
+      await check('document.querySelector("#approval-hint").innerText.includes("Checking")');
+      state.plan.used = 3;
+    } finally {
+      release();
+      state.holdPlan = null;
+    }
+    await wait('document.querySelector("#approval-hint").innerText.includes("limit")', 'approval limit');
+    await check(disabled);
+    await action('Deny');
+    await see('Pairing denied.');
+    assert(!state.calls.some(path => path.endsWith('/approve')));
+  });
+
+  await test('plan-return', async () => {
+    await click('Account');
+    await see('Recently verified');
+    await see('Upgrade to AgentGrid Pro');
+    await preventNavigation();
+    const reads = state.planReads;
+    let release;
+    state.holdPlan = new Promise(resolve => { release = resolve; });
+    try {
+      await click('Upgrade to AgentGrid Pro');
+      state.account.fresh = false;
+      await visible();
+      await see('Verification required');
+      // GET still returns the cached Free result. Only the pending POST
+      // can return Pro, and the freshness redraw must not abort it.
+      assert.equal(state.planReads, reads, 'freshness change remounted the plan');
+      await check('document.querySelector(".plan").getAttribute("aria-busy") === "true"');
+      state.plan = { ...pro };
+    } finally {
+      release();
+      state.holdPlan = null;
+    }
+    await see('2 of 25 devices');
+    await see('Plan refreshed.');
+    assert.deepEqual(state.calls, ['POST /api/plan/refresh']);
+    // A freshness change on its own must not skip the membership recheck.
+    state.account.fresh = true;
+    state.workspaces = [team];
+    await visible();
+    await see('Workspace access changed.');
+    await gone('Build team');
+  });
+
+  await test('plan-workspace', async () => {
+    await change('[aria-label=Workspace]', shared);
+    await gone('Add device');
+    await see('personal-1');
+    state.account.fresh = false;
+    await click('Account');
+    await see('Verification required for sensitive actions');
+    await check('document.querySelector("[aria-label=Workspace]").value === ' + q(shared));
+    await check('document.querySelector(".switcher .badge").textContent === "viewer"');
+    await click('Verify identity');
+    await click('Verify with AgentGrid');
+    await see('Recently verified');
+    await check('location.hash === "#/' + shared + '/account"');
+    await check('document.querySelector(".switcher .badge").textContent === "viewer"');
+    await click('Devices');
+    await see('All devices');
+    await gone('Add device');
+    await check('location.hash === "#/' + shared + '/devices"');
+    await click('Workspaces');
+    await see('Leave workspace');
+    await gone('Invite viewer');
+  });
+
+  await test('plan-signin', async () => {
+    state.loggedIn = false;
+    await go('/?test=signin#/' + shared + '/account');
+    await see('Continue with AgentGrid');
+    await click('Continue with AgentGrid');
+    await wait('document.querySelector(".switcher .badge")', 'signed-in workspace');
+    await check('location.hash === "#/' + shared + '/account"');
+    await check('document.querySelector(".switcher .badge").textContent === "viewer"');
+    await see('Account security');
+    await check('sessionStorage.getItem("cloud.return") === null');
+  });
+
+  await test('plan-layouts', async () => {
+    await see('2 of 3 devices');
+    await see('Unattributed');
+    await evaluate('document.querySelector("[aria-label=Light]").click()');
+    for (const [width, label] of [[1366, 'populated-light'], [860, 'populated-medium'], [1800, 'populated-wide']]) {
+      await viewport(width);
+      await layout(label);
+    }
+  });
+
   await test('plan', async () => {
     await see('2 of 3 devices');
     await see('Across all workspaces you own, including offline devices.');
@@ -458,7 +619,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await layout('plan-account-mobile');
     // Prevent any actual new tab or provider navigation. Return events often
     // arrive in pairs, and only one recheck should reach the API.
-    await evaluate('document.addEventListener("click", e => { if (e.target.closest(".plan a")) e.preventDefault(); }, true)');
+    await preventNavigation();
     await click('Upgrade to AgentGrid Pro');
     assert.deepEqual(state.calls, []);
     state.plan = { ...pro, used: 25 };
@@ -564,6 +725,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await click('Refresh plan');
     await see('Plan unavailable');
     await gone('TEST_UNTRUSTED');
+    await layout('plan-unavailable');
     await click('build-1');
     await click('Revoke device');
     await action('Revoke device');
@@ -604,7 +766,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     }
     state.plan = { ...free, verified: false };
     await click('Refresh plan');
-    await see('Pro status unverified');
+    await see('Plan verification unavailable');
     await see('2 of 3 devices');
     await check('!document.querySelector("form button[type=submit]").disabled');
     state.planFailure = 401;
@@ -677,6 +839,8 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
 
   await test('team', async () => {
     await click('Workspaces');
+    await see('Invite viewer');
+    await layout('workspaces');
     await click('Invite viewer');
     await see('TEST_INVITE');
     await action('Done');
@@ -693,6 +857,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await see('build-1');
     assert.equal(download(), 'agentsmith-history.json');
     await gone('Add device');
+    await layout('viewer');
     await click('Workspaces');
     await click('Leave workspace');
     await action('Leave workspace');
@@ -718,6 +883,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
   await test('github', async () => {
     await click('GitHub');
     await see('Save repositories');
+    await layout('github-picker');
     await evaluate('document.querySelectorAll(".choice input")[1].click()');
     await click('Save repositories');
     await see('Repository selection saved.');
@@ -737,6 +903,159 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await go('/?github=saml_required');
     await see('organization’s SSO');
     await check('!location.search');
+  });
+
+  // Capture the real page's long timers on the next hash navigation. Fire
+  // their callbacks with a matching clock advance, without waiting a minute.
+  const installClock = () => evaluate(`(() => {
+    const schedule = window.setTimeout;
+    const cancel = window.clearTimeout;
+    const timers = new Map();
+    let time = Date.now(), next = 0;
+    Date.now = () => time;
+    window.setTimeout = (run, delay, ...args) => {
+      if (!(delay >= 60000)) return schedule(run, delay, ...args);
+      const id = --next;
+      timers.set(id, { run, delay });
+      return id;
+    };
+    window.clearTimeout = id => timers.delete(id) || cancel(id);
+    window.hasTimer = poll => [...timers.values()].some(t => (t.delay === 60000) === poll);
+    window.fireTimer = poll => {
+      const [id, timer] = [...timers].find(([, t]) => (t.delay === 60000) === poll);
+      timers.delete(id);
+      time += timer.delay;
+      timer.run();
+    };
+  })()`);
+  const poll = async () => {
+    await wait('hasTimer(true)', 'scheduled poll');
+    await evaluate('fireTimer(true)');
+    await wait('hasTimer(true)', 'next poll');
+  };
+
+  await test('poll', async () => {
+    await installClock();
+    await click('Jobs');
+    await see('Job history');
+    await evaluate('document.querySelector("[aria-label=\'Job state\']").focus()');
+    await change('[aria-label="Job state"]', 'queue');
+    await check('document.activeElement.ariaLabel === "Job state"');
+    state.github.jobs[0].id = 30;
+    await poll();
+    await check(found('Job 30'));
+    await check('document.activeElement.ariaLabel === "Job state" && document.activeElement.value === "queue"');
+    const snapshot = await evaluate('document.querySelector(".updated").innerText.replace(/^Updated /, "")');
+    const values = 'document.querySelector("table tbody").innerText';
+    const before = await evaluate(values);
+    state.fail = 'github';
+    await poll();
+    await check(found('Update failed'));
+    await check(found('as of ' + snapshot));
+    await change('[aria-label="Job state"]', 'all');
+    await change('[aria-label="Job state"]', 'queue');
+    assert.equal(await evaluate(values), before, 'redrawing stale jobs advanced their ages');
+    state.fail = null;
+    state.github.error = 'rate_limited';
+    state.github.jobs[0].id = 40;
+    await evaluate('Object.defineProperty(document, "hidden", {value:true, configurable:true})');
+    await poll();
+    await check(found('Job 30'));
+    await evaluate('delete document.hidden');
+    await poll();
+    await check(found('Job 40'));
+    await gone('Update failed');
+    await see('Showing the last known job states');
+    await check('document.querySelectorAll(".stats .stat .sub").length === 3');
+    await check('[...document.querySelectorAll(".stats .stat .sub")].filter(e=>e.innerText==="At last sync").length === 2');
+    await click('Devices');
+    await click('build-1');
+    await see('Resource history');
+    await evaluate('document.querySelector("main select").focus()');
+    await change('[aria-label="History interval"]', '3600');
+    await click('Revoke device');
+    state.devices[0].alias = 'build-2';
+    await poll();
+    await check(found('build-1'));
+    await action('Cancel');
+    await evaluate('document.querySelector("main select").focus()');
+    await poll();
+    await check(found('build-2'));
+    await check('document.activeElement.ariaLabel === "History interval" && document.activeElement.value === "3600"');
+    await click('Devices');
+    await see('build-2');
+    await evaluate('document.querySelector("table a").focus()');
+    state.devices[0].alias = 'build-3';
+    await poll();
+    await check(found('build-2'));
+    await evaluate('document.activeElement.blur(); getSelection().selectAllChildren(document.querySelector("table a"))');
+    await poll();
+    await check(found('build-2'));
+    await evaluate('getSelection().removeAllRanges()');
+    state.fail = 'devices';
+    await poll();
+    await check(found('build-2'));
+    await check(found('Showing data as of'));
+    state.fail = null;
+    await poll();
+    await check(found('build-3'));
+    state.workspaces = [];
+    await evaluate('fireTimer(true)');
+    await see('Workspace access changed.');
+    await gone('build-3');
+  });
+
+  await test('session', async () => {
+    await installClock();
+    await click('Devices');
+    await see('All devices');
+    await wait('hasTimer(false)', 'session expiry');
+    state.loggedIn = false;
+    await evaluate('fireTimer(false)');
+    await see('Continue with Google');
+    await check('!hasTimer(true) && !document.querySelector(".shell")');
+    await click('Continue with Google');
+    await see('build-1');
+    state.account.id = viewer;
+    await visible();
+    await see('Your account changed.');
+    await see('personal-1');
+    state.account.providers = ['agentgrid'];
+    await visible();
+    await see('Sign-in options unavailable');
+    await gone('personal-1');
+    state.account.providers = ['google'];
+    await click('Retry');
+    await see('build-1');
+    await evaluate('window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }))');
+    await check('!document.querySelector(".shell, dialog") && !document.getElementById("app").textContent');
+    state.loggedIn = false;
+    await evaluate('window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))');
+    await see('Continue with Google');
+    await gone('personal-1');
+  });
+
+  await test('workspace-errors', async () => {
+    await click('Workspaces');
+    await click('Create workspace');
+    await change('dialog input', 'Test workspace');
+    for (const [seconds, label] of [['60', '1 minute'], ['86400', '24 hours']]) {
+      state.createError = { status: 429, headers: { 'Retry-After': seconds }, json: { error: 'rate_limited' } };
+      await action('Create workspace');
+      await wait('document.querySelector("dialog .problem").innerText.length > 0', 'rate hint');
+      await check(found('Try again in ' + label));
+    }
+    state.createError = { status: 400, json: { error: 'invalid_name' } };
+    await action('Create workspace');
+    await see('Choose a different workspace name');
+    await check('document.querySelector("dialog .problem").innerText.includes("credentials")');
+    await check('document.querySelector("dialog input").value === ""');
+    await viewport(320);
+    await layout('workspace-name');
+    state.createError = null;
+    await change('dialog input', 'New team');
+    await action('Create workspace');
+    await see('Workspace created.');
   });
 
   await test('errors', async () => {
