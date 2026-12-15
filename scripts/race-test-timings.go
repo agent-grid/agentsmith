@@ -47,9 +47,10 @@ func main() {
 	}
 }
 
-func summarize(input io.Reader, path string, failed bool) error {
+func summarize(input io.ReadSeeker, path string, failed bool) error {
 	decoder := json.NewDecoder(input)
 	result := report{Tests: []timing{}}
+	failedTests := make(map[string]bool)
 	for {
 		var e event
 		if err := decoder.Decode(&e); errors.Is(err, io.EOF) {
@@ -57,8 +58,12 @@ func summarize(input io.Reader, path string, failed bool) error {
 		} else if err != nil {
 			return err
 		}
-		if failed && e.Output != "" {
-			fmt.Print(e.Output)
+		if failed && e.Test != "" {
+			output := strings.TrimSpace(e.Output)
+			if e.Action == "fail" || strings.HasPrefix(output, "panic:") ||
+				strings.HasPrefix(output, "fatal error:") || strings.HasPrefix(output, "WARNING: DATA RACE") {
+				failedTests[e.Test] = true
+			}
 		}
 		if e.Test == "" {
 			switch e.Action {
@@ -80,6 +85,11 @@ func summarize(input io.Reader, path string, failed bool) error {
 		switch e.Action {
 		case "pass", "fail", "skip":
 			result.Tests = append(result.Tests, timing{e.Test, e.Action, e.Elapsed})
+		}
+	}
+	if failed {
+		if err := printFailureLogs(input, failedTests); err != nil {
+			return err
 		}
 	}
 	if result.Outcome == "" {
@@ -105,4 +115,24 @@ func summarize(input io.Reader, path string, failed bool) error {
 		return err
 	}
 	return os.WriteFile(path, append(data, '\n'), 0600)
+}
+
+// Go's JSON mode records verbose output even from passing tests. On failure,
+// replay only package diagnostics and output associated with failed tests.
+func printFailureLogs(input io.ReadSeeker, failedTests map[string]bool) error {
+	if _, err := input.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(input)
+	for {
+		var e event
+		if err := decoder.Decode(&e); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if e.Test == "" || failedTests[e.Test] {
+			fmt.Print(e.Output)
+		}
+	}
 }

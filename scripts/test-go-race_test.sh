@@ -12,7 +12,9 @@ cat >internal/server/server_test.go <<'EOF'
 package server
 import ("testing"; "fmt"; "os")
 func TestMain(m *testing.M) { fmt.Println("TestMain"); os.Exit(m.Run()) }
-func TestListed(t *testing.T) { t.Run("child", func(t *testing.T) {}) }
+func TestListed(t *testing.T) {
+	t.Run("child", func(t *testing.T) { t.Log("passing fixture marker") })
+}
 func TestSecond(t *testing.T) {}
 func TestListedNew(t *testing.T) {}
 func FuzzNew(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
@@ -95,8 +97,29 @@ fi
 grep -q 'intentional fixture failure' failure-log
 grep -q '"test": "TestFailure"' failed.json
 grep -q '"outcome": "fail"' failed.json
-if grep -q 'intentional fixture failure' failed.json; then
+if grep -Eq 'passing fixture marker|TestListed/child' failure-log; then
+	echo "failure log replayed unrelated passing test output" >&2
+	exit 1
+fi
+if grep -Eq 'intentional fixture failure|passing fixture marker|TestListed/child' failed.json; then
 	echo "timing report included failure output" >&2
+	exit 1
+fi
+
+# Abrupt failures may print diagnostics without a terminal test event.
+cat > abrupt-events.json <<'EOF'
+{"Action":"output","Package":"example.com/ci/internal/server","Output":"package diagnostic\n"}
+{"Action":"output","Package":"example.com/ci/internal/server","Test":"TestPanic","Output":"panic: fixture\n"}
+{"Action":"output","Package":"example.com/ci/internal/server","Test":"TestRace","Output":"WARNING: DATA RACE\n"}
+{"Action":"output","Package":"example.com/ci/internal/server","Test":"TestPassing","Output":"unrelated verbose output\n"}
+{"Action":"fail","Package":"example.com/ci/internal/server","Elapsed":1}
+EOF
+go run "$here/race-test-timings.go" "$tmp/abrupt.json" 1 <abrupt-events.json >abrupt-log
+grep -q 'package diagnostic' abrupt-log
+grep -q 'panic: fixture' abrupt-log
+grep -q 'WARNING: DATA RACE' abrupt-log
+if grep -q 'unrelated verbose output' abrupt-log; then
+	echo "abrupt failure replayed unrelated verbose output" >&2
 	exit 1
 fi
 
