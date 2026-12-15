@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -141,19 +143,75 @@ func checkControlSnapshot(db *sql.DB) error {
  SELECT delivery,body,received FROM gh_deliveries LIMIT 0`); err != nil {
 		return errSnapshot
 	}
+	// Do not assume the unique indexes or foreign keys survived a partial
+	// copy. Count owners before joining identities (a user may have two).
 	var incomplete bool
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM workspaces w
- WHERE w.deleted_at IS NULL AND NOT EXISTS (
- SELECT 1 FROM members m JOIN users u ON u.id=m.user_id
- WHERE m.workspace_id=w.id AND m.role='owner'))`).Scan(&incomplete); err != nil || incomplete {
+ WHERE w.deleted_at IS NULL AND (
+ (SELECT count(*) FROM members m WHERE m.workspace_id=w.id AND m.role='owner')<>1
+ OR NOT EXISTS (SELECT 1 FROM members m JOIN users u ON u.id=m.user_id
+ JOIN identities i ON i.user_id=u.id WHERE m.workspace_id=w.id AND m.role='owner')))
+ OR EXISTS(SELECT 1 FROM users GROUP BY id HAVING count(*)<>1)
+ OR EXISTS(SELECT 1 FROM device_credentials GROUP BY device_id HAVING count(*)<>1)
+ OR EXISTS(SELECT 1 FROM device_credentials c WHERE NOT EXISTS (
+ SELECT 1 FROM workspaces w WHERE w.id=c.workspace_id AND w.deleted_at IS NULL))
+ OR EXISTS(SELECT 1 FROM workspaces w WHERE w.deleted_at IS NOT NULL AND
+ (w.name<>'' OR w.created_at<>w.deleted_at OR EXISTS(SELECT 1 FROM members m WHERE m.workspace_id=w.id)))
+ OR EXISTS(SELECT 1 FROM identities WHERE typeof(user_id)<>'text' OR typeof(subject)<>'text' OR typeof(provider)<>'text')
+ OR EXISTS(SELECT 1 FROM identities GROUP BY provider,subject HAVING count(*)<>1)
+ OR EXISTS(SELECT 1 FROM identities GROUP BY user_id,provider HAVING count(*)<>1)
+ OR EXISTS(SELECT 1 FROM gh_links l WHERE NOT EXISTS (
+ SELECT 1 FROM members m WHERE m.workspace_id=l.workspace AND m.user_id=l.owner AND m.role='owner'))`).Scan(&incomplete); err != nil || incomplete {
+		return errSnapshot
+	}
+	rows, err := db.Query("SELECT user_id,provider,subject FROM identities")
+	if err != nil {
+		return errSnapshot
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var user, provider, subject string
+		if rows.Scan(&user, &provider, &subject) != nil || !workspacePattern.MatchString(user) || !validStoredIdentity(provider, subject) {
+			return errSnapshot
+		}
+	}
+	if rows.Err() != nil {
 		return errSnapshot
 	}
 	return checkSnapshot(db)
 }
 
+// Match the canonical subjects produced by the login flows. Offline
+// validation cannot establish provider availability or current grants.
+func validStoredIdentity(provider, subject string) bool {
+	switch provider {
+	case "github":
+		id, err := strconv.ParseInt(subject, 10, 64)
+		return err == nil && id > 0 && strconv.FormatInt(id, 10) == subject
+	case "agentgrid":
+		issuer, sub, ok := strings.Cut(subject, ":")
+		if !ok || !deviceProofHash.MatchString(issuer) {
+			return false
+		}
+		subject = sub
+	case "google":
+	default:
+		return false
+	}
+	for _, c := range subject {
+		if c < '!' || c > '~' {
+			return false
+		}
+	}
+	return len(subject) > 0 && len(subject) <= 255
+}
+
 func checkFleetSnapshot(db *sql.DB) error {
-	if _, err := db.Exec(`SELECT d.id,d.last_seen,d.cpu_pct,d.mem_pct,d.disk_pct,d.runners,d.discovery,
- s.device_id,s.at FROM devices d,device_samples s LIMIT 0`); err != nil {
+	if _, err := db.Exec(`SELECT id,alias,mode,os,arch,sent_at,last_seen,cpu_pct,mem_pct,disk_pct,runners,discovery FROM devices LIMIT 0;
+ SELECT device_id,minute,at,cpu_pct,mem_pct,disk_pct FROM device_samples LIMIT 0;
+ SELECT id,name,synced,attempted,problem FROM gh_repos LIMIT 0;
+ SELECT repo,id,updated,attempt,open FROM gh_runs LIMIT 0;
+ SELECT repo,run,id,status,conclusion,queued,started,completed,runner FROM gh_jobs LIMIT 0`); err != nil {
 		return errSnapshot
 	}
 	return checkSnapshot(db)
@@ -283,10 +341,15 @@ func unpackBackup(f *os.File, key []byte, dir string) error {
 				}
 				continue
 			}
-			if err = opsDB(path, checkFleetSnapshot); err != nil {
-				return err
-			}
 		}
-		return a.finish()
+		if err := a.finish(); err != nil {
+			return err
+		}
+		ctx := context.Background()
+		all, err := inventory(ctx, db, dir, false)
+		if err != nil {
+			return err
+		}
+		return checkFleets(ctx, db, dir, all)
 	})
 }

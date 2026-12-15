@@ -46,6 +46,9 @@ func (f *teamTest) signup(t *testing.T) teamUser {
 	if _, err := tx.ExecContext(ctx, "INSERT INTO users(id,created_at) VALUES(?,?)", u.id, now); err != nil {
 		t.Fatal(err)
 	}
+	if err := addAuthIdentity(ctx, tx, u.id, "google", u.id); err != nil {
+		t.Fatal("create test identity")
+	}
 	for range 2 {
 		if err := ensureWorkspace(ctx, tx, u.id, now); err != nil {
 			t.Fatal(err)

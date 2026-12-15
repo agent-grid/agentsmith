@@ -42,9 +42,10 @@ func TestOpsSnapshot(t *testing.T) {
 	opsExec(t, db, controlSchema)
 	id := strings.Repeat("a", 32)
 	opsExec(t, db, "INSERT INTO workspaces VALUES(?,'one',1,NULL),(?,'',1,1),(?,'two',1,NULL)", id, strings.Repeat("b", 32), strings.Repeat("c", 32))
-	opsExec(t, db, `INSERT INTO users VALUES('owner',1);
- INSERT INTO identities VALUES('github','one','owner');
- INSERT INTO members SELECT id,'owner','owner' FROM workspaces WHERE deleted_at IS NULL`)
+	opsExec(t, db, `INSERT INTO users VALUES(?1,1);
+ INSERT INTO identities VALUES('google','one',?1);
+ INSERT INTO members SELECT id,?1,'owner' FROM workspaces WHERE deleted_at IS NULL`, strings.Repeat("1", 32))
+	opsExec(t, db, "INSERT INTO device_credentials VALUES(?,?,'first'),(?,?,'second')", strings.Repeat("a1", 16), id, strings.Repeat("a2", 16), id)
 	if st, err := os.Stat(src + "-wal"); err != nil || st.Size() == 0 {
 		t.Fatal("missing WAL fixture")
 	}

@@ -27,7 +27,15 @@ func stageDevice(ctx context.Context, db *sql.DB, id string, info *devicePreview
 	if info != nil {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO devices(id,alias,mode,os,arch) VALUES(?,?,?,?,?)",
 			id, info.Alias, info.Mode, info.OS, info.Arch); err != nil {
-			return err
+			// activateDevice may record a disabled failure receipt in
+			// control. Keep independent evidence so recovery can tell it
+			// apart from a restored device whose history has been lost.
+			if rollback := tx.Rollback(); rollback != nil {
+				return errors.Join(err, rollback)
+			}
+			_, record := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS device_failures(device_id TEXT PRIMARY KEY);
+ INSERT INTO device_failures SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM devices WHERE id=?1)`, id)
+			return errors.Join(err, record)
 		}
 	}
 	// A credential with no history must still be explicitly revocable.
@@ -79,12 +87,12 @@ func (s *Server) finishDeviceChange(parent context.Context, db *sql.DB, wid, id 
 		_, err := db.ExecContext(ctx, "DELETE FROM device_changes WHERE device_id=?", id)
 		return err
 	}
-	_, err := db.ExecContext(ctx, "DELETE FROM devices WHERE id=?", id)
+	_, err := db.ExecContext(ctx, "DELETE FROM devices WHERE id=? AND EXISTS(SELECT 1 FROM device_changes WHERE device_id=devices.id)", id)
 	return err
 }
 
-// Run after the workspace sweep and before accepting requests. Old versions
-// could leave either a fleet-only row or a credential without fleet history.
+// Run after the workspace sweep and before accepting requests. Ambiguous
+// legacy mismatches need offline reconciliation, even for disabled records.
 func (s *Server) reconcileDevices(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -184,39 +192,143 @@ func (s *Server) deviceHistoryIDs(ctx context.Context, wid string) (map[string]b
 	return ids, nil
 }
 
-func (s *Server) reconcileDeviceFleet(ctx context.Context, db *sql.DB, wid string) error {
-	// Read both sets completely before deleting anything.
-	unmatched, err := s.deviceHistoryIDs(ctx, wid)
+// Read and cross-check both sets completely before resolving any journal
+// entry. Absence alone is never permission to erase history or a credential.
+type devicePlan struct {
+	matched          int
+	remove, failures []string
+	journal          bool
+}
+
+func deviceRecoveryPlan(ctx context.Context, control, db *sql.DB, wid string) (devicePlan, error) {
+	var plan devicePlan
+	rows, err := control.QueryContext(ctx, "SELECT device_id,token_hash='disabled:'||device_id FROM device_credentials WHERE workspace_id=?", wid)
 	if err != nil {
-		return err
+		return plan, err
 	}
-	rows, err := db.QueryContext(ctx, "SELECT id FROM devices")
+	defer rows.Close()
+	grants := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		var disabled bool
+		if rows.Scan(&id, &disabled) != nil || !workspacePattern.MatchString(id) {
+			return plan, errSnapshot
+		}
+		if _, ok := grants[id]; ok {
+			return plan, errSnapshot
+		}
+		grants[id] = disabled
+	}
+	if err := rows.Err(); err != nil {
+		return plan, err
+	}
+
+	plan.journal, err = hasDeviceJournal(ctx, db)
 	if err != nil {
-		return err
+		return plan, err
 	}
-	ids, err := deviceIDs(rows)
+	query := "SELECT id,0 FROM devices"
+	if plan.journal {
+		query = `SELECT id,EXISTS(SELECT 1 FROM device_changes WHERE device_id=devices.id) FROM devices`
+	}
+	devices, err := db.QueryContext(ctx, query)
 	if err != nil {
-		return err
+		return plan, err
 	}
-	for _, id := range ids {
-		if unmatched[id] {
-			delete(unmatched, id)
+	defer devices.Close()
+	for devices.Next() {
+		var id string
+		var staged bool
+		if devices.Scan(&id, &staged) != nil || !workspacePattern.MatchString(id) {
+			return plan, errSnapshot
+		}
+		if _, ok := grants[id]; ok {
+			plan.matched++
+			delete(grants, id)
 			continue
 		}
-		if _, err := db.ExecContext(ctx, "DELETE FROM devices WHERE id=?", id); err != nil {
-			return err
+		var foreign bool
+		if !staged || control.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM device_credentials WHERE device_id=?)", id).Scan(&foreign) != nil || foreign {
+			return plan, errSnapshot
+		}
+		plan.remove = append(plan.remove, id)
+	}
+	if err := devices.Err(); err != nil {
+		return plan, err
+	}
+	var receipts bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='device_failures')").Scan(&receipts); err != nil {
+		return plan, err
+	}
+	if receipts {
+		rows, err := db.QueryContext(ctx, "SELECT device_id,EXISTS(SELECT 1 FROM devices WHERE id=device_id) FROM device_failures")
+		if err != nil {
+			return plan, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var present bool
+			if rows.Scan(&id, &present) != nil || !workspacePattern.MatchString(id) || present {
+				return plan, errSnapshot
+			}
+			if disabled, ok := grants[id]; ok && !disabled {
+				return plan, errSnapshot
+			}
+			delete(grants, id)
+			plan.failures = append(plan.failures, id)
+		}
+		if err := rows.Err(); err != nil {
+			return plan, err
 		}
 	}
-	for id := range unmatched {
-		if _, err := s.DB.ExecContext(ctx, "DELETE FROM device_credentials WHERE workspace_id=? AND device_id=?", wid, id); err != nil {
-			return err
-		}
+	if len(grants) > 0 {
+		return plan, errSnapshot
 	}
-	installed, err := hasDeviceJournal(ctx, db)
-	if err != nil || !installed {
+	return plan, nil
+}
+
+func (s *Server) reconcileDeviceFleet(ctx context.Context, db *sql.DB, wid string) error {
+	plan, err := deviceRecoveryPlan(ctx, s.DB, db, wid)
+	if err != nil {
 		return err
 	}
-	// Only rows with a committed control record remain.
-	_, err = db.ExecContext(ctx, "DELETE FROM device_changes")
-	return err
+	if !plan.journal && len(plan.failures) == 0 {
+		return nil
+	}
+	var owner string
+	if err := s.DB.QueryRowContext(ctx, `SELECT min(m.user_id) FROM members m
+ JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? AND m.role='owner'
+ HAVING count(*)=1 AND EXISTS(SELECT 1 FROM identities i WHERE i.user_id=m.user_id)`, wid).Scan(&owner); err != nil {
+		return err
+	}
+	if err := checkBinding(ctx, db, wid, owner); err != nil {
+		return err
+	}
+	for _, id := range plan.failures {
+		if _, err := s.DB.ExecContext(ctx, `DELETE FROM device_credentials WHERE workspace_id=? AND device_id=? AND token_hash='disabled:'||device_id`, wid, id); err != nil {
+			return err
+		}
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range plan.remove {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM devices WHERE id=? AND EXISTS(SELECT 1 FROM device_changes WHERE device_id=devices.id)", id); err != nil {
+			return err
+		}
+	}
+	if len(plan.failures) > 0 {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM device_failures"); err != nil {
+			return err
+		}
+	}
+	if plan.journal {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM device_changes"); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

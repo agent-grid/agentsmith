@@ -26,10 +26,29 @@ including `control.db`, SQLite sidecars and `fleets/`.
 
 Use an empty private directory for first startup. On restart, the writer
 validates the control schema, ownership and fleet inventory under the
-directory lock before applying upgrades or finishing deletions. A live
-workspace can have no fleet until first use. A registered device requires
-its fleet. A missing workspace row never authorizes file removal. Only
-an explicit deletion marker permits cleanup, even for a lone journal.
+directory lock before applying upgrades or finishing deletions. Each live
+workspace needs exactly one owner with a valid stored login identity.
+An owner can have multiple linked providers. A viewer identity cannot
+stand in for the owner's login. A workspace can have no fleet until first
+use. A registered device requires its fleet. A missing workspace row
+never authorizes file removal. Only an explicit deletion marker permits
+cleanup, even for a lone journal.
+
+The writer prepares a new database in memory and publishes it by atomic
+rename. After an interrupted first write, restart with the same binary.
+It can finish a private `.db.init` file only if its bytes exactly match
+the start of the expected empty database and there is no competing main
+file or SQLite sidecar. An empty or unversioned `.db` file is ambiguous.
+Never rename a file to `.init` or create a marker by hand.
+
+Each fleet records its workspace and owner. On upgrade, an older fleet
+without this binding needs a nonempty set of device IDs matching the
+workspace's control records exactly. An empty fleet, GitHub data alone
+or a filename cannot prove ownership. Startup checks all fleets before
+writing any missing bindings. Backup validates the same evidence without
+upgrading the source. Unmatched history or credentials stop recovery
+unless a device journal proves the interrupted change. This includes
+disabled restore records, which still protect device history.
 
 If startup refuses storage, stop automatic restarts, fence writers and
 preserve the entire volume including journals. Compare it offline with
@@ -256,7 +275,8 @@ output filename on storage that supports hard links. Allow room for a temporary 
 snapshot in the data directory and the entire decrypted archive in
 private temporary storage on the verification host. Allow additional
 temporary space for one database and its journals when replaying WAL
-on a copy. Startup can also need this space for the control database.
+on a copy. Startup can also need this space for the control database
+and the largest fleet with outstanding journals at the same time.
 Encrypt scratch storage too. Never replicate it to archive storage.
 
 ```sh
@@ -315,11 +335,14 @@ agentsmith cloud restore --in /backup/cloud/snapshot.ascb \
    individual databases or remove a restore marker to force startup.
    Securely dispose of abandoned plaintext scratch storage.
 4. Review recovered state in isolation. Only identities and memberships
-   present both at backup time and in current state survive. A workspace
-   must still be live and retain an owner. Recovery discards sessions,
+   present both at backup time and in current state survive. For each
+   workspace live in both copies, the same owner must retain at least
+   one identical provider and subject. A changed owner or a complete
+   change of login identities stops recovery. Recovery discards sessions,
    challenges, recovery codes, invitations, device tokens, runner mappings,
-   GitHub grants, repository caches and old audit data. Only devices still
-   authorized in the same workspace retain history, limited to seven days.
+   GitHub grants, pending GitHub changes, repository caches and old audit
+   data. Only devices still authorized in the same workspace retain history,
+   limited to seven days.
    These devices are offline and owners can remove them. Changes after the
    backup are lost.
 5. For a drill, keep the copy offline and discard it securely after the
@@ -345,7 +368,11 @@ tests in `internal/cloud` cover the corresponding failure modes.
 | Case | Required result |
 | --- | --- |
 | Committed rows still in WAL, deleted workspace, missing fleet with registered device (`TestOpsSnapshot`) | Keep committed live rows, exclude deleted fleets and reject incomplete snapshots |
-| Missing, incomplete or mismatched control (`TestControlPreflight`, `TestSweepRequiresEvidence`, `TestControlWALRestart`) | Refuse before migration or deletion and retry explicit tombstones safely |
+| Missing, incomplete or mismatched control (`TestControlPreflight`, `TestSweepRequiresEvidence`, `TestControlWALRestart`, `TestFleetBindingWALRestart`) | Refuse before migration or deletion and retry explicit tombstones safely |
+| Absent or conflicting owner proof (`TestStorageOwnerProof`, `TestRestoreOwnerContinuity`) | Keep both copies unchanged and refuse recovery |
+| Swapped histories or unproven legacy files (`TestFleetBindingPreflight`, `TestLegacyFleetEvidence`, `TestVerifyRejectsMislabelledFleet`, `TestRestoreRejectsSwappedFleets`) | Check each binding before any migration, cleanup or publication |
+| Interrupted first creation (`TestInterruptedFirstOpen`, `TestInterruptedImagePrefix`, `TestInterruptedFirstOpenConflicts`) | Resume only a proven empty image and preserve conflicts on repeated restart |
+| Pending changes (`TestRestorePendingWork`, `TestDeviceUnknownRowsPreserved`) | Clear pending work in the restored copy and preserve unmatched rows of uncertain origin |
 | Abandoned plaintext or partial publication (`TestInterruptedCloudStorage`, `TestRestorePublicationCollision`) | Refuse repeatedly without modifying the interrupted copy |
 | Unclaimed files or empty authority (`TestBackupRequiresInventory`, `TestRecoveryRequiresInventory`) | Preserve the source and stage and refuse the operation |
 | Wrong key, modified or reordered chunks, truncation or trailing bytes (`TestOpsArchive`) | Verification fails |

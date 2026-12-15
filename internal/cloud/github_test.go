@@ -73,6 +73,7 @@ func (f *ghFixture) workspace() {
 	f.exec("INSERT INTO workspaces(id,name,created_at) VALUES(?,?,?)", f.wid, "example", f.now.Unix())
 	for member, role := range map[string]string{f.owner: "owner", f.viewer: "viewer"} {
 		f.exec("INSERT OR IGNORE INTO users(id,created_at) VALUES(?,?)", member, f.now.Unix())
+		f.exec("INSERT OR IGNORE INTO identities VALUES('google',?,?)", member, member)
 		f.exec("INSERT INTO members(workspace_id,user_id,role) VALUES(?,?,?)", f.wid, member, role)
 		f.exec(`INSERT OR IGNORE INTO sessions(id,user_id,token_hash,created_at,expires_at,authenticated_at) VALUES(?,?,?,?,?,?)`,
 			randomID(), member, digest(member), f.now.Unix(), f.now.Unix()+86400, f.now.Unix())

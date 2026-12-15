@@ -70,9 +70,9 @@ func TestControlPreflight(t *testing.T) {
 			case "invalidDeletion":
 				opsExec(t, s.DB, "INSERT INTO workspaces VALUES(?,'',1,0)", b)
 			case "missingFleet":
-				opsExec(t, s.DB, "INSERT INTO users VALUES('owner',1); INSERT INTO identities VALUES('github','one','owner')")
+				opsExec(t, s.DB, "INSERT INTO users VALUES(?1,1); INSERT INTO identities VALUES('google','one',?1)", a)
 				opsExec(t, s.DB, "INSERT INTO workspaces VALUES(?,'example',1,NULL)", b)
-				opsExec(t, s.DB, "INSERT INTO members VALUES(?,'owner','owner')", b)
+				opsExec(t, s.DB, "INSERT INTO members VALUES(?,?,'owner')", b, a)
 				opsExec(t, s.DB, "INSERT INTO device_credentials VALUES('sample',?,'disabled:sample')", b)
 				if os.Remove(fleetDBPath(dir, b)) != nil {
 					t.Fatal("remove fixture")
@@ -235,7 +235,7 @@ func TestBackupPreservesSource(t *testing.T) {
 	dir := t.TempDir()
 	opsSource(t, dir)
 	if err := opsDB(filepath.Join(dir, "control.db"), func(db *sql.DB) error {
-		opsExec(t, db, "UPDATE workspaces SET deleted_at=1 WHERE id=?", strings.Repeat("b", 32))
+		opsExec(t, db, "DELETE FROM workspaces WHERE id=?1; INSERT INTO workspaces VALUES(?1,'',1,1)", strings.Repeat("b", 32))
 		return nil
 	}); err != nil {
 		t.Fatal("prepare tombstone")
@@ -266,11 +266,11 @@ func TestControlWALRestart(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			s := testServer(t)
 			id := strings.Repeat("a", 32)
-			opsExec(t, s.DB, `INSERT INTO users VALUES('owner',1);
- INSERT INTO identities VALUES('github','one','owner');
- ALTER TABLE workspaces ADD COLUMN future TEXT;`)
+			opsExec(t, s.DB, `INSERT INTO users VALUES(?1,1);
+ INSERT INTO identities VALUES('google','one',?1);
+ ALTER TABLE workspaces ADD COLUMN future TEXT;`, id)
 			opsExec(t, s.DB, "INSERT INTO workspaces VALUES(?,'example',1,NULL,NULL)", id)
-			opsExec(t, s.DB, "INSERT INTO members VALUES(?,'owner','owner')", id)
+			opsExec(t, s.DB, "INSERT INTO members VALUES(?,?,'owner')", id, id)
 			opsExec(t, s.DB, "PRAGMA wal_checkpoint(TRUNCATE)")
 			opsExec(t, s.DB, "DELETE FROM workspaces")
 			if action == "tombstone" {
@@ -352,7 +352,7 @@ func TestControlOnlyRecovery(t *testing.T) {
 		t.Fatal("prepare control-only replica")
 	}
 	if err := opsDB(filepath.Join(current, "control.db"), func(db *sql.DB) error {
-		opsExec(t, db, "DELETE FROM device_credentials WHERE device_id='a2'")
+		opsExec(t, db, "DELETE FROM device_credentials WHERE device_id=?", strings.Repeat("a2", 16))
 		return nil
 	}); err != nil {
 		t.Fatal("revoke device")
@@ -365,7 +365,7 @@ func TestControlOnlyRecovery(t *testing.T) {
 		intact()
 		if err := opsDB(fleetDBPath(stage, strings.Repeat("a", 32)), func(db *sql.DB) error {
 			opsCount(t, db, "devices", 1)
-			opsCount(t, db, "devices WHERE id='a1'", 1)
+			opsCount(t, db, "devices WHERE id='"+strings.Repeat("a1", 16)+"'", 1)
 			return nil
 		}); err != nil {
 			t.Fatal("inspect recovered fleet")

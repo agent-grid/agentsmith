@@ -41,7 +41,7 @@ func reconcileBackup(stage, current string) error {
 		return errRecovery
 	}
 	for _, state := range before {
-		if state.sidecar || state.deleted && state.main {
+		if state.sidecar || state.initializing || state.deleted && state.main {
 			return errRecovery
 		}
 	}
@@ -49,6 +49,7 @@ func reconcileBackup(stage, current string) error {
 	if err := copySnapshot(filepath.Join(current, "control.db"), authority); err != nil {
 		return err
 	}
+	defer func() { _ = os.Remove(authority) }()
 	if err := opsDB(authority, checkControlSnapshot); err != nil {
 		return err
 	}
@@ -56,6 +57,21 @@ func reconcileBackup(stage, current string) error {
 	var active []string
 	err = opsDB(control, func(db *sql.DB) error {
 		if _, err := db.Exec("ATTACH DATABASE ? AS authority", authority); err != nil {
+			return err
+		}
+		// Workspace transfer is unsupported. A surviving workspace must
+		// still have the same owner and at least one exact login in common.
+		var changed bool
+		if err := db.QueryRow(`SELECT EXISTS(
+ SELECT 1 FROM main.workspaces w JOIN authority.workspaces a ON a.id=w.id
+ WHERE w.deleted_at IS NULL AND a.deleted_at IS NULL AND NOT EXISTS(
+ SELECT 1 FROM main.members m JOIN authority.members n USING(workspace_id,user_id)
+ JOIN main.identities i ON i.user_id=m.user_id
+ JOIN authority.identities j ON j.user_id=i.user_id AND j.provider=i.provider AND j.subject=i.subject
+ WHERE m.workspace_id=w.id AND m.role='owner' AND n.role='owner'))`).Scan(&changed); err != nil || changed {
+			return errRecovery
+		}
+		if err := migrateBindings(ctx, stage, before); err != nil {
 			return err
 		}
 		if err := clearExcept(db, "users", "identities", "workspaces", "members", "device_credentials"); err != nil {
@@ -117,6 +133,9 @@ func reconcileBackup(stage, current string) error {
 			return err
 		}
 	}
+	if _, err := inspectControl(ctx, stage, false); err != nil {
+		return err
+	}
 	return syncSnapshot(control)
 }
 
@@ -165,7 +184,16 @@ func recoverFleet(db *sql.DB, control, id string) error {
 	if _, err := db.Exec("ATTACH DATABASE ? AS control", control); err != nil {
 		return err
 	}
-	if err := clearExcept(db, "devices", "device_samples"); err != nil {
+	var failed bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='device_failures')").Scan(&failed); err != nil {
+		return err
+	}
+	if failed {
+		if _, err := db.Exec(`DELETE FROM control.device_credentials WHERE workspace_id=? AND device_id IN (SELECT device_id FROM main.device_failures)`, id); err != nil {
+			return err
+		}
+	}
+	if err := clearExcept(db, "devices", "device_samples", "fleet_binding"); err != nil {
 		return err
 	}
 	if _, err := db.Exec(`DELETE FROM devices WHERE NOT EXISTS (
