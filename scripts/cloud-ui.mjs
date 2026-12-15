@@ -338,6 +338,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, screensh
     await action('Withdraw approval');
     await see('Withdrawal unconfirmed');
     await see('revoke the device');
+    await check('document.querySelector("dialog p").textContent.startsWith("Check Devices")');
     await gone('Approval withdrawn.');
     await gone('type “yes”');
   };

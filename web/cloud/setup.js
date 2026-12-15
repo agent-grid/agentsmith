@@ -113,7 +113,7 @@ function approved(ctx, code, os) {
     if (!ctx.active() || !dlg.open) return;
     dlg = dialog('Withdrawal unconfirmed',
       'Stop pairing in the terminal. The code may have expired, another device may have taken the last slot, or this device may already be paired.',
-      'Check Devices and revoke the device if it paired. If the terminal still asks for confirmation, retry withdrawal.',
+      h('p', {}, 'Check Devices and revoke the device if it paired. If the terminal still asks for confirmation, retry withdrawal.'),
       controls('Retry withdrawal'));
   });
   let dlg = dialog('Confirm on the device', 'Check the workspace name and ID in the terminal.',
