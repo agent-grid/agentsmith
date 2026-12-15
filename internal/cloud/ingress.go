@@ -82,10 +82,23 @@ func (w *counterWindow) take(now time.Time, span time.Duration, category, source
 	return true
 }
 
-func (l *limiter) allow(source, path string, now time.Time) time.Duration {
+// Reserve part of the fixed request and concurrency budgets for removing
+// access. This selects capacity only. It never authorizes the operation.
+func removalRequest(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/") && (r.Method == http.MethodDelete ||
+		r.Method == http.MethodPost && (r.URL.Path == "/api/logout" || strings.HasSuffix(r.URL.Path, "/pair/deny")))
+}
+
+func (l *limiter) admit(source, path string, now time.Time, removal bool) time.Duration {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.second.take(now, time.Second, "all", source, 128, 512) {
+	if removal {
+		if !l.second.take(now, time.Second, "removal", source, 8, 32) {
+			return time.Second
+		}
+		return 0
+	}
+	if !l.second.take(now, time.Second, "general", source, 120, 480) {
 		return time.Second
 	}
 	var category string

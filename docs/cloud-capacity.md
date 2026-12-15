@@ -7,7 +7,13 @@ reporting, repository refresh, webhook and export load on an isolated
 instance. Check process restarts and out-of-memory events.
 
 The application admits at most 48 simultaneous handlers after ingress
-checks, including one export and one webhook at a time. Apply edge limits
+checks, including one export and one webhook at a time. Two slots are
+reserved for API deletions, logout and pairing withdrawal. These share a
+separate allowance of eight requests per source and 32 in total per
+second. Other traffic can use up to 120 per source and 480 in total per
+second. Both pools retain authorization and origin checks. A distributed
+burst can saturate either pool. Test removal and recovery during overload
+and monitor aggregate rejections without logging addresses. Apply edge limits
 too, including connection limits and timeouts. Rate-limited requests return
 429. Capacity pressure returns 503 with a 30-second retry hint.
 Reporters should back off and send fresh readings after recovery.

@@ -22,7 +22,11 @@ import (
 
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	uid, wid, ok := s.access(r, true)
-	if !ok || !s.fresh(r) {
+	if !ok {
+		fail(w, 403, "forbidden")
+		return
+	}
+	if !s.fresh(r) {
 		fail(w, 403, "reauth_required")
 		return
 	}
@@ -153,8 +157,13 @@ func (s *Server) background(ctx context.Context) {
 		if !s.Now().Before(next) {
 			if err := s.maintenance(ctx); err != nil {
 				logger.Warn("cloud maintenance incomplete")
+				next = s.Now().Add(time.Minute)
+			} else {
+				next = s.Now().Add(time.Hour)
 			}
-			next = s.Now().Add(time.Hour)
+		}
+		if s.plans.revocationError.Swap(false) {
+			logger.Warn("cloud session revocation incomplete")
 		}
 		if s.plans.clientError.Swap(false) {
 			logger.Warn("cloud plan client rejected by issuer")
@@ -183,8 +192,5 @@ func (s *Server) maintenance(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := s.sweep(ctx); err != nil {
-		return err
-	}
-	return errors.Join(s.purgeDevices(ctx), s.purgeTeams(ctx))
+	return errors.Join(s.sweep(ctx), s.purgeDevices(ctx), s.purgeTeams(ctx))
 }

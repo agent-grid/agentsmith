@@ -83,7 +83,8 @@ func (s *Server) Handler() http.Handler {
 	})
 	mountDashboard(m)
 	origin, _ := url.Parse(s.Config.Origin)
-	slots := make(chan struct{}, 48)
+	general := make(chan struct{}, 46)
+	removals := make(chan struct{}, 2)
 	exports := make(chan struct{}, 1)
 	webhooks := make(chan struct{}, 1)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +110,8 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 400, "invalid_ingress")
 			return
 		}
-		if retry := s.limits.allow(source, path, s.Now()); retry > 0 {
+		removal := removalRequest(r)
+		if retry := s.limits.admit(source, path, s.Now(), removal); retry > 0 {
 			h.Set("Retry-After", strconv.Itoa(int(retry/time.Second)))
 			fail(w, 429, "rate_limited")
 			return
@@ -135,6 +137,10 @@ func (s *Server) Handler() http.Handler {
 				fail(w, 415, "json_required")
 				return
 			}
+		}
+		slots := general
+		if removal {
+			slots = removals
 		}
 		select {
 		case slots <- struct{}{}:
