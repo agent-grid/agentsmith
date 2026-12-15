@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -101,8 +102,9 @@ func TestPollTokenReplacedKeepsProvisionTokenBudget(t *testing.T) {
 	if found, err := s.Store.GetState(ctx, budgetKey("asa_TESTONE"), &kept); err != nil || !found || !kept.RetryAt.Equal(retryAt) {
 		t.Fatalf("provision token's budget row: found=%v RetryAt=%v err=%v", found, kept.RetryAt, err)
 	}
-	if _, _, err := s.mintRegistrationToken(ctx, "acme/web"); err == nil {
-		t.Fatal("minting ignored the provision token's Retry-After")
+	var pause *githubPause
+	if _, _, err := s.mintRegistrationToken(ctx, "acme/web"); !errors.As(err, &pause) || !pause.at.Equal(retryAt) {
+		t.Fatalf("minting was not paused by the provision token's Retry-After: %v", err)
 	}
 	if n := mints.Load(); n != 0 {
 		t.Fatalf("%d registration requests reached GitHub during its Retry-After", n)
