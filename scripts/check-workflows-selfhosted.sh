@@ -142,7 +142,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: GitHub-hosted runners are forbidden."
+	echo "check-workflows-selfhosted: GitHub-hosted runners are forbidden." >&2
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"
