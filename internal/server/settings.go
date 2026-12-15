@@ -234,6 +234,7 @@ func (s *Server) applyWatch(ctx context.Context, c api.WatchChange) error {
 	if c.Watch {
 		addErr = s.checkAppAdditions(ctx, nil, []string{repo})
 	}
+	var added bool
 	_, err := s.Store.UpdateWatchedRepos(ctx, func(cur []string) ([]string, error) {
 		has := slices.Contains(cur, repo)
 		switch {
@@ -246,8 +247,16 @@ func (s *Server) applyWatch(ctx context.Context, c api.WatchChange) error {
 		case len(cur) >= maxWatchedRepos:
 			return nil, inputErrorf("at most %d watched repos", maxWatchedRepos)
 		}
+		added = true
 		return append(slices.Clone(cur), repo), nil
 	})
+	if err == nil {
+		if added {
+			s.notifyTelegramRepoAdded(ctx, repo)
+		} else if !c.Watch {
+			s.resetTelegramRepoBaseline(repo)
+		}
+	}
 	return err
 }
 
@@ -276,6 +285,7 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	s.notifyWatchedRepoChanges(ctx, cur.WatchedRepos, in.WatchedRepos)
 	s.onSettingsChanged(ctx)
 	st, err := s.settings(ctx)
 	if err != nil {

@@ -106,12 +106,12 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		// until the admin reconnects. No fallback to the poll token.
 		status.Connection = api.GitHubAppReconnectNeeded
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, cred.Problem.Error()
-		return delay, s.Store.PutState(ctx, "github_status", status)
+		return delay, s.saveGitHubStatus(ctx, status)
 	}
 	manual := retry != "" && retry == cred.GroupKey
 	if cred.Source == api.SourceNone || (len(repos) == 0 && !manual) {
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
-		return delay, s.Store.PutState(ctx, "github_status", status)
+		return delay, s.saveGitHubStatus(ctx, status)
 	}
 	key := cred.BudgetKey
 	var previous string
@@ -145,7 +145,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		// A manual check before the first watch can unblock discovery,
 		// but there are no jobs to sync or confirm.
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
-		return delay, s.Store.PutState(ctx, "github_status", status)
+		return delay, s.saveGitHubStatus(ctx, status)
 	}
 	if pause != nil {
 		// An earlier pause's message (its resume time may have moved) is
@@ -155,7 +155,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			status.LastError = pause.Error()
 		}
 		status.NextRetryAt, status.RateRemaining, status.PauseReason = &pause.at, budget.Remaining, pause.kind
-		return pause.wake(now, budget.RateProbedAt), s.Store.PutState(ctx, "github_status", status)
+		return pause.wake(now, budget.RateProbedAt), s.saveGitHubStatus(ctx, status)
 	}
 	status.NextRetryAt, status.LastError, status.PauseReason = nil, "", ""
 	used := budget.used(now)
@@ -191,7 +191,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			return delay, err
 		}
 	}
-	if err := s.Store.PutState(ctx, "github_status", cycle.status); err != nil {
+	if err := s.saveGitHubStatus(ctx, cycle.status); err != nil {
 		return delay, err
 	}
 	// The live runs were read and this sync is published: only now do the
@@ -326,8 +326,8 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			repo.open = append(open[start:], open[:start]...)
 		}
 	}
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, noLimit) ||
-		p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.recent }, noLimit) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, noLimit, true) ||
+		p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.recent }, noLimit, true) {
 		return
 	}
 
@@ -347,8 +347,13 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 			}
 		}
 	}
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.refresh }, noLimit) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.refresh }, noLimit, true) {
 		return
+	}
+	for _, repo := range repos {
+		if repo.listedOK {
+			p.server.finishTelegramRepoBaseline(p.ctx, repo.name)
+		}
 	}
 	if p.server.jobs.cycles%5 == 1 {
 		for _, repo := range repos {
@@ -423,6 +428,9 @@ func (p *pollCycle) listPage(repo *repoCycle, historical bool) (stop, advanced b
 			p.record(repo.name, "store workflow run page", saveErr)
 			return true, false
 		}
+		if !historical {
+			p.server.notifyTelegramRunPage(p.ctx, repo.name, runs)
+		}
 	}
 	if !historical {
 		for _, run := range runs {
@@ -491,12 +499,12 @@ func (p *pollCycle) backfill(repos []*repoCycle) {
 	for _, repo := range repos {
 		slices.SortStableFunc(repo.retries, func(a, b runPollWork) int { return a.failures.NextRetryAt.Compare(b.failures.NextRetryAt) })
 	}
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.retries }, p.requests+p.backfillCap/2) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.retries }, p.requests+p.backfillCap/2, false) {
 		return
 	}
 	// Drain stored historical jobs and page through old listings in separate
 	// slices so a large backlog cannot starve discovery (or the reverse).
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, min(end, p.requests+p.backfillCap/4)) {
+	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, min(end, p.requests+p.backfillCap/4), false) {
 		return
 	}
 	for p.requests < end {
@@ -522,14 +530,14 @@ func (p *pollCycle) backfill(repos []*repoCycle) {
 			break
 		}
 	}
-	_ = p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, end)
+	_ = p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.old }, end, false)
 }
 
 // noLimit is syncQueues' request end for work that is not capped. A computed
 // end is a cap even when it is 0 or already reached.
 const noLimit = -1
 
-func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]runPollWork, requestEnd int) bool {
+func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]runPollWork, requestEnd int, notifyCI bool) bool {
 	for more := true; more; {
 		more = false
 		for _, repo := range repos {
@@ -543,7 +551,7 @@ func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]run
 			more = true
 			work := (*pending)[0]
 			*pending = (*pending)[1:]
-			if p.syncRun(repo, work) {
+			if p.syncRun(repo, work, notifyCI) {
 				return true
 			}
 		}
@@ -603,7 +611,7 @@ func (p *pollCycle) refreshRunners(repo string) bool {
 	return p.record(repo, "save runner capability", st.PutState(p.ctx, "github_runners_status/"+repo, checked))
 }
 
-func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
+func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork, notifyCI bool) bool {
 	st := p.server.Store
 	run := work.run
 	if work.refresh {
@@ -614,6 +622,9 @@ func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
 		}
 		if err := st.UpsertPollRun(p.ctx, repo.name, run); err != nil {
 			return p.failRun(repo, work, "store workflow run", err)
+		}
+		if notifyCI {
+			p.server.notifyTelegramRun(p.ctx, repo.name, run)
 		}
 	}
 	if work.failures.Count == 0 {
@@ -633,11 +644,22 @@ func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
 	if err := st.SavePollJobs(p.ctx, repo.name, run, jobs, p.now); err != nil {
 		return p.failRun(repo, work, "store workflow jobs", err)
 	}
+	if notifyCI {
+		p.server.notifyTelegramPollJobs(p.ctx, repo.name, run, jobs)
+	}
 	delete(repo.missing, work.run.ID)
 	if work.failures.NotFound {
 		repo.recoveredMissing = true
 	}
 	return false
+}
+
+func (s *Server) saveGitHubStatus(ctx context.Context, status api.GitHubStatus) error {
+	if err := s.Store.PutState(ctx, "github_status", status); err != nil {
+		return err
+	}
+	s.updateTelegramPollerPause(ctx, status)
+	return nil
 }
 
 func (p *pollCycle) failRun(repo *repoCycle, work runPollWork, operation string, err error) bool {

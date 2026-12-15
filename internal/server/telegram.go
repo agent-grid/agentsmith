@@ -25,22 +25,29 @@ const (
 )
 
 type telegramState struct {
-	syncMu     sync.Mutex // serializes Store reads -> Notifier.UpdateConfig
-	mu         sync.Mutex
-	baseURL    string
-	httpClient *http.Client
-	notifier   *telegram.Notifier
-	closed     bool
-	lastTestAt time.Time
+	syncMu      sync.Mutex // serializes Store reads -> Notifier.UpdateConfig
+	mu          sync.Mutex
+	baseURL     string
+	httpClient  *http.Client
+	minInterval time.Duration
+	notifier    *telegram.Notifier
+	closed      bool
+	lastTestAt  time.Time
+	events      *telegramEventsState
 }
 
 func (s *Server) initTelegram() {
-	s.tg = &telegramState{}
+	s.tg = &telegramState{events: newTelegramEventsState()}
 }
 
 func (s *Server) startTelegram(ctx context.Context) {
 	if err := s.syncTelegramConfig(ctx); err != nil && ctx.Err() == nil {
 		s.Log.Warn("telegram initial config sync failed", "err", err)
+	}
+	if !s.Cfg.Demo {
+		s.goBackground(func() {
+			s.runTelegramFleetMonitor(ctx)
+		})
 	}
 	s.goBackground(func() {
 		<-ctx.Done()
@@ -70,9 +77,10 @@ func (ts *telegramState) notifierFor(log *slog.Logger) *telegram.Notifier {
 	}
 	if ts.notifier == nil {
 		ts.notifier = telegram.NewNotifier(telegram.Options{
-			BaseURL:    ts.baseURL,
-			HTTPClient: ts.httpClient,
-			Logger:     log,
+			BaseURL:     ts.baseURL,
+			HTTPClient:  ts.httpClient,
+			MinInterval: ts.minInterval,
+			Logger:      log,
 		})
 	}
 	return ts.notifier
