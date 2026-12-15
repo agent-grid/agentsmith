@@ -76,7 +76,7 @@ The cost column is the median cost per successful job, using full job time even 
 
 The Azure illustration allocates $160 per month to one VM by splitting the fleet's $640 list price evenly across its four rented VMs. It divides by 43,800 minutes at full utilization and charges a job for the whole VM during its slot. Credits cover current Azure charges. The already-owned Mac mini adds $0 in hardware spend per job. These estimates omit electricity and maintenance.
 
-The Azure VM's 8 vCPU and 32 GB are shared host capacity. With two to four active slots that would be roughly 2–4 vCPU and 8–16 GB per slot under equal contention. Each benchmark workflow used one self-hosted job at a time. Other CI could still use the same host. The Blacksmith 2-vCPU probe never acquired a runner. The 4-vCPU workflow was not run.
+The Azure VM's 8 vCPU and 32 GB are shared host capacity. With two to four active slots that would be roughly 2–4 vCPU and 8–16 GB per slot under equal contention. Each benchmark workflow used one self-hosted job at a time. Other CI could still use the same host. A probe on a per-minute hosted runner service at 2 vCPU never acquired a runner. The 4-vCPU run was not made.
 
 Reproduce the 18 rows from the [88 sanitized samples](https://github.com/agent-grid/agentsmith/blob/main/docs/benchmark-samples.json) with `python3 -I scripts/bench-summary.py --samples docs/benchmark-samples.json`. This cohort selects the three pre-seeded Azure warm release jobs.
 
