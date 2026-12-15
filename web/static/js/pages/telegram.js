@@ -261,7 +261,7 @@ export function telegramCard(ctx, stOrStore) {
     h('ol', { class: 'tg-setup-steps small muted' },
       h('li', null, 'Message ', h('code', null, '@BotFather'), ' in Telegram, run ', h('code', null, '/newbot'), ', copy the bot token, and click ', h('strong', null, 'Save token'), '.'),
       h('li', null, 'Open your new bot in Telegram and send ', h('code', null, '/start'), ' (or add it to a group/channel).'),
-      h('li', null, 'Get your Chat ID from ', h('code', null, '@userinfobot'), ' or by checking ', h('code', null, 'getUpdates'), ' after messaging the bot (group/channel IDs are negative, e.g. ', h('code', null, '-1001234567890'), ').'),
+      h('li', null, 'Get your Chat ID (do not use the bot\'s own ID): for a 1-on-1 DM, send ', h('code', null, '/start'), ' to ', h('code', null, '@userinfobot'), ' and copy ', h('code', null, 'Id:'), '; for a group or channel, forward a message from it to ', h('code', null, '@userinfobot'), ' (or ', h('code', null, '@RawDataBot'), ') or open ', h('code', null, 'https://api.telegram.org/bot<TOKEN>/getUpdates'), ' after messaging the chat and copy ', h('code', null, '"chat":{"id":...}'), ' (group/channel IDs start with ', h('code', null, '-100'), ').'),
       h('li', null, 'Enter the Chat ID, enable notifications and/or bot commands, click ', h('strong', null, 'Save settings'), ', then ', h('strong', null, 'Send test message'), '.'),
     ),
   );
