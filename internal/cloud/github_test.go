@@ -767,22 +767,10 @@ func TestCloudGitHubRevocationWhileStale(t *testing.T) {
 
 func TestCloudGitHubFleetOnlyExport(t *testing.T) {
 	f := newGHFixture(t)
-	ctx := t.Context()
 	f.connect(f.owner, ghCallback, "connected")
 	f.selectRepo()
 	f.poll()
-	if err := f.s.fleet(ctx, f.wid, func(db *sql.DB) error {
-		id := randomID()
-		now := f.now.Unix()
-		if _, err := db.Exec(`INSERT INTO devices(id,alias,mode,os,arch,last_seen,discovery,runners)
- VALUES(?,'build-1','ci','linux','amd64',?,'known','[{"repo":"acme/web","id":123}]')`, id, now); err != nil {
-			return err
-		}
-		_, err := db.Exec("INSERT INTO device_samples(device_id,minute,at,cpu_pct) VALUES(?,?,?,21)", id, now/60, now)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	exportDevice(t, f, "build-1")
 	f.export(f.viewer, 403)
 	for _, tc := range []struct {
 		status int

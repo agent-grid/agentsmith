@@ -2,7 +2,6 @@ package cloud
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"io"
@@ -16,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/redact"
 )
@@ -27,42 +25,24 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "forbidden")
 		return
 	}
-	if !s.fresh(r) {
+	now := s.Now().Unix()
+	session, err := s.authLookup(s.DB, r, now)
+	if err != nil || session.userID != uid || !session.fresh(now) {
 		fail(w, 403, "reauth_required")
 		return
 	}
-	ctx := r.Context()
-	snapshot := api.CloudExport{Version: 1, ExportedAt: s.Now().Unix()}
-	if err := s.DB.QueryRowContext(ctx, "SELECT name FROM workspaces WHERE id=? AND deleted_at IS NULL", wid).Scan(&snapshot.Workspace); err != nil {
-		fail(w, 404, "workspace_unavailable")
-		return
-	}
-	if err := s.fleet(ctx, wid, func(db *sql.DB) error {
-		var err error
-		snapshot.Fleet, err = deviceSnapshot(ctx, db, snapshot.ExportedAt)
-		return err
-	}); err != nil {
-		fail(w, 503, "export_unavailable")
-		return
-	}
-	var err error
-	snapshot.GitHub, err = s.githubExport(ctx, uid, wid)
-	if err != nil {
-		// A failed GitHub proof must never expose cached repository data
-		// or prevent an owner from taking their independent fleet history.
-		var provider ghError
-		if !errors.As(err, &provider) {
-			fail(w, 503, "export_unavailable")
-			return
-		}
-		snapshot.GitHub = ghUnproven(provider)
-	}
-	if u, id, ok := s.access(r, true); !ok || u != uid || id != wid || !s.fresh(r) {
+	body, err := s.prepareExport(r, session, wid)
+	if errors.Is(err, errWorkspace) || errors.Is(err, errExportDenied) {
 		fail(w, 403, "access_denied")
 		return
 	}
+	if err != nil {
+		fail(w, 503, "export_unavailable")
+		return
+	}
 	w.Header().Set("Content-Disposition", `attachment; filename="agentsmith-history.json"`)
-	send(w, 200, snapshot)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(body)
 }
 
 const serveUsage = "agentsmith cloud serve --config FILE"
