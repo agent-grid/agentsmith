@@ -87,6 +87,20 @@ jobs:
   test:
     if: \${{ always() || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}" ci.yml
 
+paths_guard="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}"
+for job in race-server-first race-server-rest race-server-third; do
+	fixture="on: pull_request
+jobs:
+  $job:
+    if: $paths_guard"
+	expect ok "docs-guard-$job" "$fixture" ci.yml
+	expect fail "docs-guard-other-workflow-$job" "$fixture" w.yml
+done
+expect fail docs-guard-on-policy "on: pull_request
+jobs:
+  policy:
+    if: $paths_guard" ci.yml
+
 # A skipped required job can look green. Verify the real job runs after every
 # outcome, reads each dependency, and rejects even one missing result.
 ci="$here/../.github/workflows/ci.yml"
@@ -94,8 +108,10 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 	.jobs.test as $job | $job.steps[0].env as $env
 	| [
 		($job.if == strenv(ALWAYS_GUARD)),
-		(($job.needs | join(" ")) == "race-server-first race-server-rest race-server-third policy"),
+		(($job.needs | join(" ")) == "changes race-server-first race-server-rest race-server-third policy"),
 		(($job.steps | length) == 1),
+		($env.CLASSIFICATION == "${{ needs.changes.result }}"),
+		($env.DOCS_ONLY == "${{ needs.changes.outputs.docs_only }}"),
 		($job.steps[0].if == "always()"),
 		($env.FIRST == "${{ needs.race-server-first.result }}"),
 		($env.REST == "${{ needs.race-server-rest.result }}"),
@@ -120,7 +136,7 @@ done
 # Folded jobs retain the formerly separate checks and use only three heavy
 # slots. A race step can run even after an earlier check in that job failed.
 if ! "$YQ" -e '
-	((.jobs | keys | sort | join(" ")) == "policy race-server-first race-server-rest race-server-third test")
+	((.jobs | keys | sort | join(" ")) == "changes policy race-server-first race-server-rest race-server-third test")
 	and (.jobs."race-server-first".steps | any_c(.name == "build all targets"))
 	and (.jobs."race-server-first".steps | any_c(.name == "windows build and vet"))
 	and (.jobs."race-server-rest".steps | any_c(.name == "goreleaser snapshot"))
@@ -142,16 +158,91 @@ for mapping in race-server-first:first race-server-rest:rest; do
 	fi
 done
 run=$("$YQ" -r '.jobs.test.steps[0].run' "$ci")
-for lane in FIRST REST THIRD POLICY; do
-	for result in success failure skipped cancelled ''; do
-		if env FIRST=success REST=success THIRD=success POLICY=success "$lane=$result" sh -ec "$run"; then got=success; else got=failure; fi
-		if [ "$result" = success ]; then want=success; else want=failure; fi
-		if [ "$got" != "$want" ]; then
-			echo "FAIL required test with $lane=$result: want $want, got $got"
-			fail=1
-		fi
+for mode in full docs; do
+	case "$mode" in
+		full) docs_only=false; expected=success ;;
+		docs) docs_only=true; expected=skipped ;;
+	esac
+	for lane in CLASSIFICATION FIRST REST THIRD POLICY; do
+		for result in success failure skipped cancelled ''; do
+			want=failure
+			case "$lane" in
+				CLASSIFICATION|POLICY) [ "$result" != success ] || want=success ;;
+				*) [ "$result" != "$expected" ] || want=success ;;
+			esac
+			if env GITHUB_EVENT_NAME=pull_request DOCS_ONLY="$docs_only" \
+				CLASSIFICATION=success FIRST="$expected" REST="$expected" \
+				THIRD="$expected" POLICY=success "$lane=$result" sh -ec "$run"; then
+				got=success
+			else
+				got=failure
+			fi
+			if [ "$got" != "$want" ]; then
+				echo "FAIL required test in $mode mode with $lane=$result: want $want, got $got"
+				fail=1
+			fi
+		done
 	done
 done
+for mode in 'push:true' 'workflow_dispatch:true' 'pull_request:' 'pull_request:unknown'; do
+	if env GITHUB_EVENT_NAME="${mode%:*}" DOCS_ONLY="${mode#*:}" CLASSIFICATION=success \
+		FIRST=skipped REST=skipped THIRD=skipped POLICY=success sh -ec "$run"; then
+		echo "FAIL required test accepted skipped lanes for $mode"
+		fail=1
+	fi
+done
+
+# Exercise the real classifier against tiny Git commits without scheduling CI.
+paths_run=$("$YQ" -r '.jobs.changes.steps[] | select(.id == "paths") | .run' "$ci")
+(
+	cd "$tmp"
+	git -c init.defaultBranch=main init -q fixture-repo || exit 1
+	cd fixture-repo || exit 1
+	git config core.hooksPath /dev/null
+	git config user.name "Fixture"
+	git config user.email "fixture@example.com"
+	printf '%s\n' 'package fixture' >code.go
+	git add code.go
+	git commit -qm base || exit 1
+	base=$(git rev-parse HEAD) || exit 1
+	check_paths() {
+		want=$1 event=$2 expected_base=$3
+		shift 3
+		git reset -q --hard "$base"
+		git clean -qfd
+		for changed do
+			mkdir -p "$(dirname "$changed")"
+			printf x >"$changed"
+		done
+		git add .
+		git commit -qm fixture --allow-empty || exit 1
+		actual=$(GITHUB_EVENT_NAME="$event" BASE_SHA="$expected_base" GITHUB_OUTPUT=/dev/stdout bash -e -c "$paths_run")
+		if [ "$actual" != "docs_only=$want" ]; then
+			echo "FAIL docs classifier for $event ($*): expected $want, got $actual"
+			exit 1
+		fi
+	}
+	check_paths true pull_request "$base" README.md docs/guide.md site/sidebar.ts brand/launch.svg
+	check_paths false pull_request "$base" README.md internal/notes.md
+	check_paths false pull_request "$base" site/tools.go
+	check_paths false pull_request "$base" docs/go.mod
+	check_paths false pull_request "$base" site/.github/workflows/ci.yml
+	check_paths false pull_request "$base" scripts/README.md
+	check_paths false pull_request "$base" web/static/readme.md
+	check_paths false pull_request "$base" .github/ISSUE_TEMPLATE.md
+	check_paths false pull_request "$base"
+	check_paths false pull_request 0000000000000000000000000000000000000000 README.md
+	check_paths false push "$base" docs/guide.md
+	check_paths false workflow_dispatch "$base" docs/guide.md
+	git reset -q --hard "$base"
+	git mv code.go docs-code.md
+	git commit -qm rename || exit 1
+	actual=$(GITHUB_EVENT_NAME=pull_request BASE_SHA="$base" GITHUB_OUTPUT=/dev/stdout bash -e -c "$paths_run")
+	if [ "$actual" != "docs_only=false" ]; then
+		echo "FAIL docs classifier accepted Go-to-docs rename"
+		exit 1
+	fi
+) || fail=1
 
 expect fail pr-unguarded 'on: pull_request
 jobs:

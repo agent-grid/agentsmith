@@ -209,7 +209,7 @@ expect_selector() { # expect_selector ok|fail NAME SELECTOR [FILE]
     runs-on: $3" "${4:-w.yml}"
 }
 
-expect_pool() { # expect_pool fail|fail NAME LABELS [FILE]
+expect_pool() { # expect_pool EXPECTATION NAME LABELS [FILE]
 	expect_selector "$1" "$2" "{group: self-hosted-ci, labels: $3}" "${4:-w.yml}"
 }
 
@@ -219,6 +219,7 @@ expect ok ci-jobs "jobs:
   race-server-first: {runs-on: $heavy_selector}
   race-server-rest: {runs-on: $heavy_selector}
   race-server-third: {runs-on: $heavy_selector}
+  changes: {runs-on: $light_selector}
   test: {runs-on: $light_selector}
   policy: {runs-on: $light_selector}" ci.yml
 for job in race-server-first race-server-rest race-server-third; do
@@ -235,9 +236,9 @@ expect fail general-missing-group 'jobs:
   race-server-first:
     runs-on: [agentsmith-linux, linux]' ci.yml
 
-# The fleet assigns agentsmith-light only to Linux. Only these two jobs may
+# The fleet assigns agentsmith-light only to Linux. Only these three jobs may
 # select it, and extra labels, including macOS and POSIX, are rejected.
-for job in test policy; do
+for job in changes test policy; do
 	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "reserved-$job" "jobs: {$job: {runs-on: $heavy_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
@@ -271,7 +272,7 @@ expect fail snapshot-macos 'jobs:
     runs-on: {group: agentsmith-ci, labels: [agentsmith-linux, macOS]}' ci.yml
 
 # The ordinary jobs cannot fall back to the shared or legacy pools.
-for job in race-server-first race-server-rest race-server-third test policy; do
+for job in race-server-first race-server-rest race-server-third changes test policy; do
 	expect fail "old-general-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, linux]}}}" ci.yml
 	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, posix, linux]}}}" ci.yml
 	expect fail "legacy-$job" "jobs: {$job: {runs-on: [self-hosted, agentsmith-ci]}}" ci.yml

@@ -69,7 +69,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"))
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")) as $heavy
-		| ($file == "ci.yml" and (.key == "test" or .key == "policy")) as $light
+		| ($file == "ci.yml" and (.key == "changes" or .key == "test" or .key == "policy")) as $light
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1
