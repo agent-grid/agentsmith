@@ -183,12 +183,16 @@ func (s *Server) Handler() http.Handler {
 		// Another tab can replace the browser's session after this tab
 		// renders a confirmation. The header can only veto a request.
 		if accounts, present := r.Header["X-Cloud-Account"]; present && strings.HasPrefix(path, "/api/") {
-			uid, ok := s.user(r)
-			if !ok {
+			account, err := authLookup(s.DB, r, s.Now().Unix())
+			if err != nil && err != sql.ErrNoRows {
+				fail(w, 503, "unavailable")
+				return
+			}
+			if err != nil {
 				fail(w, 401, "unauthorized")
 				return
 			}
-			if len(accounts) != 1 || accounts[0] == "" || accounts[0] != uid {
+			if len(accounts) != 1 || accounts[0] == "" || accounts[0] != account.userID {
 				fail(w, 403, "account_changed")
 				return
 			}

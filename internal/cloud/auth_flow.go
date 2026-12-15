@@ -119,7 +119,8 @@ func (s *authRouter) authStart(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if p.name == "agentgrid" {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if !s.discover(ctx) {
 			fail(w, 503, "auth_unavailable")

@@ -332,7 +332,9 @@ func (s *Server) ghTokenFor(ctx context.Context, g ghGrant) (string, error) {
 	data, err := a.Open(nil, nil, blob, g.aad())
 	var t ghToken
 	if err != nil || json.Unmarshal(data, &t) != nil || t.Access == "" {
-		return "", ghDenied
+		// Key rotation or unreadable local state cannot establish a remote
+		// revocation. Hide results until a valid grant is available again.
+		return "", ghReauth
 	}
 	if t.Expires > now+60 {
 		return t.Access, nil

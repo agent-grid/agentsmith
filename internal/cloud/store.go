@@ -130,7 +130,10 @@ func (s *Server) fleet(ctx context.Context, id string, fn func(*sql.DB) error) e
 	defer shard.Unlock()
 	var exists int
 	if err := s.DB.QueryRowContext(ctx, "SELECT 1 FROM workspaces WHERE id=? AND deleted_at IS NULL", id).Scan(&exists); err != nil {
-		return errWorkspace
+		if errors.Is(err, sql.ErrNoRows) {
+			return errWorkspace
+		}
+		return err
 	}
 	db, err := s.openFleet(ctx, id)
 	if err != nil {
