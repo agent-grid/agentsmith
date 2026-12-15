@@ -16,6 +16,7 @@ export const PAGES = [
   { slug: 'how-it-works', label: 'How it works', description: 'How AgentSmith works, in diagrams: the dashboard, the agent on each machine, heartbeats, storage and the security model.' },
   { slug: 'agents', label: 'Agent runbook' },
   { slug: 'connect-an-agent', label: 'MCP' },
+  { slug: 'cloud-credits', label: 'Cloud credits' },
   { slug: 'benchmarks', label: 'Benchmarks', description: 'What we have measured so far comparing CI run times on self-hosted runners with GitHub-hosted runners, with the method and caveats.' },
 ]
 const SLUGS = new Set(PAGES.map((p) => p.slug))
