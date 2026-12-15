@@ -1,17 +1,17 @@
 name: CI
 
-# Ordinary CI runs on our self-hosted runners in the agentsmith-ci-dedicated group.
+# Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
 #
 # - race-server-first: Go checks, cross-builds, non-server race tests and the
 #   first duration-weighted server race lane.
 # - race-server-rest: the release snapshot when applicable and another
-#   duration-weighted server race lane. The runner also requires posix.
+#   duration-weighted server race lane.
 # - race-server-third: the remaining duration-weighted server race lane.
 # - policy: workflow policy, gitleaks and docs tests.
 # - test: the required check for all three heavy jobs and policy.
 #
-# All heavy jobs require agentsmith-linux and linux. Only policy and the
+# All heavy jobs require the Linux-only agentsmith-linux label. Only policy and the
 # required gate use agentsmith-light, a fleet-managed Linux-only label.
 
 on:
@@ -34,8 +34,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: agentsmith-ci-dedicated
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     defaults:
       run:
@@ -103,8 +103,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: agentsmith-ci-dedicated
-      labels: [agentsmith-linux, posix, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     steps:
       - id: checkout
@@ -169,8 +169,8 @@ jobs:
   race-server-third:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: agentsmith-ci-dedicated
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     steps:
       - *checkout
@@ -192,7 +192,7 @@ jobs:
     needs: [race-server-first, race-server-rest, race-server-third, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
-      group: agentsmith-ci-dedicated
+      group: agentsmith-ci
       labels: [agentsmith-light]
     timeout-minutes: 2
     steps:
@@ -213,7 +213,7 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: agentsmith-ci-dedicated
+      group: agentsmith-ci
       labels: [agentsmith-light]
     timeout-minutes: 10
     steps:
