@@ -23,25 +23,19 @@ func opsSource(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	db := opsFixture(t, filepath.Join(dir, "control.db"))
-	opsExec(t, db, `CREATE TABLE users(id TEXT PRIMARY KEY);
- CREATE TABLE identities(provider TEXT,subject TEXT,user_id TEXT REFERENCES users(id) ON DELETE CASCADE);
- CREATE TABLE workspaces(id TEXT PRIMARY KEY,deleted_at INTEGER);
- CREATE TABLE members(workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,user_id TEXT REFERENCES users(id) ON DELETE CASCADE,role TEXT);
- CREATE TABLE sessions(id TEXT);
- CREATE TABLE recovery_codes(id TEXT);
- CREATE TABLE future_credentials(id TEXT);
- CREATE TABLE device_credentials(workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
- device_id TEXT PRIMARY KEY,token_hash TEXT UNIQUE NOT NULL);
- INSERT INTO users VALUES('owner'),('viewer'),('former');
+	opsExec(t, db, controlSchema)
+	opsExec(t, db, `CREATE TABLE future_credentials(id TEXT);
+ ALTER TABLE users ADD COLUMN future_field TEXT;
+ INSERT INTO users(id,created_at) VALUES('owner',1),('viewer',1),('former',1);
  INSERT INTO identities VALUES('google','one','owner'),('github','two','owner'),('google','three','viewer'),('github','four','former');
- INSERT INTO sessions VALUES ('stale');
- INSERT INTO recovery_codes VALUES ('old');
+ INSERT INTO sessions VALUES ('stale','owner','disabled',1,2,1);
+ INSERT INTO recovery_codes VALUES ('old','owner');
  INSERT INTO future_credentials VALUES ('old');`)
 	for _, ch := range []string{"a", "b"} {
 		id := strings.Repeat(ch, 32)
-		opsExec(t, db, "INSERT INTO workspaces VALUES(?,NULL)", id)
+		opsExec(t, db, "INSERT INTO workspaces VALUES(?,'example',1,NULL)", id)
 		opsExec(t, db, "INSERT INTO members VALUES(?,'owner','owner'),(?,'viewer','viewer')", id, id)
-		opsExec(t, db, "INSERT INTO device_credentials VALUES(?,?,?),(?,?,?)", id, ch+"1", ch+"first", id, ch+"2", ch+"second")
+		opsExec(t, db, "INSERT INTO device_credentials(workspace_id,device_id,token_hash) VALUES(?,?,?),(?,?,?)", id, ch+"1", ch+"first", id, ch+"2", ch+"second")
 		fleet := opsFixture(t, fleetDBPath(dir, id))
 		opsExec(t, fleet, `CREATE TABLE devices(id TEXT PRIMARY KEY,last_seen INTEGER,cpu_pct REAL,mem_pct REAL,disk_pct REAL,discovery TEXT,runners TEXT);
  CREATE TABLE device_samples(device_id TEXT REFERENCES devices(id) ON DELETE CASCADE,at INTEGER);

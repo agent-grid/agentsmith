@@ -24,6 +24,19 @@ layer fails startup. Keep the mount free of untrusted writers and nested
 mounts. The service owns `/data/private` (UID:GID 65532:65532, `0700`),
 including `control.db`, SQLite sidecars and `fleets/`.
 
+Use an empty private directory for first startup. On restart, the writer
+validates the control schema, ownership and fleet inventory under the
+directory lock before applying upgrades or finishing deletions. A live
+workspace can have no fleet until first use. A registered device requires
+its fleet. A missing workspace row never authorizes file removal. Only
+an explicit deletion marker permits cleanup, even for a lone journal.
+
+If startup refuses storage, stop automatic restarts, fence writers and
+preserve the entire volume including journals. Compare it offline with
+the latest independently protected authority. Do not create a replacement
+control store, delete unrecognized files or add rows to make a check pass.
+Retry with a consistent copy or follow the recovery procedure below.
+
 1. For a **root-owned** volume, provide a traversable mount such as
    `0755` with no group or other write access. Before adding any sealed
    variables, attach it to the isolated `prepare` image with no network,
@@ -241,8 +254,10 @@ fenced copy of the whole volume, including committed WAL state, mounted
 at `/data`. For file mode substitute its data directory. Use a fresh
 output filename on storage that supports hard links. Allow room for a temporary SQLite
 snapshot in the data directory and the entire decrypted archive in
-private temporary storage on the verification host. Encrypt that storage
-too. Never include scratch files in replication to archive storage.
+private temporary storage on the verification host. Allow additional
+temporary space for one database and its journals when replaying WAL
+on a copy. Startup can also need this space for the control database.
+Encrypt scratch storage too. Never replicate it to archive storage.
 
 ```sh
 agentsmith cloud backup --data-dir /data/private \
@@ -253,7 +268,8 @@ agentsmith cloud backup --verify /backup/cloud/snapshot.ascb \
 
 A zero exit status indicates success. Backup holds the same exclusive
 directory lock as serving, uses SQLite `VACUUM INTO` to include committed
-WAL changes and skips orphaned and deleted fleets. It includes no external
+WAL changes and skips tombstoned fleets. Unrecognized fleets, orphan
+journals and incomplete control state stop backup. It includes no external
 config or provider key files. It encrypts the control database and live
 fleet snapshots with AES-256-GCM using a fresh salt and HKDF-SHA256 per
 archive. Authentication binds every chunk to its file and position.
@@ -261,16 +277,28 @@ Before publishing, backup reads the archive back and checks the format,
 authentication tags, database versions, SQLite integrity and foreign keys.
 Verify again after copying offsite. Test a restore periodically.
 
+Treat interrupted snapshot, verification and restore directories as
+plaintext. The service and offline operations refuse a data directory
+containing a `.cloud-snapshot-`, `.cloud-verify-` or `.cloud-restore-`
+entry and refuse those staging locations as storage. They leave existing
+files in place. Keep the affected copy offline, use fresh private scratch
+and repeat the operation on a new fenced copy. After verifying recovery,
+securely dispose of abandoned working copies and temporary volumes.
+
 ## Restore into fresh storage
 
 1. Stop writers and keep the recovery host offline.
    Use a private working copy of the stopped authoritative data directory
    as `--current-dir`, or provide its current, independently preserved
-   control store there, including committed WAL state.
+   control store there, including committed WAL state. For a control-only
+   replica omit the fleets directory entirely. A present directory must
+   match the control inventory. Empty authority cannot reconcile a
+   populated backup.
    The operator is responsible for establishing freshness and provenance.
    Use the version that wrote the backup. Keep the original storage intact.
 2. Mount a new encrypted destination volume at `/recovered`. Prepare an
    empty `/recovered/private` owned by 65532:65532 with mode `0700`.
+   The destination must support hard links and directory sync.
    Keep the source, current authority and destination separate. Allow
    space for decoded snapshots, a private copy of current control state
    and SQLite journals.
@@ -317,6 +345,9 @@ tests in `internal/cloud` cover the corresponding failure modes.
 | Case | Required result |
 | --- | --- |
 | Committed rows still in WAL, deleted workspace, missing fleet with registered device (`TestOpsSnapshot`) | Keep committed live rows, exclude deleted fleets and reject incomplete snapshots |
+| Missing, incomplete or mismatched control (`TestControlPreflight`, `TestSweepRequiresEvidence`, `TestControlWALRestart`) | Refuse before migration or deletion and retry explicit tombstones safely |
+| Abandoned plaintext or partial publication (`TestInterruptedCloudStorage`, `TestRestorePublicationCollision`) | Refuse repeatedly without modifying the interrupted copy |
+| Unclaimed files or empty authority (`TestBackupRequiresInventory`, `TestRecoveryRequiresInventory`) | Preserve the source and stage and refuse the operation |
 | Wrong key, modified or reordered chunks, truncation or trailing bytes (`TestOpsArchive`) | Verification fails |
 | Active writer, nonempty target, unsafe key file or interrupted restore marker (`TestOpsOffline`) | Refuse the operation or startup without overwriting existing data |
 | Revoked identity, membership or device and a deleted workspace after backup (`TestOpsReconcile`) | No revoked access returns, no session or device token works and the current authority stays intact |

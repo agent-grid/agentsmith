@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -16,6 +17,34 @@ import (
 // sessions, recovery codes, invites, pairings, tokens or installation
 // grants survive, even if they still appear in the current control DB.
 func reconcileBackup(stage, current string) error {
+	target, err := os.Lstat(stage)
+	if err != nil || !target.IsDir() {
+		return errRecovery
+	}
+	source, err := os.Lstat(current)
+	if err != nil || !source.IsDir() || os.SameFile(target, source) {
+		return errRecovery
+	}
+	ctx := context.Background()
+	now, err := inspectStorage(ctx, current, true)
+	if err != nil {
+		return err
+	}
+	// Only a freshly unpacked stage can be reconciled. Never infer that
+	// arbitrary files missing from the surviving set are ours to delete.
+	entries, err := os.ReadDir(stage)
+	if err != nil || len(entries) != 2 {
+		return errRecovery
+	}
+	before, err := inspectControl(ctx, stage, false)
+	if err != nil || len(now) == 0 && len(before) > 0 {
+		return errRecovery
+	}
+	for _, state := range before {
+		if state.sidecar || state.deleted && state.main {
+			return errRecovery
+		}
+	}
 	authority := filepath.Join(stage, "authority.db")
 	if err := copySnapshot(filepath.Join(current, "control.db"), authority); err != nil {
 		return err
@@ -25,7 +54,7 @@ func reconcileBackup(stage, current string) error {
 	}
 	control := filepath.Join(stage, "control.db")
 	var active []string
-	err := opsDB(control, func(db *sql.DB) error {
+	err = opsDB(control, func(db *sql.DB) error {
 		if _, err := db.Exec("ATTACH DATABASE ? AS authority", authority); err != nil {
 			return err
 		}
@@ -66,24 +95,21 @@ func reconcileBackup(stage, current string) error {
 	}
 	keep := make(map[string]bool, len(active))
 	for _, id := range active {
-		keep[id+".db"] = true
+		keep[id] = true
 	}
-	fleets := filepath.Join(stage, "fleets")
-	entries, err := os.ReadDir(fleets)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		path := filepath.Join(fleets, name)
-		if !keep[name] {
+	for id, state := range before {
+		if !state.main {
+			continue
+		}
+		path := fleetDBPath(stage, id)
+		if !keep[id] {
 			if err := os.Remove(path); err != nil {
 				return err
 			}
 			continue
 		}
 		if err := opsDB(path, func(db *sql.DB) error {
-			return recoverFleet(db, control, strings.TrimSuffix(name, ".db"))
+			return recoverFleet(db, control, id)
 		}); err != nil {
 			return err
 		}

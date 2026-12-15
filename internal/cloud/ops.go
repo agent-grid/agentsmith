@@ -25,7 +25,7 @@ const (
 var (
 	errOpsUsage    = cliutil.Usagef("usage: %s | %s", backupUsage, restoreUsage)
 	errOpsFile     = errors.New("use private regular files in private directories and a 32-byte hex backup key")
-	errDataLock    = errors.New("cloud data directory is busy, unsafe or has an interrupted restore")
+	errDataLock    = errors.New("cloud data directory is busy, unsafe or has interrupted maintenance")
 	errDestination = errors.New("restore needs a fresh empty private directory")
 	errSnapshot    = errors.New("cannot snapshot or validate the offline cloud databases")
 	errRecovery    = errors.New("cannot reconcile the backup with current cloud authorization state")
@@ -33,9 +33,30 @@ var (
 )
 
 const (
-	restorePrefix = ".cloud-restore-"
-	verifyPrefix  = ".cloud-verify-"
+	restorePrefix  = ".cloud-restore-"
+	verifyPrefix   = ".cloud-verify-"
+	snapshotPrefix = ".cloud-snapshot-"
 )
+
+func maintenanceName(name string) bool {
+	return strings.HasPrefix(name, restorePrefix) || strings.HasPrefix(name, verifyPrefix) || strings.HasPrefix(name, snapshotPrefix)
+}
+
+// An interrupted operation may leave plaintext or a partially published set.
+// A prefix is enough to refuse admission, never permission to remove a tree.
+func interrupted(dir string, entries []os.DirEntry) bool {
+	for _, part := range strings.Split(filepath.ToSlash(dir), "/") {
+		if maintenanceName(part) {
+			return true
+		}
+	}
+	for _, entry := range entries {
+		if maintenanceName(entry.Name()) {
+			return true
+		}
+	}
+	return false
+}
 
 // Use the directory itself: no lock file to remove or replace, including on
 // an empty restore target or when two containers mount it at different paths.
@@ -43,7 +64,7 @@ func lockData(dir string) (func(), error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) == dir || runtime.GOOS == "windows" {
 		return nil, errDataLock
 	}
-	if strings.HasPrefix(filepath.Base(dir), restorePrefix) || strings.HasPrefix(filepath.Base(dir), verifyPrefix) {
+	if interrupted(dir, nil) {
 		return nil, errDataLock
 	}
 	if !trustedParent(dir) {
@@ -62,17 +83,10 @@ func lockData(dir string) (func(), error) {
 		unlock()
 		return nil, errDataLock
 	}
-	// Never start a new control DB over a partially published restore.
 	entries, err := f.ReadDir(-1)
-	if err != nil {
+	if err != nil || interrupted(dir, entries) {
 		unlock()
 		return nil, errDataLock
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), restorePrefix) {
-			unlock()
-			return nil, errDataLock
-		}
 	}
 	return unlock, nil
 }
@@ -262,9 +276,13 @@ func verifyBackup(in string, key []byte) error {
 	return nil
 }
 
-func restoreBackup(in, dir, current string, key []byte, budget int64) error {
+func restoreBackup(in, dir, current string, key []byte, budget int64) (result error) {
 	if !opsPrivateDir(current) {
 		return errRecovery
+	}
+	// lockData creates its target. Never do that inside current authority.
+	if dir == current || strings.HasPrefix(dir, current+string(filepath.Separator)) {
+		return errDestination
 	}
 	release, err := lockData(current)
 	if err != nil {
@@ -294,8 +312,8 @@ func restoreBackup(in, dir, current string, key []byte, budget int64) error {
 	}
 	cleanup := true
 	defer func() {
-		if cleanup {
-			_ = os.RemoveAll(stage)
+		if cleanup && os.RemoveAll(stage) != nil {
+			result = errOutput
 		}
 	}()
 	if !opsPrivateDir(stage) || unpackBackup(f, key, stage) != nil {
@@ -304,16 +322,26 @@ func restoreBackup(in, dir, current string, key []byte, budget int64) error {
 	if reconcileBackup(stage, current) != nil {
 		return errRecovery
 	}
-	// Publish only a fully validated set. Keep the marker if interrupted
-	// between renames so serve cannot mistake a partial target for a new site.
+	// Make the marker durable before publishing anything. After this point
+	// keep all partial data if interrupted, including the marker.
 	if syncOpsDir(filepath.Join(stage, "fleets")) != nil || syncOpsDir(stage) != nil || syncOpsDir(dir) != nil {
 		return errOutput
 	}
 	cleanup = false
-	for _, name := range []string{"fleets", "control.db"} {
-		if os.Rename(filepath.Join(stage, name), filepath.Join(dir, name)) != nil {
-			return errOutput
-		}
+	return publishRestore(stage, dir)
+}
+
+func publishRestore(stage, dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(stage) {
+		return errDestination
+	}
+	// Rename the directory as a unit. Link the control file last so even
+	// a late collision cannot replace a database.
+	control := filepath.Join(stage, "control.db")
+	if os.Rename(filepath.Join(stage, "fleets"), filepath.Join(dir, "fleets")) != nil ||
+		os.Link(control, filepath.Join(dir, "control.db")) != nil || os.Remove(control) != nil {
+		return errOutput
 	}
 	if syncOpsDir(dir) != nil || os.Remove(stage) != nil || syncOpsDir(dir) != nil {
 		return errOutput
