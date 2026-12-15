@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -119,5 +120,59 @@ func TestReporterClockRollback(t *testing.T) {
 	}
 	if err := c.run(t.Context(), pairedConfig()); err != nil || calls != 1 {
 		t.Fatal("repeated timestamp sent")
+	}
+}
+
+func TestReporterClockCorrection(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		rejected bool
+	}{
+		{"stale", 409, `{"error":"stale_report"}`, true},
+		{"lost response", 0, "", false},
+		{"unavailable", 503, `{"error":"stale_report"}`, false},
+		{"unknown conflict", 409, `{}`, false},
+		{"ambiguous conflict", 409, `{"error":"other","error":"stale_report"}`, false},
+		{"oversized conflict", 409, `{"error":"stale_report"}` + strings.Repeat(" ", 256), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := mockCLI(t)
+			start := c.now().Unix()
+			// After the jump, repeat the accepted time before sampling fresh data.
+			offsets := []int64{0, 3600, 0, 15, 3615}
+			i := 0
+			c.now = func() time.Time { return time.Unix(start+offsets[i], 0) }
+			c.wait = func(context.Context, time.Duration) error {
+				i++
+				if i == len(offsets) {
+					return context.Canceled
+				}
+				return nil
+			}
+			var sent []int64
+			c.client.Transport = reportTransport(func(r *http.Request) (*http.Response, error) {
+				var h api.ReportHeartbeat
+				if json.NewDecoder(r.Body).Decode(&h) != nil {
+					t.Fatal("invalid sample")
+				}
+				sent = append(sent, h.SentAt-start)
+				if i != 1 {
+					return reportResponse(200, struct{}{})
+				}
+				if tc.status == 0 {
+					return nil, io.ErrUnexpectedEOF
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})
+			want := []int64{0, 3600, 3615}
+			if tc.rejected {
+				want = []int64{0, 3600, 15, 3615}
+			}
+			if err := c.run(t.Context(), pairedConfig()); err != nil || !slices.Equal(sent, want) {
+				t.Fatalf("sent offsets %v, want %v", sent, want)
+			}
+		})
 	}
 }

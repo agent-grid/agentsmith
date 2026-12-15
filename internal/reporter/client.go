@@ -15,11 +15,13 @@ import (
 )
 
 var (
-	errDeviceLimit = errors.New("workspace owner reached the device limit. Free a slot or check the plan in Cloud, then pair again")
-	errProtocol    = errors.New("unexpected Cloud response; check the origin and reporter version")
-	errConnect     = errors.New("could not reach Cloud securely; check the origin, certificate and network")
-	errRevoked     = errors.New("Cloud rejected the device credential; check revocation and pair again")
-	errExpired     = errors.New("pairing expired or already used; start a new pairing")
+	errDeviceLimit   = errors.New("workspace owner reached the device limit. Free a slot or check the plan in Cloud, then pair again")
+	errAccountDenied = errors.New("Cloud denied pairing. Ask the workspace owner to sign in again, then pair again")
+	errStaleReport   = errors.New("stale report; check the device clock and other running reporters")
+	errProtocol      = errors.New("unexpected Cloud response; check the origin and reporter version")
+	errConnect       = errors.New("could not reach Cloud securely; check the origin, certificate and network")
+	errRevoked       = errors.New("Cloud rejected the device credential; check revocation and pair again")
+	errExpired       = errors.New("pairing expired or already used; start a new pairing")
 )
 
 type failure struct {
@@ -83,6 +85,18 @@ func strictObject(b []byte, v any) bool {
 	return dec.Decode(v) == nil && dec.Decode(new(any)) == io.EOF
 }
 
+// Only an unambiguous Cloud error can establish that a write was rejected.
+func cloudErrorCode(body io.Reader) string {
+	var reply struct {
+		Error string `json:"error"`
+	}
+	b, err := io.ReadAll(io.LimitReader(body, 257))
+	if err != nil || len(b) > 256 || !strictObject(b, &reply) {
+		return ""
+	}
+	return reply.Error
+}
+
 // Only callers in this package choose endpoints. Never expose an HTTP
 // error, Location, body or header in CLI output.
 func (c *cli) post(ctx context.Context, origin, endpoint, bearer string, payload, result any) error {
@@ -126,21 +140,21 @@ func (c *cli) post(ctx context.Context, origin, endpoint, bearer string, payload
 		if endpoint == "heartbeat" {
 			return errRevoked
 		}
+		if endpoint == "confirm" && resp.StatusCode == http.StatusForbidden && cloudErrorCode(resp.Body) == "account_denied" {
+			return errAccountDenied
+		}
 		return errExpired
 	case http.StatusConflict:
-		if endpoint == "confirm" {
-			var reply struct {
-				Error string `json:"error"`
-			}
-			b, err := io.ReadAll(io.LimitReader(resp.Body, 257))
-			if err == nil && len(b) <= 256 && strictObject(b, &reply) && reply.Error == "device_limit" {
-				return errDeviceLimit
-			}
+		if endpoint == "confirm" && cloudErrorCode(resp.Body) == "device_limit" {
+			return errDeviceLimit
 		}
 		if endpoint != "heartbeat" {
 			return errExpired
 		}
-		return failure{reason: errors.New("stale report; check the device clock and other running reporters")}
+		if cloudErrorCode(resp.Body) == "stale_report" {
+			return failure{reason: errStaleReport}
+		}
+		return failure{reason: errProtocol}
 	case http.StatusTooManyRequests, http.StatusRequestTimeout:
 		return failure{errors.New("Cloud is busy"), retryAfter(resp.Header.Get("Retry-After"), c.now())}
 	default:

@@ -169,7 +169,7 @@ func TestReporterLifecycle(t *testing.T) {
 }
 
 func TestReporterConsent(t *testing.T) {
-	for _, tc := range []string{"denied", "expired", "wrong ID", "blank", "no", "device limit", "ambiguous conflict", "rejected confirmation", "reflected proof", "bad code"} {
+	for _, tc := range []string{"denied", "expired", "wrong ID", "blank", "no", "device limit", "account denied", "ambiguous denial", "ambiguous conflict", "rejected confirmation", "reflected proof", "bad code"} {
 		t.Run(tc, func(t *testing.T) {
 			c, _ := mockCLI(t)
 			if tc == "blank" {
@@ -207,6 +207,12 @@ func TestReporterConsent(t *testing.T) {
 					if tc == "device limit" {
 						return reportResponse(409, map[string]string{"error": "device_limit"})
 					}
+					if tc == "account denied" {
+						return reportResponse(403, map[string]string{"error": "account_denied"})
+					}
+					if tc == "ambiguous denial" {
+						return reportResponse(403, map[string]string{"error": "account_denied", "extra": "untrusted"})
+					}
 					if tc == "ambiguous conflict" {
 						return reportResponse(409, map[string]string{"error": "device_limit", "extra": "untrusted"})
 					}
@@ -219,10 +225,23 @@ func TestReporterConsent(t *testing.T) {
 			if err == nil {
 				t.Fatal("unsafe pairing accepted")
 			}
-			if tc == "device limit" && !strings.Contains(err.Error(), "device limit") || tc == "ambiguous conflict" && !strings.Contains(err.Error(), "uncertain") {
-				t.Fatal("wrong confirmation recovery")
+			attempted := true
+			switch tc {
+			case "account denied":
+				if !strings.Contains(err.Error(), "sign in") || strings.Contains(err.Error(), "uncertain") {
+					t.Fatal("wrong account denial recovery")
+				}
+			case "device limit":
+				if !strings.Contains(err.Error(), "device limit") {
+					t.Fatal("wrong device limit recovery")
+				}
+			case "ambiguous conflict", "ambiguous denial", "rejected confirmation":
+				if !strings.Contains(err.Error(), "uncertain") {
+					t.Fatal("missing uncertain confirmation warning")
+				}
+			default:
+				attempted = false
 			}
-			attempted := tc == "rejected confirmation" || tc == "device limit" || tc == "ambiguous conflict"
 			if attempted && confirms != 1 || !attempted && confirms != 0 {
 				t.Fatal("unexpected confirmation count")
 			}
