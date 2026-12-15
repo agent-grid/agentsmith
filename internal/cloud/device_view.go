@@ -78,10 +78,17 @@ func (v *deviceView) filterRunners(allowed map[string]bool) {
 }
 
 func readDevices(ctx context.Context, db *sql.DB, id string, now int64) ([]deviceView, error) {
-	query := `SELECT id,alias,mode,os,arch,last_seen,cpu_pct,mem_pct,disk_pct,discovery,runners FROM devices`
+	installed, err := hasDeviceJournal(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT id,alias,mode,os,arch,last_seen,cpu_pct,mem_pct,disk_pct,discovery,runners FROM devices WHERE 1`
+	if installed {
+		query += " AND NOT EXISTS(SELECT 1 FROM device_changes WHERE device_id=devices.id)"
+	}
 	var args []any
 	if id != "" {
-		query += " WHERE id=?"
+		query += " AND id=?"
 		args = append(args, id)
 	}
 	rows, err := db.QueryContext(ctx, query+" ORDER BY alias COLLATE NOCASE,id", args...)
@@ -168,8 +175,26 @@ func (s *Server) getDevices(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	for i := range devices {
-		devices[i].filterRunners(allowed)
+	// Revocation may have committed while repository access was checked.
+	// Revalidate the workspace's history grants before returning samples.
+	if len(devices) > 0 {
+		grants, err := s.deviceHistoryIDs(ctx, wid)
+		if err != nil {
+			deviceError(w, err)
+			return
+		}
+		visible := devices[:0]
+		for _, d := range devices {
+			if grants[d.ID] {
+				d.filterRunners(allowed)
+				visible = append(visible, d)
+			}
+		}
+		devices = visible
+		if id != "" && len(devices) == 0 {
+			fail(w, 404, "not_found")
+			return
+		}
 	}
 	if user, workspace, ok := s.access(r, false); !ok || user != uid || workspace != wid {
 		fail(w, 404, "not_found")
