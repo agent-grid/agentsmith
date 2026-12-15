@@ -23,7 +23,8 @@ def archive():
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as tar:
         for name in ("Dockerfile.cloud", "Dockerfile.cloud.dockerignore",
-                     "cmd/cloud-bootstrap/main_linux.go", "web/cloud/app.js"):
+                     "cmd/cloud-bootstrap/main_linux.go", "web/cloud/app.js",
+                     "internal/cloud/historyview/report.html"):
             tar.addfile(tarfile.TarInfo(name))
     return data.getvalue()
 
@@ -38,6 +39,25 @@ class ImageCheck(unittest.TestCase):
         fake = patch("subprocess.run", side_effect=self.command)
         fake.start()
         self.addCleanup(fake.stop)
+        self.children = []
+        self.probes = 0
+        attached = patch("subprocess.Popen", side_effect=self.attach)
+        attached.start()
+        self.addCleanup(attached.stop)
+
+    def attach(self, args, *, env, stdin, stdout, stderr):
+        self.assertEqual((stdin, stdout, stderr), (subprocess.DEVNULL,) * 3)
+        self.assertIn("--network=none", args)
+        self.assertIn("--rm", args)
+        self.assertIn("--cap-drop=ALL", args)
+        self.assertNotIn("--detach", args)
+        self.assertEqual(args[-4:], [SERVICE, "serve", "--config", "/data/private/fixture.json"])
+        Path(args[args.index("--cidfile") + 1]).write_text(CONTAINER, encoding="ascii")
+        child = unittest.mock.Mock()
+        child.poll.return_value = None
+        child.wait.return_value = 0
+        self.children.append(child)
+        return child
 
     def command(self, args, *, env, input, capture_output, timeout):
         self.assertTrue(capture_output and timeout > 0)
@@ -67,7 +87,7 @@ class ImageCheck(unittest.TestCase):
             return result(self.git[args[1]])
         self.assertEqual(args[0], "docker")
         if args[1] == "stop":
-            self.assertEqual(args[2:], ("--time=2", CONTAINER))
+            self.assertIn(args[2:], [("--time=2", CONTAINER), ("--time=10", CONTAINER)])
             return result()
         if args[1] == "build":
             self.assertEqual(input, self.tar)
@@ -100,6 +120,16 @@ class ImageCheck(unittest.TestCase):
             self.assertEqual(args[3:], (VOLUME,))
             return result()
         self.assertEqual(args[1], "run")
+        if check["TOOLS"] in args:
+            self.assertIn("--user=65532:65532", args)
+            if args[-1] == check["PROBE"]:
+                self.assertIn("--network=container:" + CONTAINER, args)
+                self.assertNotIn("--mount", args)
+                self.probes += 1
+                return result(code=int(self.fault == "readiness"))
+            self.assertIn("--network=none", args)
+            self.assertEqual(args[-1], check["FIXTURE"])
+            return result()
         for flag in ("--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
                      "--security-opt=no-new-privileges", f"type=volume,src={VOLUME},dst=/data,volume-nocopy"):
             self.assertIn(flag, args)
@@ -127,11 +157,28 @@ class ImageCheck(unittest.TestCase):
         with patch.dict(os.environ, dict(CLOUD_ORIGIN="TEST", GH_TOKEN="TEST", DOCKER_HOST="TEST", PORT="1")):
             check["check"](HEAD)
         runs = [args for args in self.calls if args[:2] == ("docker", "run")]
-        self.assertEqual(len(runs), 4)
+        self.assertEqual(self.probes, 2)
+        self.assertEqual(len(self.children), 2)
+        self.assertTrue(all(c.wait.called for c in self.children))
+        self.assertEqual(len(runs), 7)
         self.assertEqual(runs[0][-1], PREPARE)
-        self.assertIn("history", runs[1])
+        self.assertTrue(any("history" in args for args in runs))
         self.assertIn("--env", runs[-1])
         self.assertEqual(self.calls[-3][1:], ("volume", "rm", VOLUME))
+        self.assertFalse(self.tags)
+
+    def test_integrated_candidate(self):
+        self.git["symbolic-ref"] = b"refs/heads/cloud-local-check"
+        check["check"](HEAD)
+        self.assertEqual(self.probes, 2)
+
+    def test_probe_failure_reaps_service(self):
+        self.fault = "readiness"
+        with self.assertRaises(check["Refusal"]):
+            check["check"](HEAD)
+        self.assertEqual(self.probes, 1)
+        self.children[0].wait.assert_called_once()
+        self.assertIn(("docker", "stop", "--time=10", CONTAINER), self.calls)
         self.assertFalse(self.tags)
 
     def test_unreviewed(self):
@@ -151,7 +198,7 @@ class ImageCheck(unittest.TestCase):
         self.assertFalse(self.tags)
 
     def test_failure_cleanup(self):
-        for self.fault in ("root", "entrypoint", "prepare", "history", "unexpected-success", "engine-error"):
+        for self.fault in ("root", "entrypoint", "prepare", "history", "readiness", "unexpected-success", "engine-error"):
             self.calls.clear()
             with self.subTest(fault=self.fault), self.assertRaises(check["Refusal"]):
                 check["check"](HEAD)
