@@ -79,6 +79,7 @@ function pairBuilder(os) {
 }
 
 function review(ctx, code, result) {
+  if (result.approved === true) return approval(ctx, code, result, 'existing');
   const { alias, os, arch, mode, match } = result;
   const approve = submit('Approve device');
   const hint = h('span', { id: 'approval-hint', role: 'status', class: 'muted' });
@@ -94,8 +95,13 @@ function review(ctx, code, result) {
   const dlg = dialog('Check the match', row(alias, [os, ' · ', arch, ' · ', mode]),
     div('match', mono(match)), 'Compare all six digits with the terminal on the device you are adding.',
     form(() => {
-      if (check.checked && ctx.canPair) ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
-        () => approved(ctx, code, os)));
+      if (check.checked && ctx.canPair) ctx.fresh(async () => {
+        await ctx.mutate('POST', ctx.path + '/pair/approve', { code, match },
+          () => approval(ctx, code, result, 'new'));
+        // A lost response may hide a committed approval. Never leave a
+        // replay button behind. Respect a new verification or limit dialog.
+        if (ctx.active() && dlg.open) approval(ctx, code, result, 'uncertain');
+      });
     }, h('label', { class: 'choice' }, check, 'The digits match and I started this request.'),
     hint, actions(button('Deny', deny, 'danger'), approve)));
   dlg.addEventListener('close', () => {
@@ -103,8 +109,9 @@ function review(ctx, code, result) {
   });
 }
 
-function approved(ctx, code, os) {
+function approval(ctx, code, { alias, os, arch, mode }, state) {
   // Only this dialog holds the code. Cloud cannot observe the terminal's result here.
+  let dlg;
   const controls = label => actions(button(label, withdraw, 'danger'),
     button('View devices', () => ctx.reload(null, ctx.href('devices')), 'primary'));
   const withdraw = () => ctx.fresh(async () => {
@@ -116,7 +123,24 @@ function approved(ctx, code, os) {
       h('p', {}, 'Check Devices and revoke the device if it paired. If the terminal still asks for confirmation, retry withdrawal.'),
       controls('Retry withdrawal'));
   });
-  let dlg = dialog('Confirm on the device', 'Check the workspace name and ID in the terminal.',
+  if (state === 'uncertain') {
+    dlg = dialog('Approval unconfirmed',
+      'Cloud may have approved this device. Do not confirm in the terminal until you check its status.',
+      row(alias, [os, ' · ', arch, ' · ', mode]),
+      'Withdraw approval now or enter the same code again to check. If the device already paired, check Devices and revoke it there.',
+      controls('Withdraw approval'));
+    return;
+  }
+  if (state === 'existing') {
+    dlg = dialog('Already approved', row(alias, [os, ' · ', arch, ' · ', mode]),
+      row(ctx.ws.name, mono(ctx.ws.id)),
+      'This lookup cannot renew an approval. Verifying again may have ended the original session.',
+      h('p', {}, 'Withdraw this approval before pairing again. If the device already paired, revoke it in Devices.'),
+      controls('Withdraw approval'));
+    return;
+  }
+  dlg = dialog('Confirm on the device',
+    'Check the workspace name and ID in the terminal.',
     row(ctx.ws.name, mono(ctx.ws.id)),
     'If both match, type “yes” there. Once confirmed, start reporting and leave it running.',
     copyBox(command(os, 'run')),
@@ -127,30 +151,34 @@ function approved(ctx, code, os) {
 
 function lookup(ctx) {
   const lookupButton = submit('Look up device');
+  // A full or unavailable plan must not prevent withdrawal. Even if a
+  // lookup returns a pending request, review still gates approval.
+  const inspect = button('Check existing approval', () => lookupCode(true));
   const hint = h('span', { id: 'lookup-hint', role: 'status', class: 'muted' });
   lookupButton.setAttribute('aria-describedby', hint.id);
   ctx.updateLookup = () => {
     lookupButton.disabled = !ctx.canPair;
+    inspect.hidden = !!ctx.canPair;
     hint.textContent = ctx.pairReason;
   };
   ctx.updateLookup();
   const input = h('input', { required: true, autocomplete: 'off', spellcheck: 'false',
     autocapitalize: 'characters', placeholder: '12 characters', class: 'mono',
     oninput: () => input.setCustomValidity('') });
-  return form(() => {
-    if (!ctx.canPair) return;
+  function lookupCode(existing) {
+    if (!ctx.canPair && !existing) return;
     const code = input.value.trim().toUpperCase();
     if (!/^[A-Z2-7]{12}$/.test(code)) {
       input.setCustomValidity('Enter the 12 letters and digits from the pairing command.');
       input.reportValidity();
       return;
     }
-    ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/lookup', { code }, data => {
-      input.value = '';
-      review(ctx, code, data);
-    }));
-  }, field('Pairing code', input, 'Valid for 10 minutes. Keep the terminal open.'),
-  actions(lookupButton, hint));
+    input.value = '';
+    ctx.fresh(() => ctx.mutate('POST', ctx.path + '/pair/lookup', { code }, data => review(ctx, code, data)));
+  }
+  return form(() => lookupCode(false),
+    field('Pairing code', input, 'Valid for 10 minutes. Keep the terminal open. Enter the same code again to check or withdraw an approval.'),
+    actions(lookupButton, inspect, hint));
 }
 
 function install(os) {

@@ -31,7 +31,8 @@ function activity(d) {
 function deviceList(ctx, devices) {
   if (!devices.length) return empty('No devices yet',
     ctx.owner ? 'Pair a personal computer or a CI machine to start seeing resource usage.' :
-      'The workspace owner can pair a device to start reporting.');
+      'The workspace owner can pair a device to start reporting.',
+    ctx.owner && link('Add device', ctx.href('setup'), 'button primary'));
   return table('Devices', ['Device', 'Status', 'CPU', 'Memory', 'Disk', 'Runners', 'Last seen'],
     devices.map(d => [
       [link(d.alias, ctx.href('device/' + d.id)), div('secondary', platform(d))],
@@ -122,7 +123,7 @@ function historyPanel(ctx, samples) {
     visible.length ? [
       panel(metrics.map(([key, label]) => chart(visible, key, label, start, end)),
         muted('Each plot runs from 0 to 100%. Gaps indicate missing readings.')),
-      h('details', { class: 'readings' }, h('summary', {}, 'Latest readings · up to 60 samples'),
+      h('details', { class: 'readings', 'data-disclosure': 'readings' }, h('summary', {}, 'Latest readings · up to 60 samples'),
         table('Latest readings', ['Time', 'CPU', 'Memory', 'Disk'],
           visible.slice(-60).reverse().map(p => [date(p.at), ...metrics.map(([key]) => mono(pct(p[key])))]))),
     ] : empty('No readings in this interval', 'Check that reporting is running or choose a longer interval.'));
@@ -138,7 +139,7 @@ export function devicePage(ctx, { device: d, samples }, devices, gh) {
   const jobs = jobsOf(gh).filter(job => match(job)?.id === d.id);
   return [
     actions(link('All devices', ctx.href('devices')), icon('chevron-right'), tag(d.mode), availability(d)),
-    section(d.alias, row(platform(d), h('details', {}, h('summary', {}, 'Device ID'), mono(d.id)), muted('Last seen · ', ago(d.last_seen, ctx.asOf)),
+    section(d.alias, row(platform(d), h('details', { 'data-disclosure': 'device' }, h('summary', {}, 'Device ID'), mono(d.id)), muted('Last seen · ', ago(d.last_seen, ctx.asOf)),
       ctx.owner && button('Revoke device', revoke, 'danger'))),
     !d.last_seen ? alert(['Waiting for the first report. Start ', mono('agentsmith report run'), ' on the device.']) :
       !d.online && alert('Last known readings. Check the connection or wake the device to resume reporting.'),

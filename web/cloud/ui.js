@@ -37,6 +37,7 @@ export const status = (label, tone = 'offline') =>
   h('span', { class: 'state ' + tone }, h('i', { 'aria-hidden': 'true' }), label);
 export const count = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
 export const now = () => Math.floor(Date.now() / 1000);
+export const validVersion = value => typeof value === 'string' && value.length > 0;
 
 export function duration(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return '—';
@@ -121,7 +122,7 @@ export function confirmAction(label, detail, action, requireText) {
   }
   dialog(label + '?', detail, form(() => {
     if (!input || input.value === requireText) action();
-  }, input && field(['Type ', h('code', {}, requireText), ' to confirm'], input),
+  }, input && field(h('span', {}, 'Type ', h('code', {}, requireText), ' to confirm'), input),
   actions(button('Cancel', closeDialog), proceed)));
 }
 
@@ -139,7 +140,7 @@ const errors = {
 };
 
 export const sessionEnded = error =>
-  error.status === 401 || (error.status === 403 && ['account_denied', 'account_changed'].includes(error.code));
+  error.status === 401 || (error.status === 403 && error.code === 'account_denied');
 
 export class APIError extends Error {
   constructor(status, code, retryAfter) {

@@ -1,7 +1,7 @@
 import {
   h, div, actions, row, section, panel, api, button, submit, form, field, secretField,
   muted, mono, date, tag, dialog, confirmAction, copyBox, alert, empty,
-  status, icon, sessionEnded,
+  status, icon, validVersion,
 } from './ui.js';
 
 const direct = new Map([['google', 'Google'], ['github', 'GitHub']]);
@@ -80,7 +80,9 @@ export function reauth(ctx) {
   dialog('Verify your identity',
     shared ? 'Sign in again and confirm your identity in AgentGrid. Use the same account you used for Cloud.' :
       'Sign in again with a linked account.',
-    muted('When you return, repeat the action to confirm it.'),
+    muted(ctx.page === 'setup' ?
+      'Keep the terminal open. When you return, enter the pairing code again to check its status or withdraw approval. If pairing finished, check Devices.' :
+      'When you return, repeat the action to confirm it.'),
     shared && identityLink('agentgrid', 'reauth', 'Verify with AgentGrid', ctx),
     ctx.authMode === 'direct' && ctx.account.providers.map(key =>
       identityLink(key, 'reauth', 'Verify with ' + direct.get(key), ctx)));
@@ -223,9 +225,7 @@ export function planPanel(ctx) {
       }
     } catch (error) {
       if (!ctx.active()) return;
-      if (sessionEnded(error)) {
-        return ctx.logout('Your session ended. Sign in again.');
-      }
+      if (ctx.sessionFailure(error)) return;
       if (id === request) show(null);
     } finally {
       if (id === request) {
@@ -263,20 +263,32 @@ function sessions(ctx) {
 
 export function accountPage(ctx) {
   const shared = ctx.authMode === 'agentgrid';
-  const owned = ctx.workspaces.filter(w => w.role === 'owner');
   const label = shared ? 'Delete Cloud account' : 'Delete account';
   const scope = shared ? 'This deletes your Cloud account and all data in workspaces you own. Your shared AgentGrid account stays intact.' :
     'This deletes your account and every workspace you own.';
-  const erase = () => ctx.fresh(() => confirmAction(label,
-    div('stack', scope, 'This is permanent. You’ll leave any other workspaces. Viewers will lose access to workspaces you own.',
-      owned.length > 0 && h('ul', {}, owned.map(w => h('li', {}, w.name))),
-      'Export any data you need from each workspace first.'),
-    () => ctx.mutate('DELETE', 'account', {}, () => ctx.logout(shared ?
-      'Cloud account deleted. Your AgentGrid account is unchanged.' : 'Account deleted.')), 'DELETE'));
+  const erase = () => ctx.fresh(() => ctx.mutate('GET', 'workspaces', {}, list => {
+    const { workspaces, deletion_version } = list;
+    if (!Array.isArray(workspaces) || !validVersion(deletion_version)) {
+      ctx.problem.replaceChildren(alert('Could not verify the workspace list. Try again before deleting your account.'));
+      ctx.problem.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    // Bind the confirmation to this exact response, even if another tab
+    // changes membership while the user is typing.
+    ctx.deletionVersion = deletion_version;
+    confirmAction(label,
+      div('stack', scope + ' This is permanent. Viewers will lose access to workspaces you own.',
+        workspaces.length ? h('ul', { class: 'scope' }, workspaces.map(w => h('li', {},
+          w.role === 'owner' ? 'Delete ' : 'Leave ', h('strong', {}, w.name), div('secondary', mono(w.id))))) :
+          'You have no workspaces.',
+        'Export any data you need from each workspace first.'),
+      () => ctx.mutate('DELETE', 'account', { deletion_version }, () => ctx.logout(shared ?
+        'Cloud account deleted. Your AgentGrid account is unchanged.' : 'Account deleted.')), 'DELETE');
+  }));
   return [
     section('Account security',
       shared && row('AgentGrid', 'Manage sign-in and recovery in AgentGrid. Connect the read-only GitHub App separately to view Actions jobs.'),
-      row(h('details', {}, h('summary', {}, 'Cloud ID'), mono(ctx.account.id)),
+      row(h('details', { 'data-disclosure': 'account' }, h('summary', {}, 'Cloud ID'), mono(ctx.account.id)),
         ctx.account.fresh === true ? status('Recently verified', 'pass') : 'Verification required for sensitive actions',
         button('Verify identity', () => reauth(ctx)))),
     ctx.authMode === 'direct' && [identities(ctx), recoveryCodes(ctx)],

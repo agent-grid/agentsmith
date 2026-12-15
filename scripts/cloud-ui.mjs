@@ -7,7 +7,7 @@ import {
   state, reset, confirmPair, route,
 } from './cloud-ui-fixture.mjs';
 
-await browser(route, async ({ evaluate, wait, viewport, key, hover, go, screenshot, download }) => {
+await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab, screenshot, download }) => {
   const q = JSON.stringify;
   const found = text => 'document.body?.innerText.includes(' + q(text) + ')';
   const see = text => wait(found(text), text);
@@ -268,6 +268,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, screensh
     // Freshness expires while the dialog is open. Verification must neither
     // replay the DELETE nor restore the typed confirmation.
     await click('Delete Cloud account');
+    await see('Delete Cloud account?');
     await check('document.querySelector("dialog").innerText.includes("Your shared AgentGrid account stays intact.")');
     await check('document.querySelector("dialog button[type=submit]").disabled');
     state.account.fresh = false;
@@ -279,6 +280,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, screensh
     await see('Recently verified');
     await onlyShared();
     await click('Delete Cloud account');
+    await see('Delete Cloud account?');
     await check('document.querySelector("dialog input").value === ""');
     await change('dialog input', 'DELETE');
     await action('Delete Cloud account');
@@ -419,6 +421,360 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, screensh
   });
 
   const visible = () => evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+  const writes = suffix => state.calls.filter(path => path.endsWith(suffix)).length;
+  const codeCleared = async () => {
+    await check('document.querySelector(\'[placeholder="12 characters"]\').value === ""');
+    await check('!JSON.stringify([document.body.innerHTML, location.href, history.state, localStorage, sessionStorage]).includes("TESTPAIRCODE")');
+  };
+
+  await test('pair-lost', async () => {
+    state.loseApproval = true;
+    await beginApproval();
+    await viewport(320);
+    await action('Approve device');
+    await see('Approval unconfirmed');
+    await gone('Approve device');
+    await gone('type “yes”');
+    await codeCleared();
+    await layout('approval-uncertain');
+    await action('Withdraw approval');
+    await see('Approval withdrawn.');
+    assert.equal(state.pair.status, 'denied');
+    assert.equal(writes('/pair/approve'), 1);
+    assert.equal(writes('/pair/deny'), 1);
+  });
+
+  await test('plan-pair-reauth', async () => {
+    await approvePair();
+    state.account.fresh = false;
+    await action('Withdraw approval');
+    await see('Verify with AgentGrid');
+    await see('enter the pairing code again');
+    await gone('Withdrawal unconfirmed');
+    await codeCleared();
+    state.plan.used = 3;
+    await click('Verify with AgentGrid');
+    await see('3 of 3 devices');
+    await see('Look up device');
+    await codeCleared();
+    assert.equal(writes('/pair/lookup'), 1);
+    assert.equal(writes('/pair/deny'), 1);
+    await change('[placeholder="12 characters"]', state.pair.code);
+    await click('Check existing approval');
+    await see('Already approved');
+    await check('!document.querySelector("dialog").innerText.includes("type ")');
+    await check('!document.querySelector("dialog .copy")');
+    await check('!document.querySelector("dialog .match")');
+    await gone('all six digits');
+    await gone('Approve device');
+    await codeCleared();
+    await viewport(360);
+    await layout('pair-resume');
+    state.loseWithdrawal = true;
+    await unavailableWithdrawal();
+    await action('View devices');
+    await see('All devices');
+    assert.equal(state.pair.status, 'denied');
+    assert.equal(writes('/pair/approve'), 1);
+    assert.equal(writes('/pair/deny'), 2);
+  });
+
+  await test('pair-lookup-approved', async () => {
+    await approvePair();
+    await key('Escape', 27);
+    await wait('!document.querySelector("dialog")', 'approval dialog removal');
+    state.account.fresh = false;
+    await change('[placeholder="12 characters"]', state.pair.code);
+    await click('Look up device');
+    await see('Verify with Google');
+    await codeCleared();
+    await click('Verify with Google');
+    // The old page also contains the lookup form behind the modal.
+    await gone('Verify with Google');
+    await see('Look up device');
+    await codeCleared();
+    await change('[placeholder="12 characters"]', state.pair.code);
+    await click('Look up device');
+    await see('Already approved');
+    await check('!document.querySelector("dialog").innerText.includes("type ")');
+    await check('!document.querySelector("dialog .copy")');
+    await check('!document.querySelector("dialog .match")');
+    await gone('Approve device');
+    await action('Withdraw approval');
+    await see('Approval withdrawn.');
+    assert.equal(writes('/pair/approve'), 1);
+  });
+
+  await test('manual-stale', async () => {
+    await click('Jobs');
+    await see('Job 10');
+    await change('[aria-label="Job state"]', 'queue');
+    state.fail = 'github';
+    await click('Refresh');
+    await see('Update failed');
+    await check(found('Showing data as of'));
+    await check(found('Job 10'));
+    await gone('Job 11');
+    await viewport(320);
+    await layout('jobs-stale-mobile');
+    state.fail = null;
+    state.github.jobs[0].id = 30;
+    await click('Retry');
+    await see('Job 30');
+    await gone('Showing data as of');
+    state.workspaces = [];
+    await click('Refresh');
+    await see('Workspace access changed.');
+    await gone('Job 30');
+  });
+
+  await test('mixed-access', async () => {
+    await click('Jobs');
+    await see('Job 10');
+    // A fast transient error must not mask a slower access denial.
+    await evaluate(`(() => {
+      const read = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await read(...args);
+        if (response.status === 503) window.failedRead = true;
+        return response;
+      };
+    })()`);
+    let release;
+    state.holdDevices = new Promise(resolve => { release = resolve; });
+    state.fail = 'github';
+    state.denyDevices = true;
+    try {
+      await click('Refresh');
+      await wait('window.failedRead', 'first failed read');
+    } finally {
+      release();
+    }
+    await see('Access denied');
+    await gone('Job 10');
+    await gone('Showing data as of');
+  });
+
+  await test('disclosures', async () => {
+    await click('Devices');
+    await click('build-1');
+    await click('Latest readings · up to 60 samples');
+    await change('[aria-label="History interval"]', '3600');
+    await check('document.querySelector("details.readings").open && !document.querySelector("details").open');
+    await click('Device ID');
+    state.devices[0].alias = 'build-2';
+    await click('Refresh');
+    await see('build-2');
+    await check('document.querySelectorAll("details[open]").length === 2');
+  });
+
+  await test('theme-focus', async () => {
+    await viewport(320);
+    for (const mode of ['Dark', 'Light', 'System', 'Dark']) {
+      await evaluate('document.querySelector("[aria-label=' + mode + ']").click()');
+      await check('document.activeElement.matches("[aria-label=' + mode + '][aria-pressed=true]")');
+      await check('document.querySelectorAll(".themes [aria-pressed=true]").length === 1');
+    }
+  });
+
+  await test('narrow', async () => {
+    await viewport(320, 568);
+    await evaluate('document.fonts.ready.then(() => true)');
+    await check('document.querySelector(".brand strong").getBoundingClientRect().right <= document.querySelector(".themes").getBoundingClientRect().left');
+    await check('[...document.querySelectorAll("td a")].every(a => a.offsetHeight >= 44)');
+    await click('build-1');
+    await see('Resource history');
+    await check('[...document.querySelectorAll("summary")].every(e => e.offsetHeight >= 44)');
+    await layout('narrow-detail');
+  });
+
+  await test('empty-action', async () => {
+    state.devices = [];
+    state.github.jobs = [];
+    await viewport(320, 568);
+    await click('Devices');
+    await see('No devices yet');
+    await check('document.querySelector(".empty a")?.innerText === "Add device"');
+    await layout('empty-devices-mobile');
+    await click('Add device', '.empty a');
+    await see('Look up device');
+    await page('devices', shared);
+    await see('No devices yet');
+    await check('!document.querySelector("a[href$=setup]")');
+  });
+  const createElsewhere = background => otherTab(async () => {
+    await page('workspaces');
+    await click('Create workspace');
+    await change('dialog input', 'Second team');
+    await action('Create workspace');
+    await see('Workspace created.');
+    await see('build-1');
+  }, background);
+
+  await test('account-scope', async () => {
+    await click('Account');
+    await see('Account security');
+    await createElsewhere(true);
+    const reads = state.scopeReads;
+    await click('Delete account');
+    await see('Delete account?');
+    assert(state.scopeReads > reads, 'deletion did not read current scope');
+    await check('["Build team","Viewer team","Second team"].every(name => document.querySelector("dialog").innerText.includes(name))');
+    await viewport(320);
+    await check('document.querySelector("dialog").innerText.includes("own. This is permanent.")');
+    await check('document.querySelector("dialog label").innerText.includes("Type DELETE to confirm")');
+    await layout('account-scope-mobile');
+    await change('dialog input', 'DELETE');
+    await action('Delete account');
+    await see('Account deleted.');
+    assert.equal(writes('/api/account'), 1);
+  });
+
+  await test('account-tabs', async () => {
+    await click('Account');
+    await click('Delete account');
+    await change('dialog input', 'DELETE');
+    await createElsewhere(false);
+    await see('Workspace list changed');
+    await check('!document.querySelector("dialog[open]")');
+    assert.equal(writes('/api/account'), 0);
+    await click('Delete account');
+    await checkAfterOpen();
+    await change('dialog input', 'DELETE');
+    state.deletionVersion = 'scope C';
+    await action('Delete account');
+    await see('Workspace list changed');
+    await wait('!document.querySelector("dialog[open]")', 'stale deletion dismissed');
+    assert(state.loggedIn);
+    assert.equal(writes('/api/account'), 1);
+    await click('Delete account');
+    await checkAfterOpen();
+
+    async function checkAfterOpen() {
+      await see('Delete account?');
+      await check('document.querySelector("dialog input").value === "" && document.querySelector("dialog").innerText.includes("Second team")');
+    }
+  });
+
+  await test('missing-versions', async () => {
+    state.deletionVersion = '';
+    await click('Account');
+    await see('Account security');
+    await click('Delete account');
+    await see('Could not verify the workspace list');
+    await check('!document.querySelector("dialog[open]")');
+    state.deletionVersion = 'scope B';
+    state.scopeOffline = true;
+    await click('Delete account');
+    await see('temporarily unavailable');
+    await check('!document.querySelector("dialog[open]")');
+    state.scopeOffline = false;
+    delete state.github.selection_version;
+    await click('GitHub');
+    await see('Could not verify repository selection');
+    await check('![...document.querySelectorAll("button:enabled")].some(b => ["Save repositories","Disconnect GitHub"].includes(b.innerText))');
+    await page('github', shared);
+    await click('Disconnect GitHub');
+    await action('Disconnect GitHub');
+    await see('GitHub disconnected.');
+    assert.equal(state.calls.length, 1);
+  });
+
+  const saveElsewhere = background => otherTab(async () => {
+    await page('github');
+    await see('Save repositories');
+    await evaluate('document.querySelectorAll(".choice input")[1].click()');
+    await click('Save repositories');
+    await see('Repository selection saved.');
+    await see('2 of 2 selected');
+  }, background);
+
+  await test('github-tabs', async () => {
+    await click('GitHub');
+    await see('Save repositories');
+    await evaluate('document.querySelector(".choice input").click()');
+    await click('Save repositories');
+    await see('Stop tracking?');
+    await saveElsewhere(true);
+    await action('Stop tracking');
+    await see('Repository selection changed');
+    await see('2 of 2 selected');
+    await check('!document.querySelector("dialog[open]")');
+    assert.equal(writes('/github/repos'), 2);
+    assert(state.github.repos.every(r => r.enabled));
+    await click('Disconnect GitHub');
+    await see('Disconnect GitHub?');
+    state.github.selection_version += ' rebound';
+    await action('Disconnect GitHub');
+    await wait('!document.querySelector("dialog[open]")', 'stale disconnect dismissed');
+    await see('Repository selection changed');
+    await see('2 of 2 selected');
+    assert.equal(writes('/github'), 1);
+    assert(state.github.connected);
+    await click('Disconnect GitHub');
+    await action('Disconnect GitHub');
+    await see('GitHub disconnected.');
+    assert.equal(writes('/github'), 2);
+  });
+
+  await test('github-foreground', async () => {
+    await click('GitHub');
+    await click('Disconnect GitHub');
+    await see('Disconnect GitHub?');
+    await saveElsewhere(false);
+    await see('Repository selection changed');
+    await see('2 of 2 selected');
+    await check('!document.querySelector("dialog[open]")');
+    assert.equal(writes('/github'), 0);
+    await layout('selection-changed');
+  });
+
+  await test('read-switch', async () => {
+    await click('Jobs');
+    await see('Job 10');
+    state.account.id = viewer;
+    state.workspaces = [team];
+    await click('Refresh');
+    await see('Your account changed.');
+    await see('Viewer team');
+    await gone('Job 10');
+    await gone('Build team');
+    await gone('Continue with Google');
+    assert.equal(state.calls.length, 0);
+  });
+
+  await test('plan-switch', async () => {
+    await click('Account');
+    await see('2 of 3 devices');
+    state.account.id = viewer;
+    state.plan.used = 1;
+    state.workspaces = [team];
+    await click('Refresh plan');
+    await see('Your account changed.');
+    await gone('Build team');
+    await gone('2 of 3 devices');
+    await click('Account');
+    await see('1 of 3 devices');
+    // The fixture records writes only after the account precondition passes.
+    assert.equal(writes('/plan/refresh'), 0);
+  });
+
+  await test('login-tabs', async () => {
+    await click('Sign out');
+    await see('Continue with Google');
+    await otherTab(async () => {
+      await go('/');
+      await click('Continue with Google');
+      await see('build-1');
+    });
+    await see('build-1');
+    await gone('Continue with Google');
+    await click('Sign out');
+    await see('Continue with Google');
+    state.loggedIn = true;
+    await click('Continue with Google');
+    await see('build-1');
+  });
   const preventNavigation = () => evaluate('document.addEventListener("click", e => { if (e.target.closest(".plan a")) e.preventDefault(); }, true)');
 
   await test('plan-approval-refresh', async () => {

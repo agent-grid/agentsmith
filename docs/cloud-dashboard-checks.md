@@ -25,6 +25,36 @@ themes, including hover and keyboard focus. The `errors` case holds the
 loading state for five seconds. A misspelled case must fail. All data
 and endpoint responses come from `scripts/cloud-ui-fixture.mjs`.
 
+## Focused regressions
+
+Use one `--case=NAME` at a time. The tab cases create a second Chromium
+target in the same temporary profile. Both tabs use the same synthetic
+session and intercepted API. A foreground switch exercises real visibility
+events. A background change lets the first tab submit an older version.
+
+| Cases | Expected result |
+| --- | --- |
+| `account-scope`, `account-tabs` | Opening deletion reads the current list, including memberships. A changed scope closes the dialog. A conflict requires a new review and fresh typed confirmation. |
+| `github-tabs`, `github-foreground` | A competing save invalidates the old selection. Stale replacement and owner disconnect never replay. |
+| `missing-versions` | An unverified list cannot authorize deletion or owner repository changes. Viewers can still revoke their own grant. |
+| `read-switch`, `plan-switch`, `login-tabs` | Drop the previous account's data and load the signed-in account. Recheck the login page on return and follow a stale login redirect. |
+| `pair-lost`, `plan-pair-reauth`, `pair-lookup-approved` | Drop a response after committing approval or withdrawal. Offer inspection and withdrawal. After verification, re-enter the code without approving again, even at the device limit. |
+| `manual-stale`, `mixed-access` | Preserve filters and the original timestamp on transient failure. Clear private data on access denial even when another read fails first. |
+| `disclosures`, `theme-focus`, `empty-action`, `narrow` | Keep the right details open and the selected theme focused. Check the owner setup action and touch targets at narrow widths. |
+
+For visual review, the following case and capture label pairs exercise
+the changed states. Run captures separately from the pass checks.
+
+| Case | Capture label |
+| --- | --- |
+| `account-scope` | [account-scope-mobile](screenshots/cloud-account-scope-mobile.png) |
+| `github-foreground` | [selection-changed](screenshots/cloud-selection-changed.png) |
+| `pair-lost` | [approval-uncertain](screenshots/cloud-approval-uncertain.png) |
+| `plan-pair-reauth` | [pair-resume](screenshots/cloud-pair-resume.png) |
+| `manual-stale` | [jobs-stale-mobile](screenshots/cloud-jobs-stale-mobile.png) |
+| `empty-action` | [empty-devices-mobile](screenshots/cloud-empty-devices-mobile.png) |
+| `narrow` | [narrow-detail](screenshots/cloud-narrow-detail.png) |
+
 ## What to check
 
 - Sign in through AgentGrid, verify again for a sensitive action, cancel

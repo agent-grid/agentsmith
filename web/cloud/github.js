@@ -1,6 +1,6 @@
 import {
   h, div, muted, mono, row, section, panel, actions, button, submit, form, alert,
-  empty, confirmAction, status, table, link, select, ago, count, duration, stat,
+  empty, confirmAction, status, table, link, select, ago, count, duration, stat, validVersion,
 } from './ui.js';
 
 const messages = new Map([
@@ -44,7 +44,7 @@ function connect(ctx) {
   }));
 }
 
-function repositoryPicker(ctx, repos) {
+function repositoryPicker(ctx, repos, selection_version, verify) {
   const checks = repos.map(repo => h('input', { type: 'checkbox', checked: repo.enabled }));
   const summary = h('span', { class: 'muted', role: 'status' });
   const save = submit('Save repositories');
@@ -63,23 +63,35 @@ function repositoryPicker(ctx, repos) {
   update();
   return form(() => ctx.fresh(() => {
     const ids = repos.filter((_, i) => checks[i].checked).map(repo => repo.id);
-    const persist = () => ctx.mutate('POST', ctx.path + '/github/repos', { ids }, 'Repository selection saved.');
+    const persist = () => ctx.mutate('POST', ctx.path + '/github/repos', { ids, selection_version }, 'Repository selection saved.');
     const removed = repos.filter((repo, i) => repo.enabled && !checks[i].checked);
     if (!removed.length) return persist();
     const single = removed.length === 1;
-    confirmAction('Stop tracking', ['Stop tracking ', single ? mono(removed[0].name) : removed.length + ' repositories',
-      '? This permanently deletes ', single ? 'its' : 'their', ' job history for everyone in this workspace.'], persist);
+    verify(() => confirmAction('Stop tracking', ['Stop tracking ', single ? mono(removed[0].name) : removed.length + ' repositories',
+      '? This permanently deletes ', single ? 'its' : 'their', ' job history for everyone in this workspace.'], persist));
   }), search, div('choices', choices), actions(save, summary));
 }
 
 export function githubPage(ctx, gh) {
   const { owner } = ctx;
   const repos = (gh.repos || []).filter(repo => owner || repo.enabled);
-  const connected = gh.connected;
-  const disconnect = () => ctx.fresh(() => confirmAction('Disconnect GitHub',
+  const { connected, selection_version } = gh;
+  const editable = !owner || validVersion(selection_version);
+  ctx.checkSelection = current => {
+    if (current.selection_version === selection_version && current.connected === connected) return true;
+    ctx.selectionChanged();
+    return false;
+  };
+  const verify = show => {
+    if (!owner) return show();
+    ctx.mutate('GET', ctx.path + '/github', {}, current => {
+      if (ctx.checkSelection(current)) show();
+    });
+  };
+  const disconnect = () => ctx.fresh(() => verify(() => confirmAction('Disconnect GitHub',
     owner ? 'This disconnects the installation for all members and permanently deletes all GitHub job history in this workspace.' :
       'Remove your own GitHub grant. Other members keep their connections. Workspace job history is preserved.',
-    () => ctx.mutate('DELETE', ctx.path + '/github', {}, 'GitHub disconnected.')));
+    () => ctx.mutate('DELETE', ctx.path + '/github', owner ? { selection_version } : {}, 'GitHub disconnected.'))));
   return [
     section('GitHub App', panel(syncInfo(ctx, gh),
       owner ? 'Select repositories from one personal account or organization.' :
@@ -88,13 +100,15 @@ export function githubPage(ctx, gh) {
         ctx.authMode === 'agentgrid' ? 'AgentGrid sign-in grants no repository access.' :
           'This connection is separate from signing in.'),
       actions(button(connected ? 'Reconnect GitHub' : 'Connect GitHub', () => connect(ctx), 'primary', 'plug'),
-        (connected || gh.error) && button('Disconnect GitHub', disconnect, 'danger')),
+        editable && (connected || gh.error) && button('Disconnect GitHub', disconnect, 'danger')),
+      !editable && (connected || gh.error) && alert('Could not verify repository selection. Refresh before changing it.',
+        button('Retry', ctx.refresh)),
       connected && owner && muted('To switch installations, disconnect this one first.'))),
     connected && section('Repositories', !repos.length ?
       empty('No available repositories', owner ? 'Check your installation and repository access in GitHub.' :
         'Ask the owner which repositories are tracked and check your GitHub access.') :
-      owner ? panel(repositoryPicker(ctx, repos)) :
-        repos.map(repo => row(mono(repo.name), 'Tracking'))),
+      owner && editable ? panel(repositoryPicker(ctx, repos, selection_version, verify)) :
+        repos.map(repo => row(mono(repo.name), repo.enabled ? 'Tracking' : 'Not tracked'))),
   ];
 }
 

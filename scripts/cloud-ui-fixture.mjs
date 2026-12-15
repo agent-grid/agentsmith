@@ -25,6 +25,7 @@ const samples = Array.from({ length: 300 }, (_, i) => ({
   at: at - i * 60, cpu_pct: i === 1 ? null : i % 40, mem_pct: 33, disk_pct: null,
 }));
 const github = {
+  selection_version: 'selection A',
   connected: true, stale: false, last_sync: at - 55, error: '',
   repos: [{ id: 1, name: repo, enabled: true }, { id: 2, name: 'acme/api', enabled: false }],
   jobs: [
@@ -48,6 +49,8 @@ function reset(hosted) {
   if (hosted) state.account.providers = ['agentgrid'];
   state.plan = { ...free, upgrade_url: hosted ? pricing : '' };
   state.planReads = 0;
+  state.deletionVersion = 'scope A';
+  state.scopeReads = 0;
   state.pair = { code: 'TESTPAIRCODE', status: 'pending' };
 }
 
@@ -78,6 +81,7 @@ async function route(method, path, body, params, headers) {
   if (path.startsWith('/auth/')) {
     const intent = params.get('intent');
     assert.equal(method, 'GET');
+    if (intent === 'login' && state.loggedIn) return after('/');
     if (state.hosted) {
       assert.equal(path, '/auth/agentgrid/start');
       assert.equal(intent, state.loggedIn ? 'reauth' : 'login');
@@ -118,6 +122,10 @@ async function route(method, path, body, params, headers) {
   }
   if (path === '/api/account' && method === 'GET') return ok(account);
   if (path === '/api/account' && !account.fresh) return error(403, 'reauth_required');
+  if (path === '/api/account') {
+    if (!state.deletionVersion || body.deletion_version !== state.deletionVersion) return error(409, 'deletion_scope_changed');
+    assert.deepEqual(body, { deletion_version: state.deletionVersion });
+  }
   if (path === '/api/logout' && state.holdLogout) {
     await state.holdLogout;
     return error(503, 'internal');
@@ -136,16 +144,22 @@ async function route(method, path, body, params, headers) {
     account.sessions.pop();
     return ok();
   }
-  if (path === '/api/workspaces' && method === 'GET') return ok({ workspaces });
+  if (path === '/api/workspaces' && method === 'GET') {
+    state.scopeReads++;
+    if (state.scopeOffline) return error(503, 'internal');
+    return ok({ workspaces, deletion_version: state.deletionVersion });
+  }
   if (path === '/api/workspaces') {
     if (state.createError) return state.createError;
     const entry = { ...ws, id: '1'.repeat(32), name: body.name };
     workspaces.push(entry);
+    state.deletionVersion += ' next';
     return ok({ id: entry.id });
   }
   if (path === '/api/invites/accept') {
     assert(body.code === 'TEST_INVITE');
     workspaces.push(team);
+    state.deletionVersion += ' next';
     return ok({ id: shared });
   }
 
@@ -155,6 +169,7 @@ async function route(method, path, body, params, headers) {
   if (viewing) assert(!['members', 'invites', 'export', 'github/repos'].includes(suffix));
   if (!workspaces.some(w => w.id === id)) return error(404, 'not_found');
   if (suffix === 'devices' && state.holdDevices) await state.holdDevices;
+  if (suffix === 'devices' && state.denyDevices) return error(403, 'forbidden');
   if (state.fail === suffix) return error(503, 'internal');
   if (suffix === 'members') return ok({ members, invites });
   if (suffix === 'invites') {
@@ -165,6 +180,7 @@ async function route(method, path, body, params, headers) {
   if (suffix === 'members/' + viewer) { members.pop(); return ok(); }
   if (!suffix || suffix === 'members/' + uid) {
     state.workspaces = workspaces.filter(w => w.id !== id);
+    state.deletionVersion += ' next';
     if (state.cleanup && !suffix) return error(500, 'cleanup_pending');
     return ok();
   }
@@ -185,17 +201,19 @@ async function route(method, path, body, params, headers) {
     assert.equal(method, 'POST');
     assert.equal(id, wid);
     assert.equal(params.size, 0);
+    if (!account.fresh) return error(403, 'reauth_required');
     if (body.code !== pair.code || !['pending', 'approved'].includes(pair.status)) return error(404, 'not_found');
     if (suffix === 'pair/deny') {
       assert.deepEqual(body, { code: pair.code });
       pair.status = 'denied';
+      if (state.loseWithdrawal) return { lost: true };
       return ok();
     }
-    if (pair.status !== 'pending') return error(404, 'not_found');
     if (suffix === 'pair/lookup') {
       const { alias, os, arch, mode } = build;
-      return ok({ alias, os, arch, mode, match: '012345' });
+      return ok({ alias, os, arch, mode, ...(pair.status === 'approved' ? { approved: true } : { match: '012345' }) });
     }
+    if (pair.status !== 'pending') return error(404, 'not_found');
     if (suffix === 'pair/approve') {
       assert(body.match === '012345');
       if (state.approvalDenied) {
@@ -204,18 +222,31 @@ async function route(method, path, body, params, headers) {
       }
       if (state.plan.used >= state.plan.limit) return error(409, 'device_limit');
       pair.status = 'approved';
+      if (state.loseApproval) return { lost: true };
       return ok();
     }
   }
-  if (suffix === 'github' && method === 'GET') return ok(github);
+  if (suffix === 'github' && method === 'GET') {
+    return ok(viewing ? { ...github, selection_version: undefined } : github);
+  }
   if (suffix === 'github/connect') return state.allowGithub
     ? ok({ url: 'https://github.com/login/oauth/authorize' }) : error(403, 'approval_pending');
-  if (suffix === 'github/repos') {
-    assert.deepEqual(body.ids, [1, 2]);
-    github.repos[1].enabled = true;
+  if (suffix === 'github/repos' || suffix === 'github') {
+    const version = github.selection_version;
+    if (!viewing && (!version || body.selection_version !== version)) return error(409, 'selection_changed');
+    if (suffix === 'github/repos') {
+      assert.equal(method, 'POST');
+      assert.deepEqual(body, { ids: github.repos.filter(r => body.ids.includes(r.id)).map(r => r.id), selection_version: version });
+      github.repos.forEach(r => { r.enabled = body.ids.includes(r.id); });
+    } else {
+      assert.equal(method, 'DELETE');
+      assert.deepEqual(body, viewing ? {} : { selection_version: version });
+      github.connected = false;
+      github.jobs = [];
+    }
+    if (!viewing) github.selection_version += ' next';
     return ok();
   }
-  if (suffix === 'github') { github.connected = false; github.jobs = []; return ok(); }
   throw Error('Unexpected test request');
 }
 

@@ -19,6 +19,11 @@ const pages = new Map([
 const titles = new Map([['device', 'Device details'], ['setup', 'Add device']]);
 const livePages = new Set(['overview', 'devices', 'device', 'jobs']);
 const name = 'AgentSmith Cloud';
+const accountChanged = 'Your account changed.';
+const scopeChanged = () => openPage(null, '#/account',
+  'Workspace list changed. Review the current list before deleting your account.');
+const selectionChanged = () => openPage(null, null,
+  'Repository selection changed. Review the current selection before making changes.');
 let current;
 let refreshTimer;
 let expiryTimer;
@@ -50,8 +55,8 @@ function themeSwitch() {
       onclick() {
         document.documentElement.dataset.theme = mode;
         try { localStorage.setItem('cloud.theme', mode); } catch { /* optional */ }
-        group.replaceChildren(...themeSwitch().childNodes);
-        group.querySelector('[aria-pressed=true]').focus();
+        for (const child of group.children) child.setAttribute('aria-pressed', String(child === this));
+        this.focus();
       },
     }, icon(glyph)));
   }
@@ -92,6 +97,8 @@ async function logout(message, resumeAccount = false) {
   document.title = name;
   const mode = await authMode(ctx.controller.signal);
   if (!ctx.active()) return;
+  ctx.signedOut = true;
+  ctx.pending = pending;
   app.replaceChildren(mode ?
     login(brand(), mode, message, () => openPage('Recovered. Check your sign-in methods.', returnRoute() || '#/account')) :
     authUnavailable(brand(), () => openPage(null, pending, message)));
@@ -145,6 +152,10 @@ function shell(ctx) {
   window.scrollTo(0, 0);
 }
 
+function transient(error) {
+  return error.status == null || error.status === 429 || error.status >= 500;
+}
+
 async function load(ctx) {
   const get = suffix => api(ctx.path + '/' + suffix, 'GET', {}, ctx.controller.signal, ctx.account.id);
   switch (ctx.page) {
@@ -163,13 +174,22 @@ async function load(ctx) {
       return () => devicesPage(ctx, data.devices || []);
     }
     default: {
+      // Wait for sibling reads before retaining a stale snapshot. A fast
+      // outage must not swallow a slower denial or account change.
+      let failure;
+      const required = path => get(path).catch(error => {
+        if (!transient(error)) throw error;
+        failure ||= error;
+      });
       const [data, gh, detail] = await Promise.all([
-        get('devices'), get('github').catch(error => {
-          if (ctx.page === 'jobs' || sessionEnded(error)) throw error;
+        required('devices'),
+        ctx.page === 'jobs' ? required('github') : get('github').catch(error => {
+          if (!transient(error)) throw error;
           return null;
         }),
-        ctx.id && get('devices/' + ctx.id),
+        ctx.id && required('devices/' + ctx.id),
       ]);
+      if (failure) throw failure;
       const devices = data.devices || [];
       if (ctx.page === 'device') return () => devicePage(ctx, detail, devices, gh);
       if (ctx.page === 'jobs') return () => jobsPage(ctx, gh, devices);
@@ -180,10 +200,13 @@ async function load(ctx) {
 
 function render(ctx) {
   const focus = document.activeElement;
-  const readings = ctx.content.querySelector('details[open]');
+  const open = new Set([...ctx.content.querySelectorAll('details[open][data-disclosure]')]
+    .map(item => item.dataset.disclosure));
   const nodes = ctx.view().flat(Infinity).filter(Boolean);
   ctx.content.replaceChildren(...nodes);
-  if (readings) ctx.content.querySelector('details')?.setAttribute('open', '');
+  for (const item of ctx.content.querySelectorAll('details[data-disclosure]')) {
+    item.open = open.has(item.dataset.disclosure);
+  }
   if (focus?.matches('select') && !focus.isConnected) {
     const label = focus.getAttribute('aria-label');
     for (const select of ctx.content.querySelectorAll('select')) {
@@ -203,15 +226,31 @@ function scheduleExpiry(account) {
   }
 }
 
+function sessionFailure(error) {
+  if (error.status === 403 && error.code === 'account_changed') openPage(accountChanged);
+  else if (sessionEnded(error)) logout('Your session ended. Sign in again.');
+  else return false;
+  return true;
+}
+
 // Workspace endpoints deliberately use 403/404 for some lost sessions.
 // Check the account separately so a revoked session returns to login and
 // a removed membership cannot leave a previous workspace on screen.
 async function checkSession(ctx, afterDenial = false) {
-  if (!ctx?.account || (ctx.busy && !afterDenial)) return;
+  if (!ctx || (ctx.busy && !afterDenial)) return;
+  if (ctx.signedOut) {
+    try {
+      await api('account', 'GET', {}, ctx.controller.signal);
+      if (ctx.active()) openPage(null, returnRoute() || ctx.pending);
+    } catch { /* Keep the login view and any recovery input until signed in. */ }
+    return;
+  }
+  if (!ctx.account || !ctx.workspaces) return;
   try {
-    const account = await api('account', 'GET', {}, ctx.controller.signal);
+    const read = path => api(path, 'GET', {}, ctx.controller.signal, ctx.account.id);
+    const account = await read('account');
     if (!ctx.active()) return;
-    if (account.id !== ctx.account.id) return openPage('Your account changed.');
+    if (account.id !== ctx.account.id) return openPage(accountChanged);
     if (JSON.stringify(account.providers) !== JSON.stringify(ctx.account.providers)) return openPage();
     // Keep the plan panel and its in-flight return check alive. Only the
     // account content needs redrawing. Still check workspace revocation.
@@ -222,15 +261,25 @@ async function checkSession(ctx, afterDenial = false) {
       scheduleExpiry(account);
       if (ctx.page === 'account' && ctx.view) ctx.redraw();
     }
-    if (ctx.ws) {
-      const list = await api('workspaces', 'GET', {}, ctx.controller.signal, ctx.account.id);
+    if (ctx.ws || ctx.page === 'account') {
+      const list = await read('workspaces');
+      if (!ctx.active()) return;
+      if (ctx.page === 'account' && list.deletion_version !== ctx.deletionVersion) {
+        return scopeChanged();
+      }
+      if (!ctx.ws) return;
       const ws = list.workspaces?.find(item => item.id === ctx.ws.id);
-      if (ctx.active() && ws?.role !== ctx.ws.role) openPage('Workspace access changed.', '#/workspaces');
+      if (ws?.role !== ctx.ws.role) return openPage('Workspace access changed.', '#/workspaces');
+      if (ctx.page === 'github' && ctx.owner && ctx.view && !afterDenial) {
+        const gh = await read(ctx.path + '/github');
+        if (ctx.active()) ctx.checkSelection(gh);
+      }
     }
   } catch (error) {
     if (!ctx.active()) return;
-    if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
-    if (afterDenial) return openPage('Check your workspace access.', '#/workspaces');
+    if (sessionFailure(error)) return;
+    if (afterDenial || [403, 404].includes(error.status)) return openPage('Check your workspace access.', '#/workspaces');
+    if (ctx.page === 'account' || ctx.page === 'github') closeDialog();
     ctx.problem.replaceChildren(alert('Could not verify current access.', button('Retry', () => openPage())));
   }
 }
@@ -260,14 +309,16 @@ async function refresh(ctx, automatic = false) {
     ctx.updated.textContent = 'Updated ' + ctx.stamp;
   } catch (error) {
     if (!ctx.active()) return;
-    if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
-    if (ctx.busy) {
+    if (sessionFailure(error)) return;
+    if (ctx.busy && transient(error)) {
       ctx.updated.textContent = previous;
       return;
     }
-    if (!automatic || [403, 404].includes(error.status)) {
+    if (!live || !transient(error)) {
+      closeDialog();
       ctx.content.replaceChildren();
       ctx.view = null;
+      ctx.filters.repo = '';
     }
     if ([403, 404].includes(error.status)) checkSession(ctx);
     ctx.updated.textContent = ctx.view ? 'Update failed · Showing data as of ' + ctx.stamp : 'Update failed';
@@ -323,7 +374,8 @@ async function mutate(ctx, method, path, body, done) {
     else openPage(done);
   } catch (error) {
     if (!ctx.active()) return;
-    if (error.status === 403 && error.code === 'account_changed') return openPage('Your account changed.', '#/account');
+    if (error.status === 409 && error.code === 'deletion_scope_changed') return scopeChanged();
+    if (error.status === 409 && error.code === 'selection_changed') return selectionChanged();
     if (error.status === 500 && error.code === 'cleanup_pending' && method === 'DELETE') {
       if (path === 'account') return logout('Cloud account deleted. Storage cleanup is pending.' +
         (ctx.authMode === 'agentgrid' ? ' Your AgentGrid account is unchanged.' : ''));
@@ -334,7 +386,7 @@ async function mutate(ctx, method, path, body, done) {
       if (ctx.page === 'account') ctx.redraw();
       return reauth(ctx);
     }
-    if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
+    if (sessionFailure(error)) return;
     if (error.status === 403 || error.status === 404) {
       // Object-level denials can also mean the workspace or session disappeared.
       await checkSession(ctx, true);
@@ -380,6 +432,7 @@ async function openPage(message, hash, callback) {
     if (!ctx.active()) return;
     ctx.account = account;
     ctx.problem = div('problem');
+    ctx.sessionFailure = sessionFailure;
     ctx.mutate = (...args) => mutate(ctx, ...args);
     ctx.signout = () => ctx.mutate('POST', 'logout', {}, () => logout(
       ctx.authMode === 'agentgrid' ? 'Signed out of Cloud. Your AgentGrid session is unchanged.' : null));
@@ -391,9 +444,12 @@ async function openPage(message, hash, callback) {
       app.querySelector('h1').focus();
       return;
     }
-    const workspaces = (await read('workspaces')).workspaces || [];
+    const list = await read('workspaces');
+    const workspaces = list.workspaces || [];
     if (!ctx.active()) return;
     Object.assign(ctx, route(workspaces), { account, workspaces });
+    ctx.deletionVersion = list.deletion_version;
+    ctx.selectionChanged = selectionChanged;
     ctx.owner = ctx.ws?.role === 'owner';
     ctx.path = ctx.ws && 'workspaces/' + ctx.ws.id;
     ctx.href = page => '#/' + ctx.ws.id + '/' + page;
@@ -417,6 +473,10 @@ async function openPage(message, hash, callback) {
     await refresh(ctx);
   } catch (error) {
     if (!ctx.active()) return;
+    if (error.code === 'account_changed') {
+      if (message !== accountChanged) return openPage(accountChanged);
+      return problem(app, error, () => openPage());
+    }
     if (sessionEnded(error)) return logout(callback, error.status === 401);
     problem(app, error, () => openPage());
   }

@@ -210,6 +210,8 @@ dialog > .item { flex-wrap: nowrap; }
 dialog > .item > button { flex: none; }
 dialog::backdrop { background: rgb(0 0 0 / 45%); }
 dialog .actions { justify-content: flex-end; }
+.scope { padding-left: 18px; }
+.scope li + li { margin-top: 8px; }
 summary { cursor: pointer; font-weight: 500; }
 details[open] summary { margin-bottom: 10px; }
 
@@ -291,6 +293,9 @@ td .mono, time { font-size: 12px; }
   td::before { content: attr(data-label); color: var(--as-muted); font-size: 12px; }
   .meter svg { width: 60px; }
   .value { min-width: 0; }
+  td a, .stack > a:not(.button) { display: inline-flex; align-items: center; min-height: 44px; }
+  summary { min-height: 44px; padding-block: 12px; }
+  dialog .actions > button { flex: 1 1 auto; }
   input:not([type=checkbox]), select { font-size: 16px; }
   button, select, .button, input:not([type=checkbox]), .choice { min-height: 44px; }
   button, .button { min-width: 44px; }
@@ -317,6 +322,9 @@ td .mono, time { font-size: 12px; }
   .copy .actions { justify-content: start; }
 }
 @media (max-width: 390px) {
+  header h1 { flex-basis: 100%; }
+  .mapping { grid-template-columns: minmax(0,1fr); }
+  .tools select { width: 100%; }
   nav a .ico { display: none; }
   .themes button { padding-inline: 6px; }
   .foot .quiet { padding-inline: 0; }
