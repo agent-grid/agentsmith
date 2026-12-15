@@ -1,13 +1,13 @@
 name: Release
 
-# The protected-tag dispatcher (or an operator) dispatches main with the
-# expected tag and commit. The runner's job-start guard admits only this
+# An operator dispatches main with an annotated protected tag and the
+# expected commit. The runner's job-start guard admits only this
 # workflow on main. The test job can validate a snapshot without write access.
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Protected v* tag (leave empty to validate this main commit)
+        description: Annotated protected v* tag (leave empty to validate this main commit)
         type: string
       release_commit:
         description: Expected full commit SHA for the tag
@@ -54,6 +54,10 @@ jobs:
           if [[ "$RELEASE_TAG" != v* || ! "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
              ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
             echo "Specify a v* tag and its full commit SHA." >&2
+            exit 1
+          fi
+          if [[ "$(git cat-file -t "refs/tags/$RELEASE_TAG")" != tag ]]; then
+            echo "The release tag must exist and be annotated." >&2
             exit 1
           fi
           tagged_sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")

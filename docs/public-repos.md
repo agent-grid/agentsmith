@@ -151,7 +151,7 @@ UI: **Settings → Rules → Rulesets → New ruleset → New branch ruleset**, 
 
 ### 2.6 A ruleset for `v*` tags (admins only)
 
-A protected `v*` tag push is the input to the dispatcher, which starts the release workflow on main.
+An operator dispatches the release workflow on main with an annotated, protected `v*` tag and its expected commit.
 
 ```sh
 gh api -X POST repos/ORG/REPO/rulesets --input - <<'EOF'
@@ -168,7 +168,7 @@ EOF
 
 UI: **Settings → Rules → Rulesets → New ruleset → New tag ruleset**, target `v*`, restrict creations, updates and deletions, and add **Admin** to the bypass list.
 
-Keep the release tag ruleset and restrict dispatcher access. The main workflow independently verifies that the tag points to the supplied commit on main before checks or publication.
+Keep the release tag ruleset and restrict release workflow access. The main workflow independently verifies that the tag points to the supplied commit on main before checks or publication.
 
 ### 2.7 A `release` environment: required reviewer, deployment policy
 
