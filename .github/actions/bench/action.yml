@@ -6,7 +6,7 @@ description: >
 
 inputs:
   provider:
-    description: Short provider name for the result, e.g. blacksmith.
+    description: Short provider name for the result, e.g. self-hosted.
     required: true
   workload:
     description: release | test | hugo
