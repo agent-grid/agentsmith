@@ -1,15 +1,12 @@
 package cloud
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 func (f *ghFixture) selectionVersion(member string) string {
@@ -63,11 +60,15 @@ func TestCloudGitHubStaleEdits(t *testing.T) {
 }
 
 // Hold the fleet lock until the request has finished its initial authorization.
-// Wait for the handler to enter fleet so revocation cannot race the setup.
+// Disconnect decodes the body after capturing the initial grant. Signal
+// that boundary while the fleet lock still excludes the commit.
 func (f *ghFixture) queuedDisconnect(member string, revoke func()) int {
 	f.t.Helper()
 	body := ghDisconnectBody(f.selectionVersion(member))
-	r := httptest.NewRequest("DELETE", f.s.Config.Origin+"/api/workspaces/"+f.wid+"/github", strings.NewReader(body))
+	ready := make(chan struct{})
+	r := httptest.NewRequest("DELETE", f.s.Config.Origin+"/api/workspaces/"+f.wid+"/github", &deviceDelayedBody{
+		Reader: strings.NewReader(body), beforeRead: func() { close(ready) },
+	})
 	r.AddCookie(&http.Cookie{Name: authCookie, Value: member})
 	r.Header.Set("Origin", f.s.Config.Origin)
 	r.Header.Set("Content-Type", "application/json")
@@ -81,15 +82,12 @@ func (f *ghFixture) queuedDisconnect(member string, revoke func()) int {
 			defer close(done)
 			f.h.ServeHTTP(w, r)
 		}()
-		buf := make([]byte, 256<<10)
-		deadline := time.Now().Add(2 * time.Second)
-		for !bytes.Contains(buf[:runtime.Stack(buf, true)], []byte("(*Server).fleet(")) {
-			if time.Now().After(deadline) {
-				f.t.Fatal("disconnect did not queue")
-			}
-			time.Sleep(time.Millisecond)
+		select {
+		case <-ready:
+			revoke()
+		case <-done:
+			f.t.Fatal("disconnect returned before authorization")
 		}
-		revoke()
 	}()
 	<-done
 	return w.Code
@@ -102,6 +100,7 @@ func TestCloudGitHubQueuedDisconnect(t *testing.T) {
 	}{
 		{"revoked", 403},
 		{"expired", 403},
+		{"session-expired", 403},
 		{"demoted", 403},
 		{"rebound", 409},
 		{"viewer", 409},
@@ -120,6 +119,8 @@ func TestCloudGitHubQueuedDisconnect(t *testing.T) {
 				switch tc.name {
 				case "revoked":
 					f.exec("DELETE FROM sessions WHERE user_id=?", member)
+				case "session-expired":
+					f.exec("UPDATE sessions SET expires_at=?", f.now.Unix())
 				case "expired":
 					f.exec("UPDATE sessions SET authenticated_at=?", f.now.Add(-authFreshness).Unix())
 				case "demoted":

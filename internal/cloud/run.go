@@ -112,6 +112,9 @@ func serve(ctx context.Context, c Config) error {
 	if err := s.reconcileDevices(ctx); err != nil {
 		return errors.New("cloud device recovery failed")
 	}
+	if err := s.reconcileGitHub(ctx); err != nil {
+		return errors.New("cloud repository recovery failed")
+	}
 	s.measureStorage(ctx)
 	srv := &http.Server{Addr: c.Listen, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	lifecycle, cancel := context.WithCancel(ctx)
@@ -185,5 +188,5 @@ func (s *Server) maintenance(ctx context.Context) error {
 			return err
 		}
 	}
-	return errors.Join(s.sweep(ctx), s.purgeDevices(ctx), s.purgeTeams(ctx))
+	return errors.Join(s.sweep(ctx), s.purgeDevices(ctx), s.reconcileGitHub(ctx), s.purgeTeams(ctx))
 }

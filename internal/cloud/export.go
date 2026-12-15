@@ -126,7 +126,7 @@ func (s *Server) encodeExport(r *http.Request, session authSession, wid string, 
 	}
 	if view.Connected {
 		link, err := ghLookup(ctx, tx, wid, current.userID)
-		if err != nil || !a.sameLink(link) || link.needsReauth || link.refreshing {
+		if err != nil || !a.sameLink(link) || link.pending || link.needsReauth || link.refreshing {
 			view = ghUnproven(ghDenied)
 		} else if len(view.Repos) > 0 {
 			view.Stale = view.Stale || now-view.LastSync > 180 || link.retry > now

@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const githubSchema = `
+const githubSchema = ghChangeSchema + `
 CREATE TABLE IF NOT EXISTS gh_links (
  workspace TEXT PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
  owner TEXT NOT NULL, installation INTEGER UNIQUE NOT NULL,

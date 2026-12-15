@@ -166,7 +166,7 @@ func (s *Server) pollInstallation(ctx context.Context, wid, owner string) error 
 	if a.needsReauth {
 		return nil
 	}
-	e = s.ghPollWorkspace(ctx, a)
+	e = s.ghPollWorkspace(ctx, &a)
 	if errors.Is(e, errCloudFull) {
 		return e
 	}
@@ -184,14 +184,14 @@ func (s *Server) pollInstallation(ctx context.Context, wid, owner string) error 
 	return errors.Join(err, e)
 }
 
-func (s *Server) ghPollWorkspace(ctx context.Context, a ghAccess) error {
+func (s *Server) ghPollWorkspace(ctx context.Context, a *ghAccess) error {
 	proof := context.WithValue(ctx, ghBudgetKey{}, &ghBudget{})
-	if err := s.ghCheck(proof, &a); err != nil {
+	if err := s.ghCheck(proof, a); err != nil {
 		return err
 	}
 	var repos []ghRepo
 	err := s.fleet(ctx, a.workspace, func(db *sql.DB) error {
-		if !s.ghCurrent(ctx, a) {
+		if !s.ghCurrent(ctx, *a) {
 			return ghDenied
 		}
 		rows, err := db.QueryContext(ctx, "SELECT id,name FROM gh_repos ORDER BY attempted,id")
@@ -220,7 +220,18 @@ func (s *Server) ghPollWorkspace(ctx context.Context, a ghAccess) error {
 		if !prune {
 			return nil
 		}
-		return ghReplace(ctx, db, keep)
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if !a.current(ctx, tx) {
+			return ghDenied
+		}
+		if err := ghStageSelection(ctx, tx, a, keep); err != nil {
+			return err
+		}
+		return s.ghCommit(ctx, tx, db, a.workspace)
 	})
 	if err != nil {
 		return err
@@ -232,7 +243,7 @@ func (s *Server) ghPollWorkspace(ctx context.Context, a ghAccess) error {
 		if s.ghPollPaused() {
 			return errCloudFull
 		}
-		poll := ghPoll{s: s, a: a, repo: repo, base: "/repos/" + repo.Name + "/actions/runs"}
+		poll := ghPoll{s: s, a: *a, repo: repo, base: "/repos/" + repo.Name + "/actions/runs"}
 		err = poll.sync(ctx)
 		if errors.Is(err, errCloudFull) {
 			return err
@@ -241,7 +252,7 @@ func (s *Server) ghPollWorkspace(ctx context.Context, a ghAccess) error {
 			problem = err
 		}
 		if e := s.fleet(ctx, a.workspace, func(db *sql.DB) error {
-			if !s.ghCurrent(ctx, a) {
+			if !s.ghCurrent(ctx, *a) {
 				return ghDenied
 			}
 			return s.ghPollWrite(ctx, db, func(tx *sql.Tx) error {

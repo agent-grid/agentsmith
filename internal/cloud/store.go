@@ -142,7 +142,7 @@ func openControl(ctx context.Context, dir string) (*sql.DB, error) {
 		return nil, err
 	}
 	// Existing control databases also need bounded per-owner lookups.
-	if _, err := db.ExecContext(ctx, workspaceCreationIndex); err != nil {
+	if _, err := db.ExecContext(ctx, workspaceCreationIndex+";"+ghChangeSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -171,6 +171,9 @@ func (s *Server) fleet(ctx context.Context, id string, fn func(*sql.DB) error) e
 		return err
 	}
 	defer db.Close()
+	if err := s.ghFinalize(ctx, db, id); err != nil {
+		return err
+	}
 	return fn(db)
 }
 

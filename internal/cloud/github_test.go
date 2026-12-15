@@ -492,12 +492,19 @@ func TestCloudGitHubJobsAndThrottle(t *testing.T) {
 
 func (f *ghFixture) hook(event, id, payload string, tamper bool) {
 	f.t.Helper()
-	mac := hmac.New(sha256.New, []byte(f.s.Config.WebhookSecret))
-	mac.Write([]byte(payload))
 	want := 200
 	if tamper {
-		payload += " "
 		want = 401
+	}
+	f.hookStatus(event, id, payload, want)
+}
+
+func (f *ghFixture) hookStatus(event, id, payload string, want int) {
+	f.t.Helper()
+	mac := hmac.New(sha256.New, []byte(f.s.Config.WebhookSecret))
+	mac.Write([]byte(payload))
+	if want == 401 {
+		payload += " "
 	}
 	r := httptest.NewRequest("POST", f.s.Config.Origin+"/connect/github/webhook", strings.NewReader(payload))
 	r.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))

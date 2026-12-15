@@ -29,7 +29,8 @@ type CloudDeleteAccount struct {
 }
 
 // CloudSelectRepos replaces the watched set only for the displayed owner
-// selection. An explicit empty list clears it. A missing list is invalid.
+// selection. An empty list clears visible watches only. Hidden watches stay
+// intact. A missing list is invalid.
 type CloudSelectRepos struct {
 	IDs     []int64 `json:"ids"`
 	Version string  `json:"selection_version"`
