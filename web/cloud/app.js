@@ -4,7 +4,7 @@ import {
 } from './ui.js';
 import { accountPage, authMode, authUnavailable, login, planPanel, reauth, teamPage, validInventory } from './account.js';
 import { devicePage, devicesPage, overview } from './fleet.js';
-import { connect, githubError, githubPage, jobsPage } from './github.js';
+import { connect, githubAccess, githubError, githubPage, jobsPage } from './github.js';
 import { setupPage } from './setup.js';
 
 const app = document.getElementById('app');
@@ -159,23 +159,30 @@ function transient(error) {
 
 function clearView(ctx) {
   closeDialog();
+  const focus = document.activeElement;
+  if (ctx.content.contains(focus) && focus.matches('select')) ctx.filterFocus = focus.getAttribute('aria-label');
   ctx.content.replaceChildren();
   ctx.view = null;
   ctx.filters.repo = '';
-  ctx.repositories = null;
+  ctx.githubRows = null;
+  ctx.checkSelection = null;
 }
 
 // A successful GitHub read can narrow access while other requests are
 // pending or failing. Discard the old render closure as well as the DOM.
 function observeAccess(ctx, gh, read) {
   if (!ctx.active() || ctx.read !== read) return;
-  const names = new Set();
+  const rows = new Set();
   if (gh?.connected === true) {
-    for (const repo of gh.repos || []) if (repo.enabled) names.add(repo.name);
-    for (const job of gh.jobs || []) names.add(job.repo);
+    for (const repo of gh.repos || []) if (repo.enabled) rows.add(repo.name.toLowerCase());
+    for (const job of gh.jobs || []) rows.add(job.repo + ':' + job.id);
   }
-  if (ctx.repositories && [...ctx.repositories].some(name => !names.has(name))) clearView(ctx);
-  return names;
+  if (ctx.githubRows && [...ctx.githubRows].some(key => !rows.has(key))) {
+    const selected = ctx.filters.repo;
+    clearView(ctx);
+    if (gh.jobs?.some(job => job.repo === selected)) ctx.filters.repo = selected;
+  }
+  return rows;
 }
 
 async function load(ctx, read) {
@@ -188,7 +195,7 @@ async function load(ctx, read) {
       return () => teamPage(ctx, data);
     }
     case 'github': {
-      const github = await get('github');
+      const github = githubAccess(await get('github'));
       return () => githubPage(ctx, github);
     }
     case 'devices': {
@@ -203,9 +210,9 @@ async function load(ctx, read) {
         if (!transient(error)) throw error;
         failure ||= error;
       });
-      let repositories;
-      const github = get('github').then(gh => {
-        repositories = observeAccess(ctx, gh, read);
+      let githubRows;
+      const github = get('github').then(githubAccess).then(gh => {
+        githubRows = observeAccess(ctx, gh, read);
         return gh;
       }).catch(error => {
         if (!transient(error)) throw error;
@@ -220,9 +227,10 @@ async function load(ctx, read) {
       if (failure) throw failure;
       const devices = data.devices || [];
       return () => {
-        ctx.repositories = repositories;
+        ctx.githubRows = githubRows;
         if (ctx.page === 'device') {
-          const device = { ...detail.device, runners: detail.device.runners?.filter(r => repositories?.has(r.repo)) };
+          const runners = detail.device.runners?.filter(r => githubRows?.has(r.repo.toLowerCase()));
+          const device = { ...detail.device, runners };
           return devicePage(ctx, { ...detail, device }, devices, gh);
         }
         if (ctx.page === 'jobs') return jobsPage(ctx, gh, devices);
@@ -241,10 +249,12 @@ function render(ctx) {
   for (const item of ctx.content.querySelectorAll('details[data-disclosure]')) {
     item.open = open.has(item.dataset.disclosure);
   }
-  if (focus?.matches('select') && !focus.isConnected) {
-    const label = focus.getAttribute('aria-label');
+  const label = focus === document.body ? ctx.filterFocus :
+    focus?.matches('select') && !focus.isConnected && focus.getAttribute('aria-label');
+  ctx.filterFocus = null;
+  if (label) {
     for (const select of ctx.content.querySelectorAll('select')) {
-      if (label && select.getAttribute('aria-label') === label) {
+      if (select.getAttribute('aria-label') === label) {
         select.focus({ preventScroll: true });
         break;
       }
@@ -318,7 +328,7 @@ async function checkSession(ctx, afterDenial = false) {
       if (ws?.role !== ctx.ws.role) return openPage('Workspace access changed.', '#/workspaces');
       if (afterDenial) return;
       if (ctx.page === 'github' && ctx.view) {
-        const gh = await read(ctx.path + '/github');
+        const gh = githubAccess(await read(ctx.path + '/github'));
         if (current()) ctx.checkSelection(gh);
       } else if (livePages.has(ctx.page) || ctx.page === 'github') {
         refresh(ctx, false, true);

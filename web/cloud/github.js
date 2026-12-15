@@ -22,6 +22,18 @@ export function githubError(code) {
   return messages.get(code) || 'GitHub could not verify access. Check the installation and try again.';
 }
 
+const denied = new Set(['reauth_required', 'permission_denied', 'saml_required',
+  'installation_unavailable', 'admin_required', 'selected_required']);
+
+// An access failure takes precedence over leftover payload fields. Keep
+// the owner's disconnect version even when there are no verified choices.
+export function githubAccess(gh) {
+  if (gh.connected === false || denied.has(gh.error)) {
+    return { ...gh, connected: false, jobs: [], repos: [], last_sync: 0 };
+  }
+  return gh;
+}
+
 export function syncInfo(ctx, gh) {
   if (!gh) return alert('GitHub data is unavailable.', button('Retry', ctx.refresh));
   const warning = gh.error || gh.stale;
@@ -110,7 +122,7 @@ export function githubPage(ctx, gh) {
   const verify = show => {
     if (!owner) return show();
     ctx.mutate('GET', ctx.path + '/github', {}, current => {
-      if (ctx.checkSelection(current)) show();
+      if (ctx.checkSelection(githubAccess(current))) show();
     });
   };
   const disconnect = () => ctx.fresh(() => verify(() => confirmAction('Disconnect GitHub',

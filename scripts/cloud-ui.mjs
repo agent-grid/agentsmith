@@ -652,6 +652,34 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     }
   });
 
+  await test('restricted-success', async () => {
+    await click('Jobs');
+    await see('Job 11');
+    state.fail = 'devices';
+    state.github.jobs = state.github.jobs.slice(2);
+    await click('Refresh');
+    await see('Update failed');
+    await noPrivateRows();
+    state.fail = null;
+    await click('GitHub');
+    await see('Save repositories');
+    await change('input[type=search]', repo);
+    await otherTab(async () => {
+      state.github.error = 'reauth_required';
+      state.github.stale = true;
+      await page('account');
+      await see('Account security');
+    });
+    await see('GitHub authorization expired');
+    await noPrivateRows();
+    await check('!document.querySelector("input[type=search], .choice")');
+    await click('Jobs');
+    await see('Job history');
+    await gone('Job 12');
+    await gone('acme/api');
+    assert.equal(state.calls.length, 0);
+  });
+
   await test('viewer-return', async () => {
     await page('github', shared);
     await see(repo);
