@@ -472,10 +472,26 @@ const state = {
     provision_token_set: false,
     mcp_operate: false,
     public_url: PUBLIC_URL,
+    telegram: {
+      enabled: false,
+      chat_id: '',
+      token_set: false,
+      commands_enabled: false,
+      notify_ci_start: false,
+      notify_ci_end: true,
+      ci_granularity: 'run',
+      notify_machine_down: true,
+      notify_machine_up: false,
+      notify_machine_added: false,
+      notify_repo_added: false,
+      notify_pressure: true,
+      notify_runner_failing: true,
+      notify_poller_paused: true,
+    },
   },
 };
 // The empty scenario has its own settings, so setup can leave the empty state.
-state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false };
+state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false, telegram: { ...state.settings.telegram } };
 
 function scenarioData(mode) {
   if (mode === 'empty') {
@@ -1807,7 +1823,13 @@ function putSettings(body) {
 }
 
 function getSettings() {
-  const out = { ...state.cur, watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
+  const out = {
+    ...state.cur,
+    watched_repos: [...state.cur.watched_repos],
+    provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })),
+    github_app: ghConnection(),
+    telegram: state.cur.telegram ? { ...state.cur.telegram } : undefined,
+  };
   // ?mock=tailnet: a dashboard on a tailnet name (Add machine shows the hint).
   if (SCENARIO === 'tailnet') out.public_url = TAILNET_URL;
   return out;
@@ -2228,9 +2250,24 @@ export async function handle(method, path, body, mode) {
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
     const t = b.merges_per_day_target;
-    if (t === undefined && !b.watch && !b.provider_rules) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch or provider_rules');
-    // Validate rules before writing anything, like the server.
+    if (t === undefined && !b.watch && !b.provider_rules && !b.telegram) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch, provider_rules or telegram');
+    // Validate rules and telegram before writing anything, like the server.
     const rules = b.provider_rules ? cleanRules(b.provider_rules) : null;
+    let tgNext = null;
+    if (b.telegram) {
+      const chatID = String(b.telegram.chat_id || '').trim();
+      const gran = String(b.telegram.ci_granularity || '').trim() || 'run';
+      if (!['run', 'job', 'both'].includes(gran)) throw new ApiError(400, 'bad_request', 'ci_granularity must be run, job, or both');
+      if ((b.telegram.enabled || b.telegram.commands_enabled) && !chatID) throw new ApiError(400, 'bad_request', 'chat_id is required when Telegram notifications or commands are enabled');
+      if (chatID && !/^-?\d{1,20}$/.test(chatID)) throw new ApiError(400, 'bad_request', 'chat_id must be a signed integer (e.g. 123456789 or -1001234567890)');
+      tgNext = {
+        ...state.cur.telegram,
+        ...b.telegram,
+        chat_id: chatID,
+        ci_granularity: gran,
+        token_set: !!(state.cur.telegram && state.cur.telegram.token_set),
+      };
+    }
     if (t !== undefined) {
       if (typeof t !== 'number' || !(t >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be ≥ 0');
       state.cur.merges_per_day_target = t;
@@ -2249,7 +2286,28 @@ export async function handle(method, path, body, mode) {
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
     if (rules) state.cur.provider_rules = rules;
+    if (tgNext) state.cur.telegram = tgNext;
     return getSettings();
+  }
+  if (p === '/api/ui/settings/telegram-token' && (method === 'PUT' || method === 'DELETE')) {
+    if (gh.conn === 'demo') throw new ApiError(403, 'forbidden', 'Telegram tokens are disabled in demo mode.');
+    if (method === 'PUT') {
+      const tok = body && typeof body.token === 'string' ? body.token.trim() : '';
+      if (!tok || tok.length > 512 || /[\s\x00-\x1f\x7f]/.test(tok)) throw new ApiError(400, 'bad_request', 'Invalid Telegram bot token.');
+      state.cur.telegram.token_set = true;
+    } else {
+      if (!body || !body.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+      state.cur.telegram.token_set = false;
+    }
+    return null;
+  }
+  if (route === 'POST /api/ui/settings/telegram-test') {
+    if (gh.conn === 'demo') throw new ApiError(403, 'forbidden', 'Telegram test is disabled in demo mode.');
+    const tg = state.cur.telegram || {};
+    if (!tg.enabled) throw new ApiError(409, 'conflict', 'Telegram notifications are disabled');
+    if (!tg.token_set) throw new ApiError(409, 'conflict', 'Telegram bot token is not set');
+    if (!String(tg.chat_id || '').trim()) throw new ApiError(400, 'bad_request', 'Telegram chat ID is required');
+    return { ok: true };
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
     const kind = q.get('kind') || (body && body.kind) || 'poll';

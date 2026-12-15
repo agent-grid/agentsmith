@@ -57,13 +57,14 @@ type Server struct {
 
 	mux *http.ServeMux
 
-	fleet *fleetState // owned by the fleet half (fleet.go)
-	dist  *distState  // what /dl offers (dist.go)
-	jobs  *jobsState  // owned by the jobs half (jobs.go)
-	gh    *ghState    // Connect GitHub (github_*.go)
-	dev   *devUI      // development mode (devui.go); nil in production
-	mcp   *mcpState   // the MCP endpoint (mcp.go)
-	prov  *provState  // run a repo on the fleet (provision.go)
+	fleet *fleetState    // owned by the fleet half (fleet.go)
+	dist  *distState     // what /dl offers (dist.go)
+	jobs  *jobsState     // owned by the jobs half (jobs.go)
+	gh    *ghState       // Connect GitHub (github_*.go)
+	dev   *devUI         // development mode (devui.go); nil in production
+	mcp   *mcpState      // the MCP endpoint (mcp.go)
+	prov  *provState     // run a repo on the fleet (provision.go)
+	tg    *telegramState // Telegram notifications (telegram.go)
 
 	joinLimit *joinLimiter // /join/<code> and asc_ enrolls (join.go)
 	premints  premintStore // registration tokens minted with a one-time runner token (premint.go)
@@ -99,6 +100,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s.initProvision()
 	s.initProvisionMatches()
 	s.initRouting()
+	s.initTelegram()
 	return s, nil
 }
 
@@ -116,6 +118,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startFleet(ctx)
 	s.startJobs(ctx)
 	s.startProvision(ctx)
+	s.startTelegram(ctx)
 }
 
 // Wait blocks until every loop launched by Start has returned. Cancel the
