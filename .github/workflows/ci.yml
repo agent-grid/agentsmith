@@ -3,24 +3,16 @@ name: CI
 # Ordinary CI runs on our self-hosted runners in the self-hosted-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
 #
-# - go-checks: go mod verify, gofmt, vet, race tests outside internal/server,
-#   every build target and the toolchain pin.
-# - race-server-first, race-server-rest and race-server-third: duration-weighted
-#   server race tests, with each top-level test assigned to one job.
-# - test: the required check for the Go jobs, policy and release snapshot. The Go jobs use
-#   agentsmith-linux and linux. The required check uses agentsmith-light.
-# - policy: on every change, docs included: check runner selectors and the
-#   hosted allowlist, no CI for pull requests from outside this
-#   repository, no secrets in history, and the docs tests. Label agentsmith-light.
-# - release-snapshot: a GoReleaser snapshot of this commit (nothing published)
-#   must be a release the one-line install can use: the four binaries,
-#   checksums.txt listing them and install.sh, and an install from it that
-#   works. Runs on main and workflow_dispatch, and on pull requests only when
-#   the release or installer files change (otherwise it passes without doing
-#   anything, so it never leaves a pending check). Label agentsmith-light.
+# - race-server-first: Go checks, cross-builds, non-server race tests and the
+#   first duration-weighted server race lane.
+# - race-server-rest: the release snapshot when applicable and another
+#   duration-weighted server race lane. The runner also requires posix.
+# - race-server-third: the remaining duration-weighted server race lane.
+# - policy: workflow policy, gitleaks and docs tests.
+# - test: the required check for all three heavy jobs and policy.
 #
-# The light lane keeps short jobs from taking slots from the Go jobs.
-# The fleet assigns agentsmith-light only to qualified Linux runners.
+# All heavy jobs require agentsmith-linux and linux. Only policy and the
+# required gate use agentsmith-light, a fleet-managed Linux-only label.
 
 on:
   pull_request:
@@ -38,7 +30,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  go-checks:
+  race-server-first:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
@@ -50,11 +42,13 @@ jobs:
         shell: bash
     steps:
       - &checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           clean: true
       - &setup-go
+        id: setup_go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
@@ -92,17 +86,8 @@ jobs:
           trap 'rm -rf "$build_dir"' EXIT
           CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
           sh scripts/check-go-toolchain.sh "$build_dir/agentsmith"
-
-  race-server-first:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *setup-go
       - run: sh scripts/test-go-race.sh first
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
@@ -115,15 +100,61 @@ jobs:
           if-no-files-found: ignore
 
   race-server-rest:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      labels: [agentsmith-linux, posix, linux]
     timeout-minutes: 30
     steps:
-      - *checkout
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
       - *setup-go
+      # On a pull request, run only when a release or installer file changed.
+      - name: release files changed
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          run=true
+          # A missing base commit (or no base at all) runs the snapshot.
+          if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_SHA" ] \
+            && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            changed=$(git -c core.quotePath=false diff --name-only "$BASE_SHA" HEAD)
+            run=false
+            while IFS= read -r path; do
+              case "$path" in
+              .goreleaser.yaml | Makefile | packaging/* | scripts/install.sh | \
+                scripts/check-release.sh | scripts/ci-tool.sh | \
+                .github/workflows/ci.yml | .github/workflows/release.yml)
+                run=true
+                ;;
+              esac
+            done <<EOF
+          $changed
+          EOF
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "release-snapshot: run=$run"
+      - name: goreleaser snapshot
+        if: steps.changes.outputs.run == 'true'
+        run: |
+          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
+      - name: release layout and install
+        if: steps.changes.outputs.run == 'true'
+        run: sh scripts/check-release.sh dist
+      - name: clean the workspace
+        if: always() && steps.changes.outputs.run == 'true'
+        run: rm -rf dist
       - run: sh scripts/test-go-race.sh rest
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
@@ -158,7 +189,7 @@ jobs:
 
   # Keep the required check running even if a dependency failed or was skipped.
   test:
-    needs: [go-checks, race-server-first, race-server-rest, race-server-third, policy, release-snapshot]
+    needs: [race-server-first, race-server-rest, race-server-third, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: self-hosted-ci
@@ -168,19 +199,15 @@ jobs:
       - name: require every lane to succeed
         if: always()
         env:
-          CHECKS: ${{ needs.go-checks.result }}
           FIRST: ${{ needs.race-server-first.result }}
           REST: ${{ needs.race-server-rest.result }}
           THIRD: ${{ needs.race-server-third.result }}
           POLICY: ${{ needs.policy.result }}
-          SNAPSHOT: ${{ needs.release-snapshot.result }}
         run: |
-          test "$CHECKS" = success &&
           test "$FIRST" = success &&
           test "$REST" = success &&
           test "$THIRD" = success &&
-          test "$POLICY" = success &&
-          test "$SNAPSHOT" = success
+          test "$POLICY" = success
 
   policy:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
@@ -214,62 +241,3 @@ jobs:
           cache: false
       - name: docs tests
         run: go test ./docs
-
-  release-snapshot:
-    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-light]
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          clean: true
-      # On a pull request, run only when a release or installer file changed.
-      # The job itself always runs, so the check is never left pending.
-      - name: release files changed
-        id: changes
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -eu
-          run=true
-          # A missing base commit (or no base at all) runs the snapshot.
-          if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_SHA" ] \
-            && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            changed=$(git -c core.quotePath=false diff --name-only "$BASE_SHA" HEAD)
-            run=false
-            while IFS= read -r path; do
-              case "$path" in
-              .goreleaser.yaml | Makefile | packaging/* | scripts/install.sh | \
-                scripts/check-release.sh | scripts/ci-tool.sh | \
-                .github/workflows/ci.yml | .github/workflows/release.yml)
-                run=true
-                ;;
-              esac
-            done <<EOF
-          $changed
-          EOF
-          fi
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "release-snapshot: run=$run"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.changes.outputs.run == 'true'
-        with:
-          go-version: "1.27.4"
-          cache: false
-      - name: goreleaser snapshot
-        if: steps.changes.outputs.run == 'true'
-        run: |
-          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
-          "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
-      - name: release layout and install
-        if: steps.changes.outputs.run == 'true'
-        run: sh scripts/check-release.sh dist
-      - name: clean the workspace
-        if: always() && steps.changes.outputs.run == 'true'
-        run: rm -rf dist

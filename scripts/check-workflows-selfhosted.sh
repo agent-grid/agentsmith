@@ -10,9 +10,11 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # Jobs may use Linux x64 in self-hosted-ci (optionally with one size) or the
-# legacy agentsmith-ci selector. In ci.yml, the Go lanes use agentsmith-linux
-# and linux. The test gate, policy and release-snapshot use only the
-# Linux-only agentsmith-light label. Labels match case-insensitively.
+# legacy agentsmith-ci selector. In ci.yml, the three race lanes use
+# agentsmith-linux and linux. The lane with the release snapshot also requires
+# posix. The test gate and
+# policy use only the Linux-only agentsmith-light label. Labels match
+# case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
@@ -74,11 +76,12 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and
-			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest" or .key == "race-server-third")) as $ci_go
+			(.key == "race-server-first" or .key == "race-server-third")) as $ci_go
 		| (strenv(BENCHMARK) == "true") as $bench
 		| (strenv(WORKFLOW_FILE) == "ci.yml"
-			and (.key == "test" or .key == "policy" or .key == "release-snapshot")) as $ci_light
-		| ($ci_go or $ci_light) as $ci_job
+			and (.key == "test" or .key == "policy")) as $ci_light
+		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "race-server-rest") as $ci_snapshot
+		| ($ci_go or $ci_light or $ci_snapshot) as $ci_job
 		| (
 			($list | type) == "!!seq" and ($list | length) == $count
 			and (
@@ -93,6 +96,10 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 							and ($labels | any_c(. == "agentsmith-linux"))
 							and ($labels | any_c(. == "linux")))
 						or ($ci_light and $count == 1 and $labels[0] == "agentsmith-light")
+						or ($ci_snapshot and $count == 3
+							and ($labels | any_c(. == "agentsmith-linux"))
+							and ($labels | any_c(. == "linux"))
+							and ($labels | any_c(. == "posix")))
 						or (strenv(WORKFLOW_FILE) == "bench-self-hosted-macos.yml" and $count == 3
 							and ($labels | any_c(. == "general-ci"))
 							and ($labels | any_c(. == "macos"))

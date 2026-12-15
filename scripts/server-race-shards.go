@@ -102,7 +102,10 @@ func partition(input io.Reader, weights map[string]int) ([]shard, error) {
 		}
 		return known[i] < known[j]
 	})
-	shards := make([]shard, len(laneNames))
+	// Reserve measured incremental work before assigning server tests.
+	// The first lane shares setup with the Go checks; the second shares it
+	// with the release snapshot. Values are milliseconds.
+	shards := []shard{{weight: 90_000}, {weight: 22_000}, {}}
 	for _, name := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {
