@@ -31,22 +31,27 @@ export const bannerText = (now) => {
 
 if (typeof document !== 'undefined') {
   const link = document.getElementById('ph-banner')
-  const update = () => {
+  // Show the text for this moment, or hide the banner when it is over.
+  // Returns false once there is nothing left to update.
+  const render = () => {
     const text = bannerText(Date.now())
     if (text === null) {
       const banner = link.closest('.sl-banner')
       if (banner) banner.hidden = true
-      return
+      return false
     }
     if (link.textContent !== text) link.textContent = text
+    return true
+  }
+  const tick = () => {
     // Wake just after the next whole minute of the wall clock.
-    setTimeout(update, 60e3 - (Date.now() % 60e3) + 50)
+    if (render()) setTimeout(tick, 60e3 - (Date.now() % 60e3) + 50)
   }
   if (link) {
-    update()
+    tick()
     // A background tab's timers are throttled; catch up when it is shown again.
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && bannerText(Date.now()) !== null) link.textContent = bannerText(Date.now())
+      if (!document.hidden) render()
     })
   }
 }
