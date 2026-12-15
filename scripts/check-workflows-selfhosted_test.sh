@@ -104,7 +104,7 @@ expect fail pages-hosted-macos 'jobs:
 for workflow in release.yml pages.yml; do
 	expect fail "windows-$workflow" 'jobs: {deploy: {runs-on: windows-latest}}' "$workflow"
 	if [ "$workflow" = release.yml ]; then
-		build=test
+		build='test'
 		publish=release
 	else
 		build=build
