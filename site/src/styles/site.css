@@ -180,6 +180,12 @@ nav.sidebar a[aria-current='page']:focus {
 .landing-shot img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--as-border); }
 .landing-shot figcaption { margin-top: 0.5rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
 
+/* The benchmark chart in the landing page's Why section. No display rule on the
+   images: Starlight's light:sl-hidden / dark:sl-hidden pick one per theme. */
+.landing-chart { margin-block: 1rem 1.5rem; }
+.landing-chart img { width: 100%; max-width: 840px; height: auto; }
+.landing-chart figcaption { margin-top: 0.5rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
+
 .landing-actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 /* The splash hero leaves a tall gap above the actions that follow it. */
 .hero { padding-bottom: 1rem; }

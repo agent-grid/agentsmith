@@ -580,4 +580,17 @@ Details in SPEC.md §8, "Development".
 
 ## 📋&nbsp;Roadmap
 
-Not in v0, planned or under consideration: webhooks instead of polling; whole-org watch and org-scoped runners; ephemeral and just-in-time runners, and VM-per-job isolation; autoscaling; alerts; a published Homebrew tap and apt repository; multiple users and SSO; automatic TLS; cache and artifact metrics; hardware cost inputs. Full list: [SPEC.md](../SPEC.md).
+Not in v0, planned or under consideration:
+
+- Webhooks instead of polling
+- Whole-org watch and org-scoped runners
+- Ephemeral and just-in-time runners, and VM-per-job isolation
+- Autoscaling
+- Alerts
+- A published Homebrew tap and apt repository
+- Multiple users and SSO
+- Automatic TLS
+- Cache and artifact metrics
+- Hardware cost inputs
+
+Full list: [SPEC.md](../SPEC.md).
