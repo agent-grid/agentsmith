@@ -331,7 +331,7 @@ for file in selfhosted-canary.yml w.yml; do
 done
 
 # Benchmark workflows: each file allows its own runner only.
-expect ok bench-hosted 'on: workflow_dispatch
+expect fail removed-github-benchmark 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest}}' bench-github-hosted.yml
 expect fail bench-hosted-blacksmith 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-github-hosted.yml
@@ -367,11 +367,11 @@ expect fail bench-self-hosted-ubuntu 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest}}' bench-self-hosted.yml
 
 expect fail bench-push 'on: [workflow_dispatch, push]
-jobs: {a: {runs-on: ubuntu-latest}}' bench-github-hosted.yml
+jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-4vcpu.yml
 expect fail bench-pr 'on: {workflow_dispatch: {}, pull_request: {}}
 jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
 expect fail bench-legacy-selector 'on: workflow_dispatch
-jobs: {a: {runs-on: [self-hosted, agentsmith-ci]}}' bench-github-hosted.yml
+jobs: {a: {runs-on: [self-hosted, agentsmith-ci]}}' bench-blacksmith-2vcpu.yml
 expect fail bench-wrong-self-hosted-pool 'on: workflow_dispatch
 jobs: {a: {runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}}}' bench-self-hosted-macos.yml
 

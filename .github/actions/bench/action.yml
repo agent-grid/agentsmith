@@ -6,7 +6,7 @@ description: >
 
 inputs:
   provider:
-    description: Short provider name for the result, e.g. github-hosted.
+    description: Short provider name for the result, e.g. blacksmith.
     required: true
   workload:
     description: release | test | hugo
