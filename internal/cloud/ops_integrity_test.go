@@ -73,7 +73,7 @@ func TestControlPreflight(t *testing.T) {
 				opsExec(t, s.DB, "INSERT INTO users VALUES(?1,1); INSERT INTO identities VALUES('google','one',?1)", a)
 				opsExec(t, s.DB, "INSERT INTO workspaces VALUES(?,'example',1,NULL)", b)
 				opsExec(t, s.DB, "INSERT INTO members VALUES(?,?,'owner')", b, a)
-				opsExec(t, s.DB, "INSERT INTO device_credentials VALUES('sample',?,'disabled:sample')", b)
+				opsExec(t, s.DB, "INSERT INTO device_credentials VALUES(?1,?2,'disabled:'||?1)", randomID(), b)
 				if os.Remove(fleetDBPath(dir, b)) != nil {
 					t.Fatal("remove fixture")
 				}

@@ -229,6 +229,14 @@ func deviceRecoveryPlan(ctx context.Context, control, db *sql.DB, wid string) (d
 	}
 	query := "SELECT id,0 FROM devices"
 	if plan.journal {
+		// A damaged journal may have lost its foreign key or primary key.
+		// Never clear entries that cannot be tied to a single fleet row.
+		var ambiguous bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM device_changes c LEFT JOIN devices d ON d.id=c.device_id
+ GROUP BY c.device_id HAVING count(d.id)<>1)`).Scan(&ambiguous); err != nil || ambiguous {
+			return plan, errSnapshot
+		}
 		query = `SELECT id,EXISTS(SELECT 1 FROM device_changes WHERE device_id=devices.id) FROM devices`
 	}
 	devices, err := db.QueryContext(ctx, query)
@@ -261,18 +269,24 @@ func deviceRecoveryPlan(ctx context.Context, control, db *sql.DB, wid string) (d
 		return plan, err
 	}
 	if receipts {
-		rows, err := db.QueryContext(ctx, "SELECT device_id,EXISTS(SELECT 1 FROM devices WHERE id=device_id) FROM device_failures")
+		rows, err := db.QueryContext(ctx, `SELECT f.device_id,count(*)<>1 OR EXISTS(
+ SELECT 1 FROM devices d WHERE d.id=f.device_id) FROM device_failures f GROUP BY f.device_id`)
 		if err != nil {
 			return plan, err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var id string
-			var present bool
-			if rows.Scan(&id, &present) != nil || !workspacePattern.MatchString(id) || present {
+			var ambiguous bool
+			if rows.Scan(&id, &ambiguous) != nil || !workspacePattern.MatchString(id) || ambiguous {
 				return plan, errSnapshot
 			}
 			if disabled, ok := grants[id]; ok && !disabled {
+				return plan, errSnapshot
+			}
+			var foreign bool
+			if err := control.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM device_credentials
+ WHERE device_id=? AND workspace_id<>?)`, id, wid).Scan(&foreign); err != nil || foreign {
 				return plan, errSnapshot
 			}
 			delete(grants, id)

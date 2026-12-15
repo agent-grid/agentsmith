@@ -104,7 +104,7 @@ func TestOpsSnapshot(t *testing.T) {
 	if err := opsDB(filepath.Join(stage, "control.db"), checkSnapshot); err == nil {
 		t.Fatal("newer schema accepted")
 	}
-	opsExec(t, db, "INSERT INTO device_credentials VALUES('device',?,'old')", id)
+	opsExec(t, db, "INSERT INTO device_credentials VALUES(?,?,'old')", randomID(), id)
 	missing := filepath.Join(dir, "missing.db")
 	if err := copySnapshot(src, missing); err != nil {
 		t.Fatal(err)

@@ -153,6 +153,8 @@ func checkControlSnapshot(db *sql.DB) error {
  JOIN identities i ON i.user_id=u.id WHERE m.workspace_id=w.id AND m.role='owner')))
  OR EXISTS(SELECT 1 FROM users GROUP BY id HAVING count(*)<>1)
  OR EXISTS(SELECT 1 FROM device_credentials GROUP BY device_id HAVING count(*)<>1)
+ OR EXISTS(SELECT 1 FROM device_credentials WHERE typeof(device_id)<>'text'
+ OR length(device_id)<>32 OR device_id GLOB '*[^0-9a-f]*')
  OR EXISTS(SELECT 1 FROM device_credentials c WHERE NOT EXISTS (
  SELECT 1 FROM workspaces w WHERE w.id=c.workspace_id AND w.deleted_at IS NULL))
  OR EXISTS(SELECT 1 FROM workspaces w WHERE w.deleted_at IS NOT NULL AND

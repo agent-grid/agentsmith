@@ -61,6 +61,7 @@ func reconcileBackup(stage, current string) error {
 		}
 		// Workspace transfer is unsupported. A surviving workspace must
 		// still have the same owner and at least one exact login in common.
+		// A device cannot transfer either, even in a control-only replica.
 		var changed bool
 		if err := db.QueryRow(`SELECT EXISTS(
  SELECT 1 FROM main.workspaces w JOIN authority.workspaces a ON a.id=w.id
@@ -68,7 +69,10 @@ func reconcileBackup(stage, current string) error {
  SELECT 1 FROM main.members m JOIN authority.members n USING(workspace_id,user_id)
  JOIN main.identities i ON i.user_id=m.user_id
  JOIN authority.identities j ON j.user_id=i.user_id AND j.provider=i.provider AND j.subject=i.subject
- WHERE m.workspace_id=w.id AND m.role='owner' AND n.role='owner'))`).Scan(&changed); err != nil || changed {
+ WHERE m.workspace_id=w.id AND m.role='owner' AND n.role='owner'))
+ OR EXISTS(SELECT 1 FROM main.device_credentials c
+ JOIN authority.device_credentials d ON d.device_id=c.device_id
+ WHERE d.workspace_id<>c.workspace_id)`).Scan(&changed); err != nil || changed {
 			return errRecovery
 		}
 		if err := migrateBindings(ctx, stage, before); err != nil {

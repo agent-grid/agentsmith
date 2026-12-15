@@ -338,7 +338,8 @@ agentsmith cloud restore --in /backup/cloud/snapshot.ascb \
    present both at backup time and in current state survive. For each
    workspace live in both copies, the same owner must retain at least
    one identical provider and subject. A changed owner or a complete
-   change of login identities stops recovery. Recovery discards sessions,
+   change of login identities stops recovery. The same device ID in
+   different workspaces also stops recovery. Recovery discards sessions,
    challenges, recovery codes, invitations, device tokens, runner mappings,
    GitHub grants, pending GitHub changes, repository caches and old audit
    data. Only devices still authorized in the same workspace retain history,
@@ -373,6 +374,7 @@ tests in `internal/cloud` cover the corresponding failure modes.
 | Swapped histories or unproven legacy files (`TestFleetBindingPreflight`, `TestLegacyFleetEvidence`, `TestVerifyRejectsMislabelledFleet`, `TestRestoreRejectsSwappedFleets`) | Check each binding before any migration, cleanup or publication |
 | Interrupted first creation (`TestInterruptedFirstOpen`, `TestInterruptedImagePrefix`, `TestInterruptedFirstOpenConflicts`) | Resume only a proven empty image and preserve conflicts on repeated restart |
 | Pending changes (`TestRestorePendingWork`, `TestDeviceUnknownRowsPreserved`) | Clear pending work in the restored copy and preserve unmatched rows of uncertain origin |
+| Conflicting device ownership or orphan journal (`TestRestoreDeviceContinuity`, `TestDeviceOrphanJournalPreserved`) | Refuse before deleting credentials, history or journal entries |
 | Abandoned plaintext or partial publication (`TestInterruptedCloudStorage`, `TestRestorePublicationCollision`) | Refuse repeatedly without modifying the interrupted copy |
 | Unclaimed files or empty authority (`TestBackupRequiresInventory`, `TestRecoveryRequiresInventory`) | Preserve the source and stage and refuse the operation |
 | Wrong key, modified or reordered chunks, truncation or trailing bytes (`TestOpsArchive`) | Verification fails |

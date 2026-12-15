@@ -199,6 +199,50 @@ func TestDeviceUnknownRowsPreserved(t *testing.T) {
 	}
 }
 
+func TestDeviceOrphanJournalPreserved(t *testing.T) {
+	f := newDeviceFixture(t)
+	f.pair("personal")
+	// A partial schema can lack the FK that would normally reject this.
+	deviceFleetExec(t, f, `DROP TABLE device_changes;
+ CREATE TABLE device_changes(device_id TEXT PRIMARY KEY);
+ INSERT INTO device_changes VALUES(?)`, randomID())
+	for range 2 {
+		if f.s.reconcileDevices(t.Context()) == nil {
+			t.Error("accepted orphan journal")
+		}
+		if err := inspectSource(fleetDBPath(f.s.Config.DataDir, f.wid), func(db *sql.DB) error {
+			opsCount(t, db, "device_changes", 1)
+			opsCount(t, db, "devices", 1)
+			return nil
+		}); err != nil {
+			t.Fatal("inspect journal")
+		}
+	}
+}
+
+func TestRestoreDeviceContinuity(t *testing.T) {
+	stage, current := t.TempDir(), t.TempDir()
+	opsSource(t, stage)
+	opsSource(t, current)
+	if os.RemoveAll(filepath.Join(current, "fleets")) != nil {
+		t.Fatal("prepare control-only replica")
+	}
+	if err := opsDB(filepath.Join(current, "control.db"), func(db *sql.DB) error {
+		opsExec(t, db, "UPDATE device_credentials SET workspace_id=? WHERE device_id=?", strings.Repeat("b", 32), strings.Repeat("a1", 16))
+		return nil
+	}); err != nil {
+		t.Fatal("prepare conflicting device")
+	}
+	intact, source := recoveryFiles(t, stage), recoveryFiles(t, current)
+	for range 2 {
+		if reconcileBackup(stage, current) == nil {
+			t.Error("treated conflicting device as revocation")
+		}
+		intact()
+		source()
+	}
+}
+
 func TestLegacyFleetEvidence(t *testing.T) {
 	for _, kind := range []string{"matching", "empty", "github", "mixed", "swapped"} {
 		t.Run(kind, func(t *testing.T) {
