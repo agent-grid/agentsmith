@@ -131,7 +131,8 @@ function historyPanel(ctx, samples) {
 
 export function devicePage(ctx, { device: d, samples }, devices, gh) {
   const revoke = () => ctx.fresh(() => confirmAction('Revoke device',
-    ['Stop accepting reports from ', h('strong', {}, d.alias), '. Pair again to restore reporting. Local runners will keep working.'],
+    ['Stop accepting reports from ', h('strong', {}, d.alias),
+      '? This permanently deletes its resource history from the workspace. Pair again to resume reporting. Local runners will keep working.'],
     () => ctx.mutate('DELETE', ctx.path + '/devices/' + d.id, {},
       () => ctx.reload('Device revoked.', ctx.href('devices')))));
   const match = registrationIndex(devices);

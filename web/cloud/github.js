@@ -66,18 +66,19 @@ function repositoryPicker(ctx, repos) {
     const persist = () => ctx.mutate('POST', ctx.path + '/github/repos', { ids }, 'Repository selection saved.');
     const removed = repos.filter((repo, i) => repo.enabled && !checks[i].checked);
     if (!removed.length) return persist();
-    confirmAction('Stop tracking', ['Remove ', removed.length === 1 ? 'one repository' : removed.length + ' repositories',
-      ' from the workspace? This affects everyone.'], persist);
+    const single = removed.length === 1;
+    confirmAction('Stop tracking', ['Stop tracking ', single ? mono(removed[0].name) : removed.length + ' repositories',
+      '? This permanently deletes ', single ? 'its' : 'their', ' job history for everyone in this workspace.'], persist);
   }), search, div('choices', choices), actions(save, summary));
 }
 
 export function githubPage(ctx, gh) {
   const { owner } = ctx;
-  const repos = gh.repos || [];
+  const repos = (gh.repos || []).filter(repo => owner || repo.enabled);
   const connected = gh.connected;
   const disconnect = () => ctx.fresh(() => confirmAction('Disconnect GitHub',
-    owner ? 'Remove the installation connection for this entire workspace. All viewers will lose access to its jobs.' :
-      'Remove your own GitHub grant. Other members keep their connections.',
+    owner ? 'This disconnects the installation for all members and permanently deletes all GitHub job history in this workspace.' :
+      'Remove your own GitHub grant. Other members keep their connections. Workspace job history is preserved.',
     () => ctx.mutate('DELETE', ctx.path + '/github', {}, 'GitHub disconnected.')));
   return [
     section('GitHub App', panel(syncInfo(ctx, gh),
@@ -90,9 +91,10 @@ export function githubPage(ctx, gh) {
         (connected || gh.error) && button('Disconnect GitHub', disconnect, 'danger')),
       connected && owner && muted('To switch installations, disconnect this one first.'))),
     connected && section('Repositories', !repos.length ?
-      empty('No available repositories', 'Check your installation and repository access in GitHub.') :
+      empty('No available repositories', owner ? 'Check your installation and repository access in GitHub.' :
+        'Ask the owner which repositories are tracked and check your GitHub access.') :
       owner ? panel(repositoryPicker(ctx, repos)) :
-        repos.filter(r => r.enabled).map(repo => row(mono(repo.name), 'Tracking'))),
+        repos.map(repo => row(mono(repo.name), 'Tracking'))),
   ];
 }
 
@@ -115,7 +117,7 @@ export function registrationIndex(devices) {
 const queueStates = new Set(['queued', 'waiting', 'pending', 'requested']);
 export const queued = j => queueStates.has(j.status);
 export const running = j => j.status === 'in_progress';
-export const jobsOf = gh => [...(gh?.jobs || [])].sort((a, b) => b.queued_at - a.queued_at);
+export const jobsOf = gh => gh?.connected ? [...(gh.jobs || [])].sort((a, b) => b.queued_at - a.queued_at) : [];
 
 function jobStatus(job) {
   if (queued(job)) return status('Queued', 'queued');
@@ -159,6 +161,9 @@ export function jobsPage(ctx, gh, devices) {
   const stale = gh.stale || gh.error;
   const current = stale ? gh.last_sync : ctx.asOf;
   const filters = ctx.filters;
+  // Only the latest visible jobs can supply names, including after reconnect.
+  const repos = new Set(jobs.map(j => j.repo));
+  if (!repos.has(filters.repo)) filters.repo = '';
   const matching = jobs.filter(job => !filters.repo || filters.repo === job.repo);
   const kinds = new Map([
     ['all', ['All jobs', matching]],
@@ -171,8 +176,6 @@ export function jobsPage(ctx, gh, devices) {
     ctx.redraw();
   };
   const rows = kinds.get(filters.kind)[1];
-  const repos = new Set(jobs.map(j => j.repo));
-  if (filters.repo) repos.add(filters.repo);
   return [
     syncInfo(ctx, gh),
     gh.connected && div('stats three',
