@@ -104,6 +104,14 @@ jobs:
       - run: sh scripts/test-go-race.sh first
         env:
           CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - name: Upload first shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-first-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: ignore
 
   race-server-rest:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
@@ -117,6 +125,14 @@ jobs:
       - run: sh scripts/test-go-race.sh rest
         env:
           CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - name: Upload rest shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-rest-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: ignore
 
   # Keep the required check running even if a dependency failed or was skipped.
   test:
