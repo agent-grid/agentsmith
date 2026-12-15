@@ -1460,7 +1460,9 @@ type Settings struct {
 	PublicURL          string            `json:"public_url"`            // read-only
 	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 	ProviderRules      []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
-	Telegram           *TelegramSettings `json:"telegram,omitempty"`    // Telegram notifications and bot queries (SPEC.md §5.6)
+	// Telegram configures notifications and bot queries (SPEC.md §5.6).
+	// Always populated by the server; ignored on PUT (updated only via PATCH).
+	Telegram *TelegramSettings `json:"telegram,omitempty"`
 }
 
 // Telegram CI notification granularities (TelegramSettings.CIGranularity).

@@ -179,8 +179,8 @@ func TestTelegramSettingsAndSecret(t *testing.T) {
 		t.Fatalf("withoutSecret.Telegram.TokenSet = true, want false (%+v)", withoutSecret.Telegram)
 	}
 
-	// ReplaceSettings omits Telegram when nil without wiping existing Telegram settings,
-	// and updates it atomically when provided.
+	// ReplaceSettings never touches SettingTelegram (whether nil or non-nil);
+	// Telegram settings are updated only via PATCH.
 	if err := s.ReplaceSettings(ctx, api.Settings{
 		WatchedRepos:  []string{"acme/web"},
 		PollIntervalS: 60,
@@ -199,7 +199,7 @@ func TestTelegramSettingsAndSecret(t *testing.T) {
 	updatedTG := api.TelegramSettings{
 		Enabled:       false,
 		ChatID:        "123456789",
-		CIGranularity: "", // falls back to "run"
+		CIGranularity: api.TelegramCIGranularityJob,
 	}
 	if err := s.ReplaceSettings(ctx, api.Settings{
 		WatchedRepos:  []string{"acme/web"},
@@ -213,11 +213,10 @@ func TestTelegramSettingsAndSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantReplaced := api.TelegramSettings{
-		ChatID:        "123456789",
-		CIGranularity: api.TelegramCIGranularityRun,
+	if replaced.PollIntervalS != 90 || replaced.BackfillHours != 48 {
+		t.Fatalf("ReplaceSettings did not update PUT fields: %+v", replaced)
 	}
-	if replaced.Telegram == nil || *replaced.Telegram != wantReplaced {
-		t.Fatalf("after ReplaceSettings = %+v, want %+v", replaced.Telegram, wantReplaced)
+	if replaced.Telegram == nil || *replaced.Telegram != wantAfterSave {
+		t.Fatalf("ReplaceSettings(non-nil Telegram) modified Telegram: %+v, want %+v", replaced.Telegram, wantAfterSave)
 	}
 }

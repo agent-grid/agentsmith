@@ -1,8 +1,9 @@
 // Package redact masks credentials in log output (SPEC.md §4). It knows the
 // shapes of AgentSmith join tokens (asj_), short join codes (asc_) and the
-// /join/<code> path, agent credentials (asa_), MCP API tokens (ask_) and
-// GitHub tokens (gh[pousr]_, github_pat_). GitHub registration tokens have no
-// recognisable shape, so they must never reach a logger at all.
+// /join/<code> path, agent credentials (asa_), MCP API tokens (ask_),
+// GitHub tokens (gh[pousr]_, github_pat_), and Telegram Bot API token URLs/strings
+// (bot<digits>:<token>). GitHub registration tokens have no recognisable shape,
+// so they must never reach a logger at all.
 package redact
 
 import (
@@ -22,6 +23,7 @@ var tokenRE = regexp.MustCompile(`(asj_|asa_|ask_|gh[pousr]_|github_pat_)[A-Za-z
 var (
 	shortCodeRE = regexp.MustCompile(`(asc_)[a-z2-7]{16}`)
 	joinPathRE  = regexp.MustCompile(`(?i)(/join/)[A-Za-z0-9]+`)
+	telegramRE  = regexp.MustCompile(`\b(bot)[0-9]+:[A-Za-z0-9_-]{6,}`)
 )
 
 // String returns s with every recognised token masked, keeping the prefix so
@@ -32,7 +34,8 @@ func String(s string) string {
 	}
 	s = tokenRE.ReplaceAllString(s, "${1}"+Mask)
 	s = shortCodeRE.ReplaceAllString(s, "${1}"+Mask)
-	return joinPathRE.ReplaceAllString(s, "${1}"+Mask)
+	s = joinPathRE.ReplaceAllString(s, "${1}"+Mask)
+	return telegramRE.ReplaceAllString(s, "${1}"+Mask)
 }
 
 // Handler wraps an slog.Handler and masks tokens in the message and in every
