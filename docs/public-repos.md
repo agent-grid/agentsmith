@@ -242,7 +242,7 @@ steps:
 
 ### 3.4 Dedicated release and Pages runners
 
-The `agentsmith-release` group is private-only. Its Linux build and publish registrations use separate OS users, reject jobs outside the publisher allowlist at startup, and wipe work, temp and caches after each job. These are interim controls on a shared kernel. A move to public requires publisher runners that can accept public repository jobs under the isolation policy in [SPEC](../SPEC.md). The repository guard forbids every GitHub-hosted selector and pins manual Blacksmith benchmarks to their respective runner sizes.
+The `agentsmith-release` group is private-only. Its Linux build and publish registrations use separate OS users, reject jobs outside the publisher allowlist at startup, and wipe work, temp and caches after each job. These are interim controls on a shared kernel. A move to public requires publisher runners that can accept public repository jobs under the isolation policy in [SPEC](../SPEC.md). The repository guard forbids every GitHub-hosted selector.
 
 ## 🔒&nbsp;4. The maintainer habit
 

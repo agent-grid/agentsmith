@@ -15,11 +15,7 @@
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
-# The benchmark workflows have a separate allowlist, each that exact file and
-# its one runner only: bench-blacksmith-2vcpu.yml and bench-blacksmith-4vcpu.yml on their
-# Blacksmith label, bench-self-hosted.yml on general-ci, posix, linux, and
-# bench-self-hosted-macos.yml on self-hosted-ci with general-ci, macos, arm64. They run
-# on workflow_dispatch only (docs/benchmarks.md, "Controlled benchmark").
+# The fleet benchmarks have fixed runner selectors and are manual only.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -45,7 +41,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	workflow=${f##*/}
 	benchmark=false
 	case "$workflow" in
-		bench-blacksmith-2vcpu.yml | bench-blacksmith-4vcpu.yml | bench-self-hosted.yml | bench-self-hosted-macos.yml)
+		bench-*.yml | bench-*.yaml)
 			benchmark=true
 			# shellcheck disable=SC2016  # Variables belong to yq.
 			if ! events=$("$yq" -r '
@@ -121,11 +117,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					or (strenv(WORKFLOW_FILE) == "pages.yml" and .key == "deploy"))
 					and $labels[0] == "agentsmith-release-publish")
 			)) as $publisher
-		| (($selector | type) == "!!str" and (
-			(strenv(WORKFLOW_FILE) == "bench-blacksmith-2vcpu.yml" and ($selector | downcase) == "blacksmith-2vcpu-ubuntu-2404")
-			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-4vcpu.yml" and ($selector | downcase) == "blacksmith-4vcpu-ubuntu-2404")
-		)) as $blacksmith
-		| select(((.value | has("uses") | not) and ($valid_list or $publisher or $blacksmith)) | not)
+		| select(((.value | has("uses") | not) and ($valid_list or $publisher)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
