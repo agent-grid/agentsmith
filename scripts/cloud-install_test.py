@@ -310,6 +310,142 @@ class InstallTests(Fixture):
                 self.install()
         self.run.assert_not_called()
 
+    def set_test_acl(self, path, ace):
+        # Only change objects under this test's disposable directory. NULL
+        # SID is an untrusted trustee that grants no real account access.
+        self.assertTrue(path.is_relative_to(self.work))
+        ct = installer.ct
+        set_security = installer.api(installer.security, "SetFileSecurityW", installer.BOOL,
+                                     installer.LPCWSTR, installer.DWORD, installer.LPVOID)
+        descriptor = installer.LPVOID()
+        dacl = f"D:P(A;OICI;FA;;;{installer.process_user()}){ace}"
+        self.assertTrue(installer.from_sddl(dacl, 1, ct.byref(descriptor), None))
+        try:
+            self.assertTrue(set_security(str(path), 0x80000004, descriptor))
+        finally:
+            installer.free(descriptor)
+
+    @unittest.skipUnless(os.name == "nt", "Windows permissions")
+    def test_windows_home_and_inheritance(self):
+        home = self.work / "home"
+        home.mkdir(mode=0o700)
+        self.root = home / "install"
+        self.set_test_acl(home, "(A;OICI;FA;;;S-1-0-0)")
+        with self.assertRaises(installer.Refusal):
+            self.install()
+        self.assertFalse(self.root.exists())
+        # No write to this directory, but a future file would be writable.
+        self.set_test_acl(home, "(A;OIIO;GW;;;S-1-0-0)")
+        with self.assertRaises(installer.Refusal):
+            self.install()
+        self.assertFalse(self.root.exists())
+        self.run.assert_not_called()
+
+        # Also reject an effective inherited writer on the child itself.
+        self.set_test_acl(home, "(A;OICI;FA;;;S-1-0-0)")
+        self.root.mkdir()
+        with self.assertRaises(installer.Refusal):
+            installer.metadata(self.root, directory=True)
+
+    @unittest.skipUnless(os.name == "nt", "Windows permissions")
+    def test_windows_ancestor(self):
+        parent = self.work / "ancestor"
+        parent.mkdir(mode=0o700)
+        self.root = parent / "home" / "install"
+        self.root.parent.mkdir(mode=0o700)
+        # A delete-child grant on the ancestor could replace the safe home.
+        self.set_test_acl(parent, "(A;;0x40;;;S-1-0-0)")
+        with self.assertRaises(installer.Refusal):
+            self.install()
+        self.run.assert_not_called()
+        self.assertFalse(self.root.exists())
+        # The drive root can allow the creation of unrelated siblings.
+        self.set_test_acl(parent, "(A;;0x06;;;S-1-0-0)")
+        self.install()
+
+    @unittest.skipUnless(os.name == "nt", "Windows permissions")
+    def test_windows_existing_objects(self):
+        self.system.return_value = "Windows"
+        self.machine.return_value = "AMD64"
+        self.asset = "agentsmith-windows-amd64.exe"
+        self.target = self.root / "agentsmith.exe"
+        self.install()
+        self.install()
+        self.run.reset_mock()
+        for path, rights in ((self.target, "GW"), (self.receipt, "WD"), (self.root / "install.lock", "WO"),
+                             (self.root, "0x40")):
+            with self.subTest(rights=rights):
+                self.set_test_acl(path, f"(A;;{rights};;;S-1-0-0)")
+                with self.assertRaises(installer.Refusal):
+                    self.install()
+                self.run.assert_not_called()
+                self.set_test_acl(path, "")
+
+    @unittest.skipUnless(os.name == "nt", "Windows permissions")
+    def test_windows_stage(self):
+        make_temp = tempfile.TemporaryDirectory
+
+        def unsafe_temp(**kwargs):
+            scratch = make_temp(**kwargs)
+            self.set_test_acl(Path(scratch.name), "(A;;GW;;;S-1-0-0)")
+            return scratch
+
+        with patch.object(tempfile, "TemporaryDirectory", side_effect=unsafe_temp):
+            self.assert_rejected()
+        self.run.assert_not_called()
+
+        def unsafe_download(args, **kwargs):
+            result = self.fake_gh(args, **kwargs)
+            if args[1] == "release":
+                self.set_test_acl(Path(kwargs["stdout"].name), "(A;;GA;;;S-1-0-0)")
+            return result
+
+        self.run.side_effect = unsafe_download
+        self.assert_rejected()
+        self.assertEqual(self.run.call_count, 1)  # refused before invoking the verifier
+
+        def unsafe_verification(args, **kwargs):
+            result = self.fake_gh(args, **kwargs)
+            if args[1] == "attestation":
+                self.set_test_acl(Path(args[3]).parent, "(A;;GW;;;S-1-0-0)")
+            return result
+
+        self.run.side_effect = unsafe_verification
+        self.assert_rejected()
+        self.run.side_effect = self.fake_gh
+        create = installer.private_file
+
+        def unsafe_record(path, flags):
+            fd = create(path, flags)
+            if Path(path).name == self.receipt.name:
+                self.set_test_acl(Path(path), "(A;;GW;;;S-1-0-0)")
+            return fd
+
+        with patch.object(installer, "private_file", side_effect=unsafe_record):
+            self.assert_rejected()
+
+    @unittest.skipUnless(os.name == "nt", "Windows permissions")
+    def test_windows_owner_and_reparse(self):
+        # Substitute an unrelated SID for the owner without taking ownership
+        # or needing elevation. Simulate a native reparse attribute as well.
+        user = installer.process_user()
+        with patch.object(installer, "process_user", return_value=user), \
+                patch.object(installer, "sid", return_value="S-1-0-0"):
+            with self.assertRaises(installer.Refusal):
+                installer.metadata(self.work, directory=True)
+        read = installer.file_info
+
+        def reparse(handle, info):
+            ok = read(handle, info)
+            info._obj.attributes |= stat.FILE_ATTRIBUTE_REPARSE_POINT
+            return ok
+
+        with patch.object(installer, "file_info", side_effect=reparse):
+            with self.assertRaisesRegex(installer.Refusal, "link"):
+                self.install()
+        self.assertFalse(self.root.exists())
+        self.run.assert_not_called()
+
     def test_refuse_hard_links(self):
         self.root.mkdir(mode=0o700)
         other = self.work / "other"
