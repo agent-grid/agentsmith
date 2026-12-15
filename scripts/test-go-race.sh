@@ -39,4 +39,17 @@ if [ -z "$pattern" ]; then
 	echo "could not identify the first server race shard" >&2
 	exit 1
 fi
-exec go test -race -timeout 25m "$filter" "^($pattern)$" ./internal/server
+set -- -race -timeout 25m "$filter" "^($pattern)$" ./internal/server
+if [ -z "${AGENTSMITH_RACE_TIMINGS:-}" ]; then
+	exec go test "$@"
+fi
+
+# Keep raw runner output in a temporary file. Only the timing report is uploaded.
+raw=$(mktemp)
+trap 'rm -f "$raw"' EXIT
+status=0
+go test -json "$@" >"$raw" || status=$?
+if ! go run "$(dirname "$0")/race-test-timings.go" "$AGENTSMITH_RACE_TIMINGS" "$status" <"$raw"; then
+	echo "could not generate server race timing report" >&2
+fi
+exit "$status"
