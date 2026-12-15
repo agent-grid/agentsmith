@@ -280,6 +280,86 @@ func TestPollBudgetKeyWaitsForAPollingCycle(t *testing.T) {
 	}
 }
 
+// Nothing is watched, so only a manual retry asked for the current
+// credential makes the cycle poll and reach the key.
+func TestPollBudgetKeyManualRetryWithoutWatches(t *testing.T) {
+	one, two := budgetKey("asa_TESTONE"), budgetKey("asa_TESTTWO")
+	for name, c := range map[string]struct {
+		retryFor string // credential group the retry was asked for
+		wantKey  string
+		wantOld  bool // the first token's budget row stays
+	}{
+		"stale retry":    {retryFor: one, wantKey: one, wantOld: true},
+		"matching retry": {retryFor: two, wantKey: two, wantOld: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := budgetKeyTestServer(t, "asa_TESTONE")
+			ctx := t.Context()
+			pollOK(t, s)
+			retryAt := pauseBudget(t, s, one)
+			if err := s.Store.PutSetting(ctx, store.SettingWatchedRepos, []string{}); err != nil {
+				t.Fatal(err)
+			}
+			s.jobs.retry.mu.Lock()
+			s.jobs.retry.key = c.retryFor
+			s.jobs.retry.mu.Unlock()
+			pollAs(t, s, "asa_TESTTWO")
+			wantPollBudgetKey(t, s, c.wantKey)
+			if c.wantOld {
+				wantBudgetPause(t, s, one, retryAt)
+			} else if _, found := budgetRow(t, s, one); found {
+				t.Fatal("the replaced token's budget row is still stored")
+			}
+			if pending := s.jobs.retry.pending(); pending != "" {
+				t.Fatalf("the retry for %q is still pending", pending)
+			}
+		})
+	}
+}
+
+// The stored key cannot be read: the cycle fails before it writes or
+// deletes anything.
+func TestPollBudgetKeyUnreadableStopsTheCycle(t *testing.T) {
+	s, _ := budgetKeyTestServer(t, "asa_TESTONE")
+	ctx := t.Context()
+	pollOK(t, s)
+	if err := s.Store.PutState(ctx, "github_poll_budget_key", 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.PutSecret(ctx, store.SecretGitHubToken, "asa_TESTTWO"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pollCycle(ctx); err == nil {
+		t.Fatal("the cycle went on with an unreadable budget key")
+	}
+	var raw int
+	if _, err := s.Store.GetState(ctx, "github_poll_budget_key", &raw); err != nil || raw != 7 {
+		t.Fatalf("key row = %d, err=%v; want it untouched", raw, err)
+	}
+	if _, found := budgetRow(t, s, budgetKey("asa_TESTONE")); !found {
+		t.Fatal("a budget row was deleted although the key could not be read")
+	}
+}
+
+// The stored key names a row that is not a budget: the cycle corrects the
+// key and leaves that row alone.
+func TestPollBudgetKeyNeverDeletesAnotherStateRow(t *testing.T) {
+	s, _ := budgetKeyTestServer(t, "asa_TESTONE")
+	ctx := t.Context()
+	if err := s.Store.PutState(ctx, "unrelated_state", 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.PutState(ctx, "github_poll_budget_key", "unrelated_state"); err != nil {
+		t.Fatal(err)
+	}
+	pollOK(t, s)
+	wantPollBudgetKey(t, s, budgetKey("asa_TESTONE"))
+	var v int
+	if found, err := s.Store.GetState(ctx, "unrelated_state", &v); err != nil || !found || v != 7 {
+		t.Fatalf("unrelated state row: %d, found=%v err=%v", v, found, err)
+	}
+}
+
 // appBudgetTestEnv is a server connected as app user 4242 that watches
 // acme/web and has polled once.
 func appBudgetTestEnv(t *testing.T) (*testEnv, *fakeGitHub) {
@@ -320,6 +400,28 @@ func TestAppConnectionKeepsPollTokenBudget(t *testing.T) {
 	wantPollPaused(t, e.srv, retryAt)
 	if _, found := budgetRow(t, e.srv, appBudgetKey(4242)); found {
 		t.Fatal("the disconnected app user's budget row is still stored")
+	}
+}
+
+// The poll token is removed before the app connects: no stored token uses
+// its budget row any more, so the first cycle of the app deletes it.
+func TestAppConnectsAfterPollTokenRemovedDropsItsBudget(t *testing.T) {
+	e, f, _ := newGHEnv(t)
+	f.mu.Lock()
+	f.validTokens["asa_TESTONE"] = true
+	f.mu.Unlock()
+	configurePollTest(t, e.srv, f.ts.URL, "asa_TESTONE", []string{"acme/web"})
+	pollOK(t, e.srv)
+	pat := budgetKey("asa_TESTONE")
+	wantPollBudgetKey(t, e.srv, pat)
+	if err := e.st.DeleteSecret(t.Context(), store.SecretGitHubToken); err != nil {
+		t.Fatal(err)
+	}
+	e.connect(f)
+	pollOK(t, e.srv)
+	wantPollBudgetKey(t, e.srv, appBudgetKey(4242))
+	if _, found := budgetRow(t, e.srv, pat); found {
+		t.Fatal("the removed poll token's budget row is still stored")
 	}
 }
 
