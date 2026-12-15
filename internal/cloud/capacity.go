@@ -2,6 +2,7 @@ package cloud
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"net/http"
@@ -281,7 +282,86 @@ func protectedTX(r *http.Request) bool {
 
 func (s *Server) storageBlocked(r *http.Request) bool {
 	path := r.URL.Path
-	return s.pressure.storageFull.Load() && (r.Method == http.MethodPost || path == ghCallback || path == "/connect/github/setup") && !protectedTX(r)
+	return s.pressure.storageFull.Load() && (r.Method == http.MethodPost || path == ghCallback || path == "/connect/github/setup") &&
+		!protectedTX(r) && removalReadWorkspace(r) == ""
+}
+
+func removalReadWorkspace(r *http.Request) string {
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/workspaces/")
+	wid, route, found := strings.Cut(path, "/")
+	if !ok || !found || !workspacePattern.MatchString(wid) {
+		return ""
+	}
+	if r.Method == http.MethodGet && route == "github" || r.Method == http.MethodPost && route == "pair/lookup" {
+		return wid
+	}
+	return ""
+}
+
+func removalUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "30")
+	fail(w, 503, "capacity")
+}
+
+// Only after dashboard admission fails. Reserve the response just like
+// other removal reads. Never dispatch the ordinary dashboard handler on
+// that allowance, even if pressure clears before the request runs.
+func (s *Server) beginRemovalTX(r *http.Request, source, uid string) (http.HandlerFunc, transfer, bool) {
+	wid := removalReadWorkspace(r)
+	if wid == "" || uid == "" || deviceOwner(r.Context(), s.DB, uid, wid) != nil {
+		return nil, transfer{}, false
+	}
+	t, ok := s.beginTX(s.Now(), txRemoval, source, uid)
+	if !ok {
+		return nil, transfer{}, false
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("wid", wid)
+		if r.Method == http.MethodPost {
+			s.lookupDevice(w, r, true)
+			return
+		}
+		s.ghRemovalView(w, r)
+	}, t, true
+}
+
+// The nil options tag is the same disconnect-only proof used during a
+// provider outage. No remote verification, token refresh or job reads.
+func (s *Server) ghRemovalView(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	uid, wid, ok := s.access(r, true)
+	if !ok {
+		fail(w, 403, "forbidden")
+		return
+	}
+	a, err := s.ghLink(ctx, wid, uid)
+	if err != nil || a.owner != uid {
+		removalUnavailable(w)
+		return
+	}
+	v := ghEmpty()
+	v.Stale, v.Error = true, "capacity"
+	err = s.fleet(ctx, wid, func(db *sql.DB) error {
+		current, err := s.ghLink(ctx, wid, uid)
+		if err != nil || !a.sameLink(current) {
+			return ghDenied
+		}
+		_, history, err := ghReadRepos(ctx, db, nil)
+		if err != nil {
+			return err
+		}
+		v.SelectionVersion = a.selectionVersion(history, a.selectionTag(nil))
+		return nil
+	})
+	if err != nil {
+		removalUnavailable(w)
+		return
+	}
+	if current, id, ok := s.access(r, true); !ok || current != uid || id != wid {
+		fail(w, 403, "forbidden")
+		return
+	}
+	send(w, 200, v)
 }
 
 // Use server-verified identity only. A session cookie must never select a

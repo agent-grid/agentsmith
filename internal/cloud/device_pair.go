@@ -143,45 +143,60 @@ func pairCodeHash(raw string) string {
 }
 
 func (s *Server) deviceLookup(w http.ResponseWriter, r *http.Request) {
+	s.lookupDevice(w, r, s.pressure.storageFull.Load())
+}
+
+func (s *Server) lookupDevice(w http.ResponseWriter, r *http.Request, withdrawalOnly bool) {
 	var req api.ReportPoll
 	if !decode(w, r, &req) {
 		return
 	}
 	var out devicePreview
+	var unavailable bool
 	ok := s.authTransaction(w, r, false, func(tx *sql.Tx, a authSession) error {
 		ctx, wid := r.Context(), r.PathValue("wid")
 		if err := deviceOwner(ctx, tx, a.userID, wid); err != nil {
 			return err
 		}
 		code, now := pairCodeHash(req.Code), s.Now().Unix()
-		// The local start has no tenant. Bind the code at the first preview
-		// so a different workspace cannot read, approve or cancel it later.
-		err := tx.QueryRowContext(ctx, `UPDATE device_pairs SET workspace_id=?
+		// Never bind a pending code or expose its match digits under pressure.
+		withdrawalOnly = withdrawalOnly || s.pressure.storageFull.Load()
+		if !withdrawalOnly {
+			// Bind at first preview so no other workspace can use this code.
+			err := tx.QueryRowContext(ctx, `UPDATE device_pairs SET workspace_id=?
 			WHERE code_hash=? AND state='pending' AND expires_at>?
 			AND (workspace_id IS NULL OR workspace_id=?)
 			RETURNING alias,mode,os,arch,match_code`, wid, code, now, wid).
-			Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch, &out.Match)
-		if !errors.Is(err, sql.ErrNoRows) {
-			return err
+				Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch, &out.Match)
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 		}
 		// Reauthentication rotates sessions. Only the original owner can
 		// rediscover an approval to withdraw it. Never return match_code
 		// (now a session handle) or rebind the reporter's authority.
 		out.Approved = true
-		return tx.QueryRowContext(ctx, `SELECT alias,mode,os,arch FROM device_pairs
+		err := tx.QueryRowContext(ctx, `SELECT alias,mode,os,arch FROM device_pairs
  WHERE code_hash=? AND state='approved' AND expires_at>? AND workspace_id=? AND approved_by=?`,
 			code, now, wid, a.userID).Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch)
+		if withdrawalOnly && errors.Is(err, sql.ErrNoRows) {
+			unavailable = true
+			return nil
+		}
+		return err
 	})
-	if ok {
+	if ok && unavailable {
+		removalUnavailable(w)
+	} else if ok {
 		send(w, 200, out)
 	}
 }
 
 // Recheck membership within the same transaction as the mutation, even
 // when an earlier check authorized entry into a workspace.
-func deviceOwner(ctx context.Context, tx *sql.Tx, uid, wid string) error {
+func deviceOwner(ctx context.Context, q authQuerier, uid, wid string) error {
 	var one int
-	return tx.QueryRowContext(ctx, `SELECT 1 FROM members m JOIN workspaces w ON w.id=m.workspace_id
+	return q.QueryRowContext(ctx, `SELECT 1 FROM members m JOIN workspaces w ON w.id=m.workspace_id
  WHERE w.id=? AND w.deleted_at IS NULL AND m.user_id=? AND m.role='owner'`, wid, uid).Scan(&one)
 }
 
