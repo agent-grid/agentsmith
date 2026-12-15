@@ -79,15 +79,19 @@ func (s *Server) createTelegramBackup(ctx context.Context) (*telegramBackup, err
 	tmpDB.SetMaxOpenConns(1)
 
 	var stripErr error
-	for _, stmt := range []string{
-		`DELETE FROM secrets`,
-		`DELETE FROM sessions`,
-		`DELETE FROM join_tokens`,
-		`DELETE FROM api_tokens`,
-		`VACUUM`,
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{
+		{sql: `DELETE FROM secrets`},
+		{sql: `DELETE FROM sessions`},
+		{sql: `DELETE FROM join_tokens`},
+		{sql: `DELETE FROM api_tokens`},
+		{sql: `DELETE FROM settings WHERE key = ?`, args: []any{store.SettingAdminPassword}},
+		{sql: `VACUUM`},
 	} {
-		if _, err := tmpDB.ExecContext(ctx, stmt); err != nil {
-			stripErr = fmt.Errorf("sanitize snapshot (%s): %w", stmt, err)
+		if _, err := tmpDB.ExecContext(ctx, stmt.sql, stmt.args...); err != nil {
+			stripErr = fmt.Errorf("sanitize snapshot (%s): %w", stmt.sql, err)
 			break
 		}
 	}
@@ -159,7 +163,7 @@ func (s *Server) telegramBackupCaption(b *telegramBackup) string {
 	out.WriteString(formatBackupBytes(b.gzBytes))
 	out.WriteString(" compressed (")
 	out.WriteString(formatBackupBytes(b.rawBytes))
-	out.WriteString(" raw)\nNote: <code>secrets</code>, <code>sessions</code>, <code>join_tokens</code>, and <code>api_tokens</code> stripped; archive is unencrypted.")
+	out.WriteString(" raw)\nNote: <code>secrets</code>, <code>sessions</code>, <code>join_tokens</code>, <code>api_tokens</code>, and <code>admin_password_bcrypt</code> stripped; archive is unencrypted.")
 	return out.String()
 }
 
@@ -200,6 +204,11 @@ func (s *Server) handleTelegramBackup(w http.ResponseWriter, r *http.Request) {
 
 	now := s.Now()
 	s.tg.mu.Lock()
+	if s.tg.closed {
+		s.tg.mu.Unlock()
+		writeError(w, http.StatusConflict, "conflict", "Telegram notifier is closed")
+		return
+	}
 	if !s.tg.lastBackupAt.IsZero() {
 		if rem := telegramBackupCooldown - now.Sub(s.tg.lastBackupAt); rem > 0 {
 			s.tg.mu.Unlock()
@@ -211,6 +220,8 @@ func (s *Server) handleTelegramBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	s.tg.lastBackupAt = now
 	s.tg.mu.Unlock()
+
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(135 * time.Second))
 
 	if err := s.syncTelegramConfig(ctx); err != nil {
 		s.internalError(w, r, err)

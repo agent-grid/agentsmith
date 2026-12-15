@@ -218,7 +218,7 @@ export function telegramCard(ctx, stOrStore) {
     h('div', { class: 'field tg-backup-field' },
       h('label', { class: 'flabel', for: 'tg-backup-hour' }, 'Daily backup time'),
       backupHourSelect,
-      h('div', { class: 'help' }, 'Local server time. Strips ', h('code', null, 'secrets'), ' and ', h('code', null, 'sessions'), ' (plus join and API tokens); the ', h('code', null, '.db.gz'), ' file is unencrypted.'),
+      h('div', { class: 'help' }, 'Local server time. Strips ', h('code', null, 'secrets'), ', ', h('code', null, 'sessions'), ', ', h('code', null, 'join_tokens'), ', ', h('code', null, 'api_tokens'), ', and the admin password hash (', h('code', null, 'admin_password_bcrypt'), '); the ', h('code', null, '.db.gz'), ' file is unencrypted.'),
     ),
     h('fieldset', { class: 'tg-events' },
       h('legend', { class: 'flabel' }, 'Notification events'),

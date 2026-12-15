@@ -37,7 +37,10 @@ func TestCreateTelegramBackupStripsSensitiveTables(t *testing.T) {
 	if err := e.st.PutState(ctx, "custom_state_probe", map[string]string{"status": "ok"}); err != nil {
 		t.Fatal(err)
 	}
-	// Populate sensitive tables that must be stripped from the backup.
+	// Populate sensitive tables and admin password hash that must be stripped from the backup.
+	if err := e.st.PutSetting(ctx, store.SettingAdminPassword, "$2a$10$TESTADMINHASH_must_be_stripped"); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.st.PutSecret(ctx, store.SecretGitHubToken, "ghp_TESTSECRET_must_be_stripped"); err != nil {
 		t.Fatal(err)
 	}
@@ -78,9 +81,9 @@ func TestCreateTelegramBackupStripsSensitiveTables(t *testing.T) {
 	if int64(len(rawDB)) != b.rawBytes {
 		t.Fatalf("decompressed len=%d, want rawBytes=%d", len(rawDB), b.rawBytes)
 	}
-	// Vacuumed DB should not even carry unallocated bytes containing the stripped secret strings.
-	if bytes.Contains(rawDB, []byte("TESTSECRET_must_be_stripped")) || bytes.Contains(rawDB, []byte("TESTTOKEN_must_be_stripped")) {
-		t.Fatal("sanitized backup still contains stripped secret bytes")
+	// Vacuumed DB should not even carry unallocated bytes containing the stripped secret strings or password hash.
+	if bytes.Contains(rawDB, []byte("TESTSECRET_must_be_stripped")) || bytes.Contains(rawDB, []byte("TESTTOKEN_must_be_stripped")) || bytes.Contains(rawDB, []byte("TESTADMINHASH_must_be_stripped")) {
+		t.Fatal("sanitized backup still contains stripped secret or password hash bytes")
 	}
 
 	snapFile := filepath.Join(t.TempDir(), "restored.db")
@@ -101,6 +104,14 @@ func TestCreateTelegramBackupStripsSensitiveTables(t *testing.T) {
 		if cnt != 0 {
 			t.Fatalf("table %s count = %d, want 0", table, cnt)
 		}
+	}
+
+	var adminPWCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM settings WHERE key = ?`, store.SettingAdminPassword).Scan(&adminPWCount); err != nil {
+		t.Fatalf("count admin_password_bcrypt: %v", err)
+	}
+	if adminPWCount != 0 {
+		t.Fatalf("settings[%s] count = %d, want 0", store.SettingAdminPassword, adminPWCount)
 	}
 
 	var reposJSON string
