@@ -3068,11 +3068,11 @@ UI, and end to end:
 **Outbound notification events.**
 - Notifications are delivered via the Telegram Bot API `sendMessage` to `chat_id` when `enabled` is true, `chat_id` is non-empty, and `SecretTelegramToken` is set.
 - CI start and completion notifications (`notify_ci_start`, `notify_ci_end`) respect `ci_granularity`:
-  - `"run"` (default): one notification when a workflow run starts or completes.
-  - `"job"`: one notification when an individual job starts or completes.
+  - `"run"` (default): one notification when a workflow run starts (first seen queued or `in_progress`) or completes.
+  - `"job"`: one notification when an individual job starts (first seen running, i.e. `in_progress`) or completes.
   - `"both"`: both run-level and job-level notifications.
-- Existing runs and jobs are baselined on server startup and when a repository is first watched (and historical backfill is skipped) so past runs never flood Telegram.
-- Fleet lifecycle and health notifications (`notify_machine_down`, `notify_machine_up`, `notify_machine_added`, `notify_repo_added`, `notify_pressure`, `notify_runner_failing`, `notify_poller_paused`) fire on state transitions so transient steady-state polls do not repeat alerts.
+- Existing runs and jobs are baselined on server startup and when a repository is first watched (and historical backfill is skipped) so past runs never flood Telegram; announced completed run/job entries are retained for 48 hours before age-based pruning so re-listed live runs never re-fire.
+- Fleet lifecycle and health notifications (`notify_machine_down`, `notify_machine_up`, `notify_machine_added`, `notify_repo_added`, `notify_pressure`, `notify_runner_failing`, `notify_poller_paused`) fire on state transitions (with a 30-minute per-alert cooldown on flapping pressure alerts, bypassed on escalation to `critical`) so transient steady-state polls do not repeat alerts.
 - Untrusted GitHub and machine-supplied strings (repository, workflow, branch, job, runner, and machine names) are HTML-escaped (`internal/telegram.HTMLEscape`) and bounded before sending.
 
 **Inbound `getUpdates` read-only bot commands (Design (not yet built)).**

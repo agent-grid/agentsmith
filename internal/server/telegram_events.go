@@ -17,6 +17,8 @@ import (
 
 const (
 	telegramFleetCheckEvery = 15 * time.Second
+	ciSeenRetention         = 48 * time.Hour
+	pressureAlertCooldown   = 30 * time.Minute
 	maxTrackedCIEntries     = 10000
 	maxTelegramFieldLen     = 120
 )
@@ -44,13 +46,16 @@ type ciJobKey struct {
 type ciNotifyState struct {
 	started   bool
 	completed bool
+	seenAt    time.Time
 }
 
 type telegramEventsState struct {
 	mu              sync.Mutex
 	baselined       bool
 	machines        map[string]bool
+	lastHeartbeatAt map[string]time.Time
 	pressure        map[alertKey]string
+	pressureSentAt  map[alertKey]time.Time
 	failingRunners  map[runnerKey]bool
 	lastPollerPause string
 	baselinedRepos  map[string]bool
@@ -60,12 +65,14 @@ type telegramEventsState struct {
 
 func newTelegramEventsState() *telegramEventsState {
 	return &telegramEventsState{
-		machines:       make(map[string]bool),
-		pressure:       make(map[alertKey]string),
-		failingRunners: make(map[runnerKey]bool),
-		baselinedRepos: make(map[string]bool),
-		seenRuns:       make(map[ciRunKey]ciNotifyState),
-		seenJobs:       make(map[ciJobKey]ciNotifyState),
+		machines:        make(map[string]bool),
+		lastHeartbeatAt: make(map[string]time.Time),
+		pressure:        make(map[alertKey]string),
+		pressureSentAt:  make(map[alertKey]time.Time),
+		failingRunners:  make(map[runnerKey]bool),
+		baselinedRepos:  make(map[string]bool),
+		seenRuns:        make(map[ciRunKey]ciNotifyState),
+		seenJobs:        make(map[ciJobKey]ciNotifyState),
 	}
 }
 
@@ -114,18 +121,23 @@ func fmtTGDuration(d time.Duration) string {
 	return fmt.Sprintf("%dh %02dm", h, m)
 }
 
-func (s *Server) sendTelegramEvent(ctx context.Context, enabled func(*api.TelegramSettings) bool, text string) {
-	if s.tg == nil || s.Store == nil || s.Cfg.Demo || text == "" {
+func telegramConfigured(tg api.TelegramSettings) bool {
+	return tg.Enabled && tg.TokenSet && strings.TrimSpace(tg.ChatID) != ""
+}
+
+func telegramFleetMonitorActive(tg api.TelegramSettings) bool {
+	return telegramConfigured(tg) && (tg.NotifyMachineDown || tg.NotifyMachineUp || tg.NotifyPressure)
+}
+
+func telegramAnyFleetActive(tg api.TelegramSettings) bool {
+	return telegramConfigured(tg) && (tg.NotifyMachineDown || tg.NotifyMachineUp || tg.NotifyPressure || tg.NotifyRunnerFailing)
+}
+
+func (s *Server) sendTelegramMessage(ctx context.Context, tg api.TelegramSettings, enabled func(*api.TelegramSettings) bool, text string) {
+	if s.tg == nil || s.Cfg.Demo || text == "" {
 		return
 	}
-	st, err := s.Store.Settings(ctx)
-	if err != nil || st.Telegram == nil || !st.Telegram.Enabled || !st.Telegram.TokenSet {
-		return
-	}
-	if strings.TrimSpace(st.Telegram.ChatID) == "" || !enabled(st.Telegram) {
-		return
-	}
-	if err := s.syncTelegramConfig(ctx); err != nil {
+	if !telegramConfigured(tg) || !enabled(&tg) {
 		return
 	}
 	if n := s.tg.notifierFor(s.Log); n != nil {
@@ -133,8 +145,18 @@ func (s *Server) sendTelegramEvent(ctx context.Context, enabled func(*api.Telegr
 	}
 }
 
+func (s *Server) sendTelegramEvent(ctx context.Context, enabled func(*api.TelegramSettings) bool, text string) {
+	tg, ok := s.telegramSettingsSnapshot(ctx)
+	if !ok {
+		return
+	}
+	s.sendTelegramMessage(ctx, tg, enabled, text)
+}
+
 func (s *Server) runTelegramFleetMonitor(ctx context.Context) {
-	s.baselineTelegramState(ctx)
+	if tg, ok := s.telegramSettingsSnapshot(ctx); ok && telegramFleetMonitorActive(tg) {
+		s.baselineTelegramState(ctx)
+	}
 	t := time.NewTicker(telegramFleetCheckEvery)
 	defer t.Stop()
 	for {
@@ -178,6 +200,9 @@ func (s *Server) baselineTelegramState(ctx context.Context) {
 	if ev.baselined {
 		return
 	}
+	clear(ev.machines)
+	clear(ev.pressure)
+	clear(ev.failingRunners)
 	for _, m := range machines {
 		if m.LastSeenAt != nil {
 			ev.machines[m.ID] = now.Sub(*m.LastSeenAt) < attnOfflineAfter
@@ -200,6 +225,29 @@ func (s *Server) checkTelegramFleetEvents(ctx context.Context) {
 	if ev == nil || s.Store == nil {
 		return
 	}
+	tg, ok := s.telegramSettingsSnapshot(ctx)
+	if !ok || !telegramFleetMonitorActive(tg) {
+		ev.mu.Lock()
+		if ev.baselined {
+			ev.baselined = false
+			clear(ev.machines)
+			clear(ev.lastHeartbeatAt)
+			clear(ev.pressure)
+			clear(ev.pressureSentAt)
+			clear(ev.failingRunners)
+		}
+		ev.mu.Unlock()
+		return
+	}
+
+	ev.mu.Lock()
+	baselined := ev.baselined
+	ev.mu.Unlock()
+	if !baselined {
+		s.baselineTelegramState(ctx)
+		return
+	}
+
 	now := s.Now()
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {
@@ -213,20 +261,6 @@ func (s *Server) checkTelegramFleetEvents(ctx context.Context) {
 	var downMsgs, upMsgs, pressureMsgs []string
 
 	ev.mu.Lock()
-	if !ev.baselined {
-		for _, m := range machines {
-			if m.LastSeenAt != nil {
-				ev.machines[m.ID] = now.Sub(*m.LastSeenAt) < attnOfflineAfter
-			}
-		}
-		for _, a := range alerts {
-			ev.pressure[alertKey{machineID: a.MachineID, kind: a.Kind}] = a.Severity
-		}
-		ev.baselined = true
-		ev.mu.Unlock()
-		return
-	}
-
 	activeMachines := make(map[string]bool, len(machines))
 	for _, m := range machines {
 		activeMachines[m.ID] = true
@@ -235,9 +269,14 @@ func (s *Server) checkTelegramFleetEvents(ctx context.Context) {
 		}
 		online := now.Sub(*m.LastSeenAt) < attnOfflineAfter
 		prev, known := ev.machines[m.ID]
+		// If a heartbeat arrived while we read ListMachines, do not overwrite it offline.
+		if !online {
+			if hbAt, hasHB := ev.lastHeartbeatAt[m.ID]; hasHB && now.Sub(hbAt) < attnOfflineAfter {
+				online = true
+			}
+		}
 		ev.machines[m.ID] = online
 		if !known {
-			// A machine that just sent its first heartbeat after enrollment is not "back online".
 			if !online {
 				downMsgs = append(downMsgs, formatMachineDown(m.DisplayName, now.Sub(*m.LastSeenAt), s.machinesURL()))
 			}
@@ -252,6 +291,7 @@ func (s *Server) checkTelegramFleetEvents(ctx context.Context) {
 	for id := range ev.machines {
 		if !activeMachines[id] {
 			delete(ev.machines, id)
+			delete(ev.lastHeartbeatAt, id)
 		}
 	}
 
@@ -260,21 +300,35 @@ func (s *Server) checkTelegramFleetEvents(ctx context.Context) {
 		key := alertKey{machineID: a.MachineID, kind: a.Kind}
 		currentPressure[key] = a.Severity
 		prevSev, wasActive := ev.pressure[key]
-		if !wasActive || (prevSev != "critical" && a.Severity == "critical") {
+		escalated := wasActive && prevSev != "critical" && a.Severity == "critical"
+		if escalated {
 			pressureMsgs = append(pressureMsgs, formatPressureAlert(a, s.machinesURL()))
+			ev.pressureSentAt[key] = now
+		} else if !wasActive {
+			lastSent := ev.pressureSentAt[key]
+			if lastSent.IsZero() || !now.Before(lastSent.Add(pressureAlertCooldown)) {
+				pressureMsgs = append(pressureMsgs, formatPressureAlert(a, s.machinesURL()))
+				ev.pressureSentAt[key] = now
+			}
 		}
 	}
 	ev.pressure = currentPressure
 	ev.mu.Unlock()
 
-	for _, msg := range downMsgs {
-		s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyMachineDown }, msg)
+	if tg.NotifyMachineDown {
+		for _, msg := range downMsgs {
+			s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyMachineDown }, msg)
+		}
 	}
-	for _, msg := range upMsgs {
-		s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyMachineUp }, msg)
+	if tg.NotifyMachineUp {
+		for _, msg := range upMsgs {
+			s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyMachineUp }, msg)
+		}
 	}
-	for _, msg := range pressureMsgs {
-		s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyPressure }, msg)
+	if tg.NotifyPressure {
+		for _, msg := range pressureMsgs {
+			s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyPressure }, msg)
+		}
 	}
 }
 
@@ -283,24 +337,25 @@ func (s *Server) onTelegramHeartbeat(ctx context.Context, machineID string, hb a
 	if ev == nil || s.Store == nil {
 		return
 	}
-	var displayName string
-	if m, err := s.Store.GetMachine(ctx, machineID); err == nil {
-		displayName = m.DisplayName
-	} else {
-		displayName = hb.Host.Hostname
-	}
-	if displayName == "" {
-		displayName = machineID
+	tg, ok := s.telegramSettingsSnapshot(ctx)
+	if !ok || !telegramAnyFleetActive(tg) {
+		return
 	}
 
+	now := s.Now()
 	var sendUp bool
-	var failingMsgs []string
+	type failingRunner struct {
+		name  string
+		scope string
+	}
+	var failing []failingRunner
 
 	ev.mu.Lock()
 	if prev, known := ev.machines[machineID]; known && !prev {
-		sendUp = true
+		sendUp = tg.NotifyMachineUp
 	}
 	ev.machines[machineID] = true
+	ev.lastHeartbeatAt[machineID] = now
 
 	if hb.RunnersOK {
 		present := make(map[runnerKey]bool, len(hb.Runners))
@@ -313,11 +368,13 @@ func (s *Server) onTelegramHeartbeat(ctx context.Context, machineID string, hb a
 			if rs.Failing {
 				if !ev.failingRunners[k] {
 					ev.failingRunners[k] = true
-					name := rs.Name
-					if name == "" {
-						name = rs.RootHash
+					if tg.NotifyRunnerFailing {
+						name := rs.Name
+						if name == "" {
+							name = rs.RootHash
+						}
+						failing = append(failing, failingRunner{name: name, scope: rs.Scope})
 					}
-					failingMsgs = append(failingMsgs, formatRunnerFailing(displayName, name, rs.Scope, s.machinesURL()))
 				}
 			} else {
 				delete(ev.failingRunners, k)
@@ -331,11 +388,25 @@ func (s *Server) onTelegramHeartbeat(ctx context.Context, machineID string, hb a
 	}
 	ev.mu.Unlock()
 
-	if sendUp {
-		s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyMachineUp }, formatMachineUp(displayName, s.machinesURL()))
+	if !sendUp && len(failing) == 0 {
+		return
 	}
-	for _, msg := range failingMsgs {
-		s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyRunnerFailing }, msg)
+
+	var displayName string
+	if m, err := s.Store.GetMachine(ctx, machineID); err == nil {
+		displayName = m.DisplayName
+	} else {
+		displayName = hb.Host.Hostname
+	}
+	if displayName == "" {
+		displayName = machineID
+	}
+
+	if sendUp {
+		s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyMachineUp }, formatMachineUp(displayName, s.machinesURL()))
+	}
+	for _, r := range failing {
+		s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyRunnerFailing }, formatRunnerFailing(displayName, r.name, r.scope, s.machinesURL()))
 	}
 }
 
@@ -426,64 +497,79 @@ func (s *Server) updateTelegramPollerPause(ctx context.Context, status api.GitHu
 }
 
 func (s *Server) notifyTelegramRunPage(ctx context.Context, repo string, runs []github.Run) {
-	for _, run := range runs {
-		s.notifyTelegramRun(ctx, repo, run)
-	}
-}
-
-func (s *Server) notifyTelegramRun(ctx context.Context, repo string, run github.Run) {
 	ev := s.eventsState()
-	if ev == nil || run.ID <= 0 || run.Conclusion == "gone" {
+	if ev == nil || len(runs) == 0 {
 		return
 	}
 	repo = strings.ToLower(strings.TrimSpace(repo))
-	key := ciRunKey{id: run.ID, attempt: max(run.Attempt, 1)}
+	now := s.Now()
 
-	var fireStart, fireEnd bool
+	type runEvent struct {
+		run       github.Run
+		fireStart bool
+		fireEnd   bool
+	}
+	var events []runEvent
+
 	ev.mu.Lock()
 	baselined := ev.baselinedRepos[repo]
-	st := ev.seenRuns[key]
-	if run.Status == "completed" {
-		if !st.completed {
-			st.completed = true
-			fireEnd = baselined
+	for _, run := range runs {
+		if run.ID <= 0 || run.Conclusion == "gone" {
+			continue
 		}
-	} else {
-		if !st.started {
-			st.started = true
-			fireStart = baselined
+		key := ciRunKey{id: run.ID, attempt: max(run.Attempt, 1)}
+		st := ev.seenRuns[key]
+		st.seenAt = now
+		var fs, fe bool
+		if run.Status == "completed" {
+			if !st.completed {
+				st.completed = true
+				fs = false
+				fe = baselined
+			}
+		} else {
+			if !st.started {
+				st.started = true
+				fs = baselined
+			}
+		}
+		ev.seenRuns[key] = st
+		if fs || fe {
+			events = append(events, runEvent{run: run, fireStart: fs, fireEnd: fe})
 		}
 	}
-	ev.seenRuns[key] = st
 	if len(ev.seenRuns) > maxTrackedCIEntries {
-		pruneCIRuns(ev.seenRuns)
+		pruneCIRuns(ev.seenRuns, now)
 	}
 	ev.mu.Unlock()
 
-	if !fireStart && !fireEnd {
+	if len(events) == 0 {
 		return
 	}
-
-	settings, err := s.Store.Settings(ctx)
-	if err != nil || settings.Telegram == nil || !settings.Telegram.Enabled || !settings.Telegram.TokenSet {
+	tg, ok := s.telegramSettingsSnapshot(ctx)
+	if !ok || !telegramConfigured(tg) {
 		return
 	}
-	if strings.TrimSpace(settings.Telegram.ChatID) == "" {
-		return
-	}
-	gran := settings.Telegram.CIGranularity
+	gran := tg.CIGranularity
 	if gran == "" {
 		gran = api.TelegramCIGranularityRun
 	}
 	if gran != api.TelegramCIGranularityRun && gran != api.TelegramCIGranularityBoth {
 		return
 	}
-	if fireStart && settings.Telegram.NotifyCIStart {
-		s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyCIStart }, formatRunStart(repo, run, s.jobsURL()))
+	jobsURL := s.jobsURL()
+	for _, item := range events {
+		if item.fireStart && tg.NotifyCIStart {
+			s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyCIStart }, formatRunStart(repo, item.run, jobsURL))
+		}
+		if item.fireEnd && tg.NotifyCIEnd {
+			s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyCIEnd }, formatRunEnd(repo, item.run, jobsURL))
+		}
 	}
-	if fireEnd && settings.Telegram.NotifyCIEnd {
-		s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyCIEnd }, formatRunEnd(repo, run, s.jobsURL()))
-	}
+}
+
+func (s *Server) notifyTelegramRun(ctx context.Context, repo string, run github.Run) {
+	s.notifyTelegramRunPage(ctx, repo, []github.Run{run})
 }
 
 func (s *Server) notifyTelegramPollJobs(ctx context.Context, repo string, run github.Run, jobs []github.Job) {
@@ -493,6 +579,7 @@ func (s *Server) notifyTelegramPollJobs(ctx context.Context, repo string, run gi
 	}
 	repo = strings.ToLower(strings.TrimSpace(repo))
 	runAttempt := max(run.Attempt, 1)
+	now := s.Now()
 
 	type jobEvent struct {
 		job       github.Job
@@ -517,6 +604,7 @@ func (s *Server) notifyTelegramPollJobs(ctx context.Context, repo string, run gi
 		}
 		key := ciJobKey{id: job.ID, attempt: attempt}
 		st := ev.seenJobs[key]
+		st.seenAt = now
 		var fs, fe bool
 		switch {
 		case job.Status == "completed":
@@ -538,7 +626,7 @@ func (s *Server) notifyTelegramPollJobs(ctx context.Context, repo string, run gi
 		}
 	}
 	if len(ev.seenJobs) > maxTrackedCIEntries {
-		pruneCIJobs(ev.seenJobs)
+		pruneCIJobs(ev.seenJobs, now)
 	}
 	ev.mu.Unlock()
 
@@ -546,14 +634,11 @@ func (s *Server) notifyTelegramPollJobs(ctx context.Context, repo string, run gi
 		return
 	}
 
-	settings, err := s.Store.Settings(ctx)
-	if err != nil || settings.Telegram == nil || !settings.Telegram.Enabled || !settings.Telegram.TokenSet {
+	tg, ok := s.telegramSettingsSnapshot(ctx)
+	if !ok || !telegramConfigured(tg) {
 		return
 	}
-	if strings.TrimSpace(settings.Telegram.ChatID) == "" {
-		return
-	}
-	gran := settings.Telegram.CIGranularity
+	gran := tg.CIGranularity
 	if gran == "" {
 		gran = api.TelegramCIGranularityRun
 	}
@@ -562,13 +647,14 @@ func (s *Server) notifyTelegramPollJobs(ctx context.Context, repo string, run gi
 	}
 
 	machinesByJob := s.lookupRunJobMachines(ctx, run.ID)
+	jobsURL := s.jobsURL()
 	for _, item := range events {
 		machine := machinesByJob[item.job.ID]
-		if item.fireStart && settings.Telegram.NotifyCIStart {
-			s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyCIStart }, formatJobStart(repo, run, item.job, machine, s.jobsURL()))
+		if item.fireStart && tg.NotifyCIStart {
+			s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyCIStart }, formatJobStart(repo, run, item.job, machine, jobsURL))
 		}
-		if item.fireEnd && settings.Telegram.NotifyCIEnd {
-			s.sendTelegramEvent(ctx, func(t *api.TelegramSettings) bool { return t.NotifyCIEnd }, formatJobEnd(repo, run, item.job, machine, s.jobsURL()))
+		if item.fireEnd && tg.NotifyCIEnd {
+			s.sendTelegramMessage(ctx, tg, func(t *api.TelegramSettings) bool { return t.NotifyCIEnd }, formatJobEnd(repo, run, item.job, machine, jobsURL))
 		}
 	}
 }
@@ -596,11 +682,13 @@ func (s *Server) finishTelegramRepoBaseline(ctx context.Context, repo string) {
 	if err != nil {
 		jobs = nil
 	}
+	now := s.Now()
 
 	ev.mu.Lock()
 	for _, r := range runs {
 		k := ciRunKey{id: r.ID, attempt: max(r.Attempt, 1)}
 		st := ev.seenRuns[k]
+		st.seenAt = now
 		if r.Status == "completed" {
 			st.completed = true
 		} else {
@@ -611,6 +699,7 @@ func (s *Server) finishTelegramRepoBaseline(ctx context.Context, repo string) {
 	for _, j := range jobs {
 		k := ciJobKey{id: j.ID, attempt: max(j.RunAttempt, 1)}
 		st := ev.seenJobs[k]
+		st.seenAt = now
 		if j.Status == "completed" {
 			st.completed = true
 		} else if !store.JobNotStarted(j.Status) {
@@ -664,31 +753,21 @@ func (s *Server) lookupRunJobMachines(ctx context.Context, runID int64) map[int6
 	return out
 }
 
-func pruneCIRuns(m map[ciRunKey]ciNotifyState) {
+func pruneCIRuns(m map[ciRunKey]ciNotifyState, now time.Time) {
+	cutoff := now.Add(-ciSeenRetention)
 	for k, v := range m {
-		if v.completed {
+		if v.completed && !v.seenAt.IsZero() && v.seenAt.Before(cutoff) {
 			delete(m, k)
 		}
-		if len(m) <= maxTrackedCIEntries/2 {
-			return
-		}
-	}
-	if len(m) > maxTrackedCIEntries {
-		clear(m)
 	}
 }
 
-func pruneCIJobs(m map[ciJobKey]ciNotifyState) {
+func pruneCIJobs(m map[ciJobKey]ciNotifyState, now time.Time) {
+	cutoff := now.Add(-ciSeenRetention)
 	for k, v := range m {
-		if v.completed {
+		if v.completed && !v.seenAt.IsZero() && v.seenAt.Before(cutoff) {
 			delete(m, k)
 		}
-		if len(m) <= maxTrackedCIEntries/2 {
-			return
-		}
-	}
-	if len(m) > maxTrackedCIEntries {
-		clear(m)
 	}
 }
 

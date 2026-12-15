@@ -33,11 +33,18 @@ type telegramState struct {
 	notifier    *telegram.Notifier
 	closed      bool
 	lastTestAt  time.Time
+	settings    *api.TelegramSettings
 	events      *telegramEventsState
 }
 
 func (s *Server) initTelegram() {
-	s.tg = &telegramState{events: newTelegramEventsState()}
+	ev := newTelegramEventsState()
+	if s.Store != nil {
+		if status, err := s.Store.JobGitHubStatus(context.Background()); err == nil {
+			ev.lastPollerPause = status.PauseReason
+		}
+	}
+	s.tg = &telegramState{events: ev}
 }
 
 func (s *Server) startTelegram(ctx context.Context) {
@@ -86,8 +93,8 @@ func (ts *telegramState) notifierFor(log *slog.Logger) *telegram.Notifier {
 	return ts.notifier
 }
 
-// syncTelegramConfig reads the stored Telegram settings and bot token and
-// pushes them to the active Notifier.
+// syncTelegramConfig reads the stored Telegram settings and bot token, caches
+// the settings snapshot in memory, and pushes them to the active Notifier.
 func (s *Server) syncTelegramConfig(ctx context.Context) error {
 	if s.tg == nil || s.Store == nil {
 		return nil
@@ -106,10 +113,58 @@ func (s *Server) syncTelegramConfig(ctx context.Context) error {
 	if !found {
 		tok = ""
 	}
-	if n := s.tg.notifierFor(s.Log); n != nil && st.Telegram != nil {
+
+	s.tg.mu.Lock()
+	if st.Telegram != nil {
+		cp := *st.Telegram
+		s.tg.settings = &cp
+	} else {
+		s.tg.settings = nil
+	}
+	closed := s.tg.closed
+	n := s.tg.notifier
+	if !closed && n == nil && st.Telegram != nil && st.Telegram.Enabled && tok != "" {
+		n = telegram.NewNotifier(telegram.Options{
+			BaseURL:     s.tg.baseURL,
+			HTTPClient:  s.tg.httpClient,
+			MinInterval: s.tg.minInterval,
+			Logger:      s.Log,
+		})
+		s.tg.notifier = n
+	}
+	s.tg.mu.Unlock()
+
+	if n != nil && st.Telegram != nil {
 		n.UpdateConfig(tok, st.Telegram.ChatID, st.Telegram.Enabled)
 	}
 	return nil
+}
+
+// telegramSettingsSnapshot returns the cached Telegram settings without hitting SQLite
+// once syncTelegramConfig has run.
+func (s *Server) telegramSettingsSnapshot(ctx context.Context) (api.TelegramSettings, bool) {
+	if s.tg == nil || s.Cfg.Demo {
+		return api.TelegramSettings{}, false
+	}
+	s.tg.mu.Lock()
+	st := s.tg.settings
+	closed := s.tg.closed
+	s.tg.mu.Unlock()
+	if closed {
+		return api.TelegramSettings{}, false
+	}
+	if st == nil {
+		if err := s.syncTelegramConfig(ctx); err != nil {
+			return api.TelegramSettings{}, false
+		}
+		s.tg.mu.Lock()
+		st = s.tg.settings
+		s.tg.mu.Unlock()
+	}
+	if st == nil {
+		return api.TelegramSettings{}, false
+	}
+	return *st, true
 }
 
 // cleanTelegram validates and normalizes TelegramSettings for PATCH /api/ui/settings.

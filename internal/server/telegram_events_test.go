@@ -453,3 +453,236 @@ func TestTelegramEnrollWatchAndPollerPause(t *testing.T) {
 		t.Fatalf("repeat poller pause sent %d messages", len(got))
 	}
 }
+
+func TestTelegramCIPruneByAge(t *testing.T) {
+	s := jobTestServer(t, false)
+	collector := newFakeTelegramCollector(t)
+	configureAllTelegramEvents(t, s, collector, api.TelegramCIGranularityBoth)
+
+	ctx := t.Context()
+	now := s.Now()
+	if err := s.Store.PutSecret(ctx, store.SecretGitHubToken, "ghp_TESTTOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SaveSettings(ctx, api.Settings{
+		WatchedRepos:  []string{"acme/web"},
+		PollIntervalS: 60,
+		BackfillHours: 24,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Recent completed run & job (1 hour ago) and one new run to trigger a live poll page.
+	recentTime := now.Add(-time.Hour)
+	var phase atomic.Int32
+	fakeGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", "4500")
+		runs := []github.Run{
+			{ID: 500, Name: "Recent", Event: "push", Branch: "main", Status: "completed", Conclusion: "success", Attempt: 1, Created: recentTime, Started: &recentTime, Updated: recentTime},
+		}
+		if phase.Load() >= 1 {
+			runs = append(runs, github.Run{ID: 501, Name: "Fresh", Event: "push", Branch: "main", Status: "completed", Conclusion: "success", Attempt: 1, Created: now, Started: &now, Updated: now})
+		}
+		switch r.URL.Path {
+		case "/repos/acme/web":
+			testJSON(t, w, github.Repo{DefaultBranch: "main"})
+		case "/repos/acme/web/actions/runners":
+			testJSON(t, w, map[string]any{"runners": []github.Runner{}})
+		case "/repos/acme/web/actions/runs":
+			testJSON(t, w, map[string]any{"workflow_runs": runs})
+		case "/repos/acme/web/actions/runs/500/jobs":
+			testJSON(t, w, map[string]any{"jobs": []github.Job{
+				{ID: 5000, Attempt: 1, Name: "recent-job", Status: "completed", Conclusion: "success", Created: recentTime, Started: &recentTime, Completed: &recentTime},
+			}})
+		case "/repos/acme/web/actions/runs/501/jobs":
+			testJSON(t, w, map[string]any{"jobs": []github.Job{
+				{ID: 5001, Attempt: 1, Name: "fresh-job", Status: "completed", Conclusion: "success", Created: now, Started: &now, Completed: &now},
+			}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer fakeGH.Close()
+	s.jobs.githubBase = fakeGH.URL
+
+	// Cycle 1 baselines run 500 & job 5000.
+	if _, err := s.pollCycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	collector.takeAll(t)
+
+	// Fill seenRuns and seenJobs past maxTrackedCIEntries with old (>48h) completed entries.
+	ev := s.eventsState()
+	oldTime := now.Add(-(ciSeenRetention + time.Hour))
+	ev.mu.Lock()
+	for i := 0; i < maxTrackedCIEntries+50; i++ {
+		ev.seenRuns[ciRunKey{id: int64(10000 + i), attempt: 1}] = ciNotifyState{started: true, completed: true, seenAt: oldTime}
+		ev.seenJobs[ciJobKey{id: int64(20000 + i), attempt: 1}] = ciNotifyState{started: true, completed: true, seenAt: oldTime}
+	}
+	ev.mu.Unlock()
+
+	// Cycle 2 adds run 501 + job 5001 (triggering pruneCIRuns/pruneCIJobs) and re-lists run 500.
+	phase.Store(1)
+	if _, err := s.pollCycle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	msgs := collector.waitCount(t, 2) // only run 501 and job 5001, never run 500 or job 5000!
+	joined := strings.Join(msgs, "\n")
+	if strings.Contains(joined, "Recent") || strings.Contains(joined, "recent-job") {
+		t.Fatalf("recent completed run/job was re-announced after prune:\n%s", joined)
+	}
+
+	ev.mu.Lock()
+	if _, ok := ev.seenRuns[ciRunKey{id: 10000, attempt: 1}]; ok {
+		ev.mu.Unlock()
+		t.Fatal("expected >48h completed run to be pruned")
+	}
+	if _, ok := ev.seenRuns[ciRunKey{id: 500, attempt: 1}]; !ok {
+		ev.mu.Unlock()
+		t.Fatal("expected recent completed run 500 to be retained")
+	}
+	if _, ok := ev.seenJobs[ciJobKey{id: 20000, attempt: 1}]; ok {
+		ev.mu.Unlock()
+		t.Fatal("expected >48h completed job to be pruned")
+	}
+	if _, ok := ev.seenJobs[ciJobKey{id: 5000, attempt: 1}]; !ok {
+		ev.mu.Unlock()
+		t.Fatal("expected recent completed job 5000 to be retained")
+	}
+	ev.mu.Unlock()
+}
+
+func TestTelegramInactiveSkipsAndRebaselinesOnEnable(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	collector := newFakeTelegramCollector(t)
+	e.srv.tg.baseURL = collector.srv.URL
+	e.srv.tg.minInterval = -1
+	t.Cleanup(e.srv.closeTelegram)
+
+	ctx := t.Context()
+	now := e.now()
+	if _, err := e.st.DB.ExecContext(ctx,
+		`INSERT INTO machines(id, display_name, hostname, os, arch, cores, mem_total, agent_version, token_hash, created_at, last_seen_at)
+		 VALUES ('m_off', 'off-box', 'off-box', 'linux', 'amd64', 4, 8000000000, '0.1.0', 'h1', ?, ?)`,
+		now.Add(-time.Hour).Unix(), now.Add(-10*time.Minute).Unix(),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// While Telegram is disabled, fleet monitor tick does nothing and leaves baselined=false.
+	e.srv.checkTelegramFleetEvents(ctx)
+	ev := e.srv.eventsState()
+	ev.mu.Lock()
+	if ev.baselined {
+		ev.mu.Unlock()
+		t.Fatal("expected baselined=false while Telegram is disabled")
+	}
+	ev.mu.Unlock()
+	if got := collector.takeAll(t); len(got) != 0 {
+		t.Fatalf("disabled monitor sent %d messages", len(got))
+	}
+
+	// Now configure and enable Telegram; the first active tick re-baselines silently without
+	// firing a stale offline alert for m_off.
+	configureAllTelegramEvents(t, e.srv, collector, api.TelegramCIGranularityRun)
+	e.srv.checkTelegramFleetEvents(ctx)
+	if got := collector.takeAll(t); len(got) != 0 {
+		t.Fatalf("re-baseline tick fired stale messages: %v", got)
+	}
+	ev.mu.Lock()
+	if !ev.baselined {
+		ev.mu.Unlock()
+		t.Fatal("expected baselined=true after first active tick")
+	}
+	ev.mu.Unlock()
+}
+
+func TestTelegramPollerPauseBaselinedAtStartup(t *testing.T) {
+	st, err := openMigratedStore(t.TempDir() + "/agentsmith.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	ctx := t.Context()
+	resume := jobTestNow.Add(15 * time.Minute)
+	if err := st.PutState(ctx, "github_status", api.GitHubStatus{
+		PauseReason: api.GitHubPauseReserve,
+		NextRetryAt: &resume,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := New(Config{Listen: "127.0.0.1:7878"}, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collector := newFakeTelegramCollector(t)
+	configureAllTelegramEvents(t, s, collector, api.TelegramCIGranularityRun)
+
+	// Same pause reason persisted before startup must not re-notify.
+	if err := s.saveGitHubStatus(ctx, api.GitHubStatus{
+		PauseReason: api.GitHubPauseReserve,
+		NextRetryAt: &resume,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := collector.takeAll(t); len(got) != 0 {
+		t.Fatalf("startup pause re-announced: %v", got)
+	}
+}
+
+func TestTelegramPressureCooldown(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	collector := newFakeTelegramCollector(t)
+	configureAllTelegramEvents(t, e.srv, collector, api.TelegramCIGranularityRun)
+
+	ctx := t.Context()
+	now := e.now()
+	if _, err := e.st.DB.ExecContext(ctx,
+		`INSERT INTO machines(id, display_name, hostname, os, arch, cores, mem_total, agent_version, token_hash, created_at, last_seen_at)
+		 VALUES ('m_disk', 'disk-box', 'disk-box', 'linux', 'amd64', 4, 8000000000, '0.1.0', 'h1', ?, ?)`,
+		now.Add(-time.Hour).Unix(), now.Unix(),
+	); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.baselineTelegramState(ctx)
+
+	pushDisk := func(used uint64) {
+		at := e.now()
+		if _, err := e.st.ApplyHeartbeat(ctx, "m_disk", at, api.Heartbeat{
+			ProtocolVersion: api.ProtocolVersion,
+			SentAt:          at,
+			Host:            api.Host{Hostname: "disk-box", OS: "linux", Arch: "amd64", Cores: 4, MemTotal: 8000000000, AgentVersion: "0.1.0"},
+			Samples:         []api.Sample{{T: at, DiskTotal: 1000, DiskUsed: used}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		e.srv.checkTelegramFleetEvents(ctx)
+	}
+
+	// Cross warning threshold (91%) -> 1 alert.
+	e.advance(5 * time.Second)
+	pushDisk(910)
+	collector.waitCount(t, 1)
+	collector.takeAll(t)
+
+	// Drop below threshold (80%) then spike back to 91% within cooldown -> suppressed.
+	e.advance(10 * time.Second)
+	pushDisk(800)
+	e.advance(10 * time.Second)
+	pushDisk(910)
+	if got := collector.takeAll(t); len(got) != 0 {
+		t.Fatalf("flapping pressure alert bypassed cooldown: %v", got)
+	}
+
+	// Escalating to critical (96%) bypasses cooldown immediately.
+	e.advance(10 * time.Second)
+	pushDisk(960)
+	msgs := collector.waitCount(t, 1)
+	if !strings.Contains(msgs[0], "critical") {
+		t.Fatalf("expected critical escalation alert, got %q", msgs[0])
+	}
+}
