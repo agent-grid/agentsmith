@@ -26,3 +26,16 @@ type CloudWorkspace struct {
 type CloudDeleteAccount struct {
 	DeletionVersion string `json:"deletion_version"`
 }
+
+// CloudSelectRepos replaces the watched set only for the displayed owner
+// selection. An explicit empty list clears it. A missing list is invalid.
+type CloudSelectRepos struct {
+	IDs     []int64 `json:"ids"`
+	Version string  `json:"selection_version"`
+}
+
+// CloudDisconnect requires the displayed version for an installation owner.
+// A viewer may only remove their own grant and sends an empty object.
+type CloudDisconnect struct {
+	Version string `json:"selection_version,omitempty"`
+}

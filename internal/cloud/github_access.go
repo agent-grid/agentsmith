@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 const githubFleetSchema = `
@@ -398,10 +400,7 @@ func (s *Server) ghSelect(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "reauth_required")
 		return
 	}
-	var req struct {
-		IDs     []int64 `json:"ids"`
-		Version string  `json:"selection_version"`
-	}
+	var req api.CloudSelectRepos
 	if !decode(w, r, &req) {
 		return
 	}
@@ -493,9 +492,7 @@ func (s *Server) ghDisconnect(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "github_unavailable")
 		return
 	}
-	var req struct {
-		Version string `json:"selection_version"`
-	}
+	var req api.CloudDisconnect
 	if !decode(w, r, &req) {
 		return
 	}

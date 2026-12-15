@@ -51,7 +51,7 @@ func TestCloudGitHubPollPressure(t *testing.T) {
 				}
 				return resp
 			})
-			f.request(f.owner, "POST", "/repos", `{"ids":[7,8]}`, 200)
+			f.request(f.owner, "POST", "/repos", ghSelectionBody(f.selectionVersion(f.owner), 7, 8), 200)
 			armed = true
 			err := s.pollInstallation(ctx, f.wid, f.owner)
 			if !paused || late != 0 {
@@ -122,7 +122,7 @@ func TestCloudGitHubPressureWrites(t *testing.T) {
 	if err := p.store(ctx, ghRun{ID: 20}, nil, false); err != nil || len(f.get(f.owner).Jobs) != 0 {
 		t.Fatal("missing run cleanup blocked")
 	}
-	f.request(f.owner, "DELETE", "", "{}", 200)
+	f.request(f.owner, "DELETE", "", ghDisconnectBody(f.selectionVersion(f.owner)), 200)
 	f.empty()
 }
 
