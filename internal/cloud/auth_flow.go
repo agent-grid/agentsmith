@@ -96,7 +96,9 @@ func (s *authRouter) authStart(w http.ResponseWriter, r *http.Request) {
 	switch intent {
 	case "login":
 		if err == nil {
-			fail(w, 409, "already_signed_in")
+			// A second tab may have signed in since this page was rendered.
+			// Do not rotate a session or create another provider challenge.
+			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
 	case "link", "reauth":

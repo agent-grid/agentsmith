@@ -241,7 +241,7 @@ func TestTeamDeleteAccount(t *testing.T) {
 	for _, wid := range []string{owner.wid, second, other.wid} {
 		seedStoredFleet(t, f.Server, wid)
 	}
-	f.check(t, owner, "DELETE", "/api/account", "{}", 200)
+	f.check(t, owner, "DELETE", "/api/account", displayedDeletion(t, f.request(owner, "GET", "/api/workspaces", "")), 200)
 	f.check(t, owner, "GET", "/api/workspaces", "", 401)
 	f.check(t, other, "POST", "/api/invites/accept", body, 404)
 	for _, wid := range []string{owner.wid, second} {

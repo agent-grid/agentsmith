@@ -256,7 +256,9 @@ func TestAuthStateAndReplay(t *testing.T) {
 	if f.calls != 2 {
 		t.Fatal("replayed exchange")
 	}
-	f.request(409, "GET", "/auth/github/start?intent=login", "", session)
+	if w := f.request(303, "GET", "/auth/github/start?intent=login", "", session); w.Header().Get("Location") != "/" || len(w.Result().Cookies()) != 0 {
+		t.Fatal("stale login must return locally")
+	}
 	f.request(401, "GET", "/api/account", "", &http.Cookie{Name: authCookie, Value: f.account(session).Sessions[0].ID})
 	r := httptest.NewRequest("GET", "https://example.com/auth/google/start?intent=link", nil)
 	r.Header.Set("Sec-Fetch-Site", "cross-site")

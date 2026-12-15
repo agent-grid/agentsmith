@@ -116,6 +116,9 @@ func TestStoragePressureSessionRotation(t *testing.T) {
 			t.Fatal("failed login replaced a session")
 		}
 	}
+	// A previously displayed inventory remains usable for explicit removal
+	// under pressure, provided a fresh session still owns that exact scope.
+	displayed := f.deletion(current)
 	f.now = f.now.Add(authFreshness)
 	exhaustPressureTX(f.s, f.now)
 	f.request(503, "GET", "/", "")
@@ -125,7 +128,7 @@ func TestStoragePressureSessionRotation(t *testing.T) {
 	path, c = f.begin("reauth", current)
 	f.authTime = f.now.Unix()
 	current = f.callback(path, "/", c, current)
-	f.request(200, "DELETE", "/api/account", "{}", current)
+	f.request(200, "DELETE", "/api/account", displayed, current)
 	pressureCount(t, f.s.DB, 1, "SELECT count(*) FROM users")
 	pressureCount(t, f.s.DB, 0, "SELECT count(*) FROM sessions WHERE user_id=?", account.ID)
 }

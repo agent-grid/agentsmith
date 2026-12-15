@@ -256,7 +256,7 @@ func TestCapacityOwnerCanDelete(t *testing.T) {
 		t.Fatal("workspace missing")
 	}
 	f.request(200, "GET", "/api/workspaces/"+wid+"/devices", "", session)
-	f.request(200, "DELETE", "/api/account", "{}", session)
+	f.request(200, "DELETE", "/api/account", f.deletion(session), session)
 	f.request(401, "GET", "/api/account", "", session)
 }
 

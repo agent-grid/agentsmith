@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/redact"
 )
 
@@ -114,11 +115,7 @@ func teamOwner(ctx context.Context, tx *sql.Tx, wid, userID string) error {
 		WHERE w.id=? AND w.deleted_at IS NULL AND m.user_id=? AND m.role='owner'`, wid, userID).Scan(&id)
 }
 
-type teamWorkspace struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Role string `json:"role"`
-}
+type teamWorkspace = api.CloudWorkspace
 
 func teamMemberships(ctx context.Context, tx *sql.Tx, userID string) ([]teamWorkspace, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT w.id,w.name,m.role FROM members m JOIN workspaces w ON w.id=m.workspace_id
@@ -139,13 +136,17 @@ func teamMemberships(ctx context.Context, tx *sql.Tx, userID string) ([]teamWork
 }
 
 func (s *Server) teamWorkspaces(w http.ResponseWriter, r *http.Request) {
-	var list []teamWorkspace
+	var view api.CloudWorkspaces
 	if s.authTransaction(w, r, false, func(tx *sql.Tx, a authSession) error {
 		var err error
-		list, err = teamMemberships(r.Context(), tx, a.userID)
+		view.Workspaces, err = teamMemberships(r.Context(), tx, a.userID)
+		if err != nil {
+			return err
+		}
+		view.DeletionVersion, err = deletionVersion(a.userID, view.Workspaces)
 		return err
 	}) {
-		send(w, 200, map[string]any{"workspaces": list})
+		send(w, 200, view)
 	}
 }
 

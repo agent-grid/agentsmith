@@ -3,9 +3,12 @@ package cloud
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 // Delete the live row to cascade all grants, including device credentials,
@@ -34,13 +37,37 @@ func (s *Server) teamDeleteWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var errDeletionScope = errors.New("account membership changed")
+
+// Hash the ordered JSON inventory including names, stable IDs,
+// roles and the current account. This is not a credential. Changing a role
+// or replacing a workspace with another of the same name requires review.
+func deletionVersion(userID string, list []teamWorkspace) (string, error) {
+	data, err := json.Marshal(list)
+	if err != nil {
+		return "", err
+	}
+	return digest("delete-account/v1:" + userID + ":" + string(data)), nil
+}
+
 func (s *Server) teamDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	var confirmation api.CloudDeleteAccount
+	if !decode(w, r, &confirmation) {
+		return
+	}
 	ctx := r.Context()
 	var owned []string
 	if s.authTransaction(w, r, true, func(tx *sql.Tx, a authSession) error {
 		memberships, err := teamMemberships(ctx, tx, a.userID)
 		if err != nil {
 			return err
+		}
+		version, err := deletionVersion(a.userID, memberships)
+		if err != nil {
+			return err
+		}
+		if confirmation.DeletionVersion != version {
+			return errDeletionScope
 		}
 		now := s.Now().Unix()
 		for _, m := range memberships {
