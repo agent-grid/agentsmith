@@ -140,3 +140,36 @@ export function presetScenario(id) {
     maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: m.monthly, runnersPerMachine: m.runners,
   })
 }
+
+// The calculator page's simple view: one minutes slider and an OS toggle; the
+// rest are these assumptions, editable under Customise. Jobs of about 5
+// minutes (also a good target to aim for), a team's working week with a 1.5×
+// busiest hour, short queues, and Mac minis.
+export const SIMPLE = {
+  minutes: 175000,
+  os: 'linux',
+  duration: 5,
+  busyDays: 22,
+  busyHours: 10,
+  busyShare: 80,
+  peakFactor: 1.5,
+  maxWaitProb: 10,
+  maxMeanWait: 1,
+  machine: 'macmini',
+}
+// The OS toggle picks these runners; Customise offers every size.
+export const OS_RUNNERS = { linux: 'linux-4', windows: 'windows-4', macos: 'macos' }
+
+// The minutes slider is logarithmic: position 0..1000 maps to 1,000..500,000
+// minutes, rounded to two significant figures so the value reads cleanly.
+export const SLIDER = { steps: 1000, min: 1000, max: 500000 }
+export function sliderToMinutes(pos) {
+  const t = Math.min(Math.max(pos, 0), SLIDER.steps) / SLIDER.steps
+  const raw = SLIDER.min * (SLIDER.max / SLIDER.min) ** t
+  const unit = 10 ** (Math.floor(Math.log10(raw)) - 1)
+  return Math.min(SLIDER.max, Math.max(SLIDER.min, Math.round(raw / unit) * unit))
+}
+export function minutesToSlider(minutes) {
+  const m = Math.min(Math.max(minutes, SLIDER.min), SLIDER.max)
+  return Math.round((Math.log(m / SLIDER.min) / Math.log(SLIDER.max / SLIDER.min)) * SLIDER.steps)
+}

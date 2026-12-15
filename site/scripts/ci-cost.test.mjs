@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { erlangB, erlangC, meanWait, peakArrivalsPerMinute, sizeRunners, selfHostedCost, scenario, presetScenario, RUNNERS, PRESETS, DEFAULT_PRESET } from '../src/lib/ci-cost.mjs'
+import { erlangB, erlangC, meanWait, peakArrivalsPerMinute, sizeRunners, selfHostedCost, scenario, presetScenario, sliderToMinutes, minutesToSlider, RUNNERS, PRESETS, DEFAULT_PRESET, MACHINES, SIMPLE, OS_RUNNERS } from '../src/lib/ci-cost.mjs'
 
 const close = (got, want, tol, msg) => assert.ok(Math.abs(got - want) <= tol, `${msg}: got ${got}, want ${want} ± ${tol}`)
 
@@ -139,4 +139,27 @@ test('presets: the agent-heavy default matches our fleet and the small cases sta
   assert.equal(scenario({ ...base, minutes: 0 }).sizing.runners, 0, 'no CI at all is valid: 0 runners')
   // A typed job count overrides minutes ÷ duration.
   assert.equal(scenario({ ...PRESETS.agentHeavy, busyShare: 1, jobsPerMonth: 100, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 }).jobs, 100)
+})
+
+test('the log minutes slider spans 1k to 500k and round-trips', () => {
+  assert.equal(sliderToMinutes(0), 1000)
+  assert.equal(sliderToMinutes(1000), 500000)
+  assert.equal(sliderToMinutes(-5), 1000)
+  assert.equal(sliderToMinutes(2000), 500000)
+  let last = 0
+  for (let p = 0; p <= 1000; p += 10) {
+    const m = sliderToMinutes(p)
+    assert.ok(m >= last, `monotone at ${p}`)
+    assert.equal(m, Number(m.toPrecision(2)), `two significant figures at ${p}: ${m}`)
+    last = m
+  }
+  for (const m of [1000, 20000, 175000, 500000]) close(sliderToMinutes(minutesToSlider(m)), m, m * 0.05, `round trip ${m}`)
+})
+
+test('the simple view defaults size a fleet and save money', () => {
+  const m = MACHINES[SIMPLE.machine]
+  const s = scenario({ ...SIMPLE, runner: OS_RUNNERS[SIMPLE.os], busyShare: SIMPLE.busyShare / 100, maxWaitProb: SIMPLE.maxWaitProb / 100, machineMonthly: m.monthly, runnersPerMachine: m.runners })
+  assert.equal(s.hosted, 2100)
+  assert.ok(s.sizing.waitProb <= 0.1 && s.sizing.meanWait <= 1)
+  assert.ok(s.savings > 0)
 })
