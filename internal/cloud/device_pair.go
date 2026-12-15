@@ -127,11 +127,12 @@ func (s *Server) deviceStart(w http.ResponseWriter, r *http.Request) {
 }
 
 type devicePreview struct {
-	Alias string `json:"alias"`
-	Mode  string `json:"mode"`
-	OS    string `json:"os"`
-	Arch  string `json:"arch"`
-	Match string `json:"match"`
+	Alias    string `json:"alias"`
+	Mode     string `json:"mode"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Match    string `json:"match,omitempty"`
+	Approved bool   `json:"approved,omitempty"`
 }
 
 func pairCodeHash(raw string) string {
@@ -149,17 +150,28 @@ func (s *Server) deviceLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	var out devicePreview
 	ok := s.authTransaction(w, r, false, func(tx *sql.Tx, a authSession) error {
-		if err := deviceOwner(r.Context(), tx, a.userID, r.PathValue("wid")); err != nil {
+		ctx, wid := r.Context(), r.PathValue("wid")
+		if err := deviceOwner(ctx, tx, a.userID, wid); err != nil {
 			return err
 		}
+		code, now := pairCodeHash(req.Code), s.Now().Unix()
 		// The local start has no tenant. Bind the code at the first preview
 		// so a different workspace cannot read, approve or cancel it later.
-		wid := r.PathValue("wid")
-		return tx.QueryRowContext(r.Context(), `UPDATE device_pairs SET workspace_id=?
+		err := tx.QueryRowContext(ctx, `UPDATE device_pairs SET workspace_id=?
 			WHERE code_hash=? AND state='pending' AND expires_at>?
 			AND (workspace_id IS NULL OR workspace_id=?)
-			RETURNING alias,mode,os,arch,match_code`, wid, pairCodeHash(req.Code), s.Now().Unix(), wid).
+			RETURNING alias,mode,os,arch,match_code`, wid, code, now, wid).
 			Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch, &out.Match)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// Reauthentication rotates sessions. Only the original owner can
+		// rediscover an approval to withdraw it. Never return match_code
+		// (now a session handle) or rebind the reporter's authority.
+		out.Approved = true
+		return tx.QueryRowContext(ctx, `SELECT alias,mode,os,arch FROM device_pairs
+ WHERE code_hash=? AND state='approved' AND expires_at>? AND workspace_id=? AND approved_by=?`,
+			code, now, wid, a.userID).Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch)
 	})
 	if ok {
 		send(w, 200, out)
@@ -195,8 +207,8 @@ func (s *Server) deviceDecision(approve bool) http.HandlerFunc {
 			// An approval can be withdrawn until confirmation, only by its tenant.
 			res, err := tx.ExecContext(ctx, `UPDATE device_pairs SET state='denied',ticket_hash=NULL,
      alias='',mode='',os='',arch='',match_code=''
-     WHERE state IN ('pending','approved') AND workspace_id=?
-     AND code_hash=? AND expires_at>?`, wid, pairCodeHash(req.Code), s.Now().Unix())
+     WHERE (state='pending' OR (state='approved' AND approved_by=?)) AND workspace_id=?
+     AND code_hash=? AND expires_at>?`, a.userID, wid, pairCodeHash(req.Code), s.Now().Unix())
 			if err != nil {
 				return err
 			}
