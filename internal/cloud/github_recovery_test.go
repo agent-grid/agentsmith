@@ -258,3 +258,21 @@ func TestCloudGitHubExpiryAtCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestCloudGitHubAmbiguousIntent(t *testing.T) {
+	f := watchedGitHub(t)
+	for _, raw := range []string{
+		`{"Replace":{"1":"acme/web"},"Replace":{},"Remove":null}`,
+		`{"Replace":{},"Remove":null,"unexpected":true}`,
+		`{"replace":{},"Remove":null}`,
+	} {
+		f.exec("INSERT OR REPLACE INTO gh_changes VALUES(?,?)", f.wid, []byte(raw))
+		for range 2 {
+			f.reopenGitHub()
+			if err := f.s.reconcileGitHub(t.Context()); err == nil {
+				t.Fatal("ambiguous authority was applied")
+			}
+			f.checkGitHubState(1, 1, 1, "")
+		}
+	}
+}

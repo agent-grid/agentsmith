@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -33,6 +34,12 @@ func ghPending(ctx context.Context, q authQuerier, wid string) (ghChange, error)
 		return change, err
 	}
 	if json.Unmarshal(data, &change) != nil || (change.Replace == nil) == (change.Remove == nil) {
+		return change, errSnapshot
+	}
+	// Only our encoder writes this journal. Reject duplicate keys, unknown
+	// fields and alternate representations before applying any deletion.
+	encoded, err := json.Marshal(change)
+	if err != nil || !bytes.Equal(data, encoded) {
 		return change, errSnapshot
 	}
 	for id, name := range change.Replace {
