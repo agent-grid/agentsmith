@@ -58,11 +58,19 @@ test('mean wait is C·h/(n − a)', () => {
 })
 
 test('a target met exactly is met, despite rounding', () => {
-  // Both targets set to the exact values at 9 runners for 5 Erlangs.
-  const p = erlangC(9, 5)
-  const w = meanWait(9, 5, 5)
-  const r = sizeRunners({ arrivalsPerMinute: 1, durationMinutes: 5, maxWaitProb: Number((p * 100).toPrecision(15)) / 100, maxMeanWait: Number(w.toPrecision(15)) })
-  assert.equal(r.runners, 9)
+  // 2 runners at 0.5 Erlangs wait exactly 10% of the time, but the float is 0.10000000000000002.
+  assert.ok(erlangC(2, 0.5) > 0.1)
+  assert.equal(sizeRunners({ arrivalsPerMinute: 0.05, durationMinutes: 10, maxWaitProb: 0.1, maxMeanWait: 1 }).runners, 2)
+  // 1 runner at 1/11 Erlang of 10-minute jobs waits exactly 1 minute on average; the float is 1.0000000000000002.
+  assert.ok(meanWait(1, 10 / 110, 10) > 1)
+  assert.equal(sizeRunners({ arrivalsPerMinute: 1 / 110, durationMinutes: 10, maxWaitProb: 0.1, maxMeanWait: 1 }).runners, 1)
+  // The same boundaries through the presets: Agent-heavy at 9,600 min and macOS builds at 1,000 min.
+  const at = (id, minutes) => {
+    const p = PRESETS[id]
+    return scenario({ ...p, minutes, busyShare: p.busyShare / 100, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 })
+  }
+  assert.equal(at('agentHeavy', 9600).sizing.runners, 2)
+  assert.equal(at('macos', 1000).sizing.runners, 1)
 })
 
 test('sizing picks the smallest runner count that meets both targets', () => {
@@ -126,6 +134,8 @@ test('presets: the agent-heavy default matches our fleet and the small cases sta
     assert.ok(r.invalid && r.sizing === null, `${k} = 0`)
   }
   assert.ok(scenario({ ...base, jobsPerMonth: 0 }).invalid, 'typed 0 jobs with minutes')
+  assert.ok(scenario({ ...base, maxWaitProb: 0 }).invalid, 'wait-probability target 0')
+  assert.ok(scenario({ ...base, maxMeanWait: 0 }).invalid, 'mean-wait target 0')
   assert.equal(scenario({ ...base, minutes: 0 }).sizing.runners, 0, 'no CI at all is valid: 0 runners')
   // A typed job count overrides minutes ÷ duration.
   assert.equal(scenario({ ...PRESETS.agentHeavy, busyShare: 1, jobsPerMonth: 100, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 }).jobs, 100)

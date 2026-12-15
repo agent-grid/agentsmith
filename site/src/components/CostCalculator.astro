@@ -111,8 +111,8 @@ const m = MACHINES[d.machine]
   </dl>
 
   <p class="cc-fine">
-    GitHub list prices from <a href={PRICES_SOURCE}>Actions runner pricing</a>, checked {checked}, before included free minutes (public repositories on standard runners are free). Larger runners (Linux and Windows above 2 cores, macOS 12-core and M2 Pro) need a Team or Enterprise plan and are always billed. GitHub bills each job rounded up to the whole minute.
-    Runners are sized with the Erlang C queueing formula. Jobs in the busy hours are spread over those hours, the peak factor gives the busiest hour, and offered load = jobs per minute × job duration. The result is the fewest runners that meet both wait targets.
+    GitHub list prices from <a href={PRICES_SOURCE}>Actions runner pricing</a>, checked {checked}, before any included usage or credits on your plan (public repositories on standard runners are free). Larger runners (Linux and Windows above 2 cores, macOS 12-core and M2 Pro) need a Team or Enterprise plan. GitHub bills each job rounded up to the whole minute.
+    Runners are sized with the Erlang C queueing formula. Jobs in the busy hours are spread over those hours and the peak factor (at least 1) gives the busiest hour; the other jobs are spread over the rest of the month, and the higher of the two rates counts. Offered load = jobs per minute × job duration. The result is the fewest runners that meet both wait targets, so some jobs still wait, within those targets.
     The Agent-heavy preset is our own fleet's usage: about 8-minute jobs around the clock, with the busiest hour at about 2.25× the average.
     Self-hosted cost covers the machines only, not power or your time. Nothing you enter leaves this page.
   </p>
@@ -154,6 +154,9 @@ const m = MACHINES[d.machine]
         const p = JSON.parse(button.dataset.values ?? '{}')
         for (const k of ['minutes', 'runner', 'duration', 'busyDays', 'busyHours', 'busyShare', 'peakFactor']) field(k).value = String(p[k])
         field('jobs').value = ''
+        // A preset starts from the default wait targets too, even if they were edited while folded away.
+        field('maxWaitProb').value = '10'
+        field('maxMeanWait').value = '1'
         setMachine(p.machine)
         update()
         for (const b of presets) b.setAttribute('aria-pressed', String(b === button))
@@ -185,13 +188,13 @@ const m = MACHINES[d.machine]
       out('jobsHint', jobsTyped ? '' : `Auto: minutes ÷ duration ≈ ${int(s.jobs)}`)
       out('machineNote', isMac
         ? 'About $75/month on Apple’s 0% APR financing, and the Mac is yours at the end: an asset you own, not a per-minute bill. Our Mac mini (M4, 16 GB) runs 3 CI runners.'
-        : 'About $160/month is the list price of the 8-vCPU cloud VMs in our fleet; each runs 2 to 4 runners. Edit it to match your provider.')
+        : 'About $160/month is the average list price of the cloud VMs in our fleet ($640 a month for four); each 8-vCPU VM runs 2 to 4 runners. Edit it to match your provider.')
 
       const savingsCard = form.querySelector('.cc-savings')
       if (!s.sizing) {
         for (const k of ['self', 'savings', 'runners', 'load', 'waitProb', 'meanWait', 'utilisation']) out(k, '–')
         out('selfSub', s.invalid
-          ? 'Check the inputs: duration, jobs, busy days and hours, share and peak factor must be above 0.'
+          ? 'Check the inputs: job duration, jobs, busy days and hours, and both wait targets must be above 0.'
           : 'More than 100,000 runners: check the inputs.')
         out('savingsLabel', 'You save')
         out('savingsSub', '')
@@ -207,7 +210,7 @@ const m = MACHINES[d.machine]
       out('savings', `${usd(Math.abs(s.savings))}/mo`)
       out('savingsSub', s.savings >= 0
         ? `${usd(s.savings * 12)} a year` + (s.hosted > 0 ? `, ${Math.round((s.savings / s.hosted) * 100)}% of the hosted bill` : '')
-        : 'at this volume. Self-hosting pays off as minutes grow.')
+        : 'at these inputs.')
 
       out('runners', int(s.sizing.runners))
       out('load', `${(s.arrivals * 60).toFixed(1)} jobs/hour · ${s.sizing.load.toFixed(2)} Erlangs`)

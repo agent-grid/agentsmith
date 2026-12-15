@@ -21,7 +21,8 @@ export const RUNNERS = [
 
 // Machines a self-hosted fleet can run on. Runners per machine is what our own
 // fleet runs (docs/benchmarks.md): 3 CI runners on a Mac mini (M4, 16 GB) and
-// 2 to 4 on each 8-vCPU cloud VM, whose list price is about $160 a month.
+// 2 to 4 on each 8-vCPU cloud VM. $160 a month is the average list price of
+// our cloud VMs ($640 a month for four).
 export const MACHINES = {
   macmini: { label: 'Mac mini, financed', monthly: 75, runners: 3 },
   vm: { label: 'Cloud VM, 8 vCPU', monthly: 160, runners: 3 },
@@ -113,13 +114,16 @@ export function selfHostedCost({ runners, runnersPerMachine, machineMonthly }) {
 // The whole calculation for one set of inputs. jobsPerMonth null means
 // "auto": minutes ÷ duration. Shares and probabilities are fractions.
 // invalid is true when there is CI to run but an input that sizing divides
-// by or multiplies with is 0, so the page never shows "0 runners, save 100%".
+// by or multiplies with is 0, so the page never shows "0 runners, save 100%",
+// or a wait target is 0, which no finite fleet meets.
 export function scenario({ minutes, runner, duration, jobsPerMonth = null, busyDays, busyHours, busyShare, peakFactor, maxWaitProb, maxMeanWait, machineMonthly, runnersPerMachine }) {
   const rate = (RUNNERS.find((r) => r.id === runner) ?? RUNNERS[1]).perMinute
   const hosted = minutes * rate
   const jobs = jobsPerMonth ?? (duration > 0 ? minutes / duration : 0)
   const arrivals = peakArrivalsPerMinute({ jobsPerMonth: jobs, busyDays, busyHours, busyShare, peakFactor })
-  if ((minutes > 0 || jobs > 0) && !(jobs > 0 && duration > 0 && arrivals > 0)) return { rate, hosted, jobs, arrivals, sizing: null, invalid: true }
+  // A wait target of 0 needs infinitely many runners: no finite quote.
+  const hasLoad = minutes > 0 || jobs > 0
+  if (hasLoad && !(jobs > 0 && duration > 0 && arrivals > 0 && maxWaitProb > 0 && maxMeanWait > 0)) return { rate, hosted, jobs, arrivals, sizing: null, invalid: true }
   const sizing = sizeRunners({ arrivalsPerMinute: arrivals, durationMinutes: duration, maxWaitProb, maxMeanWait })
   if (!sizing) return { rate, hosted, jobs, arrivals, sizing: null, invalid: false }
   const { machines, monthly } = selfHostedCost({ runners: sizing.runners, runnersPerMachine, machineMonthly })
