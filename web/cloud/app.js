@@ -231,6 +231,7 @@ async function checkSession(ctx, afterDenial = false) {
     if (!ctx.active()) return;
     if (sessionEnded(error)) return logout('Your session ended. Sign in again.');
     if (afterDenial) return openPage('Check your workspace access.', '#/workspaces');
+    ctx.problem.replaceChildren(alert('Could not verify current access.', button('Retry', () => openPage())));
   }
 }
 
@@ -243,7 +244,7 @@ async function refresh(ctx, automatic = false) {
   ctx.refreshButton.disabled = true;
   ctx.updated.setAttribute('aria-live', automatic ? 'off' : 'polite');
   const previous = ctx.updated.textContent;
-  if (!automatic) ctx.updated.textContent = 'Loading…';
+  if (!automatic && ctx.view) ctx.updated.textContent = 'Loading…';
   try {
     const view = await load(ctx);
     if (!ctx.active()) return;

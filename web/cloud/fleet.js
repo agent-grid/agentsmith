@@ -31,8 +31,7 @@ function activity(d) {
 function deviceList(ctx, devices) {
   if (!devices.length) return empty('No devices yet',
     ctx.owner ? 'Pair a personal computer or a CI machine to start seeing resource usage.' :
-      'The workspace owner can pair a device to start reporting.',
-    ctx.owner && link('Add device', ctx.href('setup'), 'button primary'));
+      'The workspace owner can pair a device to start reporting.');
   return table('Devices', ['Device', 'Status', 'CPU', 'Memory', 'Disk', 'Runners', 'Last seen'],
     devices.map(d => [
       [link(d.alias, ctx.href('device/' + d.id)), div('secondary', platform(d))],
@@ -70,7 +69,7 @@ export function overview(ctx, devices, gh) {
   const active = jobs.filter(running);
   const queue = jobs.filter(queued).reverse();
   const hasJobs = gh?.connected;
-  const note = !hasJobs ? 'GitHub data unavailable' : gh.stale || gh.error ? 'At last sync' : 'Visible repositories';
+  const note = !hasJobs ? 'GitHub data unavailable' : gh.stale || gh.error ? 'At last sync' : null;
   return [
     div('stats', summary(devices), stat('Jobs running', hasJobs ? active.length : '—', note),
       stat('In queue', hasJobs ? queue.length : '—', note)),
@@ -139,7 +138,7 @@ export function devicePage(ctx, { device: d, samples }, devices, gh) {
   const jobs = jobsOf(gh).filter(job => match(job)?.id === d.id);
   return [
     actions(link('All devices', ctx.href('devices')), icon('chevron-right'), tag(d.mode), availability(d)),
-    section(d.alias, row(platform(d), mono(d.id), muted('Last seen · ', ago(d.last_seen, ctx.asOf)),
+    section(d.alias, row(platform(d), h('details', {}, h('summary', {}, 'Device ID'), mono(d.id)), muted('Last seen · ', ago(d.last_seen, ctx.asOf)),
       ctx.owner && button('Revoke device', revoke, 'danger'))),
     !d.last_seen ? alert(['Waiting for the first report. Start ', mono('agentsmith report run'), ' on the device.']) :
       !d.online && alert('Last known readings. Check the connection or wake the device to resume reporting.'),

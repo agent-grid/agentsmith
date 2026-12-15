@@ -197,7 +197,7 @@ async function route(method, path, body, params, headers) {
   throw Error('Unexpected test request');
 }
 
-await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, download }) => {
+await browser(route, async ({ evaluate, wait, viewport, key, hover, go, screenshot, download }) => {
   const q = JSON.stringify;
   const found = text => 'document.body?.innerText.includes(' + q(text) + ')';
   const see = text => wait(found(text), text);
@@ -229,6 +229,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
       'return close.left >= title.right && close.top < title.bottom && title.top < close.bottom; })');
     if (process.argv.includes('--capture=' + label)) console.log('PNG:' + await screenshot());
   };
+  let ran = 0;
   const test = async (name, run) => {
     const only = process.argv.find(arg => arg.startsWith('--case='));
     if (only && only !== '--case=' + name) return;
@@ -239,6 +240,7 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await check('document.title.endsWith("AgentSmith Cloud")');
     await check('document.querySelector(".brand strong").textContent === "AgentSmith"');
     await run();
+    ran++;
     console.log('Passed ' + name);
   };
 
@@ -1274,6 +1276,38 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     }
   });
 
+  await test('plan-many', async () => {
+    state.plan = { ...pro, used: 25 };
+    state.devices = Array.from({ length: 25 }, (_, i) =>
+      ({ ...build, alias: 'build-' + (i + 1), id: (i + 1).toString(16).padStart(32, '0') }));
+    await click('Devices');
+    await see('build-25');
+    await check('document.querySelectorAll("table tbody tr").length === 25');
+    await check('document.documentElement.scrollHeight > innerHeight');
+    await layout('many');
+  });
+
+  await test('plan-sizes', async () => {
+    await see('Unattributed');
+    for (const theme of ['Light', 'Dark']) {
+      await evaluate('document.querySelector("[aria-label=' + theme + ']").click()');
+      for (const [width, height] of [[320,568],[375,812],[414,896],[768,1024],[1024,768],[1280,800],[1440,900],[1920,1080]]) {
+        await viewport(width, height);
+        await layout(theme.toLowerCase() + '-' + width);
+        if (width <= 760) {
+          await check('[...document.querySelectorAll("nav a,button,.button,select")].filter(e => e.offsetWidth)' +
+            '.every(e => e.offsetHeight >= 44 && e.offsetWidth >= 44)');
+        }
+      }
+      await hover('header button');
+      await check('document.querySelector("header button").matches(":hover")');
+      await evaluate('document.querySelector("header button").focus()');
+      await key('Tab', 9);
+      await check('document.activeElement.matches("header .button:focus-visible")');
+      await layout(theme.toLowerCase() + '-controls');
+    }
+  });
+
   await test('errors', async () => {
     await evaluate('document.querySelector("[aria-label=Light]").click()');
     await check('document.documentElement.dataset.theme === "light"');
@@ -1285,6 +1319,9 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     try {
       await click('Devices');
       await wait('document.querySelector("main p[role=status]") != null', 'loading state');
+      await gone('build-1');
+      await new Promise(resolve => setTimeout(resolve, 5000));
+      await check('document.querySelectorAll("main [role=status]").length > 0');
       await gone('build-1');
       await layout('loading');
     } finally {
@@ -1329,4 +1366,5 @@ await browser(route, async ({ evaluate, wait, viewport, key, go, screenshot, dow
     await gone('personal-1');
     await see('No workspaces yet');
   });
+  assert(ran > 0, 'No browser case matched the requested name');
 });

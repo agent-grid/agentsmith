@@ -82,9 +82,9 @@ export function githubPage(ctx, gh) {
     () => ctx.mutate('DELETE', ctx.path + '/github', {}, 'GitHub disconnected.')));
   return [
     section('GitHub App', panel(syncInfo(ctx, gh),
-      owner ? 'Choose one personal account or organization. Install the read-only app on selected repositories, then choose which to track here.' :
-        'Once the owner has connected the app, authorize your own GitHub account to see jobs you have permission to read.',
-      muted('The app has read-only access to Actions and repository metadata. ',
+      owner ? 'Select repositories from one personal account or organization.' :
+        'Connect your own GitHub account to see authorized jobs.',
+      muted('Read-only access to Actions and repository metadata. ',
         ctx.authMode === 'agentgrid' ? 'AgentGrid sign-in grants no repository access.' :
           'This connection is separate from signing in.'),
       actions(button(connected ? 'Reconnect GitHub' : 'Connect GitHub', () => connect(ctx), 'primary', 'plug'),

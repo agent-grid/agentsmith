@@ -90,6 +90,9 @@ let noticeTimer;
 export function notify(message) {
   clearTimeout(noticeTimer);
   const notice = document.getElementById('notice');
+  // Keep feedback in the page flow, clear of data and controls.
+  if (message) document.querySelector('main header')?.after(notice);
+  else document.body.append(notice);
   notice.textContent = message;
   if (message) noticeTimer = setTimeout(() => { notice.textContent = ''; }, 5000);
 }

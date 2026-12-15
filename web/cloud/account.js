@@ -65,8 +65,8 @@ export function login(brand, mode, message, done) {
     message && h('p', { role: 'status', class: 'login-message' }, message),
     shared && identityLink('agentgrid', 'login', 'Continue with AgentGrid'),
     shared && div('login-notes',
-      div('', icon('log-in'), muted('Use AgentGrid for sign-in and account recovery. Signing in grants no access to your desktop or repositories.')),
-      div('', icon('server'), muted('Free includes 3 devices per account, with no trial required. AgentGrid Pro includes 25. One Pro plan covers both AgentGrid desktop and AgentSmith Cloud.')),
+      div('', icon('log-in'), muted('AgentGrid handles account recovery. Signing in grants no access to your desktop or repositories.')),
+      div('', icon('server'), muted('Free includes 3 devices per account, with no trial required. AgentGrid Pro includes 25.')),
       div('', icon('folder-git-2'), muted('To see Actions jobs, connect the read-only GitHub App separately after sign-in.'))),
     mode === 'direct' && [
       [...direct].map(([key, name]) => identityLink(key, 'login', 'Continue with ' + name)),
@@ -203,9 +203,9 @@ export function planPanel(ctx) {
         url && limit === 3 && used < 25 ? ' or upgrade to Pro for 25 devices.' : '.'));
     }
     if (shared && ctx.page === 'account') info.append(div('secondary', data.plan === 'free' ?
-      'Free covers 3 devices and Pro covers 25. Upgrade in either product to get Pro in both AgentGrid desktop and AgentSmith Cloud. No separate purchase or trial required.' :
+      'Upgrade in either product for 25 devices in Cloud and Pro on AgentGrid desktop.' :
       'Your AgentGrid Pro plan covers both AgentGrid desktop and AgentSmith Cloud.'));
-    if (url) info.append(div('secondary', 'Use the same AgentGrid account in the new tab. We’ll check your plan when you return.'));
+    if (url) info.append(div('secondary', 'Use the same AgentGrid account. Return here to check your plan.'));
     return verified;
   }
 
@@ -276,7 +276,7 @@ export function accountPage(ctx) {
   return [
     section('Account security',
       shared && row('AgentGrid', 'Manage sign-in and recovery in AgentGrid. Connect the read-only GitHub App separately to view Actions jobs.'),
-      row(['Cloud ID · ', mono(ctx.account.id)],
+      row(h('details', {}, h('summary', {}, 'Cloud ID'), mono(ctx.account.id)),
         ctx.account.fresh === true ? status('Recently verified', 'pass') : 'Verification required for sensitive actions',
         button('Verify identity', () => reauth(ctx)))),
     ctx.authMode === 'direct' && [identities(ctx), recoveryCodes(ctx)],
@@ -319,13 +319,14 @@ function members(ctx, data) {
     confirmAction(label, detail, () => ctx.mutate('DELETE', ctx.path + path, {}, 'Access updated.'))));
   const invites = data.invites || [];
   return [
-    section('Members', row('Share this workspace', 'Find your Cloud ID on Account. Viewers see device metrics and runner counts. To see jobs and runner details, they must connect GitHub and have repository access.',
+    section('Members', row('Share this workspace', 'Viewers see device metrics and runner counts. Job details require their own GitHub access.',
       button('Invite viewer', () => invite(ctx), 'primary', 'plus')),
-    data.members.map(m => row(mono(m.id), m.id === ctx.account.id ? 'You' : null,
+    data.members.map(m => row(m.id === ctx.account.id ? 'You' : 'Viewer ' + m.id.slice(0, 8),
+      h('details', {}, h('summary', {}, 'Cloud ID'), mono(m.id)),
       tag(m.role), m.role === 'viewer' && remove('Remove viewer',
         ['Remove workspace access for ', mono(m.id), '?'], '/members/' + m.id)))),
     section('Invitations', invites.length ? invites.map(i =>
-      row(mono(i.id), 'Expires ' + date(i.expires_at),
+      row('Invitation ' + i.id.slice(0, 8), 'Expires ' + date(i.expires_at),
         remove('Revoke invitation', 'This code will stop working immediately.', '/invites/' + i.id))) :
       panel(muted('No outstanding invitations.'))),
   ];
@@ -352,8 +353,8 @@ export function teamPage(ctx, data) {
   owner ? ws.name : null));
 
   return [
-    section('Workspaces', panel(workspaceActions(ctx)),
-      ctx.workspaces.length ? ctx.workspaces.map(w => row(w.name, mono(w.id), tag(w.role),
+    section('Your teams', panel(workspaceActions(ctx)),
+      ctx.workspaces.length ? ctx.workspaces.map(w => row(w.name, h('details', {}, h('summary', {}, 'Workspace ID'), mono(w.id)), tag(w.role),
         w === ws ? tag('Current') : h('a', { href: '#/' + w.id + '/overview', class: 'button' }, 'Switch'))) :
         empty('No workspaces yet', 'Create your own or use an invitation to join a team.')),
     ws && (owner ? members(ctx, data) : panel(muted('You have read-only access. The owner manages devices, repositories and invitations.'))),

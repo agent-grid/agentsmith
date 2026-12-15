@@ -114,6 +114,14 @@ export async function browser(route, run) {
       await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers });
     }
   }
+  async function hover(selector) {
+    const point = await evaluate(`(() => {
+      const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+  }
+
   async function screenshot() {
     await evaluate('document.fonts.ready.then(() => true)');
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
@@ -125,7 +133,7 @@ export async function browser(route, run) {
     sessionId = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId;
     for (const method of ['Page.enable', 'Runtime.enable', 'Log.enable', 'Fetch.enable']) await send(method);
     await send('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true }, null);
-    await run({ evaluate, wait, viewport, key, go, screenshot, download: () => downloadName });
+    await run({ evaluate, wait, viewport, key, hover, go, screenshot, download: () => downloadName });
     if (failure) throw failure;
   } finally {
     const closed = once(child, 'close');
