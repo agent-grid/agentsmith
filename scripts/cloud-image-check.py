@@ -123,6 +123,10 @@ def check(reviewed):
         # variables inherited from the caller. Use a private local engine.
         env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "PATHEXT", "COMSPEC")
                if k in os.environ}
+        # Let the Windows client find its system Buildx plugin without
+        # inheriting a user profile or registry credentials.
+        if os.name == "nt" and "ProgramFiles" in os.environ:
+            env["ProgramFiles"] = os.environ["ProgramFiles"]
         env.update(HOME=tmp, USERPROFILE=tmp, TMP=tmp, TEMP=tmp, TMPDIR=tmp,
                    DOCKER_CONFIG=tmp, GIT_NO_REPLACE_OBJECTS="1")
 

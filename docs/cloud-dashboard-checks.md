@@ -52,6 +52,7 @@ independently of the messages on screen.
 
 | Case | Observed result after the fix |
 | --- | --- |
+| `disconnect-capacity` | During transfer pressure the owner sees a limited status and a single disconnect action. Confirming submits one versioned removal. |
 | `restricted-siblings`, `restricted-success` | A successful, narrower GitHub result clears old jobs, repository filters and device mappings despite a failed list or detail read. A provider denial hides leftover data. |
 | `viewer-return`, `overlap-return` | Returning from another tab drops obsolete viewer choices and dismisses an invalid disconnect dialog. A delayed older result cannot restore the old job list. |
 | `repository-denial` | The picker disappears on denial. A fresh Cloud account gets a GitHub reconnect action. Expired Cloud verification gets the linked sign-in method. |
