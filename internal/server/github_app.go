@@ -382,7 +382,7 @@ func (a appAuth) Unauthorized(ctx context.Context, v any) error {
 }
 
 func appBudgetKey(userID int64) string {
-	return "github_budget/user/" + strconv.FormatInt(userID, 10)
+	return budgetKeyPrefix + "user/" + strconv.FormatInt(userID, 10)
 }
 
 // pollCredential is the credential for polling and runner inventory: the app

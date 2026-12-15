@@ -1172,14 +1172,14 @@ func (s *Server) handleProvisionDelete(w http.ResponseWriter, r *http.Request) {
 
 // endMachineOrders ends a machine's waiting orders and drops their tokens:
 // a drain refuses them, a revoke cancels them (SPEC.md §3.5 step 5).
-func (s *Server) endMachineOrders(ctx context.Context, machineID, state, reason string) {
+func (s *Server) endMachineOrders(ctx context.Context, machineID, state, reason, actor string) {
 	ids, err := s.Store.WaitingOrdersForMachine(ctx, machineID)
 	if err != nil {
 		s.Log.Warn("could not read the machine's provision orders", "machine_id", machineID)
 		return
 	}
 	s.prov.drop(ids...)
-	if _, err := s.Store.EndOrders(ctx, ids, state, reason, store.ActorDashboard, s.Now()); err != nil {
+	if _, err := s.Store.EndOrders(ctx, ids, state, reason, actor, s.Now()); err != nil {
 		s.Log.Warn("could not end the machine's provision orders", "machine_id", machineID)
 	}
 }

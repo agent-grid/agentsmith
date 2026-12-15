@@ -28,8 +28,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [general-ci, posix, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     strategy:
       fail-fast: false

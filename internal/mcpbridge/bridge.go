@@ -1,6 +1,6 @@
 // Package mcpbridge is `agentsmith mcp`: a stdio bridge from an MCP client
 // to a dashboard's POST /mcp (SPEC.md §5.5), and `agentsmith mcp login`,
-// which stores a read-only API token for one dashboard.
+// which stores an API token for one dashboard.
 //
 // The bridge only reads stdin and writes stdout: it never opens a listener.
 // stdout carries protocol messages only; logs go to stderr, redacted.

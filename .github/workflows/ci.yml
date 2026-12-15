@@ -1,26 +1,18 @@
 name: CI
 
-# Ordinary CI runs on our self-hosted runners in the self-hosted-ci group.
+# Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
 #
-# - go-checks: go mod verify, gofmt, vet, race tests outside internal/server,
-#   every build target and the toolchain pin.
-# - race-server-first and race-server-rest: complementary server race tests.
-# - test: the required check for all three Go jobs. The Go jobs use
-#   agentsmith-linux and linux. The required check uses agentsmith-light.
-# - policy: on every change, docs included: check runner selectors and the
-#   hosted allowlist, no CI for pull requests from outside this
-#   repository, no secrets in history, and the docs tests. Label agentsmith-light.
-# - release-snapshot: a GoReleaser snapshot of this commit (nothing published)
-#   must be a release the one-line install can use: the four binaries,
-#   checksums.txt listing them and install.sh, and an install from it that
-#   works. Runs on main and workflow_dispatch, and on pull requests only when
-#   the release or installer files change (otherwise it passes without doing
-#   anything, so it never leaves a pending check). Labels agentsmith-linux,
-#   posix and linux.
+# - race-server-first: Go checks, cross-builds, non-server race tests and the
+#   first duration-weighted server race lane.
+# - race-server-rest: the release snapshot when applicable and another
+#   duration-weighted server race lane.
+# - race-server-third: the remaining duration-weighted server race lane.
+# - policy: workflow policy, gitleaks and docs tests.
+# - test: the required check for all three heavy jobs and policy.
 #
-# The light lane separates policy and the required test gate from build work.
-# The fleet assigns agentsmith-light only to qualified Linux runners.
+# All heavy jobs require the Linux-only agentsmith-linux label. Only policy and the
+# required gate use agentsmith-light, a fleet-managed Linux-only label.
 
 on:
   pull_request:
@@ -38,23 +30,25 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  go-checks:
+  race-server-first:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
       - &checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           clean: true
       - &setup-go
+        id: setup_go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
@@ -92,17 +86,8 @@ jobs:
           trap 'rm -rf "$build_dir"' EXIT
           CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
           sh scripts/check-go-toolchain.sh "$build_dir/agentsmith"
-
-  race-server-first:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - *setup-go
       - run: sh scripts/test-go-race.sh first
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
@@ -115,94 +100,21 @@ jobs:
           if-no-files-found: ignore
 
   race-server-rest:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     steps:
-      - *checkout
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
       - *setup-go
-      - run: sh scripts/test-go-race.sh rest
-        env:
-          CGO_ENABLED: "1"
-          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
-      - name: Upload rest shard timings
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: server-race-rest-timings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
-          if-no-files-found: ignore
-
-  # Keep the required check running even if a dependency failed or was skipped.
-  test:
-    needs: [go-checks, race-server-first, race-server-rest]
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-light]
-    timeout-minutes: 2
-    steps:
-      - name: require every lane to succeed
-        if: always()
-        env:
-          CHECKS: ${{ needs.go-checks.result }}
-          FIRST: ${{ needs.race-server-first.result }}
-          REST: ${{ needs.race-server-rest.result }}
-        run: |
-          test "$CHECKS" = success &&
-          test "$FIRST" = success &&
-          test "$REST" = success
-
-  policy:
-    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-light]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          clean: true
-      - name: no GitHub-hosted runners
-        run: |
-          sh scripts/check-workflows-selfhosted_test.sh
-          sh scripts/check-workflows-selfhosted.sh
-      - name: no CI for outsiders
-        run: |
-          sh scripts/check-workflows-outsiders_test.sh
-          sh scripts/check-workflows-outsiders.sh
-      - name: gitleaks
-        run: |
-          sh scripts/ci-tool.sh gitleaks "$RUNNER_TEMP/bin"
-          # Scan only the history reachable from this commit, not every branch on the remote.
-          "$RUNNER_TEMP/bin/gitleaks" git --redact --verbose --log-opts="HEAD" .
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.27.4"
-          cache: false
-      - name: docs tests
-        run: go test ./docs
-
-  release-snapshot:
-    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, posix, linux]
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-          clean: true
       # On a pull request, run only when a release or installer file changed.
-      # The job itself always runs, so the check is never left pending.
       - name: release files changed
         id: changes
         env:
@@ -230,11 +142,6 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "release-snapshot: run=$run"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.changes.outputs.run == 'true'
-        with:
-          go-version: "1.27.4"
-          cache: false
       - name: goreleaser snapshot
         if: steps.changes.outputs.run == 'true'
         run: |
@@ -246,3 +153,91 @@ jobs:
       - name: clean the workspace
         if: always() && steps.changes.outputs.run == 'true'
         run: rm -rf dist
+      - run: sh scripts/test-go-race.sh rest
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - name: Upload rest shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-rest-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: ignore
+
+  race-server-third:
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *setup-go
+      - run: sh scripts/test-go-race.sh third
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - name: Upload third shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-third-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: ignore
+
+  # Keep the required check running even if a dependency failed or was skipped.
+  test:
+    needs: [race-server-first, race-server-rest, race-server-third, policy]
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-light]
+    timeout-minutes: 2
+    steps:
+      - name: require every lane to succeed
+        if: always()
+        env:
+          FIRST: ${{ needs.race-server-first.result }}
+          REST: ${{ needs.race-server-rest.result }}
+          THIRD: ${{ needs.race-server-third.result }}
+          POLICY: ${{ needs.policy.result }}
+        run: |
+          test "$FIRST" = success &&
+          test "$REST" = success &&
+          test "$THIRD" = success &&
+          test "$POLICY" = success
+
+  policy:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-light]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          clean: true
+      - name: no GitHub-hosted runners
+        run: |
+          sh scripts/check-workflows-selfhosted_test.sh
+          sh scripts/check-workflows-selfhosted.sh
+      - name: no CI for outsiders
+        run: |
+          sh scripts/check-workflows-outsiders_test.sh
+          sh scripts/check-workflows-outsiders.sh
+      - name: gitleaks
+        run: |
+          sh scripts/ci-tool.sh gitleaks "$RUNNER_TEMP/bin"
+          # Scan only the history reachable from this commit, not every branch on the remote.
+          "$RUNNER_TEMP/bin/gitleaks" git --redact --verbose --log-opts="HEAD" .
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - name: docs tests
+        run: go test ./docs

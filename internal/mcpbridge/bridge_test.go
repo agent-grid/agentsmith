@@ -242,7 +242,7 @@ func TestLogin(t *testing.T) {
 	if err := Main([]string{"login", d.srv.URL}, env); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "Token saved; this dashboard answers read-only MCP calls.") {
+	if !strings.Contains(out.String(), "Token saved. The dashboard accepted this MCP token.") {
 		t.Fatalf("output: %s", out)
 	}
 	if strings.Contains(out.String(), testToken) {

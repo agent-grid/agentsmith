@@ -14,7 +14,7 @@ const site = dirname(dirname(fileURLToPath(import.meta.url)))
 const dist = join(site, 'dist')
 const origin = process.env.DOCS_SITE ?? 'https://agentgrid.sh'
 const base = (process.env.DOCS_BASE ?? '/agentsmith').replace(/\/$/, '')
-const card = `${origin}${base}/social-card.png`
+const card = `${origin}${base}/social-card-v2.jpg`
 const problems = []
 
 function walk(dir) {
@@ -47,6 +47,11 @@ for (const f of html) {
   const demoPage = name === '/index.html' || name === '/docs/self-hosted-runners-in-5-minutes.html'
   need(s.includes(`src="${base}/demo-video.js"`) === demoPage, 'unexpected demo player script placement')
   need(!/<iframe\b[^>]*youtube/i.test(s), 'YouTube must load only after video activation')
+  // The Product Hunt banner and its countdown script are on the landing page only,
+  // and the banner has a text that stands without the script.
+  const landingPage = name === '/index.html'
+  need(s.includes(`src="${base}/ph-banner.js"`) === landingPage, 'unexpected Product Hunt banner script placement')
+  need(/<a id="ph-banner" href="https:\/\/www\.producthunt\.com\/posts\/agentsmith">AgentSmith on Product Hunt →<\/a>/.test(s) === landingPage, 'unexpected Product Hunt banner')
   if (name === '/docs/self-hosted-runners-in-5-minutes.html') {
     need(s.includes('src="images/demo-video.jpg"'), 'missing local demo poster')
   }
@@ -59,7 +64,9 @@ for (const f of html) {
   for (const re of [/<meta property="og:image" content="([^"]+)"/, /<meta name="twitter:image" content="([^"]+)"/]) {
     need(attr(s, re) === card, `${re.source.match(/(og|twitter):image/)[0]} is ${attr(s, re)}, want ${card}`)
   }
-  need(/<meta property="og:image:width" content="1280"/.test(s) && /<meta property="og:image:height" content="640"/.test(s), 'og:image has no 1280x640 size')
+  need(/<meta property="og:image:width" content="1200"/.test(s) && /<meta property="og:image:height" content="630"/.test(s), 'og:image has no 1200x630 size')
+  need(attr(s, /<meta property="og:image:secure_url" content="([^"]+)"/) === card, 'og:image:secure_url is not the card')
+  need(/<meta property="og:image:type" content="image\/jpeg"/.test(s), 'og:image:type is not image/jpeg')
   need(/<meta property="og:image:alt" content="[^"]{10,}"/.test(s) && /<meta name="twitter:image:alt" content="[^"]{10,}"/.test(s), 'social image has no alt text')
   if (name.endsWith('/404.html')) {
     need(!s.includes('rel="canonical"'), 'the 404 page has a canonical URL')
@@ -87,7 +94,7 @@ for (const f of html) {
     need(resolved.startsWith(`${base}/`) && exists(resolved), `broken relative link: ${url}`)
   }
 }
-for (const f of ['sitemap-index.xml', 'robots.txt', '404.html', 'index.html', 'social-card.png', 'favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) {
+for (const f of ['sitemap-index.xml', 'robots.txt', '404.html', 'index.html', 'social-card-v2.jpg', 'social-card.png', 'favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) {
   if (!existsSync(join(dist, f))) problems.push(`missing ${f}`)
 }
 const robots = existsSync(join(dist, 'robots.txt')) ? readFileSync(join(dist, 'robots.txt'), 'utf8') : ''
@@ -96,7 +103,22 @@ const canonicals = new Set(html.filter((f) => !f.endsWith('/404.html')).map((f) 
 const sitemap = existsSync(join(dist, 'sitemap-0.xml')) ? readFileSync(join(dist, 'sitemap-0.xml'), 'utf8') : ''
 const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])
 if (locs.length !== canonicals.size || locs.some((l) => !canonicals.has(l))) problems.push(`sitemap URLs ${locs.join(' ')} differ from the canonical URLs`)
-// The card is brand/social-card.png itself, a 1280x640 PNG (width and height sit at bytes 16-23).
+// The link-preview card is brand/social-card-v2.jpg itself, a 1200x630 JPEG of
+// at most 300 KB. Its size is in the first start-of-frame segment (FFC0-FFCF,
+// but not FFC4, FFC8 or FFCC): height then width, after one byte of precision.
+if (existsSync(join(dist, 'social-card-v2.jpg'))) {
+  const jpg = readFileSync(join(dist, 'social-card-v2.jpg'))
+  if (!jpg.equals(readFileSync(join(dirname(site), 'brand/social-card-v2.jpg')))) problems.push('social-card-v2.jpg is not brand/social-card-v2.jpg')
+  if (jpg.length > 300 * 1024) problems.push(`social-card-v2.jpg is ${jpg.length} bytes, want at most 300 KB`)
+  let size = 'unreadable'
+  for (let i = 2; i + 9 < jpg.length && jpg[i] === 0xff; i += 2 + jpg.readUInt16BE(i + 2)) {
+    const m = jpg[i + 1]
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) { size = `${jpg.readUInt16BE(i + 7)}x${jpg.readUInt16BE(i + 5)}`; break }
+  }
+  if (size !== '1200x630') problems.push(`social-card-v2.jpg is ${size}, want 1200x630`)
+}
+// The old card stays published for pages that still link to it: brand/social-card.png,
+// a 1280x640 PNG (width and height sit at bytes 16-23).
 if (existsSync(join(dist, 'social-card.png'))) {
   const png = readFileSync(join(dist, 'social-card.png'))
   if (!png.equals(readFileSync(join(dirname(site), 'brand/social-card.png')))) problems.push('social-card.png is not brand/social-card.png')

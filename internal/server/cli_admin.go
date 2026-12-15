@@ -163,7 +163,7 @@ func (c *cli) tokenCreate(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := srv.createJoinToken(context.Background(), req)
+	out, err := srv.createJoinToken(context.Background(), req, store.ActorCLI, "")
 	if err != nil {
 		return asUsage(err)
 	}

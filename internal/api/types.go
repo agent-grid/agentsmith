@@ -1043,7 +1043,7 @@ type MachineDrain struct {
 	Until            string        `json:"until"`
 	Rev              int64         `json:"rev"`
 	RequestedAt      time.Time     `json:"requested_at"`
-	RequestedBy      string        `json:"requested_by"`          // "dashboard" | "cli"
+	RequestedBy      string        `json:"requested_by"`          // "dashboard" | "cli" | "mcp:<token id>"
 	ReportedAt       *time.Time    `json:"reported_at,omitempty"` // the report this state rests on
 	DrainedAt        *time.Time    `json:"drained_at,omitempty"`  // when it last became drained
 	Stale            bool          `json:"stale,omitempty"`       // last known; never safe
@@ -1539,7 +1539,7 @@ type JoinCode struct {
 	UsedAt    *time.Time `json:"used_at,omitempty"`
 }
 
-// APIToken is one read-only MCP API token (SPEC.md §5.5), as the Settings
+// APIToken is one MCP API token (SPEC.md §5.5), as the Settings
 // card lists it. The token itself is never in it.
 type APIToken struct {
 	ID         string     `json:"id"` // "tk_…"

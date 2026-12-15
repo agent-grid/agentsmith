@@ -88,6 +88,7 @@ type ProvisionFact struct {
 // provisionAudit is the fixed detail of a provision audit row: never a
 // token, never free text beyond the cleaned agent error.
 type provisionAudit struct {
+	TokenID string   `json:"token_id,omitempty"`
 	Request string   `json:"request"`
 	Order   string   `json:"order"`
 	Repo    string   `json:"repo"`
@@ -101,6 +102,7 @@ type provisionAudit struct {
 }
 
 func auditProvision(ctx context.Context, tx *sql.Tx, now time.Time, actor, action, machineID string, d provisionAudit) error {
+	d.TokenID = mcpTokenID(actor)
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return err
