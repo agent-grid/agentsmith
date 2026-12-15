@@ -50,11 +50,8 @@ CREATE TABLE IF NOT EXISTS gh_deliveries (
  delivery TEXT PRIMARY KEY, body TEXT UNIQUE NOT NULL, received INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS gh_delivered ON gh_deliveries(received);
-CREATE TRIGGER IF NOT EXISTS gh_tombstone AFTER UPDATE OF deleted_at ON workspaces
- WHEN NEW.deleted_at IS NOT NULL BEGIN
- DELETE FROM gh_flows WHERE workspace=NEW.id;
- DELETE FROM gh_links WHERE workspace=NEW.id;
-END;
+-- teamTombstone deletes the live row, cascading both flows and links.
+DROP TRIGGER IF EXISTS gh_tombstone;
 `
 
 func (s *Server) githubRoutes(m *http.ServeMux) {
@@ -149,10 +146,12 @@ func (s *Server) ghReturn(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	query := r.URL.Query()
 	state, browser := query.Get("state"), authCookieValue(r, ghCookie)
+	// An invalid or replayed return must not clear a newer flow's cookie.
+	invalid := func() { http.Redirect(w, r, "/?github=invalid_state", http.StatusSeeOther) }
 	now := s.Now().Unix()
 	session, err := authLookup(s.DB, r, now)
 	if err != nil || !session.fresh(now) || browser == "" || state == "" || len(query["state"]) != 1 {
-		fail(w, 403, "invalid_state")
+		invalid()
 		return
 	}
 	var f ghFlow
@@ -162,7 +161,7 @@ func (s *Server) ghReturn(w http.ResponseWriter, r *http.Request) {
  RETURNING workspace,member,role,installation,revision,step`, digest(state), digest(browser), session.ID, session.userID, now).
 		Scan(&f.workspace, &f.member, &f.role, &f.install, &f.revision, &step)
 	if err != nil {
-		fail(w, 403, "invalid_state")
+		invalid()
 		return
 	}
 	if query.Get("error") != "" {
@@ -185,7 +184,7 @@ func (s *Server) ghReturn(w http.ResponseWriter, r *http.Request) {
 		next := secret()
 		result, e := s.DB.ExecContext(ctx, `UPDATE gh_flows SET installation=?,state=?,step='authorize' WHERE state=? AND step='claimedinstall'`, id, digest(next), digest(state))
 		if !ghChanged(result, e) {
-			fail(w, 403, "invalid_state")
+			invalid()
 			return
 		}
 		http.Redirect(w, r, s.ghAuthorize(next, browser), http.StatusSeeOther)
@@ -319,6 +318,9 @@ func (s *Server) ghTokenFor(ctx context.Context, g ghGrant) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if len(blob) == 0 {
+		return "", ghReauth
+	}
 	now := s.Now().Unix()
 	if retry > now {
 		return "", ghError{"rate_limited", retry}
@@ -330,26 +332,41 @@ func (s *Server) ghTokenFor(ctx context.Context, g ghGrant) (string, error) {
 	data, err := a.Open(nil, nil, blob, g.aad())
 	var t ghToken
 	if err != nil || json.Unmarshal(data, &t) != nil || t.Access == "" {
-		return "", ghReauth
+		return "", ghDenied
 	}
 	if t.Expires > now+60 {
 		return t.Access, nil
 	}
 	// Refresh tokens are single use. Lease without holding SQLite across HTTP.
+	// Fence both success and rejection against any subsequent lease.
+	lease := now + 30
 	if !ghChanged(s.DB.ExecContext(ctx, `UPDATE gh_grants SET refreshing=? WHERE generation=? AND workspace=? AND member=? AND credentials=? AND refreshing<=?`,
-		now+30, g.generation, g.workspace, g.member, blob, now)) {
+		lease, g.generation, g.workspace, g.member, blob, now)) {
 		return "", ghUnavailable
 	}
 	next, err := s.ghExchange(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.Refresh}})
 	if err != nil {
+		// A lost response or crash may already have spent the single-use
+		// token. A refusal by the token endpoint says nothing about the
+		// installation. Retain the subject and generation for revocation,
+		// but retire this credential until a new authorization replaces it.
+		if errors.Is(err, ghReauth) || errors.Is(err, ghDenied) || errors.Is(err, ghMissing) {
+			_, e := s.DB.ExecContext(ctx, `UPDATE gh_grants SET credentials=X'',refreshing=0
+ WHERE workspace=? AND member=? AND generation=? AND credentials=? AND refreshing=?`,
+				g.workspace, g.member, g.generation, blob, lease)
+			if e != nil {
+				return "", e
+			}
+			return "", ghReauth
+		}
 		return "", err
 	}
 	sealed, err := s.ghSeal(g, next)
 	if err != nil {
 		return "", err
 	}
-	if !ghChanged(s.DB.ExecContext(ctx, `UPDATE gh_grants SET credentials=?,refreshing=0 WHERE workspace=? AND member=? AND generation=? AND credentials=?`,
-		sealed, g.workspace, g.member, g.generation, blob)) {
+	if !ghChanged(s.DB.ExecContext(ctx, `UPDATE gh_grants SET credentials=?,refreshing=0 WHERE workspace=? AND member=? AND generation=? AND credentials=? AND refreshing=?`,
+		sealed, g.workspace, g.member, g.generation, blob, lease)) {
 		return "", ghReauth
 	}
 	return next.Access, nil

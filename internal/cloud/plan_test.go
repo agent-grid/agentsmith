@@ -199,7 +199,7 @@ func TestPlanDowngradeAndRestore(t *testing.T) {
 	}
 	f.post(deviceBeatPath, first.Token, api.ReportHeartbeat{SentAt: f.now.Unix(), Discovery: "unknown"}, 401, nil)
 	f.pair("ci")
-	f.exec("UPDATE workspaces SET deleted_at=? WHERE id=?", f.now.Unix(), f.wid)
+	deletePlanWorkspace(t, f)
 	if readAccountPlan(t, f, f.cookie, false).Used != 0 {
 		t.Fatal("deleted workspace charged")
 	}
@@ -257,7 +257,7 @@ func TestPlanRecheckAfterLookup(t *testing.T) {
 					case "owner":
 						f.exec("UPDATE members SET user_id=? WHERE workspace_id=? AND role='owner'", other, f.wid)
 					case "workspace":
-						f.exec("UPDATE workspaces SET deleted_at=? WHERE id=?", f.now.Unix(), f.wid)
+						deletePlanWorkspace(t, f)
 					}
 					return true, true, false
 				}
@@ -363,4 +363,16 @@ func TestPlanAccountIsolation(t *testing.T) {
 		return true, true, false
 	}
 	f.check(f.request("GET", "/api/plan", cookie, nil), 401, nil)
+}
+
+func deletePlanWorkspace(t *testing.T, f *deviceFixture) {
+	t.Helper()
+	tx, err := f.s.DB.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal("start deletion")
+	}
+	defer tx.Rollback()
+	if teamTombstone(t.Context(), tx, f.wid, f.uid, f.now.Unix()) != nil || tx.Commit() != nil {
+		t.Fatal("delete workspace")
+	}
 }

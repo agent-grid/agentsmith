@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 )
@@ -99,7 +98,7 @@ func readDevices(ctx context.Context, db *sql.DB, id string, now int64) ([]devic
 			return nil, err
 		}
 		d.Online = d.LastSeen > 0 && d.LastSeen <= now && now-d.LastSeen < deviceSkew
-		// The maintenance job runs daily. Apply the rolling window on reads
+		// The maintenance job runs hourly. Apply the rolling window on reads
 		// too, including to the last observation of a long-offline device.
 		if d.LastSeen <= now-deviceRetention {
 			d.deviceMetrics = deviceMetrics{}
@@ -188,8 +187,7 @@ func (s *Server) getDevices(w http.ResponseWriter, r *http.Request) {
 
 // deviceSnapshot is the owner export. Never give exports runner mappings,
 // even for owners with a live grant. Include the full retained metric series.
-func deviceSnapshot(ctx context.Context, db *sql.DB) (any, error) {
-	now := time.Now().Unix()
+func deviceSnapshot(ctx context.Context, db *sql.DB, now int64) (any, error) {
 	devices, err := readDevices(ctx, db, "", now)
 	if err != nil {
 		return nil, err

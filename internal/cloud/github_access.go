@@ -33,6 +33,7 @@ type ghAccess struct {
 	workspace, owner, member, revision, kind string
 	installation, account, retry             int64
 	ownerGrant, viewerGrant                  ghGrant
+	needsReauth, refreshing                  bool
 	allowed                                  map[int64]string
 }
 
@@ -40,14 +41,16 @@ func (s *Server) ghLink(ctx context.Context, wid, member string) (ghAccess, erro
 	a := ghAccess{workspace: wid, member: member}
 	var role string
 	err := s.DB.QueryRowContext(ctx, `SELECT l.owner,l.installation,l.account,l.kind,l.revision,l.retry,m.role,
- o.subject,o.generation,g.subject,g.generation FROM gh_links l
+ o.subject,o.generation,g.subject,g.generation,
+ length(o.credentials)=0 OR length(g.credentials)=0,o.refreshing<>0 OR g.refreshing<>0 FROM gh_links l
  JOIN workspaces w ON w.id=l.workspace AND w.deleted_at IS NULL
  JOIN members m ON m.workspace_id=w.id AND m.user_id=?
  JOIN members admin ON admin.workspace_id=w.id AND admin.user_id=l.owner AND admin.role='owner'
  JOIN gh_grants o ON o.workspace=w.id AND o.member=l.owner
  JOIN gh_grants g ON g.workspace=w.id AND g.member=m.user_id
  WHERE w.id=?`, member, wid).Scan(&a.owner, &a.installation, &a.account, &a.kind, &a.revision, &a.retry, &role,
-		&a.ownerGrant.subject, &a.ownerGrant.generation, &a.viewerGrant.subject, &a.viewerGrant.generation)
+		&a.ownerGrant.subject, &a.ownerGrant.generation, &a.viewerGrant.subject, &a.viewerGrant.generation,
+		&a.needsReauth, &a.refreshing)
 	if err != nil {
 		return a, err
 	}
@@ -63,11 +66,16 @@ func (s *Server) ghLink(ctx context.Context, wid, member string) (ghAccess, erro
 // remote request holds that lock. Late responses cannot recreate purged rows.
 func (s *Server) ghCurrent(ctx context.Context, a ghAccess) bool {
 	b, err := s.ghLink(ctx, a.workspace, a.member)
-	return err == nil && b.revision == a.revision && a.ownerGrant == b.ownerGrant && a.viewerGrant == b.viewerGrant
+	return err == nil && !b.needsReauth && !b.refreshing && b.revision == a.revision &&
+		a.ownerGrant == b.ownerGrant && a.viewerGrant == b.viewerGrant
 }
 
 func (s *Server) ghProve(ctx context.Context, a ghAccess, g ghGrant) (map[int64]string, error) {
 	token, err := s.ghTokenFor(ctx, g)
+	if errors.Is(err, ghReauth) {
+		// Missing, superseded or spent credentials cannot prove revocation.
+		return nil, err
+	}
 	var proof ghIdentity
 	if err == nil {
 		proof, err = s.ghVerify(ctx, token, a.installation, g.member == a.owner)
@@ -92,6 +100,9 @@ func (s *Server) ghProve(ctx context.Context, a ghAccess, g ghGrant) (map[int64]
 }
 
 func (s *Server) ghCheck(ctx context.Context, a *ghAccess) error {
+	if a.needsReauth {
+		return ghReauth
+	}
 	// Check the viewer first. A revoked viewer can't consume the owner's quota.
 	var viewer map[int64]string
 	var err error
@@ -137,6 +148,13 @@ type ghView struct {
 }
 
 func ghEmpty() ghView { return ghView{Repos: []ghRepo{}, Jobs: []ghJob{}} }
+
+func ghUnproven(err error) ghView {
+	v := ghEmpty()
+	v.Stale = true
+	v.Error = ghReason(err).code
+	return v
+}
 
 func ghReadRepos(ctx context.Context, db *sql.DB, allowed map[int64]string) (ghView, bool, error) {
 	view := ghEmpty()
@@ -294,9 +312,7 @@ func (s *Server) ghGet(w http.ResponseWriter, r *http.Request) {
 	}
 	v, _, err := s.ghViewFor(r.Context(), uid, wid, 250)
 	if err != nil {
-		v = ghEmpty()
-		v.Error = ghReason(err).code
-		v.Stale = true
+		v = ghUnproven(err)
 	}
 	if u, id, ok := s.access(r, false); !ok || u != uid || id != wid {
 		fail(w, 403, "forbidden")

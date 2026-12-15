@@ -206,9 +206,7 @@ func TestTeamResumeDeletion(t *testing.T) {
 	f := newTeamTest(t)
 	owner := f.signup(t)
 	ctx := t.Context()
-	if err := f.fleet(ctx, owner.wid, func(db *sql.DB) error { return db.Ping() }); err != nil {
-		t.Fatal(err)
-	}
+	seedStoredFleet(t, f.Server, owner.wid)
 	// Simulate a stop after revocation but before the fleet lock is taken.
 	tx, err := f.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -241,9 +239,7 @@ func TestTeamDeleteAccount(t *testing.T) {
 	f.check(t, owner, "POST", "/api/invites/accept", body, 200)
 	_, body = f.invite(t, owner)
 	for _, wid := range []string{owner.wid, second, other.wid} {
-		if err := f.fleet(t.Context(), wid, func(db *sql.DB) error { return db.Ping() }); err != nil {
-			t.Fatal(err)
-		}
+		seedStoredFleet(t, f.Server, wid)
 	}
 	f.check(t, owner, "DELETE", "/api/account", "{}", 200)
 	f.check(t, owner, "GET", "/api/workspaces", "", 401)

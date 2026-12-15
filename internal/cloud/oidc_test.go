@@ -318,3 +318,17 @@ func TestOIDCSessionScope(t *testing.T) {
 		t.Fatal("session accepted on another Cloud origin")
 	}
 }
+
+func TestOIDCSmallClockDifference(t *testing.T) {
+	f := setupOIDC(t)
+	f.authTime = f.now.Unix() + 1
+	f.changeClaims = func(claims map[string]any) { claims["iat"] = f.authTime }
+	session := f.login()
+	if !f.account(session).Fresh {
+		t.Fatal("one second of issuer skew broke sign-in")
+	}
+	f.now = f.now.Add(authFreshness)
+	if f.account(session).Fresh {
+		t.Fatal("clock skew extended freshness")
+	}
+}

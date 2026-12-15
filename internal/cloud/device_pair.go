@@ -152,8 +152,13 @@ func (s *Server) deviceLookup(w http.ResponseWriter, r *http.Request) {
 		if err := deviceOwner(r.Context(), tx, a.userID, r.PathValue("wid")); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(r.Context(), `SELECT alias,mode,os,arch,match_code FROM device_pairs
-			WHERE code_hash=? AND state='pending' AND expires_at>?`, pairCodeHash(req.Code), s.Now().Unix()).
+		// The local start has no tenant. Bind the code at the first preview
+		// so a different workspace cannot read, approve or cancel it later.
+		wid := r.PathValue("wid")
+		return tx.QueryRowContext(r.Context(), `UPDATE device_pairs SET workspace_id=?
+			WHERE code_hash=? AND state='pending' AND expires_at>?
+			AND (workspace_id IS NULL OR workspace_id=?)
+			RETURNING alias,mode,os,arch,match_code`, wid, pairCodeHash(req.Code), s.Now().Unix(), wid).
 			Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch, &out.Match)
 	})
 	if ok {
@@ -190,7 +195,7 @@ func (s *Server) deviceDecision(approve bool) http.HandlerFunc {
 			// An approval can be withdrawn until confirmation, only by its tenant.
 			res, err := tx.ExecContext(ctx, `UPDATE device_pairs SET state='denied',ticket_hash=NULL,
      alias='',mode='',os='',arch='',match_code=''
-     WHERE (state='pending' OR (state='approved' AND workspace_id=?))
+     WHERE state IN ('pending','approved') AND workspace_id=?
      AND code_hash=? AND expires_at>?`, wid, pairCodeHash(req.Code), s.Now().Unix())
 			if err != nil {
 				return err
@@ -221,8 +226,9 @@ func (s *Server) approveDevice(w http.ResponseWriter, r *http.Request, wid, code
 		}
 		var one int
 		return tx.QueryRowContext(ctx, `SELECT 1 FROM device_pairs
- WHERE state='pending' AND code_hash=? AND match_code=? AND expires_at>?`,
-			code, match, s.Now().Unix()).Scan(&one)
+ WHERE state='pending' AND code_hash=? AND match_code=? AND expires_at>?
+ AND (workspace_id IS NULL OR workspace_id=?)`,
+			code, match, s.Now().Unix(), wid).Scan(&one)
 	}
 	var before authSession
 	if !s.authTransaction(w, r, true, func(tx *sql.Tx, a authSession) error {

@@ -123,6 +123,37 @@ and Metadata access to selected repositories. Enable redirect on update
 and leave the request for user authorization during installation off.
 Use a confidential AgentGrid client with openid only. Verify grant creation and the plan endpoint in SPEC.md §14 before opening ingress. Check upgrade and management links with the same account. Investigate client rejection warnings without logging request details. Allow outbound HTTPS only as needed for AgentGrid and GitHub.
 
+## Verify the shared plan before sign-up
+
+Deploy issuer support for durable grants and the route-specific error
+before enabling sign-up. Use disposable authorized accounts on the
+actual release candidate. Record only aggregate outcomes.
+
+1. Use a session created before grant support, with an enrolled device.
+   A generic 404 must keep the Cloud session and existing reports.
+   Plan verification is unavailable and only Free additions are allowed.
+2. Complete a fresh AgentGrid sign-in with that same account. Verify
+   the Cloud identity, ownership and device history are unchanged and
+   the plan reflects AgentGrid. Check that the same device keeps reporting.
+3. Verify existing Pro access and the approved test upgrade flow from
+   Cloud. Check manual refresh and return to the original tab. Confirm
+   the same entitlement in both products without a second purchase.
+4. Confirm the plan remains verifiable after short-lived token expiry and
+   after independent issuer-side token revocation. Cloud discards login
+   tokens. Use provider-side test controls for the revocation check.
+5. Remove the durable grant on the disposable account. Verify the exact
+   response defined in SPEC §14 ends its previous Cloud sessions. Delay
+   the response across a new sign-in and confirm the new session survives.
+   Test ambiguous errors on an isolated fixture. A disabled client, missing
+   route or provider outage must preserve Cloud sessions and existing work.
+6. Verify account-wide counts at 3 and 25, including offline devices.
+   Test simultaneous last-slot confirmations in different workspaces.
+   After downgrade, verify reporting and jobs continue above the Free
+   allowance, additions fail and removal still works.
+
+Keep the entry point closed if the issuer cannot distinguish grant
+loss from an unavailable endpoint or any check remains unverified.
+
 ## Capacity and upgrades
 
 The two budgets cover the whole service. Device allowances apply separately across each owner’s workspaces.
