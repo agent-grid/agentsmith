@@ -65,6 +65,29 @@ function confirmPair() {
 }
 
 async function route(method, path, body, params, headers) {
+  const response = await respond(method, path, body, params, headers);
+  // Hold a copy, so a competing tab cannot change an in-flight response.
+  const next = state.intercept;
+  if (next && method === next.method && path.endsWith(next.suffix)) {
+    state.intercept = null;
+    const snapshot = structuredClone(response);
+    next.started();
+    await next.wait;
+    return next.replace || snapshot;
+  }
+  return response;
+}
+
+function intercept(method, suffix, replace) {
+  const started = Promise.withResolvers();
+  const hold = Promise.withResolvers();
+  state.intercept = { method, suffix, replace, started: started.resolve, wait: hold.promise };
+  return { started: () => Promise.race([started.promise, new Promise((_, reject) => {
+    setTimeout(() => reject(Error('Missing intercepted request')), 2500).unref();
+  })]), release: hold.resolve };
+}
+
+async function respond(method, path, body, params, headers) {
   const { account, workspaces, devices, github, members, invites, calls } = state;
   const ok = json => ({ json });
   const error = (status, error) => ({ status, json: { error } });
@@ -232,6 +255,7 @@ async function route(method, path, body, params, headers) {
   if (suffix === 'github/connect') return state.allowGithub
     ? ok({ url: 'https://github.com/login/oauth/authorize' }) : error(403, 'approval_pending');
   if (suffix === 'github/repos' || suffix === 'github') {
+    if (state.githubFailure) return state.githubFailure;
     const version = github.selection_version;
     if (!viewing && (!version || body.selection_version !== version)) return error(409, 'selection_changed');
     if (suffix === 'github/repos') {
@@ -250,4 +274,4 @@ async function route(method, path, body, params, headers) {
   throw Error('Unexpected test request');
 }
 
-export { wid, shared, viewer, repo, ws, team, build, laptop, issuer, pricing, manage, free, pro, state, reset, confirmPair, route };
+export { wid, shared, viewer, repo, ws, team, build, laptop, issuer, pricing, manage, free, pro, state, reset, confirmPair, route, intercept };

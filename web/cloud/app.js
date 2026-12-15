@@ -4,7 +4,7 @@ import {
 } from './ui.js';
 import { accountPage, authMode, authUnavailable, login, planPanel, reauth, teamPage } from './account.js';
 import { devicePage, devicesPage, overview } from './fleet.js';
-import { githubError, githubPage, jobsPage } from './github.js';
+import { connect, githubError, githubPage, jobsPage } from './github.js';
 import { setupPage } from './setup.js';
 
 const app = document.getElementById('app');
@@ -81,7 +81,7 @@ function reset() {
 function beginPage() {
   reset();
   app.replaceChildren(h('p', { class: 'center', role: 'status' }, 'Opening dashboard…'));
-  const ctx = { controller: new AbortController(), active: () => current === ctx };
+  const ctx = { controller: new AbortController(), active: () => current === ctx, check: 0, read: 0 };
   current = ctx;
   return ctx;
 }
@@ -156,7 +156,28 @@ function transient(error) {
   return error.status == null || error.status === 429 || error.status >= 500;
 }
 
-async function load(ctx) {
+function clearView(ctx) {
+  closeDialog();
+  ctx.content.replaceChildren();
+  ctx.view = null;
+  ctx.filters.repo = '';
+  ctx.repositories = null;
+}
+
+// A successful GitHub read can narrow access while other requests are
+// pending or failing. Discard the old render closure as well as the DOM.
+function observeAccess(ctx, gh, read) {
+  if (!ctx.active() || ctx.read !== read) return;
+  const names = new Set();
+  if (gh?.connected === true) {
+    for (const repo of gh.repos || []) if (repo.enabled) names.add(repo.name);
+    for (const job of gh.jobs || []) names.add(job.repo);
+  }
+  if (ctx.repositories && [...ctx.repositories].some(name => !names.has(name))) clearView(ctx);
+  return names;
+}
+
+async function load(ctx, read) {
   const get = suffix => api(ctx.path + '/' + suffix, 'GET', {}, ctx.controller.signal, ctx.account.id);
   switch (ctx.page) {
     case 'account': return () => accountPage(ctx);
@@ -181,19 +202,31 @@ async function load(ctx) {
         if (!transient(error)) throw error;
         failure ||= error;
       });
+      let repositories;
+      const github = get('github').then(gh => {
+        repositories = observeAccess(ctx, gh, read);
+        return gh;
+      }).catch(error => {
+        if (!transient(error)) throw error;
+        if (ctx.page === 'jobs') failure ||= error;
+        return null;
+      });
       const [data, gh, detail] = await Promise.all([
         required('devices'),
-        ctx.page === 'jobs' ? required('github') : get('github').catch(error => {
-          if (!transient(error)) throw error;
-          return null;
-        }),
+        github,
         ctx.id && required('devices/' + ctx.id),
       ]);
       if (failure) throw failure;
       const devices = data.devices || [];
-      if (ctx.page === 'device') return () => devicePage(ctx, detail, devices, gh);
-      if (ctx.page === 'jobs') return () => jobsPage(ctx, gh, devices);
-      return () => overview(ctx, devices, gh);
+      return () => {
+        ctx.repositories = repositories;
+        if (ctx.page === 'device') {
+          const device = { ...detail.device, runners: detail.device.runners?.filter(r => repositories?.has(r.repo)) };
+          return devicePage(ctx, { ...detail, device }, devices, gh);
+        }
+        if (ctx.page === 'jobs') return jobsPage(ctx, gh, devices);
+        return overview(ctx, devices, gh);
+      };
     }
   }
 }
@@ -237,11 +270,17 @@ function sessionFailure(error) {
 // Check the account separately so a revoked session returns to login and
 // a removed membership cannot leave a previous workspace on screen.
 async function checkSession(ctx, afterDenial = false) {
-  if (!ctx || (ctx.busy && !afterDenial)) return;
+  if (!ctx) return;
+  if (ctx.busy && !afterDenial) {
+    ctx.checkOnReturn = true;
+    return;
+  }
+  const check = ++ctx.check;
+  const current = () => ctx.active() && check === ctx.check;
   if (ctx.signedOut) {
     try {
       await api('account', 'GET', {}, ctx.controller.signal);
-      if (ctx.active()) openPage(null, returnRoute() || ctx.pending);
+      if (current()) openPage(null, returnRoute() || ctx.pending);
     } catch { /* Keep the login view and any recovery input until signed in. */ }
     return;
   }
@@ -249,8 +288,10 @@ async function checkSession(ctx, afterDenial = false) {
   try {
     const read = path => api(path, 'GET', {}, ctx.controller.signal, ctx.account.id);
     const account = await read('account');
-    if (!ctx.active()) return;
+    if (!current()) return;
     if (account.id !== ctx.account.id) return openPage(accountChanged);
+    const session = a => a.sessions?.find(s => s.current)?.id;
+    if (session(account) !== session(ctx.account)) return openPage('Your Cloud session changed. Review the current page.');
     if (JSON.stringify(account.providers) !== JSON.stringify(ctx.account.providers)) return openPage();
     // Keep the plan panel and its in-flight return check alive. Only the
     // account content needs redrawing. Still check workspace revocation.
@@ -263,29 +304,34 @@ async function checkSession(ctx, afterDenial = false) {
     }
     if (ctx.ws || ctx.page === 'account') {
       const list = await read('workspaces');
-      if (!ctx.active()) return;
+      if (!current()) return;
       if (ctx.page === 'account' && list.deletion_version !== ctx.deletionVersion) {
         return scopeChanged();
       }
       if (!ctx.ws) return;
       const ws = list.workspaces?.find(item => item.id === ctx.ws.id);
       if (ws?.role !== ctx.ws.role) return openPage('Workspace access changed.', '#/workspaces');
-      if (ctx.page === 'github' && ctx.owner && ctx.view && !afterDenial) {
+      if (afterDenial) return;
+      if (ctx.page === 'github' && ctx.view) {
         const gh = await read(ctx.path + '/github');
-        if (ctx.active()) ctx.checkSelection(gh);
+        if (current()) ctx.checkSelection(gh);
+      } else if (livePages.has(ctx.page) || ctx.page === 'github') {
+        refresh(ctx, false, true);
       }
     }
   } catch (error) {
-    if (!ctx.active()) return;
+    if (!current()) return;
     if (sessionFailure(error)) return;
     if (afterDenial || [403, 404].includes(error.status)) return openPage('Check your workspace access.', '#/workspaces');
-    if (ctx.page === 'account' || ctx.page === 'github') closeDialog();
+    if (ctx.page === 'account') closeDialog();
+    if (ctx.page === 'github') clearView(ctx);
     ctx.problem.replaceChildren(alert('Could not verify current access.', button('Retry', () => openPage())));
   }
 }
 
-async function refresh(ctx, automatic = false) {
-  if (!ctx.active() || ctx.loading || ctx.busy) return;
+async function refresh(ctx, automatic = false, foreground = false) {
+  if (!ctx.active() || (ctx.loading && !foreground) || ctx.busy) return;
+  const read = ++ctx.read;
   const live = livePages.has(ctx.page);
   clearTimeout(refreshTimer);
   ctx.loading = true;
@@ -295,9 +341,9 @@ async function refresh(ctx, automatic = false) {
   const previous = ctx.updated.textContent;
   if (!automatic && ctx.view) ctx.updated.textContent = 'Loading…';
   try {
-    const view = await load(ctx);
-    if (!ctx.active()) return;
-    if (ctx.busy || (automatic && paused(ctx))) {
+    const view = await load(ctx, read);
+    if (!ctx.active() || read !== ctx.read) return;
+    if (ctx.busy || (ctx.view && (automatic || foreground) && paused(ctx))) {
       ctx.updated.textContent = previous;
       return;
     }
@@ -308,25 +354,22 @@ async function refresh(ctx, automatic = false) {
     render(ctx);
     ctx.updated.textContent = 'Updated ' + ctx.stamp;
   } catch (error) {
-    if (!ctx.active()) return;
+    if (!ctx.active() || read !== ctx.read) return;
     if (sessionFailure(error)) return;
     if (ctx.busy && transient(error)) {
       ctx.updated.textContent = previous;
       return;
     }
-    if (!live || !transient(error)) {
-      closeDialog();
-      ctx.content.replaceChildren();
-      ctx.view = null;
-      ctx.filters.repo = '';
-    }
-    if ([403, 404].includes(error.status)) checkSession(ctx);
+    if (!live || !transient(error)) clearView(ctx);
+    if ([403, 404].includes(error.status)) checkSession(ctx, true);
     ctx.updated.textContent = ctx.view ? 'Update failed · Showing data as of ' + ctx.stamp : 'Update failed';
     problem(ctx.problem, error, ctx.refresh, !automatic);
   } finally {
-    ctx.loading = false;
-    ctx.refreshButton.disabled = false;
-    if (ctx.active() && live) schedule(ctx);
+    if (ctx.active() && read === ctx.read) {
+      ctx.loading = false;
+      ctx.refreshButton.disabled = false;
+      if (live) schedule(ctx);
+    }
   }
 }
 
@@ -358,6 +401,7 @@ function workspaceRateMessage(seconds) {
 
 async function mutate(ctx, method, path, body, done) {
   if (ctx.busy || !ctx.active()) return;
+  ctx.check++;
   const dialog = document.querySelector('dialog[open]');
   const scope = dialog || app;
   const where = dialog?.querySelector('.problem') || ctx.problem;
@@ -381,12 +425,31 @@ async function mutate(ctx, method, path, body, done) {
         (ctx.authMode === 'agentgrid' ? ' Your AgentGrid account is unchanged.' : ''));
       if (ctx.owner && path === ctx.path) return openPage('Workspace deleted. Storage cleanup is pending.', '#/workspaces');
     }
+    if (sessionFailure(error)) return;
+    if (ctx.page === 'github' && path.startsWith(ctx.path + '/github') &&
+        (method === 'GET' || [403, 404].includes(error.status))) {
+      clearView(ctx);
+      // The provider and Cloud can both report reauth_required. Only a
+      // fresh account read can tell us which proof needs renewing.
+      await checkSession(ctx, true);
+      if (!ctx.active()) return;
+      const provider = error.code === 'reauth_required' && ctx.account.fresh === true;
+      if (error.code === 'approval_pending') {
+        ctx.problem.replaceChildren(alert(githubError(error.code), button('Connect GitHub', () => connect(ctx))));
+      } else if (provider || error.code === 'permission_denied') {
+        ctx.problem.replaceChildren(alert(githubError(error.code),
+          button('Reconnect GitHub', () => connect(ctx)), button('Retry', ctx.refresh)));
+      } else {
+        problem(ctx.problem, error, ctx.refresh);
+        if (['reauth_required', 'fresh_required'].includes(error.code)) reauth(ctx);
+      }
+      return;
+    }
     if (ctx.authMode && (error.code === 'reauth_required' || error.code === 'fresh_required')) {
       ctx.account.fresh = false;
       if (ctx.page === 'account') ctx.redraw();
       return reauth(ctx);
     }
-    if (sessionFailure(error)) return;
     if (error.status === 403 || error.status === 404) {
       // Object-level denials can also mean the workspace or session disappeared.
       await checkSession(ctx, true);
@@ -420,6 +483,10 @@ async function mutate(ctx, method, path, body, done) {
     scope.inert = false;
     scope.removeAttribute('aria-busy');
     dialog?.removeEventListener('cancel', preventClose);
+    if (ctx.active() && ctx.checkOnReturn) {
+      ctx.checkOnReturn = false;
+      checkSession(ctx);
+    }
   }
 }
 

@@ -6,7 +6,7 @@ import {
 const messages = new Map([
   ['approval_pending', 'Installation is awaiting organization approval. Reconnect after approval.'],
   ['invalid_state', 'The GitHub request expired or was already used. Connect again.'],
-  ['reauth_required', 'Verify your identity and connect GitHub again.'],
+  ['reauth_required', 'GitHub authorization expired. Reconnect GitHub to restore repository access.'],
   ['saml_required', 'Sign in through your organization’s SSO, then reconnect GitHub.'],
   ['admin_required', 'Have an organization administrator authorize the installation.'],
   ['selected_required', 'Choose “Only select repositories” when installing the app.'],
@@ -34,7 +34,7 @@ export function syncInfo(ctx, gh) {
     gh.jobs?.length >= 250 && muted('Counts and history cover the latest 250 visible jobs.'));
 }
 
-function connect(ctx) {
+export function connect(ctx) {
   ctx.fresh(() => ctx.mutate('POST', ctx.path + '/github/connect', {}, result => {
     if (!/^https:\/\/github\.com\/(?:apps\/[^/?#]+\/installations\/new|login\/oauth\/authorize)(?:[?#]|$)/.test(result.url)) {
       throw new Error('Invalid authorization destination');
@@ -78,7 +78,8 @@ export function githubPage(ctx, gh) {
   const { connected, selection_version } = gh;
   const editable = !owner || validVersion(selection_version);
   ctx.checkSelection = current => {
-    if (current.selection_version === selection_version && current.connected === connected) return true;
+    if (current.selection_version === selection_version && current.connected === connected &&
+        current.error === gh.error && JSON.stringify(current.repos) === JSON.stringify(gh.repos)) return true;
     ctx.selectionChanged();
     return false;
   };

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { browser } from './cloud-ui-browser.mjs';
 import {
   wid, shared, viewer, repo, ws, team, build, laptop, issuer, pricing, manage, free, pro,
-  state, reset, confirmPair, route,
+  state, reset, confirmPair, route, intercept,
 } from './cloud-ui-fixture.mjs';
 
 await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab, screenshot, download }) => {
@@ -553,6 +553,99 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     await see('Access denied');
     await gone('Job 10');
     await gone('Showing data as of');
+  });
+
+  const restrict = () => {
+    state.github.repos = [{ ...state.github.repos[1], enabled: true }];
+    state.github.jobs = state.github.jobs.slice(2);
+  };
+  const noPrivateRows = () => check('!document.body.innerHTML.includes(' + q(repo) +
+    ') && !document.body.innerHTML.includes("Job 11")');
+
+  await test('restricted-siblings', async () => {
+    const all = structuredClone(state.github);
+    for (const section of ['jobs', 'overview', 'device/' + build.id]) {
+      await page(section);
+      await see(section === 'jobs' ? 'Job history' : section === 'overview' ? 'Actions' : 'Resource history');
+      await see('Job 11');
+      if (section === 'jobs') await change('[aria-label=Repository]', repo);
+      restrict();
+      state.fail = section.startsWith('device/') ? 'devices/' + build.id : 'devices';
+      await click('Refresh');
+      await wait(found('Update failed'), 'sibling failure on ' + section.split('/')[0]);
+      await noPrivateRows();
+      state.fail = null;
+      state.github = structuredClone(all);
+      await click('Retry');
+      await see('Job 11');
+      if (section === 'jobs') await check('document.querySelector("[aria-label=Repository]").value === ""');
+    }
+  });
+
+  await test('viewer-return', async () => {
+    await page('github', shared);
+    await see(repo);
+    await click('Disconnect GitHub');
+    await see('Disconnect GitHub?');
+    await otherTab(async () => {
+      await page('github');
+      await see('Save repositories');
+      await evaluate('document.querySelector(".choice input").click()');
+      await click('Save repositories');
+      await action('Stop tracking');
+      await see('Repository selection saved.');
+    });
+    await see('No available repositories');
+    await noPrivateRows();
+    await check('!document.querySelector("dialog[open]")');
+    assert.equal(writes('/github'), 0);
+  });
+
+  await test('overlap-return', async () => {
+    await page('jobs', shared);
+    await see('Job 11');
+    const old = intercept('GET', '/github');
+    try {
+      await click('Refresh');
+      await old.started();
+      restrict();
+      await otherTab(async () => {
+        await page('jobs', shared);
+        await see('Job 12');
+      });
+      await gone('Job 11');
+    } finally {
+      old.release();
+    }
+    await wait('!document.querySelector("header button").disabled', 'refresh complete');
+    await see('Job 12');
+    await noPrivateRows();
+  });
+
+  await test('repository-denial', async () => {
+    await click('GitHub');
+    await see('Save repositories');
+    await change('input[type=search]', repo);
+    state.githubFailure = { status: 403, json: { error: 'reauth_required' } };
+    await evaluate('document.querySelectorAll(".choice input")[1].click()');
+    await click('Save repositories');
+    await see('GitHub authorization');
+    await see('Reconnect GitHub');
+    await noPrivateRows();
+    await check('!document.querySelector("dialog[open],input[type=search],.choice")');
+    assert.equal(writes('/github/repos'), 1);
+    state.githubFailure = null;
+    await page('overview');
+    await see('Job 11');
+    await click('GitHub');
+    await see('Save repositories');
+    state.account.fresh = false;
+    state.githubFailure = { status: 403, json: { error: 'reauth_required' } };
+    await evaluate('document.querySelectorAll(".choice input")[1].click()');
+    await click('Save repositories');
+    await see('Verify with Google');
+    await noPrivateRows();
+    assert.equal(writes('/github/repos'), 2);
   });
 
   await test('disclosures', async () => {
