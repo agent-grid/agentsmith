@@ -215,13 +215,14 @@ expect_pool() { # expect_pool ok|fail NAME LABELS [FILE]
 
 general_selector='{group: self-hosted-ci, labels: [agentsmith-linux, linux]}'
 light_selector='{group: self-hosted-ci, labels: [agentsmith-light]}'
+snapshot_selector='{group: self-hosted-ci, labels: [agentsmith-linux, posix, linux]}'
 expect ok ci-jobs "jobs:
   go-checks: {runs-on: $general_selector}
   race-server-first: {runs-on: $general_selector}
   race-server-rest: {runs-on: $general_selector}
   test: {runs-on: $light_selector}
   policy: {runs-on: $light_selector}
-  release-snapshot: {runs-on: $light_selector}" ci.yml
+  release-snapshot: {runs-on: $snapshot_selector}" ci.yml
 for job in go-checks race-server-first race-server-rest; do
 	expect ok "general-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yaml
@@ -236,9 +237,9 @@ expect fail general-missing-group 'jobs:
   race-server-first:
     runs-on: [agentsmith-linux, linux]' ci.yml
 
-# The fleet assigns agentsmith-light only to Linux. Only these three jobs may
+# The fleet assigns agentsmith-light only to Linux. Only these two jobs may
 # select it, and extra labels, including macOS and POSIX, are rejected.
-for job in test policy release-snapshot; do
+for job in test policy; do
 	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "reserved-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
@@ -262,6 +263,15 @@ expect fail light-missing-group 'jobs:
 expect fail light-wrong-group 'jobs:
   test:
     runs-on: {group: another-group, labels: [agentsmith-light]}' ci.yml
+
+expect ok snapshot-heavy "jobs: {release-snapshot: {runs-on: $snapshot_selector}}" ci.yml
+expect fail snapshot-light "jobs: {release-snapshot: {runs-on: $light_selector}}" ci.yml
+expect fail snapshot-missing-posix "jobs: {release-snapshot: {runs-on: $general_selector}}" ci.yml
+expect fail snapshot-macos 'jobs:
+  release-snapshot:
+    runs-on: {group: self-hosted-ci, labels: [agentsmith-linux, posix, macOS]}' ci.yml
+expect fail snapshot-other-file "jobs: {release-snapshot: {runs-on: $snapshot_selector}}" ci.yaml
+expect fail snapshot-other-job "jobs: {policy: {runs-on: $snapshot_selector}}" ci.yml
 
 # The six ordinary jobs cannot fall back to the shared or legacy pools.
 for job in go-checks race-server-first race-server-rest test policy release-snapshot; do
