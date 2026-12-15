@@ -497,6 +497,7 @@ func TestSchemasMatchTypes(t *testing.T) {
 	}{
 		"fleet_summary": {FleetSummarySchema, FleetSummary{}},
 		"list_machines": {MachineListSchema, MachineList{}},
+		"drain_machine": {DrainResultSchema, DrainResult{}},
 		"get_machine":   {MachineDetailSchema, MachineDetail{}},
 		"job":           {JobRowSchema, JobRow{}},
 		"get_job":       {JobDetailSchema, JobDetail{}},

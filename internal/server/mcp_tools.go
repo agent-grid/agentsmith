@@ -30,6 +30,7 @@ const (
 
 func (s *Server) mcpTools() []mcp.Tool {
 	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	tools = append(tools, s.mcpDrainTools()...)
 	// Every call times its steps; a slow one logs them (issue #189).
 	for i := range tools {
 		call, what := tools[i].Call, "mcp "+tools[i].Name

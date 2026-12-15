@@ -175,7 +175,8 @@ func (c *cli) drain(args []string) error {
 	if err != nil {
 		return failure(err)
 	}
-	change, err := st.SetDrain(ctx, m.ID, *until, store.DrainActor{Actor: store.ActorCLI}, c.clockNow(), false)
+	s := Server{Store: st, Now: c.clockNow}
+	change, err := s.startDrain(ctx, m.ID, *until, store.DrainActor{Actor: store.ActorCLI})
 	if err != nil {
 		return failure(err)
 	}
@@ -276,7 +277,8 @@ func (c *cli) undrain(args []string) error {
 	if err != nil {
 		return failure(err)
 	}
-	change, err := st.Undrain(ctx, m.ID, store.DrainActor{Actor: store.ActorCLI}, c.clockNow())
+	s := Server{Store: st, Now: c.clockNow}
+	change, err := s.undrain(ctx, m.ID, store.DrainActor{Actor: store.ActorCLI})
 	if err != nil {
 		return failure(err)
 	}

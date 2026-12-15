@@ -481,6 +481,20 @@ func TestProvisionDeliveryChecks(t *testing.T) {
 			t.Fatalf("delivered over plain HTTP: %+v", o)
 		}
 	})
+	t.Run("MCP drain refuses it", func(t *testing.T) {
+		e, er, id := setup(t)
+		e.provBeat(e.mustEnroll().AgentToken, nil)
+		row, tok := e.operateToken("drain_machine")
+		e.mcpCall(tok, "drain_machine", map[string]any{"machine": er.MachineID})
+		if state(e, id) != api.ProvisionRefused || len(e.srv.prov.tokens) != 0 {
+			t.Fatal("waiting order or token survived drain")
+		}
+		a, err := e.st.LatestAudit(t.Context(), er.MachineID)
+		if err != nil || a == nil || a.Action != store.ActionProvisionOutcome || a.Actor != "mcp:"+row.ID ||
+			!strings.Contains(a.Detail, `"token_id":"`+row.ID+`"`) || strings.Contains(a.Detail, `"ip"`) {
+			t.Fatal("missing or misattributed provision outcome")
+		}
+	})
 	t.Run("drain refuses it", func(t *testing.T) {
 		e, er, id := setup(t)
 		e.mustStatus(http.StatusOK, "PUT", "/api/ui/machines/"+er.MachineID+"/drain", api.DrainRequest{Until: api.UntilUndrain})
