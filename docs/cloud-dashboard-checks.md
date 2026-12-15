@@ -42,6 +42,56 @@ events. A background change lets the first tab submit an older version.
 | `manual-stale`, `mixed-access` | Preserve filters and the original timestamp on transient failure. Clear private data on access denial even when another read fails first. |
 | `disclosures`, `theme-focus`, `empty-action`, `narrow` | Keep the right details open and the selected theme focused. Check the owner setup action and touch targets at narrow widths. |
 
+### Access changes and uncertain writes
+
+Each case below reproduced a failure before the corresponding fix and passed
+individually in headless Chromium with the updated dashboard. The fixture
+holds a copy of an intercepted response when an older request must finish
+last. A dropped response can follow a completed operation. Count writes
+independently of the messages on screen.
+
+| Case | Observed result after the fix |
+| --- | --- |
+| `restricted-siblings`, `restricted-success` | A successful, narrower GitHub result clears old jobs, repository filters and device mappings despite a failed list or detail read. A provider denial hides leftover data. |
+| `viewer-return`, `overlap-return` | Returning from another tab drops obsolete viewer choices and dismisses an invalid disconnect dialog. A delayed older result cannot restore the old job list. |
+| `repository-denial` | The picker disappears on denial. A fresh Cloud account gets a GitHub reconnect action. Expired Cloud verification gets the linked sign-in method. |
+| `session-tabs`, `session-overlap` | Three tabs rotate the same account's session twice. Obsolete confirmations close. Submission during a held session check sends zero account deletions. An existing pairing can still be withdrawn after entering the code again. |
+| `uncertain-account` | Failed reconciliation retries inventory reads. A new confirmation starts empty. The first attempt and the separately confirmed second attempt each issue one deletion. Losing the session proves no deletion outcome. |
+| `uncertain-github` | A lost save and an unreadable disconnect response each cause a fresh read. One write of each kind reaches the fixture. |
+| `uncertain-revoke`, `uncertain-recovery` | Recheck the device list, account sessions, workspace inventory and sign-in state after uncertain responses. Each requested write occurs once. |
+| `named-history`, `unknown-scope` | The removal dialog names both affected repositories even with a search filter. Unknown roles, ambiguous repository names, invalid IDs and missing tracking state block destructive edits. |
+| `pair-rejected`, `pair-deny-lost`, `withdraw-lost` | A denial in another tab produces a rejected approval. Lost decisions clear obsolete match controls. An unavailable approval offers no withdrawal retry. |
+| `keyboard-return`, `warning-shape` | Escape restores visible focus to the initiating control. Manual refresh keeps keyboard focus. The GitHub warning uses an icon and an announced message. |
+| `ci-guidance` | Isolation and first-workflow precautions precede the copyable command. The guard accepts a 42-character neutral alias, explains the rejection at 43 consecutive identifier characters and also rejects a long repository component. |
+
+These checks exercise the browser contract with synthetic responses. The
+server must independently preserve watched repositories omitted from the
+offered choices. The browser cannot establish that storage guarantee.
+
+### Reviewed synthetic captures
+
+The following captures were inspected at the sizes shown. Pair each case
+with its capture label using `--case=NAME --capture=LABEL`. The SHA-256
+values identify the reviewed PNG bytes. Timestamps and relative ages can
+change on another run, so compare the visible state instead of requiring
+identical pixels.
+
+| Case | Capture label | Viewport | Visual finding |
+| --- | --- | --- | --- |
+| `named-history` | `named-history` | 360 × 820 | Both names fit above Cancel and Stop tracking. The close control has a visible focus ring. |
+| `warning-shape` | `warning-shape` | 360 × 820 | The sync warning, status icon and last-sync labels are visible together. |
+| `repository-denial` | `provider-reauth` | 360 × 820 | Reconnect and Retry share a row beneath the message. No picker remains. |
+| `uncertain-github` | `selection-reconciled` | 390 × 940 | The light view shows the uncertainty warning, both unchecked options, a disabled Save control and an unobstructed theme focus ring. |
+
+```text
+0fc6a90746a4fed419e7dd04aaa1f50f5069a725baff15c0a8d7e451c390ced7  named-history
+e7c90bcea13c4b835923b047acd1ec0f377c31748af44ba420db89512951b7b3  warning-shape
+2c0c939c2b9de686317f76ae629769d3b680abd78a2915c601a477d25a3cf082  provider-reauth
+c5a9f11cf57bdc74c83439b1dbc4e711090ea0626844228b6d79123e90c79621  selection-reconciled
+```
+
+### Other visual checks
+
 For visual review, the following case and capture label pairs exercise
 the changed states. Run captures separately from the pass checks.
 
