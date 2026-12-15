@@ -109,6 +109,9 @@ function qs(params) {
 
 const enc = encodeURIComponent;
 
+// Grants accepted at token creation (§5.5), including tools not yet registered.
+export const OPERATE_TOOLS = ['drain_machine', 'undrain_machine', 'create_join_command', 'get_join_command', 'revoke_join_command'];
+
 export const api = {
   mode: MODE,
   login: password => call('POST', '/api/ui/login', { password }),
@@ -154,7 +157,8 @@ export const api = {
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
   joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),
   revokeJoinToken: id => call('DELETE', `/api/ui/join-tokens/${encodeURIComponent(id)}`, {}),
-  // Read-only MCP API tokens (SPEC.md §5.5). Create needs the admin password.
+  // MCP access (SPEC.md §5.5). The opt-in has its own password-confirmed route.
+  setMCPOperate: (enabled, password) => call('PUT', '/api/ui/settings/mcp-operate', { mcp_operate: enabled, password }),
   apiTokens: () => call('GET', '/api/ui/api-tokens'),
   createAPIToken: req => call('POST', '/api/ui/api-tokens', req),
   revokeAPIToken: id => call('DELETE', `/api/ui/api-tokens/${encodeURIComponent(id)}`, {}),

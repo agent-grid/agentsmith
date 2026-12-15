@@ -103,7 +103,7 @@ console.log("STORED_TOKEN:" + writes.some(w => w.includes(tok) || w.includes("as
 // The Settings card shows the same setup block as the Created view.
 func TestCardShowsSameSetup(t *testing.T) {
 	out := runConnectJS(t, setupDOM+`
-const card = connectCard(ctx, { public_url: "https://agentsmith.example.com" });
+const card = connectCard(ctx, makeStore({ public_url: "https://agentsmith.example.com" }));
 await card.loaded;
 const s = text(card);
 console.log("CARD:" + s.includes("Copy setup prompt for your agent") + ":" + s.includes("Set up by hand") + ":" + s.includes("agentsmith mcp login 'https://agentsmith.example.com'"));
@@ -194,7 +194,7 @@ console.log("TITLE:" + text(h2) + ":" + d.attrs["aria-label"]);
 // second "Connect your agent" inside it.
 func TestCardHasOneHeading(t *testing.T) {
 	out := runConnectJS(t, setupDOM+`
-const card = connectCard(ctx, { public_url: "https://agentsmith.example.com" });
+const card = connectCard(ctx, makeStore({ public_url: "https://agentsmith.example.com" }));
 await card.loaded;
 const heads = [];
 (function walk(n) { if (/^h[1-6]$/.test(n.tag)) heads.push(text(n)); (n.kids || []).forEach(walk); })(card);
