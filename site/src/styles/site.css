@@ -205,6 +205,12 @@ nav.sidebar a[aria-current='page']:focus {
 /* The CI cost calculator on the landing page (src/components/CostCalculator.astro).
    Neutral surfaces per the brand kit; the accent stays on links and focus. */
 .cost-calc { margin-block: 1rem 1.5rem; padding: 1rem; background: var(--as-surface); border: 1px solid var(--as-border); border-radius: 8px; font-size: var(--sl-text-sm); }
+.cost-calc .cc-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1rem; color: var(--as-muted); }
+.cost-calc .cc-presets button { min-height: 2.25rem; padding: 0.25rem 0.75rem; font: inherit; color: var(--as-text); background: var(--as-sunken); border: 1px solid var(--as-border-strong); border-radius: 999px; cursor: pointer; }
+.cost-calc .cc-presets button:hover { border-color: var(--as-text); }
+.cost-calc .cc-presets button[aria-pressed='true'] { color: var(--as-bg); background: var(--as-mark); border-color: var(--as-mark); }
+.cost-calc .cc-presets button:focus-visible { outline: 2px solid var(--as-accent); outline-offset: 2px; }
+.cost-calc .cc-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 0.75rem; align-items: end; }
 .cost-calc .cc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
 .cost-calc fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .cost-calc legend { padding: 0; margin-bottom: 0.5rem; font-weight: 600; color: var(--as-text); }
@@ -216,7 +222,7 @@ nav.sidebar a[aria-current='page']:focus {
 .cost-calc small { color: var(--as-muted); min-height: 1.2em; }
 .sl-markdown-content .cost-calc details { margin: 0 0 0.75rem; padding: 0; border: 0; }
 /* Starlight spaces markdown siblings apart; the calculator lays itself out. */
-.sl-markdown-content .cost-calc :is(label, .cc-card, .cc-note, small, output, span, dd) { margin-top: 0; }
+.sl-markdown-content .cost-calc :is(label, .cc-card, .cc-note, .cc-pair, .cc-presets, .cc-presets > *, small, output, span, dd) { margin-top: 0; }
 .sl-markdown-content .cost-calc .cc-results { margin-top: 0.5rem; }
 .sl-markdown-content .cost-calc .cc-sizing { margin-top: 1rem; }
 .sl-markdown-content .cost-calc .cc-fine { margin-top: 1rem; }

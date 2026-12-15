@@ -19,6 +19,26 @@ export const RUNNERS = [
   { id: 'macos-m2pro', label: 'macOS, 5-core M2 Pro', perMinute: 0.102 },
 ]
 
+// Machines a self-hosted fleet can run on. Runners per machine is what our own
+// fleet runs (docs/benchmarks.md): 3 CI runners on a Mac mini (M4, 16 GB) and
+// 2 to 4 on each 8-vCPU cloud VM, whose list price is about $160 a month.
+export const MACHINES = {
+  macmini: { label: 'Mac mini, financed', monthly: 75, runners: 3 },
+  vm: { label: 'Cloud VM, 8 vCPU', monthly: 160, runners: 3 },
+}
+
+// One-click scenarios. agentHeavy is our own fleet's usage (docs/benchmarks.md
+// and the dashboard's job history): about 175,000 billed minutes a month, jobs
+// averaging 8 minutes, spread over the whole day and week because coding agents
+// push around the clock, with the busiest hour at about 2.25× the average hour.
+// The team presets assume people push during a 10-hour working day.
+export const PRESETS = {
+  smallTeam: { label: 'Small team (20k min)', minutes: 20000, runner: 'linux-4', duration: 6, busyDays: 22, busyHours: 10, busyShare: 80, peakFactor: 1.5, machine: 'macmini' },
+  agentHeavy: { label: 'Agent-heavy (175k min)', minutes: 175000, runner: 'linux-4', duration: 8, busyDays: 30, busyHours: 24, busyShare: 100, peakFactor: 2.25, machine: 'macmini' },
+  macos: { label: 'macOS builds (30k min)', minutes: 30000, runner: 'macos', duration: 10, busyDays: 22, busyHours: 10, busyShare: 80, peakFactor: 1.5, machine: 'macmini' },
+}
+export const DEFAULT_PRESET = 'agentHeavy'
+
 // Erlang B blocking probability for n servers and an offered load of a
 // Erlangs, by the recursion B(0) = 1, B(k) = a·B(k−1) / (k + a·B(k−1)). Every
 // step stays in [0, 1], so it never overflows the way a·ⁿ/n! does.
@@ -47,13 +67,13 @@ export function meanWait(n, a, h) {
   return (erlangC(n, a) * h) / (n - a)
 }
 
-// Peak-hour arrival rate in jobs per minute: the jobs that run in working
-// hours, spread over the working hours of the month, times how much busier the
-// busiest hour is than an average working hour.
-export function peakArrivalsPerMinute({ jobsPerMonth, workDays, workHours, workShare, peakFactor }) {
-  const hours = workDays * workHours
+// Peak-hour arrival rate in jobs per minute: the jobs that run in busy hours,
+// spread over the busy hours of the month, times how much busier the busiest
+// hour is than an average busy hour.
+export function peakArrivalsPerMinute({ jobsPerMonth, busyDays, busyHours, busyShare, peakFactor }) {
+  const hours = busyDays * busyHours
   if (!(jobsPerMonth > 0) || !(hours > 0)) return 0
-  return (jobsPerMonth * workShare * peakFactor) / hours / 60
+  return (jobsPerMonth * busyShare * peakFactor) / hours / 60
 }
 
 // The smallest number of runners at which a job waits with probability at
@@ -75,4 +95,28 @@ export function sizeRunners({ arrivalsPerMinute, durationMinutes, maxWaitProb, m
 export function selfHostedCost({ runners, runnersPerMachine, machineMonthly }) {
   const machines = runners > 0 ? Math.ceil(runners / Math.max(1, Math.floor(runnersPerMachine))) : 0
   return { machines, monthly: machines * machineMonthly }
+}
+
+// The whole calculation for one set of inputs. jobsPerMonth null means
+// "auto": minutes ÷ duration. Shares and probabilities are fractions.
+export function scenario({ minutes, runner, duration, jobsPerMonth = null, busyDays, busyHours, busyShare, peakFactor, maxWaitProb, maxMeanWait, machineMonthly, runnersPerMachine }) {
+  const rate = (RUNNERS.find((r) => r.id === runner) ?? RUNNERS[1]).perMinute
+  const hosted = minutes * rate
+  const jobs = jobsPerMonth ?? (duration > 0 ? minutes / duration : 0)
+  const arrivals = peakArrivalsPerMinute({ jobsPerMonth: jobs, busyDays, busyHours, busyShare, peakFactor })
+  const sizing = sizeRunners({ arrivalsPerMinute: arrivals, durationMinutes: duration, maxWaitProb, maxMeanWait })
+  if (!sizing) return { rate, hosted, jobs, arrivals, sizing: null }
+  const { machines, monthly } = selfHostedCost({ runners: sizing.runners, runnersPerMachine, machineMonthly })
+  return { rate, hosted, jobs, arrivals, sizing, machines, selfHosted: monthly, savings: hosted - monthly }
+}
+
+// The scenario a preset describes, with the default wait targets and its machine.
+export function presetScenario(id) {
+  const p = PRESETS[id]
+  const m = MACHINES[p.machine]
+  return scenario({
+    minutes: p.minutes, runner: p.runner, duration: p.duration,
+    busyDays: p.busyDays, busyHours: p.busyHours, busyShare: p.busyShare / 100, peakFactor: p.peakFactor,
+    maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: m.monthly, runnersPerMachine: m.runners,
+  })
 }

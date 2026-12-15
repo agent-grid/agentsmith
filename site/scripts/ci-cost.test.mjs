@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { erlangB, erlangC, meanWait, peakArrivalsPerMinute, sizeRunners, selfHostedCost, RUNNERS } from '../src/lib/ci-cost.mjs'
+import { erlangB, erlangC, meanWait, peakArrivalsPerMinute, sizeRunners, selfHostedCost, scenario, presetScenario, RUNNERS, PRESETS, DEFAULT_PRESET } from '../src/lib/ci-cost.mjs'
 
 const close = (got, want, tol, msg) => assert.ok(Math.abs(got - want) <= tol, `${msg}: got ${got}, want ${want} ± ${tol}`)
 
@@ -73,9 +73,9 @@ test('sizing picks the smallest runner count that meets both targets', () => {
 
 test('peak arrivals spread working-hour jobs over working hours', () => {
   // 13,200 jobs, 22 days × 10 h, all in hours, no peak: 60 an hour, 1 a minute.
-  close(peakArrivalsPerMinute({ jobsPerMonth: 13200, workDays: 22, workHours: 10, workShare: 1, peakFactor: 1 }), 1, 1e-12, 'flat')
-  close(peakArrivalsPerMinute({ jobsPerMonth: 13200, workDays: 22, workHours: 10, workShare: 0.8, peakFactor: 2 }), 1.6, 1e-12, 'peak')
-  assert.equal(peakArrivalsPerMinute({ jobsPerMonth: 100, workDays: 0, workHours: 10, workShare: 1, peakFactor: 1 }), 0)
+  close(peakArrivalsPerMinute({ jobsPerMonth: 13200, busyDays: 22, busyHours: 10, busyShare: 1, peakFactor: 1 }), 1, 1e-12, 'flat')
+  close(peakArrivalsPerMinute({ jobsPerMonth: 13200, busyDays: 22, busyHours: 10, busyShare: 0.8, peakFactor: 2 }), 1.6, 1e-12, 'peak')
+  assert.equal(peakArrivalsPerMinute({ jobsPerMonth: 100, busyDays: 0, busyHours: 10, busyShare: 1, peakFactor: 1 }), 0)
 })
 
 test('self-hosted cost rounds machines up', () => {
@@ -85,4 +85,22 @@ test('self-hosted cost rounds machines up', () => {
 
 test('the Linux 4-core rate matches docs/benchmarks.md', () => {
   assert.equal(RUNNERS.find((r) => r.id === 'linux-4').perMinute, 0.012)
+})
+
+test('presets: the agent-heavy default matches our fleet and the small cases stay honest', () => {
+  assert.equal(DEFAULT_PRESET, 'agentHeavy')
+  const heavy = presetScenario('agentHeavy')
+  assert.equal(heavy.hosted, 2100) // 175,000 min × $0.012
+  assert.equal(heavy.sizing.runners, 14)
+  assert.equal(heavy.machines, 5) // 3 runners per Mac mini
+  assert.ok(heavy.sizing.waitProb <= 0.1 && heavy.sizing.meanWait <= 1)
+  const mac = presetScenario('macos')
+  close(mac.hosted, 1860, 1e-9, 'macOS hosted') // 30,000 min × $0.062
+  assert.ok(mac.savings > 0)
+  for (const id of Object.keys(PRESETS)) assert.ok(presetScenario(id).sizing, id)
+  // Few minutes: hosted is cheaper, and the result says so (negative savings).
+  const tiny = scenario({ minutes: 3000, runner: 'linux-2', duration: 5, busyDays: 22, busyHours: 10, busyShare: 0.8, peakFactor: 1.5, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 })
+  assert.ok(tiny.savings < 0, `savings ${tiny.savings}`)
+  // A typed job count overrides minutes ÷ duration.
+  assert.equal(scenario({ ...PRESETS.agentHeavy, busyShare: 1, jobsPerMonth: 100, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 }).jobs, 100)
 })

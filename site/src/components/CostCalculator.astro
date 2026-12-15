@@ -1,54 +1,67 @@
 ---
 // The landing page's CI cost calculator: GitHub-hosted bill against a
 // self-hosted fleet sized with Erlang C. Everything runs in the browser; no
-// input leaves the page. The maths is in src/lib/ci-cost.mjs (tested by
-// scripts/ci-cost.test.mjs).
-import { RUNNERS, PRICES_SOURCE, PRICES_CHECKED } from '../lib/ci-cost.mjs'
+// input leaves the page. The maths, prices, machines and presets are in
+// src/lib/ci-cost.mjs (tested by scripts/ci-cost.test.mjs).
+import { RUNNERS, MACHINES, PRESETS, DEFAULT_PRESET, PRICES_SOURCE, PRICES_CHECKED } from '../lib/ci-cost.mjs'
 
 const checked = new Date(`${PRICES_CHECKED}T00:00:00Z`).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
+const d = PRESETS[DEFAULT_PRESET]
+const m = MACHINES[d.machine]
 ---
 
 <form class="cost-calc" data-cost-calc onsubmit="return false" aria-label="CI cost calculator">
+  <div class="cc-presets" role="group" aria-label="Start from a scenario">
+    <span>Start from:</span>
+    {Object.entries(PRESETS).map(([id, p]) => (
+      <button type="button" data-preset={id} data-values={JSON.stringify(p)} aria-pressed={id === DEFAULT_PRESET ? 'true' : 'false'}>{p.label}</button>
+    ))}
+  </div>
+
   <div class="cc-grid">
     <fieldset>
       <legend>1. Your CI on GitHub-hosted runners</legend>
       <label>CI minutes per month
-        <input name="minutes" type="number" inputmode="numeric" min="0" step="1000" value="50000" />
+        <input name="minutes" type="number" inputmode="numeric" min="0" step="1000" value={d.minutes} />
       </label>
       <label>Runner type
         <select name="runner">
-          {RUNNERS.map((r) => <option value={r.id} selected={r.id === 'linux-4'}>{r.label}: ${r.perMinute.toFixed(3)}/min</option>)}
+          {RUNNERS.map((r) => <option value={r.id} selected={r.id === d.runner}>{r.label}: ${r.perMinute.toFixed(3)}/min</option>)}
         </select>
       </label>
     </fieldset>
 
     <fieldset>
-      <legend>2. Your jobs, to size a fleet without queues</legend>
+      <legend>2. When your jobs run</legend>
       <label>Average job duration (minutes)
-        <input name="duration" type="number" inputmode="decimal" min="0.1" step="0.5" value="6" />
+        <input name="duration" type="number" inputmode="decimal" min="0.1" step="0.5" value={d.duration} />
       </label>
       <label>Jobs per month
         <input name="jobs" type="number" inputmode="numeric" min="0" step="100" placeholder="auto" />
         <small data-out="jobsHint"></small>
       </label>
-      <label>Share of jobs in working hours (%)
-        <input name="workShare" type="number" inputmode="numeric" min="0" max="100" step="5" value="80" />
-      </label>
-      <label>Peak factor (busiest hour ÷ average working hour)
-        <input name="peakFactor" type="number" inputmode="decimal" min="1" step="0.25" value="2" />
-      </label>
+      <div class="cc-pair">
+        <label>Busy days per month
+          <input name="busyDays" type="number" inputmode="numeric" min="1" max="31" step="1" value={d.busyDays} />
+        </label>
+        <label>Busy hours per day
+          <input name="busyHours" type="number" inputmode="numeric" min="1" max="24" step="1" value={d.busyHours} />
+        </label>
+      </div>
+      <div class="cc-pair">
+        <label>Share of jobs in busy hours (%)
+          <input name="busyShare" type="number" inputmode="numeric" min="0" max="100" step="5" value={d.busyShare} />
+        </label>
+        <label>Peak factor (busiest hour ÷ average busy hour)
+          <input name="peakFactor" type="number" inputmode="decimal" min="1" step="0.25" value={d.peakFactor} />
+        </label>
+      </div>
       <details>
-        <summary>Working hours and wait targets</summary>
-        <label>Working days per month
-          <input name="workDays" type="number" inputmode="numeric" min="1" max="31" step="1" value="22" />
-        </label>
-        <label>Working hours per day
-          <input name="workHours" type="number" inputmode="numeric" min="1" max="24" step="1" value="10" />
-        </label>
-        <label>Target: chance a job waits at most (%)
+        <summary>Wait targets</summary>
+        <label>Chance a job waits, at most (%)
           <input name="maxWaitProb" type="number" inputmode="numeric" min="0.1" max="100" step="1" value="10" />
         </label>
-        <label>Target: mean wait at most (minutes)
+        <label>Mean wait, at most (minutes)
           <input name="maxMeanWait" type="number" inputmode="decimal" min="0" step="0.5" value="1" />
         </label>
       </details>
@@ -58,15 +71,14 @@ const checked = new Date(`${PRICES_CHECKED}T00:00:00Z`).toLocaleDateString('en-U
       <legend>3. Your machines</legend>
       <label>Machine
         <select name="machine">
-          <option value="macmini" data-monthly="75" data-runners="2" selected>Mac mini, financed</option>
-          <option value="vm" data-monthly="80" data-runners="2">Cloud VM, 8 vCPU</option>
+          {Object.entries(MACHINES).map(([id, mm]) => <option value={id} selected={id === d.machine}>{mm.label}</option>)}
         </select>
       </label>
       <label>Cost per machine ($/month)
-        <input name="machineMonthly" type="number" inputmode="decimal" min="0" step="5" value="75" />
+        <input name="machineMonthly" type="number" inputmode="decimal" min="0" step="5" value={m.monthly} />
       </label>
       <label>Runners per machine
-        <input name="runnersPerMachine" type="number" inputmode="numeric" min="1" step="1" value="2" />
+        <input name="runnersPerMachine" type="number" inputmode="numeric" min="1" step="1" value={m.runners} />
       </label>
       <p class="cc-note" data-out="machineNote"></p>
     </fieldset>
@@ -92,7 +104,7 @@ const checked = new Date(`${PRICES_CHECKED}T00:00:00Z`).toLocaleDateString('en-U
 
   <dl class="cc-sizing">
     <div><dt>Runners needed</dt><dd data-out="runners">–</dd></div>
-    <div><dt>Peak load</dt><dd data-out="load">–</dd></div>
+    <div><dt>Peak hour</dt><dd data-out="load">–</dd></div>
     <div><dt>Chance a job waits</dt><dd data-out="waitProb">–</dd></div>
     <div><dt>Mean wait</dt><dd data-out="meanWait">–</dd></div>
     <div><dt>Runner utilisation</dt><dd data-out="utilisation">–</dd></div>
@@ -100,14 +112,15 @@ const checked = new Date(`${PRICES_CHECKED}T00:00:00Z`).toLocaleDateString('en-U
 
   <p class="cc-fine">
     GitHub list prices from <a href={PRICES_SOURCE}>Actions runner pricing</a>, checked {checked}, before included free minutes (public repositories on standard runners are free). GitHub bills each job rounded up to the whole minute.
-    Runners are sized with the Erlang C queueing formula: jobs arriving in the peak hour, offered load = arrivals per minute × job duration, then the fewest runners that meet both wait targets.
+    Runners are sized with the Erlang C queueing formula. Jobs in the busy hours are spread over those hours, the peak factor gives the busiest hour, and offered load = jobs per minute × job duration. The result is the fewest runners that meet both wait targets.
+    The Agent-heavy preset is our own fleet's usage: about 8-minute jobs around the clock, with the busiest hour at about 2.25× the average.
     Self-hosted cost covers the machines only, not power or your time. Nothing you enter leaves this page.
   </p>
   <noscript><p class="cc-fine">The calculator needs JavaScript.</p></noscript>
 </form>
 
 <script>
-  import { RUNNERS, peakArrivalsPerMinute, sizeRunners, selfHostedCost } from '../lib/ci-cost.mjs'
+  import { MACHINES, scenario } from '../lib/ci-cost.mjs'
 
   const usd = (v: number) => v.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: v !== 0 && Math.abs(v) < 10 ? 2 : 0 })
   const rate = (v: number) => `$${v.toFixed(v < 0.01 ? 4 : 3)}/min`
@@ -125,72 +138,83 @@ const checked = new Date(`${PRICES_CHECKED}T00:00:00Z`).toLocaleDateString('en-U
       const el = form.querySelector<HTMLElement>(`[data-out="${name}"]`)
       if (el) el.textContent = text
     }
-
+    const presets = [...form.querySelectorAll<HTMLButtonElement>('[data-preset]')]
     const machine = field('machine') as HTMLSelectElement
-    machine.addEventListener('change', () => {
-      const opt = machine.selectedOptions[0]
-      field('machineMonthly').value = opt.dataset.monthly ?? ''
-      field('runnersPerMachine').value = opt.dataset.runners ?? ''
-    })
 
-    const update = () => {
-      const minutes = num('minutes')
-      const runner = RUNNERS.find((r) => r.id === field('runner').value) ?? RUNNERS[1]
-      const hosted = minutes * runner.perMinute
-      out('hosted', `${usd(hosted)}/mo`)
-      out('hostedSub', `${int(minutes)} min × ${rate(runner.perMinute)} · ${usd(hosted * 12)} a year`)
+    const setMachine = (id: keyof typeof MACHINES) => {
+      machine.value = id
+      field('machineMonthly').value = String(MACHINES[id].monthly)
+      field('runnersPerMachine').value = String(MACHINES[id].runners)
+    }
+    machine.addEventListener('change', () => setMachine(machine.value as keyof typeof MACHINES))
 
+    for (const button of presets) {
+      button.addEventListener('click', () => {
+        const p = JSON.parse(button.dataset.values ?? '{}')
+        for (const k of ['minutes', 'runner', 'duration', 'busyDays', 'busyHours', 'busyShare', 'peakFactor']) field(k).value = String(p[k])
+        field('jobs').value = ''
+        setMachine(p.machine)
+        update()
+        for (const b of presets) b.setAttribute('aria-pressed', String(b === button))
+      })
+    }
+
+    function update() {
       const duration = num('duration')
       const jobsTyped = field('jobs').value.trim() !== ''
-      const jobs = jobsTyped ? num('jobs') : duration > 0 ? minutes / duration : 0
-      out('jobsHint', jobsTyped ? '' : `Auto: minutes ÷ duration ≈ ${int(jobs)}`)
-
-      const lambda = peakArrivalsPerMinute({
-        jobsPerMonth: jobs,
-        workDays: num('workDays'),
-        workHours: num('workHours'),
-        workShare: Math.min(num('workShare'), 100) / 100,
+      const isMac = machine.value === 'macmini'
+      const s = scenario({
+        minutes: num('minutes'),
+        runner: field('runner').value,
+        duration,
+        jobsPerMonth: jobsTyped ? num('jobs') : null,
+        busyDays: num('busyDays'),
+        busyHours: Math.min(num('busyHours'), 24),
+        busyShare: Math.min(num('busyShare'), 100) / 100,
         peakFactor: num('peakFactor'),
-      })
-      const sizing = sizeRunners({
-        arrivalsPerMinute: lambda,
-        durationMinutes: duration,
         maxWaitProb: Math.min(num('maxWaitProb'), 100) / 100,
         maxMeanWait: num('maxMeanWait'),
+        machineMonthly: num('machineMonthly'),
+        runnersPerMachine: num('runnersPerMachine'),
       })
+      const minutes = num('minutes')
 
-      const isMac = machine.value === 'macmini'
+      out('hosted', `${usd(s.hosted)}/mo`)
+      out('hostedSub', `${int(minutes)} min × ${rate(s.rate)} · ${usd(s.hosted * 12)} a year`)
+      out('jobsHint', jobsTyped ? '' : `Auto: minutes ÷ duration ≈ ${int(s.jobs)}`)
       out('machineNote', isMac
-        ? 'About $75/month on Apple’s 0% APR financing, and the Mac is yours at the end: an asset you own, not a per-minute bill.'
-        : 'Edit the price to match your provider. Each 8-vCPU VM in our own fleet runs 2 to 4 runners.')
+        ? 'About $75/month on Apple’s 0% APR financing, and the Mac is yours at the end: an asset you own, not a per-minute bill. Our Mac mini (M4, 16 GB) runs 3 CI runners.'
+        : 'About $160/month is the list price of the 8-vCPU cloud VMs in our fleet; each runs 2 to 4 runners. Edit it to match your provider.')
 
-      if (!sizing) {
+      if (!s.sizing) {
         for (const k of ['self', 'savings', 'runners', 'load', 'waitProb', 'meanWait', 'utilisation']) out(k, '–')
         out('selfSub', 'More than 100,000 runners: check the inputs.')
+        out('savingsLabel', 'You save')
         out('savingsSub', '')
         return
       }
 
-      const { machines, monthly } = selfHostedCost({ runners: sizing.runners, runnersPerMachine: num('runnersPerMachine'), machineMonthly: num('machineMonthly') })
-      const unit = isMac ? (machines === 1 ? 'Mac mini' : 'Mac minis') : machines === 1 ? 'VM' : 'VMs'
-      out('self', `${usd(monthly)}/mo`)
-      out('selfSub', `${int(machines)} ${unit} for ${int(sizing.runners)} runner${sizing.runners === 1 ? '' : 's'}` + (minutes > 0 ? ` · ${rate(monthly / minutes)} effective` : ''))
-
-      const saved = hosted - monthly
-      out('savingsLabel', saved >= 0 ? 'You save' : 'Hosted is cheaper by')
-      out('savings', `${usd(Math.abs(saved))}/mo`)
-      out('savingsSub', saved >= 0
-        ? `${usd(saved * 12)} a year` + (hosted > 0 ? `, ${Math.round((saved / hosted) * 100)}% of the hosted bill` : '')
+      const unit = isMac ? (s.machines === 1 ? 'Mac mini' : 'Mac minis') : s.machines === 1 ? 'VM' : 'VMs'
+      out('self', `${usd(s.selfHosted)}/mo`)
+      out('selfSub', `${int(s.machines)} ${unit} for ${int(s.sizing.runners)} runner${s.sizing.runners === 1 ? '' : 's'}` + (minutes > 0 ? ` · ${rate(s.selfHosted / minutes)} effective` : ''))
+      out('savingsLabel', s.savings >= 0 ? 'You save' : 'Hosted is cheaper by')
+      out('savings', `${usd(Math.abs(s.savings))}/mo`)
+      out('savingsSub', s.savings >= 0
+        ? `${usd(s.savings * 12)} a year` + (s.hosted > 0 ? `, ${Math.round((s.savings / s.hosted) * 100)}% of the hosted bill` : '')
         : 'at this volume. Self-hosting pays off as minutes grow.')
 
-      out('runners', int(sizing.runners))
-      out('load', `${sizing.load.toFixed(2)} Erlangs (${(lambda * 60).toFixed(1)} jobs/hour)`)
-      out('waitProb', pct(sizing.waitProb))
-      out('meanWait', mins(sizing.meanWait))
-      out('utilisation', pct(sizing.utilisation))
+      out('runners', int(s.sizing.runners))
+      out('load', `${(s.arrivals * 60).toFixed(1)} jobs/hour · ${s.sizing.load.toFixed(2)} Erlangs`)
+      out('waitProb', pct(s.sizing.waitProb))
+      out('meanWait', mins(s.sizing.meanWait))
+      out('utilisation', pct(s.sizing.utilisation))
     }
 
-    form.addEventListener('input', update)
+    // A hand edit means the inputs no longer match a preset.
+    form.addEventListener('input', (e) => {
+      if (!(e.target as HTMLElement).closest('[data-preset]')) for (const b of presets) b.setAttribute('aria-pressed', 'false')
+      update()
+    })
     form.addEventListener('change', update)
     update()
   }
