@@ -101,6 +101,14 @@ test('presets: the agent-heavy default matches our fleet and the small cases sta
   // Few minutes: hosted is cheaper, and the result says so (negative savings).
   const tiny = scenario({ minutes: 3000, runner: 'linux-2', duration: 5, busyDays: 22, busyHours: 10, busyShare: 0.8, peakFactor: 1.5, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 })
   assert.ok(tiny.savings < 0, `savings ${tiny.savings}`)
+  // A zero that sizing depends on is invalid input, never "0 runners, save 100%".
+  const base = { minutes: 50000, runner: 'linux-4', duration: 6, busyDays: 22, busyHours: 10, busyShare: 0.8, peakFactor: 1.5, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 }
+  for (const k of ['duration', 'busyDays', 'busyHours', 'busyShare', 'peakFactor']) {
+    const r = scenario({ ...base, [k]: 0 })
+    assert.ok(r.invalid && r.sizing === null, `${k} = 0`)
+  }
+  assert.ok(scenario({ ...base, jobsPerMonth: 0 }).invalid, 'typed 0 jobs with minutes')
+  assert.equal(scenario({ ...base, minutes: 0 }).sizing.runners, 0, 'no CI at all is valid: 0 runners')
   // A typed job count overrides minutes ÷ duration.
   assert.equal(scenario({ ...PRESETS.agentHeavy, busyShare: 1, jobsPerMonth: 100, maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: 75, runnersPerMachine: 3 }).jobs, 100)
 })

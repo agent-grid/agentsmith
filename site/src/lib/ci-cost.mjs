@@ -99,15 +99,18 @@ export function selfHostedCost({ runners, runnersPerMachine, machineMonthly }) {
 
 // The whole calculation for one set of inputs. jobsPerMonth null means
 // "auto": minutes ÷ duration. Shares and probabilities are fractions.
+// invalid is true when there is CI to run but an input that sizing divides
+// by or multiplies with is 0, so the page never shows "0 runners, save 100%".
 export function scenario({ minutes, runner, duration, jobsPerMonth = null, busyDays, busyHours, busyShare, peakFactor, maxWaitProb, maxMeanWait, machineMonthly, runnersPerMachine }) {
   const rate = (RUNNERS.find((r) => r.id === runner) ?? RUNNERS[1]).perMinute
   const hosted = minutes * rate
   const jobs = jobsPerMonth ?? (duration > 0 ? minutes / duration : 0)
   const arrivals = peakArrivalsPerMinute({ jobsPerMonth: jobs, busyDays, busyHours, busyShare, peakFactor })
+  if ((minutes > 0 || jobs > 0) && !(jobs > 0 && duration > 0 && arrivals > 0)) return { rate, hosted, jobs, arrivals, sizing: null, invalid: true }
   const sizing = sizeRunners({ arrivalsPerMinute: arrivals, durationMinutes: duration, maxWaitProb, maxMeanWait })
-  if (!sizing) return { rate, hosted, jobs, arrivals, sizing: null }
+  if (!sizing) return { rate, hosted, jobs, arrivals, sizing: null, invalid: false }
   const { machines, monthly } = selfHostedCost({ runners: sizing.runners, runnersPerMachine, machineMonthly })
-  return { rate, hosted, jobs, arrivals, sizing, machines, selfHosted: monthly, savings: hosted - monthly }
+  return { rate, hosted, jobs, arrivals, sizing, invalid: false, machines, selfHosted: monthly, savings: hosted - monthly }
 }
 
 // The scenario a preset describes, with the default wait targets and its machine.

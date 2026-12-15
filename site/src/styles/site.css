@@ -234,6 +234,9 @@ nav.sidebar a[aria-current='page']:focus {
 .cost-calc .cc-label { color: var(--as-muted); }
 .cost-calc .cc-big { font-family: var(--as-font-display); font-size: 1.75rem; font-weight: 700; line-height: 1.2; color: var(--as-text); font-variant-numeric: tabular-nums; }
 .cost-calc .cc-savings .cc-big { color: var(--as-pass); }
+/* Hosted is cheaper, or no result: no success colour. */
+.cost-calc .cc-savings.cc-neutral { border-color: var(--as-border); }
+.cost-calc .cc-savings.cc-neutral .cc-big { color: var(--as-text); }
 .cost-calc .cc-sub { color: var(--as-muted); }
 .cost-calc .cc-sizing { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.5rem 1rem; margin: 1rem 0 0; }
 .sl-markdown-content .cost-calc .cc-sizing > div,

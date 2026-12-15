@@ -111,7 +111,7 @@ const m = MACHINES[d.machine]
   </dl>
 
   <p class="cc-fine">
-    GitHub list prices from <a href={PRICES_SOURCE}>Actions runner pricing</a>, checked {checked}, before included free minutes (public repositories on standard runners are free). GitHub bills each job rounded up to the whole minute.
+    GitHub list prices from <a href={PRICES_SOURCE}>Actions runner pricing</a>, checked {checked}, before included free minutes (public repositories on standard runners are free). Larger runners (Linux and Windows above 2 cores, macOS 12-core and M2 Pro) need a Team or Enterprise plan and are always billed. GitHub bills each job rounded up to the whole minute.
     Runners are sized with the Erlang C queueing formula. Jobs in the busy hours are spread over those hours, the peak factor gives the busiest hour, and offered load = jobs per minute × job duration. The result is the fewest runners that meet both wait targets.
     The Agent-heavy preset is our own fleet's usage: about 8-minute jobs around the clock, with the busiest hour at about 2.25× the average.
     Self-hosted cost covers the machines only, not power or your time. Nothing you enter leaves this page.
@@ -123,7 +123,8 @@ const m = MACHINES[d.machine]
   import { MACHINES, scenario } from '../lib/ci-cost.mjs'
 
   const usd = (v: number) => v.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: v !== 0 && Math.abs(v) < 10 ? 2 : 0 })
-  const rate = (v: number) => `$${v.toFixed(v < 0.01 ? 4 : 3)}/min`
+  // Four decimals, less one trailing zero: $0.006, $0.012, $0.0021.
+  const rate = (v: number) => `$${v.toFixed(4).replace(/0$/, '')}/min`
   const int = (v: number) => Math.round(v).toLocaleString('en-US')
   const pct = (v: number) => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%`
   const mins = (v: number) => (v < 1 ? `${Math.round(v * 60)} s` : `${v.toFixed(1)} min`)
@@ -186,13 +187,18 @@ const m = MACHINES[d.machine]
         ? 'About $75/month on Apple’s 0% APR financing, and the Mac is yours at the end: an asset you own, not a per-minute bill. Our Mac mini (M4, 16 GB) runs 3 CI runners.'
         : 'About $160/month is the list price of the 8-vCPU cloud VMs in our fleet; each runs 2 to 4 runners. Edit it to match your provider.')
 
+      const savingsCard = form.querySelector('.cc-savings')
       if (!s.sizing) {
         for (const k of ['self', 'savings', 'runners', 'load', 'waitProb', 'meanWait', 'utilisation']) out(k, '–')
-        out('selfSub', 'More than 100,000 runners: check the inputs.')
+        out('selfSub', s.invalid
+          ? 'Check the inputs: duration, jobs, busy days and hours, share and peak factor must be above 0.'
+          : 'More than 100,000 runners: check the inputs.')
         out('savingsLabel', 'You save')
         out('savingsSub', '')
+        savingsCard?.classList.add('cc-neutral')
         return
       }
+      savingsCard?.classList.toggle('cc-neutral', s.savings < 0)
 
       const unit = isMac ? (s.machines === 1 ? 'Mac mini' : 'Mac minis') : s.machines === 1 ? 'VM' : 'VMs'
       out('self', `${usd(s.selfHosted)}/mo`)
