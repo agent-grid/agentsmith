@@ -226,6 +226,7 @@ paths_run=$("$YQ" -r '.jobs.changes.steps[] | select(.id == "paths") | .run' "$c
 	check_paths false pull_request "$base" README.md internal/notes.md
 	check_paths false pull_request "$base" site/tools.go
 	check_paths false pull_request "$base" docs/go.mod
+	check_paths false pull_request "$base" docs/diagrams/overview.svg
 	check_paths false pull_request "$base" site/.github/workflows/ci.yml
 	check_paths false pull_request "$base" scripts/README.md
 	check_paths false pull_request "$base" web/static/readme.md
