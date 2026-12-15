@@ -1,7 +1,8 @@
 package api
 
 // CloudExport is a portable history snapshot. Fleet and GitHub use the
-// dashboard's report projections, never a raw database or issuer credentials.
+// dashboard's report projections with authority checked at serialization.
+// Provider outages allow fleet-only downloads without any repository data.
 type CloudExport struct {
 	Version    int    `json:"version"`
 	Workspace  string `json:"workspace"`
