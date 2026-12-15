@@ -1,0 +1,197 @@
+---
+// The landing page's CI cost calculator: GitHub-hosted bill against a
+// self-hosted fleet sized with Erlang C. Everything runs in the browser; no
+// input leaves the page. The maths is in src/lib/ci-cost.mjs (tested by
+// scripts/ci-cost.test.mjs).
+import { RUNNERS, PRICES_SOURCE, PRICES_CHECKED } from '../lib/ci-cost.mjs'
+
+const checked = new Date(`${PRICES_CHECKED}T00:00:00Z`).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
+---
+
+<form class="cost-calc" data-cost-calc onsubmit="return false" aria-label="CI cost calculator">
+  <div class="cc-grid">
+    <fieldset>
+      <legend>1. Your CI on GitHub-hosted runners</legend>
+      <label>CI minutes per month
+        <input name="minutes" type="number" inputmode="numeric" min="0" step="1000" value="50000" />
+      </label>
+      <label>Runner type
+        <select name="runner">
+          {RUNNERS.map((r) => <option value={r.id} selected={r.id === 'linux-4'}>{r.label}: ${r.perMinute.toFixed(3)}/min</option>)}
+        </select>
+      </label>
+    </fieldset>
+
+    <fieldset>
+      <legend>2. Your jobs, to size a fleet without queues</legend>
+      <label>Average job duration (minutes)
+        <input name="duration" type="number" inputmode="decimal" min="0.1" step="0.5" value="6" />
+      </label>
+      <label>Jobs per month
+        <input name="jobs" type="number" inputmode="numeric" min="0" step="100" placeholder="auto" />
+        <small data-out="jobsHint"></small>
+      </label>
+      <label>Share of jobs in working hours (%)
+        <input name="workShare" type="number" inputmode="numeric" min="0" max="100" step="5" value="80" />
+      </label>
+      <label>Peak factor (busiest hour ÷ average working hour)
+        <input name="peakFactor" type="number" inputmode="decimal" min="1" step="0.25" value="2" />
+      </label>
+      <details>
+        <summary>Working hours and wait targets</summary>
+        <label>Working days per month
+          <input name="workDays" type="number" inputmode="numeric" min="1" max="31" step="1" value="22" />
+        </label>
+        <label>Working hours per day
+          <input name="workHours" type="number" inputmode="numeric" min="1" max="24" step="1" value="10" />
+        </label>
+        <label>Target: chance a job waits at most (%)
+          <input name="maxWaitProb" type="number" inputmode="numeric" min="0.1" max="100" step="1" value="10" />
+        </label>
+        <label>Target: mean wait at most (minutes)
+          <input name="maxMeanWait" type="number" inputmode="decimal" min="0" step="0.5" value="1" />
+        </label>
+      </details>
+    </fieldset>
+
+    <fieldset>
+      <legend>3. Your machines</legend>
+      <label>Machine
+        <select name="machine">
+          <option value="macmini" data-monthly="75" data-runners="2" selected>Mac mini, financed</option>
+          <option value="vm" data-monthly="80" data-runners="2">Cloud VM, 8 vCPU</option>
+        </select>
+      </label>
+      <label>Cost per machine ($/month)
+        <input name="machineMonthly" type="number" inputmode="decimal" min="0" step="5" value="75" />
+      </label>
+      <label>Runners per machine
+        <input name="runnersPerMachine" type="number" inputmode="numeric" min="1" step="1" value="2" />
+      </label>
+      <p class="cc-note" data-out="machineNote"></p>
+    </fieldset>
+  </div>
+
+  <div class="cc-results" aria-live="polite">
+    <div class="cc-card">
+      <span class="cc-label">GitHub-hosted</span>
+      <output class="cc-big" data-out="hosted">–</output>
+      <span class="cc-sub" data-out="hostedSub"></span>
+    </div>
+    <div class="cc-card">
+      <span class="cc-label">Self-hosted</span>
+      <output class="cc-big" data-out="self">–</output>
+      <span class="cc-sub" data-out="selfSub"></span>
+    </div>
+    <div class="cc-card cc-savings">
+      <span class="cc-label" data-out="savingsLabel">You save</span>
+      <output class="cc-big" data-out="savings">–</output>
+      <span class="cc-sub" data-out="savingsSub"></span>
+    </div>
+  </div>
+
+  <dl class="cc-sizing">
+    <div><dt>Runners needed</dt><dd data-out="runners">–</dd></div>
+    <div><dt>Peak load</dt><dd data-out="load">–</dd></div>
+    <div><dt>Chance a job waits</dt><dd data-out="waitProb">–</dd></div>
+    <div><dt>Mean wait</dt><dd data-out="meanWait">–</dd></div>
+    <div><dt>Runner utilisation</dt><dd data-out="utilisation">–</dd></div>
+  </dl>
+
+  <p class="cc-fine">
+    GitHub list prices from <a href={PRICES_SOURCE}>Actions runner pricing</a>, checked {checked}, before included free minutes (public repositories on standard runners are free). GitHub bills each job rounded up to the whole minute.
+    Runners are sized with the Erlang C queueing formula: jobs arriving in the peak hour, offered load = arrivals per minute × job duration, then the fewest runners that meet both wait targets.
+    Self-hosted cost covers the machines only, not power or your time. Nothing you enter leaves this page.
+  </p>
+  <noscript><p class="cc-fine">The calculator needs JavaScript.</p></noscript>
+</form>
+
+<script>
+  import { RUNNERS, peakArrivalsPerMinute, sizeRunners, selfHostedCost } from '../lib/ci-cost.mjs'
+
+  const usd = (v: number) => v.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: v !== 0 && Math.abs(v) < 10 ? 2 : 0 })
+  const rate = (v: number) => `$${v.toFixed(v < 0.01 ? 4 : 3)}/min`
+  const int = (v: number) => Math.round(v).toLocaleString('en-US')
+  const pct = (v: number) => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%`
+  const mins = (v: number) => (v < 1 ? `${Math.round(v * 60)} s` : `${v.toFixed(1)} min`)
+
+  for (const form of document.querySelectorAll<HTMLFormElement>('[data-cost-calc]')) {
+    const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement | HTMLSelectElement
+    const num = (name: string) => {
+      const v = Number.parseFloat(field(name).value)
+      return Number.isFinite(v) && v >= 0 ? v : 0
+    }
+    const out = (name: string, text: string) => {
+      const el = form.querySelector<HTMLElement>(`[data-out="${name}"]`)
+      if (el) el.textContent = text
+    }
+
+    const machine = field('machine') as HTMLSelectElement
+    machine.addEventListener('change', () => {
+      const opt = machine.selectedOptions[0]
+      field('machineMonthly').value = opt.dataset.monthly ?? ''
+      field('runnersPerMachine').value = opt.dataset.runners ?? ''
+    })
+
+    const update = () => {
+      const minutes = num('minutes')
+      const runner = RUNNERS.find((r) => r.id === field('runner').value) ?? RUNNERS[1]
+      const hosted = minutes * runner.perMinute
+      out('hosted', `${usd(hosted)}/mo`)
+      out('hostedSub', `${int(minutes)} min × ${rate(runner.perMinute)} · ${usd(hosted * 12)} a year`)
+
+      const duration = num('duration')
+      const jobsTyped = field('jobs').value.trim() !== ''
+      const jobs = jobsTyped ? num('jobs') : duration > 0 ? minutes / duration : 0
+      out('jobsHint', jobsTyped ? '' : `Auto: minutes ÷ duration ≈ ${int(jobs)}`)
+
+      const lambda = peakArrivalsPerMinute({
+        jobsPerMonth: jobs,
+        workDays: num('workDays'),
+        workHours: num('workHours'),
+        workShare: Math.min(num('workShare'), 100) / 100,
+        peakFactor: num('peakFactor'),
+      })
+      const sizing = sizeRunners({
+        arrivalsPerMinute: lambda,
+        durationMinutes: duration,
+        maxWaitProb: Math.min(num('maxWaitProb'), 100) / 100,
+        maxMeanWait: num('maxMeanWait'),
+      })
+
+      const isMac = machine.value === 'macmini'
+      out('machineNote', isMac
+        ? 'About $75/month on Apple’s 0% APR financing, and the Mac is yours at the end: an asset you own, not a per-minute bill.'
+        : 'Edit the price to match your provider. Each 8-vCPU VM in our own fleet runs 2 to 4 runners.')
+
+      if (!sizing) {
+        for (const k of ['self', 'savings', 'runners', 'load', 'waitProb', 'meanWait', 'utilisation']) out(k, '–')
+        out('selfSub', 'More than 100,000 runners: check the inputs.')
+        out('savingsSub', '')
+        return
+      }
+
+      const { machines, monthly } = selfHostedCost({ runners: sizing.runners, runnersPerMachine: num('runnersPerMachine'), machineMonthly: num('machineMonthly') })
+      const unit = isMac ? (machines === 1 ? 'Mac mini' : 'Mac minis') : machines === 1 ? 'VM' : 'VMs'
+      out('self', `${usd(monthly)}/mo`)
+      out('selfSub', `${int(machines)} ${unit} for ${int(sizing.runners)} runner${sizing.runners === 1 ? '' : 's'}` + (minutes > 0 ? ` · ${rate(monthly / minutes)} effective` : ''))
+
+      const saved = hosted - monthly
+      out('savingsLabel', saved >= 0 ? 'You save' : 'Hosted is cheaper by')
+      out('savings', `${usd(Math.abs(saved))}/mo`)
+      out('savingsSub', saved >= 0
+        ? `${usd(saved * 12)} a year` + (hosted > 0 ? `, ${Math.round((saved / hosted) * 100)}% of the hosted bill` : '')
+        : 'at this volume. Self-hosting pays off as minutes grow.')
+
+      out('runners', int(sizing.runners))
+      out('load', `${sizing.load.toFixed(2)} Erlangs (${(lambda * 60).toFixed(1)} jobs/hour)`)
+      out('waitProb', pct(sizing.waitProb))
+      out('meanWait', mins(sizing.meanWait))
+      out('utilisation', pct(sizing.utilisation))
+    }
+
+    form.addEventListener('input', update)
+    form.addEventListener('change', update)
+    update()
+  }
+</script>

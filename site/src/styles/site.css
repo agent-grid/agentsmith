@@ -201,3 +201,38 @@ nav.sidebar a[aria-current='page']:focus {
 .ph-badge a:focus-visible { outline: 2px solid var(--as-text); outline-offset: 3px; }
 /* No display here: Starlight's light:sl-hidden and dark:sl-hidden pick the image. */
 .ph-badge img { height: auto; max-width: 100%; vertical-align: middle; margin: 0; }
+
+/* The CI cost calculator on the landing page (src/components/CostCalculator.astro).
+   Neutral surfaces per the brand kit; the accent stays on links and focus. */
+.cost-calc { margin-block: 1rem 1.5rem; padding: 1rem; background: var(--as-surface); border: 1px solid var(--as-border); border-radius: 8px; font-size: var(--sl-text-sm); }
+.cost-calc .cc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 1rem; }
+.cost-calc fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.cost-calc legend { padding: 0; margin-bottom: 0.5rem; font-weight: 600; color: var(--as-text); }
+.cost-calc label { display: flex; flex-direction: column; gap: 0.25rem; margin: 0 0 0.75rem; color: var(--as-muted); }
+.cost-calc input,
+.cost-calc select { width: 100%; min-height: 2.25rem; padding: 0.375rem 0.5rem; font: inherit; color: var(--as-text); background: var(--as-sunken); border: 1px solid var(--as-border-strong); border-radius: 4px; }
+.cost-calc input:focus-visible,
+.cost-calc select:focus-visible { outline: 2px solid var(--as-accent); outline-offset: 1px; }
+.cost-calc small { color: var(--as-muted); min-height: 1.2em; }
+.sl-markdown-content .cost-calc details { margin: 0 0 0.75rem; padding: 0; border: 0; }
+/* Starlight spaces markdown siblings apart; the calculator lays itself out. */
+.sl-markdown-content .cost-calc :is(label, .cc-card, .cc-note, small, output, span, dd) { margin-top: 0; }
+.sl-markdown-content .cost-calc .cc-results { margin-top: 0.5rem; }
+.sl-markdown-content .cost-calc .cc-sizing { margin-top: 1rem; }
+.sl-markdown-content .cost-calc .cc-fine { margin-top: 1rem; }
+.cost-calc summary { cursor: pointer; color: var(--as-text); margin-bottom: 0.5rem; }
+.cost-calc .cc-note { margin: 0; color: var(--as-muted); }
+.cost-calc .cc-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.75rem; margin-top: 0.5rem; }
+.cost-calc .cc-card { display: flex; flex-direction: column; gap: 0.125rem; margin: 0; padding: 0.75rem; background: var(--as-sunken); border: 1px solid var(--as-border); border-radius: 6px; }
+.cost-calc .cc-savings { border-color: var(--as-pass); }
+.cost-calc .cc-label { color: var(--as-muted); }
+.cost-calc .cc-big { font-family: var(--as-font-display); font-size: 1.75rem; font-weight: 700; line-height: 1.2; color: var(--as-text); font-variant-numeric: tabular-nums; }
+.cost-calc .cc-savings .cc-big { color: var(--as-pass); }
+.cost-calc .cc-sub { color: var(--as-muted); }
+.cost-calc .cc-sizing { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.5rem 1rem; margin: 1rem 0 0; }
+.sl-markdown-content .cost-calc .cc-sizing > div,
+.sl-markdown-content .cost-calc .cc-sizing dt,
+.sl-markdown-content .cost-calc .cc-sizing dd { margin: 0; padding: 0; }
+.cost-calc .cc-sizing dt { color: var(--as-muted); font-weight: 400; }
+.cost-calc .cc-sizing dd { color: var(--as-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cost-calc .cc-fine { margin: 1rem 0 0; color: var(--as-muted); font-size: var(--sl-text-xs); }

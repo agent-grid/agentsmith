@@ -16,6 +16,7 @@ head:
 ---
 
 import { CardGrid, LinkButton, LinkCard, Steps } from '@astrojs/starlight/components'
+import CostCalculator from '../../components/CostCalculator.astro'
 import demoVideo from '../../../../docs/images/demo-video.jpg'
 import overviewLight from '../../../../docs/images/landing-overview-light.webp'
 import overviewDark from '../../../../docs/images/landing-overview-dark.webp'
@@ -55,6 +56,12 @@ Same release job, same source code: **45s** on a Mac mini we already owned, agai
 </figure>
 
 Renting cloud VMs instead? Startup credits can pay for them at first: <a href={`${base}/docs/cloud-credits`}>what the credits buy</a>.
+
+## 🧮&nbsp;What would your CI cost?
+
+Put in your CI minutes to see the GitHub-hosted bill. Add your job duration and jobs per month, and the calculator works out how many self-hosted runners keep jobs from queuing, using the Erlang C formula, and what those machines cost.
+
+<CostCalculator />
 
 ## 🚀&nbsp;Quickstart
 
