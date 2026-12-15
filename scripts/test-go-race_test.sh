@@ -3,6 +3,7 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
+go test -race "$here/server-race-shards.go" "$here/server-race-shards_test.go"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
