@@ -10,8 +10,9 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # Jobs may use Linux x64 in self-hosted-ci (optionally with one size) or the
-# legacy agentsmith-ci selector. In ci.yml, the Go lanes use agentsmith-linux
-# and linux. The release snapshot also requires posix. The test gate and
+# legacy agentsmith-ci selector. In ci.yml, the three race lanes use
+# agentsmith-linux and linux. The lane with the release snapshot also requires
+# posix. The test gate and
 # policy use only the Linux-only agentsmith-light label. Labels match
 # case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
@@ -75,11 +76,11 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| (strenv(WORKFLOW_FILE) == "ci.yml" and
-			(.key == "go-checks" or .key == "race-server-first" or .key == "race-server-rest")) as $ci_go
+			(.key == "race-server-first" or .key == "race-server-third")) as $ci_go
 		| (strenv(BENCHMARK) == "true") as $bench
 		| (strenv(WORKFLOW_FILE) == "ci.yml"
 			and (.key == "test" or .key == "policy")) as $ci_light
-		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "release-snapshot") as $ci_snapshot
+		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "race-server-rest") as $ci_snapshot
 		| ($ci_go or $ci_light or $ci_snapshot) as $ci_job
 		| (
 			($list | type) == "!!seq" and ($list | length) == $count

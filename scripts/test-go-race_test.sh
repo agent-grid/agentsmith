@@ -6,7 +6,11 @@ here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
-mkdir -p internal/server/child
+mkdir -p internal/server/child scripts
+cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
+cat >scripts/server-race-weights.json <<'EOF'
+{"weights_ms":{"TestListed":70000,"TestSecond":80000,"FuzzNew":90000,"Example":5000}}
+EOF
 echo 'module example.com/ci' >go.mod
 cat >internal/server/server_test.go <<'EOF'
 package server
@@ -50,14 +54,27 @@ EOF
 check() {
 	lane=$1
 	shift
-	GOFLAGS=-v sh "$here/test-go-race.sh" "$lane" >out || { cat out; exit 1; }
+	GOFLAGS=-v sh scripts/test-go-race.sh "$lane" >out || { cat out; exit 1; }
 	awk '/^TestMain$/ || /^=== RUN/ {print $NF}' out | sort >got
+	if [ "$lane" != other ]; then
+		awk '/^=== RUN/ && $NF !~ /\// {print $NF}' out >"executed-$lane"
+	fi
 	printf '%s\n' "$@" | sort >want
 	diff -u want got
 }
-# The expected selections are fixed independently of the implementation.
-check first TestMain TestExternal TestListed TestListed/child TestRaceOnly TestSecond
-check rest TestMain TestListedNew FuzzNew FuzzNew/seed#0 Example
+check_coverage() {
+	# Compare the sorted multiset of executed parent names with the Go suite
+	# listing. A missing or duplicated test fails the same comparison.
+	cat executed-first executed-rest executed-third | sort >executed
+	go test -race -list '^(Test|Fuzz|Example)' ./internal/server >listed
+	awk '$0 != "TestMain" && /^(Test|Fuzz|Example)[[:alnum:]_]*$/' listed | sort >discovered
+	diff -u discovered executed
+}
+# These assignments are independent expectations for known weights and hashes.
+check first TestMain TestListed TestListed/child
+check rest TestMain TestListedNew TestSecond
+check third TestMain TestExternal TestRaceOnly FuzzNew FuzzNew/seed#0 Example
+check_coverage
 check other TestChild
 
 cat >internal/server/added_test.go <<'EOF'
@@ -67,12 +84,14 @@ import "testing"
 
 func TestAdded(t *testing.T) {}
 EOF
-check first TestMain TestExternal TestListed TestListed/child TestRaceOnly TestSecond
-check rest TestMain TestAdded TestListedNew FuzzNew FuzzNew/seed#0 Example
+check first TestMain TestAdded TestListed TestListed/child
+check rest TestMain TestListedNew TestSecond
+check third TestMain TestExternal TestRaceOnly FuzzNew FuzzNew/seed#0 Example
+check_coverage
 # Timing mode still runs the selected tests and uploads no test output or
 # arbitrary subtest names. Force fresh timing for this small fixture only.
 GOFLAGS=-count=1 AGENTSMITH_RACE_TIMINGS="$tmp/timing.json" \
-	sh "$here/test-go-race.sh" first >timing-log
+	sh scripts/test-go-race.sh first >timing-log
 grep -q '"test": "TestListed"' timing.json
 grep -q '"cached": false' timing.json
 grep -q 'Slowest top-level tests' timing-log
@@ -86,16 +105,16 @@ package server
 
 import "testing"
 
-func TestFailure(t *testing.T) { t.Fatal("intentional fixture failure") }
+func TestPrivacyFailure(t *testing.T) { t.Fatal("intentional fixture failure") }
 EOF
-# TestFailure routes to the first lane.
+# TestPrivacyFailure routes to the first lane.
 if GOFLAGS=-count=1 AGENTSMITH_RACE_TIMINGS="$tmp/failed.json" \
-	sh "$here/test-go-race.sh" first >failure-log; then
+	sh scripts/test-go-race.sh first >failure-log; then
 	echo "timing mode concealed a failing test" >&2
 	exit 1
 fi
 grep -q 'intentional fixture failure' failure-log
-grep -q '"test": "TestFailure"' failed.json
+grep -q '"test": "TestPrivacyFailure"' failed.json
 grep -q '"outcome": "fail"' failed.json
 if grep -Eq 'passing fixture marker|TestListed/child' failure-log; then
 	echo "failure log replayed unrelated passing test output" >&2
