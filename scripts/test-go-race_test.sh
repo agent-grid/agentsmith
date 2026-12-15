@@ -12,7 +12,9 @@ cat >internal/server/server_test.go <<'EOF'
 package server
 import ("testing"; "fmt"; "os")
 func TestMain(m *testing.M) { fmt.Println("TestMain"); os.Exit(m.Run()) }
-func TestListed(t *testing.T) { t.Run("child", func(t *testing.T) {}) }
+func TestListed(t *testing.T) {
+	t.Run("child", func(t *testing.T) { t.Log("passing fixture marker") })
+}
 func TestSecond(t *testing.T) {}
 func TestListedNew(t *testing.T) {}
 func FuzzNew(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
@@ -67,4 +69,67 @@ func TestAdded(t *testing.T) {}
 EOF
 check first TestMain TestExternal TestListed TestListed/child TestRaceOnly TestSecond
 check rest TestMain TestAdded TestListedNew FuzzNew FuzzNew/seed#0 Example
-echo "race lane routing: ok"
+# Timing mode still runs the selected tests and uploads no test output or
+# arbitrary subtest names. Force fresh timing for this small fixture only.
+GOFLAGS=-count=1 AGENTSMITH_RACE_TIMINGS="$tmp/timing.json" \
+	sh "$here/test-go-race.sh" first >timing-log
+grep -q '"test": "TestListed"' timing.json
+grep -q '"cached": false' timing.json
+grep -q 'Slowest top-level tests' timing-log
+if grep -Eq 'TestListed/child|TestListedNew|TestMain' timing.json; then
+	echo "timing report included unexpected test names or output" >&2
+	exit 1
+fi
+
+cat >internal/server/fail_test.go <<'EOF'
+package server
+
+import "testing"
+
+func TestFailure(t *testing.T) { t.Fatal("intentional fixture failure") }
+EOF
+# TestFailure routes to the first lane.
+if GOFLAGS=-count=1 AGENTSMITH_RACE_TIMINGS="$tmp/failed.json" \
+	sh "$here/test-go-race.sh" first >failure-log; then
+	echo "timing mode concealed a failing test" >&2
+	exit 1
+fi
+grep -q 'intentional fixture failure' failure-log
+grep -q '"test": "TestFailure"' failed.json
+grep -q '"outcome": "fail"' failed.json
+if grep -Eq 'passing fixture marker|TestListed/child' failure-log; then
+	echo "failure log replayed unrelated passing test output" >&2
+	exit 1
+fi
+if grep -Eq 'intentional fixture failure|passing fixture marker|TestListed/child' failed.json; then
+	echo "timing report included failure output" >&2
+	exit 1
+fi
+
+# Abrupt failures may print diagnostics without a terminal test event.
+cat > abrupt-events.json <<'EOF'
+{"Action":"output","Package":"example.com/ci/internal/server","Output":"package diagnostic\n"}
+{"Action":"output","Package":"example.com/ci/internal/server","Test":"TestPanic","Output":"panic: fixture\n"}
+{"Action":"output","Package":"example.com/ci/internal/server","Test":"TestRace","Output":"WARNING: DATA RACE\n"}
+{"Action":"output","Package":"example.com/ci/internal/server","Test":"TestPassing","Output":"unrelated verbose output\n"}
+{"Action":"fail","Package":"example.com/ci/internal/server","Elapsed":1}
+EOF
+go run "$here/race-test-timings.go" "$tmp/abrupt.json" 1 <abrupt-events.json >abrupt-log
+grep -q 'package diagnostic' abrupt-log
+grep -q 'panic: fixture' abrupt-log
+grep -q 'WARNING: DATA RACE' abrupt-log
+if grep -q 'unrelated verbose output' abrupt-log; then
+	echo "abrupt failure replayed unrelated verbose output" >&2
+	exit 1
+fi
+
+# Cached Go results replay test events. Omit those cached per-test timings.
+go run "$here/race-test-timings.go" "$tmp/cached.json" 0 >cached-log <<'EOF'
+{"Action":"pass","Package":"example.com/ci/internal/server","Test":"TestCached","Elapsed":1}
+{"Action":"output","Package":"example.com/ci/internal/server","Output":"ok   example.com/ci/internal/server (cached)\n"}
+{"Action":"pass","Package":"example.com/ci/internal/server","Elapsed":0}
+EOF
+grep -q '"cached": true' cached.json
+grep -q '"tests": \[\]' cached.json
+grep -q '(cached)' cached-log
+echo "race lane routing and timings: ok"

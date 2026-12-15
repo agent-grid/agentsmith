@@ -17,9 +17,12 @@ and monitor aggregate rejections without logging addresses. Apply edge limits
 too, including connection limits and timeouts. Rate-limited requests return
 429. Capacity pressure returns 503 with a 30-second retry hint.
 Reporters should back off and send fresh readings after recovery.
-Repository refresh pauses during pressure. Existing devices and jobs
-retain their normal lifecycle. The service preserves fleet history and
-limits growth of temporary authentication and webhook records.
+Repository refresh checks storage and dashboard transfer capacity before
+each upstream request and again before committing poll writes. A request
+already in flight can finish. If pressure interrupts a run update, the
+previous jobs remain intact and the repository sync time stays unchanged.
+Polling can resume on the next scheduled pass after pressure clears.
+Revocation and deletion remain available.
 
 ## Storage
 
@@ -76,6 +79,29 @@ These limits bound record growth. SQLite indexes and journals still
 require free space. Keep the storage reserve available even during
 recovery. A full filesystem can prevent a control transaction from
 committing.
+
+### When deletion leaves the storage alarm active
+
+SQLite can keep pages freed by row deletion on its free list for reuse
+by the same database. These pages still count toward the file size and
+the storage budget. Expiring jobs or samples may leave the alarm active
+even after cleanup succeeds. A journal checkpoint alone may also leave
+the main database just as large.
+
+Check for measurement errors and compare file sizes with actual free
+volume space. On a stopped, private copy, compare SQLite’s
+`PRAGMA freelist_count` with `PRAGMA page_count` for each database.
+Do not subtract free pages from measured usage or remove SQLite journals.
+Provide additional volume capacity if needed and approve a budget that
+keeps the reserve intact. Confirm a successful measurement below 90%
+and a fresh repository sync after recovery.
+
+Offline backup uses `VACUUM INTO` to omit free pages from the snapshot.
+It leaves the source database unchanged. If recovery onto new storage
+is necessary, follow the [offline restore procedure](cloud-operations.md#restore-into-fresh-storage)
+with verified backups and current authority. Restore discards sessions,
+device credentials, GitHub grants and repository caches. Plan for users
+to sign in, pair devices and reconnect repositories again.
 
 ### Backup and recovery
 

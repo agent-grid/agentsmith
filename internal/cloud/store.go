@@ -57,6 +57,7 @@ func database(ctx context.Context, path, schema string) (*sql.DB, error) {
 	}
 	// Create only a new file. Never open a preexisting path for writing before
 	// validating it and all journal files, including during crash recovery.
+	created := false
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		for _, suffix := range sqliteFiles[1:] {
 			if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
@@ -70,6 +71,7 @@ func database(ctx context.Context, path, schema string) (*sql.DB, error) {
 		if err = f.Close(); err != nil {
 			return nil, err
 		}
+		created = true
 	} else if err != nil {
 		return nil, err
 	}
@@ -85,7 +87,7 @@ func database(ctx context.Context, path, schema string) (*sql.DB, error) {
 		abs = "/" + abs
 	}
 	u := url.URL{Scheme: "file", Path: abs}
-	q := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "secure_delete(ON)", "journal_mode(WAL)", "synchronous(FULL)"}, "_txlock": {"immediate"}}
+	q := url.Values{"mode": {"rw"}, "_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "secure_delete(ON)", "journal_mode(WAL)", "synchronous(FULL)"}, "_txlock": {"immediate"}}
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
@@ -96,10 +98,10 @@ func database(ctx context.Context, path, schema string) (*sql.DB, error) {
 	if err == nil {
 		var version int
 		err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
-		if err == nil && version > 1 {
-			err = errors.New("newer cloud database")
+		if err == nil && !created && version != 1 {
+			err = errSnapshot
 		}
-		if err == nil && version == 0 {
+		if err == nil && created {
 			_, err = tx.ExecContext(ctx, schema+"; PRAGMA user_version=1;")
 		}
 		if err == nil {
@@ -115,14 +117,27 @@ func database(ctx context.Context, path, schema string) (*sql.DB, error) {
 	return db, nil
 }
 
+const controlSchema = authSchema + ";" + teamSchema + ";" + deviceSchema + ";" + githubSchema
+
 func openControl(ctx context.Context, dir string) (*sql.DB, error) {
+	if interrupted(dir, nil) {
+		return nil, errDataLock
+	}
 	if err := privateDir(dir); err != nil {
 		return nil, err
 	}
-	if err := privateDir(filepath.Join(dir, "fleets")); err != nil {
+	entries, err := os.ReadDir(dir)
+	if err != nil || interrupted(dir, entries) {
+		return nil, errDataLock
+	}
+	if len(entries) == 0 {
+		if err := privateDir(filepath.Join(dir, "fleets")); err != nil {
+			return nil, err
+		}
+	} else if _, err := inspectControl(ctx, dir, false); err != nil {
 		return nil, err
 	}
-	db, err := database(ctx, filepath.Join(dir, "control.db"), authSchema+";"+teamSchema+";"+deviceSchema+";"+githubSchema)
+	db, err := database(ctx, filepath.Join(dir, "control.db"), controlSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -166,14 +181,40 @@ func (s *Server) destroyFleet(ctx context.Context, id string) error {
 	shard := &s.locks[sha256.Sum256([]byte(id))[0]]
 	shard.Lock()
 	defer shard.Unlock()
-	var live int
-	if err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM workspaces WHERE id=? AND deleted_at IS NULL", id).Scan(&live); err != nil || live != 0 {
+	var deleted sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, "SELECT deleted_at FROM workspaces WHERE id=?", id).Scan(&deleted)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && (!deleted.Valid || deleted.Int64 <= 0) {
 		return errWorkspace
 	}
-	for _, ext := range []string{".db-wal", ".db-shm", ".db-journal", ".db"} {
-		if err := os.Remove(filepath.Join(s.Config.DataDir, "fleets", id+ext)); err != nil && !os.IsNotExist(err) {
+	path := fleetDBPath(s.Config.DataDir, id)
+	if !opsPrivateDir(filepath.Dir(path)) {
+		return errConfig
+	}
+	// A retry after the tombstone was retired is a no-op only if every
+	// file is already gone. Validate the whole set before removing any.
+	var remove []string
+	for _, suffix := range sqliteFiles {
+		st, err := os.Lstat(path + suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if !deleted.Valid || err != nil || !st.Mode().IsRegular() || !privateObject(path+suffix, st) {
+			return errWorkspace
+		}
+		remove = append(remove, path+suffix)
+	}
+	for i := len(remove) - 1; i >= 0; i-- {
+		if err := os.Remove(remove[i]); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+	}
+	// Persist removal before teamDestroy retires the control tombstone.
+	// A retry after interruption may find all files already unlinked.
+	if deleted.Valid && runtime.GOOS != "windows" {
+		return syncOpsDir(filepath.Dir(path))
 	}
 	return nil
 }
@@ -181,21 +222,13 @@ func (s *Server) destroyFleet(ctx context.Context, id string) error {
 // Finish interrupted removals before accepting connections. File names aren't
 // authoritative, so an orphaned file can never resurrect a workspace.
 func (s *Server) sweep(ctx context.Context) error {
-	entries, err := os.ReadDir(filepath.Join(s.Config.DataDir, "fleets"))
+	all, err := inventory(ctx, s.DB, s.Config.DataDir, false)
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		name := e.Name()
-		if len(name) != 35 || name[32:] != ".db" || !workspacePattern.MatchString(name[:32]) {
-			continue
-		}
-		var live int
-		if err := s.DB.QueryRowContext(ctx, "SELECT count(*) FROM workspaces WHERE id=? AND deleted_at IS NULL", name[:32]).Scan(&live); err != nil {
-			return err
-		}
-		if live == 0 {
-			if err := s.destroyFleet(ctx, name[:32]); err != nil {
+	for id, state := range all {
+		if state.deleted && (state.main || state.sidecar) {
+			if err := s.destroyFleet(ctx, id); err != nil {
 				return err
 			}
 		}

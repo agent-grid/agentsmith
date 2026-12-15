@@ -74,6 +74,11 @@ func (s *Server) authRequest(ctx context.Context, endpoint string, form url.Valu
 // Do not let a second scope, subject or claim override the first. The Go
 // JSON decoder also treats case variants as the same struct field.
 func authObject(data []byte, dst any) bool {
+	return uniqueMembers(data, false) && json.Unmarshal(data, dst) == nil
+}
+
+// Versioned browser operations have only lowercase ASCII field names.
+func uniqueMembers(data []byte, exact bool) bool {
 	d := json.NewDecoder(bytes.NewReader(data))
 	if first, err := d.Token(); err != nil || first != json.Delim('{') {
 		return false
@@ -83,13 +88,16 @@ func authObject(data []byte, dst any) bool {
 	for d.More() {
 		key, err := d.Token()
 		name, ok := key.(string)
+		if exact && strings.IndexFunc(name, func(c rune) bool { return (c < 'a' || c > 'z') && c != '_' }) != -1 {
+			return false
+		}
 		name = strings.ToLower(name)
 		if err != nil || !ok || seen[name] || d.Decode(&raw) != nil {
 			return false
 		}
 		seen[name] = true
 	}
-	return json.Unmarshal(data, dst) == nil
+	return true
 }
 
 func (s *Server) authSubject(ctx context.Context, p authProvider, code, verifier string) (string, bool) {

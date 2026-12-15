@@ -2,11 +2,17 @@ package cloud
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
 	"strings"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 const githubFleetSchema = `
@@ -38,9 +44,13 @@ type ghAccess struct {
 }
 
 func (s *Server) ghLink(ctx context.Context, wid, member string) (ghAccess, error) {
+	return ghLookup(ctx, s.DB, wid, member)
+}
+
+func ghLookup(ctx context.Context, q authQuerier, wid, member string) (ghAccess, error) {
 	a := ghAccess{workspace: wid, member: member}
 	var role string
-	err := s.DB.QueryRowContext(ctx, `SELECT l.owner,l.installation,l.account,l.kind,l.revision,l.retry,m.role,
+	err := q.QueryRowContext(ctx, `SELECT l.owner,l.installation,l.account,l.kind,l.revision,l.retry,m.role,
  o.subject,o.generation,g.subject,g.generation,
  length(o.credentials)=0 OR length(g.credentials)=0,o.refreshing<>0 OR g.refreshing<>0 FROM gh_links l
  JOIN workspaces w ON w.id=l.workspace AND w.deleted_at IS NULL
@@ -66,7 +76,11 @@ func (s *Server) ghLink(ctx context.Context, wid, member string) (ghAccess, erro
 // remote request holds that lock. Late responses cannot recreate purged rows.
 func (s *Server) ghCurrent(ctx context.Context, a ghAccess) bool {
 	b, err := s.ghLink(ctx, a.workspace, a.member)
-	return err == nil && !b.needsReauth && !b.refreshing && b.revision == a.revision &&
+	return err == nil && !b.needsReauth && !b.refreshing && a.sameLink(b)
+}
+
+func (a ghAccess) sameLink(b ghAccess) bool {
+	return a.revision == b.revision && a.account == b.account && a.kind == b.kind &&
 		a.ownerGrant == b.ownerGrant && a.viewerGrant == b.viewerGrant
 }
 
@@ -139,12 +153,13 @@ type ghJob struct {
 }
 
 type ghView struct {
-	Connected bool     `json:"connected"`
-	Stale     bool     `json:"stale"`
-	LastSync  int64    `json:"last_sync"`
-	Error     string   `json:"error"`
-	Repos     []ghRepo `json:"repos"`
-	Jobs      []ghJob  `json:"jobs"`
+	SelectionVersion string   `json:"selection_version,omitempty"`
+	Connected        bool     `json:"connected"`
+	Stale            bool     `json:"stale"`
+	LastSync         int64    `json:"last_sync"`
+	Error            string   `json:"error"`
+	Repos            []ghRepo `json:"repos"`
+	Jobs             []ghJob  `json:"jobs"`
 }
 
 func ghEmpty() ghView { return ghView{Repos: []ghRepo{}, Jobs: []ghJob{}} }
@@ -156,12 +171,45 @@ func ghUnproven(err error) ghView {
 	return v
 }
 
-func ghReadRepos(ctx context.Context, db *sql.DB, allowed map[int64]string) (ghView, bool, error) {
-	view := ghEmpty()
-	all := true
-	rows, err := db.QueryContext(ctx, "SELECT id,name,synced,problem FROM gh_repos ORDER BY name")
+// The first tag binds the options actually offered to the owner (nil for an
+// unproven view). The second authenticates that tag and the complete local
+// selection, including hidden repositories a poll may prune without rotating
+// the link revision. Disconnect can verify this part without calling GitHub.
+func (a ghAccess) selectionTag(value any) string {
+	h := hmac.New(sha256.New, []byte(a.revision))
+	_ = json.NewEncoder(h).Encode(value)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (a ghAccess) selectionVersion(history []ghRepo, options string) string {
+	return options + "." + a.selectionTag([]any{a.workspace, a.owner, a.installation, a.account,
+		a.kind, a.ownerGrant.subject, a.ownerGrant.generation, history, options})
+}
+
+func (a ghAccess) selectionHistory(ctx context.Context, db *sql.DB, version string, selecting bool) ([]ghRepo, error) {
+	options, _, ok := strings.Cut(version, ".")
+	if !ok || len(options) != 2*sha256.Size {
+		return nil, ghSelectionChanged
+	}
+	if selecting && (options == a.selectionTag(nil) || a.allowed != nil && options != a.selectionTag(a.allowed)) {
+		return nil, ghSelectionChanged
+	}
+	_, history, err := ghReadRepos(ctx, db, nil)
 	if err != nil {
-		return view, false, err
+		return nil, err
+	}
+	if !hmac.Equal([]byte(version), []byte(a.selectionVersion(history, options))) {
+		return nil, ghSelectionChanged
+	}
+	return history, nil
+}
+
+func ghReadRepos(ctx context.Context, db *sql.DB, allowed map[int64]string) (ghView, []ghRepo, error) {
+	view := ghEmpty()
+	var history []ghRepo
+	rows, err := db.QueryContext(ctx, "SELECT id,name,synced,problem FROM gh_repos ORDER BY name,id")
+	if err != nil {
+		return view, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -169,10 +217,10 @@ func ghReadRepos(ctx context.Context, db *sql.DB, allowed map[int64]string) (ghV
 		var synced int64
 		var problem string
 		if err := rows.Scan(&repo.ID, &repo.Name, &synced, &problem); err != nil {
-			return view, false, err
+			return view, nil, err
 		}
+		history = append(history, repo)
 		if allowed != nil && allowed[repo.ID] != repo.Name {
-			all = false
 			continue
 		}
 		if len(view.Repos) == 0 || synced < view.LastSync {
@@ -184,7 +232,7 @@ func ghReadRepos(ctx context.Context, db *sql.DB, allowed map[int64]string) (ghV
 		view.Repos = append(view.Repos, repo)
 	}
 	view.Stale = view.Error != "" || len(view.Repos) > 0 && view.LastSync == 0
-	return view, all, rows.Err()
+	return view, history, rows.Err()
 }
 
 func ghReadJobs(ctx context.Context, db *sql.DB, v *ghView, limit int) error {
@@ -241,24 +289,45 @@ func (s *Server) ghViewFor(ctx context.Context, userID, workspaceID string, limi
 	if err != nil {
 		return ghEmpty(), false, err
 	}
-	if err = s.ghCheck(ctx, &a); err != nil {
-		return ghEmpty(), false, err
+	edit := a.member == a.owner && limit > 0
+	proofErr := s.ghCheck(ctx, &a)
+	if proofErr != nil && !edit {
+		return ghEmpty(), false, proofErr
 	}
 	var v ghView
 	var all bool
 	err = s.fleet(ctx, workspaceID, func(db *sql.DB) error {
-		if !s.ghCurrent(ctx, a) {
+		current, e := s.ghLink(ctx, workspaceID, userID)
+		if e != nil || !a.sameLink(current) || proofErr == nil && (current.needsReauth || current.refreshing) {
+			if proofErr != nil {
+				return proofErr
+			}
 			return ghDenied
 		}
-		var e error
-		v, all, e = ghReadRepos(ctx, db, a.allowed)
-		if e == nil && limit >= 0 {
+		var history []ghRepo
+		v, history, e = ghReadRepos(ctx, db, a.allowed)
+		if e != nil {
+			return e
+		}
+		if proofErr != nil {
+			v = ghUnproven(proofErr)
+			v.SelectionVersion = a.selectionVersion(history, a.selectionTag(nil))
+			return nil
+		}
+		if edit {
+			v.SelectionVersion = a.selectionVersion(history, a.selectionTag(a.allowed))
+		}
+		all = len(v.Repos) == len(history)
+		if limit >= 0 {
 			e = ghReadJobs(ctx, db, &v, limit)
 		}
 		return e
 	})
 	if err != nil {
 		return ghEmpty(), false, err
+	}
+	if proofErr != nil {
+		return v, false, nil
 	}
 	v.Connected = true
 	if len(v.Repos) > 0 && s.Now().Unix()-v.LastSync > 180 {
@@ -270,7 +339,7 @@ func (s *Server) ghViewFor(ctx context.Context, userID, workspaceID string, limi
 			v.Error = "rate_limited"
 		}
 	}
-	if a.member == a.owner && limit > 0 {
+	if edit {
 		for _, r := range v.Repos {
 			delete(a.allowed, r.ID)
 		}
@@ -331,10 +400,12 @@ func (s *Server) ghSelect(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "reauth_required")
 		return
 	}
-	var req struct {
-		IDs []int64 `json:"ids"`
-	}
+	var req api.CloudSelectRepos
 	if !decode(w, r, &req) {
+		return
+	}
+	if req.Version == "" {
+		fail(w, 409, "selection_changed")
 		return
 	}
 	if req.IDs == nil {
@@ -344,11 +415,25 @@ func (s *Server) ghSelect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	a, err := s.ghLink(ctx, wid, uid)
 	if err != nil || a.owner != uid {
-		fail(w, 403, "installation_unavailable")
+		fail(w, 409, "selection_changed")
+		return
+	}
+	// Reject stale and disconnect-only confirmations before using quota or
+	// acting on a provider denial. Recheck after the proof too.
+	err = s.fleet(ctx, wid, func(db *sql.DB) error {
+		_, err := a.selectionHistory(ctx, db, req.Version, true)
+		return err
+	})
+	if err != nil {
+		ghEditResult(w, err)
 		return
 	}
 	if err = s.ghCheck(ctx, &a); err != nil {
 		fail(w, 403, ghReason(err).code)
+		return
+	}
+	if options, _, _ := strings.Cut(req.Version, "."); options != a.selectionTag(a.allowed) {
+		fail(w, 409, "selection_changed")
 		return
 	}
 	selected := map[int64]string{}
@@ -359,34 +444,25 @@ func (s *Server) ghSelect(w http.ResponseWriter, r *http.Request) {
 		}
 		selected[id] = a.allowed[id]
 	}
-	err = s.fleet(ctx, wid, func(db *sql.DB) error {
-		if !s.ghCurrent(ctx, a) || !s.fresh(r) {
-			return ghDenied
-		}
-		if !ghChanged(s.DB.ExecContext(ctx, "UPDATE gh_links SET revision=? WHERE workspace=? AND revision=?", randomID(), wid, a.revision)) {
-			return ghDenied
-		}
-		return ghReplace(ctx, db, selected)
-	})
-	if err != nil {
-		fail(w, 409, "selection_changed")
-		return
-	}
-	send(w, 200, struct{}{})
+	s.ghCommitEdit(w, r, a, req.Version, selected)
 }
 
 // Preserve history only for IDs and names retained by this replacement.
 func ghReplace(ctx context.Context, db *sql.DB, selected map[int64]string) error {
-	v, _, err := ghReadRepos(ctx, db, nil)
+	_, history, err := ghReadRepos(ctx, db, nil)
 	if err != nil {
 		return err
 	}
+	return ghReplaceRepos(ctx, db, history, selected)
+}
+
+func ghReplaceRepos(ctx context.Context, db *sql.DB, history []ghRepo, selected map[int64]string) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, r := range v.Repos {
+	for _, r := range history {
 		if selected[r.ID] != r.Name {
 			if _, err = tx.ExecContext(ctx, "DELETE FROM gh_repos WHERE id=?", r.ID); err != nil {
 				return err
@@ -411,15 +487,113 @@ func (s *Server) ghDisconnect(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "reauth_required")
 		return
 	}
-	if err := s.ghRevoke(r.Context(), wid, uid, ""); err != nil {
+	a, err := s.ghLink(r.Context(), wid, uid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		fail(w, 503, "github_unavailable")
 		return
 	}
-	send(w, 200, struct{}{})
+	var req api.CloudDisconnect
+	if !decode(w, r, &req) {
+		return
+	}
+	s.ghCommitEdit(w, r, a, req.Version, nil)
 }
 
-// Empty generation means an explicit local disconnect. A provider response
-// can only revoke the generation that was actually checked.
+var ghSelectionChanged = ghError{code: "selection_changed"}
+
+func (s *Server) ghEditAuthority(r *http.Request, tx *sql.Tx, a ghAccess) error {
+	now := s.Now().Unix()
+	session, err := s.authLookup(tx, r, now)
+	if err != nil || session.userID != a.member {
+		return ghDenied
+	}
+	if !session.fresh(now) {
+		return ghReauth
+	}
+	// A viewer without a grant or an owner with setup pending can cancel
+	// their own flow. Even in that case membership must still be live.
+	var role string
+	err = tx.QueryRowContext(r.Context(), `SELECT m.role FROM members m JOIN workspaces w ON w.id=m.workspace_id
+ WHERE w.id=? AND w.deleted_at IS NULL AND m.user_id=?`, a.workspace, a.member).Scan(&role)
+	if err != nil || role != "owner" && role != "viewer" || a.owner == a.member && role != "owner" {
+		return ghDenied
+	}
+	current, err := ghLookup(r.Context(), tx, a.workspace, a.member)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if !a.sameLink(current) || a.allowed != nil && (current.needsReauth || current.refreshing) {
+		return ghSelectionChanged
+	}
+	return nil
+}
+
+// A nil selection disconnects. An empty map keeps the installation but
+// removes every watched repository. Take the control transaction only after
+// entering the fleet, and hold it through the local write so a new grant,
+// membership change or session revocation cannot slip between check and use.
+func (s *Server) ghCommitEdit(w http.ResponseWriter, r *http.Request, a ghAccess, version string, selected map[int64]string) {
+	ctx, wid, uid := r.Context(), a.workspace, a.member
+	err := s.fleet(ctx, wid, func(db *sql.DB) error {
+		var history []ghRepo
+		if a.owner == uid {
+			var err error
+			history, err = a.selectionHistory(ctx, db, version, selected != nil)
+			if err != nil {
+				return err
+			}
+		} else if version != "" {
+			// A stale owner action must not cancel a new setup or viewer flow.
+			return ghSelectionChanged
+		}
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := s.ghEditAuthority(r, tx, a); err != nil {
+			return err
+		}
+		if selected != nil {
+			if a.owner != uid || a.allowed == nil {
+				return ghSelectionChanged
+			}
+			result, err := tx.ExecContext(ctx, "UPDATE gh_links SET revision=? WHERE workspace=? AND revision=?", randomID(), wid, a.revision)
+			if err != nil {
+				return err
+			}
+			if !ghChanged(result, nil) {
+				return ghSelectionChanged
+			}
+			if err := ghReplaceRepos(ctx, db, history, selected); err != nil {
+				return err
+			}
+		} else {
+			if err := ghRemove(ctx, tx, db, wid, uid, a.owner == uid); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	})
+	ghEditResult(w, err)
+}
+
+func ghEditResult(w http.ResponseWriter, err error) {
+	switch {
+	case err == nil:
+		send(w, 200, struct{}{})
+	case errors.Is(err, ghDenied), errors.Is(err, errWorkspace):
+		fail(w, 403, "forbidden")
+	case errors.Is(err, ghReauth):
+		fail(w, 403, "reauth_required")
+	case errors.Is(err, ghSelectionChanged):
+		fail(w, 409, "selection_changed")
+	default:
+		fail(w, 503, "github_unavailable")
+	}
+}
+
+// A provider response can only revoke the generation actually checked.
 func (s *Server) ghRevoke(ctx context.Context, wid, uid, generation string) error {
 	return s.fleet(ctx, wid, func(db *sql.DB) error {
 		tx, err := s.DB.BeginTx(ctx, nil)
@@ -429,30 +603,34 @@ func (s *Server) ghRevoke(ctx context.Context, wid, uid, generation string) erro
 		defer tx.Rollback()
 		var owner string
 		err = tx.QueryRowContext(ctx, `SELECT l.owner FROM gh_links l JOIN gh_grants g ON l.workspace=g.workspace
-   WHERE l.workspace=? AND g.member=? AND (?='' OR generation=?)`, wid, uid, generation, generation).Scan(&owner)
-		if errors.Is(err, sql.ErrNoRows) && generation != "" {
+   WHERE l.workspace=? AND g.member=? AND generation=?`, wid, uid, generation).Scan(&owner)
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if owner == uid {
-			if _, err = db.ExecContext(ctx, "DELETE FROM gh_repos"); err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, "DELETE FROM gh_links WHERE workspace=?", wid); err != nil {
-				return err
-			}
-			_, err = tx.ExecContext(ctx, "DELETE FROM gh_flows WHERE workspace=?", wid)
-		} else {
-			if _, err = tx.ExecContext(ctx, "DELETE FROM gh_grants WHERE workspace=? AND member=?", wid, uid); err != nil {
-				return err
-			}
-			_, err = tx.ExecContext(ctx, "DELETE FROM gh_flows WHERE workspace=? AND member=?", wid, uid)
 		}
 		if err != nil {
 			return err
 		}
+		if err := ghRemove(ctx, tx, db, wid, uid, owner == uid); err != nil {
+			return err
+		}
 		return tx.Commit()
 	})
+}
+
+func ghRemove(ctx context.Context, tx *sql.Tx, db *sql.DB, wid, uid string, owner bool) error {
+	if owner {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM gh_links WHERE workspace=?", wid); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM gh_flows WHERE workspace=?", wid); err != nil {
+			return err
+		}
+		_, err := db.ExecContext(ctx, "DELETE FROM gh_repos")
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM gh_grants WHERE workspace=? AND member=?", wid, uid); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "DELETE FROM gh_flows WHERE workspace=? AND member=?", wid, uid)
+	return err
 }

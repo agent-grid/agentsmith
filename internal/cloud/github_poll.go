@@ -24,22 +24,57 @@ type ghBudget struct {
 	pause     int64
 }
 
+func (s *Server) ghPollPaused() bool {
+	return s.pressure.storageFull.Load() || !s.accountTX(s.Now(), 0)
+}
+
+// Pressure can change while waiting for SQLite or while staging a large
+// run. Roll back the whole write, including any previous jobs it replaced.
+// Revocation and deletion-only cleanup stay outside this guard.
+func (s *Server) ghPollWrite(ctx context.Context, db *sql.DB, write func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if s.ghPollPaused() {
+		return errCloudFull
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	if s.ghPollPaused() {
+		return errCloudFull
+	}
+	return tx.Commit()
+}
+
 func (b *ghBudget) spend(ctx context.Context, s *Server) error {
+	// The background grant check also goes through here on every page.
+	// Its user requests do not spend the installation's quota.
+	if s.ghPollPaused() {
+		return errCloudFull
+	}
+	if b.workspace == "" {
+		return nil
+	}
 	now := s.Now().Unix()
 	if b.pause > now {
 		return ghError{"rate_limited", b.pause}
 	}
 	minute := now / 60
-	result, err := s.DB.ExecContext(ctx, `INSERT INTO gh_budget(workspace,minute,spent)
+	return s.ghPollWrite(ctx, s.DB, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO gh_budget(workspace,minute,spent)
  SELECT ?,?,1 WHERE (SELECT COALESCE(sum(spent),0) FROM gh_budget WHERE workspace=? AND minute>=?) < 1200
  ON CONFLICT(workspace,minute) DO UPDATE SET spent=spent+1`, b.workspace, minute, b.workspace, minute-60)
-	if err != nil {
-		return err
-	}
-	if !ghChanged(result, nil) {
-		return ghError{"rate_limited", now + 60}
-	}
-	return nil
+		if err != nil {
+			return err
+		}
+		if !ghChanged(result, nil) {
+			return ghError{"rate_limited", now + 60}
+		}
+		return nil
+	})
 }
 
 // Called once per minute. A slow installation cannot hold a SQLite connection
@@ -116,6 +151,9 @@ dispatch:
 }
 
 func (s *Server) pollInstallation(ctx context.Context, wid, owner string) error {
+	if s.ghPollPaused() {
+		return errCloudFull
+	}
 	a, e := s.ghLink(ctx, wid, owner)
 	if errors.Is(e, sql.ErrNoRows) {
 		return nil
@@ -128,19 +166,27 @@ func (s *Server) pollInstallation(ctx context.Context, wid, owner string) error 
 	if a.needsReauth {
 		return nil
 	}
-	var err error
-	if e = s.ghPollWorkspace(ctx, a); e != nil {
-		// Persist retry hints and exponential fallback across restarts.
-		_, err = s.DB.ExecContext(ctx, `UPDATE gh_links SET retry=max(?,?+min(900,60 << min(failures,4))),failures=failures+1
-    WHERE workspace=? AND revision=?`, ghReason(e).retry, s.Now().Unix(), a.workspace, a.revision)
-	} else {
-		_, err = s.DB.ExecContext(ctx, "UPDATE gh_links SET retry=0,failures=0 WHERE workspace=? AND revision=?", a.workspace, a.revision)
+	e = s.ghPollWorkspace(ctx, a)
+	if errors.Is(e, errCloudFull) {
+		return e
 	}
+	// Persist upstream retry hints and exponential fallback across restarts.
+	// A local capacity pause needs no additional per-installation backoff.
+	err := s.ghPollWrite(ctx, s.DB, func(tx *sql.Tx) error {
+		if e != nil {
+			_, err := tx.ExecContext(ctx, `UPDATE gh_links SET retry=max(?,?+min(900,60 << min(failures,4))),failures=failures+1
+    WHERE workspace=? AND revision=?`, ghReason(e).retry, s.Now().Unix(), a.workspace, a.revision)
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE gh_links SET retry=0,failures=0 WHERE workspace=? AND revision=?", a.workspace, a.revision)
+		return err
+	})
 	return errors.Join(err, e)
 }
 
 func (s *Server) ghPollWorkspace(ctx context.Context, a ghAccess) error {
-	if err := s.ghCheck(ctx, &a); err != nil {
+	proof := context.WithValue(ctx, ghBudgetKey{}, &ghBudget{})
+	if err := s.ghCheck(proof, &a); err != nil {
 		return err
 	}
 	var repos []ghRepo
@@ -183,8 +229,14 @@ func (s *Server) ghPollWorkspace(ctx context.Context, a ghAccess) error {
 	budget := &ghBudget{workspace: a.workspace}
 	ctx = context.WithValue(ctx, ghBudgetKey{}, budget)
 	for _, repo := range repos {
+		if s.ghPollPaused() {
+			return errCloudFull
+		}
 		poll := ghPoll{s: s, a: a, repo: repo, base: "/repos/" + repo.Name + "/actions/runs"}
 		err = poll.sync(ctx)
+		if errors.Is(err, errCloudFull) {
+			return err
+		}
 		if err != nil {
 			problem = err
 		}
@@ -192,13 +244,15 @@ func (s *Server) ghPollWorkspace(ctx context.Context, a ghAccess) error {
 			if !s.ghCurrent(ctx, a) {
 				return ghDenied
 			}
-			now := s.Now().Unix()
-			if err != nil {
-				_, e := db.ExecContext(ctx, "UPDATE gh_repos SET attempted=?,problem=? WHERE id=?", now, ghReason(err).code, repo.ID)
+			return s.ghPollWrite(ctx, db, func(tx *sql.Tx) error {
+				now := s.Now().Unix()
+				if err != nil {
+					_, e := tx.ExecContext(ctx, "UPDATE gh_repos SET attempted=?,problem=? WHERE id=?", now, ghReason(err).code, repo.ID)
+					return e
+				}
+				_, e := tx.ExecContext(ctx, "UPDATE gh_repos SET attempted=?,synced=?,problem='' WHERE id=?", now, now, repo.ID)
 				return e
-			}
-			_, e := db.ExecContext(ctx, "UPDATE gh_repos SET attempted=?,synced=?,problem='' WHERE id=?", now, now, repo.ID)
-			return e
+			})
 		}); e != nil {
 			return e
 		}
@@ -405,27 +459,29 @@ func (p *ghPoll) store(ctx context.Context, run ghRun, jobs []ghWork, open bool)
 		if !p.s.ghCurrent(ctx, p.a) {
 			return ghDenied
 		}
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if _, err = tx.ExecContext(ctx, "DELETE FROM gh_runs WHERE repo=? AND id=?", p.repo.ID, run.ID); err != nil {
-			return err
-		}
+		const remove = "DELETE FROM gh_runs WHERE repo=? AND id=?"
 		if jobs == nil {
-			return tx.Commit()
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO gh_runs(repo,id,updated,attempt,open) VALUES(?,?,?,?,?)",
-			p.repo.ID, run.ID, run.Updated.Unix(), run.Attempt, open); err != nil {
+			_, err := db.ExecContext(ctx, remove, p.repo.ID, run.ID)
 			return err
 		}
-		for _, j := range jobs {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO gh_jobs(repo,run,id,status,conclusion,queued,started,completed,runner)
-    VALUES(?,?,?,?,?,?,?,?,?)`, p.repo.ID, run.ID, j.ID, j.Status, j.Conclusion, ghSeconds(j.Created), ghSeconds(j.Started), ghSeconds(j.Completed), j.Runner); err != nil {
+		return p.s.ghPollWrite(ctx, db, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, remove, p.repo.ID, run.ID); err != nil {
 				return err
 			}
-		}
-		return tx.Commit()
+			if _, err := tx.ExecContext(ctx, "INSERT INTO gh_runs(repo,id,updated,attempt,open) VALUES(?,?,?,?,?)",
+				p.repo.ID, run.ID, run.Updated.Unix(), run.Attempt, open); err != nil {
+				return err
+			}
+			for _, j := range jobs {
+				if p.s.ghPollPaused() {
+					return errCloudFull
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO gh_jobs(repo,run,id,status,conclusion,queued,started,completed,runner)
+    VALUES(?,?,?,?,?,?,?,?,?)`, p.repo.ID, run.ID, j.ID, j.Status, j.Conclusion, ghSeconds(j.Created), ghSeconds(j.Started), ghSeconds(j.Completed), j.Runner); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
 	})
 }

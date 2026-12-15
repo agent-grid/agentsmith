@@ -3,15 +3,11 @@
 package reporter
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"syscall"
-	"time"
 
 	account "github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/cloudpath"
@@ -66,25 +62,11 @@ func owned(info os.FileInfo) bool {
 	return ok && uid == uint32(os.Geteuid())
 }
 
-// Unlike Linux's POSIX ACL mask, a macOS ACL can grant additional
-// access even at 0600. Reject extended entries on the private objects.
-func privateACL(path string) bool {
-	if runtime.GOOS != "darwin" {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/ls", "-ldeq", "--", path)
-	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
-	out, err := cmd.Output()
-	return err == nil && bytes.Count(out, []byte("\n")) == 1
-}
-
 func checked(fd int, path string, mode os.FileMode) (*os.File, error) {
 	f := os.NewFile(uintptr(fd), path)
 	st, err := f.Stat()
 	if err != nil || st.Mode() != mode || !owned(st) ||
-		(mode.IsRegular() && st.Sys().(*syscall.Stat_t).Nlink != 1) || !privateACL(path) {
+		(mode.IsRegular() && st.Sys().(*syscall.Stat_t).Nlink != 1) || !cloudpath.PrivateACL(path) {
 		f.Close()
 		return nil, errState
 	}

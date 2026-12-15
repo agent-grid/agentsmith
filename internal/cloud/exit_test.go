@@ -80,6 +80,32 @@ func TestHistoryOffline(t *testing.T) {
 	}
 }
 
+func TestHistoryProviderUnavailable(t *testing.T) {
+	// During an outage the exporter can still return the fleet, but cannot
+	// establish GitHub access. A false connected flag alone is ambiguous.
+	fleet, _, _ := strings.Cut(historyFixture, `"github":`)
+	input := fleet + `"github":{"connected":false,"stale":true,"last_sync":0,"error":"github_unavailable","repos":[],"jobs":[]}}`
+	src, out := historyFiles(t, input)
+	if err := history([]string{"--file", src, "--out", out}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	for _, want := range []string{"build-1", "GitHub unavailable at export", "github_unavailable"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, bad := range []string{"Disconnected at export", "No jobs", "0 jobs", "0 repositories"} {
+		if strings.Contains(page, bad) {
+			t.Errorf("unverified GitHub result reported as %q", bad)
+		}
+	}
+}
+
 func TestHistoryEmpty(t *testing.T) {
 	src, out := historyFiles(t, historyEmpty)
 	if err := history([]string{"--file", src, "--out", out}); err != nil {

@@ -48,6 +48,9 @@ func checkAccountPrecondition(t *testing.T, f *authFixture, first, second *http.
 		if method != "GET" {
 			body = "{}"
 		}
+		if method == "DELETE" && path == "/api/account" && status == 200 {
+			body = f.deletion(session)
+		}
 		if method == "POST" && path == "/api/workspaces" {
 			body = `{"name":"Second"}`
 		}

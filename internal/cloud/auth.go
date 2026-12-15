@@ -212,6 +212,8 @@ func (s *Server) authTransaction(w http.ResponseWriter, r *http.Request, require
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		fail(w, 404, "not_found")
+	case errors.Is(err, errDeletionScope):
+		fail(w, 409, "deletion_scope_changed")
 	case errors.Is(err, errLastProvider):
 		fail(w, 409, "last_provider")
 	case err != nil:

@@ -1,18 +1,17 @@
 package cloud
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 
 	_ "modernc.org/sqlite"
 )
-
-var archiveWorkspaceID = regexp.MustCompile("^[a-f0-9]{32}$")
 
 var sqliteFiles = [...]string{"", "-wal", "-shm", "-journal"}
 
@@ -32,6 +31,10 @@ func checkDBFiles(path string) error {
 }
 
 func opsDB(path string, fn func(*sql.DB) error) error {
+	return inspectDB(path, "mode=rw", fn)
+}
+
+func inspectDB(path, mode string, fn func(*sql.DB) error) error {
 	if err := checkDBFiles(path); err != nil {
 		return err
 	}
@@ -39,7 +42,7 @@ func opsDB(path string, fn func(*sql.DB) error) error {
 	if runtime.GOOS == "windows" {
 		name = "/" + name
 	}
-	u := url.URL{Scheme: "file", Path: name, RawQuery: "mode=rw&_pragma=foreign_keys(1)&_pragma=secure_delete(1)&_pragma=trusted_schema(0)&_pragma=temp_store(2)"}
+	u := url.URL{Scheme: "file", Path: name, RawQuery: mode + "&_pragma=foreign_keys(1)&_pragma=secure_delete(1)&_pragma=trusted_schema(0)&_pragma=temp_store(2)"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return err
@@ -51,6 +54,56 @@ func opsDB(path string, fn func(*sql.DB) error) error {
 		return errSnapshot
 	}
 	return fn(db)
+}
+
+// The directory lock fences writers. Even a read-only WAL connection may
+// create shared memory. Use immutable reads only for a clean main file.
+// Recover journals on a private copy, rebuilding the transient WAL index.
+func inspectSource(path string, fn func(*sql.DB) error) (result error) {
+	if checkDBFiles(path) != nil {
+		return errSnapshot
+	}
+	files := []string{""}
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if _, err := os.Lstat(path + suffix); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return errSnapshot
+		}
+		files = append(files, suffix)
+	}
+	if len(files) == 1 {
+		return inspectDB(path, "mode=ro&immutable=1", fn)
+	}
+	tmp, err := os.MkdirTemp("", verifyPrefix)
+	if err != nil {
+		return errSnapshot
+	}
+	defer func() { result = errors.Join(result, os.RemoveAll(tmp)) }()
+	if !opsPrivateDir(tmp) {
+		return errSnapshot
+	}
+	copyPath := filepath.Join(tmp, "source.db")
+	for _, suffix := range files {
+		if err := copyDatabaseFile(path+suffix, copyPath+suffix); err != nil {
+			return err
+		}
+	}
+	return opsDB(copyPath, fn)
+}
+
+func copyDatabaseFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Close())
 }
 
 func checkSnapshot(db *sql.DB) error {
@@ -68,9 +121,31 @@ func checkSnapshot(db *sql.DB) error {
 // user_version is shared across the control and fleet databases. Check the
 // role too, so a misplaced file cannot pass verification and be published.
 func checkControlSnapshot(db *sql.DB) error {
-	if _, err := db.Exec(`SELECT u.id,i.provider,i.subject,i.user_id,m.workspace_id,m.user_id,m.role,
- w.id,w.deleted_at,c.device_id,c.workspace_id,c.token_hash FROM users u,identities i,
- members m,workspaces w,device_credentials c LIMIT 0`); err != nil {
+	// Require the version-one columns, while allowing additive changes and
+	// older installations without the optional workspace creation index.
+	if _, err := db.Exec(`SELECT id,created_at FROM users LIMIT 0;
+ SELECT provider,subject,user_id FROM identities LIMIT 0;
+ SELECT id,user_id,token_hash,created_at,expires_at,authenticated_at FROM sessions LIMIT 0;
+ SELECT state_hash,browser_hash,provider,intent,consumed,expires_at,session_id FROM auth_challenges LIMIT 0;
+ SELECT code_hash,user_id FROM recovery_codes LIMIT 0;
+ SELECT id,name,created_at,deleted_at FROM workspaces LIMIT 0;
+ SELECT workspace_id,user_id,role FROM members LIMIT 0;
+ SELECT id,workspace_id,code_hash,expires_at FROM invites LIMIT 0;
+ SELECT id,at,action,workspace_id,actor_id,member_id,invite_id,expires_at FROM team_audit LIMIT 0;
+ SELECT code_hash,proof_hash,match_code,alias,mode,os,arch,expires_at,state,workspace_id,approved_by,ticket_hash FROM device_pairs LIMIT 0;
+ SELECT device_id,workspace_id,token_hash FROM device_credentials LIMIT 0;
+ SELECT workspace,owner,installation,account,kind,revision,retry,failures FROM gh_links LIMIT 0;
+ SELECT workspace,member,subject,generation,credentials,refreshing,retry FROM gh_grants LIMIT 0;
+ SELECT workspace,minute,spent FROM gh_budget LIMIT 0;
+ SELECT state,browser,session,workspace,member,role,installation,revision,step,expires FROM gh_flows LIMIT 0;
+ SELECT delivery,body,received FROM gh_deliveries LIMIT 0`); err != nil {
+		return errSnapshot
+	}
+	var incomplete bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM workspaces w
+ WHERE w.deleted_at IS NULL AND NOT EXISTS (
+ SELECT 1 FROM members m JOIN users u ON u.id=m.user_id
+ WHERE m.workspace_id=w.id AND m.role='owner'))`).Scan(&incomplete); err != nil || incomplete {
 		return errSnapshot
 	}
 	return checkSnapshot(db)
@@ -93,7 +168,7 @@ func snapshotIDs(db *sql.DB) ([]string, error) {
 	var ids []string
 	for rows.Next() {
 		var id string
-		if rows.Scan(&id) != nil || !archiveWorkspaceID.MatchString(id) {
+		if rows.Scan(&id) != nil || !workspacePattern.MatchString(id) {
 			return nil, errSnapshot
 		}
 		ids = append(ids, id)
@@ -115,21 +190,25 @@ func copySnapshot(src, dst string) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return opsDB(src, func(db *sql.DB) error {
+	return inspectSource(src, func(db *sql.DB) error {
 		_, err := db.Exec("VACUUM INTO ?", dst)
 		return err
 	})
 }
 
-func (a *archiveStream) snapshot(dir string) error {
-	if !opsPrivateDir(filepath.Join(dir, "fleets")) {
-		return errSnapshot
-	}
-	tmp, err := os.MkdirTemp(dir, ".cloud-snapshot-")
+func (a *archiveStream) snapshot(dir string) (result error) {
+	all, err := inspectStorage(context.Background(), dir, false)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	tmp, err := os.MkdirTemp(dir, snapshotPrefix)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, os.RemoveAll(tmp)) }()
+	if !opsPrivateDir(tmp) {
+		return errSnapshot
+	}
 	path := filepath.Join(tmp, "snapshot.db")
 	if err = copySnapshot(filepath.Join(dir, "control.db"), path); err != nil {
 		return err
@@ -150,12 +229,7 @@ func (a *archiveStream) snapshot(dir string) error {
 	}
 	for _, id := range ids {
 		src := fleetDBPath(dir, id)
-		if _, err := os.Lstat(src); errors.Is(err, os.ErrNotExist) {
-			for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-				if _, err := os.Lstat(src + suffix); !errors.Is(err, os.ErrNotExist) {
-					return errSnapshot
-				}
-			}
+		if !all[id].main {
 			if err = a.pack(id, ""); err != nil {
 				return err
 			}

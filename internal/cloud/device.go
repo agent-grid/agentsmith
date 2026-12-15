@@ -199,6 +199,7 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
 	var revoked bool
 	err := s.fleet(ctx, wid, func(db *sql.DB) error {
+		var staged bool
 		revoked = s.authTransaction(w, r, true, func(tx *sql.Tx, a authSession) error {
 			if err := deviceOwner(ctx, tx, a.userID, wid); err != nil {
 				return err
@@ -210,11 +211,19 @@ func (s *Server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 			if n, _ := res.RowsAffected(); n != 1 {
 				return sql.ErrNoRows
 			}
-			// Delete the device and its history before committing the control
-			// change. Even if commit fails, an orphaned hash cannot report.
-			_, err = db.ExecContext(ctx, "DELETE FROM devices WHERE id=?", id)
+			// Hide history before committing revocation, but never destroy
+			// it until the credential is durably gone.
+			err = stageDevice(ctx, db, id, nil)
+			staged = err == nil
 			return err
 		})
+		if staged {
+			err := s.finishDeviceChange(ctx, db, wid, id)
+			if revoked {
+				return err
+			}
+			// authTransaction already wrote the commit error.
+		}
 		return nil
 	})
 	if err != nil {
@@ -236,31 +245,7 @@ func (s *Server) purgeDevices(ctx context.Context) error {
   (SELECT id FROM workspaces WHERE deleted_at IS NOT NULL)`); err != nil {
 		return err
 	}
-	// Close the cursor before entering fleet: control uses one connection.
-	rows, err := s.DB.QueryContext(ctx, `SELECT workspace_id FROM device_credentials
- UNION SELECT workspace FROM gh_links`)
-	if err != nil {
-		return err
-	}
-	ids, err := deviceIDs(rows)
-	if err != nil {
-		return err
-	}
-	var first error
-	for _, wid := range ids {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		err := s.fleet(ctx, wid, func(db *sql.DB) error {
-			// Retention must also run when repository polling is suspended.
-			_, purgeErr := db.ExecContext(ctx, "DELETE FROM gh_runs WHERE open=0 AND updated<?", now-30*86400)
-			return errors.Join(purgeErr, s.purgeDeviceFleet(ctx, db, wid, now-deviceRetention))
-		})
-		if err != nil && !errors.Is(err, errWorkspace) && first == nil {
-			first = err
-		}
-	}
-	return first
+	return s.walkDeviceFleets(ctx, now)
 }
 
 func deviceIDs(rows *sql.Rows) ([]string, error) {
@@ -276,40 +261,13 @@ func deviceIDs(rows *sql.Rows) ([]string, error) {
 	return ids, rows.Err()
 }
 
-func (s *Server) purgeDeviceFleet(ctx context.Context, db *sql.DB, wid string, cutoff int64) error {
+func purgeDeviceFleet(ctx context.Context, db *sql.DB, cutoff int64) error {
 	if _, err := db.ExecContext(ctx, "DELETE FROM device_samples WHERE at<=?", cutoff); err != nil {
 		return err
 	}
 	if _, err := db.ExecContext(ctx, `UPDATE devices SET cpu_pct=NULL,mem_pct=NULL,disk_pct=NULL,
  discovery='unknown',runners='[]' WHERE last_seen<=?`, cutoff); err != nil {
 		return err
-	}
-	rows, err := db.QueryContext(ctx, "SELECT id FROM devices")
-	if err != nil {
-		return err
-	}
-	ids, err := deviceIDs(rows)
-	if err != nil {
-		return err
-	}
-	present := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		present[id] = true
-	}
-	rows, err = s.DB.QueryContext(ctx, "SELECT device_id FROM device_credentials WHERE workspace_id=?", wid)
-	if err != nil {
-		return err
-	}
-	creds, err := deviceIDs(rows)
-	if err != nil {
-		return err
-	}
-	for _, id := range creds {
-		if !present[id] {
-			if _, err := s.DB.ExecContext(ctx, "DELETE FROM device_credentials WHERE workspace_id=? AND device_id=?", wid, id); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }

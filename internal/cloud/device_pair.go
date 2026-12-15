@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/redact"
@@ -127,11 +126,12 @@ func (s *Server) deviceStart(w http.ResponseWriter, r *http.Request) {
 }
 
 type devicePreview struct {
-	Alias string `json:"alias"`
-	Mode  string `json:"mode"`
-	OS    string `json:"os"`
-	Arch  string `json:"arch"`
-	Match string `json:"match"`
+	Alias    string `json:"alias"`
+	Mode     string `json:"mode"`
+	OS       string `json:"os"`
+	Arch     string `json:"arch"`
+	Match    string `json:"match,omitempty"`
+	Approved bool   `json:"approved,omitempty"`
 }
 
 func pairCodeHash(raw string) string {
@@ -149,17 +149,28 @@ func (s *Server) deviceLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	var out devicePreview
 	ok := s.authTransaction(w, r, false, func(tx *sql.Tx, a authSession) error {
-		if err := deviceOwner(r.Context(), tx, a.userID, r.PathValue("wid")); err != nil {
+		ctx, wid := r.Context(), r.PathValue("wid")
+		if err := deviceOwner(ctx, tx, a.userID, wid); err != nil {
 			return err
 		}
+		code, now := pairCodeHash(req.Code), s.Now().Unix()
 		// The local start has no tenant. Bind the code at the first preview
 		// so a different workspace cannot read, approve or cancel it later.
-		wid := r.PathValue("wid")
-		return tx.QueryRowContext(r.Context(), `UPDATE device_pairs SET workspace_id=?
+		err := tx.QueryRowContext(ctx, `UPDATE device_pairs SET workspace_id=?
 			WHERE code_hash=? AND state='pending' AND expires_at>?
 			AND (workspace_id IS NULL OR workspace_id=?)
-			RETURNING alias,mode,os,arch,match_code`, wid, pairCodeHash(req.Code), s.Now().Unix(), wid).
+			RETURNING alias,mode,os,arch,match_code`, wid, code, now, wid).
 			Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch, &out.Match)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// Reauthentication rotates sessions. Only the original owner can
+		// rediscover an approval to withdraw it. Never return match_code
+		// (now a session handle) or rebind the reporter's authority.
+		out.Approved = true
+		return tx.QueryRowContext(ctx, `SELECT alias,mode,os,arch FROM device_pairs
+ WHERE code_hash=? AND state='approved' AND expires_at>? AND workspace_id=? AND approved_by=?`,
+			code, now, wid, a.userID).Scan(&out.Alias, &out.Mode, &out.OS, &out.Arch)
 	})
 	if ok {
 		send(w, 200, out)
@@ -195,8 +206,8 @@ func (s *Server) deviceDecision(approve bool) http.HandlerFunc {
 			// An approval can be withdrawn until confirmation, only by its tenant.
 			res, err := tx.ExecContext(ctx, `UPDATE device_pairs SET state='denied',ticket_hash=NULL,
      alias='',mode='',os='',arch='',match_code=''
-     WHERE state IN ('pending','approved') AND workspace_id=?
-     AND code_hash=? AND expires_at>?`, wid, pairCodeHash(req.Code), s.Now().Unix())
+     WHERE (state='pending' OR (state='approved' AND approved_by=?)) AND workspace_id=?
+     AND code_hash=? AND expires_at>?`, a.userID, wid, pairCodeHash(req.Code), s.Now().Unix())
 			if err != nil {
 				return err
 			}
@@ -410,15 +421,15 @@ func (s *Server) deviceConfirm(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, out)
 }
 
-// The fleet lock is per workspace. Only the immediate control transaction
-// serializes admission across different workspaces owned by this account.
-func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, owner, proof, ticket string, limit int, out api.ReportConfirmResponse) error {
+// Consume the ticket before any fleet write. A crash at any later point
+// cannot replay the proof. Only the session binding is still needed for
+// final authorization. The device identity belongs to the fleet.
+func (s *Server) consumeDeviceTicket(ctx context.Context, wid, owner, proof, ticket string, info *devicePreview) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var info devicePreview
 	now := s.Now().Unix()
 	err = tx.QueryRowContext(ctx, `UPDATE device_pairs AS p SET state='consumed',ticket_hash=NULL
  WHERE state='approved' AND workspace_id=? AND approved_by=? AND proof_hash=? AND ticket_hash=? AND expires_at>?
@@ -430,10 +441,53 @@ func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, owner, pro
 	if err != nil {
 		return err
 	}
-	// Retain only the receipt needed to reject replay until expiry. The
-	// device identity belongs to the fleet and must disappear on revocation.
-	if _, err = tx.ExecContext(ctx, `UPDATE device_pairs SET alias='',mode='',os='',arch='',match_code=''
+	if _, err = tx.ExecContext(ctx, `UPDATE device_pairs SET alias='',mode='',os='',arch=''
 		WHERE proof_hash=?`, proof); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, owner, proof, ticket string, limit int, out api.ReportConfirmResponse) error {
+	var info devicePreview
+	if err := s.consumeDeviceTicket(ctx, wid, owner, proof, ticket, &info); err != nil {
+		return err
+	}
+	if err := stageDevice(ctx, db, out.DeviceID, &info); err != nil {
+		// Preserve the disabled failure receipt only for a known missing
+		// row. An uncertain fleet commit must never look like a restore.
+		var present bool
+		if check := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?)", out.DeviceID).Scan(&present); check != nil || present {
+			return errors.Join(err, check)
+		}
+		_, receiptErr := s.DB.ExecContext(ctx, `INSERT INTO device_credentials(device_id,workspace_id,token_hash)
+ VALUES(?,?,?)`, out.DeviceID, wid, "disabled:"+out.DeviceID)
+		return errors.Join(err, receiptErr)
+	}
+	if err := s.grantDevice(ctx, wid, owner, proof, limit, out); err != nil {
+		// A commit error alone cannot establish which side survived.
+		return errors.Join(err, s.finishDeviceChange(ctx, db, wid, out.DeviceID))
+	}
+	return s.publishDevice(ctx, db, wid, out.DeviceID, digest(out.Token))
+}
+
+// The fleet lock is per workspace. Only this immediate control transaction
+// serializes admission across different workspaces owned by this account.
+func (s *Server) grantDevice(ctx context.Context, wid, owner, proof string, limit int, out api.ReportConfirmResponse) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := s.Now().Unix()
+	var one int
+	err = tx.QueryRowContext(ctx, `UPDATE device_pairs AS p SET match_code=''
+ WHERE state='consumed' AND workspace_id=? AND approved_by=? AND proof_hash=? AND expires_at>?
+ AND `+liveApproval+` RETURNING 1`, wid, owner, proof, now, s.approvalPrefix(), now).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errDeviceExpired
+	}
+	if err != nil {
 		return err
 	}
 	used, err := planUsage(ctx, tx, owner)
@@ -441,33 +495,11 @@ func (s *Server) activateDevice(ctx context.Context, db *sql.DB, wid, owner, pro
 		return err
 	}
 	if used >= limit {
-		// A losing confirmation is terminal. Freeing a slot later cannot
-		// turn this same ticket into a working credential.
-		if err := tx.Commit(); err != nil {
-			return err
-		}
 		return errDeviceLimit
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO device_credentials(device_id,workspace_id,token_hash)
  VALUES(?,?,?)`, out.DeviceID, wid, digest(out.Token)); err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO devices(id,alias,mode,os,arch) VALUES(?,?,?,?,?)`,
-		out.DeviceID, info.Alias, info.Mode, info.OS, info.Arch)
-	if err != nil {
-		// Keep only a disabled receipt for the existing orphan sweep. No
-		// live credential or quota charge can survive a failed fleet insert.
-		if _, updateErr := tx.ExecContext(ctx, `UPDATE device_credentials
- SET token_hash='disabled:' || device_id WHERE device_id=?`, out.DeviceID); updateErr != nil {
-			return updateErr
-		}
-		return errors.Join(err, tx.Commit())
-	}
-	if err := tx.Commit(); err != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		_, removeErr := db.ExecContext(cleanup, "DELETE FROM devices WHERE id=?", out.DeviceID)
-		return errors.Join(err, removeErr)
-	}
-	return nil
+	return tx.Commit()
 }

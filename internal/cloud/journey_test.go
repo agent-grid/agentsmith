@@ -85,7 +85,7 @@ func checkSelfServiceJourney(t *testing.T, f *authFixture, owner, other *http.Co
 	f.request(403, "GET", d.ws("/export"), "", other)
 	f.request(200, "DELETE", d.ws("/members/"+f.account(other).ID), "{}", owner)
 	f.request(404, "GET", path, "", other)
-	f.request(200, "DELETE", "/api/account", "{}", owner)
+	f.request(200, "DELETE", "/api/account", f.deletion(owner), owner)
 	f.request(401, "GET", "/api/account", "", owner)
 	beat.SentAt++
 	d.post(deviceBeatPath, paired.Token, beat, 401, nil)

@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -37,7 +38,15 @@ func fail(w http.ResponseWriter, status int, code string) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, dst any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	// encoding/json silently accepts repeated keys, which makes an
+	// overwrite or deletion request ambiguous. Require one browser object.
+	sensitive := r.Method == http.MethodDelete && (r.URL.Path == "/api/account" || strings.HasSuffix(r.URL.Path, "/github")) || strings.HasSuffix(r.URL.Path, "/github/repos")
+	if err != nil || strings.HasPrefix(r.URL.Path, "/api/") && !uniqueMembers(data, sensitive) {
+		fail(w, 400, "invalid_request")
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	if d.Decode(dst) != nil || d.Decode(new(any)) != io.EOF {
 		fail(w, 400, "invalid_request")

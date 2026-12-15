@@ -10,7 +10,8 @@ import (
 const interval = 15 * time.Second
 
 // Send only fresh samples. No backlog survives a network outage or sleep.
-// Never retry the same timestamp, even after a local clock adjustment.
+// Keep the highest timestamp Cloud may have accepted, even across clock
+// corrections. Only a definitive stale_report leaves that bound unchanged.
 func (c *cli) run(ctx context.Context, cfg config) error {
 	var last int64
 	base := 2 * interval
@@ -24,8 +25,10 @@ func (c *cli) run(ctx context.Context, cfg config) error {
 		if h.SentAt <= last {
 			err = failure{reason: errors.New("device clock moved backwards; check time synchronization")}
 		} else {
-			last = h.SentAt
 			err = c.post(ctx, cfg.Origin, "heartbeat", cfg.Token, h, &struct{}{})
+			if !errors.Is(err, errStaleReport) {
+				last = h.SentAt
+			}
 		}
 		if ctx.Err() != nil {
 			return nil

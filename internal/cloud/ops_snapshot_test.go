@@ -39,12 +39,12 @@ func TestOpsSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "source.db")
 	db := opsFixture(t, src)
-	opsExec(t, db, `CREATE TABLE workspaces(id TEXT PRIMARY KEY,deleted_at INTEGER);
-	CREATE TABLE users(id); CREATE TABLE identities(user_id,provider,subject);
-	CREATE TABLE members(workspace_id,user_id,role);
-	CREATE TABLE device_credentials(device_id,workspace_id,token_hash);`)
+	opsExec(t, db, controlSchema)
 	id := strings.Repeat("a", 32)
-	opsExec(t, db, "INSERT INTO workspaces VALUES(?,NULL),(?,1),(?,NULL)", id, strings.Repeat("b", 32), strings.Repeat("c", 32))
+	opsExec(t, db, "INSERT INTO workspaces VALUES(?,'one',1,NULL),(?,'',1,1),(?,'two',1,NULL)", id, strings.Repeat("b", 32), strings.Repeat("c", 32))
+	opsExec(t, db, `INSERT INTO users VALUES('owner',1);
+ INSERT INTO identities VALUES('github','one','owner');
+ INSERT INTO members SELECT id,'owner','owner' FROM workspaces WHERE deleted_at IS NULL`)
 	if st, err := os.Stat(src + "-wal"); err != nil || st.Size() == 0 {
 		t.Fatal("missing WAL fixture")
 	}
@@ -91,7 +91,7 @@ func TestOpsSnapshot(t *testing.T) {
 		if err != nil || len(ids) != 2 || ids[0] != id {
 			t.Fatal("lost WAL data or included a tombstone")
 		}
-		opsExec(t, db, "INSERT INTO workspaces VALUES('../outside',NULL)")
+		opsExec(t, db, "INSERT INTO workspaces VALUES('../outside','invalid',1,NULL)")
 		if _, err = snapshotIDs(db); !errors.Is(err, errSnapshot) {
 			t.Fatal("invalid workspace ID accepted")
 		}

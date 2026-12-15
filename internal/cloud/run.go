@@ -129,6 +129,9 @@ func serve(ctx context.Context, c Config) error {
 	if err := s.sweep(ctx); err != nil {
 		return errors.New("cloud storage cleanup failed")
 	}
+	if err := s.reconcileDevices(ctx); err != nil {
+		return errors.New("cloud device recovery failed")
+	}
 	s.measureStorage(ctx)
 	srv := &http.Server{Addr: c.Listen, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	lifecycle, cancel := context.WithCancel(ctx)
