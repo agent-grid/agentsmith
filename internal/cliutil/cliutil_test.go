@@ -216,6 +216,24 @@ func TestHelpUnderJSONGoesToStderr(t *testing.T) {
 	}
 }
 
+func TestNamedOptionHelp(t *testing.T) {
+	const usage = "agentsmith demo --file FILE"
+	for _, args := range [][]string{{"--json", "--help"}, {"-h", "--json"}} {
+		var out, errOut strings.Builder
+		err := HelpOrUsage(args, &out, &errOut, usage)
+		if !errors.Is(err, flag.ErrHelp) || out.Len() != 0 || errOut.String() != usage+"\n" {
+			t.Fatal("expected only help on stderr")
+		}
+		errOut.Reset()
+		fs := flag.NewFlagSet("demo", flag.ContinueOnError)
+		file := fs.String("file", "", "")
+		err = ParseOptions(fs, append([]string{"--file", "private-value"}, args...), &out, &errOut, usage)
+		if !errors.Is(err, flag.ErrHelp) || out.Len() != 0 || errOut.String() != usage+"\n" || *file != "" {
+			t.Fatal("help must precede option processing and leave stdout empty under --json")
+		}
+	}
+}
+
 func TestParseDoesNotEchoFlagValues(t *testing.T) {
 	fs := flag.NewFlagSet("agentsmith demo", flag.ContinueOnError)
 	fs.Bool("password-stdin", false, "")
