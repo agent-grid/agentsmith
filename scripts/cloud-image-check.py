@@ -11,10 +11,107 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 
 class Refusal(Exception):
     """Only fixed diagnostics may reach the console."""
+
+
+# The tool image is the same pinned Linux builder as the production Dockerfile.
+# It runs only in disposable namespaces. No provider keys or host settings enter.
+TOOLS = "golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5"
+
+# Generate a throwaway signing fixture inside the anonymous volume. It never
+# appears in an argument, environment, build layer, host file or service log.
+FIXTURE = """
+import json, os, pathlib, subprocess
+p = pathlib.Path('/data/private')
+st = p.stat()
+if (st.st_uid, st.st_gid, st.st_mode & 0o7777) != (65532, 65532, 0o700):
+    raise SystemExit(1)
+os.umask(0o077)
+def write(name, value):
+    with (p / name).open('x') as f:
+        f.write(value)
+    return str(p / name)
+with (p / 'test.pem').open('xb') as f:
+    subprocess.run(['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt',
+                    'rsa_keygen_bits:2048'], stdout=f, stderr=subprocess.DEVNULL,
+                   timeout=10, check=True)
+write('fixture.json', json.dumps(dict(
+    listen=':7878', origin='https://example.com', data_dir=str(p / 'instance'),
+    agentgrid_issuer='https://id.example.com', agentgrid_client_id='example-login',
+    agentgrid_client_secret_file=write('login', 'TEST-LOGIN'),
+    app_id='1', app_slug='example', app_client_id='example-app',
+    app_client_secret_file=write('app', 'TEST-APP'),
+    app_private_key_file=str(p / 'test.pem'),
+    webhook_secret_file=write('webhook', 'TEST-ONLY-' * 4))))
+"""
+
+# No network interface except the service container's isolated loopback.
+PROBE = """
+import http.client, socket, time
+peer = socket.getaddrinfo(None, 7878, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+deadline = time.monotonic() + 12
+for endpoint in ('/healthz', '/readyz'):
+    while True:
+        c = http.client.HTTPConnection(*peer, timeout=1)
+        try:
+            c.request('GET', endpoint)
+            r = c.getresponse()
+            if r.status == 204 and not r.read():
+                break
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            c.close()
+        if time.monotonic() >= deadline:
+            raise SystemExit(1)
+        time.sleep(0.1)
+"""
+
+
+def readiness(run, env, tmp, common, service):
+    run(*common, "--user=65532:65532", TOOLS, "python3", "-I", "-B", "-c", FIXTURE)
+    # Remain attached and reap the client before releasing the volume. Probe
+    # twice across a clean restart with fresh tmpfs and the same data.
+    for _ in range(2):
+        cid = Path(tmp) / secrets.token_hex(12)
+        args = [*common, "--cidfile", str(cid), service, "serve",
+                "--config", "/data/private/fixture.json"]
+        child = subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 10
+            while not cid.exists() or not cid.stat().st_size:
+                if child.poll() is not None or time.monotonic() >= deadline:
+                    raise Refusal("Service failed to start.")
+                time.sleep(0.05)
+            container = cid.read_text(encoding="ascii").strip()
+            if not re.fullmatch("[0-9a-f]{64}", container):
+                raise Refusal("Unexpected container identity.")
+            run("docker", "run", "--rm", "--pull=never", "--platform=linux/amd64",
+                "--network=container:" + container, "--user=65532:65532",
+                "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                "--log-driver=none", TOOLS, "python3", "-I", "-B", "-c", PROBE)
+            if child.poll() is not None:
+                raise Refusal("Service exited during readiness.")
+        finally:
+            try:
+                if child.poll() is None and cid.is_file():
+                    owned = cid.read_text(encoding="ascii").strip()
+                    if re.fullmatch("[0-9a-f]{64}", owned):
+                        run("docker", "stop", "--time=10", owned)
+            finally:
+                try:
+                    status = child.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=3)
+                    raise
+        if status != 0:
+            raise Refusal("Service did not shut down cleanly.")
 
 
 def check(reviewed):
@@ -53,15 +150,17 @@ def check(reviewed):
             return result.stdout
 
         if (run("git", "rev-parse", "--show-prefix").strip() or
-                run("git", "symbolic-ref", "HEAD").strip() != b"refs/heads/cloud-ui" or
+                run("git", "symbolic-ref", "HEAD").strip() not in
+                (b"refs/heads/cloud-ui", b"refs/heads/cloud-local-check") or
                 run("git", "rev-parse", "HEAD").strip() != reviewed.encode() or
                 run("git", "status", "--porcelain=v1", "--untracked-files=all")):
-            raise Refusal("Use the root of a clean cloud-ui checkout at the reviewed commit.")
+            raise Refusal("Use a clean approved integration checkout at the reviewed commit.")
 
         archive = run("git", "-c", "core.autocrlf=false", "archive", "--format=tar", reviewed)
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
             for name in ("Dockerfile.cloud", "Dockerfile.cloud.dockerignore",
-                         "cmd/cloud-bootstrap/main_linux.go", "web/cloud/app.js"):
+                         "cmd/cloud-bootstrap/main_linux.go", "web/cloud/app.js",
+                         "internal/cloud/historyview/report.html"):
                 if not tar.getmember(name).isfile():
                     raise Refusal("Missing integrated image inputs.")
 
@@ -94,14 +193,14 @@ def check(reviewed):
                   "--mount", f"type=volume,src={volume},dst=/data,volume-nocopy"]
         run(*common, "--cap-add=CHOWN", "--cap-add=SETGID", "--cap-add=SETUID", prepare)
 
-        # Exercise the non-root bootstrap and write to the prepared child
-        # without generating signing keys or starting a listener.
+        # Verify the offline reader separately from the server.
         fixture = Path(tmp) / "example.json"
         fixture.write_text('{"version":1,"workspace":"Lab","exported_at":1700000000,'
                            '"fleet":{"devices":[]},"github":{"connected":false,"stale":false,'
                            '"last_sync":0,"error":"","repos":[],"jobs":[]}}', encoding="ascii")
         fixture.chmod(0o644)  # Public synthetic input, readable by the container UID.
         common += ["--tmpfs", "/tmp:rw,noexec,nosuid,nodev,mode=1777"]
+        readiness(run, env, tmp, common, service)
         run(*common, "--mount", f"type=bind,src={fixture},dst=/example.json,readonly",
             service, "history", "--file", "/example.json", "--out", "/data/private/history.html")
         run(*common, service,
@@ -116,4 +215,4 @@ if __name__ == "__main__":
         sys.exit(str(exc))
     except (OSError, subprocess.SubprocessError, tarfile.TarError, KeyError, TypeError, ValueError):
         sys.exit("Local image check failed. Check the reviewed inputs and disposable builder.")
-    print("Local image metadata, volume preparation and isolated service checks passed.")
+    print("Both Cloud images, volume handoff, readiness, restart and offline report passed.")
