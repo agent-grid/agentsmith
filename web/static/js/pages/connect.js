@@ -101,7 +101,7 @@ function operateButton(ctx, store, lead) {
   function update() {
     button.textContent = label(!store.st.mcp_operate);
     lead.textContent = store.st.mcp_operate
-      ? 'Operate is on. You can save grants now. Only read tools are available over MCP today.'
+      ? 'Operate is on. Tokens with the right grants can drain or undrain machines.'
       : 'Operate is off. All MCP tokens are limited to read access.';
   }
   update();
@@ -113,7 +113,7 @@ function operateButton(ctx, store, lead) {
     return confirmPassword({
       ctx, opener: button, confirmLabel: label(enable),
       detail: enable
-        ? 'Allow new operate tokens and restore the grants on existing valid tokens. Only read tools are available today.'
+        ? 'Allow new operate tokens and restore grants on existing valid tokens. Agents with these grants can drain or undrain machines.'
         : 'Block new operate tokens. Existing tokens keep read access on their next request. Enabling operate again restores their grants.',
       why: 'Asked again because this affects all operate tokens.',
       action: password => store.setMCPOperate(enable, password),
@@ -189,7 +189,7 @@ export function openCreate(ctx, { url, demo, opener, onCreated, canOperate = fal
   const grants = h('fieldset', { class: 'ca-access ca-grants' },
     h('legend', { class: 'flabel' }, 'Grant at least one tool'),
     checks.map(box => h('label', { class: 'row' }, box, h('code', null, box.value))),
-    h('p', { class: 'small muted' }, 'Only read tools are available today. As tools become available, these grants may allow fleet changes. Your MCP client settings determine whether you’re asked first.'));
+    h('p', { class: 'small muted' }, 'Drain and undrain can change the fleet now. Join command grants take effect when those tools become available. Your MCP client settings determine whether you’re asked first.'));
   grants.addEventListener('change', () => say(msg, '', ''));
 
   function changeScope() {

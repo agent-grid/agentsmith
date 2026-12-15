@@ -110,7 +110,7 @@ func login(args []string, env Env) error {
 	if err := writeSaved(env.Home, saved{URL: key(o.url), Token: tok}); err != nil {
 		return err
 	}
-	fmt.Fprintln(env.Stdout, "Token saved; this dashboard answers read-only MCP calls.")
+	fmt.Fprintln(env.Stdout, "Token saved. The dashboard accepted this MCP token.")
 	fmt.Fprintf(env.Stdout, "Next: add `agentsmith mcp %s` to your MCP client.\n", o.url)
 	return nil
 }

@@ -1,12 +1,10 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -89,34 +87,22 @@ func TestMCPOperateAccess(t *testing.T) {
 		}
 		return string(out)
 	}
-	if slices.ContainsFunc(e.srv.mcp.srv.Tools, func(tool mcp.Tool) bool { return mcp.IsOperateTool(tool.Name) }) {
-		t.Fatal("a planned tool is registered in production")
+	// Exercise the real catalog. Only the drain pair is implemented.
+	for _, tool := range e.srv.mcp.srv.Tools {
+		if mcp.IsOperateTool(tool.Name) && tool.Name != "drain_machine" && tool.Name != "undrain_machine" {
+			t.Fatalf("unexpected operate tool %q", tool.Name)
+		}
 	}
-
-	// Test-only tools exercise the real HTTP auth, listing and dispatch.
-	var ran atomic.Int32
-	stub := func(name string, access mcp.ToolAccess) mcp.Tool {
-		return mcp.Tool{Name: name, Access: access, InputSchema: mcp.Obj(map[string]mcp.Schema{"machine": mcp.Str("")}), OutputSchema: mcp.Obj(nil),
-			Call: func(ctx context.Context, args json.RawMessage) (any, int, error) {
-				actor, id := mcp.OperateActor(ctx)
-				if actor != "mcp:"+op.ID || id != op.ID {
-					t.Error("operate call did not carry its audit identity")
-				}
-				ran.Add(1)
-				return struct{}{}, 0, nil
-			}}
-	}
+	machine := e.seedFleet()[0].MachineID
 	e.srv.mcp.srv.Tools = append(e.srv.mcp.srv.Tools,
-		stub("drain_machine", mcp.OperateWriteTool),
-		stub("undrain_machine", mcp.OperateWriteTool),
-		stub("get_join_command", mcp.OperateReadTool),
-		stub("create_join_command", mcp.ReadTool), // misclassified
-		stub("unclassified", 0),
+		mcp.Tool{Name: "get_join_command", Access: mcp.OperateReadTool},
+		mcp.Tool{Name: "create_join_command", Access: mcp.ReadTool}, // misclassified
+		mcp.Tool{Name: "unclassified"},
 	)
 	call := func(token, name string) string {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-			"params": map[string]any{"name": name, "arguments": map[string]string{"machine": "ask_TESTTOKEN"}}})
+			"params": map[string]any{"name": name, "arguments": map[string]string{"machine": machine}}})
 		res, out := e.mcpDo(token, string(body))
 		if res.StatusCode != 200 {
 			t.Fatalf("unexpected call status %d", res.StatusCode)
@@ -130,14 +116,14 @@ func TestMCPOperateAccess(t *testing.T) {
 	for _, check := range []struct {
 		token, hidden string
 	}{
-		{read, "drain_machine"}, {op.Token, "undrain_machine"}, {op.Token, "get_join_command"},
+		{read, "drain_machine"}, {read, "undrain_machine"}, {op.Token, "undrain_machine"}, {op.Token, "get_join_command"},
 		{op.Token, "create_join_command"}, {op.Token, "unclassified"},
 	} {
 		if strings.Contains(list(check.token), `"name":"`+check.hidden+`"`) || call(check.token, check.hidden) != unknown {
 			t.Errorf("tool %s was visible or callable without access", check.hidden)
 		}
 	}
-	if ran.Load() != 0 {
+	if d, err := e.st.MachineDrain(t.Context(), machine); err != nil || d.Draining() {
 		t.Fatal("a refused handler ran")
 	}
 	if visible := list(op.Token); !strings.Contains(visible, `"name":"drain_machine"`) || !strings.Contains(call(op.Token, "drain_machine"), `"isError":false`) {
@@ -151,7 +137,7 @@ func TestMCPOperateAccess(t *testing.T) {
 	e.mustStatus(400, "POST", "/api/ui/api-tokens", req)
 	toggle.Enabled = &on
 	e.mustStatus(204, "PUT", operateSettingsPath, toggle)
-	if !strings.Contains(list(op.Token), "drain_machine") || ran.Load() != 1 {
+	if !strings.Contains(list(op.Token), "drain_machine") || !strings.Contains(call(op.Token, "drain_machine"), `"changed":false`) {
 		t.Fatal("re-enabling did not restore the original grants")
 	}
 	e.advance(7 * 24 * time.Hour)
@@ -236,14 +222,25 @@ func TestMCPOperateCLI(t *testing.T) {
 func TestMCPOperateDemoIsolated(t *testing.T) {
 	demo := newTestEnvWith(t, func(c *Config) { c.Demo = true })
 	other := newTestEnv(t)
+	machine := demo.seedFleet()[0].MachineID
 	demo.login()
 	enabled := true
 	demo.mustStatus(204, "PUT", operateSettingsPath, api.MCPOperateUpdate{Enabled: &enabled, Password: testPassword})
-	req := api.APITokenCreate{Name: "demo agent", Scope: store.APIScopeOperate, Tools: []string{"drain_machine"}, Password: testPassword}
-	for range demoMaxAPITokens {
+	req := api.APITokenCreate{Name: "demo agent", Scope: store.APIScopeOperate, Tools: []string{"drain_machine", "undrain_machine"}, Password: testPassword}
+	for i := range demoMaxAPITokens {
 		op := decode[api.APITokenCreated](t, demo.mustStatus(200, "POST", "/api/ui/api-tokens", req))
 		if op.ExpiresAt.Sub(op.CreatedAt) != demoAPITokenTTL {
 			t.Fatal("demo operate token did not expire in one day")
+		}
+		if i == 0 {
+			for _, tool := range req.Tools {
+				if demo.mcpCall(op.Token, tool, map[string]any{"machine": machine})["changed"] != true {
+					t.Fatalf("demo %s did not change its fake machine", tool)
+				}
+			}
+			if rows, err := other.st.AuditLog(t.Context(), machine); err != nil || len(rows) != 0 {
+				t.Fatal("demo drain escaped its database")
+			}
 		}
 		if res, _ := demo.mcpDo(op.Token, listTools); res.StatusCode != 200 {
 			t.Fatal("demo token was refused locally")
