@@ -477,6 +477,8 @@ const state = {
       chat_id: '',
       token_set: false,
       commands_enabled: false,
+      backup_enabled: false,
+      backup_hour: 3,
       notify_ci_start: false,
       notify_ci_end: true,
       ci_granularity: 'run',
@@ -2258,13 +2260,17 @@ export async function handle(method, path, body, mode) {
       const chatID = String(b.telegram.chat_id || '').trim();
       const gran = String(b.telegram.ci_granularity || '').trim() || 'run';
       if (!['run', 'job', 'both'].includes(gran)) throw new ApiError(400, 'bad_request', 'ci_granularity must be run, job, or both');
-      if ((b.telegram.enabled || b.telegram.commands_enabled) && !chatID) throw new ApiError(400, 'bad_request', 'chat_id is required when Telegram notifications or commands are enabled');
+      const curHour = state.cur.telegram && Number.isInteger(state.cur.telegram.backup_hour) ? state.cur.telegram.backup_hour : 3;
+      const backupHour = b.telegram.backup_hour === undefined ? curHour : b.telegram.backup_hour;
+      if (!Number.isInteger(backupHour) || backupHour < 0 || backupHour > 23) throw new ApiError(400, 'bad_request', 'backup_hour must be 0–23');
+      if ((b.telegram.enabled || b.telegram.commands_enabled || b.telegram.backup_enabled) && !chatID) throw new ApiError(400, 'bad_request', 'chat_id is required when Telegram notifications, commands, or daily backups are enabled');
       if (chatID && !/^-?\d{1,20}$/.test(chatID)) throw new ApiError(400, 'bad_request', 'chat_id must be a signed integer (e.g. 123456789 or -1001234567890)');
       tgNext = {
         ...state.cur.telegram,
         ...b.telegram,
         chat_id: chatID,
         ci_granularity: gran,
+        backup_hour: backupHour,
         token_set: !!(state.cur.telegram && state.cur.telegram.token_set),
       };
     }
@@ -2308,6 +2314,13 @@ export async function handle(method, path, body, mode) {
     if (!tg.token_set) throw new ApiError(409, 'conflict', 'Telegram bot token is not set');
     if (!String(tg.chat_id || '').trim()) throw new ApiError(400, 'bad_request', 'Telegram chat ID is required');
     return { ok: true };
+  }
+  if (route === 'POST /api/ui/settings/telegram-backup') {
+    if (gh.conn === 'demo') throw new ApiError(403, 'forbidden', 'Telegram backup is disabled in demo mode.');
+    const tg = state.cur.telegram || {};
+    if (!tg.token_set) throw new ApiError(409, 'conflict', 'Telegram bot token is not set');
+    if (!String(tg.chat_id || '').trim()) throw new ApiError(400, 'bad_request', 'Telegram chat ID is required');
+    return { ok: true, filename: 'agentsmith-backup-2026-12-15-0300.db.gz', raw_bytes: 65536, gz_bytes: 12288 };
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
     const kind = q.get('kind') || (body && body.kind) || 'poll';

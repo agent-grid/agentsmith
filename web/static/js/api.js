@@ -158,6 +158,7 @@ export const api = {
   setTelegramToken: token => call('PUT', '/api/ui/settings/telegram-token', { token }),
   clearTelegramToken: password => call('DELETE', '/api/ui/settings/telegram-token', { password }),
   testTelegram: () => call('POST', '/api/ui/settings/telegram-test', {}),
+  backupTelegram: () => call('POST', '/api/ui/settings/telegram-backup', {}),
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
   joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),
   revokeJoinToken: id => call('DELETE', `/api/ui/join-tokens/${encodeURIComponent(id)}`, {}),

@@ -23,6 +23,8 @@ const DEFAULT_TELEGRAM = {
   chat_id: '',
   token_set: false,
   commands_enabled: false,
+  backup_enabled: false,
+  backup_hour: 3,
   notify_ci_start: false,
   notify_ci_end: false,
   ci_granularity: 'run',
@@ -74,6 +76,15 @@ export function telegramCard(ctx, stOrStore) {
 
   const enabledBox = h('input', { id: 'tg-enabled', type: 'checkbox', checked: !!tg.enabled, disabled: demo });
   const commandsBox = h('input', { id: 'tg-commands', type: 'checkbox', checked: !!tg.commands_enabled, disabled: demo });
+  const backupEnabledBox = h('input', { id: 'tg-backup-enabled', type: 'checkbox', checked: !!tg.backup_enabled, disabled: demo });
+  const initialBackupHour = Number.isInteger(tg.backup_hour) && tg.backup_hour >= 0 && tg.backup_hour <= 23 ? tg.backup_hour : 3;
+  const hourOptions = Array.from({ length: 24 }, (_, hr) => {
+    const label = `${String(hr).padStart(2, '0')}:00`;
+    return h('option', { value: String(hr), selected: initialBackupHour === hr }, label);
+  });
+  const backupHourSelect = h('select', { id: 'tg-backup-hour', disabled: demo }, hourOptions);
+  backupHourSelect.value = String(initialBackupHour);
+
   const chatIDInput = h('input', {
     id: 'tg-chat-id',
     type: 'text',
@@ -101,13 +112,17 @@ export function telegramCard(ctx, stOrStore) {
     withIcon('save', 'Save settings'));
   const saveBtn = store ? store.button(saveBtnRaw) : saveBtnRaw;
   const testBtn = h('button', { class: 'btn', type: 'button', id: 'tg-test', disabled: demo }, 'Send test message');
+  const backupNowBtn = h('button', { class: 'btn', type: 'button', id: 'tg-backup-now', disabled: demo }, 'Send backup now');
 
   function currentPayload() {
+    const parsedHour = Number.parseInt(backupHourSelect.value, 10);
     const out = {
       enabled: !!enabledBox.checked,
       chat_id: chatIDInput.value.trim(),
       token_set: !!tg.token_set,
       commands_enabled: !!commandsBox.checked,
+      backup_enabled: !!backupEnabledBox.checked,
+      backup_hour: Number.isInteger(parsedHour) && parsedHour >= 0 && parsedHour <= 23 ? parsedHour : 3,
       ci_granularity: granularitySelect.value || 'run',
     };
     for (const ev of EVENT_TOGGLES) {
@@ -186,6 +201,7 @@ export function telegramCard(ctx, stOrStore) {
     h('div', { class: 'tg-switches' },
       h('label', { class: 'row tg-toggle', for: 'tg-enabled' }, enabledBox, h('span', null, 'Enable Telegram notifications')),
       h('label', { class: 'row tg-toggle', for: 'tg-commands' }, commandsBox, h('span', null, 'Allow read-only bot commands from this chat (/status, /machines, /ci, /alerts)')),
+      h('label', { class: 'row tg-toggle', for: 'tg-backup-enabled' }, backupEnabledBox, h('span', null, 'Daily compressed DB backup')),
     ),
     h('div', { class: 'tg-row-2' },
       h('div', { class: 'field' },
@@ -199,18 +215,23 @@ export function telegramCard(ctx, stOrStore) {
         h('div', { class: 'help' }, 'Applies when CI started or CI finished is enabled.'),
       ),
     ),
+    h('div', { class: 'field tg-backup-field' },
+      h('label', { class: 'flabel', for: 'tg-backup-hour' }, 'Daily backup time'),
+      backupHourSelect,
+      h('div', { class: 'help' }, 'Local server time. Strips ', h('code', null, 'secrets'), ' and ', h('code', null, 'sessions'), ' (plus join and API tokens); the ', h('code', null, '.db.gz'), ' file is unencrypted.'),
+    ),
     h('fieldset', { class: 'tg-events' },
       h('legend', { class: 'flabel' }, 'Notification events'),
       h('div', { class: 'tg-events-grid' }, eventRows),
     ),
-    h('div', { class: 'row tg-actions' }, saveBtn, testBtn, formMsg),
+    h('div', { class: 'row tg-actions' }, saveBtn, testBtn, backupNowBtn, formMsg),
   );
 
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const payload = currentPayload();
-    if ((payload.enabled || payload.commands_enabled) && !payload.chat_id) {
-      say(formMsg, 'err', 'Enter a Telegram chat ID before enabling notifications or commands.');
+    if ((payload.enabled || payload.commands_enabled || payload.backup_enabled) && !payload.chat_id) {
+      say(formMsg, 'err', 'Enter a Telegram chat ID before enabling notifications, commands, or daily backups.');
       chatIDInput.focus();
       return;
     }
@@ -230,6 +251,9 @@ export function telegramCard(ctx, stOrStore) {
       st.telegram = { ...next };
       chatIDInput.value = next.chat_id || '';
       granularitySelect.value = next.ci_granularity || 'run';
+      backupEnabledBox.checked = !!next.backup_enabled;
+      const savedHour = Number.isInteger(next.backup_hour) && next.backup_hour >= 0 && next.backup_hour <= 23 ? next.backup_hour : 3;
+      backupHourSelect.value = String(savedHour);
       refreshStatus();
       say(formMsg, 'ok', 'Telegram settings saved.');
     } catch (err) {
@@ -253,6 +277,24 @@ export function telegramCard(ctx, stOrStore) {
       say(formMsg, 'err', err.message);
     } finally {
       testBtn.disabled = demo;
+    }
+  });
+
+  backupNowBtn.addEventListener('click', async () => {
+    backupNowBtn.disabled = true;
+    say(formMsg, '', '');
+    try {
+      const res = await api.backupTelegram();
+      if (res && res.ok) {
+        const name = res.filename || 'backup.db.gz';
+        say(formMsg, 'ok', `Database backup sent (${name}).`);
+      } else {
+        say(formMsg, 'err', (res && res.error) || 'Telegram backup failed.');
+      }
+    } catch (err) {
+      say(formMsg, 'err', err.message);
+    } finally {
+      backupNowBtn.disabled = demo;
     }
   });
 

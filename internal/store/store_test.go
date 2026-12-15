@@ -118,6 +118,7 @@ func TestTelegramSettingsAndSecret(t *testing.T) {
 	}
 	wantDefault := api.TelegramSettings{
 		CIGranularity: api.TelegramCIGranularityRun,
+		BackupHour:    api.TelegramDefaultBackupHour,
 	}
 	if *got.Telegram != wantDefault {
 		t.Fatalf("default Telegram = %+v, want %+v", *got.Telegram, wantDefault)
@@ -130,6 +131,8 @@ func TestTelegramSettingsAndSecret(t *testing.T) {
 		ChatID:              "-1001234567890",
 		TokenSet:            true,
 		CommandsEnabled:     true,
+		BackupEnabled:       true,
+		BackupHour:          14,
 		NotifyCIStart:       true,
 		NotifyCIEnd:         true,
 		CIGranularity:       api.TelegramCIGranularityBoth,

@@ -38,6 +38,19 @@ func TestTelegramSettingsPatch(t *testing.T) {
 			CommandsEnabled: true,
 			CIGranularity:   api.TelegramCIGranularityRun,
 		},
+		"backup enabled without chat id": {
+			BackupEnabled: true,
+			BackupHour:    3,
+			CIGranularity: api.TelegramCIGranularityRun,
+		},
+		"backup hour below range": {
+			BackupHour:    -1,
+			CIGranularity: api.TelegramCIGranularityRun,
+		},
+		"backup hour above range": {
+			BackupHour:    24,
+			CIGranularity: api.TelegramCIGranularityRun,
+		},
 		"non-numeric chat id": {
 			Enabled:       true,
 			ChatID:        "not-a-number",
@@ -75,6 +88,8 @@ func TestTelegramSettingsPatch(t *testing.T) {
 		ChatID:              "-1001234567890",
 		TokenSet:            true, // read-only: must stay false without SecretTelegramToken
 		CommandsEnabled:     true,
+		BackupEnabled:       true,
+		BackupHour:          15,
 		NotifyCIStart:       true,
 		NotifyCIEnd:         true,
 		CIGranularity:       api.TelegramCIGranularityBoth,
@@ -165,6 +180,7 @@ func TestTelegramDemoModeDisabled(t *testing.T) {
 	e.mustStatus(http.StatusForbidden, "PUT", "/api/ui/settings/telegram-token", api.SetTokenRequest{Token: "123456:TESTTOKEN_demo"})
 	e.mustStatus(http.StatusForbidden, "DELETE", "/api/ui/settings/telegram-token", api.ClearTokenRequest{Password: testPassword})
 	e.mustStatus(http.StatusForbidden, "POST", "/api/ui/settings/telegram-test", struct{}{})
+	e.mustStatus(http.StatusForbidden, "POST", "/api/ui/settings/telegram-backup", struct{}{})
 }
 
 func TestTelegramTestEndpoint(t *testing.T) {

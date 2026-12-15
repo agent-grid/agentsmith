@@ -157,6 +157,7 @@ func (s *Server) runTelegramFleetMonitor(ctx context.Context) {
 	if tg, ok := s.telegramSettingsSnapshot(ctx); ok && telegramFleetMonitorActive(tg) {
 		s.baselineTelegramState(ctx)
 	}
+	s.checkTelegramBackupDue(ctx)
 	t := time.NewTicker(telegramFleetCheckEvery)
 	defer t.Stop()
 	for {
@@ -165,6 +166,7 @@ func (s *Server) runTelegramFleetMonitor(ctx context.Context) {
 			return
 		case <-t.C:
 			s.checkTelegramFleetEvents(ctx)
+			s.checkTelegramBackupDue(ctx)
 		}
 	}
 }

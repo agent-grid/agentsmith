@@ -18,25 +18,29 @@ import (
 )
 
 const (
-	maxTelegramTokenLen  = 512
-	maxTelegramChatIDLen = 32
-	telegramTestCooldown = 10 * time.Second
-	telegramTestTimeout  = 15 * time.Second
+	maxTelegramTokenLen    = 512
+	maxTelegramChatIDLen   = 32
+	telegramTestCooldown   = 10 * time.Second
+	telegramTestTimeout    = 15 * time.Second
+	telegramBackupCooldown = 60 * time.Second
+	telegramBackupTimeout  = 130 * time.Second
 )
 
 type telegramState struct {
-	syncMu      sync.Mutex // serializes Store reads -> Notifier/Poller UpdateConfig
-	mu          sync.Mutex
-	baseURL     string
-	httpClient  *http.Client
-	pollClient  *http.Client
-	minInterval time.Duration
-	notifier    *telegram.Notifier
-	poller      *telegram.Poller
-	closed      bool
-	lastTestAt  time.Time
-	settings    *api.TelegramSettings
-	events      *telegramEventsState
+	syncMu       sync.Mutex // serializes Store reads -> Notifier/Poller UpdateConfig
+	backupMu     sync.Mutex // serializes scheduled backup slot checks
+	mu           sync.Mutex
+	baseURL      string
+	httpClient   *http.Client
+	pollClient   *http.Client
+	minInterval  time.Duration
+	notifier     *telegram.Notifier
+	poller       *telegram.Poller
+	closed       bool
+	lastTestAt   time.Time
+	lastBackupAt time.Time
+	settings     *api.TelegramSettings
+	events       *telegramEventsState
 }
 
 func (s *Server) initTelegram() {
@@ -167,7 +171,7 @@ func (s *Server) syncTelegramConfig(ctx context.Context) error {
 	}
 	closed := s.tg.closed
 	n := s.tg.notifier
-	if !closed && n == nil && st.Telegram != nil && (tg.Enabled || tg.CommandsEnabled) && tok != "" {
+	if !closed && n == nil && st.Telegram != nil && (tg.Enabled || tg.CommandsEnabled || tg.BackupEnabled) && tok != "" {
 		n = telegram.NewNotifier(telegram.Options{
 			BaseURL:     s.tg.baseURL,
 			HTTPClient:  s.tg.httpClient,
@@ -228,9 +232,12 @@ func cleanTelegram(tg api.TelegramSettings) (api.TelegramSettings, error) {
 	default:
 		return tg, inputErrorf("ci_granularity must be run, job, or both")
 	}
-	if tg.Enabled || tg.CommandsEnabled {
+	if tg.BackupHour < 0 || tg.BackupHour > 23 {
+		return tg, inputErrorf("backup_hour must be 0–23")
+	}
+	if tg.Enabled || tg.CommandsEnabled || tg.BackupEnabled {
 		if tg.ChatID == "" {
-			return tg, inputErrorf("chat_id is required when Telegram notifications or commands are enabled")
+			return tg, inputErrorf("chat_id is required when Telegram notifications, commands, or daily backups are enabled")
 		}
 		if err := validateTelegramChatID(tg.ChatID); err != nil {
 			return tg, err

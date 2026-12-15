@@ -26,10 +26,14 @@ for (const want of [
   "CI notification granularity",
   "Save settings",
   "Send test message",
+  "Send backup now",
+  "Daily compressed DB backup",
+  "Daily backup time",
   "Runner failing",
 ]) {
   assert.ok(fullText.includes(want), "card missing: " + want);
 }
+assert.equal(byId("tg-backup-hour").value, "3");
 assert.ok(!fullText.includes("null") && !fullText.includes("undefined"), "stray null/undefined in card: " + fullText);
 
 // Saving a bot token calls PUT /api/ui/settings/telegram-token, clears input, and updates status.
@@ -49,6 +53,8 @@ assert.ok(text(byId("tg-msg")).includes("chat ID"));
 // Saving valid Telegram settings persists via PATCH /api/ui/settings.
 byId("tg-chat-id").value = "-1001234567890";
 byId("tg-commands").checked = true;
+byId("tg-backup-enabled").checked = true;
+byId("tg-backup-hour").value = "0";
 byId("tg-ci-granularity").value = "both";
 byId("tg-notify-ci-start").checked = true;
 await byTag(card, "form").listeners.submit[0]({ preventDefault() {} });
@@ -57,12 +63,19 @@ const updated = await api.settings();
 assert.equal(updated.telegram.enabled, true);
 assert.equal(updated.telegram.chat_id, "-1001234567890");
 assert.equal(updated.telegram.commands_enabled, true);
+assert.equal(updated.telegram.backup_enabled, true);
+assert.equal(updated.telegram.backup_hour, 0);
+assert.equal(byId("tg-backup-hour").value, "0");
 assert.equal(updated.telegram.ci_granularity, "both");
 assert.equal(updated.telegram.notify_ci_start, true);
 
 // Sending a test message calls POST /api/ui/settings/telegram-test and renders status.
 await byId("tg-test").listeners.click[0]();
 assert.ok(text(byId("tg-msg")).includes("Test message sent."));
+
+// Sending a DB backup calls POST /api/ui/settings/telegram-backup and renders filename.
+await byId("tg-backup-now").listeners.click[0]();
+assert.ok(text(byId("tg-msg")).includes("agentsmith-backup-"));
 
 // Clearing the token asks for the admin password via confirmPassword.
 const clearPending = byId("tg-token-clear").listeners.click[0]();
@@ -84,6 +97,9 @@ document.body.appendChild(demoCard);
 assert.ok(text(demoCard).includes("Demo mode: Telegram notifications are disabled."));
 assert.equal(byId("tg-save").disabled, true);
 assert.equal(byId("tg-test").disabled, true);
+assert.equal(byId("tg-backup-now").disabled, true);
+assert.equal(byId("tg-backup-enabled").disabled, true);
+assert.equal(byId("tg-backup-hour").disabled, true);
 console.log("OK");
 `)
 	if !strings.Contains(out, "OK") {

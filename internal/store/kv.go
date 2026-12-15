@@ -150,6 +150,7 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	out.ProvisionTokenSet = found
 	tg := api.TelegramSettings{
 		CIGranularity: api.TelegramCIGranularityRun,
+		BackupHour:    api.TelegramDefaultBackupHour,
 	}
 	if _, err := s.GetSetting(ctx, SettingTelegram, &tg); err != nil {
 		return out, err

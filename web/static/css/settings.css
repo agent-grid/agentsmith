@@ -296,6 +296,7 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
   .tg-row-2 { grid-template-columns: 1fr; }
 }
 .tg-events { border: 0; padding: 0; margin: 4px 0 14px; }
+.tg-backup-field select { max-width: 140px; }
 .tg-events legend { padding: 0; margin-bottom: 6px; color: var(--as-text-muted); font-size: 12px; }
 .tg-events-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 12px; }
 .tg-actions { gap: 8px; flex-wrap: wrap; align-items: center; }

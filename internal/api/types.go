@@ -1470,15 +1470,20 @@ const (
 	TelegramCIGranularityRun  = "run"
 	TelegramCIGranularityJob  = "job"
 	TelegramCIGranularityBoth = "both"
+
+	// TelegramDefaultBackupHour is the default local server hour (03:00) for daily DB backups.
+	TelegramDefaultBackupHour = 3
 )
 
-// TelegramSettings configures outbound Telegram notifications and inbound
-// read-only getUpdates bot commands (SPEC.md §5.6).
+// TelegramSettings configures outbound Telegram notifications, inbound
+// read-only getUpdates bot commands, and scheduled DB backups (SPEC.md §5.6).
 type TelegramSettings struct {
 	Enabled             bool   `json:"enabled"`
 	ChatID              string `json:"chat_id"`
 	TokenSet            bool   `json:"token_set"` // read-only; backed by SecretTelegramToken
 	CommandsEnabled     bool   `json:"commands_enabled"`
+	BackupEnabled       bool   `json:"backup_enabled"`
+	BackupHour          int    `json:"backup_hour"` // 0–23 local server hour; defaults to 3 (03:00)
 	NotifyCIStart       bool   `json:"notify_ci_start"`
 	NotifyCIEnd         bool   `json:"notify_ci_end"`
 	CIGranularity       string `json:"ci_granularity"` // "run" (default), "job", or "both"
@@ -1495,6 +1500,15 @@ type TelegramSettings struct {
 type TelegramTestResponse struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+}
+
+// TelegramBackupResponse answers POST /api/ui/settings/telegram-backup.
+type TelegramBackupResponse struct {
+	OK       bool   `json:"ok"`
+	Filename string `json:"filename,omitempty"`
+	RawBytes int64  `json:"raw_bytes,omitempty"`
+	GzBytes  int64  `json:"gz_bytes,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // ProviderRule is a user-defined runner provider rule (SPEC.md §3.1.1): a

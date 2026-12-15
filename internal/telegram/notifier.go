@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,13 +26,22 @@ const (
 	// Telegram sendMessage text payload after entity parsing.
 	TelegramTextLimit = 4096
 
-	defaultBaseURL     = "https://api.telegram.org"
-	defaultTimeout     = 10 * time.Second
-	defaultMinInterval = time.Second
-	defaultQueueSize   = 64
-	maxRetryAfter      = 30 * time.Second
-	maxResponseBody    = 1 << 20
-	shortenedSuffix    = "\n… (message shortened)"
+	// TelegramCaptionLimit is the maximum number of characters allowed in a
+	// Telegram sendDocument caption payload after entity parsing.
+	TelegramCaptionLimit = 1024
+
+	// TelegramFileLimit is the conservative maximum upload size (49 MiB) for
+	// Telegram Bot API sendDocument uploads (API limit is 50 MB).
+	TelegramFileLimit = 49 * 1024 * 1024
+
+	defaultBaseURL         = "https://api.telegram.org"
+	defaultTimeout         = 10 * time.Second
+	defaultDocumentTimeout = 120 * time.Second
+	defaultMinInterval     = time.Second
+	defaultQueueSize       = 64
+	maxRetryAfter          = 30 * time.Second
+	maxResponseBody        = 1 << 20
+	shortenedSuffix        = "\n… (message shortened)"
 )
 
 var (
@@ -78,13 +88,26 @@ func Truncate(s string, limit int) string {
 // cutting inside an HTML <tag> or &entity;, closing any unclosed tags and
 // appending "\n… (message shortened)" when truncation is required.
 func FitMessage(text string) string {
-	if len(text) <= TelegramTextLimit || utf8.RuneCountInString(text) <= TelegramTextLimit {
+	return fitHTML(text, TelegramTextLimit)
+}
+
+// FitCaption ensures caption fits within TelegramCaptionLimit characters
+// without cutting inside an HTML <tag> or &entity;.
+func FitCaption(caption string) string {
+	return fitHTML(caption, TelegramCaptionLimit)
+}
+
+func fitHTML(text string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(text) <= limit || utf8.RuneCountInString(text) <= limit {
 		return text
 	}
 
-	budget := TelegramTextLimit - utf8.RuneCountInString(shortenedSuffix)
+	budget := limit - utf8.RuneCountInString(shortenedSuffix)
 	if budget <= 0 {
-		return Truncate(shortenedSuffix, TelegramTextLimit)
+		return Truncate(shortenedSuffix, limit)
 	}
 
 	prefix := trimIncompleteHTML(Truncate(text, budget))
@@ -97,7 +120,7 @@ func FitMessage(text string) string {
 		}
 		nextBudget := budget - utf8.RuneCountInString(closers)
 		if nextBudget <= 0 {
-			return shortenedSuffix
+			return Truncate(shortenedSuffix, limit)
 		}
 		trimmed := trimIncompleteHTML(Truncate(prefix, nextBudget))
 		if len(trimmed) == len(prefix) {
@@ -264,6 +287,7 @@ type Options struct {
 type Notifier struct {
 	baseURL     string
 	httpClient  *http.Client
+	docClient   *http.Client
 	minInterval time.Duration
 	maxQueue    int
 	logger      *slog.Logger
@@ -295,8 +319,10 @@ func NewNotifier(opts Options) *Notifier {
 	}
 
 	client := opts.HTTPClient
+	docClient := opts.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: defaultTimeout}
+		docClient = &http.Client{Timeout: defaultDocumentTimeout}
 	}
 
 	minInterval := opts.MinInterval
@@ -316,6 +342,7 @@ func NewNotifier(opts Options) *Notifier {
 	n := &Notifier{
 		baseURL:     baseURL,
 		httpClient:  client,
+		docClient:   docClient,
 		minInterval: minInterval,
 		maxQueue:    maxQueue,
 		logger:      opts.Logger,
@@ -406,7 +433,41 @@ func (n *Notifier) ReplySync(ctx context.Context, text string) error {
 	return n.sendSync(ctx, text, true)
 }
 
+// SendDocumentSync uploads a file synchronously via Telegram sendDocument using
+// multipart/form-data. It requires a configured bot token and chat ID (and
+// works even when outbound event notifications are disabled, for scheduled or
+// manual backups), enforces TelegramFileLimit and TelegramCaptionLimit, uses a
+// 120s timeout when ctx has no deadline, retries once on 429, and scrubs the
+// bot token from any returned error.
+func (n *Notifier) SendDocumentSync(ctx context.Context, filename string, data []byte, caption string) error {
+	filename = strings.TrimSpace(filename)
+	if filename == "" {
+		return errors.New("telegram document filename is required")
+	}
+	if len(data) > TelegramFileLimit {
+		return fmt.Errorf("telegram document size %d bytes exceeds %d byte limit", len(data), TelegramFileLimit)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultDocumentTimeout)
+		defer cancel()
+	}
+
+	return n.runSync(ctx, true, func(reqCtx context.Context, token, chatID string) error {
+		return n.postDocumentWithRetry(reqCtx, token, chatID, filename, data, FitCaption(caption))
+	})
+}
+
 func (n *Notifier) sendSync(ctx context.Context, text string, allowWhenDisabled bool) error {
+	return n.runSync(ctx, allowWhenDisabled, func(reqCtx context.Context, token, chatID string) error {
+		return n.postWithRetry(reqCtx, token, chatID, FitMessage(text))
+	})
+}
+
+func (n *Notifier) runSync(ctx context.Context, allowWhenDisabled bool, sendFn func(context.Context, string, string) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -423,7 +484,7 @@ func (n *Notifier) sendSync(ctx context.Context, text string, allowWhenDisabled 
 	stop := context.AfterFunc(n.stopCtx, cancel)
 	defer stop()
 
-	return n.deliver(reqCtx, text, false, allowWhenDisabled)
+	return n.deliver(reqCtx, false, allowWhenDisabled, sendFn)
 }
 
 // Close stops the background worker, cancels any in-flight sleeps or requests,
@@ -445,7 +506,9 @@ func (n *Notifier) worker() {
 	for {
 		text, ok := n.popNext()
 		if ok {
-			if err := n.deliver(n.stopCtx, text, true, false); err != nil && n.logger != nil {
+			if err := n.deliver(n.stopCtx, true, false, func(reqCtx context.Context, token, chatID string) error {
+				return n.postWithRetry(reqCtx, token, chatID, FitMessage(text))
+			}); err != nil && n.logger != nil {
 				n.logger.Warn("telegram notification failed", "error", err.Error())
 			}
 			continue
@@ -478,7 +541,7 @@ func (n *Notifier) configSnapshot() (token, chatID string, enabled, closed bool)
 	return n.token, n.chatID, n.enabled, n.closed
 }
 
-func (n *Notifier) deliver(ctx context.Context, text string, failSilent, allowWhenDisabled bool) error {
+func (n *Notifier) deliver(ctx context.Context, failSilent, allowWhenDisabled bool, sendFn func(context.Context, string, string) error) error {
 	if err := ctx.Err(); err != nil {
 		if n.stopCtx.Err() != nil {
 			return ErrClosed
@@ -543,7 +606,7 @@ func (n *Notifier) deliver(ctx context.Context, text string, failSilent, allowWh
 		return ErrNotConfigured
 	}
 
-	err := n.postWithRetry(ctx, token, chatID, FitMessage(text))
+	err := sendFn(ctx, token, chatID)
 	n.lastSend = time.Now()
 
 	// Do not record shutdown or caller cancellation as a failed delivery attempt.
@@ -603,8 +666,40 @@ func (n *Notifier) postWithRetry(ctx context.Context, token, chatID, text string
 	if err != nil {
 		return fmt.Errorf("encode telegram payload: %w", err)
 	}
+	endpoint := n.baseURL + "/bot" + url.PathEscape(token) + "/sendMessage"
+	return n.postBytesWithRetry(ctx, n.httpClient, endpoint, "application/json", payload)
+}
 
-	status, apiResp, retryAfterHeader, err := n.postOnce(ctx, token, payload)
+func (n *Notifier) postDocumentWithRetry(ctx context.Context, token, chatID, filename string, data []byte, caption string) error {
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	if err := mw.WriteField("chat_id", chatID); err != nil {
+		return fmt.Errorf("encode multipart chat_id: %w", err)
+	}
+	if caption != "" {
+		if err := mw.WriteField("caption", caption); err != nil {
+			return fmt.Errorf("encode multipart caption: %w", err)
+		}
+		if err := mw.WriteField("parse_mode", "HTML"); err != nil {
+			return fmt.Errorf("encode multipart parse_mode: %w", err)
+		}
+	}
+	fw, err := mw.CreateFormFile("document", filename)
+	if err != nil {
+		return fmt.Errorf("create multipart document: %w", err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		return fmt.Errorf("write multipart document: %w", err)
+	}
+	if err := mw.Close(); err != nil {
+		return fmt.Errorf("finalize multipart payload: %w", err)
+	}
+	endpoint := n.baseURL + "/bot" + url.PathEscape(token) + "/sendDocument"
+	return n.postBytesWithRetry(ctx, n.docClient, endpoint, mw.FormDataContentType(), body.Bytes())
+}
+
+func (n *Notifier) postBytesWithRetry(ctx context.Context, client *http.Client, endpoint, contentType string, payload []byte) error {
+	status, apiResp, retryAfterHeader, err := n.postOnce(ctx, client, endpoint, contentType, payload)
 	if err != nil {
 		return err
 	}
@@ -615,7 +710,7 @@ func (n *Notifier) postWithRetry(ctx context.Context, token, chatID, text string
 				return err
 			}
 		}
-		status, apiResp, _, err = n.postOnce(ctx, token, payload)
+		status, apiResp, _, err = n.postOnce(ctx, client, endpoint, contentType, payload)
 		if err != nil {
 			return err
 		}
@@ -633,15 +728,14 @@ func (n *Notifier) postWithRetry(ctx context.Context, token, chatID, text string
 	return fmt.Errorf("telegram API returned HTTP %d", status)
 }
 
-func (n *Notifier) postOnce(ctx context.Context, token string, payload []byte) (int, apiResponse, string, error) {
-	endpoint := n.baseURL + "/bot" + url.PathEscape(token) + "/sendMessage"
+func (n *Notifier) postOnce(ctx context.Context, client *http.Client, endpoint, contentType string, payload []byte) (int, apiResponse, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return 0, apiResponse{}, "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 
-	resp, err := n.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, apiResponse{}, "", err
 	}

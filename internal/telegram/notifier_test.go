@@ -1,10 +1,13 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -625,5 +628,144 @@ func TestSendSyncRespectsContext(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("SendSync did not unblock on Close")
+	}
+}
+
+func TestSendDocumentSync(t *testing.T) {
+	const token = "123456:TESTTOKEN_fake_doc_secret"
+	const chatID = "-100444555"
+
+	type capturedDoc struct {
+		path      string
+		chatID    string
+		parseMode string
+		caption   string
+		filename  string
+		fileBytes []byte
+	}
+
+	var attempts atomic.Int32
+	var mu sync.Mutex
+	var got capturedDoc
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || mediaType != "multipart/form-data" {
+			t.Fatalf("Content-Type = %q (err=%v), want multipart/form-data", r.Header.Get("Content-Type"), err)
+		}
+		mr := multipart.NewReader(r.Body, params["boundary"])
+		rec := capturedDoc{path: r.URL.Path}
+		for {
+			part, err := mr.NextPart()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("NextPart: %v", err)
+			}
+			data, err := io.ReadAll(part)
+			if err != nil {
+				t.Fatalf("ReadAll part %q: %v", part.FormName(), err)
+			}
+			switch part.FormName() {
+			case "chat_id":
+				rec.chatID = string(data)
+			case "parse_mode":
+				rec.parseMode = string(data)
+			case "caption":
+				rec.caption = string(data)
+			case "document":
+				rec.filename = part.FileName()
+				rec.fileBytes = data
+			}
+		}
+		mu.Lock()
+		got = rec
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":1}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	// Works even when Enabled is false, as long as token and chatID are configured.
+	n := NewNotifier(Options{
+		Token:       token,
+		ChatID:      chatID,
+		Enabled:     false,
+		BaseURL:     srv.URL,
+		MinInterval: -1,
+	})
+	defer n.Close()
+
+	var slept []time.Duration
+	n.sleepFn = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return nil
+	}
+
+	longCaption := "<b>Backup</b> " + strings.Repeat("x", TelegramCaptionLimit+200)
+	payload := []byte("gzip-backup-bytes")
+	if err := n.SendDocumentSync(context.Background(), "agentsmith-backup-2026-12-15-0300.db.gz", payload, longCaption); err != nil {
+		t.Fatalf("SendDocumentSync failed: %v", err)
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("attempts = %d, want 2 (with 429 retry)", attempts.Load())
+	}
+	if len(slept) != 1 || slept[0] != time.Second {
+		t.Fatalf("slept = %v, want [1s]", slept)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got.path != "/bot"+token+"/sendDocument" {
+		t.Fatalf("path = %q, want %q", got.path, "/bot"+token+"/sendDocument")
+	}
+	if got.chatID != chatID || got.parseMode != "HTML" {
+		t.Fatalf("chatID=%q parseMode=%q", got.chatID, got.parseMode)
+	}
+	if got.filename != "agentsmith-backup-2026-12-15-0300.db.gz" || !bytes.Equal(got.fileBytes, payload) {
+		t.Fatalf("document = (%q, %q), want (%q, %q)", got.filename, got.fileBytes, "agentsmith-backup-2026-12-15-0300.db.gz", payload)
+	}
+	if utf8.RuneCountInString(got.caption) > TelegramCaptionLimit || !strings.HasSuffix(got.caption, shortenedSuffix) {
+		t.Fatalf("caption len=%d, tail=%q", utf8.RuneCountInString(got.caption), got.caption[max(0, len(got.caption)-30):])
+	}
+
+	// Oversized file is rejected before making any HTTP call.
+	oversize := make([]byte, TelegramFileLimit+1)
+	if err := n.SendDocumentSync(context.Background(), "too-big.db.gz", oversize, "cap"); err == nil {
+		t.Fatal("expected error for oversized document")
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("oversized upload made unexpected HTTP call (attempts=%d)", attempts.Load())
+	}
+
+	// Missing chatID returns ErrNotConfigured; error on API failure scrubs token.
+	n.UpdateConfig(token, "", false)
+	if err := n.SendDocumentSync(context.Background(), "a.db.gz", payload, ""); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("missing chatID err = %v, want ErrNotConfigured", err)
+	}
+
+	srvErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"ok":false,"error_code":401,"description":"bad token ` + token + `"}`))
+	}))
+	defer srvErr.Close()
+	nErr := NewNotifier(Options{
+		Token:       token,
+		ChatID:      chatID,
+		BaseURL:     srvErr.URL,
+		MinInterval: -1,
+	})
+	defer nErr.Close()
+	err := nErr.SendDocumentSync(context.Background(), "a.db.gz", payload, "")
+	if err == nil || strings.Contains(err.Error(), token) {
+		t.Fatalf("expected scrubbed error, got %v", err)
 	}
 }

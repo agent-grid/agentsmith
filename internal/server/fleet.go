@@ -72,6 +72,7 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("PUT /api/ui/settings/telegram-token", s.requireSession(s.handleTelegramTokenPut))
 	m.HandleFunc("DELETE /api/ui/settings/telegram-token", s.requireSession(s.handleTelegramTokenDelete))
 	m.HandleFunc("POST /api/ui/settings/telegram-test", s.requireSession(s.handleTelegramTest))
+	m.HandleFunc("POST /api/ui/settings/telegram-backup", s.requireSession(s.handleTelegramBackup))
 	m.HandleFunc("POST /api/ui/join-tokens", s.requireSession(s.handleJoinTokenCreate))
 	m.HandleFunc("GET /api/ui/join-tokens/{id}", s.requireSession(s.handleJoinTokenGet))
 	m.HandleFunc("DELETE /api/ui/join-tokens/{id}", s.requireSession(s.handleJoinTokenRevoke))
