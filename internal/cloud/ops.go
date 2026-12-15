@@ -13,11 +13,17 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
+const (
+	backupUsage  = "agentsmith cloud backup (--data-dir DIR --out FILE | --verify FILE) --key-file FILE [--storage-budget-bytes N]"
+	restoreUsage = "agentsmith cloud restore --in FILE --data-dir EMPTY_DIR --current-dir DIR --key-file FILE [--storage-budget-bytes N]"
+)
+
 var (
-	errOpsUsage    = errors.New("usage: cloud backup (--data-dir DIR --out FILE | --verify FILE) --key-file FILE | cloud restore --in FILE --data-dir EMPTY_DIR --current-dir DIR --key-file FILE")
+	errOpsUsage    = cliutil.Usagef("usage: %s | %s", backupUsage, restoreUsage)
 	errOpsFile     = errors.New("use private regular files in private directories and a 32-byte hex backup key")
 	errDataLock    = errors.New("cloud data directory is busy, unsafe or has an interrupted restore")
 	errDestination = errors.New("restore needs a fresh empty private directory")
@@ -117,22 +123,29 @@ func operations(args []string) error {
 		return errOpsUsage
 	}
 	fs := flag.NewFlagSet("cloud", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	budget := fs.Int64("storage-budget-bytes", 0, "")
 	keyFile := fs.String("key-file", "", "")
 	data := fs.String("data-dir", "", "")
-	var out, verify, in, current string
+	var usage, out, verify, in, current string
 	switch args[0] {
 	case "backup":
+		usage = backupUsage
 		fs.StringVar(&out, "out", "", "")
 		fs.StringVar(&verify, "verify", "", "")
 	case "restore":
+		usage = restoreUsage
 		fs.StringVar(&in, "in", "", "")
 		fs.StringVar(&current, "current-dir", "", "")
 	default:
 		return errOpsUsage
 	}
-	if fs.Parse(args[1:]) != nil || fs.NArg() != 0 || *keyFile == "" || *budget < 0 {
+	if err := cliutil.ParseOptions(fs, args[1:], os.Stdout, os.Stderr, usage); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return errOpsUsage
+	}
+	if *keyFile == "" || *budget < 0 {
 		return errOpsUsage
 	}
 	for _, path := range []string{*keyFile, *data, out, verify, in, current} {
