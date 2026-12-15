@@ -9,16 +9,13 @@
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
-# Jobs may use Linux x64 in self-hosted-ci (optionally with one size) or the
-# legacy agentsmith-ci selector. In ci.yml, the three race lanes use
-# agentsmith-linux and linux. The lane with the release snapshot also requires
-# posix. The test gate and
-# policy use only the Linux-only agentsmith-light label. Labels match
-# case-insensitively.
+# The dedicated agentsmith-ci group accepts the exact heavy and light job
+# selectors below. The fleet assigns both labels only to Linux registrations.
+# Labels match case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
-# The fleet benchmarks have fixed runner selectors and are manual only.
+# The manual Linux fleet benchmark shares the heavy selector.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -42,10 +39,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	[ -f "$f" ] || continue
 	found=1
 	workflow=${f##*/}
-	benchmark=false
 	case "$workflow" in
 		bench-*.yml | bench-*.yaml)
-			benchmark=true
 			# shellcheck disable=SC2016  # Variables belong to yq.
 			if ! events=$("$yq" -r '
 				.on as $trigger
@@ -63,55 +58,25 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	# Convert only literal string labels. Check the length below so that
 	# a selector containing a non-string value cannot pass after filtering.
 	# shellcheck disable=SC2016  # yq variables and the Actions expression marker are literal
-	if ! jobs=$(WORKFLOW_FILE="$workflow" BENCHMARK="$benchmark" "$yq" -r '
+	if ! jobs=$(WORKFLOW_FILE="$workflow" "$yq" -r '
 		(.jobs // {}) | to_entries | .[]
 		| .value["runs-on"] as $selector
 		| (if ($selector | type) == "!!map" then $selector.labels else $selector end) as $list
 		| [$list | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
 		| ($labels | length) as $count
 		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
-		| (strenv(WORKFLOW_FILE) == "ci.yml" and
-			(.key == "race-server-first" or .key == "race-server-third")) as $ci_go
-		| (strenv(BENCHMARK) == "true") as $bench
-		| (strenv(WORKFLOW_FILE) == "ci.yml"
-			and (.key == "test" or .key == "policy")) as $ci_light
-		| (strenv(WORKFLOW_FILE) == "ci.yml" and .key == "race-server-rest") as $ci_snapshot
-		| ($ci_go or $ci_light or $ci_snapshot) as $ci_job
-		| (
-			($list | type) == "!!seq" and ($list | length) == $count
-			and (
-				(($selector | type) == "!!seq" and (
-					(($hosted_file | not) and ($bench | not) and ($ci_job | not) and $count == 2
-						and $labels[0] == "self-hosted" and $labels[1] == "agentsmith-ci")
-				))
-				or (($hosted_file | not) and ($selector | type) == "!!map"
-					and ($selector | keys | length) == 2 and $selector.group == "self-hosted-ci"
-					and (
-						($ci_go and $count == 2
-							and ($labels | any_c(. == "agentsmith-linux"))
-							and ($labels | any_c(. == "linux")))
-						or ($ci_light and $count == 1 and $labels[0] == "agentsmith-light")
-						or ($ci_snapshot and $count == 3
-							and ($labels | any_c(. == "agentsmith-linux"))
-							and ($labels | any_c(. == "linux"))
-							and ($labels | any_c(. == "posix")))
-						or (strenv(WORKFLOW_FILE) == "bench-self-hosted-macos.yml" and $count == 3
-							and ($labels | any_c(. == "general-ci"))
-							and ($labels | any_c(. == "macos"))
-							and ($labels | any_c(. == "arm64")))
-						or (strenv(WORKFLOW_FILE) == "bench-self-hosted.yml" and $count == 3
-							and ($labels | any_c(. == "general-ci"))
-							and ($labels | any_c(. == "posix"))
-							and ($labels | any_c(. == "linux")))
-						or (($bench | not) and ($ci_job | not) and $labels[0] == "self-hosted"
-							and ($labels | any_c(. == "linux"))
-							and ($labels | any_c(. == "x64"))
-							and ($count == 3 or ($count == 4 and ($labels | any_c(test("^size-[sml]$"))))))
-					)
-				))
-		) as $valid_list
+		| strenv(WORKFLOW_FILE) as $file
+		| (($file == "ci.yml" and (.key == "race-server-first"
+			or .key == "race-server-rest" or .key == "race-server-third"))
+			or ($file == "bench-self-hosted.yml" and .key == "benchmark")) as $heavy
+		| ($file == "ci.yml" and (.key == "test" or .key == "policy")) as $light
+		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
+			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
+			and ($list | length) == 1 and $count == 1
+			and (($heavy and $labels[0] == "agentsmith-linux")
+				or ($light and $labels[0] == "agentsmith-light"))) as $dedicated
 		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
-		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release)) | not)
+		| select(((.value | has("uses") | not) and ($dedicated or $hosted_release)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1

@@ -60,7 +60,7 @@ func TestMCPDrainAccess(t *testing.T) {
 	logs := e.captureLogs()
 	ms := e.seedFleet()
 	id := ms[0].MachineID
-	_, tok := e.operateToken("drain_machine", "undrain_machine", "create_join_command")
+	_, tok := e.operateToken("drain_machine", "undrain_machine")
 	_, raw := e.mcpDo(tok, listTools)
 	var catalog struct {
 		Result struct {

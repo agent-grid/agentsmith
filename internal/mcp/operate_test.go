@@ -11,6 +11,23 @@ import (
 	"time"
 )
 
+// A registration mistake must never make a granted tool public or let a
+// write bypass the write limiter.
+func TestOperateToolClassification(t *testing.T) {
+	for _, name := range []string{"create_join_command", "get_join_command", "revoke_join_command"} {
+		p := Principal{TokenID: "tk_test", OperateTools: []string{name}}
+		for _, access := range []ToolAccess{ReadTool, OperateReadTool, OperateWriteTool} {
+			want := access == OperateWriteTool
+			if name == "get_join_command" {
+				want = access == OperateReadTool
+			}
+			if p.allows(Tool{Name: name, Access: access}) != want {
+				t.Fatalf("incorrect access for %s (%d)", name, access)
+			}
+		}
+	}
+}
+
 func TestOperateWriteAdmission(t *testing.T) {
 	s, _ := testServer(t)
 	s.Log = func() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

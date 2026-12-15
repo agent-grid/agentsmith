@@ -223,3 +223,89 @@ func TestTelegramSettingsAndSecret(t *testing.T) {
 		t.Fatalf("ReplaceSettings(non-nil Telegram) modified Telegram: %+v, want %+v", replaced.Telegram, wantAfterSave)
 	}
 }
+
+func TestReplaceStateDeletesOld(t *testing.T) {
+	s, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.PutState(ctx, "old", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceState(ctx, "ptr", "new", "old"); err != nil {
+		t.Fatal(err)
+	}
+	var v int
+	if found, err := s.GetState(ctx, "old", &v); err != nil || found {
+		t.Fatalf("old row: found=%v err=%v", found, err)
+	}
+	var ptr string
+	if found, err := s.GetState(ctx, "ptr", &ptr); err != nil || !found || ptr != "new" {
+		t.Fatalf("ptr = %q, found=%v err=%v", ptr, found, err)
+	}
+	// An empty old deletes nothing, not even a row whose key is empty.
+	if err := s.PutState(ctx, "", 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceState(ctx, "ptr", "again", ""); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := s.GetState(ctx, "ptr", &ptr); err != nil || !found || ptr != "again" {
+		t.Fatalf("ptr = %q, found=%v err=%v", ptr, found, err)
+	}
+	if found, err := s.GetState(ctx, "", &v); err != nil || !found || v != 7 {
+		t.Fatalf("row with the empty key: %d, found=%v err=%v", v, found, err)
+	}
+	// The key itself as old is written, not deleted.
+	if err := s.ReplaceState(ctx, "ptr", "self", "ptr"); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := s.GetState(ctx, "ptr", &ptr); err != nil || !found || ptr != "self" {
+		t.Fatalf("ptr = %q, found=%v err=%v", ptr, found, err)
+	}
+}
+
+// A failed delete takes the write back with it: one transaction.
+func TestReplaceStateRollsBackWhenDeleteFails(t *testing.T) {
+	s, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if err := s.PutState(ctx, "ptr", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutState(ctx, "old", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `CREATE TRIGGER fail_old_delete BEFORE DELETE ON state WHEN OLD.key = 'old'
+		BEGIN SELECT RAISE(ABORT,'test delete failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceState(ctx, "ptr", "new", "old"); err == nil {
+		t.Fatal("the failed delete was hidden")
+	}
+	var ptr string
+	if found, err := s.GetState(ctx, "ptr", &ptr); err != nil || !found || ptr != "old" {
+		t.Fatalf("after the failed delete ptr = %q, found=%v err=%v", ptr, found, err)
+	}
+	var v int
+	if found, err := s.GetState(ctx, "old", &v); err != nil || !found || v != 1 {
+		t.Fatalf("after the failed delete old = %d, found=%v err=%v", v, found, err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `DROP TRIGGER fail_old_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceState(ctx, "ptr", "new", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := s.GetState(ctx, "ptr", &ptr); err != nil || !found || ptr != "new" {
+		t.Fatalf("after the retry ptr = %q, found=%v err=%v", ptr, found, err)
+	}
+	if found, err := s.GetState(ctx, "old", &v); err != nil || found {
+		t.Fatalf("after the retry old: found=%v err=%v", found, err)
+	}
+}

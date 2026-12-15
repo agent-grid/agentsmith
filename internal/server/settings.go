@@ -485,7 +485,7 @@ func checkJoinTokenRequest(req api.JoinTokenRequest) (ttl, uses int, err error) 
 
 // createJoinToken validates req, stores a new join token and returns it with
 // the install command. Validation failures are inputErrors.
-func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) (api.JoinTokenResponse, error) {
+func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest, actor, goos string) (api.JoinTokenResponse, error) {
 	var out api.JoinTokenResponse
 	if s.Cfg.transportRefused() {
 		return out, errPlainHTTP
@@ -541,6 +541,19 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 			return out, errInstallerOutdated
 		}
 	}
+	// The Windows installer enrolls without preparing a runner: with a runner
+	// spec the join would spend this token and leave the runner uncreated
+	// (SPEC.md §3.6), so no Windows command is offered for it.
+	if req.Runner != nil {
+		out.Windows = api.WindowsRunnerUnsupported
+	} else {
+		out.Windows = s.windowsInstallState()
+	}
+	// An explicit Windows request must have both forms available before
+	// issuing anything. The dashboard can still offer the POSIX commands.
+	if goos == "windows" && out.Windows != api.WindowsInstallOK {
+		return out, errWindowsJoinUnavailable
+	}
 	// A one-time runner token (SPEC §4): mint the registration token now,
 	// after every other check (so a refused request never remembers a
 	// token) and before the join token exists (so a GitHub refusal creates
@@ -584,13 +597,14 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		}
 	}
 	now := s.Now()
-	exp := now.Add(time.Duration(ttl) * time.Minute)
-	id, err := s.Store.CreateJoinToken(ctx, store.JoinToken{
-		Hash: hashToken(tok), Kind: kind, CreatedAt: now, ExpiresAt: exp, UsesLeft: uses, RunnerSpecJSON: specJSON,
-	})
+	issued, err := s.Store.CreateJoinTokenAs(ctx, store.JoinToken{
+		Hash: hashToken(tok), Kind: kind, CreatedAt: now, ExpiresAt: now.Add(time.Duration(ttl) * time.Minute),
+		UsesLeft: uses, RunnerSpecJSON: specJSON,
+	}, actor)
 	if err != nil {
 		return out, err
 	}
+	id, exp := issued.ID, issued.ExpiresAt
 	if pre != nil {
 		pre.joinExpires = exp
 		s.premints.put(id, *pre, now)
@@ -602,15 +616,8 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 		}
 		s.Log.Info("provision token remembered")
 	}
-	out = api.JoinTokenResponse{ID: id, Token: tok, ExpiresAt: exp.UTC(), Command: joinCommand(s.Cfg.PublicURL, tok)}
-	// The Windows installer enrolls without preparing a runner: with a runner
-	// spec the join would spend this token and leave the runner uncreated
-	// (SPEC.md §3.6), so no Windows command is offered for it.
-	if req.Runner != nil {
-		out.Windows = api.WindowsRunnerUnsupported
-	} else {
-		out.Windows = s.windowsInstallState()
-	}
+	out.ID, out.Token, out.ExpiresAt = id, tok, exp.UTC()
+	out.Command = joinCommand(s.Cfg.PublicURL, tok)
 	if out.Windows == api.WindowsInstallOK {
 		out.PowerShellCommand = powerShellCommand(s.Cfg.PublicURL, tok, false)
 		if short {
@@ -755,7 +762,7 @@ func (s *Server) handleJoinTokenCreate(w http.ResponseWriter, r *http.Request) {
 	if !readObject(w, r, &req, maxJSONBody) {
 		return
 	}
-	out, err := s.createJoinToken(r.Context(), req)
+	out, err := s.createJoinToken(r.Context(), req, store.ActorDashboard, "")
 	if errors.Is(err, errPlainHTTP) {
 		writeError(w, http.StatusForbidden, "forbidden", err.Error())
 		return
@@ -791,7 +798,7 @@ func (s *Server) handleJoinTokenGet(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	st, err := s.Store.JoinCodeStatus(r.Context(), id)
+	out, err := s.joinCodeStatus(r.Context(), id, store.ActorDashboard)
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
 		return
@@ -800,24 +807,23 @@ func (s *Server) handleJoinTokenGet(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	out := api.JoinCode{ID: st.ID, Kind: st.Kind, ExpiresAt: st.ExpiresAt.UTC(), State: "unused"}
-	switch {
-	case st.UsedBy != "":
-		out.State, out.MachineID, out.FromIP = "used", st.UsedBy, st.UsedIP
-		if st.UsedAt != nil {
-			t := st.UsedAt.UTC()
-			out.UsedAt = &t
-		}
-		if m, err := s.Store.GetMachine(r.Context(), st.UsedBy); err == nil {
-			out.Machine = m.DisplayName
-		}
-	case st.Revoked:
-		out.State = "revoked"
-	case !s.Now().Before(st.ExpiresAt) || st.UsesLeft <= 0:
-		out.State = "expired"
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) joinCodeStatus(ctx context.Context, id int64, actor string) (api.JoinCode, error) {
+	st, err := s.Store.JoinCodeStatus(ctx, id, actor)
+	if err != nil {
+		return api.JoinCode{}, err
+	}
+	out := api.JoinCode{ID: st.ID, Kind: st.Kind, ExpiresAt: st.ExpiresAt, State: st.State(s.Now())}
+	if st.UsedBy != "" {
+		out.MachineID, out.FromIP, out.UsedAt = st.UsedBy, st.UsedIP, st.UsedAt
+		if m, err := s.Store.GetMachine(ctx, st.UsedBy); err == nil {
+			out.Machine = m.DisplayName
+		}
+	}
+	return out, nil
 }
 
 // handleJoinTokenRevoke: DELETE /api/ui/join-tokens/{id}. Revokes an unused
@@ -828,8 +834,8 @@ func (s *Server) handleJoinTokenRevoke(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	changed, err := s.Store.RevokeJoinCode(r.Context(), id)
-	if err != nil {
+	_, changed, err := s.revokeJoinCode(r.Context(), id, store.ActorDashboard)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.internalError(w, r, err)
 		return
 	}
@@ -837,9 +843,16 @@ func (s *Server) handleJoinTokenRevoke(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "conflict", "this join token was already used or revoked, or no longer exists")
 		return
 	}
-	s.premints.drop(id) // the registration token minted for it goes too
-	s.Log.Info("join token revoked", "join_token_id", id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) revokeJoinCode(ctx context.Context, id int64, actor string) (store.JoinCodeStatus, bool, error) {
+	st, changed, err := s.Store.RevokeJoinCode(ctx, id, actor)
+	if changed {
+		s.premints.drop(id)
+		s.Log.Info("join token revoked", "join_token_id", id, "actor", actor)
+	}
+	return st, changed, err
 }
 
 // checkRunnerLabels is the format check that needs no database: a runner a

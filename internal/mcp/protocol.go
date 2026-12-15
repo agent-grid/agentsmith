@@ -91,8 +91,7 @@ const (
 	OperateWriteTool
 )
 
-// IsOperateTool reports which tool names can be granted, including tools
-// that are not implemented yet.
+// IsOperateTool reports which tool names can be granted.
 func IsOperateTool(name string) bool { return operateToolAccess(name) != 0 }
 
 func operateToolAccess(name string) ToolAccess {
@@ -142,7 +141,7 @@ type Pager interface{ Cut() bool }
 // which names the next step. Msg is fixed text plus cleaned values only.
 type ToolError struct {
 	Msg string
-	// Refusal is a fixed, argument-free reason code for a denied write.
+	// Refusal is a fixed, argument-free reason code for a denied operate call.
 	Refusal string
 }
 
@@ -491,9 +490,9 @@ func (c *call) instructions() string {
 
 func (t Tool) annotations() map[string]bool {
 	write := t.Access == OperateWriteTool
-	idempotent := !write || t.Name == "drain_machine" || t.Name == "undrain_machine"
+	idempotent := !write || t.Name == "drain_machine" || t.Name == "undrain_machine" || t.Name == "revoke_join_command"
 	return map[string]bool{
-		"readOnlyHint": !write, "destructiveHint": write, "idempotentHint": idempotent, "openWorldHint": false,
+		"readOnlyHint": !write, "destructiveHint": write && t.Name != "revoke_join_command", "idempotentHint": idempotent, "openWorldHint": false,
 	}
 }
 
@@ -552,7 +551,7 @@ func (c *call) callTool(params json.RawMessage) {
 	}
 	var decoded any
 	if err := json.Unmarshal(args, &decoded); err != nil {
-		if t.Access == OperateWriteTool {
+		if t.Access != ReadTool {
 			c.logRefusal(t, "invalid_arguments")
 		}
 		c.fail(http.StatusBadRequest, CodeInvalidParams, "arguments must be a JSON object", nil)
@@ -566,7 +565,7 @@ func (c *call) callTool(params json.RawMessage) {
 		sort.Strings(argNames)
 	}
 	if err := t.InputSchema.Validate(decoded); err != nil {
-		if t.Access == OperateWriteTool {
+		if t.Access != ReadTool {
 			c.logRefusal(t, "invalid_arguments")
 			c.fail(http.StatusBadRequest, CodeInvalidParams, "invalid arguments; check tools/list", nil)
 			return
