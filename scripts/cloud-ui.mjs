@@ -97,6 +97,34 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
   });
 
 
+  await test('ci-guidance', async () => {
+    await click('Add device');
+    await change('[aria-label="Reporting mode"]', 'ci');
+    await change('[placeholder="acme/web"]', repo);
+    await change('[placeholder="42"]', '42');
+    await change('.mapping input[spellcheck=false]', '/opt/runner');
+    await see('--runner');
+    await check(`(() => {
+      const command = [...document.querySelectorAll('.copy')].find(el => el.innerText.includes('--runner'));
+      const notice = [...command.closest('section').querySelectorAll('.attention')].find(el => el.innerText.includes('isolated'));
+      return notice && notice.offsetHeight && notice.getBoundingClientRect().bottom <= command.getBoundingClientRect().top &&
+        ['private test repository', 'isolated', 'reporter state', 'manual workflow', 'unique label',
+        'secrets', 'checkout', 'untrusted inputs'].every(part => notice.innerText.includes(part));
+    })()`);
+    const alias = '.columns input';
+    await change(alias, 'a'.repeat(43));
+    await gone('--runner');
+    await see('43 consecutive');
+    await change(alias, 'a'.repeat(42));
+    await see('--runner');
+    await change('[placeholder="acme/web"]', 'acme/' + 'b'.repeat(43));
+    await gone('--runner');
+    await see('43 consecutive');
+    await change('[aria-label="Reporting mode"]', 'personal');
+    await gone('private test repository');
+    await see('--mode personal');
+  });
+
   await test('pair', async () => {
     state.devices = [];
     state.plan.used = 0;
@@ -701,6 +729,35 @@ await browser(route, async ({ evaluate, wait, viewport, key, hover, go, otherTab
     await click('Refresh');
     await see('build-2');
     await check('document.querySelectorAll("details[open]").length === 2');
+  });
+
+  await test('keyboard-return', async () => {
+    await click('Account');
+    await see('Account security');
+    await evaluate('document.querySelector("main button.danger").focus()');
+    await check('document.activeElement.innerText === "Delete account"');
+    await key('Space', 32);
+    await see('Delete account?');
+    await key('Escape', 27);
+    await wait('!document.querySelector("dialog")', 'dialog dismissal');
+    await check('document.activeElement.matches("main button.danger:focus-visible")');
+    await click('Jobs');
+    await see('Job history');
+    await evaluate('document.querySelector("header button").focus()');
+    await key('Space', 32);
+    await wait('!document.querySelector("header button").disabled', 'manual read complete');
+    await check('document.activeElement.matches("header button:focus-visible")');
+  });
+
+  await test('warning-shape', async () => {
+    state.github.stale = true;
+    state.github.error = 'rate_limited';
+    await click('Jobs');
+    await see('limited requests');
+    await viewport(360);
+    await check('document.querySelector(".state.warn .ico")?.getBoundingClientRect().width >= 14');
+    await check('document.querySelector(".attention").getAttribute("role") === "alert"');
+    await layout('warning-shape');
   });
 
   await test('theme-focus', async () => {

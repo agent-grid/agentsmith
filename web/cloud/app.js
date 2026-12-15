@@ -1,6 +1,6 @@
 import {
   h, div, icon, button, select, link, tag, alert, notify,
-  api, problem, closeDialog, now, sessionEnded, count, uncertain,
+  api, problem, closeDialog, now, sessionEnded, count, uncertain, rememberFocus,
 } from './ui.js';
 import { accountPage, authMode, authUnavailable, login, planPanel, reauth, teamPage, validInventory } from './account.js';
 import { devicePage, devicesPage, overview } from './fleet.js';
@@ -340,6 +340,7 @@ async function refresh(ctx, automatic = false, foreground = false) {
   clearTimeout(refreshTimer);
   ctx.loading = true;
   if (ctx.view && live) ctx.readPlan?.();
+  const restore = rememberFocus(ctx.refreshButton);
   ctx.refreshButton.disabled = true;
   ctx.updated.setAttribute('aria-live', automatic ? 'off' : 'polite');
   const previous = ctx.updated.textContent;
@@ -372,6 +373,7 @@ async function refresh(ctx, automatic = false, foreground = false) {
     if (ctx.active() && read === ctx.read) {
       ctx.loading = false;
       ctx.refreshButton.disabled = false;
+      restore();
       if (live) schedule(ctx);
     }
   }
@@ -419,6 +421,7 @@ async function mutate(ctx, method, path, body, done) {
   ctx.check++;
   const dialog = document.querySelector('dialog[open]');
   const scope = dialog || app;
+  const restore = rememberFocus(scope);
   const where = dialog?.querySelector('.problem') || ctx.problem;
   where.replaceChildren();
   ctx.busy = true;
@@ -426,9 +429,18 @@ async function mutate(ctx, method, path, body, done) {
   scope.setAttribute('aria-busy', 'true');
   const preventClose = e => e.preventDefault();
   dialog?.addEventListener('cancel', preventClose);
+  function release() {
+    if (!scope.hasAttribute('aria-busy')) return;
+    scope.inert = false;
+    scope.removeAttribute('aria-busy');
+    dialog?.removeEventListener('cancel', preventClose);
+    restore();
+  }
   try {
     const result = await api(path, method, body, ctx.controller.signal, ctx.account.id);
     if (!ctx.active()) return;
+    // Return focus before opening a dialog so Escape has a native target.
+    release();
     if (typeof done === 'function') done(result);
     else openPage(done);
   } catch (error) {
@@ -502,9 +514,7 @@ async function mutate(ctx, method, path, body, done) {
     where.scrollIntoView({ block: 'nearest' });
   } finally {
     ctx.busy = false;
-    scope.inert = false;
-    scope.removeAttribute('aria-busy');
-    dialog?.removeEventListener('cancel', preventClose);
+    release();
     if (ctx.active() && ctx.checkOnReturn) {
       ctx.checkOnReturn = false;
       checkSession(ctx);
@@ -558,9 +568,7 @@ async function openPage(message, hash, callback) {
     if (message) notify(message);
     for (const warning of [ctx.unavailable && 'That workspace is no longer available. Choose another workspace.', callback]) {
       if (!warning) continue;
-      const banner = alert(warning);
-      banner.setAttribute('role', 'alert');
-      ctx.content.before(banner);
+      ctx.content.before(alert(warning));
     }
     scheduleExpiry(account);
     await refresh(ctx);

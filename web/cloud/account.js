@@ -1,7 +1,7 @@
 import {
   h, div, actions, row, section, panel, api, button, submit, form, field, secretField,
   muted, mono, date, tag, dialog, confirmAction, copyBox, alert, empty,
-  status, icon, validVersion, uncertain, sessionEnded,
+  status, icon, validVersion, uncertain, sessionEnded, rememberFocus,
 } from './ui.js';
 
 const direct = new Map([['google', 'Google'], ['github', 'GitHub']]);
@@ -227,6 +227,7 @@ export function planPanel(ctx) {
 
   async function check(recheck) {
     const id = ++request;
+    const restore = rememberFocus(refresh);
     pairing('Checking your device allowance…');
     info.setAttribute('aria-live', !recheck && ctx.view ? 'off' : 'polite');
     refresh.disabled = true;
@@ -244,6 +245,7 @@ export function planPanel(ctx) {
     } finally {
       if (id === request) {
         refresh.disabled = false;
+        restore();
         panel.removeAttribute('aria-busy');
       }
     }

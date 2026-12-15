@@ -30,11 +30,22 @@ export const panel = (...children) => div('pad stack', children);
 export const empty = (title, detail, ...controls) =>
   div('empty', h('strong', {}, title), div('muted', detail), controls.length && controls.some(Boolean) ? actions(controls) : null);
 export const alert = (text, ...controls) =>
-  div('attention', icon('circle-alert'), div('grow', text), controls);
+  h('div', { class: 'attention', role: 'alert' }, icon('circle-alert'), div('grow', text), controls);
 export const stat = (label, value, sub) =>
   div('stat', muted(label), div('figure', value), div('sub', sub));
 export const status = (label, tone = 'offline') =>
-  h('span', { class: 'state ' + tone }, h('i', { 'aria-hidden': 'true' }), label);
+  h('span', { class: 'state ' + tone }, tone === 'warn' ? icon('circle-alert') : h('i', { 'aria-hidden': 'true' }), label);
+
+// Disabling a focused control or making its container inert can move focus
+// to the body. Don't undo an intentional move while waiting on a request.
+export function rememberFocus(scope) {
+  const trigger = document.activeElement;
+  return () => {
+    if (document.activeElement === document.body && trigger?.isConnected && scope.contains(trigger)) {
+      trigger.focus({ preventScroll: true });
+    }
+  };
+}
 export const count = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
 export const now = () => Math.floor(Date.now() / 1000);
 export const validVersion = value => typeof value === 'string' && value.trim().length > 0;
@@ -135,7 +146,8 @@ const errors = {
   invalid_invite: 'This invitation is no longer valid. Ask the owner for a new one.',
   expired: 'This request expired. Start again with a new code.',
   denied: 'Approval was denied. Start again to retry.',
-  invalid_name: 'Choose a different workspace name. Use up to 80 printable characters and leave out credentials, tokens and keys.',
+  invalid_name: 'Choose a different workspace name. Use up to 80 printable characters and leave out credentials, tokens and keys. ' +
+    'To protect secrets, Cloud also blocks runs of 43 or more letters, digits, underscores or dashes.',
   device_limit: 'Device limit reached. Remove a device before trying to pair another.',
 };
 
@@ -195,7 +207,6 @@ export async function api(path, method = 'GET', body = {}, signal, expectedAccou
 export function problem(where, error, retry, scroll = true) {
   const message = error instanceof APIError ? error.message : 'Could not display this view. Try again.';
   const el = alert(message, retry && button('Retry', retry));
-  el.setAttribute('role', 'alert');
   where.replaceChildren(el);
   if (scroll) el.scrollIntoView({ block: 'nearest' });
 }

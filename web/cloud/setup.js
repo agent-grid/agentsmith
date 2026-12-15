@@ -8,6 +8,7 @@ const command = (os, action) => (os === 'windows' ? '.\\agentsmith.exe' : './age
 const aliasPattern = /^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,63}$/;
 const repoPattern = /^[a-z0-9][a-z0-9-]{0,38}\/(?!\.{1,2}$)[\w.-]{1,100}$/i;
 const longIdentifier = /[\w-]{43,}/;
+const secretHint = 'To protect secrets, the reporter rejects 43 consecutive letters, digits, underscores or dashes, even in a real name. ';
 
 // Keep local runner paths on this page. Only generate literal arguments that
 // can be safely quoted in both PowerShell and POSIX shells.
@@ -17,7 +18,11 @@ function pairBuilder(os) {
   const output = div('stack');
   const runners = div('stack');
   const mappings = [];
-  const advanced = div('stack', muted('Use the GitHub runner ID and absolute installation directory. Paths stay in this browser.'),
+  const advanced = div('stack',
+    alert('Start with a dedicated private test repository. Run workflows under an isolated account that cannot read reporter state. ' +
+      'Register the runner locally in GitHub. Use an owner-reviewed manual workflow without secrets, checkout or untrusted inputs. ' +
+      'A unique label routes jobs but provides no isolation.'),
+    muted('Use the GitHub runner ID and absolute installation directory. Paths stay in this browser.'),
     runners, actions(button('Add runner', addRunner, '', 'plus')));
 
   function addRunner() {
@@ -42,7 +47,11 @@ function pairBuilder(os) {
     const windows = os.value === 'windows';
     for (const { path } of mappings) path.placeholder = windows ? 'C:\\runner' : '/opt/runner';
     const name = alias.value.trim();
-    if (!aliasPattern.test(name) || longIdentifier.test(name)) {
+    if (longIdentifier.test(name)) {
+      output.replaceChildren(alert(secretHint + 'Choose a shorter neutral alias.'));
+      return;
+    }
+    if (!aliasPattern.test(name)) {
       output.replaceChildren(muted('Start with a letter or number. Use letters, numbers, spaces, dots, underscores or dashes.'));
       return;
     }
@@ -54,7 +63,11 @@ function pairBuilder(os) {
       const root = path.value.trim();
       const rootKey = windows ? root.toLowerCase() : root;
       const absolute = windows ? /^[a-z]:\\[\w .\\-]+$/i : /^\/[\w ./-]+$/;
-      if (!repoPattern.test(repo.value) || longIdentifier.test(repo.value) ||
+      if (longIdentifier.test(repo.value)) {
+        output.replaceChildren(alert(secretHint + 'Select another repository or remove this mapping.'));
+        return;
+      }
+      if (!repoPattern.test(repo.value) ||
           !/^[1-9]\d*$/.test(id.value) || !Number.isSafeInteger(Number(id.value)) ||
           !absolute.test(root) || /[\\/](?:\.{1,2})?(?:[\\/]|$)/.test(root) ||
           seen.has(key.toLowerCase()) || roots.has(rootKey)) {

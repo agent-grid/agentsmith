@@ -112,7 +112,9 @@ export async function browser(route, run) {
   }
   async function key(key, code, modifiers = 0) {
     for (const type of ['keyDown', 'keyUp']) {
-      await send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers });
+      const text = type === 'keyDown' && key === 'Space' ? ' ' : undefined;
+      await send('Input.dispatchKeyEvent', { type, key: key === 'Space' ? ' ' : key, code: key,
+        text, windowsVirtualKeyCode: code, modifiers });
     }
   }
   async function hover(selector) {
