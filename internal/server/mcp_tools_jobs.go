@@ -33,13 +33,15 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 	reposArg := mcpReposArg
 	return []mcp.Tool{
 		{
-			Name: "list_repos", Title: "List repos", Heavy: true,
+			Access: mcp.ReadTool,
+			Name:   "list_repos", Title: "List repos", Heavy: true,
 			Description:  "The watched repos with runs, jobs, success rate, duration p50/p95, minutes and queue p95, and their workflows by name (the names to filter on).",
 			InputSchema:  mcp.Obj(map[string]mcp.Schema{"window": mcp.WindowArg("7d", allWindows...), "repos": reposArg}),
 			OutputSchema: mcp.RepoListSchema, Call: s.toolListRepos,
 		},
 		{
-			Name: "list_jobs", Title: "List jobs",
+			Access: mcp.ReadTool,
+			Name:   "list_jobs", Title: "List jobs",
 			Description: "Jobs newest first by creation, filtered. Use window, or since and until (ISO 8601, within the last 30 days).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...),
@@ -57,13 +59,15 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			OutputSchema: mcp.JobListSchema, Call: s.toolListJobs,
 		},
 		{
-			Name: "get_job", Title: "Get job",
+			Access: mcp.ReadTool,
+			Name:   "get_job", Title: "Get job",
 			Description:  "One job by its GitHub job id: the list_jobs row plus run id, attempt, event, commit, labels, runner group and placement (why it landed where it did, as a fixed code with counts).",
 			InputSchema:  mcp.Obj(map[string]mcp.Schema{"job_id": mcp.Int("GitHub job id.").With("minimum", 1)}, "job_id"),
 			OutputSchema: mcp.JobDetailSchema, Call: s.toolGetJob,
 		},
 		{
-			Name: "get_routing", Title: "Get routing", Heavy: true,
+			Access: mcp.ReadTool,
+			Name:   "get_routing", Title: "Get routing", Heavy: true,
 			Description: "Where a repo's jobs can run: per workflow job (latest runs-on labels in the last 30 days), eligible fleet runners per machine, " +
 				"and for a machine with none the first reason as a fixed code (no_runner, label_mismatch with missing_labels, offline, draining, drained, org_runner). " +
 				"GitHub picks among eligible idle runners; the order cannot be seen or set.",
@@ -74,7 +78,8 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			OutputSchema: mcp.RoutingSchema, Call: s.toolGetRouting,
 		},
 		{
-			Name: "queue_times", Title: "Queue times", Heavy: true,
+			Access: mcp.ReadTool,
+			Name:   "queue_times", Title: "Queue times", Heavy: true,
 			Description: "How long jobs waited for a runner: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued right now.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg,
@@ -83,13 +88,15 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			OutputSchema: mcp.QueueTimesSchema, Call: s.toolQueueTimes,
 		},
 		{
-			Name: "benchmarks", Title: "Benchmarks", Heavy: true,
+			Access: mcp.ReadTool,
+			Name:   "benchmarks", Title: "Benchmarks", Heavy: true,
 			Description:  "Per job, per machine: successful runs, duration p50 and p90, success rate and the ratio to the fastest machine. Without repo and workflow, the busiest pair.",
 			InputSchema:  mcp.Obj(map[string]mcp.Schema{"repo": repoArg, "workflow": workflowArg, "window": mcp.WindowArg("30d", allWindows...)}),
 			OutputSchema: mcp.BenchmarksSchema, Call: s.toolBenchmarks,
 		},
 		{
-			Name: "capacity", Title: "Capacity", Heavy: true,
+			Access: mcp.ReadTool,
+			Name:   "capacity", Title: "Capacity", Heavy: true,
 			Description: "Per pool and fleet-wide: merges a day, runner minutes per merge, load at the target, headroom, peak-hour utilization, workflow wall time, and hints as fixed codes. target_merges_per_day is a what-if, never saved. Built from machine samples, kept 7 days: 14d and 30d are answered for the last 7 days, and effective_window says so (window echoes the request).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window":                mcp.WindowArg("7d", allWindows...),
@@ -99,7 +106,8 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			OutputSchema: mcp.CapacitySchema, Call: s.toolCapacity,
 		},
 		{
-			Name: "recent_failures", Title: "Recent failures", Heavy: true,
+			Access: mcp.ReadTool,
+			Name:   "recent_failures", Title: "Recent failures", Heavy: true,
 			Description: "Jobs that ended in failure or timed_out, newest first; grouped by repo, workflow and job by default, with whether the same commit later passed.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg, "machine": machineArg,
@@ -108,7 +116,8 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			OutputSchema: mcp.RecentFailuresSchema, Call: s.toolRecentFailures,
 		},
 		{
-			Name: "flaky_jobs", Title: "Flaky jobs", Heavy: true,
+			Access: mcp.ReadTool,
+			Name:   "flaky_jobs", Title: "Flaky jobs", Heavy: true,
 			Description: "Jobs that both passed and failed on the same commit, ranked by such commits, with failures per machine (so 'fails only on build-3' shows).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("7d", "24h", "7d", "14d", "30d"), "repo": repoArg, "repos": reposArg,
@@ -117,7 +126,8 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			OutputSchema: mcp.FlakyJobsSchema, Call: s.toolFlakyJobs,
 		},
 		{
-			Name: "version_drift", Title: "Version drift",
+			Access: mcp.ReadTool,
+			Name:   "version_drift", Title: "Version drift",
 			Description: "The server's version, protocol window and dist state, and each machine's agent version, drift and refusal.",
 			InputSchema: mcp.Obj(nil), OutputSchema: mcp.VersionDriftSchema, Call: s.toolVersionDrift,
 		},
@@ -539,7 +549,11 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 	b := analytics.Benchmarks(jobs, window, strings.ToLower(a.Repo), a.Workflow)
 	names := map[string]string{}
 	for _, m := range b.Machines {
-		names[m.ID] = mcp.Clean(m.DisplayName)
+		name := m.DisplayName
+		if m.ProviderName != "" && m.ProviderName != m.DisplayName {
+			name = m.ProviderName + " · " + m.DisplayName
+		}
+		names[m.ID] = mcp.Clean(name)
 	}
 	out := mcp.Benchmarks{AsOf: mcp.Time(s.mcpNow()), Window: window, Repo: mcp.Clean(b.Repo), Workflow: mcp.Clean(b.Workflow), Rows: []mcp.BenchRow{}}
 	for _, r := range b.Rows {
@@ -550,7 +564,10 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 				continue
 			}
 			row.Cells = append(row.Cells, mcp.BenchCell{
-				Machine: mcp.MachineRef{ID: m.ID, Name: names[m.ID]}, N: c.N,
+				// An external id carries runner names and runs-on labels,
+				// which anyone who registers a runner or edits a workflow
+				// controls, so it is cleaned like the name.
+				Machine: mcp.MachineRef{ID: mcp.Clean(m.ID), Name: names[m.ID]}, N: c.N,
 				P50S: int64(math.Round(c.P50S)), P90S: int64(math.Round(c.P90S)),
 				SuccessPct: mcp.PctPtr(c.SuccessPct), Ratio: mcp.DecPtr(c.Ratio), Fastest: r.Fastest == m.ID,
 			})

@@ -42,7 +42,13 @@ const placeholderAllow = "sudo agentsmith agent provision allow OWNER/REPO --lab
 // allow command ("" when there is no natural repo); role the role the
 // command adds ("" for the <size> placeholder).
 func runnerOrders(m store.MachineRow, f store.ProvisionFact, repo, role string) *api.RunnerOrders {
-	out := &api.RunnerOrders{Allow: []api.RunnerOrderEntry{}, Repo: repo}
+	if f.AdmissionClosed != "" {
+		return &api.RunnerOrders{State: api.RunnerOrdersUnsupported, AdmissionClosed: f.AdmissionClosed, Degraded: f.Degraded, Allow: []api.RunnerOrderEntry{}}
+	}
+	if windowsHost(m) {
+		return &api.RunnerOrders{State: api.RunnerOrdersUnsupported, Degraded: f.Degraded, Allow: []api.RunnerOrderEntry{}}
+	}
+	out := &api.RunnerOrders{Degraded: f.Degraded, Allow: []api.RunnerOrderEntry{}, Repo: repo}
 	if !suggestedSize(role) {
 		role = ""
 	}
@@ -188,7 +194,8 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 		if inProgress[[2]string{m.row.ID, strings.ToLower(ag.Repo)}] {
 			continue
 		}
-		if !slices.Contains([]string{"darwin", "linux", "windows"}, strings.ToLower(m.row.Host.OS)) {
+		// Never a Windows machine: there is no command to suggest (windowsHost).
+		if !slices.Contains([]string{"darwin", "linux"}, strings.ToLower(m.row.Host.OS)) {
 			continue
 		}
 		if ag.Ask.OS != "" && !strings.EqualFold(ag.Ask.OS, runnerOSLabel(m.row.Host.OS)) {
@@ -230,6 +237,9 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 			continue
 		}
 		f := facts[m.row.ID]
+		if f.AdmissionClosed != "" {
+			continue
+		}
 		if !f.Advertised && version.Compare(m.row.Host.AgentVersion, api.Version) == version.Older {
 			continue // an upgrade, not consent, comes first
 		}
@@ -294,7 +304,7 @@ func (s *Server) consentData(ctx context.Context) (consentInfo, error) {
 // Otherwise the machine's enable command leaves the size for the owner.
 func (c consentInfo) of(m store.MachineRow, w waitPicture) *api.RunnerOrders {
 	sug := suggestionFor(w, m.ID)
-	if sug == nil {
+	if sug == nil || windowsHost(m) || c.facts[m.ID].AdmissionClosed != "" {
 		return runnerOrders(m, c.facts[m.ID], consentRepo(c.runners, m.ID, c.watched), "")
 	}
 	out := runnerOrders(m, c.facts[m.ID], sug.repo, sug.Role)

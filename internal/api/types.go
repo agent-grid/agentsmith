@@ -170,6 +170,7 @@ const (
 
 // Heartbeat is POSTed every 10 s with Authorization: Bearer asa_….
 type Heartbeat struct {
+	Degraded        []string      `json:"degraded,omitempty"`
 	ProtocolVersion int           `json:"protocol_version"` // frozen: top-level integer in every request body
 	SentAt          time.Time     `json:"sent_at"`          // a runner snapshot older than the stored one is ignored
 	Host            Host          `json:"host"`
@@ -208,6 +209,7 @@ type HeartbeatResponse struct {
 
 // ProvisionCapability is Heartbeat.provision (SPEC.md §3.5).
 type ProvisionCapability struct {
+	AdmissionClosed string `json:"admission_closed,omitempty"`
 	// Allow is the machine's allowlist, "owner" or "owner/repo", as read
 	// from the root-owned file. The server sends an order only for a repo
 	// it names; the agent checks again.
@@ -480,7 +482,7 @@ type Overview struct {
 	Agents        AgentCounts   `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
 	Draining []DrainSummary `json:"draining"`
-	// Exposed lists repos with runners Agent Smith's orders created that
+	// Exposed lists repos with runners AgentSmith's orders created that
 	// turned public, run fork pull request workflows, or could not be
 	// checked (SPEC.md §3.5); the dashboard offers to drain their machines.
 	Exposed []RepoExposure `json:"exposed"`
@@ -864,13 +866,20 @@ type GitHubStatus struct {
 	PauseReason string `json:"pause_reason,omitempty"`
 }
 
+// GitHubSync is the Settings view of GitHubStatus. RetryPending includes
+// both a queued manual retry and the cycle servicing it.
+type GitHubSync struct {
+	GitHubStatus
+	RetryPending bool `json:"retry_pending,omitempty"`
+}
+
 // GitHubStatus.PauseReason values.
 const (
 	// GitHubPauseReserve: GitHub's own count of requests left for the
 	// credential's identity is down to the reserve. Its limit is shared with
 	// every other tool using that identity.
 	GitHubPauseReserve = "github_reserve"
-	// GitHubPauseBudget: Agent Smith's own hourly request budget is used up.
+	// GitHubPauseBudget: AgentSmith's own hourly request budget is used up.
 	GitHubPauseBudget = "budget"
 	// GitHubPauseRetry: GitHub asked to wait (Retry-After or a secondary
 	// rate limit).
@@ -935,12 +944,18 @@ const (
 	RunnerOrdersOff    = "off"     // no allowlist: the machine takes no orders
 	RunnerOrdersRoot   = "root"    // the agent runs as root: it only watches runners
 	RunnerOrdersTooOld = "too_old" // the agent predates runner orders or role labels
+	// RunnerOrdersUnsupported: AgentSmith can't create runners on this
+	// machine's OS yet (Windows, SPEC.md §3.6). Allow is empty and there is
+	// no allow or deny command, whatever the agent advertised.
+	RunnerOrdersUnsupported = "unsupported"
 )
 
 // RunnerOrders is a machine's consent to runner orders (Machine.runner_orders).
 // The consent stays an on-machine root command; the dashboard only shows it.
 type RunnerOrders struct {
-	State string `json:"state"` // RunnerOrders*
+	AdmissionClosed string   `json:"admission_closed,omitempty"`
+	Degraded        []string `json:"degraded,omitempty"`
+	State           string   `json:"state"` // RunnerOrders*
 	// Allow: the allowlist entries and the role labels each accepts.
 	Allow []RunnerOrderEntry `json:"allow"`
 	// AllowCommand: sudo agentsmith agent provision allow OWNER/REPO
@@ -1028,7 +1043,7 @@ type MachineDrain struct {
 	Until            string        `json:"until"`
 	Rev              int64         `json:"rev"`
 	RequestedAt      time.Time     `json:"requested_at"`
-	RequestedBy      string        `json:"requested_by"`          // "dashboard" | "cli"
+	RequestedBy      string        `json:"requested_by"`          // "dashboard" | "cli" | "mcp:<token id>"
 	ReportedAt       *time.Time    `json:"reported_at,omitempty"` // the report this state rests on
 	DrainedAt        *time.Time    `json:"drained_at,omitempty"`  // when it last became drained
 	Stale            bool          `json:"stale,omitempty"`       // last known; never safe
@@ -1231,13 +1246,16 @@ type Benchmarks struct {
 	Rows     []BenchmarkRow `json:"rows"`
 }
 
-// MachineRef is a Benchmarks column: a fleet machine, or a provider outside
-// the fleet with ID "provider:<provider>" and its display name.
+// MachineRef is a Benchmarks column: a fleet machine, or a runner group
+// outside the fleet (SPEC.md §6 "Benchmark"): ID "provider:<provider>:<key>"
+// with the key (runs-on labels, or a runner name) as DisplayName, or
+// "provider:<provider>" with the provider's name when there is no key.
 type MachineRef struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"display_name"`
-	OS          string `json:"os,omitempty"`
-	Provider    string `json:"provider,omitempty"` // Provider*; set on Benchmarks columns
+	ID           string `json:"id"`
+	DisplayName  string `json:"display_name"`
+	OS           string `json:"os,omitempty"`
+	Provider     string `json:"provider,omitempty"`      // Provider*; set on Benchmarks columns
+	ProviderName string `json:"provider_name,omitempty"` // the provider's display name; outside the fleet only
 }
 
 type BenchOption struct {
@@ -1247,9 +1265,10 @@ type BenchOption struct {
 }
 
 type BenchmarkRow struct {
-	Job     string                   `json:"job"`
-	Cells   map[string]BenchmarkCell `json:"cells"`             // keyed by machine id; machines with n < 3 are absent
-	Fastest string                   `json:"fastest,omitempty"` // machine id with the lowest p50
+	Job            string                   `json:"job"`
+	Cells          map[string]BenchmarkCell `json:"cells"`                     // keyed by machine id; machines with n < 3 are absent
+	UnderThreshold map[string]int           `json:"under_threshold,omitempty"` // 1 or 2 timed successes; absent from both maps means 0
+	Fastest        string                   `json:"fastest,omitempty"`         // machine id with the lowest p50
 }
 
 type BenchmarkCell struct {
@@ -1437,6 +1456,7 @@ type Settings struct {
 	MergesPerDayTarget float64           `json:"merges_per_day_target"` // 0 = use observed
 	GitHubTokenSet     bool              `json:"github_token_set"`      // read-only
 	ProvisionTokenSet  bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
+	MCPOperate         bool              `json:"mcp_operate"`           // read-only in the general Settings API
 	PublicURL          string            `json:"public_url"`            // read-only
 	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 	ProviderRules      []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
@@ -1519,12 +1539,13 @@ type JoinCode struct {
 	UsedAt    *time.Time `json:"used_at,omitempty"`
 }
 
-// APIToken is one read-only MCP API token (SPEC.md §5.5), as the Settings
+// APIToken is one MCP API token (SPEC.md §5.5), as the Settings
 // card lists it. The token itself is never in it.
 type APIToken struct {
 	ID         string     `json:"id"` // "tk_…"
 	Name       string     `json:"name"`
-	Scope      string     `json:"scope"` // "read"
+	Scope      string     `json:"scope"`           // "read" or "operate"
+	Tools      []string   `json:"tools,omitempty"` // explicitly granted operate tools
 	CreatedAt  time.Time  `json:"created_at"`
 	ExpiresAt  time.Time  `json:"expires_at"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
@@ -1540,14 +1561,21 @@ const (
 	APITokenRevoked = "revoked"
 )
 
-// APITokenCreate is POST /api/ui/api-tokens. ExpiresDays is 30, 90 or 365
-// (0 means 90); there is no "never". Password is the admin password, checked
-// again under the login limit.
+// MCPOperateUpdate is PUT /api/ui/settings/mcp-operate.
+type MCPOperateUpdate struct {
+	Enabled  *bool  `json:"mcp_operate"`
+	Password string `json:"password"`
+}
+
+// APITokenCreate is POST /api/ui/api-tokens. Read tokens expire in 30, 90
+// (default) or 365 days. Operate tokens expire in 7 (default) or 30 days.
+// Password is checked again under the login limit.
 type APITokenCreate struct {
-	Name        string `json:"name"`
-	Scope       string `json:"scope,omitempty"` // "read"; anything else is 400
-	ExpiresDays int    `json:"expires_days,omitempty"`
-	Password    string `json:"password"`
+	Name        string   `json:"name"`
+	Scope       string   `json:"scope,omitempty"` // defaults to "read"
+	Tools       []string `json:"tools,omitempty"`
+	ExpiresDays int      `json:"expires_days,omitempty"`
+	Password    string   `json:"password"`
 }
 
 // APITokenCreated is shown once, with Cache-Control: no-store.
@@ -1750,7 +1778,7 @@ type GitHubConnection struct {
 	Candidate      *GitHubAppCandidate `json:"candidate,omitempty"`
 	// ExtraPermissions lists installation permissions beyond Actions,
 	// Administration and Metadata read ("administration:write"), from the
-	// last repo discovery. Agent Smith still calls only read endpoints.
+	// last repo discovery. AgentSmith still calls only read endpoints.
 	ExtraPermissions []string `json:"extra_permissions,omitempty"`
 	// ConfirmPending: GitHub approved a connection with your own app, and it
 	// waits for a person to confirm the account in Settings. Not connected

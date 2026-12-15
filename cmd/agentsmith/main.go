@@ -30,7 +30,8 @@ Usage:
   agentsmith server init [--tailscale | --listen ADDR] [--password-stdin | --password-file F] [--json]
   agentsmith server [run] [--listen ADDR] [--tls-cert F --tls-key F]
   agentsmith server passwd | token create [--json] | github set-token | doctor [--json]
-  agentsmith server api-token create --name NAME [--expires 90d] | list | revoke ID   # read-only MCP tokens
+  agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] | list | revoke ID
+  agentsmith server mcp-operate on|off
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] | undrain <machine>
   agentsmith join <server-url> [-] [--token-file F] [--json] [--re-enroll]   # token: stdin, file or AGENTSMITH_JOIN_TOKEN
   agentsmith join --check <server-url> [--allow-http]
@@ -38,7 +39,7 @@ Usage:
   agentsmith mcp login <dashboard-url> [--allow-http]              # store a read-only API token for it
   agentsmith agent [run]
   agentsmith agent undrain                      # on the CI machine: back in service without the server
-  agentsmith runner list [--json] | add [--json] | remove | observe
+  agentsmith runner list [--json] | add [--json] | remove | observe | unobserve ROOT
   agentsmith service install|uninstall|status server|agent
   agentsmith status [--json]
   agentsmith doctor [--json]
@@ -60,6 +61,31 @@ func usageFor(goos string) string {
 			"agentsmith join <server-url> (- | --join-token-file F) [--allow-http]   # elevated: runs service enroll agent", 1)
 	}
 	return usage
+}
+
+// windowsWatchOnly is the one line the managed-runner commands print on
+// Windows until managed runners exist there (SPEC.md §3.6, §8).
+const windowsWatchOnly = "managed runners are not available on Windows yet: this machine is watch-only (see https://github.com/agent-grid/agentsmith/issues/227)"
+
+// watchOnly refuses, on Windows, the commands that change the runner-order
+// allowlist or create or remove a managed runner: a usage error (exit 2)
+// with windowsWatchOnly, before anything is read or changed. `agent
+// provision list` and every other command pass, as does every other OS.
+func watchOnly(goos, cmd string, args []string) error {
+	if goos != "windows" || len(args) == 0 {
+		return nil
+	}
+	refused := false
+	switch cmd {
+	case "agent":
+		refused = args[0] == "provision" && (len(args) < 2 || args[1] != "list")
+	case "runner", "runners":
+		refused = args[0] == "add" || args[0] == "remove"
+	}
+	if !refused {
+		return nil
+	}
+	return cliutil.Usagef("%s", windowsWatchOnly)
 }
 
 func main() {
@@ -86,13 +112,17 @@ func run(argv []string, stdout, stderr io.Writer) int {
 	case "mcp":
 		err = mcpbridge.Main(args, mcpbridge.OSEnv())
 	case "agent":
-		err = runAgent(args)
+		if err = watchOnly(runtime.GOOS, cmd, args); err == nil {
+			err = runAgent(args)
+		}
 	case "status":
 		err = agent.StatusMain(args)
 	case "doctor":
 		err = agent.DoctorMain(args)
 	case "runner", "runners":
-		err = runner.Main(args)
+		if err = watchOnly(runtime.GOOS, cmd, args); err == nil {
+			err = runner.Main(args)
+		}
 	case "service":
 		err = service.Main(args)
 	case "upgrade":

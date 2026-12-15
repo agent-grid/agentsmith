@@ -595,8 +595,9 @@ func (s *Server) createJoinToken(ctx context.Context, req api.JoinTokenRequest) 
 	return out, nil
 }
 
-// joinCommand is the long one-line install-and-join command, used by both
-// the UI ("Show full command") and `server token create`.
+// joinCommand is the long one-line install-and-join command. The UI shows it
+// for an invitation without a short link (a long token, or dist/install.sh
+// older than short links); `server token create` prints it for every token.
 func joinCommand(publicURL, token string) string {
 	return installerCommand(publicURL, cmdJoin, token)
 }

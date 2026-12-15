@@ -520,8 +520,8 @@ func TestWindowsJoinHelp(t *testing.T) {
 	}
 }
 
-// Fix lines are shell commands: process-derived paths are quoted, and a
-// managed runner is named by its configured name, not by its .runner file.
+// Unix commands quote process-derived paths and use the configured runner
+// name. Windows guidance is fixed and contains neither state-derived value.
 func TestDoctorFixesAreShellSafe(t *testing.T) {
 	srv := fakeServer(t, http.StatusOK, http.StatusOK, nil)
 	home := enrolledHome(t, srv.URL)
@@ -541,6 +541,9 @@ func TestDoctorFixesAreShellSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	observed := "/srv/other user/$(touch pwned)/actions-runner"
+	if runtime.GOOS == "windows" {
+		observed = filepath.Join(t.TempDir(), "other user", "$(TEST)", "actions-runner")
+	}
 	d := fakeDoctor(t, home)
 	d.list = func(context.Context) ([]runner.Process, error) {
 		return []runner.Process{{PID: 300, Root: observed}}, nil
@@ -555,11 +558,23 @@ func TestDoctorFixesAreShellSafe(t *testing.T) {
 			observedFix = c.Fix
 		}
 	}
-	if managedFix != "finish it: agentsmith runner remove build-1-aaaa" {
-		t.Errorf("managed fix = %q", managedFix)
-	}
-	if !strings.Contains(observedFix, "runner observe '"+observed+"' --name") {
-		t.Errorf("observed fix not quoted: %q", observedFix)
+	if runtime.GOOS == "windows" {
+		const guidance = "inspect runner services and processes on this machine; use agentsmith runner list for details"
+		if managedFix != guidance || observedFix != guidance {
+			t.Errorf("Windows guidance: managed=%q observed=%q", managedFix, observedFix)
+		}
+		for _, c := range report.Checks {
+			if strings.Contains(c.Fix, observed) || strings.Contains(c.Fix, root) || strings.Contains(c.Fix, "build-1-aaaa") {
+				t.Errorf("%s fix contains state-derived arguments: %q", c.Name, c.Fix)
+			}
+		}
+	} else {
+		if managedFix != "finish it: agentsmith runner remove build-1-aaaa" {
+			t.Errorf("managed fix = %q", managedFix)
+		}
+		if !strings.Contains(observedFix, "runner observe '"+observed+"' --name") {
+			t.Errorf("observed fix not quoted: %q", observedFix)
+		}
 	}
 	for _, c := range report.Checks {
 		if strings.Contains(c.Fix, "x; touch pwned") {
@@ -579,5 +594,24 @@ func TestStatusRefusesElevated(t *testing.T) {
 	}
 	if err := refuseElevatedStatus(func() (bool, error) { return false, errors.New("token unreadable") }); err == nil {
 		t.Fatal("an unreadable token was treated as not elevated")
+	}
+}
+
+// `agentsmith agent -h`: Windows is watch-only (SPEC.md §3.6, #350), so its
+// help has no sudo line; macOS and Linux print the same four lines as before.
+func TestAgentHelpLines(t *testing.T) {
+	unix := "usage: agentsmith agent [run]   # run the agent in the foreground (the service does this)\n" +
+		"       agentsmith agent undrain # back in service without the server\n" +
+		"       sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO   # runner orders this machine accepts\n" +
+		"       agentsmith agent provision list"
+	for _, goos := range []string{"linux", "darwin"} {
+		if got := strings.Join(helpLines(goos), "\n"); got != unix {
+			t.Errorf("%s help changed:\n%s", goos, got)
+		}
+	}
+	win := strings.Join(helpLines("windows"), "\n")
+	if strings.Contains(win, "sudo") || strings.Contains(win, "allow") || len(helpLines("windows")) != 3 ||
+		!strings.HasSuffix(win, "\n       agentsmith agent provision list") {
+		t.Errorf("Windows help:\n%s", win)
 	}
 }

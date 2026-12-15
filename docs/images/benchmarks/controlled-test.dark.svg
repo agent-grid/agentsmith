@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="505" viewBox="0 0 680 505" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<title>Go race tests by runner and cache state</title>
+<rect width="680" height="505" fill="#171715"/>
+<text x="20" y="28" font-size="17" fill="#f4f4f3" text-anchor="start" font-weight="600">Go race tests</text>
+<text x="20" y="49" font-size="12" fill="#bdbbb4" text-anchor="start" font-weight="400">Workload time including cache restore, excluding queue and setup. Bar = median, whisker = p90.</text>
+<path d="M246.00 66V419" stroke="#3f3e39"/>
+<text x="246.00" y="442" font-size="11" fill="#bdbbb4" text-anchor="middle" font-weight="400">0</text>
+<path d="M345.75 66V419" stroke="#3f3e39"/>
+<text x="345.75" y="442" font-size="11" fill="#bdbbb4" text-anchor="middle" font-weight="400">2m</text>
+<path d="M445.50 66V419" stroke="#3f3e39"/>
+<text x="445.50" y="442" font-size="11" fill="#bdbbb4" text-anchor="middle" font-weight="400">4m</text>
+<path d="M545.25 66V419" stroke="#3f3e39"/>
+<text x="545.25" y="442" font-size="11" fill="#bdbbb4" text-anchor="middle" font-weight="400">6m</text>
+<path d="M645.00 66V419" stroke="#3f3e39"/>
+<text x="645.00" y="442" font-size="11" fill="#bdbbb4" text-anchor="middle" font-weight="400">8m</text>
+<text x="232" y="85" font-size="13" fill="#f4f4f3" text-anchor="end" font-weight="600">GitHub-hosted</text>
+<text x="232" y="101" font-size="11" fill="#bdbbb4" text-anchor="end" font-weight="400">Ubuntu x64 · 4 vCPU · 16 GB · cold</text>
+<rect x="246" y="73" width="261.21" height="19" rx="2" fill="#66a7f3"/>
+<path d="M507.21 82H562.25m0 -5v10" fill="none" stroke="#bdbbb4" stroke-width="1.5"/>
+<text x="246" y="109" font-size="11" fill="#bdbbb4" text-anchor="start" font-weight="400">5m 14s median · 6m 20s p90 · n=5 · 2026-12-10 · $0.072 list</text>
+<text x="232" y="142" font-size="13" fill="#f4f4f3" text-anchor="end" font-weight="600">GitHub-hosted</text>
+<text x="232" y="158" font-size="11" fill="#bdbbb4" text-anchor="end" font-weight="400">Ubuntu x64 · 4 vCPU · 16 GB · warm</text>
+<rect x="246" y="130" width="216.21" height="19" rx="2" fill="#66a7f3"/>
+<path d="M462.21 139H510.35m0 -5v10" fill="none" stroke="#bdbbb4" stroke-width="1.5"/>
+<text x="246" y="166" font-size="11" fill="#bdbbb4" text-anchor="start" font-weight="400">4m 20s median · 5m 18s p90 · n=5 · 2026-12-10 · $0.060 list</text>
+<text x="232" y="199" font-size="13" fill="#f4f4f3" text-anchor="end" font-weight="600">Self-hosted Azure</text>
+<text x="232" y="215" font-size="11" fill="#bdbbb4" text-anchor="end" font-weight="400">Linux x64 · 8 vCPU host · 32 GB · cold</text>
+<rect x="246" y="187" width="284.69" height="19" rx="2" fill="#66a7f3"/>
+<path d="M530.69 196H598.62m0 -5v10" fill="none" stroke="#bdbbb4" stroke-width="1.5"/>
+<text x="246" y="223" font-size="11" fill="#bdbbb4" text-anchor="start" font-weight="400">5m 42s median · 7m 04s p90 · n=5 · 2026-12-10 · $0.022 est.</text>
+<text x="232" y="256" font-size="13" fill="#f4f4f3" text-anchor="end" font-weight="600">Self-hosted Azure</text>
+<text x="232" y="272" font-size="11" fill="#bdbbb4" text-anchor="end" font-weight="400">Linux x64 · 8 vCPU host · 32 GB · warm</text>
+<rect x="246" y="244" width="236.96" height="19" rx="2" fill="#66a7f3"/>
+<path d="M482.96 253H495.19m0 -5v10" fill="none" stroke="#bdbbb4" stroke-width="1.5"/>
+<text x="246" y="280" font-size="11" fill="#bdbbb4" text-anchor="start" font-weight="400">4m 45s median · 5m 00s p90 · n=5 · 2026-12-10 · $0.039 est.</text>
+<text x="232" y="313" font-size="13" fill="#f4f4f3" text-anchor="end" font-weight="600">Self-hosted Mac mini</text>
+<text x="232" y="329" font-size="11" fill="#bdbbb4" text-anchor="end" font-weight="400">macOS arm64 · 10 cores · 16 GB · cold</text>
+<rect x="246" y="301" width="129.92" height="19" rx="2" fill="#66a7f3"/>
+<path d="M375.92 310H376.74m0 -5v10" fill="none" stroke="#bdbbb4" stroke-width="1.5"/>
+<text x="246" y="337" font-size="11" fill="#bdbbb4" text-anchor="start" font-weight="400">2m 36s median · 2m 37s p90 · n=5 · 2026-12-10 · $0 extra</text>
+<text x="232" y="370" font-size="13" fill="#f4f4f3" text-anchor="end" font-weight="600">Self-hosted Mac mini</text>
+<text x="232" y="386" font-size="11" fill="#bdbbb4" text-anchor="end" font-weight="400">macOS arm64 · 10 cores · 16 GB · warm</text>
+<rect x="246" y="358" width="114.60" height="19" rx="2" fill="#66a7f3"/>
+<path d="M360.60 367H366.00m0 -5v10" fill="none" stroke="#bdbbb4" stroke-width="1.5"/>
+<text x="246" y="394" font-size="11" fill="#bdbbb4" text-anchor="start" font-weight="400">2m 18s median · 2m 24s p90 · n=5 · 2026-12-10 · $0 extra</text>
+<text x="20" y="466" font-size="12" fill="#bdbbb4">Azure warm: 4 of 5 jobs seeded the local cache before the workload timer.</text>
+<text x="20" y="484" font-size="12" fill="#bdbbb4">Cost uses full job time. Azure: 6m 01s cold, 10m 41s warm at the median.</text>
+</svg>

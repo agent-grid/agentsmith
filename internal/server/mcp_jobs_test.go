@@ -22,12 +22,17 @@ import (
 // outputSchema.
 func callTool(t *testing.T, s *Server, name string, args map[string]any) map[string]any {
 	t.Helper()
+	return callToolAs(t, s, mcp.Principal{TokenID: "tk_test"}, name, args)
+}
+
+func callToolAs(t *testing.T, s *Server, principal mcp.Principal, name string, args map[string]any) map[string]any {
+	t.Helper()
 	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": name, "arguments": args}})
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, "tk_test")
+	s.mcp.srv.Serve(w, r, principal)
 	var env struct {
 		Result map[string]any `json:"result"`
 		Error  map[string]any `json:"error"`
@@ -69,8 +74,8 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	// what_needs_attention) can pass the 10 s production deadline, which
 	// internal/mcp tests on its own (TestToolErrors).
 	s.mcp.srv.Timeout = 2 * time.Minute
-	if got := len(s.mcp.srv.Tools); got != 14 {
-		t.Fatalf("%d tools, want 14", got)
+	if got := len(s.mcp.srv.Tools); got != 16 {
+		t.Fatalf("%d tools, want 16", got)
 	}
 	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
 	if sum["attention_count"] == nil {
@@ -160,6 +165,15 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	again := structured(t, callTool(t, s, "what_needs_attention", nil))
 	if fmt.Sprint(ids(att)) != fmt.Sprint(ids(again)) {
 		t.Fatalf("order changed: %v vs %v", ids(att), ids(again))
+	}
+	// The fixed-clock reads use the read token's entire burst. Exercise both
+	// writes with a separate operate token and the demo's own machine id.
+	operator := mcp.Principal{TokenID: "tk_operator", OperateTools: []string{"drain_machine", "undrain_machine"}}
+	for _, name := range operator.OperateTools {
+		res := structured(t, callToolAs(t, s, operator, name, map[string]any{"machine": "box-2"}))
+		if res["changed"] != true {
+			t.Fatalf("demo %s had no effect", name)
+		}
 	}
 }
 
@@ -557,7 +571,12 @@ func TestMCPJobFindings(t *testing.T) {
 		st, done := now.Add(-time.Duration(60+i)*time.Minute), now.Add(-time.Duration(55+i)*time.Minute)
 		seedRun(t, s, "acme/hosted", github.Run{ID: int64(90 + i), Name: "Hosted", Event: "push", Created: st, Updated: done, Status: "completed", Attempt: 1},
 			github.Job{ID: int64(900 + i), Name: "lint", Created: st, Started: &st, Completed: &done, Status: "completed", Conclusion: "success",
-				RunnerName: "GitHub Actions 1", RunnerGroup: "GitHub Actions"})
+				RunnerName: "GitHub Actions 1", RunnerGroup: "GitHub Actions", Labels: []string{"Ubuntu-Latest"}})
+		// An unmanaged self-hosted runner whose name carries an invisible
+		// character and a control byte: both are cleaned from id and name.
+		seedRun(t, s, "acme/hosted", github.Run{ID: int64(95 + i), Name: "Hosted", Event: "push", Created: st, Updated: done, Status: "completed", Attempt: 1},
+			github.Job{ID: int64(950 + i), Name: "lint", Created: st, Started: &st, Completed: &done, Status: "completed", Conclusion: "success",
+				RunnerName: "ci\u200b-runner\x07", RunnerGroup: "Default", Labels: []string{"self-hosted", "linux"}})
 	}
 	b := structured(t, callTool(t, s, "benchmarks", map[string]any{"repo": "acme/hosted", "workflow": "Hosted"}))
 	all, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-30 * 24 * time.Hour), To: now})
@@ -567,6 +586,16 @@ func TestMCPJobFindings(t *testing.T) {
 	dash := analytics.Benchmarks(all, "30d", "acme/hosted", "Hosted")
 	if len(items(b, "rows")) != len(dash.Rows) {
 		t.Fatalf("benchmarks rows %d, dashboard %d", len(items(b, "rows")), len(dash.Rows))
+	}
+	// External columns are named "<provider> · <key>", id and name cleaned.
+	got := map[string]string{}
+	for _, c := range items(items(b, "rows")[0].(map[string]any), "cells") {
+		m := c.(map[string]any)["machine"].(map[string]any)
+		got[m["id"].(string)] = m["name"].(string)
+	}
+	want := map[string]string{"provider:github:ubuntu-latest": "GitHub-hosted · ubuntu-latest", "provider:other:ci-runner": "Other · ci-runner"}
+	if len(got) != len(want) || got["provider:github:ubuntu-latest"] != want["provider:github:ubuntu-latest"] || got["provider:other:ci-runner"] != want["provider:other:ci-runner"] {
+		t.Fatalf("benchmarks columns %q, want %q", got, want)
 	}
 }
 
@@ -733,6 +762,6 @@ func callToolRaw(s *Server, name string, args map[string]any) string {
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, "tk_test")
+	s.mcp.srv.Serve(w, r, mcp.Principal{TokenID: "tk_test"})
 	return w.Body.String()
 }

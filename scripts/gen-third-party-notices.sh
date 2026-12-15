@@ -19,7 +19,7 @@ emit() { # heading file
 cat <<'HDR'
 # Third-party notices
 
-Agent Smith itself is licensed as stated in `LICENSE`. The
+AgentSmith itself is licensed as stated in `LICENSE`. The
 `agentsmith` binary also contains the third-party software below, under its own
 licences. All of the linked ones are permissive (MIT, BSD, ISC, Apache-2.0, SIL OFL, or
 public domain for SQLite). Their licence texts follow, as those licences require

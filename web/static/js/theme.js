@@ -56,7 +56,7 @@ function wordmarkSrc() {
   return theme() === 'dark' ? 'brand/wordmark-compact-dark.svg' : 'brand/wordmark-compact-light.svg';
 }
 export function wordmark() {
-  return h('img', { src: wordmarkSrc(), alt: 'Agent Smith', 'data-wordmark': '1' });
+  return h('img', { src: wordmarkSrc(), alt: 'AgentSmith', 'data-wordmark': '1' });
 }
 
 // Segmented light / dark / system switch: a radio group of icon buttons.

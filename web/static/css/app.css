@@ -408,13 +408,17 @@ tr.cap-fleet .cap-pool strong { font-weight: 600; }
 .cap-load .gauge { width: 72px; }
 .cap-load .mono { min-width: 3.2em; text-align: right; }
 .bench-pick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
-.bench-pick select { min-width: 240px; }
+.bench-pick select { min-width: min(240px, 100%); max-width: 100%; }
+.bench-events { display: inline-flex; align-items: center; gap: 6px; }
 .bench-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .bench-p50 { font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 13.5px; font-weight: 500; }
 .bench-badge {
   font-family: var(--as-font-mono); font-size: 10.5px; color: var(--as-text-muted);
   border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 4px; line-height: 16px;
 }
+.bench-ext-head { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.bench-ext-head .tag { margin-left: 6px; }
+.bench .bench-ext-start { border-left: 1px solid var(--as-border); }
 .bench-badge.fast { color: var(--as-pass); border-color: color-mix(in srgb, var(--as-pass) 45%, transparent); }
 
 /* Settings → GitHub panel */

@@ -15,7 +15,9 @@ import (
 	"strings"
 )
 
-// Exit codes. Stable: scripts and agents branch on them.
+// Exit codes. Stable: scripts and agents branch on them. One more is set
+// where it is used: 8, by `service uninstall agent` on Windows (uninstalled,
+// with the account's profile left until a restart).
 const (
 	OK            = 0 // success
 	Failure       = 1 // anything not listed below

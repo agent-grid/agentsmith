@@ -76,7 +76,7 @@ export function routingPanel(data) {
     return h('p', { class: 'muted' }, 'No jobs with runs-on labels in the last 30 days.');
   }
   const intro = h('p', { class: 'muted routing-intro' },
-    'GitHub gives a job to an idle runner whose labels include all of its runs-on labels. Among those, GitHub chooses; Agent Smith cannot see or set the order.');
+    'GitHub gives a job to an idle runner whose labels include all of its runs-on labels. Among those, GitHub chooses; AgentSmith cannot see or set the order.');
   const rows = items.map(j => {
     const key = `${j.workflow}|${j.job}`;
     const d = h('details', { class: 'routing-row', open: openRows.has(key) },
@@ -110,7 +110,7 @@ export function placementText(p) {
     case 'observed':
       return `Ran on an observed runner${p.runner ? ` ${p.runner}` : ''}${p.machine ? ` on ${p.machine}` : ''}.`;
     default:
-      return 'Not picked up by a runner Agent Smith can see.';
+      return 'Not picked up by a runner AgentSmith can see.';
   }
 }
 

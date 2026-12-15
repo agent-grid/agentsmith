@@ -1,6 +1,6 @@
 # Set up your runner fleet
 
-How to lay out self-hosted runners so jobs start quickly, machines stay busy and the setup is easy to secure. Lessons from Agent Smith's own fleet.
+How to lay out self-hosted runners so jobs start quickly, machines stay busy and the setup is easy to secure. Lessons from AgentSmith's own fleet.
 
 Sections: [one fleet](#1-recommended-one-fleet), [labels](#2-labels), [lanes](#3-when-you-need-more-than-one-lane), [lessons](#4-lessons-learned). New to runners: [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md).
 
@@ -33,11 +33,11 @@ Why:
 Organization runner groups:
 
 - Filtering Overview, Machines and Capacity by group needs your own GitHub App (or a poll token) with the organization permission **Self-hosted runners: read**; the shared app can't read groups (SPEC §7.3).
-- Agent Smith registers runners to one repository only (SPEC §12). For an org-wide group, register runners yourself and let Agent Smith observe them.
+- AgentSmith registers runners to one repository only (SPEC §12). For an org-wide group, register runners yourself and let AgentSmith observe them.
 
 ## 🔖&nbsp;2. Labels
 
-Every runner Agent Smith creates gets `self-hosted`, its OS (`Linux`, `macOS` or `Windows`), its arch (`X64` or `ARM64`) and **exactly one role label**, `ci` by default.
+Every runner AgentSmith creates gets `self-hosted`, its OS (`Linux`, `macOS` or `Windows`), its arch (`X64` or `ARM64`) and **exactly one role label**, `ci` by default.
 
 A job runs on a runner that has **all** of its `runs-on` labels:
 
@@ -57,6 +57,7 @@ Role rules:
 - Not a machine name, a watched repository's owner or name, or a label a reserved runner uses.
 - No release-lane word: release, sign, deploy, publish, ship, prod, upload, promote, notarize. That alone doesn't keep a release job off CI runners: only its `runs-on` does.
 - A machine accepts only the roles its owner allowed: `sudo agentsmith agent provision allow acme/web --labels ci,size-m`. `--labels` replaces the repo's list, so name every role you use.
+- Windows is watch-only for now: AgentSmith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)).
 
 ## 🚦&nbsp;3. When you need more than one lane
 
@@ -82,4 +83,4 @@ To add a lane: allow the role on each machine (command above, keeping the roles 
 - **Run releases on fresh VMs, not shared persistent runners.** A release job holds signing and publishing secrets, and an earlier pull-request job on the same host can leave something behind that reads them. Use a fresh VM per release job (GitHub-hosted, or created and deleted for it), in its own runner group with no CI role.
 - **Public repositories bring untrusted code.** All three controls are required: a fork guard in every job, approval required for all outside contributors, and never approving a fork's run on self-hosted runners. Details: [Using self-hosted runners on a public repo](public-repos.md) and [CONTRIBUTING](../CONTRIBUTING.md).
 - **Size the pool from bursts, not the daily average.** Our fleet averaged under 40% load over a week with p95 queue times near 25 minutes. On **Capacity**, size for the busy end of the jobs-running-at-once chart (the MCP `capacity` tool gives its p99) and add runners until **queue p95** is where you want it.
-- **Watch memory and disk.** Agent Smith samples each machine every 10 s and flags `disk_full`, `memory_pressure` and `jobs_slow`. It does not measure memory per job: sample it in a job step. Prune caches, images and old work folders.
+- **Watch memory and disk.** AgentSmith samples each machine every 10 s and flags `disk_full`, `memory_pressure` and `jobs_slow`. It does not measure memory per job: sample it in a job step. Prune caches, images and old work folders.

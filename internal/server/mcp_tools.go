@@ -30,6 +30,7 @@ const (
 
 func (s *Server) mcpTools() []mcp.Tool {
 	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	tools = append(tools, s.mcpDrainTools()...)
 	// Every call times its steps; a slow one logs them (issue #189).
 	for i := range tools {
 		call, what := tools[i].Call, "mcp "+tools[i].Name
@@ -45,9 +46,10 @@ func (s *Server) mcpTools() []mcp.Tool {
 func (s *Server) mcpFleetTools() []mcp.Tool {
 	return []mcp.Tool{
 		{
-			Name:  "fleet_summary",
-			Title: "Fleet summary",
-			Heavy: true, // it counts what_needs_attention
+			Access: mcp.ReadTool,
+			Name:   "fleet_summary",
+			Title:  "Fleet summary",
+			Heavy:  true, // it counts what_needs_attention
 			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95/p99, " +
 				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
@@ -60,6 +62,7 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Call:         s.toolFleetSummary,
 		},
 		{
+			Access:      mcp.ReadTool,
 			Name:        "list_machines",
 			Title:       "List machines",
 			Description: "One compact row per machine: status, runners, latest CPU, memory and disk, 24 h utilization, agent version and drain.",
@@ -73,8 +76,9 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Call:         s.toolListMachines,
 		},
 		{
-			Name:  "get_machine",
-			Title: "Get machine",
+			Access: mcp.ReadTool,
+			Name:   "get_machine",
+			Title:  "Get machine",
 			Description: "One machine: its row, host facts, a bucketed series of CPU, memory, disk, load and busy runners, " +
 				"its runners and its last 5 jobs. Name it by id or exact display name.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
@@ -230,7 +234,7 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 		out.Error = syncErrorCode(g.LastError)
 	}
 	if g.PauseReason != "" {
-		// Every pause is a rate limit, GitHub's or Agent Smith's own.
+		// Every pause is a rate limit, GitHub's or AgentSmith's own.
 		out.Error, out.PauseReason = mcp.SyncErrRateLimited, g.PauseReason
 	}
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && now.Sub(*g.LastSuccessAt) < syncStaleAfter
@@ -277,6 +281,10 @@ func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
 	if err != nil {
 		return nil, err
 	}
+	facts, err := s.Store.ProvisionFacts(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]mcpMachine, 0, len(rows))
 	for _, r := range rows {
 		m, err := s.buildMachine(ctx, r, counts[r.ID], now)
@@ -287,6 +295,7 @@ func (s *Server) mcpMachines(ctx context.Context) ([]mcpMachine, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.RunnerOrders = runnerOrders(r, facts[r.ID], "", "")
 		out = append(out, mcpMachine{m: m, runners: runners, row: machineRow(m, runners)})
 	}
 	return out, nil
@@ -304,6 +313,10 @@ func machineRow(m api.Machine, runners []api.Runner) mcp.MachineRow {
 		if r.Failing {
 			row.Runners.Failing++
 		}
+	}
+	if m.RunnerOrders != nil {
+		row.AdmissionClosed = m.RunnerOrders.AdmissionClosed
+		row.Degraded = m.RunnerOrders.Degraded
 	}
 	if m.Agent.Rejected != nil {
 		row.Agent.Rejected = m.Agent.Rejected.Reason

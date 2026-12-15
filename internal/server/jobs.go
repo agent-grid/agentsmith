@@ -15,6 +15,7 @@ import (
 
 type jobsState struct {
 	wake         chan struct{}
+	retry        syncRetry
 	githubBase   string
 	cycles       int
 	budgetMu     sync.Mutex

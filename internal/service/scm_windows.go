@@ -149,7 +149,8 @@ func windowsService(action, role string, args []string) error {
 			return err
 		}
 		defer service.Close()
-		return enrollAndStartSCMAgent(service, sid, *joinURL, *allowHTTP, token)
+		_, err = enrollAndStartSCMAgent(service, sid, *joinURL, *allowHTTP, token)
+		return err
 	}
 	return installSCMAgent(manager, *account, *joinURL, *allowHTTP, token)
 }
@@ -172,7 +173,7 @@ func lockSCMInstaller() (func(), error) {
 	if err != nil || (result != windows.WAIT_OBJECT_0 && result != windows.WAIT_ABANDONED) {
 		runtime.UnlockOSThread()
 		windows.CloseHandle(handle)
-		return nil, errors.New("another Agent Smith service operation is in progress")
+		return nil, errors.New("another AgentSmith service operation is in progress")
 	}
 	return func() {
 		windows.ReleaseMutex(handle)
@@ -211,7 +212,7 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 	}
 	machineDir, machineErr := openSCMDirectory(machine, windows.FILE_LIST_DIRECTORY, installOwnsSCMFile)
 	if machineErr != nil && !errors.Is(machineErr, os.ErrNotExist) {
-		return fmt.Errorf("open Agent Smith machine directory: %w", machineErr)
+		return fmt.Errorf("open AgentSmith machine directory: %w", machineErr)
 	}
 
 	sid, accountErr := localAccountSID(account)
@@ -220,7 +221,13 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 		defer windows.CloseHandle(machineDir)
 		record, err := loadInstallRecord(machineDir)
 		if err != nil {
-			return fmt.Errorf("verify the existing Agent Smith machine directory: %w", err)
+			return fmt.Errorf("verify the existing AgentSmith machine directory: %w", err)
+		}
+		if _, err := localAccountSID(record.Agent.Name); errors.Is(err, accountMissing) {
+			// An uninstall that had to leave the account's profile keeps
+			// the record, which names that profile, for its next run.
+			return errors.New("an earlier AgentSmith installation is not fully removed; " + scmUninstallAgain +
+				" (after a restart of Windows, if it reported the profile in use), then install again")
 		}
 		if accountErr != nil || !record.Agent.matches(account, sid.String()) {
 			return errors.New("the local account does not match install.json; existing accounts are not taken over")
@@ -247,14 +254,14 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 			if err := verifySCMAccount(manager, account, sid); err != nil {
 				return err
 			}
-			return errors.New("the local account already exists and was not created by Agent Smith; choose another name")
+			return errors.New("the local account already exists and was not created by AgentSmith; choose another name")
 		}
 		if !errors.Is(accountErr, accountMissing) {
 			return accountErr
 		}
 		if service, err := manager.OpenService(scmAgent); err == nil {
 			service.Close()
-			return errors.New("an agent service exists without an Agent Smith installation record")
+			return errors.New("an agent service exists without an AgentSmith installation record")
 		} else if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
 			return err
 		}
@@ -293,7 +300,16 @@ func installSCMAgent(manager *mgr.Mgr, account, joinURL string, allowHTTP bool, 
 		fmt.Printf("Installed %s. Run agentsmith join to enroll it.\n", scmAgent)
 		return nil
 	}
-	return enrollAndStartSCMAgent(service, sid, joinURL, allowHTTP, token)
+	enrolled, err := enrollAndStartSCMAgent(service, sid, joinURL, allowHTTP, token)
+	if scmInstallRollsBack(machineErr != nil, enrolled, err) {
+		return rollbackSCMInstall(manager, err)
+	}
+	if enrolled && err != nil && !errors.Is(err, ErrWindowsManagedRunnersDisabled) {
+		// Enrolled, then a later step failed: the account, the credential
+		// and the service stay.
+		return fmt.Errorf("%w; the installation was kept: once the cause is fixed, start the %s service", err, scmAgent)
+	}
+	return err
 }
 
 func scmMachinePath() (string, error) {
@@ -464,7 +480,7 @@ func configureSCMAgent(service *mgr.Service, settings scmAgentConfig) error {
 	return service.SetRecoveryActionsOnNonCrashFailures(true)
 }
 
-func enrollAndStartSCMAgent(service *mgr.Service, sid *windows.SID, joinURL string, allowHTTP bool, token string) error {
+func enrollAndStartSCMAgent(service *mgr.Service, sid *windows.SID, joinURL string, allowHTTP bool, token string) (enrolled bool, err error) {
 	return enrollAndStart(scmEnrollService{service}, func() error {
 		return enrollSCMAgent(service, sid, joinURL, allowHTTP, token)
 	})

@@ -110,7 +110,7 @@ func login(args []string, env Env) error {
 	if err := writeSaved(env.Home, saved{URL: key(o.url), Token: tok}); err != nil {
 		return err
 	}
-	fmt.Fprintln(env.Stdout, "Token saved; this dashboard answers read-only MCP calls.")
+	fmt.Fprintln(env.Stdout, "Token saved. The dashboard accepted this MCP token.")
 	fmt.Fprintf(env.Stdout, "Next: add `agentsmith mcp %s` to your MCP client.\n", o.url)
 	return nil
 }
@@ -137,7 +137,7 @@ func checkWithDashboard(o opts, env Env, tok string) error {
 	case resp.StatusCode == http.StatusUnauthorized:
 		return cliutil.Errorf(cliutil.AuthRefused, "the dashboard refused this token (unknown, expired or revoked); nothing was saved")
 	case resp.StatusCode == http.StatusNotFound:
-		return cliutil.Errorf(cliutil.Unreachable, "no MCP endpoint at %s/mcp; is this an Agent Smith dashboard of a version with MCP?", o.url)
+		return cliutil.Errorf(cliutil.Unreachable, "no MCP endpoint at %s/mcp; is this an AgentSmith dashboard of a version with MCP?", o.url)
 	case resp.StatusCode != http.StatusOK:
 		return fmt.Errorf("the dashboard answered HTTP %d; nothing was saved", resp.StatusCode)
 	}

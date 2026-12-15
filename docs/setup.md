@@ -2,7 +2,7 @@
 
 Every step, flag and caveat: the cost math, the full dashboard setup, the security model, the CLI and building from source.
 
-Short version: [README](../README.md). New to self-hosted runners: [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md). How the pieces fit: [How Agent Smith works](how-it-works.md).
+Short version: [README](../README.md). New to self-hosted runners: [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md). How the pieces fit: [How AgentSmith works](how-it-works.md).
 
 ## 🧭&nbsp;What it is
 
@@ -83,7 +83,7 @@ curl --proto '=https' -fsSL -o install.sh https://github.com/agent-grid/agentsmi
 **What it prints.**
 
 ```text
-Agent Smith: setting up the dashboard on this machine
+AgentSmith: setting up the dashboard on this machine
 
 [1/7] Checking this machine
 [2/7] Downloading and verifying the release
@@ -93,7 +93,7 @@ Agent Smith: setting up the dashboard on this machine
 [6/7] Staging the release files new machines install from
 [7/7] Starting the dashboard service
 
-Done. The Agent Smith dashboard is running.
+Done. The AgentSmith dashboard is running.
 
   Dashboard:  http://dash.example.com:7878
   Password:   (the admin password)
@@ -187,14 +187,18 @@ sudo agentsmith service install server --user "$USER"
 
 Open the URL `server init` printed (such as `http://dashboard.example.com:7878`) and log in.
 
-**6. Connect GitHub.** Settings → **Connect GitHub**. The binary ships with the shared "Agent Smith CI" app, read-only (Actions, Administration and Metadata: read):
+**6. Connect GitHub.** We recommend a dedicated GitHub account with access only to the repositories you want to watch. The app acts as the account that approves the code. Other apps, scripts and command-line tools signed in to that account share its hourly request limit. Creating another token for the same account still shares that limit.
+
+In Settings, click **Connect GitHub**. The built-in Agent Smith CI app requests read access to Actions, Administration and Metadata.
 
 1. Click **Copy code and open GitHub**.
-2. Paste the code on GitHub and approve.
+2. Check that you’re signed in to the intended account on GitHub, then paste the code and approve.
 3. Tick the repos to watch; each tick saves at once.
 
 > [!WARNING]
 > Enter only a code you just requested on your own dashboard, never one someone sends you.
+
+If sync pauses, the GitHub card shows the reason and the next retry time in your local time zone. **Retry sync** asks the poller to check again now. It can resume early if the account’s quota has recovered. GitHub’s required wait times and AgentSmith’s own request budget still apply.
 
 **Let the dashboard create runners.** The app never registers runners. That takes a token with **Administration: write** on the repo (for org runners, **Self-hosted runners: write**).
 
@@ -215,8 +219,8 @@ Disconnect removes only the dashboard's connection: also revoke the grant under 
 
 **Tokens instead of an app.** Command line only; the card then reads "Connected with a token". Least privilege takes two fine-grained tokens:
 
-- a **poll token**: `Actions: read` on watched repos, plus `Administration: read` for runner labels;
-- an optional **provision token**: `Administration: write` on only the repos where the dashboard may register runners.
+- Give the **poll token** from the dedicated account `Actions: read` on watched repos and `Administration: read` for runner labels.
+- Give the optional **provision token** `Administration: write` only on repos where the dashboard may register runners.
 
 Pipe them in on the dashboard host (write-only):
 
@@ -260,7 +264,7 @@ The code in the link is the join token:
 - It works only for that dashboard: the script refuses `--join`, `--upgrade`, `--join-token-file`, `--allow-http` and `AGENTSMITH_JOIN_TOKEN` with exit 2.
 - "Short link off": the server's `dist/install.sh` is older than the binary. Refresh `dist/`.
 
-A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs. There, use **Show full command**, which keeps the token out of the URL:
+A reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs. There, use the full command, which keeps the token out of the URL. The dialog shows it for a token with several uses or a lifetime over an hour, and in the "Short link off" case. For a short link, run `agentsmith server token create --short` on the dashboard's machine: it prints the code on line 1, the short command on line 2 and the full command on line 3:
 
 ```sh
 # https:// dashboard
@@ -323,16 +327,18 @@ Two failures look alike but are not:
 > [!NOTE]
 > **Preview:** the Windows install path is not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
 
+Windows is watch-only for now: AgentSmith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)). The dashboard says so on the machine and offers no command for it, and `agent provision allow|deny`, `runner add` and `runner remove` answer with one line and exit 2 there.
+
 Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell (5.1 is enough; 7 works). Examples use `https://dash.example.com`. The dashboard's dist must hold `checksums.txt`, the Windows executables and, for the script path, `install.ps1`, all from one release (or `make dist`); the Windows tab says which are missing.
 
 ### Install from Add machine
 
 The **Windows** tab of Add machine shares the invitation with **macOS/Linux**: the same single-use code, expiry (15 minutes by default) and Revoke control. Open PowerShell with **Run as administrator** and paste the command.
 
-- **Short command** (`/join/<code>.ps1`) and **Show full command** (`/install.ps1`, token in `AGENTSMITH_JOIN_TOKEN`) work as in step 7: fetched with redirects disabled, without a proxy for plain HTTP, and run only after a complete HTTP 200.
-- **On failure** it prints one line and installs nothing. The line never repeats the command, so it is safe to paste into a ticket. The lines: `Can't reach the dashboard at …` (check the network, or Tailscale), `this machine does not trust the TLS certificate of …`, `the join link was not served as a complete HTTP 200 response (HTTP 404)` (the link expired, was used or was revoked: make a new command), or `installation failed`. Constrained language mode fetches nothing: use an unrestricted elevated PowerShell.
+- **Short command** (`/join/<code>.ps1`) and **full command** (`/install.ps1`, token in `AGENTSMITH_JOIN_TOKEN`) work as in step 7: fetched with redirects disabled, without a proxy for plain HTTP, and run only after a complete HTTP 200. The dialog shows the full command in place of the short one for a token with several uses or a lifetime over an hour, and when the server's `dist/install.sh` is older than short links. For a short link, `agentsmith server token create --short --json` on the dashboard's machine returns it as `powershell_command`.
+- **On failure** it prints one line and installs nothing. The line never repeats the command, so it is safe to paste into a ticket. The lines: `Can't reach the dashboard at …` (check the network, or Tailscale), `this machine does not trust the TLS certificate of …`, `the join link was not served as a complete HTTP 200 response (HTTP 404)` (the link expired, was used or was revoked: make a new command), or `installation failed`. The full command checks a join code the same way before it installs anything. If a first install still cannot enroll (`the agent could not enroll; …`), the account, the service and the files it had created are removed again, except the new account's profile folder, which Windows holds until a restart: the line says what to run then. Unless the dashboard itself refused the token, the line also says to look at Machines: the dashboard may have accepted the machine just before the failure, and then it lists one to disconnect. If the line says `the machine is enrolled, but …`, the enrollment succeeded and the installation was kept: fix what it names and start the `agentsmith-agent` service. Constrained language mode fetches nothing: use an unrestricted elevated PowerShell.
 - **Already enrolled:** pasting again only restarts the agent service. It does not upgrade (use the Windows upgrade command Machines shows), and the code stays unused. A machine enrolled with another dashboard is left unchanged.
-- **No runner from the invitation:** with **Also create a runner** the tab shows no command. Make an invitation without a runner, then follow step 4 of the manual install below.
+- **No runner from the invitation:** with **Also create a runner** the tab shows no command. Make an invitation without a runner: the machine joins watch-only (above).
 - **No token supplied:** an interactive installer asks for it without echo; a non-interactive one fails. The token reaches enrollment on stdin, never as a process argument.
 
 > [!WARNING]
@@ -353,13 +359,24 @@ $exe = Join-Path $env:ProgramFiles 'agentsmith\agentsmith.exe'
 
 `ci-agent` stands for a new local account: the first command creates it and its protected state under `%ProgramData%\agentsmith`. For plain HTTP on an approved encrypted overlay, add `--allow-http` to the `join` line.
 
+### Diagnose a Windows agent
+
+Run `agentsmith doctor` or `agentsmith doctor --json` from a local elevated prompt. The CLI checks the binary, service and GitHub connection; the agent service checks its protected config, server credential and runners over the admin pipe. These service-side checks send no heartbeat and change no runner or admission state. Diagnostics can show the server URL, machine ID, home path and runner roots, never credentials. Guidance for the remote checks is fixed text supplied by the CLI. A timed-out check can keep the single worker occupied until it finishes or the agent service restarts. A failed check, including unavailable or refused pipe access, exits 6 without an elevated read of the agent home. A remote network logon cannot use the admin pipe; run the command on the machine itself.
+
 ### Uninstall on Windows
 
 1. Copy `agentsmith.exe` out of the installation directory: uninstall refuses to run from inside it.
-2. Run `agentsmith service uninstall agent` from the copy in an elevated PowerShell.
-3. Keep the copy until it finishes.
+2. Run `agentsmith service uninstall agent` from the copy in an elevated PowerShell. It removes the service, the account, the agent's data and the installation directory, and normally exits 8 after about 30 seconds: Windows keeps a service account's profile in use until the next restart, so the profile folder stays for now.
+3. Restart Windows.
+4. Run `agentsmith service uninstall agent` from the copy once more. It removes the profile folder and the installation record and exits 0.
+5. Keep the copy until that run has exited 0. Only then can the agent be installed again: until then `service install agent` refuses, and the pasted install command stops before it places anything.
 
-It also removes what `agentsmith upgrade` leaves there (`agentsmith.prev.exe`, the upgrade lock and journal). It changes nothing while an upgrade is running, or when the directory holds a file it didn't create. Exit 8: Windows still has the account's profile loaded after two minutes of retries. Reboot and run it again from the copy.
+It also removes what `agentsmith upgrade` leaves there (`agentsmith.prev.exe`, the upgrade lock and journal). It changes nothing while an upgrade is running, or when the directory holds a file it didn't create.
+
+- **Exit 0:** nothing is left. The first run ends this way only when the agent has not run since the last restart.
+- **Exit 8:** the agent is uninstalled, with one leftover: the removed account's profile folder (named in the message), which Windows still has in use. The installation record stays with it. This is the normal result of the first run; go on with steps 3 and 4.
+- **Exit 1:** something else could not be removed. The message lists each item with its reason.
+- **A directory it leaves alone:** if an executable was placed in `%ProgramFiles%\agentsmith` again after a run that exited 8, the next run does not remove that directory: it is not the one the installation recorded. The command says so in one line and finishes; delete the directory yourself if you don't want it.
 
 ### Install with PowerShell
 
@@ -420,7 +437,7 @@ Self-hosted machines lack the hosted images' tools: use `actions/setup-*` steps,
 
 ## 🔍&nbsp;Existing runners
 
-- **Observed:** runners Agent Smith did not create. The agent shows them with live busy state. It never starts, stops, reconfigures or removes them, or reads their credentials.
+- **Observed:** runners AgentSmith did not create. The agent shows them with live busy state. It never starts, stops, reconfigures or removes them, or reads their credentials.
 - **Managed:** created with `agentsmith runner add` or a join token with a runner spec. The agent keeps their listener running; its own restart never kills a running job.
 
 For a runner owned by another OS user whose files the agent cannot read: `agentsmith runner observe ROOT --name NAME [--repo o/r] [--id N]`.
@@ -430,14 +447,14 @@ For a runner owned by another OS user whose files the agent cannot read: `agents
 - **Utilization**: busy runner-seconds over online runner-seconds, fleet and per machine. Machine samples are kept 7 days, so utilization, available runner minutes and peak hour cover at most 7 days.
 - **Queue time**: from GitHub creating a job to a runner picking it up; p50 and p95 overall and per label set, p99 overall. The Overview goes back 14 and 30 days (90 once job history reaches back 60 days), with median, p95 and p99 per day from 14 days. Job records are kept indefinitely.
 - **Duration**: job start to completion. Skipped jobs and re-run copies are left out; running jobs are shown separately.
-- **Benchmarks**: per job, median and p90 duration of successful runs per machine (at least 3 runs), and each machine's ratio to the fastest.
+- **Benchmarks** shows how many successful runs had a recorded duration for each job and runner. With at least 3 such runs, you can compare medians and see the p90, median queue time and ratio to the fastest in the details. Choose **Scheduled runs only** to keep just jobs triggered by a GitHub schedule. For example, this separates nightly full Storybook sweeps from pushes that check only changed stories. Choose **All runs** to clear the filter, even if no results match.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge and available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 for your busiest pull request workflow. Merges per day counts distinct commits pushed to each watched repo's default branch, direct pushes included.
 - **Fleet minutes**: job minutes that ran on your fleet, beside the minutes outside it and their share.
-- **Hosted and other minutes**: the minutes outside it. "Hosted" is a heuristic (GitHub's default hosted runner group; larger hosted runners in custom groups can be missed). "Other" is unclassified, such as a runner Agent Smith does not see.
+- **Hosted and other minutes**: the minutes outside it. "Hosted" is a heuristic (GitHub's default hosted runner group; larger hosted runners in custom groups can be missed). "Other" is unclassified, such as a runner AgentSmith does not see.
 
 ## 🔒&nbsp;Security model
 
-The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN (a trusted LAN needs TLS). Picture: [How Agent Smith works](how-it-works.md#5-security-model-in-one-picture).
+The dashboard is meant for a private network: Tailscale, WireGuard or a trusted LAN (a trusted LAN needs TLS). Picture: [How AgentSmith works](how-it-works.md#5-security-model-in-one-picture).
 
 > [!WARNING]
 > Never attach runners to public repos that run workflows from fork pull requests, unless you set up the three controls in [Using self-hosted runners on a public repo](public-repos.md) and accept the residual risk it describes.
@@ -450,10 +467,10 @@ The dashboard is meant for a private network: Tailscale, WireGuard or a trusted 
 - **GitHub tokens** live only in the server's database (a `0600` file in a `0700` directory). No API returns them; Settings shows only whether each is configured. Use the two least-privilege tokens from step 6. Runner registration tokens reach `config.sh` through its environment and are never logged or stored.
 - **Separate OS accounts.**
   - Run the dashboard under an account no CI job runs as, or a job could read its database. Keep its binary, data directory and service files unwritable by any account that runs CI jobs.
-  - The agent and its managed runners share one OS account and one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners. From Agent Smith it gains only forged heartbeats for that machine. Give that account no sudo.
+  - The agent and its managed runners share one OS account and one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners. From AgentSmith it gains only forged heartbeats for that machine. Give that account no sudo.
   - A root agent only observes runners and never starts managed ones.
   - The agent refuses to start when its home, or any directory above it, is owned by another account or writable by group or others (so not under `/tmp`).
-- **AI agents over MCP** get read-only API tokens (`ask_…`): shown once, stored as a hash, expiring (30, 90 or 365 days), revocable at once, revoked by a password reset, accepted only on `/mcp`. Creating one needs the admin password again. A token in an agent's config or environment is readable by that agent's tools; the `agentsmith mcp` bridge keeps it in a `0600` file instead. See docs/connect-an-agent.md.
+- **AI agents over MCP** use API tokens (`ask_…`) accepted only on `/mcp`. Read access is the default (30, 90 or 365 days). With operate enabled, an admin can grant drain or undrain for 7 or 30 days. The dashboard asks for the admin password again to create a token. Tokens are shown once, stored as hashes, revocable at once and revoked by a password reset. A token in an agent's config or environment is readable by that agent's tools; the `agentsmith mcp` bridge keeps it in a `0600` file instead. See docs/connect-an-agent.md.
 - **One account per repo.** Put managed runners for different repos under separate OS accounts or machines; runners sharing an account can tamper with each other.
 
 Known limits:
@@ -479,7 +496,7 @@ agentsmith join --check <server-url> [--allow-http]
 agentsmith mcp <dashboard-url> [--token-file F] [--allow-http] | mcp login <dashboard-url> [--allow-http]
 agentsmith agent [run]
 sudo agentsmith agent provision allow|deny OWNER|OWNER/REPO; agentsmith agent provision list
-agentsmith runner list [--json] | add … [--json] | remove NAME | observe ROOT --name NAME [--repo o/r] [--id N]
+agentsmith runner list [--json] | add … [--json] | remove NAME | unobserve ROOT | observe ROOT --name NAME [--repo o/r] [--id N]
 agentsmith service install|uninstall|status server|agent [--user USER]
 agentsmith status [--json]
 agentsmith doctor [--json]
@@ -493,18 +510,19 @@ agentsmith version [--features]
 | `server [run]` | Runs the dashboard. `--demo`: an in-memory database with fake machines and jobs. |
 | `server passwd` | Resets the admin password; same `--password-*` flags as init. |
 | `server token create` | Creates a join token, optionally with a runner spec. `--short` makes a short join link. |
-| `server api-token create\|list\|revoke` | Read-only API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
+| `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |
 | `server doctor` | Checks config, data dir modes, listen/TLS policy, health, GitHub token and `dist/`. Read-only. |
 | `join` | Enrolls this machine. The token comes from stdin (`-`), `--token-file` or `AGENTSMITH_JOIN_TOKEN`. Already enrolled with that dashboard, it changes nothing; `--re-enroll` makes a new identity. `--check` only prints `none`, `enrolled`, `revoked`, `unverified` or `other`. |
-| `mcp` | Stdio bridge from an AI agent's MCP client to the dashboard's read-only `/mcp`. The token comes from `--token-file`, `AGENTSMITH_MCP_TOKEN` or the file `mcp login` saved (`0600`, tied to that dashboard). |
+| `mcp` | Stdio bridge from an AI agent's MCP client to the dashboard's `/mcp`. The token comes from `--token-file`, `AGENTSMITH_MCP_TOKEN` or the file `mcp login` saved (`0600`, tied to that dashboard). |
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `agent provision allow\|deny OWNER\|OWNER/REPO`, `agent provision list` | The root-owned allowlist of repos (or whole owners) whose runner orders this machine accepts (SPEC.md §3.5). `allow` and `deny` need root. |
 | `runner list` | Lists the runners on this machine. |
 | `runner add --repo o/r [--labels size-s] [--count N] [--token -]` | Downloads, verifies and registers a managed runner named `<os>-<arch>-<n>`, with GitHub's default labels. Refuses to run as root. |
 | `runner remove NAME [--token -] [--force]` | Stops, unregisters (with a removal token) and deletes a managed runner. Refuses while it is busy unless `--force`. |
 | `runner observe ROOT --name NAME [--repo o/r] [--id N]` | Names a runner the agent cannot identify on its own; `--id` is its GitHub runner id. |
+| `runner unobserve ROOT` | Removes one observe entry, leaving the runner and its files alone. Keep the entry while the runner's folder exists; remove the folder first. |
 | `service install\|uninstall\|status server\|agent [--user USER]` | Manages the launchd or systemd service. As root: a system service running as `USER`; otherwise a per-user service. |
 | `status` | Shows enrollment, dashboard reachability, the agent's state (`agent.state`) and runners. |
 | `doctor` | Checks install, service, server connectivity and credential, runners and GitHub reachability; prints a fix for each problem. Read-only. |

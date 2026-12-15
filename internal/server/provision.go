@@ -194,6 +194,7 @@ func allowEntry(allow []string, repo string) string {
 // Eligibility reasons (api.ProvisionMachine.Reason), in check order.
 const (
 	reasonOffline    = "offline"
+	reasonWindows    = "windows_unsupported"
 	reasonTooOld     = "agent_too_old"
 	reasonProvOff    = "provision_off"
 	reasonNotAllowed = "repo_not_allowed"
@@ -206,6 +207,15 @@ const (
 	trustOtherOwner  = "other_owner"
 	rootFixCommand   = "sudo agentsmith service install agent --user USER"
 )
+
+// windowsUnsupported is the fleet list's sentence for a Windows machine and
+// the refusal of an order for one: a constant, never agent text.
+const windowsUnsupported = "Runners on Windows aren't available yet"
+
+// windowsHost reports a Windows machine. It is watch-only until managed
+// runners exist there (SPEC.md §3.6, #227): no runner orders, no consent
+// suggestion and no on-machine command, whatever its agent advertises.
+func windowsHost(m store.MachineRow) bool { return strings.EqualFold(m.Host.OS, "windows") }
 
 // provMachine is one machine's eligibility plus what submit needs.
 type provMachine struct {
@@ -303,6 +313,10 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 		switch {
 		case !m.Current(now):
 			pm.Reason, pm.OfflineSince = reasonOffline, m.LastSeenAt
+		case f.AdmissionClosed != "":
+			pm.Reason = f.AdmissionClosed
+		case windowsHost(m):
+			pm.Reason = reasonWindows // no fix: nothing to run on the machine yet
 		case !f.Advertised && m.Host.RunsAsRoot:
 			// A root agent takes no orders and so advertises none: the
 			// allowlist would not help, running as a user would.
@@ -562,6 +576,12 @@ func (s *Server) createProvision(ctx context.Context, repo string, req api.Provi
 		if c.Count < 1 || c.Count > provMaxPerOrder {
 			return zero, provErr(http.StatusBadRequest, "bad_request", "Choose 1 to %d runners per machine.", provMaxPerOrder)
 		}
+		if m.Reason != "" && api.ValidAdmissionClosed(m.Reason) {
+			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s.", m.Name, admissionWords(m.Reason))
+		}
+		if windowsHost(m.row) {
+			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners: %s.", m.Name, windowsUnsupported)
+		}
 		if !m.Eligible {
 			return zero, provErr(http.StatusConflict, "ineligible", "%s can't take runners now (%s).", m.Name, m.Reason)
 		}
@@ -705,7 +725,7 @@ func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) (
 	}
 	if !info.Private || strings.EqualFold(info.Visibility, "public") {
 		return nil, nil, nil, provErr(http.StatusConflict, "public_repo",
-			"%s is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.", repo)
+			"%s is public: a pull request from a fork could run its code on your machines, so AgentSmith doesn't add self-hosted runners to public repos.", repo)
 	}
 	policy, err := client.ForkPRPolicy(ctx, repo)
 	if err != nil {
@@ -1152,14 +1172,14 @@ func (s *Server) handleProvisionDelete(w http.ResponseWriter, r *http.Request) {
 
 // endMachineOrders ends a machine's waiting orders and drops their tokens:
 // a drain refuses them, a revoke cancels them (SPEC.md §3.5 step 5).
-func (s *Server) endMachineOrders(ctx context.Context, machineID, state, reason string) {
+func (s *Server) endMachineOrders(ctx context.Context, machineID, state, reason, actor string) {
 	ids, err := s.Store.WaitingOrdersForMachine(ctx, machineID)
 	if err != nil {
 		s.Log.Warn("could not read the machine's provision orders", "machine_id", machineID)
 		return
 	}
 	s.prov.drop(ids...)
-	if _, err := s.Store.EndOrders(ctx, ids, state, reason, store.ActorDashboard, s.Now()); err != nil {
+	if _, err := s.Store.EndOrders(ctx, ids, state, reason, actor, s.Now()); err != nil {
 		s.Log.Warn("could not end the machine's provision orders", "machine_id", machineID)
 	}
 }
@@ -1201,7 +1221,9 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 		po := api.ProvisionOrder{ID: o.ID, Kind: o.Kind, Repo: o.Repo, Count: o.Count, Labels: o.Labels, RunnerIndexes: o.RunnerIndexes,
 			RunnerName: o.RunnerName, ExpiresAt: o.ExpiresAt.UTC()}
 		if o.State != api.ProvisionWaiting || o.ReportedAt != nil {
-			out = append(out, po) // the agent has it: id only, until a final report
+			if !windowsHost(m) {
+				out = append(out, po) // the agent has it: id only, until a final report
+			}
 			continue
 		}
 		if !now.Before(o.ExpiresAt) {
@@ -1218,7 +1240,7 @@ func (s *Server) provisionHeartbeat(ctx context.Context, machineID string, c *ap
 			}
 			continue
 		}
-		if allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
+		if windowsHost(m) || c.AdmissionClosed != "" || f.AdmissionClosed != "" || !f.Advertised || allowEntry(f.Allow, o.Repo) == "" || allowEntry(c.Allow, o.Repo) == "" || m.Host.RunsAsRoot || s.Cfg.transportRefused() {
 			continue // held: it waits until it can be delivered or expires
 		}
 		if tok, ok := s.prov.token(o.ID); ok {

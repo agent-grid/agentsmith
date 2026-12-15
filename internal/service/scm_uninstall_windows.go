@@ -16,8 +16,28 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-func uninstallSCMAgent(manager *mgr.Mgr) error {
+func uninstallSCMAgent(manager *mgr.Mgr) error { return removeSCMInstallation(manager, true) }
+
+// rollbackSCMInstall undoes a first install whose enrollment failed: the
+// service, the account with its rights and profile, the agent home and the
+// installation record that this run created, each found through that record
+// (the account by its SID, the directories by their file IDs) as uninstall
+// finds them. The installation directory is not this command's: whoever placed
+// the executable removes it.
+func rollbackSCMInstall(manager *mgr.Mgr, cause error) error {
+	return scmRolledBack(cause, removeSCMInstallation(manager, false))
+}
+
+// removeSCMInstallation removes what the installation record names.
+// withBinary is false only for a rollback, which runs from the installed
+// executable and leaves the installation directory alone.
+func removeSCMInstallation(manager *mgr.Mgr, withBinary bool) error {
 	if err := checkLocalSAM(); err != nil {
+		return err
+	}
+	// Before the first open: the backup and restore privileges are disabled
+	// in this process, whatever the session started it with.
+	if err := scmProcessPrivileges.startDisabled(scmBackupPrivileges); err != nil {
 		return err
 	}
 	machinePath, err := scmMachinePath()
@@ -62,21 +82,36 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 	if err != nil {
 		return err
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return err
+	// A rollback takes no upgrade lock and does not look at the installation
+	// directory: it runs inside service install agent, which holds the
+	// installer mutex (lockSCMInstaller), the service it registered a moment
+	// ago has never been confirmed running, and the rollback removes nothing
+	// in that directory. An upgrade started meanwhile works on the
+	// executable only, which stays.
+	var binDir *binaryDir // nil: nothing to lock or remove
+	if withBinary {
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if err := checkUninstallExecutable(executable, binary); err != nil {
+			return err
+		}
+		// The installation directory is checked and the upgrade lock taken
+		// before anything changes: no upgrade runs during uninstall, and a file
+		// that neither install nor upgrade created stops it here, not halfway.
+		binDir, err = lockRecordedBinaryDir(filepath.Dir(binary), record.BinDir)
+		switch {
+		case scmForeignBinaryDir(err, errors.Is(accountErr, accountMissing)):
+			// Another directory took the recorded one's place after an
+			// earlier run removed it. The record does not name it, so it is
+			// neither locked nor removed: binDir stays nil.
+			fmt.Fprintf(os.Stderr, "agentsmith: note: %s\n", scmForeignBinaryDirNote(filepath.Dir(binary)))
+		case err != nil:
+			return fmt.Errorf("%w; nothing was removed", err)
+		}
+		defer binDir.close()
 	}
-	if err := checkUninstallExecutable(executable, binary); err != nil {
-		return err
-	}
-	// The installation directory is checked and the upgrade lock taken
-	// before anything changes: no upgrade runs during uninstall, and a file
-	// that neither install nor upgrade created stops it here, not halfway.
-	binDir, err := lockRecordedBinaryDir(filepath.Dir(binary), record.BinDir)
-	if err != nil {
-		return fmt.Errorf("%w; nothing was removed", err)
-	}
-	defer binDir.close()
 	// An observed runner may have been moved onto the recorded account since
 	// install. Its logon rights, account and profile are then not ours to
 	// remove: stop before touching the service or anything else.
@@ -104,14 +139,54 @@ func uninstallSCMAgent(manager *mgr.Mgr) error {
 		removeHome:    func() error { return removeRecordedHome(machine, machinePath, record) },
 		removeBinary:  binDir.remove,
 		finish:        func() error { return removeSCMInstallRecord(machineFile) },
+		profileLoaded: func() (bool, error) { return scmProfileLoaded(sid) },
 		profileBusy: func(err error) bool {
 			return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
 				errors.Is(err, windows.ERROR_BUSY)
 		},
-		now:  time.Now,
-		wait: time.Sleep,
+		profile: scmProfileFolder(sid),
+		now:     time.Now,
+		wait:    time.Sleep,
 	}
 	return cleanup.run()
+}
+
+const scmProfileList = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`
+
+// scmProfileLoaded reports whether Windows has the account's registry hive,
+// or its classes hive, loaded. It reads the system's list of loaded hives and
+// never opens the hive: an open key in it is what keeps a hive from unloading.
+func scmProfileLoaded(sid *windows.SID) (bool, error) {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\hivelist`, registry.QUERY_VALUE)
+	if err != nil {
+		return false, err
+	}
+	defer key.Close()
+	for _, hive := range []string{sid.String(), sid.String() + "_Classes"} {
+		_, _, err := key.GetValue(`\REGISTRY\USER\`+hive, nil)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, registry.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// scmProfileFolder is the profile folder Windows registered for the account,
+// for the operator's message only; nothing is opened by this path.
+func scmProfileFolder(sid *windows.SID) string {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, scmProfileList+sid.String(), registry.QUERY_VALUE)
+	if err != nil {
+		return ""
+	}
+	defer key.Close()
+	folder, _, err := key.GetStringValue("ProfileImagePath")
+	if err != nil {
+		return ""
+	}
+	return folder
 }
 
 func removeSCMInstallRecord(machine *os.File) error {
@@ -246,7 +321,7 @@ func removeRecordedHome(machine windows.Handle, machinePath string, record insta
 	if err := inspectSCMFileACL(h, allowed, allowed, fileMutation); err != nil {
 		return err
 	}
-	if err := removeSCMState(home, record.Agent.SID, 0); err != nil {
+	if err := removeSCMState(home, record.Agent.SID); err != nil {
 		return err
 	}
 	return markSCMDeleted(h)
@@ -377,8 +452,7 @@ func deleteSCMProfile(sid *windows.SID) error {
 	// Check only the profile registration under HKLM and close it before
 	// asking Windows to delete the profile. Leave the user's hive unopened
 	// so the User Profile Service can unload it asynchronously.
-	key, err := registry.OpenKey(registry.LOCAL_MACHINE,
-		`SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\`+sid.String(), registry.QUERY_VALUE)
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, scmProfileList+sid.String(), registry.QUERY_VALUE)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

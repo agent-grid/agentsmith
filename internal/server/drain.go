@@ -240,6 +240,30 @@ func (s *Server) drainSummaries(ctx context.Context, now time.Time) ([]api.Drain
 	return out, nil
 }
 
+// The host CLI writes the same intent and audit through its own database
+// handle. Only the running server owns provision tokens and the HTTP limit.
+func (s *Server) startDrain(ctx context.Context, id, until string, by store.DrainActor) (store.DrainChange, error) {
+	httpWrite := by.Actor != store.ActorCLI
+	change, err := s.Store.SetDrain(ctx, id, until, by, s.Now(), httpWrite)
+	if err == nil && httpWrite {
+		s.logDrain(id, change, by.Actor)
+		// Preserve the dashboard's reconciliation on repeat PUTs. A repeat
+		// MCP call must not change anything, including waiting orders.
+		if change.Action != "" || by.Actor == store.ActorDashboard {
+			s.endMachineOrders(ctx, id, api.ProvisionRefused, "Draining", by.Actor)
+		}
+	}
+	return change, err
+}
+
+func (s *Server) undrain(ctx context.Context, id string, by store.DrainActor) (store.DrainChange, error) {
+	change, err := s.Store.Undrain(ctx, id, by, s.Now())
+	if err == nil && by.Actor != store.ActorCLI {
+		s.logDrain(id, change, by.Actor)
+	}
+	return change, err
+}
+
 // handleDrainPut: PUT /api/ui/machines/{id}/drain body DrainRequest.
 func (s *Server) handleDrainPut(w http.ResponseWriter, r *http.Request) {
 	var req api.DrainRequest
@@ -251,7 +275,7 @@ func (s *Server) handleDrainPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	change, err := s.Store.SetDrain(r.Context(), id, req.Until, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)}, s.Now(), true)
+	_, err := s.startDrain(r.Context(), id, req.Until, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)})
 	var limited *store.RateLimitError
 	switch {
 	case errors.As(err, &limited):
@@ -267,8 +291,6 @@ func (s *Server) handleDrainPut(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	s.logDrain(id, change, store.ActorDashboard)
-	s.endMachineOrders(r.Context(), id, api.ProvisionRefused, "Draining")
 	if m, ok := s.machineOr404(w, r); ok {
 		writeJSON(w, http.StatusOK, m)
 	}
@@ -277,7 +299,7 @@ func (s *Server) handleDrainPut(w http.ResponseWriter, r *http.Request) {
 // handleDrainDelete: DELETE /api/ui/machines/{id}/drain. Never limited.
 func (s *Server) handleDrainDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	change, err := s.Store.Undrain(r.Context(), id, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)}, s.Now())
+	_, err := s.undrain(r.Context(), id, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)})
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
 		return
@@ -286,7 +308,6 @@ func (s *Server) handleDrainDelete(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	s.logDrain(id, change, store.ActorDashboard)
 	if m, ok := s.machineOr404(w, r); ok {
 		writeJSON(w, http.StatusOK, m)
 	}

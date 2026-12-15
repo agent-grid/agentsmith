@@ -187,7 +187,7 @@ func RoleLabel(l string) error {
 	case !roleLabelRE.MatchString(l):
 		return errors.New("a role label must be 2 to 32 characters: a lower-case letter, then lower-case letters, digits or '-'")
 	case ruleLabelRE.MatchString(l) || l == Legacy:
-		return errors.New("labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role label such as size-s")
+		return errors.New("labels starting with as- and the label agentsmith are set by AgentSmith itself; pick a role label such as size-s")
 	case defaultLabels[low]:
 		return fmt.Errorf("%q is one of GitHub's default labels, which every runner already has", l)
 	}

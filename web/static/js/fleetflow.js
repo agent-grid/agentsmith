@@ -1,3 +1,4 @@
+import { ADMISSION_WORDS, admissionWords } from './admission.js';
 // "Run this repo on my fleet" (SPEC.md §3.5): the repo status line, the
 // dialog (step 0 allow provisioning, choose machines, the one token prompt,
 // live status per machine), "Make it run" (the runs-on line, before/after,
@@ -41,7 +42,7 @@ export function tokenLink(repo, remember = false) {
   if (name.length > 40) name = name.slice(0, 40);
   const q = new URLSearchParams({
     name,
-    description: `Agent Smith: register self-hosted runners for ${repo} (Administration: write on this one repo).`,
+    description: `AgentSmith: register self-hosted runners for ${repo} (Administration: write on this one repo).`,
     target_name: owner,
     expires_in: remember ? '30' : '1',
     administration: 'write',
@@ -52,6 +53,7 @@ export function tokenLink(repo, remember = false) {
 // One line per ineligible machine, its reason in words (SPEC.md §3.5
 // "Eligibility"). fix is the command, when there is one.
 export function reasonText(m, now = Date.now()) {
+  if (Object.hasOwn(ADMISSION_WORDS, m.reason)) return admissionWords(m.reason);
   switch (m.reason) {
     case 'offline': return m.offline_since ? `Offline since ${clock(m.offline_since, now)}` : 'Offline';
     case 'agent_too_old': return 'Agent too old: upgrade it to add runners';
@@ -59,7 +61,8 @@ export function reasonText(m, now = Date.now()) {
     case 'repo_not_allowed': return 'This repo is not allowed here';
     case 'root': return 'Agent runs as root, so it only watches runners';
     case 'draining': return 'Draining: undrain to add runners';
-    case 'os': return 'Windows is not supported';
+    case 'windows_unsupported': return "Runners on Windows aren't available yet";
+    case 'os': return 'This OS is not supported';
     case 'runner_limit': return 'At the 16-runner limit';
     case 'in_progress': return 'A request is already in progress';
     default: return '';
@@ -369,7 +372,7 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
     const needAllow = machines.filter(m => m.reason === 'provision_off' || m.reason === 'repo_not_allowed');
     form.step0.replaceChildren(...(needAllow.length ? [h('section', { class: 'fleet-step', 'aria-label': 'Allow provisioning' },
       h('h3', null, 'Step 0 · Allow provisioning on the machine'),
-      h('p', { class: 'small' }, `Run this once on each machine below. Agent Smith can only add runners for repos the machine allows; the dashboard can't change that list.`),
+      h('p', { class: 'small' }, `Run this once on each machine below. AgentSmith can only add runners for repos the machine allows; the dashboard can't change that list.`),
       commandOrInvalid(allowCommand(repo), { label: 'Copy command', id: 'fleet-allow' }),
       h('p', { class: 'small muted' }, 'Replace <size> with size-s or size-m. Enter the same label when adding the runners.'),
       h('p', { class: 'small muted' }, `Still needed on: ${needAllow.map(m => m.name).join(', ')}. They turn eligible on their next heartbeat.`))] : []));
@@ -406,7 +409,8 @@ export function openRunOnFleet(ctx, repo, { opener, role } = {}) {
       const allow = m.reason === 'provision_off' || m.reason === 'repo_not_allowed';
       // A provision command from the server is checked again before Copy.
       const fix = m.fix && m.fix.startsWith('sudo agentsmith agent provision') ? safeProvisionCommand(m.fix) : m.fix;
-      if (m.fix && !allow) lines.push(commandOrInvalid(fix, { label: 'Copy', id: `fix-${m.id}` }));
+      // A Windows machine has no command yet: never a fix line, whatever came.
+      if (m.fix && !allow && m.reason !== 'windows_unsupported' && !Object.hasOwn(ADMISSION_WORDS, m.reason)) lines.push(commandOrInvalid(fix, { label: 'Copy', id: `fix-${m.id}` }));
       if (m.reason === 'root') lines.push(h('div', { class: 'small muted' }, 'Replace USER with the account that should own the runners.'));
     } else if (m.trust_warning === 'same_owner') {
       lines.push(h('div', { class: 'small' }, trustText(m)));
@@ -688,11 +692,14 @@ export function setupChecklist(s, { onDismiss } = {}) {
   });
   return h('section', { class: 'panel setup-list', 'data-scope': 'setup', 'aria-label': 'Get started' },
     h('div', { class: 'panel-head row' }, h('h2', null, 'Get started'), h('span', { class: 'spacer', style: 'flex:1' }), dismiss),
-    h('ol', { class: 'setup-steps' }, steps.map(x => h('li', { class: x.done ? 'done' : null },
-      x.done ? lucide('check', { size: 14 }) : h('span', { class: 'setup-dot', 'aria-hidden': 'true' }),
-      ' ',
-      x.done ? h('span', { class: 'muted' }, x.text) : x === next ? h('a', { href: x.href }, h('strong', null, x.text)) : h('span', null, x.text),
-      !x.done && x.hint && x === next ? h('span', { class: 'small muted' }, ` · ${x.hint}`) : null))));
+    // Like every other Overview card, the content sits in .panel-body. Each
+    // step is a mark (check or empty dot) and one run of text, so a long hint
+    // wraps under its own label, not in a column beside it.
+    h('div', { class: 'panel-body' }, h('ol', { class: 'setup-steps' }, steps.map(x => h('li', { class: x.done ? 'done' : null },
+      h('span', { class: 'setup-mark', 'aria-hidden': 'true' }, x.done ? lucide('check', { size: 14 }) : h('span', { class: 'setup-dot' })),
+      h('span', { class: 'setup-text' },
+        x.done ? h('span', { class: 'muted' }, x.text) : x === next ? h('a', { href: x.href }, h('strong', null, x.text)) : h('span', null, x.text),
+        !x.done && x.hint && x === next ? h('span', { class: 'small muted' }, ` · ${x.hint}`) : null))))));
 }
 
 export const repoFleetHref = repo => {

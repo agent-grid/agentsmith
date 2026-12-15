@@ -1,9 +1,9 @@
-# Agent runbook: add a machine to an Agent Smith fleet
+# Agent runbook: add a machine to an AgentSmith fleet
 
-A runbook for an AI agent or a person: add a CI machine to an Agent Smith fleet, from the repo check to a job running on the new runner.
+A runbook for an AI agent or a person: add a CI machine to an AgentSmith fleet, from the repo check to a job running on the new runner.
 
 - As a skill: [`skills/agentsmith-setup/SKILL.md`](../skills/agentsmith-setup/SKILL.md).
-- Background: [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md), [How Agent Smith works](how-it-works.md).
+- Background: [Self-hosted runners in 5 minutes](self-hosted-runners-in-5-minutes.md), [How AgentSmith works](how-it-works.md).
 
 **Versions.** Needs the non-interactive flags (`--json`, `--token-file`, `--password-file`, `install.sh --non-interactive`), `agentsmith doctor` and exit codes 0–6, on main since [#97](https://github.com/agent-grid/agentsmith/pull/97). A flag rejected as unknown means the dashboard serves an older release: ask the admin to copy current release files into `dist/` ([full setup, step 4](setup.md#full-setup)).
 
@@ -21,7 +21,7 @@ A runner runs whatever a workflow tells it to, as its OS user, and every CI job 
 | | **Admin side** (trusted) | **Runner account** (runs CI jobs) |
 |---|---|---|
 | What it is | Your workstation, or an admin account on the CI machine that never runs jobs | A dedicated OS account on the CI machine (`ci-web`) |
-| Holds | `gh` with admin rights on the repo, `sudo`, the dashboard login | Only Agent Smith's machine credential and the runners |
+| Holds | `gh` with admin rights on the repo, `sudo`, the dashboard login | Only AgentSmith's machine credential and the runners |
 | Never holds | | `gh` or PAT logins, SSH keys to other hosts, agent API keys, `sudo` rights, admin group membership |
 
 Commands are marked **[admin]** or **[runner]**. Run **[runner]** commands as the runner account: log in as it, use `ssh -a ci-web@build-1` (no agent forwarding), or prefix `sudo -iu ci-web` from an admin account on the same machine.
@@ -33,7 +33,7 @@ Commands are marked **[admin]** or **[runner]**. Run **[runner]** commands as th
 3. **Public repos: stop and ask the user.** Go ahead only with all three in place: a fork guard on every self-hosted job (its `if:` skips pull requests from forks), approval required for all outside contributors, and maintainers who never approve a fork's run ([public repos](public-repos.md)). The dashboard won't add runners to one.
 4. **One runner account per repo or trust level.** Runners in one account can change each other's files.
 5. **Never add `--allow-http` on your own.** Plain `http://` is acceptable only over an encrypted overlay such as Tailscale or WireGuard. Ask the user to confirm.
-6. **Do not touch runners you did not create.** Agent Smith lists them as `observed`.
+6. **Do not touch runners you did not create.** AgentSmith lists them as `observed`.
 7. **Change workflows by pull request.** Never push to the default branch.
 8. **Stop and ask** for anything that needs a human: a missing token, MFA, a public repo, an account with sudo, a choice between accounts.
 
@@ -129,7 +129,7 @@ ls -l /usr/local/bin/agentsmith       # owned by root, not writable by others
 
 As root without `--join`, the installer only verifies the SHA-256 and installs the binary.
 
-As root **with** `--join` (the dashboard's `curl -fsS --connect-timeout 10 … /join/<code> | sh`), it creates the no-sudo system account `agentsmith` (home `/var/lib/agentsmith-agent`) and installs the service with `--user agentsmith`; `--user NAME` picks another account ([full setup](setup.md#step-by-step)). It refuses an account in the `sudo`, `wheel`, `admin`, `root`, `docker`, `lxd`, `incus`, `libvirt` or `disk` group, with sudo or doas rights, with SSH login keys, or that runs an Agent Smith dashboard. An existing `agentsmith` account it did not create is never taken over. It ends with `Installed: agent runs as 'agentsmith' (no sudo); runners will run as this account.`, or without a route to the dashboard, `Can't reach the dashboard at <url>. Is this machine on the same network (Tailscale)?`
+As root **with** `--join` (the dashboard's `curl -fsS --connect-timeout 10 … /join/<code> | sh`), it creates the no-sudo system account `agentsmith` (home `/var/lib/agentsmith-agent`) and installs the service with `--user agentsmith`; `--user NAME` picks another account ([full setup](setup.md#step-by-step)). It refuses an account in the `sudo`, `wheel`, `admin`, `root`, `docker`, `lxd`, `incus`, `libvirt` or `disk` group, with sudo or doas rights, with SSH login keys, or that runs an AgentSmith dashboard. An existing `agentsmith` account it did not create is never taken over. It ends with `Installed: agent runs as 'agentsmith' (no sudo); runners will run as this account.`, or without a route to the dashboard, `Can't reach the dashboard at <url>. Is this machine on the same network (Tailscale)?`
 
 > [!WARNING]
 > Runner jobs can write files in the account's home, including `~/.ssh/authorized_keys`. Add `DenyUsers agentsmith` to `/etc/ssh/sshd_config` on machines that run sshd.
@@ -565,6 +565,8 @@ On Windows an elevated prompt cannot write the agent's state. From an elevated P
 & "$env:ProgramFiles\agentsmith\agentsmith.exe" runner observe C:\runners\build-1-release --name build-1-release --repo acme/web --id 1234
 # [admin] an organization runner: --repo with the owner alone (needed for job attribution)
 & "$env:ProgramFiles\agentsmith\agentsmith.exe" runner observe C:\runners\build-2 --name build-2 --repo acme
+# [admin] keep the entry while its runner's folder exists; remove the folder first
+& "$env:ProgramFiles\agentsmith\agentsmith.exe" runner unobserve C:\runners\build-2
 # [admin] read-only, answered by the agent service
 & "$env:ProgramFiles\agentsmith\agentsmith.exe" runner list
 ```
@@ -573,6 +575,8 @@ On Windows an elevated prompt cannot write the agent's state. From an elevated P
 - The agent never starts, stops or changes the observed runner.
 - If the runner scan fails, `runner list` adds `runner process discovery failed or is unavailable; runners listed from agent.json only`.
 - Service stopped: `start the agentsmith-agent service, or run as the agent account`. A non-elevated account other than the agent account is refused.
+
+To remove one entry, run `agentsmith runner unobserve ROOT` as the agent account on macOS or Linux, or from elevated PowerShell on Windows. It matches roots like `observe` and removes only that entry, leaving the runner and its directory alone. A managed root is refused: use `runner remove` for managed runners. No match exits 1. Before acting (and in `--help`), the command says that removing the entry can reopen managed admission (not yet built: #227); remove the runner's folder first and keep the entry while the folder exists. There is no prompt.
 
 ## 🧪&nbsp;7. Prove that a job runs on it [admin]
 

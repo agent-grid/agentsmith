@@ -13,6 +13,7 @@ import (
 
 type JobQuery struct {
 	Repo, Workflow, Name, Machine, RanOn, Status, Conclusion, Branch string
+	Event                                                            string
 	Provider                                                         string    // api.Provider*; classified on read
 	StartedFrom, StartedTo                                           time.Time // bounds and ordering for machine history
 	From, To, CursorTime                                             time.Time
@@ -140,6 +141,7 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	for _, filter := range []struct{ column, value string }{
 		{"repo", strings.ToLower(q.Repo)}, {"workflow_name", q.Workflow}, {"name", q.Name}, {"machine_id", q.Machine},
 		{"ran_on", q.RanOn}, {"status", q.Status}, {"conclusion", q.Conclusion}, {"head_branch", q.Branch},
+		{"event", q.Event},
 	} {
 		if filter.value != "" {
 			query += " AND j." + filter.column + "=?"

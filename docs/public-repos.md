@@ -5,7 +5,7 @@ How to point self-hosted runners at a public repository without letting a strang
 Placeholders: `ORG` (your organization), `REPO` (the public repository), `GROUP_ID` (the numeric id of the shared runner group).
 
 > [!WARNING]
-> **Agent Smith's default is private or internal repositories only** ([setup](setup.md#security-model), [SECURITY.md](../SECURITY.md)). **If you can, run a public repo's CI on GitHub-hosted runners.** This page hardens the deliberate exception, and a [residual risk](#6-residual-risk-and-roadmap) remains.
+> **AgentSmith's default is private or internal repositories only** ([setup](setup.md#security-model), [SECURITY.md](../SECURITY.md)). **If you can, run a public repo's CI on GitHub-hosted runners.** This page hardens the deliberate exception, and a [residual risk](#6-residual-risk-and-roadmap) remains.
 
 The dashboard refuses to add managed runners to a public repo (`409 public_repo`). Attach them by hand (`agentsmith runner add`, [agents runbook step 5](agents.md#5-add-a-runner)) or through an org runner group that allows public repos.
 
@@ -21,7 +21,7 @@ Some settings apply only once the repo is public; the order is in [the checklist
 
 ## 🧭&nbsp;1. Trust model first
 
-Agent Smith runners run jobs straight on the host, for trusted code:
+AgentSmith runners run jobs straight on the host, for trusted code:
 
 - **No sandbox.** A job is a normal process on the host.
 - **Runners persist.** Files, caches, background processes and containers survive from one job to the next.
@@ -144,7 +144,7 @@ gh api -X PATCH repos/ORG/REPO -F allow_squash_merge=true -F allow_merge_commit=
 
 UI: **Settings → Rules → Rulesets → New ruleset → New branch ruleset**, target the default branch.
 
-- `context` is the check's **job name** (`test`, `policy` in Agent Smith's `ci.yml`). Use your own.
+- `context` is the check's **job name** (`test`, `policy` in AgentSmith's `ci.yml`). Use your own.
 - `actor_id: 5` is the built-in **Admin** repository role; drop `bypass_actors` for no bypass.
 - On private repos rulesets depend on your plan, so set this after the flip.
 - Optionally lock any branch your CI reads workflow files from with a second ruleset.
@@ -194,11 +194,11 @@ UI: **Settings → Environments → New environment → `release`**: tick **Requ
 
 ## 🚦&nbsp;3. Workflow rules
 
-Settings are the boundary. These rules keep honest workflows from widening it. Agent Smith's `policy` job enforces the first two (`scripts/check-workflows-outsiders.sh`).
+Settings are the boundary. These rules keep honest workflows from widening it. AgentSmith's `policy` job enforces the first two (`scripts/check-workflows-outsiders.sh`).
 
 ### 3.1 The same-repo fork guard on every self-hosted job
 
-Every job that can land on a self-hosted runner carries this job-level `if:`, exactly:
+Every job carries the same-repo check in its job-level `if:`:
 
 ```yaml
 jobs:
@@ -212,14 +212,14 @@ jobs:
 - `push`, `workflow_dispatch` and `schedule` run as usual. A pull request runs only when its head repo is **this** repo.
 - Only someone with write access can push a branch here; a stranger's pull request always comes from a fork. Dependabot's come from a branch here.
 - Don't use `author_association`: GitHub reports an org member with private membership as `CONTRIBUTOR`.
-- Put it on **every** job, whatever its `runs-on`, reusable-workflow calls included.
+- Put it on **every** job, whatever its `runs-on`, reusable-workflow calls included. The checker also accepts `!cancelled() && (…)` with the same guard inside the parentheses so a dependent benchmark job can run after a failure. Only the required `test` job in `ci.yml` may use `always() && (…)` with the same guard. It checks all three Go job results even if a job failed, was skipped or was cancelled.
 
 This is **defence in depth, not the boundary.** See section 4.
 
 ### 3.2 Triggers: no `pull_request_target`, `workflow_run` or `issue_comment`
 
 - `pull_request_target`, `workflow_run` and `issue_comment` run with your repo's secrets and a write token, but outsiders can fire them. Don't use them on a repo whose jobs reach self-hosted runners.
-- Agent Smith allows only `push`, `pull_request`, `workflow_dispatch` and `schedule`. Anything else fails the check, `pull_request_review` and `workflow_call` included.
+- AgentSmith allows only `push`, `pull_request`, `workflow_dispatch` and `schedule`. Anything else fails the check, `pull_request_review` and `workflow_call` included.
 - The sibling check `check-workflows-selfhosted.sh` refuses reusable workflows (`uses:` in a job).
 
 ### 3.3 Least privilege, pinned actions, no stored credentials
@@ -242,7 +242,7 @@ steps:
 
 ### 3.4 Release builds on fresh GitHub-hosted VMs
 
-`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners in that file and `pages.yml` only. Release jobs also carry the fork guard from 3.1.
+`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners for releases, Pages and the manual GitHub-hosted benchmark. It also pins the two manual Blacksmith benchmark workflows to their respective runner sizes. Release and benchmark jobs carry the fork guard from 3.1.
 
 ## 🔒&nbsp;4. The maintainer habit
 
@@ -276,7 +276,7 @@ To get CI on an outside contribution:
    Close the original with a link.
 3. If a fork run is **ever approved by mistake**, cancel it at once (`gh run cancel RUN_ID -R ORG/REPO`, or **Actions → the run → Cancel workflow**). Treat any runner that took a job as compromised: drain it, rotate the credentials on it and rebuild it.
 
-An unapproved fork pull request shows "Waiting for approval" and can't merge until you re-push it. Say so in your CONTRIBUTING; Agent Smith's [for maintainers](../CONTRIBUTING.md#for-maintainers) section has wording.
+An unapproved fork pull request shows "Waiting for approval" and can't merge until you re-push it. Say so in your CONTRIBUTING; AgentSmith's [for maintainers](../CONTRIBUTING.md#for-maintainers) section has wording.
 
 ## 🔑&nbsp;5. Optional extra lock: a workflow allowlist
 

@@ -3,6 +3,7 @@ package analytics
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/provider"
@@ -108,6 +109,7 @@ func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
 }
 
 func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Benchmarks {
+	const minRuns = 3
 	type pair struct{ repo, workflow string }
 	type cell struct {
 		pop       Population
@@ -127,10 +129,10 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 		if job.Provider == "" || !job.Counted() {
 			continue
 		}
-		// Fleet columns are machines; outside the fleet, one per provider.
+		// Fleet columns are machines; outside the fleet, see externalColumn.
 		col := api.MachineRef{ID: job.MachineID, DisplayName: job.MachineName, OS: job.OS, Provider: api.ProviderFleet}
 		if job.Provider != api.ProviderFleet {
-			col = api.MachineRef{ID: "provider:" + job.Provider, DisplayName: provider.Name(job.Provider), Provider: job.Provider}
+			col = externalColumn(job.Job)
 		} else if job.MachineID == "" {
 			continue
 		}
@@ -166,7 +168,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 		enough := false
 		for _, row := range d.jobs {
 			for _, c := range row {
-				enough = enough || len(c.durations) >= 3
+				enough = enough || len(c.durations) >= minRuns
 			}
 		}
 		if enough {
@@ -192,7 +194,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 		row := api.BenchmarkRow{Job: name, Cells: make(map[string]api.BenchmarkCell)}
 		var fastest float64
 		for id, c := range cells {
-			if len(c.durations) < 3 {
+			if len(c.durations) < minRuns {
 				continue
 			}
 			p50 := *Percentile(c.durations, .50)
@@ -215,11 +217,26 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 		}
 		out.Rows = append(out.Rows, row)
 	}
+	// Only send small samples at intersections of qualifying rows and columns.
+	for i := range out.Rows {
+		row := &out.Rows[i]
+		for id, c := range d.jobs[row.Job] {
+			if n := len(c.durations); used[id] && n > 0 && n < minRuns {
+				if row.UnderThreshold == nil {
+					row.UnderThreshold = make(map[string]int)
+				}
+				row.UnderThreshold[id] = n
+			}
+		}
+	}
 	for id := range used {
 		out.Machines = append(out.Machines, machines[id])
 	}
 	slices.SortFunc(out.Machines, func(a, b api.MachineRef) int {
 		if n := cmp.Compare(provider.Order(a.Provider), provider.Order(b.Provider)); n != 0 {
+			return n
+		}
+		if n := cmp.Compare(a.ProviderName, b.ProviderName); n != 0 {
 			return n
 		}
 		if n := cmp.Compare(a.DisplayName, b.DisplayName); n != 0 {
@@ -229,4 +246,37 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 	})
 	slices.SortFunc(out.Rows, func(a, b api.BenchmarkRow) int { return cmp.Compare(a.Job, b.Job) })
 	return out
+}
+
+// externalColumn is the Benchmarks column of a job outside the fleet
+// (SPEC.md §6 "Benchmark"). A hosted service (GitHub-hosted, GitHub larger
+// runners, a recognised third-party service) gets one column per runs-on
+// label set, so each image and size is its own comparison point; a
+// self-hosted runner AgentSmith observes but does not manage (other) gets
+// one per runner name; a user rule (custom:<name>) is one group. Without a
+// key the column is the provider's.
+func externalColumn(job api.Job) api.MachineRef {
+	name := provider.Name(job.Provider)
+	key := ""
+	switch {
+	case strings.HasPrefix(job.Provider, api.ProviderCustomPrefix):
+	case job.Provider == api.ProviderOther:
+		// A runner name keeps its case, as GitHub shows it; labels are
+		// case-insensitive in runs-on, so they are lower-cased.
+		key = strings.TrimSpace(job.RunnerName)
+	default:
+		labels := make([]string, 0, len(job.Labels))
+		for _, l := range job.Labels {
+			l = strings.ToLower(strings.TrimSpace(l))
+			if l != "" && l != "self-hosted" && !slices.Contains(labels, l) {
+				labels = append(labels, l)
+			}
+		}
+		slices.Sort(labels)
+		key = strings.Join(labels, " ")
+	}
+	if key == "" {
+		return api.MachineRef{ID: "provider:" + job.Provider, DisplayName: name, Provider: job.Provider, ProviderName: name}
+	}
+	return api.MachineRef{ID: "provider:" + job.Provider + ":" + key, DisplayName: key, Provider: job.Provider, ProviderName: name}
 }

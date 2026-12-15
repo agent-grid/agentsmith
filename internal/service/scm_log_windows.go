@@ -65,7 +65,9 @@ func (l *serviceLog) Write(p []byte) (int, error) {
 	case !errors.Is(err, os.ErrNotExist):
 		return 0, err
 	}
-	file, err := os.OpenFile(l.path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	// Created with the agent home's DACL, not the service token's default
+	// one, which has no entry for Administrators (#365).
+	file, err := config.OpenPrivateAppend(l.path)
 	if err != nil {
 		return 0, err
 	}

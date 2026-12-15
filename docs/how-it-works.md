@@ -1,6 +1,6 @@
-# How Agent Smith works
+# How AgentSmith works
 
-How Agent Smith works, diagrams first: one machine, many machines, storage and security. Read from the code, not from intentions.
+How AgentSmith works, diagrams first: one machine, many machines, storage and security. Read from the code, not from intentions.
 
 - Sources: `cmd/`, `internal/`, `scripts/install.sh`.
 - Where the code and [SPEC.md](../SPEC.md) differ, this page follows the code. Differences are listed [at the end](#where-the-code-differs-from-specmd).
@@ -51,7 +51,7 @@ flowchart LR
 - One binary, two roles: `agentsmith server` (one machine) and `agentsmith agent` (every CI machine).
 - The agent only calls out: heartbeats to the server. No listening port.
 - Job data never comes from agents. The server polls GitHub, then matches jobs to machines.
-- Runners talk to GitHub themselves. Agent Smith never sits in the job path.
+- Runners talk to GitHub themselves. AgentSmith never sits in the job path.
 
 ---
 
@@ -246,7 +246,7 @@ flowchart LR
 | GitHub poll token | `secrets` key `github_token` | plain text | db file 0600 |
 | GitHub provision token | `secrets` key `github_provision_token` | plain text | db file 0600 |
 | Runner registration token | nowhere: in memory, passed to `config.sh` via `ACTIONS_RUNNER_INPUT_TOKEN` | | output is masked |
-| Runner's own GitHub credentials | `runners/NAME/.credentials*` (written by GitHub's `config.sh`) | | Agent Smith never opens them |
+| Runner's own GitHub credentials | `runners/NAME/.credentials*` (written by GitHub's `config.sh`) | | AgentSmith never opens them |
 
 **Retention**
 
@@ -348,7 +348,7 @@ The server generates the install command. Copy it from Machines → Add machine;
 | Form | Command | Notes |
 |---|---|---|
 | Short join link (default) | `curl -fsS --connect-timeout 10 [-x ''] <server-url>/join/<code> \| sh` | The code is a single-use join token, valid 15 minutes. The served script is `install.sh` with the dashboard URL and the code baked into line 2. Fetching it spends nothing. |
-| Long form | behind "Show full command"; shown instead when the server's `dist/install.sh` is older | Fetches the whole script into a variable and runs it only after a final HTTP 200, with `-L --max-redirs 0` and, over HTTPS, `--proto '=https'`. |
+| Long form | shown instead for a token with several uses or a lifetime over an hour, and when the server's `dist/install.sh` is older | Fetches the whole script into a variable and runs it only after a final HTTP 200, with `-L --max-redirs 0` and, over HTTPS, `--proto '=https'`. For a short link, `agentsmith server token create --short` prints it on line 3. |
 
 - Over plain HTTP the link bypasses proxies (`-x ''`).
 - Every form fails within 10 seconds when the dashboard cannot be reached (`--connect-timeout 10`). No form follows a redirect.
@@ -413,7 +413,7 @@ flowchart TB
 | `GET /repos/{o}/{r}/actions/runs/{id}/jobs?filter=all&per_page=100` | runs whose `updated_at` or `run_attempt` changed, and unfinished runs |
 | `GET /repos/{o}/{r}` | default branch, once a day |
 | `GET /repos/{o}/{r}/actions/runners?per_page=100` | every 5th cycle; a permission error (403/404) is recorded, not fatal |
-| `GET /repos/{o}/{r}` and `…/actions/permissions/fork-pr-workflows-private-repos` | hourly, for repos where Agent Smith's orders created runners: still private, no fork-PR workflows; a failed read counts as unknown |
+| `GET /repos/{o}/{r}` and `…/actions/permissions/fork-pr-workflows-private-repos` | hourly, for repos where AgentSmith's orders created runners: still private, no fork-PR workflows; a failed read counts as unknown |
 | `POST /repos/{o}/{r}/actions/runners/registration-token` | not by the poller: at enroll with a runner spec, and once per chosen machine when the admin runs a repo on the fleet (with the token pasted for that request, or the remembered provision token; never the poll token) |
 
 - Cycle gap: `poll_interval_s`, default 60, allowed 30–3600. Saving settings or a token wakes the poller at once.
@@ -561,7 +561,7 @@ flowchart LR
 - **Server account** holds the database. No CI job should run as it. Keep the server binary, data dir and service files unwritable by any account that runs jobs.
 - **Agent account = runner account = one trust domain.** A job there can read and rewrite `agent.json`, replace runner files and interfere with sibling managed runners on that account, including their credentials and later jobs.
 - Sibling runners can serve different repos. Put runners for different repos (or different trust levels) under different OS accounts or machines.
-- What a job gains from Agent Smith itself stops at forged heartbeats for that one machine. Keep this account without sudo.
+- What a job gains from AgentSmith itself stops at forged heartbeats for that one machine. Keep this account without sudo.
 - `/install.sh` and `/dl/*` are unauthenticated and trust the same network path as the dashboard.
 
 ---

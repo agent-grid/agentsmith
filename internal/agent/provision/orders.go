@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/runnername"
 )
@@ -412,6 +413,11 @@ func (e *Executor) Recent(n int) []Record {
 
 // ReadRecords reads the order records without running anything (status).
 func ReadRecords(home string) ([]Record, error) {
+	if elevated, err := config.ElevatedWindows(); err != nil {
+		return nil, err
+	} else if elevated {
+		return nil, errors.New("elevated access to order records requires the agent service")
+	}
 	data, err := os.ReadFile(filepath.Join(home, ordersFile))
 	if err != nil {
 		return nil, err

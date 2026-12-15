@@ -156,6 +156,8 @@ func restrictedAccountGroups(account string) (bool, bool, error) {
 			return false, false, err
 		}
 		switch sid.String() {
+		// SPEC §3.6's refusal list. internal/runner/jobtoken.go holds the same
+		// SIDs as privilegedGroups, for the job token: change both together.
 		case "S-1-5-32-544":
 			return true, false, nil
 		case "S-1-5-32-555":

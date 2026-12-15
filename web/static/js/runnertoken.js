@@ -14,8 +14,8 @@ const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 export function tokenURL(repo) {
   const owner = String(repo || '').split('/')[0];
   const q = new URLSearchParams({
-    name: 'Agent Smith runners',
-    description: `Create runners on ${repo || 'one repo'}. Used once by Agent Smith.`,
+    name: 'AgentSmith runners',
+    description: `Create runners on ${repo || 'one repo'}. Used once by AgentSmith.`,
     expires_in: '1',
     administration: 'write',
   });

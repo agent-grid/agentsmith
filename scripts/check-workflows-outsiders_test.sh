@@ -15,11 +15,11 @@ if [ -z "${YQ:-}" ]; then
 fi
 export YQ
 
-expect() { # expect ok|fail NAME YAML
+expect() { # expect ok|fail NAME YAML [FILE]
 	want=$1 name=$2
 	d="$tmp/$name"
 	mkdir -p "$d"
-	printf '%s\n' "$3" >"$d/w.yml"
+	printf '%s\n' "$3" >"$d/${4:-w.yml}"
 	if sh "$check" "$d" >/dev/null 2>&1; then got=ok; else got=fail; fi
 	if [ "$got" != "$want" ]; then
 		echo "FAIL $name: want $want, got $got"
@@ -30,7 +30,7 @@ expect() { # expect ok|fail NAME YAML
 }
 
 guard='${{ github.event_name != '\''pull_request'\'' || github.event.pull_request.head.repo.full_name == github.repository }}'
-# A guard that differs in any way fails. The earlier form that also required
+# The earlier form that also required
 # author_association OWNER, MEMBER or COLLABORATOR is refused: GitHub reports
 # an org member with private membership as CONTRIBUTOR, so it skipped the
 # owner's own pull requests (#216).
@@ -56,6 +56,103 @@ jobs:
     if: >-
       $guard
     runs-on: [self-hosted, agentsmith-ci]"
+expect ok pr-cancel-aware-guard "on: pull_request
+jobs:
+  a:
+    if: \${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-latest"
+expect fail pr-cancel-without-fork-guard 'on: pull_request
+jobs:
+  a:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest'
+
+always_guard="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
+aggregate="on: pull_request
+jobs:
+  test:
+    if: $always_guard"
+expect ok required-test "$aggregate" ci.yml
+expect fail renamed-workflow "$aggregate" ci.yaml
+expect fail other-job "on: pull_request
+jobs:
+  race-server-rest:
+    if: $always_guard" ci.yml
+expect fail always-unguarded 'on: pull_request
+jobs:
+  test:
+    if: ${{ always() }}' ci.yml
+expect fail always-bypasses-guard "on: pull_request
+jobs:
+  test:
+    if: \${{ always() || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}" ci.yml
+
+# A skipped required job can look green. Verify the real job runs after every
+# outcome, reads each dependency, and rejects even one missing result.
+ci="$here/../.github/workflows/ci.yml"
+if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
+	.jobs.test as $job | $job.steps[0].env as $env
+	| [
+		($job.if == strenv(ALWAYS_GUARD)),
+		(($job.needs | join(" ")) == "race-server-first race-server-rest race-server-third policy"),
+		(($job.steps | length) == 1),
+		($job.steps[0].if == "always()"),
+		($env.FIRST == "${{ needs.race-server-first.result }}"),
+		($env.REST == "${{ needs.race-server-rest.result }}"),
+		($env.THIRD == "${{ needs.race-server-third.result }}"),
+		($env.POLICY == "${{ needs.policy.result }}")
+	] | all
+' "$ci" >/dev/null; then
+	echo "FAIL required test dependencies or guard"
+	fail=1
+fi
+for mapping in race-server-first:other race-server-first:first race-server-rest:rest race-server-third:third; do
+	job=${mapping%:*}
+	lane=${mapping#*:}
+	if ! JOB="$job" LANE="$lane" "$YQ" -e '
+		.jobs[strenv(JOB)].steps
+		| any_c(.run == ("sh scripts/test-go-race.sh " + strenv(LANE)) and .env.CGO_ENABLED == "1")
+	' "$ci" >/dev/null; then
+		echo "FAIL $job must run its race lane with cgo enabled"
+		fail=1
+	fi
+done
+# Folded jobs retain the formerly separate checks and use only three heavy
+# slots. A race step can run even after an earlier check in that job failed.
+if ! "$YQ" -e '
+	((.jobs | keys | sort | join(" ")) == "policy race-server-first race-server-rest race-server-third test")
+	and (.jobs."race-server-first".steps | any_c(.name == "build all targets"))
+	and (.jobs."race-server-first".steps | any_c(.name == "windows build and vet"))
+	and (.jobs."race-server-rest".steps | any_c(.name == "goreleaser snapshot"))
+	and (.jobs."race-server-rest".steps | any_c(.name == "release layout and install"))
+' "$ci" >/dev/null; then
+	echo "FAIL folded jobs or preserved build checks"
+	fail=1
+fi
+for mapping in race-server-first:first race-server-rest:rest; do
+	job=${mapping%:*}
+	lane=${mapping#*:}
+	race_guard="\${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}"
+	if ! JOB="$job" LANE="$lane" RACE_GUARD="$race_guard" "$YQ" -e '
+		.jobs[strenv(JOB)].steps
+		| any_c(.run == ("sh scripts/test-go-race.sh " + strenv(LANE)) and .if == strenv(RACE_GUARD))
+	' "$ci" >/dev/null; then
+		echo "FAIL $job must run server races after its independent checks"
+		fail=1
+	fi
+done
+run=$("$YQ" -r '.jobs.test.steps[0].run' "$ci")
+for lane in FIRST REST THIRD POLICY; do
+	for result in success failure skipped cancelled ''; do
+		if env FIRST=success REST=success THIRD=success POLICY=success "$lane=$result" sh -ec "$run"; then got=success; else got=failure; fi
+		if [ "$result" = success ]; then want=success; else want=failure; fi
+		if [ "$got" != "$want" ]; then
+			echo "FAIL required test with $lane=$result: want $want, got $got"
+			fail=1
+		fi
+	done
+done
+
 expect fail pr-unguarded 'on: pull_request
 jobs:
   a:

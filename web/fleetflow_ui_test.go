@@ -67,6 +67,43 @@ process.exit(0);`)
 	}
 }
 
+// The Get started card is built like every other Overview card: a head, then
+// the list inside .panel-body, which is what pads it off the card's border.
+// Each step is one mark and one run of text, so a hint wraps under its label.
+func TestSetupChecklistLayout(t *testing.T) {
+	dir := t.TempDir()
+	dom := filepath.Join(dir, "dom.mjs")
+	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+const f = await import("./js/fleetflow.js");
+const cls = n => n.className || n.tag;
+const flat = n => n.textContent.replace(/\s+/g, " ").trim();
+const card = f.setupChecklist({ github: true, machine: true, runners: false, job: false, provision_allowed: false, done: false });
+console.log(cls(card) + " > " + card.children.map(cls).join(" | "));
+const body = card.children[1];
+console.log(cls(body) + " > " + body.children.map(cls).join(" | "));
+for (const li of body.children[0].children) {
+  const [mark, text] = li.children;
+  console.log([cls(li), li.children.map(cls).join(" + "), mark.getAttribute("aria-hidden"), mark.children.map(cls).join(""), flat(text)].join(" / "));
+}
+console.log(String(f.setupChecklist({ done: true })));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"panel setup-list > panel-head row | panel-body",
+		"panel-body > setup-steps",
+		"done / setup-mark + setup-text / true / ico / Connect GitHub",
+		"done / setup-mark + setup-text / true / ico / Add a machine",
+		"li / setup-mark + setup-text / true / setup-dot / Add runners to a repo · first allow provisioning on a machine",
+		"li / setup-mark + setup-text / true / setup-dot / Run a job",
+		"null",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 // A repo with fleet runners that turned public, runs fork-PR workflows or
 // could not be checked is an Overview attention row with a drain offer for
 // the machines not already draining (SPEC.md §3.5 "Limits").
@@ -266,7 +303,7 @@ process.exit(0);`)
 		"production=refused", "ship-it=refused", "upload=refused", "promote=refused", "notarize=refused", "linux=refused", "arm64=refused",
 		"self-hosted=refused", "as-gpu=refused", "agentsmith=refused",
 		"[self-hosted, Linux, ARM64, overflow-ci]", "[self-hosted, macOS, X64, ci]",
-		"Labels starting with as- and the label agentsmith are set by Agent Smith itself; pick a role label such as size-s.",
+		"Labels starting with as- and the label agentsmith are set by AgentSmith itself; pick a role label such as size-s.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

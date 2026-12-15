@@ -67,6 +67,16 @@ type pollCycle struct {
 }
 
 func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
+	retry := s.jobs.retry.pending()
+	if retry != "" {
+		defer s.jobs.retry.finish()
+		// A timer can win the select just as Retry wakes us. This cycle
+		// serves both signals and reads Settings after consuming the wake.
+		select {
+		case <-s.jobs.wake:
+		default:
+		}
+	}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return time.Minute, err
@@ -84,6 +94,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
 	status.Configured, status.WatchedRepos = cred.Source != api.SourceNone, len(repos)
 	status.Source, status.Connection = "", ""
+	status.PauseReason = ""
 	if cred.Source != api.SourceNone {
 		status.Source = cred.Source
 	}
@@ -97,7 +108,8 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, cred.Problem.Error()
 		return delay, s.Store.PutState(ctx, "github_status", status)
 	}
-	if cred.Source == api.SourceNone || len(repos) == 0 {
+	manual := retry != "" && retry == cred.GroupKey
+	if cred.Source == api.SourceNone || (len(repos) == 0 && !manual) {
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
 		return delay, s.Store.PutState(ctx, "github_status", status)
 	}
@@ -126,12 +138,18 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}); err != nil {
 		return delay, err
 	}
-	if pause != nil && pause.kind == api.GitHubPauseReserve && !now.Before(budget.RateProbedAt.Add(rateProbeEvery)) {
+	if pause != nil && pause.kind == api.GitHubPauseReserve && (manual || !now.Before(budget.RateProbedAt.Add(rateProbeEvery))) {
 		// Ask GitHub for its own count and reset instead of waiting out a
 		// guessed one (#303); the request is not counted by GitHub.
 		if pause, budget, err = s.probeGitHubRate(ctx, cred, key, now); err != nil {
 			return delay, err
 		}
+	}
+	if len(repos) == 0 {
+		// A manual check before the first watch can unblock discovery,
+		// but there are no jobs to sync or confirm.
+		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
+		return delay, s.Store.PutState(ctx, "github_status", status)
 	}
 	if pause != nil {
 		// An earlier pause's message (its resume time may have moved) is

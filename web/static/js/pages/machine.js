@@ -10,7 +10,7 @@ import { lucide, withIcon } from '../icons/lucide.js';
 import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import * as dr from '../drain.js';
-import { ordersSentence, ordersHelp, poolLabels } from '../consent.js';
+import { ordersSentence, ordersHelp, poolLabels, degradedWords } from '../consent.js';
 import { hasLoad, loadLine, noLoadText, LOAD_INFO, NO_LOAD_INFO } from '../load.js';
 
 export const refreshMs = 30000;
@@ -248,7 +248,7 @@ function ordersPanel(m) {
   const o = m.runner_orders;
   if (!o) return null;
   return ui.panel('Runner orders', h('div', { class: 'orders-body', 'data-scope': 'runner-orders' },
-    h('p', null, ordersSentence(o)), ordersHelp(o, { id: 'machine-orders', lead: false, pool: poolLabels(m.host) })));
+    h('p', null, ordersSentence(o)), degradedWords(o) ? h('p', { class: 'attention' }, degradedWords(o)) : null, ordersHelp(o, { id: 'machine-orders', lead: false, pool: poolLabels(m.host) })));
 }
 
 function runnersPanel(m) {
@@ -307,7 +307,7 @@ function jobsPanel(m, win) {
 export function view(ctx, m) {
   const main = ctx.main;
   const win = m.window || ui.windowOf(ctx, '24h', ui.SAMPLE_WINDOWS);
-  document.title = `${m.display_name} · Agent Smith`;
+  document.title = `${m.display_name} · AgentSmith`;
   for (const el of header(ctx, m, win)) main.appendChild(el);
   const drainLine = drainBox(m);
   if (drainLine) main.appendChild(drainLine);
@@ -377,7 +377,7 @@ function renameDialog(ctx, m) {
       if (ctx.data) ctx.data.display_name = shown;
       const h1 = ctx.main.querySelector('[data-crumb-current]');
       if (h1) h1.textContent = shown;
-      document.title = `${shown} · Agent Smith`;
+      document.title = `${shown} · AgentSmith`;
       d.close();
     } catch (err) {
       msg.className = 'msg err'; msg.textContent = err.message;

@@ -875,15 +875,20 @@ func TestHeartbeatObservedRunnerExposure(t *testing.T) {
 	host.OS = "windows"
 	runner := api.RunnerState{RootHash: "aaaaaaaaaaaa", Exposed: []string{api.ExposedWrite, api.ExposedUnknown}}
 	now := e.now()
+	protocol := api.ProtocolMin
 	send := func(complete bool, want ...string) {
 		t.Helper()
-		hb := api.Heartbeat{SentAt: now, Host: host, RunnersOK: complete, Runners: []api.RunnerState{runner}}
+		hb := api.Heartbeat{ProtocolVersion: protocol, SentAt: now, Host: host, RunnersOK: complete, Runners: []api.RunnerState{runner}}
 		if status, body := e.heartbeat(enrolled.AgentToken, hb); status != http.StatusOK {
 			t.Fatalf("heartbeat: %d %s", status, body)
 		}
 		rows, err := e.st.ListRunners(t.Context(), enrolled.MachineID)
 		if err != nil || len(rows) != 1 || rows[0].RootHash != runner.RootHash || !slices.Equal(rows[0].Exposed, want) {
 			t.Fatalf("reported exposure did not persist as expected: %v, error = %v", rows, err)
+		}
+		detail := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+enrolled.MachineID, nil))
+		if len(detail.RunnerList) != 1 || !slices.Equal(detail.RunnerList[0].Exposed, want) {
+			t.Fatal("UI API lost flagged runner")
 		}
 		now = now.Add(time.Second)
 	}
@@ -903,6 +908,10 @@ func TestHeartbeatObservedRunnerExposure(t *testing.T) {
 	}
 
 	send(true, api.ExposedWrite, api.ExposedUnknown)
+	runner.Exposed = []string{api.ExposedUnknown}
+	send(true, api.ExposedUnknown) // older agent, current server
+	protocol = api.ProtocolVersion
+	send(true, api.ExposedUnknown) // unchanged wire shape for current agent
 	items := attention()
 	if len(items) != 1 || items[0].Severity != mcp.SeverityWarning || items[0].Subject.Runner != runner.RootHash ||
 		items[0].Subject.Machine == nil || items[0].Subject.Machine.ID != enrolled.MachineID ||
@@ -910,8 +919,8 @@ func TestHeartbeatObservedRunnerExposure(t *testing.T) {
 		t.Fatalf("attention items = %+v", items)
 	}
 	runner.Exposed = nil
-	send(false, api.ExposedWrite, api.ExposedUnknown) // an incomplete snapshot keeps the last codes
-	send(true)                                        // a complete one clears them
+	send(false, api.ExposedUnknown) // an incomplete snapshot keeps the last codes
+	send(true)                      // a complete one clears them
 	if items := attention(); len(items) != 0 {
 		t.Fatalf("a cleared runner is still reported: %+v", items)
 	}

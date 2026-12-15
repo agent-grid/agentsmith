@@ -29,9 +29,21 @@ func windowsProcessUser() (string, error) {
 // WindowsPrivateSecurity builds the protected descriptor used for private
 // state: access for the account, SYSTEM and Administrators.
 func WindowsPrivateSecurity(owner, account string) (*windows.SECURITY_DESCRIPTOR, error) {
-	dacl := "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+	return windowsPrivateSecurity(owner, account, "")
+}
+
+// WindowsPrivateDirSecurity is WindowsPrivateSecurity for a directory whose
+// children inherit the same entries. A file created there without a
+// descriptor of its own would otherwise take its creator's default DACL,
+// which for a service account leaves Administrators out (#365).
+func WindowsPrivateDirSecurity(owner, account string) (*windows.SECURITY_DESCRIPTOR, error) {
+	return windowsPrivateSecurity(owner, account, "OICI")
+}
+
+func windowsPrivateSecurity(owner, account, inherit string) (*windows.SECURITY_DESCRIPTOR, error) {
+	dacl := "D:P(A;" + inherit + ";FA;;;SY)(A;" + inherit + ";FA;;;BA)"
 	if account != windowsSystemSID && account != windowsAdminsSID {
-		dacl += "(A;;FA;;;" + account + ")"
+		dacl += "(A;" + inherit + ";FA;;;" + account + ")"
 	}
 	return windows.SecurityDescriptorFromString("O:" + owner + dacl)
 }

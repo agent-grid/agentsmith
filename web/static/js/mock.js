@@ -1,10 +1,11 @@
+import { mockAdmission } from './admission.js';
 // In-browser mock of /api/ui (SPEC.md §5.2) for ?mock=1. Every response
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
-import { ApiError } from './api.js';
+import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
 
@@ -200,7 +201,7 @@ const WORKFLOWS = {
       { name: 'lint', kind: 'linux', base: 70, stage: 1 },
       { name: 'unit (linux)', kind: 'linux', base: 290, stage: 1, alt: 'blacksmith' },
       { name: 'unit (macos)', kind: 'mac', base: 340, stage: 1 },
-      { name: 'build', kind: 'linux', base: 230, stage: 2 },
+      { name: 'build', kind: 'linux', base: 230, stage: 2, alt: 'github' },
       { name: 'e2e (safari)', kind: 'mac', base: 560, stage: 2, skipOnPR: 0.15 },
     ],
     Deploy: [
@@ -233,6 +234,7 @@ const runnerFree = new Map(); // runner name → ms when free
 
 // Mock runners outside the fleet, shaped like GitHub's jobs API reports them.
 const PROVIDER_RUNNERS = {
+  github: { label: 'ubuntu-latest', group: 'GitHub Actions', perf: 1.45 },
   blacksmith: { label: 'blacksmith-4vcpu-ubuntu-2404', group: 'blacksmith scale sets - blacksmith-4vcpu-ubuntu-2404', perf: 0.85 },
   depot: { label: 'depot-ubuntu-24.04-4', group: 'Default', perf: 0.9 },
   'github-larger': { label: 'macos-14-large', group: 'GitHub Actions', perf: 1.2 },
@@ -296,8 +298,10 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
           start = Math.max(start, (runnerFree.get(runner.name) || 0) + between(1, 4) * S);
         }
       } else if (d.kind === 'hosted') {
-        labels = ['ubuntu-latest'];
-        perf = 1.45;
+        // Two GitHub-hosted images, so Benchmarks has one column for each.
+        const arm = job.id % 3 === 0;
+        labels = [arm ? 'ubuntu-24.04-arm' : 'ubuntu-latest'];
+        perf = arm ? 1.3 : 1.45;
         start = created + between(4, 25) * S;
       } else {
         labels = ['self-hosted', 'staging'];
@@ -327,6 +331,8 @@ function diurnal(ms) {
   const events = [];
   for (const [repo, perDay] of [['acme/web', [13, 19]], ['acme/api', [7, 11]]]) {
     for (let d = HISTORY_DAYS; d >= 0; d--) {
+      const nightly = T0 - d * DAY - 6 * HOUR;
+      if (nightly > DATA_START) events.push({ repo, at: nightly, event: 'schedule', branch: 'main', sha: hex(40) });
       // The merge rate grows over the history: agents merge more every day.
       const ramp = 0.35 + 0.65 * (1 - d / HISTORY_DAYS);
       const merges = Math.round(between(perDay[0], perDay[1]) * ramp);
@@ -418,13 +424,14 @@ function jobAt(j, now) {
   } else if (j.kind === 'provider') {
     const p = PROVIDER_RUNNERS[j.provider];
     out.runner_id = 700000 + (j.id % 5000);
-    out.runner_name = j.provider === 'github-larger' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.label}-${(j.id % 46656).toString(36)}`;
+    out.runner_name = p.group === 'GitHub Actions' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.label}-${(j.id % 46656).toString(36)}`;
     out.runner_group = p.group;
     out.ran_on = p.group === 'GitHub Actions' ? 'hosted' : 'other';
     out.provider = j.provider;
   } else if (j.kind === 'other') {
-    out.runner_id = 4401;
-    out.runner_name = 'staging-runner-1';
+    // Two self-hosted runners outside the fleet, one column each.
+    out.runner_id = 4401 + (j.id % 2);
+    out.runner_name = `staging-runner-${(j.id % 2) + 1}`;
     out.runner_group = 'Default';
     out.ran_on = 'other';
     out.provider = 'other';
@@ -463,6 +470,7 @@ const state = {
     provider_rules: [],
     github_token_set: true,
     provision_token_set: false,
+    mcp_operate: false,
     public_url: PUBLIC_URL,
   },
 };
@@ -712,7 +720,7 @@ function me() {
   return { authenticated: true, version: SERVER_VERSION, public_url: PUBLIC_URL };
 }
 
-function githubStatus(mode, now) {
+function githubStatus(now) {
   const f = typeof gh !== 'undefined' && gh.flow;
   const confirmPending = !!(f && f.candidate && f.state === 'awaiting_confirmation');
   if (confirmPending && !(state.cur === state.settings && gh.conn === 'connected')) {
@@ -720,6 +728,13 @@ function githubStatus(mode, now) {
   }
   if (!state.cur.github_token_set && !(state.cur === state.settings && gh.conn === 'connected')) {
     return { configured: false, watched_repos: state.cur.watched_repos.length };
+  }
+  if (gh.pauseUntil > now && gh.conn === 'connected') {
+    return {
+      configured: true, watched_repos: state.cur.watched_repos.length,
+      last_success_at: iso(now - 40 * MIN), next_retry_at: iso(gh.pauseUntil),
+      pause_reason: 'github_reserve', rate_remaining: 70, retry_pending: !!gh.retrying,
+    };
   }
   return {
     configured: true,
@@ -836,7 +851,7 @@ function overview(q, mode) {
     running: live,
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside, ...p.queue })),
-    github: githubStatus(mode, now),
+    github: githubStatus(now),
     ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}),
     agents: agentCounts(machines, now),
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
@@ -857,6 +872,9 @@ function overview(q, mode) {
 // with the role size-s; the others take none.
 const MOCK_ORDERS = { 'm-7f3a1c20': { 'acme/api': ['size-s'] } };
 function runnerOrdersOf(data, m, now) {
+  // As the server: a Windows machine is watch-only, with no command.
+  if (m.host.os === 'windows' && mockAdmission()) return { state: 'unsupported', admission_closed: mockAdmission(), degraded: ['admin_pipe_taken', 'runners_pipe_taken'].includes(mockAdmission()) ? [mockAdmission()] : [], allow: [] };
+  if (m.host.os === 'windows') return { state: 'unsupported', allow: [], allow_command: '' };
   const allow = MOCK_ORDERS[m.id] || {};
   const scopes = data.runners.filter(r => runnerMachine(r) === m && /^[^/]+\/[^/]+$/.test(r.scope || '')).map(r => r.scope);
   const repo = scopes[0] || '';
@@ -1545,37 +1563,56 @@ function benchmarks(q, mode) {
   const win = windowOf(q, '7d');
   const now = Date.now();
   const data = scenarioData(mode);
-  // Columns: fleet machines, and one per provider outside the fleet
-  // ("provider:<id>"), like the server (SPEC.md §3.1.1).
-  const col = j => (j.provider === 'fleet' ? j.machine_id : `provider:${j.provider}`);
+  // Columns: fleet machines, and outside the fleet one per runs-on label
+  // set of a hosted service, one per runner name of an unmanaged
+  // self-hosted runner (other), one per user rule; like the server
+  // (SPEC.md §6 "Benchmark").
+  const extKey = j => {
+    if (j.provider.startsWith('custom:')) return '';
+    if (j.provider === 'other') return (j.runner_name || '').trim();
+    return [...new Set((j.labels || []).map(l => l.trim().toLowerCase()).filter(l => l && l !== 'self-hosted'))].sort().join(' ');
+  };
+  const extCols = new Map();
+  const col = j => {
+    if (j.provider === 'fleet') return j.machine_id;
+    const key = extKey(j);
+    const name = PROVIDER_NAMES[j.provider] || j.provider.replace(/^custom:/, '');
+    const id = key ? `provider:${j.provider}:${key}` : `provider:${j.provider}`;
+    extCols.set(id, { id, display_name: key || name, provider: j.provider, provider_name: name });
+    return id;
+  };
   // repo= is the page's pick; with repos= it must be one of them.
   const only = repoFilter(new URLSearchParams({ repos: q.get('repos') || '' }));
   if (only && q.get('repo') && !only.has(q.get('repo').toLowerCase())) throw new ApiError(400, 'bad_request', 'repo must be one of repos');
+  const scheduled = q.get('scheduled') === '1';
   const all = jobsInWindow(data, now - WIN[win] * S, now)
-    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && j.status === 'completed' && inFilter(only, j.repo))
+    .filter(j => !scheduled || j.event === 'schedule')
+    .filter(j => j.provider && (j.provider !== 'fleet' || j.machine_id) && !j.copied && j.conclusion !== 'skipped' && inFilter(only, j.repo))
     .map(j => ({ ...j, col: col(j) }));
-  const ok = all.filter(j => j.conclusion === 'success');
+  const ok = all.filter(j => j.conclusion === 'success' && Number.isFinite(j.duration_s));
   // Options: pairs where at least one job has 3+ successful runs on a machine.
   const qualifying = new Set([...groupBy(ok, j => `${j.repo}\u0000${j.workflow}\u0000${j.name}\u0000${j.col}`)]
     .filter(([, js]) => js.length >= 3).map(([k]) => k.split('\u0000').slice(0, 2).join('\u0000')));
-  // Like the server: the count is jobs of the pair, any result but skipped.
-  const counted = all.filter(j => j.conclusion !== 'skipped');
-  const pairs = [...groupBy(counted, j => `${j.repo}\u0000${j.workflow}`)].filter(([k]) => qualifying.has(k)).map(([k, js]) => {
+  const pairs = [...groupBy(all, j => `${j.repo}\u0000${j.workflow}`)].filter(([k]) => qualifying.has(k)).map(([k, js]) => {
     const [repo, workflow] = k.split('\u0000');
     return { repo, workflow, jobs: js.length };
-  }).sort((a, b) => b.jobs - a.jobs);
+  }).sort((a, b) => a.repo.localeCompare(b.repo) || a.workflow.localeCompare(b.workflow));
   let repo = q.get('repo') || '';
   let workflow = q.get('workflow') || '';
-  if (!repo || !workflow) {
-    if (pairs.length) { repo = pairs[0].repo; workflow = pairs[0].workflow; }
-  }
+  const best = pairs.filter(o => (!repo || repo === o.repo) && (!workflow || workflow === o.workflow))
+    .sort((a, b) => b.jobs - a.jobs)[0];
+  if (best) ({ repo, workflow } = best);
   const sel = ok.filter(j => j.repo === repo && j.workflow === workflow);
   const allSel = all.filter(j => j.repo === repo && j.workflow === workflow);
   const machineSet = new Set();
   const rows = [...groupBy(sel, j => j.name)].map(([job, js]) => {
     const cells = {};
+    const under = {};
     for (const [mid, mj] of groupBy(js, j => j.col)) {
-      if (mj.length < 3) continue;
+      if (mj.length < 3) {
+        under[mid] = mj.length;
+        continue;
+      }
       const durs = mj.map(j => j.duration_s);
       cells[mid] = {
         n: mj.length,
@@ -1594,16 +1631,26 @@ function benchmarks(q, mode) {
       const min = cells[fastest].p50_s;
       for (const id of ids) cells[id].ratio = min > 0 ? Math.round((cells[id].p50_s / min) * 100) / 100 : null;
     }
-    const row = { job, cells };
+    const row = { job, cells, under_threshold: under };
     if (fastest) row.fastest = fastest;
     return row;
   }).filter(r => Object.keys(r.cells).length > 0).sort((a, b) => a.job.localeCompare(b.job));
+  for (const row of rows) {
+    for (const id of Object.keys(row.under_threshold)) {
+      if (!machineSet.has(id)) delete row.under_threshold[id];
+    }
+    if (!Object.keys(row.under_threshold).length) delete row.under_threshold;
+  }
   const machines = data.machines.filter(m => machineSet.has(m.id))
     .sort((a, b) => a.display_name.localeCompare(b.display_name))
     .map(m => ({ id: m.id, display_name: m.display_name, os: m.host.os, provider: 'fleet' }))
-    .concat([...PROVIDER_ORDER.slice(0, -1), ...[...machineSet].filter(id => id.startsWith('provider:custom:')).map(id => id.slice(9)).sort(), 'other']
-      .filter(p => machineSet.has(`provider:${p}`))
-      .map(p => ({ id: `provider:${p}`, display_name: PROVIDER_NAMES[p] || p.replace(/^custom:/, ''), provider: p })));
+    .concat([...extCols.values()].filter(c => machineSet.has(c.id)).sort((a, b) => {
+      const order = p => (PROVIDER_ORDER.includes(p) ? PROVIDER_ORDER.indexOf(p) * 2 : PROVIDER_ORDER.length * 2 - 3);
+      // Code-unit order, like the server's cmp.Compare on strings.
+      const byte = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+      return order(a.provider) - order(b.provider) || byte(a.provider_name, b.provider_name) ||
+        byte(a.display_name, b.display_name) || byte(a.id, b.id);
+    }));
   return { window: win, repo, workflow, options: pairs, machines, rows };
 }
 
@@ -1776,6 +1823,10 @@ function getSettings() {
 //   midflow         reloaded mid-flow: the code screen comes back (GitHub
 //                   "approves" 20 s after load)
 //   connected       an app connection, no poll token
+//   paused          shared account near its limit, recovered on retry
+//   cooldown        the same pause; Retry sync is refused for a few seconds (429)
+//   listlimited     synced, but the repository list is rate-limited: cached repos
+//   listempty       the same with nothing cached
 //   noinstall       connected, but the app is installed on no repo yet
 //   savefail        connected; every tick fails to save (the tick reverts)
 //   own             a Client ID pasted from the ⋯ menu (confirm the account)
@@ -1796,14 +1847,20 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { runners: 'connected', connected: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
-  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', noinstall: start === 'noinstall', savefail: start === 'savefail' };
+  const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', listLimited: start === 'listlimited' ? 'cached' : start === 'listempty' ? 'empty' : '', noinstall: start === 'noinstall', savefail: start === 'savefail' };
   if (start === 'candidate' || start === 'own' || start === 'ownconfirm' || start === 'connected_own') s.candidate = { client_id: 'Iv23liMOCKAPP001' };
   // These start without a poll token, so the card shows the app path alone.
+  if (start === 'paused' || start === 'cooldown') {
+    s.cooldown = start === 'cooldown';
+    state.settings.github_token_set = false;
+    s.conn = 'connected';
+    s.pauseUntil = Date.now() + 20 * MIN;
+  }
   if (start === 'runners') state.settings.provision_token_set = true;
-  if (['runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (['runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
@@ -1895,10 +1952,21 @@ function githubRoute(method, p, body) {
     }
     if (gh.noinstall) return { items: [], error: 'no_installations', install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
     const out = { items: GH_REPOS, install_url: 'https://github.com/apps/agent-smith-ci/installations/new' };
+    if (gh.pauseUntil > Date.now()) Object.assign(out, { error: 'rate_limited', incomplete: true });
+    if (gh.listLimited) Object.assign(out, { error: 'rate_limited', incomplete: true }, gh.listLimited === 'empty' ? { items: [] } : null);
     if (gh.wide) out.extra_permissions = ['administration:write'];
     return out;
   }
   if (route === 'GET /api/ui/github/connection') return ghConnection();
+  if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
+  if (route === 'POST /api/ui/github/sync') {
+    if (gh.cooldown && Date.now() < (gh.cooldownUntil ||= Date.now() + 8000)) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
+    if (gh.pauseUntil && !gh.retrying) {
+      gh.retrying = true;
+      setTimeout(() => { gh.pauseUntil = 0; gh.retrying = false; }, 1000);
+    }
+    return null;
+  }
   if (route === 'PUT /api/ui/github/app') {
     const b = body || {};
     if (b.client_id && !b.app_url) {
@@ -2041,7 +2109,8 @@ const apiTokens = [
 function apiTokenView(t) {
   const now = Date.now();
   const state = t.revoked_at ? 'revoked' : new Date(t.expires_at).getTime() <= now ? 'expired' : 'active';
-  const out = { id: t.id, name: t.name, scope: 'read', created_at: t.created_at, expires_at: t.expires_at, state };
+  const out = { id: t.id, name: t.name, scope: t.scope || 'read', created_at: t.created_at, expires_at: t.expires_at, state };
+  if (t.tools) out.tools = [...t.tools];
   if (t.last_used_at) out.last_used_at = t.last_used_at;
   if (state === 'active' && now - new Date(t.created_at).getTime() < 24 * HOUR) out.new = true;
   return out;
@@ -2049,15 +2118,24 @@ function apiTokenView(t) {
 
 function createAPIToken(b) {
   b = b || {};
-  if (b.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+  if (!b.password || b.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
   const name = String(b.name || '').trim();
   if (!name || name.length > 64) throw new ApiError(400, 'bad_request', 'name must be 1-64 bytes');
-  if (b.scope && b.scope !== 'read') throw new ApiError(400, 'bad_request', 'scope must be read; operate is not available yet');
-  const days = b.expires_days || 90;
-  if (![30, 90, 365].includes(days)) throw new ApiError(400, 'bad_request', 'expiry must be 30, 90 or 365 days');
-  if (apiTokens.filter(t => apiTokenView(t).state === 'active').length >= 20) throw new ApiError(409, 'conflict', 'Too many active tokens; revoke one first.');
-  const t = { id: 'tk_' + Math.random().toString(16).slice(2, 18).padEnd(16, '0'), name,
-    created_at: new Date().toISOString(), expires_at: new Date(Date.now() + days * 24 * HOUR).toISOString() };
+  const scope = b.scope || 'read', tools = b.tools || [];
+  const operate = scope === 'operate';
+  if (operate) {
+    if (!state.cur.mcp_operate) throw new ApiError(400, 'bad_request', 'MCP operate is disabled.');
+    if (!tools.length || new Set(tools).size !== tools.length || tools.some(t => !OPERATE_TOOLS.includes(t))) {
+      throw new ApiError(400, 'bad_request', 'Choose at least one distinct operate tool.');
+    }
+  } else if (scope !== 'read' || tools.length) throw new ApiError(400, 'bad_request', 'Invalid token scope or grants.');
+  const days = b.expires_days || (operate ? 7 : 90);
+  if (!(operate ? [7, 30] : [30, 90, 365]).includes(days)) throw new ApiError(400, 'bad_request', 'Invalid token expiry.');
+  const demo = gh.conn === 'demo_disabled';
+  if (apiTokens.filter(t => apiTokenView(t).state === 'active').length >= (demo ? 3 : 20)) throw new ApiError(409, 'conflict', 'Too many active tokens; revoke one first.');
+  const t = { id: 'tk_' + Math.random().toString(16).slice(2, 18).padEnd(16, '0'), name, scope,
+    created_at: new Date().toISOString(), expires_at: new Date(Date.now() + (demo ? 1 : days) * DAY).toISOString() };
+  if (operate) t.tools = [...tools];
   apiTokens.unshift(t);
   return { ...apiTokenView(t), token: 'ask_MOCKTOKENNOTREAL', mcp_url: PUBLIC_URL + '/mcp' };
 }
@@ -2184,6 +2262,12 @@ export async function handle(method, path, body, mode) {
       if (!body || !body.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
       state.cur[field] = false;
     }
+    return null;
+  }
+  if (route === 'PUT /api/ui/settings/mcp-operate') {
+    if (!body || !body.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+    if (typeof body.mcp_operate !== 'boolean') throw new ApiError(400, 'bad_request', 'mcp_operate must be a boolean');
+    state.cur.mcp_operate = body.mcp_operate;
     return null;
   }
   if (route === 'GET /api/ui/api-tokens') return { items: apiTokens.map(apiTokenView) };

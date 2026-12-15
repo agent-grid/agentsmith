@@ -109,6 +109,9 @@ function qs(params) {
 
 const enc = encodeURIComponent;
 
+// Grants accepted at token creation (§5.5), including tools not yet registered.
+export const OPERATE_TOOLS = ['drain_machine', 'undrain_machine', 'create_join_command', 'get_join_command', 'revoke_join_command'];
+
 export const api = {
   mode: MODE,
   login: password => call('POST', '/api/ui/login', { password }),
@@ -133,7 +136,8 @@ export const api = {
   undrainMachine: id => call('DELETE', `/api/ui/machines/${enc(id)}/drain`, {}),
   jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),
   repos: (window, repos = []) => call('GET', `/api/ui/repos${qs({ window, repos: repos.join(',') })}`),
-  benchmarks: (repo, workflow, window, repos = []) => call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window, repos: repos.join(',') })}`),
+  benchmarks: (repo, workflow, window, repos = [], scheduled = false) =>
+    call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window, repos: repos.join(','), scheduled: scheduled ? 1 : null })}`),
   capacity: (window, repos = []) => call('GET', `/api/ui/capacity${qs({ window, repos: repos.join(',') })}`),
   // Routing (SPEC.md §3.5): where a repo's jobs can run, and why a job
   // landed where it did.
@@ -153,7 +157,8 @@ export const api = {
   createJoinToken: req => call('POST', '/api/ui/join-tokens', req),
   joinTokenStatus: id => call('GET', `/api/ui/join-tokens/${encodeURIComponent(id)}`),
   revokeJoinToken: id => call('DELETE', `/api/ui/join-tokens/${encodeURIComponent(id)}`, {}),
-  // Read-only MCP API tokens (SPEC.md §5.5). Create needs the admin password.
+  // MCP access (SPEC.md §5.5). The opt-in has its own password-confirmed route.
+  setMCPOperate: (enabled, password) => call('PUT', '/api/ui/settings/mcp-operate', { mcp_operate: enabled, password }),
   apiTokens: () => call('GET', '/api/ui/api-tokens'),
   createAPIToken: req => call('POST', '/api/ui/api-tokens', req),
   revokeAPIToken: id => call('DELETE', `/api/ui/api-tokens/${encodeURIComponent(id)}`, {}),
@@ -164,6 +169,8 @@ export const api = {
   // flowId: the flow_id shown with the staged identity; a stale one is 409.
   githubDeviceConfirm: flowId => call('POST', '/api/ui/github/device/confirm', { flow_id: flowId }),
   githubRepos: () => call('GET', '/api/ui/github/repos'),
+  githubSync: () => call('GET', '/api/ui/github/sync'),
+  retryGitHubSync: () => call('POST', '/api/ui/github/sync', {}),
   githubConnection: () => call('GET', '/api/ui/github/connection'),
   githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
   // body: { client_id } or { app_url } (SPEC §4.1, Set up GitHub)

@@ -2,7 +2,7 @@
 # @@BASE_URL@@
 # agentsmith-installer-level: 3
 #
-# Agent Smith installer. Downloads the agentsmith binary for this machine,
+# AgentSmith installer. Downloads the agentsmith binary for this machine,
 # verifies its SHA-256 against checksums.txt and installs it. With --server it
 # also sets up the dashboard on this machine; with --join it enrolls the
 # machine with a dashboard and installs the agent service; with --upgrade it
@@ -330,12 +330,12 @@ detect_platform() {
 	case "$uname_s" in
 	Darwin) os=darwin ;;
 	Linux) os=linux ;;
-	*) die "unsupported operating system: $uname_s. Agent Smith runs on macOS and Linux. Nothing was downloaded" ;;
+	*) die "unsupported operating system: $uname_s. AgentSmith runs on macOS and Linux. Nothing was downloaded" ;;
 	esac
 	case "$uname_m" in
 	x86_64 | amd64) arch=amd64 ;;
 	aarch64 | arm64) arch=arm64 ;;
-	*) die "unsupported CPU architecture: $uname_m. Agent Smith runs on x86_64 (amd64) and arm64. Nothing was downloaded" ;;
+	*) die "unsupported CPU architecture: $uname_m. AgentSmith runs on x86_64 (amd64) and arm64. Nothing was downloaded" ;;
 	esac
 	# An x86_64 shell under Rosetta 2 on Apple silicon: install the native binary.
 	if [ "$os" = darwin ] && [ "$arch" = amd64 ] &&
@@ -1057,7 +1057,7 @@ resolve_service_account() {
 	svc_home=$(account_home "$svc_user")
 	[ -n "$svc_home" ] || die "cannot find the home directory of '$svc_user'"
 	if runs_dashboard "$svc_user" "$svc_home"; then
-		die "the account '$svc_user' runs an Agent Smith dashboard (its data or service); CI jobs must never run as it, so choose another account with --user NAME"
+		die "the account '$svc_user' runs an AgentSmith dashboard (its data or service); CI jobs must never run as it, so choose another account with --user NAME"
 	fi
 	check_account "$svc_user"
 	if [ -z "${AGENTSMITH_HOME:-}" ]; then
@@ -1769,7 +1769,7 @@ setup_server() {
 	admin_pw=""
 	recover_hint=""
 	echo
-	echo "Done. The Agent Smith dashboard is running."
+	echo "Done. The AgentSmith dashboard is running."
 	echo
 	echo "  Dashboard:  ${url:-the URL server init printed above}"
 	if [ -n "$pw" ]; then
@@ -2069,7 +2069,7 @@ main() {
 
 	if [ "$mode" = server ]; then
 		pretty=1
-		echo "Agent Smith: setting up the dashboard on this machine"
+		echo "AgentSmith: setting up the dashboard on this machine"
 		step "Checking this machine"
 	fi
 	detect_platform

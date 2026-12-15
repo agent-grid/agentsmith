@@ -95,7 +95,7 @@ export function setupPrompt(url) {
   const sn = snippets(url);
   const [claude, codex, grid] = sn.clients;
   return [
-    `Connect yourself to the Agent Smith dashboard at ${url} over MCP (read only).`,
+    `Connect yourself to the AgentSmith dashboard at ${url} over MCP. Use only read tools for setup.`,
     '',
     'Rules: never ask me for the API token in chat; never print, log or echo it; never pass it as a command argument; never read the token file\'s contents.',
     sn.allowHTTP ? 'This dashboard is plain HTTP on a network I trust to encrypt it (such as a tailnet): keep `--allow-http` on every `agentsmith mcp` command below, exactly as written.' : null,

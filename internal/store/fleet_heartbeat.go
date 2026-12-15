@@ -138,7 +138,7 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	}
 	// The provision allowlist the agent advertises (SPEC.md §3.5); NULL
 	// when it sent none. Only the newest receipt writes it.
-	if err := storeProvisionAllow(ctx, tx, machineID, now, hb.Provision); err != nil {
+	if err := storeProvisionAllow(ctx, tx, machineID, now, hb.Provision, hb.Degraded); err != nil {
 		return out, err
 	}
 	// Reported stops first: evidence is stored before any transition, and

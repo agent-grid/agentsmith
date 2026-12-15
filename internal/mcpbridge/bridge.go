@@ -1,6 +1,6 @@
 // Package mcpbridge is `agentsmith mcp`: a stdio bridge from an MCP client
 // to a dashboard's POST /mcp (SPEC.md §5.5), and `agentsmith mcp login`,
-// which stores a read-only API token for one dashboard.
+// which stores an API token for one dashboard.
 //
 // The bridge only reads stdin and writes stdout: it never opens a listener.
 // stdout carries protocol messages only; logs go to stderr, redacted.
@@ -199,7 +199,7 @@ func resolveToken(o opts, env Env) (string, error) {
 
 func checkToken(tok string) (string, error) {
 	if !strings.HasPrefix(tok, "ask_") || len(tok) < 32 || len(tok) > 128 || strings.ContainsAny(tok, " \t\r\n") {
-		return "", cliutil.Usagef("that is not an Agent Smith API token (ask_…); create one under Settings → Connect an agent")
+		return "", cliutil.Usagef("that is not an AgentSmith API token (ask_…); create one under Settings → Connect an agent")
 	}
 	return tok, nil
 }

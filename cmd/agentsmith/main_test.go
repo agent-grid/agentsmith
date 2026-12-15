@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
+	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
@@ -78,5 +79,50 @@ func TestWindowsUsageDescribesTheBuiltJoin(t *testing.T) {
 	}
 	if usageFor("linux") != usage {
 		t.Fatal("the Unix usage changed")
+	}
+}
+
+// On Windows the commands that change the runner-order allowlist or create
+// or remove a managed runner answer one line and exit 2 (SPEC.md §8, #350).
+// `agent provision list` and every other command pass, and macOS and Linux
+// refuse nothing here.
+func TestWindowsWatchOnlyCommands(t *testing.T) {
+	const line = "managed runners are not available on Windows yet: this machine is watch-only (see https://github.com/agent-grid/agentsmith/issues/227)"
+	for _, argv := range [][]string{
+		{"agent", "provision", "allow", "acme/web", "--labels", "size-s"},
+		{"agent", "provision", "deny", "acme/web"},
+		{"agent", "provision"},
+		{"runner", "add", "--repo", "acme/web", "--token", "-"},
+		{"runner", "remove", "linux-x64-1"},
+		{"runners", "add", "--json"},
+	} {
+		err := watchOnly("windows", argv[0], argv[1:])
+		if cliutil.Code(err) != cliutil.Usage || err == nil || cliutil.Line(err) != line {
+			t.Errorf("windows %v: exit %d, %v", argv, cliutil.Code(err), err)
+		}
+		for _, goos := range []string{"linux", "darwin"} {
+			if err := watchOnly(goos, argv[0], argv[1:]); err != nil {
+				t.Errorf("%s %v refused: %v", goos, argv, err)
+			}
+		}
+	}
+	for _, argv := range [][]string{
+		{"agent", "provision", "list"}, {"agent", "run"}, {"agent", "undrain"}, {"agent"}, {"agent", "-h"},
+		{"runner", "list", "--json"}, {"runner", "observe", "/home/runner/actions-runner"}, {"runner"}, {"status"},
+	} {
+		if err := watchOnly("windows", argv[0], argv[1:]); err != nil {
+			t.Errorf("windows %v refused: %v", argv, err)
+		}
+	}
+
+	// Through run on this OS: the one line on Windows, the Unix usage elsewhere
+	// (no subcommand, so nothing on this machine is read).
+	want := "agentsmith: error: usage: sudo agentsmith agent provision allow OWNER|OWNER/REPO [--labels size-s,size-m] | deny OWNER|OWNER/REPO, or agentsmith agent provision list\n"
+	if runtime.GOOS == "windows" {
+		want = "agentsmith: error: " + line + "\n"
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"agent", "provision"}, &stdout, &stderr); code != cliutil.Usage || stderr.String() != want || stdout.Len() != 0 {
+		t.Errorf("agent provision: exit %d, stderr %q, stdout %q", code, &stderr, &stdout)
 	}
 }

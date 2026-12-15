@@ -445,6 +445,7 @@ export function addConsent(w, hosts) {
     const out = [];
     for (const m of hosts) {
       if (!m.idle || m.reserved || (m.pressure || []).length || (g.matching || []).some(x => x.machine_id === m.machine_id)) continue;
+      if (eqi(m.os, 'Windows')) continue; // never a Windows machine: it has no command (SPEC.md §3.6)
       // Only machines whose runners are all repo runners of the same owner.
       if ((m.scopes || []).some(s => !/^[^/]+\/[^/]+$/.test(s) || s.split('/')[0].toLowerCase() !== owner.toLowerCase())) continue;
       if ((g.ask.os && !eqi(g.ask.os, m.os)) || (g.ask.arch && !eqi(g.ask.arch, m.arch))) continue;
@@ -642,7 +643,7 @@ function machine(m, now, pic) {
   // Mirror the server: use the waiting group's size suggestion or a template.
   const repo = rs.map(r => r.scope).find(s => /^[^/]+\/[^/]+$/.test(s || '')) || '';
   const allow = Object.entries(m.orders || {}).map(([entry, roles]) => ({ entry, roles }));
-  out.runner_orders = withSuggestion({ state: m.orders ? 'on' : 'off', allow, ...(repo ? { repo } : {}),
+  out.runner_orders = m.host.os === 'windows' ? { state: 'unsupported', allow: [], allow_command: '' } : withSuggestion({ state: m.orders ? 'on' : 'off', allow, ...(repo ? { repo } : {}),
     allow_command: m.orders && !repo ? '' : `sudo agentsmith agent provision allow ${repo || 'OWNER/REPO'} --labels <size>`,
     deny_commands: allow.map(e => `sudo agentsmith agent provision deny ${e.entry}`) }, suggestionFor(pic.waiting, m.id));
   if (pm.cant) out.idle_cant_take = pm.cant;

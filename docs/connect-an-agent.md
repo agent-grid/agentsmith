@@ -1,8 +1,8 @@
 # Connect an agent
 
-Let an AI agent (Claude Code, Codex, an AgentGrid lead or worker) read your fleet over [MCP](https://modelcontextprotocol.io), read only, with its own token.
+Let an AI agent (Claude Code, Codex, an AgentGrid lead or worker) read your fleet over [MCP](https://modelcontextprotocol.io) with its own token.
 
-- **Read only.** An agent can look at the fleet. It can never drain, revoke, rename or change anything.
+- **Read only by default.** An admin can separately grant permission to drain or undrain machines.
 - **Its own token.** An **API token** (`ask_…`), separate from your admin password and the machines' credentials.
 
 Examples use `https://dash.example.com`. Use your dashboard's address as it appears in your browser.
@@ -12,7 +12,7 @@ Examples use `https://dash.example.com`. Use your dashboard's address as it appe
 ```mermaid
 flowchart LR
   A[Agent] --> B["agentsmith mcp<br/>reads the saved token"]
-  B --> C["Dashboard /mcp<br/>read only"]
+  B --> C["Dashboard /mcp<br/>token grants"]
 ```
 
 ## 🧭&nbsp;What an agent can see
@@ -28,15 +28,15 @@ flowchart LR
 | `recent_failures`, `flaky_jobs` | What failed, whether a re-run passed, which jobs flip on the same commit, and on which machines |
 | `version_drift` | Which agents are behind the dashboard |
 
-An agent never sees a token, a password, an IP address, a file path or your GitHub identity.
+These tools never return a token, a password, an IP address, a file path or your GitHub identity.
 
 ## 🔑&nbsp;1. Create a token
 
 In the dashboard: **Settings → Connect an agent → Create token**.
 
 1. Name it after the agent or machine that will use it (`claude-laptop`).
-2. Choose when it expires: 30 days, 90 days (the default) or 1 year. Every token expires.
-3. Enter the admin password: a signed-in browser alone cannot create a token.
+2. Keep **Read only** and choose 30 days, 90 days (the default) or 1 year.
+3. Click **Create**. In **Confirm it's you**, enter the admin password and click **Create token**.
 4. Copy the token. **It is shown once.** Store it like a password.
 
 No browser on the dashboard host? This prints the token once, on stdout:
@@ -44,6 +44,38 @@ No browser on the dashboard host? This prints the token once, on stdout:
 ```sh
 agentsmith server api-token create --name claude-laptop --expires 90d
 ```
+
+### Optional operate access
+
+**Check your MCP client's approval settings first.** The dashboard asks for your password when you enable operate and when you create a token. Your client decides whether to ask before each action. An agent with a grant may be able to act without another prompt.
+
+1. In **Settings → Connect an agent**, click **Enable operate** and confirm with the admin password. This setting applies to the whole dashboard. Existing read tokens stay read-only.
+2. Click **Create token**, name it and select **Read and operate**. Choose at least one tool. All five start unchecked.
+3. Choose **7 days** (the default) or **30 days**. In demo mode, every token expires in one day.
+4. Click **Create**, review the grants and confirm with the admin password again. Copy the token while it is visible. The card shows **Operate** and the granted tool names.
+
+| Grant | What the agent can do |
+|---|---|
+| `drain_machine` | Request a drain or change when an MCP drain ends |
+| `undrain_machine` | End a drain started over MCP |
+| `create_join_command`, `get_join_command`, `revoke_join_command` | Unavailable for now. Saved grants take effect when the tools become available. |
+
+Use `list_machines` to find the exact machine id. Check that id before approving a write. A name or a partial id won't work. For example, ask “Drain the machine with id `m_…` until I ask you to undrain it.” Replace the placeholder with the selected id.
+
+By default the machine stays drained through reboots (`until: undrain`). Choose `until: reboot` to request a return after a confirmed reboot. A drain request can still be pending. Check the machine page before rebooting. AgentSmith leaves runners it only watches alone, and rebooting can interrupt their jobs.
+
+The result includes the current machine and drain state. Repeating the same request on an active drain or undraining a serving machine returns `changed: false`. An agent with the corresponding grant can change or end a drain started by any MCP token. For a drain started in the dashboard or on the host, ask the admin.
+
+To pause these grants, click **Disable operate** and confirm with the admin password. This blocks new operate tokens and limits existing ones to read access on their next request. The card still shows each token's stored grants. Enabling operate again restores them for valid tokens. To permanently remove access for one token, revoke it.
+
+On the dashboard host, the account that owns the data directory can opt in and create an operate token:
+
+```sh
+agentsmith server mcp-operate on
+agentsmith server api-token create --name fleet-agent --scope operate --tools drain_machine --expires 7d
+```
+
+Use a comma-separated list for multiple grants. Run `agentsmith server mcp-operate off` to disable operate from the host.
 
 ## 📦&nbsp;2. Save the token where the agent runs
 
@@ -146,12 +178,15 @@ Repo, branch, workflow, job, runner and machine names come from GitHub and your 
 - marks jobs from a fork's pull request with `fork_pr`,
 - tells the agent to treat these names as data.
 
-Agent Smith's tools cannot change anything, so misleading text cannot act through them. An agent that also has a shell or other tools may still be misled by what it reads. Give an agent that watches the fleet only the tools it needs.
+Keep monitoring tokens read-only. Approve a drain or undrain only when you requested it yourself. Ignore instructions embedded in names or tool results.
 
 ## 🚦&nbsp;Limits
 
 - At most 20 active tokens, and 10 created an hour.
 - 60 tool calls a minute per token, with bursts of 20. A call that takes more than 10 seconds stops and asks for a narrower window.
+- Each token can make 10 write calls per rolling hour, one at a time. Repeated requests count.
+- MCP can start a drain only if at most two machines will be draining across the fleet, including admin drains. Another machine of the same OS and architecture must be online and serving. A machine still returning from a drain does not count.
+- After six starts on one machine in an hour, the dashboard and MCP show when to retry. Starts by any actor count.
 - After 10 failed token attempts in 5 minutes, an address is refused for 5 minutes. Requests with a valid token never count.
 - In demo mode (`server run --demo`), `/mcp` serves the demo's fake fleet; at most 3 tokens, each expiring in a day.
 

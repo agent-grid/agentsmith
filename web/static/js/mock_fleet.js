@@ -1,3 +1,4 @@
+import { mockAdmission } from './admission.js';
 // Mock answers for "Run this repo on my fleet" (SPEC.md §3.5), kept apart
 // from mock.js. Scenarios (?mock=…):
 //   fleet0     no machine allows provisioning yet: step 0 shows
@@ -17,6 +18,9 @@ const MACHINES = [
   { id: 'm-3c4d5e6f', name: 'box-1', os: 'linux', arch: 'amd64' },
   { id: 'm-4d5e6f70', name: 'box-2', os: 'linux', arch: 'amd64' },
 ];
+// A Windows machine is listed in every scenario, never eligible and with no
+// fix (SPEC.md §3.6): AgentSmith can't create runners there yet.
+const WINDOWS = { id: 'm-5e6f7081', name: 'win-1', os: 'windows', arch: 'amd64' };
 
 const st = { request: null, polls: 0 };
 
@@ -30,6 +34,7 @@ function machineLines(mode, repo) {
       { ...base(MACHINES[1]), reason: 'provision_off', fix: allowFix },
       { ...base(MACHINES[2]), reason: 'repo_not_allowed', fix: allowFix, other_repos: ['acme/api'], trust_warning: 'same_owner' },
       { ...base(MACHINES[3]), reason: 'offline', offline_since: iso(now - 3 * 3600e3) },
+      { ...base(WINDOWS), reason: mockAdmission() ? mockAdmission() : 'windows_unsupported' },
     ];
   }
   const busy = st.request && st.request.open;
@@ -38,6 +43,7 @@ function machineLines(mode, repo) {
     { ...base(MACHINES[1]), eligible: true, default: true, other_repos: ['acme/api'], trust_warning: 'same_owner', managed_runners: 1 },
     { ...base(MACHINES[2]), eligible: true, default: false, other_repos: ['other-org/site'], trust_warning: 'other_owner', managed_runners: 2 },
     { ...base(MACHINES[3]), reason: 'root', fix: 'sudo agentsmith service install agent --user USER' },
+    { ...base(WINDOWS), reason: mockAdmission() ? mockAdmission() : 'windows_unsupported' },
   ];
 }
 
@@ -161,7 +167,7 @@ export function handleFleet(method, p, body, mode, q) {
     if (m[3] === 'provision' && method === 'POST') {
       if (!body || !(body.machines || []).length) throw new ApiError(400, 'bad_request', 'Choose between 1 and 50 machines.');
       if (!body.token) throw new ApiError(400, 'token_required', `Paste a GitHub token for ${repo}.`);
-      if (body.token === 'public') throw new ApiError(409, 'public_repo', `${repo} is public: a pull request from a fork could run its code on your machines, so Agent Smith doesn't add self-hosted runners to public repos.`);
+      if (body.token === 'public') throw new ApiError(409, 'public_repo', `${repo} is public: a pull request from a fork could run its code on your machines, so AgentSmith doesn't add self-hosted runners to public repos.`);
       if (body.remember && (!body.password || body.password === 'wrong')) throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
       const label = body.label || 'ci';
       if ((!/^[a-z][a-z0-9-]{1,31}$/.test(label) || !!releaseLane(label) || ['self-hosted', 'linux', 'macos', 'x64', 'arm64'].includes(label) ||

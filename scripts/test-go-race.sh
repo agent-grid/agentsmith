@@ -1,0 +1,39 @@
+#!/bin/sh
+# Run one ordinary CI lane. Keep the 25-minute package timeout within the
+# 30-minute job, including on small runners.
+set -efu
+
+case ${1:-} in
+other)
+	server=$(go list -race ./internal/server)
+	packages=$(go list -race ./...)
+	others=$(printf '%s\n' "$packages" | grep -Fvx "$server")
+	# Go import paths have no whitespace. Globbing is disabled above.
+	# shellcheck disable=SC2086
+	exec go test -race -timeout 25m $others
+	;;
+first|rest|third) lane=$1 ;;
+*)
+	echo "usage: $0 other|first|rest|third" >&2
+	exit 2
+	;;
+esac
+
+here=$(cd "$(dirname "$0")" && pwd)
+listed=$(go test -race -list '^(Test|Fuzz|Example)' ./internal/server)
+pattern=$(printf '%s\n' "$listed" |
+	go run "$here/server-race-shards.go" "$here/server-race-weights.json" "$lane")
+set -- -race -timeout 25m -run "$pattern" ./internal/server
+if [ -z "${AGENTSMITH_RACE_TIMINGS:-}" ]; then
+	exec go test "$@"
+fi
+
+# Keep raw runner output in a temporary file. Only the timing report is uploaded.
+raw=$(mktemp)
+trap 'rm -f "$raw"' EXIT
+status=0
+go test -json "$@" >"$raw" || status=$?
+if ! go run "$(dirname "$0")/race-test-timings.go" "$AGENTSMITH_RACE_TIMINGS" "$status" <"$raw"; then
+	echo "could not generate server race timing report" >&2
+fi
+exit "$status"

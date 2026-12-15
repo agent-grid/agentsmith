@@ -1186,3 +1186,68 @@ func TestDrainDiscoveredObservedRunnerKeepsItsRootThroughTheGap(t *testing.T) {
 		t.Fatalf("in the gap: %+v signals %v", res, f.signals)
 	}
 }
+
+func TestDrainFlaggedWindowsSightingsAreNeverOurs(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		service   windowsRunnerService
+		processes []windowsProcess
+		listening bool
+	}{
+		{name: "running service", service: windowsRunnerService{name: "actions.runner.acme-web.odd", pid: 30}, processes: []windowsProcess{{pid: 30, image: runnerServiceImage, created: 10}}, listening: true},
+		{name: "query denied", service: windowsRunnerService{name: "actions.runner.acme-web.odd", restricted: true}, listening: true},
+		{name: "unlisted host", processes: []windowsProcess{{pid: 30, image: runnerServiceImage, created: 10}}, listening: true},
+		{name: "stopped service", service: windowsRunnerService{name: "actions.runner.acme-web.odd"}},
+		{name: "unknown listener", processes: []windowsProcess{{pid: 30, image: "Runner.Listener.exe", created: 10}}, listening: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDrainFixture(t)
+			f.drain(100)
+			var services []windowsRunnerService
+			if tc.service.name != "" {
+				services = append(services, tc.service)
+			}
+			f.procs = matchWindowsRunners(tc.processes, services).Processes
+			for i := 0; i < 9; i++ {
+				result, local := f.tick()
+				if len(f.signals) != 0 {
+					t.Fatal("flagged runner signalled")
+				}
+				for _, r := range local {
+					if r.Managed {
+						t.Fatal("flagged runner managed")
+					}
+					if tc.listening && r.Drain != api.RunnerListening {
+						t.Fatalf("drain state %s", r.Drain)
+					}
+				}
+				if i >= 7 && result.State != api.ReportDrained {
+					t.Fatalf("observed sighting held drain: %s", result.State)
+				}
+			}
+		})
+	}
+}
+
+// Empty roots also arrive through local API conversion. This must detect the
+// old empty-root readiness guards even though discovery now uses NUL markers.
+func TestDrainFlaggedEmptyRootDoesNotHoldReadiness(t *testing.T) {
+	f := newDrainFixture(t)
+	f.drain(100)
+	cfg, err := config.Load(f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 9; i++ {
+		local := []Local{{RunnerState: api.RunnerState{RootHash: "aaaaaaaaaaaa", Listener: true, Exposed: []string{api.ExposedUnknown}}}}
+		scan := Scan{windowsVisible: true, Processes: []Process{{PID: 9000}}}
+		result := f.d.Tick(t.Context(), f.now, f.home, cfg, scan, local, true)
+		if i >= 7 && result.State != api.ReportDrained {
+			t.Fatalf("empty-root observed runner held drain: %s", result.State)
+		}
+		if len(f.signals) != 0 {
+			t.Fatal("observed runner signalled")
+		}
+		f.now = f.now.Add(10 * time.Second)
+	}
+}

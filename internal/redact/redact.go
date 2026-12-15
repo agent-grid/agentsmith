@@ -1,5 +1,5 @@
 // Package redact masks credentials in log output (SPEC.md §4). It knows the
-// shapes of Agent Smith join tokens (asj_), short join codes (asc_) and the
+// shapes of AgentSmith join tokens (asj_), short join codes (asc_) and the
 // /join/<code> path, agent credentials (asa_), MCP API tokens (ask_) and
 // GitHub tokens (gh[pousr]_, github_pat_). GitHub registration tokens have no
 // recognisable shape, so they must never reach a logger at all.

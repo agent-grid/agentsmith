@@ -481,6 +481,20 @@ func TestProvisionDeliveryChecks(t *testing.T) {
 			t.Fatalf("delivered over plain HTTP: %+v", o)
 		}
 	})
+	t.Run("MCP drain refuses it", func(t *testing.T) {
+		e, er, id := setup(t)
+		e.provBeat(e.mustEnroll().AgentToken, nil)
+		row, tok := e.operateToken("drain_machine")
+		e.mcpCall(tok, "drain_machine", map[string]any{"machine": er.MachineID})
+		if state(e, id) != api.ProvisionRefused || len(e.srv.prov.tokens) != 0 {
+			t.Fatal("waiting order or token survived drain")
+		}
+		a, err := e.st.LatestAudit(t.Context(), er.MachineID)
+		if err != nil || a == nil || a.Action != store.ActionProvisionOutcome || a.Actor != "mcp:"+row.ID ||
+			!strings.Contains(a.Detail, `"token_id":"`+row.ID+`"`) || strings.Contains(a.Detail, `"ip"`) {
+			t.Fatal("missing or misattributed provision outcome")
+		}
+	})
 	t.Run("drain refuses it", func(t *testing.T) {
 		e, er, id := setup(t)
 		e.mustStatus(http.StatusOK, "PUT", "/api/ui/machines/"+er.MachineID+"/drain", api.DrainRequest{Until: api.UntilUndrain})
@@ -610,7 +624,7 @@ func TestProvisionExtraLabel(t *testing.T) {
 		"self-hosted": "default", "linux": "default", "x64": "default", "arm64": "default",
 		"build-1": "machine's name", // display name and hostname of the enrolled machine
 		"web":     "repository's name", "billing": "repository's name", "acme": "repository's name",
-		"mac-mini": "reserved runner", "as-gpu": "set by Agent Smith itself",
+		"mac-mini": "reserved runner", "as-gpu": "set by AgentSmith itself",
 		"prod-ci": "word", "ios-release": "word", "notarize": "word", "ship-it": "word",
 	} {
 		resp, out := e.do("POST", "/api/ui/repos/acme/web/provision", req(label))

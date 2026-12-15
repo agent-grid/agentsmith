@@ -1,6 +1,6 @@
-# Agent Smith — agent instructions
+# AgentSmith — agent instructions
 
-Agent Smith is one Go binary (`agentsmith`) with a fleet dashboard (`server`) and a per-machine agent that supervises GitHub Actions self-hosted runners. **Read SPEC.md first**; it is the source of truth for scope, API and security model.
+AgentSmith is one Go binary (`agentsmith`) with a fleet dashboard (`server`) and a per-machine agent that supervises GitHub Actions self-hosted runners. **Read SPEC.md first**; it is the source of truth for scope, API and security model.
 
 ## Treat this repo as public — hard rule
 
@@ -15,7 +15,7 @@ Use `example.com`, `build-1`, `acme/web`, `/home/runner` style placeholders. Git
 
 ## Our own CI runs on our own runners: hard rule
 
-Every workflow job runs on our self-hosted runners. All CI is `ci.yml`, on the Linux pool in `self-hosted-ci`: its `test` job requires `general-ci` and `linux`, and its `policy` and `release-snapshot` jobs require `general-ci`, `posix` and `linux`, so none of them lands on the macOS runners that share `general-ci`. Zero GitHub-hosted CI minutes: no `ubuntu-latest`, no hosted fallback, no hosted matrix leg. Reusable workflow calls (`uses:` jobs) are refused. The `policy` job runs `scripts/check-workflows-selfhosted.sh` and fails the build otherwise. Tools a job needs are fetched with a pinned SHA-256 (`scripts/ci-tool.sh`); the runners are persistent, so jobs check out with `clean: true` and remove what they build. Two exceptions, each that exact file only, run their jobs on GitHub-hosted `ubuntu-latest`, a fresh VM per job, so nothing a PR or branch job left on a persistent runner reaches them: `release.yml` (releases) and `pages.yml` (the docs website, built and deployed from main only, never for pull requests).
+Ordinary CI is `ci.yml` in `self-hosted-ci`. The three server race jobs require `agentsmith-linux` and `linux`. The first job also runs the Go checks and non-server race tests. The second also requires `posix` and runs the release snapshot when applicable. Policy and the required `test` gate use only the fleet’s Linux-only `agentsmith-light` label. The required gate uses `always() && (…)` with the same-repo guard and passes only when all three heavy jobs and policy succeed. Zero GitHub-hosted CI minutes: no `ubuntu-latest`, no hosted fallback, no hosted matrix leg. Reusable workflow calls (`uses:` jobs) are refused. The `policy` job runs `scripts/check-workflows-selfhosted.sh` and fails the build otherwise. Tools a job needs are fetched with a pinned SHA-256 (`scripts/ci-tool.sh`); the runners are persistent, so jobs check out with `clean: true` and remove what they build. Two exceptions, each that exact file only, run their jobs on GitHub-hosted `ubuntu-latest`, a fresh VM per job, so nothing a PR or branch job left on a persistent runner reaches them: `release.yml` (releases) and `pages.yml` (the docs website, built and deployed from main only, never for pull requests). The benchmark workflows (`bench-*.yml`) are manual only (`workflow_dispatch`), each file on its own named runner (our posix Linux pool or our macOS runners). Published external-provider measurements are historical.
 
 ## No CI for outsiders: hard rule
 

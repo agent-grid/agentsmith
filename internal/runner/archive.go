@@ -12,6 +12,12 @@ import (
 	"strings"
 )
 
+// Caps on what one runner archive may expand to, in any format.
+const (
+	maxArchiveEntries = 50000
+	maxArchiveBytes   = 2 << 30
+)
+
 func extractArchive(archive, destination string) error {
 	file, err := os.Open(archive)
 	if err != nil {
@@ -50,7 +56,7 @@ func extractArchive(archive, destination string) error {
 		if name == "." {
 			continue
 		}
-		if entries[name] || len(entries) >= 50000 {
+		if entries[name] || len(entries) >= maxArchiveEntries {
 			return errors.New("duplicate or excessive runner archive entries")
 		}
 		entries[name] = true
@@ -65,7 +71,7 @@ func extractArchive(archive, destination string) error {
 			}
 			dirs[name] = mode
 		case tar.TypeReg:
-			if header.Size < 0 || header.Size > (2<<30)-expanded {
+			if header.Size < 0 || header.Size > maxArchiveBytes-expanded {
 				return errors.New("expanded runner archive exceeds size limit")
 			}
 			expanded += header.Size

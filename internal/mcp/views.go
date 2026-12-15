@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"encoding/base64"
+	"github.com/agent-grid/agentsmith/internal/api"
 	"strconv"
 	"strings"
 )
@@ -199,6 +200,8 @@ type DrainState struct {
 
 // MachineRow is one machine, compact.
 type MachineRow struct {
+	AdmissionClosed   string      `json:"admission_closed,omitempty"`
+	Degraded          []string    `json:"degraded,omitempty"`
 	ID                string      `json:"id"`
 	Name              string      `json:"name"`
 	OS                string      `json:"os"`
@@ -362,7 +365,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"mostly_outside": Bool("More than half the runner seconds ran outside the fleet (integer comparison; exactly half is not). The Overview card's warning."),
 		"outside_pct":    Num("Share of runner minutes outside the fleet, from the unrounded minutes (not outside ÷ total of the rounded ones). Absent with no minutes."),
 	}, "fleet", "outside", "total"),
-	"other_minutes": Int("Minutes on runners Agent Smith cannot see."),
+	"other_minutes": Int("Minutes on runners AgentSmith cannot see."),
 	"agents": Obj(map[string]Schema{
 		"behind": Int(""), "ahead": Int(""), "rejected": Int(""),
 	}, "behind", "ahead", "rejected"),
@@ -374,7 +377,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"configured": Bool(""), "ok": Bool(""),
 		"last_success_at": timeS(""), "next_retry_at": timeS(""),
 		"error": Enum("Fixed error code.", SyncErrRateLimited, SyncErrPermission, SyncErrAuth, SyncErrNetwork, SyncErrOther),
-		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to Agent Smith's reserve), budget (Agent Smith's own hourly budget), github_retry (GitHub asked to wait).",
+		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to AgentSmith's reserve), budget (AgentSmith's own hourly budget), github_retry (GitHub asked to wait).",
 			"github_reserve", "budget", "github_retry"),
 	}, "configured", "ok"),
 	"server_version":  Str(""),
@@ -414,12 +417,14 @@ var FleetSummarySchema = Obj(map[string]Schema{
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{
-	"id":           Str("Machine id (m_…)."),
-	"name":         Untrusted("Display name."),
-	"os":           Str(""),
-	"arch":         Str(""),
-	"status":       Enum("", "online", "busy", "offline"),
-	"last_seen_at": timeS(""),
+	"admission_closed": Enum("Fixed admission refusal code; absent when open.", api.AdmissionAdminPipeTaken, api.AdmissionRunnersPipeTaken, api.AdmissionInstallStateUnknown, api.AdmissionTeardownInProgress, api.AdmissionEnablePending, api.AdmissionManagedDisabled, api.AdmissionHostUnavailable, api.AdmissionObservedRunnerPresent, api.AdmissionObservedRunnerExposed, api.AdmissionDiscoveryIncomplete),
+	"degraded":         Arr(Enum("Control pipe condition.", api.AdmissionAdminPipeTaken, api.AdmissionRunnersPipeTaken), "Agent-reported control pipe conditions."),
+	"id":               Str("Machine id (m_…)."),
+	"name":             Untrusted("Display name."),
+	"os":               Str(""),
+	"arch":             Str(""),
+	"status":           Enum("", "online", "busy", "offline"),
+	"last_seen_at":     timeS(""),
 	"runners": Obj(map[string]Schema{
 		"online": Int(""), "busy": Int(""), "total": Int(""), "failing": Int(""),
 	}, "online", "busy", "total", "failing"),
