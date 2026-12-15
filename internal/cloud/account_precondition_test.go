@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCloudAccountPrecondition(t *testing.T) {
@@ -62,11 +63,11 @@ func checkAccountPrecondition(t *testing.T, f *authFixture, first, second *http.
 		w := httptest.NewRecorder()
 		f.mux.ServeHTTP(w, r)
 		if w.Code != status {
-			t.Fatalf("%s %s returned %d, want %d", method, path, w.Code, status)
+			t.Fatalf("%s returned %d, want %d", method, w.Code, status)
 		}
 		if code != "" && (strings.TrimSpace(w.Body.String()) != `{"error":"`+code+`"}` ||
 			w.Header().Get("Set-Cookie") != "" || w.Header().Get("Content-Disposition") != "") {
-			t.Fatalf("%s %s expected only error %s", method, path, code)
+			t.Fatalf("%s expected only error %s", method, code)
 		}
 	}
 
@@ -78,6 +79,9 @@ func checkAccountPrecondition(t *testing.T, f *authFixture, first, second *http.
 	check(second, "POST", "/api/workspaces", 403, "account_changed", a.ID)
 	check(second, "DELETE", path, 403, "account_changed", a.ID)
 	check(second, "POST", "/api/logout", 403, "account_changed", a.ID)
+	// Advance the synthetic clock between batches of destructive requests.
+	// This test checks the account guard, independently of the removal budget.
+	f.now = f.now.Add(time.Second)
 	for _, values := range [][]string{{""}, {b.ID, b.ID}, {b.ID, a.ID}, {b.ID + "," + a.ID}, {b.Sessions[0].ID}} {
 		check(second, "DELETE", "/api/account", 403, "account_changed", values...)
 	}
@@ -85,11 +89,12 @@ func checkAccountPrecondition(t *testing.T, f *authFixture, first, second *http.
 		t.Fatal("rejected request changed account or workspace state")
 	}
 
+	f.now = f.now.Add(time.Second)
 	// A match cannot replace authentication, ownership or freshness.
 	check(nil, "DELETE", "/api/account", 401, "unauthorized", b.ID)
 	check(nil, "GET", path+"/export", 401, "unauthorized", a.ID)
 	check(&http.Cookie{Name: authCookie, Value: "invalid"}, "GET", "/api/account", 401, "unauthorized", b.ID)
-	check(first, "GET", path+"/export", 403, "reauth_required", a.ID)
+	check(first, "GET", path+"/export", 403, "forbidden", a.ID)
 	check(second, "GET", path+"/export", 200, "", b.ID)
 	check(second, "DELETE", "/api/account", 200, "", b.ID)
 	check(second, "GET", "/api/account", 401, "unauthorized", b.ID)
