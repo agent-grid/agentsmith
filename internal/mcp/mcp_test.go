@@ -495,13 +495,16 @@ func TestSchemasMatchTypes(t *testing.T) {
 		s Schema
 		v any
 	}{
-		"fleet_summary": {FleetSummarySchema, FleetSummary{}},
-		"list_machines": {MachineListSchema, MachineList{}},
-		"drain_machine": {DrainResultSchema, DrainResult{}},
-		"get_machine":   {MachineDetailSchema, MachineDetail{}},
-		"job":           {JobRowSchema, JobRow{}},
-		"get_job":       {JobDetailSchema, JobDetail{}},
-		"get_routing":   {RoutingSchema, Routing{}},
+		"fleet_summary":       {FleetSummarySchema, FleetSummary{}},
+		"list_machines":       {MachineListSchema, MachineList{}},
+		"drain_machine":       {DrainResultSchema, DrainResult{}},
+		"create_join_command": {JoinCommandSchema, JoinCommand{}},
+		"get_join_command":    {JoinStatusSchema, JoinStatus{}},
+		"revoke_join_command": {JoinRevocationSchema, JoinRevocation{}},
+		"get_machine":         {MachineDetailSchema, MachineDetail{}},
+		"job":                 {JobRowSchema, JobRow{}},
+		"get_job":             {JobDetailSchema, JobDetail{}},
+		"get_routing":         {RoutingSchema, Routing{}},
 	} {
 		checkSchemaType(t, name, tc.s, reflect.TypeOf(tc.v))
 	}

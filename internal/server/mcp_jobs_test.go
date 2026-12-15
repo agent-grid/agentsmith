@@ -65,7 +65,8 @@ func items(m map[string]any, key string) []any {
 	return v
 }
 
-// TestMCPToolsOnDemo runs every tool on the demo fleet: /mcp serves fake
+// TestMCPToolsOnDemo checks reads and drains. TestMCPJoinDemoAndBudget
+// checks join commands with an isolated installer fixture. /mcp serves fake
 // data in demo mode, and every result matches its schema.
 func TestMCPToolsOnDemo(t *testing.T) {
 	s := sparseDemoTestServer(t)
@@ -74,8 +75,8 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	// what_needs_attention) can pass the 10 s production deadline, which
 	// internal/mcp tests on its own (TestToolErrors).
 	s.mcp.srv.Timeout = 2 * time.Minute
-	if got := len(s.mcp.srv.Tools); got != 16 {
-		t.Fatalf("%d tools, want 16", got)
+	if got := len(s.mcp.srv.Tools); got != 19 {
+		t.Fatalf("%d tools, want 19", got)
 	}
 	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
 	if sum["attention_count"] == nil {
