@@ -5,17 +5,18 @@ import { posix } from 'node:path'
 export const REPO_URL = 'https://github.com/agent-grid/agentsmith'
 
 // The docs the site publishes, in sidebar order. slug = file name without .md,
+// label is the short sidebar entry (the page title stays the doc's h1),
 // description overrides the doc's first paragraph where that reads badly as a
 // search snippet.
 // so a page's URL is <base>/docs/<slug> and never changes with its title.
 export const PAGES = [
-  { slug: 'self-hosted-runners-in-5-minutes' },
-  { slug: 'setup', description: 'Full setup and reference for AgentSmith: install the dashboard, connect GitHub, add machines, the security model and every CLI command.' },
-  { slug: 'fleet-setup' },
-  { slug: 'how-it-works', description: 'How AgentSmith works, in diagrams: the dashboard, the agent on each machine, heartbeats, storage and the security model.' },
-  { slug: 'agents' },
-  { slug: 'connect-an-agent' },
-  { slug: 'benchmarks', description: 'What we have measured so far comparing CI run times on self-hosted runners with GitHub-hosted runners, with the method and caveats.' },
+  { slug: 'self-hosted-runners-in-5-minutes', label: 'Quickstart' },
+  { slug: 'setup', label: 'Setup & reference', description: 'Full setup and reference for AgentSmith: install the dashboard, connect GitHub, add machines, the security model and every CLI command.' },
+  { slug: 'fleet-setup', label: 'Fleet setup' },
+  { slug: 'how-it-works', label: 'How it works', description: 'How AgentSmith works, in diagrams: the dashboard, the agent on each machine, heartbeats, storage and the security model.' },
+  { slug: 'agents', label: 'Agent runbook' },
+  { slug: 'connect-an-agent', label: 'MCP' },
+  { slug: 'benchmarks', label: 'Benchmarks', description: 'What we have measured so far comparing CI run times on self-hosted runners with GitHub-hosted runners, with the method and caveats.' },
 ]
 const SLUGS = new Set(PAGES.map((p) => p.slug))
 
@@ -128,7 +129,7 @@ export function themedPicture(block, { base, image }) {
     `<img class="diagram-dark" src="${src(dark)}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" /></p>`
 }
 
-export function pageFromDoc(text, { slug, base, diagram, image = () => {}, description: given = '' }) {
+export function pageFromDoc(text, { slug, base, diagram, image = () => {}, description: given = '', label = '' }) {
   const lines = text.replace(/\r\n/g, '\n').split('\n')
   let title = ''
   let description = given
@@ -256,6 +257,7 @@ export function pageFromDoc(text, { slug, base, diagram, image = () => {}, descr
     `title: ${yamlString(title)}`,
     `description: ${yamlString(description)}`,
     `editUrl: ${yamlString(source)}`,
+    ...(label ? ['sidebar:', `  label: ${yamlString(label)}`] : []),
     '---',
     '',
     `<!-- Generated from docs/${slug}.md by site/scripts/sync-docs.mjs. Edit that file, not this one. -->`,
