@@ -101,12 +101,12 @@ func removalRead(t *testing.T, s *Server, method, path, session, body string) *h
 	if _, ok := s.beginTX(s.Now(), class, "source", uid); ok {
 		t.Fatal("dashboard still has capacity")
 	}
-	serve, tr, ok := s.beginRemovalTX(r, "source", uid)
+	_, tr, ok := s.beginRemovalTX(r, "source", uid)
 	if !ok || tr.pool != &s.pressure.tx[txRemoval] || tr.source == nil || tr.account == nil {
 		t.Fatal("missing metered removal read")
 	}
-	serve(w, r)
-	s.finishTX(tr, int64(w.Body.Len()))
+	s.finishTX(tr, 0)
+	s.Handler().ServeHTTP(w, r)
 	return w
 }
 

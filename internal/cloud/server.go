@@ -182,9 +182,13 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 413, "payload_too_large")
 			return
 		}
+		serve := m.ServeHTTP
 		if s.Config.TXBudgetBytes > 0 && !protectedTX(r) {
 			class, uid := s.txIdentity(r)
 			transfer, ok := s.beginTX(s.Now(), class, source, uid)
+			if !ok && class == txDashboard {
+				serve, transfer, ok = s.beginRemovalTX(r, source, uid)
+			}
 			if !ok {
 				h.Set("Retry-After", "30")
 				fail(w, 503, "capacity")
@@ -213,6 +217,6 @@ func (s *Server) Handler() http.Handler {
 			}
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		m.ServeHTTP(w, r)
+		serve(w, r)
 	})
 }
