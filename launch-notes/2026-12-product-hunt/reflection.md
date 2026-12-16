@@ -33,12 +33,11 @@ Points were read about every 30 minutes from 16:56 UTC (the first reading). Befo
 | Time (UTC) | Points | Note |
 |---|---|---|
 | Dec 15 16:56 | 14 | first reading |
-| Dec 15 ~19:00 | 25 | after the "ranking push" |
-| Dec 16 00:00 | 28 | |
+| Dec 15 19:56 | 25 | after the "ranking push" |
+| Dec 16 ~00:00 | 28 | |
 | Dec 16 01:00–01:40 | 28 → 31 | circle-back to everyone who had replied |
 | Dec 16 02:11 | 35 | |
-| Dec 16 03:00 | 37 | |
-| Dec 16 05:00 | 40 | |
+| Dec 16 05:44 | 40 | |
 | Dec 16 06:33 | 42 | flat from here to the end |
 
 ### Hourly scorecard (last eight hours)
@@ -55,7 +54,7 @@ Points were read about every 30 minutes from 16:56 UTC (the first reading). Befo
 | 07:00 | 0 | 14 | 0 | 196 | 42 |
 | 08:00 | 0 | 0 | 0 | 196 | 42 |
 
-Downloads are all release assets, all versions.
+Rows are hour buckets, not observation times: each shows the counts read during that hour. Downloads are all release assets, all versions.
 
 ### The launch posts (read about every 30 minutes from 23:21 UTC)
 
@@ -93,7 +92,7 @@ Read from the public Product Hunt pages. A quiet 2018 relaunch of PictureThat (3
 | ~22:30–01:00 | DMs link the founder's LinkedIn post ("would love your take in the comments"), X replies link the X launch post. | 26 → 28 (flat) | LinkedIn post +2 reactions; impressions rose slowly. |
 | 01:00–01:40 | **Circle-back**: everyone who had replied gets one note with the direct PH link and a "support" ask (31 on LinkedIn, 8 on X). Resend email in the same window. | **28 → 31 (01:42) → 35 (02:11)** | Several "upvoted"; a few new conversations. |
 | 02:00–02:42 | Discovery DMs link PH again, plus "the story behind it is on my profile"; X ramp-up (question first, post link on about half). LinkedIn fresh contacts exhausted. | **35 → 37** | X: queue times, harness monitoring, compute sellers. |
-| 03:50–06:15 | X DMs unlocked: nudges to the warmest tier, thank-you DMs to public repliers, then mutuals. | **37 → 41** | "I'll support", a live chat with a user who switched that day. |
+| 03:50–06:15 | X DMs unlocked: nudges to the warmest tier, thank-you DMs to public repliers, then mutuals. | **37 → 41** | "I'll support", a live chat with a new user. |
 | 06:20–07:46 | Final push, votes only: 46 X DMs to mutuals and launch-post likers. | 42 at 06:33, then flat to the end | Almost none. |
 
 ## 3. What worked
@@ -106,7 +105,7 @@ Read from the public Product Hunt pages. A quiet 2018 relaunch of PictureThat (3
 
 ## 4. What didn't
 
-- **The posts were never boosted.** About 630 LinkedIn impressions and 1,380 X views. Every message linked straight to Product Hunt, so no message added impressions to a post that could carry itself.
+- **The posts were never boosted.** About 630 LinkedIn impressions and 1,380 X views. For most of the day messages linked straight to Product Hunt; linking the posts was tried for only a few hours mid-day, and nothing boosted them, so they never built the momentum to carry themselves.
 - **Non-technical launch notes:** 0 votes from 55.
 - **Cold vote asks at the end:** 46 X DMs in the last 90 minutes moved nothing.
 - **Linking to the LinkedIn post for comments mid-day** didn't move votes or the post much in the hours it ran.
