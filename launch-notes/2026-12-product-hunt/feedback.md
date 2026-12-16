@@ -99,7 +99,7 @@ Self-hosting split people into two groups. **Builders** already do it, or built 
 - **"How much are you spending on CI?"** Connect GitHub and show what you spend and what you could have spent; decision makers rarely know the CI cost, let alone how much agents add.
 - **A control plane across CI providers:** route each job to the cheapest capable compute, owned or rented.
 - **Payload visibility:** what is actually running and where the cost comes from.
-- **Monitoring through the agent harness:** one user lets "whatever harness I'm using" watch the runners, which fits the read-only MCP endpoint.
+- **Monitoring through the agent harness:** one user has their coding agent watch the runners, which fits the read-only MCP endpoint.
 
 ## 6. Leads
 
