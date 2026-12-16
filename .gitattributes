@@ -1,0 +1,2 @@
+# Launch notes are a lessons record, not part of the source; keep them out of release source archives.
+launch-notes export-ignore
