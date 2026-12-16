@@ -23,7 +23,7 @@ How the replies were collected: every LinkedIn thread with a reply was read in f
 
 | Setup | People | Detail |
 |---|---|---|
-| GitHub Actions, hosted and paid | 8 | One team at ~$40/mo; one also on CircleCI and "pretty careful about how much we spend"; one day job also on AWS CodeBuild. |
+| GitHub Actions, hosted and paid | 8 | Bills from about $40/mo upward; some also use a second hosted CI service and watch the spend closely. |
 | Blacksmith (on top of GitHub Actions) | 4 | One also offloads part of CI to a Mac mini. |
 | GitHub free tier or startup credits | 5 | Free runners, or paid plans covered by startup credits. |
 | Other hosted CI | 4 | CircleCI, Azure DevOps at enterprise clients, Bitbucket Pipelines, GitLab, a hosted agent-compute vendor. |
@@ -64,7 +64,7 @@ Self-hosting split people into two groups. **Builders** already do it, or built 
 | **Big companies, cost doesn't matter** | 8 | Internal tooling, cost "never a concern"; care about speed, reliability, complexity ("footguns for new devs"). | poor fit for the cost pitch |
 | **Solo devs / no CI / free tier** | 14 | No production, local tests, agents clicking through simulators, free runners. Some are setting CI up now. | later, community |
 | **DIY builders / already self-hosted** | 11 | Own hardware, homelabs, custom CI. Ask about isolation, caching, capacity, other forges. | contributors, early adopters |
-| **Startup credits** | 2 | Credits cover GitHub Enterprise. Free cloud credits buy time, but their hardware is expensive and runs out. | later, when credits end |
+| **Startup credits** | 2 | Credits cover their CI plan for now. Free cloud credits buy time, but their hardware is expensive and runs out. | later, when credits end |
 | **Friends and network, no CI detail** | ~30 | Congratulations, "upvoted", "will take a look". Personal catch-ups. | goodwill, not research |
 
 ## 4. Objections and blockers
@@ -107,7 +107,7 @@ Fifteen people are worth a follow-up this week. The named list stays in the priv
 
 - **One call booked and one offered** on the day, both from warm "been a while" openers.
 - **Three small teams paying ~$180–300/mo** (GitHub Actions or Blacksmith) who had never evaluated self-hosting. In two of them a colleague owns CI, so the next step is an intro to the CI owner.
-- **Users already switching** to AgentSmith from hosted runner products, some interested in contributing.
+- **Early migration interest:** one user moved from a hosted runner product to AgentSmith on launch day and is interested in contributing.
 - **Two design-partner candidates** for VM-per-job and microVM isolation.
 - **Two agent-heavy teams** with very high PR volume, one on free tiers today, one on a home-built CI (a peer, not a buyer).
 - **Three X builders** with concrete pain: hosted runner queue times, teams short on CPU, and compute sellers (partner or competitor).
@@ -120,7 +120,7 @@ Fifteen people are worth a follow-up this week. The named list stays in the priv
 - **Several people read the note as something else:** a fundraising pitch (a VC asked for a deck form), a GTM sales pitch, or didn't know what "PH" meant.
 - **The Mac mini is a great hook but also a misunderstanding.** It made the story concrete and spread on X, but a non-developer read it as a requirement ("isn't it overkill?").
 - **X builders out-engage LinkedIn on substance.** X replies were shorter but technical (isolation, caches, capacity, bandwidth, BTUs). LinkedIn replies were warmer and more personal.
-- **Agents are now part of the CI conversation everywhere:** agents watch runners, agents decide which tests to run, agents write the tests that slow CI down, and some people say CI "dissolved into messages" between agents.
+- **Agents are now part of the CI conversation everywhere:** agents watch runners, agents decide which tests to run, agents write the tests that slow CI down, and for some teams CI has largely moved into agent-to-agent workflows.
 - **People are leaving hosted agent compute for their own machines.** Two people said they moved from a hosted runner product to their own machine on or just before launch day.
 - **"My agent can build it" is the real competitor for builders.** Several people already had an AI build their own deployer or runner setup. For them the value has to be the fleet view, safety and the hard parts (isolation, caching, capacity), not the install.
 - **Mac mini owners want to push hardware hard,** and the long threads were about SSD wear, cooling and bandwidth, not about YAML.
