@@ -40,7 +40,7 @@ Points were read about every 30 minutes from 16:56 UTC (the first reading). Befo
 | Dec 16 05:44 | 40 | |
 | Dec 16 06:33 | 42 | flat from here to the end |
 
-### Hourly scorecard (last eight hours)
+### Hourly scorecard (00:00 to 08:00 UTC, Dec 16)
 
 | Hour (UTC) | LinkedIn DMs | X replies | New stars | Downloads (total) | PH upvotes |
 |---|---|---|---|---|---|
@@ -86,7 +86,7 @@ Read from the public Product Hunt pages. A quiet 2018 relaunch of PictureThat (3
 |---|---|---|---|
 | Dec 15 08:00–14:25 | Launch-note wave from Coordinator scripts: about 50–65 messages an hour, the Product Hunt link plus "would love your take". | 14 points by 16:56 | Congratulations and "will check it out"; few details. |
 | 14:25 | Outreach agent takes over sending queued drafts on LinkedIn and X (public replies to people posting about CI pain). | Slow climb | First technical replies on X (Forgejo, own CI, hardware). |
-| 17:57–19:01 | "Ranking push": discovery DMs end with the PH link; goal is upvotes and rank until 08:00; warmest contacts first. | **14 → 25** | Discovery questions start returning bills and setups. |
+| 17:57–19:01 | "Ranking push": discovery DMs end with the PH link; goal is upvotes and rank until 08:00; warmest contacts first. | **14 → 22** (25 by 19:56) | Discovery questions start returning bills and setups. |
 | 19:33–20:57 | People with a real past conversation go first, with a "been a while!" opener; widened to any role. | 25 → 26 | **Most replies of the day**; many personal catch-ups. |
 | 22:01 | Stop non-technical launch notes: **0 votes from 55**. Only discovery DMs to technical people and founders, one every 3 minutes. | 26 | Fewer but better replies. |
 | ~22:30–01:00 | DMs link the founder's LinkedIn post ("would love your take in the comments"), X replies link the X launch post. | 26 → 28 (flat) | LinkedIn post +2 reactions; impressions rose slowly. |

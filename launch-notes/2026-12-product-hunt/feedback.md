@@ -42,8 +42,8 @@ Counts are people who said it outright; several replies were too short to classi
 | ~$180 / month | Small team on Blacksmith + GitHub Actions | Gave the figure unprompted. |
 | Saved a few hundred / month | A team that moved part of its CI to its own machine | Even after a hosted-runner discount. |
 | Under $20 / month | Solo developer | Below the price of a basic subscription. |
-| $0 | Five people on free tiers or fully local | "Nice automation. Pay 0. All local" |
-| Doesn't matter | Three big-company engineers | "Day job doesn't care about github actions spend (it is a drop in the bucket)" |
+| $0 | Five people on free tiers or fully local | Everything runs locally or on free runners. |
+| Doesn't matter | Three big-company engineers | Their employers treat the GitHub Actions bill as a rounding error. |
 
 ### Have they tried self-hosting?
 
@@ -69,22 +69,22 @@ Self-hosting split people into two groups. **Builders** already do it, or built 
 
 ## 4. Objections and blockers
 
-| Objection | Quote or detail |
+| Objection | What people said (paraphrased) |
 |---|---|
-| "I don't want to manage machines" | "blacksmith. don't want to deal with own machines" |
-| Owned machines don't scale for many agents | "scaling Mac minis for concurrent agents again will bottleneck and be much more expensive than paying for 60 mins of vm time" · "A Mac Mini is not going to cut it." |
-| Capacity / offline failover | "what if my machine itself is fully booked, and have no capacity?" |
-| Security and isolation | "How are you isolating jobs on shared machines? That's what decides if teams with private repos can trust it" |
-| Cache across machines | "How do you handle caches when a job lands on a different machine each run?" |
-| "Do I need a Mac mini?" / specs | "Rather than putting the Mac mini as a requirement, why isn't the requirement x amt of VRAM or a certain spec" · "Do I need a dedicated machine for this? Or can I run it in the background?" |
+| "I don't want to manage machines" | Paying a hosted runner service precisely to avoid owning machines. |
+| Owned machines don't scale for many agents | Scaling small desktop machines for many concurrent agents would bottleneck and cost more than renting VM minutes; one machine won't be enough. |
+| Capacity / offline failover | What happens when my own machine is fully booked? |
+| Security and isolation | How are jobs isolated on shared machines? That decides whether teams with private repos can trust it. |
+| Cache across machines | How do caches work when a job lands on a different machine each run? |
+| "Do I need a Mac mini?" / specs | State the requirement as a spec (memory, cores), not a Mac mini; and can it run in the background on a machine I already use? |
 | Not on GitHub Actions (5 people) | Some have left GitHub for CI entirely and would need support for their forge. |
-| Cost isn't the pain (4 people) | "CI cost has never been a concern for me… Speed/reliability of CI - yes, a regular topic" · "Major thing was complexity and footguns for new devs" |
-| Already built their own (3 people) | "I do have my own local custom system already so it's not for me but I see the benefit for other people." |
-| Home network limits | "Oh my 100mbit bandwidth would have hit earlier" |
-| "I doubt your numbers" | "non-model compute is very cheap, I highly doubt your numbers for basic CI builds" · "where is the high cost coming from?" |
-| Own or rent? | "Still curious how owning hardware over renting VMs makes sense for this specific use case but agree that github actions is nonsense" |
-| "My AI can build that" | "once we exceeded the github spend I had AI vibe code a PR deployer… super simple for the AI to build and manage this" |
-| Crowded market | "Also somewhat saturated field. Depot, namespace, blacksmith, etc" |
+| Cost isn't the pain (4 people) | CI cost was never a concern; speed and reliability come up all the time, and so does complexity that trips up new developers. |
+| Already built their own (3 people) | Already run a custom local system, though they see the value for others. |
+| Home network limits | Home bandwidth would have become the bottleneck sooner. |
+| "I doubt your numbers" | Non-model compute is cheap, so where does a high CI bill come from? |
+| Own or rent? | Agree hosted runner pricing is unreasonable, but unsure owning hardware beats renting VMs. |
+| "My AI can build that" | Had an AI write their own PR deployer once the GitHub bill got too high; it was easy to build and run. |
+| Crowded market | The space already has several hosted runner vendors. |
 
 ## 5. Feature requests
 
@@ -129,7 +129,7 @@ Fifteen people are worth a follow-up this week. The named list stays in the priv
 ## 8. Product and positioning implications (prioritised)
 
 1. **Lead with "agents changed your CI volume", not "CI is expensive".** The cost story only lands for the $200/mo segment; the volume and queue-time story lands for agent-heavy teams and big companies alike.
-2. **Show the math, with our own bill.** Engineers doubt the numbers ("non-model compute is very cheap"). Our real curve, GitHub Actions at $100/mo, then Blacksmith at $500, then a cheaper provider at $1,000 and climbing toward $3,000 as agents scaled, is the most convincing answer. Pair it with a "what are you spending?" check that reads a GitHub org's usage.
+2. **Show the math, with our own bill.** Engineers doubt the numbers (non-model compute is cheap, so where does the cost come from?). Our real curve, GitHub Actions at $100/mo, then Blacksmith at $500, then a cheaper provider at $1,000 and climbing toward $3,000 as agents scaled, is the most convincing answer. Pair it with a "what are you spending?" check that reads a GitHub org's usage.
 3. **Ship a "Will it fit my machine?" page:** minimum and recommended specs, runs in the background, works on Linux, Windows and any Mac, not just a Mac mini. Answers the most common confusion in one link.
 4. **Write the isolation and cache story up front** (security page plus a "caches across machines" doc). Isolation is the trust gate for private repos; today jobs run on the host without VM or container isolation, so say that plainly and show the roadmap.
 5. **Overflow to cloud when owned capacity is full.** It answers "what if my machine is booked?", "I don't want to manage machines" and "doesn't scale" together, and matches how we run Azure ourselves.
@@ -140,4 +140,4 @@ Fifteen people are worth a follow-up this week. The named list stays in the priv
 
 ## Appendix: unread threads
 
-23 LinkedIn threads had replies that sat unread until capture; opening them to save the conversation marked them read, so each needs a personal reply. X DM threads could not be opened (X Chat does not render while the window is covered), so their unread state is unknown.
+23 LinkedIn threads had replies that sat unread until capture (22 found unread, plus one the inbox opened automatically as it loaded); opening them to save the conversation marked them read, so each needs a personal reply. X DM threads could not be opened (X Chat does not render while the window is covered), so their unread state is unknown.
