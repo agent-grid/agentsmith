@@ -107,7 +107,7 @@ Fifteen people are worth a follow-up this week. The named list stays in the priv
 
 - **One call booked and one offered** on the day, both from warm "been a while" openers.
 - **Three small teams paying ~$180–300/mo** (GitHub Actions or Blacksmith) who had never evaluated self-hosting. In two of them a colleague owns CI, so the next step is an intro to the CI owner.
-- **Early migration interest:** one user moved from a hosted runner product to AgentSmith on launch day and is interested in contributing.
+- **Early migration interest:** one user has already moved from a hosted runner product to AgentSmith and is interested in contributing.
 - **Two design-partner candidates** for VM-per-job and microVM isolation.
 - **Two agent-heavy teams** with very high PR volume, one on free tiers today, one on a home-built CI (a peer, not a buyer).
 - **Three X builders** with concrete pain: hosted runner queue times, teams short on CPU, and compute sellers (partner or competitor).
