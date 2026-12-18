@@ -332,7 +332,7 @@ Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows Po
 
 ### Only a Windows PC
 
-`agentsmith server` refuses to run on Windows (`run the dashboard on macOS or Linux; Windows supports the agent`). Run it in Ubuntu on [WSL2](https://learn.microsoft.com/windows/wsl/install) instead; Windows reaches it at `http://localhost:7878`, and no Tailscale is needed. In Ubuntu:
+`agentsmith server` refuses to run on Windows (`run the dashboard on macOS or Linux; Windows supports the agent`). Run it in Ubuntu on [WSL2](https://learn.microsoft.com/windows/wsl/install) instead; Windows reaches it at `http://localhost:7878`, and no Tailscale is needed. In Ubuntu, as your own user (only the install step uses `sudo`; on an Arm PC, use `agentsmith-linux-arm64`):
 
 ```sh
 curl --proto '=https' -fsSL -o agentsmith \
@@ -355,7 +355,7 @@ done
 agentsmith server run
 ```
 
-Open `http://localhost:7878` in Windows, sign in with that password, and paste Add machine's **Windows** command into PowerShell with **Run as administrator**. The machine shows online with its metrics and any runners already on it. The dashboard runs only while Ubuntu does, and only this PC can reach it: for a fleet, move it to a Mac or Linux machine.
+Open `http://localhost:7878` in Windows, sign in with that password, and paste Add machine's **Windows** command into PowerShell with **Run as administrator**. The machine shows online with its metrics and any runners already on it. The dashboard runs only while that Ubuntu terminal stays open, and only this PC can reach it: for a fleet, move it to a Mac or Linux machine.
 
 ### Install from Add machine
 
