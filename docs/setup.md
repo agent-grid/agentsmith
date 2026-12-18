@@ -324,7 +324,7 @@ Two failures look alike but are not:
 
 ## 💻&nbsp;Install the Windows agent
 
-**What works on Windows today:** the agent installs from Add machine's **Windows** tab, joins the fleet, and shows the runners already on the machine, with CPU, memory and disk. Verified on a fresh Windows Server 2025 VM: install, re-run, expired code and uninstall ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+**What works on Windows today:** the agent installs from Add machine's **Windows** tab, joins the fleet, and reports the machine's CPU, memory and disk and the runners already on it. Verified on a fresh Windows Server 2025 VM: install, re-run, expired code and uninstall ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
 
 **What doesn't yet:** AgentSmith can't create or manage runners on Windows ([#227](https://github.com/agent-grid/agentsmith/issues/227)), and the dashboard itself runs on macOS or Linux only. Only have a Windows PC? Run the dashboard in WSL2: [Only a Windows PC](#only-a-windows-pc). The dashboard says so on the machine and offers no command for it, and `agent provision allow|deny`, `runner add` and `runner remove` answer with one line and exit 2 there.
 
@@ -355,7 +355,7 @@ done
 agentsmith server run
 ```
 
-Open `http://localhost:7878` in Windows, sign in with that password, and paste Add machine's **Windows** command into PowerShell with **Run as administrator**. The machine shows online with its metrics and any runners already on it. The dashboard runs only while that Ubuntu terminal stays open, and only this PC can reach it: for a fleet, move it to a Mac or Linux machine.
+Open `http://localhost:7878` in Windows, sign in with that password, and paste Add machine's **Windows** command into PowerShell with **Run as administrator**. The machine shows online with its CPU, memory and disk, and any runners already on it. The dashboard runs only while that Ubuntu terminal stays open, and only this PC can reach it: for a fleet, move it to a Mac or Linux machine.
 
 ### Install from Add machine
 

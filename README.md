@@ -82,7 +82,7 @@ A runner is GitHub's program that picks up your CI jobs and runs them.
 
    It prints the dashboard URL and the admin password. **Save the password:** it's shown only during the install and can't be read back later.
 2. **Connect GitHub:** open the dashboard, sign in, click **Connect GitHub** and tick your repos. We recommend a dedicated GitHub account so other tools don’t use up its hourly limit.
-3. **Add a machine:** Machines → **Add machine**, then paste the command it shows on the new machine. On Windows (the **Windows** tab, in an elevated PowerShell), the agent joins the fleet and shows the runners already on the machine with their metrics; AgentSmith can't create or manage runners there yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)).
+3. **Add a machine:** Machines → **Add machine**, then paste the command it shows on the new machine. On Windows (the **Windows** tab, in an elevated PowerShell), the agent joins the fleet and reports the machine's CPU, memory and disk and the runners already on it; AgentSmith can't create or manage runners there yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)).
 
 **Only have a Windows PC?** The dashboard runs on macOS or Linux, not on Windows. Run it in Ubuntu on WSL2, try it with fake data (`agentsmith server run --demo`), then add the PC itself from the Windows tab: [Only a Windows PC](docs/setup.md#only-a-windows-pc).
 
