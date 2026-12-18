@@ -66,7 +66,7 @@ A lane is a set of runners with its own labels. Each can queue while another sit
 | Lane | Worth it when | How |
 |---|---|---|
 | **Size** (`size-s`, `size-m`) | Some jobs often need far more CPU or memory | **Role label** `size-m` in **Add machine** (Options) or **Run this repo on my fleet**; `runs-on: [self-hosted, Linux, X64, size-m]` |
-| **macOS or Windows** | The job needs that OS | The same role on a machine of that OS: `runs-on: [self-hosted, macOS, ARM64, ci]`. Windows is in preview ([#324](https://github.com/agent-grid/agentsmith/issues/324)); Add machine can't create a runner there yet |
+| **macOS or Windows** | The job needs that OS | The same role on a machine of that OS: `runs-on: [self-hosted, macOS, ARM64, ci]`. On Windows, AgentSmith only watches the runners already there: it can't create one yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)) |
 | **GPU or other hardware** | Only some machines have it | Role label `gpu`; `runs-on: [self-hosted, Linux, X64, gpu]` |
 | **Release** | Always | Not through Add machine: role labels refuse release words. Use fresh VMs (see Lessons) |
 
