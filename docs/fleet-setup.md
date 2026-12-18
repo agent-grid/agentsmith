@@ -37,7 +37,7 @@ Organization runner groups:
 
 ## 🔖&nbsp;2. Labels
 
-Every runner AgentSmith creates gets `self-hosted`, its OS (`Linux`, `macOS` or `Windows`), its arch (`X64` or `ARM64`) and **exactly one role label**, `ci` by default.
+Every runner AgentSmith creates gets `self-hosted`, its OS (`Linux` or `macOS`; AgentSmith can't create runners on Windows yet, [#227](https://github.com/agent-grid/agentsmith/issues/227)), its arch (`X64` or `ARM64`) and **exactly one role label**, `ci` by default.
 
 A job runs on a runner that has **all** of its `runs-on` labels:
 
@@ -79,7 +79,7 @@ To add a lane: allow the role on each machine (command above, keeping the roles 
 - **Shared hosts saturate CPU and disk I/O.** Three heavy JS jobs on one 8-core host each took about twice as long as alone. Cap jobs per host (start at 1 per 4 cores), or put the heaviest step behind a host-wide lock.
 - **Race tests are slow on small runners.** On 2 cores, one Go package under `-race` took about 9.3 minutes; `go test` defaults to 10. Set `-timeout` (we use `25m`) inside a job timeout (`30m`), or use bigger runners.
 - **Persistent runners keep leftovers.** Files, caches, processes and containers survive between jobs. Clean the work folder on a schedule. Ephemeral runners: [#316](https://github.com/agent-grid/agentsmith/issues/316).
-- **Jobs share the runner's OS account.** A job can read and change anything that account can, sibling runners and (on macOS and Linux) the agent's files included (SPEC §4). On Windows, jobs run in a separate, restricted account. Give it no sudo and no credentials. Put work that must not mix on separate machines: two OS accounts per machine aren't supported yet ([#198](https://github.com/agent-grid/agentsmith/issues/198)).
+- **Jobs share the runner's OS account.** A job can read and change anything that account can, sibling runners and (on macOS and Linux) the agent's files included (SPEC §4). When managed runners come to Windows ([#227](https://github.com/agent-grid/agentsmith/issues/227)), their jobs will run in a separate, restricted account. Give it no sudo and no credentials. Put work that must not mix on separate machines: two OS accounts per machine aren't supported yet ([#198](https://github.com/agent-grid/agentsmith/issues/198)).
 - **Run releases on fresh VMs, not shared persistent runners.** A release job holds signing and publishing secrets, and an earlier pull-request job on the same host can leave something behind that reads them. Use a fresh VM per release job (GitHub-hosted, or created and deleted for it), in its own runner group with no CI role.
 - **Public repositories bring untrusted code.** All three controls are required: a fork guard in every job, approval required for all outside contributors, and never approving a fork's run on self-hosted runners. Details: [Using self-hosted runners on a public repo](public-repos.md) and [CONTRIBUTING](../CONTRIBUTING.md).
 - **Size the pool from bursts, not the daily average.** Our fleet averaged under 40% load over a week with p95 queue times near 25 minutes. On **Capacity**, size for the busy end of the jobs-running-at-once chart (the MCP `capacity` tool gives its p99) and add runners until **queue p95** is where you want it.
