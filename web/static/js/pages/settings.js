@@ -16,6 +16,7 @@ import * as ui from '../ui.js';
 import { cardState } from '../ghstate.js';
 import { githubCard } from './github.js';
 import { connectCard } from './connect.js';
+import { telegramCard } from './telegram.js';
 import { makeStore } from '../settingsstore.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
@@ -57,6 +58,7 @@ export function view(ctx, st) {
   const created = api.mode === 'created' && !mockCreateShown ? mockCreated() : null;
   if (created) mockCreateShown = true;
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
+  col.appendChild(telegramCard(ctx, store));
 
   // ?connect=1 when already connected means "add repos": the picker.
   if (ctx.query.get('connect') === '1') requestAnimationFrame(() => (cardState(st) === 'connected' ? focusWatch(main, st, adv) : focusCard(main)));

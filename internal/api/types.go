@@ -1460,6 +1460,55 @@ type Settings struct {
 	PublicURL          string            `json:"public_url"`            // read-only
 	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 	ProviderRules      []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+	// Telegram configures notifications and bot queries (SPEC.md §5.6).
+	// Always populated by the server; ignored on PUT (updated only via PATCH).
+	Telegram *TelegramSettings `json:"telegram,omitempty"`
+}
+
+// Telegram CI notification granularities (TelegramSettings.CIGranularity).
+const (
+	TelegramCIGranularityRun  = "run"
+	TelegramCIGranularityJob  = "job"
+	TelegramCIGranularityBoth = "both"
+
+	// TelegramDefaultBackupHour is the default local server hour (03:00) for daily DB backups.
+	TelegramDefaultBackupHour = 3
+)
+
+// TelegramSettings configures outbound Telegram notifications, inbound
+// read-only getUpdates bot commands, and scheduled DB backups (SPEC.md §5.6).
+type TelegramSettings struct {
+	Enabled             bool   `json:"enabled"`
+	ChatID              string `json:"chat_id"`
+	TokenSet            bool   `json:"token_set"` // read-only; backed by SecretTelegramToken
+	CommandsEnabled     bool   `json:"commands_enabled"`
+	BackupEnabled       bool   `json:"backup_enabled"`
+	BackupHour          int    `json:"backup_hour"` // 0–23 local server hour; defaults to 3 (03:00)
+	NotifyCIStart       bool   `json:"notify_ci_start"`
+	NotifyCIEnd         bool   `json:"notify_ci_end"`
+	CIGranularity       string `json:"ci_granularity"` // "run" (default), "job", or "both"
+	NotifyMachineDown   bool   `json:"notify_machine_down"`
+	NotifyMachineUp     bool   `json:"notify_machine_up"`
+	NotifyMachineAdded  bool   `json:"notify_machine_added"`
+	NotifyRepoAdded     bool   `json:"notify_repo_added"`
+	NotifyPressure      bool   `json:"notify_pressure"`
+	NotifyRunnerFailing bool   `json:"notify_runner_failing"`
+	NotifyPollerPaused  bool   `json:"notify_poller_paused"`
+}
+
+// TelegramTestResponse answers POST /api/ui/settings/telegram-test.
+type TelegramTestResponse struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// TelegramBackupResponse answers POST /api/ui/settings/telegram-backup.
+type TelegramBackupResponse struct {
+	OK       bool   `json:"ok"`
+	Filename string `json:"filename,omitempty"`
+	RawBytes int64  `json:"raw_bytes,omitempty"`
+	GzBytes  int64  `json:"gz_bytes,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // ProviderRule is a user-defined runner provider rule (SPEC.md §3.1.1): a
@@ -1481,6 +1530,8 @@ type SettingsPatch struct {
 	Watch *WatchChange `json:"watch,omitempty"`
 	// ProviderRules replaces the whole rule list; [] clears it.
 	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
+	// Telegram replaces the stored Telegram settings; TokenSet is ignored.
+	Telegram *TelegramSettings `json:"telegram,omitempty"`
 }
 
 // WatchChange is one repo tick: watch (true) or stop watching (false).

@@ -65,3 +65,18 @@ func TestShortJoinCodeAndPath(t *testing.T) {
 		t.Fatalf("masked %q", out)
 	}
 }
+
+func TestTelegramBotToken(t *testing.T) {
+	cases := map[string]string{
+		`Get "https://api.telegram.org/bot000000000:TESTTELEGRAMTOKEN/getUpdates?offset=1": dial tcp`: `Get "https://api.telegram.org/bot` + Mask + `/getUpdates?offset=1": dial tcp`,
+		"https://api.telegram.org/file/bot123456789:ABCdef_ghi-jkl012/file.txt":                       "https://api.telegram.org/file/bot" + Mask + "/file.txt",
+		"bare token bot123456:TESTTOKEN_01-ab in log":                                                 "bare token bot" + Mask + " in log",
+		"http://bot123:8080/healthz":                                                                  "http://bot123:8080/healthz",
+		"robot123456:TESTTOKEN_01-ab stays":                                                           "robot123456:TESTTOKEN_01-ab stays",
+	}
+	for in, want := range cases {
+		if got := String(in); got != want {
+			t.Errorf("String(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

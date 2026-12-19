@@ -238,6 +238,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Info("machine enrolled", "machine_id", id, "name", name, "runner_spec", prov != nil, "join_token_id", jt.ID)
+	s.notifyTelegramMachineAdded(ctx, id, name, req.Host, prov)
 	w.Header().Set("Cache-Control", "no-store")
 	info := s.serverInfo()
 	writeJSON(w, http.StatusOK, api.EnrollResponse{MachineID: id, AgentToken: cred, ServerTime: s.Now().UTC(), Provision: prov, Server: &info})
@@ -531,6 +532,7 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if res.RunnersChanged {
 		s.onRunnersChanged(r.Context(), id)
 	}
+	s.onTelegramHeartbeat(r.Context(), id, hb)
 	orders, err := s.provisionHeartbeat(r.Context(), id, hb.Provision)
 	if err != nil {
 		s.internalError(w, r, err)

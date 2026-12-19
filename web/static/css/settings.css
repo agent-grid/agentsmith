@@ -281,3 +281,25 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .cpw-err .cpw-bad { color: var(--as-fail); }
 .cpw-err .cpw-hint { color: var(--as-text-muted); }
 .cs.cs-card { margin-top: 14px; }
+
+/* Telegram notifications (pages/telegram.js, SPEC §5.6) */
+#telegram-settings { margin-top: 16px; }
+.tg-panel .msg:empty { display: none; }
+.tg-token-head { align-items: center; gap: 8px; }
+.tg-token-row { gap: 8px; flex-wrap: wrap; }
+.tg-token-row input { flex: 1 1 240px; min-width: 0; }
+.tg-switches { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.tg-toggle { gap: 8px; font-size: 13px; cursor: pointer; align-items: center; }
+.tg-toggle input { margin: 0; accent-color: var(--as-text); }
+.tg-row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 600px) {
+  .tg-row-2 { grid-template-columns: 1fr; }
+}
+.tg-events { border: 0; padding: 0; margin: 4px 0 14px; }
+.tg-backup-field select { max-width: 140px; }
+.tg-events legend { padding: 0; margin-bottom: 6px; color: var(--as-text-muted); font-size: 12px; }
+.tg-events-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 12px; }
+.tg-actions { gap: 8px; flex-wrap: wrap; align-items: center; }
+.tg-actions .msg { min-height: 0; }
+.tg-setup { margin-top: 6px; }
+.tg-setup-steps { margin: 6px 0 4px; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; line-height: 1.45; }
