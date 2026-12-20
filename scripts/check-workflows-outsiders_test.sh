@@ -105,14 +105,14 @@ jobs:
 # outcome, reads each dependency, and rejects even one missing result.
 ci="$here/../.github/workflows/ci.yml"
 if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
-	.jobs.test as $job | $job.steps[0].env as $env
+	.jobs.test as $job | ($job.steps[] | select(.id == "aggregate")) as $gate | $gate.env as $env
 	| [
 		($job.if == strenv(ALWAYS_GUARD)),
 		(($job.needs | join(" ")) == "changes race-server-first race-server-rest race-server-third policy"),
-		(($job.steps | length) == 1),
+		(($job.steps | map(select(.id == "aggregate")) | length) == 1),
 		($env.CLASSIFICATION == "${{ needs.changes.result }}"),
 		($env.DOCS_ONLY == "${{ needs.changes.outputs.docs_only }}"),
-		($job.steps[0].if == "always()"),
+		($gate.if == "always()"),
 		($env.FIRST == "${{ needs.race-server-first.result }}"),
 		($env.REST == "${{ needs.race-server-rest.result }}"),
 		($env.THIRD == "${{ needs.race-server-third.result }}"),
@@ -157,7 +157,7 @@ for mapping in race-server-first:first race-server-rest:rest; do
 		fail=1
 	fi
 done
-run=$("$YQ" -r '.jobs.test.steps[0].run' "$ci")
+run=$("$YQ" -r '.jobs.test.steps[] | select(.id == "aggregate") | .run' "$ci")
 for mode in full docs; do
 	case "$mode" in
 		full) docs_only=false; expected=success ;;
