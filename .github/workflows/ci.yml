@@ -80,8 +80,8 @@ jobs:
                           children.setdefault(parent, []).append(pid)
                       except (OSError, ValueError, IndexError):
                           pass
-              pending = children.get(root, [])
-              visited = {root}
+              pending = [root]
+              visited = set()
               total = [0, 0]
               seen = [False, False]
               while pending:
@@ -228,7 +228,7 @@ jobs:
           try:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
                   summary.write("### Sampled job resource usage\n\n")
-                  summary.write("Process-tree RSS and swap are sampled sums. Disk is allocated space "
+                  summary.write("RSS and swap sum the job worker and its processes. Disk is allocated space "
                                 "in the workspace and runner temp, including existing files. "
                                 "Samples can miss short peaks. Persistent home caches are excluded.\n\n")
                   summary.write(f"    {line}\n")
