@@ -5,7 +5,7 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import CostCalculator from '../components/CostCalculator.astro'
 ---
 
-<StarlightPage frontmatter={{ title: 'What would your CI cost?', description: 'Compare your GitHub-hosted Actions bill with a self-hosted runner fleet sized by the Erlang C queueing formula.', template: 'splash', tableOfContents: false, editUrl: false, pagefind: false }}>
-  <p class="cc-intro">Hosted CI bills by the minute. Enter yours and see what a self-hosted fleet, sized to keep queues short, would cost instead.</p>
+<StarlightPage frontmatter={{ title: 'Should you self-host your CI?', description: 'Slide to your monthly GitHub Actions minutes to see whether self-hosting pays and how many Mac minis would run the same CI.', template: 'splash', tableOfContents: false, editUrl: false, pagefind: false }}>
+  <p class="cc-intro">Hosted CI bills by the minute. Slide to yours: we'll say whether self-hosting pays, and how many Mac minis would run the same CI without queues.</p>
   <CostCalculator />
 </StarlightPage>

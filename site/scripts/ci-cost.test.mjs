@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { erlangB, erlangC, meanWait, peakArrivalsPerMinute, sizeRunners, selfHostedCost, scenario, presetScenario, sliderToMinutes, minutesToSlider, RUNNERS, PRESETS, DEFAULT_PRESET, MACHINES, SIMPLE, OS_RUNNERS } from '../src/lib/ci-cost.mjs'
+import { erlangB, erlangC, meanWait, peakArrivalsPerMinute, sizeRunners, selfHostedCost, scenario, presetScenario, sliderToMinutes, minutesToSlider, RUNNERS, PRESETS, DEFAULT_PRESET, MACHINES, SIMPLE, OS_RUNNERS, PLANS, breakEvenMinutes, HOURS_PER_MONTH } from '../src/lib/ci-cost.mjs'
 
 const close = (got, want, tol, msg) => assert.ok(Math.abs(got - want) <= tol, `${msg}: got ${got}, want ${want} ± ${tol}`)
 
@@ -162,4 +162,47 @@ test('the simple view defaults size a fleet and save money', () => {
   assert.equal(s.hosted, 2100)
   assert.ok(s.sizing.waitProb <= 0.1 && s.sizing.meanWait <= 1)
   assert.ok(s.savings > 0)
+})
+
+// The simple view's inputs, with overrides.
+const simple = (over = {}) => {
+  const m = MACHINES[SIMPLE.machine]
+  return { ...SIMPLE, runner: OS_RUNNERS[SIMPLE.os], busyShare: SIMPLE.busyShare / 100, maxWaitProb: SIMPLE.maxWaitProb / 100, machineMonthly: m.monthly, runnersPerMachine: m.runners, included: PLANS[SIMPLE.plan].included, ...over }
+}
+
+test('the plan allowance comes off the hosted bill, never below $0', () => {
+  assert.deepEqual(Object.fromEntries(Object.entries(PLANS).map(([k, p]) => [k, p.included])), { free: 12, team: 18, enterprise: 300 })
+  const s = scenario(simple({ minutes: 26000 }))
+  assert.equal(s.hostedList, 312)
+  assert.equal(s.hosted, 294)
+  assert.equal(scenario(simple({ minutes: 1000 })).hosted, 0) // $12 of usage, $18 included
+  assert.equal(scenario(simple({ minutes: 26000, included: 0 })).hosted, 312)
+})
+
+test('the volume-only count is minutes busy around the clock, at least 1 machine', () => {
+  close(scenario(simple({ minutes: 43800 })).volumeRunners, 1, 1e-12, '43,800 min = 1 runner all month')
+  assert.equal(scenario(simple({ minutes: 26000 })).volumeMachines, 1)
+  assert.equal(scenario(simple({ minutes: 3 * HOURS_PER_MONTH * 60 + 1 })).volumeMachines, 2) // just over 3 runners' worth
+  assert.equal(scenario(simple({ minutes: 0 })).volumeMachines, 0)
+  // Peak sizing never needs fewer machines than volume alone.
+  for (const minutes of [1000, 26000, 175000, 500000]) {
+    const r = scenario(simple({ minutes }))
+    assert.ok(r.machines >= r.volumeMachines, `${minutes}: ${r.machines} >= ${r.volumeMachines}`)
+  }
+})
+
+test('break-even is the first volume at which self-hosting pays', () => {
+  const be = breakEvenMinutes(simple({ minutes: 1000 }))
+  assert.ok(be > 1000 && be % 100 === 0, `break-even ${be}`)
+  assert.ok(scenario(simple({ minutes: be })).savings >= 0, 'pays at the break-even')
+  assert.ok(scenario(simple({ minutes: be - 100 })).savings < 0, 'not 100 minutes below it')
+  // Already paying: the current minutes, rounded up to 100.
+  assert.equal(breakEvenMinutes(simple({ minutes: 26000 })), 26000)
+  // A larger allowance moves the break-even up.
+  assert.ok(breakEvenMinutes(simple({ minutes: 1000, included: 300 })) > be)
+  // macOS minutes are dear, so it pays sooner.
+  assert.ok(breakEvenMinutes(simple({ minutes: 100, runner: 'macos' })) < be)
+  // Machines that never pay within the limit, and invalid inputs.
+  assert.equal(breakEvenMinutes(simple({ minutes: 1000, machineMonthly: 1e9 })), null)
+  assert.equal(breakEvenMinutes(simple({ minutes: 1000, duration: 0 })), null)
 })

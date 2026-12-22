@@ -116,18 +116,56 @@ export function selfHostedCost({ runners, runnersPerMachine, machineMonthly }) {
 // invalid is true when there is CI to run but an input that sizing divides
 // by or multiplies with is 0, so the page never shows "0 runners, save 100%",
 // or a wait target is 0, which no finite fleet meets.
-export function scenario({ minutes, runner, duration, jobsPerMonth = null, busyDays, busyHours, busyShare, peakFactor, maxWaitProb, maxMeanWait, machineMonthly, runnersPerMachine }) {
+// included is the plan's monthly allowance in dollars (PLANS); it comes off
+// the hosted bill, which never goes below $0. volumeMachines is the count
+// that would run the minutes if every runner were busy around the clock:
+// the floor beneath the peak-sized count.
+export function scenario({ minutes, runner, duration, jobsPerMonth = null, busyDays, busyHours, busyShare, peakFactor, maxWaitProb, maxMeanWait, machineMonthly, runnersPerMachine, included = 0 }) {
   const rate = (RUNNERS.find((r) => r.id === runner) ?? RUNNERS[1]).perMinute
-  const hosted = minutes * rate
+  const hostedList = minutes * rate
+  const hosted = Math.max(0, hostedList - Math.max(0, included))
+  const volumeRunners = minutes / (HOURS_PER_MONTH * 60)
+  const volumeMachines = minutes > 0 ? Math.max(1, Math.ceil(volumeRunners / Math.max(1, Math.floor(runnersPerMachine)))) : 0
+  const base = { rate, hostedList, hosted, volumeRunners, volumeMachines }
   const jobs = jobsPerMonth ?? (duration > 0 ? minutes / duration : 0)
   const arrivals = peakArrivalsPerMinute({ jobsPerMonth: jobs, busyDays, busyHours, busyShare, peakFactor })
   // A wait target of 0 needs infinitely many runners: no finite quote.
   const hasLoad = minutes > 0 || jobs > 0
-  if (hasLoad && !(jobs > 0 && duration > 0 && arrivals > 0 && maxWaitProb > 0 && maxMeanWait > 0)) return { rate, hosted, jobs, arrivals, sizing: null, invalid: true }
+  if (hasLoad && !(jobs > 0 && duration > 0 && arrivals > 0 && maxWaitProb > 0 && maxMeanWait > 0)) return { ...base, jobs, arrivals, sizing: null, invalid: true }
   const sizing = sizeRunners({ arrivalsPerMinute: arrivals, durationMinutes: duration, maxWaitProb, maxMeanWait })
-  if (!sizing) return { rate, hosted, jobs, arrivals, sizing: null, invalid: false }
+  if (!sizing) return { ...base, jobs, arrivals, sizing: null, invalid: false }
   const { machines, monthly } = selfHostedCost({ runners: sizing.runners, runnersPerMachine, machineMonthly })
-  return { rate, hosted, jobs, arrivals, sizing, invalid: false, machines, selfHosted: monthly, savings: hosted - monthly }
+  return { ...base, jobs, arrivals, sizing, invalid: false, machines, selfHosted: monthly, savings: hosted - monthly }
+}
+
+// The smallest monthly minutes, at or above inputs.minutes, at which
+// self-hosting costs no more than hosted, with every other input held (jobs
+// follow minutes ÷ duration). Rounded up to the next 100. null if hosted stays
+// cheaper up to BREAK_EVEN_LIMIT minutes, or the inputs are invalid.
+export const BREAK_EVEN_LIMIT = 10_000_000
+export function breakEvenMinutes(inputs) {
+  const at = (minutes) => scenario({ ...inputs, minutes, jobsPerMonth: null })
+  const pays = (minutes) => {
+    const s = at(minutes)
+    return s.sizing !== null && s.savings >= 0
+  }
+  const start = Math.max(1, inputs.minutes)
+  if (at(start).invalid) return null
+  if (pays(start)) return Math.ceil(start / 100) * 100
+  let lo = start
+  let hi = start
+  while (!pays(hi)) {
+    lo = hi
+    hi = Math.ceil(hi * 1.02) + 1
+    if (hi > BREAK_EVEN_LIMIT) return null
+  }
+  // pays(hi) and not pays(lo): narrow to the first paying minute in between.
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2)
+    if (pays(mid)) hi = mid
+    else lo = mid
+  }
+  return Math.ceil(hi / 100) * 100
 }
 
 // The scenario a preset describes, with the default wait targets and its machine.
@@ -139,6 +177,17 @@ export function presetScenario(id) {
     busyDays: p.busyDays, busyHours: p.busyHours, busyShare: p.busyShare / 100, peakFactor: p.peakFactor,
     maxWaitProb: 0.1, maxMeanWait: 1, machineMonthly: m.monthly, runnersPerMachine: m.runners,
   })
+}
+
+// GitHub's included Actions usage per month, in dollars, by plan. Private
+// repositories only: standard runners are free for public ones. Self-hosted
+// minutes are free and don't use it. From PLANS_SOURCE, checked PLANS_CHECKED.
+export const PLANS_SOURCE = 'https://docs.github.com/en/billing/concepts/product-billing/github-actions'
+export const PLANS_CHECKED = '2026-12-21'
+export const PLANS = {
+  free: { label: 'Free', included: 12 },
+  team: { label: 'Pro or Team', included: 18 },
+  enterprise: { label: 'Enterprise Cloud', included: 300 },
 }
 
 // The calculator page's simple view: one minutes slider and an OS toggle; the
@@ -156,6 +205,7 @@ export const SIMPLE = {
   maxWaitProb: 10,
   maxMeanWait: 1,
   machine: 'macmini',
+  plan: 'team',
 }
 // The OS toggle picks these runners; Customise offers every size.
 export const OS_RUNNERS = { linux: 'linux-4', windows: 'windows-4', macos: 'macos' }

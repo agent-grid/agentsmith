@@ -241,9 +241,12 @@ nav.sidebar a[aria-current='page']:focus {
 /* The result: savings as the hero, then hosted vs self-hosted bars. */
 .cc-hero { display: flex; flex-direction: column; gap: 0.25rem; padding: 1.5rem 1.75rem; background: var(--as-surface); border: 1px solid var(--as-border); border-radius: 12px; }
 .cc-hero-label { color: var(--as-muted); }
+.cc-verdict { font-family: var(--as-font-display); font-size: 1.5rem; font-weight: 700; line-height: 1.2; color: var(--as-pass); }
+.cc-hero.cc-neutral .cc-verdict { color: var(--as-text); }
+.cc-why { color: var(--as-muted); font-size: var(--sl-text-sm); }
 .cc-hero-value { font-family: var(--as-font-display); font-size: clamp(3rem, 10vw, 4.5rem); font-weight: 700; line-height: 1; color: var(--as-pass); font-variant-numeric: tabular-nums; }
 .cc-hero.cc-neutral .cc-hero-value { color: var(--as-text); }
-.cc-unit { margin-left: 0.25rem; font-size: 0.35em; font-weight: 600; color: var(--as-muted); }
+.cc-unit { margin-left: 0.5rem; font-size: 0.45em; font-weight: 700; color: var(--as-text); }
 .cc-hero-line { color: var(--as-text); }
 .cc-bars { display: grid; gap: 0.875rem; margin-top: 1.25rem; }
 .cc-bar-row { display: grid; grid-template-columns: 1fr auto; gap: 0.375rem 1rem; }
@@ -254,6 +257,8 @@ nav.sidebar a[aria-current='page']:focus {
 .cc-live .cc-bar { transition: width 0.35s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .cc-bar-hosted { background: var(--as-muted); }
 .cc-bar-self { background: var(--as-pass); }
+/* Not yet: self-hosted costs more, so its bar loses the success colour. */
+.cc-hero.cc-neutral .cc-bar-self { background: var(--as-text); }
 @media (prefers-reduced-motion: reduce) { .cc-live .cc-bar, .cc-segments span, .cc input[type='range']::-webkit-slider-thumb { transition: none; } }
 
 .cc-assume { margin-top: -0.75rem; color: var(--as-muted); font-size: var(--sl-text-sm); }
