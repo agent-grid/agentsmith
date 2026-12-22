@@ -7,16 +7,18 @@
 export const PRICES_SOURCE = 'https://docs.github.com/en/billing/reference/actions-runner-pricing'
 export const PRICES_CHECKED = '2026-12-15'
 export const RUNNERS = [
-  { id: 'linux-2', label: 'Linux, 2-core (standard)', perMinute: 0.006 },
-  { id: 'linux-4', label: 'Linux, 4-core', perMinute: 0.012 },
-  { id: 'linux-8', label: 'Linux, 8-core', perMinute: 0.022 },
-  { id: 'linux-16', label: 'Linux, 16-core', perMinute: 0.042 },
-  { id: 'windows-2', label: 'Windows, 2-core (standard)', perMinute: 0.010 },
-  { id: 'windows-4', label: 'Windows, 4-core', perMinute: 0.022 },
-  { id: 'windows-8', label: 'Windows, 8-core', perMinute: 0.042 },
-  { id: 'macos', label: 'macOS, standard (3 or 4-core)', perMinute: 0.062 },
-  { id: 'macos-12', label: 'macOS, 12-core', perMinute: 0.077 },
-  { id: 'macos-m2pro', label: 'macOS, 5-core M2 Pro', perMinute: 0.102 },
+  // standard: a standard runner, on every plan. The others are larger
+  // runners, for Team and Enterprise Cloud only.
+  { id: 'linux-2', label: 'Linux, 2-core (standard)', short: 'Linux 2-core', perMinute: 0.006, standard: true },
+  { id: 'linux-4', label: 'Linux, 4-core', short: 'Linux 4-core', perMinute: 0.012 },
+  { id: 'linux-8', label: 'Linux, 8-core', short: 'Linux 8-core', perMinute: 0.022 },
+  { id: 'linux-16', label: 'Linux, 16-core', short: 'Linux 16-core', perMinute: 0.042 },
+  { id: 'windows-2', label: 'Windows, 2-core (standard)', short: 'Windows 2-core', perMinute: 0.010, standard: true },
+  { id: 'windows-4', label: 'Windows, 4-core', short: 'Windows 4-core', perMinute: 0.022 },
+  { id: 'windows-8', label: 'Windows, 8-core', short: 'Windows 8-core', perMinute: 0.042 },
+  { id: 'macos', label: 'macOS, standard (3 or 4-core)', short: 'macOS', perMinute: 0.062, standard: true },
+  { id: 'macos-12', label: 'macOS, 12-core', short: 'macOS 12-core', perMinute: 0.077 },
+  { id: 'macos-m2pro', label: 'macOS, 5-core M2 Pro', short: 'macOS M2 Pro', perMinute: 0.102 },
 ]
 
 // Machines a self-hosted fleet can run on. Runners per machine is what our own
@@ -95,9 +97,14 @@ const TOLERANCE = 1e-9
 export function sizeRunners({ arrivalsPerMinute, durationMinutes, maxWaitProb, maxMeanWait, limit = 100000 }) {
   const a = arrivalsPerMinute * durationMinutes
   if (!(a > 0)) return { runners: 0, load: 0, waitProb: 0, meanWait: 0, utilisation: 0 }
-  for (let n = Math.max(1, Math.floor(a) + 1); n <= limit; n++) {
-    const p = erlangC(n, a)
-    const w = meanWait(n, a, durationMinutes)
+  // Erlang B is carried from one candidate to the next (the same recursion as
+  // erlangB), so sizing costs O(runners), not O(runners²), at large loads.
+  const first = Math.max(1, Math.floor(a) + 1)
+  let b = erlangB(first - 1, a)
+  for (let n = first; n <= limit; n++) {
+    b = (a * b) / (n + a * b)
+    const p = (n * b) / (n - a * (1 - b))
+    const w = (p * durationMinutes) / (n - a)
     if (p <= maxWaitProb + TOLERANCE && w <= maxMeanWait + TOLERANCE) {
       return { runners: n, load: a, waitProb: p, meanWait: w, utilisation: a / n }
     }
@@ -131,41 +138,64 @@ export function scenario({ minutes, runner, duration, jobsPerMonth = null, busyD
   const arrivals = peakArrivalsPerMinute({ jobsPerMonth: jobs, busyDays, busyHours, busyShare, peakFactor })
   // A wait target of 0 needs infinitely many runners: no finite quote.
   const hasLoad = minutes > 0 || jobs > 0
-  if (hasLoad && !(jobs > 0 && duration > 0 && arrivals > 0 && maxWaitProb > 0 && maxMeanWait > 0)) return { ...base, jobs, arrivals, sizing: null, invalid: true }
+  if (hasLoad && !(jobs > 0 && duration > 0 && arrivals > 0 && maxWaitProb > 0 && maxMeanWait > 0 && runnersPerMachine >= 1)) return { ...base, jobs, arrivals, sizing: null, invalid: true }
   const sizing = sizeRunners({ arrivalsPerMinute: arrivals, durationMinutes: duration, maxWaitProb, maxMeanWait })
   if (!sizing) return { ...base, jobs, arrivals, sizing: null, invalid: false }
   const { machines, monthly } = selfHostedCost({ runners: sizing.runners, runnersPerMachine, machineMonthly })
   return { ...base, jobs, arrivals, sizing, invalid: false, machines, selfHosted: monthly, savings: hosted - monthly }
 }
 
-// The smallest monthly minutes, at or above inputs.minutes, at which
+// The smallest whole monthly minutes, at or above inputs.minutes, at which
 // self-hosting costs no more than hosted, with every other input held (jobs
-// follow minutes ÷ duration). Rounded up to the next 100. null if hosted stays
-// cheaper up to BREAK_EVEN_LIMIT minutes, or the inputs are invalid.
+// follow minutes ÷ duration). Rounded up to the next 100 when that still pays.
+// null if hosted stays cheaper up to BREAK_EVEN_LIMIT minutes, or the inputs
+// are invalid.
+//
+// Exact, not sampled. The hosted bill rises steadily with minutes; the machine
+// count never falls as minutes rise (more jobs, more load, never fewer
+// runners), so the self-hosted cost is a staircase. With k machines,
+// self-hosting pays from the first minute at which hosted ≥ k × machine cost.
+// If the count there is still k, that minute is the answer, since every
+// earlier minute needed at least k machines and billed less. Otherwise it
+// jumps to the new count and repeats; the count only grows.
 export const BREAK_EVEN_LIMIT = 10_000_000
 export function breakEvenMinutes(inputs) {
   const at = (minutes) => scenario({ ...inputs, minutes, jobsPerMonth: null })
-  const pays = (minutes) => {
-    const s = at(minutes)
-    return s.sizing !== null && s.savings >= 0
+  const pays = (s) => s.sizing !== null && s.savings >= 0
+  const start = Math.max(1, Math.ceil(inputs.minutes))
+  const first = at(start)
+  if (first.invalid || first.sizing === null) return null
+  const answer = (m) => {
+    const rounded = Math.ceil(m / 100) * 100
+    return rounded <= BREAK_EVEN_LIMIT && pays(at(rounded)) ? rounded : m
   }
-  const start = Math.max(1, inputs.minutes)
-  if (at(start).invalid) return null
-  if (pays(start)) return Math.ceil(start / 100) * 100
-  let lo = start
-  let hi = start
-  while (!pays(hi)) {
-    lo = hi
-    hi = Math.ceil(hi * 1.02) + 1
-    if (hi > BREAK_EVEN_LIMIT) return null
+  if (pays(first)) return answer(start)
+  const rate = first.rate
+  const machineMonthly = Math.max(0, inputs.machineMonthly)
+  const included = Math.max(0, inputs.included ?? 0)
+  if (!(rate > 0)) return null
+  let machines = first.machines
+  for (;;) {
+    let m = Math.max(start, Math.ceil((machines * machineMonthly + included) / rate))
+    if (m > BREAK_EVEN_LIMIT) return null
+    let s = at(m)
+    if (s.sizing === null) return null
+    if (s.machines > machines) {
+      machines = s.machines
+      continue
+    }
+    // Floating point can leave hosted a hair short at m: step to the next minute.
+    if (!pays(s)) {
+      m += 1
+      s = at(m)
+      if (s.sizing === null) return null
+      if (s.machines > machines) {
+        machines = s.machines
+        continue
+      }
+    }
+    return pays(s) ? answer(m) : null
   }
-  // pays(hi) and not pays(lo): narrow to the first paying minute in between.
-  while (hi - lo > 1) {
-    const mid = Math.floor((lo + hi) / 2)
-    if (pays(mid)) hi = mid
-    else lo = mid
-  }
-  return Math.ceil(hi / 100) * 100
 }
 
 // The scenario a preset describes, with the default wait targets and its machine.
@@ -184,10 +214,12 @@ export function presetScenario(id) {
 // minutes are free and don't use it. From PLANS_SOURCE, checked PLANS_CHECKED.
 export const PLANS_SOURCE = 'https://docs.github.com/en/billing/concepts/product-billing/github-actions'
 export const PLANS_CHECKED = '2026-12-21'
+// larger: whether the plan can use larger runners (Team and Enterprise Cloud).
 export const PLANS = {
-  free: { label: 'Free', included: 12 },
-  team: { label: 'Pro or Team', included: 18 },
-  enterprise: { label: 'Enterprise Cloud', included: 300 },
+  free: { label: 'Free', included: 12, larger: false },
+  pro: { label: 'Pro', included: 18, larger: false },
+  team: { label: 'Team', included: 18, larger: true },
+  enterprise: { label: 'Enterprise Cloud', included: 300, larger: true },
 }
 
 // The calculator page's simple view: one minutes slider and an OS toggle; the
@@ -209,6 +241,15 @@ export const SIMPLE = {
 }
 // The OS toggle picks these runners; Customise offers every size.
 export const OS_RUNNERS = { linux: 'linux-4', windows: 'windows-4', macos: 'macos' }
+// On plans without larger runners, the toggle picks the standard runner.
+export const STANDARD_RUNNERS = { linux: 'linux-2', windows: 'windows-2', macos: 'macos' }
+export function runnerFor(os, plan) {
+  return (PLANS[plan]?.larger ? OS_RUNNERS : STANDARD_RUNNERS)[os] ?? OS_RUNNERS.linux
+}
+export function runnerAllowed(runnerId, plan) {
+  const r = RUNNERS.find((x) => x.id === runnerId)
+  return Boolean(r && (r.standard || PLANS[plan]?.larger))
+}
 
 // The minutes slider is logarithmic: position 0..1000 maps to 1,000..500,000
 // minutes, rounded to two significant figures so the value reads cleanly.
