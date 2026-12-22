@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { erlangB, erlangC, meanWait, peakArrivalsPerMinute, sizeRunners, selfHostedCost, scenario, presetScenario, sliderToMinutes, minutesToSlider, RUNNERS, PRESETS, DEFAULT_PRESET, MACHINES, SIMPLE, OS_RUNNERS } from '../src/lib/ci-cost.mjs'
+import { erlangB, erlangC, meanWait, peakArrivalsPerMinute, sizeRunners, selfHostedCost, scenario, presetScenario, sliderToMinutes, minutesToSlider, RUNNERS, PRESETS, DEFAULT_PRESET, MACHINES, SIMPLE, OS_RUNNERS, PLANS, breakEvenMinutes, HOURS_PER_MONTH, runnerFor, runnerAllowed } from '../src/lib/ci-cost.mjs'
 
 const close = (got, want, tol, msg) => assert.ok(Math.abs(got - want) <= tol, `${msg}: got ${got}, want ${want} ± ${tol}`)
 
@@ -158,8 +158,139 @@ test('the log minutes slider spans 1k to 500k and round-trips', () => {
 
 test('the simple view defaults size a fleet and save money', () => {
   const m = MACHINES[SIMPLE.machine]
-  const s = scenario({ ...SIMPLE, runner: OS_RUNNERS[SIMPLE.os], busyShare: SIMPLE.busyShare / 100, maxWaitProb: SIMPLE.maxWaitProb / 100, machineMonthly: m.monthly, runnersPerMachine: m.runners })
-  assert.equal(s.hosted, 2100)
+  const s = scenario({ ...SIMPLE, runner: OS_RUNNERS[SIMPLE.os], busyShare: SIMPLE.busyShare / 100, maxWaitProb: SIMPLE.maxWaitProb / 100, machineMonthly: m.monthly, runnersPerMachine: m.runners, included: PLANS[SIMPLE.plan].included })
+  assert.equal(s.hostedList, 2100)
+  assert.equal(s.hosted, 2082)
   assert.ok(s.sizing.waitProb <= 0.1 && s.sizing.meanWait <= 1)
   assert.ok(s.savings > 0)
+})
+
+// The simple view's inputs, with overrides.
+const simple = (over = {}) => {
+  const m = MACHINES[SIMPLE.machine]
+  return { ...SIMPLE, runner: OS_RUNNERS[SIMPLE.os], busyShare: SIMPLE.busyShare / 100, maxWaitProb: SIMPLE.maxWaitProb / 100, machineMonthly: m.monthly, runnersPerMachine: m.runners, included: PLANS[SIMPLE.plan].included, ...over }
+}
+
+test('the plan allowance comes off the hosted bill, never below $0', () => {
+  assert.deepEqual(Object.fromEntries(Object.entries(PLANS).map(([k, p]) => [k, p.included])), { free: 12, pro: 18, team: 18, enterprise: 300 })
+  const s = scenario(simple({ minutes: 26000 }))
+  assert.equal(s.hostedList, 312)
+  assert.equal(s.hosted, 294)
+  assert.equal(scenario(simple({ minutes: 1000 })).hosted, 0) // $12 of usage, $18 included
+  assert.equal(scenario(simple({ minutes: 26000, included: 0 })).hosted, 312)
+})
+
+test('the volume-only count is minutes busy around the clock, at least 1 machine', () => {
+  close(scenario(simple({ minutes: 43800 })).volumeRunners, 1, 1e-12, '43,800 min = 1 runner all month')
+  assert.equal(scenario(simple({ minutes: 26000 })).volumeMachines, 1)
+  assert.equal(scenario(simple({ minutes: 3 * HOURS_PER_MONTH * 60 + 1 })).volumeMachines, 2) // just over 3 runners' worth
+  assert.equal(scenario(simple({ minutes: 0 })).volumeMachines, 0)
+  // Peak sizing never needs fewer machines than volume alone.
+  for (const minutes of [1000, 26000, 175000, 500000]) {
+    const r = scenario(simple({ minutes }))
+    assert.ok(r.machines >= r.volumeMachines, `${minutes}: ${r.machines} >= ${r.volumeMachines}`)
+  }
+})
+
+test('break-even is the first volume at which self-hosting pays', () => {
+  const be = breakEvenMinutes(simple({ minutes: 1000 }))
+  assert.equal(be, 7800)
+  assert.ok(scenario(simple({ minutes: be })).savings >= 0, 'pays at the break-even')
+  assert.ok(scenario(simple({ minutes: be - 100 })).savings < 0, 'not 100 minutes below it')
+  // Already paying: the current minutes, rounded up to 100.
+  assert.equal(breakEvenMinutes(simple({ minutes: 26000 })), 26000)
+  // A larger allowance moves the break-even up.
+  assert.ok(breakEvenMinutes(simple({ minutes: 1000, included: 300 })) > be)
+  // macOS minutes are dear, so it pays sooner.
+  assert.ok(breakEvenMinutes(simple({ minutes: 100, runner: 'macos' })) < be)
+  // Machines that never pay within the limit, and invalid inputs.
+  assert.equal(breakEvenMinutes(simple({ minutes: 1000, machineMonthly: 1e9 })), null)
+  assert.equal(breakEvenMinutes(simple({ minutes: 1000, duration: 0 })), null)
+})
+
+// The first paying minute by brute force, one minute at a time.
+const firstPaying = (inputs, cap) => {
+  for (let m = inputs.minutes; m <= cap; m++) {
+    const s = scenario({ ...inputs, minutes: m, jobsPerMonth: null })
+    if (s.sizing && s.savings >= 0) return m
+  }
+  return null
+}
+
+test('break-even matches a minute-by-minute search, never skipping a paying window', () => {
+  const cases = []
+  for (const runner of ['linux-4', 'windows-4', 'macos'])
+    for (const machineMonthly of [75, 160, 400])
+      for (const runnersPerMachine of [1, 3])
+        for (const included of [0, 18])
+          cases.push(simple({ minutes: 500, runner, machineMonthly, runnersPerMachine, included }))
+  // Concentrated schedules make the machine staircase steep: narrow paying windows.
+  cases.push(simple({ minutes: 500, busyDays: 1, busyHours: 1, machineMonthly: 75, runnersPerMachine: 1 }))
+  cases.push(simple({ minutes: 500, busyDays: 4, busyHours: 2, peakFactor: 3, machineMonthly: 160, runnersPerMachine: 2 }))
+  for (const c of cases) {
+    const want = firstPaying(c, 120000)
+    const got = breakEvenMinutes(c)
+    const label = `${c.runner} $${c.machineMonthly} ×${c.runnersPerMachine} inc ${c.included} days ${c.busyDays}×${c.busyHours}`
+    if (want === null) { assert.ok(got === null || got > 120000, `${label}: none found, got ${got}`); continue }
+    assert.ok(got !== null, `${label}: want ${want}`)
+    const s = scenario({ ...c, minutes: got, jobsPerMonth: null })
+    assert.ok(s.sizing && s.savings >= 0, `${label}: pays at ${got}`)
+    assert.ok(got === want || (got % 100 === 0 && got - want < 100), `${label}: got ${got}, first paying ${want}`)
+  }
+})
+
+test('break-even never rounds up into a loss', () => {
+  // A paying window narrower than 100 minutes: the exact minute is returned, not a rounded loss.
+  for (let machineMonthly = 70; machineMonthly <= 90; machineMonthly++) {
+    const c = simple({ minutes: 500, busyDays: 1, busyHours: 1, machineMonthly, runnersPerMachine: 1 })
+    const got = breakEvenMinutes(c)
+    if (got === null) continue
+    const s = scenario({ ...c, minutes: got, jobsPerMonth: null })
+    assert.ok(s.savings >= 0, `$${machineMonthly}: ${got} must pay`)
+  }
+})
+
+test('sizing stays fast on a concentrated schedule', () => {
+  const t = performance.now()
+  const s = scenario(simple({ minutes: 500000, busyDays: 1, busyHours: 1 }))
+  const be = breakEvenMinutes(simple({ minutes: 1000, busyDays: 1, busyHours: 1 }))
+  const ms = performance.now() - t
+  assert.ok(s.sizing.runners > 9000, `runners ${s.sizing.runners}`)
+  assert.ok(be === null || be > 1000)
+  assert.ok(ms < 500, `took ${ms.toFixed(0)} ms`)
+})
+
+test('plans without larger runners use standard runners', () => {
+  assert.equal(runnerFor('linux', 'team'), 'linux-4')
+  assert.equal(runnerFor('linux', 'free'), 'linux-2')
+  assert.equal(runnerFor('windows', 'pro'), 'windows-2')
+  assert.equal(runnerFor('macos', 'free'), 'macos')
+  for (const id of ['linux-4', 'linux-8', 'linux-16', 'windows-4', 'windows-8', 'macos-12', 'macos-m2pro']) {
+    assert.equal(runnerAllowed(id, 'free'), false, `${id} on Free`)
+    assert.equal(runnerAllowed(id, 'pro'), false, `${id} on Pro`)
+    assert.equal(runnerAllowed(id, 'team'), true, `${id} on Team`)
+  }
+  for (const id of ['linux-2', 'windows-2', 'macos']) assert.equal(runnerAllowed(id, 'free'), true, id)
+  // Free at 10,000 minutes on its standard Linux runner: $48 hosted, below one $75 Mac mini.
+  const s = scenario(simple({ minutes: 10000, runner: runnerFor('linux', 'free'), included: PLANS.free.included }))
+  assert.equal(s.hosted, 48)
+  assert.ok(s.savings < 0)
+})
+
+test('runners per machine below 1 is invalid input, not a quote', () => {
+  assert.equal(scenario(simple({ minutes: 175000, runnersPerMachine: 0 })).invalid, true)
+})
+
+test('break-even reaches cases that only pay near the limit', () => {
+  // Codex's reproduction: Windows 2-core on a concentrated schedule pays only near 10 million minutes.
+  const c = simple({ minutes: 1000, runner: 'windows-2', busyDays: 27, busyHours: 3, busyShare: 0.95, peakFactor: 2 })
+  const be = breakEvenMinutes(c)
+  if (be !== null) assert.ok(scenario({ ...c, minutes: be }).savings >= 0, `pays at ${be}`)
+  else assert.ok(scenario({ ...c, minutes: 10_000_000 }).savings < 0, 'null only if it does not pay at the limit')
+  // Codex's reproductions with narrow windows.
+  for (const [over, lo, hi] of [[{ busyHours: 3 }, 32750, 32902], [{ busyDays: 15 }, 7750, 7797]]) {
+    const x = simple({ minutes: 1000, ...over })
+    const got = breakEvenMinutes(x)
+    assert.ok(got >= lo && got <= hi, `${JSON.stringify(over)}: ${got} in ${lo}..${hi}`)
+  }
 })

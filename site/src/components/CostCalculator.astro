@@ -4,11 +4,14 @@
 // input leaves the page. The maths, prices, machines and defaults are in
 // src/lib/ci-cost.mjs (tested by scripts/ci-cost.test.mjs).
 //
-// Dead simple by default: a minutes slider and an OS toggle, the savings as
-// the hero, one line of assumptions. Everything else sits under Customise.
-import { RUNNERS, MACHINES, SIMPLE, OS_RUNNERS, SLIDER, minutesToSlider, PRICES_SOURCE, PRICES_CHECKED } from '../lib/ci-cost.mjs'
+// Dead simple by default: a minutes slider and an OS toggle. The result
+// answers "should I self-host?" (Yes, or Not yet with the break-even volume)
+// and leads with how many Mac minis it takes. One line of assumptions;
+// everything else sits under Customise.
+import { RUNNERS, MACHINES, PLANS, SIMPLE, OS_RUNNERS, SLIDER, runnerFor, runnerAllowed, minutesToSlider, PRICES_SOURCE, PRICES_CHECKED, PLANS_SOURCE, PLANS_CHECKED } from '../lib/ci-cost.mjs'
 
 const checked = new Date(`${PRICES_CHECKED}T00:00:00Z`).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
+const plansChecked = new Date(`${PLANS_CHECKED}T00:00:00Z`).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })
 const m = MACHINES[SIMPLE.machine]
 const grouped = (v: number) => v.toLocaleString('en-US')
 const ticks = [1000, 10000, 100000, 500000].map((v) => ({ label: v >= 1000 ? `${v / 1000}k` : String(v), at: (minutesToSlider(v) / SLIDER.steps) * 100 }))
@@ -39,9 +42,10 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
   </div>
 
   <section class="cc-hero" aria-live="polite">
-    <p class="cc-hero-label" data-out="savingsLabel">You save</p>
-    <p class="cc-hero-value"><output data-out="savings">–</output><span class="cc-unit">/month</span></p>
-    <p class="cc-hero-line" data-out="savingsLine"></p>
+    <p class="cc-verdict" data-out="verdict">–</p>
+    <p class="cc-hero-value"><output data-out="count">–</output><span class="cc-unit" data-out="countUnit">Mac minis</span></p>
+    <p class="cc-hero-line" data-out="heroLine"></p>
+    <p class="cc-why" data-out="why"></p>
     <div class="cc-bars">
       <div class="cc-bar-row">
         <span class="cc-bar-name" data-out="hostedName">GitHub-hosted</span>
@@ -66,9 +70,14 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
         <label>Exact minutes per month
           <input name="minutes" type="text" inputmode="numeric" autocomplete="off" value={grouped(SIMPLE.minutes)} />
         </label>
+        <label>GitHub plan (included usage a month)
+          <select name="plan">
+            {Object.entries(PLANS).map(([id, p]) => <option value={id} selected={id === SIMPLE.plan}>{p.label}: ${p.included}</option>)}
+          </select>
+        </label>
         <label>Runner size
           <select name="runner">
-            {RUNNERS.map((r) => <option value={r.id} selected={r.id === OS_RUNNERS[SIMPLE.os as keyof typeof OS_RUNNERS]}>{r.label}: ${r.perMinute.toFixed(3)}/min</option>)}
+            {RUNNERS.map((r) => <option value={r.id} selected={r.id === runnerFor(SIMPLE.os, SIMPLE.plan)} disabled={!runnerAllowed(r.id, SIMPLE.plan)}>{r.label}: ${r.perMinute.toFixed(3)}/min{r.standard ? '' : ' (Team or Enterprise)'}</option>)}
           </select>
         </label>
       </fieldset>
@@ -126,12 +135,14 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
     </div>
   </details>
 
-  <p class="cc-fine">GitHub list prices from <a href={PRICES_SOURCE}>Actions runner pricing</a>, checked {checked}, before any included usage. Machines only, not power or your time. Nothing you enter leaves this page.</p>
+  <p class="cc-fine">GitHub list prices from <a href={PRICES_SOURCE}>Actions runner pricing</a> and <a href={PLANS_SOURCE}>included usage</a>, checked {checked} and {plansChecked}. Machines only, not power or your time. Nothing you enter leaves this page.</p>
   <details class="cc-how">
     <summary>How we calculate this</summary>
     <ul>
-      <li><strong>Hosted:</strong> minutes × the runner's per-minute list price. GitHub rounds each job up to a whole minute. Larger runners (Linux and Windows above 2 cores, macOS 12-core and M2 Pro) need a Team or Enterprise plan; public repositories on standard runners are free.</li>
+      <li><strong>Hosted:</strong> minutes × the runner's per-minute list price, less your plan's included usage ($12 a month on Free, $18 on Pro or Team, $300 on Enterprise Cloud; on standard Linux that is 2,000, 3,000 and 50,000 minutes). On Free and Pro the toggle uses standard runners; on Team and Enterprise, 4-core Linux and Windows. GitHub rounds each job up to a whole minute. Larger runners (Linux and Windows above 2 cores, macOS 12-core and M2 Pro) need a Team or Enterprise plan. Public repositories on standard runners are free, so self-hosting them saves nothing.</li>
       <li><strong>Runners:</strong> jobs = minutes ÷ job length. We find the busiest hour (jobs in busy hours spread over those hours, times the busiest-hour factor; the rest spread over the rest of the month, whichever rate is higher), then use the Erlang C queueing formula to pick the fewest runners that keep waits within the queue targets.</li>
+      <li><strong>Verdict:</strong> Yes when the machines cost less than the hosted bill; a tie when they cost the same. Otherwise Not yet, with the smallest monthly minutes at which they would break even, everything else held. Each extra machine adds a step, so the savings can dip again just after a new one is needed.</li>
+      <li><strong>Volume alone:</strong> a runner busy around the clock does about 43,800 minutes a month. The secondary count is minutes ÷ 43,800 ÷ runners per machine, rounded up. It is lower because real jobs bunch up in working hours.</li>
       <li><strong>Machines:</strong> runners ÷ runners per machine, rounded up. A financed Mac mini (about $75/month at 0% APR) is yours at the end: an asset, not a per-minute bill. Our Mac mini (M4, 16 GB) runs 3 CI runners. $160/month is the average list price of our cloud VMs; each 8-vCPU VM runs 2 to 4 runners.</li>
     </ul>
   </details>
@@ -139,9 +150,15 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
 </form>
 
 <script>
-  import { RUNNERS, MACHINES, OS_RUNNERS, sliderToMinutes, minutesToSlider, scenario } from '../lib/ci-cost.mjs'
+  import { RUNNERS, MACHINES, PLANS, sliderToMinutes, minutesToSlider, scenario, breakEvenMinutes, runnerFor, runnerAllowed } from '../lib/ci-cost.mjs'
 
   const usd = (v: number) => v.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 })
+  // Two amounts compared side by side: with cents when whole dollars would make them look equal.
+  const usdPair = (a: number, b: number) => {
+    const cents = a !== b && Math.round(a) === Math.round(b)
+    const f = (v: number) => v.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 })
+    return [f(a), f(b)]
+  }
   const int = (v: number) => Math.round(v).toLocaleString('en-US')
   const pct = (v: number) => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%`
   const mins = (v: number) => (v < 1 ? `${Math.round(v * 60)} s` : `${v.toFixed(1)} min`)
@@ -168,22 +185,22 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
     const runnerSelect = field('runner') as HTMLSelectElement
     const machine = field('machine') as HTMLSelectElement
     const hero = form.querySelector('.cc-hero')
-    const savingsOut = form.querySelector<HTMLElement>('[data-out="savings"]')
+    const countOut = form.querySelector<HTMLElement>('[data-out="count"]')
 
-    // The savings number counts to its new value instead of jumping, but not on first paint.
+    // The machine count counts to its new value instead of jumping, but not on first paint.
     let live = false
     let shown = 0
     let frame = 0
     const countTo = (target: number) => {
       cancelAnimationFrame(frame)
-      if (!savingsOut) return
-      if (reduceMotion.matches || !live) { shown = target; savingsOut.textContent = usd(target); return }
+      if (!countOut) return
+      if (reduceMotion.matches || !live) { shown = target; countOut.textContent = int(target); return }
       const from = shown
       const start = performance.now()
       const step = (now: number) => {
         const t = Math.min(1, (now - start) / 350)
         shown = from + (target - from) * (1 - (1 - t) ** 3)
-        savingsOut.textContent = usd(shown)
+        countOut.textContent = int(shown)
         if (t < 1) frame = requestAnimationFrame(step)
       }
       frame = requestAnimationFrame(step)
@@ -195,9 +212,15 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
     slider.addEventListener('input', () => { exact.value = int(sliderToMinutes(Number(slider.value))) })
     exact.addEventListener('input', () => { slider.value = String(minutesToSlider(num('minutes'))) })
     exact.addEventListener('change', () => { if (exact.value.trim() !== '') exact.value = int(num('minutes')) })
+    const planSelect = field('plan') as HTMLSelectElement
     for (const radio of form.querySelectorAll<HTMLInputElement>('input[name="os"]')) {
-      radio.addEventListener('change', () => { runnerSelect.value = OS_RUNNERS[radio.value as keyof typeof OS_RUNNERS] })
+      radio.addEventListener('change', () => { runnerSelect.value = runnerFor(radio.value, planSelect.value) })
     }
+    // Free and Pro can't use larger runners: grey them out. A plan change re-picks the toggle's runner for that plan.
+    planSelect.addEventListener('change', () => {
+      for (const option of runnerSelect.options) option.disabled = !runnerAllowed(option.value, planSelect.value)
+      runnerSelect.value = runnerFor(osOf(runnerSelect.value), planSelect.value)
+    })
     runnerSelect.addEventListener('change', () => {
       const radio = form.querySelector<HTMLInputElement>(`input[name="os"][value="${osOf(runnerSelect.value)}"]`)
       if (radio) radio.checked = true
@@ -212,7 +235,10 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
       const minutes = num('minutes')
       const isMac = machine.value === 'macmini'
       const runner = RUNNERS.find((r) => r.id === runnerSelect.value) ?? RUNNERS[1]
-      const s = scenario({
+      const plan = PLANS[planSelect.value as keyof typeof PLANS] ?? PLANS.team
+      // An empty machine cost or runners per machine is a missing input, not a free machine.
+      const machineMissing = field('machineMonthly').value.trim() === '' || field('runnersPerMachine').value.trim() === ''
+      const inputs = {
         minutes,
         runner: runner.id,
         duration: num('duration'),
@@ -224,22 +250,29 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
         maxMeanWait: num('maxMeanWait'),
         machineMonthly: num('machineMonthly'),
         runnersPerMachine: num('runnersPerMachine'),
-      })
+        included: plan.included,
+      }
+      const s = scenario(inputs)
 
       out('minutes', int(minutes))
       slider.setAttribute('aria-valuetext', `${int(minutes)} minutes`)
       paintSlider()
-      out('hostedName', `GitHub-hosted ${runner.label.split(',')[0]}`)
-      out('hosted', `${usd(s.hosted)}/mo`)
-      const machineWord = isMac ? 'Mac mini' : 'VM'
-      out('assume', `Assumes ${num('duration')}-minute jobs, short queues, and ${isMac ? 'Mac minis' : 'cloud VMs'} at ${usd(num('machineMonthly'))}/month${isMac ? ' financed' : ''} with ${num('runnersPerMachine')} runners each. Change any of it under Customise.`)
+      const included = Math.min(plan.included, s.hostedList)
+      out('hostedName', `GitHub-hosted ${runner.short}${included > 0 ? `, after ${usd(included)} included` : ''}`)
+      const one = isMac ? 'Mac mini' : 'cloud VM'
+      const many = isMac ? 'Mac minis' : 'cloud VMs'
+      out('assume', `Assumes the ${plan.label} plan (${usd(plan.included)} of usage included${plan.larger ? '' : ', standard runners only'}), ${num('duration')}-minute jobs, short queues, and ${many} at ${usd(num('machineMonthly'))}/month${isMac ? ' financed' : ''} with ${num('runnersPerMachine')} runners each. Change any of it under Customise.`)
 
-      if (!s.sizing) {
-        out('savingsLabel', 'You save')
+      const unusable = !s.sizing || minutes <= 0 || machineMissing
+      if (unusable) {
+        out('hosted', `${usd(s.hosted)}/mo`)
+        out('verdict', minutes <= 0 ? 'Enter your CI minutes.' : 'Check your inputs.')
         countTo(0)
+        out('countUnit', many)
         out('self', '–')
         out('selfName', 'Your own machines')
-        out('savingsLine', s.invalid ? 'Check Customise: job length, busy days and hours, and both queue targets must be above 0.' : 'More than 100,000 runners: check Customise.')
+        out('heroLine', minutes <= 0 ? '' : machineMissing || s.invalid ? 'Under Customise, job length, busy days and hours, both queue targets, the machine cost and runners per machine all need a value, and all but the cost must be above 0.' : 'More than 100,000 runners: check Customise.')
+        out('why', '')
         out('stats', '')
         bar('hosted', s.hosted > 0 ? 1 : 0)
         bar('self', 0)
@@ -247,17 +280,32 @@ const osLabels = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
         return
       }
 
+      const yes = s.savings > 0
+      const tie = s.savings === 0
+      const [selfText, hostedText] = usdPair(s.selfHosted, s.hosted)
       const top = Math.max(s.hosted, s.selfHosted)
       bar('hosted', top > 0 ? s.hosted / top : 0)
       bar('self', top > 0 ? s.selfHosted / top : 0)
-      out('selfName', `${plural(s.machines, machineWord, `${machineWord}s`)} of your own`)
-      out('self', `${usd(s.selfHosted)}/mo`)
-      hero?.classList.toggle('cc-neutral', s.savings < 0)
-      out('savingsLabel', s.savings >= 0 ? 'You save' : 'Hosted is cheaper by')
-      countTo(Math.abs(s.savings))
-      out('savingsLine', s.savings >= 0
-        ? `${usd(s.savings * 12)} a year${s.hosted > 0 ? `, ${Math.round((s.savings / s.hosted) * 100)}% off your CI bill` : ''}.`
-        : 'at these inputs.')
+      out('hosted', `${hostedText}/mo`)
+      out('selfName', `${plural(s.machines, one, many)} of your own`)
+      out('self', `${selfText}/mo`)
+      hero?.classList.toggle('cc-neutral', !yes)
+      countTo(s.machines)
+      out('countUnit', s.machines === 1 ? one : many)
+      out('verdict', yes ? 'Yes, self-host.' : tie ? 'It’s a tie.' : 'Not yet.')
+      if (yes) {
+        out('heroLine', `${s.machines === 1 ? 'It runs' : 'They run'} your ${int(minutes)} minutes for ${selfText}/mo instead of ${hostedText}/mo. You save ${usd(s.savings)} a month, ${usd(s.savings * 12)} a year.`)
+      } else if (tie) {
+        out('heroLine', `${s.machines === 1 ? 'It costs' : 'They cost'} the same as your hosted bill: ${selfText}/mo. Any more minutes and self-hosting pays, until another machine is needed.`)
+      } else {
+        const be = breakEvenMinutes(inputs)
+        out('heroLine', `${s.machines === 1 ? 'It would cost' : 'They would cost'} ${selfText}/mo, more than your ${hostedText}/mo hosted bill${included > 0 ? ` after ${usd(included)} included` : ''}. ` +
+          (be ? `Self-hosting breaks even at about ${int(be)} minutes a month.` : 'At these settings hosted stays cheaper, even at 10 million minutes a month.'))
+      }
+      const waits = `Sized so jobs barely queue in your busiest hour: ${pct(s.sizing.waitProb)} wait, ${mins(s.sizing.meanWait)} on average.`
+      out('why', s.volumeMachines < s.machines
+        ? `${waits} By volume alone, ${plural(s.volumeMachines, one, many)} would do: ${int(minutes)} minutes is ${s.volumeRunners.toFixed(1)} runners busy around the clock.`
+        : waits)
       out('stats', `${plural(s.sizing.runners, 'runner', 'runners')}: ${pct(s.sizing.waitProb)} of jobs wait, ${mins(s.sizing.meanWait)} on average, runners ${pct(s.sizing.utilisation)} busy at the peak.`)
     }
 
