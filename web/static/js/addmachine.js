@@ -391,13 +391,15 @@ function commandBox(res, req, platform, onSelect, isInactive) {
   return h('div', null, h('div', { class: 'seg am-platforms', role: 'tablist', 'aria-label': 'Machine operating system' }, tabs), panel);
 }
 
-// The Windows install path is a preview until a real elevated install on a
-// fresh machine is recorded (#324).
-export const WINDOWS_PREVIEW_ISSUE = 'https://github.com/agent-grid/agentsmith/issues/324';
+// What a Windows machine gets today (SPEC §3.6, stage 1): the agent joins
+// and watches the runners already there; AgentSmith can't create runners on
+// Windows yet (#227).
+export const WINDOWS_RUNNERS_ISSUE = 'https://github.com/agent-grid/agentsmith/issues/227';
 
-function windowsPreviewNote() {
-  return h('p', { class: 'small muted am-line', role: 'note' }, 'Preview: not yet verified on a fresh machine (',
-    h('a', { href: WINDOWS_PREVIEW_ISSUE, target: '_blank', rel: 'noopener noreferrer' }, '#324'), ').');
+function windowsWatchOnlyNote() {
+  return h('p', { class: 'small muted am-line', role: 'note' },
+    'Watch only: the agent joins and shows the runners already on this machine. AgentSmith can’t create runners on Windows yet (',
+    h('a', { href: WINDOWS_RUNNERS_ISSUE, target: '_blank', rel: 'noopener noreferrer' }, '#227'), ').');
 }
 
 export function platformCommandBox(res, req, windows) {
@@ -422,7 +424,7 @@ export function platformCommandBox(res, req, windows) {
         'Refresh dist: copy this release\'s files (or run make dist) into <data-dir>/dist.'], { label: 'Why no short link' }))
     : 'Run on the new machine';
   return h('div', { class: 'am-cmd' },
-    windows ? windowsPreviewNote() : null,
+    windows ? windowsWatchOnlyNote() : null,
     kit.commandBox({ text: main, label: 'Copy command', id: 'jt-command', title }),
     h('div', { class: 'small muted am-line' }, usageLine(req.uses || 1, req.ttl_minutes || DEFAULT_TTL)),
     // The visible start of the PowerShell line is the same for every

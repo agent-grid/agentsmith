@@ -238,27 +238,9 @@ flowchart LR
 > [!CAUTION]
 > A runner runs whatever a workflow says, as the runner's OS user. Anyone who can change a workflow in the repo, or the code it runs, can run code on your machine.
 
-```mermaid
-flowchart TB
-  Q1{"Is the repo private<br/>or internal?"}
-  Q1 -- "no, public" --> NO["Do not attach a self-hosted runner.<br/>Use GitHub-hosted runners."]
-  Q1 -- yes --> Q2{"Do you trust everyone who can push,<br/>edit workflows, or open fork PRs<br/>that run workflows?"}
-  Q2 -- no --> NO
-  Q2 -- yes --> Q3{"Do the repos sharing this machine<br/>trust each other?"}
-  Q3 -- no --> SPLIT["One OS account per repo or trust level,<br/>or separate machines"]
-  Q3 -- yes --> ACC["A dedicated runner account:<br/>no sudo, no GitHub login, no keys"]
-  SPLIT --> ACC
-  ACC --> Q4{"Does the dashboard use plain HTTP?"}
-  Q4 -- yes --> NET["Only over an encrypted overlay<br/>(Tailscale, WireGuard)"]
-  Q4 -- "no, HTTPS" --> OK["Go ahead"]
-  NET --> OK
-```
-
-1. **Private or internal repos only.** A public repo cannot switch off workflows for fork pull requests. Approval only adds a click before a stranger's code runs on your machine. GitHub recommends self-hosted runners only for private repos.
-2. **Trust every workflow author and the code they run,** including code checked out from a fork. In a private repo, leave "Run workflows from fork pull requests" off unless everyone with read access is trusted.
-3. **One dedicated OS account per repo or trust level.** Give it no sudo, no `gh` or PAT login, no SSH keys, no other credentials: every job can read them. Do admin work (registration tokens, `gh`) from another account or machine.
-4. **Plain HTTP only over an encrypted overlay.** The dashboard and installer may use `http://` only on Tailscale, WireGuard or similar. Otherwise use HTTPS.
-5. **Keep the dashboard under its own account,** one that no CI job runs as.
+- **Use a dedicated machine.** Run runners on a box used only for CI, with no personal logins, keys or credentials on it. Run jobs under an account without sudo: jobs can read whatever that account can read. Run the dashboard under its own account, one that no job runs as.
+- **Keep runners off public repos.** Anyone can open a pull request from a fork, and on a public repo GitHub can run its workflow without asking you: by default it asks only for first-time contributors. Then a stranger's code runs on your machine. On paid per-minute runners, those jobs also use minutes you pay for. Use self-hosted runners on private or internal repos, with workflows from fork pull requests turned off. **Add runners** in the dashboard refuses a public repo, or a private one that runs workflows from fork pull requests. Adding a machine with a runner does not check this yet, so check the repo yourself.
+- **Plain HTTP only over Tailscale, WireGuard or similar.** Otherwise use HTTPS.
 
 More: [Securing runners (coming in #82)](https://github.com/agent-grid/agentsmith/issues/82), the [security model](setup.md#security-model), the [security picture](how-it-works.md#5-security-model-in-one-picture).
 

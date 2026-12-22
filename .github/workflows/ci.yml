@@ -2,17 +2,20 @@ name: CI
 
 # Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
+# Docs-only pull requests use the light jobs. Main and manual runs use all jobs.
 #
+# - changes: classify the checked-out pull request diff.
 # - race-server-first: Go checks, cross-builds, non-server race tests and the
 #   first duration-weighted server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
 # - race-server-third: the remaining duration-weighted server race lane.
 # - policy: workflow policy, gitleaks and docs tests.
-# - test: the required check for all three heavy jobs and policy.
+# - test: the required check for classification, policy and the three heavy jobs.
 #
-# All heavy jobs require the Linux-only agentsmith-linux label. Only policy and the
-# required gate use agentsmith-light, a fleet-managed Linux-only label.
+# Heavy jobs use agentsmith-linux. Keep Go concurrency at three on shared
+# Linux hosts. The classifier, policy and required gate
+# use agentsmith-light. Both labels are Linux-only.
 
 on:
   pull_request:
@@ -29,18 +32,225 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Sample each Linux job from its runner worker. The anchors keep the sampler
+# identical for all jobs, including the required gate with no checkout.
 jobs:
-  race-server-first:
-    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+  changes:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
+      labels: [agentsmith-light]
+    timeout-minutes: 2
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - &resource_start
+        name: Start job resource sampling
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import time
+
+          def process(pid):
+              # The executable name in stat may contain spaces and parentheses.
+              tail = (Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
+              return int(tail[1]), int(tail[19])
+
+          def worker():
+              pid = os.getppid()
+              while pid > 1:
+                  parent, started = process(pid)
+                  if (Path("/proc") / str(pid) / "comm").read_text().strip() == "Runner.Worker":
+                      return pid, started
+                  pid = parent
+              raise RuntimeError("missing runner worker")
+
+          def memory(root):
+              children = {}
+              for entry in Path("/proc").iterdir():
+                  if entry.name.isdecimal():
+                      try:
+                          pid = int(entry.name)
+                          parent, _ = process(pid)
+                          children.setdefault(parent, []).append(pid)
+                      except (OSError, ValueError, IndexError):
+                          pass
+              pending = [root]
+              visited = set()
+              total = [0, 0]
+              seen = [False, False]
+              while pending:
+                  pid = pending.pop()
+                  if pid in visited or pid == os.getpid():
+                      continue
+                  visited.add(pid)
+                  pending.extend(children.get(pid, []))
+                  try:
+                      status = (Path("/proc") / str(pid) / "status").read_text().splitlines()
+                  except OSError:
+                      continue
+                  for line in status:
+                      field, _, value = line.partition(":")
+                      if field in ("VmRSS", "VmSwap"):
+                          i = 0 if field == "VmRSS" else 1
+                          total[i] += int(value.split()[0]) * 1024
+                          seen[i] = True
+              return [value if present else None for value, present in zip(total, seen)]
+
+          def disk():
+              # Runner workspace and temp are registration-local; persistent
+              # caches in the runner home are outside this measurement.
+              paths = [Path(os.environ[k]).resolve() for k in ("GITHUB_WORKSPACE", "RUNNER_TEMP")]
+              paths = [p for p in set(paths) if not any(q in p.parents for q in paths) and p.exists()]
+              if not paths:
+                  return None
+              try:
+                  output = subprocess.check_output(
+                      ["du", "-s", "-B1", "-x", "--", *paths],
+                      stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2,
+                  )
+                  return sum(int(line.split(b"	", 1)[0]) for line in output.splitlines())
+              except (OSError, ValueError, subprocess.SubprocessError):
+                  return None
+
+          def sample(state, root, started):
+              rss = swap = used = None
+              samples = disk_samples = 0
+              next_disk = 0
+              first_sample = time.monotonic()
+              while process(root)[1] == started and not (state / "stop").exists():
+                  rss_now, swap_now = memory(root)
+                  if rss_now is not None:
+                      rss = max(rss or 0, rss_now)
+                      samples += 1
+                  if swap_now is not None:
+                      swap = max(swap or 0, swap_now)
+                  if time.monotonic() >= next_disk:
+                      used_now = disk()
+                      if used_now is not None:
+                          used = max(used or 0, used_now)
+                          disk_samples += 1
+                      next_disk = time.monotonic() + 15
+                  payload = dict(rss_peak_bytes=rss, swap_peak_bytes=swap, disk_high_water_bytes=used,
+                                 memory_samples=samples, disk_samples=disk_samples)
+                  (state / "next").write_text(json.dumps(payload))
+                  (state / "next").replace(state / "report")
+                  time.sleep(0.25 if time.monotonic() - first_sample < 3 else 1)
+
+          try:
+              root, started = worker()
+              run_key = "-".join(os.environ[k] for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"))
+              state = Path(os.environ["RUNNER_TEMP"]) / ("agentsmith-usage-" + run_key)
+              state.mkdir(mode=0o700)
+              if os.fork() == 0:
+                  os.setsid()
+                  with open(os.devnull, "r+b", buffering=0) as null:
+                      for fd in (0, 1, 2):
+                          os.dup2(null.fileno(), fd)
+                  sample(state, root, started)
+          except Exception:
+              # Metrics must never affect the job and paths must stay private.
+              pass
+          PY
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          clean: true
+      - name: Detect docs-only changes
+        id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          docs_only=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+             [[ "$(git rev-parse --verify HEAD^1 2>/dev/null)" == "$BASE_SHA" ]]; then
+            paths=$(mktemp)
+            trap 'rm -f "$paths"' EXIT
+            # Compare the actual PR merge checkout to its base. Include both
+            # sides of renames and handle unusual filenames without quoting.
+            if git diff --no-renames --ignore-submodules=none --name-only -z "$BASE_SHA" HEAD -- >"$paths" &&
+               [[ -s "$paths" ]]; then
+              docs_only=true
+              shopt -s nocasematch
+              while IFS= read -r -d '' path; do
+                case "$path" in
+                  .github/*|*/.github/*|*/workflows/*|scripts/*|internal/*|web/*|docs/diagrams/*|*.go|go.mod|*/go.mod|go.sum|*/go.sum|go.work|*/go.work|go.work.sum|*/go.work.sum|*.yaml|*.yml)
+                    docs_only=false
+                    break
+                    ;;
+                  docs/*|site/*|*.md|brand/*.svg|brand/*.png|brand/*.jpg|brand/*.jpeg|brand/*.webp|brand/*.ico|brand/*.css)
+                    ;;
+                  *)
+                    docs_only=false
+                    break
+                    ;;
+                esac
+              done <"$paths"
+            fi
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+      - &resource_end
+        name: Report job resource samples
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          metrics = dict(rss_peak_bytes=None, swap_peak_bytes=None, disk_high_water_bytes=None,
+                         memory_samples=0, disk_samples=0)
+          try:
+              run_key = "-".join(os.environ[k] for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"))
+              state = Path(os.environ["RUNNER_TEMP"]) / ("agentsmith-usage-" + run_key)
+              (state / "stop").touch()
+              with (state / "report").open() as report:
+                  data = json.loads(report.read(4096))
+              for key in metrics:
+                  value = data.get(key)
+                  if type(value) is int and value >= 0:
+                      metrics[key] = value
+          except Exception:
+              pass
+
+          line = "agentsmith-ci-resources-v1 " + json.dumps(metrics, separators=(",", ":"))
+          print(line)
+          try:
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  summary.write("### Sampled job resource usage\n\n")
+                  summary.write("RSS and swap sum the job worker and its processes. Disk is allocated space "
+                                "in the workspace and runner temp, including existing files. "
+                                "Samples can miss short peaks. Persistent home caches are excluded.\n\n")
+                  summary.write(f"    {line}\n")
+          except OSError:
+              pass
+          PY
+
+  race-server-first:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
+    runs-on:
+      group: agentsmith-ci
       labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
+      - *resource_start
       - &checkout
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,6 +274,8 @@ jobs:
       - name: race tests outside internal/server
         env:
           CGO_ENABLED: "1"
+          # Each test binary inherits GOMAXPROCS. Run one package at a time.
+          GOFLAGS: "-p=1"
         run: sh scripts/test-go-race.sh other
       - name: build all targets
         run: |
@@ -98,15 +310,20 @@ jobs:
           name: server-race-first-timings-${{ github.run_attempt }}
           path: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
           if-no-files-found: ignore
+      - *resource_end
 
   race-server-rest:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
     timeout-minutes: 30
     steps:
+      - *resource_start
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,14 +382,19 @@ jobs:
           name: server-race-rest-timings-${{ github.run_attempt }}
           path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
           if-no-files-found: ignore
+      - *resource_end
 
   race-server-third:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
     timeout-minutes: 30
     steps:
+      - *resource_start
       - *checkout
       - *setup-go
       - run: sh scripts/test-go-race.sh third
@@ -186,28 +408,42 @@ jobs:
           name: server-race-third-timings-${{ github.run_attempt }}
           path: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
           if-no-files-found: ignore
+      - *resource_end
 
   # Keep the required check running even if a dependency failed or was skipped.
   test:
-    needs: [race-server-first, race-server-rest, race-server-third, policy]
+    needs: [changes, race-server-first, race-server-rest, race-server-third, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: agentsmith-ci
       labels: [agentsmith-light]
     timeout-minutes: 2
     steps:
-      - name: require every lane to succeed
+      - *resource_start
+      - name: Require policy and the expected race lane outcomes
+        id: aggregate
         if: always()
         env:
+          CLASSIFICATION: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           FIRST: ${{ needs.race-server-first.result }}
           REST: ${{ needs.race-server-rest.result }}
           THIRD: ${{ needs.race-server-third.result }}
           POLICY: ${{ needs.policy.result }}
         run: |
-          test "$FIRST" = success &&
-          test "$REST" = success &&
-          test "$THIRD" = success &&
+          set -eu
+          test "$CLASSIFICATION" = success
           test "$POLICY" = success
+          expected=success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$DOCS_ONLY" = true ]; then
+            expected=skipped
+          else
+            test "$DOCS_ONLY" = false
+          fi
+          test "$FIRST" = "$expected" &&
+          test "$REST" = "$expected" &&
+          test "$THIRD" = "$expected"
+      - *resource_end
 
   policy:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
@@ -217,6 +453,7 @@ jobs:
       labels: [agentsmith-light]
     timeout-minutes: 10
     steps:
+      - *resource_start
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -241,3 +478,4 @@ jobs:
           cache: false
       - name: docs tests
         run: go test ./docs
+      - *resource_end

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { describe, pageFromDoc, plain, rewriteLink } from './transform.mjs'
+import { PAGES, describe, pageFromDoc, plain, rewriteLink } from './transform.mjs'
 
 const opts = (diagram = () => 'x') => ({ slug: 'setup', base: '/agentsmith', diagram })
 
@@ -69,6 +69,16 @@ test('a fence line with an info string does not close a code block', () => {
   const out = pageFromDoc('# T\n\np\n\n````md\n```sh\n[a](setup.md)\n```\n````\n\n[b](setup.md)\n', opts())
   assert.match(out, /\[a\]\(setup\.md\)/)
   assert.match(out, /\[b\]\(setup\)/)
+})
+
+test('a sidebar label goes in the front matter; the title stays the h1', () => {
+  const out = pageFromDoc('# Full setup and reference\n\np\n', { ...opts(), label: 'Setup & reference' })
+  assert.match(out, /^---\ntitle: "Full setup and reference"\n[\s\S]*\nsidebar:\n  label: "Setup & reference"\n---\n/)
+  assert.doesNotMatch(pageFromDoc('# T\n\np\n', opts()), /sidebar:/)
+})
+
+test('every published page has a short sidebar label', () => {
+  for (const p of PAGES) assert.ok(p.label && p.label.length <= 20, p.slug)
 })
 
 test('the edit link opens the GitHub editor', () => {

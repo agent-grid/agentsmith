@@ -242,7 +242,7 @@ steps:
 
 ### 3.4 Release builds on fresh GitHub-hosted VMs
 
-`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners for releases, Pages and the manual GitHub-hosted benchmark. It also pins the two manual Blacksmith benchmark workflows to their respective runner sizes. Release and benchmark jobs carry the fork guard from 3.1.
+`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners only for releases and Pages. The manual benchmark workflow runs on the dedicated self-hosted pool. Release and benchmark jobs carry the fork guard from 3.1.
 
 ## 🔒&nbsp;4. The maintainer habit
 

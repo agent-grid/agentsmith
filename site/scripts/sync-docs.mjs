@@ -61,6 +61,7 @@ for (const page of PAGES) {
     slug: page.slug,
     base,
     description: page.description,
+    label: page.label,
     image: (path) => {
       mkdirSync(dirname(join(site, 'public', path)), { recursive: true })
       copyFileSync(join(docs, path), join(site, 'public', path))

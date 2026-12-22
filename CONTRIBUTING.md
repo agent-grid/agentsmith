@@ -20,7 +20,9 @@ Our persistent CI runners are registered in the dedicated `agentsmith-ci` group,
 - If a fork run is ever approved by mistake, cancel it at once (the run's page in the Actions tab → **Cancel workflow**, or `gh run cancel <run-id>`) and tell the other maintainers. A job may have started before the cancel landed: treat any runner that took one as compromised. Drain it, rotate the credentials on that machine, and rebuild it.
 - Keep the settings in SPEC.md §11: approval for all external contributors, no repository-level runners, a read-only workflow token by default, and every runner group except the dedicated `agentsmith-ci` group refusing public repositories. The shared-pool examples in [the public repository guide](docs/public-repos.md) describe a general deployment. Use the runner access settings in SPEC.md §11 for AgentSmith.
 
-Before you open a pull request, run the same gates locally (`make lint test` does the same):
+CI detects documentation-only pull requests from the changed paths. Those PRs still run policy and the required `test` check. Main pushes, mixed changes, and changes to Go-embedded dashboard assets run the heavy lanes too.
+
+For a documentation-only change, run the checks for the files you touched. Use `go test ./docs` for docs checks and `npm test` in `site/` for site changes. For a code or mixed change, run the full local gates (`make lint test` does the same):
 
 ```sh
 gofmt -l .        # prints nothing
