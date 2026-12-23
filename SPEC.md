@@ -1744,7 +1744,7 @@ Every amount of money shown is an estimate, VM-hours times `vm_usd_per_hour`, ne
 
 Made for each queue sample (§6) and whenever the Overview or `fleet_summary` is computed, on the waiting picture of §7 "Waiting jobs" and with its matcher (`internal/routing`), so it never disagrees with the Overview.
 
-1. **Fresh data only.** While what is known of open jobs is stale (§3.1 "Current or last known", the one rule every reader uses), it calls for nothing (`stale`), and waits in it are measured at the last successful sync.
+1. **Fresh data only.** If the last successful sync is older than three poll intervals (at least 5 minutes), or syncing is paused, it calls for nothing (`stale`). This limit is its own: a slowed sync that §3.1 "Current or last known" still counts as current (`current_until`) does not extend it. It also calls for nothing whenever that shared rule says stale; the jobs are then the last known ones, their waits measured at the last successful sync.
 2. **Which jobs count.** Confirmed by GitHub, with status `queued` (a job waiting for an approval or for another run needs no runner yet), not GitHub-hosted, with at least one label, and created more than `wait_s` ago (an *overdue* job; `not_overdue` when a group has none).
 3. **Which pool.** The first whose `repos` holds the job's repository and whose `labels` contain every label the job asks for. None: `no_pool`.
 4. **No runner of ours is free.** If an idle runner is known to be able to take the group, it calls for nothing for it (`idle_runner`). A runner that only might take it (unverified group access or unknown labels) does not count as free: the job is already overdue.

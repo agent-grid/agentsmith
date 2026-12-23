@@ -238,8 +238,8 @@ func TestRemovedCredentialIsStaleEverywhereAtOnce(t *testing.T) {
 	}
 }
 
-// #507 with on-demand runners (SPEC.md §3.7): the decision follows the one
-// staleness rule. While paused it calls for nothing, keeps the last known
+// #507 with on-demand runners (SPEC.md §3.7): while paused the decision
+// calls for nothing, keeps the last known
 // jobs, and their waits stop at the last sync on the page and in MCP.
 func TestPausedBurstKeepsLastKnownWaits(t *testing.T) {
 	f := newWaitingFixture(t)
@@ -264,6 +264,44 @@ func TestPausedBurstKeepsLastKnownWaits(t *testing.T) {
 		g := toolResult(t, f.e, "fleet_summary")["burst"].(map[string]any)["groups"].([]any)[0].(map[string]any)
 		if g["oldest_wait_s"] != 720.0 || g["overdue"] != 1.0 {
 			t.Errorf("+%s: MCP %v", by, g)
+		}
+	}
+}
+
+// Burst keeps its own, stricter age limit: with syncs slowed, data 8 minutes
+// old is still current for the dashboard, and burst calls for no VM on it.
+func TestSlowedSyncDoesNotExtendBurst(t *testing.T) {
+	f := newWaitingFixture(t)
+	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET labels_json = '["self-hosted","linux","big"]' WHERE status = 'queued'`); err != nil {
+		t.Fatal(err)
+	}
+	set := burstDryRun()
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	status, err := f.e.st.JobGitHubStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, until := f.e.now().Add(18*time.Minute), f.e.now().Add(15*time.Minute)
+	status.SlowedBy, status.NextSyncAt, status.CurrentUntil = api.GitHubPauseBudget, &next, &until
+	if err := f.e.st.PutState(t.Context(), "github_status", status); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		by     time.Duration // since the last step
+		wanted int
+		reason string
+	}{{4 * time.Minute, 1, ""}, {4 * time.Minute, 0, api.BurstReasonStale}} {
+		f.e.advance(c.by)
+		ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+		if ov.GitHub.Stale || ov.Waiting.Stale || ov.Waiting.Jobs != 3 {
+			t.Fatalf("the dashboard's data is not current: %+v", ov.GitHub)
+		}
+		if b := ov.Burst; b == nil || b.Wanted != c.wanted || b.Reason != c.reason {
+			t.Errorf("burst %+v, want %d VMs, reason %q", b, c.wanted, c.reason)
+		}
+		b := toolResult(t, f.e, "fleet_summary")["burst"].(map[string]any)
+		if reason, _ := b["reason"].(string); b["wanted"] != float64(c.wanted) || reason != c.reason {
+			t.Errorf("MCP burst %v", b)
 		}
 	}
 }
