@@ -13,6 +13,7 @@ import { ADMISSION_WORDS, admissionWords } from './admission.js';
 // while the dialog is open (ctx.paused).
 import { h, fmtDur, fmtAgo, osLabel } from './dom.js';
 import { api } from './api.js';
+import { clockOrStamp as clock } from './clock.js';
 import { icon } from './status.js';
 import { lucide } from './icons/lucide.js';
 import * as kit from './kit/index.js';
@@ -67,13 +68,6 @@ export function reasonText(m, now = Date.now()) {
     case 'in_progress': return 'A request is already in progress';
     default: return '';
   }
-}
-
-function clock(t, now = Date.now()) {
-  const d = new Date(t);
-  const sameDay = new Date(now).toDateString() === d.toDateString();
-  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  return sameDay ? hm : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${hm}`;
 }
 
 // The trust line for a machine already serving other repos (step 2).
@@ -743,7 +737,7 @@ export function exposureItems(exposed, { onDone } = {}) {
       kind: e.state === 'unknown' ? 'warn' : 'fail',
       what: exposureText(e),
       meta: where ? `On ${where}` : null,
-      info: e.checked_at ? kit.tipFacts([['Last checked', new Date(e.checked_at).toLocaleString()]]) : null,
+      info: e.checked_at ? kit.tipFacts([['Last checked', clock(e.checked_at)]]) : null,
       action,
     };
   });

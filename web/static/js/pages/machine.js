@@ -2,6 +2,7 @@
 // jobs. Rename, host details and disconnect live in the Manage menu.
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
+import { stamp, zoneCaption } from '../clock.js';
 import { lineChart, chartSlot, dataToggle } from '../charts.js';
 import { machinePill, runnerPill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
@@ -44,20 +45,20 @@ function lastNum(points) {
 function chartPanel(grid, label, points, opts) {
   const box = h('div');
   const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
-  const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const zone = points.length ? h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(points[0].t, points[points.length - 1].t)) : null;
   const last = lastNum(points);
   const latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
     h('span', { class: 'muted' }, `last ${opts.bucket} avg `), opts.latest(last.v)) : null;
   const data = dataToggle(points, [
-    { label: 'Time', cell: pt => fmtT(pt.t) },
+    { label: 'Time', cell: pt => stamp(pt.t) },
     { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
   ], { name: label, key: `machine-chart:${label}` });
-  grid.appendChild(ui.panel(label, [box, tip, data.box], { right: [latest, data.button] }));
+  grid.appendChild(ui.panel(label, [box, zone, tip, data.box], { right: [latest, data.button] }));
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
     height: 130,
     ...opts,
     label,
-    onHover: pt => { tip.textContent = `${fmtT(pt.t)}  ${opts.tip(pt)}`; },
+    onHover: pt => { tip.textContent = `${stamp(pt.t)}  ${opts.tip(pt)}`; },
   })));
 }
 

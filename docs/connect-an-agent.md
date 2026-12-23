@@ -20,7 +20,7 @@ flowchart LR
 | Tool | What it answers |
 |---|---|
 | `what_needs_attention` | Problems that are true now, most severe first: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, and observed Windows runners that are exposed or couldn't be checked |
-| `fleet_summary` | Machines and runners by state, jobs and success rate, utilization, queue p50/p95/p99, drift, drains, the GitHub sync, and jobs waiting now with why idle runners can't take them; up to 90 days, with the daily queue time from 14 days |
+| `fleet_summary` | Machines and runners by state, jobs and success rate, utilization, queue p50/p95/p99, drift, drains, the GitHub sync, jobs waiting now with why idle runners can't take them, and busy and idle runners per label set jobs ask for; up to 90 days, with the daily queue time from 14 days |
 | `list_machines`, `get_machine` | Each machine's status, runners, CPU, memory, disk and recent jobs, with a series over 1 h, 24 h or 7 days |
 | `list_repos`, `list_jobs`, `get_job` | Repos and workflows by name; jobs, filtered, with links to GitHub, and why a job landed where it did |
 | `get_routing` | Where a repo's jobs can run: eligible runners per machine, and why a machine can't take a job |

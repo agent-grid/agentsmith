@@ -33,14 +33,20 @@ func runJS(t *testing.T, src string) string {
 	if err := os.WriteFile(script, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Plain output whatever the terminal asks for: no ANSI colours.
-	cmd := exec.Command(node, script)
-	cmd.Env = append(os.Environ(), "NO_COLOR=1", "FORCE_COLOR=0")
-	out, err := cmd.CombinedOutput()
+	out, err := nodeCommand(node, script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// nodeCommand runs script in one fixed time zone, so clock times read the
+// same on every machine (PST in January), with plain output whatever the
+// terminal asks for: no ANSI colours.
+func nodeCommand(node, script string) *exec.Cmd {
+	cmd := exec.Command(node, script)
+	cmd.Env = append(os.Environ(), "TZ=America/Los_Angeles", "NO_COLOR=1", "FORCE_COLOR=0")
+	return cmd
 }
 
 // The y axis is in whole runners and tops out at the fleet's runner count.

@@ -37,6 +37,9 @@ type waitPicture struct {
 	// consent: machine id → the consent suggestion of the oldest waiting
 	// group naming it, the one source for Machine.runner_orders' command.
 	consent map[string]consentSuggestion
+	// The matcher's input: every serving runner and the waiting jobs.
+	runners []routing.Runner
+	jobs    []routing.Job
 }
 
 // consentSuggestion is one WaitingConsent with its group's repo.
@@ -106,6 +109,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	for _, o := range open {
 		inProgress[[2]string{o.MachineID, strings.ToLower(o.Repo)}] = true
 	}
+	out.runners, out.jobs = runners, jobs
 	w := routing.Classify(runners, jobs)
 	step(ctx, "waiting_routing")
 	out.reserved = w.Reserved
@@ -181,6 +185,39 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		out.now.ReservedLabels = []string{}
 	}
 	return out, nil
+}
+
+// maxCapabilityRows caps Overview.capability.
+const maxCapabilityRows = 20
+
+// setCapability fills the Overview's label sets (SPEC.md §7 "Runners by what
+// jobs ask for") from the waiting picture's runners and jobs and the
+// window's job records, of which those that ran on the fleet are demand.
+func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecord) {
+	var window []routing.Job
+	for _, j := range records {
+		if j.RanOn == api.RanOnFleet {
+			window = append(window, routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt})
+		}
+	}
+	at := func(t time.Time) *time.Time {
+		if t.IsZero() {
+			return nil
+		}
+		return &t
+	}
+	sets, unlabelled := routing.Capabilities(wait.runners, wait.jobs, window)
+	out.Capability, out.CapabilityUnlabelled = []api.LabelCapability{}, unlabelled
+	out.CapabilityMore = max(len(sets)-maxCapabilityRows, 0)
+	for _, c := range sets[:min(len(sets), maxCapabilityRows)] {
+		ask := routing.AskOf(c.Labels)
+		out.Capability = append(out.Capability, api.LabelCapability{Labels: c.Labels,
+			Ask:     api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)},
+			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible,
+			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest),
+			WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingUnmatched: c.WaitingUnmatched,
+			IdleCanTake: c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs})
+	}
 }
 
 // addSorted adds l to a sorted list once.

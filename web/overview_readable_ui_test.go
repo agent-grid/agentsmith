@@ -129,8 +129,8 @@ A runner that can take them is free: GitHub should start one soon.
 Some of the machines that can take them are short of disk or memory, or overloaded.
 It asks for GitHub-hosted runners: none of your runners takes it.
 They ask for GitHub-hosted runners: none of your runners takes them.
-Its labels are not known yet.
-Their labels are not known yet.`
+What it asks for is not known from its labels: it names none, and may ask for a runner group.
+What they ask for is not known from their labels: they name none, and may ask for a runner group.`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

@@ -4,18 +4,9 @@
 // sentences are built here. Names from GitHub or a machine are text only.
 import { h, fmtDur, isNum } from './dom.js';
 import { repoFleetHref } from './fleetflow.js';
+import { clockOrStamp as clock } from './clock.js';
 
 const enc = encodeURIComponent;
-
-// "14:02", or "2 Jan, 14:02" when not today.
-function clock(t) {
-  const d = new Date(t);
-  if (Number.isNaN(d.getTime())) return '';
-  const today = new Date().toDateString() === d.toDateString();
-  return d.toLocaleString('en-GB', today
-    ? { hour: '2-digit', minute: '2-digit', hour12: false }
-    : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-}
 
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 

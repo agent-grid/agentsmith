@@ -502,6 +502,48 @@ type Overview struct {
 	// Waiting is the jobs waiting for a runner now and why idle runners do
 	// not take them (SPEC.md §7 "Waiting jobs").
 	Waiting WaitingNow `json:"waiting"`
+	// Capability is one row per distinct label set that jobs ask for (the
+	// jobs waiting now and the fleet's jobs in the window) with the runners
+	// that can take it (SPEC.md §7 "Runners by what jobs ask for"): rows
+	// with waiting jobs first, oldest first, then by jobs in the window. At
+	// most 20; CapabilityMore counts the label sets left out. Demand
+	// follows a project filter; every fleet runner is matched against it.
+	Capability     []LabelCapability `json:"capability"`
+	CapabilityMore int               `json:"capability_more"`
+	// CapabilityUnlabelled counts the jobs of that demand that name no
+	// label (they may ask for a runner group, which is not matched yet,
+	// #495): in no row, and no runner is called able or unable to take them.
+	CapabilityUnlabelled int `json:"capability_unlabelled"`
+}
+
+// LabelCapability is one label set jobs ask for and the online runners that
+// can take it: they carry every label and are registered to a repo that asks
+// for it. Idle runners are Runners − Busy.
+type LabelCapability struct {
+	Labels  []string   `json:"labels"`
+	Ask     WaitingAsk `json:"ask"`
+	Runners int        `json:"runners"`
+	Busy    int        `json:"busy"`
+	// Possible: matching org runners; runner group access is unknown, so
+	// they are never counted in Runners.
+	Possible int `json:"possible"`
+	// Waiting jobs ask for the set now; OldestCreatedAt is the oldest's
+	// creation, null with none.
+	Waiting         int        `json:"waiting"`
+	OldestCreatedAt *time.Time `json:"oldest_created_at"`
+	// WaitingRunners: of Runners, those registered to a repo whose jobs
+	// wait, the only ones that can take a waiting job; Runners also counts
+	// those of repos that only asked for the set in the window.
+	// WaitingPossible: the same of Possible. WaitingUnmatched: waiting jobs
+	// whose repo has none of Runners.
+	WaitingRunners   int `json:"waiting_runners"`
+	WaitingPossible  int `json:"waiting_possible"`
+	WaitingUnmatched int `json:"waiting_unmatched"`
+	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is when the oldest waiting job one of them can
+	// take was created, null when IdleCanTake is 0.
+	IdleCanTake   int        `json:"idle_can_take"`
+	TakeableSince *time.Time `json:"takeable_since"`
+	Jobs          int        `json:"jobs"` // fleet jobs in the window that asked for it
 }
 
 // WaitingNow is Overview.waiting: confirmed jobs created in the last 72 h
@@ -589,7 +631,7 @@ type WaitingConsent struct {
 // Waiting causes (WaitingGroup.cause), one per group.
 const (
 	WaitingHosted    = "hosted"         // GitHub-hosted labels: no fleet runner takes it
-	WaitingNoLabels  = "labels_unknown" // its labels are not known yet
+	WaitingNoLabels  = "labels_unknown" // it names no labels, so what it asks for is unknown (it may name a runner group, #495)
 	WaitingNoMatch   = "no_match"       // no online runner matches
 	WaitingOrgOnly   = "org_only"       // only org runners match: group access unknown
 	WaitingIdleMatch = "idle_match"     // a matching runner is idle: GitHub should start one soon

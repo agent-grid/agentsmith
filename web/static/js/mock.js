@@ -3,7 +3,7 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -864,6 +864,7 @@ function overview(q, mode) {
     setup: setupFor(mode),
     exposed: exposedFor(mode),
     waiting: pic.waiting,
+    ...capabilities(pic.runners, pic.jobs, all.filter(j => j.ran_on === 'fleet')),
     machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
   };
   if (pic.reserved) out.runners.reserved = pic.reserved;
@@ -916,7 +917,7 @@ function waitingPicture(data, now, only = null) {
     .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
   const pic = classify(runners, jobs);
   addConsent(pic.waiting, consentHosts(data, now));
-  return pic;
+  return { ...pic, runners, jobs };
 }
 
 function runnerBusy(data, r, now) {

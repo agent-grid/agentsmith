@@ -194,6 +194,18 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		return nil, 0, err
 	}
 	out.Waiting = mcpWaiting(ov.Waiting, now)
+	out.Capability = []mcp.Capability{}
+	out.CapabilityMore, out.CapabilityUnlabelled = ov.CapabilityMore, ov.CapabilityUnlabelled
+	for _, c := range ov.Capability {
+		labels, more := mcpGroupLabels(c.Labels)
+		row := mcp.Capability{Labels: labels, MoreLabels: more, Runners: c.Runners, Busy: c.Busy, Possible: c.Possible,
+			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingUnmatched: c.WaitingUnmatched,
+			IdleCanTake: c.IdleCanTake}
+		if c.OldestCreatedAt != nil {
+			row.OldestWaitS = ptr(int64(max(now.Sub(*c.OldestCreatedAt), 0) / time.Second))
+		}
+		out.Capability = append(out.Capability, row)
+	}
 	for _, dr := range ov.Draining {
 		out.Draining = append(out.Draining, mcp.DrainLine{
 			Machine: mcp.MachineRef{ID: dr.MachineID, Name: mcp.Clean(dr.MachineName)},
@@ -218,17 +230,23 @@ func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 			out.Truncated = true
 			break
 		}
-		labels := nonNil(cleanLabels(g.Labels))
-		more := 0
-		if len(labels) > mcp.MaxWaitingLabels {
-			more, labels = len(labels)-mcp.MaxWaitingLabels, labels[:mcp.MaxWaitingLabels]
-			out.Truncated = true
-		}
+		labels, more := mcpGroupLabels(g.Labels)
+		out.Truncated = out.Truncated || more > 0
 		out.Groups = append(out.Groups, mcp.WaitingGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
 			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
 			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible})
 	}
 	return out
+}
+
+// mcpGroupLabels is a label set's cleaned labels, at most MaxWaitingLabels,
+// and how many were left out.
+func mcpGroupLabels(set []string) (labels []string, more int) {
+	labels = nonNil(cleanLabels(set))
+	if n := len(labels) - mcp.MaxWaitingLabels; n > 0 {
+		return labels[:mcp.MaxWaitingLabels], n
+	}
+	return labels, 0
 }
 
 // mcpSync reduces the GitHub status to the sync state: never the free-text
