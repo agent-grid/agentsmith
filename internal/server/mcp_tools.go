@@ -199,6 +199,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	for _, c := range ov.Capability {
 		labels, more := mcpGroupLabels(c.Labels)
 		row := mcp.Capability{Labels: labels, MoreLabels: more, Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
+			PossibleLabelsUnknown: c.PossibleLabelsUnknown, WaitingLabelsUnknown: c.WaitingLabelsUnknown,
 			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible,
 			WaitingPossibleBusy: c.WaitingPossibleBusy, WaitingUnmatched: c.WaitingUnmatched, IdleCanTake: c.IdleCanTake}
 		if c.OldestCreatedAt != nil {
@@ -223,6 +224,7 @@ func mcpCounts(c api.Counts) mcp.Counts {
 // cleaned fields.
 func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 	out := mcp.Waiting{Jobs: w.Jobs, IdleRunners: w.IdleRunners, IdleCanTake: w.IdleCanTake, IdlePossible: w.IdlePossible,
+		IdlePossibleLabelsUnknown: w.IdlePossibleLabelsUnknown, LabelsUnknown: mcpLabelsUnknown(w.LabelsUnknown),
 		IdleCantTake: w.IdleCantTake, IdleCantTakeReserved: w.IdleCantTakeReserved, IdleCantTakeLabels: w.IdleCantTakeLabels,
 		IdleCantTakeScope: w.IdleCantTakeScope, Groups: []mcp.WaitingGroup{}}
 	for _, g := range w.Groups {
@@ -234,7 +236,19 @@ func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 		out.Truncated = out.Truncated || more > 0
 		out.Groups = append(out.Groups, mcp.WaitingGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
 			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
-			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy})
+			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy,
+			PossibleLabelsUnknown: g.PossibleLabelsUnknown})
+	}
+	return out
+}
+
+func mcpLabelsUnknown(in []api.LabelsUnknown) []mcp.LabelsUnknown {
+	var out []mcp.LabelsUnknown
+	for _, l := range in {
+		if len(out) == mcp.MaxWaitingGroups {
+			break
+		}
+		out = append(out, mcp.LabelsUnknown{Scope: mcp.Clean(l.Scope), Reason: l.Reason, Runners: l.Runners})
 	}
 	return out
 }
@@ -500,13 +514,19 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 			Load1: mcp.PctPtr(p.Load1), BusyRunners: mcp.PctPtr(p.BusyRunners),
 		})
 	}
+	fleet, _, err := s.loadFleet(ctx, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	describeRunners(m.runners, m.m.ID, fleet)
 	// The runner list is paged: cursor gives the runner offset, and a page
 	// over 64 KiB is cut short with next_cursor (MachineDetail.Cut).
 	for _, r := range m.runners[out.RunnerStart:] {
 		out.Runners = append(out.Runners, mcp.RunnerView{
 			Name: mcp.Clean(r.Name), RootHash: r.RootHash, Managed: r.Managed, Listener: r.Listener, Busy: r.Busy,
 			Failing: r.Failing, Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
-			GitHubStatus: mcp.Clean(r.GitHubStatus),
+			GitHubStatus: mcp.Clean(r.GitHubStatus), Scope: mcp.Clean(r.Scope), GitHubScope: mcp.Clean(r.GitHubScope),
+			LabelsUnknown: r.LabelsUnknown, ProvenLabels: cleanLabels(r.ProvenLabels),
 		})
 	}
 	for _, j := range jobs {

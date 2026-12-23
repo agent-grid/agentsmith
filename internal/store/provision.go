@@ -190,13 +190,28 @@ type RunnerRow struct {
 	// scope (or a legacy runner's flattened scope, legacyWindowsServiceHint):
 	// a hint, never a registration. Empty otherwise.
 	ServiceHint string
+	// Listed: the last runner list GitHub gave for the repo in Scope has this
+	// runner, by its id (sameRunnerName) or its name.
+	Listed bool
 }
+
+// sameRunnerName goes with every match of a reported runner (r) to a GitHub
+// row by id alone: where both sides have a name it must be the same. A repo's
+// runner ids and its org's are separate numbers and can coincide (#186).
+func sameRunnerName(row string) string {
+	return `(r.name = '' OR ` + row + `.name = '' OR LOWER(` + row + `.name) = LOWER(r.name))`
+}
+
+// runnerListed is whether GitHub's stored runner list for the repo a runner
+// (r) reports has it, by id or by name.
+var runnerListed = `(EXISTS (SELECT 1 FROM gh_runners l WHERE l.repo = LOWER(r.scope) AND l.id = r.github_runner_id AND ` + sameRunnerName("l") + `)
+	OR (r.name <> '' AND EXISTS (SELECT 1 FROM gh_runners l WHERE l.repo = LOWER(r.scope) AND LOWER(l.name) = LOWER(r.name))))`
 
 // AllRunners returns every runner of every live machine.
 func (s *Store) AllRunners(ctx context.Context) ([]RunnerRow, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.labels_json,
 		CASE WHEN r.identity_source = 'service' AND r.scope = '' THEN r.service_scope_hint
-			WHEN `+legacyWindowsServiceHint("r", "m")+` THEN r.scope ELSE '' END
+			WHEN `+legacyWindowsServiceHint("r", "m")+` THEN r.scope ELSE '' END, `+runnerListed+`
 		FROM runners r JOIN machines m ON m.id = r.machine_id WHERE m.revoked_at IS NULL ORDER BY r.machine_id, r.name`)
 	if err != nil {
 		return nil, err
@@ -207,7 +222,7 @@ func (s *Store) AllRunners(ctx context.Context) ([]RunnerRow, error) {
 		var r RunnerRow
 		var gid sql.NullInt64
 		var labels string
-		if err := rows.Scan(&r.MachineID, &r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &labels, &r.ServiceHint); err != nil {
+		if err := rows.Scan(&r.MachineID, &r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &labels, &r.ServiceHint, &r.Listed); err != nil {
 			return nil, err
 		}
 		if gid.Valid {

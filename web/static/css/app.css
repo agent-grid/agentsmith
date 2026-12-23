@@ -508,6 +508,8 @@ button.warnings-toggle:hover { background: var(--as-surface-2); }
 .why-body { max-width: 36em; white-space: normal; color: var(--as-text-muted); }
 .placement-line { margin: 4px 0 0; }
 .routing-intro { margin: 0 0 8px; }
+.routing-unknown { margin: 0 0 10px; padding-left: 10px; border-left: 2px solid var(--as-warn); }
+.routing-unknown p { margin: 0 0 4px; max-width: 90ch; }
 .routing-row { border-top: 1px solid var(--as-border); padding: 6px 0; }
 .routing-row summary { cursor: pointer; }
 .routing-labels { font-size: 12px; }

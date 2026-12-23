@@ -9,11 +9,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -282,6 +284,9 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step(ctx, "waiting")
+	if serving != nil {
+		addServing(serving, wait.machines, repos)
+	}
 	// Pressure and slow jobs per row (SPEC.md §6 "Machine pressure").
 	alerts, _, err := s.machineAlerts(ctx, now)
 	if err != nil {
@@ -317,33 +322,53 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// addServing adds to serving the machines with a runner able to serve one of
+// repos by where GitHub has it registered: a repo runner of it, or an org
+// runner whose group is verified to allow it.
+func addServing(serving map[string]bool, machines []routeMachine, repos []string) {
+	for _, m := range machines {
+		for _, r := range m.runners {
+			serving[m.row.ID] = serving[m.row.ID] || slices.ContainsFunc(repos, func(repo string) bool {
+				able, _ := routing.Access(r.scope, r.repos, repo)
+				return able
+			})
+		}
+	}
+}
+
 // machineOr404 loads one machine with its counts, or writes a 404.
 func (s *Server) machineOr404(w http.ResponseWriter, r *http.Request) (api.Machine, bool) {
+	m, _, ok := s.machineAndFleet(w, r)
+	return m, ok
+}
+
+// machineAndFleet is machineOr404 with the fleet its picture was read from.
+func (s *Server) machineAndFleet(w http.ResponseWriter, r *http.Request) (api.Machine, []routeMachine, bool) {
 	ctx, now := r.Context(), s.Now()
 	row, err := s.Store.GetMachine(ctx, r.PathValue("id"))
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
-		return api.Machine{}, false
+		return api.Machine{}, nil, false
 	}
 	if err != nil {
 		s.internalError(w, r, err)
-		return api.Machine{}, false
+		return api.Machine{}, nil, false
 	}
 	counts, err := s.Store.RunnerCountsByMachine(ctx)
 	if err != nil {
 		s.internalError(w, r, err)
-		return api.Machine{}, false
+		return api.Machine{}, nil, false
 	}
 	m, err := s.buildMachine(ctx, row, counts[row.ID], now)
 	if err != nil {
 		s.internalError(w, r, err)
-		return api.Machine{}, false
+		return api.Machine{}, nil, false
 	}
 	step(ctx, "machine")
 	consent, err := s.consentData(ctx)
 	if err != nil {
 		s.internalError(w, r, err)
-		return api.Machine{}, false
+		return api.Machine{}, nil, false
 	}
 	step(ctx, "consent")
 	// The same suggestion as the Overview and Machines (fleet-wide: no
@@ -351,11 +376,11 @@ func (s *Server) machineOr404(w http.ResponseWriter, r *http.Request) (api.Machi
 	wait, err := s.waitingPicture(ctx, now)
 	if err != nil {
 		s.internalError(w, r, err)
-		return api.Machine{}, false
+		return api.Machine{}, nil, false
 	}
 	step(ctx, "waiting")
 	m.RunnerOrders = consent.of(row, wait)
-	return m, true
+	return m, wait.machines, true
 }
 
 // handleMachineDetail: GET /api/ui/machines/{id}?window= (default 24h).
@@ -367,7 +392,7 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 	ctx, done := s.withSteps(r.Context(), "machine "+win)
 	defer done()
 	r = r.WithContext(ctx)
-	m, ok := s.machineOr404(w, r)
+	m, fleet, ok := s.machineAndFleet(w, r)
 	if !ok {
 		return
 	}
@@ -384,6 +409,7 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	describeRunners(runners, m.ID, fleet)
 	step(ctx, "machine_runners")
 	recent, stats, err := s.machineJobHistory(ctx, m.ID, from, now)
 	if err != nil {

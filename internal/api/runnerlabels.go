@@ -23,4 +23,7 @@ type RunnerLabelCounts struct {
 	Busy     int `json:"busy"`
 	Reserved int `json:"reserved"`
 	Unknown  int `json:"unknown,omitempty"`
+	// LabelsUnknown: runners the other filters select whose labels are not
+	// known and don't all prove to match. Not in Total: they might match.
+	LabelsUnknown int `json:"labels_unknown,omitempty"`
 }

@@ -534,9 +534,11 @@ func (s *Store) JobSampleMachines(ctx context.Context, from, to time.Time) ([]st
 	return out, rows.Err()
 }
 
-// MachinesServing is the project filter's "serves a repo" (SPEC §7.1): the
-// machines with a runner registered to one of repos (its scope, or GitHub's
-// runner list for the repo), or that ran a job of one since from: by when it
+// MachinesServing is the stored evidence for the project filter's "serves a
+// repo" (SPEC §7.1): the machines with a runner in GitHub's runner list for
+// one of repos, or that ran a job of one since from. A runner's reported
+// scope alone is not here: where it is registered is the caller's to say
+// (internal/server's registeredRunners). A job counts by when it
 // ran (completed, else started, else created), so a job created before from
 // that ran after it counts. An older job counts only while it is really
 // running: in progress and confirmed by GitHub, the same rule as the
@@ -558,7 +560,7 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 		args = append(args, strings.ToLower(repo))
 	}
 	args = windowsEvidenceArgs(s.now(), args...)
-	for range 3 {
+	for range 2 {
 		for _, r := range repos {
 			args = append(args, strings.ToLower(r))
 		}
@@ -579,7 +581,6 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 	scope := `SELECT repo,id FROM gh_runners WHERE repo IN ` + in
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(scope)+`
 	SELECT machine_id FROM resolved
-	UNION SELECT machine_id FROM runners WHERE LOWER(scope) IN `+in+`
 	UNION SELECT r.machine_id FROM runners r JOIN gh_runners g ON g.id=r.github_runner_id
 	  AND (LOWER(r.scope)=g.repo OR LOWER(r.scope)=substr(g.repo,1,instr(g.repo,'/')-1))
 	  AND (r.name='' OR g.name='' OR LOWER(g.name)=LOWER(r.name)) WHERE LOWER(g.repo) IN `+in+`

@@ -127,6 +127,21 @@ func TestWaitingConsent(t *testing.T) {
 	}
 }
 
+// A release runner that matches stops suggestions; one that only might for its
+// unknown labels does not: nothing says it is these jobs' runner.
+func TestWaitingConsentReservedPossible(t *testing.T) {
+	checked := false
+	role := func(string, string) (string, error) { checked = true; return "stop", nil } // reached: not stopped before
+	for unknown, want := range []bool{false, true} {
+		checked = false
+		ag := api.WaitingGroup{Repo: "acme/web", Labels: []string{"macos", "size-m"}, Cause: api.WaitingNoMatch, Ask: &api.WaitingAsk{OS: "macOS", Labels: []string{"size-m"}},
+			ReservedPossible: []api.WaitingReserved{{MachineID: "m_1", Runners: 1, LabelsUnknown: unknown, Labels: []string{"acme-release"}}}}
+		if err := consentFor(&ag, nil, nil, nil, role, nil); err != nil || checked != want {
+			t.Errorf("labels unknown %d: considered %v, want %v (%v)", unknown, checked, want, err)
+		}
+	}
+}
+
 func TestWaitingLegacyRoleHasNoSuggestion(t *testing.T) {
 	f := newWaitingFixture(t)
 	e := f.e

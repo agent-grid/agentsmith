@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,6 +135,10 @@ func TestOrgRunnerUnverifiedAccessStaysPossible(t *testing.T) {
 				want := orgMayIdle
 				if busy {
 					want = orgMayBusy
+				}
+				switch name { // nothing gives its labels, either
+				case "no discovery", "no member with its name", "two members with its name":
+					want = strings.Replace(want, "org_only", "runner_labels_unknown", 1)
 				}
 				if got := f.orgAnswers(t); got != want {
 					t.Errorf("busy %v:\n got %s\nwant %s", busy, got, want)

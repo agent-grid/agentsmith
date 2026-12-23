@@ -266,7 +266,7 @@ func (s *Server) eligibility(ctx context.Context, repo string) ([]provMachine, e
 	if err != nil {
 		return nil, err
 	}
-	runners, err := s.Store.AllRunners(ctx)
+	runners, err := s.registeredRows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -420,7 +420,7 @@ func (s *Server) handleRepoRunners(w http.ResponseWriter, r *http.Request) {
 // list for it (a GitHub runner with the name of a snapshot runner is that
 // runner).
 func (s *Server) repoRunners(ctx context.Context, repo string, machineNames map[string]string) ([]api.RepoRunner, error) {
-	snap, err := s.Store.AllRunners(ctx)
+	snap, err := s.registeredRows(ctx)
 	if err != nil {
 		return nil, err
 	}

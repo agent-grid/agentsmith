@@ -60,7 +60,7 @@ func (s *Server) overviewRunnerScope(ctx context.Context, now time.Time, repos [
 		}
 	}
 	info.Scoped = true
-	scope.runners, _ = runnersInScope(fleet, repos, f.labels, f.groups, inventory)
+	scope.runners, _, _ = runnersInScope(fleet, repos, f.labels, f.groups, inventory)
 	for _, r := range scope.runners {
 		scope.machines[r.MachineID]++
 	}

@@ -146,7 +146,7 @@ func (s *Server) repoPools(ctx context.Context, repo string) ([]api.RunnerPool, 
 	for _, m := range machines {
 		host[m.ID] = m.Host
 	}
-	runners, err := s.Store.AllRunners(ctx)
+	runners, err := s.registeredRows(ctx)
 	if err != nil {
 		return nil, err
 	}

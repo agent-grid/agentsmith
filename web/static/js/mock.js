@@ -1210,14 +1210,16 @@ function runnerLabels(q, mode, waiting = false) {
     const detail = waiting ? waitingMachineDetail(m.id, now) : machineDetail(m.id, new URLSearchParams(), mode);
     const counts = empty();
     for (const r of detail.runner_list || []) {
-      const known = (r.github_labels || r.labels || []).map(label => label.toLowerCase());
+      const known = (r.github_labels || r.labels || r.proven_labels || []).map(label => label.toLowerCase());
       for (const label of known) options.add(label);
-      if ((!selected.length && !groupKeys.size) || !selected.every(label => known.includes(label))) continue;
-      const scope = r.scope?.toLowerCase();
+      const fit = selected.every(label => known.includes(label));
+      if ((!selected.length && !groupKeys.size) || (!fit && !r.labels_unknown)) continue;
+      const scope = (r.github_scope || r.scope)?.toLowerCase();
       if (groupKeys.size) {
         if (!groups.some(g => groupKeys.has(`${g.owner}:${g.id}`) && g.owner === scope
           && g.members.includes(r.github_runner_id) && (!only || g.repos.some(repo => only.has(repo))))) continue;
-      } else if (only && !only.has(scope)) continue;
+      } else if (only && !only.has(scope) && !groups.some(g => g.owner === scope && g.members.includes(r.github_runner_id) && g.repos.some(repo => only.has(repo)))) continue;
+      if (!fit) { counts.labels_unknown = (counts.labels_unknown || 0) + 1; continue; }
       counts.total++;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
@@ -1225,9 +1227,9 @@ function runnerLabels(q, mode, waiting = false) {
         if (known.some(label => /(?:^|[-_.:/])releases?(?:$|[-_.:/])/.test(label))) counts.reserved++;
       }
     }
-    if (!counts.total) continue;
+    if (!counts.total && !counts.labels_unknown) continue;
     by_machine[m.id] = counts;
-    for (const k of Object.keys(matching)) matching[k] += counts[k];
+    for (const k of Object.keys(counts)) matching[k] = (matching[k] || 0) + counts[k];
   }
   const group_options = groups.map(({ owner, id, name }) => ({ key: `${owner}:${id}`, owner, id, name }));
   return { options: [...options].sort(), matching, by_machine, group_options, groups_status: 'available' };

@@ -144,20 +144,24 @@ type Capability struct {
 	MoreLabels int      `json:"more_labels,omitempty"` // labels left out of Labels
 	Runners    int      `json:"runners"`
 	Busy       int      `json:"busy"`
-	// Possible org runners match, group access not verified; PossibleBusy of
-	// them are busy.
-	Possible     int    `json:"possible,omitempty"`
-	PossibleBusy int    `json:"possible_busy,omitempty"`
-	Waiting      int    `json:"waiting"`
-	OldestWaitS  *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
+	// Possible runners only might: org runners that match, group access not
+	// verified, and PossibleLabelsUnknown whose labels are not known.
+	// PossibleBusy of them are busy.
+	Possible              int    `json:"possible,omitempty"`
+	PossibleBusy          int    `json:"possible_busy,omitempty"`
+	PossibleLabelsUnknown int    `json:"possible_labels_unknown,omitempty"`
+	Waiting               int    `json:"waiting"`
+	OldestWaitS           *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
 	// WaitingRunners of Runners serve a repo whose jobs wait;
-	// WaitingPossible org runners might (WaitingPossibleBusy of them busy);
+	// WaitingPossible might (WaitingPossibleBusy of them busy,
+	// WaitingLabelsUnknown for their unknown labels);
 	// WaitingUnmatched waiting jobs have none of Runners.
-	WaitingRunners      int `json:"waiting_runners"`
-	WaitingPossible     int `json:"waiting_possible,omitempty"`
-	WaitingPossibleBusy int `json:"waiting_possible_busy,omitempty"`
-	WaitingUnmatched    int `json:"waiting_unmatched,omitempty"`
-	IdleCanTake         int `json:"idle_can_take"`
+	WaitingRunners       int `json:"waiting_runners"`
+	WaitingPossible      int `json:"waiting_possible,omitempty"`
+	WaitingPossibleBusy  int `json:"waiting_possible_busy,omitempty"`
+	WaitingUnmatched     int `json:"waiting_unmatched,omitempty"`
+	WaitingLabelsUnknown int `json:"waiting_labels_unknown,omitempty"`
+	IdleCanTake          int `json:"idle_can_take"`
 }
 
 // QueueDay is one UTC day of fleet_summary's queue_trend.
@@ -195,30 +199,33 @@ const (
 // idle runners do not take them (SPEC.md §7 "Waiting jobs"). Reasons are
 // counts; repo and label names sit only in the groups' own fields.
 type Waiting struct {
-	Jobs                 int            `json:"jobs"`
-	IdleRunners          int            `json:"idle_runners"`
-	IdleCanTake          int            `json:"idle_can_take"`
-	IdlePossible         int            `json:"idle_possible"`
-	IdleCantTake         int            `json:"idle_cant_take"`
-	IdleCantTakeReserved int            `json:"idle_cant_take_reserved"`
-	IdleCantTakeLabels   int            `json:"idle_cant_take_labels"`
-	IdleCantTakeScope    int            `json:"idle_cant_take_scope"`
-	Groups               []WaitingGroup `json:"groups"`
-	Truncated            bool           `json:"truncated,omitempty"`
+	Jobs                      int             `json:"jobs"`
+	IdleRunners               int             `json:"idle_runners"`
+	IdleCanTake               int             `json:"idle_can_take"`
+	IdlePossible              int             `json:"idle_possible"`
+	IdlePossibleLabelsUnknown int             `json:"idle_possible_labels_unknown,omitempty"`
+	LabelsUnknown             []LabelsUnknown `json:"labels_unknown,omitempty"`
+	IdleCantTake              int             `json:"idle_cant_take"`
+	IdleCantTakeReserved      int             `json:"idle_cant_take_reserved"`
+	IdleCantTakeLabels        int             `json:"idle_cant_take_labels"`
+	IdleCantTakeScope         int             `json:"idle_cant_take_scope"`
+	Groups                    []WaitingGroup  `json:"groups"`
+	Truncated                 bool            `json:"truncated,omitempty"`
 }
 
 // WaitingGroup is the waiting jobs of one repo and label set.
 type WaitingGroup struct {
-	Repo         string   `json:"repo"`
-	Labels       []string `json:"labels"`
-	MoreLabels   int      `json:"more_labels,omitempty"` // labels left out of Labels
-	Jobs         int      `json:"jobs"`
-	OldestWaitS  int64    `json:"oldest_wait_s"`
-	Hosted       bool     `json:"hosted"`
-	Eligible     int      `json:"eligible"`
-	EligibleBusy int      `json:"eligible_busy"`
-	Possible     int      `json:"possible"`
-	PossibleBusy int      `json:"possible_busy"`
+	Repo                  string   `json:"repo"`
+	Labels                []string `json:"labels"`
+	MoreLabels            int      `json:"more_labels,omitempty"` // labels left out of Labels
+	Jobs                  int      `json:"jobs"`
+	OldestWaitS           int64    `json:"oldest_wait_s"`
+	Hosted                bool     `json:"hosted"`
+	Eligible              int      `json:"eligible"`
+	EligibleBusy          int      `json:"eligible_busy"`
+	Possible              int      `json:"possible"`
+	PossibleBusy          int      `json:"possible_busy"`
+	PossibleLabelsUnknown int      `json:"possible_labels_unknown,omitempty"`
 }
 
 // RunnerTally is a machine's runners.
@@ -303,14 +310,18 @@ type SeriesPt struct {
 // RunnerView is one runner on a machine. Its root path never appears: only
 // root_hash.
 type RunnerView struct {
-	Name         string   `json:"name,omitempty"`
-	RootHash     string   `json:"root_hash"`
-	Managed      bool     `json:"managed"`
-	Listener     bool     `json:"listener"`
-	Busy         bool     `json:"busy"`
-	Failing      bool     `json:"failing,omitempty"`
-	Labels       []string `json:"labels,omitempty"`
-	GitHubStatus string   `json:"github_status,omitempty"`
+	Name          string   `json:"name,omitempty"`
+	RootHash      string   `json:"root_hash"`
+	Managed       bool     `json:"managed"`
+	Listener      bool     `json:"listener"`
+	Busy          bool     `json:"busy"`
+	Failing       bool     `json:"failing,omitempty"`
+	Labels        []string `json:"labels,omitempty"`
+	GitHubStatus  string   `json:"github_status,omitempty"`
+	Scope         string   `json:"scope,omitempty"`
+	GitHubScope   string   `json:"github_scope,omitempty"`
+	LabelsUnknown string   `json:"labels_unknown,omitempty"`
+	ProvenLabels  []string `json:"proven_labels,omitempty"`
 }
 
 // JobRow is one job, compact.
@@ -433,23 +444,26 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"repos":           Arr(Untrusted(""), "The project filter applied."),
 	"fleet_wide":      Arr(Str(""), "Fields the filter doesn't narrow."),
 	"waiting": Obj(map[string]Schema{
-		"jobs":                    Int("Confirmed jobs no runner has started."),
-		"idle_runners":            Int("Online runners with no job."),
-		"idle_can_take":           Int("Idle runners that can take a waiting job: labels match, and registered to its repo or an org runner whose runner group is verified to allow it."),
-		"idle_possible":           Int("Other idle org runners that match: group access not verified, never counted as free."),
-		"idle_cant_take":          Int("Idle runners that match no waiting self-hosted job that names labels: reserved + labels + scope. Says nothing about waiting jobs without labels."),
-		"idle_cant_take_reserved": Int("Of those: a reserved label."),
-		"idle_cant_take_labels":   Int("Of those: in scope for the job's repo or org, labels missing."),
-		"idle_cant_take_scope":    Int("Of those: registered to another repo or org."),
+		"jobs":                         Int("Confirmed jobs no runner has started."),
+		"idle_runners":                 Int("Online runners with no job."),
+		"idle_can_take":                Int("Idle runners that can take a waiting job: labels match, and registered to its repo or an org runner whose runner group is verified to allow it."),
+		"idle_possible":                Int("Other idle runners that only might, never counted as free: org runners that match, group access not verified, and runners whose labels are not known."),
+		"idle_possible_labels_unknown": Int("Of idle_possible, those whose labels are not known. Absent when 0."),
+		"labels_unknown":               labelsUnknownSchema,
+		"idle_cant_take":               Int("Idle runners that match no waiting self-hosted job that names labels: reserved + labels + scope. Says nothing about waiting jobs without labels."),
+		"idle_cant_take_reserved":      Int("Of those: a reserved label."),
+		"idle_cant_take_labels":        Int("Of those: in scope for the job's repo or org, labels missing."),
+		"idle_cant_take_scope":         Int("Of those: registered to another repo or org."),
 		"groups": Arr(Obj(map[string]Schema{
 			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels requested by the waiting jobs, at most 8."),
 			"more_labels": Int("Labels left out of labels (and N more)."),
 			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited."),
-			"hosted":        Bool("GitHub-hosted labels: no fleet runner takes it."),
-			"eligible":      Int("Online runners that can take it: registered to the repo, or org runners whose runner group is verified to allow it."),
-			"eligible_busy": Int("Of those, busy."),
-			"possible":      Int("Other matching org runners: group access not verified, possibly eligible."),
-			"possible_busy": Int("Of possible, busy; the rest are idle."),
+			"hosted":                  Bool("GitHub-hosted labels: no fleet runner takes it."),
+			"eligible":                Int("Online runners that can take it: registered to the repo, or org runners whose runner group is verified to allow it."),
+			"eligible_busy":           Int("Of those, busy."),
+			"possible":                Int("Other runners that only might: org runners that match, group access not verified, and runners whose labels are not known."),
+			"possible_labels_unknown": Int("Of possible, those whose labels are not known. Absent when 0."),
+			"possible_busy":           Int("Of possible, busy; the rest are idle."),
 		}, "repo", "labels", "jobs", "oldest_wait_s", "hosted", "eligible", "eligible_busy", "possible", "possible_busy"), "By repo and label set, oldest first."),
 		"truncated": Bool("Groups or labels left out: more than 20 groups, a group over 8 labels, or groups dropped to fit the 64 KiB result. The counts above always cover every waiting job."),
 	}, "jobs", "idle_runners", "idle_can_take", "idle_possible", "idle_cant_take", "idle_cant_take_reserved", "idle_cant_take_labels", "idle_cant_take_scope", "groups"),
@@ -463,19 +477,21 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"partial": Bool("The day is cut by the window's start, or is today."),
 	}, "day", "jobs_started", "n"), "Daily queue time, oldest first; for windows of 14d and more."),
 	"capability": Arr(Obj(map[string]Schema{
-		"labels":                Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
-		"more_labels":           Int("Labels left out of labels (and N more)."),
-		"runners":               Int("Online runners that can take it: every label, and registered to a repo that asks for it or an org runner whose runner group is verified to allow such a repo."),
-		"busy":                  Int("Of those, busy."),
-		"possible":              Int("Other matching org runners: group access not verified, not in runners. Absent when 0."),
-		"possible_busy":         Int("Of possible, busy; the rest are idle. Absent when 0."),
-		"waiting":               Int("Jobs waiting now that ask for it."),
-		"oldest_wait_s":         Int("How long the oldest of them has waited; absent when none waits."),
-		"waiting_runners":       Int("Of runners, those that serve a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
-		"waiting_possible":      Int("Matching org runners that might take a waiting job: group access to its repo not verified. One verified for another repo that asks is in runners too. Absent when 0."),
-		"waiting_possible_busy": Int("Of waiting_possible, busy; the rest are idle. Absent when 0."),
-		"waiting_unmatched":     Int("Waiting jobs whose repo has none of runners; an org runner might still take them (waiting_possible). Absent when 0."),
-		"idle_can_take":         Int("Of waiting_runners, the idle ones. Above 0 with a long wait is the problem case."),
+		"labels":                  Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
+		"more_labels":             Int("Labels left out of labels (and N more)."),
+		"runners":                 Int("Online runners that can take it: every label, and registered to a repo that asks for it or an org runner whose runner group is verified to allow such a repo."),
+		"busy":                    Int("Of those, busy."),
+		"possible":                Int("Other runners that only might, not in runners: org runners that match, group access not verified, and runners whose labels are not known. Absent when 0."),
+		"possible_labels_unknown": Int("Of possible, those whose labels are not known. Absent when 0."),
+		"possible_busy":           Int("Of possible, busy; the rest are idle. Absent when 0."),
+		"waiting":                 Int("Jobs waiting now that ask for it."),
+		"oldest_wait_s":           Int("How long the oldest of them has waited; absent when none waits."),
+		"waiting_runners":         Int("Of runners, those that serve a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
+		"waiting_possible":        Int("Runners that might take a waiting job: org runners that match, group access to its repo not verified, and runners whose labels are not known. An org runner verified for another repo that asks is in runners too. Absent when 0."),
+		"waiting_labels_unknown":  Int("Of waiting_possible, those whose labels are not known. Absent when 0."),
+		"waiting_possible_busy":   Int("Of waiting_possible, busy; the rest are idle. Absent when 0."),
+		"waiting_unmatched":       Int("Waiting jobs whose repo has none of runners; another might still take them (waiting_possible). Absent when 0."),
+		"idle_can_take":           Int("Of waiting_runners, the idle ones. Above 0 with a long wait is the problem case."),
 	}, "labels", "runners", "busy", "waiting", "waiting_runners", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
 	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
 	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group; GitHub's job record does not say which): in no item, and whether a runner can take them is unknown. Absent when 0."),
@@ -540,7 +556,11 @@ var MachineDetailSchema = Obj(map[string]Schema{
 	}, "t", "cpu_pct"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
 	"runners": Arr(Obj(map[string]Schema{
 		"name": Untrusted(""), "root_hash": Str(""), "managed": Bool(""), "listener": Bool(""),
-		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), ""), "github_status": Str(""),
+		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), "From the agent and GitHub; not all of them when labels_unknown is set."), "github_status": Str(""),
+		"scope":          Untrusted("Where the agent says it is registered: owner/repo or an org."),
+		"github_scope":   Untrusted("The org GitHub has it registered to, set only when that is not scope: it is matched as an org runner."),
+		"labels_unknown": Enum(unknownReasonText+" Absent when they are known.", UnknownReasons...),
+		"proven_labels":  Arr(Untrusted(""), "With labels_unknown: labels of the jobs it ran in the last 30 days."),
 	}, "root_hash", "managed", "listener", "busy"), ""),
 	"recent_jobs":   Arr(JobRowSchema, "The machine's last 5 jobs."),
 	"runners_total": Int("Every runner on the machine; runners is one page of them."),
