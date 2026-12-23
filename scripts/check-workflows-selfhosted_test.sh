@@ -68,41 +68,25 @@ expect fail mixed-second-job 'jobs:
     runs-on: [self-hosted, agentsmith-ci]
   b:
     runs-on: ubuntu-latest'
-# The release exception matches exactly release.yml on ubuntu-latest.
-expect ok release-hosted 'jobs:
-  a:
-    runs-on: ubuntu-latest' release.yml
-expect ok release-hosted-case 'jobs:
-  a:
-    runs-on: Ubuntu-Latest' release.yml
-expect fail release-hosted-list 'jobs:
-  a:
-    runs-on: [ubuntu-latest]' release.yml
-expect fail release-hosted-other-image 'jobs:
-  a:
-    runs-on: ubuntu-24.04' release.yml
-expect fail release-hosted-macos 'jobs:
-  a:
-    runs-on: macos-latest' release.yml
+# No file may name a GitHub-hosted runner: not as a string, in a list, in
+# labels, or in a group's labels. pages.yml and release.yml used to be allowed.
+# Job names are the real ones, so only the runner can be what is refused.
+for target in pages.yml:build pages.yml:deploy release.yml:test release.yml:release \
+	ci.yml:policy ci.yml:race-server-first bench-self-hosted.yml:benchmark w.yml:a; do
+	file=${target%:*} job=${target#*:}
+	for os in ubuntu-latest Ubuntu-Latest ubuntu-24.04 ubuntu-24.04-arm windows-latest \
+		windows-2025 macos-latest macos-15 other-latest; do
+		for form in "$os" "[$os]" "{labels: $os}" "{labels: [$os]}" \
+			"{group: agentsmith-ci, labels: $os}" "{group: agentsmith-ci, labels: [$os]}" \
+			"{group: agentsmith-ci, labels: [agentsmith-light, $os]}"; do
+			expect fail "hosted-$file-$job-$form" "on: workflow_dispatch
+jobs: {$job: {runs-on: $form}}" "$file"
+		done
+	done
+done
 expect fail release-hosted-expression 'jobs:
   a:
     runs-on: ${{ inputs.os }}' release.yml
-# The Pages exception matches exactly pages.yml on ubuntu-latest.
-expect ok pages-hosted 'jobs:
-  build:
-    runs-on: ubuntu-latest
-  deploy:
-    runs-on: ubuntu-latest' pages.yml
-expect fail pages-hosted-list 'jobs:
-  a:
-    runs-on: [ubuntu-latest]' pages.yml
-expect fail pages-hosted-other-image 'jobs:
-  a:
-    runs-on: ubuntu-24.04' pages.yml
-expect fail pages-hosted-macos 'jobs:
-  a:
-    runs-on: macos-latest' pages.yml
-# The deploy job holds the Pages token: pages.yml may not use our persistent runners.
 expect fail pages-selfhosted 'jobs:
   deploy:
     runs-on: [self-hosted, agentsmith-ci]' pages.yml
@@ -239,15 +223,15 @@ expect fail general-missing-group 'jobs:
     runs-on: [agentsmith-linux, linux]' ci.yml
 
 # No job may name the group alone: every job with a runner group names a label.
-for job in race-server-first changes test policy build; do
+for job in race-server-first changes test policy ui build; do
 	expect fail "group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" ci.yml
 done
 expect fail group-only-benchmark "on: workflow_dispatch
 jobs: {benchmark: {runs-on: $any_selector}}" bench-self-hosted.yml
 
-# The fleet assigns agentsmith-light only to Linux. Only changes, policy and
-# test may select it, and extra labels, including macOS and POSIX, are rejected.
-for job in changes test policy; do
+# The fleet assigns agentsmith-light only to Linux. Only changes, policy,
+# test and ui may select it, and extra labels, including macOS and POSIX, are rejected.
+for job in changes test policy ui; do
 	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "reserved-$job" "jobs: {$job: {runs-on: $heavy_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
@@ -279,6 +263,32 @@ expect fail snapshot-extra-posix 'jobs:
 expect fail snapshot-macos 'jobs:
   race-server-rest:
     runs-on: {group: agentsmith-ci, labels: [agentsmith-linux, macOS]}' ci.yml
+
+# Pages builds and deploys on the light runner.
+for job in build deploy; do
+	expect ok "pages-$job" "jobs: {$job: {runs-on: $light_selector}}" pages.yml
+	expect fail "pages-heavy-$job" "jobs: {$job: {runs-on: $heavy_selector}}" pages.yml
+	expect fail "pages-group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" pages.yml
+	expect fail "pages-renamed-$job" "jobs: {$job: {runs-on: $light_selector}}" pages.yaml
+done
+expect fail pages-other-job "jobs: {test: {runs-on: $light_selector}}" pages.yml
+
+# agentsmith-release and release.yml go together: neither works without the other.
+release_selector='{group: agentsmith-ci, labels: [agentsmith-release]}'
+for job in test release; do
+	expect ok "release-$job" "jobs: {$job: {runs-on: $release_selector}}" release.yml
+	expect fail "release-light-$job" "jobs: {$job: {runs-on: $light_selector}}" release.yml
+	expect fail "release-heavy-$job" "jobs: {$job: {runs-on: $heavy_selector}}" release.yml
+	expect fail "release-group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" release.yml
+done
+expect fail release-two-labels 'jobs: {release: {runs-on: {group: agentsmith-ci, labels: [agentsmith-release, agentsmith-linux]}}}' release.yml
+expect fail release-wrong-group 'jobs: {release: {runs-on: {group: another-group, labels: [agentsmith-release]}}}' release.yml
+expect fail release-one-bad-job "jobs: {test: {runs-on: $light_selector}, release: {runs-on: $release_selector}}" release.yml
+for target in ci.yml:policy ci.yml:race-server-first pages.yml:deploy bench-self-hosted.yml:benchmark \
+	release.yaml:release Release.yml:release w.yml:release; do
+	expect fail "release-label-in-$target" "on: workflow_dispatch
+jobs: {${target#*:}: {runs-on: $release_selector}}" "${target%:*}"
+done
 
 # The ordinary jobs cannot fall back to the shared or legacy pools.
 for job in race-server-first race-server-rest race-server-third changes test policy; do

@@ -614,6 +614,18 @@ type OpenTotals struct {
 	Unconfirmed       int `json:"unconfirmed"` // open rows in none of the others (SPEC.md §3.1)
 	// ProbablyFinished counts the open jobs with Job.ProbablyFinishedAt.
 	ProbablyFinished int `json:"probably_finished"`
+	// Of Waiting and Running, the jobs a sync before the last one read.
+	WaitingEarlierRead *EarlierRead `json:"waiting_earlier_read,omitempty"`
+	RunningEarlierRead *EarlierRead `json:"running_earlier_read,omitempty"`
+}
+
+// EarlierRead says how many jobs of a count were last read by a sync before
+// the last one (SPEC.md §3.1 "Unconfirmed jobs"): open runs are re-read in
+// turns, and these wait for theirs. They are in the count. Absent with none,
+// and while the sync is not current (GitHubStatus.stale).
+type EarlierRead struct {
+	Jobs   int       `json:"jobs"`
+	ReadAt time.Time `json:"read_at"` // the oldest of those reads
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -1088,8 +1100,10 @@ type ProviderUsage struct {
 	RunnersMore int      `json:"runners_more,omitempty"`
 }
 
-// JobSummary's queue numbers are over the jobs with a queue time and its
-// duration numbers over the jobs with a duration. Each group of numbers
+// JobSummary's queue numbers are over the waits that ended in the window
+// (store.Waits, SPEC.md §6 "Which waits count"): not a part of Count, which is
+// the fleet jobs created in it. Its duration numbers are over the jobs of
+// Count with a duration. Each group of numbers
 // is null together when no job has one, never 0. P5 and P10 are the best
 // cases (5% and 10% of the jobs were at or below them), P95 and P99 the
 // worst; with a single job every percentile is that job's value.
@@ -1114,8 +1128,8 @@ type JobSummary struct {
 	// CancelledWaiting counts the jobs among the queue times that were
 	// cancelled before a runner took them. They are not in Count or Minutes.
 	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
-	// QueueJobs is how many jobs have a queue time: the set behind every
-	// queue number here. QueueOver5m of them waited over 5 minutes, and
+	// QueueJobs is how many waits there are: the set behind every queue
+	// number here. Jobs still waiting are not in it: Overview.Live.Waiting. QueueOver5m of them waited over 5 minutes, and
 	// QueueOver5mPct is their share; null when QueueJobs is 0.
 	QueueJobs      int      `json:"queue_jobs"`
 	QueueOver5m    int      `json:"queue_over_5m"`
@@ -1129,10 +1143,8 @@ type JobSummary struct {
 // runner sample in the bucket (none added yet, all offline, drained or with
 // unknown counts); 0 means sampled and nothing busy or online. Unknown is
 // null, never 0.
-// QueueDay is one UTC day of Overview.queue_trend. Both counts are fleet
-// jobs. N, P50S, P95S and P99S: the queue time of the fleet jobs created
-// that day that have started or were cancelled before a runner took them (the
-// population of the Overview's queue tile);
+// QueueDay is one UTC day of Overview.queue_trend. N, P50S, P95S and P99S:
+// the waits that ended that day (the Overview queue tile's set);
 // the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
 // fleet jobs that started that day, whenever created. Partial: the day is
 // cut by the window's start or is today.
@@ -1171,11 +1183,14 @@ type GitHubStatus struct {
 	Configured    bool       `json:"configured"`
 	WatchedRepos  int        `json:"watched_repos"`
 	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
-	NextRetryAt   *time.Time `json:"next_retry_at,omitempty"`
-	LastError     string     `json:"last_error,omitempty"`
-	RateRemaining *int       `json:"rate_remaining,omitempty"`
-	Source        string     `json:"source,omitempty"`     // app_token | app | poll_token: the credential in use
-	Connection    string     `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
+	// RecentSyncs is when the last successful syncs started, newest first
+	// (LastSuccessAt), at most three: store.ConfirmedFrom counts them.
+	RecentSyncs   []time.Time `json:"recent_syncs,omitempty"`
+	NextRetryAt   *time.Time  `json:"next_retry_at,omitempty"`
+	LastError     string      `json:"last_error,omitempty"`
+	RateRemaining *int        `json:"rate_remaining,omitempty"`
+	Source        string      `json:"source,omitempty"`     // app_token | app | poll_token: the credential in use
+	Connection    string      `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
 	// ConfirmPending: see GitHubConnection.ConfirmPending (Overview only).
 	ConfirmPending bool `json:"confirm_pending,omitempty"`
 	// PauseReason says why polling is paused until NextRetryAt (SPEC.md
@@ -1556,13 +1571,14 @@ type Job struct {
 	Labels      []string   `json:"labels,omitempty"`
 	HTMLURL     string     `json:"html_url,omitempty"`
 	// Unconfirmed marks an open job (not completed) whose state GitHub has
-	// not confirmed since the last successful sync, or while GitHub is not
-	// syncing: it may have finished (SPEC.md §3.1 "Unconfirmed jobs").
+	// not confirmed within the last three syncs (store.ConfirmedFrom), or
+	// while GitHub is not syncing: it may have finished (SPEC.md §3.1
+	// "Unconfirmed jobs").
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
-	// LastKnown marks an unconfirmed job that was open at the last
-	// successful sync while no sync is current (GitHubStatus.stale): it
+	// LastKnown marks an unconfirmed job that counted as open at the last
+	// successful sync, while no sync is current (GitHubStatus.stale): it
 	// counts in the outdated numbers, which are said with their time.
 	LastKnown bool `json:"last_known,omitempty"`
 	// ProbablyFinishedAt is when the job's runner went idle after the job
@@ -1862,7 +1878,7 @@ type CapacityPool struct {
 
 type LabelQueue struct {
 	Labels    []string `json:"labels"`
-	Jobs      int      `json:"jobs"` // with a queue time: started, or cancelled before a runner took them
+	Jobs      int      `json:"jobs"` // waits that ended in the window, on the operator's own runners
 	QueueP50S *float64 `json:"queue_p50_s"`
 	QueueP95S *float64 `json:"queue_p95_s"`
 }

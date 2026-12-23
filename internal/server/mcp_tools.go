@@ -28,7 +28,7 @@ const (
 )
 
 func (s *Server) mcpTools() []mcp.Tool {
-	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool(), s.mcpBurstTool())...)
 	tools = append(tools, s.mcpDrainTools()...)
 	tools = append(tools, s.mcpJoinTools()...)
 	for i := range tools {
@@ -242,11 +242,20 @@ func mcpCounts(c api.Counts) mcp.Counts {
 
 // mcpLive is fleet_summary.live.
 func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
-	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished}
+	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished,
+		WaitingEarlierRead: mcpEarlierRead(l.WaitingEarlierRead), RunningEarlierRead: mcpEarlierRead(l.RunningEarlierRead)}
 	if l.OldestCreatedAt != nil {
 		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
 	}
 	return out
+}
+
+// mcpEarlierRead is nil for none.
+func mcpEarlierRead(e *api.EarlierRead) *mcp.EarlierRead {
+	if e == nil {
+		return nil
+	}
+	return &mcp.EarlierRead{Jobs: e.Jobs, ReadAt: mcp.Time(e.ReadAt)}
 }
 
 // mcpWaiting is fleet_summary.waiting: counts, and names only in the groups'
@@ -291,7 +300,8 @@ func mcpBurst(b *api.BurstState, at time.Time) *mcp.Burst {
 	}
 	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
 		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered,
-		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay, ExistingNoAgent: b.ExistingNoAgent, NoAgentRead: mcpNoAgent(b.NoAgentRead)}
+		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay, EarlierRead: mcpEarlierRead(b.EarlierRead),
+		ExistingNoAgent: b.ExistingNoAgent, NoAgentRead: mcpNoAgent(b.NoAgentRead)}
 	for _, g := range b.Groups {
 		if len(out.Groups) == mcp.MaxWaitingGroups {
 			out.MoreGroups = len(b.Groups) - len(out.Groups)

@@ -58,7 +58,7 @@ func (s *Server) mcpAttentionTool() mcp.Tool {
 	return mcp.Tool{
 		Access: mcp.ReadTool,
 		Name:   "what_needs_attention", Title: "What needs attention", Heavy: true,
-		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, and observed Windows runners that are exposed or couldn't be checked. " +
+		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, observed Windows runners that are exposed or couldn't be checked, and on-demand VMs that are paused, can't be deleted, don't start or whose state can't be read. " +
 			"Each item has a stable id, a severity, the subject, the numbers and the next tool to call. Poll at most once a minute; ok is true when the list is empty.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
@@ -217,6 +217,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if err != nil {
 		return out, err
 	}
+	burstSaid := false // github_sync_stale says that no on-demand VM starts
 	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
@@ -259,6 +260,13 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			if note := slowedNote(status); note != "" {
 				summary += " " + note
 			}
+			if settings.Burst.Mode == api.BurstOn && !s.Cfg.Demo && !s.Cfg.Dev {
+				known, err := s.burstQueueKnown(ctx)
+				s.logBurst(ctx, "attention", err)
+				if burstSaid = !known && err == nil; burstSaid {
+					summary += " No on-demand VM starts meanwhile."
+				}
+			}
 			add(mcp.AttentionItem{ID: mcp.KindGitHubSyncStale, Kind: mcp.KindGitHubSyncStale, Severity: mcp.SeverityWarning,
 				Since: mcp.TimePtr(status.LastSuccessAt), Summary: summary, Evidence: ev,
 				Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}})
@@ -276,6 +284,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			add(mcpTokenSource(src, now))
 		}
 	}
+
+	s.attentionBurst(ctx, settings, now, burstSaid, fresh, add)
 
 	// repo_exposed (SPEC.md §3.5): critical when public or fork-PR, a
 	// warning when unknown. Nothing is stopped automatically.
@@ -377,8 +387,8 @@ func compareSince(a, b *mcp.Time) int {
 	return time.Time(*a).Compare(time.Time(*b))
 }
 
-// attentionQueue adds queue_rising: the last hour's queue p95 on self-hosted
-// runners (the fleet's, or by label) above both 120 s and twice the 24 h before it (at least 10 jobs),
+// attentionQueue adds queue_rising: the queue p95 of the waits that ended in the
+// last hour (Store.Waits) above both 120 s and twice the 24 h before it (at least 10 jobs),
 // and one critical item per repo and label set with a job waiting more than
 // 10 minutes: now, or, while GitHub sync is stale, among the jobs last known
 // to wait, which the item says with their time.
@@ -387,21 +397,16 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	if err != nil {
 		return err
 	}
+	ended, err := s.Store.Waits(ctx, records, now.Add(-25*time.Hour), now, store.JobQuery{})
+	if err != nil {
+		return err
+	}
 	var last, base []float64
-	for _, r := range records {
-		// The wait ended when a runner took the job, or when it was
-		// cancelled without one.
-		ended := r.StartedAt
-		if r.NeverStarted() {
-			ended = r.CompletedAt
-		}
-		if r.QueueS == nil || ended == nil || (!r.FleetWait() && !selfHosted(r.Labels)) {
-			continue
-		}
-		if ended.After(now.Add(-time.Hour)) {
-			last = append(last, *r.QueueS)
-		} else if ended.After(now.Add(-25 * time.Hour)) {
-			base = append(base, *r.QueueS)
+	for _, w := range ended {
+		if w.Ended.After(now.Add(-time.Hour)) {
+			last = append(last, w.Seconds)
+		} else {
+			base = append(base, w.Seconds)
 		}
 	}
 	if len(last) >= attnQueueMinJobs {
@@ -489,10 +494,6 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 			Next:     mcp.Next{Tool: "list_jobs", Args: map[string]string{"repo": w.repo, "status": "queued"}}})
 	}
 	return nil
-}
-
-func selfHosted(labels []string) bool {
-	return slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, attnSelfHostedLabel) })
 }
 
 // shortHash is a stable 12-hex id part for a subject made of outside text,

@@ -382,8 +382,8 @@ func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	if _, err := s.GetState(ctx, "github_status", &status); err != nil {
 		return status, err
 	}
-	interval := 60
-	if _, err := s.GetSetting(ctx, SettingPollIntervalS, &interval); err != nil {
+	interval, err := s.pollInterval(ctx)
+	if err != nil {
 		return status, err
 	}
 	// Also for a time stored by a server that did not cap it, since stopped.
@@ -392,6 +392,13 @@ func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	// A credential removed since the last cycle is not in the status yet.
 	status.Stale = status.Stale || s.GitHubUsable != nil && !s.GitHubUsable(ctx)
 	return status, nil
+}
+
+// pollInterval is the poll interval in Settings, in seconds.
+func (s *Store) pollInterval(ctx context.Context) (int, error) {
+	interval := 60
+	_, err := s.GetSetting(ctx, SettingPollIntervalS, &interval)
+	return interval, err
 }
 
 // JobWatched compares GitHub's case-insensitive repository names.

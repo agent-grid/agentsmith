@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,8 +21,8 @@ const liveJobHorizon = time.Hour
 
 // openRunRefreshesPerRepo caps, per repository and cycle, the runs still
 // open locally that are re-read from GitHub by id because the recent-runs
-// listing does not cover them (SPEC.md §3.1). The rest wait their turn:
-// the starting point rotates each cycle.
+// listing does not cover them (SPEC.md §3.1). The rest wait their turn: each
+// cycle goes on where the last one stopped (openFrom).
 const openRunRefreshesPerRepo = 50
 
 // openRunBase is openRunRefreshesPerRepo for an hourly request cap: a re-read
@@ -246,6 +247,8 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}
 	if cycle.liveOK {
 		cycle.status.LastSuccessAt = &now
+		recent := append([]time.Time{now}, cycle.status.RecentSyncs...)
+		cycle.status.RecentSyncs = recent[:min(len(recent), store.ConfirmedSyncs)]
 	}
 	delay = pacedDelay(delay, cycle.requests, limit)
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
@@ -318,6 +321,7 @@ type repoCycle struct {
 	active, recent, old, retries  []runPollWork
 	refresh                       []runPollWork
 	open                          []github.Run // open runs the live listing missed
+	openAfter                     int64        // the last of them re-read (repoListingState.OpenAfter)
 	listed, missing               map[int64]bool
 	// listedOK: the live listing advanced this cycle, so the repository
 	// itself is readable and a 404 on one run means that run is gone.
@@ -336,6 +340,21 @@ var errRunNotFound = errors.New("not found or no access")
 type repoListingState struct {
 	Live, History  github.RunListing
 	HistoryStarted bool
+	// OpenAfter is the id of the open run re-read last outside the listing:
+	// the next cycle goes on after it.
+	OpenAfter int64 `json:",omitempty"`
+}
+
+// openFrom orders open runs, newest id first, to go on after the run with id
+// after and wrap around, so that each has its turn once in as many cycles as
+// it takes to read them all, also when runs come and go between them.
+func openFrom(open []github.Run, after int64) []github.Run {
+	slices.SortFunc(open, func(a, b github.Run) int { return cmp.Compare(b.ID, a.ID) })
+	i := slices.IndexFunc(open, func(r github.Run) bool { return r.ID < after })
+	if after == 0 || i < 0 {
+		return open
+	}
+	return slices.Concat(open[i:], open[:i])
 }
 
 func (p *pollCycle) run(names []string, backfillHours int) {
@@ -420,10 +439,7 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 				}
 			}
 		}
-		if len(open) > 0 {
-			start := p.server.jobs.cycles % len(open)
-			repo.open = append(open[start:], open[:start]...)
-		}
+		repo.open = openFrom(open, repo.openAfter)
 	}
 	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.active }, noLimit) ||
 		p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.recent }, noLimit) {
@@ -443,15 +459,24 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 	}
 	// Optional work from here on: a budget stop no longer undoes the sync.
 	// Open runs the live listing does not cover are re-read by id, up to
-	// openRunCap per repository, rotating so a backlog is worked through.
-	for _, repo := range repos {
-		for _, run := range repo.open[:min(len(repo.open), p.openRunCap)] {
+	// openRunCap per repository, in turns so a backlog is worked through.
+	queued := make([][]runPollWork, len(repos))
+	for i, repo := range repos {
+		repo.open = repo.open[:min(len(repo.open), p.openRunCap)]
+		for _, run := range repo.open {
 			if p.queueRun(repo, &repo.refresh, run, true) {
 				return
 			}
 		}
+		queued[i] = repo.refresh
 	}
-	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.refresh }, noLimit) {
+	stop := p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.refresh }, noLimit)
+	for i, repo := range repos {
+		if p.saveOpenAfter(repo, queued[i]) {
+			return
+		}
+	}
+	if stop {
 		return
 	}
 	if p.server.jobs.cycles%runnerListCycles == 1 && p.roomForLists() {
@@ -487,6 +512,28 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 	}
 }
 
+// saveOpenAfter stores where the next cycle's re-reads go on: after the last
+// open run this one read of queued, what it meant to read. A run whose read
+// was refused is still in repo.refresh (syncQueues), so it keeps its turn.
+func (p *pollCycle) saveOpenAfter(repo *repoCycle, queued []runPollWork) bool {
+	after := repo.openAfter
+	switch read := len(queued) - len(repo.refresh); {
+	case len(repo.open) > 0 && len(repo.refresh) == 0:
+		after = repo.open[len(repo.open)-1].ID // also past runs that wait for a retry
+	case read > 0:
+		after = queued[read-1].run.ID
+	}
+	if after == repo.openAfter {
+		return false
+	}
+	var state repoListingState
+	if _, err := p.server.Store.GetState(p.ctx, listingKey(repo.name), &state); err != nil {
+		return p.record(repo.name, "read listing progress", err)
+	}
+	state.OpenAfter = after
+	return p.record(repo.name, "save listing progress", p.server.Store.PutState(p.ctx, listingKey(repo.name), state))
+}
+
 // pausedSuffix ends githubPause.Error() for a pause until at.
 func pausedSuffix(at *time.Time) string {
 	if at == nil {
@@ -512,7 +559,7 @@ func (p *pollCycle) loadListings(repo *repoCycle, hours int) error {
 		state.History = github.NewRunListing(backfillFrom, historyEnd)
 		state.HistoryStarted = true
 	}
-	repo.live, repo.history = state.Live, state.History
+	repo.live, repo.history, repo.openAfter = state.Live, state.History, state.OpenAfter
 	return p.server.Store.PutState(p.ctx, listingKey(repo.name), state)
 }
 
@@ -650,11 +697,10 @@ func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]run
 				return false
 			}
 			more = true
-			work := (*pending)[0]
-			*pending = (*pending)[1:]
-			if p.syncRun(repo, work) {
-				return true
+			if p.syncRun(repo, (*pending)[0]) {
+				return true // not read, so still pending: refused, or the cycle ended
 			}
+			*pending = (*pending)[1:]
 		}
 	}
 	return false

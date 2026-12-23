@@ -96,9 +96,9 @@ func TestPollerConfirmsUnchangedOpenRunsWithoutJobReads(t *testing.T) {
 		if got := reads(); got != wantReads {
 			t.Fatalf("%s: %d job reads, want %d", name, got, wantReads)
 		}
-		n, _, _, err := s.Store.QueuedSummary(ctx, now.Add(-time.Hour), "", "")
-		if err != nil || n != wantQueued {
-			t.Fatalf("%s: queued_now %d (%v), want %d", name, n, err, wantQueued)
+		queued, err := s.Store.QueuedSummary(ctx, now.Add(-time.Hour), "", "")
+		if err != nil || queued.Jobs != wantQueued || queued.EarlierRead != nil {
+			t.Fatalf("%s: queued_now %+v (%v), want %d", name, queued, err, wantQueued)
 		}
 		jobs, err := s.Store.QueryJobs(ctx, store.JobQuery{})
 		if err != nil {

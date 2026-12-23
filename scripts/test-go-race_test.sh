@@ -2,6 +2,9 @@
 # Exercise actual Go discovery and filters without running the repo suite.
 set -eu
 
+# The daily CI run sets this for its lanes. The cases below set their own.
+unset AGENTSMITH_RACE_SQLITE
+
 here=$(cd "$(dirname "$0")" && pwd)
 go test -race "$here/server-race-shards.go" "$here/server-race-shards_test.go"
 tmp=$(mktemp -d)
@@ -13,7 +16,9 @@ cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timing
 cat >scripts/server-race-weights.json <<'EOF'
 {"weights_ms":{"TestListed":70000,"TestSecond":100000,"FuzzNew":110000,"Example":5000}}
 EOF
-echo 'module example.com/ci' >go.mod
+# Use the real module path, so excluding our packages from race instrumentation
+# also excludes the fixture and fails the planted-race check below.
+echo 'module github.com/agent-grid/agentsmith' >go.mod
 cat >internal/server/server_test.go <<'EOF'
 package server
 import ("testing"; "fmt"; "os")
@@ -124,6 +129,78 @@ if grep -Eq 'passing fixture marker|TestListed/child' failure-log; then
 fi
 if grep -Eq 'intentional fixture failure|passing fixture marker|TestListed/child' failed.json; then
 	echo "timing report included failure output" >&2
+	exit 1
+fi
+
+# The lanes must still report a data race in our own packages. Only the
+# third-party SQLite packages may be left out of race instrumentation.
+rm internal/server/fail_test.go
+for package in server server/child; do
+	cat >"internal/$package/planted_test.go" <<EOF
+package ${package##*/}
+
+import "testing"
+
+func TestPlantedRace(t *testing.T) {
+	n := 0
+	done := make(chan struct{})
+	go func() { n++; close(done) }()
+	n++
+	<-done
+	t.Log(n)
+}
+EOF
+done
+raced=0
+for lane in first rest third; do
+	GOFLAGS=-count=1 sh scripts/test-go-race.sh "$lane" >>race-log 2>&1 || raced=$((raced + 1))
+done
+if [ "$raced" != 1 ] || ! grep -q 'WARNING: DATA RACE' race-log; then
+	echo "the server race lanes did not report a planted data race exactly once" >&2
+	exit 1
+fi
+if GOFLAGS=-count=1 sh scripts/test-go-race.sh other >other-race-log 2>&1 ||
+	! grep -q 'WARNING: DATA RACE' other-race-log; then
+	echo "the other race lane did not report a planted data race" >&2
+	exit 1
+fi
+# Check every go test call's exact arguments with a stub, so no other flag can
+# leave our packages out. The daily run must race-test SQLite as well.
+mkdir stub
+cat >stub/go <<'EOF'
+#!/bin/sh
+case "$*" in
+"env GOFLAGS") echo "${GOFLAGS:-}" ;;
+"list -race ./internal/server") echo server ;;
+list*) printf 'server\nstore\n' ;;
+run*) cat >/dev/null; echo '^(TestX)$' ;;
+*) echo "$*" >>"$STUB_LOG" ;;
+esac
+EOF
+chmod +x stub/go
+# check_arguments DAILY SCOPE TIMINGS JSON: JSON is what a server lane adds.
+check_arguments() {
+	: >"$tmp/arguments"
+	for lane in other first rest third; do
+		PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" GOFLAGS='' AGENTSMITH_RACE_SQLITE=$1 \
+			AGENTSMITH_RACE_TIMINGS=$3 sh scripts/test-go-race.sh "$lane"
+	done
+	{
+		echo "test -race $2 -timeout 25m store"
+		for lane in first rest third; do
+			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
+			echo "test $4-race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
+		done
+	} | diff -u - "$tmp/arguments"
+}
+usual='-gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc=-race=false'
+usual="$usual -gcflags=modernc.org/memory=-race=false -gcflags=modernc.org/mathutil=-race=false"
+check_arguments false "$usual" '' ''
+# CI sets a timings path, which takes the -json branch. The daily run ignores it.
+check_arguments false "$usual" "$tmp/stub-timings.json" '-json '
+check_arguments true -count=1 "$tmp/stub-timings.json" ''
+if GOFLAGS='-gcflags=./internal/server=-race=false' sh scripts/test-go-race.sh first >/dev/null 2>&1; then
+	echo "the race lanes accepted gcflags from GOFLAGS" >&2
 	exit 1
 fi
 

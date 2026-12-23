@@ -169,9 +169,9 @@ func TestCycleRequestsShrinkAsQuotaFalls(t *testing.T) {
 			if q.sent["run"] != c.runs || q.sent["jobs"] != c.jobs || q.counted != c.counted {
 				t.Errorf("sent %v, counted %d; want %d runs, %d job lists, %d counted", q.sent, q.counted, c.runs, c.jobs, c.counted)
 			}
-			queued, _, _, err := s.Store.QueuedSummary(t.Context(), jobTestNow.Add(-24*time.Hour), "", "")
-			if err != nil || queued != quotaRuns*quotaJobsPerRun {
-				t.Errorf("%d queued jobs, want 150 (%v)", queued, err)
+			queued, err := s.Store.QueuedSummary(t.Context(), jobTestNow.Add(-24*time.Hour), "", "")
+			if err != nil || queued.Jobs != quotaRuns*quotaJobsPerRun {
+				t.Errorf("%+v queued jobs, want 150 (%v)", queued, err)
 			}
 			if c.counted == 0 {
 				if len(q.sent) != 0 || status.PauseReason != api.GitHubPauseReserve || !status.Stale || status.SlowedBy != "" {

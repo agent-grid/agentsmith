@@ -141,10 +141,12 @@ type QueueTimes struct {
 	Previous        QueueStats   `json:"previous"`
 	Groups          []QueueGroup `json:"groups"`
 	QueuedNow       int          `json:"queued_now"`
-	OpenJobs        OpenJobs     `json:"open_jobs"`
-	LongestWaitS    *int64       `json:"longest_wait_s,omitempty"`
-	LongestJob      *int64       `json:"longest_wait_job_id,omitempty"`
-	Truncated       bool         `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+	// QueuedEarlierRead: of QueuedNow.
+	QueuedEarlierRead *EarlierRead `json:"queued_earlier_read,omitempty"`
+	OpenJobs          OpenJobs     `json:"open_jobs"`
+	LongestWaitS      *int64       `json:"longest_wait_s,omitempty"`
+	LongestJob        *int64       `json:"longest_wait_job_id,omitempty"`
+	Truncated         bool         `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
 // Cut implements Pager.
@@ -371,6 +373,7 @@ func (r *VersionDrift) Cut() bool { return cutTail(&r.Agents, &r.Truncated) }
 // Subject is what an attention item is about. Names are structured data;
 // they never appear in Summary.
 type Subject struct {
+	Org     string      `json:"org,omitempty"` // the burst kinds
 	Machine *MachineRef `json:"machine,omitempty"`
 	Runner  string      `json:"runner,omitempty"`
 	Pool    string      `json:"pool,omitempty"`
@@ -418,6 +421,12 @@ type Evidence struct {
 	// access not verified, or labels not known), busy or not.
 	PossibleMatching []WaitMatching `json:"possible_matching,omitempty"`
 	Idle             []WaitIdle     `json:"idle,omitempty"`
+	// The burst kinds: fixed codes.
+	BurstUnread  []string `json:"burst_unread,omitempty"`
+	BurstPause   string   `json:"burst_pause,omitempty"`
+	BurstBlocked []string `json:"burst_blocked,omitempty"`
+	BurstTrouble string   `json:"burst_trouble,omitempty"`
+	ListAgeS     *int64   `json:"list_age_s,omitempty"`
 	NoAgentRead
 }
 
@@ -536,13 +545,22 @@ const (
 	// §4.1.1); the login polls instead, or nothing does.
 	KindGitHubTokenSource = "github_token_source"
 
+	// On-demand VMs (SPEC.md §3.8).
+	KindBurstUnknown     = "burst_unknown" // their stored state can't be read
+	KindBurstPaused      = "burst_paused"
+	KindBurstUnreachable = "burst_unreachable" // VMs, and no client to delete them with
+	KindBurstCleanup     = "burst_cleanup"     // the reaper could not finish something
+	KindBurstClock       = "burst_clock"
+	KindBurstBlind       = "burst_blind" // on, and nothing looks at the waiting jobs
+
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
 	SeverityInfo     = "info"
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
+	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -582,7 +600,7 @@ var RepoListSchema = Obj(map[string]Schema{
 	}, "repo", "runs", "jobs", "minutes", "workflows"), ""),
 }, "as_of", "window", "items")
 
-var queueStatsProps = map[string]Schema{"n": Int("Jobs with a queue time: started, or cancelled before a runner took them."),
+var queueStatsProps = map[string]Schema{"n": Int("Jobs whose wait for one of your own runners ended in the window: started, or cancelled before that. Not GitHub-hosted or third-party jobs, nor those still waiting (queued_now)."),
 	"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
 	"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0.")}
 
@@ -594,11 +612,11 @@ var QueueTimesSchema = Obj(map[string]Schema{
 	"overall":  Obj(queueStatsProps, "n", "cancelled_waiting", "over_5m"),
 	"previous": Obj(queueStatsProps, "n", "cancelled_waiting", "over_5m"),
 	"groups": Arr(Obj(map[string]Schema{
-		"key": Untrusted("Group: labels, repo, machine id (not_started for jobs cancelled before they got a runner) or hour (00-23 UTC)."), "n": Int(""),
+		"key": Untrusted("Group: labels, repo, machine id (not_started for jobs cancelled before they got a runner) or hour the wait ended (00-23 UTC)."), "n": Int(""),
 		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
 		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0."),
 	}, "key", "n", "cancelled_waiting", "over_5m"), ""),
-	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
+	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "queued_earlier_read": earlierReadSchema("queued_now"), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
 }, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now", "open_jobs")
 
 // BenchmarksSchema is benchmarks's outputSchema.
@@ -715,7 +733,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"severity": Enum("", SeverityCritical, SeverityWarning, SeverityInfo),
 		"subject": Obj(map[string]Schema{
 			"machine": machineRefSchema, "runner": Untrusted("Runner name."), "pool": Str(""),
-			"repo": Untrusted(""), "labels": Arr(Untrusted(""), ""),
+			"repo": Untrusted(""), "labels": Arr(Untrusted(""), ""), "org": Untrusted("Burst items: the GitHub organization."),
 		}),
 		"since":   timeS("When the condition began, from the data."),
 		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
@@ -728,11 +746,16 @@ var AttentionSchema = Obj(map[string]Schema{
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
 			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "token_error": Enum("github_token_source: why the GitHub App token is not renewed or not used. no_credential: none is stored for the token URL. not_installed: the App reads no watched repository. restart_needed: the source was changed and the server still runs with the old one.",
 				"failed", "timeout", "unreachable", "bad_answer", "expired", "refused", "no_credential", "not_installed", "restart_needed"),
-			"fallback": Enum("github_token_source: what polls once the current token has expired; none: nothing does.", "app", "poll_token", "none"),
-			"exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
-			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
-			"affected": Int("Runners, jobs or machines affected."),
-			"cause":    Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
+			"fallback":      Enum("github_token_source: what polls once the current token has expired; none: nothing does.", "app", "poll_token", "none"),
+			"exposure":      Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
+			"exposed":       Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
+			"affected":      Int("Runners, jobs, machines or on-demand VMs affected."),
+			"burst_unread":  Arr(Enum("", "vms", "last_list", "pause"), "burst_unknown: what can't be read."),
+			"burst_pause":   Enum("burst_paused: why.", "failures", "quota", "credential", "delete_all"),
+			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
+			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),
+			"list_age_s":    Int("burst_unreachable: how old the list of the cloud is that counted the VMs."),
+			"cause":         Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
 				"no_agent":   Bool("Not a machine: the online runners GitHub lists that no agent reports, as one entry. Nothing is known of their load."),
 				"machine_id": Str("Machine id (m_…); empty with no_agent."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),

@@ -5,6 +5,7 @@ import { h, fmtDur, fmtNum } from './dom.js';
 import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { withIcon } from './icons/lucide.js';
+import { clockOrStamp } from './clock.js';
 import { asOfClock, staleLine, waitsTo } from './stale.js';
 import { noAgentUnknownWords, oldListWords } from './waiting.js';
 
@@ -32,7 +33,8 @@ const usd = v => `$${Number(v).toFixed(2)}`;
 export function burstWords(b) {
   const now = `${b.wanted ? `Would run ${plural(b.wanted, 'cloud VM', 'cloud VMs')} now` : 'Would run no cloud VM now'}${
     b.reason ? ` (${burstReason(b.reason).replace(/^(?!GitHub|VM)[A-Z]/, c => c.toLowerCase())})` : ''}.${
-    b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}`;
+    b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}${
+    b.earlier_read ? ` ${b.earlier_read.jobs} of the waiting jobs ${b.earlier_read.jobs === 1 ? 'was' : 'were'} last read ${clockOrStamp(b.earlier_read.read_at)}.` : ''}`;
   const n = b.existing_no_agent || 0;
   const exist = n ? ` ${plural(n, 'runner', 'runners')} without an agent already ${n === 1 ? 'has' : 'have'} these labels: counted as ${n === 1 ? 'a VM that exists' : 'VMs that exist'}, within your VM limit.` : '';
   const unread = noAgentUnknownWords(b.no_agent_unknown), old = oldListWords(b);

@@ -71,11 +71,11 @@ func TestUnconfirmedJobs(t *testing.T) {
 	}
 	queued := func() int {
 		t.Helper()
-		n, _, _, err := st.QueuedSummary(ctx, at(-72*60), "", "")
+		n, err := st.QueuedSummary(ctx, at(-72*60), "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return n
+		return n.Jobs
 	}
 	last := at(-1)
 	for _, tc := range []struct {

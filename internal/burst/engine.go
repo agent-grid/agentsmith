@@ -3,6 +3,7 @@ package burst
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -39,7 +40,8 @@ type Ledger interface {
 	// PauseBurst stores p's time, reason and pool, unless burst is paused.
 	PauseBurst(ctx context.Context, p Pause) error
 	// ResumeBurst ends the pause and stores when. Without one it does nothing.
-	ResumeBurst(ctx context.Context, by string, at time.Time) error
+	// A passwordHash that is not empty must still be the admin password's.
+	ResumeBurst(ctx context.Context, by, passwordHash string, at time.Time) error
 
 	// AuditBurstReap writes the audit row of a delete by the reaper, unless
 	// that VM or runner has one.
@@ -69,6 +71,7 @@ type Engine struct {
 
 	reaping  sync.Mutex            // one run of the reaper at a time
 	failing  map[Trouble]time.Time // since when
+	refused  map[Trouble]bool      // of those: the last try was a refused credential
 	sent     map[Trouble]sentDelete
 	unlogged map[Removed]time.Time // deletes whose audit row could not be written yet
 
@@ -571,19 +574,21 @@ func (e *Engine) deleteIdle(ctx context.Context, org string, id int64, before fu
 	}
 }
 
-// DeleteAll ends every live VM at once, busy ones too, without asking GitHub.
-// It pauses burst first, or the same jobs would start new ones; if the pause
-// can't be stored it holds in this process, and the VMs go all the same. A
-// delete the cloud did not take is repeated by every pass. by is who asked,
-// for the audit row.
-func (e *Engine) DeleteAll(ctx context.Context, by string) error {
+// EndAll is Delete all but for the cloud's deletes. It pauses burst, or the same
+// jobs would start new VMs, and then marks every live row as ending, busy ones
+// too, without asking GitHub. From then on every pass sends the delete, after a
+// restart too; while the settings can't be read, only the reaper does. It returns the VMs for DeleteEnded, with those whose row could
+// not be written: their delete is sent once. A pause that can't be stored holds
+// in this process and stops nothing. by is who asked, for the audit row.
+func (e *Engine) EndAll(ctx context.Context, by string) ([]Row, error) {
 	errs := []error{e.pause(ctx, Pause{At: e.Now(), Reason: PauseDeleteAll, By: by})}
-	for {
+	var out []Row
+	for again := true; again; {
 		rows, err := e.Ledger.LiveBurstVMs(ctx)
 		if err != nil {
-			return errors.Join(append(errs, err)...)
+			return out, errors.Join(append(errs, err)...)
 		}
-		again := false
+		again = false
 		for _, r := range rows {
 			if r.State == Deleting {
 				continue
@@ -591,15 +596,25 @@ func (e *Engine) DeleteAll(ctx context.Context, by string) error {
 			r = r.move(Deleting, EndDeleteAll, e.Now())
 			ok, err := e.write(ctx, &r)
 			errs = append(errs, err) // the other VMs still go
-			switch {
-			case !ok:
-				again = again || err == nil // it moved since it was read: read it again
-			case !r.SentAt.IsZero():
-				errs = append(errs, e.cloud().Delete(ctx, r.Name))
+			if !ok && err == nil {
+				again = true // it moved since it was read: read it again
+			} else if !r.SentAt.IsZero() && !slices.ContainsFunc(out, func(x Row) bool { return x.ID == r.ID }) {
+				out = append(out, r)
 			}
 		}
-		if !again {
-			return errors.Join(errs...)
-		}
 	}
+	return out, errors.Join(errs...)
+}
+
+// DeleteEnded sends the cloud's delete for what EndAll returned, one after the
+// other. It ends with ctx; the passes do the rest.
+func (e *Engine) DeleteEnded(ctx context.Context, rows []Row) error {
+	var errs []error
+	for _, r := range rows {
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, ctx.Err())...)
+		}
+		errs = append(errs, e.cloud().Delete(ctx, r.Name))
+	}
+	return errors.Join(errs...)
 }

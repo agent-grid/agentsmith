@@ -67,6 +67,9 @@ type Trouble struct{ Kind, Org, Name string }
 type Attention struct {
 	Trouble
 	Since time.Time
+	// Refused: a credential was refused at the last try of a list or sweep,
+	// which also pauses burst.
+	Refused bool
 }
 
 // sentDelete is a delete that was sent, kept until a list lacks its name (and,
@@ -91,7 +94,7 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	defer e.reaping.Unlock()
 	defer func() { err = errors.Join(err, e.storePause(ctx)) }()
 	if e.failing == nil {
-		e.failing, e.sent, e.unlogged = map[Trouble]time.Time{}, map[Trouble]sentDelete{}, map[Removed]time.Time{}
+		e.failing, e.refused, e.sent, e.unlogged = map[Trouble]time.Time{}, map[Trouble]bool{}, map[Trouble]sentDelete{}, map[Removed]time.Time{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, reapTimeout)
 	defer cancel()
@@ -150,7 +153,7 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 
 	for t, since := range e.failing {
 		if !e.Now().Before(since.Add(attentionAfter)) {
-			out.Attention = append(out.Attention, Attention{t, since})
+			out.Attention = append(out.Attention, Attention{t, since, e.refused[t]})
 		}
 	}
 	slices.SortFunc(out.Attention, func(a, b Attention) int {
@@ -408,6 +411,7 @@ func (e *Engine) note(t Trouble, err error) {
 		return
 	}
 	e.fail(t)
+	e.refused[t] = has(err, func(err error) bool { return cloudCode(err) == CloudCredential || err == ErrRunnerCredential })
 }
 
 func (e *Engine) forget(over func(Trouble) bool) {
