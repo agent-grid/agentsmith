@@ -12,7 +12,8 @@ import (
 // its own time:
 //   - N and the percentiles: the fleet jobs created that day, by the
 //     Overview queue tile's rules (Population.Add: skipped jobs and re-run copies left out, a
-//     queue time only once a job has started); records are the window's
+//     queue time once a job has started, or was cancelled before a
+//     runner took it: JobRecord.FleetWait); records are the window's
 //     jobs, created in [from, now]. A day with none has null percentiles, a
 //     gap, never 0.
 //   - JobsStarted: the fleet jobs (not skipped, not re-run copies) that started that day inside
@@ -37,7 +38,7 @@ func QueueTrend(records []store.JobRecord, starts map[int]int, from, now time.Ti
 		if !j.Counted() {
 			continue
 		}
-		if j.RanOn != api.RanOnFleet || j.QueueS == nil {
+		if !j.FleetWait() || j.QueueS == nil {
 			continue
 		}
 		if i := at(j.CreatedAt); i >= 0 {
@@ -48,9 +49,10 @@ func QueueTrend(records []store.JobRecord, starts map[int]int, from, now time.Ti
 	for i := range out {
 		day := first.Add(time.Duration(i) * 24 * time.Hour)
 		q := queues[i]
+		over, overPct := Over5m(q)
 		out[i] = api.QueueDay{
 			Day: day.Format(time.DateOnly), JobsStarted: starts[i], N: len(q),
-			P50S: Percentile(q, .50), P95S: Percentile(q, .95), P99S: Percentile(q, .99),
+			P50S: Percentile(q, .50), P95S: Percentile(q, .95), P99S: Percentile(q, .99), Over5m: over, Over5mPct: overPct,
 			Partial: (i == 0 && day.Before(from)) || i == n-1,
 		}
 	}

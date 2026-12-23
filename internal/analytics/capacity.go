@@ -77,6 +77,8 @@ func Capacity(in CapacityInput) api.Capacity {
 		}
 		if job.RanOn == api.RanOnFleet {
 			queues.Add(job.Job)
+		} else if job.FleetWait() {
+			queues.AddWait(job)
 		}
 		if job.DurationS == nil {
 			continue

@@ -28,6 +28,20 @@ type MachineRef struct {
 	Name string `json:"name"`
 }
 
+// CancelledWaiting counts jobs cancelled while they waited for a runner
+// (SPEC.md §6 "Jobs that never started").
+type CancelledWaiting struct {
+	Count         int `json:"count"`
+	Superseded    int `json:"superseded"`
+	NotSuperseded int `json:"not_superseded"`
+}
+
+var cancelledWaitingSchema = Obj(map[string]Schema{
+	"count":          Int("Jobs cancelled before any runner took them. They ran 0 minutes; their wait until the cancel is in the queue times beside this. Some were held by a concurrency group or an approval, not waiting for a runner: GitHub's final record does not tell them apart."),
+	"superseded":     Int("Of count: a newer run of the same repo, branch, workflow and event was created after the job's run and at most 60 s after the job completed. Told by those times: GitHub's job record does not give the reason."),
+	"not_superseded": Int("Of count: every other one, for example cancelled by a person."),
+}, "count", "superseded", "not_superseded")
+
 // JobStats summarises jobs that ran on the fleet.
 type JobStats struct {
 	Count        int    `json:"count"`
@@ -46,6 +60,14 @@ type JobStats struct {
 	DurationP99S *int64 `json:"duration_p99_s,omitempty"`
 	// DurationMeanS: the mean over the same jobs as the percentiles.
 	DurationMeanS *int64 `json:"duration_mean_s,omitempty"`
+	// CancelledWaiting: of the jobs with a queue time, those cancelled
+	// before a runner took them; not in Count or Minutes.
+	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
+	// QueueJobs have a queue time; QueueOver5m of them waited over 5 minutes.
+	QueueJobs      int    `json:"queue_jobs"`
+	QueueOver5m    int    `json:"queue_over_5m"`
+	QueueOver5mPct *Pct   `json:"queue_over_5m_pct,omitempty"`
+	DurationMaxS   *int64 `json:"duration_max_s,omitempty"`
 }
 
 // AgentDrift counts agents behind, ahead of and refused by the server.
@@ -280,6 +302,8 @@ type QueueDay struct {
 	P50S        *int64 `json:"p50_s,omitempty"` // absent when N is 0
 	P95S        *int64 `json:"p95_s,omitempty"`
 	P99S        *int64 `json:"p99_s,omitempty"`
+	Over5m      int    `json:"over_5m"`
+	Over5mPct   *Pct   `json:"over_5m_pct,omitempty"` // absent when N is 0
 	Partial     bool   `json:"partial,omitempty"`
 }
 
@@ -537,11 +561,13 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"count": Int("Jobs that ran on the fleet."), "success_pct": Num(""), "minutes": Int(""),
 		"queue_p5_s": Int("Best case: 5% of the jobs with a queue time waited this long or less."), "queue_p10_s": Int(""),
 		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "queue_p99_s": Int(""),
-		"queue_mean_s":  Int("Mean queue time of the jobs with a queue time; absent with none."),
+		"queue_mean_s": Int("Mean queue time of the jobs with a queue time; absent with none."), "cancelled_waiting": cancelledWaitingSchema,
+		"queue_jobs": Int("Jobs with a queue time: the set behind every queue number here. It has the jobs cancelled while they waited, which count does not."), "queue_over_5m": Int("Of queue_jobs, those that waited over 5 minutes."),
+		"queue_over_5m_pct": Num("queue_over_5m as a share of queue_jobs; absent with none."), "duration_max_s": Int("The longest of the jobs with a duration; absent with none."),
 		"duration_p5_s": Int("Best case: 5% of the jobs with a duration took this long or less."), "duration_p10_s": Int(""),
 		"duration_p50_s": Int(""), "duration_p95_s": Int(""),
 		"duration_p99_s": Int(""), "duration_mean_s": Int("Mean duration of the jobs with a duration (completed, started); absent with none."),
-	}, "count", "minutes"),
+	}, "count", "minutes", "cancelled_waiting", "queue_jobs", "queue_over_5m"),
 	"utilization_pct": Num("Busy runner time over online runner time."),
 	"coverage_pct":    Num("Share of the window with samples."),
 	"hosted_minutes":  Int("GitHub-hosted job minutes."),
@@ -612,10 +638,11 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"queue_trend": Arr(Obj(map[string]Schema{
 		"day":          Str("UTC date, YYYY-MM-DD."),
 		"jobs_started": Int("Fleet jobs that started that day (UTC), whenever they were created."),
-		"n":            Int("Fleet jobs created that day (UTC) that have started: the count behind p50_s, p95_s and p99_s."),
+		"n":            Int("Fleet jobs created that day (UTC) that have started or were cancelled before a runner took them: the count behind p50_s, p95_s and p99_s."),
 		"p50_s":        Int("Absent when n is 0: no data, not 0."), "p95_s": Int(""), "p99_s": Int(""),
+		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("Absent when n is 0."),
 		"partial": Bool("The day is cut by the window's start, or is today."),
-	}, "day", "jobs_started", "n"), "Daily queue time, oldest first; for windows of 14d and more."),
+	}, "day", "jobs_started", "n", "over_5m"), "Daily queue time, oldest first; for windows of 14d and more."),
 	"capability": Arr(Obj(map[string]Schema{
 		"stale":                   rowStale,
 		"labels":                  Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
@@ -699,8 +726,9 @@ const RanOnText = "Where it ran. fleet: a machine with an agent. own-no-agent: y
 var JobRowSchema = Obj(map[string]Schema{
 	"id": Int("GitHub job id."), "repo": Untrusted("owner/repo."), "workflow": Untrusted(""),
 	"name": Untrusted("Job name."), "branch": Untrusted(""), "status": Str(""), "conclusion": Str(""),
-	"created_at": timeS(""), "started_at": timeS(""), "completed_at": timeS(""),
-	"queue_s": Int(""), "duration_s": Int(""), "ran_on": Enum(RanOnText, RanOnValues...),
+	"created_at": timeS(""), "started_at": timeS("Absent when no runner has started the job, also on a finished job that never got one."), "completed_at": timeS(""),
+	"queue_s":    Int("Wait for a runner: until it started, or so far. A job cancelled while it waited: until the cancel. Absent on any other finished job that never got a runner."),
+	"duration_s": Int("Absent on a job that never started."), "ran_on": Enum(RanOnText, RanOnValues...),
 	"provider": Untrusted("Who supplied the runner: fleet, own-no-agent, github, github-larger, blacksmith, depot, namespace, warpbuild, buildjet, ubicloud, custom:<name> (a rule in Settings) or other (can't be identified)."),
 	"machine":  machineRefSchema, "runner_name": Untrusted(""),
 	"url":     Str("GitHub job page, built from ids."),

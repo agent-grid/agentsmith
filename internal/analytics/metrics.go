@@ -30,6 +30,31 @@ type Population struct {
 	Count, Success, Decided int
 	Seconds                 float64
 	Queues, Durations       []float64
+	Cancelled               api.CancelledWaiting
+}
+
+// AddWait adds only the queue time of a job that never started: it ran
+// nowhere, so it is no job, minute or duration of the population.
+func (p *Population) AddWait(job store.JobRecord) {
+	if !job.Counted() || job.QueueS == nil {
+		return
+	}
+	p.Queues = append(p.Queues, *job.QueueS)
+	CountCancelled(&p.Cancelled, job)
+}
+
+// CountCancelled adds job to c when it was cancelled while it waited for a
+// runner. One with no queue time never waited (SPEC.md §6).
+func CountCancelled(c *api.CancelledWaiting, job store.JobRecord) {
+	if job.Conclusion != "cancelled" || !job.NeverStarted() || job.QueueS == nil {
+		return
+	}
+	c.Count++
+	if job.Superseded {
+		c.Superseded++
+	} else {
+		c.NotSuperseded++
+	}
 }
 
 func (p *Population) Add(job api.Job) {
@@ -53,15 +78,32 @@ func (p *Population) Add(job api.Job) {
 	}
 }
 
+// longWaitS is the wait the over_5m numbers count from: longer than it.
+const longWaitS = 5 * 60
+
+// Over5m is how many of the queue times are over 5 minutes, and their share
+// of all of them; the share is nil with none.
+func Over5m(queues []float64) (int, *float64) {
+	n := 0
+	for _, q := range queues {
+		if q > longWaitS {
+			n++
+		}
+	}
+	return n, Percent(float64(n), float64(len(queues)))
+}
+
 func (p Population) Summary() api.JobSummary {
 	queues, durations := slices.Clone(p.Queues), slices.Clone(p.Durations)
 	slices.Sort(queues)
 	slices.Sort(durations)
+	over, overPct := Over5m(queues)
 	return api.JobSummary{
+		QueueJobs: len(queues), QueueOver5m: over, QueueOver5mPct: overPct, DurationMaxS: SortedPercentile(durations, 1),
 		Count: p.Count, SuccessPct: Percent(float64(p.Success), float64(p.Decided)), Minutes: p.Seconds / 60,
 		QueueP5S: SortedPercentile(queues, .05), QueueP10S: SortedPercentile(queues, .10),
 		QueueP50S: SortedPercentile(queues, .50), QueueP95S: SortedPercentile(queues, .95),
-		QueueP99S: SortedPercentile(queues, .99), QueueMeanS: Mean(queues),
+		QueueP99S: SortedPercentile(queues, .99), QueueMeanS: Mean(queues), CancelledWaiting: p.Cancelled,
 		DurationP5S: SortedPercentile(durations, .05), DurationP10S: SortedPercentile(durations, .10),
 		DurationP50S: SortedPercentile(durations, .50), DurationP95S: SortedPercentile(durations, .95),
 		DurationP99S: SortedPercentile(durations, .99), DurationMeanS: Mean(durations),
