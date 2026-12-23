@@ -4,6 +4,10 @@ export const BURST_DEFAULT = { mode: 'off', max_vms: 6, wait_s: 600, max_lifetim
 export const BURST_DEMO = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 2, wait_s: 60,
   pools: [{ repos: ['acme/web'], labels: ['self-hosted', 'linux', 'x64', 'large'], group: 'ci' }] };
 
+const ID = '00000000-0000-0000-0000-000000000000', GROUP = `/subscriptions/${ID}/resourceGroups/burst-rg/providers`;
+const AZURE = { subscription_id: ID, tenant_id: ID, client_id: ID, resource_group: 'burst-rg', region: 'westeurope', vm_size: 'Standard_D8ads_v6',
+  subnet_id: `${GROUP}/Microsoft.Network/virtualNetworks/burst/subnets/vms`, image_id: `${GROUP}/Microsoft.Compute/galleries/burst/images/runner/versions/1.0.0` };
+
 // The states of the VMs themselves, one ?mock= each. Beside them ?mock=burst has
 // none, as in this version.
 const SCENES = {
@@ -11,12 +15,13 @@ const SCENES = {
   burstheld: { mode: 'on', vms: ['busy', 'busy'], held: 'max_vms' },
   burstblocked: { mode: 'on', vms: [], blocked: ['azure_secret_missing', 'sync_stale'] },
   burstpaused: { mode: 'on', vms: [], pause: 'failures' },
+  burstrefused: { mode: 'on', vms: ['busy', 'busy'], pause: 'credential', listed: 3 },
   burststuck: { mode: 'off', vms: ['busy', 'idle', 'deleting'], blocked: ['azure_secret_missing'] },
   burstleft: { mode: 'dry_run', vms: [], listed: 2 },
   burstoff: { mode: 'off', vms: ['busy', 'idle'] },
   burstfail: { mode: 'on', vms: [] },
 };
-export const burstSettings = name => (SCENES[name] ? { ...BURST_DEMO, mode: SCENES[name].mode } : name === 'burst' ? BURST_DEMO : BURST_DEFAULT);
+export const burstSettings = name => (SCENES[name] ? { ...BURST_DEMO, mode: SCENES[name].mode, azure: AZURE } : name === 'burst' ? BURST_DEMO : BURST_DEFAULT);
 
 const refOf = p => ({ org: p.repos[0].split('/')[0], group: p.group, labels: p.labels });
 
@@ -24,7 +29,7 @@ const refOf = p => ({ org: p.repos[0].split('/')[0], group: p.group, labels: p.l
 export function burstScene(name, now) {
   const x = SCENES[name], at = min => new Date(now + min * 60e3).toISOString(), pool = refOf(BURST_DEMO.pools[0]);
   if (!x) return { vms: [], day: { vm_hours: 0, usd: 0 } };
-  return { blocked: x.blocked || [], held: x.held, ...(x.pause ? { pause: { since: at(-25), reason: x.pause, pool } } : {}), last_list: { at: at(-3), vms: x.listed || x.vms.length },
+  return { blocked: x.blocked || [], held: x.held, ...(x.pause ? { pause: { since: at(-25), reason: x.pause, ...(x.pause === 'failures' ? { pool } : {}) } } : {}), last_list: { at: at(-3), vms: x.listed || x.vms.length },
     vms: x.vms.map((state, i) => ({ ...pool, name: `asb-mock-${i + 1}`, state, repo: 'acme/web', state_since: at(-5), created_at: at(-40 + 15 * i), expires_at: at(140 + 15 * i) })),
     day: { vm_hours: 3.21, usd: 1.47 } };
 }

@@ -12,13 +12,14 @@ const vmsOf = n => `${n} cloud ${n === 1 ? 'VM' : 'VMs'}`;
 const count = n => `${n} ${n === 1 ? 'VM' : 'VMs'}`;
 
 // BurstStatus.blocked, with what to do. A delete needs all but the last two.
+// set-credential refuses a terminal, which would show the secret.
 const BLOCKED = {
   unavailable: 'This server can\'t create or delete cloud VMs: this version can\'t yet, or it is a demo or development server.',
-  azure_unset: 'The Azure settings are missing.',
-  azure_secret_missing: 'The Azure client secret is not stored. On the server, run agentsmith server burst set-credential azure.',
-  github_token_missing: 'The GitHub token for on-demand runners is not stored. On the server, run agentsmith server burst set-credential github.',
+  azure_unset: 'The Azure settings are missing. For now only the API can set them.',
+  azure_secret_missing: 'The Azure client secret is not stored. On the server, pipe it into agentsmith server burst set-credential azure.',
+  github_token_missing: 'The GitHub token for on-demand runners is not stored. On the server, pipe it into agentsmith server burst set-credential github.',
   clients_failed: 'The connection to Azure and GitHub could not be set up. The server\'s log says why.',
-  sync_stale: 'GitHub was not read recently, so what waits is not known.',
+  sync_stale: 'GitHub was not read recently, so what waits is not known. See the GitHub card above.',
   no_pools: 'No jobs may use them yet. Add some below.',
 };
 const NO_DELETE = ['unavailable', 'azure_unset', 'azure_secret_missing', 'github_token_missing', 'clients_failed'];
@@ -27,7 +28,7 @@ const blockedWords = codes => codes.map(c => BLOCKED[c] || c);
 const PAUSED = {
   failures: ['three VMs in a row failed', 'The server\'s log says why. Fix that, then resume.'],
   quota: ['Azure\'s quota is used up', 'Raise it or choose a smaller VM size, then resume.'],
-  credential: ['Azure or GitHub refused the stored credential', 'Store a new one on the server, then resume.'],
+  credential: ['Azure or GitHub refused the stored credential', 'On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume.'],
   delete_all: ['Delete all was asked for', 'Resume when new VMs may start again.'],
 };
 
@@ -46,49 +47,72 @@ function counts(vms) {
   return [...n].map(([s, k]) => `${k} ${s}`).join(', ');
 }
 
+// The server lists the cloud every 5 minutes. When it did not for this long
+// (burst_cleanup has the same limit), nothing says that it cleans up.
+const LIST_OLD_MS = 30 * 60e3;
+const oldList = s => !!s.last_list && Date.parse(s.as_of) - Date.parse(s.last_list.at) > LIST_OLD_MS;
+const NO_CLEANUP = 'The cloud was not listed since, so they may not be cleaned up.';
+
+const named = s => `The cloud's list of ${clockOrStamp(s.last_list.at)} named ${count(s.last_list.vms)}`;
+const lastLook = s => (s.last_list ? `The cloud was last listed at ${clockOrStamp(s.last_list.at)}.` : 'The cloud was never listed, so one could exist all the same.');
+
+// troubles is every sign that a delete may not work, in words. The server does
+// not say it outright: clients made earlier can still serve.
+function troubles(s) {
+  const out = blockedWords(s.blocked.filter(c => NO_DELETE.includes(c)));
+  if (s.pause && s.pause.reason === 'credential') out.push('Azure or GitHub refused the stored credential.');
+  return out;
+}
+
 // statusWords is what the card says of a BurstStatus: tag and line, the
 // prominent text; notes under it; bad: VMs may cost money unseen or undeleted.
 // null when there is nothing to say: no VM known, not paused, not on.
 export function statusWords(s) {
-  const n = s.vms.length, list = s.last_list, listed = list ? list.vms : 0;
-  const named = list && `The cloud's list of ${clockOrStamp(list.at)} named ${count(listed)}`;
-  const notes = [];
-  let pause = '';
+  const n = s.vms.length, listed = s.last_list ? s.last_list.vms : 0, on = s.mode === 'on';
+  let pause = '', then = '';
   if (s.pause) {
-    const [why, then] = PAUSED[s.pause.reason] || [s.pause.reason, ''];
+    const [why, advice] = PAUSED[s.pause.reason] || [s.pause.reason, ''];
     pause = `No new VM starts since ${clockOrStamp(s.pause.since)}: ${why}${s.pause.pool ? ` (${poolName(s.pause.pool)})` : ''}.`;
-    notes.push(then);
+    then = advice;
   }
-  const cant = s.blocked.filter(c => NO_DELETE.includes(c));
-  if ((n || listed) && cant.length) {
-    return { tag: 'Problem', bad: true, line: `${n ? `${vmsOf(n)} may cost money` : `${named}, which may cost money`}, and deleting may not work.`,
-      notes: [...blockedWords(cant), ...(n && listed > n ? [`${named}.`] : []), pause, ...notes].filter(Boolean) };
+  const say = (tag, line, notes = [], bad = false) => ({ tag, line, bad, notes: notes.filter(Boolean) });
+  const cant = n || listed ? troubles(s) : [];
+  if (cant.length) {
+    return say('Problem', `${n ? `${vmsOf(n)} may cost money` : `${named(s)}, which may cost money`}, and deleting may not work.`,
+      [...cant, n && listed > n ? `${named(s)}.` : '', pause, then], true);
   }
-  const extra = listed > n ? `${named}${n ? '' : ', but no record of them is left here'}. What is not in use is deleted within minutes, if it is still there.` : '';
+  const extra = listed > n ? `${named(s)}${n ? '' : ', but no record of them is left here'}. ${
+    oldList(s) ? NO_CLEANUP : 'A VM without a record is deleted within minutes, also while it runs a job.'}` : '';
   const have = n ? `${vmsOf(n)}: ${counts(s.vms)}.` : '';
-  if (s.pause) return { tag: 'Paused', line: pause, notes: [...notes, have, extra].filter(Boolean) };
-  if (s.mode !== 'on') {
-    if (n) return { tag: s.mode === 'off' ? 'Off' : 'Dry run', line: `No new VM starts. Still there: ${have}`, notes: [extra].filter(Boolean) };
-    return extra ? { tag: 'Cleaning up', line: extra, notes: [] } : null;
+  if (s.pause) return say('Paused', pause, [then, ...blockedWords(s.blocked), have, extra]);
+  const leftover = say(oldList(s) ? 'Problem' : on ? 'On' : 'Cleaning up', extra, [], oldList(s));
+  if (!on) {
+    if (n) return say(s.mode === 'off' ? 'Off' : 'Dry run', `No new VM starts. Still there: ${have}`, [extra]);
+    return extra ? leftover : null;
   }
-  if (s.blocked.length) return { tag: 'On, but blocked', line: 'No VM can start.', notes: [...blockedWords(s.blocked), have, extra].filter(Boolean) };
+  if (s.blocked.length) return say('On, but blocked', 'No VM can start.', [...blockedWords(s.blocked), have, extra]);
   if (s.pools.length && s.pools.every(p => p.reason)) {
-    return { tag: 'On', line: 'No new VM starts now.', notes: [...s.pools.map(p => `${poolName(p)}: ${HELD[p.reason] || p.reason}.`), have, extra].filter(Boolean) };
+    return say('On', 'No new VM starts now.', [...s.pools.map(p => `${poolName(p)}: ${HELD[p.reason] || p.reason}.`), have, extra]);
   }
-  return { tag: 'On', line: have || 'No cloud VM now. One starts when a job waits too long.', notes: [extra].filter(Boolean) };
+  if (n) return say('On', have, [extra]);
+  return extra ? leftover : say('On', 'No cloud VM is known. One may start when a job waits too long.', [lastLook(s)]);
 }
 
 // deleteAllWords is what Delete all did, as [kind of message, text].
 export function deleteAllWords({ result, unmarked, status: s }) {
-  const list = s.last_list, paused = ' New VMs are paused.';
-  const more = list && list.vms > s.vms.length ? ` The cloud's list of ${clockOrStamp(list.at)} named ${count(list.vms)}; the rest are deleted too.` : '';
+  const n = s.vms.length, list = s.last_list, cant = troubles(s), paused = 'New VMs are paused.';
+  const say = (kind, ...parts) => [kind, [...parts, paused].filter(Boolean).join(' ')];
+  const rest = list && list.vms > n;
   switch (result) {
-    case 'deleting': return ['ok', `Deleting ${vmsOf(s.vms.length)}.${more}${paused}`];
-    case 'incomplete': return ['err', `${count(unmarked)} could not be marked for deletion. Press Delete all again.${paused}`];
-    case 'unreachable': return ['err', `No VM can be deleted now. ${blockedWords(s.blocked.filter(c => NO_DELETE.includes(c))).join(' ')}${paused}`];
-    case 'leftover': return ['ok', `The cloud's list of ${clockOrStamp(list.at)} named ${count(list.vms)}. They are deleted within minutes, if they are still there.${paused}`];
-    case 'nothing': return ['ok', `No cloud VM is known. ${list ? `The cloud was last listed at ${clockOrStamp(list.at)}.` : 'The cloud was never listed, so one could exist all the same.'}${paused}`];
-    default: return ['ok', `Delete all: ${result}.${paused}`];
+    case 'deleting':
+      return cant.length ? say('err', `${vmsOf(n)} marked for deletion, but deleting may not work.`, ...cant, rest && `${named(s)}.`)
+        : say('ok', `Deleting ${vmsOf(n)}.`, rest && `${named(s)}${oldList(s) ? `. ${NO_CLEANUP}` : '; the rest are deleted too.'}`);
+    case 'incomplete': return say('err', `${count(unmarked)} could not be marked for deletion. Press Delete all again.`, ...cant);
+    case 'unreachable': return say('err', 'No VM can be deleted now.', ...cant, 'What is marked is deleted once that works.',
+      unmarked && `${count(unmarked)} could not be marked: press Delete all again then.`);
+    case 'leftover': return cant.length || oldList(s) ? say('err', `${named(s)}, and deleting may not work.`, ...cant, oldList(s) && NO_CLEANUP) : say('ok', `${named(s)}. They are deleted within minutes, if they are still there.`);
+    case 'nothing': return say('ok', 'No cloud VM is known.', lastLook(s));
+    default: return say('err', `The server answered "${result}", which this page does not know.`);
   }
 }
 
@@ -105,16 +129,21 @@ function vmTable(s) {
     { label: 'State', cell: stateOf },
     { label: 'Started for', cell: v => h('span', { class: 'mono' }, v.repo) },
     { label: 'Age', num: true, cell: v => fmtDur((now - Date.parse(v.created_at)) / 1000) },
-    { label: 'Deleted by', full: 'Deleted at the latest', num: true, cell: v => clockOrStamp(v.expires_at) },
+    { label: 'Should end by', num: true, cell: v => clockOrStamp(v.expires_at) },
   ], s.vms, { rowKey: v => `burst-vm:${v.name}` });
 }
 
 const WHY = 'Asked again so a signed-in browser alone cannot start or delete cloud VMs.';
 
+// An answer that is no BurstStatus, such as a proxy's page, is a failed read.
+const usable = s => !!s && !!s.day && [s.vms, s.blocked, s.pools].every(Array.isArray);
+
 // burstStatus is { top, foot, refresh }: top goes first in the card, foot
 // last. With nothing to say, top is empty and foot folds what is left.
 export function burstStatus(ctx) {
-  const top = h('div', { class: 'burst-state', 'data-scope': 'burst-state' }), foot = h('div');
+  // One message element for good: a screen reader announces a change in it.
+  const head = h('div'), msg = h('div', { class: 'msg', role: 'status', tabindex: '-1' }), rest = h('div');
+  const top = h('div', { class: 'burst-state', 'data-scope': 'burst-state' }, head, msg, rest), foot = h('div');
   let turn = 0;
 
   const button = (label, cls, onClick) => {
@@ -129,50 +158,52 @@ export function burstStatus(ctx) {
   async function act(opener, spec, call, words) {
     let tried = false;
     const out = await confirmPassword({ ctx, opener, why: WHY, ...spec, action: pw => { tried = true; return call(pw); } });
-    if (out) show(out.value.status || out.value, words(out.value), true);
-    else if (tried) await refresh(null, true);
+    const s = out && out.value && (out.value.status || out.value);
+    if (out && usable(s)) show(s, words(out.value), true);
+    else if (tried) await refresh(out ? ['err', 'The answer could not be read. This is the state now.'] : null, true);
   }
   const deleteAll = () => button('Delete all…', 'danger', b => act(b, { danger: true, confirmLabel: 'Delete all',
-    detail: 'Delete every cloud VM, also one that runs a job, and start no new one until you press Resume.' }, api.burstDeleteAll, deleteAllWords));
+    detail: 'Every cloud VM is to be deleted, also one that runs a job, and no new one starts until you press Resume.' }, api.burstDeleteAll, deleteAllWords));
   const resume = () => button('Resume…', '', b => act(b, { confirmLabel: 'Resume', detail: 'New cloud VMs may start again when jobs wait too long and the settings allow it.' },
     api.burstResume, () => ['ok', 'Resumed.']));
 
-  // draw replaces what is shown. focus: the button that was pressed is gone.
-  function draw({ tag, line, bad, notes = [] }, body, said, focus) {
-    const first = h('p', { class: ['burst-line', bad ? 'bad' : null], tabindex: '-1' }, h('strong', null, `${tag}:`), ' ', line);
-    top.replaceChildren(first, notes.length ? h('ul', { class: 'burst-notes small' }, notes.map(t => h('li', null, t))) : '', message(said), ...body);
-    foot.replaceChildren();
-    if (focus) first.focus();
+  // draw replaces what is shown. focus: a button was pressed that is gone now.
+  // The focus goes to the message, else to the line or at, but never away from
+  // what the reader went on to.
+  function draw(w, body, last, said, focus, at) {
+    const a = document.activeElement, free = !a || a === document.body || top.contains(a) || foot.contains(a);
+    const line = w && h('p', { class: ['burst-line', w.bad ? 'bad' : null], tabindex: '-1' }, w.tag ? h('strong', null, `${w.tag}: `) : null, w.line);
+    head.replaceChildren(...(w ? [line, ...(w.notes && w.notes.length ? [h('ul', { class: 'burst-notes small' }, w.notes.map(t => h('li', null, t)))] : [])] : []));
+    msg.className = `msg ${said ? said[0] : ''}`;
+    msg.textContent = said ? said[1] : '';
+    rest.replaceChildren(...body);
+    foot.replaceChildren(...last);
+    if (focus && free) (said ? msg : line || at).focus();
   }
-  const message = said => h('div', { class: `msg ${said ? said[0] : ''}`, role: 'status', tabindex: '-1' }, said ? said[1] : '');
 
   function show(s, said = null, focus = false) {
     turn++; // an older read may still be on its way
-    const w = statusWords(s);
-    const day = h('div', { class: 'row small muted' }, dayWords(s), check());
-    if (w) {
-      draw(w, [h('div', { class: 'row' }, s.pause ? resume() : null, deleteAll()),
-        s.vms.length ? kit.fold({ key: 'settings:burst-vms', label: `Show ${count(s.vms.length)}`, body: vmTable(s) }) : '', day], said, focus);
+    const w = statusWords(s), again = check();
+    const day = h('div', { class: 'row small muted' }, dayWords(s), again);
+    if (!w) {
+      draw(null, [], [kit.fold({ key: 'settings:burst-none', label: 'Cloud VMs', body: [h('p', { class: 'small' }, `No cloud VM is known. ${lastLook(s)}`), h('div', { class: 'row' }, deleteAll()), day] })], said, focus, again);
       return;
     }
-    top.replaceChildren(message(said));
-    if (focus) top.firstChild.focus();
-    foot.replaceChildren(kit.fold({ key: 'settings:burst-none', label: 'Cloud VMs', body: [h('p', { class: 'small' }, 'None is known.'), h('div', { class: 'row' }, deleteAll()), day] }));
+    draw(w, [h('div', { class: 'row' }, s.pause ? resume() : null, deleteAll()),
+      ...(s.vms.length ? [kit.fold({ key: 'settings:burst-vms', label: `Show ${count(s.vms.length)}`, body: vmTable(s) })] : []), day], [], said, focus);
   }
 
   async function refresh(said = null, focus = false) {
     const mine = ++turn;
-    let s;
-    try {
-      s = await api.burst();
-    } catch (err) {
-      if (mine !== turn) return;
-      draw({ tag: 'Unknown', bad: true, line: err && err.status === 0 ? 'Can\'t reach the server, so cloud VMs may be running.' : 'Can\'t read whether cloud VMs are running.' },
-        [h('div', { class: 'row' }, button('Try again', '', () => refresh(null, true)), deleteAll(), kit.errorTip(err))], said, focus);
-      return;
+    const [s, err] = await api.burst().then(x => (usable(x) ? [x] : [null, new Error('The answer is not the state of on-demand VMs.')]), e => [null, e]);
+    if (mine !== turn) return; // something newer is shown
+    if (s) show(s, said, focus);
+    else {
+      draw({ tag: 'Unknown', bad: true, line: err.status === 0 ? 'Can\'t reach the server, so cloud VMs may be running.' : 'Can\'t read whether cloud VMs are running.' },
+        [h('div', { class: 'row' }, button('Try again', '', () => refresh(null, true)), deleteAll(), kit.errorTip(err))], [], said, focus);
     }
-    if (mine === turn) show(s, said, focus);
   }
+  draw({ line: 'Reading whether cloud VMs are running…' }, [h('div', { class: 'row' }, deleteAll())], []);
   refresh();
   return { top, foot, refresh };
 }
