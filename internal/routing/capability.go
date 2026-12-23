@@ -79,7 +79,7 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 		}
 		var d *demand
 		if !Hosted(labels) {
-			k := labelKey(labels)
+			k := LabelKey(labels)
 			if d = byKey[k]; d == nil {
 				d = &demand{Capability: Capability{Labels: labels}, key: k, repos: map[string]*asker{}}
 				byKey[k] = d

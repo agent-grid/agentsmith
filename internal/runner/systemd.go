@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -13,14 +14,42 @@ import (
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
 
+var systemdSystemDirs = []string{
+	"/etc/systemd/system", "/run/systemd/system", "/usr/local/lib/systemd/system",
+	"/usr/lib/systemd/system", "/lib/systemd/system",
+}
+
+// SystemdUnits maps a runner's RootHash to its system unit
+// (actions.runner.….service), for the runners that have one. It reads unit
+// files only, never a runner's directory.
+func SystemdUnits(local []Local) map[string]string {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	return systemdUnits(systemdSystemDirs, local)
+}
+
+func systemdUnits(dirs []string, local []Local) map[string]string {
+	hashes := map[string]string{}
+	for _, r := range local {
+		if KnownRoot(r.Root) {
+			hashes[physicalRoot(r.Root)] = r.RootHash
+		}
+	}
+	out := map[string]string{}
+	eachRunnerUnit(dirs, func(unit, _, _, root string) {
+		if hash := hashes[root]; hash != "" && out[hash] == "" {
+			out[hash] = unit
+		}
+	})
+	return out
+}
+
 func systemdIdentities(wanted map[string]bool) map[string]identity {
 	if runtime.GOOS != "linux" || len(wanted) == 0 {
 		return nil
 	}
-	dirs := []string{
-		"/etc/systemd/system", "/run/systemd/system", "/usr/local/lib/systemd/system",
-		"/usr/lib/systemd/system", "/lib/systemd/system",
-	}
+	dirs := slices.Clone(systemdSystemDirs)
 	if userConfig, err := os.UserConfigDir(); err == nil {
 		dirs = append(dirs, filepath.Join(userConfig, "systemd", "user"))
 	}
@@ -29,6 +58,17 @@ func systemdIdentities(wanted map[string]bool) map[string]identity {
 
 func scanSystemdUnits(dirs []string, wanted map[string]bool) map[string]identity {
 	matches := make(map[string]identity)
+	eachRunnerUnit(dirs, func(_, scope, name, root string) {
+		if _, exists := matches[root]; wanted[root] && !exists {
+			matches[root] = identity{Name: name, Scope: scope}
+		}
+	})
+	return matches
+}
+
+// eachRunnerUnit calls fn for every actions.runner.<scope>.<name>.service in
+// dirs, in their order of precedence, with its physical working directory.
+func eachRunnerUnit(dirs []string, fn func(unit, scope, name, root string)) {
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -43,13 +83,11 @@ func scanSystemdUnits(dirs []string, wanted map[string]bool) map[string]identity
 			if !ok || scope == "" || name == "" {
 				continue
 			}
-			root := unitWorkingDirectory(filepath.Join(dir, entry.Name()))
-			if _, exists := matches[root]; wanted[root] && !exists {
-				matches[root] = identity{Name: name, Scope: scope}
+			if root := unitWorkingDirectory(filepath.Join(dir, entry.Name())); root != "" {
+				fn(entry.Name(), scope, name, root)
 			}
 		}
 	}
-	return matches
 }
 
 func unitWorkingDirectory(path string) string {

@@ -22,9 +22,10 @@ flowchart LR
 | `what_needs_attention` | Problems that are true now, most severe first: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, and observed Windows runners that are exposed or couldn't be checked |
 | `fleet_summary` | Machines and runners by state, jobs and success rate, utilization, queue p50/p95/p99, drift, drains, the GitHub sync, jobs waiting now with why idle runners can't take them, busy and idle runners per label set jobs ask for, and, with on-demand runners in dry run, which cloud VMs would start; up to 90 days, with the daily queue time from 14 days |
 | `list_machines`, `get_machine` | Each machine's status, runners, CPU, memory, disk and recent jobs, with a series over 1 h, 24 h or 7 days |
-| `list_repos`, `list_jobs`, `get_job` | Repos and workflows by name; jobs, filtered, with links to GitHub, and why a job landed where it did |
+| `list_repos`, `list_jobs`, `get_job` | Repos and workflows by name; jobs, filtered, with links to GitHub, why a job landed where it did, and what it used |
 | `get_routing` | Where a repo's jobs can run: eligible runners per machine, and why a machine can't take a job |
 | `queue_times`, `benchmarks`, `capacity` | Wait times by labels, repo, machine or hour; job speed per machine; load and headroom |
+| `job_demand` | CPU, memory and disk that jobs use per label set and per job name, to size runners (Linux runners with their own systemd unit) |
 | `recent_failures`, `flaky_jobs` | What failed, whether a re-run passed, which jobs flip on the same commit, and on which machines |
 | `version_drift` | Which agents are behind the dashboard |
 
