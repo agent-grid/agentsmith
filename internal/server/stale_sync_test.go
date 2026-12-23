@@ -2,10 +2,12 @@ package server
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // #507: while GitHub sync is paused, every reader of open jobs keeps the last
@@ -107,5 +109,131 @@ func TestNeverSyncedIsStaleWithoutTime(t *testing.T) {
 	ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
 	if !ov.GitHub.Stale || !ov.Waiting.Stale || ov.Waiting.AsOf != nil {
 		t.Fatalf("github %+v, waiting %+v", ov.GitHub, ov.Waiting)
+	}
+}
+
+// pauseSync pauses GitHub sync as the poller does at the shared reserve.
+func pauseSync(t *testing.T, e *testEnv) {
+	t.Helper()
+	status, err := e.st.JobGitHubStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := e.now().Add(45 * time.Minute)
+	status.PauseReason, status.NextRetryAt = api.GitHubPauseReserve, &until
+	if err := e.st.PutState(t.Context(), "github_status", status); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func toolResult(t *testing.T, e *testEnv, name string) map[string]any {
+	t.Helper()
+	out, ok := callTool(t, e.srv, name, map[string]any{})["structuredContent"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s: no structured result", name)
+	}
+	return out
+}
+
+// #507: a runner filter keeps the paused picture's mark and time: the scoped
+// jobs are last known as of the last sync, never "not synced yet".
+func TestScopedPausedOverviewKeepsItsTime(t *testing.T) {
+	f := newWaitingFixture(t)
+	last := f.e.now().Truncate(time.Second)
+	for _, c := range []struct {
+		when  string
+		stale bool
+	}{{"current", false}, {"paused", true}} {
+		if c.stale {
+			pauseSync(t, f.e)
+			f.e.advance(20 * time.Minute)
+		}
+		// mac-ci: the selected runners match. acme-release: none does.
+		for _, q := range []string{"&runner_labels=mac-ci", "&runner_labels=acme-release", ""} {
+			w := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h"+q, nil)).Waiting
+			if w.Scoped != (q != "") || w.Jobs != 3 || w.Stale != c.stale {
+				t.Errorf("%s %q: %+v", c.when, q, w)
+			}
+			if c.stale && (w.AsOf == nil || !w.AsOf.Equal(last)) {
+				t.Errorf("%s %q: as_of %v, want %v", c.when, q, w.AsOf, last)
+			}
+		}
+	}
+}
+
+// #507: while sync is paused no wait grows. The fixture's jobs were 12, 5 and
+// 2 minutes old at the last sync: hours later the longest wait is still 12
+// minutes, a warning, and the other two never become long waits.
+func TestPausedWaitsStopAtTheLastSync(t *testing.T) {
+	f := newWaitingFixture(t)
+	pauseSync(t, f.e)
+	for _, by := range []time.Duration{0, 9 * time.Minute, 5 * time.Hour} {
+		f.e.advance(by)
+		sum := toolResult(t, f.e, "fleet_summary")
+		live := sum["live"].(map[string]any)
+		group := sum["waiting"].(map[string]any)["groups"].([]any)[0].(map[string]any)
+		capability := sum["capability"].([]any)[0].(map[string]any)
+		times := toolResult(t, f.e, "queue_times")
+		for name, got := range map[string]any{"live": live["oldest_wait_s"], "waiting group": group["oldest_wait_s"],
+			"capability": capability["oldest_wait_s"], "queue_times": times["longest_wait_s"]} {
+			if got != 720.0 {
+				t.Errorf("+%s: %s wait %v, want 720", by, name, got)
+			}
+		}
+		items := 0
+		for _, x := range toolResult(t, f.e, "what_needs_attention")["items"].([]any) {
+			it := x.(map[string]any)
+			if it["kind"] != "queue_rising" {
+				continue
+			}
+			items++
+			ev := it["evidence"].(map[string]any)
+			if it["severity"] != "warning" || ev["wait_s"] != 720.0 || ev["jobs"] != 1.0 {
+				t.Errorf("+%s: %v", by, it)
+			}
+			if s := it["summary"].(string); !strings.HasPrefix(s, "1 job(s) had waited more than 10 minutes for a self-hosted runner as of the last GitHub sync, ") || !strings.Contains(s, "; the longest 12 minutes by then.") {
+				t.Errorf("+%s: summary %q", by, s)
+			}
+		}
+		if items != 1 {
+			t.Errorf("+%s: %d queue items, want 1", by, items)
+		}
+	}
+}
+
+// #507: the credential is part of the one staleness rule. Removed, the
+// dashboard, every MCP tool and the job rows say so at once, before the
+// poller's next cycle has stored it.
+func TestRemovedCredentialIsStaleEverywhereAtOnce(t *testing.T) {
+	f := newWaitingFixture(t)
+	read := func() map[string]bool {
+		t.Helper()
+		ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+		out := map[string]bool{"github": ov.GitHub.Stale, "waiting": ov.Waiting.Stale}
+		for _, j := range ov.Running {
+			if j.ID == 201 {
+				out["job row"] = j.LastKnown
+			}
+		}
+		for _, name := range []string{"fleet_summary", "list_jobs", "what_needs_attention", "queue_times"} {
+			out[name] = toolResult(t, f.e, name)["open_jobs"].(map[string]any)["stale"] == true
+		}
+		if len(out) != 7 {
+			t.Fatalf("readers: %v", out)
+		}
+		return out
+	}
+	for name, stale := range read() {
+		if stale {
+			t.Errorf("connected: %s is stale", name)
+		}
+	}
+	if err := f.e.st.PutSecret(t.Context(), store.SecretGitHubToken, ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, stale := range read() {
+		if !stale {
+			t.Errorf("credential removed: %s still reads as current", name)
+		}
 	}
 }

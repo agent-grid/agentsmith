@@ -541,7 +541,7 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	out.QueuedNow = n
 	if n > 0 {
-		w, id := int64(now.Sub(oldest).Seconds()), oldestID
+		w, id := int64(max(openJobsAt(now, status).Sub(oldest), 0).Seconds()), oldestID
 		out.LongestWaitS, out.LongestJob = &w, &id
 	}
 	return &out, len(out.Groups), nil

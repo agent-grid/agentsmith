@@ -96,7 +96,7 @@ type LiveJobs struct {
 
 var liveJobsSchema = Obj(map[string]Schema{
 	"waiting":       Int("Jobs waiting for a runner now, exact."),
-	"oldest_wait_s": Int("How long the oldest of them has waited, in seconds. Absent when none waits."),
+	"oldest_wait_s": Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
 	"running":       Int("Jobs running now on any runner, exact."),
 	"running_fleet": Int("Of running, those on the fleet's own runners."),
 	"unconfirmed":   Int("Open jobs the last GitHub sync did not confirm, in neither count."),
@@ -517,7 +517,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"groups": Arr(Obj(map[string]Schema{
 			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels requested by the waiting jobs, at most 8."),
 			"more_labels": Int("Labels left out of labels (and N more)."),
-			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited."),
+			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
 			"hosted":                  Bool("GitHub-hosted labels: no fleet runner takes it."),
 			"eligible":                Int("Online runners that can take it: registered to the repo, or org runners whose runner group is verified to allow it."),
 			"eligible_busy":           Int("Of those, busy."),
@@ -545,7 +545,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"possible_labels_unknown": Int("Of possible, those whose labels are not known. Absent when 0."),
 		"possible_busy":           Int("Of possible, busy; the rest are idle. Absent when 0."),
 		"waiting":                 Int("Jobs waiting now that ask for it."),
-		"oldest_wait_s":           Int("How long the oldest of them has waited; absent when none waits."),
+		"oldest_wait_s":           Int("How long the oldest of them has waited; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
 		"waiting_runners":         Int("Of runners, those that serve a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
 		"waiting_possible":        Int("Runners that might take a waiting job: org runners that match, group access to its repo not verified, and runners whose labels are not known. An org runner verified for another repo that asks is in runners too. Absent when 0."),
 		"waiting_labels_unknown":  Int("Of waiting_possible, those whose labels are not known. Absent when 0."),

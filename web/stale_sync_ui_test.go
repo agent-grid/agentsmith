@@ -37,7 +37,8 @@ func TestPausedSyncOverview(t *testing.T) {
 console.log(parts(await overview("paused")));
 process.exit(0);`)
 	for _, want := range []string{
-		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "The oldest was created ",
+		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "The oldest had waited 57m 00s as of ", ": far too long.",
+		"Had waited 2m 00s · as of ",
 		"tile:Running: Running", " 16 As of ",
 		"1 runner is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since",
 		"The limit is that user's, shared with every other tool",
@@ -124,6 +125,9 @@ const o = await handle("GET", "/api/ui/overview?window=1h", null, "paused");
 const inv = await handle("GET", "/api/ui/runner-labels?runner_groups=acme:41&runner_labels=size-s", null, "paused");
 const sel = { selected: ["size-s"], groups: ["acme:41"], groupsStatus: inv.groups_status, matching: inv.matching, loaded: true, unreported: [], groupOptions: new Map() };
 console.log("labels: " + squash(labels.summary(sel, o.waiting)));
+// The page passes the overview the same filter scopes.
+const scoped = await handle("GET", "/api/ui/overview?window=1h&runner_labels=size-s", null, "paused");
+console.log("scoped: " + scoped.waiting.scoped + " " + squash(labels.summary({ ...sel, groups: [] }, scoped.waiting)));
 const ms = (await handle("GET", "/api/ui/machines", null, "paused")).items;
 console.log("machines: " + ms.every(m => m.waiting.stale && m.waiting.as_of));
 process.exit(0);`)
@@ -132,11 +136,15 @@ process.exit(0);`)
 		"No matching jobs. Open jobs are last known, as of ",
 		"12 matching · 12 online · 12 busy · 0 reserved Runner states are live, from the agents. Runner group membership is as GitHub last verified it.",
 		"106 jobs waiting as of ", "GitHub sync is not current.",
+		"scoped: true Matching runners now ",
 		"machines: true",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q", want)
 		}
+	}
+	if n := strings.Count(got, "106 jobs waiting as of "); n != 2 || strings.Contains(got, "not synced yet") {
+		t.Errorf("the scoped overview lost the last sync's time (%d of 2 say it)", n)
 	}
 	if strings.Contains(got, "status unknown") {
 		t.Error("a runner the agent reports reads as unknown")
@@ -187,5 +195,64 @@ process.exit(0);`)
 	}
 	if strings.Count(lines[3], "status unknown") != 1 || !strings.Contains(lines[3], "6 status unknown") {
 		t.Errorf("a machine whose agent did not report: %s", lines[3])
+	}
+}
+
+// #507: while sync is paused no wait grows into a warning. The same answer
+// drawn five hours later has the same waits, tones and rows; only the age of
+// the sync changes. Jobs that had waited a short time then never look late.
+func TestPausedWaitsDoNotGrow(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+const real = Date.now;
+const answer = (await handle("GET", "/api/ui/overview?window=1h", null, "paused"));
+const synced = Date.parse(answer.github.last_success_at);
+// Every wait is oldestMin at the last sync, at most.
+function capped(o, oldestMin) {
+  const cap = t => (t ? new Date(Math.max(Date.parse(t), synced - oldestMin * 60e3)).toISOString() : t);
+  o.live.oldest_created_at = cap(o.live.oldest_created_at);
+  for (const g of o.waiting.groups) g.oldest_created_at = cap(g.oldest_created_at);
+  for (const c of o.capability) { c.oldest_created_at = cap(c.oldest_created_at); if (c.takeable_since) c.takeable_since = cap(c.takeable_since); }
+  for (const j of o.running) if (j.status !== "in_progress") j.created_at = cap(j.created_at);
+}
+async function page(oldestMin, laterH) {
+  const fixed = JSON.parse(JSON.stringify(answer));
+  capped(fixed, oldestMin);
+  Date.now = () => real() + laterH * 3600e3;
+  const main = await overview("paused", o => { for (const k of Object.keys(o)) delete o[k]; Object.assign(o, fixed); });
+  Date.now = real;
+  const out = [];
+  const tree = n => (n.kids.length && n.className ? "<" + n.className + ">" : "") + (n.kids.length ? n.kids.map(tree).join(" ") : n.textContent);
+  walk(main, n => {
+    const sc = n.attrs && n.attrs["data-scope"] || "", cls = n.classList;
+    if (sc === "tile:Waiting for a runner" || sc === "tile:Busy runners" || /^queue/.test(sc) || cls && (cls.contains("capability-panel") || cls.contains("attention-item")) || n.tag === "section" && squash(n).startsWith("Live jobs")) out.push(tree(n));
+  });
+  return out.join("\n").replace(/\s+/g, " ").replace(/\d+[hms]( \d+[ms])? ago/g, "AGE ago")
+    .replace(/\d+ [A-Z][a-z]{2}, (\d\d:\d\d PT)/g, "$1"); // another day says its date
+}
+for (const [name, min] of [["short", 8], ["long", 12]]) {
+  const now = await page(min, 0), later = await page(min, 5);
+  const text = now.replace(/<[^>]*>/g, "").replace(/\s+/g, " ");
+  console.log(name + ": same " + (now === later) + ", waits " + new Set(text.match(/[Hh]ad waited \d+m \d+s/g)).has("had waited " + min + "m 00s") +
+    ", long " + /a long wait|far too long/.test(text) + ", row " + /Oldest had waited 12m 00s as of/.test(text) + ", clock " + /had waited \d+m 00s as of \d\d:\d\d PT/.test(text));
+  if (now !== later) { let i = 0; while (now[i] === later[i]) i++; console.log(now.slice(Math.max(0, i - 200), i + 100) + "\n=>\n" + later.slice(Math.max(0, i - 200), i + 100)); }
+}
+process.exit(0);`)
+	want := "short: same true, waits true, long false, row false, clock true\n" +
+		"long: same true, waits true, long true, row true, clock true"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The Machines tooltip says when its jobs waited, too.
+func TestMachineWaitingTipLastKnown(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const mw = { match_runners: 2, match_busy: 1, possible_runners: 1, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }], stale: true, as_of: "2026-01-02T03:04:05Z" };
+console.log(w.machineWaitingTip(mw).join("|"));`)
+	want := "2 of its runners can take jobs that were waiting at the last GitHub sync, 1 busy.|" +
+		"1 org runner may take jobs that were waiting at the last GitHub sync (group access not verified), 0 busy.|" +
+		"1 idle is kept for releases (acme-release): can't take the jobs that were waiting at the last GitHub sync."
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }

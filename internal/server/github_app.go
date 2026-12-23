@@ -396,6 +396,9 @@ type pollCredential struct {
 	Problem   error  // app connection present but unusable
 }
 
+// usable: there is a credential, and it can be used.
+func (c pollCredential) usable() bool { return c.Source != api.SourceNone && c.Problem == nil }
+
 func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) {
 	c, found, err := s.loadAppCredential(ctx)
 	if err != nil {

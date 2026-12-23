@@ -1,5 +1,5 @@
 // Status pills: every status has its own shape and a word, never colour alone.
-import { h, s } from './dom.js';
+import { h, s, fmtDur } from './dom.js';
 import { providerName, jobProvider } from './providers.js';
 import { clockOrStamp } from './clock.js';
 
@@ -64,7 +64,14 @@ export function unconfirmedSince(job) {
 // "Running? · as of 22:18 PT" (a full date when not today): the short cell text
 // for an unconfirmed job, in place of "Running 17h". It may wrap; the full
 // sentence is the tooltip.
+// A last known waiting job shows the wait it had by then: "Had waited 2m 00s ·
+// as of 22:18 PT".
 export function unconfirmedCell(job) {
+  if (job.last_known && job.confirmed_at && job.status !== 'in_progress') {
+    const s = Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.created_at)) / 1000);
+    return h('span', { class: 'muted unconfirmed', title: `Waiting as last seen, ${unconfirmedSince(job)}: GitHub sync is not current, so it may have started since.` },
+      `Had waited ${fmtDur(s)} · as of ${confirmedWhen(job)}`);
+  }
   const word = job.status === 'in_progress' ? 'Running?' : 'Waiting?';
   return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job since its last successful sync, so it may have finished.` },
     `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);

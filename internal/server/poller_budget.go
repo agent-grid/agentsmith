@@ -61,6 +61,12 @@ func pacedDelay(interval time.Duration, spent, limit int) time.Duration {
 	return max(interval, time.Duration(spent)*time.Hour/time.Duration(max(limit, 1)))
 }
 
+// slowedMargin is how long after the due time of a slowed cycle the last one's
+// data stays current: the time the next one has to read GitHub.
+func slowedMargin(intervalS int) time.Duration {
+	return max(time.Duration(intervalS)*time.Second, 2*time.Minute)
+}
+
 // optionalCap scales a per-cycle cap on optional work (open-run refreshes
 // outside the live listing, backfill) down linearly once half of the hourly
 // budget is in use, reaching floor at the limit, so the live part of a

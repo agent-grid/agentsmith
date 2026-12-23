@@ -1007,6 +1007,10 @@ type GitHubStatus struct {
 	// GitHubPauseBudget (the hourly cap). Not a pause: polling goes on.
 	SlowedBy   string     `json:"slowed_by,omitempty"`
 	NextSyncAt *time.Time `json:"next_sync_at,omitempty"`
+	// CurrentUntil: the last successful cycle was slowed, and what it read
+	// stays current until then: when the next one was due, plus a margin for
+	// it to run. A failed cycle does not move it.
+	CurrentUntil *time.Time `json:"current_until,omitempty"`
 }
 
 // JobList is GET /api/ui/jobs: List[Job] with the sync state its open jobs

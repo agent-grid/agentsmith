@@ -29,10 +29,17 @@ const (
 // before the last successful sync while that is all that is known (SPEC.md
 // §3.1 "Current or last known"), so last known jobs never age out into a zero.
 func openJobsFrom(now time.Time, g api.GitHubStatus) time.Time {
+	return openJobsAt(now, g).Add(-waitingHorizon)
+}
+
+// openJobsAt is the time waits are measured to: now, or the last successful
+// sync while open jobs are only last known. A wait never grows, and never
+// becomes a warning, while nothing new is known.
+func openJobsAt(now time.Time, g api.GitHubStatus) time.Time {
 	if g.Stale && g.LastSuccessAt != nil && g.LastSuccessAt.Before(now) {
-		now = *g.LastSuccessAt
+		return *g.LastSuccessAt
 	}
-	return now.Add(-waitingHorizon)
+	return now
 }
 
 // waitPicture is the live waiting picture with per-machine counts.
@@ -234,7 +241,7 @@ func (p waitPicture) scoped(sc *overviewScope) (waitPicture, error) {
 	for _, r := range sc.runners {
 		in[[2]string{r.MachineID, r.RootHash}] = true
 	}
-	out := waitPicture{jobs: p.jobs, oldest: p.oldest, pressure: p.pressure, machines: p.machines}
+	out := waitPicture{now: api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf}, jobs: p.jobs, oldest: p.oldest, pressure: p.pressure, machines: p.machines}
 	for i, r := range p.online {
 		if m := p.hosts[i]; in[[2]string{m.row.ID, r.rootHash}] {
 			out.runners, out.online, out.hosts = append(out.runners, p.runners[i]), append(out.online, r), append(out.hosts, m)

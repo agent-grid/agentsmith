@@ -557,7 +557,7 @@ var QueueTimesSchema = Obj(map[string]Schema{
 		"key": Untrusted("Group: labels, repo, machine id or hour (00-23 UTC)."), "n": Int(""),
 		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""),
 	}, "key", "n"), ""),
-	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "open_jobs": openJobsSchema, "longest_wait_s": secs(""), "longest_wait_job_id": Int(""),
+	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
 }, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now", "open_jobs")
 
 // BenchmarksSchema is benchmarks's outputSchema.
@@ -673,7 +673,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
 		"evidence": Obj(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
-			"jobs": Int(""), "wait_s": Int("Since the oldest waiting job was created."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
+			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job has waited; with stale, had waited by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
 			"disk_pct": Num("disk_full: agent-reported."), "agent_version": Str(""),
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),

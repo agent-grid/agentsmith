@@ -80,6 +80,17 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// githubUsable is store.Store.GitHubUsable. The demo has no credential; its
+// simulated jobs are kept current. A credential that can't be read is not
+// usable: the poller can't use it either, and the fleet pages go on without.
+func (s *Server) githubUsable(ctx context.Context) bool {
+	if s.Cfg.Demo {
+		return true
+	}
+	cred, err := s.pollingCredential(ctx)
+	return err == nil && cred.usable()
+}
+
 // githubStatus is the GitHub status the dashboard shows beside open jobs.
 func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	status, err := s.Store.JobGitHubStatus(ctx)
@@ -96,9 +107,7 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	if err != nil {
 		return status, err
 	}
-	status.Configured = cred.Source != api.SourceNone && cred.Problem == nil
-	// The demo has no credential; its simulated jobs are kept current.
-	status.Stale = status.Stale || (!status.Configured && !s.Cfg.Demo)
+	status.Configured = cred.usable()
 	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
 	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	return status, nil
@@ -310,7 +319,6 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		}
 	}
 	out.Waiting = wait.now
-	out.Waiting.Stale = status.Stale
 	if !scoped {
 		out.Runners.Reserved = wait.reserved
 	}

@@ -414,15 +414,20 @@ export function openTotals(jobs) {
     running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length, unconfirmed: 0 };
 }
 
+// A waiting picture says whether its jobs are last known, as the server's does
+// (waitingPicture); a picture made from it says so only when it carries it on.
+export const staleWaiting = (w, g) => (g.stale ? { ...w, stale: true, ...(g.last_success_at ? { as_of: g.last_success_at } : {}) } : w);
+
 // While the mock's GitHub sync is not current, an overview's open jobs are
-// last known, as the server marks them (store.SyncStale).
+// last known, as the server marks them (store.SyncStale). Its waiting picture
+// says so itself (staleWaiting).
 export function markStale(out) {
   const g = out.github;
   if (!g.stale) return out;
   const at = g.last_success_at;
   // Never synced: no open job is known to be open, so none is counted.
   const live = at ? out.live : { ...openTotals([]), total: out.live.total, unconfirmed: out.live.total };
-  return { ...out, live, running: out.running.map(j => staleJob(j, at)), waiting: { ...out.waiting, stale: true, ...(at ? { as_of: at } : {}) } };
+  return { ...out, live, running: out.running.map(j => staleJob(j, at)) };
 }
 export const staleJob = (j, at) => (j.status === 'completed' ? j : { ...j, unconfirmed: true, ...(at ? { last_known: true, confirmed_at: at } : {}) });
 
@@ -832,6 +837,7 @@ function picture(now, only = null, scope = null) {
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
   const runners = view(RUNNERS), pic = classify(runners, jobs, now);
+  pic.waiting = staleWaiting(pic.waiting, fixtureGitHub(now));
   // Window demand: each repo's jobs, spread over what its workflows ask for.
   const demand = Object.keys(JOBS).filter(repo => inFilter(only, repo)).flatMap(repo => {
     const rows = FX.ROUTING(repo);
@@ -845,7 +851,8 @@ function picture(now, only = null, scope = null) {
   }));
   if (!scope) return pic;
   const own = classify(view(scope), jobs, now), all = pic.capability.capability;
-  const waiting = { ...own.waiting, scoped: true, groups: own.waiting.groups.map((g, i) => {
+  const { stale, as_of } = pic.waiting;
+  const waiting = { ...own.waiting, ...(stale ? { stale, as_of } : {}), scoped: true, groups: own.waiting.groups.map((g, i) => {
     const fleet = pic.waiting.groups[i], outside = fleet.eligible - g.eligible;
     return { ...g, ...(outside ? { eligible_outside: outside } : {}), ...(fleet.consent ? { consent: fleet.consent } : {}) };
   }) };

@@ -187,14 +187,24 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 	pollInterval := time.Duration(cred.pollIntervalS(settings.PollIntervalS)) * time.Second
 	// Allow the normal refresh interval plus one polling opportunity.
 	maxAge := max(pollInterval, runnerGroupRefreshInterval) + pollInterval + runnerGroupRefreshTimeout
+	// Evidence that was current at the last sync stays so until the next
+	// one, which refreshes it, was due (GitHubStatus.CurrentUntil).
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
 	for _, owner := range owners {
 		snapshot := stored[owner]
 		if !snapshot.Verified {
 			continue
 		}
 		retained++
+		expires := snapshot.AttemptAt.Add(maxAge)
+		if status.CurrentUntil != nil && status.LastSuccessAt != nil && !expires.Before(*status.LastSuccessAt) {
+			expires = maxTime(expires, *status.CurrentUntil)
+		}
 		current := snapshot.LastOK && cred.Problem == nil && cred.GroupKey != "" && snapshot.Credential == cred.GroupKey &&
-			slices.Equal(snapshot.Watched, watch[owner]) && now.Before(snapshot.AttemptAt.Add(maxAge))
+			slices.Equal(snapshot.Watched, watch[owner]) && now.Before(expires)
 		if current {
 			fresh++
 		}

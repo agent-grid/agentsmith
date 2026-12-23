@@ -107,7 +107,7 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 			return out, err
 		}
 		out.LastSuccessAt = status.LastSuccessAt
-		out.SlowedBy, out.NextSyncAt = status.SlowedBy, status.NextSyncAt
+		out.SlowedBy, out.NextSyncAt, out.CurrentUntil = status.SlowedBy, status.NextSyncAt, status.CurrentUntil
 		if !strings.HasSuffix(status.LastError, pausedSuffix(status.NextRetryAt)) {
 			out.LastError = status.LastError
 		}

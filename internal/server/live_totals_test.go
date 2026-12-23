@@ -54,6 +54,7 @@ func TestLiveTotalsPastTheListCap(t *testing.T) {
 	add(5003, "acme/web", "completed", api.RanOnFleet, time.Minute, now.Unix())
 	add(5004, "acme/web", "queued", "", 80*time.Hour, now.Unix())
 
+	connectGitHub(t, e.st)
 	status, err := e.st.JobGitHubStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)

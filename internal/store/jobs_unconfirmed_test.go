@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -42,9 +43,10 @@ func TestUnconfirmedJobs(t *testing.T) {
 	// A completed run whose job GitHub still reported open when read.
 	save(4, "completed", at(-1), github.Job{ID: 41, Name: "lagging", Created: at(-60), Started: &started, Status: "in_progress"},
 		github.Job{ID: 42, Name: "done", Created: at(-60), Started: &started, Completed: &started, Status: "completed", Conclusion: "success"})
+	var current *time.Time // current_until
 	setStatus := func(configured bool, success *time.Time, pause string) {
 		t.Helper()
-		if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: configured, LastSuccessAt: success, PauseReason: pause}); err != nil {
+		if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: configured, LastSuccessAt: success, PauseReason: pause, CurrentUntil: current}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -101,6 +103,22 @@ func TestUnconfirmedJobs(t *testing.T) {
 		}
 		now = time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
 	}
+	// A slowed cycle stays current until its successor was due plus the margin,
+	// unless polling pauses or the credential is not usable any more.
+	due := at(18)
+	current = &due
+	for _, tc := range []struct {
+		clock          time.Time
+		pause          string
+		unusable, want bool
+	}{{at(5), "", false, false}, {due, "", false, false}, {at(19), "", false, true}, {at(5), api.GitHubPauseReserve, false, true}, {at(5), "", true, true}} {
+		setStatus(true, &last, tc.pause)
+		now, st.GitHubUsable = tc.clock, func(context.Context) bool { return !tc.unusable }
+		if g, err := st.JobGitHubStatus(ctx); err != nil || g.Stale != tc.want {
+			t.Errorf("current until %s, %+v: stale %v (%v)", due.Format("15:04"), tc, g.Stale, err)
+		}
+	}
+	now, st.GitHubUsable = time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC), nil
 	runs, err := st.PendingPollRuns(ctx, "acme/web")
 	if err != nil {
 		t.Fatal(err)

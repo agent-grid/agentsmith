@@ -32,6 +32,13 @@ export function staleLine(st) {
   return st.asOf ? `As of ${clockOrStamp(st.asOf)}, ${fmtAgo(st.asOf)}; ${st.why}.` : `Not known: ${st.why}, and no sync has succeeded yet.`;
 }
 
+// The time waits are measured to (ms): now, or the last sync while open jobs
+// are only last known, so no wait grows into a warning with nothing new known.
+export const waitsTo = st => (st && st.asOf ? Date.parse(st.asOf) : Date.now());
+
+// "as of 23:27 PT", after "had waited 2m 00s"; '' while a sync is current.
+export const asOfClock = st => (st && st.asOf ? `as of ${clockOrStamp(st.asOf)}` : '');
+
 // The outdated mark: a shape and words, never colour alone.
 export function staleMark(st) {
   return h('span', { class: 'stale-mark', 'data-scope': 'stale' }, icon('warn'), h('span', null, staleLine(st)));

@@ -72,6 +72,7 @@ func newWaitingFixtureWithRole(t *testing.T, role string) *waitingFixture {
 			t.Fatal(err)
 		}
 	}
+	connectGitHub(t, e.st)
 	status, err := e.st.JobGitHubStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)
