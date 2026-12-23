@@ -199,7 +199,8 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	for _, c := range ov.Capability {
 		labels, more := mcpGroupLabels(c.Labels)
 		row := mcp.Capability{Labels: labels, MoreLabels: more, Runners: c.Runners, Busy: c.Busy, Possible: c.Possible,
-			Waiting: c.Waiting, IdleCanTake: c.IdleCanTake}
+			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingUnmatched: c.WaitingUnmatched,
+			IdleCanTake: c.IdleCanTake}
 		if c.OldestCreatedAt != nil {
 			row.OldestWaitS = ptr(int64(max(now.Sub(*c.OldestCreatedAt), 0) / time.Second))
 		}

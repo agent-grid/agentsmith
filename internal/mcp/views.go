@@ -137,8 +137,8 @@ type FleetSummary struct {
 }
 
 // Capability is one label set jobs ask for and the online runners that can
-// take it. IdleCanTake, not Runners − Busy, says whether an idle runner can
-// take a waiting job: an idle one may serve another repo.
+// take it. WaitingRunners and IdleCanTake, not Runners and Busy, say whether a
+// runner can take a waiting job: the others serve another repo.
 type Capability struct {
 	Labels      []string `json:"labels"`
 	MoreLabels  int      `json:"more_labels,omitempty"` // labels left out of Labels
@@ -147,7 +147,12 @@ type Capability struct {
 	Possible    int      `json:"possible,omitempty"`
 	Waiting     int      `json:"waiting"`
 	OldestWaitS *int64   `json:"oldest_wait_s,omitempty"` // absent when none waits
-	IdleCanTake int      `json:"idle_can_take"`
+	// WaitingRunners of Runners, and WaitingPossible of Possible, serve a
+	// repo whose jobs wait; WaitingUnmatched waiting jobs have none.
+	WaitingRunners   int `json:"waiting_runners"`
+	WaitingPossible  int `json:"waiting_possible,omitempty"`
+	WaitingUnmatched int `json:"waiting_unmatched,omitempty"`
+	IdleCanTake      int `json:"idle_can_take"`
 }
 
 // QueueDay is one UTC day of fleet_summary's queue_trend.
@@ -451,15 +456,18 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"partial": Bool("The day is cut by the window's start, or is today."),
 	}, "day", "jobs_started", "n"), "Daily queue time, oldest first; for windows of 14d and more."),
 	"capability": Arr(Obj(map[string]Schema{
-		"labels":        Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
-		"more_labels":   Int("Labels left out of labels (and N more)."),
-		"runners":       Int("Online runners that can take it: every label, and registered to a repo that asks for it."),
-		"busy":          Int("Of those, busy."),
-		"possible":      Int("Matching org runners: group access unknown, not in runners. Absent when 0."),
-		"waiting":       Int("Jobs waiting now that ask for it."),
-		"oldest_wait_s": Int("How long the oldest of them has waited; absent when none waits."),
-		"idle_can_take": Int("Idle runners that can take one of the waiting jobs. Above 0 with a long wait is the problem case; an idle runner that serves only another repo is not counted."),
-	}, "labels", "runners", "busy", "waiting", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
+		"labels":            Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
+		"more_labels":       Int("Labels left out of labels (and N more)."),
+		"runners":           Int("Online runners that can take it: every label, and registered to a repo that asks for it."),
+		"busy":              Int("Of those, busy."),
+		"possible":          Int("Matching org runners: group access unknown, not in runners. Absent when 0."),
+		"waiting":           Int("Jobs waiting now that ask for it."),
+		"oldest_wait_s":     Int("How long the oldest of them has waited; absent when none waits."),
+		"waiting_runners":   Int("Of runners, those registered to a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
+		"waiting_possible":  Int("Of possible, those of an org whose repos' jobs wait. Absent when 0."),
+		"waiting_unmatched": Int("Waiting jobs whose repo has no online runner with the labels. Absent when 0."),
+		"idle_can_take":     Int("Of waiting_runners, the idle ones. Above 0 with a long wait is the problem case."),
+	}, "labels", "runners", "busy", "waiting", "waiting_runners", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
 	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
 	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group, which is not matched yet): in no item, and whether a runner can take them is unknown. Absent when 0."),
 }, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "sample_window", "capability")

@@ -21,9 +21,14 @@ type Capability struct {
 	// was created (zero with none).
 	Waiting int
 	Oldest  time.Time
-	// IdleCanTake are the idle runners that can take one of the waiting
-	// jobs: registered to a repo whose jobs wait, not only to one that
-	// asked for the set before. TakeableSince is when the oldest waiting
+	// WaitingRunners are the Runners registered to a repo whose jobs wait:
+	// the only ones that can take a waiting job, not those of a repo that
+	// only asked for the set before. WaitingPossible is the same of
+	// Possible. WaitingUnmatched are the waiting jobs whose repo has none
+	// of the Runners.
+	WaitingRunners, WaitingPossible, WaitingUnmatched int
+	// IdleCanTake are the idle runners among WaitingRunners.
+	// TakeableSince is when the oldest waiting
 	// job such a runner can take was created (zero with none).
 	IdleCanTake   int
 	TakeableSince time.Time
@@ -39,12 +44,17 @@ type Capability struct {
 // yet, #495); they are only counted, in unlabelled. Sets with waiting jobs
 // come first, oldest first, then by jobs in the window.
 func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, unlabelled int) {
-	// demand is a label set with, per repo asking for it (lower case), the
-	// creation of its oldest waiting job (zero: none waits).
+	// asker is a repo asking for a label set: its waiting jobs, the oldest's
+	// creation, and whether an online repo runner of it has the labels.
+	type asker struct {
+		waiting int
+		oldest  time.Time
+		matched bool
+	}
 	type demand struct {
 		Capability
 		key   string
-		repos map[string]time.Time
+		repos map[string]*asker // by lower-case name
 	}
 	var all []*demand
 	byKey := map[string]*demand{}
@@ -60,13 +70,22 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 		if !Hosted(labels) {
 			k := labelKey(labels)
 			if d = byKey[k]; d == nil {
-				d = &demand{Capability: Capability{Labels: labels}, key: k, repos: map[string]time.Time{}}
+				d = &demand{Capability: Capability{Labels: labels}, key: k, repos: map[string]*asker{}}
 				byKey[k] = d
 				all = append(all, d)
 			}
 		}
 		raw[rk] = d // nil: hosted
 		return d
+	}
+	repoOf := func(d *demand, repo string) *asker {
+		repo = strings.ToLower(repo)
+		a := d.repos[repo]
+		if a == nil {
+			a = &asker{}
+			d.repos[repo] = a
+		}
+		return a
 	}
 	for _, j := range waiting {
 		if len(j.Labels) == 0 {
@@ -81,9 +100,9 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 		if d.Oldest.IsZero() || j.CreatedAt.Before(d.Oldest) {
 			d.Oldest = j.CreatedAt
 		}
-		repo := strings.ToLower(j.Repo)
-		if t := d.repos[repo]; t.IsZero() || j.CreatedAt.Before(t) {
-			d.repos[repo] = j.CreatedAt
+		a := repoOf(d, j.Repo)
+		if a.waiting++; a.waiting == 1 || j.CreatedAt.Before(a.oldest) {
+			a.oldest = j.CreatedAt
 		}
 	}
 	for _, j := range window {
@@ -96,38 +115,50 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 			continue
 		}
 		d.Jobs++
-		repo := strings.ToLower(j.Repo)
-		if _, ok := d.repos[repo]; !ok {
-			d.repos[repo] = time.Time{}
-		}
+		repoOf(d, j.Repo)
 	}
 	for _, d := range all {
 		for _, r := range runners {
 			if ok, _ := Match(r.Labels, d.Labels); !ok {
 				continue
 			}
-			able, possible := false, false
-			var since time.Time // the oldest waiting job of the runner's repo
-			for repo, t := range d.repos {
+			var own *asker // the runner's repo
+			possible, possibleWaiting := false, false
+			for repo, a := range d.repos {
 				repoRunner, orgRunner := Scope(r.Scope, repo)
-				possible = possible || orgRunner
 				if repoRunner {
-					able, since = true, t
+					own = a
 				}
+				possible = possible || orgRunner
+				possibleWaiting = possibleWaiting || orgRunner && a.waiting > 0
 			}
 			switch {
-			case able:
+			case own != nil:
+				own.matched = true
 				d.Runners++
 				if r.Busy {
 					d.Busy++
-				} else if !since.IsZero() {
+				}
+				if own.waiting == 0 {
+					break
+				}
+				d.WaitingRunners++
+				if !r.Busy {
 					d.IdleCanTake++
-					if d.TakeableSince.IsZero() || since.Before(d.TakeableSince) {
-						d.TakeableSince = since
+					if d.TakeableSince.IsZero() || own.oldest.Before(d.TakeableSince) {
+						d.TakeableSince = own.oldest
 					}
 				}
 			case possible:
 				d.Possible++
+				if possibleWaiting {
+					d.WaitingPossible++
+				}
+			}
+		}
+		for _, a := range d.repos {
+			if !a.matched {
+				d.WaitingUnmatched += a.waiting
 			}
 		}
 	}

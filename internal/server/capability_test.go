@@ -35,8 +35,8 @@ func capabilityLine(c api.LabelCapability, now time.Time) string {
 		}
 		return fmt.Sprint(int(now.Sub(*p).Minutes()))
 	}
-	return fmt.Sprintf("%v %d/%d/%d waiting %d oldest %s can take %d since %s jobs %d", c.Labels, c.Runners, c.Busy, c.Possible,
-		c.Waiting, at(c.OldestCreatedAt), c.IdleCanTake, at(c.TakeableSince), c.Jobs)
+	return fmt.Sprintf("%v %d/%d/%d waiting %d (%d/%d/%d for them) oldest %s can take %d since %s jobs %d", c.Labels, c.Runners, c.Busy, c.Possible,
+		c.Waiting, c.WaitingRunners, c.WaitingPossible, c.WaitingUnmatched, at(c.OldestCreatedAt), c.IdleCanTake, at(c.TakeableSince), c.Jobs)
 }
 
 func checkCapability(t *testing.T, ov api.Overview, now time.Time, want ...string) {
@@ -63,8 +63,8 @@ func TestOverviewCapability(t *testing.T) {
 	now := f.e.now()
 	ov := overview("")
 	checkCapability(t, ov, now,
-		"[self-hosted macos mac-ci] 2/2/0 waiting 3 oldest 12 can take 0 since null jobs 0",
-		"[self-hosted linux] 2/0/0 waiting 1 oldest 7 can take 2 since 7 jobs 2")
+		"[self-hosted macos mac-ci] 2/2/0 waiting 3 (2/0/0 for them) oldest 12 can take 0 since null jobs 0",
+		"[self-hosted linux] 2/0/0 waiting 1 (2/0/0 for them) oldest 7 can take 2 since 7 jobs 2")
 	if a := ov.Capability[1].Ask; a.OS != "Linux" || a.Arch != "" || a.Labels == nil || len(a.Labels) != 0 {
 		t.Errorf("ask: %+v", a)
 	}
@@ -125,12 +125,31 @@ func TestOverviewUnlabelledJobs(t *testing.T) {
 	if w := ov.Waiting; w.Jobs != 2 || w.IdleCantTake != 4 {
 		t.Errorf("mixed: %+v", w)
 	}
-	checkCapability(t, ov, f.e.now(), "[self-hosted gpu] 0/0/0 waiting 1 oldest 3 can take 0 since null jobs 0")
+	checkCapability(t, ov, f.e.now(), "[self-hosted gpu] 0/0/0 waiting 1 (0/0/1 for them) oldest 3 can take 0 since null jobs 0")
 	if ov.CapabilityUnlabelled != 2 {
 		t.Errorf("mixed: unlabelled %d", ov.CapabilityUnlabelled)
 	}
 	sum := structured(t, callTool(t, f.e.srv, "fleet_summary", map[string]any{"window": "24h"}))
 	if fmt.Sprint(sum["capability_unlabelled"]) != "2" {
 		t.Errorf("fleet_summary: %v", sum["capability_unlabelled"])
+	}
+}
+
+// Runners of another repo that asked for the same labels never take the
+// waiting job: the row says so, and so does fleet_summary.
+func TestOverviewCapabilityOtherRepoRunners(t *testing.T) {
+	f := newWaitingFixture(t)
+	if _, err := f.e.st.DB.Exec(`DELETE FROM jobs`); err != nil {
+		t.Fatal(err)
+	}
+	mac := `["self-hosted","macos","mac-ci"]`
+	f.addJob(t, 301, "acme/web", mac, 30, f.mac.MachineID)
+	f.addJob(t, 302, "acme/api", mac, 9, "")
+	ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+	checkCapability(t, ov, f.e.now(), "[self-hosted macos mac-ci] 2/2/0 waiting 1 (0/0/1 for them) oldest 9 can take 0 since null jobs 1")
+	sum := structured(t, callTool(t, f.e.srv, "fleet_summary", map[string]any{"window": "24h"}))
+	row := sum["capability"].([]any)[0].(map[string]any)
+	if got := fmt.Sprint(row["runners"], row["busy"], row["waiting"], row["waiting_runners"], row["waiting_unmatched"]); got != "2 2 1 0 1" {
+		t.Errorf("fleet_summary: %s in %v", got, row)
 	}
 }

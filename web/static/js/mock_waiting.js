@@ -32,8 +32,9 @@
 //   ?mock=idlematch  #496: an acme/web job has waited 14 minutes for
 //                  [self-hosted, linux, big] while one of big-1's two big
 //                  runners is idle (the problem case). Another asks for gpu,
-//                  which no online runner has, and two name no labels (they
-//                  may ask for a runner group, #495).
+//                  which no online runner has, an acme/api job for size-s,
+//                  whose only runner serves acme/web, and two name no labels
+//                  (they may ask for a runner group, #495).
 //
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain, capabilities() for internal/routing.Capabilities; the dashboard itself never matches labels.
@@ -253,33 +254,40 @@ export function capabilities(runners, waiting, demand) {
     const key = [...new Set(labels.map(l => l.toLowerCase()))].sort().join('\0');
     let c = sets.get(key);
     if (!c) sets.set(key, c = { key, labels, repos: new Map(), waiting: 0, oldest: null, jobs: 0 });
-    const k = repo.toLowerCase(), since = c.repos.get(k) || null;
+    const k = repo.toLowerCase();
+    if (!c.repos.has(k)) c.repos.set(k, { waiting: 0, oldest: null, matched: false });
+    const a = c.repos.get(k);
     if (created) {
       c.waiting += n;
+      a.waiting += n;
       c.oldest = Math.min(c.oldest || created, created);
-      c.repos.set(k, Math.min(since || created, created));
-    } else {
-      c.jobs += n;
-      c.repos.set(k, since);
-    }
+      a.oldest = Math.min(a.oldest || created, created);
+    } else c.jobs += n;
   };
   for (const j of waiting) add(j.repo, j.labels || [], 1, j.created);
   for (const j of demand) add(j.repo, j.labels || [], j.n || 1, null);
   const rows = [...sets.values()].sort((a, b) => (b.waiting > 0) - (a.waiting > 0) || (a.oldest || 0) - (b.oldest || 0) || b.jobs - a.jobs || (a.key < b.key ? -1 : 1))
     .map(c => {
       const out = { labels: c.labels, ask: askOf(c.labels), runners: 0, busy: 0, possible: 0, waiting: c.waiting,
-        oldest_created_at: c.oldest ? iso(c.oldest) : null, idle_can_take: 0, takeable_since: null, jobs: c.jobs };
+        oldest_created_at: c.oldest ? iso(c.oldest) : null, waiting_runners: 0, waiting_possible: 0, waiting_unmatched: 0, idle_can_take: 0, takeable_since: null, jobs: c.jobs };
       let takeable = null;
       for (const r of runners) {
         if (!hasAll(r.labels, c.labels)) continue;
         const scope = (r.scope || '').toLowerCase();
-        if (c.repos.has(scope)) {
+        const own = c.repos.get(scope);
+        const org = [...c.repos].filter(([k]) => k.split('/')[0] === scope).map(([, a]) => a);
+        if (own) {
+          own.matched = true;
           out.runners++;
-          const since = c.repos.get(scope);
           if (r.busy) out.busy++;
-          else if (since) { out.idle_can_take++; takeable = Math.min(takeable || since, since); }
-        } else if ([...c.repos.keys()].some(k => k.split('/')[0] === scope)) out.possible++;
+          if (own.waiting) out.waiting_runners++;
+          if (own.waiting && !r.busy) { out.idle_can_take++; takeable = Math.min(takeable || own.oldest, own.oldest); }
+        } else if (org.length) {
+          out.possible++;
+          if (org.some(a => a.waiting)) out.waiting_possible++;
+        }
       }
+      for (const a of c.repos.values()) if (!a.matched) out.waiting_unmatched += a.waiting;
       if (takeable) out.takeable_since = iso(takeable);
       return out;
     });
@@ -333,9 +341,9 @@ const FIXTURES = {
         { machine: 2, name: 'build-2-d1', scope: 'acme/api', labels: [...LNX], busy: true },
       ],
       RUNNING: [[0, 'acme/web', 'CI', 'e2e', WANT, 640, 610], [3, 'acme/api', 'Tests', 'go test', LNX, 300, 295]],
-      // Per waiting job: seconds ago, name and labels.
-      WAITING: [[840, 'build', WANT], [200, 'train', GPU], [150, 'changes', []], [90, 'lint', []]],
-      EPISODES: [[14 * MIN, 0, 4, 1]],
+      // Per waiting job: seconds ago, name, labels and repo (acme/web).
+      WAITING: [[840, 'build', WANT], [260, 'lint', ['self-hosted', 'linux', 'size-s'], 'acme/api'], [200, 'train', GPU], [150, 'changes', []], [90, 'lint', []]],
+      EPISODES: [[14 * MIN, 0, 5, 1]],
       ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', LNX]]
         : [['CI', 'build', WANT], ['CI', 'unit', ['self-hosted', 'linux', 'size-s']]]),
     };
@@ -545,7 +553,7 @@ export function useFixture(mode) {
   ({ MACHINES, RUNNERS, EPISODES, WANT } = FX);
   LIVE = [
     ...FX.RUNNING.map(([ri, repo, wf, n, labels, c, st]) => job(repo, wf, n, labels, c, st, RUNNERS[ri])),
-    ...(FX.WAITING || []).map(([age, n, labels]) => job('acme/web', 'CI', n, labels, age, null)),
+    ...(FX.WAITING || []).map(([age, n, labels, repo = 'acme/web']) => job(repo, 'CI', n, labels, age, null)),
     ...(FX.WAITING_AGES_S || []).map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
 }

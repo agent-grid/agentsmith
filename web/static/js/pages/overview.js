@@ -400,7 +400,10 @@ function capabilityPanel(d, win) {
   const cols = [
     { label: 'Jobs ask for', cell: labelChips },
     { label: 'State', cell: c => pill(...capabilityState(c, now)) },
-    { label: 'Runners that can take them', num: true, cell: c => [String(c.runners),
+    // Matching runners of every repo that asks; while jobs wait, how many of
+    // them serve those jobs' repos, when that is fewer.
+    { label: 'Matching runners', num: true, cell: c => [String(c.runners),
+      c.waiting > 0 && c.waiting_runners < c.runners ? h('span', { class: 'muted small' }, ` (${c.waiting_runners} for the waiting ${c.waiting === 1 ? 'job' : 'jobs'})`) : null,
       c.possible > 0 ? h('span', { class: 'muted small' }, ` +${c.possible} org ${c.possible === 1 ? 'runner' : 'runners'} might`) : null] },
     { label: 'Busy', num: true, cell: c => String(c.busy) },
     { label: 'Idle', num: true, cell: c => String(c.runners - c.busy) },
@@ -411,6 +414,7 @@ function capabilityPanel(d, win) {
   const head = [h('h2', null, 'Runners by what jobs ask for'), kit.infoTip([
     `One row per set of labels that jobs ask for: the jobs waiting now and the jobs that ran on your runners in the ${words}.`,
     'A runner can take a job only if it has all of the job\'s labels and is registered to its repo. A runner can be counted in more than one row.',
+    'Matching runners serve any repo that asks for the labels. While jobs wait, the state is about the runners that serve those jobs\' repos.',
     'An org runner that matches might take the job: its group access is unknown, so it is never counted as able.',
     'GitHub-hosted jobs are left out. Runner groups are not matched yet.',
   ], { label: 'About runners by what jobs ask for', key: 'capability' })];

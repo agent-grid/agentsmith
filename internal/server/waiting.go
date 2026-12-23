@@ -215,6 +215,7 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 			Ask:     api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)},
 			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible,
 			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest),
+			WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingUnmatched: c.WaitingUnmatched,
 			IdleCanTake: c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs})
 	}
 }

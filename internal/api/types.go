@@ -531,9 +531,15 @@ type LabelCapability struct {
 	// creation, null with none.
 	Waiting         int        `json:"waiting"`
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
-	// IdleCanTake: idle runners that can take one of the waiting jobs (an
-	// idle runner registered only to another repo that asks for the set
-	// can't). TakeableSince is when the oldest waiting job one of them can
+	// WaitingRunners: of Runners, those registered to a repo whose jobs
+	// wait, the only ones that can take a waiting job; Runners also counts
+	// those of repos that only asked for the set in the window.
+	// WaitingPossible: the same of Possible. WaitingUnmatched: waiting jobs
+	// whose repo has none of Runners.
+	WaitingRunners   int `json:"waiting_runners"`
+	WaitingPossible  int `json:"waiting_possible"`
+	WaitingUnmatched int `json:"waiting_unmatched"`
+	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is when the oldest waiting job one of them can
 	// take was created, null when IdleCanTake is 0.
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
