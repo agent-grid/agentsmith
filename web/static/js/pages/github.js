@@ -6,7 +6,9 @@
 //   connected        the account, the repo picker (the watch list), the sync
 //                    interval and request cap, and Disconnect.
 //   token            "Connected with a token", the watch list and the same two.
+//   apptoken         only a GitHub App token source (server.json): the same.
 //   reconnect, demo  one line each.
+// With a token source every state says whether its token is in use.
 // Tokens are CLI-only (the remembered runner token can be forgotten here);
 // server facts are in `agentsmith server doctor`.
 import { repoFleetHref } from '../fleetflow.js';
@@ -24,6 +26,7 @@ import { pauseWhy, pausedUntil, slowedWords } from '../syncpause.js';
 import { copyNow } from '../opengh.js';
 import { rowSaver } from '../ticks.js';
 import { syncForm } from '../syncsettings.js';
+import { tokenWords } from '../tokensource.js';
 
 // A pending retry is polled once a second, for two minutes at most.
 const PENDING_MS = 120000;
@@ -43,7 +46,7 @@ function permWarning(extra) {
     kit.infoTip(['Granted beyond read-only:', h('span', { class: 'mono' }, extra.join(', ')), 'AgentSmith calls only read endpoints. Reduce the app\'s permissions on GitHub.'], { label: 'Extra permissions' }));
 }
 
-const SOURCE_WORD = { app: 'GitHub App', poll_token: 'Poll token', provision_token: 'Provision token', none: 'None' };
+const SOURCE_WORD = { app_token: 'GitHub App token', app: 'GitHub App', poll_token: 'Poll token', provision_token: 'Provision token', none: 'None' };
 
 const REPO_ERRORS = {
   no_installations: 'The app is not installed on any account you can see.',
@@ -238,6 +241,18 @@ export function githubCard(ctx, store, adv) {
       body.append(line(connectButton({ msg })), accountHint(), msg);
       return;
     }
+    if (view === 'apptoken') {
+      const add = connectButton({ primary: false, msg });
+      body.append(
+        statusLines().el,
+        h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories')),
+        watchList(store, { editable: true }),
+        repoAddForm(store),
+        syncForm(store),
+        h('div', { class: 'gh-fallback-login' },
+          line(h('span', { class: 'small muted' }, 'No GitHub login is connected. With one, sync goes on when the App token can\'t be renewed.'), spacer(), add), msg));
+      return;
+    }
     if (view === 'token') {
       // The token keeps polling until an app connection is confirmed.
       const upgrade = connectButton({ primary: false, label: tokenAction(st), msg });
@@ -262,6 +277,7 @@ export function githubCard(ctx, store, adv) {
       line(pill('warn', 'Reconnect needed'), conn.login ? h('strong', { class: 'mono' }, `@${conn.login}`) : null, kit.infoTip(why, { label: 'Why' }),
         spacer(), connectButton({ label: 'Reconnect', msg }), disconnectButton()),
       msg,
+      ...(st.github_token_source ? [statusLines().el] : []),
       watchList(store, { editable: false }));
   }
 
@@ -479,6 +495,32 @@ export function githubCard(ctx, store, adv) {
       syncForm(store));
   }
 
+  // The GitHub App token (SPEC §4.1.1): in use, or why it can't be renewed and
+  // what syncs meanwhile, with a try at once. null without a token source.
+  function tokenLine(retry) {
+    if (!st.github_token_source) return null;
+    const words = h('div', { role: 'status' });
+    const again = h('button', { class: 'btn small', type: 'button' }, 'Try again now');
+    again.addEventListener('click', retry);
+    const el = h('div', { class: 'gh-token', 'data-scope': 'gh-token' }, words);
+    let said = null;
+    return {
+      el,
+      paint(src, busy) {
+        const w = tokenWords(src);
+        if (!w) return;
+        const text = `${w.kind}\n${w.title}\n${w.detail}`;
+        if (text !== said) {
+          said = text;
+          words.textContent = '';
+          words.append(pill(w.kind, w.title), h('div', { class: 'small muted' }, w.detail));
+        }
+        again.disabled = busy;
+        if (src.error) el.append(again); else again.remove();
+      },
+    };
+  }
+
   // Two quiet status lines while connected: GitHub sync, and whether Add
   // machine can create runners without asking for a token.
   function statusLines() {
@@ -495,7 +537,9 @@ export function githubCard(ctx, store, adv) {
     // Keep the refresh due across a failed status read. Check status must
     // finish the same retry without posting another one.
     let busy = false, refreshDue = false, needsCheck = false;
+    const token = tokenLine(() => { if (!busy) check(true); });
     function paint(error = refusal) {
+      if (token) token.paint((status && status.token_source) || st.github_token_source, busy);
       const why = pauseWhy(status);
       const title = syncWords(status, Date.now());
       const words = `${title}\n${why || ''}\n${error}`;
@@ -605,6 +649,7 @@ export function githubCard(ctx, store, adv) {
       retry.disabled = true;
       check(!needsCheck);
     });
+    if (token) token.paint(st.github_token_source, false);
     check();
     const runners = h('span', { class: 'small muted', 'data-scope': 'gh-runners' }, runnersWords(st));
     // A remembered runner token can be forgotten here (password again).
@@ -614,7 +659,7 @@ export function githubCard(ctx, store, adv) {
       runners.append(' ', forget);
     }
     return {
-      el: h('div', { class: 'gh-status' }, sync, runners),
+      el: h('div', { class: 'gh-status' }, token ? token.el : null, sync, runners),
       // limited: null, or the rate-limited list's { reload, offer(on) }.
       listed(limited) {
         list = limited;
@@ -813,7 +858,7 @@ export function githubCard(ctx, store, adv) {
 
   // ⋯ menu, only while disconnected: Use your own GitHub App.
   const menuView = cardState(st);
-  const right = (menuView === 'setup' || menuView === 'connect') && conn.client_id_source !== 'server_json'
+  const right = ['setup', 'connect', 'apptoken'].includes(menuView) && conn.client_id_source !== 'server_json'
     ? cardMenu([['Use your own GitHub App…', () => ownAppDialog(ctx, st)]]) : null;
   const p = ui.panel('GitHub', body, { right });
   p.id = 'github';

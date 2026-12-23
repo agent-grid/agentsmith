@@ -4,6 +4,7 @@
 //   demo       server run --demo: Connect GitHub is disabled
 //   connected  a GitHub App connection: account, repo picker, Disconnect
 //   reconnect  the app connection needs a reconnect
+//   apptoken   nothing connected, but a GitHub App token source is configured (SPEC §4.1.1)
 //   token      no app connection, but a poll token is set ("Connected with a token")
 //   connect    an app is configured and nothing is connected: one Connect GitHub button
 //   setup      no app and no token: Connect GitHub opens the "Set up GitHub" step
@@ -14,6 +15,7 @@ export function cardState(st) {
   if (app.state === 'connected') return 'connected';
   if (app.state === 'reconnect_needed') return 'reconnect';
   if (s.github_token_set) return 'token';
+  if (s.github_token_source) return 'apptoken';
   if (app.state === 'not_configured') return 'setup';
   return 'connect';
 }
@@ -40,10 +42,11 @@ export function tokenAction(st) {
   return appConfigured(st) ? 'Connect GitHub' : 'Set up GitHub';
 }
 
-// True when jobs can be read from GitHub: an app connection or a poll token.
+// True when jobs can be read from GitHub: an app connection, a poll token or
+// a GitHub App token source (one that fails has its own warning).
 export function githubReady(st) {
   const s = st || {};
-  return !!s.github_token_set || (!!s.github_app && s.github_app.state === 'connected');
+  return !!s.github_token_set || !!s.github_token_source || (!!s.github_app && s.github_app.state === 'connected');
 }
 
 // The links other pages use to reach the one Connect GitHub button.
