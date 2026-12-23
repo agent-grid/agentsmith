@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,11 +35,6 @@ const (
 	githubRateReserve = 1000
 	githubRateFloor   = 200
 )
-
-// rateProbeEvery is how often a reserve pause asks GitHub for its own count
-// and reset (GET /rate_limit, not counted by GitHub), so the poller resumes
-// on GitHub's real reset rather than a guess (#303).
-const rateProbeEvery = 5 * time.Minute
 
 // etagCacheBytes bounds the bodies kept for conditional GitHub reads.
 const etagCacheBytes = 32 << 20
@@ -162,8 +156,6 @@ type githubBudget struct {
 	// PausedUntil holds a budget pause until resumeHeadroom requests have
 	// expired from the window, so one expired minute does not end it.
 	PausedUntil time.Time
-	// RateProbedAt is when a reserve pause last read GET /rate_limit.
-	RateProbedAt time.Time
 }
 
 type githubPause struct {
@@ -256,16 +248,7 @@ func (s *Server) configureGitHubBudget(client *github.Client, key string, limit 
 				// Save the pause (PausedUntil) without counting a request.
 				return nil
 			}
-			if b.Minutes == nil {
-				b.Minutes = make(map[int64]int)
-			}
-			minute := now.Truncate(time.Minute).Unix()
-			b.Minutes[minute]++
-			// Reserve quota before sending, including when requests share a token
-			// with enrollment. A failed transport still spent a request.
-			if b.Remaining != nil {
-				*b.Remaining--
-			}
+			b.spend(now)
 			return nil
 		})
 		if err != nil {
@@ -281,19 +264,35 @@ func (s *Server) configureGitHubBudget(client *github.Client, key string, limit 
 	}
 	client.AfterResponse = func(ctx context.Context, rate github.Rate, failure *github.HTTPError) error {
 		return s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
-			now := s.Now().UTC()
-			if rate.NotModified {
-				b.refund(now)
-				if onRequest != nil {
-					onRequest(-1)
-				}
-			}
-			b.observeRate(now, rate)
-			if failure != nil {
-				b.observeFailure(now, failure)
+			b.observe(s.Now().UTC(), rate, failure)
+			if rate.NotModified && onRequest != nil {
+				onRequest(-1)
 			}
 			return nil
 		})
+	}
+}
+
+// spend reserves quota for one request before it is sent, including when
+// requests share a token with enrollment. A failed transport still spent it.
+func (b *githubBudget) spend(now time.Time) {
+	if b.Minutes == nil {
+		b.Minutes = make(map[int64]int)
+	}
+	b.Minutes[now.Truncate(time.Minute).Unix()]++
+	if b.Remaining != nil {
+		*b.Remaining--
+	}
+}
+
+// observe takes in the answer to one request.
+func (b *githubBudget) observe(now time.Time, rate github.Rate, failure *github.HTTPError) {
+	if rate.NotModified {
+		b.refund(now)
+	}
+	b.observeRate(now, rate)
+	if failure != nil {
+		b.observeFailure(now, failure)
 	}
 }
 
@@ -312,6 +311,8 @@ func (b *githubBudget) observeFailure(now time.Time, failure *github.HTTPError) 
 	}
 }
 
+// observeRate takes in the rate headers of a real answer, the only source of
+// GitHub's count and reset (SPEC.md §3.1 "Rate limits").
 func (b *githubBudget) observeRate(now time.Time, rate github.Rate) {
 	if rate.Remaining == nil {
 		return
@@ -325,7 +326,14 @@ func (b *githubBudget) observeRate(now time.Time, rate github.Rate) {
 		}
 		b.Reset, b.ResetFromHeader = rate.Reset, true
 	} else if !b.Reset.After(now) {
-		b.Reset, b.ResetFromHeader = now.Add(time.Hour), false
+		// No reset to go by: guess one. A header whose reset has just passed
+		// (the two clocks differ a little) is about an hour that is ending, so
+		// ask again in a minute; none at all is taken as a whole hour.
+		guess := time.Hour
+		if !rate.Reset.IsZero() {
+			guess = time.Minute
+		}
+		b.Reset, b.ResetFromHeader = now.Add(guess), false
 	}
 	// Preserve the low-water mark within a reset window. Another request may
 	// have already reserved a slot or returned a newer balance.
@@ -413,27 +421,9 @@ func (b *githubBudget) pause(now time.Time, limit, floor int) *githubPause {
 	return &githubPause{b.PausedUntil, "request budget reached", api.GitHubPauseBudget}
 }
 
-// observeProbe stores GitHub's own count and reset from GET /rate_limit. It
-// is authoritative: unlike a response header it replaces the low-water mark,
-// since no request is in flight while the poller is paused.
-func (b *githubBudget) observeProbe(now time.Time, core github.CoreRate) {
-	b.RateProbedAt = now
-	if !core.Reset.After(now) {
-		return
-	}
-	remaining := core.Remaining
-	b.Remaining, b.Reset, b.ResetFromHeader = &remaining, core.Reset, true
-}
-
-// wake is when the poller should look again during pause: at its end, or
-// sooner for a reserve pause, to probe GitHub's count again.
-func (p *githubPause) wake(now time.Time, probedAt time.Time) time.Duration {
-	d := p.at.Sub(now)
-	if p.kind == api.GitHubPauseReserve {
-		d = min(d, max(probedAt.Add(rateProbeEvery).Sub(now), time.Second))
-	}
-	return max(time.Second, d)
-}
+// wake is how long the poller sleeps in pause: until its end, unless Settings
+// wakes it.
+func (p *githubPause) wake(now time.Time) time.Duration { return max(time.Second, p.at.Sub(now)) }
 
 func maxTime(a, b time.Time) time.Time {
 	if b.After(a) {
@@ -442,34 +432,51 @@ func maxTime(a, b time.Time) time.Time {
 	return a
 }
 
-// probeGitHubRate reads GitHub's own count and reset for the credential's
-// identity (GET /rate_limit) during a reserve pause, stores them and returns
-// the pause pauseOf finds then, if any. A failed probe keeps the pause it had
-// and waits rateProbeEvery before the next one.
-func (s *Server) probeGitHubRate(ctx context.Context, cred pollCredential, key string, now time.Time, pauseOf func(*githubBudget) *githubPause) (*githubPause, githubBudget, error) {
-	var core github.CoreRate
+// retryReserve makes the one real request a manual retry may make during a
+// reserve pause (GET /user), and returns the pause pauseOf finds then, if any.
+// The rate headers of its answer replace the stored count and reset; without
+// them the pause stays as it was. It counts like any request and still waits
+// for GitHub's backoff and the poller's own cap. GET /rate_limit is never
+// asked: its count and reset can differ from the headers the token really gets.
+func (s *Server) retryReserve(ctx context.Context, cred pollCredential, limit int, pauseOf func(*githubBudget) *githubPause) (*githubPause, githubBudget, error) {
 	client, err := s.newGitHubClient(cred, nil)
-	if err == nil {
-		core, err = client.RateLimit(ctx)
+	if err != nil {
+		return nil, githubBudget{}, err
 	}
-	probed := err == nil
-	var failure *github.HTTPError
-	errors.As(err, &failure)
-	if err != nil && ctx.Err() != nil {
+	client.BeforeRequest = func(ctx context.Context) error {
+		var held *githubPause
+		err := s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
+			now := s.Now().UTC()
+			other := *b
+			other.Remaining = nil // every pause but the reserve
+			if held = other.pause(now, limit, 0); held == nil {
+				b.spend(now)
+			}
+			return nil
+		})
+		if err == nil && held != nil {
+			return held
+		}
+		return err
+	}
+	client.AfterResponse = func(ctx context.Context, rate github.Rate, failure *github.HTTPError) error {
+		return s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
+			now := s.Now().UTC()
+			if rate.Remaining != nil && rate.Reset.After(now) {
+				b.Remaining, b.Reset, b.ResetFromHeader = nil, time.Time{}, false
+			}
+			b.observe(now, rate, failure)
+			return nil
+		})
+	}
+	// Whatever the answer, the budget now says whether the pause goes on.
+	_, _ = client.User(ctx)
+	if ctx.Err() != nil {
 		return nil, githubBudget{}, ctx.Err()
 	}
 	var pause *githubPause
 	var budget githubBudget
-	err = s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
-		if probed {
-			b.observeProbe(now, core)
-		} else {
-			b.RateProbedAt = now
-			// Free requests still respect GitHub's secondary limits.
-			if failure != nil {
-				b.observeFailure(s.Now().UTC(), failure)
-			}
-		}
+	err = s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
 		pause, budget = pauseOf(b), *b
 		return nil
 	})

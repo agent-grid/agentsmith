@@ -159,7 +159,7 @@ func TestCycleRequestsShrinkAsQuotaFalls(t *testing.T) {
 			s.jobs.cycles = 1 // not a runner-list cycle
 			// Another tool's use reached us before this cycle.
 			if err := s.editGitHubBudget(t.Context(), budgetKey(c.token), func(b *githubBudget) error {
-				b.Remaining, b.RateProbedAt = &c.remaining, *now
+				b.Remaining = &c.remaining
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -468,7 +468,7 @@ func TestCurrentUntilEndsEarly(t *testing.T) {
 		*now = now.Add(time.Minute)
 		left := 1000 // another tool's use
 		if err := s.editGitHubBudget(t.Context(), budgetKey(quotaUser), func(b *githubBudget) error {
-			b.Remaining, b.RateProbedAt = &left, *now
+			b.Remaining = &left
 			return nil
 		}); err != nil {
 			t.Fatal(err)

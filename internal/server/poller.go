@@ -197,10 +197,10 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}); err != nil {
 		return delay, err
 	}
-	if pause != nil && pause.kind == api.GitHubPauseReserve && (manual || !now.Before(budget.RateProbedAt.Add(rateProbeEvery))) {
-		// Ask GitHub for its own count and reset instead of waiting out a
-		// guessed one (#303); the request is not counted by GitHub.
-		if pause, budget, err = s.probeGitHubRate(ctx, cred, key, now, pauseOf); err != nil {
+	if manual && pause != nil && pause.kind == api.GitHubPauseReserve {
+		// The pause ends at the reset GitHub's headers gave. A manual retry may
+		// check that with one real request.
+		if pause, budget, err = s.retryReserve(ctx, cred, limit, pauseOf); err != nil {
 			return delay, err
 		}
 	}
@@ -218,7 +218,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			status.LastError = pause.Error()
 		}
 		status.NextRetryAt, status.RateRemaining, status.PauseReason = &pause.at, budget.Remaining, pause.kind
-		return pause.wake(now, budget.RateProbedAt), s.Store.PutState(ctx, "github_status", status)
+		return pause.wake(now), s.Store.PutState(ctx, "github_status", status)
 	}
 	status.NextRetryAt, status.LastError, status.PauseReason = nil, "", ""
 	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key, limit: limit}
@@ -248,7 +248,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		if cycle.status.LastError == "" {
 			cycle.status.LastError = pause.Error()
 		}
-		delay = pause.wake(s.Now().UTC(), budget.RateProbedAt)
+		delay = pause.wake(s.Now().UTC())
 	} else if cycle.status.LastError == "" && budget.SecondaryFailures > 0 {
 		if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error { b.SecondaryFailures = 0; return nil }); err != nil {
 			return delay, err
