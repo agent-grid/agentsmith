@@ -1912,14 +1912,14 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
 - **Storage:** the client secret and the GitHub burst token are rows in the `secrets` table (§4: `0600` file, `0700` directory). They are set from stdin on the server (`agentsmith server burst set-credential azure|github`), never through the dashboard, an argument or MCP. No API returns them; Settings shows "configured". The client secret, Azure bearer tokens and just-in-time configs are never passed to a logger or put in an error (`internal/redact` knows fixed prefixes only and can't recognise them), and provider errors are mapped to fixed codes before they are logged or shown.
 - **Calls:** plain HTTPS to `login.microsoftonline.com` and `management.azure.com` with the standard library, no SDK, no redirects, deadlines and bounded bodies.
 - **Network:** a subnet in its own virtual network, never peered. Its security group has an explicit rule that denies all inbound, ahead of Azure's default rule that lets machines in one network reach each other. Each VM has its own public address for outbound only, which avoids a NAT gateway's fixed monthly cost.
-- **Disk:** always an ephemeral OS disk on the VM's local NVMe. It costs nothing extra, is much faster than a network disk (CI saturates those), and leaves no disk behind.
+- **Disk:** always an ephemeral OS disk on the VM's local NVMe. It costs nothing extra, writes much faster than a network disk (CI saturates those), and leaves no disk behind. By default Azure still reads each part of the image from remote storage the first time it is used. Keeping the whole image on the local disk (`enableFullCaching`) needs free local space of twice the OS disk plus 1 GiB and at least 8 vCPU. Azure's guides give the pinned API version as the minimum for it, while the REST reference of that version does not list it, so a live test decides. Measure boot and job times on the default first.
 - **No managed identity** on the VM. The runner's account cannot reach the metadata address or Azure's platform address, from the VM or from inside a container, and is in no group that can read disks or the provisioning CD. Tests check each.
 
 #### Image
 
 - **Contents:** Ubuntu LTS x64, the GitHub runner at a pinned version and checksum, git, rootless Docker (the runner's account is not in the `docker` group), the toolchains the jobs use, Chromium with its system libraries, and warm package caches. No secret, no credential, no repository content.
-- **Who builds it:** the operator, with a script in this repository (`scripts/burst-image/`), into an image gallery. AgentSmith only reads it. Rebuild monthly or when GitHub requires a newer runner; the card shows the image's age and warns after 30 days.
-- **At boot:** a root unit reads the just-in-time config from the VM's custom data (never user data, which any process on the VM can read), removes it and the copies the Azure agent and cloud-init keep, ejects the provisioning CD, starts the power-off timer and starts the runner with only that config, as an account without sudo. A just-in-time runner takes one job, then GitHub removes it.
+- **Who builds it:** the operator, with a script in this repository (`scripts/burst-image/`), into an image gallery in the burst resource group. AgentSmith only reads it; `image_id` names one image version, so a rebuild changes the setting. Rebuild monthly or when GitHub requires a newer runner; the card shows the image's age and warns after 30 days.
+- **At boot:** a root unit reads the just-in-time config from the VM's custom data (never user data, which any process on the VM can read), removes it and the copies the Azure agent and cloud-init keep, ejects the provisioning CD, starts the power-off timer and starts the runner with only that config, as an account without sudo. Azure's API page advises against secrets in custom data. This one is accepted because it registers one runner for one job, is useless once GitHub has removed that runner, and the alternative, a key vault and a managed identity, would leave a standing credential on the VM. The data is base64 of `{"expires": "<RFC 3339>", "jit_config": "…"}`. A just-in-time runner takes one job, then GitHub removes it.
 - **Target:** 90 seconds from the create call to the first step of a job, at the median, and 3 minutes at p95. Both are measured and shown.
 
 #### Dashboard, audit and limits
@@ -4228,7 +4228,8 @@ internal/server/           HTTP server, routes, auth, sessions, settings, instal
 internal/store/            SQLite schema, migrations, queries
 internal/github/           REST client and poller
 internal/analytics/        utilization, percentiles, benchmarks, capacity
-internal/burst/            how many on-demand cloud VMs the waiting jobs call for (§3.7)
+internal/burst/            on-demand cloud VMs: how many the waiting jobs call for (§3.7), the life of one (§3.8)
+internal/burst/azure/      the Azure client behind it (§3.8)
 internal/agent/            agent loop, heartbeat client, join, status, doctor, config file
 internal/cliutil/          exit codes, one-line errors, --json output, secret files
 internal/runner/           discovery, add/remove/observe, keeper

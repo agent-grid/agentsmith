@@ -131,7 +131,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	if ok, err := e.write(ctx, &r); !ok || err != nil {
 		return r, errors.Join(ErrNotStarted, err)
 	}
-	err = e.cloud().Create(ctx, VMSpec{Name: r.Name, Expires: r.ExpiresAt, JITConfig: jit})
+	err = e.cloud().Create(ctx, VMSpec{Name: r.Name, Expires: r.ExpiresAt, JITConfig: NewSecret(jit)})
 	var refused *CloudError
 	switch {
 	case err == nil:
