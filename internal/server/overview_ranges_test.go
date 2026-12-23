@@ -102,8 +102,8 @@ func TestOverviewLongWindows(t *testing.T) {
 	}
 }
 
-// The trend's days add up to the window's fleet queue population: the
-// same jobs the queue tile reads.
+// The trend's days add up to the window's wait set: the same jobs the queue
+// tile reads.
 func TestOverviewQueueTrendPopulation(t *testing.T) {
 	s := sharedPerfServer(t)
 	ctx := context.Background()
@@ -116,17 +116,16 @@ func TestOverviewQueueTrendPopulation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queued := 0
-	for _, j := range records {
-		if j.RanOn == api.RanOnFleet && j.QueueS != nil {
-			queued++
-		}
+	waits, err := s.Store.Waits(ctx, records, now.Add(-overviewWindows["30d"]), now, store.JobQuery{})
+	if err != nil {
+		t.Fatal(err)
 	}
+	queued := len(waits)
 	n := 0
 	for _, d := range ov.QueueTrend {
 		n += d.N
 	}
-	if n != queued || n == 0 {
+	if n != queued || n != ov.Jobs.QueueJobs || n == 0 {
 		t.Fatalf("trend counts %d queue times, the window has %d", n, queued)
 	}
 }
@@ -267,8 +266,8 @@ func deref(p *float64) any {
 
 // Daily starts count by start time alone (Codex review of #214, twice): a
 // fleet job created a minute, or 4 days, before the window that starts
-// inside it counts on its start day; the percentiles keep the jobs created
-// in the window. The same numbers reach MCP fleet_summary.
+// inside it counts on its start day, and so does its wait, which ended then.
+// The same numbers reach MCP fleet_summary.
 func TestOverviewTrendStartsByStartTime(t *testing.T) {
 	s := jobTestServer(t, false)
 	ctx := context.Background()
@@ -291,8 +290,8 @@ func TestOverviewTrendStartsByStartTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := ov.QueueTrend[0]
-	if first.JobsStarted != 3 || first.N != 1 || first.P50S == nil || *first.P50S != 60 {
-		t.Fatalf("first day: %+v (want 3 started, n 1 with a 60 s queue)", first)
+	if first.JobsStarted != 3 || first.N != 3 || first.P50S == nil || *first.P50S != 180 {
+		t.Fatalf("first day: %+v (want 3 started, n 3 with a median of 180 s)", first)
 	}
 	total := 0
 	for _, d := range ov.QueueTrend {
@@ -308,7 +307,7 @@ func TestOverviewTrendStartsByStartTime(t *testing.T) {
 		t.Fatal("fleet_summary 14d: no queue_trend")
 	}
 	d0 := days[0].(map[string]any)
-	if d0["jobs_started"] != float64(3) || d0["n"] != float64(1) {
-		t.Fatalf("fleet_summary first day: %v (want jobs_started 3, n 1)", d0)
+	if d0["jobs_started"] != float64(3) || d0["n"] != float64(3) {
+		t.Fatalf("fleet_summary first day: %v (want jobs_started 3, n 3)", d0)
 	}
 }
