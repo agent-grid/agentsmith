@@ -50,7 +50,8 @@ type Ledger interface {
 // Engine starts VMs and moves them through their life. How many a backlog
 // needs it is told.
 type Engine struct {
-	Ledger  Ledger
+	Ledger Ledger
+	// Cloud and Runners are changed by UseClients once anything runs.
 	Cloud   Cloud
 	Runners Runners
 	// CheckGroup returns the id of the spec's runner group, read live, when
@@ -106,8 +107,26 @@ type StartSpec struct {
 	USDPerHour       float64
 }
 
-func (e *Engine) cloud() boundedCloud     { return boundedCloud{e.Cloud, e.saw} }
-func (e *Engine) runners() boundedRunners { return boundedRunners{e.Runners, e.saw} }
+// UseClients replaces the clients, for new settings or credentials. What is
+// going on uses the new ones from its next call on. The caller sees to it that
+// they reach the same VMs while a row is not deleted.
+func (e *Engine) UseClients(c Cloud, r Runners) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.Cloud, e.Runners = c, r
+}
+
+func (e *Engine) cloud() boundedCloud {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return boundedCloud{e.Cloud, e.saw}
+}
+
+func (e *Engine) runners() boundedRunners {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return boundedRunners{e.Runners, e.saw}
+}
 
 // control reads the settings and the pause. With an error nothing may start.
 func (e *Engine) control(ctx context.Context) (control, error) {

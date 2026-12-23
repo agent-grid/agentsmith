@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/burst"
 )
 
@@ -71,12 +72,39 @@ func (s *Store) burstTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 
 // InsertBurstVM writes a new row, and that the VM is being started.
 func (s *Store) InsertBurstVM(ctx context.Context, r burst.Row) error {
+	return s.insertBurstVM(ctx, r, func(*sql.Tx) error { return nil })
+}
+
+// InsertBurstVMIf is InsertBurstVM if, in the same transaction, both
+// credentials are stored and may allows the settings. From then on the row
+// keeps them from being removed or moved to another account.
+func (s *Store) InsertBurstVMIf(ctx context.Context, r burst.Row, may func(api.BurstSettings) error) error {
+	return s.insertBurstVM(ctx, r, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE key IN (?, ?) AND value <> ''`, SecretBurstAzure, SecretBurstGitHub).Scan(&n); err != nil {
+			return err
+		}
+		if n != 2 {
+			return errors.New("a credential of on-demand VMs was removed")
+		}
+		cur, err := burstSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return may(cur)
+	})
+}
+
+func (s *Store) insertBurstVM(ctx context.Context, r burst.Row, check func(*sql.Tx) error) error {
 	labels, err := json.Marshal(r.Labels)
 	if err != nil {
 		return err
 	}
 	pool := r.Pool()
 	return s.burstTx(ctx, func(tx *sql.Tx) error {
+		if err := check(tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO burst_vms (`+burstVMColumns+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			r.ID, r.Name, r.Org, r.Repo, string(labels), r.Group, string(r.State), unixOrZero(r.StateAt), unixOrZero(r.CreatedAt), unixOrZero(r.ExpiresAt),
@@ -164,6 +192,26 @@ func (s *Store) BurstVMsSince(ctx context.Context, since time.Time) ([]burst.Row
 // UnjudgedBurstVMs is every row that has ended and has no outcome.
 func (s *Store) UnjudgedBurstVMs(ctx context.Context) ([]burst.Row, error) {
 	return s.burstVMs(ctx, nil, `end_reason <> '' AND outcome = '' ORDER BY created_at, id`)
+}
+
+// BurstJobRunners is every runner of a VM without an outcome that a synced job
+// names, with the organization of the job.
+func (s *Store) BurstJobRunners(ctx context.Context) ([]burst.RunnerRef, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT lower(substr(repo, 1, instr(repo, '/') - 1)), runner_id FROM jobs
+		WHERE runner_id IN (SELECT runner_id FROM burst_vms WHERE runner_id <> 0 AND outcome = '')`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []burst.RunnerRef
+	for rows.Next() {
+		var r burst.RunnerRef
+		if err := rows.Scan(&r.Org, &r.ID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // JudgeBurstVM writes an ended VM's outcome, once. It leaves rev alone: a pass

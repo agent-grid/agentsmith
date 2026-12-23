@@ -48,6 +48,10 @@ type Reaped struct {
 	// Skipped: another run is going on, and this one knows nothing. The
 	// other fields being empty then does not mean that all is well.
 	Skipped bool
+	// Listed: the cloud's list was read, and Found is how many VMs of this
+	// installation it named, with a row or without.
+	Listed bool
+	Found  int
 	// Deleted is what was deleted, each VM and runner once. One whose
 	// delete was not answered is in it as soon as a list lacks it. A delete
 	// that only repeats that of a deleting row is not in it. The memory for
@@ -156,8 +160,12 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 	listErr = named("VM list", listErr)
 	if listErr == nil {
 		names := map[string]bool{}
+		out.Listed = true
 		for _, vm := range list {
 			names[vm.Name] = true
+			if _, ok := ParseVMName(e.Install, vm.Name); ok {
+				out.Found++
+			}
 		}
 		for t := range e.sent {
 			if t.Kind == KindVMDelete && !names[t.Name] {

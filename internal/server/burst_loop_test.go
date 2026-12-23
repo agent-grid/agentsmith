@@ -1,0 +1,679 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/burst"
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// outside is a simulated cloud and GitHub.
+type outside struct {
+	mu      sync.Mutex
+	vms     map[string]burst.VM
+	runners map[string]burst.Runner // by name, all of acme
+	opened  []burstAccess
+	did     []string        // creates and deletes
+	lists   int             // of VMs
+	orgs    map[string]bool // whose runners were listed
+	err     error           // of every list of VMs
+	onCheck func()          // while the runner group is checked
+	onList  func(ctx context.Context)
+}
+
+func (o *outside) open(_ string, a burstAccess) (*burstClients, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.opened = append(o.opened, a)
+	return &burstClients{outsideCloud{o}, outsideRunners{o}, func(_ context.Context, poll *github.Client, _, _ string, _ []string) (int64, error) {
+		if poll == nil {
+			return 0, errors.New("no polling client")
+		}
+		if o.onCheck != nil {
+			o.onCheck()
+		}
+		return 7, nil
+	}}, nil
+}
+
+type outsideCloud struct{ *outside }
+
+func (c outsideCloud) Create(_ context.Context, vm burst.VMSpec) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.did = append(c.did, "create")
+	c.vms[vm.Name] = burst.VM{Name: vm.Name, State: burst.VMRunning, Expires: vm.Expires}
+	return nil
+}
+
+func (c outsideCloud) Get(_ context.Context, name string) (burst.VM, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if vm, ok := c.vms[name]; ok {
+		return vm, nil
+	}
+	return burst.VM{}, &burst.CloudError{Code: burst.CloudNotFound, Definite: true}
+}
+
+func (c outsideCloud) Delete(_ context.Context, name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.did = append(c.did, "delete "+name)
+	delete(c.vms, name)
+	return nil
+}
+
+func (c outsideCloud) List(ctx context.Context) ([]burst.VM, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lists++
+	if c.onList != nil {
+		c.onList(ctx)
+	}
+	var out []burst.VM
+	for _, vm := range c.vms {
+		out = append(out, vm)
+	}
+	return out, c.err
+}
+
+func (c outsideCloud) Sweep(context.Context, func(context.Context) (map[string]bool, error)) ([]string, bool, error) {
+	return nil, true, nil
+}
+func (c outsideCloud) Check(context.Context) error { return nil }
+
+type outsideRunners struct{ *outside }
+
+func (r outsideRunners) MayStart(context.Context, string) error { return nil }
+
+func (r outsideRunners) Register(_ context.Context, spec burst.RunnerSpec) (int64, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := int64(len(r.runners) + 1)
+	r.runners[spec.Name] = burst.Runner{ID: id, Name: spec.Name}
+	return id, "fake-jit", nil
+}
+
+func (r outsideRunners) List(_ context.Context, org string) ([]burst.Runner, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.orgs[org] = true
+	var out []burst.Runner
+	for _, x := range r.runners {
+		out = append(out, x)
+	}
+	return out, nil
+}
+
+func (r outsideRunners) Get(_ context.Context, _ string, id int64) (burst.Runner, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, x := range r.runners {
+		if x.ID == id {
+			return x, nil
+		}
+	}
+	return burst.Runner{}, burst.ErrRunnerNotFound
+}
+
+func (r outsideRunners) Delete(_ context.Context, _ string, id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, x := range r.runners {
+		if x.ID == id {
+			delete(r.runners, name)
+		}
+	}
+	return nil
+}
+
+const testInstall = "0123456789"
+
+// loopEnv is a server with everything stored that on-demand VMs need, a
+// GitHub sync that has just succeeded, and the simulated outside.
+type loopEnv struct {
+	*burstEnv
+	out *outside
+}
+
+func newLoopEnv(t *testing.T, mode string) *loopEnv {
+	t.Helper()
+	e := &loopEnv{newBurstEnv(t, mode), &outside{vms: map[string]burst.VM{}, runners: map[string]burst.Runner{}, orgs: map[string]bool{}}}
+	e.freeze()
+	e.srv.burst.open = e.out.open
+	e.ok(e.st.PutSetting(t.Context(), store.SettingWatchedRepos, []string{"acme/web"}))
+	e.ok(e.st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTTOKEN"))
+	for _, key := range []string{store.SecretBurstAzure, store.SecretBurstGitHub} {
+		e.ok(e.st.SetBurstCredential(t.Context(), key, "fake-"+key, store.ActorCLI, e.now()))
+	}
+	e.ok(e.st.PutState(t.Context(), stateBurstInstall, testInstall))
+	e.synced(func(*api.GitHubStatus) {})
+	return e
+}
+
+func (e *loopEnv) ok(err error) {
+	e.t.Helper()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *loopEnv) synced(edit func(*api.GitHubStatus)) {
+	e.t.Helper()
+	now := e.now().UTC()
+	st := api.GitHubStatus{Configured: true, WatchedRepos: 1, LastSuccessAt: &now}
+	edit(&st)
+	e.ok(e.st.PutState(e.t.Context(), "github_status", st))
+}
+
+func (e *loopEnv) store(edit func(*api.BurstSettings)) {
+	e.t.Helper()
+	b := e.stored()
+	edit(&b)
+	e.ok(e.st.PutSetting(e.t.Context(), store.SettingBurst, b))
+}
+
+func loopSpec() burst.StartSpec {
+	return burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", PoolRepos: []string{"acme/web"}, Labels: []string{"self-hosted", "linux", "big"},
+		Lifetime: 3 * time.Hour, USDPerHour: 0.5}
+}
+
+// evaluate is one queue sample that wants a VM, a minute after the last.
+func (e *loopEnv) evaluate() {
+	e.advance(time.Minute)
+	e.srv.evaluateBurst(e.t.Context(), burst.Sample{At: e.now(), SyncedAt: e.now(), Wanted: []burst.StartSpec{loopSpec()}})
+}
+
+// row is a VM of ours in the state, with its runner and the cloud's VM.
+func (e *loopEnv) row(state burst.State, edit func(*burst.Row)) burst.Row {
+	e.t.Helper()
+	id := burst.NewRowID()
+	now := e.now()
+	r := burst.Row{ID: id, Name: burst.VMName(testInstall, id), Org: "acme", Repo: "acme/web", Group: "ci", Labels: loopSpec().Labels, State: state,
+		StateAt: now, CreatedAt: now, ExpiresAt: now.Add(3 * time.Hour), RunnerID: 1, SentAt: now, AnsweredAt: now, FreeSince: now}
+	if edit != nil {
+		edit(&r)
+	}
+	e.ok(e.st.InsertBurstVM(e.t.Context(), r))
+	if !r.SentAt.IsZero() {
+		e.out.vms[r.Name] = burst.VM{Name: r.Name, State: burst.VMRunning, Expires: r.ExpiresAt}
+	}
+	return r
+}
+
+func (e *loopEnv) states() string {
+	e.t.Helper()
+	var out []string
+	rows, err := e.st.BurstVMsSince(e.t.Context(), time.Unix(0, 0))
+	e.ok(err)
+	for _, r := range rows {
+		out = append(out, strings.TrimSuffix(string(r.State)+" "+r.EndReason, " "))
+	}
+	return strings.Join(out, ", ")
+}
+
+// No build of this version reaches Azure or GitHub's organization runners,
+// whatever is stored, and one place would have to change for that.
+func TestBurstOneWayOut(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	var asked atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); http.NotFound(w, nil) }))
+	defer hub.Close()
+	e.srv.jobs.githubBase = hub.URL
+	srv, err := New(e.srv.Cfg, e.st, nil) // what a build runs, not what the other tests do
+	e.ok(err)
+	srv.jobs.githubBase = hub.URL
+	e.row(burst.Idle, nil)
+	if ready, err := srv.burstReady(t.Context()); ready || err != nil {
+		t.Errorf("ready: %v %v", ready, err)
+	}
+	srv.passBurst(t.Context())
+	srv.reapBurst(t.Context())
+	srv.offerBurstSample(t.Context(), e.now())
+	srv.evaluateBurst(t.Context(), burst.Sample{At: e.now().Add(time.Minute), Wanted: []burst.StartSpec{loopSpec()}})
+	if err := srv.deleteAllBurst(t.Context(), store.ActorDashboard); !errors.Is(err, errBurstNotReady) {
+		t.Errorf("delete all: %v", err)
+	}
+	if n := asked.Load(); n != 0 || len(srv.burst.samples) != 0 || e.states() != "idle" {
+		t.Errorf("%d requests, %d samples, rows %s", n, len(srv.burst.samples), e.states())
+	}
+
+	// What each package may be used for, by file. Everything else fails.
+	const module = "github.com/agent-grid/agentsmith/internal/"
+	allowed := map[string][]string{
+		"burst/azure internal/server/burst_clients.go":     {"Config", "New"},
+		"burst/azure internal/server/burst.go":             {"Config", "DefaultVMSize"},
+		"burst/ghrunners internal/server/burst_clients.go": {"New"},
+	}
+	orgCalls := []string{"OrgRunners", "OrgRunner", "DeleteOrgRunner", "OrgJITConfig", "OrgRunnerGroups", "RunnerGroupRepos", "OrgRemaining"}
+	root, files := filepath.Join("..", ".."), 0
+	e.ok(filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" || d.Name() == "testdata"):
+			return fs.SkipDir
+		case d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go"):
+			return nil
+		}
+		files++
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		uses := map[string][]string{} // the name an import has here → what may be used of it
+		for _, im := range f.Imports {
+			p, _ := strconv.Unquote(im.Path.Value)
+			pkg, ours := strings.CutPrefix(p, module)
+			if !ours || pkg != "burst/azure" && pkg != "burst/ghrunners" {
+				continue
+			}
+			may := allowed[pkg+" "+rel]
+			if may == nil || im.Name != nil {
+				t.Errorf("%s imports %s: only openBurst makes the clients", rel, pkg)
+			}
+			uses[filepath.Base(pkg)] = may
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SelectorExpr:
+				if id, ok := x.X.(*ast.Ident); ok && uses[id.Name] != nil && !slices.Contains(uses[id.Name], x.Sel.Name) {
+					t.Errorf("%s uses %s.%s", rel, id.Name, x.Sel.Name)
+				}
+				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && !strings.HasPrefix(rel, "internal/github/") {
+					t.Errorf("%s calls %s", rel, x.Sel.Name)
+				}
+			case *ast.BasicLit:
+				if (strings.Contains(x.Value, "management.azure.com") || strings.Contains(x.Value, "login.microsoftonline.com")) && !strings.HasPrefix(rel, "internal/burst/azure/") {
+					t.Errorf("%s names Azure's host", rel)
+				}
+			case *ast.FuncDecl:
+				if rel == "internal/server/burst_clients.go" && x.Name.Name != "openBurst" {
+					t.Errorf("%s has %s beside openBurst", rel, x.Name.Name)
+				}
+			}
+			return true
+		})
+		return nil
+	}))
+	if files < 100 {
+		t.Errorf("only %d files were read", files)
+	}
+}
+
+// Each row of the table "The loops": what runs, and whether a wanted VM starts.
+func TestBurstLoopStates(t *testing.T) {
+	clear := func(key string) func(*loopEnv) {
+		return func(e *loopEnv) { e.ok(e.st.PutSecret(e.t.Context(), key, "")) }
+	}
+	for name, tc := range map[string]struct {
+		mode         string
+		set          func(*loopEnv)
+		runs, starts bool
+	}{
+		"no Azure settings":   {api.BurstOn, func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.Azure = nil }) }, false, false},
+		"no client secret":    {api.BurstOn, clear(store.SecretBurstAzure), false, false},
+		"no GitHub token":     {api.BurstOn, clear(store.SecretBurstGitHub), false, false},
+		"off":                 {api.BurstOff, nil, true, false},
+		"dry run":             {api.BurstDryRun, nil, true, false},
+		"on":                  {api.BurstOn, nil, true, true},
+		"sync paused":         {api.BurstOn, func(e *loopEnv) { e.synced(func(g *api.GitHubStatus) { g.PauseReason = "rate_limit" }) }, true, false},
+		"request cap reached": {api.BurstOn, func(e *loopEnv) { e.synced(func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseBudget }) }, true, false},
+		"reserve reached":     {api.BurstOn, func(e *loopEnv) { e.synced(func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseReserve }) }, true, false},
+		"sync outdated":       {api.BurstOn, func(e *loopEnv) { e.advance(time.Hour) }, true, false},
+		"cap 0":               {api.BurstOn, func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.MaxVMs = 0 }) }, true, false},
+		"repository unwatched": {api.BurstOn, func(e *loopEnv) {
+			e.ok(e.st.PutSetting(e.t.Context(), store.SettingWatchedRepos, []string{"acme/api"}))
+		}, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLoopEnv(t, tc.mode)
+			// Past its end time, so a pass deletes it in every mode.
+			old := e.row(burst.Busy, func(r *burst.Row) { r.ExpiresAt = e.now() })
+			if tc.set != nil {
+				tc.set(e)
+			}
+			e.srv.reapBurst(t.Context())
+			if got := e.out.lists == 1 && e.out.orgs["acme"]; got != tc.runs {
+				t.Errorf("reaper ran: %v", got)
+			}
+			e.srv.passBurst(t.Context())
+			if got := slices.Contains(e.out.did, "delete "+old.Name) && e.states() == "deleting expired"; got != tc.runs {
+				t.Errorf("pass ran: %v; %s", got, e.states())
+			}
+			e.evaluate()
+			if got := slices.Contains(e.out.did, "create"); got != tc.starts {
+				t.Errorf("started: %v; %v", got, e.out.did)
+			}
+			// Only an evaluation judges, so it ran if it gave an outcome.
+			rows, err := e.st.BurstVMsSince(t.Context(), time.Unix(0, 0))
+			if e.ok(err); (rows[0].Outcome != "") != tc.runs {
+				t.Errorf("evaluated: %q", rows[0].Outcome)
+			}
+		})
+	}
+}
+
+// New settings or credentials hold from the next run on; without a change the
+// clients stay, and with them the Azure token.
+func TestBurstClientsFollowSettings(t *testing.T) {
+	e := newLoopEnv(t, api.BurstDryRun)
+	e.ok(e.st.PutState(t.Context(), stateBurstInstall, ""))
+	e.srv.passBurst(t.Context())
+	e.srv.reapBurst(t.Context())
+	if len(e.out.opened) != 1 {
+		t.Fatalf("opened %d times", len(e.out.opened))
+	}
+	e.ok(e.st.SetBurstCredential(t.Context(), store.SecretBurstAzure, "fake-new", store.ActorCLI, e.now()))
+	e.srv.passBurst(t.Context())
+	e.store(func(b *api.BurstSettings) { b.Azure.VMSize = "Standard_D4ads_v6" })
+	next := &outside{vms: map[string]burst.VM{}, runners: map[string]burst.Runner{}, orgs: map[string]bool{}}
+	e.srv.burst.open = func(base string, a burstAccess) (*burstClients, error) {
+		_, _ = e.out.open(base, a)
+		return next.open(base, a)
+	}
+	e.srv.reapBurst(t.Context())
+	o := e.out.opened
+	if len(o) != 3 || o[1].azureSecret != "fake-new" || o[2].azure.VMSize != "Standard_D4ads_v6" {
+		t.Fatalf("opened %d times", len(o))
+	}
+	if next.lists != 1 || e.out.lists != 1 {
+		t.Errorf("lists: %d with the new clients, %d with the old", next.lists, e.out.lists)
+	}
+	// The installation id is made once and kept.
+	if o[0].install == "" || o[0].install != o[2].install || o[0].install != e.srv.burst.engine.Install {
+		t.Errorf("installation ids %q %q %q", o[0].install, o[2].install, e.srv.burst.engine.Install)
+	}
+}
+
+// The loops run from the start, never in the demo or a development server, and
+// stopping the server ends a call that is under way.
+func TestBurstLoopsStartAndStop(t *testing.T) {
+	for _, tc := range []struct {
+		demo, dev bool
+		want      bool
+	}{{false, false, true}, {true, false, false}, {false, true, false}} {
+		e := newLoopEnv(t, api.BurstOff)
+		e.srv.Cfg.Demo, e.srv.Cfg.Dev = tc.demo, tc.dev
+		orphan := burst.VMName(testInstall, burst.NewRowID())
+		e.out.vms[orphan] = burst.VM{Name: orphan}
+		ctx, stop := context.WithCancel(t.Context())
+		if tc.want {
+			listing := make(chan struct{})
+			e.out.onList = func(ctx context.Context) { close(listing); <-ctx.Done(); e.out.err = ctx.Err() }
+			e.srv.startBurst(ctx)
+			<-listing
+			e.srv.burst.samples <- burst.Sample{} // the third loop takes it, or this buffer keeps it
+		} else {
+			e.srv.startBurst(ctx)
+		}
+		stop()
+		e.srv.Wait()
+		if got := e.out.lists == 1; got != tc.want {
+			t.Errorf("%+v: %d lists", tc, e.out.lists)
+		}
+	}
+}
+
+// A new process on the same database takes up a VM in every state.
+func TestBurstRestart(t *testing.T) {
+	never := func(r *burst.Row) { r.SentAt, r.AnsweredAt, r.FreeSince = time.Time{}, time.Time{}, time.Time{} }
+	for name, tc := range map[string]struct {
+		state  burst.State
+		edit   func(*burst.Row)
+		runner *burst.Runner
+		want   string
+	}{
+		"planned":              {burst.Planned, func(r *burst.Row) { never(r); r.RunnerID = 0 }, nil, "deleting restart"},
+		"creating, not sent":   {burst.Creating, never, &burst.Runner{}, "creating"}, // until its 10 minutes are over
+		"creating, sent":       {burst.Creating, func(r *burst.Row) { r.AnsweredAt = time.Time{} }, &burst.Runner{}, "booting"},
+		"booting":              {burst.Booting, nil, &burst.Runner{Online: true}, "idle"},
+		"idle":                 {burst.Idle, nil, &burst.Runner{Online: true, Busy: true}, "busy"},
+		"busy":                 {burst.Busy, func(r *burst.Row) { r.RanJob = true }, nil, "deleting done"},
+		"deleting":             {burst.Deleting, func(r *burst.Row) { r.EndReason = burst.EndDone }, nil, "deleted done"},
+		"deleted, VM is there": {burst.Deleted, func(r *burst.Row) { r.EndReason, r.DeletedAt = burst.EndDone, r.StateAt }, nil, "deleted done"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLoopEnv(t, api.BurstOn)
+			r := e.row(tc.state, tc.edit)
+			if tc.runner != nil {
+				tc.runner.ID, tc.runner.Name = 1, r.Name
+				e.out.runners[r.Name] = *tc.runner
+			}
+			srv, err := New(e.srv.Cfg, e.st, nil)
+			e.ok(err)
+			srv.Now, srv.burst.open = e.now, e.out.open
+			srv.reapBurst(t.Context())
+			srv.passBurst(t.Context())
+			if got := e.states(); got != tc.want {
+				t.Fatalf("%s, want %s", got, tc.want)
+			}
+			if _, there := e.out.vms[r.Name]; there != slices.Contains([]string{"booting", "idle", "busy"}, tc.want) {
+				t.Errorf("the VM is there: %v", there)
+			}
+		})
+	}
+}
+
+// Between the last check and the row the account and the credentials can still
+// change; then no VM starts.
+func TestBurstStartOnlyForTheSameAccount(t *testing.T) {
+	for name, change := range map[string]func(*loopEnv){
+		"subscription": func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.Azure.SubscriptionID = otherUUID }) },
+		"no Azure":     func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.Azure = nil }) },
+		"credential": func(e *loopEnv) {
+			if _, err := e.st.ClearBurstCredential(e.t.Context(), store.SecretBurstGitHub, store.ActorCLI, e.now()); err != nil {
+				e.t.Error(err)
+			}
+		},
+		"": func(*loopEnv) {},
+	} {
+		e := newLoopEnv(t, api.BurstOn)
+		e.out.onCheck = func() { change(e) }
+		e.evaluate()
+		if want := name == ""; (e.states() != "") != want || slices.Contains(e.out.did, "create") != want || (len(e.out.runners) == 1) != want {
+			t.Errorf("%q: rows %q, did %v", name, e.states(), e.out.did)
+		}
+	}
+}
+
+// A VM that only the cloud's list knows keeps the credentials and the account,
+// for the command line too, until a later list lacks it.
+func TestBurstLastListKeepsCredentials(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOff)
+	clearing := func() error {
+		_, err := e.st.ClearBurstCredential(t.Context(), store.SecretBurstAzure, store.ActorCLI, e.now())
+		return err
+	}
+	move := func(id string) int {
+		b := e.fields(nil)
+		b["azure"].(map[string]any)["client_id"] = id
+		code, _ := e.patch(b, nil)
+		return code
+	}
+	orphan := burst.VMName(testInstall, burst.NewRowID())
+	e.out.vms[orphan] = burst.VM{Name: orphan}
+	e.srv.reapBurst(t.Context()) // finds it and deletes it
+	if err := clearing(); !errors.Is(err, store.ErrBurstVMsExist) {
+		t.Errorf("clear: %v", err)
+	}
+	if code := move(otherUUID); code != http.StatusConflict {
+		t.Errorf("another account: %d", code)
+	}
+	e.out.err = &burst.CloudError{Code: burst.CloudUnavailable} // this list says nothing
+	e.srv.reapBurst(t.Context())
+	if err := clearing(); !errors.Is(err, store.ErrBurstVMsExist) {
+		t.Errorf("clear after a failed list: %v", err)
+	}
+	e.out.err = nil
+	e.out.vms["someone-elses"] = burst.VM{Name: "someone-elses"}
+	e.srv.reapBurst(t.Context())
+	if code := move(otherUUID); code != http.StatusOK {
+		t.Errorf("another account when none is left: %d", code)
+	}
+	e.ok(clearing())
+}
+
+// The sample says when the sync began, which pools have an overdue job and
+// which runners jobs name, in every mode; the newest one waits for the loop.
+func TestBurstSampleFromSync(t *testing.T) {
+	for _, mode := range []string{api.BurstOff, api.BurstDryRun, api.BurstOn} {
+		e := newLoopEnv(t, mode)
+		began := e.now().UTC()
+		created, runner := began.Add(-time.Hour), int64(1)
+		e.row(burst.Deleting, func(r *burst.Row) { r.EndReason = burst.EndIdle; r.StateAt = began.Add(-time.Minute) })
+		run := github.Run{ID: 11, Name: "CI", Event: "push", Branch: "main", Created: created, Updated: created, Status: "in_progress", Attempt: 1}
+		hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", "4200")
+			switch r.URL.Path {
+			case "/repos/acme/web":
+				testJSON(t, w, github.Repo{DefaultBranch: "main"})
+			case "/repos/acme/web/actions/runs":
+				testJSON(t, w, map[string]any{"workflow_runs": []github.Run{run}})
+			case "/repos/acme/web/actions/runs/11":
+				testJSON(t, w, run)
+			case "/repos/acme/web/actions/runs/11/jobs":
+				e.advance(20 * time.Second) // the sync takes a while
+				testJSON(t, w, map[string]any{"jobs": []github.Job{
+					{ID: 21, Attempt: 1, Name: "waits", Status: "queued", Created: created, Labels: []string{"self-hosted", "big"}},
+					{ID: 22, Attempt: 1, Name: "ran", Status: "in_progress", Created: created, Started: &created, RunnerID: &runner, Labels: []string{"self-hosted", "big"}}}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		e.srv.jobs.githubBase = hub.URL
+		e.srv.burst.samples <- burst.Sample{} // an older one that nobody took
+		_, err := e.srv.pollCycle(t.Context())
+		hub.Close()
+		e.ok(err)
+		smp := <-e.srv.burst.samples
+		if !smp.SyncedAt.Equal(began) || !smp.At.After(began) || len(smp.Wanted) != 0 {
+			t.Errorf("%s: at %v, synced %v (began %v), wanted %d", mode, smp.At, smp.SyncedAt, began, len(smp.Wanted))
+		}
+		row := burst.Row{Org: "acme", Group: "ci", Labels: loopSpec().Labels}
+		if len(smp.Overdue) != 1 || smp.Overdue[0].Key() != row.Pool().Key() {
+			t.Errorf("%s: overdue %+v", mode, smp.Overdue)
+		}
+		if !slices.Equal(smp.Ran, []burst.RunnerRef{{Org: "acme", ID: 1}}) {
+			t.Errorf("%s: ran %+v", mode, smp.Ran)
+		}
+	}
+}
+
+// The group check's own polling client keeps to the dashboard's budget.
+func TestBurstGroupCheckKeepsBudget(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	var asked atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); testJSON(t, w, github.Repo{}) }))
+	defer hub.Close()
+	e.srv.jobs.githubBase, e.srv.jobs.requestLimit = hub.URL, 1
+	if _, err := e.srv.burstReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.burst.checkGroup = func(ctx context.Context, poll *github.Client, _, _ string, repos []string) (int64, error) {
+		for range 3 {
+			if _, err := poll.Repo(ctx, repos[0]); err != nil {
+				return 0, err
+			}
+		}
+		return 7, nil
+	}
+	if _, err := e.srv.checkBurstGroup(t.Context(), loopSpec()); err == nil || asked.Load() != 1 {
+		t.Errorf("%v after %d requests with a cap of 1", err, asked.Load())
+	}
+}
+
+// Each error is logged by itself, redacted, and again only after an hour.
+func TestBurstErrorsLogged(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOff)
+	logs := e.captureLogs()
+	secret := "ghp_" + strings.Repeat("a", 36)
+	one, two := errors.New("audit row of vm a"), fmt.Errorf("%w: %w", errors.New("GitHub refused"), errors.New("token "+secret))
+	say := func(err error, wantLines int) {
+		t.Helper()
+		before := strings.Count(logs.String(), "\n")
+		e.srv.logBurst(t.Context(), "pass", err)
+		if n := strings.Count(logs.String(), "\n") - before; n != wantLines {
+			t.Errorf("%d lines, want %d: %s", n, wantLines, logs)
+		}
+	}
+	say(nil, 0)
+	say(errors.Join(one, errors.Join(two, nil)), 2)
+	if s := logs.String(); strings.Contains(s, secret) || !strings.Contains(s, "GitHub refused: token") || !strings.Contains(s, "audit row of vm a") {
+		t.Errorf("log: %s", s)
+	}
+	e.advance(burstLogEvery - time.Second)
+	say(errors.Join(one, errors.New("another")), 1)
+	e.advance(time.Second)
+	say(errors.Join(one, errors.New("another")), 1)
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	e.srv.logBurst(stopped, "pass", fmt.Errorf("list: %w", context.Canceled))
+	say(nil, 0)
+	if strings.Contains(logs.String(), "list:") {
+		t.Error("stopping the server is logged as an error")
+	}
+
+	// Every way in logs what it returns.
+	for name, run := range map[string]func(){
+		"pass":       func() { e.srv.passBurst(t.Context()) },
+		"reaper":     func() { e.srv.reapBurst(t.Context()) },
+		"evaluation": e.evaluate,
+		"delete all": func() { _ = e.srv.deleteAllBurst(t.Context(), store.ActorDashboard) },
+	} {
+		clear(e.srv.burst.logged)
+		e.hideVMs()
+		before := len(logs.String())
+		run()
+		if s := logs.String()[before:]; !strings.Contains(s, "on-demand VMs: "+name+" failed") || !strings.Contains(s, "burst_vms") {
+			t.Errorf("%s: %q", name, s)
+		}
+		if _, err := e.st.DB.Exec(`ALTER TABLE hidden RENAME TO burst_vms`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Delete all goes on when the one who asked has gone, and what the reaper
+// could not finish is kept for the attention list.
+func TestBurstDeleteAllAndAttention(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	r := e.row(burst.Busy, nil)
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	e.ok(e.srv.deleteAllBurst(gone, store.ActorDashboard))
+	p, err := e.srv.burst.engine.PauseState(t.Context())
+	if e.ok(err); p.Reason != burst.PauseDeleteAll || !slices.Contains(e.out.did, "delete "+r.Name) || e.states() != "deleting delete_all" {
+		t.Errorf("paused %q, did %v, %s", p.Reason, e.out.did, e.states())
+	}
+	e.out.err = &burst.CloudError{Code: burst.CloudUnavailable}
+	e.srv.reapBurst(t.Context())
+	e.advance(31 * time.Minute)
+	e.srv.reapBurst(t.Context())
+	if a := e.srv.burst.attention; !slices.ContainsFunc(a, func(a burst.Attention) bool { return a.Kind == burst.KindVMList }) {
+		t.Errorf("attention %+v", a)
+	}
+}
