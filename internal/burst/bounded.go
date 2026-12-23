@@ -19,67 +19,96 @@ const sweepTimeout = 10 * time.Minute
 const reapTimeout = 15 * time.Minute
 
 // boundedCloud and boundedRunners give every call the engine makes its own
-// deadline.
-type boundedCloud struct{ c Cloud }
+// deadline, and show every error to saw, which pauses burst for some. start
+// says that the call is part of a start, so it is about a pool of now.
+type boundedCloud struct {
+	c   Cloud
+	saw sawFunc
+}
+
+type sawFunc func(ctx context.Context, err error, start bool)
 
 func (b boundedCloud) Create(ctx context.Context, vm VMSpec) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.c.Create(ctx, vm)
+	err := b.c.Create(ctx, vm)
+	b.saw(ctx, err, true)
+	return err
 }
 
 func (b boundedCloud) Get(ctx context.Context, name string) (VM, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.c.Get(ctx, name)
+	out, err := b.c.Get(ctx, name)
+	b.saw(ctx, err, false)
+	return out, err
 }
 
 func (b boundedCloud) Delete(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.c.Delete(ctx, name)
+	err := b.c.Delete(ctx, name)
+	b.saw(ctx, err, false)
+	return err
 }
 
 func (b boundedCloud) List(ctx context.Context) ([]VM, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.c.List(ctx)
+	out, err := b.c.List(ctx)
+	b.saw(ctx, err, false)
+	return out, err
 }
 
 func (b boundedCloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
-	return b.c.Sweep(ctx, live)
+	left, complete, err := b.c.Sweep(ctx, live)
+	b.saw(ctx, err, false)
+	return left, complete, err
 }
 
-type boundedRunners struct{ r Runners }
+type boundedRunners struct {
+	r   Runners
+	saw sawFunc
+}
 
 func (b boundedRunners) MayStart(ctx context.Context, org string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.r.MayStart(ctx, org)
+	err := b.r.MayStart(ctx, org)
+	b.saw(ctx, err, true)
+	return err
 }
 
 func (b boundedRunners) Register(ctx context.Context, spec RunnerSpec) (int64, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.r.Register(ctx, spec)
+	id, jit, err := b.r.Register(ctx, spec)
+	b.saw(ctx, err, true)
+	return id, jit, err
 }
 
 func (b boundedRunners) List(ctx context.Context, org string) ([]Runner, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.r.List(ctx, org)
+	out, err := b.r.List(ctx, org)
+	b.saw(ctx, err, false)
+	return out, err
 }
 
 func (b boundedRunners) Get(ctx context.Context, org string, id int64) (Runner, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.r.Get(ctx, org, id)
+	out, err := b.r.Get(ctx, org, id)
+	b.saw(ctx, err, false)
+	return out, err
 }
 
 func (b boundedRunners) Delete(ctx context.Context, org string, id int64) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.r.Delete(ctx, org, id)
+	err := b.r.Delete(ctx, org, id)
+	b.saw(ctx, err, false)
+	return err
 }
