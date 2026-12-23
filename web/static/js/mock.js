@@ -47,6 +47,9 @@ const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') 
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
 const SCENARIO = (() => { try { return sessionStorage.getItem('agentsmith.mock') || ''; } catch { return ''; } })();
+// ?mock=ownrunners: every job without an agent ran on the operator's own
+// self-hosted runners: no GitHub-hosted, no third party, nothing unknown.
+const OWN_ONLY = SCENARIO === 'ownrunners';
 const HISTORY_DAYS = 10;
 const DATA_START = T0 - HISTORY_DAYS * DAY;
 // A fleet-wide sample gap (a network outage) 8 h before load, 45 min long,
@@ -197,7 +200,8 @@ const machineByName = name => MACHINES.find(m => m.display_name === name || m.ho
 const runnerMachine = r => MACHINES.find(m => m.host.hostname === r.machine);
 
 // ---------------------------------------------------------------------------
-// Workflows. kind: mac | linux | hosted | other. stage 2 jobs start after stage 1.
+// Workflows. kind: mac | linux | hosted | own (a self-hosted runner without
+// an agent). stage 2 jobs start after stage 1.
 // alt: a provider outside the fleet (SPEC.md §3.1.1) that runs 40% of the job's
 // runs, picked by job id so the random sequence is unchanged.
 
@@ -212,7 +216,7 @@ const WORKFLOWS = {
     ],
     Deploy: [
       { name: 'deploy', kind: 'hosted', base: 170, stage: 1 },
-      { name: 'smoke', kind: 'other', base: 110, stage: 2, alt: 'depot' },
+      { name: 'smoke', kind: 'own', base: 110, stage: 2, alt: 'depot' },
     ],
   },
   'acme/api': {
@@ -223,7 +227,7 @@ const WORKFLOWS = {
     ],
     Release: [
       { name: 'package (darwin)', kind: 'mac', base: 290, stage: 1 },
-      { name: 'package (linux)', kind: 'linux', base: 220, stage: 1 },
+      { name: 'package (linux)', kind: 'linux', base: 220, stage: 1, alt: 'other' },
       { name: 'publish', kind: 'hosted', base: 85, stage: 2, alt: 'github-larger' },
     ],
   },
@@ -244,7 +248,12 @@ const PROVIDER_RUNNERS = {
   blacksmith: { label: 'blacksmith-4vcpu-ubuntu-2404', group: 'blacksmith scale sets - blacksmith-4vcpu-ubuntu-2404', perf: 0.85 },
   depot: { label: 'depot-ubuntu-24.04-4', group: 'Default', perf: 0.9 },
   'github-larger': { label: 'macos-14-large', group: 'GitHub Actions', perf: 1.2 },
+  // Asked for a GitHub image, taken by a runner with a name of its own: a
+  // larger runner or a self-hosted one, nothing says which.
+  other: { label: 'ubuntu-24.04', runner: 'pool-a', group: 'Pool A', perf: 1.1 },
 };
+// Self-hosted runners without an agent.
+const OWN_RUNNERS = OWN_ONLY ? 8 : 2;
 function eligibleRunners(repo, kind, at) {
   return RUNNERS.filter(r => {
     if (!r.name || r.scope !== repo) return false;
@@ -286,14 +295,16 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
       }
       let perf = 1, runner = null, machine = null, labels;
       let start = created + between(2, 9) * S;
-      const alt = d.alt && job.id % 10 < 4 ? PROVIDER_RUNNERS[d.alt] : null;
+      const own = OWN_ONLY && (d.kind === 'hosted' || (d.alt && job.id % 10 < 4));
+      if (own) job.kind = 'own';
+      const alt = !own && d.alt && job.id % 10 < 4 ? PROVIDER_RUNNERS[d.alt] : null;
       if (alt) {
         job.kind = 'provider';
         job.provider = d.alt;
         labels = [alt.label];
         perf = alt.perf;
         start = created + between(3, 15) * S;
-      } else if (d.kind === 'mac' || d.kind === 'linux') {
+      } else if (!own && (d.kind === 'mac' || d.kind === 'linux')) {
         labels = d.kind === 'mac' ? MAC : LNX;
         const cands = eligibleRunners(repo, d.kind, created);
         if (cands.length) {
@@ -302,8 +313,8 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
           machine = runnerMachine(runner);
           perf = machine.perf;
           start = Math.max(start, (runnerFree.get(runner.name) || 0) + between(1, 4) * S);
-        }
-      } else if (d.kind === 'hosted') {
+        } else job.kind = 'own'; // no fleet runner is up: one without an agent takes it
+      } else if (!own && d.kind === 'hosted') {
         // Two GitHub-hosted images, so Benchmarks has one column for each.
         const arm = job.id % 3 === 0;
         labels = [arm ? 'ubuntu-24.04-arm' : 'ubuntu-latest'];
@@ -449,17 +460,17 @@ function jobAt(j, now) {
   } else if (j.kind === 'provider') {
     const p = PROVIDER_RUNNERS[j.provider];
     out.runner_id = 700000 + (j.id % 5000);
-    out.runner_name = p.group === 'GitHub Actions' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.label}-${(j.id % 46656).toString(36)}`;
+    out.runner_name = p.group === 'GitHub Actions' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.runner || p.label}-${(j.id % 46656).toString(36)}`;
     out.runner_group = p.group;
     out.ran_on = p.group === 'GitHub Actions' ? 'hosted' : 'other';
     out.provider = j.provider;
-  } else if (j.kind === 'other') {
-    // Two self-hosted runners outside the fleet, one column each.
-    out.runner_id = 4401 + (j.id % 2);
-    out.runner_name = `staging-runner-${(j.id % 2) + 1}`;
+  } else if (j.kind === 'own') {
+    // One Benchmarks column each.
+    const n = j.id % OWN_RUNNERS;
+    out.runner_id = 4401 + n;
+    out.runner_name = `staging-runner-${n + 1}`;
     out.runner_group = 'Default';
-    out.ran_on = 'other';
-    out.provider = 'other';
+    out.ran_on = out.provider = 'own-no-agent';
   } else if (j.runner) {
     out.runner_id = j.runner.github_runner_id;
     out.runner_name = j.runner.name;
@@ -498,6 +509,8 @@ const state = {
     burst: SCENARIO === 'burst' ? BURST_DEMO : BURST_DEFAULT,
     github_token_set: true,
     provision_token_set: false,
+    burst_azure_secret_set: false,
+    burst_github_token_set: false,
     mcp_operate: false,
     public_url: PUBLIC_URL,
   },
@@ -897,7 +910,7 @@ function overview(q, mode) {
     utilization_pct: util,
     coverage_pct: coverage,
     hosted_minutes: minutesOn('hosted'),
-    other_minutes: minutesOn('other'),
+    other_minutes: round1(minutesOn('other') + minutesOn('own-no-agent')),
     providers: providerUsage(all),
     runner_minutes: runnerMinutes(fleet, all),
     running: live, live: totals,
@@ -1530,23 +1543,32 @@ function groupBy(arr, key) {
 
 // Overview.runner_minutes (SPEC.md §3.1.1): the fleet's job minutes and every
 // other provider's, from the same durations as summary() and
-// providerUsage(); total is fleet + outside.
+// providerUsage(); total is fleet + outside, and own_no_agent is part of
+// outside.
 function runnerMinutes(fleetJobs, jobs) {
   const fleet = summary(fleetJobs).minutes;
   const outside = round1(providerUsage(jobs).reduce((a, u) => a + u.minutes, 0));
-  return { fleet, outside, total: round1(fleet + outside) };
+  const own = providerUsage(jobs).find(u => u.provider === 'own-no-agent');
+  return { fleet, outside, own_no_agent: own ? own.minutes : 0, total: round1(fleet + outside) };
 }
 
 // Overview.providers (SPEC.md §3.1.1): jobs and minutes per provider outside
 // the fleet, in provider order.
-const PROVIDER_ORDER = ['github', 'github-larger', 'blacksmith', 'depot', 'namespace', 'warpbuild', 'buildjet', 'ubicloud', 'other'];
-const PROVIDER_NAMES = { github: 'GitHub-hosted', 'github-larger': 'GitHub larger runners', blacksmith: 'Blacksmith', depot: 'Depot', namespace: 'Namespace', warpbuild: 'WarpBuild', buildjet: 'BuildJet', ubicloud: 'Ubicloud', other: 'Other' };
+const PROVIDER_ORDER = ['own-no-agent', 'github', 'github-larger', 'blacksmith', 'depot', 'namespace', 'warpbuild', 'buildjet', 'ubicloud', 'other'];
+const PROVIDER_NAMES = { 'own-no-agent': 'Your runners without an agent', github: 'GitHub-hosted', 'github-larger': 'GitHub larger runners', blacksmith: 'Blacksmith', depot: 'Depot', namespace: 'Namespace', warpbuild: 'WarpBuild', buildjet: 'BuildJet', ubicloud: 'Ubicloud', other: 'Other' };
 function providerUsage(jobs) {
   const custom = [...new Set(jobs.map(j => j.provider).filter(p => p && p.startsWith('custom:')))].sort();
   const order = [...PROVIDER_ORDER.slice(0, -1), ...custom, 'other'];
   return order.map(provider => {
     const pj = jobs.filter(j => j.provider === provider);
-    return { provider, name: PROVIDER_NAMES[provider] || provider.replace(/^custom:/, ''), jobs: pj.length, minutes: round1(pj.reduce((a, j) => a + (j.duration_s || 0), 0) / 60) };
+    const u = { provider, name: PROVIDER_NAMES[provider] || provider.replace(/^custom:/, ''), jobs: pj.length, minutes: round1(pj.reduce((a, j) => a + (j.duration_s || 0), 0) / 60) };
+    if (provider === 'own-no-agent') {
+      const names = [...groupBy(pj.filter(j => j.runner_name), j => j.runner_name)]
+        .sort(([a, x], [b, y]) => y.length - x.length || (a < b ? -1 : 1)).map(([n]) => n);
+      u.runners = names.slice(0, 5);
+      if (names.length > 5) u.runners_more = names.length - 5;
+    }
+    return u;
   }).filter(u => u.jobs > 0);
 }
 
@@ -1580,7 +1602,12 @@ function applyRules(out) {
   if (!out.provider || out.provider === 'fleet') return;
   const names = [out.runner_name || '', ...(out.labels || [])].map(s => s.toLowerCase());
   for (const r of (state.cur && state.cur.provider_rules) || []) {
-    if (names.some(s => s.startsWith(r.prefix.toLowerCase()))) { out.provider = ruleProvider(r.name); return; }
+    if (names.some(s => s.startsWith(r.prefix.toLowerCase()))) {
+      out.provider = ruleProvider(r.name);
+      if (out.provider === 'own-no-agent') out.ran_on = 'own-no-agent';
+      else if (out.ran_on === 'own-no-agent') out.ran_on = 'other';
+      return;
+    }
   }
 }
 
@@ -1630,12 +1657,12 @@ function benchmarks(q, mode) {
   const now = Date.now();
   const data = scenarioData(mode);
   // Columns: fleet machines, and outside the fleet one per runs-on label
-  // set of a hosted service, one per runner name of an unmanaged
-  // self-hosted runner (other), one per user rule; like the server
+  // set of a hosted service, one per runner name of a self-hosted runner
+  // without an agent (or other), one per user rule; like the server
   // (SPEC.md §6 "Benchmark").
   const extKey = j => {
     if (j.provider.startsWith('custom:')) return '';
-    if (j.provider === 'other') return (j.runner_name || '').trim();
+    if (j.provider === 'other' || j.provider === 'own-no-agent') return (j.runner_name || '').trim();
     return [...new Set((j.labels || []).map(l => l.trim().toLowerCase()).filter(l => l && l !== 'self-hosted'))].sort().join(' ');
   };
   const extCols = new Map();
@@ -1824,9 +1851,10 @@ function capacityFor(q, mode, only) {
   if (qp95 !== null && qp95 > 120) hints.push({ level: 'warn', text: `Queue time p95 is ${fmtDur(qp95)}. Jobs wait more than two minutes for a runner at the slow end.` });
   if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `Workflow wall time p95 for ${critical} is ${fmtDur(criticalP95)} (first job created to last job done, per attempt).` });
   const minsOn = kind => all.filter(j => j.ran_on === kind).reduce((a, j) => a + (j.duration_s || 0) / 60, 0);
-  const hostedMin = minsOn('hosted'), otherMin = minsOn('other');
+  const hostedMin = minsOn('hosted'), otherMin = minsOn('other'), ownMin = minsOn('own-no-agent');
   if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted runners, outside this fleet.` });
   if (otherMin > 0) hints.push({ level: 'warn', text: `${Math.round(otherMin)} job minutes ran on other runners this dashboard cannot see (unclassified).` });
+  if (ownMin > 0) hints.push({ level: 'warn', text: 'Some jobs ran on your runners without an agent; these numbers leave them out.' });
   if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
   const out = {
     window: asked,
@@ -2394,7 +2422,8 @@ export async function handle(method, path, body, mode) {
     if (every !== undefined) state.cur.poll_interval_s = every;
     if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
     if (appHourly !== undefined) state.cur.github_app_requests_per_hour = appHourly;
-    if (b.burst) state.cur.burst = { ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
+    // A missing azure keeps the stored one; null removes it.
+    if (b.burst) state.cur.burst = { azure: state.cur.burst.azure, ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {

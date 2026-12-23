@@ -24,46 +24,50 @@ func incomplete(err error) error {
 	return err
 }
 
-// CheckGroup is nil when only the pool's repositories can use the group and
-// none of them runs code from outside. It is read live before every start.
+// CheckGroup returns the group's id when only the pool's repositories can use
+// it and none of them runs code from outside. It is read live before every
+// start, and the runner is registered with this id: a name can move to another
+// group in between.
 // repos are full names. The burst token can't read repositories, so poll
 // does, with the polling credential; nothing else may use poll meanwhile.
 // Any other error than ErrGroupOpen is a read that failed: no start either.
-func (r *Runners) CheckGroup(ctx context.Context, poll *github.Client, org, name string, repos []string) error {
+// burst.ErrRunnerCredential and ErrRunnerForbidden are about burst's token
+// only, never poll's.
+func (r *Runners) CheckGroup(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error) {
 	if len(repos) == 0 {
-		return open("the pool has no repositories")
+		return 0, open("the pool has no repositories")
 	}
 	c := r.client()
 	group, err := findGroup(ctx, c, org, name)
 	if err != nil {
-		return incomplete(err)
+		return 0, incomplete(credential(err))
 	}
 	isFalse := func(b *bool) bool { return b != nil && !*b }
 	switch {
 	case group == nil:
-		return open("no single group of that name")
+		return 0, open("no single group of that name")
 	case group.Visibility != "selected":
-		return open("it is not limited to selected repositories")
+		return 0, open("it is not limited to selected repositories")
 	case !isFalse(group.AllowsPublic):
-		return open("it allows public repositories")
+		return 0, open("it allows public repositories")
 	case !isFalse(group.Inherited):
-		return open("it belongs to the enterprise")
+		return 0, open("it belongs to the enterprise")
 	case !isFalse(group.RestrictedToWorkflows):
-		return open("it is limited to some workflows")
+		return 0, open("it is limited to some workflows")
 	}
 	admitted, err := c.RunnerGroupRepos(ctx, org, group.ID)
 	if err != nil {
-		return incomplete(err)
+		return 0, incomplete(credential(err))
 	}
 	if !sameRepos(admitted, repos) {
-		return open("its repositories are not the pool's")
+		return 0, open("its repositories are not the pool's")
 	}
 	for _, repo := range repos {
 		if err := checkRepo(ctx, poll, repo); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return group.ID, nil
 }
 
 // sameRepos compares two sets of names. GitHub ignores their case.

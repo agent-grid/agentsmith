@@ -1,7 +1,9 @@
 package ghrunners
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -30,7 +32,7 @@ const (
 	forkPath    = "/repos/acme/web/actions/permissions/fork-pr-workflows-private-repos"
 )
 
-var spec = burst.RunnerSpec{Org: "acme", Name: "asb-1", Group: "burst", Labels: []string{"linux"}}
+var spec = burst.RunnerSpec{Org: "acme", Name: "asb-1", GroupID: 7, Labels: []string{"linux"}}
 
 // errOther is an answer that is an error and none of the known ones.
 var errOther = errors.New("another error")
@@ -65,7 +67,8 @@ func (f *fake) sent(call string) int {
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	_, _ = io.Copy(io.Discard, r.Body) // so that a lost connection comes after the request
+	body, _ := io.ReadAll(r.Body) // so that a lost connection comes after the request
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	call := r.Method + " " + r.URL.Path
 	f.mu.Lock()
 	f.calls[call]++
@@ -150,7 +153,7 @@ func wantErr(t *testing.T, err, want error) {
 	if err == nil {
 		t.Fatal("got no error")
 	}
-	for _, known := range []error{burst.ErrRunnerNotFound, burst.ErrRunnerBusy, burst.ErrRunnerRefused, burst.ErrGitHubReserve, ErrGroupOpen} {
+	for _, known := range []error{burst.ErrRunnerNotFound, burst.ErrRunnerBusy, burst.ErrRunnerRefused, burst.ErrGitHubReserve, burst.ErrRunnerCredential, burst.ErrRunnerForbidden, ErrGroupOpen} {
 		if errors.Is(err, known) {
 			t.Fatalf("got %v, want an error that is none of the known ones", err)
 		}
@@ -215,7 +218,8 @@ func TestMayStart(t *testing.T) {
 		{"no count", reply(200, `{"total_count":0,"runners":[]}`), errOther},
 		{"not a count", left("many"), errOther},
 		{"negative", left("-1"), errOther},
-		{"401", refuse(401), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"404", refuse(404), errOther},
 	}, failures...), nil, func(ctx context.Context, _ *fake, r *Runners) error { return r.MayStart(ctx, "acme") })
 }
@@ -246,24 +250,66 @@ func TestRegisterAnswers(t *testing.T) {
 		{"404", refuse(404), burst.ErrRunnerRefused},
 		{"409", refuse(409), burst.ErrRunnerRefused},
 		{"422", refuse(422), burst.ErrRunnerRefused},
-	}, failures...), func(f *fake) { f.on("GET "+groupsPath, groups(goodGroup)) }, register)
+	}, failures...), nil, register)
 }
 
-func TestRegisterGroupAnswers(t *testing.T) {
-	run(t, "GET "+groupsPath, append([]answer{
-		{"no such group", groups(strings.Replace(goodGroup, "burst", "Default", 1)), burst.ErrRunnerRefused},
-		{"two of that name", groups(goodGroup, strings.Replace(goodGroup, "7", "8", 1)), burst.ErrRunnerRefused},
-		{"incomplete", reply(200, `{"total_count":2,"runner_groups":[`+goodGroup+`]}`), errOther},
-		{"401", refuse(401), burst.ErrRunnerRefused},
-		{"403", refuse(403), burst.ErrRunnerRefused},
-		{"404", refuse(404), burst.ErrRunnerRefused},
-	}, failures...), nil, func(ctx context.Context, f *fake, r *Runners) error {
-		err := register(ctx, f, r)
-		if f.sent("POST "+jitPath) != 0 {
-			t.Error("registered without a group")
+// A refused token is told apart from any other refusal of a runner.
+func TestRegisterTellsARefusedToken(t *testing.T) {
+	for status, want := range map[int]error{401: burst.ErrRunnerCredential, 403: burst.ErrRunnerForbidden, 404: nil, 409: nil, 422: nil} {
+		f, r := newFake(t)
+		f.on("POST "+jitPath, refuse(status))
+		err := register(t.Context(), f, r)
+		if !errors.Is(err, burst.ErrRunnerRefused) ||
+			errors.Is(err, burst.ErrRunnerCredential) != (want == burst.ErrRunnerCredential) ||
+			errors.Is(err, burst.ErrRunnerForbidden) != (want == burst.ErrRunnerForbidden) {
+			t.Errorf("%d: %v", status, err)
 		}
-		return err
+	}
+}
+
+func TestRegisterNeedsACheckedGroup(t *testing.T) {
+	_, r := newFake(t) // which fails the test on any request
+	for _, id := range []int64{0, -1} {
+		unchecked := spec
+		unchecked.GroupID = id
+		_, _, err := r.Register(t.Context(), unchecked)
+		wantErr(t, err, burst.ErrRunnerRefused)
+	}
+}
+
+// The name moves to an open group between the check and the registration. The
+// runner goes to the group that was checked, and no name is looked up again.
+func TestRegisterUsesTheCheckedGroup(t *testing.T) {
+	f, r := newFake(t)
+	goodPool(f)
+	id, err := check(t.Context(), f, r, "acme/web")
+	if err != nil || id != 7 {
+		t.Fatalf("checked group %d, %v", id, err)
+	}
+	f.on("GET "+groupsPath, groups(strings.Replace(goodGroup, "burst", "old", 1),
+		`{"id":8,"name":"burst","visibility":"all","allows_public_repositories":true,"inherited":false,"restricted_to_workflows":false}`))
+	var sent struct {
+		Name   string   `json:"name"`
+		Group  int64    `json:"runner_group_id"`
+		Labels []string `json:"labels"`
+	}
+	f.on("POST "+jitPath, func(w http.ResponseWriter, req *http.Request) {
+		if err := json.NewDecoder(req.Body).Decode(&sent); err != nil {
+			t.Error(err)
+		}
+		reply(201, `{"runner":{"id":42},"encoded_jit_config":"`+testJIT+`"}`)(w, req)
 	})
+	checked := spec
+	checked.GroupID = id
+	if _, _, err := r.Register(t.Context(), checked); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Group != 7 || sent.Name != spec.Name || !slices.Equal(sent.Labels, spec.Labels) {
+		t.Errorf("registered %+v", sent)
+	}
+	if n := f.sent("GET " + groupsPath); n != 1 {
+		t.Errorf("read the groups %d times, want once", n)
+	}
 }
 
 func runner(id int, status string, busy bool) string {
@@ -332,9 +378,12 @@ func TestListAnswers(t *testing.T) {
 		{"no count", reply(200, `{"runners":[]}`), errOther},
 		{"no list", reply(200, `{"total_count":0}`), errOther},
 		{"a runner without busy", reply(200, runnerPage(1, `{"id":1,"name":"asb-1","status":"online"}`)), errOther},
+		{"a runner with an unknown status", reply(200, runnerPage(2, runner(1, "online", false), runner(2, "paused", false))), errOther},
+		{"a busy runner with an unknown status", reply(200, runnerPage(1, runner(1, "paused", true))), errOther},
+		{"a runner with an empty status", reply(200, runnerPage(1, runner(1, "", false))), errOther},
 		{"a runner without status", reply(200, runnerPage(1, `{"id":1,"name":"asb-1","busy":false}`)), errOther},
-		{"401", refuse(401), errOther},
-		{"403", refuse(403), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"404", refuse(404), errOther},
 	}, failures...), nil, list)
 }
@@ -377,9 +426,12 @@ func TestGetAnswers(t *testing.T) {
 		{"another id", reply(200, runner(43, "online", false)), errOther},
 		{"no busy", reply(200, `{"id":42,"name":"asb-42","status":"online"}`), errOther},
 		{"no status", reply(200, `{"id":42,"name":"asb-42","busy":false}`), errOther},
+		{"unknown status", reply(200, runner(42, "paused", false)), errOther},
+		{"unknown status, busy", reply(200, runner(42, "paused", true)), errOther},
+		{"status in capitals", reply(200, runner(42, "Online", false)), errOther},
 		{"empty", reply(200, `{}`), errOther},
-		{"401", refuse(401), errOther},
-		{"403", refuse(403), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 	}, failures...), nil, get)
 }
 
@@ -390,8 +442,8 @@ func TestDeleteAnswers(t *testing.T) {
 		{"422", refuse(422), burst.ErrRunnerBusy},
 		{"200", reply(200, "{}"), errOther},
 		{"202", reply(202, ""), errOther},
-		{"401", refuse(401), errOther},
-		{"403", refuse(403), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"409", refuse(409), errOther},
 	}
 	run(t, "DELETE "+runnersPath+"/42", append(rows, failures...), nil, func(ctx context.Context, _ *fake, r *Runners) error {
@@ -428,11 +480,21 @@ func goodPool(f *fake) {
 }
 
 func checkGroup(ctx context.Context, f *fake, r *Runners) error {
+	_, err := check(ctx, f, r, "acme/web")
+	return err
+}
+
+// check is CheckGroup for a pool of these repositories.
+func check(ctx context.Context, f *fake, r *Runners, repos ...string) (int64, error) {
 	poll, err := github.New(f.url, pollToken, "test")
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return r.CheckGroup(ctx, poll, "acme", "burst", []string{"acme/web"})
+	id, err := r.CheckGroup(ctx, poll, "acme", "burst", repos)
+	if err != nil && id != 0 {
+		f.t.Error("a refused group came with an id")
+	}
+	return id, err
 }
 
 // without is s with one field left out.
@@ -458,8 +520,8 @@ func TestCheckGroupReadsTheGroup(t *testing.T) {
 		{"no such group", groups(), ErrGroupOpen},
 		{"two of that name", groups(goodGroup, strings.Replace(goodGroup, "7", "8", 1)), ErrGroupOpen},
 		{"no count", reply(200, `{"runner_groups":[`+goodGroup+`]}`), ErrGroupOpen},
-		{"401", refuse(401), errOther},
-		{"403", refuse(403), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"404", refuse(404), errOther},
 	}
 	for _, field := range []string{"visibility", "allows_public_repositories", "inherited", "restricted_to_workflows"} {
@@ -478,7 +540,7 @@ func TestCheckGroupReadsItsRepositories(t *testing.T) {
 		{"no name", reply(200, `{"total_count":1,"repositories":[{"id":1}]}`), ErrGroupOpen},
 		{"no count", reply(200, `{"repositories":[`+web+`]}`), ErrGroupOpen},
 		{"no list", reply(200, `{"total_count":1}`), ErrGroupOpen},
-		{"403", refuse(403), errOther},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"404", refuse(404), errOther},
 	}, failures...), goodPool, checkGroup)
 }
@@ -501,7 +563,56 @@ func TestCheckGroupReadsEachRepository(t *testing.T) {
 
 func TestCheckGroupRefusesAnEmptyPool(t *testing.T) {
 	_, r := newFake(t)
-	wantErr(t, r.CheckGroup(t.Context(), nil, "acme", "burst", nil), ErrGroupOpen)
+	_, err := r.CheckGroup(t.Context(), nil, "acme", "burst", nil)
+	wantErr(t, err, ErrGroupOpen)
+}
+
+// Each repository of the pool is checked, not only the first ones. Every one
+// takes its turn at being the bad one, the last included.
+func TestCheckGroupChecksEveryRepository(t *testing.T) {
+	pool := []string{"acme/web", "acme/api", "acme/docs"}
+	const fork = "/actions/permissions/fork-pr-workflows-private-repos"
+	setup := func(f *fake) {
+		goodPool(f)
+		var items []string
+		for i, repo := range pool {
+			items = append(items, fmt.Sprintf(`{"id":%d,"full_name":%q}`, i+1, repo))
+			f.on("GET /repos/"+repo, reply(200, strings.Replace(goodRepo, "acme/web", repo, 1)))
+			f.on("GET /repos/"+repo+fork, reply(200, `{"run_workflows_from_fork_pull_requests":false}`))
+		}
+		f.on("GET "+reposPath, reply(200, fmt.Sprintf(`{"total_count":%d,"repositories":[%s]}`, len(items), strings.Join(items, ","))))
+	}
+	f, r := newFake(t)
+	setup(f)
+	if id, err := check(t.Context(), f, r, pool...); err != nil || id != 7 {
+		t.Fatalf("group %d, %v", id, err)
+	}
+	for _, repo := range pool {
+		if f.sent("GET /repos/"+repo) != 1 || f.sent("GET /repos/"+repo+fork) != 1 {
+			t.Errorf("%s was not checked in full", repo)
+		}
+	}
+	for _, bad := range pool {
+		for _, row := range []struct {
+			name, path string
+			h          http.HandlerFunc
+			want       error
+		}{
+			{"public", "", reply(200, fmt.Sprintf(`{"id":1,"full_name":%q,"private":false,"visibility":"public"}`, bad)), ErrGroupOpen},
+			{"unreadable", "", refuse(404), errOther},
+			{"runs fork pull requests", fork, reply(200, `{"run_workflows_from_fork_pull_requests":true}`), ErrGroupOpen},
+			{"does not say", fork, reply(200, `{}`), ErrGroupOpen},
+			{"policy unreadable", fork, refuse(403), errOther},
+		} {
+			t.Run(bad+" "+row.name, func(t *testing.T) {
+				f, r := newFake(t)
+				setup(f)
+				f.on("GET /repos/"+bad+row.path, row.h)
+				_, err := check(t.Context(), f, r, pool...)
+				wantErr(t, err, row.want)
+			})
+		}
+	}
 }
 
 func TestNew(t *testing.T) {

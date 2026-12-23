@@ -51,7 +51,7 @@ func New(base, token, version string) (*Runners, error) {
 func (r *Runners) MayStart(ctx context.Context, org string) error {
 	left, err := r.client().OrgRemaining(ctx, org)
 	if err != nil {
-		return err
+		return credential(err)
 	}
 	if left <= reserve {
 		return burst.ErrGitHubReserve
@@ -59,21 +59,35 @@ func (r *Runners) MayStart(ctx context.Context, org string) error {
 	return nil
 }
 
-// Register implements burst.Runners.
+// Register implements burst.Runners. It never looks the group up: the id is
+// the one CheckGroup returned.
 func (r *Runners) Register(ctx context.Context, spec burst.RunnerSpec) (int64, string, error) {
-	c := r.client()
-	group, err := findGroup(ctx, c, spec.Org, spec.Group)
-	if err != nil {
-		return 0, "", refusal(err)
+	if spec.GroupID <= 0 {
+		return 0, "", fmt.Errorf("%w: no runner group was checked", burst.ErrRunnerRefused)
 	}
-	if group == nil {
-		return 0, "", fmt.Errorf("%w: no single runner group of that name", burst.ErrRunnerRefused)
-	}
-	id, config, err := c.OrgJITConfig(ctx, spec.Org, spec.Name, group.ID, spec.Labels)
+	id, config, err := r.client().OrgJITConfig(ctx, spec.Org, spec.Name, spec.GroupID, spec.Labels)
 	if err != nil {
-		return 0, "", refusal(err)
+		return 0, "", refusal(credential(err))
 	}
 	return id, config, nil
+}
+
+// credential marks an answer that refuses the token itself (401: it is wrong
+// or has expired) or its access to this organization (403). A rate limit is
+// neither, and nor is a 404, which can be about the thing that was asked for.
+func credential(err error) error {
+	var failure *github.HTTPError
+	if !errors.As(err, &failure) {
+		return err
+	}
+	_, limited := failure.RetryAt(time.Time{})
+	switch {
+	case failure.Status == http.StatusUnauthorized:
+		return fmt.Errorf("%w: %w", burst.ErrRunnerCredential, err)
+	case failure.Status == http.StatusForbidden && !limited:
+		return fmt.Errorf("%w: %w", burst.ErrRunnerForbidden, err)
+	}
+	return err
 }
 
 // refusal marks an answer that says no for good. A rate limit is not one.
@@ -122,7 +136,7 @@ func (r *Runners) List(ctx context.Context, org string) ([]burst.Runner, error) 
 		listed, err = c.OrgRunners(ctx, org)
 	}
 	if err != nil {
-		return nil, err
+		return nil, credential(err)
 	}
 	out := make([]burst.Runner, len(listed))
 	for i, x := range listed {
@@ -140,7 +154,7 @@ func (r *Runners) Get(ctx context.Context, org string, id int64) (burst.Runner, 
 		return burst.Runner{}, burst.ErrRunnerNotFound
 	}
 	if err != nil {
-		return burst.Runner{}, err
+		return burst.Runner{}, credential(err)
 	}
 	if x.ID != id {
 		return burst.Runner{}, github.ErrDecode
@@ -148,11 +162,15 @@ func (r *Runners) Get(ctx context.Context, org string, id int64) (burst.Runner, 
 	return convert(x)
 }
 
-// convert refuses a runner that GitHub did not describe in full: one taken
-// for free by mistake would lose its VM in the middle of a job.
+// convert refuses a runner that GitHub did not describe in full, or whose
+// status is not one we know: one taken for free by mistake would lose its VM
+// in the middle of a job. An error is a failed read, which moves nothing.
 func convert(x github.OrgRunner) (burst.Runner, error) {
 	if x.Status == nil || x.Busy == nil {
 		return burst.Runner{}, github.ErrDecode
+	}
+	if *x.Status != "online" && *x.Status != "offline" {
+		return burst.Runner{}, fmt.Errorf("%w: a runner's status is neither online nor offline", github.ErrDecode)
 	}
 	return burst.Runner{ID: x.ID, Name: x.Name, Online: *x.Status == "online", Busy: *x.Busy}, nil
 }
@@ -166,7 +184,7 @@ func (r *Runners) Delete(ctx context.Context, org string, id int64) error {
 	case http.StatusUnprocessableEntity:
 		return burst.ErrRunnerBusy
 	}
-	return err
+	return credential(err)
 }
 
 // status is the HTTP status GitHub refused with, or 0.

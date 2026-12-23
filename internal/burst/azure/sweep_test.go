@@ -158,6 +158,15 @@ func TestSweepDeleteAnswers(t *testing.T) {
 	}
 }
 
+// A refused credential is reported, also when another delete failed before it.
+func TestSweepReportsARefusedCredential(t *testing.T) {
+	f, p := newFake(t)
+	f.parts(page("", untagged(testName+"-nic")), page(""), page("", untagged(testName+"-os")))
+	f.on("DELETE", nicsPath+"/"+testName+"-nic", failure(500, "InternalServerError"))
+	f.on("DELETE", disksPath+"/"+testName+"-os", failure(403, "AuthorizationFailed"))
+	wantErr(t, sweep(t, p, noneLive), burst.CloudCredential, true)
+}
+
 // A delete that Azure accepts and never does is found again by each sweep,
 // under the same name whatever case Azure writes, until it is gone.
 func TestSweepNamesAPartUntilItIsGone(t *testing.T) {

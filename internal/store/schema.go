@@ -528,7 +528,21 @@ CREATE UNIQUE INDEX job_usage_by_job ON job_usage(job_id) WHERE job_id IS NOT NU
 CREATE INDEX job_usage_unmatched ON job_usage(machine_id, started_ms) WHERE job_id IS NULL;
 CREATE INDEX job_usage_by_start ON job_usage(started_ms);
 `,
-	// v26: when the agent last reported a runner idle, kept while it is busy
+	// v26: what each ended burst VM says about its pool ('' until judged), and
+	// the pause of burst: always one row, paused_at 0 while it is not paused.
+	`
+ALTER TABLE burst_vms ADD COLUMN outcome TEXT NOT NULL DEFAULT '';
+ALTER TABLE burst_vms ADD COLUMN judged_at INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE burst_pause (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  paused_at  INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT NOT NULL DEFAULT '',
+  pool_json  TEXT NOT NULL DEFAULT '',
+  resumed_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO burst_pause (id) VALUES (1);
+`,
+	// v27: when the agent last reported a runner idle, kept while it is busy
 	// again (SPEC.md §3.1 "Probably finished"). Server receipt times: idle_at
 	// of the last idle report, idle_since of the first in that idle spell.
 	// NULL until one arrives.

@@ -246,6 +246,7 @@ flowchart LR
 | Agent credential `asa_…` | server: `machines.token_hash` (SHA-256)<br/>machine: `agent.json` `agent_token` (plain) | | `agent.json` 0600 in a 0700 dir; the agent refuses to load any other mode |
 | GitHub poll token | `secrets` key `github_token` | plain text | db file 0600 |
 | GitHub provision token | `secrets` key `github_provision_token` | plain text | db file 0600 |
+| Azure client secret and GitHub token for on-demand VMs (optional, not used yet) | `secrets` keys `burst_azure_client_secret`, `burst_github_token` | plain text | db file 0600 |
 | Credential for the GitHub App token URL | `secrets` key `github_token_url_credential` | plain text | db file 0600 |
 | GitHub App installation token | nowhere: in the server's memory only | | |
 | Runner registration token | nowhere: in memory, passed to `config.sh` via `ACTIONS_RUNNER_INPUT_TOKEN` | | output is masked |
@@ -403,6 +404,7 @@ flowchart TB
 ```
 
 - Runs on every jobs sync, inside the same transaction; only jobs without a machine are resolved.
+- When jobs are read, `other` is split: a self-hosted runner with a name that matches no known service is `own-no-agent` ("Your runners without an agent"), the rest stays `other` (`internal/provider`).
 - A job keeps its machine when that machine goes offline; it is cleared and redone only if GitHub reports a different runner.
 - Retried for recent (72 h) unattributed jobs when a heartbeat adds or changes a runner.
 
@@ -416,7 +418,7 @@ flowchart TB
 | `GET /repos/{o}/{r}/actions/runs/{id}/jobs?filter=all&per_page=100` | runs whose `updated_at` or `run_attempt` changed, and unfinished runs |
 | `GET /repos/{o}/{r}` | default branch, once a day |
 | `GET /repos/{o}/{r}/actions/runners?per_page=100` | every 5th cycle; a permission error (403/404) is recorded, not fatal |
-| `GET /repos/{o}/{r}` and `…/actions/permissions/fork-pr-workflows-private-repos` | hourly, for repos where AgentSmith's orders created runners: still private, no fork-PR workflows; a failed read counts as unknown |
+| `GET /repos/{o}/{r}` and `…/actions/permissions/fork-pr-workflows-private-repos` | hourly, for repos where AgentSmith's orders created runners: still private, no fork-PR workflows; a failed read or an answer without that policy counts as unknown |
 | `POST /repos/{o}/{r}/actions/runners/registration-token` | not by the poller: at enroll with a runner spec, and once per chosen machine when the admin runs a repo on the fleet (with the token pasted for that request, or the remembered provision token; never the poll token) |
 
 - Cycle gap: `poll_interval_s`, default 60, allowed 30–3600; at least 120 on a GitHub user's login (an app connection or a personal token). Saving settings or a token wakes the poller at once.

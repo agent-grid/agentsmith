@@ -48,8 +48,9 @@ type JobRecord struct {
 	ForkPR bool
 }
 
-// QueryJobs lists jobs. A Provider filter other than the fleet is applied
-// after classification, so pages are read until Limit jobs match.
+// QueryJobs lists jobs. A Provider filter other than the fleet, and a RanOn
+// of own-no-agent or other, are applied after classification, so pages are
+// read until Limit jobs match.
 func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) {
 	rules, err := s.ProviderRules(ctx)
 	if err != nil {
@@ -59,17 +60,23 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	if err != nil {
 		return nil, err
 	}
-	switch q.Provider {
-	case "":
+	classified := q.RanOn == api.RanOnOwnNoAgent || q.RanOn == api.RanOnOther
+	switch {
+	case q.Provider == "" && !classified:
 		return queryJobs(ctx, s.DB, q, rules, fresh, false)
-	case api.ProviderFleet:
+	case q.Provider == api.ProviderFleet:
 		if q.RanOn != "" && q.RanOn != api.RanOnFleet {
 			return []JobRecord{}, nil
 		}
 		q.RanOn = api.RanOnFleet
 		return queryJobs(ctx, s.DB, q, rules, fresh, false)
 	}
-	want, limit := q.Provider, q.Limit
+	want, ranOn, limit := q.Provider, q.RanOn, q.Limit
+	if ranOn == api.RanOnOwnNoAgent {
+		// Not in the database: "other" rows, and "hosted" ones a rule names.
+		// RanOnOther stays: every such job is stored as "other".
+		q.RanOn = ""
+	}
 	out := make([]JobRecord, 0)
 	if q.CompletedNewestFirst {
 		q.Limit = 0 // cursor paging follows created_at only
@@ -82,7 +89,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 			return nil, err
 		}
 		for _, job := range page {
-			if job.Provider == want {
+			if (want == "" || job.Provider == want) && (ranOn == "" || job.RanOn == ranOn) {
 				out = append(out, job)
 				if limit > 0 && len(out) == limit {
 					return out, nil
@@ -234,14 +241,14 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	if !fresh.lastSuccess.IsZero() {
 		open, args = "COALESCE(j.synced_at>=?,0)", append(args, fresh.lastSuccess.Unix())
 	}
-	query := `SELECT COUNT(*),
+	counts := `SELECT COUNT(*),
 		COUNT(CASE WHEN known AND status<>'in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
 		MIN(CASE WHEN known AND status<>'in_progress' THEN created_at END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END),
-		COUNT(CASE WHEN finished THEN 1 END)
-		FROM (SELECT j.status,j.created_at,j.ran_on,` + open + ` AS known,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
+		COUNT(CASE WHEN finished THEN 1 END)`
+	query := ` FROM (SELECT j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,` + open + ` AS known,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
 		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
 	args = append(args, from.Unix(), to.Unix())
 	if len(repos) > 0 {
@@ -251,12 +258,46 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 		}
 	}
 	var oldest sql.NullInt64
-	if err := s.DB.QueryRowContext(ctx, query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished); err != nil {
+	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished); err != nil {
 		return out, err
 	}
 	out.OldestCreatedAt = NullTime(oldest)
 	out.Unconfirmed = out.Total - out.Waiting - out.Running - out.ProbablyFinished
-	return out, nil
+	own, err := s.runningOwnNoAgent(ctx, query, args)
+	// The two reads are not one snapshot: never more than the first one saw.
+	out.RunningOwnNoAgent = min(own, out.Running-out.RunningFleet)
+	return out, err
+}
+
+// runningOwnNoAgent counts OpenJobTotals' running jobs on the operator's own
+// runners without an agent, which only the classifier can tell from other
+// runners the database holds as "other". from is its FROM clause, still open.
+func (s *Store) runningOwnNoAgent(ctx context.Context, from string, args []any) (int, error) {
+	rules, err := s.ProviderRules(ctx)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT ran_on,labels_json,runner_name,runner_group_name`+from+
+		`) WHERE known AND NOT finished AND status='in_progress' AND ran_on IN ('hosted','other')`, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var ranOn, raw, name, group string
+		var labels []string
+		if err := rows.Scan(&ranOn, &raw, &name, &group); err != nil {
+			return 0, err
+		}
+		if err := json.Unmarshal([]byte(raw), &labels); err != nil {
+			return 0, err
+		}
+		if provider.Classify(ranOn, labels, name, group, rules) == api.ProviderOwnNoAgent {
+			n++
+		}
+	}
+	return n, rows.Err()
 }
 
 // ProbablyFinishedAfter is how long after a job's start (GitHub's clock) its
@@ -394,6 +435,9 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
 	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
+	if job.Provider == api.ProviderOwnNoAgent {
+		job.RanOn, job.MachineName = api.RanOnOwnNoAgent, provider.Name(job.Provider)
+	}
 	if job.Status != "completed" {
 		job.ConfirmedAt = NullTime(synced)
 		open := fresh.open(&job.Job)

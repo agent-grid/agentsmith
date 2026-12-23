@@ -33,12 +33,12 @@ func TestProbablyFinishedDuringAPause(t *testing.T) {
 	pauseSync(t, e)
 	check := func(when string, idle *time.Time) {
 		t.Helper()
-		wantLive := api.OpenTotals{Running: 2, RunningFleet: 1}
+		wantLive := api.OpenTotals{Running: 2, RunningFleet: 1, RunningOwnNoAgent: 1}
 		if idle != nil {
-			wantLive = api.OpenTotals{Running: 1, ProbablyFinished: 1}
+			wantLive = api.OpenTotals{Running: 1, RunningOwnNoAgent: 1, ProbablyFinished: 1}
 		}
 		ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
-		if l := ov.Live; l.Running != wantLive.Running || l.RunningFleet != wantLive.RunningFleet || l.ProbablyFinished != wantLive.ProbablyFinished ||
+		if l := ov.Live; l.Running != wantLive.Running || l.RunningFleet != wantLive.RunningFleet || l.RunningOwnNoAgent != wantLive.RunningOwnNoAgent || l.ProbablyFinished != wantLive.ProbablyFinished ||
 			l.Total != l.Waiting+l.Running+l.ProbablyFinished+l.Unconfirmed {
 			t.Errorf("%s: live %+v", when, l)
 		}
@@ -64,7 +64,7 @@ func TestProbablyFinishedDuringAPause(t *testing.T) {
 		same("jobs", decode[api.JobList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/jobs?status=in_progress", nil)).Items)
 
 		live := toolResult(t, e, "fleet_summary")["live"].(map[string]any)
-		if live["running"] != float64(wantLive.Running) || live["running_fleet"] != float64(wantLive.RunningFleet) || (live["probably_finished"] == float64(1)) != (idle != nil) {
+		if live["running"] != float64(wantLive.Running) || live["running_fleet"] != float64(wantLive.RunningFleet) || live["running_own_no_agent"] != float64(wantLive.RunningOwnNoAgent) || (live["probably_finished"] == float64(1)) != (idle != nil) {
 			t.Errorf("%s: fleet_summary live %v", when, live)
 		}
 		row := func(j map[string]any) {

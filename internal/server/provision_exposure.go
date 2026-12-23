@@ -38,7 +38,8 @@ func (s *Server) saveExposure(ctx context.Context, repo, state string, at time.T
 }
 
 // readExposure reads a repo's visibility and fork-PR policy. Any failure
-// is unknown; err is returned too so the caller can stop on a throttle.
+// is unknown, and so is an answer without the policy; err is returned too so
+// the caller can stop on a throttle.
 func readExposure(ctx context.Context, client *github.Client, repo string) (string, error) {
 	info, err := client.Repo(ctx, repo)
 	if err != nil {
@@ -47,11 +48,11 @@ func readExposure(ctx context.Context, client *github.Client, repo string) (stri
 	if !info.Private || info.Visibility == "public" {
 		return api.ExposurePublic, nil
 	}
-	policy, err := client.ForkPRPolicy(ctx, repo)
-	if err != nil {
+	forkPRs, err := client.RunsForkPRs(ctx, repo)
+	if err != nil || forkPRs == nil {
 		return api.ExposureUnknown, err
 	}
-	if policy.RunWorkflows {
+	if *forkPRs {
 		return api.ExposureForkPR, nil
 	}
 	return api.ExposureSafe, nil

@@ -49,9 +49,20 @@ func TestProviderOptionsIncludeCustom(t *testing.T) {
 const opts = p.providerOptions([{ prefix: "a-", name: "Acme CI" }, { prefix: "b-", name: "acme ci" }, { prefix: "bs-", name: "blacksmith" }, { prefix: "c-", name: "Acme CI" }]);
 console.log(opts.map(o => o[0]).join(","));
 console.log([p.ruleProviderID("Fleet"), p.providerName("custom:Acme CI")].join(","));`)
-	want := "fleet,github,github-larger,blacksmith,depot,namespace,warpbuild,buildjet,ubicloud,custom:Acme CI,custom:acme ci,other\ncustom:Fleet,Acme CI"
+	want := "fleet,own-no-agent,github,github-larger,blacksmith,depot,namespace,warpbuild,buildjet,ubicloud,custom:Acme CI,custom:acme ci,other\ncustom:Fleet,Acme CI"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The tips name the rules that correct a wrong guess, by names that map to
+// the built-in providers.
+func TestProviderTipsNameTheRules(t *testing.T) {
+	got := runJS(t, `const p = await import("./js/providers.js");
+const quoted = s => s.match(/"([^"]+)"/)[1];
+console.log([p.OWN_NO_AGENT_LIMITS, p.OTHER_HELP].map(s => p.ruleProviderID(quoted(s))).join(","));`)
+	if want := "github-larger,own-no-agent"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

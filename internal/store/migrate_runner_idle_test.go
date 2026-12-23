@@ -11,14 +11,14 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// v26 adds idle_at and idle_since behind job_usage (v25). A database that
-// already ran v25 gets both, empty, keeps its rows, and the next idle report
+// v27 adds idle_at and idle_since behind the burst pause (v26). A database that
+// already ran v26 gets both, empty, keeps its rows, and the next idle report
 // fills them in.
 func TestMigrateRunnerIdle(t *testing.T) {
-	const idleMigration = 26
+	const idleMigration = 27
 	if len(migrations) < idleMigration || !strings.Contains(migrations[idleMigration-1], "ADD COLUMN idle_at ") ||
-		!strings.Contains(migrations[idleMigration-2], "CREATE TABLE job_usage ") {
-		t.Fatal("the runner idle times are not v26, behind job_usage")
+		!strings.Contains(migrations[idleMigration-2], "CREATE TABLE burst_pause ") {
+		t.Fatal("the runner idle times are not v27, behind burst_pause")
 	}
 	path := filepath.Join(t.TempDir(), "agentsmith.db")
 	all := migrations

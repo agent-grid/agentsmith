@@ -14,6 +14,10 @@ import (
 const (
 	SecretGitHubToken          = "github_token"           // poller token (read)
 	SecretGitHubProvisionToken = "github_provision_token" // optional; only for runner registration tokens
+	// The two credentials of on-demand VMs (SPEC.md §3.8). Written only by
+	// SetBurstCredential and ClearBurstCredential.
+	SecretBurstAzure  = "burst_azure_client_secret"
+	SecretBurstGitHub = "burst_github_token"
 	// SecretGitHubTokenURL is the credential sent to server.json's
 	// github_token_url, never to GitHub.
 	SecretGitHubTokenURL = "github_token_url_credential"
@@ -191,16 +195,10 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 		return out, err
 	}
 	out.ProvisionTokenSet = found
-	return out, nil
-}
-
-// BurstSettings returns the burst settings, the defaults when unset.
-func (s *Store) BurstSettings(ctx context.Context) (api.BurstSettings, error) {
-	out := api.DefaultBurstSettings()
-	_, err := s.GetSetting(ctx, SettingBurst, &out)
-	if out.Pools == nil {
-		out.Pools = []api.BurstPool{}
+	if _, out.BurstAzureSecretSet, err = s.GetSecret(ctx, SecretBurstAzure); err != nil {
+		return out, err
 	}
+	_, out.BurstGitHubTokenSet, err = s.GetSecret(ctx, SecretBurstGitHub)
 	return out, err
 }
 
