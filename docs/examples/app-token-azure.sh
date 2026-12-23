@@ -14,9 +14,10 @@
 #
 # CONFIG_FILE holds KEY=value lines (no quotes, no spaces around "="):
 #   APP_ID, INSTALLATION_ID   the GitHub App and its installation
-#   TENANT_ID, CLIENT_ID      the service principal that may only "sign"
-#   CERT_FILE                 its public certificate (PEM)
-#   CERT_KEY_FILE             that certificate's private key (PEM, mode 0600)
+#   TENANT_ID, CLIENT_ID      the app registration that may only "sign"
+#   CERT_FILE                 its public certificate (PEM, absolute path)
+#   CERT_KEY_FILE             that certificate's private key (PEM, mode 0600,
+#                             absolute path)
 #   VAULT_URL                 https://<vault>.vault.azure.net
 #   KEY_NAME                  the App key's name in the vault
 #   KEY_VERSION               optional: that key's version; the current one if absent
@@ -34,9 +35,9 @@ fail() { echo "app-token-azure: $1" >&2; exit 1; }
 cfg=$1
 [ -f "$cfg" ] || fail "config file not found"
 
-# mode FILE: its permission bits in octal. GNU stat first: its -f means
-# something else and prints before it fails.
-mode() { stat -c '%a' "$1" 2> /dev/null || stat -f '%Lp' "$1"; }
+# mode FILE: its permission bits in octal, a symlink's target's. GNU stat
+# first: its -f means something else and prints before it fails.
+mode() { stat -L -c '%a' -- "$1" 2> /dev/null || stat -L -f '%Lp' -- "$1"; }
 case $(mode "$cfg") in
   *[2367]? | *[2367]) fail "the config file must not be writable by group or others" ;;
 esac
@@ -46,7 +47,12 @@ LOGIN_URL=https://login.microsoftonline.com GITHUB_API=https://api.github.com
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
-  case $line in '' | '#'*) continue ;; esac
+  case $line in
+    '#'*) continue ;;
+    *=*) ;;
+    *[![:space:]]*) fail "line $n of the config file has no \"=\"" ;;
+    *) continue ;;
+  esac
   k=${line%%=*} v=${line#*=}
   case $k in
     APP_ID) APP_ID=$v ;;
@@ -68,6 +74,10 @@ done < "$cfg"
   fail "the config file needs APP_ID, INSTALLATION_ID, TENANT_ID, CLIENT_ID, CERT_FILE, CERT_KEY_FILE, VAULT_URL and KEY_NAME"
 case $APP_ID$INSTALLATION_ID in *[!0-9]*) fail "APP_ID and INSTALLATION_ID must be numbers" ;; esac
 case $TENANT_ID$CLIENT_ID$KEY_NAME$KEY_VERSION in *[!A-Za-z0-9.-]*) fail "TENANT_ID, CLIENT_ID, KEY_NAME and KEY_VERSION may hold only letters, digits, dot and dash" ;; esac
+# These become parts of a URL's path, where dots alone would climb it.
+for v in "$APP_ID" "$INSTALLATION_ID" "$TENANT_ID" "$CLIENT_ID" "$KEY_NAME" "$KEY_VERSION"; do
+  case $v in . | *..* | -*) fail "an ID, KEY_NAME or KEY_VERSION starts with a dash, holds two dots in a row or is a single dot" ;; esac
+done
 for u in "$LOGIN_URL" "$VAULT_URL" "$GITHUB_API"; do
   case $u in
     *[!A-Za-z0-9.:/-]*) fail "a URL in the config file has a character that is not allowed" ;;
@@ -75,6 +85,8 @@ for u in "$LOGIN_URL" "$VAULT_URL" "$GITHUB_API"; do
     *) fail "URLs must be https://" ;;
   esac
 done
+case $CERT_FILE in /*) ;; *) fail "CERT_FILE must be an absolute path" ;; esac
+case $CERT_KEY_FILE in /*) ;; *) fail "CERT_KEY_FILE must be an absolute path" ;; esac
 [ -f "$CERT_FILE" ] || fail "CERT_FILE not found"
 [ -f "$CERT_KEY_FILE" ] || fail "CERT_KEY_FILE not found"
 m=$(mode "$CERT_KEY_FILE")
@@ -83,11 +95,13 @@ m=$(mode "$CERT_KEY_FILE")
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 # field NAME: the string value of "NAME" in the JSON on stdin. The values read
 # here (tokens, a signature, a time) hold no quote or backslash.
-field() { tr -d '\n' | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'; }
+field() { tr -d '\r\n' | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'; }
 # call: curl that reads its secret part as a config on stdin. -q: no ~/.curlrc,
 # which could turn on a trace file.
 call() { curl -q -sS --fail --max-time 8 --config - "$@"; }
 
+# A pipe's status is its last command's, so what openssl makes in one is
+# checked for being there before it is used.
 now=$(date +%s)
 
 # 1. Sign in to Azure: a 5-minute assertion signed with the certificate's key
@@ -95,10 +109,13 @@ now=$(date +%s)
 der=$(openssl x509 -in "$CERT_FILE" -outform DER 2> /dev/null | openssl base64 -A) || der=''
 [ -n "$der" ] || fail "CERT_FILE is not a certificate"
 thumb=$(printf '%s' "$der" | openssl base64 -d -A | openssl dgst -sha256 -binary | b64url)
+[ -n "$thumb" ] || fail "openssl gave no thumbprint of the certificate"
+jti=$(openssl rand -hex 16) || jti=''
+[ -n "$jti" ] || fail "openssl gave no random number"
 token_url="$LOGIN_URL/$TENANT_ID/oauth2/v2.0/token"
 ahead=$(printf '{"alg":"PS256","typ":"JWT","x5t#S256":"%s"}' "$thumb" | b64url)
 aclaims=$(printf '{"aud":"%s","iss":"%s","sub":"%s","jti":"%s","nbf":%d,"exp":%d}' \
-  "$token_url" "$CLIENT_ID" "$CLIENT_ID" "$(openssl rand -hex 16)" $((now - 60)) $((now + 300)) | b64url)
+  "$token_url" "$CLIENT_ID" "$CLIENT_ID" "$jti" $((now - 60)) $((now + 300)) | b64url)
 asig=$(printf '%s.%s' "$ahead" "$aclaims" |
   openssl dgst -sha256 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32 -sign "$CERT_KEY_FILE" 2> /dev/null |
   openssl base64 -A | tr '+/' '-_' | tr -d '=') || asig=''
@@ -118,6 +135,7 @@ case $access in *[!A-Za-z0-9._-]*) fail "Azure's access token has an unexpected 
 head=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
 claims=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64url)
 digest=$(printf '%s.%s' "$head" "$claims" | openssl dgst -sha256 -binary | b64url)
+[ -n "$digest" ] || fail "openssl gave no digest to sign"
 signed=$(printf 'header = "Authorization: Bearer %s"\n' "$access" |
   call -X POST "$VAULT_URL/keys/$KEY_NAME${KEY_VERSION:+/$KEY_VERSION}/sign?api-version=7.4" \
     -H 'Content-Type: application/json' \
