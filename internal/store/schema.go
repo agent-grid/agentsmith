@@ -492,4 +492,10 @@ CREATE TABLE burst_vms (
 );
 CREATE INDEX burst_vms_live ON burst_vms (created_at) WHERE state <> 'deleted';
 `,
+	// v24: configured swap and every data disk (#510, SPEC.md §3.3). NULL
+	// where the agent sent none: older agents, and samples from before.
+	`
+ALTER TABLE machines ADD COLUMN swap_total INTEGER;
+ALTER TABLE samples ADD COLUMN disks_json TEXT;
+`,
 }

@@ -120,7 +120,9 @@ var liveJobsSchema = Obj(map[string]Schema{
 
 // SyncState is the GitHub sync state. Error is a fixed code.
 type SyncState struct {
-	Configured    bool   `json:"configured"`
+	Configured bool `json:"configured"`
+	// Credential polls now: api.SourceAppToken, SourceApp or SourcePollToken.
+	Credential    string `json:"credential,omitempty"`
 	OK            bool   `json:"ok"`
 	LastSuccessAt *Time  `json:"last_success_at,omitempty"`
 	NextRetryAt   *Time  `json:"next_retry_at,omitempty"`
@@ -401,12 +403,20 @@ func (l *MachineList) Cut() bool {
 
 // HostFacts are a machine's hardware and OS facts.
 type HostFacts struct {
-	Hostname string `json:"hostname,omitempty"`
-	CPUModel string `json:"cpu_model,omitempty"`
-	Cores    int    `json:"cores,omitempty"`
-	MemTotal uint64 `json:"mem_total,omitempty"` // bytes
-	Kernel   string `json:"kernel,omitempty"`
-	UptimeS  uint64 `json:"uptime_s,omitempty"`
+	Hostname  string  `json:"hostname,omitempty"`
+	CPUModel  string  `json:"cpu_model,omitempty"`
+	Cores     int     `json:"cores,omitempty"`
+	MemTotal  uint64  `json:"mem_total,omitempty"`  // bytes
+	SwapTotal *uint64 `json:"swap_total,omitempty"` // bytes; 0 without swap, nil when not reported
+	Kernel    string  `json:"kernel,omitempty"`
+	UptimeS   uint64  `json:"uptime_s,omitempty"`
+}
+
+// Disk is one mounted data filesystem at the latest sample, in bytes.
+type Disk struct {
+	Mount string `json:"mount"`
+	Total uint64 `json:"total"`
+	Used  uint64 `json:"used"`
 }
 
 // SeriesPt is one bucket of a machine's series.
@@ -476,6 +486,7 @@ type MachineDetail struct {
 	Window          string       `json:"window"`
 	Machine         MachineRow   `json:"machine"`
 	Host            HostFacts    `json:"host"`
+	Disks           []Disk       `json:"disks,omitempty"`
 	Series          []SeriesPt   `json:"series"`
 	Runners         []RunnerView `json:"runners"`
 	RecentJobs      []JobRow     `json:"recent_jobs"`
@@ -554,6 +565,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	}, "machine", "state", "until", "waiting"), "Machines with a drain."),
 	"github": Obj(map[string]Schema{
 		"configured": Bool(""), "ok": Bool(""),
+		"credential":      Enum("What polling signs in with now: app_token (the operator's own GitHub App, from a token source), app (a connected GitHub login) or poll_token (a stored token).", "app_token", "app", "poll_token"),
 		"last_success_at": timeS(""), "next_retry_at": timeS(""),
 		"error": Enum("Fixed error code.", SyncErrRateLimited, SyncErrPermission, SyncErrAuth, SyncErrNetwork, SyncErrOther),
 		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to AgentSmith's reserve), budget (AgentSmith's own hourly budget), github_retry (GitHub asked to wait).",
@@ -709,8 +721,11 @@ var MachineDetailSchema = Obj(map[string]Schema{
 	"machine":           MachineRowSchema,
 	"host": Obj(map[string]Schema{
 		"hostname": Untrusted(""), "cpu_model": Untrusted(""), "cores": Int(""),
-		"mem_total": Int("Bytes."), "kernel": Untrusted(""), "uptime_s": Int(""),
+		"mem_total": Int("Bytes."), "swap_total": Int("Bytes; 0 means no swap. Absent when the agent does not report it."), "kernel": Untrusted(""), "uptime_s": Int(""),
 	}),
+	"disks": Arr(Obj(map[string]Schema{
+		"mount": Untrusted("Mount point."), "total": Int("Bytes."), "used": Int("Bytes."),
+	}, "mount", "total", "used"), "Every data filesystem at the latest sample, agent-reported. Absent when the agent does not report them."),
 	"series": Arr(Obj(map[string]Schema{
 		"t": timeS("Bucket start."), "cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
 		"load1": Num("1-minute load average; absent on Windows, which has none."), "busy_runners": Num(""),

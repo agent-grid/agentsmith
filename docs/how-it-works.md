@@ -150,12 +150,13 @@ flowchart TB
 | `load1/5/15` | `load.AvgWithContext` | `sysctl vm.loadavg` | `/proc/loadavg`, fallback `sysinfo(2)` |
 | `mem_used` | `mem.VirtualMemoryWithContext` | `host_statistics` (VM stats) + `sysctl` | `/proc/meminfo` |
 | `swap_used` | `mem.SwapMemoryWithContext` | `sysctl vm.swapusage` | `sysinfo(2)` |
+| `disks` | `disk.PartitionsWithContext`, then `disk.UsageWithContext` per data disk (SPEC.md §3.3) | `getfsstat(2)`, `statfs(2)` | `/proc/1/mountinfo`, `statfs(2)` |
 | `disk_total`, `disk_used` | `disk.UsageWithContext(agent home)` | `statfs(2)` on the agent home's volume | `statfs(2)` |
 | `runners_online`, `runners_busy` | from the same tick's `ps` | `Runner.Listener` present / has a `Runner.Worker` | same |
 | host facts (best effort) | `hostFacts()` | hostname, OS, arch, cores, CPU model, kernel, uptime | same |
 
 - CPU % = non-idle share of CPU time between two counter reads, clamped to 0–100.
-- If the CPU, load, memory, swap or disk read fails, that tick adds no sample; the heartbeat still goes out with the queue.
+- If the CPU, load, memory, swap or disk read fails, that tick adds no sample; the heartbeat still goes out with the queue. A failed or slow `disks` read only leaves `disks` out.
 
 **Heartbeat sequence** (simplified)
 
@@ -188,7 +189,7 @@ sequenceDiagram
 | Field | Contents |
 |---|---|
 | `sent_at` | agent clock; a runner snapshot older than the stored one is ignored |
-| `host` | hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version |
+| `host` | hostname, os, arch, cpu_model, cores, mem_total, swap_total, kernel, uptime_s, agent_version |
 | `samples[]` | every sample since the last successful send (1 normally, up to 60) |
 | `runners_ok` | false when `ps` failed, more than 128 runners, or the body would pass 256 KiB |
 | `runners[]` | per runner: `root_hash`, name, scope, `github_runner_id`, listener, busy, managed, failing, version and labels (managed only) |
@@ -245,6 +246,8 @@ flowchart LR
 | Agent credential `asa_…` | server: `machines.token_hash` (SHA-256)<br/>machine: `agent.json` `agent_token` (plain) | | `agent.json` 0600 in a 0700 dir; the agent refuses to load any other mode |
 | GitHub poll token | `secrets` key `github_token` | plain text | db file 0600 |
 | GitHub provision token | `secrets` key `github_provision_token` | plain text | db file 0600 |
+| Credential for the GitHub App token URL | `secrets` key `github_token_url_credential` | plain text | db file 0600 |
+| GitHub App installation token | nowhere: in the server's memory only | | |
 | Runner registration token | nowhere: in memory, passed to `config.sh` via `ACTIONS_RUNNER_INPUT_TOKEN` | | output is masked |
 | Runner's own GitHub credentials | `runners/NAME/.credentials*` (written by GitHub's `config.sh`) | | AgentSmith never opens them |
 
@@ -419,6 +422,7 @@ flowchart TB
 
 - Cycle gap: `poll_interval_s`, default 60, allowed 30–3600; at least 120 on a GitHub user's login (an app connection or a personal token). Saving settings or a token wakes the poller at once.
 - Each token has a request cap, `github_requests_per_hour` (Settings; default 400 on a user's login, else 1,200). As GitHub's remaining count falls below 2,500 the poller drops optional work and spaces cycles out (the dashboard says "Sync slowed"); at 1,000 it pauses, so a person's other tools keep the rest. A credential with its own quota goes on, live work only, to 200. Rate limits (secondary ones included) pause it until GitHub's reset or retry time. Meanwhile the dashboard shows open jobs as of the last sync, marked so.
+- With a [GitHub App token source](github-app.md) the App's installation has a budget and a cap of its own, `github_app_requests_per_hour` (default 4,000), and none of a user login's limits. Its token is renewed 5 minutes before it expires; when that fails the login takes over once it has expired, with a warning.
 - A run whose jobs sync failed is retried later, with growing back-off.
 - Older re-runs can be missed outside the rolling listing window.
 - Status (`last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`) is shown on Overview.
@@ -535,6 +539,7 @@ flowchart LR
 | Agent credential | `asa_` + 32 random bytes | `agent.json` on one machine | heartbeats for its own machine (machine id comes from the credential) | read dashboard data, mint GitHub tokens, act as another machine | until revoked |
 | GitHub poll token | PAT | `secrets.github_token`; sent only to GitHub | list runs and jobs (Actions read); list runners (needs Administration read); mint registration tokens at enroll when no provision token is set (needs Administration write); never for Run this repo on my fleet | | server keeps it until replaced or deleted; GitHub expiry applies |
 | GitHub provision token | PAT, optional | `secrets.github_provision_token`; sent only to GitHub | mint runner registration tokens (Administration write) | | same |
+| GitHub App installation token | `ghs_…`, from the token command or URL in `server.json`, optional | the server's memory; sent only to GitHub | poll in place of the login: runs, jobs, runner list (what the App may read) | register runners | 1 h (GitHub); renewed 5 min before |
 | Registration token | from GitHub | memory of `agentsmith join` / `runner add` | register runners for one repo with `config.sh`; one token covers the requested count | | about 1 h (GitHub) |
 
 **Browser boundary** (`/api/ui/*` only; enroll uses the join token in the request body, heartbeat the bearer credential)

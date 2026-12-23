@@ -74,6 +74,7 @@
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain, capabilities() for internal/routing.Capabilities; the dashboard itself never matches labels.
 import { suggestedSize, releaseLane } from './labels.js';
+import { fullestDisk } from './pressure.js';
 
 export const WAITING_MODE = 'waiting';
 export const SATURATED_MODE = 'saturated';
@@ -149,12 +150,13 @@ function explain(r, g) {
   return { reason: 'other_repo' };
 }
 
-// The server's machinePressure: disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
+// The server's machinePressure: fullest disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
 // swap; 5-minute load above 100% of the cores (a null load never is).
 export function machinePressure(host, l) {
   const out = { pressure: [] };
   if (!l) return out;
-  if (l.disk_total) { out.disk_pct = Math.min(100, (l.disk_used / l.disk_total) * 100); if (out.disk_pct >= 90) out.pressure.push('disk_full'); }
+  const disk = fullestDisk(l);
+  if (disk) { out.disk_pct = disk.pct; if (disk.mount) out.disk_mount = disk.mount; if (out.disk_pct >= 90) out.pressure.push('disk_full'); }
   if (host.mem_total) {
     out.mem_pct = Math.min(100, (l.mem_used / host.mem_total) * 100); out.swap_used = l.swap_used || 0;
     if (out.mem_pct >= 90 && out.swap_used >= GiB) out.pressure.push('memory_swap');

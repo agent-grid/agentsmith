@@ -229,6 +229,8 @@ agentsmith server github set-token < poll-token.txt
 agentsmith server github set-token --provision < provision-token.txt
 ```
 
+**Poll as your own GitHub App.** A GitHub App installation has an hourly limit of its own, instead of sharing a person's. The dashboard gets its one-hour tokens from a command or a URL you name, and never holds the App's key: [Poll GitHub as your own GitHub App](github-app.md).
+
 **Add repos to watch.** With tokens, type `owner/repo` in the GitHub card, or run `agentsmith server watch add acme/web`.
 
 `agentsmith server doctor` prints the settings in effect: join URL, GitHub App Client ID and its source, sync interval, job history import window.
@@ -519,6 +521,8 @@ agentsmith server passwd [--password-stdin | --password-file F]
 agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels size-s --runner-count N] [--json]
 agentsmith server api-token create --name NAME [--expires 30d|90d|365d] [--json] | list [--json] | revoke ID
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
+agentsmith server github token-source set (--url URL [--credential-file F] | -- PROGRAM [ARG...]) [--no-check] | check | clear
+agentsmith server github app-token --app-id ID --installation-id ID --key-file F
 agentsmith server watch add|remove|list [owner/repo]
 agentsmith server doctor [--json]
 agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
@@ -542,6 +546,8 @@ agentsmith version [--features]
 | `server token create` | Creates a join token, optionally with a runner spec. `--short` makes a short join link. |
 | `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
+| `server github token-source set\|check\|clear` | Where the dashboard gets installation tokens of your own GitHub App to poll with ([docs/github-app.md](github-app.md)). Restart the server after `set` or `clear`. |
+| `server github app-token` | Signs with a GitHub App's key file and prints one installation token as JSON. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |
 | `server doctor` | Checks config, data dir modes, listen/TLS policy, health, GitHub token and `dist/`. Read-only. |
 | `join` | Enrolls this machine. The token comes from stdin (`-`), `--token-file` or `AGENTSMITH_JOIN_TOKEN`. Already enrolled with that dashboard, it changes nothing; `--re-enroll` makes a new identity. `--check` only prints `none`, `enrolled`, `revoked`, `unverified` or `other`. |

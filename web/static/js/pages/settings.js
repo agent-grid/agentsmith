@@ -87,7 +87,7 @@ function focusCard(main) {
 // connected, the type-in field for token setups, else Connect GitHub.
 function focusWatch(main, st, adv) {
   const state = cardState(st);
-  if (state === 'token') { adv.open('#repo-add'); return; }
+  if (state === 'token' || state === 'apptoken') { adv.open('#repo-add'); return; }
   if (state === 'connected') {
     const picker = main.querySelector('.gh-repos');
     const box = picker && picker.querySelector('input[type=checkbox]');

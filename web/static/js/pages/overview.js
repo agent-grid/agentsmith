@@ -30,6 +30,7 @@ import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
+import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleRunnersSentence, staleCapability, LIVE_NOTE } from '../stale.js';
 import { pctl, PCTL_ABOUT } from '../pctl.js';
@@ -169,6 +170,8 @@ function attentionItems(d, machines, details, ls) {
     const m = byId.get(a.machine_id);
     items.push({
       key: `${a.kind}:${a.machine_id}`,
+      // A dismissed disk row shows again when another disk becomes the fullest.
+      sig: a.disk_mount ? `${alertKind(a)}:${a.disk_mount}` : undefined,
       kind: alertKind(a),
       what: [m ? osIcon(m.host && m.host.os) : null, h('strong', null, a.machine), ` ${w.what}`],
       meta: w.meta,
@@ -255,6 +258,8 @@ function attentionItems(d, machines, details, ls) {
     });
   }
   const g = d.github;
+  const token = tokenWarning(g);
+  if (token) items.push(token);
   // A pause has its own banner above (pauseBanner), not a failure row.
   if (g.configured && g.last_error && !pauseWhy(g)) {
     items.push({
@@ -274,6 +279,7 @@ function syncStatus(g) {
   const slowed = slowedWords(g);
   const facts = kit.tipFacts([
     ['Last sync', g.last_success_at ? ago(g.last_success_at) : kit.dash()],
+    CREDENTIAL_WORD[g.source] ? ['Signs in with', CREDENTIAL_WORD[g.source]] : null,
     ['Watched repos', String(g.watched_repos)],
     ['API requests left', isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : kit.dash()],
     g.next_retry_at ? ['Next retry', clock(g.next_retry_at)] : null,
@@ -1027,14 +1033,14 @@ export function view(ctx, data) {
     // No Warnings section on this page: the inventory notice stays a line.
     const notice = labels.groupNoticeItem(labelSel);
     if (notice) main.appendChild(h('div', { class: 'statusline', role: 'status' }, notice.what));
-    main.appendChild(h('section', { class: 'panel' }, d.github.configured
+    main.appendChild(h('section', { class: 'panel' }, d.github.configured || d.github.token_source
       ? kit.emptyState({ text: 'No machines yet.', action: { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', primary: true } })
       : kit.emptyState({ text: 'GitHub is not connected.', action: { label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', primary: true } })));
     return;
   }
 
   if (d.github.confirm_pending) main.appendChild(githubConfirmBanner());
-  else if (!d.github.configured) main.appendChild(githubBanner());
+  else if (!d.github.configured) main.appendChild(d.github.token_source ? tokenBanner(d.github.token_source) : githubBanner());
   const paused = pauseBanner(d.github);
   if (paused) main.appendChild(paused);
   if (noRunnersInScope(d)) {
@@ -1089,7 +1095,7 @@ export function view(ctx, data) {
   const allJobs = kit.action({ label: jl.note ? 'View jobs, last 30 days' : 'View all jobs', href: `#/jobs?window=${encodeURIComponent(jl.win)}`, icon: 'arrow-right', small: true });
   let recentBody;
   if (recent.length) recentBody = recentTable(recent);
-  else if (!d.github.configured) recentBody = kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: CONNECT_HREF, small: true }, inline: true });
+  else if (!d.github.configured && !d.github.token_source) recentBody = kit.emptyState({ text: 'No jobs yet.', action: { label: 'Connect GitHub', href: CONNECT_HREF, small: true }, inline: true });
   else if (!d.github.watched_repos) recentBody = kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repo', href: WATCH_HREF, small: true }, inline: true });
   else recentBody = kit.emptyState({ text: 'No completed jobs yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true });
   main.appendChild(panelWith([h('h2', null, 'Recent completed jobs')], recent.length ? allJobs : null, recentBody, true));
