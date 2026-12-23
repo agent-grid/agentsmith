@@ -41,7 +41,7 @@ func runJS(t *testing.T, src string) string {
 }
 
 // nodeCommand runs script in one fixed time zone, so clock times read the
-// same on every machine (PST in January), with plain output whatever the
+// same on every machine (Pacific time, "PT"), with plain output whatever the
 // terminal asks for: no ANSI colours.
 func nodeCommand(node, script string) *exec.Cmd {
 	cmd := exec.Command(node, script)

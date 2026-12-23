@@ -148,4 +148,5 @@ func (sc *overviewScope) counts() (machines, runners api.Counts) {
 // overviewRunnerScoped: the Overview fields a runner filter narrows (or,
 // for idle_cant_take, nulls), out of overviewFleetWide.
 var overviewRunnerScoped = []string{"machines", "runners", "utilization_pct", "coverage_pct",
-	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct", "timeseries.idle_cant_take"}
+	"timeseries.busy_runners", "timeseries.online_runners", "timeseries.cpu_pct", "timeseries.idle_cant_take",
+	"waiting.idle_runners", "waiting.reserved_labels"}
