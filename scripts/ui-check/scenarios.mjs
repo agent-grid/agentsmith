@@ -1,7 +1,8 @@
-// What the browser check looks at. A scenario is { name, views, run }: run(page,
+// What the browser check looks at. A scenario is { name, views, server, run }: run(page,
 // env) acts on a new page and throws when something is wrong. env is { password,
 // shot(name), credential(name, value) }. The mock (?mock=…) answers in the page; without it the real
-// server does, whose state is kept from one run to the next.
+// server does, whose state is kept from one run to the next: those have server
+// set and run in this order, one at a time. The others run beside them and each other.
 import { deepStrictEqual as same, ok } from 'node:assert/strict';
 import { VIEWS } from './browser.mjs';
 
@@ -134,7 +135,7 @@ export const SCENARIOS = [
 
   // The real server: a save that asks for the password, and "on" refused. The
   // button turns operate on in the first view and off again in the second.
-  { name: 'password', views: only('desktop-light', 'phone-dark'), async run(page, env) {
+  { name: 'password', server: true, views: only('desktop-light', 'phone-dark'), async run(page, env) {
     await signIn(page, env.password);
     await env.shot('settings');
     const button = () => page.run(() => document.querySelector('#ca-operate').textContent);
@@ -257,10 +258,12 @@ export const SCENARIOS = [
     for (const [name, text] of Object.entries(FIELDS)) await fill(page, `azure-${name}`, text);
 
     // Enter saves; what is typed while that runs stays, in the same field.
-    await page.run(() => { document.activeElement.mine = true; });
+    // The answer to it takes 790 ms, so that a busy machine is not too slow.
+    await page.run(() => { document.activeElement.mine = true; Math.random = () => 5; });
     await page.press('Enter', 13);
     await page.type('9');
     ok(await page.run(() => document.querySelector('#burst-save').disabled), 'the save was still running');
+    await page.run(() => { Math.random = () => 0.99; });
     await page.see(FORM_SAID, 'Saved.');
     same(await page.focus('Enter in a field'), 'input#burst-azure-image_id');
     ok(await page.run(() => document.activeElement.mine), 'the field was rebuilt');
@@ -303,7 +306,7 @@ export const SCENARIOS = [
   } },
 
   // The form over the real server. Last, as it leaves settings there.
-  { name: 'azure-form-server', views: only('phone-light'), async run(page, env) {
+  { name: 'azure-form-server', server: true, views: only('phone-light'), async run(page, env) {
     await signIn(page, env.password);
     await page.click(`${AZURE} .fold-toggle`);
     await page.see(AZURE, 'Client secret: not stored.');

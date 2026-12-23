@@ -4,7 +4,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
-import { VIEWS, allowed, launch, problem, unsettled, until } from './browser.mjs';
+import { VIEWS, allowed, lanes, launch, problem, unsettled, until } from './browser.mjs';
 import { SCENARIOS } from './scenarios.mjs';
 
 const own = 'http://127.0.0.1:4000';
@@ -63,6 +63,20 @@ test('until waits, and says what did not come', async () => {
   let n = 0;
   assert.equal(await until(() => ++n > 1 && 'yes', 'two'), 'yes');
   await assert.rejects(until(() => false, 'the thing', 1), /timed out: the thing/);
+});
+
+test('lanes: at most n at once, in order, and none once it must stop', async () => {
+  let open = 0, most = 0, alive = true;
+  const began = [];
+  const task = (i, end = () => {}) => async () => { began.push(i); most = Math.max(most, ++open); await new Promise(r => { setImmediate(r); }); open--; end(); };
+  await lanes(3, [0, 1, 2, 3, 4, 5, 6].map(i => task(i)));
+  assert.deepEqual([began.splice(0), most], [[0, 1, 2, 3, 4, 5, 6], 3]);
+  await lanes(1, [task(0), task(1, () => { alive = false; }), task(2)], () => alive);
+  assert.deepEqual(began, [0, 1]);
+});
+
+test('a scenario on the real server says so, as those must not overlap', () => {
+  for (const s of SCENARIOS) assert.equal(!!s.server, String(s.run).includes('signIn(page'), s.name);
 });
 
 test('scenario names are unique, as the screenshots are named after them', () => {

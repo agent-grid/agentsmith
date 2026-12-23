@@ -41,7 +41,7 @@ export function problem(method, p, origin, statuses = []) {
 }
 
 // unsettled says why a page may still change, or ''. open: requests without an
-// end; quiet: ms since it last changed. The mock answers in the page after at
+// end; quiet: ms since it last changed or a request ended. The mock answers in the page after at
 // most 230 ms, which no request shows.
 export function unsettled({ open, quiet, text }) {
   if (open) return `${open} requests are still open`;
@@ -58,11 +58,20 @@ export async function until(fn, what, ms = 10_000) {
   throw new Error(`timed out: ${what}`);
 }
 
+// lanes runs tasks, at most n at once, in their order. A task must not reject.
+// No more are started once go() is false.
+export async function lanes(n, tasks, go = () => true) {
+  const left = [...tasks];
+  await Promise.all(Array.from({ length: n }, async () => { while (left.length && go()) await left.shift()(); }));
+}
+
 // launch starts the browser at bin, with its profile in dir, for pages of
 // origin. start(cmd, args) is child_process.spawn or like it.
 export async function launch(bin, dir, origin, start = spawn) {
   const child = start(bin, ['--remote-debugging-port=0', `--user-data-dir=${dir}`, '--hide-scrollbars', '--no-first-run',
     '--disable-background-networking', '--disable-dev-shm-usage',
+    // Several pages are open at once: none is slowed down for being behind.
+    '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
     // The runner's account may not create the user namespaces that Chromium's
     // sandbox needs. This opens only our own pages, from this checkout.
     '--no-sandbox',
@@ -96,7 +105,9 @@ export async function launch(bin, dir, origin, start = spawn) {
     ws.send(JSON.stringify({ id, method, params, sessionId }));
   });
 
-  // open is a new page with its own cookies and storage, in one of VIEWS.
+  // open is a new page in one of VIEWS. Its browser context is made for it, like
+  // a private window: cookies, storage and cache are shared with no other page.
+  // So are the problems found, which come by the page's own DevTools session.
   async function open(view) {
     const { browserContextId } = await send('Target.createBrowserContext');
     const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
@@ -104,10 +115,11 @@ export async function launch(bin, dir, origin, start = spawn) {
     const cdp = (method, params) => send(method, params, sessionId);
     // drop: the path of a request that gets no answer, for the self-test.
     const page = { problems: [], statuses: [], drop: '' }, requests = new Map();
+    let ended = 0; // when the last request did: the page may only now act on it
     pages.set(sessionId, (method, p) => {
       if (method === 'Network.requestWillBeSent' && p.request.url.startsWith('http')) requests.set(p.requestId, p.request.url);
       const bad = problem(method, { url: requests.get(p.requestId), ...p }, origin, page.statuses);
-      if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') requests.delete(p.requestId);
+      if ((method === 'Network.loadingFinished' || method === 'Network.loadingFailed') && requests.delete(p.requestId)) ended = Date.now();
       if (bad) page.problems.push(bad);
       // A page that goes away ends its requests, so an error here is no news.
       if (method === 'Fetch.requestPaused') {
@@ -119,6 +131,7 @@ export async function launch(bin, dir, origin, start = spawn) {
     await cdp('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     await cdp('Page.addScriptToEvaluateOnNewDocument', { source: 'window.uiChanged = 0; new MutationObserver(() => { window.uiChanged = performance.now(); }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });' });
     await cdp('Emulation.setDeviceMetricsOverride', { width: view.width, height: view.height, deviceScaleFactor: 1, mobile: false });
+    await cdp('Emulation.setFocusEmulationEnabled', { enabled: true }); // each page has the focus, whichever is in front
     await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: view.theme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
 
     // run calls fn in the page. fn sees only its arguments.
@@ -158,8 +171,10 @@ export async function launch(bin, dir, origin, start = spawn) {
       const began = Date.now();
       let why = '';
       await until(async () => {
-        const p = await page.run(() => document.fonts.ready.then(() => ({ quiet: performance.now() - (window.uiChanged || 0), text: document.body.innerText })));
-        why = unsettled({ open: requests.size, text: p.text, quiet: Math.min(p.quiet, Date.now() - began) });
+        // The timer: on a busy machine one of the page's own may be overdue, such
+        // as the mock's answer. It is due earlier, so it runs first.
+        const p = await page.run(() => document.fonts.ready.then(() => new Promise(r => { setTimeout(r, 5); })).then(() => ({ quiet: performance.now() - (window.uiChanged || 0), text: document.body.innerText })));
+        why = unsettled({ open: requests.size, text: p.text, quiet: Math.min(p.quiet, Date.now() - began, Date.now() - ended) });
         return !why;
       }, 'the page settles').catch(e => { throw new Error(why ? `the page never settled: ${why}` : e.message); });
       const wide = await page.run(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth));
