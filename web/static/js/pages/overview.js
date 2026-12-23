@@ -9,7 +9,7 @@
 // utilization, coverage and the runners chart cover the last 7 days (machine
 // samples are kept 7 days) and say so; a window that starts before job
 // history says where history starts.
-import { burstPanel } from '../burst.js';
+import { dryRunLine } from '../burst.js';
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, fmtAgo, elapsed } from '../dom.js';
 import { api } from '../api.js';
 import { runnerStates, runnerSummary, waitingSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
@@ -1092,8 +1092,6 @@ export function view(ctx, data) {
   main.appendChild(liveRow(d, ls, fw));
   const capability = capabilityPanel(d, win, ls.stale);
   if (capability) main.appendChild(capability);
-  const onDemand = burstPanel(d.burst, d.runner_scope || (sel && sel.repos.length) ? projects.fleetWide() : null, ls.stale);
-  if (onDemand) main.appendChild(onDemand);
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
   const history = historyNote(d, win);
   if (history) main.appendChild(history);
@@ -1128,4 +1126,7 @@ export function view(ctx, data) {
   else if (!d.github.watched_repos) recentBody = kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repo', href: WATCH_HREF, small: true }, inline: true });
   else recentBody = kit.emptyState({ text: 'No completed jobs yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true });
   main.appendChild(panelWith([h('h2', null, 'Recent completed jobs')], recent.length ? allJobs : null, recentBody, true));
+  // A detail of a setting, so last, whatever is above it.
+  const dryRun = dryRunLine(d.burst, ls.stale, !!(d.runner_scope || (sel && sel.repos.length)));
+  if (dryRun) main.appendChild(dryRun);
 }
