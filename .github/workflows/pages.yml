@@ -5,14 +5,15 @@ name: Pages
 # runs for pull requests, so there are no PR deploys, and only main deploys.
 #
 # Both jobs run on our persistent agentsmith-light runner, which also takes PR
-# and branch jobs. So the build trusts only its checkout and pinned tools: it
+# and branch jobs. So the build takes as little as it can from the runner: it
 # empties the workspace first, fetches Node by SHA-256 (scripts/ci-tool.sh),
-# keeps HOME, the npm cache and the npm config in a directory of its own, runs
-# npm with a cleared environment, and removes all of it at the end. It still
-# trusts the runner's OS account and base OS, which must have unzip and the
-# system libraries Chromium needs (npm ci downloads Chromium, and the build
-# draws the Mermaid diagrams with it). The deploy job checks out nothing, and
-# only it can write to Pages.
+# keeps HOME, the npm and Puppeteer caches and the npm config in a directory of
+# its own, runs npm with a cleared environment, and removes all of it at the
+# end. No step uses the runner account's HOME. The build still trusts that OS
+# account, the base system's tools (unzip included) and libraries (Chromium's
+# included), and the Chromium that npm ci downloads over HTTPS to draw the
+# Mermaid diagrams; we pin no checksum for it. The deploy job checks out
+# nothing, and only it can write to Pages.
 
 on:
   push:
@@ -46,21 +47,30 @@ jobs:
       BUILD_DIR: pages-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       # clean: true keeps .git, whose config an earlier job could have changed.
-      - name: empty the workspace
-        run: find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+      # The new, empty HOME keeps the checkout from reading a ~/.gitconfig that
+      # an earlier job left; every later step uses it too.
+      - name: empty the workspace and make a new home
+        env: &private_home
+          HOME: ${{ runner.temp }}/${{ env.BUILD_DIR }}/home
+        run: |
+          set -eu
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+          dir="$RUNNER_TEMP/$BUILD_DIR"
+          rm -rf "$dir"
+          mkdir -m 0700 "$dir"
+          mkdir "$dir/home" "$dir/tmp" "$dir/npm-cache" "$dir/puppeteer"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *private_home
         with:
           persist-credentials: false
           clean: true
       # `run` starts a command with only these variables, so no npm, Node or
       # Puppeteer setting from the runner reaches the build.
-      - name: fetch Node and prepare a private home
+      - name: fetch Node and prepare the npm config
+        env: *private_home
         run: |
           set -eu
           dir="$RUNNER_TEMP/$BUILD_DIR"
-          rm -rf "$dir"
-          mkdir -m 0700 "$dir"
-          mkdir "$dir/home" "$dir/tmp" "$dir/npm-cache"
           : > "$dir/npmrc-user"
           : > "$dir/npmrc-global"
           sh scripts/ci-tool.sh node-npm "$dir/node"
@@ -71,6 +81,7 @@ jobs:
             npm_config_cache="$dir/npm-cache" \\
             npm_config_userconfig="$dir/npmrc-user" \\
             npm_config_globalconfig="$dir/npmrc-global" \\
+            PUPPETEER_CACHE_DIR="$dir/puppeteer" \\
             "\$@"
           EOF
           chmod 0700 "$dir/run"
@@ -78,18 +89,23 @@ jobs:
       # npm ci checks every package against the lockfile's sha512.
       - name: install
         working-directory: site
+        env: *private_home
         run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm ci'
       - name: test
         working-directory: site
+        env: *private_home
         run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm test'
       - name: build
         working-directory: site
+        env: *private_home
         run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm run build'
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        env: *private_home
         with:
           path: site/dist
       - name: remove everything built and fetched
         if: always()
+        env: *private_home
         run: rm -rf "${RUNNER_TEMP:?}/${BUILD_DIR:?}" "$RUNNER_TEMP/artifact.tar" site/node_modules site/dist
 
   deploy:
@@ -111,4 +127,7 @@ jobs:
       # The job-level if checks the PR origin. This step checks the branch.
       - id: deploy
         if: github.ref == 'refs/heads/main'
+        # Not the runner account's home: a path in this job's temp directory.
+        env:
+          HOME: ${{ runner.temp }}/pages-deploy-${{ github.run_id }}-${{ github.run_attempt }}
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
