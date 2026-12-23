@@ -778,11 +778,15 @@ func TestMCPProjectFilter(t *testing.T) {
 
 // callToolRaw runs one tool in process and returns the raw response body.
 func callToolRaw(s *Server, name string, args map[string]any) string {
+	return callToolRawAs(s, mcp.Principal{TokenID: "tk_test"}, name, args)
+}
+
+func callToolRawAs(s *Server, principal mcp.Principal, name string, args map[string]any) string {
 	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": name, "arguments": args}})
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, mcp.Principal{TokenID: "tk_test"})
+	s.mcp.srv.Serve(w, r, principal)
 	return w.Body.String()
 }

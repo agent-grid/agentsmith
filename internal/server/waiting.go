@@ -221,7 +221,7 @@ func (p *waitPicture) classify() (routing.Waiting, error) {
 	w := routing.Classify(p.runners, p.jobs)
 	p.now = api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf, Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
 	for _, g := range w.Groups {
-		ag := api.WaitingGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
+		ag := api.WaitingGroup{Stale: p.now.Stale, Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
 			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy,
 			Possible: g.Possible, PossibleBusy: g.PossibleBusy,
 			PossibleLabelsUnknown: g.PossibleUnknown, PossibleLabelsUnknownBusy: g.PossibleUnknownBusy}
@@ -307,7 +307,7 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 	out.CapabilityMore = max(len(sets)-maxCapabilityRows, 0)
 	for _, c := range sets[:min(len(sets), maxCapabilityRows)] {
 		ask := routing.AskOf(c.Labels)
-		out.Capability = append(out.Capability, api.LabelCapability{Labels: c.Labels,
+		out.Capability = append(out.Capability, api.LabelCapability{Stale: wait.now.Stale, Labels: c.Labels,
 			Ask:     api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)},
 			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
 			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest),

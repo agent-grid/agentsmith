@@ -31,12 +31,13 @@ type RoutingJob struct {
 
 // Routing is get_routing's result.
 type Routing struct {
-	AsOf          Time               `json:"as_of"`
-	Repo          string             `json:"repo"`
-	Items         []RoutingJob       `json:"items"`
-	Truncated     bool               `json:"truncated,omitempty"`
-	LabelsUnknown []LabelsUnknown    `json:"labels_unknown,omitempty"`
-	RunnerList    *RunnerListProblem `json:"runner_list,omitempty"`
+	JobsFrozenSince string             `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time               `json:"as_of"`
+	Repo            string             `json:"repo"`
+	Items           []RoutingJob       `json:"items"`
+	Truncated       bool               `json:"truncated,omitempty"`
+	LabelsUnknown   []LabelsUnknown    `json:"labels_unknown,omitempty"`
+	RunnerList      *RunnerListProblem `json:"runner_list,omitempty"`
 }
 
 // LabelsUnknown counts runners whose labels could not be read, by where they
@@ -91,8 +92,9 @@ var routingMachineSchema = Obj(map[string]Schema{
 
 // RoutingSchema is get_routing's outputSchema.
 var RoutingSchema = Obj(map[string]Schema{
-	"truncated": Bool("Cut to fit 64 KiB: narrow with workflow or job."),
-	"as_of":     timeS("Server time."), "repo": Untrusted("owner/repo."),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"truncated":         Bool("Cut to fit 64 KiB: narrow with workflow or job."),
+	"as_of":             asOfSchema, "repo": Untrusted("owner/repo."),
 	"items": Arr(Obj(map[string]Schema{
 		"workflow": Untrusted("Workflow name."), "job": Untrusted("Job name."),
 		"labels":           Arr(Untrusted(""), "Labels requested by the job in its latest run."),
