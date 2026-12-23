@@ -122,9 +122,11 @@ Node.prototype.close = function () { this.open = false; for (const l of this.lis
 const f = await import("./js/fleetflow.js");
 const d = f.openRunOnFleet({ paused: false, reload() {} }, "acme/web");
 const text = n => n.textContent.replace(/\s+/g, " ").trim();
-await new Promise(r => setTimeout(r, 800)); // the first render; the next poll is 3 s away
 const all = n => [n, ...(n.kids || []).flatMap(all)];
-const rows = all(d).filter(n => n.tag === "li" && n.classList.contains("fleet-machine"));
+const machines = () => all(d).filter(n => n.tag === "li" && n.classList.contains("fleet-machine"));
+await new Promise(r => setTimeout(r, 800)); // the first render; the next poll is 3 s away
+for (let i = 0; i < 400 && !machines().length; i++) await new Promise(r => setTimeout(r, 25));
+const rows = machines();
 const win = rows.find(n => text(n).includes("win-1"));
 console.log([rows.length, text(win), win.classList.contains("ineligible"), all(win).filter(n => n.tag === "input").map(i => i.attrs.type + ":" + i.disabled).join(","),
   all(win).filter(n => n.tag === "pre").length, /sudo|provision allow/.test(text(win)), (text(d).match(/Still needed on: [^.]*/) || ["no step 0"])[0]].join("\n"));

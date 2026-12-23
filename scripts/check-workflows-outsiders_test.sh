@@ -162,7 +162,7 @@ if ! "$YQ" -e '
 	echo "FAIL folded jobs or preserved build checks"
 	fail=1
 fi
-for mapping in race-server-first:first race-server-rest:rest; do
+for mapping in race-server-first:first race-server-rest:rest race-server-third:third; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	race_guard="\${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}"
