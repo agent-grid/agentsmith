@@ -223,15 +223,15 @@ expect fail general-missing-group 'jobs:
     runs-on: [agentsmith-linux, linux]' ci.yml
 
 # No job may name the group alone: every job with a runner group names a label.
-for job in race-server-first changes test policy build; do
+for job in race-server-first changes test policy ui build; do
 	expect fail "group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" ci.yml
 done
 expect fail group-only-benchmark "on: workflow_dispatch
 jobs: {benchmark: {runs-on: $any_selector}}" bench-self-hosted.yml
 
-# The fleet assigns agentsmith-light only to Linux. Only changes, policy and
-# test may select it, and extra labels, including macOS and POSIX, are rejected.
-for job in changes test policy; do
+# The fleet assigns agentsmith-light only to Linux. Only changes, policy,
+# test and ui may select it, and extra labels, including macOS and POSIX, are rejected.
+for job in changes test policy ui; do
 	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "reserved-$job" "jobs: {$job: {runs-on: $heavy_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
