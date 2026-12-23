@@ -183,7 +183,7 @@ var (
 // used right now (the caller stops calling GitHub).
 func isAppCredentialErr(err error) bool {
 	return errors.Is(err, errAppNotConnected) || errors.Is(err, errAppReconnect) || errors.Is(err, errAppConnChanged) ||
-		errors.Is(err, errAppRefreshFailed) || errors.Is(err, errAppClientIDChanged)
+		errors.Is(err, errAppRefreshFailed) || errors.Is(err, errAppTokenDown) || errors.Is(err, errAppClientIDChanged)
 }
 
 func (s *Server) loadAppCredential(ctx context.Context) (appCredential, bool, error) {
@@ -385,21 +385,58 @@ func appBudgetKey(userID int64) string {
 	return budgetKeyPrefix + "user/" + strconv.FormatInt(userID, 10)
 }
 
-// pollCredential is the credential for polling and runner inventory: the app
-// connection when one exists, else the poll PAT. Never both, and never a
-// fallback from one to the other after a failure.
+// pollCredential is the credential for polling and runner inventory: the token
+// of the operator's own GitHub App while its source works (§4.1.1), else the
+// login: the app connection when one exists, else the poll PAT. Never both,
+// and never a fallback from one login to the other after a failure.
 type pollCredential struct {
-	Source    string // api.SourceApp, api.SourcePollToken or api.SourceNone
+	Source    string // api.SourceAppToken, api.SourceApp, api.SourcePollToken or api.SourceNone
 	Token     string // poll PAT
 	BudgetKey string
 	GroupKey  string // stable through app token refreshes, changes on reconnection
-	Problem   error  // app connection present but unusable
+	Problem   error  // present but unusable
 }
 
 // usable: there is a credential, and it can be used.
 func (c pollCredential) usable() bool { return c.Source != api.SourceNone && c.Problem == nil }
 
+// pollingCredential never asks the token source: only the poller and its token
+// loop do (renewAppToken).
 func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) {
+	if s.tokens == nil {
+		return s.loginCredential(ctx)
+	}
+	app := pollCredential{Source: api.SourceAppToken, BudgetKey: s.tokens.key, GroupKey: s.tokens.key}
+	if _, _, ok := s.tokens.current(s.Now()); ok {
+		return app, nil
+	}
+	login, err := s.loginCredential(ctx)
+	if err != nil || login.Source != api.SourceNone {
+		return login, err
+	}
+	app.Problem = errAppTokenDown
+	return app, nil
+}
+
+// tokenSourceView is the token source's state for the API, nil without one.
+func (s *Server) tokenSourceView(ctx context.Context) (*api.GitHubTokenSource, error) {
+	if s.tokens == nil {
+		return nil, nil
+	}
+	login, err := s.loginCredential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	fallback := login.Source
+	if login.Problem != nil {
+		fallback = api.SourceNone
+	}
+	return s.tokens.view(s.Now(), fallback), nil
+}
+
+// loginCredential is what polls without a token source, or while its token is
+// not usable.
+func (s *Server) loginCredential(ctx context.Context) (pollCredential, error) {
 	c, found, err := s.loadAppCredential(ctx)
 	if err != nil {
 		return pollCredential{}, err
@@ -431,9 +468,12 @@ func (s *Server) newGitHubClient(cred pollCredential, onRequest func(int)) (*git
 func (s *Server) newBudgetClient(cred pollCredential, pollBudget bool, onRequest func(int)) (*github.Client, error) {
 	var client *github.Client
 	var err error
-	if cred.Source == api.SourceApp {
+	switch cred.Source {
+	case api.SourceAppToken:
+		client, err = github.NewWithAuth(s.jobs.githubBase, appTokenAuth{s: s}, api.Version)
+	case api.SourceApp:
 		client, err = github.NewWithAuth(s.jobs.githubBase, appAuth{s: s}, api.Version)
-	} else {
+	default:
 		client, err = github.New(s.jobs.githubBase, cred.Token, api.Version)
 	}
 	if err != nil {
@@ -502,6 +542,19 @@ func (s *Server) githubConnectionView(ctx context.Context, confirmPending bool) 
 		out.State = api.GitHubAppNotConfigured
 	}
 	out.Sources = sources(found && !s.Cfg.Demo, pollSet, provSet)
+	if s.tokens != nil {
+		// A runner is registered with the same credentials as without it.
+		cred, err := s.pollingCredential(ctx)
+		if err != nil {
+			return out, err
+		}
+		if cred.Source == api.SourceAppToken {
+			out.Sources.Polling, out.Sources.Runners = cred.Source, cred.Source
+			if cred.Problem != nil {
+				out.Sources.Polling, out.Sources.Runners = api.SourceNone, api.SourceNone
+			}
+		}
+	}
 	return out, nil
 }
 

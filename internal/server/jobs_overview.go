@@ -108,6 +108,12 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 		return status, err
 	}
 	status.Configured = cred.usable()
+	if status.Configured {
+		status.Source = cred.Source // now, not that of the last cycle
+	}
+	if status.TokenSource, err = s.tokenSourceView(ctx); err != nil {
+		return status, err
+	}
 	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
 	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	return status, nil

@@ -117,6 +117,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return time.Minute, err
 	}
+	s.renewAppToken(ctx)
 	cred, err := s.pollingCredential(ctx)
 	if err != nil {
 		return time.Duration(max(settings.PollIntervalS, 1)) * time.Second, err
@@ -147,8 +148,11 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}
 	if cred.Problem != nil {
 		// The app connection exists but cannot be used: stop calling GitHub
-		// until the admin reconnects. No fallback to the poll token.
-		status.Connection = api.GitHubAppReconnectNeeded
+		// until the admin reconnects. No fallback to the poll token. The same
+		// for a GitHub App token with no login to fall back to.
+		if cred.Source == api.SourceApp {
+			status.Connection = api.GitHubAppReconnectNeeded
+		}
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, cred.Problem.Error()
 		return delay, s.Store.PutState(ctx, "github_status", status)
 	}
