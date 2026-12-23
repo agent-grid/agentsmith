@@ -1,6 +1,6 @@
 // What the browser check looks at. A scenario is { name, views, run }: run(page,
 // env) acts on a new page and throws when something is wrong. env is { password,
-// shot(name) }. The mock (?mock=…) answers in the page; without it the real
+// shot(name), credential(name, value) }. The mock (?mock=…) answers in the page; without it the real
 // server does, whose state is kept from one run to the next.
 import { deepStrictEqual as same, ok } from 'node:assert/strict';
 import { VIEWS } from './browser.mjs';
@@ -22,6 +22,65 @@ async function signIn(page, password) {
   await page.press('Enter', 13);
   await page.see('.ca-list', 'No tokens.');
   page.statuses = [];
+}
+
+// The card of on-demand VMs: the state on top, the form with its Azure fold,
+// and at the end the fold that is there while no VM is known.
+const STATE = '#burst [data-scope=burst-state]', SAID = `${STATE} .msg`, RESUME = `${STATE} .row button:first-child`, DELETE = `${STATE} button.danger`;
+const AZURE = '#burst [data-scope=burst-azure]', FORM_SAID = '#burst-said', NONE = '#burst .panel-body > div:last-child';
+
+// Each state of ?mock=, with the words that its first line must have.
+const STATES = [
+  ['burst', '', 'phone-light'],
+  ['burston', 'On: 2 cloud VMs: 1 busy, 1 starting.', ...VIEWS.map(v => v.name)],
+  ['burstheld', 'On: No new VM starts now.', 'phone-dark'],
+  ['burstblocked', 'On, but blocked: No VM can start.', 'phone-light'],
+  ['burstpaused', 'Paused: No new VM starts since ', 'phone-dark'],
+  ['burstrefused', 'Problem: 2 cloud VMs may cost money, and deleting may not work.', ...VIEWS.map(v => v.name)],
+  ['burststuck', 'Problem: 3 cloud VMs may cost money, and deleting may not work.', ...VIEWS.map(v => v.name)],
+  ['burstleft', 'Cleaning up: The cloud\'s list of ', 'phone-light'],
+  ['burstoff', 'Off: No new VM starts. Still there: 2 cloud VMs: 1 busy, 1 idle.', 'phone-dark'],
+  ['burstfail', 'Unknown: Can\'t read whether cloud VMs are running.', 'phone-light'],
+];
+
+// Made-up settings that the server accepts, and made-up credentials.
+const ID = '00000000-0000-0000-0000-000000000000', GROUP = `/subscriptions/${ID}/resourceGroups/burst-rg/providers`;
+const FIELDS = { subscription_id: ID, tenant_id: ID, client_id: ID, resource_group: 'burst-rg', region: 'westeurope', vm_size: 'Standard_D8ads_v6',
+  subnet_id: `${GROUP}/Microsoft.Network/virtualNetworks/burst/subnets/vms`, image_id: `${GROUP}/Microsoft.Compute/galleries/burst/images/runner/versions/1.0.0` };
+const SECRETS = { azure: 'asa_TESTTOKEN-azure', github: 'asa_TESTTOKEN-github' };
+
+async function fill(page, id, text) {
+  await page.click(`#burst-${id}`);
+  await page.run(s => document.querySelector(s).select(), `#burst-${id}`);
+  await page.type(text);
+}
+const value = (page, id) => page.run(s => document.querySelector(s).value, `#burst-${id}`);
+const azureValues = page => page.run(names => Object.fromEntries(names.map(n => [n, document.querySelector(`#burst-azure-${n}`).value])), Object.keys(FIELDS));
+
+// focused is the text of what has the focus once the page is settled.
+async function focused(page, after) {
+  await page.check();
+  await page.focus(after);
+  return page.run(() => document.activeElement.textContent.trim());
+}
+const closed = page => page.wait('the dialog closes', s => !document.querySelector(s), DIALOG);
+async function escape(page) {
+  await page.see(DIALOG);
+  await page.press('Escape', 27);
+  await closed(page);
+}
+async function confirm(page, password) {
+  await page.see(DIALOG);
+  await page.type(password);
+  await page.press('Enter', 13);
+}
+
+// noSecret: none of them is in the page, in a field, or in what the page can read.
+async function noSecret(page, ...secrets) {
+  const all = await page.run(async () => [document.documentElement.outerHTML, ...[...document.querySelectorAll('input, textarea')].map(i => i.value),
+    ...await Promise.all(['settings', 'burst'].map(p => fetch(`/api/ui/${p}`).then(r => r.text())))].join('\n'));
+  ok(all.includes('burst_azure_secret_set'), 'the settings were read');
+  secrets.forEach((s, i) => ok(!all.includes(s), `secret ${i + 1} is in the page`));
 }
 
 export const SCENARIOS = [
@@ -115,5 +174,180 @@ export const SCENARIOS = [
     await page.wait('the reload', () => !window.before);
     await page.see('.ca-list', 'No tokens.');
     same(await button(), label(!was));
+  } },
+
+  ...STATES.map(([mock, line, ...views]) => ({ name: `vm-state-${mock}`, views: only(...views), async run(page, env) {
+    await settings(page, mock);
+    if (line) await page.see(`${STATE} .burst-line`, line);
+    else await page.see(`${NONE} .fold-toggle`, 'Cloud VMs');
+    if (/\d cloud VM/.test(line)) {
+      await page.click(`${STATE} .fold-toggle`);
+      await page.see(`${STATE} table`, 'asb-mock-1');
+    }
+    await env.shot('settings');
+  } })),
+
+  // The check itself, on the real card: when nothing sets the focus after
+  // Resume, whose button is then gone, that must be noticed.
+  { name: 'self-test-focus', views: only('phone-light'), async run(page) {
+    await settings(page, 'burstpaused');
+    await page.click(RESUME);
+    await page.see(DIALOG);
+    await page.type('made-up');
+    await page.run(() => { HTMLElement.prototype.focus = () => {}; });
+    await page.press('Enter', 13);
+    await page.see(SAID, 'Resumed.');
+    await page.check();
+    await page.focus('Resume');
+    same(page.problems.splice(0), ['no visible element has the focus after Resume']);
+  } },
+
+  { name: 'vm-actions', views: only('desktop-dark', 'phone-light'), async run(page, env) {
+    await settings(page, 'burstpaused');
+    await page.click(RESUME);
+    await page.see(DIALOG, 'New cloud VMs may start again');
+    await env.shot('resume');
+    await escape(page);
+    same(await focused(page, 'Resume, Esc'), 'Resume…');
+    await page.click(RESUME);
+    await confirm(page, 'wrong');
+    await page.see(`${DIALOG} [role=alert]`, 'Wrong admin password.');
+    await confirm(page, 'made-up');
+    await page.see(SAID, 'Resumed.');
+    same(await focused(page, 'Resume'), 'Resumed.');
+
+    await settings(page, 'burston');
+    await page.click(DELETE);
+    await page.see(DIALOG, 'Every cloud VM is to be deleted');
+    await env.shot('delete-all');
+    await escape(page);
+    same(await focused(page, 'Delete all, Esc'), 'Delete all…');
+    await page.click(DELETE);
+    await confirm(page, 'made-up');
+    await page.see(SAID, 'Deleting 2 cloud VMs.');
+    ok((await focused(page, 'Delete all')).startsWith('Deleting 2 cloud VMs.'));
+    await page.see(`${STATE} .burst-line`, 'Paused: No new VM starts since ');
+    await env.shot('deleting');
+
+    // The answer is an error: the state is read again, so the button is gone.
+    await settings(page, 'burstfail');
+    await page.click(DELETE);
+    await confirm(page, 'made-up');
+    await page.see(`${DIALOG} [role=alert]`, 'could not be read');
+    await escape(page);
+    ok((await focused(page, 'Delete all failed')).startsWith('Unknown: '));
+
+    // Nothing to say: the button that was pressed is drawn anew in a fold.
+    await settings(page, 'burst');
+    await page.click(`${NONE} .fold-toggle`);
+    await page.click(`${NONE} button.link`);
+    ok((await focused(page, 'Check again')).endsWith('Cloud VMs'));
+  } },
+
+  { name: 'azure-form', views: only('desktop-dark', 'phone-light'), async run(page, env) {
+    await settings(page, 'burst');
+    await page.run(() => { Math.random = () => 0.99; }); // the mock's slowest answer: 230 ms
+    await page.click(`${AZURE} .fold-toggle`);
+    await page.see(AZURE, 'Client secret: not stored.');
+    await page.see(AZURE, 'set-credential github < github-token.txt');
+    for (const [name, text] of Object.entries(FIELDS)) await fill(page, `azure-${name}`, text);
+
+    // Enter saves; what is typed while that runs stays, in the same field.
+    await page.run(() => { document.activeElement.mine = true; });
+    await page.press('Enter', 13);
+    await page.type('9');
+    ok(await page.run(() => document.querySelector('#burst-save').disabled), 'the save was still running');
+    await page.see(FORM_SAID, 'Saved.');
+    same(await page.focus('Enter in a field'), 'input#burst-azure-image_id');
+    ok(await page.run(() => document.activeElement.mine), 'the field was rebuilt');
+    same(await azureValues(page), { ...FIELDS, image_id: `${FIELDS.image_id}9` });
+    await page.see(AZURE, 'Azure: set');
+
+    await fill(page, 'azure-image_id', FIELDS.image_id);
+    await page.click('#burst-save'); // back to what is stored
+    await page.see(FORM_SAID, 'Nothing was changed.');
+    await fill(page, 'azure-region', 'northeurope');
+    await page.click('#burst-save');
+    await page.see(FORM_SAID, 'Saved.');
+    await page.check();
+    same(await page.focus('Save'), 'button#burst-save');
+    await env.shot('saved');
+
+    // Remove, taken back, then for good: that empties the fields.
+    await page.click('#burst-azure-remove');
+    await page.see(AZURE, 'Removed when you save.');
+    await page.click('#burst-azure-remove');
+    same(await azureValues(page), { ...FIELDS, region: 'northeurope' });
+    await page.click('#burst-azure-remove');
+    await page.click('#burst-save');
+    await page.see(AZURE, 'Azure: not set');
+    same([...new Set(Object.values(await azureValues(page)))], ['']);
+    await page.check();
+    same(await page.focus('Remove and Save'), 'button#burst-save');
+
+    // While it is on, a save asks for the password and shows the cost.
+    await settings(page, 'burston');
+    await page.click(`${AZURE} .fold-toggle`);
+    await page.see(AZURE, 'Client secret: stored');
+    await page.see(AZURE, 'GitHub token: stored');
+    await fill(page, 'max', '5');
+    await page.click('#burst-save');
+    await page.see(DIALOG, 'At most 5 VMs at once');
+    await env.shot('save-while-on');
+    await escape(page);
+    same([await page.focus('Save, Esc'), await value(page, 'max')], ['button#burst-save', '5']);
+  } },
+
+  // The form over the real server. Last, as it leaves settings there.
+  { name: 'azure-form-server', views: only('phone-light'), async run(page, env) {
+    await signIn(page, env.password);
+    await page.click(`${AZURE} .fold-toggle`);
+    await page.see(AZURE, 'Client secret: not stored.');
+    for (const [name, text] of Object.entries(FIELDS)) await fill(page, `azure-${name}`, name === 'tenant_id' ? 'example.com' : text);
+    page.statuses = [400];
+    await page.click('#burst-save');
+    await page.see(FORM_SAID, 'Tenant ID is missing or not valid.');
+    same(await page.focus('a refused field'), 'input#burst-azure-tenant_id');
+    same(await azureValues(page), { ...FIELDS, tenant_id: 'example.com' });
+    await env.shot('refused');
+    page.statuses = [];
+    await fill(page, 'azure-tenant_id', ID);
+    await page.click('#burst-save');
+    await page.see(FORM_SAID, 'Saved.');
+
+    for (const [name, secret] of Object.entries(SECRETS)) await env.credential(name, secret);
+    await page.click(`${NONE} .fold-toggle`);
+    await page.click(`${NONE} button.link`); // Check again
+    await page.see(AZURE, 'Client secret: stored');
+    await page.see(AZURE, 'GitHub token: stored');
+    await noSecret(page, ...Object.values(SECRETS), env.password);
+    await env.shot('stored');
+
+    // This version does not offer "On", so the check adds it to the list: the
+    // password and the refusal are then the server's own.
+    await page.run(() => { const s = document.querySelector('#burst-mode'); s.add(new Option('On', 'on')); s.value = 'on'; });
+    await fill(page, 'max', '3');
+    await page.click('#burst-save');
+    await page.see(DIALOG, 'At most 3 VMs at once');
+    page.statuses = [401];
+    await confirm(page, 'not-the-password');
+    await page.see(`${DIALOG} [role=alert]`, 'Wrong admin password.');
+    page.statuses = [409];
+    await confirm(page, env.password);
+    await page.see(`${DIALOG} [role=alert]`, 'can only show what it would start');
+    page.statuses = [];
+    await escape(page);
+    await page.see(FORM_SAID, 'can only show what it would start');
+    await page.check();
+    same(await page.focus('a refused save'), 'button#burst-save');
+    same([await value(page, 'mode'), await value(page, 'max'), await azureValues(page)], ['on', '3', FIELDS]);
+    await noSecret(page, ...Object.values(SECRETS), env.password);
+    await env.shot('on-refused');
+
+    await page.run(() => { window.before = true; location.reload(); });
+    await page.wait('the reload', () => !window.before);
+    await page.see(AZURE, 'Azure: set');
+    same([await value(page, 'mode'), await value(page, 'max'), await azureValues(page)], ['off', '6', FIELDS]);
+    await noSecret(page, ...Object.values(SECRETS), env.password);
   } },
 ];

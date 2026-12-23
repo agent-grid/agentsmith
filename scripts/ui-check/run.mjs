@@ -13,6 +13,7 @@ import { launch, until } from './browser.mjs';
 import { SCENARIOS } from './scenarios.mjs';
 
 const [bin, chrome, tmp, shots] = process.argv.slice(2).map(p => resolve(p));
+const data = join(tmp, 'data');
 const children = [];
 let failed = 0;
 const fail = text => { failed++; console.log(`FAIL ${text}`); };
@@ -45,7 +46,7 @@ async function serve(password) {
   const free = await listen();
   const address = `127.0.0.1:${free.address().port}`;
   await new Promise(done => { free.close(done); });
-  const proxy = `http://127.0.0.1:${trap.address().port}`, data = join(tmp, 'data');
+  const proxy = `http://127.0.0.1:${trap.address().port}`;
 
   const init = start(bin, ['server', 'init', '--data-dir', data, '--listen', address, '--password-stdin']);
   let said = '';
@@ -64,6 +65,15 @@ async function serve(password) {
   return `http://${address}`;
 }
 
+// credential stores a made-up credential of on-demand VMs, name azure or
+// github, as an admin does: with the command on the server.
+async function credential(name, value) {
+  const c = start(bin, ['server', 'burst', 'set-credential', name, '--data-dir', data]);
+  c.stdin.end(value);
+  const [code] = await once(c, 'exit');
+  if (code) throw new Error(`set-credential ${name} ended with ${code}`);
+}
+
 async function main() {
   await mkdir(shots, { recursive: true });
   const password = randomBytes(24).toString('base64url');
@@ -77,7 +87,7 @@ async function main() {
       report = () => { for (const p of page.problems.splice(0)) fail(`${name}: ${p.replaceAll(password, '***')}`); };
       const before = failed;
       try {
-        await s.run(page, { password, shot });
+        await s.run(page, { password, shot, credential });
         await page.check(); // also what came after the last step
       } catch (e) {
         page.problems.unshift(e.message);
