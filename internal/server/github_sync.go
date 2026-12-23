@@ -13,7 +13,7 @@ import (
 )
 
 // The poll loop owns the work. A retry stays pending through publication,
-// so two tabs cannot run overlapping cycles or repeatedly probe GitHub.
+// so two tabs cannot run overlapping cycles or repeat the retry's request.
 type syncRetry struct {
 	mu    sync.Mutex
 	key   string // credential group, empty when idle
