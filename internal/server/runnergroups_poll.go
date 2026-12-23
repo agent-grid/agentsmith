@@ -40,6 +40,15 @@ func runnerGroupWatch(repos []string) (map[string][]string, []string) {
 }
 
 func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client, cred pollCredential, repos []string, pollInterval time.Duration) {
+	public := map[string]bool{} // what this refresh reads
+	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := s.saveVisibility(ctx, repos, public); err != nil {
+			s.Log.Warn("could not save which repositories are public")
+		}
+	}()
 	watch, owners := runnerGroupWatch(repos)
 	if len(owners) == 0 {
 		return
@@ -89,7 +98,7 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 			now.Before(last.AttemptAt.Add(max(pollInterval, runnerGroupRefreshInterval))) {
 			continue
 		}
-		groups, err := discoverRunnerGroups(refreshCtx, &groupClient, owner, watch[owner])
+		groups, err := discoverRunnerGroups(refreshCtx, &groupClient, owner, watch[owner], public)
 		if ctx.Err() != nil {
 			return
 		}
@@ -112,7 +121,9 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 	}
 }
 
-func discoverRunnerGroups(ctx context.Context, client *github.Client, owner string, repos []string) ([]store.RunnerGroup, error) {
+// discoverRunnerGroups also notes in public which of repos are public and which
+// are not, as far as it gets.
+func discoverRunnerGroups(ctx context.Context, client *github.Client, owner string, repos []string, public map[string]bool) ([]store.RunnerGroup, error) {
 	// Verify canonical owner/name before using the owner-relative GitHub
 	// visibility query. A renamed or inaccessible watch entry is incomplete.
 	var orgRepos []string
@@ -123,6 +134,9 @@ func discoverRunnerGroups(ctx context.Context, client *github.Client, owner stri
 		}
 		if metadata.ID <= 0 || !strings.EqualFold(metadata.FullName, repo) {
 			return nil, github.ErrDecode
+		}
+		if is, known := publicRepo(metadata); known {
+			public[repo] = is
 		}
 		switch metadata.Owner.Type {
 		case "Organization":

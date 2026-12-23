@@ -12,9 +12,9 @@ export const BURST_NO_AGENT = { ...BURST_DEMO, max_vms: 5, pools: [{ repos: ['ac
 // overviewBurst stands in for the server's decision, from the waiting groups:
 // it treats a group's jobs as old as its oldest, and counts an idle runner
 // that can serve several groups in each. From an old sync it calls for
-// nothing, and waits are as they were then.
+// nothing, and waits are as they were then. isPublic: the repository is public.
 // listing: the runners without an agent; those with a pool's labels exist.
-export function overviewBurst(set, waiting, now, listing = NO_LISTING) {
+export function overviewBurst(set, waiting, now, isPublic = () => false, listing = NO_LISTING) {
   if (set.mode === 'off') return undefined;
   const at = waiting.stale && waiting.as_of ? Date.parse(waiting.as_of) : now;
   const has = (labels, want) => want.every(l => labels.some(x => x.toLowerCase() === l.toLowerCase()));
@@ -28,6 +28,7 @@ export function overviewBurst(set, waiting, now, listing = NO_LISTING) {
     const out = { repo: g.repo, labels: g.labels, waiting: g.jobs, overdue, oldest_created_at: g.oldest_created_at, wanted: 0 };
     if (waiting.stale) out.reason = 'stale';
     else if (!overdue) out.reason = 'not_overdue';
+    else if (isPublic(g.repo)) out.reason = 'public_repo';
     else if (!pool) out.reason = 'no_pool';
     else {
       const need = Math.max(overdue - (g.eligible - g.eligible_busy) - ((g.eligible_no_agent || 0) - (g.eligible_busy_no_agent || 0)), 0);
