@@ -2,6 +2,9 @@
 # Exercise actual Go discovery and filters without running the repo suite.
 set -eu
 
+# The daily CI run sets this for its lanes. The cases below set their own.
+unset AGENTSMITH_RACE_SQLITE
+
 here=$(cd "$(dirname "$0")" && pwd)
 go test -race "$here/server-race-shards.go" "$here/server-race-shards_test.go"
 tmp=$(mktemp -d)
@@ -175,22 +178,26 @@ run*) cat >/dev/null; echo '^(TestX)$' ;;
 esac
 EOF
 chmod +x stub/go
+# check_arguments DAILY SCOPE TIMINGS JSON: JSON is what a server lane adds.
 check_arguments() {
 	: >"$tmp/arguments"
 	for lane in other first rest third; do
 		PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" GOFLAGS='' AGENTSMITH_RACE_SQLITE=$1 \
-			AGENTSMITH_RACE_TIMINGS='' sh scripts/test-go-race.sh "$lane"
+			AGENTSMITH_RACE_TIMINGS=$3 sh scripts/test-go-race.sh "$lane"
 	done
 	{
 		echo "test -race $2 -timeout 25m store"
 		for lane in first rest third; do
 			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
-			echo "test -race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
+			echo "test $4-race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
 		done
 	} | diff -u - "$tmp/arguments"
 }
-check_arguments false '-gcflags=modernc.org/...=-race=false'
-check_arguments true -count=1
+usual='-gcflags=modernc.org/...=-race=false'
+check_arguments false "$usual" '' ''
+# CI sets a timings path, which takes the -json branch. The daily run ignores it.
+check_arguments false "$usual" "$tmp/stub-timings.json" '-json '
+check_arguments true -count=1 "$tmp/stub-timings.json" ''
 if GOFLAGS='-gcflags=./internal/server=-race=false' sh scripts/test-go-race.sh first >/dev/null 2>&1; then
 	echo "the race lanes accepted gcflags from GOFLAGS" >&2
 	exit 1
