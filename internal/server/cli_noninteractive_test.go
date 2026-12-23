@@ -234,7 +234,7 @@ func TestServerDoctor(t *testing.T) {
 		// What Settings no longer shows (SPEC §7): join URL, the GitHub
 		// App in effect, sync interval and import window.
 		facts := doctorCheck(report, "server.settings")
-		for _, want := range []string{"join URL http", "GitHub App Client ID " + DefaultGitHubAppClientID + " (built in)", "GitHub sync every ", " s;", "job history import window ", " h"} {
+		for _, want := range []string{"join URL http", "GitHub App Client ID " + DefaultGitHubAppClientID + " (built in)", "GitHub sync every 120 s (set to 60 s; ", "at most 400 GitHub requests an hour (the default; none set);", "job history import window ", " h"} {
 			if facts.Status != api.CheckOK || !strings.Contains(facts.Message, want) {
 				t.Errorf("server.settings = %+v, lacks %q", facts, want)
 			}
@@ -329,6 +329,10 @@ func TestMisplacedSecretsAreNotEchoed(t *testing.T) {
 		{"passwd", "--data-dir", missing, secret},
 		{"token", "create", "--data-dir", missing, secret},
 		{"github", "set-token", "--data-dir", missing, secret},
+		{"burst", "set-credential", secret, "--data-dir", missing},
+		{"burst", "set-credential", "azure", secret, "--data-dir", missing},
+		{"burst", "set-credential", "azure", "--" + secret, "--data-dir", missing},
+		{"burst", secret, "azure"},
 		{"run", "--data-dir", missing, secret},
 		{"doctor", "--data-dir", missing, secret},
 	}

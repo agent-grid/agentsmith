@@ -39,6 +39,13 @@ type Config struct {
 	// (SPEC.md §4.1, "Bring your own app"). Set together or not at all.
 	GitHubAppClientID string `json:"github_app_client_id,omitempty"`
 	GitHubAppSlug     string `json:"github_app_slug,omitempty"`
+	// GitHubTokenCommand (argv, no shell) or GitHubTokenURL gives the server
+	// installation tokens of the operator's own GitHub App to poll with
+	// (SPEC.md §4.1.1). Only here, never through the dashboard: the command runs
+	// as the server. Neither holds a secret; the URL's credential is in the
+	// secrets table.
+	GitHubTokenCommand []string `json:"github_token_command,omitempty"`
+	GitHubTokenURL     string   `json:"github_token_url,omitempty"`
 	// Dev is `server run --dev` (SPEC.md §8, "Development"): loopback only,
 	// one-time sign-in link, no GitHub polling, its own session cookie, live
 	// reload. DevUI, with Dev only, serves the UI from that directory.
@@ -63,9 +70,12 @@ type Server struct {
 	dist  *distState  // what /dl offers (dist.go)
 	jobs  *jobsState  // owned by the jobs half (jobs.go)
 	gh    *ghState    // Connect GitHub (github_*.go)
-	dev   *devUI      // development mode (devui.go); nil in production
-	mcp   *mcpState   // the MCP endpoint (mcp.go)
-	prov  *provState  // run a repo on the fleet (provision.go)
+	// tokens is the GitHub App token source (token_source.go); nil without one.
+	tokens *tokenSource
+	dev    *devUI      // development mode (devui.go); nil in production
+	mcp    *mcpState   // the MCP endpoint (mcp.go)
+	prov   *provState  // run a repo on the fleet (provision.go)
+	burst  *burstState // on-demand VMs (burst_loop.go)
 
 	joinLimit *joinLimiter // /join/<code> and asc_ enrolls (join.go)
 	premints  premintStore // registration tokens minted with a one-time runner token (premint.go)
@@ -86,9 +96,10 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux(), started: time.Now(), joinLimit: newJoinLimiter()}
+	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux(), started: time.Now(), joinLimit: newJoinLimiter(), tokens: newTokenSource(cfg)}
 	if st != nil {
 		st.Clock = func() time.Time { return s.Now() }
+		st.GitHubUsable = s.githubUsable
 	}
 	if err := s.initFleet(); err != nil {
 		return nil, err
@@ -101,6 +112,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s.initProvision()
 	s.initProvisionMatches()
 	s.initRouting()
+	s.initBurst()
 	return s, nil
 }
 
@@ -118,6 +130,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startFleet(ctx)
 	s.startJobs(ctx)
 	s.startProvision(ctx)
+	s.startBurst(ctx)
 }
 
 // Wait blocks until every loop launched by Start has returned. Cancel the

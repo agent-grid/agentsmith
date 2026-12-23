@@ -28,6 +28,11 @@ func (s *Server) repos(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	waits, err := s.Store.Waits(ctx, jobs, now.Add(-d), now, store.JobQuery{Repos: repos})
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		s.internalError(w, r, err)
@@ -38,7 +43,7 @@ func (s *Server) repos(w http.ResponseWriter, r *http.Request) {
 		// Only the selected repos are listed (SPEC §7.1).
 		watched = repos
 	}
-	writeJSON(w, http.StatusOK, api.List[api.RepoRollup]{Items: analytics.Repos(jobs, watched)})
+	writeJSON(w, http.StatusOK, api.List[api.RepoRollup]{Items: analytics.Repos(jobs, waits, watched)})
 }
 
 func (s *Server) benchmarks(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +122,10 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	if err != nil {
 		return api.Capacity{}, err
 	}
+	waits, err := s.Store.Waits(ctx, jobs, from, now, store.JobQuery{})
+	if err != nil {
+		return api.Capacity{}, err
+	}
 	// Demand also counts fleet jobs created up to demandLookback before the
 	// window that were running when it opened or started in it (SPEC §6).
 	// Created-at seconds split exactly as the query above.
@@ -163,14 +172,16 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	if target != nil {
 		t = *target
 	}
-	in := analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs,
+	in := analytics.CapacityInput{Window: window, JobWindow: d, Jobs: jobs, Waits: waits,
 		Samples: samples, Machines: machines, Attempts: attempts, Merges: merges, Target: t,
 		End: now, Drains: intervals, Draining: draining, Earlier: earlier, NoDemand: !demand}
 	out := analytics.Capacity(in)
 	out.EffectiveWindow = window // callers set Window to the window asked for
 	step(ctx, "cap_model")
-	for _, q := range out.QueueByLabels {
-		out.JobsStarted += q.Jobs
+	for _, j := range jobs {
+		if j.StartedAt != nil && j.QueueS != nil {
+			out.JobsStarted++
+		}
 	}
 	if len(repos) == 0 {
 		return out, nil
@@ -180,6 +191,7 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	// and their queue rows only.
 	in.NoDemand = true // demand is the fleet's, from the pass above
 	in.Jobs = slices.DeleteFunc(slices.Clone(jobs), func(j store.JobRecord) bool { return !slices.Contains(repos, strings.ToLower(j.Repo)) })
+	in.Waits = slices.DeleteFunc(slices.Clone(waits), func(w store.Wait) bool { return !slices.Contains(repos, strings.ToLower(w.Job.Repo)) })
 	in.Attempts = slices.DeleteFunc(slices.Clone(attempts), func(a store.WorkflowAttempt) bool { return !slices.Contains(repos, strings.ToLower(a.Repo)) })
 	if in.Merges, err = s.Store.JobMergeCount(ctx, repos, from, now); err != nil {
 		return api.Capacity{}, err

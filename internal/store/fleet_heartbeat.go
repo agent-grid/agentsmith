@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,8 @@ type HeartbeatResult struct {
 	Drain api.DrainOrder
 	// StopsRecorded acknowledges the reported stops stored with their drain.
 	StopsRecorded []api.StopAck
+	// JobUsageRecorded acknowledges Heartbeat.JobUsage: its highest seq.
+	JobUsageRecorded int64
 }
 
 // ApplyHeartbeat records one heartbeat for a machine in one transaction:
@@ -59,13 +62,13 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE machines SET hostname = ?, os = ?, arch = ?, cpu_model = ?, cores = ?, mem_total = ?, kernel = ?,
-		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?,
+		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?, swap_total = ?,
 		        heartbeat_received_ns = ?, runner_snapshot_current = 0
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
 		   AND (last_seen_at IS NULL OR last_seen_at <= ?)
 		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), now.UnixNano(), machineID, Unix(now), now.UnixNano())
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), nullU64(h.SwapTotal), now.UnixNano(), machineID, Unix(now), now.UnixNano())
 	latest := oneRow(res, err)
 	if errors.Is(latest, ErrNotFound) {
 		var live int
@@ -90,7 +93,7 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	if len(hb.Samples) > 0 {
 		stmt, err := tx.PrepareContext(ctx,
 			`INSERT OR IGNORE INTO samples (machine_id, t, cpu_pct, load1, load5, load15, mem_used, swap_used,
-			   disk_total, disk_used, runners_online, runners_busy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			   disk_total, disk_used, runners_online, runners_busy, disks_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return out, err
 		}
@@ -100,9 +103,13 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			if sm.T.Before(lo) || sm.T.After(hi) {
 				continue
 			}
+			disks, err := disksJSON(sm.Disks)
+			if err != nil {
+				return out, err
+			}
 			r, err := stmt.ExecContext(ctx, machineID, Unix(sm.T), sm.CPUPct, sm.Load1, sm.Load5, sm.Load15,
 				clampU64(sm.MemUsed), clampU64(sm.SwapUsed), clampU64(sm.DiskTotal), clampU64(sm.DiskUsed),
-				nullInt(sm.RunnersOnline), nullInt(sm.RunnersBusy))
+				nullInt(sm.RunnersOnline), nullInt(sm.RunnersBusy), disks)
 			if err != nil {
 				return out, err
 			}
@@ -146,6 +153,16 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	if out.StopsRecorded, err = recordReportedStops(ctx, tx, machineID, now, hc, hb.Drain); err != nil {
 		return out, err
 	}
+	recorded, stored, err := recordJobUsage(ctx, tx, machineID, now, hc.AgentSentAt, hb.JobUsage)
+	if err != nil {
+		return out, err
+	}
+	out.JobUsageRecorded = recorded
+	if stored {
+		if err := matchJobUsage(ctx, tx, usageOfMachine, machineID); err != nil {
+			return out, err
+		}
+	}
 	out.Drain, err = applyDrainHeartbeat(ctx, tx, machineID, now, hc, prevSeen, hb, out.SnapshotApplied)
 	if err != nil {
 		return out, err
@@ -188,6 +205,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 	}
 
 	seen := map[string]bool{}
+	unplaced := slices.ContainsFunc(runners, func(r api.RunnerState) bool { return r.Busy && r.Name == "" && r.GitHubRunnerID == 0 })
 	for _, r := range runners {
 		seen[r.RootHash] = true
 		if evidence := windowsServiceEvidence(r, windows); evidence.Hint != "" {
@@ -208,21 +226,29 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		if r.GitHubRunnerID != 0 {
 			gid = r.GitHubRunnerID
 		}
+		var idle any
+		if !unplaced && provesIdle(r) {
+			idle = Unix(now)
+		}
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, listener, busy, managed, failing,
 			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted, identity_source, service_scope_hint,
-			   exposed)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   exposed, idle_at, idle_since)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(machine_id, root_hash) DO UPDATE SET name = excluded.name, scope = excluded.scope,
 			   github_runner_id = excluded.github_runner_id, listener = excluded.listener, busy = excluded.busy,
 			   managed = excluded.managed, failing = excluded.failing, version = excluded.version,
 			   labels_json = excluded.labels_json, last_seen_at = excluded.last_seen_at, drain = excluded.drain,
 			   signalled_at = excluded.signalled_at, interrupted = excluded.interrupted,
 			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint,
-			   exposed = excluded.exposed`,
+			   exposed = excluded.exposed,
+			   idle_since = CASE WHEN excluded.idle_at IS NULL THEN runners.idle_since
+			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? THEN runners.idle_since
+			     ELSE excluded.idle_since END,
+			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
 			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
-			exposedColumn(r))
+			exposedColumn(r), idle, idle, Unix(now.Add(-OnlineAfter)))
 		if err != nil {
 			return false, err
 		}
@@ -236,6 +262,17 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 	}
 	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)
+}
+
+// provesIdle reports whether r shows a runner without a job (SPEC.md §3.1
+// "Probably finished"): its listener is up, it has no worker, and the agent
+// could see it. Where Windows denies the agent a runner's service, the agent
+// reports the service by name, with a listener and never a worker, flagged
+// unknown, and the real listener and worker as another runner with neither
+// name nor id. While one such runner is busy, its job may be any runner's, so
+// replaceRunners takes no idle report of that heartbeat as proof.
+func provesIdle(r api.RunnerState) bool {
+	return r.Listener && !r.Busy && !slices.Contains(r.Exposed, api.ExposedUnknown)
 }
 
 // exposedColumn stores an observed runner's exposure codes comma-joined;

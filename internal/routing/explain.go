@@ -101,5 +101,5 @@ func AskOf(labels []string) Ask {
 // GroupKey is the key Classify groups jobs by: the repo and the label set,
 // case-insensitive, order and duplicates ignored.
 func GroupKey(repo string, labels []string) string {
-	return strings.ToLower(repo) + "\x00" + labelKey(labels)
+	return strings.ToLower(repo) + "\x00" + LabelKey(labels)
 }

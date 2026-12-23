@@ -13,7 +13,7 @@ import (
 )
 
 // The poll loop owns the work. A retry stays pending through publication,
-// so two tabs cannot run overlapping cycles or repeatedly probe GitHub.
+// so two tabs cannot run overlapping cycles or repeat the retry's request.
 type syncRetry struct {
 	mu    sync.Mutex
 	key   string // credential group, empty when idle
@@ -45,7 +45,8 @@ func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
 		s.internalError(w, req, err)
 		return
 	}
-	if cred.Source == api.SourceNone || cred.Problem != nil {
+	noToken := cred.Source == api.SourceAppToken && cred.Problem != nil
+	if cred.Source == api.SourceNone || cred.Problem != nil && !noToken {
 		writeError(w, http.StatusConflict, "conflict", "Connect GitHub before retrying sync.")
 		return
 	}
@@ -66,6 +67,9 @@ func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
 		return
 	default:
 		r.key, r.after = cred.GroupKey, now.Add(syncRetryInterval)
+		if s.tokens != nil {
+			s.tokens.retryNow()
+		}
 		s.onSettingsChanged(req.Context())
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -86,8 +90,22 @@ func (s *Server) handleGitHubSync(w http.ResponseWriter, r *http.Request) {
 func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 	var out api.GitHubSync
 	cred, err := s.pollingCredential(ctx)
-	if err != nil || cred.Source == api.SourceNone || cred.Problem != nil {
+	if err != nil {
 		return out, err
+	}
+	if out.TokenSource, err = s.tokenSourceView(ctx); err != nil {
+		return out, err
+	}
+	if cred.Source == api.SourceAppToken && cred.Problem != nil {
+		out.RetryPending = s.jobs.retry.pending() == cred.GroupKey
+		status, err := s.Store.JobGitHubStatus(ctx)
+		if err != nil {
+			return out, err
+		}
+		out.LastSuccessAt, out.Stale = status.LastSuccessAt, true
+	}
+	if cred.Source == api.SourceNone || cred.Problem != nil {
+		return out, nil
 	}
 	// Sample pending first. Once it is false the retry's writes are visible.
 	out.RetryPending = s.jobs.retry.pending() == cred.GroupKey
@@ -107,6 +125,7 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 			return out, err
 		}
 		out.LastSuccessAt = status.LastSuccessAt
+		out.SlowedBy, out.NextSyncAt, out.CurrentUntil = status.SlowedBy, status.NextSyncAt, status.CurrentUntil
 		if !strings.HasSuffix(status.LastError, pausedSuffix(status.NextRetryAt)) {
 			out.LastError = status.LastError
 		}
@@ -116,13 +135,21 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 		return out, err
 	}
 	now := s.Now().UTC()
-	pause := b.limitPause(now)
-	if pause == nil && out.WatchedRepos > 0 {
-		pause = b.pause(now, s.jobs.requestLimit)
+	if out.RequestsPerHour, err = s.hourlyLimit(ctx, cred); err != nil {
+		return out, err
+	}
+	out.PollIntervalS = cred.pollIntervalS(settings.PollIntervalS)
+	// With nothing watched only discovery reads GitHub, and it leaves the
+	// whole reserve.
+	pause := b.limitPause(now, githubRateReserve)
+	if out.WatchedRepos > 0 {
+		pause = b.pause(now, out.RequestsPerHour, cred.rateFloor())
 	}
 	if pause != nil {
 		out.NextRetryAt, out.PauseReason = &pause.at, pause.kind
+		out.SlowedBy, out.NextSyncAt = "", nil
 	}
 	out.RateRemaining = b.Remaining
+	out.Stale = store.SyncStale(out.GitHubStatus, now, settings.PollIntervalS)
 	return out, nil
 }

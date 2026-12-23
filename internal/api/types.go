@@ -63,6 +63,9 @@ type Host struct {
 	// RunsAsRoot: the agent runs with effective UID 0, so it only observes
 	// runners and never starts managed ones (§4). Absent from older agents.
 	RunsAsRoot bool `json:"runs_as_root,omitempty"`
+	// SwapTotal: configured swap in bytes; 0 is a machine without swap. Nil
+	// (absent) from an older agent, or when it could not be read.
+	SwapTotal *uint64 `json:"swap_total,omitempty"`
 }
 
 // EnrollRequest is sent by `agentsmith join`.
@@ -119,6 +122,24 @@ type Sample struct {
 	// failed at that tick; such samples are left out of utilization.
 	RunnersOnline *int `json:"runners_online"` // runners alive at this tick
 	RunnersBusy   *int `json:"runners_busy"`   // of those, with a worker
+	// Disks: every mounted data filesystem, one per device, by mount, at most
+	// MaxDisks (SPEC.md §3.3). DiskTotal and DiskUsed stay the agent home's
+	// volume. Absent from an older agent, or when it could not be read.
+	Disks []DiskMount `json:"disks,omitempty"`
+}
+
+// MaxDisks and MaxMountLen bound Sample.Disks, so a full queue of samples
+// still fits one heartbeat.
+const (
+	MaxDisks    = 16
+	MaxMountLen = 128 // bytes; a longer mount is left out
+)
+
+// DiskMount is one mounted filesystem's size and use, in bytes.
+type DiskMount struct {
+	Mount string `json:"mount"`
+	Total uint64 `json:"total"`
+	Used  uint64 `json:"used"`
 }
 
 // RunnerState is one GitHub Actions runner as seen by the agent.
@@ -185,6 +206,49 @@ type Heartbeat struct {
 	// provisioning with the root-owned allowlist (SPEC.md §3.5); absent, the
 	// server sends it no orders.
 	Provision *ProvisionCapability `json:"provision,omitempty"`
+	// JobUsage is what jobs used on this machine's runners, oldest first, at
+	// most MaxJobUsage: each record until the server acknowledged it (SPEC.md
+	// §3.3 "Usage per job"). Only Linux agents send any.
+	JobUsage []JobUsage `json:"job_usage,omitempty"`
+}
+
+// MaxJobUsage caps Heartbeat.job_usage.
+const MaxJobUsage = 50
+
+// JobUsage is one busy interval of a runner, from its Runner.Worker starting
+// to it exiting, measured from the cgroup of the runner's systemd unit. Times
+// are on the agent's clock. The agent does not know the GitHub job; the
+// server attributes the record.
+type JobUsage struct {
+	Seq            int64     `json:"seq"` // counts up from 1 within one agent process
+	RootHash       string    `json:"root_hash"`
+	Name           string    `json:"name,omitempty"`
+	GitHubRunnerID int64     `json:"github_runner_id,omitempty"`
+	StartedAt      time.Time `json:"started_at"` // the Worker's process start, whole milliseconds; the server's key with root_hash
+	EndedAt        time.Time `json:"ended_at"`   // the first tick without it
+	UsageNumbers
+}
+
+// UsageNumbers is what a job used. Memory includes the page cache charged to
+// the runner's cgroup, also what earlier jobs on the runner left there, so it
+// can be far above what the job needed. A peak is the kernel's own unless marked
+// sampled: then it is the highest 10 s sample and the true one may be higher.
+// Swap and disk are absent when the kernel does not count them for the
+// runner's unit (disk needs the io controller): unknown,
+// never 0.
+type UsageNumbers struct {
+	CPUS             float64 `json:"cpu_s"`      // CPU seconds
+	PeakCores        float64 `json:"peak_cores"` // busiest tick (about 10 s)
+	MemPeak          uint64  `json:"mem_peak"`
+	MemAvg           uint64  `json:"mem_avg"` // mean of the 10 s samples
+	MemPeakSampled   bool    `json:"mem_peak_sampled,omitempty"`
+	SwapPeak         *uint64 `json:"swap_peak,omitempty"`
+	SwapPeakSampled  bool    `json:"swap_peak_sampled,omitempty"`
+	DiskReadBytes    *uint64 `json:"disk_read,omitempty"`
+	DiskWrittenBytes *uint64 `json:"disk_written,omitempty"`
+	// Partial: a counter could not be read during the interval, so the
+	// numbers may be too low. Left out of every aggregate.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // HeartbeatResponse is the server's reply.
@@ -206,6 +270,11 @@ type HeartbeatResponse struct {
 	// is sent until the agent's first report for the order, then only the
 	// id. Never logged or stored by either side.
 	Provision []ProvisionOrder `json:"provision,omitempty"`
+	// JobUsageRecorded is the highest Heartbeat.job_usage seq of the request
+	// the server is done with; the agent forgets the records up to it. Absent
+	// from a server that predates job usage: the agent then drops what it
+	// sent, so the queue never grows for it.
+	JobUsageRecorded int64 `json:"job_usage_recorded,omitempty"`
 }
 
 // ProvisionCapability is Heartbeat.provision (SPEC.md §3.5).
@@ -447,7 +516,9 @@ type Counts struct {
 }
 
 type Overview struct {
-	Window string `json:"window"`
+	// JobsFrozenSince: GitHubStatus.JobsFrozenSince; first, absent while current.
+	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"`
+	Window          string `json:"window"`
 	// Windows are the windows the Overview offers now (SPEC.md §7): 1h,
 	// 24h, 7d, 14d and 30d, and 90d once job history reaches back 60 days.
 	Windows []string `json:"windows"`
@@ -468,7 +539,7 @@ type Overview struct {
 	UtilizationPct *float64   `json:"utilization_pct"` // null without samples
 	CoveragePct    float64    `json:"coverage_pct"`    // share of the window with samples
 	HostedMinutes  float64    `json:"hosted_minutes"`  // ran_on = hosted
-	OtherMinutes   float64    `json:"other_minutes"`   // ran_on = other
+	OtherMinutes   float64    `json:"other_minutes"`   // ran_on = other or own-no-agent
 	// Providers is minutes and jobs per provider outside the fleet, in
 	// provider display order, providers with no jobs left out.
 	Providers []ProviderUsage `json:"providers"`
@@ -476,11 +547,14 @@ type Overview struct {
 	// every runner outside it, from the same job durations as Providers;
 	// Total is Fleet + Outside.
 	RunnerMinutes RunnerMinutes `json:"runner_minutes"`
-	Running       []Job         `json:"running"`
-	Recent        []Job         `json:"recent"`
-	Timeseries    []OverviewPt  `json:"timeseries"`
-	GitHub        GitHubStatus  `json:"github"`
-	Agents        AgentCounts   `json:"agents"` // drift and refusals; revoked machines left out
+	// Running lists the open jobs, newest first, at most 200; Live counts
+	// them all, so every number comes from Live, never from the list.
+	Running    []Job        `json:"running"`
+	Live       OpenTotals   `json:"live"`
+	Recent     []Job        `json:"recent"`
+	Timeseries []OverviewPt `json:"timeseries"`
+	GitHub     GitHubStatus `json:"github"`
+	Agents     AgentCounts  `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
 	Draining []DrainSummary `json:"draining"`
 	// Exposed lists repos with runners AgentSmith's orders created that
@@ -517,6 +591,29 @@ type Overview struct {
 	// CapabilityUnmatched (Waiting.scoped only) counts the label sets left
 	// out because no runner in scope matches them and no job waits for them.
 	CapabilityUnmatched int `json:"capability_unmatched,omitempty"`
+	// Burst is the on-demand VMs the waiting jobs call for (SPEC.md §3.7),
+	// always for the whole fleet; absent while its mode is off.
+	Burst *BurstState `json:"burst,omitempty"`
+}
+
+// OpenTotals counts every open job the live list draws from, exactly, in the
+// database (SPEC.md §5.2). Waiting and Running take confirmed jobs, or while
+// the sync is not current (GitHubStatus.stale) the last known ones; Waiting is
+// the same set as WaitingNow.Jobs.
+type OpenTotals struct {
+	Total   int `json:"total"` // Waiting + Running + ProbablyFinished + Unconfirmed
+	Waiting int `json:"waiting"`
+	Queued  int `json:"queued"` // of Waiting, those with status "queued"
+	// OldestCreatedAt is when the oldest waiting job was created, null with none.
+	OldestCreatedAt *time.Time `json:"oldest_created_at"`
+	Running         int        `json:"running"`
+	RunningFleet    int        `json:"running_fleet"` // of Running, on the fleet's runners
+	// RunningOwnNoAgent: of Running, on the operator's own runners without
+	// an agent (ProviderOwnNoAgent).
+	RunningOwnNoAgent int `json:"running_own_no_agent"`
+	Unconfirmed       int `json:"unconfirmed"` // open rows in none of the others (SPEC.md §3.1)
+	// ProbablyFinished counts the open jobs with Job.ProbablyFinishedAt.
+	ProbablyFinished int `json:"probably_finished"`
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -524,6 +621,8 @@ type Overview struct {
 // are registered to it, or are org runners whose runner group is verified to
 // allow it, SPEC.md §3.5). Idle runners are Runners − Busy.
 type LabelCapability struct {
+	// Stale: as WaitingNow.Stale, for this row's waiting jobs.
+	Stale   bool       `json:"stale,omitempty"`
 	Labels  []string   `json:"labels"`
 	Ask     WaitingAsk `json:"ask"`
 	Runners int        `json:"runners"`
@@ -559,6 +658,47 @@ type LabelCapability struct {
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
 	Jobs          int        `json:"jobs"` // fleet jobs in the window that asked for it
+	// Usage is what those jobs used, absent when none was measured.
+	Usage *UsageDemand `json:"usage,omitempty"`
+}
+
+// UsageDemand sums up the measured jobs of a group (SPEC.md §6 "Job usage").
+type UsageDemand struct {
+	N            int     `json:"n"` // measured jobs; partial ones are left out
+	AvgCoresP50  float64 `json:"avg_cores_p50"`
+	AvgCoresP95  float64 `json:"avg_cores_p95"`
+	PeakCoresP95 float64 `json:"peak_cores_p95"`
+	MemPeakP95   uint64  `json:"mem_peak_p95"`
+	// Over the jobs whose disk writes were counted; absent with none.
+	DiskWrittenP50 *uint64 `json:"disk_written_p50,omitempty"`
+	DiskWrittenP95 *uint64 `json:"disk_written_p95,omitempty"`
+}
+
+// JobUsageReport is GET /api/ui/job-usage: demand per label set and per job
+// name, most jobs first, at most 100 of each (the More counts say how many
+// were left out). Jobs counts finished fleet jobs, measured or not.
+type JobUsageReport struct {
+	Window        string          `json:"window"`
+	LabelSets     []LabelSetUsage `json:"label_sets"`
+	LabelSetsMore int             `json:"label_sets_more"`
+	Jobs          []JobNameUsage  `json:"jobs"`
+	JobsMore      int             `json:"jobs_more"`
+}
+
+// LabelSetUsage is one label set of a JobUsageReport.
+type LabelSetUsage struct {
+	Labels []string     `json:"labels"`
+	Jobs   int          `json:"jobs"`
+	Usage  *UsageDemand `json:"usage,omitempty"` // absent when none was measured
+}
+
+// JobNameUsage is one job (repo, workflow, name) of a JobUsageReport.
+type JobNameUsage struct {
+	Repo     string       `json:"repo"`
+	Workflow string       `json:"workflow"`
+	Name     string       `json:"name"`
+	Jobs     int          `json:"jobs"`
+	Usage    *UsageDemand `json:"usage,omitempty"` // absent when none was measured
 }
 
 // WaitingNow is Overview.waiting: confirmed jobs created in the last 72 h
@@ -567,7 +707,13 @@ type LabelCapability struct {
 // the Routing matcher's (SPEC.md §3.5): all of the job's labels, and the
 // runner registered to the repo or an org runner whose runner group is
 // verified to allow it (other org runners: possible only).
+//
+// Stale (GitHubStatus.stale): the jobs are those open at the last successful
+// sync, AsOf (absent when there was none: then nothing is known, and 0 is
+// not a count). The runners matched against them are live, from the agents.
 type WaitingNow struct {
+	Stale bool       `json:"stale,omitempty"`
+	AsOf  *time.Time `json:"as_of,omitempty"`
 	// Scoped: under a runner filter (Overview.runner_scope.scoped), every
 	// runner here and in Overview.capability is one the filter selects,
 	// never the whole fleet's. The jobs are still all that wait.
@@ -601,6 +747,8 @@ type WaitingNow struct {
 
 // WaitingGroup is the waiting jobs of one repo and label set.
 type WaitingGroup struct {
+	// Stale: as WaitingNow.Stale, for this row read alone.
+	Stale           bool      `json:"stale,omitempty"`
 	Repo            string    `json:"repo"`
 	Labels          []string  `json:"labels"`
 	Jobs            int       `json:"jobs"`
@@ -709,7 +857,8 @@ type WaitingMachine struct {
 	// LabelsUnknown: of Runners in possible_matching, those there for their
 	// unknown labels.
 	LabelsUnknown int      `json:"labels_unknown,omitempty"`
-	DiskPct       *float64 `json:"disk_pct,omitempty"`
+	DiskPct       *float64 `json:"disk_pct,omitempty"`   // the fullest disk
+	DiskMount     string   `json:"disk_mount,omitempty"` // its mount; absent from an older agent
 	MemPct        *float64 `json:"mem_pct,omitempty"`
 	SwapUsed      *uint64  `json:"swap_used,omitempty"` // bytes
 	LoadPct       *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
@@ -751,8 +900,11 @@ type WaitingIdle struct {
 // none, grouped as in WaitingGroup.idle against the oldest waiting group
 // each is registered for (else the oldest).
 type MachineWaiting struct {
-	MatchRunners int `json:"match_runners"`
-	MatchBusy    int `json:"match_busy"`
+	// Stale and AsOf: as WaitingNow's, whose jobs these are.
+	Stale        bool       `json:"stale,omitempty"`
+	AsOf         *time.Time `json:"as_of,omitempty"`
+	MatchRunners int        `json:"match_runners"`
+	MatchBusy    int        `json:"match_busy"`
 	// PossibleRunners: runners that only might take some group's jobs,
 	// PossibleBusy of them busy, PossibleLabelsUnknown for their unknown
 	// labels. Omitted when 0.
@@ -791,11 +943,13 @@ type MachineAlert struct {
 	Since     *time.Time `json:"since,omitempty"`
 	// LastAt: the sample the disk or memory alert rests on; a duration is
 	// Since to LastAt, never to now.
-	LastAt   *time.Time `json:"last_at,omitempty"`
-	DiskPct  *float64   `json:"disk_pct,omitempty"`
-	DiskFree *uint64    `json:"disk_free,omitempty"` // bytes
-	MemPct   *float64   `json:"mem_pct,omitempty"`
-	SwapUsed *uint64    `json:"swap_used,omitempty"` // bytes
+	LastAt *time.Time `json:"last_at,omitempty"`
+	// The fullest disk; DiskMount is absent when an older agent named none.
+	DiskPct   *float64 `json:"disk_pct,omitempty"`
+	DiskMount string   `json:"disk_mount,omitempty"`
+	DiskFree  *uint64  `json:"disk_free,omitempty"` // bytes
+	MemPct    *float64 `json:"mem_pct,omitempty"`
+	SwapUsed  *uint64  `json:"swap_used,omitempty"` // bytes
 	// jobs_slow: p50 job duration in the last 6 h and in the 7 days
 	// before, the job counts, and p50 ÷ baseline.
 	P50S         *float64 `json:"p50_s,omitempty"`
@@ -871,11 +1025,14 @@ type Release struct {
 
 // RunnerMinutes is job minutes (completed − started) of the jobs created in
 // a window that a runner picked up: on this fleet, and outside it (every
-// other provider). Total = Fleet + Outside.
+// other provider). Total = Fleet + Outside. OwnNoAgent is the part of
+// Outside on the operator's own runners without an agent, so the
+// operator's own share is (Fleet + OwnNoAgent) ÷ Total.
 type RunnerMinutes struct {
-	Fleet   float64 `json:"fleet"`
-	Outside float64 `json:"outside"`
-	Total   float64 `json:"total"`
+	Fleet      float64 `json:"fleet"`
+	Outside    float64 `json:"outside"`
+	OwnNoAgent float64 `json:"own_no_agent"`
+	Total      float64 `json:"total"`
 }
 
 // ProviderUsage is one Overview.providers entry.
@@ -884,10 +1041,16 @@ type ProviderUsage struct {
 	Name     string  `json:"name"`     // display name
 	Jobs     int     `json:"jobs"`
 	Minutes  float64 `json:"minutes"`
+	// Runners names the runners with the most jobs, at most 5, and
+	// RunnersMore counts the others: ProviderOwnNoAgent only.
+	Runners     []string `json:"runners,omitempty"`
+	RunnersMore int      `json:"runners_more,omitempty"`
 }
 
-// JobSummary's queue numbers are over the jobs with a queue time and its
-// duration numbers over the jobs with a duration. Each group of numbers
+// JobSummary's queue numbers are over the waits that ended in the window
+// (store.Waits, SPEC.md §6 "Which waits count"): not a part of Count, which is
+// the fleet jobs created in it. Its duration numbers are over the jobs of
+// Count with a duration. Each group of numbers
 // is null together when no job has one, never 0. P5 and P10 are the best
 // cases (5% and 10% of the jobs were at or below them), P95 and P99 the
 // worst; with a single job every percentile is that job's value.
@@ -909,6 +1072,17 @@ type JobSummary struct {
 	// DurationMeanS is the mean over the same jobs as the duration
 	// percentiles; null when none has a duration, never 0.
 	DurationMeanS *float64 `json:"duration_mean_s"`
+	// CancelledWaiting counts the jobs among the queue times that were
+	// cancelled before a runner took them. They are not in Count or Minutes.
+	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
+	// QueueJobs is how many waits there are: the set behind every queue
+	// number here. Jobs still waiting are not in it: Overview.Live.Waiting. QueueOver5m of them waited over 5 minutes, and
+	// QueueOver5mPct is their share; null when QueueJobs is 0.
+	QueueJobs      int      `json:"queue_jobs"`
+	QueueOver5m    int      `json:"queue_over_5m"`
+	QueueOver5mPct *float64 `json:"queue_over_5m_pct"`
+	// DurationMaxS is the longest of the jobs with a duration; null with none.
+	DurationMaxS *float64 `json:"duration_max_s"`
 }
 
 // OverviewPt is one time bucket (1 min for 1h, 5 min for 24h, 1 h for 7d).
@@ -916,9 +1090,8 @@ type JobSummary struct {
 // runner sample in the bucket (none added yet, all offline, drained or with
 // unknown counts); 0 means sampled and nothing busy or online. Unknown is
 // null, never 0.
-// QueueDay is one UTC day of Overview.queue_trend. Both counts are fleet
-// jobs. N, P50S, P95S and P99S: the queue time of the fleet jobs created
-// that day that have started (the population of the Overview's queue tile);
+// QueueDay is one UTC day of Overview.queue_trend. N, P50S, P95S and P99S:
+// the waits that ended that day (the Overview queue tile's set);
 // the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
 // fleet jobs that started that day, whenever created. Partial: the day is
 // cut by the window's start or is today.
@@ -929,6 +1102,8 @@ type QueueDay struct {
 	P50S        *float64 `json:"p50_s"`
 	P95S        *float64 `json:"p95_s"`
 	P99S        *float64 `json:"p99_s"`
+	Over5m      int      `json:"over_5m"`     // of N, those that waited over 5 minutes
+	Over5mPct   *float64 `json:"over_5m_pct"` // null when N is 0
 	Partial     bool     `json:"partial,omitempty"`
 }
 
@@ -958,13 +1133,61 @@ type GitHubStatus struct {
 	NextRetryAt   *time.Time `json:"next_retry_at,omitempty"`
 	LastError     string     `json:"last_error,omitempty"`
 	RateRemaining *int       `json:"rate_remaining,omitempty"`
-	Source        string     `json:"source,omitempty"`     // app | poll_token
+	Source        string     `json:"source,omitempty"`     // app_token | app | poll_token: the credential in use
 	Connection    string     `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
 	// ConfirmPending: see GitHubConnection.ConfirmPending (Overview only).
 	ConfirmPending bool `json:"confirm_pending,omitempty"`
 	// PauseReason says why polling is paused until NextRetryAt (SPEC.md
 	// §3.1 "Rate limits"); empty when it is not paused.
 	PauseReason string `json:"pause_reason,omitempty"`
+	// Stale: what is known of open jobs is not current (SPEC.md §3.1
+	// "Current or last known"): polling is paused, GitHub is not connected,
+	// or the last successful sync is older than its freshness mark. Open-job
+	// numbers are then those of LastSuccessAt, or unknown without one; a
+	// zero from them never means "none now". Computed on every read.
+	Stale bool `json:"stale,omitempty"`
+	// PollIntervalS and RequestsPerHour are the sync interval and the hourly
+	// request cap in effect (Settings.GitHubSync says how they come about).
+	PollIntervalS   int `json:"poll_interval_s,omitempty"`
+	RequestsPerHour int `json:"requests_per_hour,omitempty"`
+	// SlowedBy says why the next sync comes later than PollIntervalS, at
+	// NextSyncAt: GitHubPauseReserve (GitHub's remaining count is falling) or
+	// GitHubPauseBudget (the hourly cap). Not a pause: polling goes on.
+	SlowedBy   string     `json:"slowed_by,omitempty"`
+	NextSyncAt *time.Time `json:"next_sync_at,omitempty"`
+	// CurrentUntil: the last successful cycle was slowed, and what it read
+	// stays current until then: when the next one was due, plus a margin for
+	// it to run, but never more than 15 minutes after LastSuccessAt
+	// (store.SyncCurrentMax). A failed cycle or a pause clears it.
+	CurrentUntil *time.Time `json:"current_until,omitempty"`
+	// TokenSource is set when a GitHub App token source is configured.
+	// Computed on every read.
+	TokenSource *GitHubTokenSource `json:"token_source,omitempty"`
+}
+
+// NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.
+const NeverSynced = "never_synced"
+
+// JobsFrozenSince is jobs_frozen_since, the first field of every reply built
+// from job data: "" while the data is current, else the last successful sync
+// (ISO 8601 UTC), or NeverSynced.
+func (g GitHubStatus) JobsFrozenSince() string {
+	switch {
+	case !g.Stale:
+		return ""
+	case g.LastSuccessAt == nil:
+		return NeverSynced
+	}
+	return g.LastSuccessAt.UTC().Format("2006-01-02T15:04:05Z")
+}
+
+// JobList is GET /api/ui/jobs: List[Job] with the sync state its open jobs
+// are as current as.
+type JobList struct {
+	// JobsFrozenSince: GitHubStatus.JobsFrozenSince; first, absent while current.
+	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"`
+	List[Job]
+	GitHub GitHubStatus `json:"github"`
 }
 
 // GitHubSync is the Settings view of GitHubStatus. RetryPending includes
@@ -1237,13 +1460,18 @@ type Runner struct {
 const (
 	RanOnFleet  = "fleet"  // attributed to a machine with an agent
 	RanOnHosted = "hosted" // GitHub-hosted runner
-	RanOnOther  = "other"  // a runner we cannot see
+	// RanOnOwnNoAgent: a self-hosted runner of the operator's that no agent
+	// reports. Set when jobs are read, with ProviderOwnNoAgent; the database
+	// keeps such a job as RanOnOther.
+	RanOnOwnNoAgent = "own-no-agent"
+	RanOnOther      = "other" // a third-party service, or a runner nobody can name
 )
 
 // Provider values (Job.provider): who supplied the runner, classified per
 // job from its labels, runner name and runner group (SPEC.md §3.1.1).
 const (
 	ProviderFleet        = "fleet"         // ran_on = fleet
+	ProviderOwnNoAgent   = "own-no-agent"  // the operator's self-hosted runners without an agent
 	ProviderGitHub       = "github"        // GitHub's standard hosted runners
 	ProviderGitHubLarger = "github-larger" // GitHub larger hosted runners
 	ProviderBlacksmith   = "blacksmith"
@@ -1252,7 +1480,7 @@ const (
 	ProviderWarpBuild    = "warpbuild"
 	ProviderBuildJet     = "buildjet"
 	ProviderUbicloud     = "ubicloud"
-	ProviderOther        = "other" // outside the fleet, not recognised
+	ProviderOther        = "other" // can't be identified
 	// ProviderCustomPrefix starts the provider of a user-defined rule whose
 	// name is not a built-in one: "custom:<name>".
 	ProviderCustomPrefix = "custom:"
@@ -1275,8 +1503,8 @@ type Job struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
-	QueueS      *float64   `json:"queue_s"`    // started_at − created_at
-	DurationS   *float64   `json:"duration_s"` // completed_at − started_at
+	QueueS      *float64   `json:"queue_s"`    // started_at − created_at; cancelled and NeverStarted: completed_at − created_at; null on any other NeverStarted
+	DurationS   *float64   `json:"duration_s"` // completed_at − started_at; null when NeverStarted
 	RunnerID    *int64     `json:"runner_id"`
 	RunnerName  string     `json:"runner_name,omitempty"`
 	RunnerGroup string     `json:"runner_group,omitempty"`
@@ -1292,6 +1520,15 @@ type Job struct {
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+	// LastKnown marks an unconfirmed job that was open at the last
+	// successful sync while no sync is current (GitHubStatus.stale): it
+	// counts in the outdated numbers, which are said with their time.
+	LastKnown bool `json:"last_known,omitempty"`
+	// ProbablyFinishedAt is when the job's runner went idle after the job
+	// started, by its agent, while GitHub still shows the job in progress
+	// (SPEC.md §3.1 "Probably finished"). Status stays GitHub's; the job
+	// counts as neither running nor last known. Absent without that evidence.
+	ProbablyFinishedAt *time.Time `json:"probably_finished_at,omitempty"`
 	// Copied marks a re-run copy: a finished job GitHub copied into a later
 	// attempt of its run when the run was re-run. It keeps the original's
 	// runner and times, so it is a later attempt that started before it was
@@ -1299,12 +1536,44 @@ type Job struct {
 	// again. Copies are listed but left out of every statistic, like skipped
 	// jobs (SPEC.md §6 "Re-run copies").
 	Copied bool `json:"copied,omitempty"`
+	// Usage is what the job used on its runner; absent when not measured
+	// (SPEC.md §3.3 "Usage per job").
+	Usage *JobUsageStats `json:"usage,omitempty"`
+}
+
+// JobUsageStats is Job.usage. The interval is the runner's, on the server's
+// clock: a few seconds around the job's own times.
+type JobUsageStats struct {
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
+	AvgCores  float64   `json:"avg_cores"` // cpu_s ÷ the interval
+	UsageNumbers
 }
 
 // Counted reports whether a job is in the statistics population: not
 // skipped and not a re-run copy (SPEC.md §6). The store's countedJob is the
 // same rule in SQL.
 func (j Job) Counted() bool { return j.Conclusion != "skipped" && !j.Copied }
+
+// NeverStarted reports whether a finished job never got a runner: completed,
+// whatever its conclusion, with no runner id and no runner name. It did not
+// run, though GitHub sends started_at = created_at for it: it has no start,
+// no duration and no minutes. Only a cancelled one has a queue time, the whole
+// time until the cancel (SPEC.md §6 "Jobs that never started"). The store's startedJob is
+// the opposite in SQL.
+func (j Job) NeverStarted() bool {
+	return j.Status == "completed" && (j.RunnerID == nil || *j.RunnerID == 0) && j.RunnerName == ""
+}
+
+// CancelledWaiting counts jobs cancelled while they waited for a runner. They
+// are in the queue times beside it, with their wait until the cancel. One is
+// superseded when a newer run of the same branch, workflow and event replaced
+// its run (SPEC.md §6 "Jobs that never started").
+type CancelledWaiting struct {
+	Count         int `json:"count"` // the sum of the two below
+	Superseded    int `json:"superseded"`
+	NotSuperseded int `json:"not_superseded"`
+}
 
 type RollupStats struct {
 	Runs       int      `json:"runs"`
@@ -1547,7 +1816,7 @@ type CapacityPool struct {
 
 type LabelQueue struct {
 	Labels    []string `json:"labels"`
-	Jobs      int      `json:"jobs"`
+	Jobs      int      `json:"jobs"` // waits that ended in the window, on the operator's own runners
 	QueueP50S *float64 `json:"queue_p50_s"`
 	QueueP95S *float64 `json:"queue_p95_s"`
 }
@@ -1559,16 +1828,49 @@ type Hint struct {
 }
 
 type Settings struct {
-	WatchedRepos       []string          `json:"watched_repos"`         // "owner/repo"
-	PollIntervalS      int               `json:"poll_interval_s"`       // 30–3600
-	BackfillHours      int               `json:"backfill_hours"`        // 1–168
-	MergesPerDayTarget float64           `json:"merges_per_day_target"` // 0 = use observed
-	GitHubTokenSet     bool              `json:"github_token_set"`      // read-only
-	ProvisionTokenSet  bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
-	MCPOperate         bool              `json:"mcp_operate"`           // read-only in the general Settings API
-	PublicURL          string            `json:"public_url"`            // read-only
-	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
-	ProviderRules      []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+	WatchedRepos  []string `json:"watched_repos"`   // "owner/repo"
+	PollIntervalS int      `json:"poll_interval_s"` // 30–3600
+	// GitHubRequestsPerHour caps the poller's own GitHub requests, 60–5000;
+	// 0 = the default for the polling credential (GitHubSync). A PUT without
+	// the field keeps the stored value.
+	GitHubRequestsPerHour int `json:"github_requests_per_hour"`
+	// GitHubAppRequestsPerHour is the same for the GitHub App token of a token
+	// source (§4.1.1), 60–15000; 0 = the default. It never applies to a login.
+	GitHubAppRequestsPerHour int `json:"github_app_requests_per_hour"`
+	// GitHubTokenSource is set when one is configured; read-only.
+	GitHubTokenSource  *GitHubTokenSource `json:"github_token_source,omitempty"`
+	GitHubSync         *GitHubSyncLimits  `json:"github_sync,omitempty"` // read-only; what is in effect
+	BackfillHours      int                `json:"backfill_hours"`        // 1–168
+	MergesPerDayTarget float64            `json:"merges_per_day_target"` // 0 = use observed
+	GitHubTokenSet     bool               `json:"github_token_set"`      // read-only
+	ProvisionTokenSet  bool               `json:"provision_token_set"`   // read-only; optional second token used only to register runners
+	MCPOperate         bool               `json:"mcp_operate"`           // read-only in the general Settings API
+	PublicURL          string             `json:"public_url"`            // read-only
+	GitHubApp          *GitHubConnection  `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
+	ProviderRules      []ProviderRule     `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+	Burst              BurstSettings      `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
+	// Whether the two credentials of on-demand VMs are stored (SPEC.md §3.8);
+	// read-only. Only `agentsmith server burst` changes them.
+	BurstAzureSecretSet bool `json:"burst_azure_secret_set"`
+	BurstGitHubTokenSet bool `json:"burst_github_token_set"`
+}
+
+// GitHubSyncLimits is what the poller works with now (SPEC.md §3.1 "Own
+// request budget"): the settings after the polling credential's rules.
+type GitHubSyncLimits struct {
+	// UserLogin: the credential acts as a GitHub user, whose hourly limit
+	// AgentSmith shares with every other tool that user is signed in to.
+	UserLogin        bool `json:"user_login"`
+	PollIntervalS    int  `json:"poll_interval_s"`
+	MinPollIntervalS int  `json:"min_poll_interval_s"`
+	RequestsPerHour  int  `json:"requests_per_hour"`
+	// DefaultRequestsPerHour is what an unset github_requests_per_hour is: that
+	// of the login, also while an App token is in use.
+	DefaultRequestsPerHour int `json:"default_requests_per_hour"`
+	// AppRequestsPerHour is the cap of the GitHub App token and
+	// DefaultAppRequestsPerHour what an unset one is. Only with a token source.
+	AppRequestsPerHour        int `json:"app_requests_per_hour,omitempty"`
+	DefaultAppRequestsPerHour int `json:"default_app_requests_per_hour,omitempty"`
 }
 
 // ProviderRule is a user-defined runner provider rule (SPEC.md §3.1.1): a
@@ -1581,15 +1883,28 @@ type ProviderRule struct {
 }
 
 // SettingsPatch is PATCH /api/ui/settings: only the fields present change.
-// Today that is the capacity target, so saving it never rewrites the watch
-// list another tab or panel changed meanwhile.
+// So saving the capacity target never rewrites the watch list another tab or
+// panel changed meanwhile.
 type SettingsPatch struct {
-	MergesPerDayTarget *float64 `json:"merges_per_day_target,omitempty"`
+	PollIntervalS *int `json:"poll_interval_s,omitempty"` // 30–3600
+	// GitHubRequestsPerHour: 60–5000, or 0 for the default.
+	GitHubRequestsPerHour *int `json:"github_requests_per_hour,omitempty"`
+	// GitHubAppRequestsPerHour: 60–15000, or 0 for the default.
+	GitHubAppRequestsPerHour *int     `json:"github_app_requests_per_hour,omitempty"`
+	MergesPerDayTarget       *float64 `json:"merges_per_day_target,omitempty"`
 	// Watch adds or removes one repo, merged into the stored watch list on
 	// the server, so a repo tick never rewrites anything else.
 	Watch *WatchChange `json:"watch,omitempty"`
 	// ProviderRules replaces the whole rule list; [] clears it.
 	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
+	// Burst replaces the whole object, but for a missing azure, which keeps
+	// the stored one. With only a mode it changes the mode alone.
+	Burst *BurstSettings `json:"burst,omitempty"`
+	// Password is the admin password, for a burst change that needs it
+	// (SPEC.md §3.8). Never stored or returned.
+	Password string `json:"password,omitempty"`
+	// ConfirmLimits confirms the three limits sent with burst, for turning it on.
+	ConfirmLimits bool `json:"confirm_limits,omitempty"`
 }
 
 // WatchChange is one repo tick: watch (true) or stop watching (false).
@@ -1834,6 +2149,9 @@ const (
 const (
 	SourceApp       = "app"
 	SourcePollToken = "poll_token"
+	// SourceAppToken: an installation token of the operator's own GitHub App,
+	// from the token command or URL in server.json (GitHubTokenSource).
+	SourceAppToken  = "app_token"
 	SourceProvision = "provision_token"
 	SourceNone      = "none"
 )
@@ -1864,9 +2182,52 @@ type GitHubAppCandidate struct {
 
 // GitHubSources is the effective credential per operation.
 type GitHubSources struct {
-	Polling      string `json:"polling"`      // app | poll_token | none
-	Runners      string `json:"runners"`      // app | poll_token | none
+	Polling      string `json:"polling"`      // app_token | app | poll_token | none
+	Runners      string `json:"runners"`      // app_token | app | poll_token | none
 	Registration string `json:"registration"` // provision_token | poll_token | none
+}
+
+// Kinds of GitHubTokenSource.
+const (
+	TokenSourceCommand = "command"
+	TokenSourceURL     = "url"
+)
+
+// Why a GitHub App token could not be renewed (GitHubTokenSource.Error).
+const (
+	TokenErrFailed      = "failed"        // the command could not run, exited with an error, the URL did not answer 200, or its credential could not be read
+	TokenErrTimeout     = "timeout"       // no answer in time
+	TokenErrUnreachable = "unreachable"   // no connection to the URL
+	TokenErrAnswer      = "bad_answer"    // not {"token": "ghs_...", "expires_at": "..."}, or too long
+	TokenErrExpired     = "expired"       // the token it gave has expired, or is about to
+	TokenErrRefused     = "refused"       // GitHub did not accept the token
+	TokenErrCredential  = "no_credential" // no credential is stored for this URL
+	// The App works, but none of the watched repositories is in its installation.
+	TokenErrNotInstalled = "not_installed"
+	// server.json names another source than the one this server started with.
+	TokenErrRestart = "restart_needed"
+)
+
+// GitHubTokenSource is the state of the operator's own GitHub App token
+// source (SPEC.md §4.1.1): Settings.github_token_source and
+// GitHubStatus.token_source. It never carries the token, the command, the
+// URL or anything they answered.
+type GitHubTokenSource struct {
+	Kind string `json:"kind"` // command | url
+	// InUse: polling signs in with the App token. False before the first one,
+	// and once the last one has expired while renewing fails.
+	InUse bool `json:"in_use"`
+	// ExpiresAt and RenewsAt are those of the token in use.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	RenewsAt  *time.Time `json:"renews_at,omitempty"`
+	// Error is a TokenErr code while renewing fails, since FailingSince; the
+	// next attempt is at NextAttemptAt.
+	Error         string     `json:"error,omitempty"`
+	FailingSince  *time.Time `json:"failing_since,omitempty"`
+	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+	// Fallback is the login that polls while the App token is not in use: app
+	// | poll_token | none (nothing polls).
+	Fallback string `json:"fallback"`
 }
 
 // GitHubConnection is the sanitized app connection: GET

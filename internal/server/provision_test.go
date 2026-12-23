@@ -30,6 +30,7 @@ const (
 type fakeGitHubRepo struct {
 	visibility string
 	forkPR     bool
+	forkSilent bool     // the policy answer lacks its field
 	mintStatus int      // 0: mint succeeds
 	readStatus int      // 0: the repo read succeeds
 	runners    []string // names GitHub lists for the repo
@@ -50,7 +51,7 @@ func (e *testEnv) fakeProvisionGitHub(f *fakeGitHubRepo) {
 			return
 		}
 		f.mu.Lock()
-		visibility, forkPR, readStatus := f.visibility, f.forkPR, f.readStatus
+		visibility, forkPR, forkSilent, readStatus := f.visibility, f.forkPR, f.forkSilent, f.readStatus
 		f.mu.Unlock()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web":
@@ -61,6 +62,10 @@ func (e *testEnv) fakeProvisionGitHub(f *fakeGitHubRepo) {
 			}
 			testJSON(e.t, w, map[string]any{"default_branch": "main", "private": visibility != "public", "visibility": visibility})
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/actions/permissions/fork-pr-workflows-private-repos":
+			if forkSilent {
+				testJSON(e.t, w, map[string]any{})
+				return
+			}
 			testJSON(e.t, w, map[string]any{"run_workflows_from_fork_pull_requests": forkPR})
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/actions/runners":
 			f.mu.Lock()
@@ -371,6 +376,7 @@ func TestProvisionRefusesRiskyRepos(t *testing.T) {
 	}{
 		{"public", &fakeGitHubRepo{visibility: "public"}, "public_repo"},
 		{"fork PR workflows", &fakeGitHubRepo{visibility: "private", forkPR: true}, "fork_pr_workflows"},
+		{"fork PR workflows not said", &fakeGitHubRepo{visibility: "private", forkSilent: true}, "github_fork_policy"},
 		{"mint forbidden", &fakeGitHubRepo{visibility: "internal", mintStatus: http.StatusForbidden}, "github_mint_forbidden"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

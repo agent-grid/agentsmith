@@ -41,6 +41,10 @@ type Store struct {
 	// Clock is the time used for read-time rules such as unconfirmed jobs;
 	// nil means time.Now. The server points it at its own clock.
 	Clock func() time.Time
+	// GitHubUsable reports whether there is a credential to sync GitHub with
+	// now; without one, open jobs are only last known (JobGitHubStatus). nil
+	// goes by the stored status alone. The server sets it.
+	GitHubUsable func(context.Context) bool
 }
 
 func (s *Store) now() time.Time {

@@ -21,7 +21,7 @@ func TestMCPQueuedJobWaitSoFar(t *testing.T) {
 	pickedUp := started.Add(45 * time.Second)
 	done := pickedUp.Add(time.Minute)
 	seedRun(t, s, "acme/web", github.Run{ID: 1, Name: "CI", Event: "push", Created: started, Updated: done, Status: "completed", Attempt: 1},
-		github.Job{ID: 11, Name: "build", Created: started, Started: &pickedUp, Completed: &done, Status: "completed", Conclusion: "success",
+		github.Job{ID: 11, Name: "build", RunnerName: "runner-1", Created: started, Started: &pickedUp, Completed: &done, Status: "completed", Conclusion: "success",
 			Labels: []string{"self-hosted"}})
 	seedRun(t, s, "acme/web", github.Run{ID: 2, Name: "CI", Event: "push", Created: created, Updated: created, Status: "queued", Attempt: 1},
 		github.Job{ID: 21, Name: "test", Created: created, Started: &created, Status: "queued", Labels: []string{"self-hosted"}})

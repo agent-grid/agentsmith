@@ -40,6 +40,7 @@ type runnerGroupMember struct {
 	name          string // GitHub's name for it, "" when the snapshot has none
 	repos, labels []string
 	fresh         bool
+	verifiedAt    time.Time // when GitHub gave the membership; zero when not known
 }
 
 type runnerGroupsInventory struct {
@@ -183,17 +184,27 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 		return out, err
 	}
 	fresh, retained := 0, 0
-	pollInterval := time.Duration(settings.PollIntervalS) * time.Second
+	pollInterval := time.Duration(cred.pollIntervalS(settings.PollIntervalS)) * time.Second
 	// Allow the normal refresh interval plus one polling opportunity.
 	maxAge := max(pollInterval, runnerGroupRefreshInterval) + pollInterval + runnerGroupRefreshTimeout
+	// Evidence that was current at the last sync stays so until the next
+	// one, which refreshes it, was due (GitHubStatus.CurrentUntil).
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
 	for _, owner := range owners {
 		snapshot := stored[owner]
 		if !snapshot.Verified {
 			continue
 		}
 		retained++
+		expires := snapshot.AttemptAt.Add(maxAge)
+		if status.CurrentUntil != nil && status.LastSuccessAt != nil && !expires.Before(*status.LastSuccessAt) {
+			expires = maxTime(expires, *status.CurrentUntil)
+		}
 		current := snapshot.LastOK && cred.Problem == nil && cred.GroupKey != "" && snapshot.Credential == cred.GroupKey &&
-			slices.Equal(snapshot.Watched, watch[owner]) && now.Before(snapshot.AttemptAt.Add(maxAge))
+			slices.Equal(snapshot.Watched, watch[owner]) && now.Before(expires)
 		if current {
 			fresh++
 		}
@@ -203,7 +214,7 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 			key := runnerGroupKey(owner, group.ID)
 			out.options = append(out.options, api.RunnerGroupOption{Key: key, Owner: owner, ID: group.ID, Name: group.Name})
 			for id, labels := range group.Members {
-				members[id] = runnerGroupMember{key: key, name: group.Names[id], repos: group.Repos, labels: labels, fresh: current}
+				members[id] = runnerGroupMember{key: key, name: group.Names[id], repos: group.Repos, labels: labels, fresh: current, verifiedAt: snapshot.VerifiedAt}
 				if name := group.Names[id]; name != "" {
 					if _, dup := names[name]; dup {
 						names[name] = -1

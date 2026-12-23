@@ -156,7 +156,11 @@ func (c *cli) run(args []string) error {
 
 	// Bind exactly the stored address; on failure exit non-zero so the
 	// service manager restarts us (e.g. Tailscale not up yet after boot).
-	ln, err := net.Listen("tcp", cfg.Listen)
+	listenTCP := net.Listen
+	if c.listen != nil {
+		listenTCP = c.listen
+	}
+	ln, err := listenTCP("tcp", cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("cannot listen on %s: %w (is another server running, or did this machine's address change? "+
 			"fix the address with `agentsmith server init --force ...` or --listen)", cfg.Listen, err)

@@ -1,6 +1,6 @@
 // Status pills: every status has its own shape and a word, never colour alone.
-import { h, s } from './dom.js';
-import { providerName, jobProvider } from './providers.js';
+import { h, s, fmtDur } from './dom.js';
+import { providerName, jobProvider, OWN_NO_AGENT, OWN_NO_AGENT_ONE } from './providers.js';
 import { clockOrStamp } from './clock.js';
 
 // Shapes from the brand kit (BRAND.md "Job statuses"), 12x12, drawn with
@@ -61,17 +61,32 @@ export function unconfirmedSince(job) {
   return job.confirmed_at ? `not confirmed since ${confirmedWhen(job)}` : 'never confirmed by GitHub';
 }
 
-// "Running? · since 22:18 PT" (a full date when not today): the short cell text
+// "Running? · as of 22:18 PT" (a full date when not today): the short cell text
 // for an unconfirmed job, in place of "Running 17h". It may wrap; the full
 // sentence is the tooltip.
+// A last known job shows the time it had by the last sync, on one line: "Had
+// waited 2m 00s", "Had run 5m 00s". The line above its table says as of when;
+// the cell says it in its tooltip and to screen readers.
+// A probably finished job (SPEC.md §3.1) says when its runner went idle.
 export function unconfirmedCell(job) {
-  const word = job.status === 'in_progress' ? 'Running?' : 'Waiting?';
+  if (job.probably_finished_at) {
+    return h('span', { class: 'muted probably-finished', title: 'The agent reported this job\'s runner idle after the job started, so it has probably finished. GitHub still shows it in progress; the next sync brings the result.' },
+      `Runner went idle ${clockOrStamp(job.probably_finished_at)}, waiting for GitHub to confirm`);
+  }
+  const running = job.status === 'in_progress', since = running ? job.started_at : job.created_at;
+  if (job.last_known && job.confirmed_at && since) {
+    const s = Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(since)) / 1000), when = `as of ${confirmedWhen(job)}`;
+    return h('span', { class: 'muted nowrap', title: `${running ? 'Running' : 'Waiting'} ${when}. GitHub sync is not current, so it may have ${running ? 'finished' : 'started'} since.` },
+      `Had ${running ? 'run' : 'waited'} ${fmtDur(s)}`, h('span', { class: 'vh' }, `, ${when}`));
+  }
+  const word = running ? 'Running?' : 'Waiting?';
   return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job since its last successful sync, so it may have finished.` },
-    `${word} · ${job.confirmed_at ? `since ${confirmedWhen(job)}` : 'never confirmed'}`);
+    `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }
 
 export function jobState(job) {
   const st = job.status;
+  if (job.probably_finished_at && st !== 'completed') return ['neutral', 'probably finished'];
   if (job.unconfirmed && st !== 'completed') return ['warn', st === 'in_progress' ? 'running?' : 'waiting?'];
   if (st === 'in_progress') return ['running', 'running'];
   if (st === 'queued' || st === 'waiting' || st === 'pending' || st === 'requested') return ['queued', st === 'queued' ? 'queued' : st];
@@ -116,8 +131,18 @@ export function hintPill(level) {
   return pill('pass', 'ok');
 }
 
+// A job that runs or ran, on a runner GitHub gave no name for (or not yet).
+// A cancelled or skipped job may never have had one: GitHub stamps a start
+// on a job cancelled while queued.
+export function unknownRunner(job) {
+  return !job.ran_on && (job.status === 'in_progress' ||
+    (job.status === 'completed' && !!job.started_at && !['cancelled', 'skipped'].includes(job.conclusion)));
+}
+
 // The fleet machine's name, or the job's provider (SPEC.md §3.1.1).
 export function ranOnWord(job) {
   if (job.ran_on === 'fleet') return job.machine_name || 'fleet';
-  return providerName(jobProvider(job));
+  const p = jobProvider(job);
+  if (p === OWN_NO_AGENT) return [job.runner_name, OWN_NO_AGENT_ONE].filter(Boolean).join(' · ');
+  return providerName(p);
 }

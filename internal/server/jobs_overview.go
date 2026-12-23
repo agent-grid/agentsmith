@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -64,7 +65,17 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	out := api.List[api.Job]{Items: jobItems(records[:min(limit, len(records))])}
+	items, err := s.withUsage(r.Context(), jobItems(records[:min(limit, len(records))]))
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	status, err := s.githubStatus(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	out := api.JobList{JobsFrozenSince: status.JobsFrozenSince(), List: api.List[api.Job]{Items: items}, GitHub: status}
 	if len(records) > limit {
 		last := records[limit-1]
 		var b [16]byte
@@ -73,6 +84,46 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		out.NextCursor = base64.RawURLEncoding.EncodeToString(b[:])
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// githubUsable is store.Store.GitHubUsable. The demo has no credential; its
+// simulated jobs are kept current. A credential that can't be read is not
+// usable: the poller can't use it either, and the fleet pages go on without.
+func (s *Server) githubUsable(ctx context.Context) bool {
+	if s.Cfg.Demo {
+		return true
+	}
+	cred, err := s.pollingCredential(ctx)
+	return err == nil && cred.usable()
+}
+
+// githubStatus is the GitHub status the dashboard shows beside open jobs.
+func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return status, err
+	}
+	// Configured: a usable credential (a poll token or an app connection),
+	// never a half-finished connect.
+	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return status, err
+	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return status, err
+	}
+	status.Configured = cred.usable()
+	status.Source = "" // now, not that of the last cycle
+	if status.Configured {
+		status.Source = cred.Source
+	}
+	if status.TokenSource, err = s.tokenSourceView(ctx); err != nil {
+		return status, err
+	}
+	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
+	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
+	return status, nil
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
@@ -137,13 +188,25 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
+	waits, err := s.Store.Waits(ctx, records, from, now, store.JobQuery{Repos: repos})
+	if err != nil {
+		return out, err
+	}
 	step(ctx, "jobs")
 	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20, Repos: repos})
 	if err != nil {
 		return out, err
 	}
 	step(ctx, "recent_jobs")
-	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200, Repos: repos})
+	status, err := s.githubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, status), To: now, ActiveOnly: true, Limit: 200, Repos: repos})
+	if err != nil {
+		return out, err
+	}
+	live, err := s.Store.OpenJobTotals(ctx, openJobsFrom(now, status), now, repos...)
 	if err != nil {
 		return out, err
 	}
@@ -169,19 +232,6 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
-	status, err := s.Store.JobGitHubStatus(ctx)
-	if err != nil {
-		return out, err
-	}
-	// Configured: a usable credential (a poll token or an app connection),
-	// never a half-finished connect.
-	cred, err := s.pollingCredential(ctx)
-	if err != nil {
-		return out, err
-	}
-	status.Configured = cred.Source != api.SourceNone && cred.Problem == nil
-	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
-	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	step(ctx, "settings")
 	machines, runners, err := s.Store.JobFleetCounts(ctx, now)
 	if err != nil {
@@ -192,8 +242,8 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	}
 	step(ctx, "fleet_counts")
 
-	out = api.Overview{Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
-		Recent: jobItems(recent), Running: jobItems(running), QueueTrend: []api.QueueDay{}}
+	out = api.Overview{JobsFrozenSince: status.JobsFrozenSince(), Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
+		Recent: jobItems(recent), Running: jobItems(running), Live: live, QueueTrend: []api.QueueDay{}}
 	if len(repos) > 0 {
 		out.Repos, out.FleetWide = repos, overviewFleetWide
 		if scoped {
@@ -257,10 +307,11 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 			fleet.Add(job.Job)
 		case api.RanOnHosted:
 			out.HostedMinutes += jobMinutes(job)
-		case api.RanOnOther:
+		case api.RanOnOther, api.RanOnOwnNoAgent:
 			out.OtherMinutes += jobMinutes(job)
 		}
 	}
+	fleet.AddWaits(waits)
 	out.Jobs = fleet.Summary()
 	step(ctx, "job_stats")
 	if d >= 14*24*time.Hour {
@@ -270,7 +321,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		if err != nil {
 			return out, err
 		}
-		out.QueueTrend = analytics.QueueTrend(records, starts, from, now)
+		out.QueueTrend = analytics.QueueTrend(waits, starts, from, now)
 		step(ctx, "queue_trend")
 	}
 	out.Timeseries = overviewSeries(sfrom, sd, starts, weights)
@@ -280,6 +331,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
+	fleetRunners, queued := wait.runners, wait.queued // before a runner filter narrows them
 	if scoped {
 		if wait, err = wait.scoped(scope); err != nil {
 			return out, err
@@ -290,13 +342,36 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		out.Runners.Reserved = wait.reserved
 	}
 	step(ctx, "waiting")
-	setCapability(&out, wait, records)
+	usage, err := s.Store.JobUsageSince(ctx, from)
+	if err != nil {
+		return out, err
+	}
+	for i, j := range out.Recent {
+		if u, ok := usage[j.ID]; ok {
+			out.Recent[i].Usage = &u
+		}
+	}
+	setCapability(&out, wait, records, usage)
 	step(ctx, "capability")
+	// Burst is decided for the whole fleet: a project or runner filter
+	// narrows the view, never the decision.
+	if settings.Burst.Mode != api.BurstOff {
+		if len(repos) > 0 {
+			if _, queued, err = s.waitingJobs(ctx, now, status); err != nil {
+				return out, err
+			}
+			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
+		}
+		if out.Burst, err = s.burstNow(ctx, fleetRunners, queued, settings, status, now); err != nil {
+			return out, err
+		}
+		step(ctx, "burst")
+	}
 	queue, err := s.Store.QueueSamples(ctx, sfrom.Add(-queueSampleSpanMax), now, repos...)
 	if err != nil {
 		return out, err
 	}
-	queueSeries(out.Timeseries, queue, bucket, queueSampleSpan(settings.PollIntervalS), now)
+	queueSeries(out.Timeseries, queue, bucket, queueSampleSpan(max(settings.PollIntervalS, status.PollIntervalS)), now)
 	if scoped {
 		// Queue samples record idle_cant_take for the whole fleet only:
 		// under a runner scope it is unknown, never another group's runners.
@@ -418,7 +493,8 @@ func (s *Server) machineJobHistory(ctx context.Context, machineID string, from, 
 		DurationP95S:  analytics.SortedPercentile(durations, .95),
 		DurationP99S:  analytics.SortedPercentile(durations, .99),
 	}
-	return jobItems(window.Recent), stats, nil
+	items, err := s.withUsage(ctx, jobItems(window.Recent))
+	return items, stats, err
 }
 
 func jobItems(records []store.JobRecord) []api.Job {
@@ -482,6 +558,9 @@ func runningAfter(records []store.JobRecord, from time.Time) []store.JobRecord {
 	return out
 }
 
+// providerRunnersShown caps ProviderUsage.Runners.
+const providerRunnersShown = 5
+
 // providerUsage totals jobs and minutes per provider outside the fleet, and
 // splits all job minutes between the fleet and outside it, in one pass over
 // the same durations, so fleet + outside is the total. Durations are summed
@@ -490,6 +569,7 @@ func runningAfter(records []store.JobRecord, from time.Time) []store.JobRecord {
 func providerUsage(records []store.JobRecord) ([]api.ProviderUsage, api.RunnerMinutes) {
 	byID := map[string]*api.ProviderUsage{}
 	provSecs := map[string]int64{}
+	ownRunners := map[string]int{} // jobs per runner without an agent
 	var fleetS, outsideS int64
 	for _, job := range records {
 		switch job.Provider {
@@ -507,13 +587,25 @@ func providerUsage(records []store.JobRecord) ([]api.ProviderUsage, api.RunnerMi
 		}
 		u.Jobs++
 		provSecs[job.Provider] += jobSeconds(job)
+		if job.Provider == api.ProviderOwnNoAgent && job.RunnerName != "" {
+			ownRunners[job.RunnerName]++
+		}
+	}
+	if u := byID[api.ProviderOwnNoAgent]; u != nil {
+		u.Runners = slices.SortedFunc(maps.Keys(ownRunners), func(a, b string) int {
+			return cmp.Or(cmp.Compare(ownRunners[b], ownRunners[a]), cmp.Compare(a, b))
+		})
+		if n := len(u.Runners); n > providerRunnersShown {
+			u.Runners, u.RunnersMore = u.Runners[:providerRunnersShown], n-providerRunnersShown
+		}
 	}
 	out := make([]api.ProviderUsage, 0, len(byID))
 	for id, u := range byID {
 		u.Minutes = float64(provSecs[id]) / 60
 		out = append(out, *u)
 	}
-	split := api.RunnerMinutes{Fleet: float64(fleetS) / 60, Outside: float64(outsideS) / 60}
+	split := api.RunnerMinutes{Fleet: float64(fleetS) / 60, Outside: float64(outsideS) / 60,
+		OwnNoAgent: float64(provSecs[api.ProviderOwnNoAgent]) / 60}
 	slices.SortFunc(out, func(a, b api.ProviderUsage) int {
 		return cmp.Or(cmp.Compare(provider.Order(a.Provider), provider.Order(b.Provider)), cmp.Compare(a.Name, b.Name))
 	})

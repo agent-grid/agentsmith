@@ -30,12 +30,14 @@ func DecPtr(f *float64) *Dec {
 
 // JobList is list_jobs's result.
 type JobList struct {
-	AsOf       Time     `json:"as_of"`
-	Window     string   `json:"window,omitempty"`
-	Since      Time     `json:"since"`
-	Until      Time     `json:"until"`
-	Items      []JobRow `json:"items"`
-	NextCursor string   `json:"next_cursor,omitempty"`
+	JobsFrozenSince string   `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time     `json:"as_of"`
+	Window          string   `json:"window,omitempty"`
+	Since           Time     `json:"since"`
+	Until           Time     `json:"until"`
+	Items           []JobRow `json:"items"`
+	NextCursor      string   `json:"next_cursor,omitempty"`
+	OpenJobs        OpenJobs `json:"open_jobs"`
 	// Resume[i] is the cursor whose page starts at Items[i] (i ≥ 1).
 	Resume []string `json:"-"`
 }
@@ -53,16 +55,19 @@ func (l *JobList) Cut() bool {
 
 // JobDetail is get_job's result.
 type JobDetail struct {
-	AsOf        Time     `json:"as_of"`
-	Job         JobRow   `json:"job"`
-	RunID       int64    `json:"run_id"`
-	RunAttempt  int      `json:"run_attempt,omitempty"`
-	Event       string   `json:"event,omitempty"`
-	HeadSHA     string   `json:"head_sha,omitempty"`
-	Labels      []string `json:"labels,omitempty"`
-	RunnerGroup string   `json:"runner_group,omitempty"`
+	JobsFrozenSince string   `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time     `json:"as_of"`
+	Job             JobRow   `json:"job"`
+	RunID           int64    `json:"run_id"`
+	RunAttempt      int      `json:"run_attempt,omitempty"`
+	Event           string   `json:"event,omitempty"`
+	HeadSHA         string   `json:"head_sha,omitempty"`
+	Labels          []string `json:"labels,omitempty"`
+	RunnerGroup     string   `json:"runner_group,omitempty"`
 	// Placement is why it landed where it did (SPEC.md §3.5).
 	Placement *Placement `json:"placement,omitempty"`
+	// Usage is absent when the job was not measured.
+	Usage *JobUsage `json:"usage,omitempty"`
 }
 
 // WorkflowRow is one workflow of a repo.
@@ -89,10 +94,11 @@ type RepoRow struct {
 
 // RepoList is list_repos's result.
 type RepoList struct {
-	AsOf      Time      `json:"as_of"`
-	Window    string    `json:"window"`
-	Items     []RepoRow `json:"items"`
-	Truncated bool      `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+	JobsFrozenSince string    `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time      `json:"as_of"`
+	Window          string    `json:"window"`
+	Items           []RepoRow `json:"items"`
+	Truncated       bool      `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
 // Cut implements Pager.
@@ -105,6 +111,10 @@ type QueueStats struct {
 	P95S *int64 `json:"p95_s,omitempty"`
 	P99S *int64 `json:"p99_s,omitempty"`
 	MaxS *int64 `json:"max_s,omitempty"`
+	// CancelledWaiting: of N, those cancelled before a runner took them.
+	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
+	Over5m           int              `json:"over_5m"` // of N, those that waited over 5 minutes
+	Over5mPct        *Pct             `json:"over_5m_pct,omitempty"`
 }
 
 // QueueGroup is QueueStats for one group.
@@ -115,20 +125,26 @@ type QueueGroup struct {
 	P95S *int64 `json:"p95_s,omitempty"`
 	P99S *int64 `json:"p99_s,omitempty"`
 	MaxS *int64 `json:"max_s,omitempty"`
+	// CancelledWaiting: of N, those cancelled before a runner took them.
+	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
+	Over5m           int              `json:"over_5m"` // of N, those that waited over 5 minutes
+	Over5mPct        *Pct             `json:"over_5m_pct,omitempty"`
 }
 
 // QueueTimes is queue_times's result.
 type QueueTimes struct {
-	AsOf         Time         `json:"as_of"`
-	Window       string       `json:"window"`
-	GroupBy      string       `json:"group_by"`
-	Overall      QueueStats   `json:"overall"`
-	Previous     QueueStats   `json:"previous"`
-	Groups       []QueueGroup `json:"groups"`
-	QueuedNow    int          `json:"queued_now"`
-	LongestWaitS *int64       `json:"longest_wait_s,omitempty"`
-	LongestJob   *int64       `json:"longest_wait_job_id,omitempty"`
-	Truncated    bool         `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+	JobsFrozenSince string       `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time         `json:"as_of"`
+	Window          string       `json:"window"`
+	GroupBy         string       `json:"group_by"`
+	Overall         QueueStats   `json:"overall"`
+	Previous        QueueStats   `json:"previous"`
+	Groups          []QueueGroup `json:"groups"`
+	QueuedNow       int          `json:"queued_now"`
+	OpenJobs        OpenJobs     `json:"open_jobs"`
+	LongestWaitS    *int64       `json:"longest_wait_s,omitempty"`
+	LongestJob      *int64       `json:"longest_wait_job_id,omitempty"`
+	Truncated       bool         `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
 // Cut implements Pager.
@@ -153,12 +169,13 @@ type BenchRow struct {
 
 // Benchmarks is benchmarks's result.
 type Benchmarks struct {
-	AsOf      Time       `json:"as_of"`
-	Window    string     `json:"window"`
-	Repo      string     `json:"repo,omitempty"`
-	Workflow  string     `json:"workflow,omitempty"`
-	Rows      []BenchRow `json:"rows"`
-	Truncated bool       `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+	JobsFrozenSince string     `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time       `json:"as_of"`
+	Window          string     `json:"window"`
+	Repo            string     `json:"repo,omitempty"`
+	Workflow        string     `json:"workflow,omitempty"`
+	Rows            []BenchRow `json:"rows"`
+	Truncated       bool       `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
 // Cut implements Pager.
@@ -193,13 +210,15 @@ const (
 	HintQueueOver120  = "queue_p95_over_120_s"
 	HintWallOver600   = "workflow_wall_p95_over_600_s"
 	HintOutsideFleet  = "jobs_outside_fleet"
+	HintOwnNoAgent    = "jobs_on_own_no_agent"
 	HintUnknown       = "other"
 )
 
 // Capacity is capacity's result.
 type Capacity struct {
-	AsOf   Time   `json:"as_of"`
-	Window string `json:"window"` // as requested
+	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time   `json:"as_of"`
+	Window          string `json:"window"` // as requested
 	// EffectiveWindow is the span the numbers cover: at most 7d (samples).
 	EffectiveWindow    string     `json:"effective_window"`
 	TargetMergesPerDay Dec        `json:"target_merges_per_day"`
@@ -270,11 +289,12 @@ type FailureGroup struct {
 
 // RecentFailures is recent_failures's result.
 type RecentFailures struct {
-	AsOf      Time           `json:"as_of"`
-	Window    string         `json:"window"`
-	Groups    []FailureGroup `json:"groups,omitempty"`
-	Items     []JobRow       `json:"items,omitempty"`
-	Truncated bool           `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+	JobsFrozenSince string         `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time           `json:"as_of"`
+	Window          string         `json:"window"`
+	Groups          []FailureGroup `json:"groups,omitempty"`
+	Items           []JobRow       `json:"items,omitempty"`
+	Truncated       bool           `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
 // Cut implements Pager.
@@ -306,10 +326,11 @@ type FlakyRow struct {
 
 // FlakyJobs is flaky_jobs's result.
 type FlakyJobs struct {
-	AsOf      Time       `json:"as_of"`
-	Window    string     `json:"window"`
-	Items     []FlakyRow `json:"items"`
-	Truncated bool       `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+	JobsFrozenSince string     `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time       `json:"as_of"`
+	Window          string     `json:"window"`
+	Items           []FlakyRow `json:"items"`
+	Truncated       bool       `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
 // Cut implements Pager.
@@ -362,15 +383,20 @@ type Evidence struct {
 	BaselineP95S    *int64   `json:"baseline_p95_s,omitempty"`
 	Jobs            *int     `json:"jobs,omitempty"`
 	WaitS           *int64   `json:"wait_s,omitempty"`
+	Stale           bool     `json:"stale,omitempty"` // queue_rising: the waiting jobs are last known (as_of)
+	AsOf            *Time    `json:"as_of,omitempty"`
 	LoadPct         *Pct     `json:"load_pct,omitempty"`
 	PeakHourPct     *Pct     `json:"peak_hour_utilization_pct,omitempty"`
 	DiskPct         *Pct     `json:"disk_pct,omitempty"`
+	DiskMount       string   `json:"disk_mount,omitempty"` // the fullest disk; cleaned agent text
 	AgentVersion    string   `json:"agent_version,omitempty"`
 	ServerVersion   string   `json:"server_version,omitempty"`
 	Rejected        string   `json:"rejected,omitempty"`
 	SinceSuccessS   *int64   `json:"since_success_s,omitempty"`
 	SyncError       string   `json:"sync_error,omitempty"`
 	PauseReason     string   `json:"pause_reason,omitempty"` // github_sync_stale: api.GitHubPause*
+	TokenError      string   `json:"token_error,omitempty"`  // github_token_source: api.TokenErr*
+	Fallback        string   `json:"fallback,omitempty"`     // github_token_source: app | poll_token | none
 	Exposure        string   `json:"exposure,omitempty"`     // repo_exposed: public | fork_pr | unknown
 	ExposedCodes    []string `json:"exposed,omitempty"`      // observed_runner_exposed: write | credentials_read | unknown (alone: couldn't be checked)
 	MemPct          *Pct     `json:"mem_pct,omitempty"`      // memory_pressure, agent-reported
@@ -403,6 +429,7 @@ type WaitMatching struct {
 	// ReservedLabels: cleaned; agent or GitHub text.
 	ReservedLabels []string `json:"reserved_labels,omitempty"`
 	DiskPct        *Pct     `json:"disk_pct,omitempty"`
+	DiskMount      string   `json:"disk_mount,omitempty"` // cleaned agent text
 	MemPct         *Pct     `json:"mem_pct,omitempty"`
 }
 
@@ -462,11 +489,13 @@ type Checked struct {
 
 // Attention is what_needs_attention's result.
 type Attention struct {
-	AsOf      Time            `json:"as_of"`
-	OK        bool            `json:"ok"`
-	Items     []AttentionItem `json:"items"`
-	Checked   []Checked       `json:"checked"`
-	Truncated bool            `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+	JobsFrozenSince string          `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time            `json:"as_of"`
+	OK              bool            `json:"ok"`
+	Items           []AttentionItem `json:"items"`
+	Checked         []Checked       `json:"checked"`
+	OpenJobs        OpenJobs        `json:"open_jobs"`
+	Truncated       bool            `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
 // Cut implements Pager.
@@ -497,13 +526,17 @@ const (
 	// Subject: the machine and the root_hash only.
 	KindObservedRunnerExposed = "observed_runner_exposed"
 
+	// KindGitHubTokenSource: the GitHub App token cannot be renewed (SPEC.md
+	// §4.1.1); the login polls instead, or nothing does.
+	KindGitHubTokenSource = "github_token_source"
+
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
 	SeverityInfo     = "info"
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -512,15 +545,18 @@ func secs(desc string) Schema { return Int(desc + " Seconds.") }
 
 // JobListSchema is list_jobs's outputSchema.
 var JobListSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""), "since": timeS(""), "until": timeS(""),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"as_of":             asOfSchema, "window": Str(""), "since": timeS(""), "until": timeS(""),
 	"items": Arr(JobRowSchema, "Newest first by created_at."), "next_cursor": Str("Pass as cursor for the next page."),
-}, "as_of", "since", "until", "items")
+	"open_jobs": openJobsSchema,
+}, "as_of", "since", "until", "items", "open_jobs")
 
 // JobDetailSchema is get_job's outputSchema.
 var JobDetailSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "job": JobRowSchema, "run_id": Int(""), "run_attempt": Int(""),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"as_of":             asOfSchema, "job": JobRowSchema, "run_id": Int(""), "run_attempt": Int(""),
 	"event": Str(""), "head_sha": Str(""), "labels": Arr(Untrusted(""), ""), "runner_group": Untrusted(""),
-	"placement": PlacementSchema,
+	"placement": PlacementSchema, "usage": JobUsageSchema,
 }, "as_of", "job", "run_id")
 
 var workflowRowSchema = Obj(map[string]Schema{
@@ -530,8 +566,9 @@ var workflowRowSchema = Obj(map[string]Schema{
 
 // RepoListSchema is list_repos's outputSchema.
 var RepoListSchema = Obj(map[string]Schema{
-	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
-	"as_of":     timeS("Server time."), "window": Str(""),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"truncated":         Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":             asOfSchema, "window": Str(""),
 	"items": Arr(Obj(map[string]Schema{
 		"repo": Untrusted("owner/repo; pass as repo."), "runs": Int(""), "jobs": Int(""), "success_pct": Num(""),
 		"duration_p50_s": Int(""), "duration_p95_s": Int(""), "minutes": Int(""), "queue_p95_s": Int(""),
@@ -539,25 +576,30 @@ var RepoListSchema = Obj(map[string]Schema{
 	}, "repo", "runs", "jobs", "minutes", "workflows"), ""),
 }, "as_of", "window", "items")
 
-var queueStatsProps = map[string]Schema{"n": Int(""), "p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs("")}
+var queueStatsProps = map[string]Schema{"n": Int("Jobs whose wait for one of your own runners ended in the window: started, or cancelled before that. Not GitHub-hosted or third-party jobs, nor those still waiting (queued_now)."),
+	"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
+	"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0.")}
 
 // QueueTimesSchema is queue_times's outputSchema.
 var QueueTimesSchema = Obj(map[string]Schema{
-	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
-	"as_of":     timeS("Server time."), "window": Str(""), "group_by": Str(""),
-	"overall":  Obj(queueStatsProps, "n"),
-	"previous": Obj(queueStatsProps, "n"),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"truncated":         Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":             asOfSchema, "window": Str(""), "group_by": Str(""),
+	"overall":  Obj(queueStatsProps, "n", "cancelled_waiting", "over_5m"),
+	"previous": Obj(queueStatsProps, "n", "cancelled_waiting", "over_5m"),
 	"groups": Arr(Obj(map[string]Schema{
-		"key": Untrusted("Group: labels, repo, machine id or hour (00-23 UTC)."), "n": Int(""),
-		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""),
-	}, "key", "n"), ""),
-	"queued_now": Int("Jobs waiting for a runner now."), "longest_wait_s": secs(""), "longest_wait_job_id": Int(""),
-}, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now")
+		"key": Untrusted("Group: labels, repo, machine id (not_started for jobs cancelled before they got a runner) or hour the wait ended (00-23 UTC)."), "n": Int(""),
+		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
+		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0."),
+	}, "key", "n", "cancelled_waiting", "over_5m"), ""),
+	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
+}, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now", "open_jobs")
 
 // BenchmarksSchema is benchmarks's outputSchema.
 var BenchmarksSchema = Obj(map[string]Schema{
-	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
-	"as_of":     timeS("Server time."), "window": Str(""), "repo": Untrusted(""), "workflow": Untrusted(""),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"truncated":         Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":             asOfSchema, "window": Str(""), "repo": Untrusted(""), "workflow": Untrusted(""),
 	"rows": Arr(Obj(map[string]Schema{
 		"job": Untrusted("Job name."),
 		"cells": Arr(Obj(map[string]Schema{
@@ -576,13 +618,14 @@ var poolSchema = Obj(map[string]Schema{
 
 // CapacitySchema is capacity's outputSchema.
 var CapacitySchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str("The window asked for."),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"as_of":             asOfSchema, "window": Str("The window asked for."),
 	"effective_window":      Str("The span every number covers: the window up to 7d, else 7d (the last 7 days; machine samples are kept 7 days)."),
 	"target_merges_per_day": Num(""),
 	"fleet":                 poolSchema, "pools": Arr(poolSchema, ""),
 	"wall_workflow": Untrusted("Busiest pull request workflow."), "wall_p95_s": Int(""),
 	"hints": Arr(Obj(map[string]Schema{
-		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintUnknown),
+		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintOwnNoAgent, HintUnknown),
 		"pool": Str(""),
 	}, "code"), ""),
 	"repos":      Arr(Untrusted(""), "The project filter applied."),
@@ -612,8 +655,9 @@ var CapacitySchema = Obj(map[string]Schema{
 
 // RecentFailuresSchema is recent_failures's outputSchema.
 var RecentFailuresSchema = Obj(map[string]Schema{
-	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
-	"as_of":     timeS("Server time."), "window": Str(""),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"truncated":         Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":             asOfSchema, "window": Str(""),
 	"groups": Arr(Obj(map[string]Schema{
 		"repo": Untrusted(""), "workflow": Untrusted(""), "name": Untrusted("Job name."), "count": Int(""),
 		"last_at": timeS(""), "machines": Arr(machineRefSchema, ""), "branches": Arr(Untrusted(""), ""),
@@ -625,8 +669,9 @@ var RecentFailuresSchema = Obj(map[string]Schema{
 
 // FlakyJobsSchema is flaky_jobs's outputSchema.
 var FlakyJobsSchema = Obj(map[string]Schema{
-	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
-	"as_of":     timeS("Server time."), "window": Str(""),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"truncated":         Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":             asOfSchema, "window": Str(""),
 	"items": Arr(Obj(map[string]Schema{
 		"repo": Untrusted(""), "workflow": Untrusted(""), "name": Untrusted("Job name."),
 		"flips": Int("Commits on which the job both passed and failed."), "commits": Int(""),
@@ -638,7 +683,7 @@ var FlakyJobsSchema = Obj(map[string]Schema{
 // VersionDriftSchema is version_drift's outputSchema.
 var VersionDriftSchema = Obj(map[string]Schema{
 	"truncated": Bool("Cut to fit 64 KiB: the agents needing action come first."),
-	"as_of":     timeS("Server time."),
+	"as_of":     asOfSchema,
 	"server": Obj(map[string]Schema{
 		"version": Str(""), "protocol_version": Int(""), "protocol_min": Int(""),
 		"dist": Enum("", "missing", "inconsistent", "stale", "current"),
@@ -652,8 +697,10 @@ var VersionDriftSchema = Obj(map[string]Schema{
 
 // AttentionSchema is what_needs_attention's outputSchema.
 var AttentionSchema = Obj(map[string]Schema{
-	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
-	"as_of":     timeS("Server time."), "ok": Bool("True when nothing needs attention."),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"truncated":         Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
+	"as_of":             asOfSchema, "ok": Bool("True when nothing needs attention."),
+	"open_jobs": openJobsSchema,
 	"items": Arr(Obj(map[string]Schema{
 		"id":       Str("Kind plus subject; stable while the condition lasts."),
 		"kind":     Enum("", AttentionKinds...),
@@ -666,19 +713,22 @@ var AttentionSchema = Obj(map[string]Schema{
 		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
 		"evidence": Obj(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
-			"jobs": Int(""), "wait_s": Int(""), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
-			"disk_pct": Num("disk_full: agent-reported."), "agent_version": Str(""),
+			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job has waited; with stale, had waited by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
+			"disk_pct": Num("disk_full: the fullest disk, agent-reported."), "disk_mount": Untrusted("disk_full: its mount, or [path] under a home directory; absent from an older agent."), "agent_version": Str(""),
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
-			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
+			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "token_error": Enum("github_token_source: why the GitHub App token is not renewed or not used. no_credential: none is stored for the token URL. not_installed: the App reads no watched repository. restart_needed: the source was changed and the server still runs with the old one.",
+				"failed", "timeout", "unreachable", "bad_answer", "expired", "refused", "no_credential", "not_installed", "restart_needed"),
+			"fallback": Enum("github_token_source: what polls once the current token has expired; none: nothing does.", "app", "poll_token", "none"),
+			"exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
 			"affected": Int("Runners, jobs or machines affected."),
 			"cause":    Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
-				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
-				"disk_pct": Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
+				"disk_pct": Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 				"reserved":        Int("Of runners, those with a reserved (release-only) label: these jobs can run on them."),
 				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
@@ -686,7 +736,7 @@ var AttentionSchema = Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that only might take them: org runners whose labels match, group access not verified, and runners whose labels are not known."), "busy": Int(""),
 				"labels_unknown": Int("Of runners, those whose labels are not known."),
 				"pressure":       Arr(Enum("", WaitPressures...), "Agent-reported, as in matching."),
-				"disk_pct":       Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+				"disk_pct":       Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners only might take them."),
 			"reserved_possible": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int(""), "labels": Arr(Untrusted(""), "The reserved labels."),
@@ -706,7 +756,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"kind": Enum("", AttentionKinds...), "data_at": timeS("Newest data the kind used."),
 		"unknown": Arr(Str("Machine id."), "Machines whose data for this kind is unknown."),
 	}, "kind"), ""),
-}, "as_of", "ok", "items", "checked")
+}, "as_of", "ok", "items", "checked", "open_jobs")
 
 // cutTail drops the last item of *items, keeping at least one, and marks the
 // result truncated.

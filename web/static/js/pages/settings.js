@@ -1,5 +1,5 @@
-// Settings is two cards (SPEC §7): GitHub, and Connect an agent (MCP
-// tokens, SPEC §5.5). Nothing else: your own GitHub App is in the GitHub
+// Settings is three cards (SPEC §7): GitHub, On-demand runners (SPEC §3.7)
+// and Connect an agent (MCP tokens, SPEC §5.5). Nothing else: your own GitHub App is in the GitHub
 // card's ⋯ menu, the runner token is asked for in Add machine, provider rules
 // are on Jobs (Manage providers), the poll token is CLI-only, and the
 // server's facts are in `agentsmith server doctor`.
@@ -7,7 +7,7 @@
 //
 // Query: ?connect=1 focuses the Connect GitHub button (empty states link
 // here); ?watch=1 focuses the way to add a repo; ?agent=1 focuses Connect an
-// agent; ?add=1 is an old link and
+// agent; ?burst=1 goes to On-demand runners; ?add=1 is an old link and
 // goes to Machines. In mock mode, ?mock=createtoken opens the Create token
 // form, filled in, and ?mock=created its Created view.
 import { h } from '../dom.js';
@@ -16,6 +16,7 @@ import * as ui from '../ui.js';
 import { cardState } from '../ghstate.js';
 import { githubCard } from './github.js';
 import { connectCard } from './connect.js';
+import { burstCard } from '../burst.js';
 import { makeStore } from '../settingsstore.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
@@ -56,11 +57,16 @@ export function view(ctx, st) {
   // ?mock=created: the Created view of a mock token, once per page load.
   const created = api.mode === 'created' && !mockCreateShown ? mockCreated() : null;
   if (created) mockCreateShown = true;
+  if (st.burst) col.appendChild(burstCard(store));
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
 
   // ?connect=1 when already connected means "add repos": the picker.
   if (ctx.query.get('connect') === '1') requestAnimationFrame(() => (cardState(st) === 'connected' ? focusWatch(main, st, adv) : focusCard(main)));
   if (ctx.query.get('watch') === '1') requestAnimationFrame(() => focusWatch(main, st, adv));
+  if (ctx.query.get('burst') === '1') requestAnimationFrame(() => {
+    const card = main.querySelector('#burst');
+    if (card) { card.scrollIntoView({ block: 'start' }); card.querySelector('select').focus(); }
+  });
   if (ctx.query.get('agent') === '1') requestAnimationFrame(() => {
     const card = main.querySelector('#connect-agent');
     if (card) { card.scrollIntoView({ block: 'start' }); const b = card.querySelector('#ca-create'); if (b) b.focus(); }
@@ -81,7 +87,7 @@ function focusCard(main) {
 // connected, the type-in field for token setups, else Connect GitHub.
 function focusWatch(main, st, adv) {
   const state = cardState(st);
-  if (state === 'token') { adv.open('#repo-add'); return; }
+  if (state === 'token' || state === 'apptoken') { adv.open('#repo-add'); return; }
   if (state === 'connected') {
     const picker = main.querySelector('.gh-repos');
     const box = picker && picker.querySelector('input[type=checkbox]');

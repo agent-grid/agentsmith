@@ -75,8 +75,8 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	// what_needs_attention) can pass the 10 s production deadline, which
 	// internal/mcp tests on its own (TestToolErrors).
 	s.mcp.srv.Timeout = 2 * time.Minute
-	if got := len(s.mcp.srv.Tools); got != 19 {
-		t.Fatalf("%d tools, want 19", got)
+	if got := len(s.mcp.srv.Tools); got != 20 {
+		t.Fatalf("%d tools, want 20", got)
 	}
 	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
 	if sum["attention_count"] == nil {
@@ -193,6 +193,18 @@ func ids(att map[string]any) []string {
 	return out
 }
 
+// connectGitHub stores a poll token when there is none, so a good sync counts
+// as current.
+func connectGitHub(t *testing.T, st *store.Store) {
+	t.Helper()
+	if token, _, err := st.GetSecret(t.Context(), store.SecretGitHubToken); err != nil || token != "" {
+		return
+	}
+	if err := st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTPOLL"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // seedRun stores one run with its jobs.
 func seedRun(t *testing.T, s *Server, repo string, run github.Run, jobs ...github.Job) {
 	t.Helper()
@@ -205,6 +217,7 @@ func seedRun(t *testing.T, s *Server, repo string, run github.Run, jobs ...githu
 	}
 	// As the poller does at the end of a good cycle: the jobs just read are
 	// confirmed (SPEC.md §3.1 "Unconfirmed jobs").
+	connectGitHub(t, s.Store)
 	status, err := s.Store.JobGitHubStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -410,7 +423,7 @@ func TestMCPQueueRisingBoundary(t *testing.T) {
 			done := started.Add(time.Minute)
 			id++
 			run := github.Run{ID: id, Name: "CI", Event: "push", Created: created, Updated: done, Status: "completed", Attempt: 1}
-			seedRun(t, s, "acme/web", run, github.Job{ID: id, Name: "b", Created: created, Started: &started, Completed: &done,
+			seedRun(t, s, "acme/web", run, github.Job{ID: id, Name: "b", RunnerName: "runner-1", Created: created, Started: &started, Completed: &done,
 				Status: "completed", Conclusion: "success", Labels: []string{"self-hosted"}})
 		}
 	}
@@ -601,14 +614,15 @@ func TestMCPJobFindings(t *testing.T) {
 		m := c.(map[string]any)["machine"].(map[string]any)
 		got[m["id"].(string)] = m["name"].(string)
 	}
-	want := map[string]string{"provider:github:ubuntu-latest": "GitHub-hosted · ubuntu-latest", "provider:other:ci-runner": "Other · ci-runner"}
+	want := map[string]string{"provider:github:ubuntu-latest": "GitHub-hosted · ubuntu-latest", "provider:own-no-agent:ci-runner": "Your runners without an agent · ci-runner"}
 	if len(got) != len(want) || got["provider:github:ubuntu-latest"] != want["provider:github:ubuntu-latest"] || got["provider:other:ci-runner"] != want["provider:other:ci-runner"] {
 		t.Fatalf("benchmarks columns %q, want %q", got, want)
 	}
 }
 
 // An app-only GitHub connection with no successful poll raises
-// github_sync_stale (the poll-token secret is not the configuration).
+// github_sync_stale (the poll-token secret is not the configuration). One that
+// must be reconnected cannot poll: it is stale too, and not "configured".
 func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 	s := jobTestServer(t, false)
 	ctx := t.Context()
@@ -631,9 +645,14 @@ func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 	if !found {
 		t.Fatalf("no github_sync_stale for an app connection: %+v", att.Items)
 	}
-	sum := structured(t, callTool(t, s, "fleet_summary", nil))
-	if gh := sum["github"].(map[string]any); gh["configured"] != true || gh["ok"] != false {
-		t.Fatalf("fleet_summary github: %v", gh)
+	for id, configured := range map[string]bool{"Iv1.test": false, s.configuredApp().ClientID: true} {
+		if err := s.Store.PutSecret(ctx, store.SecretGitHubApp, `{"connection_id":"c_test","client_id":"`+id+`","user_id":1}`); err != nil {
+			t.Fatal(err)
+		}
+		sum := structured(t, callTool(t, s, "fleet_summary", nil))
+		if gh := sum["github"].(map[string]any); gh["configured"] != configured || gh["ok"] != false {
+			t.Fatalf("fleet_summary github with client ID %q: %v", id, gh)
+		}
 	}
 }
 
@@ -765,11 +784,15 @@ func TestMCPProjectFilter(t *testing.T) {
 
 // callToolRaw runs one tool in process and returns the raw response body.
 func callToolRaw(s *Server, name string, args map[string]any) string {
+	return callToolRawAs(s, mcp.Principal{TokenID: "tk_test"}, name, args)
+}
+
+func callToolRawAs(s *Server, principal mcp.Principal, name string, args map[string]any) string {
 	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": name, "arguments": args}})
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, mcp.Principal{TokenID: "tk_test"})
+	s.mcp.srv.Serve(w, r, principal)
 	return w.Body.String()
 }

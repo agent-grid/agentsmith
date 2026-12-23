@@ -457,4 +457,97 @@ INSERT INTO join_tokens_v21 (id, hash, created_at, expires_at, uses_left, runner
 DROP TABLE join_tokens;
 ALTER TABLE join_tokens_v21 RENAME TO join_tokens;
 `,
+	// v22: burst runners (SPEC.md §3.7), on the fleet row: how many cloud VMs
+	// the jobs waiting then called for, and how many jobs a limit left without
+	// one. NULL while burst was off.
+	`
+ALTER TABLE queue_samples ADD COLUMN burst_wanted INTEGER;
+ALTER TABLE queue_samples ADD COLUMN burst_unserved INTEGER;
+`,
+	// v23: burst VMs (SPEC.md §3.8 "Life of a VM"), one row per VM, written
+	// before the first outside call. Times are unix seconds, 0 for not yet.
+	// Every write names the rev it read.
+	`
+CREATE TABLE burst_vms (
+  id           TEXT PRIMARY KEY,
+  name         TEXT NOT NULL UNIQUE,
+  org          TEXT NOT NULL,
+  repo         TEXT NOT NULL,
+  labels_json  TEXT NOT NULL,
+  runner_group TEXT NOT NULL,
+  state        TEXT NOT NULL,
+  state_at     INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  creating_at  INTEGER NOT NULL DEFAULT 0,
+  sent_at      INTEGER NOT NULL DEFAULT 0,
+  answered_at  INTEGER NOT NULL DEFAULT 0,
+  free_since   INTEGER NOT NULL DEFAULT 0,
+  deleted_at   INTEGER NOT NULL DEFAULT 0,
+  runner_id    INTEGER NOT NULL DEFAULT 0,
+  ran_job      INTEGER NOT NULL DEFAULT 0,
+  end_reason   TEXT NOT NULL DEFAULT '',
+  usd_per_hour REAL NOT NULL DEFAULT 0,
+  rev          INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX burst_vms_live ON burst_vms (created_at) WHERE state <> 'deleted';
+`,
+	// v24: configured swap and every data disk (#510, SPEC.md §3.3). NULL
+	// where the agent sent none: older agents, and samples from before.
+	`
+ALTER TABLE machines ADD COLUMN swap_total INTEGER;
+ALTER TABLE samples ADD COLUMN disks_json TEXT;
+`,
+	// v25: what jobs used (SPEC.md §3.3 "Usage per job"): one busy interval of
+	// a runner, times in Unix ms on the server's clock. job_id is NULL until a
+	// job matches; NULL swap and disk were not counted by the kernel.
+	`
+CREATE TABLE job_usage (
+  id                INTEGER PRIMARY KEY,
+  machine_id        TEXT NOT NULL,
+  root_hash         TEXT NOT NULL,
+  agent_started_ms  INTEGER NOT NULL,        -- the start on the agent's clock: the dedupe key
+  runner_name       TEXT NOT NULL DEFAULT '',
+  github_runner_id  INTEGER,
+  started_ms        INTEGER NOT NULL,
+  ended_ms          INTEGER NOT NULL,
+  cpu_s             REAL NOT NULL,
+  peak_cores        REAL NOT NULL,
+  mem_peak          INTEGER NOT NULL,
+  mem_avg           INTEGER NOT NULL,
+  mem_peak_sampled  INTEGER NOT NULL DEFAULT 0,
+  swap_peak         INTEGER,
+  swap_peak_sampled INTEGER NOT NULL DEFAULT 0,
+  disk_read         INTEGER,
+  disk_written      INTEGER,
+  partial           INTEGER NOT NULL DEFAULT 0,
+  job_id            INTEGER,                 -- jobs.id
+  UNIQUE (machine_id, root_hash, agent_started_ms)
+);
+CREATE UNIQUE INDEX job_usage_by_job ON job_usage(job_id) WHERE job_id IS NOT NULL;
+CREATE INDEX job_usage_unmatched ON job_usage(machine_id, started_ms) WHERE job_id IS NULL;
+CREATE INDEX job_usage_by_start ON job_usage(started_ms);
+`,
+	// v26: what each ended burst VM says about its pool ('' until judged), and
+	// the pause of burst: always one row, paused_at 0 while it is not paused.
+	`
+ALTER TABLE burst_vms ADD COLUMN outcome TEXT NOT NULL DEFAULT '';
+ALTER TABLE burst_vms ADD COLUMN judged_at INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE burst_pause (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  paused_at  INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT NOT NULL DEFAULT '',
+  pool_json  TEXT NOT NULL DEFAULT '',
+  resumed_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO burst_pause (id) VALUES (1);
+`,
+	// v27: when the agent last reported a runner idle, kept while it is busy
+	// again (SPEC.md §3.1 "Probably finished"). Server receipt times: idle_at
+	// of the last idle report, idle_since of the first in that idle spell.
+	// NULL until one arrives.
+	`
+ALTER TABLE runners ADD COLUMN idle_at    INTEGER;
+ALTER TABLE runners ADD COLUMN idle_since INTEGER;
+`,
 }

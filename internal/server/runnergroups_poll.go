@@ -40,6 +40,15 @@ func runnerGroupWatch(repos []string) (map[string][]string, []string) {
 }
 
 func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client, cred pollCredential, repos []string, pollInterval time.Duration) {
+	public := map[string]bool{} // what this refresh reads
+	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := s.saveVisibility(ctx, repos, public); err != nil {
+			s.Log.Warn("could not save which repositories are public")
+		}
+	}()
 	watch, owners := runnerGroupWatch(repos)
 	if len(owners) == 0 {
 		return
@@ -58,12 +67,17 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, runnerGroupRefreshTimeout)
 	defer cancel()
+	limit, err := s.hourlyLimit(ctx, cred)
+	if err != nil {
+		s.Log.Warn("could not read the GitHub request limit")
+		return
+	}
 	requests := 0
-	groupClient.BeforeRequest = func(ctx context.Context) error {
+	groupClient.BeforeRequest = func(ctx context.Context, path string) error {
 		if requests >= runnerGroupRequestLimit {
 			return github.ErrPagination
 		}
-		if err := client.BeforeRequest(ctx); err != nil {
+		if err := client.BeforeRequest(ctx, path); err != nil {
 			return err
 		}
 		requests++
@@ -74,12 +88,17 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 			break
 		}
 		now := s.Now()
+		// GitHub's own counter for /orgs is used up: only these reads wait. The
+		// last complete snapshots age out normally.
+		if b, err := s.readGitHubBudget(ctx, cred.BudgetKey); err != nil || b.familyPause(now, "/orgs/"+owner) != nil {
+			break
+		}
 		last := stored[owner]
 		if last.Credential == cred.GroupKey && slices.Equal(last.Watched, watch[owner]) &&
 			now.Before(last.AttemptAt.Add(max(pollInterval, runnerGroupRefreshInterval))) {
 			continue
 		}
-		groups, err := discoverRunnerGroups(refreshCtx, &groupClient, owner, watch[owner])
+		groups, err := discoverRunnerGroups(refreshCtx, &groupClient, owner, watch[owner], public)
 		if ctx.Err() != nil {
 			return
 		}
@@ -93,7 +112,7 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 		// An edit, so a pause that starts here keeps its resume time.
 		var pause *githubPause
 		err = s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
-			pause = b.pause(s.Now(), s.jobs.requestLimit)
+			pause = b.pause(s.Now(), limit, cred.rateFloor())
 			return nil
 		})
 		if err != nil || pause != nil {
@@ -102,7 +121,9 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 	}
 }
 
-func discoverRunnerGroups(ctx context.Context, client *github.Client, owner string, repos []string) ([]store.RunnerGroup, error) {
+// discoverRunnerGroups also notes in public which of repos are public and which
+// are not, as far as it gets.
+func discoverRunnerGroups(ctx context.Context, client *github.Client, owner string, repos []string, public map[string]bool) ([]store.RunnerGroup, error) {
 	// Verify canonical owner/name before using the owner-relative GitHub
 	// visibility query. A renamed or inaccessible watch entry is incomplete.
 	var orgRepos []string
@@ -113,6 +134,9 @@ func discoverRunnerGroups(ctx context.Context, client *github.Client, owner stri
 		}
 		if metadata.ID <= 0 || !strings.EqualFold(metadata.FullName, repo) {
 			return nil, github.ErrDecode
+		}
+		if is, known := publicRepo(metadata); known {
+			public[repo] = is
 		}
 		switch metadata.Owner.Type {
 		case "Organization":

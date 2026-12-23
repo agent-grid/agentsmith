@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -56,6 +57,7 @@ func TestBenchmarksExternalColumns(t *testing.T) {
 		add(api.ProviderGitHub, api.RanOnHosted, "GitHub Actions "+n, 120, "ubuntu-latest")
 		add(api.ProviderGitHub, api.RanOnHosted, "GitHub Actions "+n, 300, "Windows-Latest")
 		add(api.ProviderGitHubLarger, api.RanOnHosted, "GitHub Actions "+n, 80, "ubuntu-24.04-8core", "ubuntu-24.04-8core")
+		add(api.ProviderOwnNoAgent, api.RanOnOwnNoAgent, "own-1", 170, "self-hosted", "linux")
 		add(api.ProviderOther, api.RanOnOther, "ci-linux-2", 150, "self-hosted", "linux")
 		add(api.ProviderOther, api.RanOnOther, "", 200, "self-hosted", "linux")
 		add("custom:Lab", api.RanOnOther, "lab-"+n, 60, "self-hosted", "lab")
@@ -67,6 +69,7 @@ func TestBenchmarksExternalColumns(t *testing.T) {
 	type col struct{ id, name, provider string }
 	want := []col{
 		{"build-1", "build-1", ""},
+		{"provider:own-no-agent:own-1", "own-1", "Your runners without an agent"},
 		{"provider:github:ubuntu-latest", "ubuntu-latest", "GitHub-hosted"},
 		{"provider:github:windows-latest", "windows-latest", "GitHub-hosted"},
 		{"provider:github-larger:ubuntu-24.04-8core", "ubuntu-24.04-8core", "GitHub larger runners"},
@@ -98,7 +101,7 @@ func TestReposShareProvider(t *testing.T) {
 	items := Repos([]store.JobRecord{
 		rec(api.ProviderBlacksmith, api.RanOnOther, "other"), rec(api.ProviderOther, api.RanOnOther, "other"),
 		rec(api.ProviderGitHub, api.RanOnHosted, "GitHub-hosted"),
-	}, nil)
+	}, nil, nil)
 	shares := items[0].Workflows[0].Jobs[0].Machines
 	got := map[string]string{}
 	for _, s := range shares {
@@ -107,5 +110,24 @@ func TestReposShareProvider(t *testing.T) {
 	want := map[string]string{api.ProviderBlacksmith: "Blacksmith", api.ProviderOther: "other", api.ProviderGitHub: "GitHub-hosted"}
 	if len(got) != 3 || got[api.ProviderBlacksmith] != want[api.ProviderBlacksmith] || got[api.ProviderOther] != "other" || got[api.ProviderGitHub] != "GitHub-hosted" {
 		t.Fatalf("shares = %+v", shares)
+	}
+}
+
+// Own runners without an agent get a hint of their own, never the one about
+// GitHub-hosted and unclassified runners (#546).
+func TestCapacityHintOwnRunnersWithoutAgent(t *testing.T) {
+	hints := func(ranOn string) (own, outside bool) {
+		job := store.JobRecord{Job: api.Job{RanOn: ranOn, Status: "completed", Conclusion: "success", DurationS: metric(60)}}
+		for _, h := range Capacity(CapacityInput{Window: "7d", Jobs: []store.JobRecord{job}, NoDemand: true}).Hints {
+			own = own || strings.Contains(h.Text, "your runners without an agent")
+			outside = outside || strings.Contains(h.Text, "GitHub-hosted or unclassified")
+		}
+		return own, outside
+	}
+	if own, outside := hints(api.RanOnOwnNoAgent); !own || outside {
+		t.Errorf("own runner: own hint %v, outside hint %v", own, outside)
+	}
+	if own, outside := hints(api.RanOnOther); own || !outside {
+		t.Errorf("other runner: own hint %v, outside hint %v", own, outside)
 	}
 }

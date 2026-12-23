@@ -19,14 +19,15 @@ type jobsState struct {
 	githubBase   string
 	cycles       int
 	budgetMu     sync.Mutex
-	requestLimit int
+	requestLimit int // tests only: overrides hourlyLimit when set
 	// etags caches conditional GitHub reads across cycles (SPEC.md §3.1).
 	etags *github.ETagCache
 }
 
 func (s *Server) initJobs() error {
-	s.jobs = &jobsState{wake: make(chan struct{}, 1), requestLimit: hourlyGitHubRequests, etags: github.NewETagCache(etagCacheBytes)}
+	s.jobs = &jobsState{wake: make(chan struct{}, 1), etags: github.NewETagCache(etagCacheBytes)}
 	s.mux.HandleFunc("GET /api/ui/jobs", s.requireSession(s.listJobs))
+	s.mux.HandleFunc("GET /api/ui/job-usage", s.requireSession(s.jobUsage))
 	s.mux.HandleFunc("GET /api/ui/overview", s.requireSession(s.overview))
 	s.mux.HandleFunc("GET /api/ui/repos", s.requireSession(s.repos))
 	s.mux.HandleFunc("GET /api/ui/benchmarks", s.requireSession(s.benchmarks))
@@ -43,6 +44,9 @@ func (s *Server) startJobs(ctx context.Context) {
 		// A dev server never spends the shared GitHub request budget.
 		s.Log.Info("GitHub polling is off in --dev")
 		return
+	}
+	if s.tokens != nil {
+		s.goBackground(func() { s.tokenLoop(ctx) })
 	}
 	s.goBackground(func() { s.pollLoop(ctx) })
 }
@@ -89,7 +93,7 @@ func (s *Server) mintWith(ctx context.Context, token, repo string) (string, time
 		return "", time.Time{}, err
 	}
 	// Minting is not paused by the poller's budget, only by GitHub's limits.
-	s.configureGitHubBudget(client, budgetKey(token), false, nil)
+	s.configureGitHubBudget(client, budgetKey(token), nil, 0, nil)
 	reg, err := client.Registration(ctx, strings.ToLower(repo))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("mint runner registration token: %w", err)

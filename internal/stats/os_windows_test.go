@@ -53,8 +53,8 @@ func TestFallbackCPUWindows(t *testing.T) {
 
 // Swap is the page file; without one there is no counter and no swap in
 // use, never a failed sample.
-func TestSwapUsedWindows(t *testing.T) {
-	if _, err := swapUsed(t.Context()); err != nil {
+func TestSwapStatsWindows(t *testing.T) {
+	if _, _, err := swapStats(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }

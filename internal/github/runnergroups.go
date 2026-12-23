@@ -36,7 +36,7 @@ func (c *Client) RunnerGroups(ctx context.Context, owner, repo string) ([]Runner
 		q.Set("visible_to_repository", repo)
 		u.RawQuery = q.Encode()
 	}
-	return readPages(ctx, c, u, func(body struct {
+	return readPages(ctx, c, u, true, func(body struct {
 		Items []RunnerGroup `json:"runner_groups"`
 		Total *int          `json:"total_count"`
 	}) ([]RunnerGroup, *int) {
@@ -49,7 +49,7 @@ func (c *Client) RunnerGroupMembers(ctx context.Context, owner string, id int64)
 	if u == nil || id <= 0 {
 		return nil, ErrDecode
 	}
-	return readPages(ctx, c, u, func(body struct {
+	return readPages(ctx, c, u, true, func(body struct {
 		Items []Runner `json:"runners"`
 		Total *int     `json:"total_count"`
 	}) ([]Runner, *int) {

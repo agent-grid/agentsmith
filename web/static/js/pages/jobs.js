@@ -1,8 +1,8 @@
 // Jobs: filterable, paginated table. Filters live in the URL hash.
 //
 // Vocabulary (one set of words for filters, chips and cells):
-//   Provider     Fleet · GitHub-hosted · Blacksmith · … · Other (provider, SPEC §3.1.1)
-//   Runner       the fleet machine's name, or the provider; a dash until assigned
+//   Provider     Fleet · Your runners without an agent · GitHub-hosted · Blacksmith · … · Other (provider, SPEC §3.1.1)
+//   Runner       the fleet machine's name, the name of a runner without an agent, or the provider; a dash until assigned
 //   Status       Queued · Pending · Awaiting approval · Running · Passed · Failed · …
 import { replaceCurrent } from '../navstate.js';
 import { h, ago, fmtDur, elapsed, isNum, shortSHA } from '../dom.js';
@@ -11,11 +11,12 @@ import { clock } from '../clock.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
-import { pill, jobState, unconfirmedCell } from '../status.js';
+import { unknownRunner, pill, jobState, unconfirmedCell } from '../status.js';
+import { staleSync, staleLine, asOf } from '../stale.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
-import { PROVIDERS, providerName, providerOptions, jobProvider } from '../providers.js';
+import { PROVIDERS, providerName, providerOptions, jobProvider, OWN_NO_AGENT, OWN_NO_AGENT_ONE, OWN_NO_AGENT_HELP, OWN_NO_AGENT_LIMITS, OTHER_HELP } from '../providers.js';
 import { openProviderRules } from '../providerrules.js';
 import { placementLine } from '../routing.js';
 
@@ -29,11 +30,12 @@ const MORE = ['name', 'machine', 'branch']; // behind "More filters"
 const PAGE = 50;
 
 // ran_on is still accepted in links from older pages.
-const RUNNER_TYPES = [['fleet', 'Fleet'], ['hosted', 'GitHub-hosted'], ['other', 'Outside fleet, unclassified']];
+const RUNNER_TYPES = [['fleet', 'Fleet'], [OWN_NO_AGENT, providerName(OWN_NO_AGENT)], ['hosted', 'GitHub-hosted'], ['other', 'Third party or not identified']];
 const RUNNER_TYPE_HELP = [
   'Fleet: a runner on one of your machines.',
-  'Outside the fleet, the provider is named from the job\'s runner labels, runner name and runner group: GitHub-hosted, GitHub larger runners, Blacksmith, Depot, Namespace, WarpBuild, BuildJet or Ubicloud.',
-  'Other: a runner outside the fleet that matches no provider, such as a machine without an agent.',
+  `Your runners without an agent: ${OWN_NO_AGENT_HELP} ${OWN_NO_AGENT_LIMITS}`,
+  'On other runners, the provider is named from the job\'s runner labels, runner name and runner group: GitHub-hosted, GitHub larger runners, Blacksmith, Depot, Namespace, WarpBuild, BuildJet or Ubicloud.',
+  OTHER_HELP,
 ];
 
 // Status choices: GitHub's lifecycle status and conclusion in one menu.
@@ -44,7 +46,7 @@ const STATUS_GROUPS = [
 ];
 const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts));
 
-const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it.';
+const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it. A job cancelled before a runner took it counts with the time until the cancel.';
 
 // More filters: null follows the filters (open when one of them is set);
 // true/false is the user's own choice, kept across the 30 s refresh.
@@ -104,6 +106,7 @@ export async function load(ctx) {
     reposParam,
     items,
     next: jobs.value.next_cursor || '',
+    stale: staleSync(jobs.value.github),
     // Workflow and job choices come from the filtered projects only.
     repos: (repos.status === 'fulfilled' ? repos.value.items || [] : [])
       .filter(r => !sel.repos.length || sel.repos.includes(String(r.repo).toLowerCase())),
@@ -117,6 +120,7 @@ export async function load(ctx) {
 // ---- cells ---------------------------------------------------------------
 
 const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+const OPEN = new Set([...WAITING, 'in_progress']);
 
 function statusWord(job) {
   if (job.status === 'waiting') return 'Awaiting approval';
@@ -138,7 +142,14 @@ export function runnerCell(job) {
       h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id));
   }
   const p = jobProvider(job);
-  return p ? h('span', { class: 'muted nowrap' }, providerName(p)) : kit.dash();
+  if (p === OWN_NO_AGENT) {
+    return h('span', { class: 'own-runner', title: OWN_NO_AGENT_HELP },
+      job.runner_name ? h('span', { class: 'mono' }, job.runner_name) : null,
+      h('span', { class: 'muted small' }, OWN_NO_AGENT_ONE));
+  }
+  if (p) return h('span', { class: 'muted nowrap' }, providerName(p));
+  if (job.status === 'completed' && !job.started_at) return h('span', { class: 'faint nowrap' }, 'not started');
+  return unknownRunner(job) ? h('span', { class: 'faint nowrap' }, 'Unknown runner') : kit.dash();
 }
 
 // "Why here?" (SPEC.md §3.5): a disclosure under the runner of a job that
@@ -186,7 +197,7 @@ function queueTimeCell(job) {
 }
 
 function durationCell(job) {
-  if (job.unconfirmed && job.status === 'in_progress') return unconfirmedCell(job);
+  if ((job.unconfirmed || job.probably_finished_at) && job.status === 'in_progress') return unconfirmedCell(job);
   if (job.status === 'in_progress' && job.started_at) {
     const s = elapsed(job.started_at);
     if (isNum(s)) return h('span', { class: 'running-for nowrap', title: 'Still running' }, `Running ${fmtDur(s)}`);
@@ -379,7 +390,7 @@ export function view(ctx, d) {
   main.appendChild(ui.pageHead(ctx, 'Jobs', projects.picker(ctx, d.sel), ui.windowPicker(ctx, d.window)));
   const filtered = projects.chip(ctx, d.sel);
   if (filtered) main.appendChild(filtered);
-  const stale = unconfirmedNote(d.items);
+  const stale = d.stale ? staleNote(d.stale, d.items) : unconfirmedNote(d.items);
   if (stale) main.appendChild(stale);
 
   if (!d.items.length && !any) {
@@ -429,7 +440,7 @@ export function view(ctx, d) {
       const scope = d.sel.repos.length ? projects.label(d.sel.repos) : '';
       body.appendChild(kit.emptyState({
         text: onlyProjects ? `No jobs for ${scope} in the last ${d.window}.`
-          : scope ? `No ${scope} jobs match these filters. The project filter stays on.` : 'No matching jobs.',
+          : `${scope ? `No ${scope} jobs match these filters. The project filter stays on.` : 'No matching jobs.'}${d.stale && OPEN.has(f.status) ? ` Open jobs are ${d.stale.asOf ? `last known, ${asOf(d.stale.asOf)}` : 'not known: GitHub has not synced yet'}.` : ''}`,
         action: onlyProjects
           ? { label: 'Show all projects', icon: 'filter-x', onClick: () => projects.setRepos(ctx, []) }
           : { label: 'Clear filters', icon: 'filter-x', onClick: clearAll },
@@ -467,11 +478,22 @@ export function view(ctx, d) {
   paint();
 }
 
+// While no GitHub sync is current every open job here is last known (#507):
+// one line says so with its time, also when the page lists none.
+function staleNote(st, items) {
+  const open = (items || []).filter(j => j.last_known).length;
+  return h('div', { class: 'statusline', role: 'status', 'data-scope': 'jobs-stale' },
+    pill('warn', open ? `${open} open job${open === 1 ? '' : 's'} below last known` : 'Open jobs outdated'),
+    h('span', null, ` ${staleLine(st)}${st.asOf ? ' They may have started or finished since.' : ''}`),
+    h('span', { class: 'spacer' }),
+    kit.action({ label: 'Why? See Overview', href: '#/', small: true }));
+}
+
 // Open jobs GitHub has not confirmed since its last sync (SPEC.md §3.1): one
 // line over the table saying so, with the latest confirmation; the Overview
 // says why GitHub sync stopped (#303).
 function unconfirmedNote(items) {
-  const open = (items || []).filter(j => j.unconfirmed);
+  const open = (items || []).filter(j => j.unconfirmed && !j.probably_finished_at);
   if (!open.length) return null;
   const last = open.reduce((t, j) => (j.confirmed_at && (!t || j.confirmed_at > t) ? j.confirmed_at : t), '');
   const when = clock(last);

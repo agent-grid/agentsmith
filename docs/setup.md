@@ -229,6 +229,8 @@ agentsmith server github set-token < poll-token.txt
 agentsmith server github set-token --provision < provision-token.txt
 ```
 
+**Poll as your own GitHub App.** A GitHub App installation has an hourly limit of its own, instead of sharing a person's. The dashboard gets its one-hour tokens from a command or a URL you name, and never holds the App's key: [Poll GitHub as your own GitHub App](github-app.md).
+
 **Add repos to watch.** With tokens, type `owner/repo` in the GitHub card, or run `agentsmith server watch add acme/web`.
 
 `agentsmith server doctor` prints the settings in effect: join URL, GitHub App Client ID and its source, sync interval, job history import window.
@@ -471,12 +473,16 @@ For a runner owned by another OS user whose files the agent cannot read: `agents
 ## 📊&nbsp;What the dashboard shows
 
 - **Utilization**: busy runner-seconds over online runner-seconds, fleet and per machine. Machine samples are kept 7 days, so utilization, available runner minutes and peak hour cover at most 7 days.
-- **Queue time**: from GitHub creating a job to a runner picking it up; p50 and p95 overall and per label set, p99 overall. The Overview goes back 14 and 30 days (90 once job history reaches back 60 days), with median, p95 and p99 per day from 14 days. Job records are kept indefinitely.
+- **Queue time**: from GitHub creating a job to one of your own runners, with or without an agent, picking it up. A window holds the waits that ended in it; GitHub-hosted jobs, third-party jobs and jobs still waiting are left out. Jobs cancelled while waiting for a self-hosted runner count too, with their wait running until the cancel; that includes jobs held by a concurrency group or an approval, which GitHub's final record does not tell apart. It shows p50 and p95 overall and per label set, p99 overall. The Overview goes back 14 and 30 days (90 once job history reaches back 60 days), with median, p95 and p99 per day from 14 days. Job records are kept indefinitely.
 - **Duration**: job start to completion. Skipped jobs and re-run copies are left out; running jobs are shown separately.
 - **Benchmarks** shows how many successful runs had a recorded duration for each job and runner. With at least 3 such runs, you can compare medians and see the p90, median queue time and ratio to the fastest in the details. Choose **Scheduled runs only** to keep just jobs triggered by a GitHub schedule. For example, this separates nightly full Storybook sweeps from pushes that check only changed stories. Choose **All runs** to clear the filter, even if no results match.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge and available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 for your busiest pull request workflow. Merges per day counts distinct commits pushed to each watched repo's default branch, direct pushes included.
-- **Fleet minutes**: job minutes that ran on your fleet, beside the minutes outside it and their share.
-- **Hosted and other minutes**: the minutes outside it. "Hosted" is a heuristic (GitHub's default hosted runner group; larger hosted runners in custom groups can be missed). "Other" is unclassified, such as a runner AgentSmith does not see.
+- **Minutes**: job minutes that ran on your fleet, beside those on your runners without an agent and on other runners, with their shares. Both of the first two count as your own runners.
+- **Your runners without an agent**: jobs that ran on self-hosted runners AgentSmith can't see a machine for. Install the agent to see them. Any self-hosted runner that matches no known service counts as yours; if a service runs it, name it under Jobs → **Manage providers…**
+  - GitHub's larger runners can be counted here by mistake: one with its own name, label and runner group looks like a self-hosted runner, so **Minutes** can count time GitHub bills as your own. If you use them, add a provider rule with their label prefix, named "GitHub larger runners".
+- **GitHub-hosted, third parties and Other**: each has its own row. GitHub-hosted is a heuristic (GitHub's runner groups and names). "Other" is a runner that can't be identified.
+  - A runner of yours lands in "Other" when its job asks for a label that starts with `ubuntu-`, `windows-` or `macos-` (for example `macos-m2`) without `self-hosted`. Add a provider rule with that label or the runner's name as the prefix, named "Your runners without an agent", and it counts as your own.
+  - Pick a prefix only those runners have: `ubuntu-` would match GitHub-hosted jobs as well.
 
 ## 🔒&nbsp;Security model
 
@@ -515,6 +521,9 @@ agentsmith server passwd [--password-stdin | --password-file F]
 agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels size-s --runner-count N] [--json]
 agentsmith server api-token create --name NAME [--expires 30d|90d|365d] [--json] | list [--json] | revoke ID
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
+agentsmith server burst set-credential azure|github | clear-credential azure|github   # set: on stdin
+agentsmith server github token-source set (--url URL [--credential-file F] | -- PROGRAM [ARG...]) [--no-check] | check | clear
+agentsmith server github app-token --app-id ID --installation-id ID --key-file F
 agentsmith server watch add|remove|list [owner/repo]
 agentsmith server doctor [--json]
 agentsmith join <server-url> [-] [--token-file F] [--allow-http] [--name NAME] [--json] [--re-enroll]
@@ -538,6 +547,9 @@ agentsmith version [--features]
 | `server token create` | Creates a join token, optionally with a runner spec. `--short` makes a short join link. |
 | `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
+| `server burst set-credential\|clear-credential azure\|github` | Stores or removes a credential for on-demand VMs (SPEC.md §3.8). No request carries them yet: this version can't create VMs. |
+| `server github token-source set\|check\|clear` | Where the dashboard gets installation tokens of your own GitHub App to poll with ([docs/github-app.md](github-app.md)). Restart the server after `set` or `clear`. |
+| `server github app-token` | Signs with a GitHub App's key file and prints one installation token as JSON. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |
 | `server doctor` | Checks config, data dir modes, listen/TLS policy, health, GitHub token and `dist/`. Read-only. |
 | `join` | Enrolls this machine. The token comes from stdin (`-`), `--token-file` or `AGENTSMITH_JOIN_TOKEN`. Already enrolled with that dashboard, it changes nothing; `--re-enroll` makes a new identity. `--check` only prints `none`, `enrolled`, `revoked`, `unverified` or `other`. |

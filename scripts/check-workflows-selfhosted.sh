@@ -8,8 +8,8 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # The dedicated agentsmith-ci group accepts the exact heavy and light job
-# selectors below. The short changes and test jobs name the group alone, so any
-# runner in it can take them. Every registration in the group is Linux.
+# selectors below. Every job that names a runner group also names a label: a
+# group alone could land on any runner in it, so no runner could be drained.
 # Labels match case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
@@ -67,15 +67,12 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"))
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")) as $heavy
-		| ($file == "ci.yml" and .key == "policy") as $light
-		| ($file == "ci.yml" and (.key == "changes" or .key == "test")) as $any
+		| ($file == "ci.yml" and (.key == "changes" or .key == "policy" or .key == "test")) as $light
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1
 			and (($heavy and $labels[0] == "agentsmith-linux")
 				or ($light and $labels[0] == "agentsmith-light"))) as $dedicated
-		| ($any and ($selector | type) == "!!map" and ($selector | keys | length) == 1
-			and $selector.group == "agentsmith-ci") as $group_only
 		| (($file == "release.yml" and .key == "test")
 			or ($file == "pages.yml" and .key == "build")) as $build
 		| (($file == "release.yml" and .key == "release")
@@ -85,7 +82,7 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 			and ($list | length) == 1 and $count == 1
 			and (($build and $labels[0] == "agentsmith-release-build")
 				or ($publish and $labels[0] == "agentsmith-release-publish"))) as $publisher
-		| select(((.value | has("uses") | not) and ($dedicated or $group_only or $publisher)) | not)
+		| select(((.value | has("uses") | not) and ($dedicated or $publisher)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1

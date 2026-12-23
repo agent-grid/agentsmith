@@ -19,15 +19,18 @@ type Client struct {
 	token, version string
 	http           *http.Client
 	// Polling calls are sequential. Remaining reflects the latest response.
-	Remaining     *int
-	BeforeRequest func(context.Context) error
+	Remaining *int
+	// BeforeRequest gets the request's path below the API base ("/repos/…"):
+	// GitHub counts endpoint families apart.
+	BeforeRequest func(ctx context.Context, path string) error
 	AfterResponse func(context.Context, Rate, *HTTPError) error
 	// Auth, when set, supplies the bearer token per request instead of the
 	// fixed token, and gets one chance to refresh it after a 401 (the request
 	// is then retried exactly once).
 	Auth Auth
 	// ETags, with a non-empty ETagKey (the credential's budget key), makes
-	// the conditional reads (Run, the run listing, runner groups) send
+	// the conditional reads (every GET the poller repeats: Run, the run
+	// listing, an open run's jobs, runners, runner groups, Repo) send
 	// If-None-Match and reuse the cached body on 304.
 	ETags   *ETagCache
 	ETagKey string
@@ -49,6 +52,9 @@ const maxResponseBody = 8 << 20
 type Rate struct {
 	Remaining *int
 	Reset     time.Time
+	// Path is the request's, as BeforeRequest got it. Resource is what GitHub
+	// calls the counter (x-ratelimit-resource); "core" can be several.
+	Path, Resource string
 	// NotModified: GitHub answered a conditional request with 304, which
 	// does not count against its primary rate limit.
 	NotModified bool
@@ -131,11 +137,6 @@ type Repo struct {
 	Visibility    string `json:"visibility"` // public | private | internal
 }
 
-// ForkPRPolicy is the fork pull request workflow policy of a private or
-// internal repo (GET …/actions/permissions/fork-pr-workflows-private-repos).
-type ForkPRPolicy struct {
-	RunWorkflows bool `json:"run_workflows_from_fork_pull_requests"`
-}
 type Run struct {
 	ID         int64  `json:"id"`
 	WorkflowID *int64 `json:"workflow_id"`
@@ -206,15 +207,21 @@ type Registration struct {
 }
 
 func (c *Client) Repo(ctx context.Context, repo string) (out Repo, err error) {
-	_, err = c.request(ctx, "GET", c.endpoint(repo, ""), &out)
+	_, err = c.conditional(ctx, c.endpoint(repo, ""), &out)
 	return
 }
 
-// ForkPRPolicy reads whether fork pull requests run workflows in a private
-// or internal repo.
-func (c *Client) ForkPRPolicy(ctx context.Context, repo string) (out ForkPRPolicy, err error) {
-	_, err = c.request(ctx, "GET", c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out)
-	return
+// RunsForkPRs is whether fork pull requests run workflows in a private or
+// internal repo. It is nil when GitHub's answer does not say, which is not a
+// no: callers must not take such a repo for safe.
+func (c *Client) RunsForkPRs(ctx context.Context, repo string) (*bool, error) {
+	var out struct {
+		Run *bool `json:"run_workflows_from_fork_pull_requests"`
+	}
+	if _, err := c.conditional(ctx, c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out); err != nil {
+		return nil, err
+	}
+	return out.Run, nil
 }
 
 func (c *Client) Run(ctx context.Context, repo string, id int64) (out Run, err error) {
@@ -230,13 +237,16 @@ func (c *Client) Registration(ctx context.Context, repo string) (out Registratio
 	return
 }
 
-func (c *Client) Jobs(ctx context.Context, repo string, id int64) ([]Job, error) {
+// Jobs lists a run's jobs. open: the run is not completed, so the same list
+// is read again soon and goes through the ETag cache; a completed run's list
+// is read once and would only push others out.
+func (c *Client) Jobs(ctx context.Context, repo string, id int64, open bool) ([]Job, error) {
 	u := c.endpoint(repo, fmt.Sprintf("/actions/runs/%d/jobs", id))
 	if u == nil {
 		return nil, errors.New("invalid GitHub repository")
 	}
 	u.RawQuery = "filter=all&per_page=100"
-	return pages(ctx, c, u, func(body struct {
+	return pages(ctx, c, u, open, func(body struct {
 		Items []Job `json:"jobs"`
 		Total *int  `json:"total_count"`
 	}) ([]Job, *int) {
@@ -250,7 +260,7 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 		return nil, errors.New("invalid GitHub repository")
 	}
 	u.RawQuery = "per_page=100"
-	return pages(ctx, c, u, func(body struct {
+	return pages(ctx, c, u, true, func(body struct {
 		Items []Runner `json:"runners"`
 		Total *int     `json:"total_count"`
 	}) ([]Runner, *int) {
@@ -258,11 +268,11 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 	}, func(runner Runner) int64 { return runner.ID })
 }
 
-func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
-	return readPages(ctx, c, u, items, id, false)
+func pages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
+	return readPages(ctx, c, u, cached, items, id, false)
 }
 
-func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) ([]T, *int), id func(T) int64, groupInventory bool) ([]T, error) {
+func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool, items func(B) ([]T, *int), id func(T) int64, groupInventory bool) ([]T, error) {
 	first := u
 	var out []T
 	var expected *int
@@ -274,8 +284,7 @@ func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(
 		}
 		seen[u.String()] = true
 		var body B
-		// Runner group inventories are conditional reads; job pages are not.
-		next, err := c.send(ctx, "GET", u, &body, groupInventory && c.cacheable())
+		next, err := c.send(ctx, "GET", u, nil, &body, cached && c.cacheable())
 		if err != nil {
 			return nil, err
 		}
@@ -321,32 +330,34 @@ func validSegment(s string) bool {
 }
 
 func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any) (*url.URL, error) {
-	return c.send(ctx, method, u, dst, false)
+	return c.send(ctx, method, u, nil, dst, false)
 }
 
 // conditional is a GET that uses the ETag cache when the client has one.
 func (c *Client) conditional(ctx context.Context, u *url.URL, dst any) (*url.URL, error) {
-	return c.send(ctx, "GET", u, dst, c.cacheable())
+	return c.send(ctx, "GET", u, nil, dst, c.cacheable())
 }
 
 func (c *Client) cacheable() bool { return c.ETags != nil && c.ETagKey != "" }
 
-func (c *Client) send(ctx context.Context, method string, u *url.URL, dst any, cached bool) (*url.URL, error) {
+// send makes one request. body, when not nil, is JSON; a nil dst wants the
+// answer that has no body, a 204.
+func (c *Client) send(ctx context.Context, method string, u *url.URL, body []byte, dst any, cached bool) (*url.URL, error) {
 	if u == nil || u.User != nil || u.Scheme != c.base.Scheme || u.Host != c.base.Host {
 		return nil, ErrPagination
 	}
-	next, err := c.attempt(ctx, method, u, dst, cached)
+	next, err := c.attempt(ctx, method, u, body, dst, cached)
 	var failure *HTTPError
 	if c.Auth != nil && errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
 		if rerr := c.Auth.Unauthorized(ctx, failure.version); rerr != nil {
 			return nil, rerr
 		}
-		next, err = c.attempt(ctx, method, u, dst, cached)
+		next, err = c.attempt(ctx, method, u, body, dst, cached)
 	}
 	return next, err
 }
 
-func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any, cached bool) (*url.URL, error) {
+func (c *Client) attempt(ctx context.Context, method string, u *url.URL, payload []byte, dst any, cached bool) (*url.URL, error) {
 	token, version := c.token, any(nil)
 	if c.Auth != nil {
 		var err error
@@ -354,7 +365,7 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 			return nil, err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(payload))
 	if err != nil {
 		return nil, errors.New("could not create GitHub request")
 	}
@@ -362,6 +373,9 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "agentsmith/"+c.version)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	var entry etagEntry
 	if cached {
 		var hit bool
@@ -370,9 +384,9 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 		}
 		entry.key = c.ETagKey + "\x00" + u.String()
 	}
-	free := ctx.Value(freeRequest{}) != nil
-	if c.BeforeRequest != nil && !free {
-		if err := c.BeforeRequest(ctx); err != nil {
+	path := strings.TrimPrefix(u.Path, strings.TrimRight(c.base.Path, "/"))
+	if c.BeforeRequest != nil {
+		if err := c.BeforeRequest(ctx, path); err != nil {
 			return nil, err
 		}
 	}
@@ -381,7 +395,7 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 		return nil, ErrTransport
 	}
 	defer resp.Body.Close()
-	var rate Rate
+	rate := Rate{Path: path, Resource: resp.Header.Get("X-RateLimit-Resource")}
 	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && n >= 0 {
 		rate.Remaining = &n
 	}
@@ -399,7 +413,7 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 			failure.RateLimitedBody = strings.Contains(strings.ToLower(string(prefix)), "rate limit")
 		}
 	}
-	if c.AfterResponse != nil && !free {
+	if c.AfterResponse != nil {
 		if err := c.AfterResponse(ctx, rate, failure); err != nil {
 			return nil, err
 		}
@@ -419,6 +433,12 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 			return nil, nil
 		}
 		return c.nextLink(u, "<"+entry.next+`>; rel="next"`)
+	}
+	if dst == nil {
+		if resp.StatusCode != http.StatusNoContent {
+			return nil, ErrDecode
+		}
+		return nil, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
 	if err != nil {
@@ -459,40 +479,4 @@ func (c *Client) nextLink(u *url.URL, headers ...string) (*url.URL, error) {
 		}
 	}
 	return nil, nil
-}
-
-// freeRequest marks a request GitHub does not count against the primary
-// rate limit (GET /rate_limit): the budget hooks skip it, so it works while
-// the budget is paused.
-type freeRequest struct{}
-
-// CoreRate is GitHub's own view of the core rate limit of the client's
-// identity, from GET /rate_limit. GitHub does not count this request against
-// that limit, and it bypasses BeforeRequest and AfterResponse.
-type CoreRate struct {
-	Limit, Remaining int
-	Reset            time.Time
-}
-
-func (c *Client) RateLimit(ctx context.Context) (CoreRate, error) {
-	u := *c.base
-	u.Path = strings.TrimRight(u.Path, "/") + "/rate_limit"
-	u.RawPath, u.RawQuery = "", ""
-	var body struct {
-		Resources struct {
-			Core *struct {
-				Limit     int   `json:"limit"`
-				Remaining int   `json:"remaining"`
-				Reset     int64 `json:"reset"`
-			} `json:"core"`
-		} `json:"resources"`
-	}
-	if _, err := c.request(context.WithValue(ctx, freeRequest{}, true), "GET", &u, &body); err != nil {
-		return CoreRate{}, err
-	}
-	core := body.Resources.Core
-	if core == nil || core.Remaining < 0 || core.Reset <= 0 {
-		return CoreRate{}, ErrDecode
-	}
-	return CoreRate{Limit: core.Limit, Remaining: core.Remaining, Reset: time.Unix(core.Reset, 0).UTC()}, nil
 }

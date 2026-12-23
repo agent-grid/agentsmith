@@ -3,7 +3,21 @@ name: Pages
 # Builds the docs website (site/, which renders docs/*.md) and deploys it to
 # GitHub Pages on each push to main that touches the docs or the site. Nothing
 # runs for pull requests, so there are no PR deploys, and only main deploys.
-# The publisher runner admits this workflow on main. Only deploy can write.
+#
+# Both jobs run in the agentsmith-release group, on a machine that takes no PR
+# or branch job; its workflow access admits this file on main only. The build
+# and the deploy use separate registrations under separate OS users, and only
+# the deploy job can write to Pages. It checks out nothing.
+#
+# The build still takes as little as it can from the runner, which also builds
+# releases: it empties the workspace first, fetches Node by SHA-256
+# (scripts/ci-tool.sh), keeps HOME, the npm and Puppeteer caches and the npm
+# config in a directory of its own, runs npm with a cleared environment, and
+# removes all of it at the end. npm gets --no-workspaces, so a package.json
+# planted above the checkout cannot claim site/ as its workspace. The build
+# still trusts the base system's tools (unzip included) and libraries
+# (Chromium's included), and the Chromium that npm ci downloads over HTTPS to
+# draw the Mermaid diagrams; we pin no checksum for it.
 
 on:
   push:
@@ -30,6 +44,7 @@ concurrency:
 
 jobs:
   build:
+    # Main only, never a pull request: scripts/check-workflows-outsiders.sh.
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on:
       group: agentsmith-release
@@ -37,34 +52,79 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      BUILD_DIR: pages-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      # clean: true keeps .git, whose config an earlier job could have changed.
+      # The new, empty HOME keeps the checkout from reading a ~/.gitconfig that
+      # an earlier job left; every later step uses it too.
+      - name: empty the workspace and make a new home
+        env: &private_home
+          HOME: ${{ runner.temp }}/${{ env.BUILD_DIR }}/home
+        run: |
+          set -eu
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+          dir="$RUNNER_TEMP/$BUILD_DIR"
+          rm -rf "$dir"
+          mkdir -m 0700 "$dir"
+          mkdir "$dir/home" "$dir/tmp" "$dir/npm-cache" "$dir/puppeteer"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *private_home
         with:
           persist-credentials: false
           clean: true
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22.23.5"
-          package-manager-cache: false
+      # `run` starts a command with only these variables, so no npm, Node or
+      # Puppeteer setting from the runner reaches the build.
+      - name: fetch Node and prepare the npm config
+        env: *private_home
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/$BUILD_DIR"
+          : > "$dir/npmrc-user"
+          : > "$dir/npmrc-global"
+          sh scripts/ci-tool.sh node-npm "$dir/node"
+          cat > "$dir/run" <<EOF
+          #!/bin/sh
+          exec /usr/bin/env -i CI=true LANG=C.UTF-8 \\
+            HOME="$dir/home" TMPDIR="$dir/tmp" PATH="$dir/node/bin:/usr/bin:/bin" \\
+            npm_config_cache="$dir/npm-cache" \\
+            npm_config_userconfig="$dir/npmrc-user" \\
+            npm_config_globalconfig="$dir/npmrc-global" \\
+            PUPPETEER_CACHE_DIR="$dir/puppeteer" \\
+            "\$@"
+          EOF
+          chmod 0700 "$dir/run"
+          "$dir/run" node --version
+      # npm ci checks every package against the lockfile's sha512.
       - name: install
         working-directory: site
-        run: npm ci
+        env: *private_home
+        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm --no-workspaces ci'
       - name: test
         working-directory: site
-        run: npm test
+        env: *private_home
+        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm --no-workspaces test'
       - name: build
         working-directory: site
-        run: npm run build
+        env: *private_home
+        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm --no-workspaces run build'
       - name: Validate the Pages artifact
+        env: *private_home
         run: |
           test -s site/dist/index.html
           unexpected=$(find site/dist \( -type l -o -type f -links +1 \) -print -quit)
           test -z "$unexpected"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        env: *private_home
         with:
           path: site/dist
+      - name: remove everything built and fetched
+        if: always()
+        env: *private_home
+        run: rm -rf "${RUNNER_TEMP:?}/${BUILD_DIR:?}" "$RUNNER_TEMP/artifact.tar" site/node_modules site/dist
 
   deploy:
+    # Main only, never a pull request: scripts/check-workflows-outsiders.sh.
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}
     needs: build
     runs-on:
@@ -79,4 +139,7 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - id: deploy
+        # Not the runner account's home: a path in this job's temp directory.
+        env:
+          HOME: ${{ runner.temp }}/pages-deploy-${{ github.run_id }}-${{ github.run_attempt }}
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

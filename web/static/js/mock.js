@@ -3,11 +3,13 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { BURST_DEFAULT, BURST_DEMO, overviewBurst } from './mock_burst.js';
+import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
+import { fullestDisk } from './pressure.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic randomness
@@ -45,6 +47,9 @@ const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') 
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
 const SCENARIO = (() => { try { return sessionStorage.getItem('agentsmith.mock') || ''; } catch { return ''; } })();
+// ?mock=ownrunners: every job without an agent ran on the operator's own
+// self-hosted runners: no GitHub-hosted, no third party, nothing unknown.
+const OWN_ONLY = SCENARIO === 'ownrunners';
 const HISTORY_DAYS = 10;
 const DATA_START = T0 - HISTORY_DAYS * DAY;
 // A fleet-wide sample gap (a network outage) 8 h before load, 45 min long,
@@ -70,7 +75,7 @@ const UPGRADE_COMMAND = `${fetchScript(PUBLIC_URL)} sh -s -- --upgrade '${PUBLIC
 const MACHINES = [
   {
     id: 'm-7f3a1c20', display_name: 'mini-1', perf: 1.0, idle: 6, disk_total: 494 * GiB, disk_used: 211 * GiB,
-    host: { hostname: 'mini-1', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
+    host: { swap_total: 2 * GiB, hostname: 'mini-1', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
     offlineSince: null,
   },
@@ -81,8 +86,8 @@ const MACHINES = [
     offlineSince: null,
   },
   {
-    id: 'm-c41d8e09', display_name: 'box-1', perf: 0.92, idle: 3, disk_total: 160 * GiB, disk_used: 71 * GiB,
-    host: { hostname: 'box-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: '9f3c2ab' },
+    id: 'm-c41d8e09', display_name: 'box-1', perf: 0.92, idle: 3, disk_total: 160 * GiB, disk_used: 71 * GiB, data_disk: { mount: '/mnt/data', total: 1024 * GiB, used: 942 * GiB },
+    host: { swap_total: 6 * GiB, hostname: 'box-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: '9f3c2ab' },
     agent: { protocol_version: 2 }, // a self-built binary: cannot be ordered
     offlineSince: null,
   },
@@ -97,13 +102,13 @@ const MACHINES = [
   // requested while the machine was down.
   {
     id: 'm-9d4c7b12', display_name: 'mini-3', perf: 1.05, idle: 2, disk_total: 494 * GiB, disk_used: 120 * GiB,
-    host: { hostname: 'mini-3', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
+    host: { swap_total: 2 * GiB, hostname: 'mini-3', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
     offlineSince: null,
   },
   {
     id: 'm-3e8a5f60', display_name: 'box-3', perf: 1.1, idle: 4, disk_total: 160 * GiB, disk_used: 52 * GiB,
-    host: { hostname: 'box-3', os: 'linux', arch: 'arm64', cpu_model: 'Ampere Altra', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
+    host: { swap_total: 8 * GiB, hostname: 'box-3', os: 'linux', arch: 'arm64', cpu_model: 'Ampere Altra', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
     offlineSince: null,
   },
@@ -195,7 +200,8 @@ const machineByName = name => MACHINES.find(m => m.display_name === name || m.ho
 const runnerMachine = r => MACHINES.find(m => m.host.hostname === r.machine);
 
 // ---------------------------------------------------------------------------
-// Workflows. kind: mac | linux | hosted | other. stage 2 jobs start after stage 1.
+// Workflows. kind: mac | linux | hosted | own (a self-hosted runner without
+// an agent). stage 2 jobs start after stage 1.
 // alt: a provider outside the fleet (SPEC.md §3.1.1) that runs 40% of the job's
 // runs, picked by job id so the random sequence is unchanged.
 
@@ -210,7 +216,7 @@ const WORKFLOWS = {
     ],
     Deploy: [
       { name: 'deploy', kind: 'hosted', base: 170, stage: 1 },
-      { name: 'smoke', kind: 'other', base: 110, stage: 2, alt: 'depot' },
+      { name: 'smoke', kind: 'own', base: 110, stage: 2, alt: 'depot' },
     ],
   },
   'acme/api': {
@@ -221,7 +227,7 @@ const WORKFLOWS = {
     ],
     Release: [
       { name: 'package (darwin)', kind: 'mac', base: 290, stage: 1 },
-      { name: 'package (linux)', kind: 'linux', base: 220, stage: 1 },
+      { name: 'package (linux)', kind: 'linux', base: 220, stage: 1, alt: 'other' },
       { name: 'publish', kind: 'hosted', base: 85, stage: 2, alt: 'github-larger' },
     ],
   },
@@ -242,7 +248,12 @@ const PROVIDER_RUNNERS = {
   blacksmith: { label: 'blacksmith-4vcpu-ubuntu-2404', group: 'blacksmith scale sets - blacksmith-4vcpu-ubuntu-2404', perf: 0.85 },
   depot: { label: 'depot-ubuntu-24.04-4', group: 'Default', perf: 0.9 },
   'github-larger': { label: 'macos-14-large', group: 'GitHub Actions', perf: 1.2 },
+  // Asked for a GitHub image, taken by a runner with a name of its own: a
+  // larger runner or a self-hosted one, nothing says which.
+  other: { label: 'ubuntu-24.04', runner: 'pool-a', group: 'Pool A', perf: 1.1 },
 };
+// Self-hosted runners without an agent.
+const OWN_RUNNERS = OWN_ONLY ? 8 : 2;
 function eligibleRunners(repo, kind, at) {
   return RUNNERS.filter(r => {
     if (!r.name || r.scope !== repo) return false;
@@ -263,6 +274,9 @@ let nextRunID = 11873400000;
 let nextJobID = 33150000000;
 const RUNS = [];
 const JOBS = [];
+// Jobs cancelled before a runner took them, by job id: superseded
+// or not_superseded (SPEC.md §6 "Jobs that never started").
+const CANCELLED_WAITING = new Map();
 
 function simulateRun(repo, workflow, at, event, branch, sha) {
   const run = { id: nextRunID += Math.floor(between(3, 40)), repo, workflow, event, branch, sha, created: at, attempt: rnd() < 0.04 ? 2 : 1 };
@@ -284,14 +298,16 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
       }
       let perf = 1, runner = null, machine = null, labels;
       let start = created + between(2, 9) * S;
-      const alt = d.alt && job.id % 10 < 4 ? PROVIDER_RUNNERS[d.alt] : null;
+      const own = OWN_ONLY && (d.kind === 'hosted' || (d.alt && job.id % 10 < 4));
+      if (own) job.kind = 'own';
+      const alt = !own && d.alt && job.id % 10 < 4 ? PROVIDER_RUNNERS[d.alt] : null;
       if (alt) {
         job.kind = 'provider';
         job.provider = d.alt;
         labels = [alt.label];
         perf = alt.perf;
         start = created + between(3, 15) * S;
-      } else if (d.kind === 'mac' || d.kind === 'linux') {
+      } else if (!own && (d.kind === 'mac' || d.kind === 'linux')) {
         labels = d.kind === 'mac' ? MAC : LNX;
         const cands = eligibleRunners(repo, d.kind, created);
         if (cands.length) {
@@ -300,8 +316,8 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
           machine = runnerMachine(runner);
           perf = machine.perf;
           start = Math.max(start, (runnerFree.get(runner.name) || 0) + between(1, 4) * S);
-        }
-      } else if (d.kind === 'hosted') {
+        } else job.kind = 'own'; // no fleet runner is up: one without an agent takes it
+      } else if (!own && d.kind === 'hosted') {
         // Two GitHub-hosted images, so Benchmarks has one column for each.
         const arm = job.id % 3 === 0;
         labels = [arm ? 'ubuntu-24.04-arm' : 'ubuntu-latest'];
@@ -389,6 +405,44 @@ function diurnal(ms) {
     });
     runnerFree.set(runner.name, T0 + 25 * MIN);
   }
+  // The demo always has a finished fleet job in its last hour: the history
+  // alone leaves none at some times of day, and 1h would read 0 minutes. No
+  // rnd() here, so the rest of the fleet's history does not move.
+  if (!JOBS.some(j => j.machine && !j.skipped && j.created >= T0 - 55 * MIN && j.end <= T0)) {
+    for (let ago = 10; ago <= 50; ago++) {
+      const created = T0 - ago * MIN, start = created + 5 * S, end = start + 90 * S;
+      const runner = eligibleRunners('acme/web', 'linux', created)
+        .find(r => JOBS.every(j => j.runner !== r || j.end <= created || j.start >= end));
+      if (!runner) continue;
+      const sha = 'ab'.repeat(20);
+      const run = { id: nextRunID += 17, repo: 'acme/web', workflow: 'CI', event: 'push', branch: 'main', sha, created, attempt: 1 };
+      RUNS.push(run);
+      JOBS.push({
+        id: nextJobID += 11, run_id: run.id, run_attempt: 1, repo: run.repo, workflow: run.workflow, name: 'lint', branch: run.branch,
+        event: run.event, head_sha: sha, created, kind: 'linux', start, end, conclusion: 'success', labels: LNX, runner, machine: runnerMachine(runner),
+      });
+      break;
+    }
+  }
+  // Jobs cancelled while they waited: replaced by a push and by a second
+  // run of the same commit, and by hand. No rnd(), as above.
+  if (!HEALTHY) {
+    const cancelled = (by, kind, repo, branch, event, created, end, sha, names) => {
+      const run = { id: nextRunID += 17, repo, workflow: Object.keys(WORKFLOWS[repo])[0], event, branch, sha, created, attempt: 1 };
+      RUNS.push(run);
+      for (const name of names) {
+        const id = nextJobID += 11;
+        JOBS.push({ id, run_id: run.id, run_attempt: 1, repo, workflow: run.workflow, name, branch, event: run.event, head_sha: sha,
+          created, start: end, end, neverStarted: true, conclusion: 'cancelled', labels: kind });
+        CANCELLED_WAITING.set(id, by);
+      }
+    };
+    const next = branch => RUNS.findLast(r => r.branch === branch && r.workflow === Object.keys(WORKFLOWS[r.repo])[0] && r.created >= T0 - 7 * MIN);
+    const push = next('agent/add-metrics'), again = next('agent/retry-queue');
+    if (push) cancelled('superseded', LNX, push.repo, push.branch, push.event, push.created - 390 * S, push.created + S, 'cd'.repeat(20), ['lint', 'unit (linux)']);
+    if (again) cancelled('superseded', LNX, again.repo, again.branch, again.event, again.created - 250 * S, again.created + S, again.sha, ['unit (linux)']);
+    cancelled('not_superseded', MAC, 'acme/api', 'fix/cache-key', 'pull_request', T0 - 55 * MIN, T0 - 44 * MIN, 'ef'.repeat(20), ['ios-client']);
+  }
   // Defence in depth: one non-GitHub URL that must not become a link.
   const victim = JOBS.find(j => j.repo === 'acme/api' && j.created < T0 - 4 * DAY && !j.skipped);
   if (victim) victim.badURL = true;
@@ -417,6 +471,12 @@ function jobAt(j, now) {
     out.status = 'queued';
     return out;
   }
+  if (j.neverStarted) { // no runner took it: it waited until it was cancelled
+    out.conclusion = j.conclusion;
+    out.completed_at = iso(j.end);
+    out.queue_s = Math.round((j.end - j.created) / S);
+    return out;
+  }
   out.started_at = iso(j.start);
   out.queue_s = Math.round((j.start - j.created) / S);
   if (j.kind === 'hosted') {
@@ -428,17 +488,17 @@ function jobAt(j, now) {
   } else if (j.kind === 'provider') {
     const p = PROVIDER_RUNNERS[j.provider];
     out.runner_id = 700000 + (j.id % 5000);
-    out.runner_name = p.group === 'GitHub Actions' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.label}-${(j.id % 46656).toString(36)}`;
+    out.runner_name = p.group === 'GitHub Actions' ? `GitHub Actions ${(j.id % 90) + 10}` : `${p.runner || p.label}-${(j.id % 46656).toString(36)}`;
     out.runner_group = p.group;
     out.ran_on = p.group === 'GitHub Actions' ? 'hosted' : 'other';
     out.provider = j.provider;
-  } else if (j.kind === 'other') {
-    // Two self-hosted runners outside the fleet, one column each.
-    out.runner_id = 4401 + (j.id % 2);
-    out.runner_name = `staging-runner-${(j.id % 2) + 1}`;
+  } else if (j.kind === 'own') {
+    // One Benchmarks column each.
+    const n = j.id % OWN_RUNNERS;
+    out.runner_id = 4401 + n;
+    out.runner_name = `staging-runner-${n + 1}`;
     out.runner_group = 'Default';
-    out.ran_on = 'other';
-    out.provider = 'other';
+    out.ran_on = out.provider = 'own-no-agent';
   } else if (j.runner) {
     out.runner_id = j.runner.github_runner_id;
     out.runner_name = j.runner.name;
@@ -469,11 +529,16 @@ const state = {
   settings: {
     watched_repos: ['acme/web', 'acme/api'],
     poll_interval_s: 60,
+    github_requests_per_hour: 0,
+    github_app_requests_per_hour: 0,
     backfill_hours: 72,
     merges_per_day_target: 0,
     provider_rules: [],
+    burst: SCENARIO === 'burst' ? BURST_DEMO : BURST_DEFAULT,
     github_token_set: true,
     provision_token_set: false,
+    burst_azure_secret_set: false,
+    burst_github_token_set: false,
     mcp_operate: false,
     public_url: PUBLIC_URL,
   },
@@ -523,24 +588,53 @@ function successPct(jobs) {
   return all ? round1((ok / all) * 100) : null;
 }
 
-function summary(jobs) {
+// The jobs that count in every wait figure (SPEC.md §6 "Which waits count",
+// the server's store.Waits): started on one of your own runners, or cancelled
+// before a runner took it, by when the wait ended (`ended`).
+function waitsIn(data, from, now, only) {
+  const out = [];
+  for (const j of data.jobs) {
+    const v = jobAt(j, now);
+    if (!v || v.conclusion === 'skipped' || typeof v.queue_s !== 'number' || !inFilter(only, v.repo)) continue;
+    const cancelled = CANCELLED_WAITING.has(v.id);
+    if (!cancelled && v.ran_on !== 'fleet' && v.ran_on !== 'own-no-agent') continue;
+    const ended = Date.parse(cancelled ? v.completed_at : v.started_at);
+    if (ended >= from && ended <= now) out.push({ ...v, ended });
+  }
+  return out;
+}
+
+// Of the queue times, those over 5 minutes, and their share.
+function over5m(queues) {
+  const qs = queues.filter(q => typeof q === 'number'), n = qs.filter(q => q > 300).length;
+  return { n, pct: qs.length ? round1((n / qs.length) * 100) : null, of: qs.length };
+}
+
+// waits: the queue times' own jobs (waitsIn), not in the other numbers.
+function summary(jobs, waits = []) {
   const done = jobs.filter(j => j.status === 'completed');
+  const queues = waits.map(j => j.queue_s);
+  const over = over5m(queues);
+  const by = kind => waits.filter(j => CANCELLED_WAITING.get(j.id) === kind).length;
   return {
     count: jobs.length,
     success_pct: successPct(jobs),
     minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
-    queue_p5_s: pctl(jobs.map(j => j.queue_s), 5),
-    queue_p10_s: pctl(jobs.map(j => j.queue_s), 10),
-    queue_mean_s: mean(jobs.map(j => j.queue_s)),
+    queue_p5_s: pctl(queues, 5),
+    queue_p10_s: pctl(queues, 10),
+    queue_mean_s: mean(queues),
+    cancelled_waiting: { count: waits.filter(j => CANCELLED_WAITING.has(j.id)).length, superseded: by('superseded'), not_superseded: by('not_superseded') },
     duration_p5_s: pctl(done.map(j => j.duration_s), 5),
     duration_p10_s: pctl(done.map(j => j.duration_s), 10),
-    queue_p50_s: pctl(jobs.map(j => j.queue_s), 50),
-    queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
-    queue_p99_s: pctl(jobs.map(j => j.queue_s), 99),
+    queue_p50_s: pctl(queues, 50),
+    queue_p95_s: pctl(queues, 95),
+    queue_p99_s: pctl(queues, 99),
     duration_p50_s: pctl(done.map(j => j.duration_s), 50),
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
     duration_p99_s: pctl(done.map(j => j.duration_s), 99),
     duration_mean_s: mean(done.map(j => j.duration_s)),
+    duration_max_s: pctl(done.map(j => j.duration_s), 100),
+    queue_jobs: over.of, queue_over_5m: over.n, queue_over_5m_pct: over.pct,
   };
 }
 
@@ -657,25 +751,20 @@ function scaleJobs(j, count) {
 }
 
 // Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
-// n and the percentiles from the fleet jobs created that day that have
-// started (the queue tile's population); a day with none is a gap (null).
-// starts: fleet jobs (any creation time) that started in [from, now], by
-// start day, as the server's FleetStartsByDay; the percentiles keep the
-// window's jobs by creation day.
-function queueTrend(all, from, now, starts = []) {
+// n and the percentiles from the queue tile's waits, by the day each ended; a
+// day with none is a gap (null). starts: fleet jobs (any creation time) that
+// started in [from, now], by start day, as the server's FleetStartsByDay.
+function queueTrend(waits, from, now, starts = []) {
   const dayOf = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
   const first = dayOf(from), last = dayOf(now);
   const days = [];
   for (let t = first; t <= last; t += DAY) days.push({ t, q: [], started: 0 });
   const at = t => days[Math.floor((dayOf(t) - first) / DAY)];
-  for (const j of all) {
-    if (j.conclusion === 'skipped') continue;
-    if (j.ran_on === 'fleet' && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
-  }
+  for (const w of waits) if (at(w.ended)) at(w.ended).q.push(w.queue_s);
   for (const st of starts) if (st >= from && st <= now && at(st)) at(st).started++;
   return days.map((d, i) => {
     const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
-      p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99) };
+      p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99), over_5m: over5m(d.q).n, over_5m_pct: over5m(d.q).pct };
     if ((i === 0 && d.t < from) || i === days.length - 1) out.partial = true;
     return out;
   });
@@ -730,17 +819,30 @@ function me() {
 }
 
 function githubStatus(now) {
+  const token = tokenSource(now);
+  if (!token) return loginStatus(now);
+  if (!token.in_use && token.fallback === 'none') {
+    return { configured: false, stale: true, last_success_at: iso(now - 26 * MIN), watched_repos: state.cur.watched_repos.length, token_source: token, retry_pending: !!gh.retrying };
+  }
+  return {
+    configured: true, source: token.in_use ? 'app_token' : token.fallback, watched_repos: state.cur.watched_repos.length,
+    last_success_at: iso(now - 23 * S), rate_remaining: token.in_use ? 4310 : 4812, token_source: token, retry_pending: !!gh.retrying,
+    poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour,
+  };
+}
+
+function loginStatus(now) {
   const f = typeof gh !== 'undefined' && gh.flow;
   const confirmPending = !!(f && f.candidate && f.state === 'awaiting_confirmation');
   if (confirmPending && !(state.cur === state.settings && gh.conn === 'connected')) {
-    return { configured: false, confirm_pending: true, watched_repos: state.cur.watched_repos.length };
+    return { configured: false, stale: true, last_success_at: iso(now - 40 * MIN), confirm_pending: true, watched_repos: state.cur.watched_repos.length };
   }
   if (!state.cur.github_token_set && !(state.cur === state.settings && gh.conn === 'connected')) {
-    return { configured: false, watched_repos: state.cur.watched_repos.length };
+    return { configured: false, stale: true, ...(state.cur === state.settings ? { last_success_at: iso(now - 40 * MIN) } : {}), watched_repos: state.cur.watched_repos.length };
   }
   if (gh.pauseUntil > now && gh.conn === 'connected') {
     return {
-      configured: true, watched_repos: state.cur.watched_repos.length,
+      configured: true, stale: true, watched_repos: state.cur.watched_repos.length,
       last_success_at: iso(now - 40 * MIN), next_retry_at: iso(gh.pauseUntil),
       pause_reason: 'github_reserve', rate_remaining: 70, retry_pending: !!gh.retrying,
     };
@@ -750,6 +852,9 @@ function githubStatus(now) {
     watched_repos: state.cur.watched_repos.length,
     last_success_at: iso(now - 23 * S),
     rate_remaining: 4812,
+    ...(SCENARIO === 'slowed' ? { last_success_at: iso(now - 90 * S), rate_remaining: 1810, slowed_by: 'github_reserve', next_sync_at: iso(now + 3.5 * MIN), current_until: iso(now + 5.5 * MIN) } : {}),
+    poll_interval_s: syncLimits().poll_interval_s,
+    requests_per_hour: syncLimits().requests_per_hour,
   };
 }
 
@@ -789,6 +894,7 @@ function overview(q, mode) {
   const all = jobsInWindow(data, jobFrom, now).filter(j => inFilter(only, j.repo));
   const sampled = jobWin === win ? all : all.filter(j => Date.parse(j.created_at) >= from);
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
+  const waits = waitsIn(data, jobFrom, now, only);
   const outsideJobs = sampled.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
     .map(j => ({ s: Date.parse(j.started_at), e: j.completed_at ? Date.parse(j.completed_at) : now }));
   const size = bucketSize(win);
@@ -829,10 +935,11 @@ function overview(q, mode) {
   });
   const { util, coverage } = utilFrom(series, machines);
   const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
-  // Live: active jobs from the last 72 h, independent of the window, capped at 200.
+  // Live: active jobs from the last 72 h, independent of the window; the list stops at 200, the counts don't.
   const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed' && inFilter(only, j.repo));
   live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
-  live.splice(200);
+  const totals = openTotals(live);
+  live.splice(LIVE_CAP);
   const recent = data.jobs
     .filter(j => !j.skipped && j.end <= now && j.end >= now - 30 * DAY && inFilter(only, j.repo))
     .sort((a, b) => b.end - a.end)
@@ -847,19 +954,19 @@ function overview(q, mode) {
     sample_window: win,
     history_start: oldest === null ? null : iso(oldest),
     queue_trend: OVERVIEW_WIN[jobWin] >= 14 * 86400
-      ? queueTrend(all, jobFrom, now, jobsInWindow(data, 0, now)
+      ? queueTrend(waits, jobFrom, now, jobsInWindow(data, 0, now)
         .filter(j => inFilter(only, j.repo) && j.ran_on === 'fleet' && j.conclusion !== 'skipped' && j.started_at).map(j => Date.parse(j.started_at)))
       : [],
     machines: mc,
     runners: rc,
-    jobs: summary(fleet),
+    jobs: summary(fleet, waits),
     utilization_pct: util,
     coverage_pct: coverage,
     hosted_minutes: minutesOn('hosted'),
-    other_minutes: minutesOn('other'),
+    other_minutes: round1(minutesOn('other') + minutesOn('own-no-agent')),
     providers: providerUsage(all),
     runner_minutes: runnerMinutes(fleet, all),
-    running: live,
+    running: live, live: totals,
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside, ...p.queue })),
     github: githubStatus(now),
@@ -874,7 +981,7 @@ function overview(q, mode) {
     machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
   };
   if (pic.reserved) out.runners.reserved = pic.reserved;
-  return out;
+  return markStale(out);
 }
 
 // Overview.waiting for the simulated fleet: confirmed jobs not started,
@@ -922,6 +1029,7 @@ function waitingPicture(data, now, only = null) {
   const jobs = data.jobs.filter(j => !j.skipped && j.created <= now && j.created >= now - 3 * DAY && j.start > now && (!only || only.has(j.repo)))
     .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
   const pic = classify(runners, jobs);
+  pic.waiting = staleWaiting(pic.waiting, githubStatus(now));
   addConsent(pic.waiting, consentHosts(data, now));
   return { ...pic, runners, jobs };
 }
@@ -1090,6 +1198,8 @@ function machineView(data, m, now) {
       swap_used: m.host.os === 'darwin' ? Math.round(1.2 * GiB) : 0,
       disk_total: m.disk_total,
       disk_used: m.disk_used,
+      // mini-2's older agent reports neither swap_total nor disks.
+      ...('swap_total' in m.host ? { disks: [{ mount: '/', total: m.disk_total, used: m.disk_used }, ...(m.data_disk ? [m.data_disk] : [])] } : {}),
       // null when runner discovery failed at that tick (mini-2's last one did)
       runners_online: m.discoveryFailed ? null : rOnline,
       runners_busy: m.discoveryFailed ? null : rBusy,
@@ -1163,12 +1273,13 @@ function diskAlerts(views) {
   const out = [];
   for (const v of views) {
     const l = v.latest;
-    if (!l || !l.disk_total) continue;
-    const pct = Math.min(100, (l.disk_used / l.disk_total) * 100);
+    const d = fullestDisk(l);
+    if (!d) continue;
+    const pct = d.pct;
     // Only a fresh reading: an offline machine has only its offline row.
     if (v.status === 'offline') continue;
     if (pct >= 90) out.push({ kind: 'disk_full', severity: pct >= 95 ? 'critical' : 'warning', machine_id: v.id, machine: v.display_name, disk_pct: round1(pct),
-      disk_free: l.disk_total - l.disk_used, last_at: l.t, hint: 'Free space or clear runner work dirs.' });
+      disk_free: d.total - d.used, ...(d.mount ? { disk_mount: d.mount } : {}), last_at: l.t, hint: 'Free space or clear runner work dirs.' });
   }
   return out;
 }
@@ -1228,6 +1339,7 @@ function runnerLabels(q, mode, waiting = false) {
       } else if (only && !only.has(scope) && !groups.some(g => g.owner === scope && g.members.includes(r.github_runner_id) && g.repos.some(repo => only.has(repo)))) continue;
       if (!fit) { counts.labels_unknown = (counts.labels_unknown || 0) + 1; continue; }
       counts.total++;
+      if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;
@@ -1239,7 +1351,7 @@ function runnerLabels(q, mode, waiting = false) {
     for (const k of Object.keys(counts)) matching[k] = (matching[k] || 0) + counts[k];
   }
   const group_options = groups.map(({ owner, id, name }) => ({ key: `${owner}:${id}`, owner, id, name }));
-  return { options: [...options].sort(), matching, by_machine, group_options, groups_status: 'available' };
+  return { options: [...options].sort(), matching, by_machine, ...(matching.membership_last_known ? { membership_as_of: waitingGroupsAsOf() } : {}), group_options, groups_status: waiting ? waitingGroupsStatus() : 'available' };
 }
 
 // A machine joins about 8 s after an Add machine command is made, in every
@@ -1452,13 +1564,14 @@ function jobsList(q, mode) {
     rows.push(v);
   }
   rows.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
-  const items = rows.slice(offset, offset + limit);
-  const out = { items };
+  const github = githubStatus(now);
+  const items = rows.slice(offset, offset + limit).map(j => (github.stale ? staleJob(j, github.last_success_at) : j));
+  const out = { ...frozenSince(github), items, github };
   if (offset + limit < rows.length) out.next_cursor = encodeCursor(offset + limit);
   return out;
 }
 
-function rollupStats(jobs) {
+function rollupStats(jobs, waits) {
   const done = jobs.filter(j => j.status === 'completed');
   return {
     runs: new Set(jobs.map(j => j.run_id)).size,
@@ -1467,7 +1580,7 @@ function rollupStats(jobs) {
     p50_s: pctl(done.map(j => j.duration_s), 50),
     p95_s: pctl(done.map(j => j.duration_s), 95),
     minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
-    queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
+    queue_p95_s: pctl(waits.map(j => j.queue_s), 95),
   };
 }
 
@@ -1483,23 +1596,32 @@ function groupBy(arr, key) {
 
 // Overview.runner_minutes (SPEC.md §3.1.1): the fleet's job minutes and every
 // other provider's, from the same durations as summary() and
-// providerUsage(); total is fleet + outside.
+// providerUsage(); total is fleet + outside, and own_no_agent is part of
+// outside.
 function runnerMinutes(fleetJobs, jobs) {
   const fleet = summary(fleetJobs).minutes;
   const outside = round1(providerUsage(jobs).reduce((a, u) => a + u.minutes, 0));
-  return { fleet, outside, total: round1(fleet + outside) };
+  const own = providerUsage(jobs).find(u => u.provider === 'own-no-agent');
+  return { fleet, outside, own_no_agent: own ? own.minutes : 0, total: round1(fleet + outside) };
 }
 
 // Overview.providers (SPEC.md §3.1.1): jobs and minutes per provider outside
 // the fleet, in provider order.
-const PROVIDER_ORDER = ['github', 'github-larger', 'blacksmith', 'depot', 'namespace', 'warpbuild', 'buildjet', 'ubicloud', 'other'];
-const PROVIDER_NAMES = { github: 'GitHub-hosted', 'github-larger': 'GitHub larger runners', blacksmith: 'Blacksmith', depot: 'Depot', namespace: 'Namespace', warpbuild: 'WarpBuild', buildjet: 'BuildJet', ubicloud: 'Ubicloud', other: 'Other' };
+const PROVIDER_ORDER = ['own-no-agent', 'github', 'github-larger', 'blacksmith', 'depot', 'namespace', 'warpbuild', 'buildjet', 'ubicloud', 'other'];
+const PROVIDER_NAMES = { 'own-no-agent': 'Your runners without an agent', github: 'GitHub-hosted', 'github-larger': 'GitHub larger runners', blacksmith: 'Blacksmith', depot: 'Depot', namespace: 'Namespace', warpbuild: 'WarpBuild', buildjet: 'BuildJet', ubicloud: 'Ubicloud', other: 'Other' };
 function providerUsage(jobs) {
   const custom = [...new Set(jobs.map(j => j.provider).filter(p => p && p.startsWith('custom:')))].sort();
   const order = [...PROVIDER_ORDER.slice(0, -1), ...custom, 'other'];
   return order.map(provider => {
     const pj = jobs.filter(j => j.provider === provider);
-    return { provider, name: PROVIDER_NAMES[provider] || provider.replace(/^custom:/, ''), jobs: pj.length, minutes: round1(pj.reduce((a, j) => a + (j.duration_s || 0), 0) / 60) };
+    const u = { provider, name: PROVIDER_NAMES[provider] || provider.replace(/^custom:/, ''), jobs: pj.length, minutes: round1(pj.reduce((a, j) => a + (j.duration_s || 0), 0) / 60) };
+    if (provider === 'own-no-agent') {
+      const names = [...groupBy(pj.filter(j => j.runner_name), j => j.runner_name)]
+        .sort(([a, x], [b, y]) => y.length - x.length || (a < b ? -1 : 1)).map(([n]) => n);
+      u.runners = names.slice(0, 5);
+      if (names.length > 5) u.runners_more = names.length - 5;
+    }
+    return u;
   }).filter(u => u.jobs > 0);
 }
 
@@ -1533,7 +1655,12 @@ function applyRules(out) {
   if (!out.provider || out.provider === 'fleet') return;
   const names = [out.runner_name || '', ...(out.labels || [])].map(s => s.toLowerCase());
   for (const r of (state.cur && state.cur.provider_rules) || []) {
-    if (names.some(s => s.startsWith(r.prefix.toLowerCase()))) { out.provider = ruleProvider(r.name); return; }
+    if (names.some(s => s.startsWith(r.prefix.toLowerCase()))) {
+      out.provider = ruleProvider(r.name);
+      if (out.provider === 'own-no-agent') out.ran_on = 'own-no-agent';
+      else if (out.ran_on === 'own-no-agent') out.ran_on = 'other';
+      return;
+    }
   }
 }
 
@@ -1552,15 +1679,16 @@ function repos(q, mode) {
   const only = repoFilter(q);
   const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
   const byRepo = groupBy(all, j => j.repo);
+  const waits = waitsIn(data, now - WIN[win] * S, now, only);
   const names = only ? [...only].sort() : [...new Set([...state.cur.watched_repos, ...byRepo.keys()])];
   const items = names.map(repo => {
-    const rj = byRepo.get(repo) || [];
+    const rj = byRepo.get(repo) || [], rw = waits.filter(w => w.repo === repo);
     const workflows = [...groupBy(rj, j => j.workflow)].map(([workflow, wj]) => ({
       workflow,
-      stats: rollupStats(wj),
+      stats: rollupStats(wj, rw.filter(w => w.workflow === workflow)),
       jobs: [...groupBy(wj, j => j.name)].map(([name, jj]) => ({
         name,
-        stats: rollupStats(jj),
+        stats: rollupStats(jj, rw.filter(w => w.workflow === workflow && w.name === name)),
         machines: [...groupBy(jj.filter(j => shareName(j)), j => j.machine_id || shareName(j))].map(([, mj]) => {
           const share = {
             machine_name: shareName(mj[0]),
@@ -1573,7 +1701,7 @@ function repos(q, mode) {
         }).sort((a, b) => b.count - a.count),
       })).sort((a, b) => b.stats.minutes - a.stats.minutes),
     })).sort((a, b) => b.stats.minutes - a.stats.minutes);
-    return { repo, stats: rollupStats(rj), workflows };
+    return { repo, stats: rollupStats(rj, rw), workflows };
   });
   return { items };
 }
@@ -1583,12 +1711,12 @@ function benchmarks(q, mode) {
   const now = Date.now();
   const data = scenarioData(mode);
   // Columns: fleet machines, and outside the fleet one per runs-on label
-  // set of a hosted service, one per runner name of an unmanaged
-  // self-hosted runner (other), one per user rule; like the server
+  // set of a hosted service, one per runner name of a self-hosted runner
+  // without an agent (or other), one per user rule; like the server
   // (SPEC.md §6 "Benchmark").
   const extKey = j => {
     if (j.provider.startsWith('custom:')) return '';
-    if (j.provider === 'other') return (j.runner_name || '').trim();
+    if (j.provider === 'other' || j.provider === 'own-no-agent') return (j.runner_name || '').trim();
     return [...new Set((j.labels || []).map(l => l.trim().toLowerCase()).filter(l => l && l !== 'self-hosted'))].sort().join(' ');
   };
   const extCols = new Map();
@@ -1709,6 +1837,7 @@ function capacityFor(q, mode, only) {
   const effFrom = Math.max(from, DATA_START);
   const days = Math.max(1 / 24, (now - effFrom) / DAY);
   const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
+  const waits = waitsIn(data, from, now, only);
   const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now && inFilter(only, j.repo)).map(j => j.head_sha)).size;
   const mergesPerDay = mode === 'empty' ? 0 : round1(merges / days);
   const target = state.cur.merges_per_day_target > 0 ? state.cur.merges_per_day_target : mergesPerDay;
@@ -1761,14 +1890,14 @@ function capacityFor(q, mode, only) {
     });
     criticalP95 = pctl(walls, 95);
   }
-  const queueByLabels = [...groupBy(all.filter(j => j.labels), j => j.labels.join(','))].map(([, js]) => ({
-    labels: js[0].labels,
+  const queueByLabels = [...groupBy(waits, j => (j.labels || []).join(','))].map(([, js]) => ({
+    labels: js[0].labels || [],
     jobs: js.length,
     queue_p50_s: pctl(js.map(j => j.queue_s), 50),
     queue_p95_s: pctl(js.map(j => j.queue_s), 95),
   })).sort((a, b) => b.jobs - a.jobs);
   const hints = [];
-  const qp95 = pctl(all.filter(j => j.ran_on === 'fleet').map(j => j.queue_s), 95);
+  const qp95 = pctl(waits.map(j => j.queue_s), 95);
   if (fleet.load_pct !== null && fleet.load_pct > 70) hints.push({ level: 'bad', text: `At ${target} merges a day the fleet would be ${fleet.load_pct}% loaded. Above 70% jobs start to queue; add runners.` });
   for (const p of pools) {
     if (p.peak_hour_utilization_pct !== null && p.peak_hour_utilization_pct > 85) hints.push({ level: 'warn', text: `The ${p.name} pool hit ${Math.round(p.peak_hour_utilization_pct)}% utilization in its busiest hour. Jobs wait at peak times.` });
@@ -1777,9 +1906,10 @@ function capacityFor(q, mode, only) {
   if (qp95 !== null && qp95 > 120) hints.push({ level: 'warn', text: `Queue time p95 is ${fmtDur(qp95)}. Jobs wait more than two minutes for a runner at the slow end.` });
   if (criticalP95 !== null && criticalP95 > 600) hints.push({ level: 'warn', text: `Workflow wall time p95 for ${critical} is ${fmtDur(criticalP95)} (first job created to last job done, per attempt).` });
   const minsOn = kind => all.filter(j => j.ran_on === kind).reduce((a, j) => a + (j.duration_s || 0) / 60, 0);
-  const hostedMin = minsOn('hosted'), otherMin = minsOn('other');
+  const hostedMin = minsOn('hosted'), otherMin = minsOn('other'), ownMin = minsOn('own-no-agent');
   if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted runners, outside this fleet.` });
   if (otherMin > 0) hints.push({ level: 'warn', text: `${Math.round(otherMin)} job minutes ran on other runners this dashboard cannot see (unclassified).` });
+  if (ownMin > 0) hints.push({ level: 'warn', text: 'Some jobs ran on your runners without an agent; load and headroom leave them out.' });
   if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
   const out = {
     window: asked,
@@ -1789,7 +1919,7 @@ function capacityFor(q, mode, only) {
     pools,
     wall_p95_s: criticalP95,
     queue_by_labels: queueByLabels,
-    jobs_started: queueByLabels.reduce((a, x) => a + x.jobs, 0),
+    jobs_started: all.filter(j => j.started_at).length,
     hints,
   };
   if (critical) out.wall_workflow = critical;
@@ -1815,18 +1945,42 @@ function putSettings(body) {
   if (!Array.isArray(b.watched_repos) || !b.watched_repos.every(r => typeof r === 'string' && REPO_RE.test(r))) {
     throw new ApiError(400, 'bad_request', 'watched_repos must be a list of owner/repo.');
   }
-  if (!(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
+  if (b.poll_interval_s !== undefined && !(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
+  if (b.github_requests_per_hour !== undefined) checkRequests(b.github_requests_per_hour);
+  if (b.github_app_requests_per_hour !== undefined) checkAppRequests(b.github_app_requests_per_hour);
   if (!(b.backfill_hours >= 1 && b.backfill_hours <= 168)) throw new ApiError(400, 'bad_request', 'backfill_hours must be 1 to 168.');
   if (!(b.merges_per_day_target >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be 0 or more.');
   s.watched_repos = [...new Set(b.watched_repos)];
-  s.poll_interval_s = b.poll_interval_s;
+  if (b.poll_interval_s !== undefined) s.poll_interval_s = b.poll_interval_s;
+  if (b.github_requests_per_hour !== undefined) s.github_requests_per_hour = b.github_requests_per_hour;
+  if (b.github_app_requests_per_hour !== undefined) s.github_app_requests_per_hour = b.github_app_requests_per_hour;
   s.backfill_hours = b.backfill_hours;
   s.merges_per_day_target = b.merges_per_day_target;
-  return { ...s };
+  return getSettings();
+}
+
+function checkRequests(n) {
+  if (n !== 0 && !(n >= 60 && n <= 5000)) throw new ApiError(400, 'bad_request', 'github_requests_per_hour must be 60–5000, or 0 for the default');
+}
+
+function checkAppRequests(n) {
+  if (n !== 0 && !(n >= 60 && n <= 15000)) throw new ApiError(400, 'bad_request', 'github_app_requests_per_hour must be 60–15000, or 0 for the default');
+}
+
+// What the poller works with: both mock logins act as a GitHub user, the App
+// token (?gh=apptoken) does not.
+function syncLimits() {
+  const app = state.cur.github_app_requests_per_hour || 4000;
+  const source = gh.appToken ? { app_requests_per_hour: app, default_app_requests_per_hour: 4000 } : {};
+  if (appTokenInUse() || tokenSource(0)?.fallback === 'none') return { user_login: false, poll_interval_s: state.cur.poll_interval_s, min_poll_interval_s: 1, requests_per_hour: app, default_requests_per_hour: 400, ...source };
+  return { ...source, user_login: true, poll_interval_s: Math.max(state.cur.poll_interval_s, 120), min_poll_interval_s: 120,
+    requests_per_hour: state.cur.github_requests_per_hour || 400, default_requests_per_hour: 400 };
 }
 
 function getSettings() {
-  const out = { ...state.cur, watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
+  const out = { ...state.cur, github_sync: syncLimits(), watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
+  const token = tokenSource(Date.now());
+  if (token) out.github_token_source = token;
   // ?mock=tailnet: a dashboard on a tailnet name (Add machine shows the hint).
   if (SCENARIO === 'tailnet') out.public_url = TAILNET_URL;
   return out;
@@ -1857,6 +2011,15 @@ function getSettings() {
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
 //   reconnect|demo  reconnect needed; server run --demo
+//   apptoken        a GitHub App token in use (SPEC §4.1.1); the connected
+//                   account is the fallback
+//   apptokenfail    its renewal fails and it has expired: the connected
+//                   account syncs. "Try again now" brings the App token back
+//   apptokendown    the same without any login: nothing syncs
+//   apptokennotinstalled  the App is on none of the watched repositories: the
+//                   connected account syncs
+//   apptokenrestart the token source was changed and the server not restarted:
+//                   the last token still works
 
 const GH_KEY = 'agentsmith.mock.gh';
 const gh = (() => {
@@ -1866,7 +2029,7 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { apptoken: 'connected', apptokenfail: 'connected', apptokennotinstalled: 'connected', apptokenrestart: 'connected', runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', listLimited: start === 'listlimited' ? 'cached' : start === 'listempty' ? 'empty' : '', noinstall: start === 'noinstall', savefail: start === 'savefail' };
@@ -1878,8 +2041,9 @@ const gh = (() => {
     s.conn = 'connected';
     s.pauseUntil = Date.now() + 20 * MIN;
   }
+  if (start.startsWith('apptoken')) s.appToken = { apptoken: 'ok', apptokennotinstalled: 'not_installed', apptokenrestart: 'restart_needed' }[start] || 'failed';
   if (start === 'runners') state.settings.provision_token_set = true;
-  if (['runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (['apptoken', 'apptokenfail', 'apptokendown', 'apptokennotinstalled', 'apptokenrestart', 'runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
@@ -1892,10 +2056,22 @@ const GH_REPOS = [
   { id: 103, full_name: 'acme/docs', private: false, installation_id: 7 },
   { id: 104, full_name: 'acme/infra', private: true, installation_id: 7 },
 ];
+const isPublicRepo = repo => GH_REPOS.some(g => !g.private && g.full_name === repo.toLowerCase());
+
+// The GitHub App token source (api.GitHubTokenSource), null without one.
+function tokenSource(now) {
+  if (!gh.appToken) return null;
+  const fallback = gh.conn === 'connected' ? 'app' : state.cur.github_token_set ? 'poll_token' : 'none';
+  if (gh.appToken === 'ok') return { kind: 'command', in_use: true, expires_at: iso(now + 42 * MIN), renews_at: iso(now + 37 * MIN), fallback };
+  if (gh.appToken === 'restart_needed') return { kind: 'url', in_use: true, expires_at: iso(now + 42 * MIN), renews_at: iso(now + 37 * MIN), error: 'restart_needed', failing_since: iso(now - 4 * MIN), fallback };
+  return { kind: 'command', in_use: false, error: gh.appToken, failing_since: iso(now - 26 * MIN), next_attempt_at: iso(now + 9 * MIN), fallback };
+}
+const appTokenInUse = () => gh.appToken === 'ok' || gh.appToken === 'restart_needed';
 
 function ghSources() {
   const s = state.cur;
   const app = gh.conn === 'connected' || gh.conn === 'reconnect_needed';
+  if (appTokenInUse()) return { polling: 'app_token', runners: 'app_token', registration: s.provision_token_set ? 'provision_token' : 'none' };
   return {
     polling: app ? 'app' : s.github_token_set ? 'poll_token' : 'none',
     runners: app ? 'app' : s.github_token_set ? 'poll_token' : 'none',
@@ -1980,6 +2156,10 @@ function githubRoute(method, p, body) {
   if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
   if (route === 'POST /api/ui/github/sync') {
     if (gh.cooldown && Date.now() < (gh.cooldownUntil ||= Date.now() + 8000)) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
+    if (['failed', 'not_installed'].includes(gh.appToken) && !gh.retrying) {
+      gh.retrying = true;
+      setTimeout(() => { gh.appToken = 'ok'; gh.retrying = false; }, 1000);
+    }
     if (gh.pauseUntil && !gh.retrying) {
       gh.retrying = true;
       setTimeout(() => { gh.pauseUntil = 0; gh.retrying = false; }, 1000);
@@ -2152,8 +2332,9 @@ function createAPIToken(b) {
   if (!(operate ? [7, 30] : [30, 90, 365]).includes(days)) throw new ApiError(400, 'bad_request', 'Invalid token expiry.');
   const demo = gh.conn === 'demo_disabled';
   if (apiTokens.filter(t => apiTokenView(t).state === 'active').length >= (demo ? 3 : 20)) throw new ApiError(409, 'conflict', 'Too many active tokens; revoke one first.');
+  const made = Date.now(); // read once: two readings can differ by a millisecond
   const t = { id: 'tk_' + Math.random().toString(16).slice(2, 18).padEnd(16, '0'), name, scope,
-    created_at: new Date().toISOString(), expires_at: new Date(Date.now() + (demo ? 1 : days) * DAY).toISOString() };
+    created_at: new Date(made).toISOString(), expires_at: new Date(made + (demo ? 1 : days) * DAY).toISOString() };
   if (operate) t.tools = [...tools];
   apiTokens.unshift(t);
   return { ...apiTokenView(t), token: 'ask_MOCKTOKENNOTREAL', mcp_url: PUBLIC_URL + '/mcp' };
@@ -2163,6 +2344,14 @@ function createAPIToken(b) {
 // Router
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// The Overview with the on-demand decision on it, made for the whole fleet
+// whatever the project or runner filter: waiting() is the unfiltered queue.
+function withBurst(d, waiting) {
+  const set = state.cur.burst;
+  if (set.mode === 'off') return d;
+  return { ...d, burst: overviewBurst(set, waiting(), Date.now(), isPublicRepo), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
+}
 
 export async function handle(method, path, body, mode) {
   await sleep(90 + Math.random() * 140);
@@ -2199,11 +2388,13 @@ export async function handle(method, path, body, mode) {
       // Past 7 days the job tiles follow the trend: the same fleet jobs,
       // minutes in proportion (the fixture's tiles stand for 7 days).
       const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
-      return { ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+      return withBurst({ ...markStale(base), jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
         history_start: waitingHistoryStart(now), queue_trend: trend,
-        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) };
+        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
+      () => waitingOverview(sampleWindow(w), now).waiting);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
+    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {
@@ -2222,7 +2413,14 @@ export async function handle(method, path, body, mode) {
   const fleet = handleFleet(method, p, body, mode, q);
   if (fleet !== undefined) return fleet;
 
-  if (route === 'GET /api/ui/overview') return overview(q, mode);
+  if (route === 'GET /api/ui/overview') {
+    const d = overview(q, mode);
+    return withBurst(d, () => {
+      const all = new URLSearchParams(q);
+      for (const k of ['repos', 'runner_labels', 'runner_groups']) all.delete(k);
+      return overview(all, mode).waiting;
+    });
+  }
   if (route === 'GET /api/ui/machines') return machinesList(q, mode);
   if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode);
   let m = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
@@ -2247,7 +2445,21 @@ export async function handle(method, path, body, mode) {
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
     const t = b.merges_per_day_target;
-    if (t === undefined && !b.watch && !b.provider_rules) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch or provider_rules');
+    const { poll_interval_s: every, github_requests_per_hour: hourly, github_app_requests_per_hour: appHourly } = b;
+    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules or burst');
+    if (every !== undefined && !(every >= 30 && every <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30–3600');
+    if (hourly !== undefined) checkRequests(hourly);
+    if (appHourly !== undefined) checkAppRequests(appHourly);
+    if (b.burst) {
+      if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
+      const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
+      if (bad >= 0) throw new ApiError(400, 'bad_request', `pool ${bad + 1}: name 1–20 repos`);
+      const saved = state.cur.burst.pools.flatMap(p => p.repos);
+      (b.burst.pools || []).forEach((p, i) => p.repos.map(r => r.toLowerCase()).forEach(r => {
+        if (isPublicRepo(r) && !saved.includes(r)) throw new ApiError(409, 'burst_public_repo', `pool ${i + 1}: ${r} is public. Public repositories get no on-demand VMs.`);
+      }));
+      if (b.burst.mode === 'on') throw new ApiError(409, 'burst_unavailable', 'This version can only show what it would start (dry run). It can\'t create cloud VMs yet.');
+    }
     // Validate rules before writing anything, like the server.
     const rules = b.provider_rules ? cleanRules(b.provider_rules) : null;
     if (t !== undefined) {
@@ -2268,6 +2480,11 @@ export async function handle(method, path, body, mode) {
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
     if (rules) state.cur.provider_rules = rules;
+    if (every !== undefined) state.cur.poll_interval_s = every;
+    if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
+    if (appHourly !== undefined) state.cur.github_app_requests_per_hour = appHourly;
+    // A missing azure keeps the stored one; null removes it.
+    if (b.burst) state.cur.burst = { azure: state.cur.burst.azure, ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {

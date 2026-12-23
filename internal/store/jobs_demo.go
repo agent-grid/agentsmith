@@ -73,8 +73,8 @@ func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
 	return tx.Commit()
 }
 
-const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy)
-	VALUES (?,?,?,?,?,?,?,0,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
+const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy,disks_json)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
 
 // demoOutage is a fleet-wide sample gap 10 h ago (45 min, a network
 // outage), so the Overview runner chart shows its "no data" state.
@@ -94,8 +94,8 @@ func seedDemoFleet(ctx context.Context, tx *sql.Tx, start, now time.Time, busy d
 			last = now.Add(-18 * time.Hour)
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO machines(id,display_name,hostname,os,arch,cpu_model,cores,mem_total,kernel,
-			uptime_s,agent_version,created_at,last_seen_at,runner_snapshot_current) VALUES (?,?,?,?,?,?,?,?,'demo',?,?,?,?,1)`,
-			m.name, m.name, m.name, m.os, m.arch, "Demo CPU", 8+i*4, (16+8*i)*1<<30, int(last.Sub(start).Seconds()), api.Version, start.Unix(), last.Unix()); err != nil {
+			uptime_s,agent_version,created_at,last_seen_at,runner_snapshot_current,swap_total) VALUES (?,?,?,?,?,?,?,?,'demo',?,?,?,?,1,?)`,
+			m.name, m.name, m.name, m.os, m.arch, "Demo CPU", 8+i*4, (16+8*i)*1<<30, int(last.Sub(start).Seconds()), api.Version, start.Unix(), last.Unix(), demoSwapTotal(m)); err != nil {
 			return err
 		}
 		busyNow := busy.at(i, last)
@@ -375,10 +375,34 @@ func demoCPU(i int, t time.Time, busy int) float64 {
 }
 
 // writeDemoSample writes machine i's sample at t with busy runners busy.
+// demoSwapTotal: the Macs swap, box-1 has swap it does not use, and box-2
+// has none configured.
+func demoSwapTotal(m demoMachine) int64 {
+	switch {
+	case m.os == "darwin":
+		return 2 << 30
+	case m.name == "box-1":
+		return 6 << 30
+	}
+	return 0
+}
+
 func writeDemoSample(ctx context.Context, stmt *sql.Stmt, i int, t time.Time, busy int) error {
 	cpu := demoCPU(i, t, busy)
-	_, err := stmt.ExecContext(ctx, demoMachines[i].name, t.Unix(), cpu, cpu/15, cpu/19, cpu/22,
-		(5+uint64(i))*1<<30, 256*1<<30, (61+i*18)*1<<30, demoMachines[i].runners, busy)
+	home := api.DiskMount{Mount: "/", Total: 256 << 30, Used: uint64(61+i*18) << 30}
+	list := []api.DiskMount{home}
+	var swap int64
+	if demoMachines[i].os == "darwin" {
+		swap = 1288490189 // 1.2 GiB
+	} else { // the Linux boxes: a data disk filling up, and no swap in use
+		list = append(list, api.DiskMount{Mount: "/mnt/data", Total: 1024 << 30, Used: 942 << 30})
+	}
+	disks, err := disksJSON(list)
+	if err != nil {
+		return err
+	}
+	_, err = stmt.ExecContext(ctx, demoMachines[i].name, t.Unix(), cpu, cpu/15, cpu/19, cpu/22,
+		(5+uint64(i))*1<<30, swap, home.Total, home.Used, demoMachines[i].runners, busy, disks)
 	return err
 }
 

@@ -1,7 +1,9 @@
+import { asOf } from './stale.js';
+import { clockOrStamp } from './clock.js';
 import { h, fmtNum } from './dom.js';
 import { api } from './api.js';
 import { lucide } from './icons/lucide.js';
-import { filterPicker } from './filterpicker.js';
+import { filterPicker, filteredWords } from './filterpicker.js';
 import { isCurrent, replaceCurrent } from './navstate.js';
 import { panel } from './ui.js';
 
@@ -58,7 +60,14 @@ export function selection(ctx, repos) {
   }
   const key = JSON.stringify([repos, selected, groups]);
   if (ctx.runnerLabels?.key !== key) {
-    const sel = { key, selected, groups, options: selected, groupOptions: new Map() };
+    // The choices known so far stay until the new inventory is here, so the
+    // pickers do not empty or go away after every tick.
+    const known = ctx.runnerLabels;
+    const sel = {
+      key, selected, groups,
+      options: [...new Set([...(known?.options || []), ...selected])].sort(),
+      groupOptions: known?.groupOptions || new Map(),
+    };
     sel.refresh = () => refresh(ctx, sel, repos);
     ctx.runnerLabels = sel;
   }
@@ -79,6 +88,7 @@ function refresh(ctx, sel, repos) {
     sel.groupsStatus = GROUP_STATUS.has(snapshot.groups_status) ? snapshot.groups_status : 'unavailable';
     sel.matching = snapshot.matching;
     sel.byMachine = snapshot.by_machine;
+    sel.membershipAsOf = snapshot.membership_as_of || '';
     sel.loaded = true;
     sel.failed = false;
   }).catch(() => {
@@ -96,9 +106,24 @@ const GROUP_STATUS = new Map([
   ['unavailable', 'Runner group inventory is unavailable.'],
 ]);
 
+// Old evidence is only about which runners are in a group; their states come
+// from the agents (#507).
+function groupStatusWords(sel) {
+  const text = GROUP_STATUS.get(sel.groupsStatus);
+  return text && sel.groupsStatus === 'stale' ? `${text} Busy and online counts are live, from the agents.` : text;
+}
+
+// "group membership as of 23:21 PT", for kept of a machine's total matching
+// runners counted through a membership GitHub has not verified recently.
+export function membershipWords(sel, counts) {
+  const kept = counts?.membership_last_known || 0;
+  if (!kept) return '';
+  return `${kept < counts.total ? `${kept} by ` : ''}group membership ${sel.membershipAsOf ? `as of ${clockOrStamp(sel.membershipAsOf)}` : 'as last verified'}`;
+}
+
 // The runner group inventory notice as an Overview Warnings row, or null.
 export function groupNoticeItem(sel) {
-  const text = sel && GROUP_STATUS.get(sel.groupsStatus);
+  const text = sel && groupStatusWords(sel);
   if (!text) return null;
   return { key: `runner-groups:${sel.groupsStatus}`, kind: 'warn', what: text };
 }
@@ -110,7 +135,7 @@ export function status(ctx, sel, { groupNotice: withNotice = true } = {}) {
   const inventory = sel.groups.length ? 'runner filters' : 'runner labels';
   const subject = sel.groups.length ? 'Runner filters' : 'Runner labels';
   const retry = sel.groups.length ? 'runner filters' : 'labels';
-  const groupNotice = withNotice ? GROUP_STATUS.get(sel.groupsStatus) : '';
+  const groupNotice = withNotice ? groupStatusWords(sel) : '';
   const lines = [];
   if (sel.failed) {
     lines.push(h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' },
@@ -131,14 +156,12 @@ export function status(ctx, sel, { groupNotice: withNotice = true } = {}) {
 }
 
 let refocus;
-function apply(ctx, filter, values) {
+function apply(ctx, filter, values, { replace = false, said } = {}) {
   if (!isCurrent(ctx.nav)) return;
-  refocus = filter;
+  refocus = ctx.openFilter ? undefined : filter;
   const value = [...values].sort().join(',');
   remember(filter, value);
-  const before = location.hash;
-  ctx.setQuery({ [filter.param]: value });
-  if (before === location.hash) ctx.reload();
+  ctx.setFilter({ [filter.param]: value }, { replace, said });
 }
 
 const caption = labels => labels.length === 1 ? labels[0] : labels.length ? `${labels.length} labels` : 'All labels';
@@ -147,7 +170,7 @@ export function picker(ctx, sel) {
   if (!sel || !sel.options.length) return null;
   return pickerFor(ctx, LABELS, {
     kind: 'label', itemName: 'labels', icon: 'tag', options: sel.options,
-    selected: sel.selected, unreported: sel.unreported, caption: caption(sel.selected),
+    selected: sel.selected, unreported: sel.unreported, caption,
   });
 }
 
@@ -162,20 +185,20 @@ export function groupPicker(ctx, sel) {
     .sort((a, b) => display(a).localeCompare(display(b)) || a.localeCompare(b));
   return pickerFor(ctx, GROUPS, {
     kind: 'runner group', itemName: 'runner groups', icon: 'server', options, selected: sel.groups,
-    caption: sel.groups.length === 1 ? display(sel.groups[0])
-      : sel.groups.length ? `${sel.groups.length} runner groups` : 'Runner groups',
+    caption: keys => keys.length === 1 ? display(keys[0]) : keys.length ? `${keys.length} runner groups` : 'Runner groups',
     selectionLabel: 'Runner groups',
     display, detail: key => sel.groupOptions.get(key)?.owner,
     unreported: missingGroups(sel), missingText: missingText(sel),
-    emptyText: !options.length ? GROUP_STATUS.get(sel.groupsStatus) || (sel.pending ? 'Loading runner groups…'
-      : sel.failed ? 'Runner groups could not load.' : 'No runner groups reported.') : undefined,
+    emptyText: GROUP_STATUS.get(sel.groupsStatus) || (sel.pending ? 'Loading runner groups…'
+      : sel.failed ? 'Runner groups could not load.' : 'No runner groups reported.'),
   });
 }
 
 function pickerFor(ctx, filter, props) {
   const node = filterPicker(ctx, {
     ...props, key: filter.key, limit: MAX, searchAt: 8,
-    onApply: values => apply(ctx, filter, values), refocus: refocus === filter,
+    onApply: (values, how) => apply(ctx, filter, values, { ...how, said: filteredWords(props.kind, values.map(props.display || String)) }),
+    refocus: refocus === filter,
   });
   if (refocus === filter) refocus = undefined;
   return node;
@@ -189,7 +212,7 @@ function chip(ctx, filter, kind, values, missing, missingLabel) {
     h('span', { class: 'chip-v', title: names }, names),
     h('button', {
       type: 'button', class: 'chip-x', 'aria-label': `Clear the ${kind} filter`, title: 'Clear', 'data-key': `${filter.key}:clear`,
-      onclick: () => apply(ctx, filter, []),
+      onclick: () => apply(ctx, filter, [], { said: filteredWords(kind === 'label' ? 'label' : 'runner group', []) }),
     }, lucide('x', { size: 12 }))),
   missing?.length ? h('li', { class: 'muted small unreported-labels' }, `${missingLabel}: ${missing.join(', ')}`) : null);
 }
@@ -240,8 +263,16 @@ export function summary(sel, waiting, note = 'Other figures keep their project o
   // They might match: said apart, never as no match.
   const n = counts?.labels_unknown || 0;
   if (n && !counts.total && complete(sel)) result = 'No runner is known to match the selected filters.';
+  // Membership GitHub has not verified recently: the runners are live, the
+  // group they are counted through is last known.
+  const kept = counts?.membership_last_known || 0;
+  const old = waiting && waiting.stale;
+  const line = !old ? `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`
+    : waiting.as_of ? `${fmtNum(jobs)} ${jobs === 1 ? 'job' : 'jobs'} waiting ${asOf(waiting.as_of)}, requested all selected labels; GitHub sync is not current.`
+      : 'Waiting jobs that request these labels are not known: GitHub has not synced yet.';
   return panel('Matching runners now', h('div', null, h('div', null, result),
+    counts?.total ? h('div', { class: 'small muted', 'data-scope': 'labels-source' }, `Runner states are live, from the agents.${kept ? ` ${kept === counts.total ? 'Runner group membership is' : `For ${fmtNum(kept)} of them, runner group membership is`} as GitHub last verified it${sel.membershipAsOf ? `, ${asOf(sel.membershipAsOf)}` : ''}.` : ''}`) : null,
     n ? h('div', { class: 'small' }, `${fmtNum(n)}${counts.total ? ' more' : ''} might match: ${n === 1 ? 'its' : 'their'} labels are not known.`) : null,
-    waiting && sel.selected.length ? h('div', { class: 'small' }, `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`) : null,
+    waiting && sel.selected.length ? h('div', { class: 'small', 'data-scope': 'labels-waiting' }, line) : null,
     h('div', { class: 'small muted' }, note)));
 }

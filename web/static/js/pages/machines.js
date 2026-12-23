@@ -15,8 +15,9 @@ import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
+import { asOf } from '../stale.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, machineWaitingTip } from '../waiting.js';
-import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
+import { alertOf, alertKind, alertWords, diskLevel, slowWords, fullestDisk, swapWords } from '../pressure.js';
 import { ordersShort, ordersWords, ordersHelp, poolLabels } from '../consent.js';
 
 export const refreshMs = 30000;
@@ -84,20 +85,26 @@ function cpuCell(m) {
 }
 
 // RAM: flagged only for memory pressure (≥ 90% with swap, sustained), like
-// MCP memory_pressure; swap in use shows under it. Agent-reported.
+// MCP memory_pressure; swap shows under it, used / total or "no swap". An
+// older agent sends no total: only 1 GiB or more in use shows. Agent-reported.
 function ramCell(m) {
   const l = m.latest, a = alertOf(m, 'memory_pressure');
-  const swap = l && l.swap_used >= 1024 ** 3 ? `swap ${fmtBytes(l.swap_used)}` : null;
+  const words = l ? swapWords(m.host, l) : null;
   return trendCell(m, 'RAM', l ? pctOf(l.mem_used, m.host.mem_total) : null, 'mem_spark',
-    l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(m.host.mem_total)}${l.swap_used ? `, ${fmtBytes(l.swap_used)} swap` : ''} (agent-reported)` : null,
-    { level: a ? alertKind(a) : null, why: a ? 'memory full and swapping' : null, sub: swap });
+    l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(m.host.mem_total)}${words ? `, ${words}` : l.swap_used ? `, ${fmtBytes(l.swap_used)} swap` : ''} (agent-reported)` : null,
+    { level: a ? alertKind(a) : null, why: a ? 'memory full and swapping' : null, sub: words });
 }
 
-// Disk: flagged at 90% (warning) and 95% (critical), like MCP disk_full.
+// Disk: the agent home's volume. The flag is the fullest disk's, at 90%
+// (warning) and 95% (critical), like MCP disk_full; when that is another
+// disk, its mount and % show under the value.
 function diskCell(m) {
-  const l = m.latest, pct = l ? pctOf(l.disk_used, l.disk_total) : null, level = diskLevel(pct);
-  return trendCell(m, 'Disk', pct, 'disk_spark', l ? `${fmtBytes(l.disk_used)} of ${fmtBytes(l.disk_total)} (agent-reported)` : null,
-    { level, why: level === 'fail' ? 'at or above 95%' : 'at or above 90%' });
+  const l = m.latest, pct = l ? pctOf(l.disk_used, l.disk_total) : null;
+  const full = fullestDisk(l), level = diskLevel(full && full.pct);
+  const other = full && !full.home ? `${full.mount} ${fmtPct(full.pct, 0)}` : null;
+  const all = l && l.disks && l.disks.length ? l.disks.map(d => `${d.mount}: ${fmtBytes(d.used)} of ${fmtBytes(d.total)}`).join('\n') : null;
+  return trendCell(m, 'Disk', pct, 'disk_spark', l ? `${all || `${fmtBytes(l.disk_used)} of ${fmtBytes(l.disk_total)}`} (agent-reported)` : null,
+    { level, why: `${other ? `${full.mount} ` : ''}${level === 'fail' ? 'at or above 95%' : 'at or above 90%'}`, sub: other });
 }
 
 function statusCell(m) {
@@ -128,9 +135,10 @@ function runnersCell(m) {
   // Short in the cell so the table fits at 1280 px; the tip says it in full.
   // Its part in the jobs waiting now (#187): runners that match them (and
   // this machine's pressure), or why its idle runners can't take them.
-  const l = m.latest;
-  const diskPct = l && l.disk_total ? (l.disk_used / l.disk_total) * 100 : null;
-  const waiting = machineWaitingWords(m.waiting);
+  let waiting = machineWaitingWords(m.waiting);
+  // Its runners are live; the waiting jobs may be last known only (#507).
+  const old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
+  if (waiting && old) waiting += ` (jobs ${old})`;
   const notes = [
     m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
     waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : null),
@@ -139,8 +147,9 @@ function runnersCell(m) {
   const mw = m.waiting;
   const tip = [
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
-    ...machineWaitingTip(mw, diskPct),
-    !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
+    old ? `The waiting jobs are last known, ${old}: GitHub sync is not current. The runners are live, from the agent.` : null,
+    ...machineWaitingTip(mw, fullestDisk(m.latest)),
+    !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the waiting jobs (labels or repo don't match).` : null,
   ].filter(Boolean).join('\n');
   return h('span', { class: ['status-stack', 'end'], 'data-scope': `runners-notes:${m.id}`, title: tip }, count, notes.map(n => h('span', { class: 'muted small runners-note' }, n)));
 }
@@ -221,7 +230,8 @@ export function view(ctx, data) {
         `${counts?.total || 0} matching`,
         counts?.total ? h('div', null, `${counts.busy} busy · ${counts.online} online`) : null,
         counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
-        counts?.unknown ? h('div', null, `${counts.unknown} status unknown`) : null,
+        labels.membershipWords(labelSel, counts) ? h('div', { 'data-scope': 'membership-as-of' }, labels.membershipWords(labelSel, counts)) : null,
+        counts?.unknown ? h('div', { title: 'The agent\'s last runner scan failed.' }, `${counts.unknown} status unknown`) : null,
         counts?.labels_unknown ? h('div', null, `${counts.labels_unknown} might: labels not known`) : null));
     } },
     { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
@@ -239,7 +249,7 @@ export function view(ctx, data) {
   main.appendChild(ui.panel(title,
     ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
   if (byMachine && (complete || matched)) main.appendChild(h('p', { class: 'small muted' }, groupOn
-    ? 'Matching counts use verified runner group membership. Busy runner totals and resource metrics cover each machine.'
+    ? 'Matching counts use the last verified runner group membership; busy and online are live, from the agents. Busy runner totals and resource metrics cover each machine.'
     : 'Matching counts use GitHub\'s labels; without them, the labels of jobs a runner ran. Busy runner totals and resource metrics cover each machine.'));
   if (filterOn) main.appendChild(h('p', { class: 'small muted', 'data-scope': 'machines-fleet-wide' }, 'CPU, RAM, disk and utilization are per machine, for all its work: ', projects.fleetWide()));
 }

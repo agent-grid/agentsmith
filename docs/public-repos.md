@@ -334,7 +334,7 @@ Neither builds per-job isolation (a VM).
 2. **Make the repo public.**
 3. **Right after**, in this order:
    1. Repo-level fork approval (2.2).
-   2. Allow public repos on the CI group (2.1). If you have a release group, limit its workflow access first, then allow them there too (3.4).
+   2. Allow public repos on the CI group (2.1). If you have a release group, limit its workflow access first, then allow them there too (3.4). Read the group's workflow access back afterwards, and check that it still lists only the release workflows on `main`.
    3. Re-run CI on `main` and confirm the jobs land.
    4. Private vulnerability reporting, secret scanning, push protection, Dependabot alerts (2.4).
    5. Rulesets (2.5, 2.6).

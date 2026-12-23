@@ -123,20 +123,23 @@ func (s *Server) computeMachineAlerts(ctx context.Context, now time.Time) (alert
 			t := latest.T
 			lastAt = &t
 		}
-		// disk_full: the latest reading, warn at 90%, critical at 95%.
-		if latest != nil && latest.DiskTotal > 0 && fresh {
-			pct := min(100, float64(latest.DiskUsed)/float64(latest.DiskTotal)*100)
-			if pct >= attnDiskWarn {
-				free := latest.DiskTotal - min(latest.DiskUsed, latest.DiskTotal)
-				a := base
-				a.Kind, a.Severity, a.DiskPct, a.DiskFree, a.Since, a.LastAt, a.Hint = api.AlertDiskFull, "warning", &pct, &free, diskFullSince(samples), lastAt, api.HintDiskFull
-				if pct >= attnDiskCrit {
-					a.Severity = "critical"
-				}
-				alerts = append(alerts, a)
-			}
-		} else if latest == nil || latest.DiskTotal == 0 {
+		// disk_full: the fullest disk of the latest reading, warn at 90%,
+		// critical at 95%.
+		if d, ok := fullestDisk(latest); !ok {
 			diskUnknown = append(diskUnknown, m.ID)
+		} else if fresh && d.pct >= attnDiskWarn {
+			since := diskFullSince(samples)
+			if !d.home {
+				if since, err = s.Store.MountFullSince(ctx, m.ID, d.mount, attnDiskWarn, now.Add(-attnDiskSinceLookbck), now); err != nil {
+					return nil, nil, err
+				}
+			}
+			a := base
+			a.Kind, a.Severity, a.DiskPct, a.DiskFree, a.DiskMount, a.Since, a.LastAt, a.Hint = api.AlertDiskFull, "warning", &d.pct, &d.free, d.mount, since, lastAt, api.HintDiskFull
+			if d.pct >= attnDiskCrit {
+				a.Severity = "critical"
+			}
+			alerts = append(alerts, a)
 		}
 		// memory_pressure: memory full and swapping, sustained.
 		if since, _, ok := memPressureRun(m.Host.MemTotal, samples); ok && fresh {

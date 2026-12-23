@@ -17,7 +17,10 @@ const MOCK_KEY = 'agentsmith.mock';
 // nocmd: the release is usable but the server built no upgrade command;
 // createtoken: Settings opens with the Create token form filled in;
 // created: Settings opens on Create token's Created view;
-// windows: the fleet plus a Windows machine, which has no load average),
+// windows: the fleet plus a Windows machine, which has no load average;
+// ownrunners: every job without an agent ran on the operator's own runners;
+// paused: GitHub sync paused at the rate limit with a backlog, #507;
+// slowed: GitHub sync goes on, later than its interval),
 // ?mock=0 turns it off. The choice persists for the tab.
 export function mockMode() {
   try {
@@ -25,7 +28,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'windows'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'burst', 'windows', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {

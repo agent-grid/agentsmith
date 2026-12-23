@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // joinEnv is a test server with the real scripts/install.sh in dist/.
@@ -586,25 +586,21 @@ func TestPastedCommandsFailFastWhenUnreachable(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl is not installed")
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url := "http://" + l.Addr().String()
-	l.Close()
+	addr := testutil.RefusedAddr(t)
+	url, facts := "http://"+addr, testutil.PortFacts(addr)
 	run := func(cmd string) (string, error) {
 		out, err := exec.Command("/bin/sh", "-c", cmd).CombinedOutput()
 		return string(out), err
 	}
 	out, err := run(joinCommand(url, "asj_TESTTOKEN"))
 	if err == nil || !strings.Contains(out, "agentsmith: Can't reach the dashboard at "+url+". Is this machine on the same network (Tailscale)?") {
-		t.Fatalf("long command: err %v, output %q", err, out)
+		t.Fatalf("long command: err %v, output %q; %s", err, out, facts)
 	}
 	if strings.Contains(out, "not served with HTTP 200") {
-		t.Fatalf("long command blamed the answer, not the connection: %q", out)
+		t.Fatalf("long command blamed the answer, not the connection: %q; %s", out, facts)
 	}
 	out, _ = run(shortJoinCommand(url, "asc_abcdefghijklmnop"))
 	if !strings.Contains(out, "curl: (7)") {
-		t.Fatalf("short command did not fail on connect: %q", out)
+		t.Fatalf("short command did not fail on connect: %q; %s", out, facts)
 	}
 }

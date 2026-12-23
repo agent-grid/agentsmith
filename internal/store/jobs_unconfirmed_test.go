@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -11,8 +12,10 @@ import (
 // An open job is confirmed only while GitHub syncs (configured, a success
 // within UnconfirmedAfter) and the poller read it at or after that success
 // (SPEC.md §3.1 "Unconfirmed jobs"). Completed jobs are never unconfirmed.
-// Queued-now counts only confirmed jobs; a completed run with a job still
-// open stays pending for the poller.
+// While no sync is current, the jobs open at the last one are last known (~)
+// and queued-now still counts them, never a zero (#507); a job the last sync
+// did not read (?) never counts. A completed run with a job still open stays
+// pending for the poller.
 func TestUnconfirmedJobs(t *testing.T) {
 	ctx := t.Context()
 	st, err := Open(Memory)
@@ -40,9 +43,10 @@ func TestUnconfirmedJobs(t *testing.T) {
 	// A completed run whose job GitHub still reported open when read.
 	save(4, "completed", at(-1), github.Job{ID: 41, Name: "lagging", Created: at(-60), Started: &started, Status: "in_progress"},
 		github.Job{ID: 42, Name: "done", Created: at(-60), Started: &started, Completed: &started, Status: "completed", Conclusion: "success"})
-	setStatus := func(configured bool, success *time.Time) {
+	var current *time.Time // current_until
+	setStatus := func(configured bool, success *time.Time, pause string) {
 		t.Helper()
-		if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: configured, LastSuccessAt: success}); err != nil {
+		if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: configured, LastSuccessAt: success, PauseReason: pause, CurrentUntil: current}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -57,6 +61,9 @@ func TestUnconfirmedJobs(t *testing.T) {
 			mark := "ok"
 			if j.Unconfirmed {
 				mark = "?"
+			}
+			if j.LastKnown {
+				mark = "~"
 			}
 			out += j.Name + ":" + mark + " "
 		}
@@ -78,13 +85,15 @@ func TestUnconfirmedJobs(t *testing.T) {
 		clock      time.Time
 		want       string
 		queued     int
+		pause      string
 	}{
-		{"never synced", false, nil, now, "waiting:? done:ok lagging:? stale:? fresh:? ", 0},
-		{"syncing", true, &last, now, "waiting:ok done:ok lagging:ok stale:? fresh:ok ", 1},
-		{"disconnected", false, &last, now, "waiting:? done:ok lagging:? stale:? fresh:? ", 0},
-		{"sync stalled", true, &last, at(5), "waiting:? done:ok lagging:? stale:? fresh:? ", 0},
+		{"never synced", false, nil, now, "waiting:? done:ok lagging:? stale:? fresh:? ", 0, ""},
+		{"syncing", true, &last, now, "waiting:ok done:ok lagging:ok stale:? fresh:ok ", 1, ""},
+		{"disconnected", false, &last, now, "waiting:~ done:ok lagging:~ stale:? fresh:~ ", 1, ""},
+		{"sync stalled", true, &last, at(5), "waiting:~ done:ok lagging:~ stale:? fresh:~ ", 1, ""},
+		{"paused, last sync a minute ago", true, &last, now, "waiting:~ done:ok lagging:~ stale:? fresh:~ ", 1, api.GitHubPauseReserve},
 	} {
-		setStatus(tc.configured, tc.success)
+		setStatus(tc.configured, tc.success, tc.pause)
 		now = tc.clock
 		if got := states(); got != tc.want {
 			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
@@ -94,6 +103,22 @@ func TestUnconfirmedJobs(t *testing.T) {
 		}
 		now = time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
 	}
+	// A slowed cycle stays current until its successor was due plus the margin,
+	// at most SyncCurrentMax after it (last + 15 min), whatever is stored, unless polling pauses or the credential is not usable any more.
+	due := at(18)
+	current = &due
+	for _, tc := range []struct {
+		clock          time.Time
+		pause          string
+		unusable, want bool
+	}{{at(5), "", false, false}, {at(14), "", false, false}, {at(15), "", false, true}, {due, "", false, true}, {at(5), api.GitHubPauseReserve, false, true}, {at(5), "", true, true}} {
+		setStatus(true, &last, tc.pause)
+		now, st.GitHubUsable = tc.clock, func(context.Context) bool { return !tc.unusable }
+		if g, err := st.JobGitHubStatus(ctx); err != nil || g.Stale != tc.want {
+			t.Errorf("current until %s, %+v: stale %v (%v)", due.Format("15:04"), tc, g.Stale, err)
+		}
+	}
+	now, st.GitHubUsable = time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC), nil
 	runs, err := st.PendingPollRuns(ctx, "acme/web")
 	if err != nil {
 		t.Fatal(err)

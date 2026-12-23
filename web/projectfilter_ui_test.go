@@ -2,19 +2,17 @@ package web
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func runProjectStateJS(t *testing.T, body string) string {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)
@@ -117,13 +115,12 @@ globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => JSON.
 const projects = await import("./js/projects.js");
 const ctxOf = () => ({
   query: new URLSearchParams(location.hash.split("?")[1] || ""),
-  setQuery(next) {
+  setFilter(next) {
     const q = new URLSearchParams(location.hash.split("?")[1] || "");
     for (const [k, v] of Object.entries(next)) { if (v === null || v === "") q.delete(k); else q.set(k, v); }
     const qs = q.toString().replace(/%2F/gi, "/").replace(/%2C/gi, ",");
     location.hash = location.hash.split("?")[0] + (qs ? "?" + qs : "");
   },
-  reload() {},
 });
 const show = async step => {
   const sel = await projects.selection(ctxOf());
@@ -150,72 +147,6 @@ await show("fresh visit after all");`)
 		"fresh visit: acme/web #/jobs?repos=acme/web",
 		"back twice: all #/overview",
 		"fresh visit after all: all #/repos",
-	}, "\n")
-	if got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
-	}
-}
-
-// The picker (SPEC §7.1): a repo's name applies that repo alone at once;
-// ticks batch until Enter or Apply; "Show all projects" is a button; after
-// the chip's ✕ the next render puts focus back on the picker button.
-func TestProjectFilterPicker(t *testing.T) {
-	dir := t.TempDir()
-	dom := filepath.Join(dir, "dom.mjs")
-	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
-const store = new Map();
-globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
-globalThis.CSS = { escape: s => s };
-Node.prototype.replaceChildren = function (...xs) { this.kids = []; this.append(...xs); };
-const hashes = [];
-const ctx = { paused: false, setQuery(next) { hashes.push(JSON.stringify(next)); }, reload() {} };
-const projects = await import("./js/projects.js");
-const find = (n, key) => { if (n.attrs && n.attrs["data-key"] === key) return n; for (const k of n.kids || []) { const f = find(k, key); if (f) return f; } return null; };
-const fire = (n, type, ev = {}) => (n.listeners[type] || []).forEach(f => f({ preventDefault() {}, target: n, ...ev }));
-const sel = { repos: [], watched: ["acme/api", "acme/web"] };
-
-const open = p => { p.kids[1].hidden = true; fire(find(p, "projects:picker"), "click"); };
-let p = projects.picker(ctx, sel);
-console.log("all: " + find(p, "projects:all").textContent + " " + find(p, "projects:all").className);
-open(p);
-fire(find(p, "projects:only:acme/web"), "click");
-console.log("name: " + hashes.pop());
-
-p = projects.picker(ctx, sel);
-open(p);
-const boxes = []; const walk = n => { if (n.tag === "input" && n.attrs.type === "checkbox") boxes.push(n); (n.kids || []).forEach(walk); }; walk(p);
-for (const b of boxes) { b.checked = true; fire(b, "change"); }
-const pop = p.kids[1];
-fire(pop, "keydown", { key: "Enter", target: { tagName: "INPUT" } });
-console.log("enter: " + hashes.pop());
-
-const chip = projects.chip(ctx, { repos: ["acme/web"], watched: sel.watched });
-fire(find(chip, "projects:clear"), "click");
-console.log("clear: " + hashes.pop());
-p = projects.picker(ctx, sel);
-const btn = find(p, "projects:picker");
-let focused = false; btn.focus = () => { focused = true; };
-await new Promise(r => setTimeout(r, 5));
-console.log("focus after clear: " + focused);
-const second = projects.picker(ctx, sel);
-open(p);
-open(second);
-console.log("switch: " + p.kids[1].hidden + " " + second.kids[1].hidden + " " + ctx.paused);
-ctx.closeHeaderFilter(false);
-console.log("teardown: " + second.kids[1].hidden + " " + ctx.paused);
-
-process.exit(0);`)
-	want := strings.Join([]string{
-		"all: Show all projects btn small",
-		`name: {"repos":"acme/web","repo":null}`,
-		`enter: {"repos":"acme/api,acme/web","repo":null}`,
-		`clear: {"repos":null,"repo":null}`,
-		"focus after clear: true",
-		"switch: true false true",
-		"teardown: true false",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

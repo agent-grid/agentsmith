@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runChartsJS runs a script against static/js/charts.js under Node, and
-// skips where Node is not installed (see runDrainJS).
+// runChartsJS runs a script against static/js/charts.js under Node
+// (see testutil.NodePath for a machine without it).
 func runChartsJS(t *testing.T, body string) string {
 	t.Helper()
 	return runJS(t, `import * as ch from "./js/charts.js";`+"\n"+body)
@@ -18,10 +20,7 @@ func runChartsJS(t *testing.T, body string) string {
 // runJS runs an ES module script beside a copy of static/js under Node.
 func runJS(t *testing.T, src string) string {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)
@@ -167,8 +166,11 @@ func TestOutsideProviderNames(t *testing.T) {
 	got := runJS(t, `const p = await import("./js/providers.js");
 const u = [{ provider: "github", name: "GitHub-hosted", minutes: 40 }, { provider: "blacksmith", name: "Blacksmith", minutes: 120 },
   { provider: "depot", name: "Depot", minutes: 40 }, { provider: "other", name: "Other", minutes: 0 }];
-console.log([p.topProviderName(u), p.outsideLabel(u), p.outsideLabel(u.slice(1, 2)), p.outsideLabel([]), p.topProviderName(null) || "-"].join(" | "));`)
-	want := "Blacksmith | Outside fleet (Blacksmith, GitHub-hosted, …) | Outside fleet (Blacksmith) | Outside fleet | -"
+const own = { provider: "own-no-agent", name: "Your runners without an agent", minutes: 500 };
+console.log([p.topProviderName(u), p.outsideLabel(u), p.outsideLabel(u.slice(1, 2)), p.outsideLabel([]), p.topProviderName(null) || "-",
+  p.outsideLabel([own]), p.outsideLabel([own, ...u]), p.topProviderName([own]) || "-"].join(" | "));`)
+	want := "Blacksmith | Other runners (Blacksmith, GitHub-hosted, …) | Other runners (Blacksmith) | Runners without an agent | -" +
+		" | Your runners without an agent | Runners without an agent (yours, Blacksmith, …) | -"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

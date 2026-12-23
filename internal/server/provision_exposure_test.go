@@ -130,6 +130,25 @@ func TestRepoExposureWatch(t *testing.T) {
 		t.Fatalf("safe again: %+v", x)
 	}
 
+	// An answer that doesn't say whether fork PRs run is unknown, not safe,
+	// and is retried as soon.
+	f.mu.Lock()
+	f.forkSilent = true
+	f.mu.Unlock()
+	e.advance(exposureEvery)
+	e.exposureCycle()
+	if x := e.exposed(); len(x) != 1 || x[0].State != api.ExposureUnknown {
+		t.Fatalf("policy not said: %+v", x)
+	}
+	f.mu.Lock()
+	f.forkSilent = false
+	f.mu.Unlock()
+	e.advance(exposureRetryUnknown)
+	e.exposureCycle()
+	if x := e.exposed(); len(x) != 0 {
+		t.Fatalf("safe once said: %+v", x)
+	}
+
 	// No check for a long time (GitHub disconnected): unknown, not safe.
 	e.advance(exposureStale + time.Minute)
 	if x := e.exposed(); len(x) != 1 || x[0].State != api.ExposureUnknown {

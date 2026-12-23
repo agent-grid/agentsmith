@@ -1,0 +1,396 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/burst"
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// The loops of on-demand VMs (SPEC.md §3.8 "In the server"): what runs
+// burst.Engine, and with which clients.
+
+const (
+	burstPassEvery = time.Minute
+	burstReapEvery = 5 * time.Minute
+	burstLogEvery  = time.Hour // for the same error
+
+	stateBurstInstall = "burst_install_id"
+)
+
+// burstState is what the loops share.
+type burstState struct {
+	// engine lives as long as the server: a pause that could not be stored and
+	// what the reaper could not finish are only in its memory. Resume and
+	// PauseState need no client; for the rest ask burstReady first.
+	engine *burst.Engine
+	open   func(base string, a burstAccess) (*burstClients, error) // openBurst; tests replace it
+	// ticks gives a loop its times to run again, until stop; tests replace it.
+	ticks func(every time.Duration) (c <-chan time.Time, stop func())
+
+	samples chan burst.Sample // the newest one not evaluated yet
+
+	mu sync.Mutex
+	// access is what the engine's clients were made from, zero when they are
+	// not to be used.
+	access burstAccess
+	// made is what they were made from, also when they are not to be used.
+	made       burstAccess
+	checkGroup func(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error)
+	// attention is what the last run of the reaper could not finish.
+	attention []burst.Attention
+
+	logMu  sync.Mutex
+	logged map[string]time.Time // error text → when it was logged
+}
+
+func (s *Server) initBurst() {
+	b := &burstState{open: openBurst, samples: make(chan burst.Sample, 1), logged: map[string]time.Time{}}
+	b.ticks = func(every time.Duration) (<-chan time.Time, func()) {
+		t := time.NewTicker(every)
+		return t.C, t.Stop
+	}
+	b.engine = &burst.Engine{Ledger: burstLedger{s.Store, b}, CheckGroup: s.checkBurstGroup, Control: s.burstControl,
+		Now: func() time.Time { return s.Now() }}
+	s.burst = b
+}
+
+// startBurst starts the loops. The demo has no cloud, and a development server
+// may run on a copy of a real database: its reaper would delete the VMs that
+// only the original knows.
+func (s *Server) startBurst(ctx context.Context) {
+	if s.Cfg.Demo || s.Cfg.Dev {
+		return
+	}
+	every := func(d time.Duration, run func(context.Context)) {
+		s.goBackground(func() {
+			again, stop := s.burst.ticks(d)
+			defer stop()
+			for {
+				run(ctx)
+				select {
+				case <-ctx.Done():
+					return
+				case <-again:
+				}
+			}
+		})
+	}
+	every(burstPassEvery, s.passBurst)
+	every(burstReapEvery, s.reapBurst)
+	// Apart from the poller: a start takes minutes.
+	s.goBackground(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case smp := <-s.burst.samples:
+				s.evaluateBurst(ctx, smp)
+			}
+		}
+	})
+}
+
+// burstReady gives the engine clients for what is stored now and says whether
+// there are any: not without the Azure settings and both credentials, and not
+// while openBurst gives none.
+func (s *Server) burstReady(ctx context.Context) (bool, error) {
+	b := s.burst
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	set, err := s.Store.BurstSettings(ctx)
+	if err != nil {
+		return false, err
+	}
+	if set.Azure == nil {
+		b.access = burstAccess{}
+		return false, nil
+	}
+	a := burstAccess{azure: *set.Azure}
+	a.azureSecret, _, err = s.Store.GetSecret(ctx, store.SecretBurstAzure)
+	hub, _, hubErr := s.Store.GetSecret(ctx, store.SecretBurstGitHub)
+	a.github = hub
+	if err == nil && a.azureSecret == "" || hubErr == nil && hub == "" {
+		b.access = burstAccess{}
+		return false, nil
+	}
+	if err := errors.Join(err, hubErr); err != nil {
+		return false, err
+	}
+	if _, err := s.Store.GetState(ctx, stateBurstInstall, &a.install); err != nil {
+		return false, err
+	}
+	if a.install == "" {
+		a.install = burst.NewInstallID()
+		if err := s.Store.PutState(ctx, stateBurstInstall, a.install); err != nil {
+			return false, err
+		}
+	}
+	if a == b.access {
+		return true, nil // keeps the Azure token they hold
+	}
+	b.access = burstAccess{} // the old ones are not for what is stored now
+	c, err := b.open(s.jobs.githubBase, a)
+	if err != nil || c == nil {
+		return false, err
+	}
+	if b.engine.Install == "" { // before its first run; it never changes
+		b.engine.Install = a.install
+	}
+	b.engine.UseClients(c.cloud, c.runners, burst.Changed{Account: !sameAzureAccount(&a.azure, &b.made.azure),
+		CloudCredential: a.azureSecret != b.made.azureSecret, GitHubToken: a.github != b.made.github})
+	b.access, b.made, b.checkGroup = a, a, c.checkGroup
+	return true, nil
+}
+
+// burstCanEnd is burstReady for what ends VMs and starts none. When what is
+// stored can't be read, the clients made before still serve.
+func (s *Server) burstCanEnd(ctx context.Context) (bool, error) {
+	ready, err := s.burstReady(ctx)
+	if err != nil {
+		s.burst.mu.Lock()
+		defer s.burst.mu.Unlock()
+		ready = s.burst.access != burstAccess{}
+	}
+	return ready, err
+}
+
+// burstLedger is the store, and a new row only for the account that the
+// clients reach.
+type burstLedger struct {
+	*store.Store
+	b *burstState
+}
+
+func (l burstLedger) InsertBurstVM(ctx context.Context, r burst.Row) error {
+	l.b.mu.Lock() // the clients stay the same until the row is there
+	defer l.b.mu.Unlock()
+	return l.InsertBurstVMIf(ctx, r, func(cur api.BurstSettings) error {
+		if !sameAzureAccount(cur.Azure, &l.b.access.azure) {
+			return errors.New("the Azure account changed while a VM was about to start")
+		}
+		return nil
+	})
+}
+
+func (s *Server) burstControl(ctx context.Context) (burst.Control, error) {
+	set, err := s.Store.BurstSettings(ctx)
+	if err != nil {
+		return burst.Control{}, err
+	}
+	return burst.Control{On: set.Mode == api.BurstOn, MaxVMs: set.MaxVMs, MaxVMHoursPerDay: set.MaxVMHoursPerDay, MaxUSDPerDay: set.MaxUSDPerDay,
+		IdleTimeout: time.Duration(set.IdleTimeoutS) * time.Second}, nil
+}
+
+// checkBurstGroup is burst.Engine.CheckGroup. The repositories are read with
+// the polling credential, by a client of its own that keeps to the poller's
+// budget and reserve.
+func (s *Server) checkBurstGroup(ctx context.Context, spec burst.StartSpec) (int64, error) {
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, repo := range spec.PoolRepos {
+		if !store.JobWatched(settings.WatchedRepos, repo) {
+			return 0, fmt.Errorf("%w: a repository of the pool is not watched", burst.ErrGroupOpen)
+		}
+	}
+	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if !cred.usable() {
+		return 0, errors.New("no usable polling credential to check the repositories with")
+	}
+	poll, err := s.newGitHubClient(cred, nil)
+	if err != nil {
+		return 0, err
+	}
+	s.burst.mu.Lock()
+	check := s.burst.checkGroup
+	s.burst.mu.Unlock()
+	return check(ctx, poll, spec.Org, spec.Group, spec.PoolRepos)
+}
+
+func (s *Server) passBurst(ctx context.Context) {
+	ready, err := s.burstCanEnd(ctx)
+	if ready {
+		err = errors.Join(err, s.burst.engine.Pass(ctx))
+	}
+	s.logBurst(ctx, "pass", err)
+}
+
+func (s *Server) reapBurst(ctx context.Context) {
+	ready, err := s.burstCanEnd(ctx)
+	s.logBurst(ctx, "reaper", err)
+	if !ready {
+		return
+	}
+	set, err := s.Store.BurstSettings(ctx)
+	s.logBurst(ctx, "reaper", err) // the ledger knows the organizations with VMs
+	var orgs []string
+	for _, p := range set.Pools {
+		orgs = append(orgs, poolOrg(p))
+	}
+	out, err := s.burst.engine.Reap(ctx, orgs)
+	s.logBurst(ctx, "reaper", err)
+	if out.Skipped {
+		return
+	}
+	s.burst.mu.Lock()
+	s.burst.attention = out.Attention
+	s.burst.mu.Unlock()
+}
+
+// poolOrg is the owner of the pool's repos, all of which have the same.
+func poolOrg(p api.BurstPool) string {
+	if len(p.Repos) == 0 {
+		return ""
+	}
+	org, _, _ := strings.Cut(p.Repos[0], "/")
+	return org
+}
+
+// offerBurstSample hands the queue sample at at to the evaluation, in place of
+// one that still waits. The poller calls it after each it recorded.
+func (s *Server) offerBurstSample(ctx context.Context, at time.Time) {
+	ready, err := s.burstReady(ctx)
+	if ready {
+		var smp burst.Sample
+		if smp, err = s.burstSample(ctx, at); err == nil {
+			select {
+			case <-s.burst.samples:
+			default:
+			}
+			s.burst.samples <- smp // never waits: only the poller sends
+		}
+	}
+	s.logBurst(ctx, "evaluation", err)
+}
+
+// burstSample is what the last sync says about the VMs that ended. It wants no
+// VM: how many a backlog needs is #520.
+func (s *Server) burstSample(ctx context.Context, at time.Time) (burst.Sample, error) {
+	out := burst.Sample{At: at}
+	gh, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil || gh.LastSuccessAt == nil {
+		return out, err
+	}
+	out.SyncedAt = *gh.LastSuccessAt // when that sync began
+	unjudged, err := s.Store.UnjudgedBurstVMs(ctx)
+	if err != nil || len(unjudged) == 0 {
+		return out, err // the rest is only about those
+	}
+	if out.Ran, err = s.Store.BurstJobRunners(ctx); err != nil {
+		return out, err
+	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return out, err
+	}
+	_, queued, err := s.waitingJobs(ctx, at, gh)
+	if err != nil {
+		return out, err
+	}
+	in := burst.Input{Now: openJobsAt(at, gh), Settings: settings.Burst}
+	public := s.publicRepos(ctx, at)
+	for _, j := range queued {
+		if public[strings.ToLower(j.Repo)] {
+			continue // no VM is meant for it, so none failed it
+		}
+		in.Groups = append(in.Groups, burst.Group{Repo: j.Repo, Labels: j.Labels, Jobs: []time.Time{j.CreatedAt}})
+	}
+	for _, g := range burst.Decide(in).Groups {
+		if i := burst.PoolFor(settings.Burst.Pools, g.Repo, g.Labels); i >= 0 && g.Overdue > 0 {
+			p := settings.Burst.Pools[i]
+			out.Overdue = append(out.Overdue, burst.Pool{Org: poolOrg(p), Group: p.Group, Labels: p.Labels})
+		}
+	}
+	return out, nil
+}
+
+// evaluateBurst judges the VMs that ended and starts those that are wanted,
+// none while what waits is not known (burstStale).
+func (s *Server) evaluateBurst(ctx context.Context, smp burst.Sample) {
+	ready, err := s.burstReady(ctx)
+	if ready {
+		var known bool
+		if known, err = s.burstQueueKnown(ctx); !known {
+			smp.Wanted = nil
+		}
+		_, evalErr := s.burst.engine.Evaluate(ctx, smp)
+		err = errors.Join(err, evalErr)
+	}
+	s.logBurst(ctx, "evaluation", err)
+}
+
+func (s *Server) burstQueueKnown(ctx context.Context) (bool, error) {
+	gh, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return false, err
+	}
+	settings, err := s.Store.Settings(ctx)
+	return err == nil && !gh.Stale && !burstStale(gh, settings.PollIntervalS, s.Now()), err
+}
+
+// errBurstNotReady: nothing can reach the cloud.
+var errBurstNotReady = errors.New("on-demand VMs can't be reached: the Azure settings or a credential is missing")
+
+// deleteAllBurst is Delete all; by is who asked. It goes on when the one who
+// asked is gone.
+func (s *Server) deleteAllBurst(ctx context.Context, by string) error {
+	ctx = context.WithoutCancel(ctx)
+	ready, err := s.burstCanEnd(ctx)
+	switch {
+	case ready:
+		err = errors.Join(err, s.burst.engine.DeleteAll(ctx, by))
+	case err == nil:
+		err = errBurstNotReady
+	}
+	s.logBurst(ctx, "delete all", err)
+	return err
+}
+
+// logBurst logs each error in err, one that was logged in the last hour not
+// again. For an audit row that is missing this is the only sign.
+func (s *Server) logBurst(ctx context.Context, what string, err error) {
+	if err == nil {
+		return
+	}
+	// errors.Join joins with line breaks; an error that wraps two does not.
+	if many, ok := err.(interface{ Unwrap() []error }); ok {
+		var text []string
+		for _, e := range many.Unwrap() {
+			text = append(text, e.Error())
+		}
+		if err.Error() == strings.Join(text, "\n") {
+			for _, e := range many.Unwrap() {
+				s.logBurst(ctx, what, e)
+			}
+			return
+		}
+	}
+	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		return // the server is stopping
+	}
+	b, now := s.burst, s.Now()
+	b.logMu.Lock()
+	defer b.logMu.Unlock()
+	for text, at := range b.logged {
+		if now.Sub(at) >= burstLogEvery || now.Before(at) {
+			delete(b.logged, text)
+		}
+	}
+	if _, ok := b.logged[err.Error()]; ok {
+		return
+	}
+	b.logged[err.Error()] = now
+	s.Log.Error("on-demand VMs: "+what+" failed", "err", err)
+}

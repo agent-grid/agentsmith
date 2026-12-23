@@ -63,6 +63,17 @@ func (c *Client) InstallationRepos(ctx context.Context, installationID int64, ma
 	}, func(r InstalledRepo) int64 { return r.ID })
 }
 
+// CheckInstallation asks GitHub for something only an installation token may
+// read: how many repositories the token covers. An error says whether GitHub
+// accepts the token.
+func (c *Client) CheckInstallation(ctx context.Context) (int, error) {
+	var out struct {
+		Total int `json:"total_count"`
+	}
+	_, err := c.request(ctx, "GET", c.path("/installation/repositories", "per_page=1"), &out)
+	return out.Total, err
+}
+
 func (c *Client) path(p, query string) *url.URL {
 	u := *c.base
 	u.Path = strings.TrimRight(u.Path, "/") + p
@@ -77,14 +88,14 @@ func capped[T, B any](ctx context.Context, c *Client, u *url.URL, maxPages int, 
 	n := 0
 	inner := c.BeforeRequest
 	defer func() { c.BeforeRequest = inner }()
-	c.BeforeRequest = func(ctx context.Context) error {
+	c.BeforeRequest = func(ctx context.Context, path string) error {
 		if n++; n > maxPages {
 			return ErrPagination
 		}
 		if inner != nil {
-			return inner(ctx)
+			return inner(ctx, path)
 		}
 		return nil
 	}
-	return pages(ctx, c, u, items, id)
+	return pages(ctx, c, u, false, items, id)
 }

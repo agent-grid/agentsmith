@@ -62,9 +62,10 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 // repos, when set, is the project filter (canonical names): only their
 // queued jobs count, like the rows (SPEC §7.1).
 func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflow string, repos ...string) (n int, oldest time.Time, oldestID int64, err error) {
-	// Only jobs GitHub confirmed as queued (SPEC.md §3.1 "Unconfirmed jobs").
+	// Queued at the last successful sync: now, or last known while the sync
+	// is stale (SPEC.md §3.1); the caller says which.
 	fresh, err := s.jobFreshness(ctx)
-	if err != nil || !fresh.syncing {
+	if err != nil || fresh.lastSuccess.IsZero() {
 		return 0, oldest, 0, err
 	}
 	where := `status='queued' AND conclusion<>'skipped' AND created_at>=? AND synced_at>=?`
