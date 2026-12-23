@@ -118,7 +118,9 @@ var liveJobsSchema = Obj(map[string]Schema{
 
 // SyncState is the GitHub sync state. Error is a fixed code.
 type SyncState struct {
-	Configured    bool   `json:"configured"`
+	Configured bool `json:"configured"`
+	// Credential polls now: api.SourceAppToken, SourceApp or SourcePollToken.
+	Credential    string `json:"credential,omitempty"`
 	OK            bool   `json:"ok"`
 	LastSuccessAt *Time  `json:"last_success_at,omitempty"`
 	NextRetryAt   *Time  `json:"next_retry_at,omitempty"`
@@ -551,6 +553,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	}, "machine", "state", "until", "waiting"), "Machines with a drain."),
 	"github": Obj(map[string]Schema{
 		"configured": Bool(""), "ok": Bool(""),
+		"credential":      Enum("What polling signs in with now: app_token (the operator's own GitHub App, from a token source), app (a connected GitHub login) or poll_token (a stored token).", "app_token", "app", "poll_token"),
 		"last_success_at": timeS(""), "next_retry_at": timeS(""),
 		"error": Enum("Fixed error code.", SyncErrRateLimited, SyncErrPermission, SyncErrAuth, SyncErrNetwork, SyncErrOther),
 		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to AgentSmith's reserve), budget (AgentSmith's own hourly budget), github_retry (GitHub asked to wait).",

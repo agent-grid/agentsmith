@@ -491,6 +491,7 @@ const state = {
     watched_repos: ['acme/web', 'acme/api'],
     poll_interval_s: 60,
     github_requests_per_hour: 0,
+    github_app_requests_per_hour: 0,
     backfill_hours: 72,
     merges_per_day_target: 0,
     provider_rules: [],
@@ -753,6 +754,19 @@ function me() {
 }
 
 function githubStatus(now) {
+  const token = tokenSource(now);
+  if (!token) return loginStatus(now);
+  if (!token.in_use && token.fallback === 'none') {
+    return { configured: false, stale: true, last_success_at: iso(now - 26 * MIN), watched_repos: state.cur.watched_repos.length, token_source: token, retry_pending: !!gh.retrying };
+  }
+  return {
+    configured: true, source: token.in_use ? 'app_token' : token.fallback, watched_repos: state.cur.watched_repos.length,
+    last_success_at: iso(now - 23 * S), rate_remaining: token.in_use ? 4310 : 4812, token_source: token, retry_pending: !!gh.retrying,
+    poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour,
+  };
+}
+
+function loginStatus(now) {
   const f = typeof gh !== 'undefined' && gh.flow;
   const confirmPending = !!(f && f.candidate && f.state === 'awaiting_confirmation');
   if (confirmPending && !(state.cur === state.settings && gh.conn === 'connected')) {
@@ -1850,11 +1864,13 @@ function putSettings(body) {
   }
   if (b.poll_interval_s !== undefined && !(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
   if (b.github_requests_per_hour !== undefined) checkRequests(b.github_requests_per_hour);
+  if (b.github_app_requests_per_hour !== undefined) checkAppRequests(b.github_app_requests_per_hour);
   if (!(b.backfill_hours >= 1 && b.backfill_hours <= 168)) throw new ApiError(400, 'bad_request', 'backfill_hours must be 1 to 168.');
   if (!(b.merges_per_day_target >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be 0 or more.');
   s.watched_repos = [...new Set(b.watched_repos)];
   if (b.poll_interval_s !== undefined) s.poll_interval_s = b.poll_interval_s;
   if (b.github_requests_per_hour !== undefined) s.github_requests_per_hour = b.github_requests_per_hour;
+  if (b.github_app_requests_per_hour !== undefined) s.github_app_requests_per_hour = b.github_app_requests_per_hour;
   s.backfill_hours = b.backfill_hours;
   s.merges_per_day_target = b.merges_per_day_target;
   return getSettings();
@@ -1864,14 +1880,24 @@ function checkRequests(n) {
   if (n !== 0 && !(n >= 60 && n <= 5000)) throw new ApiError(400, 'bad_request', 'github_requests_per_hour must be 60–5000, or 0 for the default');
 }
 
-// What the poller works with: both mock credentials act as a GitHub user.
+function checkAppRequests(n) {
+  if (n !== 0 && !(n >= 60 && n <= 15000)) throw new ApiError(400, 'bad_request', 'github_app_requests_per_hour must be 60–15000, or 0 for the default');
+}
+
+// What the poller works with: both mock logins act as a GitHub user, the App
+// token (?gh=apptoken) does not.
 function syncLimits() {
-  return { user_login: true, poll_interval_s: Math.max(state.cur.poll_interval_s, 120), min_poll_interval_s: 120,
+  const app = state.cur.github_app_requests_per_hour || 4000;
+  const source = gh.appToken ? { app_requests_per_hour: app, default_app_requests_per_hour: 4000 } : {};
+  if (appTokenInUse() || tokenSource(0)?.fallback === 'none') return { user_login: false, poll_interval_s: state.cur.poll_interval_s, min_poll_interval_s: 1, requests_per_hour: app, default_requests_per_hour: 400, ...source };
+  return { ...source, user_login: true, poll_interval_s: Math.max(state.cur.poll_interval_s, 120), min_poll_interval_s: 120,
     requests_per_hour: state.cur.github_requests_per_hour || 400, default_requests_per_hour: 400 };
 }
 
 function getSettings() {
   const out = { ...state.cur, github_sync: syncLimits(), watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
+  const token = tokenSource(Date.now());
+  if (token) out.github_token_source = token;
   // ?mock=tailnet: a dashboard on a tailnet name (Add machine shows the hint).
   if (SCENARIO === 'tailnet') out.public_url = TAILNET_URL;
   return out;
@@ -1902,6 +1928,15 @@ function getSettings() {
 //   token           no app, a poll token: "Connected with a token"
 //   disconnected    an app and a poll token (the default)
 //   reconnect|demo  reconnect needed; server run --demo
+//   apptoken        a GitHub App token in use (SPEC §4.1.1); the connected
+//                   account is the fallback
+//   apptokenfail    its renewal fails and it has expired: the connected
+//                   account syncs. "Try again now" brings the App token back
+//   apptokendown    the same without any login: nothing syncs
+//   apptokennotinstalled  the App is on none of the watched repositories: the
+//                   connected account syncs
+//   apptokenrestart the token source was changed and the server not restarted:
+//                   the last token still works
 
 const GH_KEY = 'agentsmith.mock.gh';
 const gh = (() => {
@@ -1911,7 +1946,7 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { apptoken: 'connected', apptokenfail: 'connected', apptokennotinstalled: 'connected', apptokenrestart: 'connected', runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', listLimited: start === 'listlimited' ? 'cached' : start === 'listempty' ? 'empty' : '', noinstall: start === 'noinstall', savefail: start === 'savefail' };
@@ -1923,8 +1958,9 @@ const gh = (() => {
     s.conn = 'connected';
     s.pauseUntil = Date.now() + 20 * MIN;
   }
+  if (start.startsWith('apptoken')) s.appToken = { apptoken: 'ok', apptokennotinstalled: 'not_installed', apptokenrestart: 'restart_needed' }[start] || 'failed';
   if (start === 'runners') state.settings.provision_token_set = true;
-  if (['runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (['apptoken', 'apptokenfail', 'apptokendown', 'apptokennotinstalled', 'apptokenrestart', 'runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
@@ -1938,9 +1974,20 @@ const GH_REPOS = [
   { id: 104, full_name: 'acme/infra', private: true, installation_id: 7 },
 ];
 
+// The GitHub App token source (api.GitHubTokenSource), null without one.
+function tokenSource(now) {
+  if (!gh.appToken) return null;
+  const fallback = gh.conn === 'connected' ? 'app' : state.cur.github_token_set ? 'poll_token' : 'none';
+  if (gh.appToken === 'ok') return { kind: 'command', in_use: true, expires_at: iso(now + 42 * MIN), renews_at: iso(now + 37 * MIN), fallback };
+  if (gh.appToken === 'restart_needed') return { kind: 'url', in_use: true, expires_at: iso(now + 42 * MIN), renews_at: iso(now + 37 * MIN), error: 'restart_needed', failing_since: iso(now - 4 * MIN), fallback };
+  return { kind: 'command', in_use: false, error: gh.appToken, failing_since: iso(now - 26 * MIN), next_attempt_at: iso(now + 9 * MIN), fallback };
+}
+const appTokenInUse = () => gh.appToken === 'ok' || gh.appToken === 'restart_needed';
+
 function ghSources() {
   const s = state.cur;
   const app = gh.conn === 'connected' || gh.conn === 'reconnect_needed';
+  if (appTokenInUse()) return { polling: 'app_token', runners: 'app_token', registration: s.provision_token_set ? 'provision_token' : 'none' };
   return {
     polling: app ? 'app' : s.github_token_set ? 'poll_token' : 'none',
     runners: app ? 'app' : s.github_token_set ? 'poll_token' : 'none',
@@ -2025,6 +2072,10 @@ function githubRoute(method, p, body) {
   if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
   if (route === 'POST /api/ui/github/sync') {
     if (gh.cooldown && Date.now() < (gh.cooldownUntil ||= Date.now() + 8000)) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
+    if (['failed', 'not_installed'].includes(gh.appToken) && !gh.retrying) {
+      gh.retrying = true;
+      setTimeout(() => { gh.appToken = 'ok'; gh.retrying = false; }, 1000);
+    }
     if (gh.pauseUntil && !gh.retrying) {
       gh.retrying = true;
       setTimeout(() => { gh.pauseUntil = 0; gh.retrying = false; }, 1000);
@@ -2309,10 +2360,11 @@ export async function handle(method, path, body, mode) {
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
     const t = b.merges_per_day_target;
-    const { poll_interval_s: every, github_requests_per_hour: hourly } = b;
-    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && every === undefined && hourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, merges_per_day_target, watch, provider_rules or burst');
+    const { poll_interval_s: every, github_requests_per_hour: hourly, github_app_requests_per_hour: appHourly } = b;
+    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules or burst');
     if (every !== undefined && !(every >= 30 && every <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30–3600');
     if (hourly !== undefined) checkRequests(hourly);
+    if (appHourly !== undefined) checkAppRequests(appHourly);
     if (b.burst) {
       if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
       const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
@@ -2341,6 +2393,7 @@ export async function handle(method, path, body, mode) {
     if (rules) state.cur.provider_rules = rules;
     if (every !== undefined) state.cur.poll_interval_s = every;
     if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
+    if (appHourly !== undefined) state.cur.github_app_requests_per_hour = appHourly;
     if (b.burst) state.cur.burst = { ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }
