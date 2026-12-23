@@ -118,3 +118,26 @@ func TestAsksSelfHosted(t *testing.T) {
 		}
 	}
 }
+
+// A job cancelled before a runner took it waited for one of the operator's
+// own, unless its labels say it was for someone else's.
+func TestMayAskOwn(t *testing.T) {
+	rules := []api.ProviderRule{{Name: "Your runners without an agent", Prefix: "lab-"}, {Name: "Acme Cloud", Prefix: "acme-"}}
+	for _, c := range []struct {
+		labels []string
+		want   bool
+	}{
+		{nil, true},
+		{[]string{"Self-Hosted", "ubuntu-latest"}, true},
+		{[]string{"release-linux"}, true},
+		{[]string{"lab-big"}, true},
+		{[]string{"ubuntu-latest"}, false},
+		{[]string{"blacksmith-4vcpu"}, false},
+		{[]string{"acme-big"}, false},
+		{[]string{"self-hosted", "acme-big"}, false}, // once started it is Acme Cloud's
+	} {
+		if got := MayAskOwn(c.labels, rules); got != c.want {
+			t.Errorf("%v: %v", c.labels, got)
+		}
+	}
+}

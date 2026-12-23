@@ -33,6 +33,10 @@ type JobQuery struct {
 	// complete at or before it: with To before a window, the jobs created
 	// earlier that were still running when it opened or started in it.
 	RunningAfter time.Time
+	// WaitEndedFrom, when set, keeps only jobs that a runner took, or that
+	// were cancelled, at or after it: a superset of the waits that ended
+	// since, for Store.Waits to narrow.
+	WaitEndedFrom time.Time
 	// IncludeCopies keeps re-run copies (api.Job.Copied): for the Jobs list
 	// and lookups of one job only. Every statistic reads without them
 	// (SPEC.md §6 "Re-run copies").
@@ -45,18 +49,13 @@ type JobRecord struct {
 	// ForkPR: the job's run is a pull request from a fork (false when
 	// unknown). Read by the MCP tools only; not in api.Job.
 	ForkPR bool
-	// AsksSelfHosted: a job that never started asked for a self-hosted
-	// runner, so its wait counts as a wait for the fleet.
-	AsksSelfHosted bool
+	// AskedOwn: a job that never started may have asked for one of the
+	// operator's own runners (provider.MayAskOwn). Read by Wait.
+	AskedOwn bool
 	// Superseded: a job cancelled before a runner took it, whose run a newer
 	// one replaced (supersededJob). False on every other job.
 	Superseded bool
 }
-
-// FleetWait reports whether the job's queue time, if it has one, is a wait
-// for this fleet: it ran on it, or it never started and asked for a
-// self-hosted runner.
-func (r JobRecord) FleetWait() bool { return r.RanOn == api.RanOnFleet || r.AsksSelfHosted }
 
 // QueryJobs lists jobs. A Provider filter other than the fleet, and a RanOn
 // of own-no-agent or other, are applied after classification, so pages are
@@ -212,6 +211,10 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	if !q.RunningAfter.IsZero() {
 		query += " AND j.started_at IS NOT NULL AND (j.completed_at IS NULL OR j.completed_at>?)"
 		args = append(args, q.RunningAfter.Unix())
+	}
+	if !q.WaitEndedFrom.IsZero() {
+		query += " AND (j.started_at>=? OR (j.status='completed' AND j.conclusion='cancelled' AND j.completed_at>=?))"
+		args = append(args, q.WaitEndedFrom.Unix(), q.WaitEndedFrom.Unix())
 	}
 	if q.ActiveOnly {
 		query += " AND " + jobActive
@@ -447,7 +450,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
 	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
-	job.AsksSelfHosted = job.NeverStarted() && provider.AsksSelfHosted(job.Labels, rules)
+	job.AskedOwn = job.NeverStarted() && provider.MayAskOwn(job.Labels, rules)
 	if job.Provider == api.ProviderOwnNoAgent {
 		job.RanOn, job.MachineName = api.RanOnOwnNoAgent, provider.Name(job.Provider)
 	}

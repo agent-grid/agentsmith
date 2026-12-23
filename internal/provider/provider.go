@@ -177,3 +177,16 @@ func AsksSelfHosted(labels []string, rules []api.ProviderRule) bool {
 	p := Classify(api.RanOnOther, labels, "", "", rules)
 	return p == api.ProviderOther || p == api.ProviderOwnNoAgent
 }
+
+// MayAskOwn reports whether a job cancelled before any runner took it may
+// have waited for one of the operator's own runners: true unless its labels
+// name GitHub's runners or, as Classify reads them, another provider's. Unlike
+// AsksSelfHosted it says yes to a job without labels, and no to one whose
+// labels would put it with another provider had it started, self-hosted or not.
+func MayAskOwn(labels []string, rules []api.ProviderRule) bool {
+	if routing.Hosted(labels) {
+		return false
+	}
+	p := Classify(api.RanOnOther, labels, "", "", rules)
+	return p == api.ProviderOther || p == api.ProviderOwnNoAgent
+}

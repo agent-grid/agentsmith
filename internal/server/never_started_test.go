@@ -101,8 +101,8 @@ func TestNeverStartedJobsEverywhere(t *testing.T) {
 	var repos api.List[api.RepoRollup]
 	decodeEndpoint(t, request("/api/ui/repos?window=24h"), &repos)
 	for _, r := range repos.Items {
-		if r.Repo == "acme/web" && (!near(r.Stats.Minutes, 220.0/60) || r.Stats.QueueP95S == nil || !near(*r.Stats.QueueP95S, 810)) {
-			t.Errorf("repo stats %+v", r.Stats) // its waits include the hosted job's 900 s
+		if r.Repo == "acme/web" && (!near(r.Stats.Minutes, 220.0/60) || r.Stats.QueueP95S == nil || !near(*r.Stats.QueueP95S, 550)) {
+			t.Errorf("repo stats %+v", r.Stats) // the Overview's waits: without the hosted job's 900 s
 		}
 	}
 	var cap api.Capacity
@@ -123,18 +123,18 @@ func TestNeverStartedJobsEverywhere(t *testing.T) {
 	if prev := qt["previous"].(map[string]any); prev["over_5m"] != float64(0) || prev["over_5m_pct"] != nil {
 		t.Errorf("queue_times previous %+v", prev)
 	}
-	if all["over_5m"] != float64(3) || all["over_5m_pct"] != 42.9 || all["n"] != float64(7) || all["max_s"] != float64(900) || text(all["cancelled_waiting"]) != "map[count:4 not_superseded:2 superseded:2]" {
+	if all["over_5m"] != float64(2) || all["over_5m_pct"] != 33.3 || all["n"] != float64(6) || all["max_s"] != float64(600) || text(all["cancelled_waiting"]) != "map[count:3 not_superseded:1 superseded:2]" {
 		t.Errorf("queue_times overall %+v", all)
 	}
 	groups := map[any]any{}
 	for _, g := range items(qt, "groups") {
 		m := g.(map[string]any)
 		groups[m["key"]] = m["n"]
-		if want := map[any]float64{"build-1": 0, "not_started": 3}[m["key"]]; m["over_5m"] != want {
+		if want := map[any]float64{"build-1": 0, "not_started": 2}[m["key"]]; m["over_5m"] != want {
 			t.Errorf("group %v: %v over 5 minutes, want %v", m["key"], m["over_5m"], want)
 		}
 	}
-	if len(groups) != 2 || groups["build-1"] != float64(3) || groups["not_started"] != float64(4) {
+	if len(groups) != 2 || groups["build-1"] != float64(3) || groups["not_started"] != float64(3) {
 		t.Errorf("queue_times by machine %+v", groups)
 	}
 	row := structured(t, callTool(t, s, "get_job", map[string]any{"job_id": 2}))["job"].(map[string]any)

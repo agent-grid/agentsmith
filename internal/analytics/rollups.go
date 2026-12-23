@@ -30,7 +30,10 @@ func (g *jobGroup) rollup() api.RollupStats {
 		P95S: s.DurationP95S, Minutes: s.Minutes, QueueP95S: s.QueueP95S}
 }
 
-func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
+// Repos is the Repos page: jobs are those created in the window, waits those
+// that ended in it (Store.Waits), for the queue p95 only. A wait whose
+// workflow or job has no job in the window counts at the levels listed.
+func Repos(jobs []store.JobRecord, waits []store.Wait, watched []string) []api.RepoRollup {
 	type jobNode struct {
 		total    *jobGroup
 		machines map[shareKey]*jobGroup
@@ -78,6 +81,20 @@ func Repos(jobs []store.JobRecord, watched []string) []api.RepoRollup {
 				j.machines[m] = group()
 			}
 			j.machines[m].add(job.Job)
+		}
+	}
+	for i, w := range waits {
+		one := waits[i : i+1]
+		r := repos[w.Job.Repo]
+		if r == nil {
+			continue
+		}
+		r.total.pop.AddWaits(one)
+		if wf := r.workflows[w.Job.Workflow]; wf != nil {
+			wf.total.pop.AddWaits(one)
+			if j := wf.jobs[w.Job.Name]; j != nil {
+				j.total.pop.AddWaits(one)
+			}
 		}
 	}
 	items := make([]api.RepoRollup, 0, len(repos))
