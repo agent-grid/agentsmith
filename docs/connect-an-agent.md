@@ -27,6 +27,7 @@ flowchart LR
 | `queue_times`, `benchmarks`, `capacity` | Wait times by labels, repo, machine or hour; job speed per machine; load and headroom |
 | `job_demand` | CPU, memory and disk that jobs use per label set and per job name, to size runners (Linux runners with their own systemd unit) |
 | `recent_failures`, `flaky_jobs` | What failed, whether a re-run passed, which jobs flip on the same commit, and on which machines |
+| `burst_status` | On-demand cloud VMs: which exist, whether new ones are paused, why none can start, and what the last 24 hours cost by estimate |
 | `version_drift` | Which agents are behind the dashboard |
 
 While GitHub sync is paused, late or disconnected, every answer built from job data starts with `jobs_frozen_since`: its jobs are as they were then. `as_of` is only when the answer was built.

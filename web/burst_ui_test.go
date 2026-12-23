@@ -67,6 +67,27 @@ console.log((await save({ azure: { region: "westeurope" } })).region, (await sav
 	}
 }
 
+// The mock's Delete all pauses, Resume ends it, and both want the password.
+func TestMockBurstStatus(t *testing.T) {
+	got := runJS(t, `
+const store = new Map([["agentsmith.mock", "burst"], ["agentsmith.mock.authed", "1"]]);
+globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+globalThis.location = { search: "" };
+const { handle } = await import("./js/mock.js");
+const call = (m, p, b) => handle(m, "/api/ui/burst" + p, b, "burst");
+const say = s => console.log(s.blocked.includes("unavailable"), s.pause?.reason, s.pools[0].reason, s.vms.length);
+say(await call("GET", "", null));
+await call("POST", "/delete-all", { password: "wrong" }).catch(e => console.log(e.code));
+const all = await call("POST", "/delete-all", { password: "demo" });
+console.log(all.result);
+say(all.status);
+say(await call("POST", "/resume", { password: "demo" }));`)
+	want := "true undefined off 0\nwrong_password\nnothing\ntrue delete_all paused 0\ntrue undefined off 0"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 // #507: from a paused sync the panel says its jobs are last known, and their
 // waits stop at that sync.
 func TestBurstPanelLastKnown(t *testing.T) {
