@@ -150,8 +150,8 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil &&
-		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil {
-		badRequest(w, "nothing to change: send poll_interval_s, github_requests_per_hour, merges_per_day_target, watch or provider_rules")
+		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil && in.Burst == nil {
+		badRequest(w, "nothing to change: send poll_interval_s, github_requests_per_hour, merges_per_day_target, watch, provider_rules or burst")
 		return
 	}
 	ctx := r.Context()
@@ -181,6 +181,18 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var burstSet api.BurstSettings
+	if in.Burst != nil {
+		var err error
+		if burstSet, err = cleanBurstSettings(*in.Burst); err != nil {
+			s.writeInputOrInternal(w, r, err)
+			return
+		}
+		if burstSet.Mode == api.BurstOn {
+			writeError(w, http.StatusConflict, "burst_unavailable", "This version can only show what it would start (dry run). It can't create cloud VMs yet.")
+			return
+		}
+	}
 	if in.Watch != nil {
 		if err := s.applyWatch(ctx, *in.Watch); err != nil {
 			s.writeInputOrInternal(w, r, err)
@@ -207,6 +219,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.ProviderRules != nil {
 		if err := s.Store.PutSetting(ctx, store.SettingProviderRules, rules); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	if in.Burst != nil {
+		if err := s.Store.PutSetting(ctx, store.SettingBurst, burstSet); err != nil {
 			s.internalError(w, r, err)
 			return
 		}
@@ -291,10 +309,12 @@ func (s *Server) applyWatch(ctx context.Context, c api.WatchChange) error {
 
 // handleSettingsPut: PUT /api/ui/settings. Replaces the editable fields.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
-	// A client that does not know the request cap must not reset it: its own
-	// field here takes the value from the embedded one, and nil is "not sent".
+	// A client that does not send the sync interval or the request cap must not
+	// reset them: these fields take the values from the embedded ones, and nil
+	// is "not sent". Burst is never changed here (PATCH only).
 	var body struct {
 		api.Settings
+		PollIntervalS         *int `json:"poll_interval_s"`
 		GitHubRequestsPerHour *int `json:"github_requests_per_hour"`
 	}
 	if !readObject(w, r, &body, maxJSONBody) {
@@ -307,7 +327,10 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := body.Settings
-	in.GitHubRequestsPerHour = cur.GitHubRequestsPerHour
+	in.PollIntervalS, in.GitHubRequestsPerHour = cur.PollIntervalS, cur.GitHubRequestsPerHour
+	if body.PollIntervalS != nil {
+		in.PollIntervalS = *body.PollIntervalS
+	}
 	if body.GitHubRequestsPerHour != nil {
 		in.GitHubRequestsPerHour = *body.GitHubRequestsPerHour
 	}

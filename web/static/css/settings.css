@@ -288,3 +288,10 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .cpw-err .cpw-bad { color: var(--as-fail); }
 .cpw-err .cpw-hint { color: var(--as-text-muted); }
 .cs.cs-card { margin-top: 14px; }
+
+/* On-demand runners */
+.burst-nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 16px; }
+.burst-pools { display: grid; gap: 10px; margin: 8px 0; }
+.burst-pool { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px 12px; align-items: end; padding: 10px; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); }
+.burst-pool .field { margin: 0; min-width: 0; }
+.burst-pool .btn { justify-self: start; }

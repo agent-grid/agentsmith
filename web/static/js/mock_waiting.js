@@ -84,7 +84,9 @@ export const ORG_FLEET_MODE = 'orgfleet';
 export const UNKNOWN_LABELS_MODE = 'unknownlabels';
 export const PAUSED_MODE = 'paused';
 export const BACKLOG_MODE = 'backlog';
-export const WAITING_MODES = [PAUSED_MODE, BACKLOG_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE];
+// The labels fixture with the on-demand dry run on (mock_burst.js).
+export const BURST_MODE = 'burst';
+export const WAITING_MODES = [PAUSED_MODE, BACKLOG_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -769,7 +771,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === BACKLOG_MODE ? 'backlog' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === BACKLOG_MODE ? 'backlog' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();

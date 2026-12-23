@@ -360,6 +360,23 @@ func TestSettingsSyncLimits(t *testing.T) {
 	if got.PollIntervalS != 180 || got.GitHubSync.PollIntervalS != 180 || got.GitHubRequestsPerHour != 900 || len(got.WatchedRepos) != 1 {
 		t.Fatalf("PATCH interval: %+v, limits %+v", got, got.GitHubSync)
 	}
+	// Burst and the sync limits, together and apart: a PATCH of one keeps the
+	// other, and a PUT without any of them keeps them all.
+	burst := burstDryRun()
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &burst}))
+	if got.Burst.Mode != api.BurstDryRun || got.PollIntervalS != 180 || got.GitHubRequestsPerHour != 900 {
+		t.Fatalf("PATCH burst: %+v", got)
+	}
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"poll_interval_s":240,"github_requests_per_hour":800}`))
+	if got.Burst.Mode != api.BurstDryRun || len(got.Burst.Pools) != 1 || got.PollIntervalS != 240 || got.GitHubRequestsPerHour != 800 {
+		t.Fatalf("PATCH sync limits: %+v", got)
+	}
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", `{"watched_repos":["acme/web"],"backfill_hours":48,"merges_per_day_target":0}`))
+	if got.Burst.Mode != api.BurstDryRun || len(got.Burst.Pools) != 1 || got.PollIntervalS != 240 || got.GitHubRequestsPerHour != 800 || got.BackfillHours != 48 {
+		t.Fatalf("PUT without them: %+v", got)
+	}
+	e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/settings", `{"watched_repos":["acme/web"],"poll_interval_s":0,"backfill_hours":72,"merges_per_day_target":0}`)
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"poll_interval_s":180}`)
 	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"github_requests_per_hour":0}`))
 	if got.GitHubRequestsPerHour != 0 || got.GitHubSync.RequestsPerHour != 400 || got.PollIntervalS != 180 {
 		t.Fatalf("PATCH default: %+v, limits %+v", got, got.GitHubSync)

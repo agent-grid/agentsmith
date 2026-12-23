@@ -237,3 +237,33 @@ func TestRemovedCredentialIsStaleEverywhereAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// #507 with on-demand runners (SPEC.md §3.7): the decision follows the one
+// staleness rule. While paused it calls for nothing, keeps the last known
+// jobs, and their waits stop at the last sync on the page and in MCP.
+func TestPausedBurstKeepsLastKnownWaits(t *testing.T) {
+	f := newWaitingFixture(t)
+	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET labels_json = '["self-hosted","linux","big"]' WHERE status = 'queued'`); err != nil {
+		t.Fatal(err)
+	}
+	set := burstDryRun()
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	pauseSync(t, f.e)
+	for _, by := range []time.Duration{0, 5 * time.Hour} {
+		f.e.advance(by)
+		for _, q := range []string{"", "&repos=acme/api", "&runner_labels=gpu"} {
+			b := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h"+q, nil)).Burst
+			if b == nil || b.Wanted != 0 || b.Reason != api.BurstReasonStale || len(b.Groups) != 1 {
+				t.Fatalf("+%s %q: %+v", by, q, b)
+			}
+			// Only the 12-minute job had waited over 10 minutes by then.
+			if g := b.Groups[0]; g.Waiting != 3 || g.Overdue != 1 {
+				t.Errorf("+%s %q: %+v", by, q, g)
+			}
+		}
+		g := toolResult(t, f.e, "fleet_summary")["burst"].(map[string]any)["groups"].([]any)[0].(map[string]any)
+		if g["oldest_wait_s"] != 720.0 || g["overdue"] != 1.0 {
+			t.Errorf("+%s: MCP %v", by, g)
+		}
+	}
+}

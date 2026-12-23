@@ -185,6 +185,37 @@ type FleetSummary struct {
 	Capability           []Capability `json:"capability"`
 	CapabilityMore       int          `json:"capability_more,omitempty"`
 	CapabilityUnlabelled int          `json:"capability_unlabelled,omitempty"`
+	// Burst is the on-demand VMs the waiting jobs call for (SPEC.md §3.7);
+	// absent while it is off.
+	Burst *Burst `json:"burst,omitempty"`
+}
+
+// Burst is fleet_summary's burst.
+type Burst struct {
+	Mode            string       `json:"mode"`
+	Wanted          int          `json:"wanted"`
+	Unserved        int          `json:"unserved"`
+	Reason          string       `json:"reason,omitempty"`
+	Groups          []BurstGroup `json:"groups"`
+	MoreGroups      int          `json:"more_groups,omitempty"`
+	PeakVMs24h      int          `json:"peak_vms_24h"`
+	PeakUnserved24h int          `json:"peak_unserved_24h"`
+	VMHours24h      float64      `json:"vm_hours_24h"`
+	HoursCovered24h float64      `json:"hours_covered_24h"`
+	USD24h          float64      `json:"usd_24h"`
+	MaxUSDPerDay    float64      `json:"max_usd_per_day"`
+}
+
+// BurstGroup is one repo and label set whose jobs wait.
+type BurstGroup struct {
+	Repo        string   `json:"repo"`
+	Labels      []string `json:"labels"`
+	MoreLabels  int      `json:"more_labels,omitempty"`
+	Waiting     int      `json:"waiting"`
+	Overdue     int      `json:"overdue"`
+	OldestWaitS int64    `json:"oldest_wait_s"`
+	Wanted      int      `json:"wanted"`
+	Reason      string   `json:"reason,omitempty"`
 }
 
 // Capability is one label set jobs ask for and the online runners that can
@@ -226,10 +257,15 @@ type QueueDay struct {
 	Partial     bool   `json:"partial,omitempty"`
 }
 
-// Cut implements Pager: the last label set goes, then (with one left) the
-// last waiting group, which says more; the counts stay.
+// Cut implements Pager: the last burst group goes, then the last label set,
+// then (with one left) the last waiting group, which says more; the counts
+// stay.
 func (f *FleetSummary) Cut() bool {
 	var cut bool
+	if f.Burst != nil && cutTail(&f.Burst.Groups, &cut) {
+		f.Burst.MoreGroups++
+		return true
+	}
 	if cutTail(&f.Capability, &cut) {
 		f.CapabilityMore++
 		return true
@@ -555,6 +591,29 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	}, "labels", "runners", "busy", "waiting", "waiting_runners", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
 	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
 	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group; GitHub's job record does not say which): in no item, and whether a runner can take them is unknown. Absent when 0."),
+	"burst": Obj(map[string]Schema{
+		"mode":     Enum("dry_run: it only shows what it would start; no VM is created.", api.BurstDryRun),
+		"wanted":   Int("Cloud VMs the waiting jobs call for now, within the limits."),
+		"unserved": Int("Overdue jobs a VM could take that a limit (reason) leaves waiting."),
+		"reason":   Enum("What holds wanted down for the whole fleet; absent when nothing does.", api.BurstReasonStale, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonMaxVMs),
+		"groups": Arr(Obj(map[string]Schema{
+			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels the jobs ask for, at most 8."),
+			"more_labels":   Int("Labels left out of labels (and N more)."),
+			"waiting":       Int("Jobs queued for a runner. A job held for an approval is not counted."),
+			"overdue":       Int("Of those, waiting longer than the wait setting."),
+			"oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
+			"wanted":        Int("VMs for this label set."),
+			"reason": Enum("Why it gets fewer VMs than overdue jobs. no_pool: no burst pool covers this repo and these labels. idle_runner: a runner of the fleet is free for them.",
+				api.BurstReasonNotOverdue, api.BurstReasonNoPool, api.BurstReasonIdleRunner, api.BurstReasonMaxVMs, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonStale),
+		}, "repo", "labels", "waiting", "overdue", "oldest_wait_s", "wanted"), "By repo and label set, oldest first; at most 20. Jobs on GitHub-hosted labels and jobs without labels are left out."),
+		"more_groups":       Int("Groups left out. Absent when 0."),
+		"peak_vms_24h":      Int("Most VMs called for at once in the last 24 hours."),
+		"peak_unserved_24h": Int("Most jobs a limit left waiting at one time in the last 24 hours. Above 0: more VMs at once would have helped."),
+		"vm_hours_24h":      Num("VM-hours in the last 24 hours; in a dry run an estimate, the wanted count over time."),
+		"hours_covered_24h": Num("Hours of the last 24 with a recorded decision; the rest is unknown, not zero."),
+		"usd_24h":           Num("What vm_hours_24h costs in US dollars at the hourly price set in Settings: an estimate, not a bill."),
+		"max_usd_per_day":   Num("The daily spend cap set in Settings."),
+	}, "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
 }, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "live", "waiting", "open_jobs", "sample_window", "capability")
 
 // MachineRowSchema is one list_machines item.
