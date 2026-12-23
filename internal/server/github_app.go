@@ -411,8 +411,8 @@ func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) 
 		return app, nil
 	}
 	login, err := s.loginCredential(ctx)
-	if err != nil || login.Source != api.SourceNone {
-		return login, err
+	if err != nil || login.usable() {
+		return login, err // a login that must be reconnected is no fallback
 	}
 	app.Problem = errAppTokenDown
 	return app, nil

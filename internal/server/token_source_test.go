@@ -4,7 +4,9 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -40,12 +42,13 @@ type appFake struct {
 	answer func(w http.ResponseWriter) bool
 	used   map[string]int  // requests to the repo API by token
 	hidden map[string]bool // repos the App is not installed on
+	left   int             // what GitHub says remains of the hour
 	signer *httptest.Server
 	github *httptest.Server
 }
 
 func newAppFake(t *testing.T, now func() time.Time) *appFake {
-	f := &appFake{t: t, now: now, valid: map[string]bool{testLoginToken: true}, used: map[string]int{}, hidden: map[string]bool{}}
+	f := &appFake{t: t, now: now, valid: map[string]bool{testLoginToken: true}, used: map[string]int{}, hidden: map[string]bool{}, left: 4500}
 	f.signer = httptest.NewServer(http.HandlerFunc(f.sign))
 	f.github = httptest.NewServer(http.HandlerFunc(f.api))
 	t.Cleanup(f.signer.Close)
@@ -79,7 +82,8 @@ func (f *appFake) api(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	w.Header().Set("X-RateLimit-Remaining", "4500")
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(f.left))
+	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.now().Add(time.Hour).Unix(), 10))
 	switch p := r.URL.Path; {
 	case p == "/installation/repositories":
 		fmt.Fprint(w, `{"total_count":3,"repositories":[]}`)
@@ -269,14 +273,17 @@ func TestAppTokenLifecycle(t *testing.T) {
 		t.Fatalf("attention %+v", it)
 	}
 
-	// The signer works again: found by the token loop, which wakes the poller.
+	// The signer works again: found by the token loop, which then wakes the poller.
 	f.set(nil)
 	e.advance(tokenRetryMax)
-	e.woken()
-	e.srv.renewAppToken(t.Context())
-	if !e.woken() {
-		t.Fatal("the poller is not woken for the new token")
+	loop, stop := context.WithCancel(t.Context())
+	go e.srv.tokenLoop(loop)
+	select {
+	case <-e.srv.jobs.wake:
+	case <-time.After(30 * time.Second):
+		t.Error("the poller is not woken for the new token")
 	}
+	stop()
 	st = e.cycle()
 	if got := f.usedNow(); !slices.Equal(got, []string{testAppToken(3)}) {
 		t.Fatalf("after recovery: polled with %v", got)
@@ -335,7 +342,7 @@ func TestAppTokenDownWithoutLogin(t *testing.T) {
 	if got := f.usedNow(); len(got) != 0 {
 		t.Fatalf("polled with %v", got)
 	}
-	if st.Configured || st.LastError == "" || st.TokenSource.InUse || st.TokenSource.Fallback != api.SourceNone {
+	if st.Configured || st.Source != "" || st.LastError == "" || st.TokenSource.InUse || st.TokenSource.Fallback != api.SourceNone {
 		t.Fatalf("status %+v token source %+v", st, st.TokenSource)
 	}
 	if it := e.attentionItem(mcp.KindGitHubTokenSource); it == nil || it.Severity != mcp.SeverityCritical || !strings.Contains(it.Summary, "nothing polls GitHub") {
@@ -411,6 +418,7 @@ func TestTokenURLAnswers(t *testing.T) {
 		"no expiry":          {200, `{"token":"ghs_TESTTOKEN"}`, "asa_TEST", api.TokenErrAnswer},
 		"a person's token":   {200, `{"token":"ghp_TESTTOKEN","expires_at":"` + in(time.Hour) + `"}`, "asa_TEST", api.TokenErrAnswer},
 		"token with newline": {200, `{"token":"ghs_TEST\nTOKEN","expires_at":"` + in(time.Hour) + `"}`, "asa_TEST", api.TokenErrAnswer},
+		"no token":           {200, `{"token":"ghs_","expires_at":"` + in(time.Hour) + `"}`, "asa_TEST", api.TokenErrAnswer},
 		"token too long":     {200, `{"token":"ghs_` + strings.Repeat("T", maxAppTokenLen) + `","expires_at":"` + in(time.Hour) + `"}`, "asa_TEST", api.TokenErrAnswer},
 		"answer too long":    {200, `{"token":"ghs_TESTTOKEN","expires_at":"` + in(time.Hour) + `"}` + strings.Repeat(" ", maxTokenAnswer), "asa_TEST", api.TokenErrAnswer},
 		"expired":            {200, `{"token":"ghs_TESTTOKEN","expires_at":"` + in(-time.Minute) + `"}`, "asa_TEST", api.TokenErrExpired},
@@ -699,6 +707,9 @@ func TestAppTokenRetryWithLoginToReconnect(t *testing.T) {
 		t.Fatalf("fleet_summary github: %v", gh)
 	}
 	f.set(nil)
+	if l := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)).GitHubSync; l.RequestsPerHour != hourlyGitHubRequestsApp {
+		t.Fatalf("limits %+v", l)
+	}
 	sync := func() api.GitHubSync {
 		return decode[api.GitHubSync](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/sync", nil))
 	}
@@ -706,8 +717,8 @@ func TestAppTokenRetryWithLoginToReconnect(t *testing.T) {
 		t.Fatalf("before: %+v", s)
 	}
 	e.mustStatus(http.StatusAccepted, "POST", "/api/ui/github/sync", struct{}{})
-	if s := sync(); !s.RetryPending {
-		t.Fatalf("while it is pending: %+v", s)
+	if s := sync(); !s.RetryPending || s.TokenSource.NextAttemptAt != nil {
+		t.Fatalf("while it is pending: %+v token source %+v", s, s.TokenSource)
 	}
 	if st := e.cycle(); st.Source != api.SourceAppToken || !st.TokenSource.InUse {
 		t.Fatalf("status %+v token source %+v", st, st.TokenSource)
@@ -717,5 +728,70 @@ func TestAppTokenRetryWithLoginToReconnect(t *testing.T) {
 	}
 	if gh := structured(t, callTool(t, e.srv, "fleet_summary", nil))["github"].(map[string]any); gh["configured"] != true || gh["credential"] != api.SourceAppToken {
 		t.Fatalf("fleet_summary github: %v", gh)
+	}
+}
+
+// A manual retry that comes while the signer is being asked is not lost: its
+// wake stays, the signer is asked again, and the retry ends.
+func TestAppTokenRetryDuringRenewal(t *testing.T) {
+	e, f, _ := appEnv(t, true)
+	sync := func() api.GitHubSync {
+		return decode[api.GitHubSync](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/sync", nil))
+	}
+	f.set(func(w http.ResponseWriter) bool {
+		e.mustStatus(http.StatusAccepted, "POST", "/api/ui/github/sync", struct{}{})
+		return signerDown(w)
+	})
+	e.cycle()
+	if s := sync(); !s.RetryPending || s.TokenSource.Error != api.TokenErrFailed || s.TokenSource.NextAttemptAt != nil {
+		t.Fatalf("retry pending %v, token source %+v", s.RetryPending, s.TokenSource)
+	}
+	if !e.woken() {
+		t.Fatal("the retry's wake is gone")
+	}
+	f.set(nil)
+	if st := e.cycle(); st.Source != api.SourceAppToken {
+		t.Fatalf("status %+v token source %+v", st, st.TokenSource)
+	}
+	if s := sync(); s.RetryPending || e.woken() {
+		t.Fatalf("the retry does not end: %+v", s)
+	}
+}
+
+// A token is checked as long as the App still polls, also with less left than
+// what a login's requests leave to its owner.
+func TestAppTokenCheckedBelowLoginReserve(t *testing.T) {
+	e, f, _ := appEnv(t, true)
+	f.left = 500
+	e.cycle()
+	f.set(func(w http.ResponseWriter) bool {
+		fmt.Fprintf(w, `{"token":"ghs_TESTREFUSED","expires_at":%q}`, e.now().Add(time.Hour).Format(time.RFC3339))
+		return true
+	})
+	e.advance(55 * time.Minute)
+	if src := e.cycle().TokenSource; !src.InUse || src.Error != api.TokenErrRefused {
+		t.Fatalf("token source %+v", src)
+	}
+}
+
+// GitHub's tokens live an hour: a later expires_at does not put off renewal.
+func TestTokenExpiryIsCapped(t *testing.T) {
+	now := jobTestNow
+	tok, err := parseTokenAnswer([]byte(`{"token":"ghs_TESTTOKEN","expires_at":"2099-01-01T00:00:00Z"}`), now)
+	if err != nil || !tok.expiresAt.Equal(now.Add(tokenMaxLife)) {
+		t.Fatalf("expires %s, %v", tok.expiresAt, err)
+	}
+}
+
+// A database that cannot be read is not a credential that is not there.
+func TestTokenCredentialUnreadable(t *testing.T) {
+	e, _, _ := appEnv(t, true)
+	if _, err := e.st.DB.Exec(`DROP TABLE secrets`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.srv.fetchAppToken(t.Context(), nil)
+	var te *tokenSourceError
+	if !errors.As(err, &te) || te.code != api.TokenErrFailed {
+		t.Fatal(err)
 	}
 }

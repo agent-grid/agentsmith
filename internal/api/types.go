@@ -2004,7 +2004,7 @@ const (
 
 // Why a GitHub App token could not be renewed (GitHubTokenSource.Error).
 const (
-	TokenErrFailed      = "failed"        // the command could not run, exited with an error, or the URL did not answer 200
+	TokenErrFailed      = "failed"        // the command could not run, exited with an error, the URL did not answer 200, or its credential could not be read
 	TokenErrTimeout     = "timeout"       // no answer in time
 	TokenErrUnreachable = "unreachable"   // no connection to the URL
 	TokenErrAnswer      = "bad_answer"    // not {"token": "ghs_...", "expires_at": "..."}, or too long

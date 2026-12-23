@@ -108,8 +108,9 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 		return status, err
 	}
 	status.Configured = cred.usable()
+	status.Source = "" // now, not that of the last cycle
 	if status.Configured {
-		status.Source = cred.Source // now, not that of the last cycle
+		status.Source = cred.Source
 	}
 	if status.TokenSource, err = s.tokenSourceView(ctx); err != nil {
 		return status, err

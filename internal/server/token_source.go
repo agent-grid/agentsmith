@@ -40,8 +40,15 @@ const (
 	// maxAppTokenLen bounds the token itself: one that holds a JWT is longer
 	// than a pasted token (maxGitHubTokenLen).
 	maxAppTokenLen = 4096
+	// minAppTokenLen: "ghs_" alone is no token, and internal/redact knows one
+	// by at least this length.
+	minAppTokenLen = 12
 	// tokenMinLife is the least a new token must still have to live.
 	tokenMinLife = time.Minute
+	// tokenMaxLife is the longest a token is taken to live, whatever its
+	// expires_at says: GitHub gives an hour, and a signer with a bug or a clock
+	// far off must not put the renewal off for good.
+	tokenMaxLife = time.Hour + time.Minute
 	// tokenRetryMax bounds the wait between attempts while renewing fails:
 	// 1, 2, 4, 8, then 15 minutes.
 	tokenRetryMax = 15 * time.Minute
@@ -208,14 +215,18 @@ func parseTokenAnswer(raw []byte, now time.Time) (installationToken, error) {
 	if len(raw) > maxTokenAnswer || json.Unmarshal(raw, &body) != nil {
 		return installationToken{}, bad
 	}
-	if !strings.HasPrefix(body.Token, "ghs_") || len(body.Token) > maxAppTokenLen || body.ExpiresAt.IsZero() ||
+	if !strings.HasPrefix(body.Token, "ghs_") || len(body.Token) < minAppTokenLen || len(body.Token) > maxAppTokenLen || body.ExpiresAt.IsZero() ||
 		strings.ContainsFunc(body.Token, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return installationToken{}, bad
 	}
 	if !body.ExpiresAt.After(now.Add(tokenMinLife)) {
 		return installationToken{}, &tokenSourceError{api.TokenErrExpired}
 	}
-	return installationToken{token: body.Token, expiresAt: body.ExpiresAt.UTC()}, nil
+	expires := body.ExpiresAt.UTC()
+	if most := now.Add(tokenMaxLife).UTC(); expires.After(most) {
+		expires = most
+	}
+	return installationToken{token: body.Token, expiresAt: expires}, nil
 }
 
 // cappedBuffer fails the write that would pass max and calls full.
@@ -319,7 +330,10 @@ type tokenSource struct {
 	failure  string
 	since    time.Time
 	failures int
-	nextTry  time.Time
+	nextTry  time.Time // zero: at once
+	// again: a manual retry was asked for since the last attempt began, which
+	// may have begun before the operator put things right.
+	again bool
 	// repos is the watch list the App's access was last checked for.
 	repos string
 }
@@ -375,7 +389,7 @@ func (t *tokenSource) view(now time.Time, fallback string) *api.GitHubTokenSourc
 	}
 	if t.failure != "" {
 		out.Error, out.FailingSince = t.failure, at(t.since)
-		if t.failure != api.TokenErrRestart {
+		if t.failure != api.TokenErrRestart && !t.nextTry.IsZero() {
 			out.NextAttemptAt = at(t.nextTry)
 		}
 	}
@@ -402,6 +416,9 @@ func (t *tokenSource) failed(now time.Time, code string) {
 	}
 	t.failure = code
 	t.nextTry = now.Add(min(tokenRetryMax, time.Minute<<min(t.failures, 4)))
+	if t.again {
+		t.nextTry = time.Time{}
+	}
 	t.failures++
 }
 
@@ -419,7 +436,7 @@ func (t *tokenSource) setChanged(now time.Time, changed bool) (first bool) {
 	if first = t.failure != api.TokenErrRestart; first {
 		t.failure, t.since, t.failures = api.TokenErrRestart, now, 0
 	}
-	t.nextTry = now.Add(time.Minute) // to look again
+	t.nextTry, t.again = now.Add(time.Minute), false // to look again
 	return first
 }
 
@@ -462,15 +479,24 @@ func (t *tokenSource) drop(version int64, now time.Time) (dropped, fresh bool) {
 func (t *tokenSource) retryNow() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.nextTry = time.Time{}
+	t.nextTry, t.again = time.Time{}, true
 }
 
-// renewAppToken asks the source for a token when one is due. The poll loop is
-// woken when polling moves to the App token or away from it.
-func (s *Server) renewAppToken(ctx context.Context) {
+// begin starts an attempt, which serves the retries asked for so far.
+func (t *tokenSource) begin() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.again = false
+}
+
+// renewAppToken asks the source for a token when one is due. moved: polling
+// goes to the App token now, or away from it. A caller that is not a poll cycle
+// wakes the poller then. A cycle does not: it goes on with what is there, and
+// taking a wake of its own back could take a manual retry's.
+func (s *Server) renewAppToken(ctx context.Context) (moved bool) {
 	t := s.tokens
 	if t == nil {
-		return
+		return false
 	}
 	t.renewMu.Lock()
 	defer t.renewMu.Unlock()
@@ -480,11 +506,11 @@ func (s *Server) renewAppToken(ctx context.Context) {
 		s.Log.Warn("GitHub App token source changed in server.json: restart the server to use it")
 	}
 	if changed {
-		return
+		return false
 	}
 	repos, err := s.watchedRepos(ctx)
 	if err != nil {
-		return
+		return false
 	}
 	watched := strings.Join(repos, "\n")
 	_, _, before := t.current(now)
@@ -492,22 +518,22 @@ func (s *Server) renewAppToken(ctx context.Context) {
 		// The watch list changed, or every repository answered 404.
 		covered := s.appCovers(ctx, token, repos)
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		t.checked(watched)
 		if !covered {
 			t.notInstalled(now)
 			s.Log.Warn("GitHub App token not used", "reason", api.TokenErrNotInstalled)
-			s.onSettingsChanged(ctx)
-			return
+			return true
 		}
 	}
 	if !t.due(now, watched) {
-		return
+		return false
 	}
+	t.begin()
 	tok, err := s.fetchAppToken(ctx, repos)
 	if ctx.Err() != nil {
-		return // shutting down
+		return false // shutting down
 	}
 	now = s.Now().UTC()
 	t.checked(watched)
@@ -523,9 +549,8 @@ func (s *Server) renewAppToken(ctx context.Context) {
 		t.succeeded(now, tok)
 		s.Log.Info("GitHub App token renewed", "expires_at", tok.expiresAt.Format(time.RFC3339))
 	}
-	if _, _, after := t.current(now); after != before {
-		s.onSettingsChanged(ctx)
-	}
+	_, _, after := t.current(now)
+	return after != before
 }
 
 // tokenSourceChanged says whether server.json names another source than the one
@@ -544,7 +569,10 @@ func (s *Server) watchedRepos(ctx context.Context) ([]string, error) {
 func (s *Server) appTokenClient(token string) (*github.Client, error) {
 	client, err := github.New(s.jobs.githubBase, token, api.Version)
 	if err == nil {
-		s.configureGitHubBudget(client, s.tokens.key, nil, 0, nil)
+		// With the App's own cap and floor: with less than a login's reserve
+		// left the App still polls, so its tokens are still checked.
+		cred := pollCredential{Source: api.SourceAppToken}
+		s.configureGitHubBudget(client, s.tokens.key, func(ctx context.Context) (int, error) { return s.hourlyLimit(ctx, cred) }, cred.rateFloor(), nil)
 	}
 	return client, err
 }
@@ -583,7 +611,8 @@ func (s *Server) fetchAppToken(ctx context.Context, repos []string) (installatio
 	if t.cfg.URL != "" {
 		var err error
 		if credential, err = urlCredential(ctx, s.Store, t.cfg.URL); err != nil {
-			return installationToken{}, &tokenSourceError{api.TokenErrCredential}
+			s.Log.Warn("could not read the credential for the token URL from the database")
+			return installationToken{}, &tokenSourceError{api.TokenErrFailed}
 		}
 	}
 	tok, err := t.cfg.fetchToken(ctx, credential, nil, s.Now)
@@ -610,7 +639,9 @@ func (s *Server) fetchAppToken(ctx context.Context, repos []string) (installatio
 // tokenLoop keeps the token renewed, also while the poller waits.
 func (s *Server) tokenLoop(ctx context.Context) {
 	for ctx.Err() == nil {
-		s.renewAppToken(ctx)
+		if s.renewAppToken(ctx) {
+			s.onSettingsChanged(ctx)
+		}
 		// Looks again at least once a minute, so a corrected clock and a
 		// changed server.json count.
 		timer := time.NewTimer(min(time.Minute, max(time.Second, s.tokens.next().Sub(s.Now()))))
