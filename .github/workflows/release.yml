@@ -80,6 +80,9 @@ jobs:
           sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
           "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
           sh scripts/check-release.sh dist
+      - name: clean the workspace
+        if: always()
+        run: rm -rf dist
 
   release:
     if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}

@@ -76,16 +76,16 @@ expect fail release-hosted-case 'jobs:
   release:
     runs-on: Ubuntu-Latest' release.yml
 expect fail release-hosted-list 'jobs:
-  a:
+  release:
     runs-on: [ubuntu-latest]' release.yml
 expect fail release-hosted-other-image 'jobs:
-  a:
+  release:
     runs-on: ubuntu-24.04' release.yml
 expect fail release-hosted-macos 'jobs:
-  a:
+  release:
     runs-on: macos-latest' release.yml
 expect fail release-hosted-expression 'jobs:
-  a:
+  release:
     runs-on: ${{ inputs.os }}' release.yml
 expect fail pages-hosted 'jobs:
   build:
@@ -93,13 +93,13 @@ expect fail pages-hosted 'jobs:
   deploy:
     runs-on: ubuntu-latest' pages.yml
 expect fail pages-hosted-list 'jobs:
-  a:
+  deploy:
     runs-on: [ubuntu-latest]' pages.yml
 expect fail pages-hosted-other-image 'jobs:
-  a:
+  deploy:
     runs-on: ubuntu-24.04' pages.yml
 expect fail pages-hosted-macos 'jobs:
-  a:
+  deploy:
     runs-on: macos-latest' pages.yml
 # Publishers: the build label for the read-only job, the publish label for the
 # job with a write token, only in the agentsmith-release group and these files.
@@ -138,7 +138,7 @@ expect fail pages-selfhosted-group 'jobs:
   deploy:
     runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}' pages.yml
 expect fail release-selfhosted-group 'jobs:
-  a:
+  release:
     runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}' release.yml
 expect fail pages-reusable 'jobs:
   a:
@@ -159,7 +159,7 @@ for renamed in release.yaml Release.yml release-v2.yml my-release.yml .release.y
     runs-on: ubuntu-latest' "$renamed"
 done
 expect fail release-runner-in-release 'jobs:
-  a:
+  release:
     runs-on: [self-hosted, agentsmith-release]' release.yml
 expect fail release-runner-elsewhere 'jobs:
   a:
