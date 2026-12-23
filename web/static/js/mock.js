@@ -2250,8 +2250,9 @@ function createAPIToken(b) {
   if (!(operate ? [7, 30] : [30, 90, 365]).includes(days)) throw new ApiError(400, 'bad_request', 'Invalid token expiry.');
   const demo = gh.conn === 'demo_disabled';
   if (apiTokens.filter(t => apiTokenView(t).state === 'active').length >= (demo ? 3 : 20)) throw new ApiError(409, 'conflict', 'Too many active tokens; revoke one first.');
+  const made = Date.now(); // read once: two readings can differ by a millisecond
   const t = { id: 'tk_' + Math.random().toString(16).slice(2, 18).padEnd(16, '0'), name, scope,
-    created_at: new Date().toISOString(), expires_at: new Date(Date.now() + (demo ? 1 : days) * DAY).toISOString() };
+    created_at: new Date(made).toISOString(), expires_at: new Date(made + (demo ? 1 : days) * DAY).toISOString() };
   if (operate) t.tools = [...tools];
   apiTokens.unshift(t);
   return { ...apiTokenView(t), token: 'ask_MOCKTOKENNOTREAL', mcp_url: PUBLIC_URL + '/mcp' };
