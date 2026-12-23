@@ -532,14 +532,16 @@ type Overview struct {
 // the sync is not current (GitHubStatus.stale) the last known ones; Waiting is
 // the same set as WaitingNow.Jobs.
 type OpenTotals struct {
-	Total   int `json:"total"` // Waiting + Running + Unconfirmed
+	Total   int `json:"total"` // Waiting + Running + ProbablyFinished + Unconfirmed
 	Waiting int `json:"waiting"`
 	Queued  int `json:"queued"` // of Waiting, those with status "queued"
 	// OldestCreatedAt is when the oldest waiting job was created, null with none.
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
 	Running         int        `json:"running"`
 	RunningFleet    int        `json:"running_fleet"` // of Running, on the fleet's runners
-	Unconfirmed     int        `json:"unconfirmed"`   // open rows in neither (SPEC.md §3.1)
+	Unconfirmed     int        `json:"unconfirmed"`   // open rows in none of the others (SPEC.md §3.1)
+	// ProbablyFinished counts the open jobs with Job.ProbablyFinishedAt.
+	ProbablyFinished int `json:"probably_finished"`
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -1377,6 +1379,11 @@ type Job struct {
 	// successful sync while no sync is current (GitHubStatus.stale): it
 	// counts in the outdated numbers, which are said with their time.
 	LastKnown bool `json:"last_known,omitempty"`
+	// ProbablyFinishedAt is when the job's runner went idle after the job
+	// started, by its agent, while GitHub still shows the job in progress
+	// (SPEC.md §3.1 "Probably finished"). Status stays GitHub's; the job
+	// counts as neither running nor last known. Absent without that evidence.
+	ProbablyFinishedAt *time.Time `json:"probably_finished_at,omitempty"`
 	// Copied marks a re-run copy: a finished job GitHub copied into a later
 	// attempt of its run when the run was re-run. It keeps the original's
 	// runner and times, so it is a later attempt that started before it was

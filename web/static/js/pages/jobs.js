@@ -189,7 +189,7 @@ function queueTimeCell(job) {
 }
 
 function durationCell(job) {
-  if (job.unconfirmed && job.status === 'in_progress') return unconfirmedCell(job);
+  if ((job.unconfirmed || job.probably_finished_at) && job.status === 'in_progress') return unconfirmedCell(job);
   if (job.status === 'in_progress' && job.started_at) {
     const s = elapsed(job.started_at);
     if (isNum(s)) return h('span', { class: 'running-for nowrap', title: 'Still running' }, `Running ${fmtDur(s)}`);
@@ -485,7 +485,7 @@ function staleNote(st, items) {
 // line over the table saying so, with the latest confirmation; the Overview
 // says why GitHub sync stopped (#303).
 function unconfirmedNote(items) {
-  const open = (items || []).filter(j => j.unconfirmed);
+  const open = (items || []).filter(j => j.unconfirmed && !j.probably_finished_at);
   if (!open.length) return null;
   const last = open.reduce((t, j) => (j.confirmed_at && (!t || j.confirmed_at > t) ? j.confirmed_at : t), '');
   const when = clock(last);

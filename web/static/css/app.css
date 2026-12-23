@@ -22,6 +22,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .nowrap { white-space: nowrap; }
 /* Unconfirmed job time (SPEC §3.1): may wrap inside a nowrap number cell. */
 .unconfirmed { display: inline-block; white-space: normal; max-width: 13ch; text-align: right; }
+.probably-finished { display: inline-block; white-space: normal; max-width: 26ch; }
 .hidden { display: none !important; }
 
 /* Shell */

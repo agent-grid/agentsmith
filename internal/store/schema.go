@@ -492,4 +492,12 @@ CREATE TABLE burst_vms (
 );
 CREATE INDEX burst_vms_live ON burst_vms (created_at) WHERE state <> 'deleted';
 `,
+	// v24: when the agent last reported a runner idle, kept while it is busy
+	// again (SPEC.md §3.1 "Probably finished"). Server receipt times: idle_at
+	// of the last idle report, idle_since of the first in that idle spell.
+	// NULL until one arrives.
+	`
+ALTER TABLE runners ADD COLUMN idle_at    INTEGER;
+ALTER TABLE runners ADD COLUMN idle_since INTEGER;
+`,
 }

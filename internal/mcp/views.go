@@ -106,14 +106,17 @@ type LiveJobs struct {
 	Running      int    `json:"running"`
 	RunningFleet int    `json:"running_fleet"`
 	Unconfirmed  int    `json:"unconfirmed,omitempty"`
+	// ProbablyFinished: see JobRow.ProbablyFinishedAt.
+	ProbablyFinished int `json:"probably_finished,omitempty"`
 }
 
 var liveJobsSchema = Obj(map[string]Schema{
-	"waiting":       Int("Jobs waiting for a runner now, exact."),
-	"oldest_wait_s": Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
-	"running":       Int("Jobs running now on any runner, exact."),
-	"running_fleet": Int("Of running, those on the fleet's own runners."),
-	"unconfirmed":   Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+	"waiting":           Int("Jobs waiting for a runner now, exact."),
+	"oldest_wait_s":     Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
+	"running":           Int("Jobs running now on any runner, exact. Leaves out probably_finished."),
+	"running_fleet":     Int("Of running, those on the fleet's own runners."),
+	"unconfirmed":       Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+	"probably_finished": Int("Jobs GitHub still shows in progress whose runner has gone idle since, in no other count. Absent when none."),
 }, "waiting", "running", "running_fleet")
 
 // SyncState is the GitHub sync state. Error is a fixed code.
@@ -455,6 +458,8 @@ type JobRow struct {
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
 	// LastKnown: unconfirmed because no sync is current, but open at the last one.
 	LastKnown bool `json:"last_known,omitempty"`
+	// ProbablyFinishedAt: api.Job.ProbablyFinishedAt.
+	ProbablyFinishedAt *Time `json:"probably_finished_at,omitempty"`
 	// Copied: a re-run copy GitHub made of a finished job (SPEC.md §6);
 	// only get_job can return one.
 	Copied bool `json:"copied,omitempty"`
@@ -676,7 +681,9 @@ var JobRowSchema = Obj(map[string]Schema{
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
 	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +
 		"its status may be out of date and it may have finished. Never counted as running or queued now."),
-	"last_known":   Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
+	"last_known": Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
+	"probably_finished_at": timeS("Probably finished, waiting for GitHub to confirm: when the job's runner went idle after the job started, as its agent reported, while status still says in_progress. " +
+		"Do not treat the job as running; no running count includes it. The next GitHub sync brings the real result."),
 	"confirmed_at": timeS("When GitHub last confirmed this open job's status."),
 	"copied": Bool("A re-run copy: GitHub copied this finished job into a later attempt of its run; it did not run again " +
 		"and no statistic counts it."),
