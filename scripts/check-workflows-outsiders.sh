@@ -10,7 +10,8 @@
 # workflow, whatever its runs-on (a label list, a runner group map, an
 # expression) and reusable workflow calls included, must carry exactly the
 # job-level guard below. Only the required ci.yml test job may use always()
-# with the same fork check. The three race jobs may add the docs-only condition.
+# with the same fork check. The three race jobs may add the docs-only condition,
+# and the ui job the one for what it shows.
 # GUARD lets push, workflow_dispatch and
 # schedule through, and a pull request only when its head branch is in this
 # repository. Only someone with write access can push

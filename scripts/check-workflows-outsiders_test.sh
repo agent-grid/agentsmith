@@ -240,10 +240,10 @@ paths_run=$("$YQ" -r '.jobs.changes.steps[] | select(.id == "paths") | .run' "$c
 		fi
 	}
 	check_paths true false pull_request "$base" README.md docs/guide.md site/sidebar.ts brand/launch.svg
-	check_paths false false pull_request "$base" README.md internal/notes.md
+	check_paths false true pull_request "$base" README.md internal/notes.md
 	check_paths false false pull_request "$base" site/tools.go
 	check_paths false false pull_request "$base" docs/go.mod
-	check_paths false false pull_request "$base" docs/diagrams/overview.svg
+	check_paths false true pull_request "$base" docs/diagrams/overview.svg
 	check_paths false false pull_request "$base" site/.github/workflows/ci.yml
 	check_paths false false pull_request "$base" scripts/README.md
 	check_paths false true pull_request "$base" web/static/readme.md
@@ -254,10 +254,13 @@ paths_run=$("$YQ" -r '.jobs.changes.steps[] | select(.id == "paths") | .run' "$c
 	check_paths false true workflow_dispatch "$base" docs/guide.md
 	# The browser check: the pages, the server code behind them, and itself.
 	for path in web/embed.go internal/server/settings.go internal/api/burst.go internal/store/store.go go.sum \
+		cmd/agentsmith/main.go internal/burst/engine.go internal/mcp/mcp.go internal/routing/routing.go \
+		internal/analytics/a.go internal/github/client.go internal/cliutil/c.go internal/version/v.go \
 		scripts/ui-check/run.mjs scripts/ci-tool.sh .github/workflows/ci.yml; do
 		check_paths false true pull_request "$base" README.md "$path"
 	done
-	check_paths false false pull_request "$base" web/burst_ui_test.go internal/server/settings_test.go internal/agent/agent.go .github/workflows/pages.yml
+	check_paths false false pull_request "$base" web/burst_ui_test.go internal/server/settings_test.go internal/burst/engine_test.go cmd/agentsmith/main_test.go \
+		internal/agent/agent.go internal/runner/add.go internal/upgrade/env.go internal/service/s.go .github/workflows/pages.yml
 	git reset -q --hard "$base"
 	git mv code.go docs-code.md
 	git commit -qm rename || exit 1

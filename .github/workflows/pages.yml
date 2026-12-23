@@ -4,7 +4,7 @@ name: Pages
 # GitHub Pages on each push to main that touches the docs or the site. Nothing
 # runs for pull requests, so there are no PR deploys, and only main deploys.
 #
-# Both jobs run on our persistent agentsmith-light runner, which also takes PR
+# Both jobs run on our persistent agentsmith-light runners, which also take PR
 # and branch jobs. So the build takes as little as it can from the runner: it
 # empties the workspace first, fetches Node by SHA-256 (scripts/ci-tool.sh),
 # keeps HOME, the npm and Puppeteer caches and the npm config in a directory of

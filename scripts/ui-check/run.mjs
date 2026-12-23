@@ -1,7 +1,8 @@
 // run.mjs AGENTSMITH CHROME TMPDIR SHOTSDIR: start our server on loopback with a
 // new data dir and a password made here, open the dashboard in headless
 // Chromium, and go through scenarios.mjs. Screenshots go to SHOTSDIR, also of
-// what failed. Neither the server nor the browser can reach another machine.
+// what failed. The browser's only way out is a proxy that does not exist; a
+// server that calls another machine through a proxy fails the check.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -27,7 +28,8 @@ const start = (cmd, args, env = {}) => {
 const stop = () => { for (const c of children) try { process.kill(-c.pid, 'SIGKILL'); } catch { /* gone already */ } };
 process.on('exit', stop);
 for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => process.exit(1));
-setTimeout(() => { console.log('FAIL the check took longer than 3 minutes'); process.exit(1); }, 180_000).unref();
+let report = () => {}; // prints what is wrong with the page that is open
+setTimeout(() => { report(); console.log('FAIL the check took longer than 3 minutes'); process.exit(1); }, 180_000).unref();
 
 // listen is a listener on a free loopback port.
 const listen = async onConnection => {
@@ -46,9 +48,11 @@ async function serve(password) {
   const proxy = `http://127.0.0.1:${trap.address().port}`, data = join(tmp, 'data');
 
   const init = start(bin, ['server', 'init', '--data-dir', data, '--listen', address, '--password-stdin']);
+  let said = '';
+  init.stderr.on('data', d => { said = (said + d).slice(-4000); });
   init.stdin.end(password);
   const [code] = await once(init, 'exit');
-  if (code) throw new Error(`server init ended with ${code}`);
+  if (code) throw new Error(`server init ended with ${code}: ${said}`);
 
   const server = start(bin, ['server', 'run', '--data-dir', data], { HTTP_PROXY: proxy, HTTPS_PROXY: proxy });
   let log = '';
@@ -69,15 +73,20 @@ async function main() {
     for (const view of s.views) {
       const name = `${s.name} ${view.name}`, began = Date.now();
       const page = await browser.open(view);
-      const shot = what => page.shot(join(shots, `${s.name}-${what}-${view.name}.png`));
+      const shot = (what, checked) => page.shot(join(shots, `${s.name}-${what}-${view.name}.png`), checked);
+      report = () => { for (const p of page.problems.splice(0)) fail(`${name}: ${p.replaceAll(password, '***')}`); };
+      const before = failed;
       try {
         await s.run(page, { password, shot });
+        await page.check(); // also what came after the last step
       } catch (e) {
         page.problems.unshift(e.message);
-        await shot('failed').catch(e2 => page.problems.push(`no screenshot: ${e2.message}`));
+        report(); // first: the picture may never come
+        if (browser.dead) return;
+        await shot('failed', false).catch(e2 => page.problems.push(`no screenshot: ${e2.message}`));
       }
-      for (const p of page.problems) fail(`${name}: ${p.replaceAll(password, '***')}`);
-      if (!page.problems.length) console.log(`ok   ${name} (${Date.now() - began} ms)`);
+      report();
+      if (failed === before) console.log(`ok   ${name} (${Date.now() - began} ms)`);
       await page.close();
     }
   }
