@@ -111,7 +111,7 @@ func (s *Server) runJanitor(ctx context.Context) {
 	if s.mcp != nil {
 		s.mcp.limits.Sweep(now)
 	}
-	s.Log.Debug("janitor", "samples", res.Samples, "queue_samples", res.QueueSamples, "sessions", res.Sessions, "join_tokens", res.JoinTokens)
+	s.Log.Debug("janitor", "samples", res.Samples, "queue_samples", res.QueueSamples, "job_usage", res.JobUsage, "sessions", res.Sessions, "join_tokens", res.JoinTokens)
 }
 
 // utilization is Σ busy·dt ÷ Σ online·dt over samples with known counts, as

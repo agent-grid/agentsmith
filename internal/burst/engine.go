@@ -15,6 +15,9 @@ type Ledger interface {
 	// UpdateBurstVM writes r if the row still has r.Rev, and says whether it
 	// did. The stored Rev then is r.Rev+1.
 	UpdateBurstVM(ctx context.Context, r Row) (bool, error)
+	// BurstOrgs is every organization with a row that is live or was deleted
+	// at since or later.
+	BurstOrgs(ctx context.Context, since time.Time) ([]string, error)
 }
 
 // Engine starts VMs and moves them through their life. It decides nothing
@@ -29,6 +32,10 @@ type Engine struct {
 
 	pass sync.Mutex // one pass at a time
 
+	reaping sync.Mutex            // one run of the reaper at a time
+	failing map[Trouble]time.Time // since when
+	sent    map[Trouble]sentDelete
+
 	mu       sync.Mutex
 	starting map[string]bool // rows whose Start is running in this process
 }
@@ -38,9 +45,11 @@ type Engine struct {
 // what is left.
 var ErrNotStarted = errors.New("burst VM not started")
 
-// StartSpec is one VM to start.
+// StartSpec is one VM to start. GroupID is the runner group that was checked
+// just before; Group is its name, for the row only.
 type StartSpec struct {
 	Org, Repo, Group string
+	GroupID          int64
 	Labels           []string
 	Lifetime         time.Duration
 	USDPerHour       float64
@@ -106,7 +115,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 		return Row{}, err
 	}
 
-	runner, jit, err := e.runners().Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, Group: r.Group, Labels: r.Labels})
+	runner, jit, err := e.runners().Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, GroupID: spec.GroupID, Labels: r.Labels})
 	if err != nil {
 		// It may be registered all the same: the pass looks it up by name.
 		r.EndReason = EndRegisterFailed
@@ -159,15 +168,16 @@ func (e *Engine) overtaken(ctx context.Context, r Row, createErr error) (Row, er
 	if err != nil {
 		return r, errors.Join(createErr, err)
 	}
+	live := false
 	for _, x := range rows {
 		if x.ID == r.ID && x.State != Deleting {
 			return x, createErr
 		}
 		if x.ID == r.ID {
-			r = x
+			r, live = x, true
 		}
 	}
-	if r.State != Deleting {
+	if !live {
 		r = r.move(Deleted, "", e.Now())
 	}
 	return r, errors.Join(ErrNotStarted, createErr, e.cloud().Delete(ctx, r.Name))
@@ -188,16 +198,20 @@ func (e *Engine) Pass(ctx context.Context) error {
 		return nil
 	}
 	defer e.pass.Unlock()
-	c, err := e.Control(ctx)
+	rows, err := e.Ledger.LiveBurstVMs(ctx)
 	if err != nil {
 		return err
 	}
-	rows, err := e.Ledger.LiveBurstVMs(ctx)
-	if err != nil || len(rows) == 0 {
-		return err
+	rows, errs := e.endExpired(ctx, rows)
+	if len(rows) == 0 {
+		return errors.Join(errs...)
+	}
+	c, err := e.Control(ctx)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
 	}
 	view := e.read(ctx, rows)
-	errs := view.errs
+	errs = append(errs, view.errs...)
 	for _, r := range rows {
 		if ctx.Err() != nil {
 			return errors.Join(append(errs, ctx.Err())...)
@@ -207,6 +221,28 @@ func (e *Engine) Pass(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// endExpired ends the rows past their end time and returns the others. It
+// comes before a pass reads anything else, so that its own slow reads can't
+// delay an end time. A row that could not be written is tried again by the
+// next pass.
+func (e *Engine) endExpired(ctx context.Context, rows []Row) (rest []Row, errs []error) {
+	for _, r := range rows {
+		if r.State == Deleting || e.Now().Before(r.ExpiresAt) {
+			rest = append(rest, r)
+			continue
+		}
+		r = r.move(Deleting, EndExpired, e.Now())
+		ok, err := e.write(ctx, &r)
+		if ok && !r.SentAt.IsZero() {
+			err = errors.Join(err, e.cloud().Delete(ctx, r.Name))
+		}
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return rest, errs
 }
 
 // view is what a pass read, once for all rows.
@@ -352,26 +388,46 @@ func (e *Engine) dropRunner(ctx context.Context, r Row, v view) (bool, error) {
 		}
 		id = x.ID
 	}
-	x, err := e.runners().Get(ctx, r.Org, id)
+	d, err := e.deleteIdle(ctx, r.Org, id)
+	if d == dropBusy && (r.State == Booting || r.State == Idle) {
+		r = r.move(Busy, "", e.Now())
+		_, err = e.write(ctx, &r)
+	}
+	return d == dropDone || d == dropGone, err
+}
+
+// dropped is what became of a runner that was to be deleted.
+type dropped int
+
+const (
+	dropKept   dropped = iota // it could not be read, or GitHub refused
+	dropBusy                  // it has a job
+	dropUnsure                // the delete was sent, and failed or was not answered
+	dropGone                  // it was gone already
+	dropDone                  // deleted by this call
+)
+
+// deleteIdle deletes a runner unless it has a job. It reads it just before,
+// and GitHub's refusal is the last word.
+func (e *Engine) deleteIdle(ctx context.Context, org string, id int64) (dropped, error) {
+	x, err := e.runners().Get(ctx, org, id)
 	switch {
 	case errors.Is(err, ErrRunnerNotFound):
-		return true, nil
+		return dropGone, nil
 	case err != nil:
-		return false, err
+		return dropKept, err
 	case x.Busy:
-		if r.State == Booting || r.State == Idle {
-			r = r.move(Busy, "", e.Now())
-			_, err = e.write(ctx, &r)
-		}
-		return false, err
+		return dropBusy, nil
 	}
-	switch err := e.runners().Delete(ctx, r.Org, id); {
-	case err == nil, errors.Is(err, ErrRunnerNotFound):
-		return true, nil
+	switch err := e.runners().Delete(ctx, org, id); {
+	case err == nil:
+		return dropDone, nil
+	case errors.Is(err, ErrRunnerNotFound):
+		return dropGone, nil
 	case errors.Is(err, ErrRunnerBusy):
-		return false, nil // the next pass sees it busy
+		return dropKept, nil // the next read sees it busy
 	default:
-		return false, err
+		return dropUnsure, err
 	}
 }
 

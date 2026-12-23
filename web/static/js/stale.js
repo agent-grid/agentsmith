@@ -11,7 +11,7 @@ import { pausedUntil, pauseWhy, slowedWords } from './syncpause.js';
 
 // Why no sync is current: "GitHub sync paused until 00:04 PT".
 function whyStale(g) {
-  if (!g.configured) return 'GitHub is not connected';
+  if (!g.configured) return g.token_source ? 'there is no working GitHub App token' : 'GitHub is not connected';
   if (g.pause_reason || g.next_retry_at) return pausedUntil(g);
   if (g.last_error && !pauseWhy(g)) return 'GitHub sync is failing';
   const slowed = slowedWords(g);

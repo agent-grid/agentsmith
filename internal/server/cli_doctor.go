@@ -37,7 +37,7 @@ func (c *cli) doctor(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := refuseForeignRoot(dir); err != nil {
+	if err := refuseForeignRoot(dir, "server doctor"); err != nil {
 		return err
 	}
 	report := serverDoctor(context.Background(), dir, c.healthCheck)
@@ -135,7 +135,7 @@ func serverDoctor(ctx context.Context, dir string, health func(context.Context, 
 		out.add("server.health", api.CheckOK, cfg.PublicURL+" answers /healthz", "")
 	}
 	checkDevUI(&out, info.Dev, os.Getenv(devUIEnv) != "")
-	checkGitHubSettings(ctx, &out, dir)
+	checkGitHubSettings(ctx, &out, dir, cfg.tokenSource())
 	reportServerFacts(ctx, &out, dir, cfg)
 	checkDist(&out, dir)
 	return finish(out)
@@ -254,7 +254,7 @@ func checkTLS(out *serverChecks, cfg Config) {
 	}
 }
 
-func checkGitHubSettings(ctx context.Context, out *serverChecks, dir string) {
+func checkGitHubSettings(ctx context.Context, out *serverChecks, dir string, src tokenSourceConfig) {
 	st, closeSnapshot, err := store.OpenSnapshot(filepath.Join(dir, dbFileName))
 	if err != nil {
 		out.add("github.token", api.CheckFail, "cannot read the database: "+cliutil.Line(err), "start the server once (`agentsmith server run`), or re-run `agentsmith server init`")
@@ -271,7 +271,13 @@ func checkGitHubSettings(ctx context.Context, out *serverChecks, dir string) {
 	if provision {
 		extra = "; provision token configured"
 	}
-	if !poll {
+	if src.configured() {
+		credential, err := urlCredential(ctx, st, src.URL)
+		checkTokenSource(out, src, err == nil && credential != "")
+	}
+	if !poll && src.configured() {
+		out.add("github.token", api.CheckOK, "no GitHub poll token; the GitHub App token source polls"+extra, "")
+	} else if !poll {
 		out.add("github.token", api.CheckWarn, "no GitHub poll token: jobs will not appear"+extra,
 			"pipe a token to `agentsmith server github set-token` (Actions: read on the watched repos)")
 	} else {
@@ -286,6 +292,26 @@ func checkGitHubSettings(ctx context.Context, out *serverChecks, dir string) {
 	default:
 		out.add("github.watch", api.CheckOK, fmt.Sprintf("%d watched repo(s)", len(settings.WatchedRepos)), "")
 	}
+}
+
+// checkTokenSource reports the GitHub App token source without asking it for a
+// token (doctor only reads), and names neither the URL nor an argument.
+func checkTokenSource(out *serverChecks, src tokenSourceConfig, credential bool) {
+	const name, again = "github.token_source", "run `agentsmith server github token-source set` again"
+	try := "; `agentsmith server github token-source check` asks it for one"
+	if src.URL != "" {
+		if !credential {
+			out.add(name, api.CheckFail, "GitHub App tokens come from a URL, but no credential is stored for that URL", again)
+			return
+		}
+		out.add(name, api.CheckOK, "GitHub App tokens come from a URL; its credential is stored"+try, "")
+		return
+	}
+	if err := checkProgram(src.Command[0]); err != nil {
+		out.add(name, api.CheckFail, err.Error(), "restore the program, or "+again)
+		return
+	}
+	out.add(name, api.CheckOK, "GitHub App tokens come from a command"+try, "")
 }
 
 // checkDist reports whether /dl can serve installers to new machines.
@@ -310,10 +336,10 @@ func checkDist(out *serverChecks, dir string) {
 // geteuid is os.Geteuid; replaceable in tests.
 var geteuid = os.Geteuid
 
-// refuseForeignRoot stops root from inspecting a data dir another account
-// owns: anything root left there (even a SQLite sidecar) would be root-owned
+// refuseForeignRoot stops root from running command on a data dir another
+// account owns: anything root left there (even a SQLite sidecar) would be root-owned
 // and break that account's next server start.
-func refuseForeignRoot(dir string) error {
+func refuseForeignRoot(dir, command string) error {
 	if geteuid() != 0 {
 		return nil
 	}
@@ -322,7 +348,7 @@ func refuseForeignRoot(dir string) error {
 		return nil // reported by the data_dir check
 	}
 	if uid, ok := ownerUID(fi); ok && uid != 0 {
-		return cliutil.Errorf(cliutil.Failure, "refusing to run server doctor as root on a data dir owned by uid %d; run it as that account: sudo -u '#%d' agentsmith server doctor --data-dir %s", uid, uid, cliutil.ShellQuote(dir))
+		return cliutil.Errorf(cliutil.Failure, "refusing to run %s as root on a data dir owned by uid %d; run it as that account: sudo -u '#%d' agentsmith %[1]s --data-dir %[4]s", command, uid, uid, cliutil.ShellQuote(dir))
 	}
 	return nil
 }
@@ -382,6 +408,11 @@ func serverFactsLine(cfg Config, s api.Settings, cred pollCredential, appID, app
 	every := fmt.Sprintf("%d s", cred.pollIntervalS(s.PollIntervalS))
 	if cred.pollIntervalS(s.PollIntervalS) != s.PollIntervalS {
 		every += fmt.Sprintf(" (set to %d s; a GitHub user's login syncs at most every %d s)", s.PollIntervalS, minUserPollIntervalS)
+	}
+	if cfg.tokenSource().configured() {
+		app := pollCredential{Source: api.SourceAppToken}
+		every = fmt.Sprintf("%d s with the GitHub App token (%d requests an hour at most), else %s",
+			app.pollIntervalS(s.PollIntervalS), app.hourlyLimit(s.GitHubAppRequestsPerHour), every)
 	}
 	hourly := fmt.Sprintf("%d GitHub requests an hour", cred.hourlyLimit(s.GitHubRequestsPerHour))
 	if s.GitHubRequestsPerHour == 0 {

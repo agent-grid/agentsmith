@@ -17,6 +17,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/agent/provision"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/jobusage"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/version"
 )
@@ -75,8 +76,10 @@ type agentLoop struct {
 	warnedDesired string
 	client        client
 	queued        []api.Sample
-	revoked       bool
-	cfgFile       os.FileInfo
+	// usage measures what jobs use (SPEC.md §3.3); nil outside Linux.
+	usage   *jobusage.Meter
+	revoked bool
+	cfgFile os.FileInfo
 
 	// state is what agent.state says; started is this process's start.
 	state   config.ServerState
@@ -127,6 +130,9 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	// gates only what is sent (SPEC.md §3.2).
 	complete := discoveryErr == nil && !scan.Incomplete
 	runnersOK := complete && len(local) <= 128
+	if complete {
+		a.usage.Tick(now, local)
+	}
 	if complete && !first {
 		a.keeper.Reconcile(probe, a.home, local)
 	}
@@ -168,6 +174,10 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		RunnersOK: runnersOK,
 		Runners:   make([]api.RunnerState, 0),
 		Drain:     a.drainReport(drained),
+		JobUsage:  a.usage.Pending(),
+	}
+	for i := range beat.JobUsage {
+		beat.JobUsage[i].Name = wireString(beat.JobUsage[i].Name)
 	}
 	pipeTaken := a.adminPipeTaken
 	if pipeTaken == nil {
@@ -183,7 +193,12 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		for _, r := range local {
 			beat.Runners = append(beat.Runners, runnerForWire(r))
 		}
-		if data, err := json.Marshal(beat); err == nil && len(data) > 256<<10 {
+		data, err := json.Marshal(beat)
+		if err == nil && len(data) > 256<<10 && len(beat.JobUsage) > 0 {
+			beat.JobUsage = nil // kept for a smaller heartbeat
+			data, err = json.Marshal(beat)
+		}
+		if err == nil && len(data) > 256<<10 {
 			log.Print("runner snapshot exceeds heartbeat size limit")
 			beat.RunnersOK = false
 			beat.Runners = beat.Runners[:0]
@@ -368,6 +383,7 @@ func (a *agentLoop) reload() {
 	endpointChanged := cfg.MachineID != a.cfg.MachineID || cfg.ServerURL != a.cfg.ServerURL
 	if endpointChanged {
 		a.queued = nil
+		a.usage.Forget()
 	}
 	if endpointChanged || cfg.AgentToken != a.cfg.AgentToken {
 		a.revoked = false
@@ -435,6 +451,7 @@ func (a *agentLoop) send(ctx context.Context, beat api.Heartbeat) (api.Heartbeat
 	switch {
 	case err == nil:
 		a.queued = a.queued[:0]
+		a.usage.Sent(beat.JobUsage, result.JobUsageRecorded)
 		a.applyDrain(result.Drain, sentFor)
 		a.applyStopAcks(result.StopsRecorded, sentFor)
 		if a.refused != nil {

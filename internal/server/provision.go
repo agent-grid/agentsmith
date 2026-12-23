@@ -727,11 +727,15 @@ func (s *Server) provisionMint(ctx context.Context, token, repo string, n int) (
 		return nil, nil, nil, provErr(http.StatusConflict, "public_repo",
 			"%s is public: a pull request from a fork could run its code on your machines, so AgentSmith doesn't add self-hosted runners to public repos.", repo)
 	}
-	policy, err := client.ForkPRPolicy(ctx, repo)
+	forkPRs, err := client.RunsForkPRs(ctx, repo)
 	if err != nil {
 		return nil, nil, nil, provGitHubError(err, repo, "fork_policy")
 	}
-	if policy.RunWorkflows {
+	if forkPRs == nil {
+		return nil, nil, nil, provErr(http.StatusBadRequest, "github_fork_policy",
+			"GitHub did not say whether %s runs workflows from fork pull requests, so nothing was created. Check that it is off under Settings → Actions, then try again.", repo)
+	}
+	if *forkPRs {
 		return nil, nil, nil, provErr(http.StatusConflict, "fork_pr_workflows",
 			"%s runs workflows from fork pull requests: fork code would reach your machines, as on a public repo. Turn that off under Settings → Actions first.", repo)
 	}

@@ -30,6 +30,8 @@ const (
 	// orders, so at most 50 unacknowledged reports.
 	maxProvisionAllow   = 64
 	maxProvisionReports = 50
+	// An agent sends api.MaxJobUsage at a time and keeps this many.
+	maxJobUsage = 200
 )
 
 var rootHash = regexp.MustCompile(`^[0-9a-f]{12}$`)
@@ -380,6 +382,28 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 			}
 		}
 	}
+	if len(hb.JobUsage) > maxJobUsage {
+		return fmt.Errorf("at most %d job usage records per heartbeat", maxJobUsage)
+	}
+	for i := range hb.JobUsage {
+		u := &hb.JobUsage[i]
+		if !rootHash.MatchString(u.RootHash) {
+			return errors.New("job usage root_hash must be 12 lowercase hex digits")
+		}
+		if err := checkString("job usage runner name", u.Name); err != nil {
+			return err
+		}
+		if u.Seq < 1 || u.GitHubRunnerID < 0 {
+			return errors.New("invalid job usage record")
+		}
+		u.CPUS, u.PeakCores = clampF(u.CPUS, 0, 1e9), clampF(u.PeakCores, 0, 1e5)
+		u.MemPeak, u.MemAvg = min(u.MemPeak, maxBytes), min(u.MemAvg, maxBytes)
+		for _, v := range []*uint64{u.SwapPeak, u.DiskReadBytes, u.DiskWrittenBytes} {
+			if v != nil {
+				*v = min(*v, maxBytes)
+			}
+		}
+	}
 	if p := hb.Provision; p != nil {
 		if len(p.Allow) > maxProvisionAllow {
 			return fmt.Errorf("at most %d provision allowlist entries", maxProvisionAllow)
@@ -568,6 +592,6 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	order := res.Drain
 	// The reply may carry a registration token: never cached.
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info, Drain: &order, StopsRecorded: res.StopsRecorded,
+	writeJSON(w, http.StatusOK, api.HeartbeatResponse{ServerTime: now.UTC(), Server: &info, Drain: &order, StopsRecorded: res.StopsRecorded, JobUsageRecorded: res.JobUsageRecorded,
 		Provision: orders})
 }

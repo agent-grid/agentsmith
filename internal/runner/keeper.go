@@ -259,20 +259,4 @@ func saveWrapperPID(cmd *exec.Cmd, record *os.File, path string) (err error) {
 	return os.Rename(record.Name(), path)
 }
 
-func runnerEnv() []string {
-	env := make([]string, 0)
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "HOME", "USER", "LOGNAME", "PATH", "LANG", "LANGUAGE", "TZ", "TMPDIR",
-			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
-			"SSL_CERT_FILE", "SSL_CERT_DIR":
-			env = append(env, entry)
-		default:
-			if strings.HasPrefix(key, "LC_") {
-				env = append(env, entry)
-			}
-		}
-	}
-	return env
-}
+func runnerEnv() []string { return platform.MinimalEnv() }

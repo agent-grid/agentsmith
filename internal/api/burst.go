@@ -2,14 +2,14 @@ package api
 
 import "time"
 
-// Burst runners (SPEC.md §3.7): on-demand cloud VMs for jobs that waited too
-// long. Built so far: the settings and the dry run. No VM is ever created.
+// Burst runners (SPEC.md §3.7, §3.8): on-demand cloud VMs for jobs that waited
+// too long. The settings and the dry run work; no VM is ever created.
 
 // BurstSettings.Mode.
 const (
 	BurstOff    = "off"
 	BurstDryRun = "dry_run" // decide and show; create nothing
-	BurstOn     = "on"      // reserved: always refused, there is no cloud provider
+	BurstOn     = "on"      // always refused so far (409 burst_unavailable)
 )
 
 // Why a label set gets fewer VMs than it has overdue jobs.
@@ -36,6 +36,23 @@ type BurstSettings struct {
 	// amount of money shown is VM-hours times this, never a bill.
 	VMUSDPerHour float64     `json:"vm_usd_per_hour"` // 0.01–50
 	Pools        []BurstPool `json:"pools"`           // at most 10; none: nothing bursts
+	// Azure is where the VMs go; nil while it is not set. In a PATCH a missing
+	// azure keeps the stored one, so that a client that does not know it can't
+	// lose it, and null removes it.
+	Azure *AzureSettings `json:"azure,omitempty"`
+}
+
+// AzureSettings is Settings.burst.azure (SPEC.md §3.8). It holds no
+// credential: Settings only says whether one is stored.
+type AzureSettings struct {
+	SubscriptionID string `json:"subscription_id"`
+	TenantID       string `json:"tenant_id"`
+	ClientID       string `json:"client_id"`
+	ResourceGroup  string `json:"resource_group"`
+	Region         string `json:"region"`
+	SubnetID       string `json:"subnet_id"` // full resource id, in resource_group
+	ImageID        string `json:"image_id"`  // full resource id of a gallery image version, in resource_group
+	VMSize         string `json:"vm_size"`   // Standard_D8ads_v6 when not sent
 }
 
 // BurstPool is which repos and label sets may burst, and the organization

@@ -87,9 +87,9 @@ type Runner struct {
 // registration"), with burst's own token. No error of it holds the token or a
 // config: they are logged.
 type Runners interface {
-	// MayStart is ErrGitHubReserve when GitHub's remaining count for this
-	// token's user is down to the reserve, and an error when the count is not
-	// known. It gates new VMs only: List, Get and Delete never wait for the
+	// MayStart is ErrGitHubReserve when the token's remaining count under
+	// /orgs, read from an answer about org, is down to the reserve, and an
+	// error when the count is not known. It gates new VMs only: List, Get and Delete never wait for the
 	// reserve, because a VM that can't be cleaned up goes on costing money.
 	MayStart(ctx context.Context, org string) error
 	// Register makes a runner for one job and returns its id and single-use
@@ -106,10 +106,12 @@ type Runners interface {
 	Delete(ctx context.Context, org string, id int64) error
 }
 
-// RunnerSpec is one runner to register.
+// RunnerSpec is one runner to register. GroupID is the group that was
+// checked: its name may belong to another group by now.
 type RunnerSpec struct {
-	Org, Name, Group string
-	Labels           []string
+	Org, Name string
+	GroupID   int64
+	Labels    []string
 }
 
 var (

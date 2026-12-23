@@ -27,6 +27,8 @@ type HeartbeatResult struct {
 	Drain api.DrainOrder
 	// StopsRecorded acknowledges the reported stops stored with their drain.
 	StopsRecorded []api.StopAck
+	// JobUsageRecorded acknowledges Heartbeat.JobUsage: its highest seq.
+	JobUsageRecorded int64
 }
 
 // ApplyHeartbeat records one heartbeat for a machine in one transaction:
@@ -149,6 +151,16 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	// whatever the runner snapshot's freshness.
 	if out.StopsRecorded, err = recordReportedStops(ctx, tx, machineID, now, hc, hb.Drain); err != nil {
 		return out, err
+	}
+	recorded, stored, err := recordJobUsage(ctx, tx, machineID, now, hc.AgentSentAt, hb.JobUsage)
+	if err != nil {
+		return out, err
+	}
+	out.JobUsageRecorded = recorded
+	if stored {
+		if err := matchJobUsage(ctx, tx, usageOfMachine, machineID); err != nil {
+			return out, err
+		}
 	}
 	out.Drain, err = applyDrainHeartbeat(ctx, tx, machineID, now, hc, prevSeen, hb, out.SnapshotApplied)
 	if err != nil {

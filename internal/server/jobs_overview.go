@@ -64,12 +64,17 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
+	items, err := s.withUsage(r.Context(), jobItems(records[:min(limit, len(records))]))
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	status, err := s.githubStatus(r.Context())
 	if err != nil {
 		s.internalError(w, r, err)
 		return
 	}
-	out := api.JobList{JobsFrozenSince: status.JobsFrozenSince(), List: api.List[api.Job]{Items: jobItems(records[:min(limit, len(records))])}, GitHub: status}
+	out := api.JobList{JobsFrozenSince: status.JobsFrozenSince(), List: api.List[api.Job]{Items: items}, GitHub: status}
 	if len(records) > limit {
 		last := records[limit-1]
 		var b [16]byte
@@ -108,6 +113,13 @@ func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
 		return status, err
 	}
 	status.Configured = cred.usable()
+	status.Source = "" // now, not that of the last cycle
+	if status.Configured {
+		status.Source = cred.Source
+	}
+	if status.TokenSource, err = s.tokenSourceView(ctx); err != nil {
+		return status, err
+	}
 	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
 	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	return status, nil
@@ -330,7 +342,16 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		out.Runners.Reserved = wait.reserved
 	}
 	step(ctx, "waiting")
-	setCapability(&out, wait, records)
+	usage, err := s.Store.JobUsageSince(ctx, from)
+	if err != nil {
+		return out, err
+	}
+	for i, j := range out.Recent {
+		if u, ok := usage[j.ID]; ok {
+			out.Recent[i].Usage = &u
+		}
+	}
+	setCapability(&out, wait, records, usage)
 	step(ctx, "capability")
 	// Burst is decided for the whole fleet: a project or runner filter
 	// narrows the view, never the decision.
@@ -472,7 +493,8 @@ func (s *Server) machineJobHistory(ctx context.Context, machineID string, from, 
 		DurationP95S:  analytics.SortedPercentile(durations, .95),
 		DurationP99S:  analytics.SortedPercentile(durations, .99),
 	}
-	return jobItems(window.Recent), stats, nil
+	items, err := s.withUsage(ctx, jobItems(window.Recent))
+	return items, stats, err
 }
 
 func jobItems(records []store.JobRecord) []api.Job {
