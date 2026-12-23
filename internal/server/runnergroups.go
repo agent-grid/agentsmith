@@ -183,7 +183,7 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 		return out, err
 	}
 	fresh, retained := 0, 0
-	pollInterval := time.Duration(settings.PollIntervalS) * time.Second
+	pollInterval := time.Duration(cred.pollIntervalS(settings.PollIntervalS)) * time.Second
 	// Allow the normal refresh interval plus one polling opportunity.
 	maxAge := max(pollInterval, runnerGroupRefreshInterval) + pollInterval + runnerGroupRefreshTimeout
 	for _, owner := range owners {

@@ -92,6 +92,9 @@ type SyncState struct {
 	Error         string `json:"error,omitempty"`
 	// PauseReason: why polling waits until next_retry_at (api.GitHubPause*).
 	PauseReason string `json:"pause_reason,omitempty"`
+	// The sync interval and hourly request cap in effect (SPEC.md §3.1).
+	PollIntervalS   int `json:"poll_interval_s,omitempty"`
+	RequestsPerHour int `json:"requests_per_hour,omitempty"`
 }
 
 // Sync error codes (SyncState.Error).
@@ -461,6 +464,8 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"error": Enum("Fixed error code.", SyncErrRateLimited, SyncErrPermission, SyncErrAuth, SyncErrNetwork, SyncErrOther),
 		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to AgentSmith's reserve), budget (AgentSmith's own hourly budget), github_retry (GitHub asked to wait).",
 			"github_reserve", "budget", "github_retry"),
+		"poll_interval_s":   Int("Seconds between syncs in effect; a cycle that cost many requests waits longer."),
+		"requests_per_hour": Int("Cap on AgentSmith's own GitHub requests in effect."),
 	}, "configured", "ok"),
 	"server_version":  Str(""),
 	"attention_count": Int("Items what_needs_attention would list."),

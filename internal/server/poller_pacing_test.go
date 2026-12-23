@@ -41,13 +41,17 @@ func TestBudgetPauseHysteresis(t *testing.T) {
 
 func TestReservePauseUntilReset(t *testing.T) {
 	now := jobTestNow
-	remaining := githubRateReserve
+	remaining := githubRateFloor
 	b := githubBudget{Remaining: &remaining, Reset: now.Add(30 * time.Minute), ResetFromHeader: true}
 	if p := b.pause(now, hourlyGitHubRequests); p == nil || !p.at.Equal(now.Add(30*time.Minute)) || !strings.Contains(p.reason, "reserve") {
 		t.Fatalf("reserve pause %v", p)
 	}
-	// The reserve is GitHub's limit: discovery honours it too.
-	if b.limitPause(now) == nil {
+	// Discovery and minting stop at the higher reserve already.
+	remaining = githubRateReserve
+	if b.pause(now, hourlyGitHubRequests) != nil {
+		t.Fatal("live sync stops at the reserve instead of the floor")
+	}
+	if b.limitPause(now, githubRateReserve) == nil {
 		t.Fatal("reserve does not pause discovery")
 	}
 	if p := b.pause(now.Add(30*time.Minute), hourlyGitHubRequests); p != nil || b.Remaining != nil {
@@ -197,7 +201,8 @@ func TestPollShrinksOptionalWorkUnderLoad(t *testing.T) {
 	s := jobTestServer(t, false)
 	s.jobs.requestLimit = 1000
 	seedOpenRuns(t, s, 20)
-	// 900 of 1000 in use: open-run refreshes drop from 50 to 10.
+	// 900 of 1000 in use, 902 after the live reads: open-run refreshes drop
+	// from 41 to 8.
 	if err := s.editGitHubBudget(t.Context(), budgetKey("asa_TESTLOAD"), func(b *githubBudget) error {
 		b.Minutes = map[int64]int{s.Now().Add(-time.Minute).Truncate(time.Minute).Unix(): 900}
 		return nil
@@ -212,8 +217,8 @@ func TestPollShrinksOptionalWorkUnderLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, _ := s.Store.JobGitHubStatus(t.Context())
-	if byID.Load() != 10 || status.LastSuccessAt == nil {
-		t.Fatalf("refreshed %d open runs, want 10; status %+v", byID.Load(), status)
+	if byID.Load() != 8 || status.LastSuccessAt == nil {
+		t.Fatalf("refreshed %d open runs, want 8; status %+v", byID.Load(), status)
 	}
 }
 
@@ -240,13 +245,13 @@ func TestDiscoveryIgnoresPollBudget(t *testing.T) {
 	e.connect(f)
 	key := appBudgetKey(4242)
 	if err := e.srv.editGitHubBudget(t.Context(), key, func(b *githubBudget) error {
-		b.Minutes = map[int64]int{e.srv.Now().Truncate(time.Minute).Unix(): e.srv.jobs.requestLimit}
+		b.Minutes = map[int64]int{e.srv.Now().Truncate(time.Minute).Unix(): hourlyGitHubRequestsUser}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := e.srv.readGitHubBudget(t.Context(), key)
-	if b.pause(e.srv.Now(), e.srv.jobs.requestLimit) == nil {
+	if b.pause(e.srv.Now(), hourlyGitHubRequestsUser) == nil {
 		t.Fatal("the poll budget is not paused")
 	}
 	list := decode[api.GitHubRepoList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil))

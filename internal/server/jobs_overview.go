@@ -312,7 +312,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
-	queueSeries(out.Timeseries, queue, bucket, queueSampleSpan(settings.PollIntervalS), now)
+	queueSeries(out.Timeseries, queue, bucket, queueSampleSpan(max(settings.PollIntervalS, status.PollIntervalS)), now)
 	if scoped {
 		// Queue samples record idle_cant_take for the whole fleet only:
 		// under a runner scope it is unknown, never another group's runners.

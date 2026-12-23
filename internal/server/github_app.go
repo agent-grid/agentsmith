@@ -436,7 +436,11 @@ func (s *Server) newBudgetClient(cred pollCredential, pollBudget bool, onRequest
 	if err != nil {
 		return nil, err
 	}
-	s.configureGitHubBudget(client, cred.BudgetKey, pollBudget, onRequest)
+	var limit func(context.Context) (int, error)
+	if pollBudget {
+		limit = func(ctx context.Context) (int, error) { return s.hourlyLimit(ctx, cred) }
+	}
+	s.configureGitHubBudget(client, cred.BudgetKey, limit, onRequest)
 	return client, nil
 }
 

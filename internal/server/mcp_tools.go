@@ -272,7 +272,8 @@ func mcpOpenJobs(g api.GitHubStatus) mcp.OpenJobs {
 // mcpSync reduces the GitHub status to the sync state: never the free-text
 // error, the login or any app id.
 func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
-	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt)}
+	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt),
+		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour}
 	if g.LastError != "" {
 		out.Error = syncErrorCode(g.LastError)
 	}

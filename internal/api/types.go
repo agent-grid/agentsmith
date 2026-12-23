@@ -970,6 +970,10 @@ type GitHubStatus struct {
 	// numbers are then those of LastSuccessAt, or unknown without one; a
 	// zero from them never means "none now". Computed on every read.
 	Stale bool `json:"stale,omitempty"`
+	// PollIntervalS and RequestsPerHour are the sync interval and the hourly
+	// request cap in effect (Settings.GitHubSync says how they come about).
+	PollIntervalS   int `json:"poll_interval_s,omitempty"`
+	RequestsPerHour int `json:"requests_per_hour,omitempty"`
 }
 
 // JobList is GET /api/ui/jobs: List[Job] with the sync state its open jobs
@@ -1575,16 +1579,33 @@ type Hint struct {
 }
 
 type Settings struct {
-	WatchedRepos       []string          `json:"watched_repos"`         // "owner/repo"
-	PollIntervalS      int               `json:"poll_interval_s"`       // 30–3600
-	BackfillHours      int               `json:"backfill_hours"`        // 1–168
-	MergesPerDayTarget float64           `json:"merges_per_day_target"` // 0 = use observed
-	GitHubTokenSet     bool              `json:"github_token_set"`      // read-only
-	ProvisionTokenSet  bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
-	MCPOperate         bool              `json:"mcp_operate"`           // read-only in the general Settings API
-	PublicURL          string            `json:"public_url"`            // read-only
-	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
-	ProviderRules      []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+	WatchedRepos  []string `json:"watched_repos"`   // "owner/repo"
+	PollIntervalS int      `json:"poll_interval_s"` // 30–3600
+	// GitHubRequestsPerHour caps the poller's own GitHub requests, 60–5000;
+	// 0 = the default for the polling credential (GitHubSync). A PUT without
+	// the field keeps the stored value.
+	GitHubRequestsPerHour int               `json:"github_requests_per_hour"`
+	GitHubSync            *GitHubSyncLimits `json:"github_sync,omitempty"` // read-only; what is in effect
+	BackfillHours         int               `json:"backfill_hours"`        // 1–168
+	MergesPerDayTarget    float64           `json:"merges_per_day_target"` // 0 = use observed
+	GitHubTokenSet        bool              `json:"github_token_set"`      // read-only
+	ProvisionTokenSet     bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
+	MCPOperate            bool              `json:"mcp_operate"`           // read-only in the general Settings API
+	PublicURL             string            `json:"public_url"`            // read-only
+	GitHubApp             *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
+	ProviderRules         []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+}
+
+// GitHubSyncLimits is what the poller works with now (SPEC.md §3.1 "Own
+// request budget"): the settings after the polling credential's rules.
+type GitHubSyncLimits struct {
+	// UserLogin: the credential acts as a GitHub user, whose hourly limit
+	// AgentSmith shares with every other tool that user is signed in to.
+	UserLogin              bool `json:"user_login"`
+	PollIntervalS          int  `json:"poll_interval_s"`
+	MinPollIntervalS       int  `json:"min_poll_interval_s"`
+	RequestsPerHour        int  `json:"requests_per_hour"`
+	DefaultRequestsPerHour int  `json:"default_requests_per_hour"`
 }
 
 // ProviderRule is a user-defined runner provider rule (SPEC.md §3.1.1): a
@@ -1597,10 +1618,13 @@ type ProviderRule struct {
 }
 
 // SettingsPatch is PATCH /api/ui/settings: only the fields present change.
-// Today that is the capacity target, so saving it never rewrites the watch
-// list another tab or panel changed meanwhile.
+// So saving the capacity target never rewrites the watch list another tab or
+// panel changed meanwhile.
 type SettingsPatch struct {
-	MergesPerDayTarget *float64 `json:"merges_per_day_target,omitempty"`
+	PollIntervalS *int `json:"poll_interval_s,omitempty"` // 30–3600
+	// GitHubRequestsPerHour: 60–5000, or 0 for the default.
+	GitHubRequestsPerHour *int     `json:"github_requests_per_hour,omitempty"`
+	MergesPerDayTarget    *float64 `json:"merges_per_day_target,omitempty"`
 	// Watch adds or removes one repo, merged into the stored watch list on
 	// the server, so a repo tick never rewrites anything else.
 	Watch *WatchChange `json:"watch,omitempty"`

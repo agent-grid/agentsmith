@@ -231,10 +231,11 @@ func UnconfirmedAfter(pollIntervalS int) time.Duration {
 // known (SPEC.md §3.1 "Current or last known"). They are current while GitHub
 // is connected, polling is not paused, and the last successful sync is within
 // UnconfirmedAfter. A pause ends with the next cycle, not at its own time.
+// pollIntervalS is the one in Settings; the poller may be on a longer one.
 func SyncStale(g api.GitHubStatus, now time.Time, pollIntervalS int) bool {
 	return !g.Configured || g.Connection == api.GitHubAppReconnectNeeded ||
 		g.PauseReason != "" || g.NextRetryAt != nil ||
-		g.LastSuccessAt == nil || now.Sub(*g.LastSuccessAt) > UnconfirmedAfter(pollIntervalS)
+		g.LastSuccessAt == nil || now.Sub(*g.LastSuccessAt) > UnconfirmedAfter(max(pollIntervalS, g.PollIntervalS))
 }
 
 // freshness is what decides whether an open job is confirmed or last known

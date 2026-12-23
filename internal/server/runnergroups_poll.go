@@ -58,6 +58,11 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, runnerGroupRefreshTimeout)
 	defer cancel()
+	limit, err := s.hourlyLimit(ctx, cred)
+	if err != nil {
+		s.Log.Warn("could not read the GitHub request limit")
+		return
+	}
 	requests := 0
 	groupClient.BeforeRequest = func(ctx context.Context) error {
 		if requests >= runnerGroupRequestLimit {
@@ -93,7 +98,7 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 		// An edit, so a pause that starts here keeps its resume time.
 		var pause *githubPause
 		err = s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
-			pause = b.pause(s.Now(), s.jobs.requestLimit)
+			pause = b.pause(s.Now(), limit)
 			return nil
 		})
 		if err != nil || pause != nil {
