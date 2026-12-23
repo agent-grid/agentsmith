@@ -29,7 +29,7 @@ import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
-import { pauseBanner, pausedUntil, pauseWhy } from '../syncpause.js';
+import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, asOf, staleLine, staleMark, sinceThen, staleRunnersSentence, staleCapability, LIVE_NOTE } from '../stale.js';
 import { pctl, PCTL_ABOUT } from '../pctl.js';
 import { clock, stamp, zoneCaption } from '../clock.js';
@@ -263,11 +263,13 @@ function attentionItems(d, machines, details, ls) {
 // InfoTip. Null when GitHub is not connected (the banner covers that).
 function syncStatus(g) {
   if (!g.configured) return null;
+  const slowed = slowedWords(g);
   const facts = kit.tipFacts([
     ['Last sync', g.last_success_at ? ago(g.last_success_at) : kit.dash()],
     ['Watched repos', String(g.watched_repos)],
     ['API requests left', isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : kit.dash()],
     g.next_retry_at ? ['Next retry', clock(g.next_retry_at)] : null,
+    slowed ? ['Slowed', slowedWhy(g)] : null,
   ]);
   let state;
   if (pauseWhy(g)) state = pill('warn', pausedUntil(g), pauseWhy(g));
@@ -276,7 +278,7 @@ function syncStatus(g) {
   else if (g.last_success_at && g.stale) state = pill('warn', `GitHub synced ${fmtAgo(g.last_success_at)}: outdated`);
   else if (g.last_success_at) state = h('span', { class: 'pill pass' }, icon('pass'), h('span', { class: 'word' }, 'GitHub synced ', ago(g.last_success_at)));
   else state = pill('queued', 'GitHub not synced yet');
-  return h('span', { class: 'sync' }, state, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }));
+  return h('span', { class: 'sync' }, state, slowed ? h('span', { class: 'sync-slowed', 'data-scope': 'sync-slowed' }, icon('warn'), slowed) : null, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }));
 }
 
 // GitHub approved, and Settings waits for a confirm: never "connected".

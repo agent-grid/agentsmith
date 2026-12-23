@@ -20,7 +20,7 @@ import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
 import { cardState, appConfigured, shouldResume, tokenAction, CLIENT_ID_RE } from '../ghstate.js';
 import { setupStep } from './github-setup.js';
-import { pauseWhy, pausedUntil } from '../syncpause.js';
+import { pauseWhy, pausedUntil, slowedWords } from '../syncpause.js';
 import { copyNow } from '../opengh.js';
 import { rowSaver } from '../ticks.js';
 import { syncForm } from '../syncsettings.js';
@@ -526,8 +526,10 @@ export function githubCard(ctx, store, adv) {
       if (list) list.offer(!!status && !showAction);
       // Settings has no page refresh. Re-read local status while paused so
       // the reset or an early recovery can clear the warning in an open tab.
-      if (why && !busy && !needsCheck) {
-        const until = Date.parse(status.next_retry_at) - Date.now();
+      // The same while slowed, for the minutes to the next sync.
+      const slowed = !why && !!slowedWords(status);
+      if ((why || slowed) && !busy && !needsCheck) {
+        const until = Date.parse(why ? status.next_retry_at : status.next_sync_at) - Date.now();
         const delay = until > 0 ? Math.min(until + 1000, 60000) : 60000;
         recheck = setTimeout(() => { if (sync.isConnected) { refusal = ''; check(); } }, delay);
       }
@@ -827,7 +829,8 @@ export function syncWords(g, now) {
   if (!at) return 'Not synced yet';
   const s = Math.max(0, Math.round((now - at) / 1000));
   const ago = s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
-  return `Synced ${ago} ago`;
+  const slowed = slowedWords(g, now);
+  return `Synced ${ago} ago${slowed ? `. ${slowed}` : ''}`;
 }
 
 // Whether Add machine can create runners without asking for a token.

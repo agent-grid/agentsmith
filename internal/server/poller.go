@@ -138,6 +138,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	status.Source, status.Connection = "", ""
 	status.PauseReason = ""
 	status.PollIntervalS, status.RequestsPerHour = interval, limit
+	status.SlowedBy, status.NextSyncAt = "", nil // of the last cycle
 	if cred.Source != api.SourceNone {
 		status.Source = cred.Source
 	}
@@ -188,7 +189,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 				return pause
 			}
 		}
-		return b.pause(now, limit)
+		return b.pause(now, limit, cred.rateFloor())
 	}
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 		pause, budget = pauseOf(b), *b
@@ -236,7 +237,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	}
 	delay = pacedDelay(delay, cycle.requests, limit)
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
-		pause, budget = b.pause(s.Now().UTC(), limit), *b
+		pause, budget = b.pause(s.Now().UTC(), limit, cred.rateFloor()), *b
 		return nil
 	}); err != nil {
 		return delay, err
@@ -272,7 +273,19 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		if budget, err = s.readGitHubBudget(ctx, key); err != nil {
 			return delay, err
 		}
-		delay = max(pacedDelay(delay, cycle.requests, limit), quotaDelay(cycle.requests, budget, s.Now().UTC()))
+		end := s.Now().UTC()
+		paced, quota := pacedDelay(delay, cycle.requests, limit), quotaDelay(cycle.requests, budget, cred.rateFloor(), end)
+		if delay = max(paced, quota); delay > time.Duration(interval)*time.Second {
+			// Later than the interval in effect: say so now, not only once the
+			// numbers have become last known.
+			cycle.status.SlowedBy = api.GitHubPauseBudget
+			if quota > paced {
+				cycle.status.SlowedBy = api.GitHubPauseReserve
+			}
+			next := end.Add(delay)
+			cycle.status.NextSyncAt = &next
+			return delay, s.Store.PutState(ctx, "github_status", cycle.status)
+		}
 	}
 	return delay, nil
 }

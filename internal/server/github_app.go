@@ -440,7 +440,7 @@ func (s *Server) newBudgetClient(cred pollCredential, pollBudget bool, onRequest
 	if pollBudget {
 		limit = func(ctx context.Context) (int, error) { return s.hourlyLimit(ctx, cred) }
 	}
-	s.configureGitHubBudget(client, cred.BudgetKey, limit, onRequest)
+	s.configureGitHubBudget(client, cred.BudgetKey, limit, cred.rateFloor(), onRequest)
 	return client, nil
 }
 

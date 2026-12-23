@@ -73,6 +73,7 @@ type OpenJobs struct {
 	AsOf        *Time  `json:"as_of,omitempty"`
 	NextRetryAt *Time  `json:"next_retry_at,omitempty"`
 	PauseReason string `json:"pause_reason,omitempty"`
+	Note        string `json:"note,omitempty"`
 }
 
 var openJobsSchema = Obj(map[string]Schema{
@@ -81,6 +82,7 @@ var openJobsSchema = Obj(map[string]Schema{
 	"as_of":         timeS("The last successful GitHub sync. Absent when there was none: open jobs are then unknown."),
 	"next_retry_at": timeS("When a paused sync resumes."),
 	"pause_reason":  Enum("Why it is paused.", "github_reserve", "budget", "github_retry"),
+	"note":          Str("In words, when sync is slowed to save GitHub requests: when the next one comes."),
 }, "stale")
 
 // SyncState is the GitHub sync state. Error is a fixed code.
@@ -95,6 +97,11 @@ type SyncState struct {
 	// The sync interval and hourly request cap in effect (SPEC.md §3.1).
 	PollIntervalS   int `json:"poll_interval_s,omitempty"`
 	RequestsPerHour int `json:"requests_per_hour,omitempty"`
+	// SlowedBy: why the next sync, at NextSyncAt, is later than the interval;
+	// Note says it in words.
+	SlowedBy   string `json:"slowed_by,omitempty"`
+	NextSyncAt *Time  `json:"next_sync_at,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 // Sync error codes (SyncState.Error).
@@ -465,6 +472,9 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to AgentSmith's reserve), budget (AgentSmith's own hourly budget), github_retry (GitHub asked to wait).",
 			"github_reserve", "budget", "github_retry"),
 		"poll_interval_s":   Int("Seconds between syncs in effect; a cycle that cost many requests waits longer."),
+		"slowed_by":         Enum("Sync goes on but later than poll_interval_s: github_reserve (GitHub's remaining count is falling) or budget (AgentSmith's own hourly cap).", "github_reserve", "budget"),
+		"next_sync_at":      timeS("When a slowed sync runs next."),
+		"note":              Str("The slowed state in words."),
 		"requests_per_hour": Int("Cap on AgentSmith's own GitHub requests in effect."),
 	}, "configured", "ok"),
 	"server_version":  Str(""),

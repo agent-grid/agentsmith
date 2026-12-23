@@ -11,7 +11,7 @@ export function pauseWhy(g) {
   if (!g || !g.configured || !g.pause_reason) return null;
   switch (g.pause_reason) {
     case 'github_reserve':
-      return `The GitHub user AgentSmith signs in as has ${isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'few'} requests left this hour. The limit is that user's, shared with every other tool using the account; a separate GitHub user for AgentSmith has its own.`;
+      return `The GitHub user AgentSmith signs in as has ${isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'few'} requests left this hour${g.rate_remaining === 0 ? '' : ', and AgentSmith leaves them to other tools'}. The limit is that user's, shared with every other tool using the account; a separate GitHub user for AgentSmith has its own.`;
     case 'budget':
       return 'AgentSmith used its own hourly GitHub request budget.';
     case 'github_retry':
@@ -23,6 +23,19 @@ export function pauseWhy(g) {
 export function pausedUntil(g) {
   return g && g.next_retry_at ? `GitHub sync paused until ${clock(g.next_retry_at)}` : 'GitHub sync paused';
 }
+
+// "Sync slowed to save GitHub requests: next in 4 min" while the next sync
+// comes later than the interval in effect; '' otherwise, and in a pause.
+export function slowedWords(g, now = Date.now()) {
+  if (!g || !g.slowed_by || !g.next_sync_at || g.pause_reason) return '';
+  const min = Math.ceil((Date.parse(g.next_sync_at) - now) / 60000);
+  return `Sync slowed to save GitHub requests: next ${min > 0 ? `in ${min} min` : 'due now'}`;
+}
+
+// Whose requests they are, for the tip.
+export const slowedWhy = g => (g.slowed_by === 'budget'
+  ? 'AgentSmith is near its own hourly request cap (Settings).'
+  : 'GitHub has few requests left this hour for the account AgentSmith uses, and other tools share them.');
 
 // The banner: not dismissible, since open jobs are only last known until it
 // clears.

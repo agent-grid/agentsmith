@@ -6,13 +6,15 @@
 import { h, fmtAgo } from './dom.js';
 import { icon } from './status.js';
 import { clockOrStamp } from './clock.js';
-import { pausedUntil, pauseWhy } from './syncpause.js';
+import { pausedUntil, pauseWhy, slowedWords } from './syncpause.js';
 
 // Why no sync is current: "GitHub sync paused until 00:04 PST".
 function whyStale(g) {
   if (!g.configured) return 'GitHub is not connected';
   if (g.pause_reason || g.next_retry_at) return pausedUntil(g);
-  return g.last_error && !pauseWhy(g) ? 'GitHub sync is failing' : 'GitHub sync is late';
+  if (g.last_error && !pauseWhy(g)) return 'GitHub sync is failing';
+  const slowed = slowedWords(g);
+  return slowed ? `sync${slowed.slice('Sync'.length)}` : 'GitHub sync is late';
 }
 
 // null while a sync is current, else { asOf, why }; asOf is '' when GitHub

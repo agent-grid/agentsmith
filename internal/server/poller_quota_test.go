@@ -30,6 +30,10 @@ type quotaGitHub struct {
 
 const quotaRuns, quotaJobsPerRun = 50, 3
 
+// A personal token, whose quota the person's other tools share, and an
+// installation token, which has its own.
+const quotaUser, quotaOwn = "asa_TESTQUOTA", "ghs_TESTQUOTA"
+
 func (q *quotaGitHub) run(id int64) github.Run {
 	run := github.Run{ID: id, Attempt: 1, Status: "in_progress", Created: jobTestNow.Add(-time.Hour), Updated: jobTestNow.Add(-time.Hour)}
 	if id >= 1000 {
@@ -92,7 +96,7 @@ func (q *quotaGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // quotaServer is a server that has synced quotaGitHub's repository once.
-func quotaServer(t *testing.T) (*Server, *quotaGitHub, *time.Time) {
+func quotaServer(t *testing.T, token string) (*Server, *quotaGitHub, *time.Time) {
 	t.Helper()
 	s := jobTestServer(t, false)
 	now := jobTestNow
@@ -100,7 +104,7 @@ func quotaServer(t *testing.T) (*Server, *quotaGitHub, *time.Time) {
 	q := &quotaGitHub{now: &now, remaining: 4800, sent: map[string]int{}}
 	fake := httptest.NewServer(q)
 	t.Cleanup(fake.Close)
-	configurePollTest(t, s, fake.URL, "asa_TESTQUOTA", []string{"acme/web"})
+	configurePollTest(t, s, fake.URL, token, []string{"acme/web"})
 	quotaCycle(t, s)
 	for i := range quotaRuns {
 		run := q.run(int64(1000 + i))
@@ -127,80 +131,118 @@ func quotaCycle(t *testing.T, s *Server) (time.Duration, api.GitHubStatus) {
 }
 
 // #507: with 150 open jobs in 50 listed runs, one cycle costs less the less
-// GitHub has left, down to the listing and the changed runs alone; the sync
-// stays current until the floor.
+// GitHub has left. On a user login all polling stops at the reserve, which is
+// for that person's other tools; with a quota of its own, the listing and the
+// changed runs go on down to the floor.
 func TestCycleRequestsShrinkAsQuotaFalls(t *testing.T) {
-	last := 1 << 30
 	for _, c := range []struct {
-		remaining, runs, jobs int // requests sent: old open runs by id, job lists
-		counted               int // of all requests, those GitHub counts
+		token      string
+		remaining  int
+		runs, jobs int // requests sent: old open runs by id, job lists
+		counted    int // of all requests, those GitHub counts; 0 = paused
 	}{
 		// 5 changed runs; re-reads of the 45 unchanged ones are answered 304.
-		{4800, 16, 50 + 16, 1 + 5 + 16 + 16},
-		{1750, 8, 5 + 8, 1 + 5 + 8 + 8},
-		{900, 0, 5, 1 + 5},
+		{quotaUser, 4800, 16, 50 + 16, 1 + 5 + 16 + 16},
+		{quotaUser, 1750, 8, 5 + 8, 1 + 5 + 8 + 8},
+		{quotaUser, 1000, 0, 0, 0},
+		{quotaUser, 900, 0, 0, 0},
+		{quotaOwn, 4800, 50, 50 + 50, 1 + 5 + 50 + 50},
+		{quotaOwn, 1750, 25, 5 + 25, 1 + 5 + 25 + 25},
+		{quotaOwn, 900, 0, 5, 1 + 5},
+		{quotaOwn, 200, 0, 0, 0},
 	} {
-		s, q, now := quotaServer(t)
-		*now = now.Add(6 * time.Minute)
-		q.changed, q.remaining = 5, c.remaining
-		s.jobs.cycles = 1 // not a runner-list cycle
-		if c.remaining < 4800 {
-			// The count of another tool's use reached us before this cycle.
-			if err := s.editGitHubBudget(t.Context(), budgetKey("asa_TESTQUOTA"), func(b *githubBudget) error { b.Remaining = &c.remaining; return nil }); err != nil {
+		t.Run(fmt.Sprintf("%s %d", c.token[:3], c.remaining), func(t *testing.T) {
+			s, q, now := quotaServer(t, c.token)
+			*now = now.Add(6 * time.Minute)
+			q.changed, q.remaining = 5, c.remaining
+			s.jobs.cycles = 1 // not a runner-list cycle
+			// Another tool's use reached us before this cycle.
+			if err := s.editGitHubBudget(t.Context(), budgetKey(c.token), func(b *githubBudget) error {
+				b.Remaining, b.RateProbedAt = &c.remaining, *now
+				return nil
+			}); err != nil {
 				t.Fatal(err)
 			}
-		}
-		delay, status := quotaCycle(t, s)
-		if q.sent["listing"] < 1 || q.sent["run"] != c.runs || q.sent["jobs"] != c.jobs {
-			t.Errorf("%d left: sent %v, want %d runs and %d job lists", c.remaining, q.sent, c.runs, c.jobs)
-		}
-		if q.counted != c.counted || q.counted >= last {
-			t.Errorf("%d left: %d counted requests, want %d", c.remaining, q.counted, c.counted)
-		}
-		last = q.counted
-		if delay > store.UnconfirmedAfter(status.PollIntervalS) {
-			t.Errorf("%d left: next cycle in %s, too late to stay current", c.remaining, delay)
-		}
-		if status.Stale || status.LastSuccessAt == nil || !status.LastSuccessAt.Equal(*now) || status.PauseReason != "" {
-			t.Errorf("%d left: not a current sync: %+v", c.remaining, status)
-		}
-		queued, _, _, err := s.Store.QueuedSummary(t.Context(), jobTestNow.Add(-24*time.Hour), "", "")
-		if err != nil || queued != quotaRuns*quotaJobsPerRun {
-			t.Errorf("%d left: %d queued jobs, want 150 (%v)", c.remaining, queued, err)
-		}
-		t.Logf("%d left: sent %v, counted %d, next in %s", c.remaining, q.sent, q.counted, delay)
+			delay, status := quotaCycle(t, s)
+			t.Logf("sent %v, counted %d, next in %s", q.sent, q.counted, delay)
+			if q.sent["run"] != c.runs || q.sent["jobs"] != c.jobs || q.counted != c.counted {
+				t.Errorf("sent %v, counted %d; want %d runs, %d job lists, %d counted", q.sent, q.counted, c.runs, c.jobs, c.counted)
+			}
+			queued, _, _, err := s.Store.QueuedSummary(t.Context(), jobTestNow.Add(-24*time.Hour), "", "")
+			if err != nil || queued != quotaRuns*quotaJobsPerRun {
+				t.Errorf("%d queued jobs, want 150 (%v)", queued, err)
+			}
+			if c.counted == 0 {
+				if len(q.sent) != 0 || status.PauseReason != api.GitHubPauseReserve || !status.Stale || status.SlowedBy != "" {
+					t.Errorf("not paused: sent %v, status %+v", q.sent, status)
+				}
+				return
+			}
+			if status.Stale || status.LastSuccessAt == nil || !status.LastSuccessAt.Equal(*now) || status.PauseReason != "" {
+				t.Errorf("not a current sync: %+v", status)
+			}
+		})
 	}
-	// At the floor nothing is sent and the pause says whose limit it is.
-	s, q, now := quotaServer(t)
-	*now = now.Add(6 * time.Minute)
-	floor := githubRateFloor
-	if err := s.editGitHubBudget(t.Context(), budgetKey("asa_TESTQUOTA"), func(b *githubBudget) error {
-		b.Remaining, b.RateProbedAt = &floor, *now
-		return nil
-	}); err != nil {
+}
+
+// A cycle later than the interval in effect says so, and by what; the next
+// one on time clears it.
+func TestSlowedSyncIsSaid(t *testing.T) {
+	s, q, now := quotaServer(t, quotaUser)
+	if _, err := s.Store.DB.Exec(`DELETE FROM runs WHERE id >= 1000`); err != nil {
 		t.Fatal(err)
 	}
-	if _, status := quotaCycle(t, s); len(q.sent) != 0 || status.PauseReason != api.GitHubPauseReserve || !status.Stale {
-		t.Errorf("at the floor: sent %v, status %+v", q.sent, status)
+	if err := s.Store.PutSetting(t.Context(), store.SettingGitHubRequestsPerHour, 300); err != nil {
+		t.Fatal(err)
+	}
+	cycle := func(changed, remaining int) (time.Duration, api.GitHubStatus) {
+		t.Helper()
+		*now = now.Add(6 * time.Minute)
+		q.changed, q.remaining = changed, remaining
+		s.jobs.cycles = 1
+		return quotaCycle(t, s)
+	}
+	said := func(delay time.Duration, st api.GitHubStatus, by string) {
+		t.Helper()
+		if st.SlowedBy != by || st.NextSyncAt == nil || !st.NextSyncAt.Equal(now.Add(delay)) || delay <= 2*time.Minute || st.NextRetryAt != nil || st.Stale {
+			t.Fatalf("next in %s, want slowed by %s: %+v", delay, by, st)
+		}
+		note := "Sync slowed to save GitHub requests: next at " + st.NextSyncAt.Format("15:04") + " UTC"
+		if sync := mcpSync(st, *now); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st).Note != sync.Note {
+			t.Fatalf("MCP: %+v", sync)
+		}
+		if got, err := s.githubSync(t.Context()); err != nil || got.SlowedBy != by || got.NextSyncAt == nil {
+			t.Fatalf("Settings: %+v (%v)", got, err)
+		}
+	}
+	delay, st := cycle(20, 4800) // 21 requests at 300/h
+	said(delay, st, api.GitHubPauseBudget)
+	delay, st = cycle(20, 1100) // 21 requests, 25 to spend until the reset
+	said(delay, st, api.GitHubPauseReserve)
+	*now = jobTestNow.Add(51 * time.Minute) // GitHub's reset
+	cycle(0, 4800)                          // the 20 runs change back
+	if delay, st = cycle(0, 4800); st.SlowedBy != "" || st.NextSyncAt != nil || delay != 2*time.Minute || slowedNote(st) != "" {
+		t.Fatalf("back on time, next in %s: %+v", delay, st)
 	}
 }
 
 // Cycles move apart as the shared quota falls, so the poller takes at most a
-// quarter of what is left above the floor.
+// quarter of what is left above the credential's floor.
 func TestQuotaDelay(t *testing.T) {
 	now := jobTestNow
 	b := func(remaining int) githubBudget {
 		return githubBudget{Remaining: &remaining, Reset: now.Add(time.Hour)}
 	}
 	for _, c := range []struct {
-		remaining int
-		want      time.Duration
-	}{{4000, 0}, {2500, 0}, {1000, 3 * time.Minute}, {600, 6 * time.Minute}, {210, time.Hour}} {
-		if got := quotaDelay(10, b(c.remaining), now); got != c.want {
+		remaining, floor int
+		want             time.Duration
+	}{{4000, 200, 0}, {2500, 200, 0}, {1000, 200, 3 * time.Minute}, {600, 200, 6 * time.Minute}, {210, 200, time.Hour},
+		{1800, 1000, 3 * time.Minute}, {1010, 1000, time.Hour}} {
+		if got := quotaDelay(10, b(c.remaining), c.floor, now); got != c.want {
 			t.Errorf("%d left: %s, want %s", c.remaining, got, c.want)
 		}
 	}
-	if got := quotaDelay(10, githubBudget{}, now); got != 0 {
+	if got := quotaDelay(10, githubBudget{}, githubRateFloor, now); got != 0 {
 		t.Errorf("unknown count: %s", got)
 	}
 }
@@ -208,7 +250,7 @@ func TestQuotaDelay(t *testing.T) {
 // A restart loses the ETag cache only: the listing is read again, stored jobs
 // and history are not.
 func TestRestartReadsNoStoredRunsAgain(t *testing.T) {
-	s, q, now := quotaServer(t)
+	s, q, now := quotaServer(t, quotaUser)
 	*now = now.Add(time.Minute)
 	s.jobs.etags.Clear()
 	s.jobs.cycles = 0
@@ -223,7 +265,7 @@ func TestRestartReadsNoStoredRunsAgain(t *testing.T) {
 // A pause ends with one cycle, and the next waits by pacedDelay with the cap
 // from Settings: missed cycles are not caught up.
 func TestPauseEndsWithOnePacedCycle(t *testing.T) {
-	s, q, now := quotaServer(t)
+	s, q, now := quotaServer(t, quotaUser)
 	if err := s.Store.PutSetting(t.Context(), store.SettingGitHubRequestsPerHour, 300); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +299,7 @@ func TestPauseEndsWithOnePacedCycle(t *testing.T) {
 // The cap is read from Settings each cycle, and on a user login the sync
 // interval is at least two minutes.
 func TestRequestCapAndIntervalPerCredential(t *testing.T) {
-	s, q, now := quotaServer(t)
+	s, q, now := quotaServer(t, quotaUser)
 	cycle := func(want time.Duration, interval, limit int) {
 		t.Helper()
 		*now = now.Add(time.Minute)

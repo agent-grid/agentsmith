@@ -974,6 +974,11 @@ type GitHubStatus struct {
 	// request cap in effect (Settings.GitHubSync says how they come about).
 	PollIntervalS   int `json:"poll_interval_s,omitempty"`
 	RequestsPerHour int `json:"requests_per_hour,omitempty"`
+	// SlowedBy says why the next sync comes later than PollIntervalS, at
+	// NextSyncAt: GitHubPauseReserve (GitHub's remaining count is falling) or
+	// GitHubPauseBudget (the hourly cap). Not a pause: polling goes on.
+	SlowedBy   string     `json:"slowed_by,omitempty"`
+	NextSyncAt *time.Time `json:"next_sync_at,omitempty"`
 }
 
 // JobList is GET /api/ui/jobs: List[Job] with the sync state its open jobs

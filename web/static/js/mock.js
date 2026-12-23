@@ -751,6 +751,7 @@ function githubStatus(now) {
     watched_repos: state.cur.watched_repos.length,
     last_success_at: iso(now - 23 * S),
     rate_remaining: 4812,
+    ...(SCENARIO === 'slowed' ? { last_success_at: iso(now - 90 * S), rate_remaining: 1810, slowed_by: 'github_reserve', next_sync_at: iso(now + 3.5 * MIN) } : {}),
     poll_interval_s: syncLimits().poll_interval_s,
     requests_per_hour: syncLimits().requests_per_hour,
   };

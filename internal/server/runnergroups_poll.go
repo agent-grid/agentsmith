@@ -98,7 +98,7 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 		// An edit, so a pause that starts here keeps its resume time.
 		var pause *githubPause
 		err = s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
-			pause = b.pause(s.Now(), limit)
+			pause = b.pause(s.Now(), limit, cred.rateFloor())
 			return nil
 		})
 		if err != nil || pause != nil {

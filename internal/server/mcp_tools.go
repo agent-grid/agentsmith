@@ -266,14 +266,28 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 
 // mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
 func mcpOpenJobs(g api.GitHubStatus) mcp.OpenJobs {
-	return mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason}
+	return mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g)}
+}
+
+// slowedNote says in words that the next sync comes later than the interval,
+// "" when it does not.
+func slowedNote(g api.GitHubStatus) string {
+	if g.SlowedBy == "" || g.NextSyncAt == nil {
+		return ""
+	}
+	why := "AgentSmith's own hourly request cap"
+	if g.SlowedBy == api.GitHubPauseReserve {
+		why = "GitHub has few requests left for this account"
+	}
+	return "Sync slowed to save GitHub requests: next at " + g.NextSyncAt.UTC().Format("15:04") + " UTC (" + why + ")."
 }
 
 // mcpSync reduces the GitHub status to the sync state: never the free-text
 // error, the login or any app id.
 func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt),
-		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour}
+		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour,
+		SlowedBy: g.SlowedBy, NextSyncAt: mcp.TimePtr(g.NextSyncAt), Note: slowedNote(g)}
 	if g.LastError != "" {
 		out.Error = syncErrorCode(g.LastError)
 	}

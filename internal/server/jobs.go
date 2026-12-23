@@ -89,7 +89,7 @@ func (s *Server) mintWith(ctx context.Context, token, repo string) (string, time
 		return "", time.Time{}, err
 	}
 	// Minting is not paused by the poller's budget, only by GitHub's limits.
-	s.configureGitHubBudget(client, budgetKey(token), nil, nil)
+	s.configureGitHubBudget(client, budgetKey(token), nil, 0, nil)
 	reg, err := client.Registration(ctx, strings.ToLower(repo))
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("mint runner registration token: %w", err)

@@ -107,6 +107,7 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 			return out, err
 		}
 		out.LastSuccessAt = status.LastSuccessAt
+		out.SlowedBy, out.NextSyncAt = status.SlowedBy, status.NextSyncAt
 		if !strings.HasSuffix(status.LastError, pausedSuffix(status.NextRetryAt)) {
 			out.LastError = status.LastError
 		}
@@ -124,10 +125,11 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 	// whole reserve.
 	pause := b.limitPause(now, githubRateReserve)
 	if out.WatchedRepos > 0 {
-		pause = b.pause(now, out.RequestsPerHour)
+		pause = b.pause(now, out.RequestsPerHour, cred.rateFloor())
 	}
 	if pause != nil {
 		out.NextRetryAt, out.PauseReason = &pause.at, pause.kind
+		out.SlowedBy, out.NextSyncAt = "", nil
 	}
 	out.RateRemaining = b.Remaining
 	out.Stale = store.SyncStale(out.GitHubStatus, now, settings.PollIntervalS)

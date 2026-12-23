@@ -252,6 +252,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			if status.PauseReason != "" && status.NextRetryAt != nil {
 				summary += " " + pauseSentence(status.PauseReason, *status.NextRetryAt, status.RateRemaining)
 			}
+			if note := slowedNote(status); note != "" {
+				summary += " " + note
+			}
 			add(mcp.AttentionItem{ID: mcp.KindGitHubSyncStale, Kind: mcp.KindGitHubSyncStale, Severity: mcp.SeverityWarning,
 				Since: mcp.TimePtr(status.LastSuccessAt), Summary: summary, Evidence: ev,
 				Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}})
@@ -614,8 +617,8 @@ func pauseSentence(reason string, until time.Time, remaining *int) string {
 		if remaining != nil {
 			left = fmt.Sprintf(" (%d left)", *remaining)
 		}
-		return "Polling is paused until " + at + ": GitHub's hourly request limit for the account AgentSmith uses is nearly used up" + left +
-			", and other tools signed in as that account share it."
+		return "Polling is paused until " + at + ": GitHub's hourly request limit for the account AgentSmith uses is running low" + left +
+			"; AgentSmith leaves the rest to the other tools signed in as that account."
 	case api.GitHubPauseBudget:
 		return "Polling is paused until " + at + ": AgentSmith used its own hourly GitHub request budget."
 	case api.GitHubPauseRetry:

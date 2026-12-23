@@ -31,7 +31,7 @@ out.push(sp.pauseWhy({ ...g, pause_reason: "github_retry" }));
 console.log(out.join(" | "));
 process.exit(0);`)
 	for _, want := range []string{
-		"GitHub sync paused until 02:07 PST · The GitHub user AgentSmith signs in as has 70 requests left this hour. The limit is that user's, shared with every other tool using the account; a separate GitHub user for AgentSmith has its own. Last sync 00:50 PST: open jobs are shown as they were then. Runners and machines stay live, from the agents.",
+		"GitHub sync paused until 02:07 PST · The GitHub user AgentSmith signs in as has 70 requests left this hour, and AgentSmith leaves them to other tools. The limit is that user's, shared with every other tool using the account; a separate GitHub user for AgentSmith has its own. Last sync 00:50 PST: open jobs are shown as they were then. Runners and machines stay live, from the agents.",
 		"| null | null | AgentSmith used its own hourly GitHub request budget. | GitHub asked AgentSmith to wait (rate limited).",
 	} {
 		if !strings.Contains(got, want) {
@@ -40,5 +40,35 @@ process.exit(0);`)
 	}
 	if strings.Contains(got, "failing") {
 		t.Fatalf("a pause reads as a failure: %s", got)
+	}
+}
+
+// While cycles come later than the interval the status line says so and when
+// the next one is, before the numbers become last known (#507).
+func TestSlowedSyncWords(t *testing.T) {
+	out := runCardScript(t, "connected", `const sp = await import("./js/syncpause.js");
+const { staleSync } = await import("./js/stale.js");
+const { syncWords } = await import("./js/pages/github.js");
+const now = Date.now(), at = s => new Date(now + s * 1000).toISOString();
+const g = { configured: true, last_success_at: at(-20), slowed_by: "github_reserve", next_sync_at: at(230) };
+console.log([
+  sp.slowedWords(g, now),
+  sp.slowedWords({ ...g, next_sync_at: at(-5) }, now),
+  sp.slowedWords({ ...g, pause_reason: "github_reserve" }, now) === "",
+  sp.slowedWords({ configured: true }, now) === "",
+  syncWords(g, now),
+  staleSync({ ...g, stale: true, next_sync_at: at(230.5) }).why,
+  sp.slowedWhy({ slowed_by: "budget" }),
+].join("\n"));`)
+	want := strings.Join([]string{
+		"Sync slowed to save GitHub requests: next in 4 min",
+		"Sync slowed to save GitHub requests: next due now",
+		"true", "true",
+		"Synced 20s ago. Sync slowed to save GitHub requests: next in 4 min",
+		"sync slowed to save GitHub requests: next in 4 min",
+		"AgentSmith is near its own hourly request cap (Settings).",
+	}, "\n")
+	if out != want {
+		t.Fatalf("got\n%s\nwant\n%s", out, want)
 	}
 }

@@ -22,16 +22,16 @@ func TestBudgetPauseHysteresis(t *testing.T) {
 	// limit 12, headroom 3: the first three one-request minutes must expire.
 	b := githubBudget{Minutes: map[int64]int{m(0): 1, m(1): 1, m(2): 1, m(3): 9}}
 	now := t0.Add(10 * time.Minute)
-	pause := b.pause(now, 12)
+	pause := b.pause(now, 12, githubRateFloor)
 	if want := t0.Add(2*time.Minute + budgetWindow); pause == nil || !pause.at.Equal(want) {
 		t.Fatalf("pause %v, want until %s", pause, want)
 	}
 	// One expired bucket brings the count under the limit, but not the pause.
 	now = t0.Add(budgetWindow + time.Second)
-	if b.used(now) >= 12 || b.pause(now, 12) == nil {
+	if b.used(now) >= 12 || b.pause(now, 12, githubRateFloor) == nil {
 		t.Fatalf("resumed after one expired minute: used %d", b.used(now))
 	}
-	if p := b.pause(t0.Add(2*time.Minute+budgetWindow), 12); p != nil {
+	if p := b.pause(t0.Add(2*time.Minute+budgetWindow), 12, githubRateFloor); p != nil {
 		t.Fatalf("still paused with the headroom free: %v", p)
 	}
 	if resumeHeadroom(hourlyGitHubRequests) != 300 || resumeHeadroom(2) != 1 {
@@ -43,18 +43,21 @@ func TestReservePauseUntilReset(t *testing.T) {
 	now := jobTestNow
 	remaining := githubRateFloor
 	b := githubBudget{Remaining: &remaining, Reset: now.Add(30 * time.Minute), ResetFromHeader: true}
-	if p := b.pause(now, hourlyGitHubRequests); p == nil || !p.at.Equal(now.Add(30*time.Minute)) || !strings.Contains(p.reason, "reserve") {
+	if p := b.pause(now, hourlyGitHubRequests, githubRateFloor); p == nil || !p.at.Equal(now.Add(30*time.Minute)) || !strings.Contains(p.reason, "reserve") {
 		t.Fatalf("reserve pause %v", p)
 	}
 	// Discovery and minting stop at the higher reserve already.
 	remaining = githubRateReserve
-	if b.pause(now, hourlyGitHubRequests) != nil {
-		t.Fatal("live sync stops at the reserve instead of the floor")
+	if b.pause(now, hourlyGitHubRequests, githubRateFloor) != nil {
+		t.Fatal("a quota of its own stops at the reserve instead of the floor")
+	}
+	if b.pause(now, hourlyGitHubRequests, (pollCredential{Source: api.SourceApp}).rateFloor()) == nil {
+		t.Fatal("a user login goes on below the reserve")
 	}
 	if b.limitPause(now, githubRateReserve) == nil {
 		t.Fatal("reserve does not pause discovery")
 	}
-	if p := b.pause(now.Add(30*time.Minute), hourlyGitHubRequests); p != nil || b.Remaining != nil {
+	if p := b.pause(now.Add(30*time.Minute), hourlyGitHubRequests, githubRateFloor); p != nil || b.Remaining != nil {
 		t.Fatalf("still paused after the reset: %v", p)
 	}
 }
@@ -251,7 +254,7 @@ func TestDiscoveryIgnoresPollBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := e.srv.readGitHubBudget(t.Context(), key)
-	if b.pause(e.srv.Now(), hourlyGitHubRequestsUser) == nil {
+	if b.pause(e.srv.Now(), hourlyGitHubRequestsUser, githubRateFloor) == nil {
 		t.Fatal("the poll budget is not paused")
 	}
 	list := decode[api.GitHubRepoList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil))

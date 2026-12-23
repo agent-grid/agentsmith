@@ -341,7 +341,7 @@ func reportServerFacts(ctx context.Context, out *serverChecks, dir string, cfg C
 		return
 	}
 	id, source := doctorApp(ctx, st, cfg)
-	out.add("server.settings", api.CheckOK, serverFactsLine(cfg, settings, id, source), "")
+	out.add("server.settings", api.CheckOK, serverFactsLine(cfg, settings, doctorCredential(ctx, st), id, source), "")
 }
 
 // doctorApp is the GitHub App Client ID in effect and its source, read
@@ -363,11 +363,30 @@ func doctorApp(ctx context.Context, st *store.Store, cfg Config) (string, string
 	return "", ""
 }
 
-func serverFactsLine(cfg Config, s api.Settings, appID, appSource string) string {
+// doctorCredential is what the poller signs in with, read from the snapshot,
+// as far as the limits in effect need it (pollCredential.userLogin).
+func doctorCredential(ctx context.Context, st *store.Store) pollCredential {
+	if _, found, err := st.GetSecret(ctx, store.SecretGitHubApp); err == nil && found {
+		return pollCredential{Source: api.SourceApp}
+	}
+	token, _, _ := st.GetSecret(ctx, store.SecretGitHubToken)
+	return pollCredential{Source: api.SourcePollToken, Token: token}
+}
+
+func serverFactsLine(cfg Config, s api.Settings, cred pollCredential, appID, appSource string) string {
 	app := "none"
 	if appID != "" {
 		app = appID + " (" + appSource + ")"
 	}
-	return fmt.Sprintf("join URL %s; GitHub App Client ID %s; GitHub sync every %d s; job history import window %d h",
-		cfg.PublicURL, app, s.PollIntervalS, s.BackfillHours)
+	// In effect, with the stored value beside it when that differs.
+	every := fmt.Sprintf("%d s", cred.pollIntervalS(s.PollIntervalS))
+	if cred.pollIntervalS(s.PollIntervalS) != s.PollIntervalS {
+		every += fmt.Sprintf(" (set to %d s; a GitHub user's login syncs at most every %d s)", s.PollIntervalS, minUserPollIntervalS)
+	}
+	hourly := fmt.Sprintf("%d GitHub requests an hour", cred.hourlyLimit(s.GitHubRequestsPerHour))
+	if s.GitHubRequestsPerHour == 0 {
+		hourly += " (the default; none set)"
+	}
+	return fmt.Sprintf("join URL %s; GitHub App Client ID %s; GitHub sync every %s; at most %s; job history import window %d h",
+		cfg.PublicURL, app, every, hourly, s.BackfillHours)
 }
