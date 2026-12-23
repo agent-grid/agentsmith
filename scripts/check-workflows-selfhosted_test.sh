@@ -162,8 +162,8 @@ for lane in test policy release-snapshot; do
       lane: $lane" ci.yml
 done
 expect fail reusable-with-runs-on 'jobs:
-  test:
-    runs-on: {group: self-hosted-ci, labels: [agentsmith-light]}
+  policy:
+    runs-on: {group: agentsmith-ci, labels: [agentsmith-light]}
     uses: ./.github/workflows/other.yml' ci.yml
 
 # Valid YAML forms that a line-based check would miss (review of #155).
@@ -249,10 +249,13 @@ for job in changes test; do
 	expect fail "group-only-scalar-$job" "jobs: {$job: {runs-on: agentsmith-ci}}" ci.yml
 	expect fail "group-only-expression-$job" "jobs: {$job: {runs-on: {group: \"\${{ inputs.group }}\"}}}" ci.yml
 	expect fail "group-only-empty-labels-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: []}}}" ci.yml
+	expect fail "group-only-pages-$job" "jobs: {$job: {runs-on: $any_selector}}" pages.yml
+	expect fail "group-only-extra-key-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, extra: true}}}" ci.yml
 	expect fail "group-only-reusable-$job" "jobs: {$job: {runs-on: $any_selector, uses: ./.github/workflows/other.yml}}" ci.yml
 done
 expect fail group-only-other-job "jobs: {build: {runs-on: $any_selector}}" ci.yml
-expect fail group-only-benchmark "jobs: {benchmark: {runs-on: $any_selector}}" bench-self-hosted.yml
+expect fail group-only-benchmark "on: workflow_dispatch
+jobs: {benchmark: {runs-on: $any_selector}}" bench-self-hosted.yml
 
 # The fleet assigns agentsmith-light only to Linux. Only policy may select it,
 # and extra labels, including macOS and POSIX, are rejected in all three jobs.
