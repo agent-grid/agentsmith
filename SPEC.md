@@ -3447,7 +3447,10 @@ Filter the whole dashboard by project (a watched repo). This section is the desi
 
 **The picker.**
 - One global picker, the first action in the page header, in the same spot on every page it applies to: **All projects** (the default), or one or more watched repos.
-- Multi-select, with a search box once there are more than 8 watched repos. Repos are listed by name, `owner/repo`, in the UI font. Ticks are a draft applied with **Apply** (or Enter); clicking a repo's name applies that repo alone, at once. **Show all projects** is a button.
+- Multi-select, with a search box once there are more than 8 watched repos. Repos are listed by name, `owner/repo`, in the UI font. A tick, on the box or the repo's name, applies at once. **Show all projects** is one click.
+- **One control for the three filters (#555).** Projects, runner labels (§7.2) and runner groups (§7.3) are the same control (`filterpicker.js`) on every page that has them. There is no Apply or Cancel. The menu stays open for more ticks and closes on Escape, on a click outside and when Tab leaves it; Escape and the click give the focus back to the button, unless the click gave it to something else.
+- **The page changes in place.** After a tick the page stays, dimmed (`aria-busy`), until the new data is there, and is then drawn around the open menu, which is never rebuilt: its focus, scroll offset and search text stay. Each tick is a navigation of its own, so a slow earlier load draws and writes nothing and the last selection wins. When a load fails the page says so and the menu stays. The ticks of one visit to the menu are one history entry: Back returns to the filter from before it was opened.
+- **Keyboard and screen readers.** The button carries `aria-expanded` and `aria-controls` and opens with Enter, Space or the down arrow. The menu is a labelled `role="group"` of native checkboxes: Tab or the up and down arrows move, Space ticks. A polite live message says what the page is filtered by once its data is there.
 - While a filter is on, a chip under the header says so: "Filtered: acme/web ✕" (two or more: "Filtered: 3 projects ✕"). ✕ clears it; so does picking All projects.
 - Only watched repos are offered. A repo in the URL or the remembered filter that is not watched (or no longer is) is dropped, with one line under the header saying so, never an error.
 
