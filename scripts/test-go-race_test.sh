@@ -13,7 +13,9 @@ cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timing
 cat >scripts/server-race-weights.json <<'EOF'
 {"weights_ms":{"TestListed":70000,"TestSecond":100000,"FuzzNew":110000,"Example":5000}}
 EOF
-echo 'module example.com/ci' >go.mod
+# Use the real module path, so excluding our packages from race instrumentation
+# also excludes the fixture and fails the planted-race check below.
+echo 'module github.com/agent-grid/agentsmith' >go.mod
 cat >internal/server/server_test.go <<'EOF'
 package server
 import ("testing"; "fmt"; "os")
@@ -124,6 +126,44 @@ if grep -Eq 'passing fixture marker|TestListed/child' failure-log; then
 fi
 if grep -Eq 'intentional fixture failure|passing fixture marker|TestListed/child' failed.json; then
 	echo "timing report included failure output" >&2
+	exit 1
+fi
+
+# The lanes must still report a data race in our own packages. Only the
+# third-party SQLite packages may be left out of race instrumentation.
+rm internal/server/fail_test.go
+for package in server server/child; do
+	cat >"internal/$package/planted_test.go" <<EOF
+package ${package##*/}
+
+import "testing"
+
+func TestPlantedRace(t *testing.T) {
+	n := 0
+	done := make(chan struct{})
+	go func() { n++; close(done) }()
+	n++
+	<-done
+	t.Log(n)
+}
+EOF
+done
+raced=0
+for lane in first rest third; do
+	GOFLAGS=-count=1 sh scripts/test-go-race.sh "$lane" >>race-log 2>&1 || raced=$((raced + 1))
+done
+if [ "$raced" != 1 ] || ! grep -q 'WARNING: DATA RACE' race-log; then
+	echo "the server race lanes did not report a planted data race exactly once" >&2
+	exit 1
+fi
+if GOFLAGS=-count=1 sh scripts/test-go-race.sh other >other-race-log 2>&1 ||
+	! grep -q 'WARNING: DATA RACE' other-race-log; then
+	echo "the other race lane did not report a planted data race" >&2
+	exit 1
+fi
+uninstrumented=$(grep -o "'-gcflags=.*'" scripts/test-go-race.sh)
+if [ "$uninstrumented" != "'-gcflags=modernc.org/...=-race=false'" ]; then
+	echo "only modernc.org/... may be left out of race instrumentation, got: $uninstrumented" >&2
 	exit 1
 fi
 

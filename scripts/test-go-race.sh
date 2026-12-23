@@ -3,6 +3,13 @@
 # 30-minute job, including on small runners.
 set -efu
 
+# Leave the third-party SQLite packages (C translated to Go) out of race
+# instrumentation: they took most of the race test time. Our own code, the
+# standard library and database/sql stay instrumented, so a race in our code is
+# still reported, around database calls included. Every go test call below
+# passes the flag, so the packages are compiled once.
+sqlite_norace='-gcflags=modernc.org/...=-race=false'
+
 case ${1:-} in
 other)
 	server=$(go list -race ./internal/server)
@@ -10,7 +17,7 @@ other)
 	others=$(printf '%s\n' "$packages" | grep -Fvx "$server")
 	# Go import paths have no whitespace. Globbing is disabled above.
 	# shellcheck disable=SC2086
-	exec go test -race -timeout 25m $others
+	exec go test -race "$sqlite_norace" -timeout 25m $others
 	;;
 first|rest|third) lane=$1 ;;
 *)
@@ -20,10 +27,10 @@ first|rest|third) lane=$1 ;;
 esac
 
 here=$(cd "$(dirname "$0")" && pwd)
-listed=$(go test -race -list '^(Test|Fuzz|Example)' ./internal/server)
+listed=$(go test -race "$sqlite_norace" -list '^(Test|Fuzz|Example)' ./internal/server)
 pattern=$(printf '%s\n' "$listed" |
 	go run "$here/server-race-shards.go" "$here/server-race-weights.json" "$lane")
-set -- -race -timeout 25m -run "$pattern" ./internal/server
+set -- -race "$sqlite_norace" -timeout 25m -run "$pattern" ./internal/server
 if [ -z "${AGENTSMITH_RACE_TIMINGS:-}" ]; then
 	exec go test "$@"
 fi
