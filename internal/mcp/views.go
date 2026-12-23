@@ -603,7 +603,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 			"overdue":       Int("Of those, waiting longer than the wait setting."),
 			"oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
 			"wanted":        Int("VMs for this label set."),
-			"reason": Enum("Why it gets fewer VMs than overdue jobs. no_pool: no burst pool covers this repo and these labels. idle_runner: a runner of the fleet is free for them.",
+			"reason": Enum("Why it gets fewer VMs than overdue jobs. no_pool: no burst pool covers this repo and these labels. idle_runner: idle runners of the fleet can take the others, one job each.",
 				api.BurstReasonNotOverdue, api.BurstReasonNoPool, api.BurstReasonIdleRunner, api.BurstReasonMaxVMs, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonStale),
 		}, "repo", "labels", "waiting", "overdue", "oldest_wait_s", "wanted"), "By repo and label set, oldest first; at most 20. Jobs on GitHub-hosted labels and jobs without labels are left out."),
 		"more_groups":       Int("Groups left out. Absent when 0."),

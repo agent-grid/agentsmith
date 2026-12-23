@@ -5,7 +5,8 @@ export const BURST_DEMO = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 2, wait_
   pools: [{ repos: ['acme/web'], labels: ['self-hosted', 'linux', 'x64', 'large'], group: 'ci' }] };
 
 // overviewBurst stands in for the server's decision, from the waiting groups:
-// it treats a group's jobs as old as its oldest. From an old sync it calls for
+// it treats a group's jobs as old as its oldest, and counts an idle runner
+// that can serve several groups in each. From an old sync it calls for
 // nothing, and waits are as they were then.
 export function overviewBurst(set, waiting, now) {
   if (set.mode === 'off') return undefined;
@@ -19,12 +20,13 @@ export function overviewBurst(set, waiting, now) {
     if (waiting.stale) out.reason = 'stale';
     else if (!overdue) out.reason = 'not_overdue';
     else if (!pool) out.reason = 'no_pool';
-    else if (g.eligible > g.eligible_busy) out.reason = 'idle_runner';
     else {
-      out.wanted = Math.min(overdue, left);
+      const need = Math.max(overdue - (g.eligible - g.eligible_busy), 0);
+      if (need < overdue) out.reason = 'idle_runner';
+      out.wanted = Math.min(need, left);
       left -= out.wanted;
-      unserved += overdue - out.wanted;
-      if (out.wanted < overdue) out.reason = reason = 'max_vms';
+      unserved += need - out.wanted;
+      if (out.wanted < need) out.reason = reason = 'max_vms';
     }
     return out;
   });

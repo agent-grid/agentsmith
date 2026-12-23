@@ -28,7 +28,7 @@ console.log(b.burstPanel(undefined));`)
 		"Would run 6 cloud VMs now (VM limit reached). 1 more job would still wait. Last 24 hours: at most 6 VMs at once, about 41.3 VM-hours, about $20.63 of the $10.00 a day allowed. At the worst moment 29 more jobs would still have waited.",
 		"Would run no cloud VM now (the day's VM-hours are used). 3 jobs would still wait. Last 24 hours: at most 0 VMs at once, about 0.0 VM-hours, about $0.00 of the $10.00 a day allowed. At the worst moment 1 job would still have waited.",
 		"Would run no cloud VM now (GitHub was not read recently). Last 24 hours: at most 2 VMs at once, about 1.0 VM-hours, about $0.50 of the $10.00 a day allowed.",
-		"Not waiting long enough yet|Not allowed in Settings|One of your runners is free|VM limit reached|The day's VM-hours are used|The day's spend limit is reached|GitHub was not read recently|",
+		"Not waiting long enough yet|Not allowed in Settings|Left to your free runners|VM limit reached|The day's VM-hours are used|The day's spend limit is reached|GitHub was not read recently|",
 		"null",
 	}, "\n")
 	if got != want {
