@@ -10,6 +10,10 @@ import (
 // startTimeout, so an unanswered create is over before its row is settled.
 const callTimeout = 2 * time.Minute
 
+// sweepTimeout is for a whole sweep, which makes many calls. No row waits
+// for it.
+const sweepTimeout = 10 * time.Minute
+
 // boundedCloud and boundedRunners give every call the engine makes its own
 // deadline.
 type boundedCloud struct{ c Cloud }
@@ -36,6 +40,12 @@ func (b boundedCloud) List(ctx context.Context) ([]VM, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	return b.c.List(ctx)
+}
+
+func (b boundedCloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
+	defer cancel()
+	return b.c.Sweep(ctx, live)
 }
 
 type boundedRunners struct{ r Runners }

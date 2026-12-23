@@ -1,9 +1,11 @@
 package burst_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +36,10 @@ type world struct {
 	stuck      bool  // a delete is accepted and nothing happens
 	hideVMs    bool  // the list lags; Get does not
 	onCreate   func()
+	onListVMs  func()            // after the list was made
+	parts      map[string]string // leftover network parts and disks, and the VM each was made for
+	sweepErr   error
+	onSweep    func() // after its lists were made
 
 	runners     map[int64]burst.Runner
 	nextID      int64
@@ -49,6 +55,9 @@ type world struct {
 	freeDelete  bool  // deletes work even while busy, unlike GitHub's
 	onRegister  func()
 	onGet       func(id int64)
+	orgOf       map[int64]string // a runner's organization, when it is not acme
+	orgDown     string           // the one organization whose list fails
+	onListOrg   func(org string) // after the list was made
 
 	calls []string // everything that changes something, in order
 }
@@ -60,7 +69,7 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	w := &world{t: t, st: st, vms: map[string]burst.VM{}, runners: map[int64]burst.Runner{}, nextID: 100,
+	w := &world{t: t, st: st, vms: map[string]burst.VM{}, runners: map[int64]burst.Runner{}, nextID: 100, parts: map[string]string{}, orgOf: map[int64]string{},
 		clock: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC), ctl: burst.Control{On: true, IdleTimeout: 10 * time.Minute}}
 	w.restart()
 	return w
@@ -218,10 +227,33 @@ func (c cloud) List(ctx context.Context) ([]burst.VM, error) {
 			out = append(out, vm)
 		}
 	}
+	if c.w.onListVMs != nil {
+		c.w.onListVMs()
+	}
 	return out, nil
 }
 
-func (c cloud) Sweep(context.Context, func(context.Context) (map[string]bool, error)) error {
+// Sweep lists first and asks for the live rows after, as the interface says.
+func (c cloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) error {
+	if d, ok := ctx.Deadline(); !ok || time.Until(d) < 5*time.Minute || time.Until(d) > time.Hour {
+		c.w.t.Error("a sweep has no deadline, or that of a single call")
+	}
+	if c.w.sweepErr != nil {
+		return c.w.sweepErr
+	}
+	found := maps.Clone(c.w.parts)
+	if c.w.onSweep != nil {
+		c.w.onSweep()
+	}
+	alive, err := live(ctx)
+	if err != nil {
+		return &burst.CloudError{Code: burst.CloudUnavailable}
+	}
+	for part, vm := range found {
+		if !alive[vm] {
+			delete(c.w.parts, part)
+		}
+	}
 	return nil
 }
 func (c cloud) Check(context.Context) error { return c.down() }
@@ -253,16 +285,19 @@ func (g github) Register(ctx context.Context, spec burst.RunnerSpec) (int64, str
 	return g.w.nextID, jitSecret, nil
 }
 
-func (g github) List(ctx context.Context, _ string) ([]burst.Runner, error) {
+func (g github) List(ctx context.Context, org string) ([]burst.Runner, error) {
 	g.w.bounded(ctx)
-	if g.w.githubDown || g.w.noAccess {
+	if g.w.githubDown || g.w.noAccess || g.w.orgDown == org {
 		return nil, errDown
 	}
 	var out []burst.Runner
-	for _, r := range g.w.runners {
-		if !g.w.hideRunners {
+	for id, r := range g.w.runners {
+		if !g.w.hideRunners && cmp.Or(g.w.orgOf[id], "acme") == org {
 			out = append(out, r)
 		}
+	}
+	if g.w.onListOrg != nil {
+		g.w.onListOrg(org)
 	}
 	return out, nil
 }
@@ -885,6 +920,23 @@ func TestCreateAnswersTooLate(t *testing.T) {
 			t.Errorf("settled %v: a VM is left: %v", settled, w.calls)
 		}
 	}
+	// Refused, and its row deleted by then: Start says deleted too.
+	for want, wait := range map[burst.State]time.Duration{burst.Deleting: 0, burst.Deleted: 11 * minute} {
+		w := newWorld(t)
+		w.createErr = &burst.CloudError{Code: burst.CloudQuota, Definite: true}
+		w.onCreate = func() {
+			if err := w.e.DeleteAll(t.Context()); err != nil {
+				t.Error(err)
+			}
+			if wait > 0 {
+				w.mustPass(wait)
+			}
+			w.want(want, burst.EndDeleteAll)
+		}
+		if r, err := w.start(); r.State != want || burst.CloudCode(err) != burst.CloudQuota {
+			t.Errorf("start says %s, %v, want %s", r.State, err, want)
+		}
+	}
 	// A pass that only saw the VM first is no reason to end it.
 	w := newWorld(t)
 	w.e.Cloud = seenFirst{cloud{w}}
@@ -949,6 +1001,35 @@ func TestLaggingLists(t *testing.T) {
 	w.runner(true, true)
 	w.mustPass(minute)
 	w.want(burst.Busy, "")
+}
+
+// An end time does not wait for anything to be read, not even the settings.
+func TestEndTimeComesBeforeEveryRead(t *testing.T) {
+	w := newWorld(t)
+	old := w.mustStart()
+	w.runner(true, true)
+	w.clock = w.clock.Add(2 * time.Hour)
+	young := w.mustStart()
+	w.runner(true, true)
+	reads := 0
+	gone := func() {
+		reads++
+		if _, left := w.vms[old.Name]; left {
+			t.Error("something was read before the VM was deleted")
+		}
+	}
+	w.onListOrg = func(string) { gone() }
+	w.onListVMs = gone
+	w.e.Control = func(context.Context) (burst.Control, error) { gone(); return w.ctl, nil }
+	w.mustPass(time.Hour)
+	if _, left := w.vms[young.Name]; !left || len(w.vms) != 1 || reads != 3 {
+		t.Fatalf("%d reads, VMs %v", reads, w.vms)
+	}
+	// Nor does it need them to work.
+	w.e.Control = func(context.Context) (burst.Control, error) { return burst.Control{}, errDown }
+	if err := w.pass(2 * time.Hour); !errors.Is(err, errDown) || len(w.vms) != 0 {
+		t.Fatalf("%v, VMs %v", err, w.vms)
+	}
 }
 
 // A VM is deleted only when the cloud says it is gone, and until then every

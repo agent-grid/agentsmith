@@ -83,3 +83,21 @@ func (s *Store) LiveBurstVMs(ctx context.Context) ([]burst.Row, error) {
 	}
 	return out, rows.Err()
 }
+
+// BurstOrgs is every organization that has had a burst VM.
+func (s *Store) BurstOrgs(ctx context.Context) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT org FROM burst_vms ORDER BY org`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var org string
+		if err := rows.Scan(&org); err != nil {
+			return nil, err
+		}
+		out = append(out, org)
+	}
+	return out, rows.Err()
+}
