@@ -80,7 +80,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		{
 			Access: mcp.ReadTool,
 			Name:   "queue_times", Title: "Queue times", Heavy: true,
-			Description: "How long jobs waited for one of your own runners, with or without an agent (GitHub-hosted jobs are left out), by when the wait ended: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued now (or when GitHub was last synced: open_jobs.stale).",
+			Description: "How long jobs waited for one of your own runners, with or without an agent (GitHub-hosted and third-party jobs are left out), by when the wait ended: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued now (or when GitHub was last synced: open_jobs.stale).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg,
 				"group_by": mcp.Enum("Default none.", "none", "labels", "repo", "machine", "hour"),

@@ -1,11 +1,13 @@
 package server
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/mcp"
 )
 
 // Every shape a job can have, and the one rule for which of them are waits
@@ -165,5 +167,119 @@ func TestWaitRuleEverywhere(t *testing.T) {
 	}
 	if len(groups) != 3 || groups["build-1"] != float64(3) || groups["own-no-agent"] != float64(1) || groups["not_started"] != float64(4) {
 		t.Errorf("queue_times by machine %+v", groups)
+	}
+}
+
+// The edges of a window: both ends are in it, a job created at its start is
+// read once, and midnight belongs to one day.
+func TestWaitWindowEdges(t *testing.T) {
+	s := jobTestServer(t, false)
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return at }
+	from, midnight := at.Add(-14*24*time.Hour), time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	for i, j := range []struct {
+		started time.Time
+		wait    int
+	}{
+		{from.Add(10 * time.Second), 10}, // created exactly at the start
+		{from, 60},                       // taken exactly at the start
+		{from.Add(-time.Second), 60},     // a second earlier: the window before
+		{at, 60},                         // taken exactly at the end
+		{at.Add(time.Second), 60},        // after it
+		{midnight.Add(-time.Second), 59},
+		{midnight, 60},
+	} {
+		if _, err := s.Store.DB.Exec(`INSERT INTO jobs(id,run_id,repo,workflow_name,name,status,conclusion,created_at,started_at,completed_at,ran_on,runner_name,labels_json)
+			VALUES (?,?,'acme/web','CI','test','completed','success',?,?,?,'fleet','build-1-r1','["self-hosted"]')`,
+			i+1, i+1, j.started.Unix()-int64(j.wait), j.started.Unix(), j.started.Unix()+60); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ov, err := s.computeOverview(t.Context(), "14d", overviewWindows["14d"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	days, n := map[string]int{}, 0
+	for _, d := range ov.QueueTrend {
+		days[d.Day], n = d.N, n+d.N
+	}
+	if ov.Jobs.QueueJobs != 5 || n != 5 {
+		t.Errorf("%d waits on the card, %d in the trend, want 5 in both", ov.Jobs.QueueJobs, n)
+	}
+	if days["2026-11-17"] != 2 || days["2026-11-19"] != 1 || days["2026-11-20"] != 1 || days["2026-12-01"] != 1 {
+		t.Errorf("waits by day %v", days)
+	}
+	qt := structured(t, callTool(t, s, "queue_times", map[string]any{"window": "14d"}))
+	if a, b := qt["overall"].(map[string]any)["n"], qt["previous"].(map[string]any)["n"]; a != float64(5) || b != float64(1) {
+		t.Errorf("queue_times: %v now and %v before, want 5 and 1", a, b)
+	}
+	repos := items(structured(t, callTool(t, s, "list_repos", map[string]any{"window": "14d"})), "items")
+	if len(repos) != 1 || repos[0].(map[string]any)["queue_p95_s"] != float64(60) {
+		t.Errorf("list_repos %+v, want a queue p95 of 60 s", repos)
+	}
+}
+
+// Waits of jobs created before the window follow the same repo and workflow
+// filters as its own jobs, are in the hour they ended, and raise Capacity's
+// queue hint.
+func TestEarlierWaitsFilteredAndGrouped(t *testing.T) {
+	s := jobTestServer(t, false)
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return at }
+	settings, err := s.Store.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.WatchedRepos = []string{"acme/api", "acme/web"}
+	if err := s.Store.SaveSettings(t.Context(), settings); err != nil {
+		t.Fatal(err)
+	}
+	// All created before 12:00 the day before, and taken at 12:05.
+	started := at.Add(-24*time.Hour + 5*time.Minute).Unix()
+	const long = 3 * 86400 // created before queue_times' previous window too
+	for i, j := range []struct {
+		repo, workflow string
+		wait           int64
+	}{{"acme/web", "CI", 900}, {"acme/web", "Deploy", long}, {"acme/api", "CI", long}} {
+		if _, err := s.Store.DB.Exec(`INSERT INTO jobs(id,run_id,repo,workflow_name,name,status,conclusion,created_at,started_at,completed_at,ran_on,runner_name,labels_json)
+			VALUES (?,?,?,?,'test','completed','success',?,?,?,'fleet','build-1-r1','["self-hosted"]')`,
+			i+1, i+1, j.repo, j.workflow, started-j.wait, started, started+60); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const webP95 = 900 + .95*(long-900.0)
+	request := jobEndpointRequests(t, s)
+	var ov api.Overview
+	decodeEndpoint(t, request("/api/ui/overview?window=24h&repos=acme/web"), &ov)
+	if ov.Jobs.QueueJobs != 2 || ov.Jobs.QueueP95S == nil || !near(*ov.Jobs.QueueP95S, webP95) {
+		t.Errorf("card for acme/web: %d waits, p95 %v, want its own 2", ov.Jobs.QueueJobs, ov.Jobs.QueueP95S)
+	}
+	for _, c := range []struct {
+		args map[string]any
+		want float64
+	}{
+		{map[string]any{}, 3},
+		{map[string]any{"repos": []string{"acme/web"}}, 2},
+		{map[string]any{"repo": "acme/web"}, 2},
+		{map[string]any{"repo": "acme/web", "workflow": "CI"}, 1},
+	} {
+		c.args["window"], c.args["group_by"] = "24h", "hour"
+		qt := structured(t, callTool(t, s, "queue_times", c.args))
+		groups := items(qt, "groups")
+		if n := qt["overall"].(map[string]any)["n"]; n != c.want {
+			t.Errorf("queue_times %v: %v waits, want %v", c.args, n, c.want)
+		}
+		if len(groups) != 1 || groups[0].(map[string]any)["key"] != "12" {
+			t.Errorf("queue_times %v by hour: %v, want hour 12 only", c.args, groups)
+		}
+	}
+	repos := items(structured(t, callTool(t, s, "list_repos", map[string]any{"window": "24h", "repos": []string{"acme/web"}})), "items")
+	if len(repos) != 1 || repos[0].(map[string]any)["queue_p95_s"] != webP95 {
+		t.Errorf("list_repos %v, want a queue p95 of %v", repos, webP95)
+	}
+	var c api.Capacity
+	decodeEndpoint(t, request("/api/ui/capacity?window=24h"), &c)
+	if !slices.ContainsFunc(c.Hints, func(h api.Hint) bool { return hintCode(h.Text).Code == mcp.HintQueueOver120 }) {
+		t.Errorf("capacity hints %+v, want the queue hint", c.Hints)
 	}
 }

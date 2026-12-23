@@ -50,7 +50,8 @@ type JobRecord struct {
 	// unknown). Read by the MCP tools only; not in api.Job.
 	ForkPR bool
 	// AskedOwn: a job that never started may have asked for one of the
-	// operator's own runners (provider.MayAskOwn). Read by Wait.
+	// operator's own runners (provider.MayAskOwn; Store.Waits adds those a
+	// fleet runner's labels match). Read by Wait.
 	AskedOwn bool
 	// Superseded: a job cancelled before a runner took it, whose run a newer
 	// one replaced (supersededJob). False on every other job.
@@ -450,7 +451,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
 	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
-	job.AskedOwn = job.NeverStarted() && provider.MayAskOwn(job.Labels, rules)
+	job.AskedOwn = job.NeverStarted() && provider.MayAskOwn(job.Labels, job.RunnerGroup, rules)
 	if job.Provider == api.ProviderOwnNoAgent {
 		job.RanOn, job.MachineName = api.RanOnOwnNoAgent, provider.Name(job.Provider)
 	}

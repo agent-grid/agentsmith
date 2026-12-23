@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/provider"
+	"github.com/agent-grid/agentsmith/internal/routing"
 )
 
 // Wait is one job of the wait set: how long it waited for one of the
@@ -18,8 +21,8 @@ type Wait struct {
 // Wait is the one rule for which jobs count in a wait figure (SPEC.md §6
 // "Which waits count"). In: a job that started on one of the operator's own
 // runners, with or without an agent, whether or not it has finished; and a
-// job cancelled before a runner took it, unless its labels name a runner
-// that is not the operator's. Out: every other job, among them one still
+// job cancelled before a runner took it that was not for someone else's
+// (AskedOwn). Out: every other job, among them one still
 // waiting, one cancelled the second it was created, one that ran on GitHub's
 // or a third party's runner, a re-run copy and a skipped job.
 func (r *JobRecord) Wait() (Wait, bool) {
@@ -45,8 +48,8 @@ func (r *JobRecord) Wait() (Wait, bool) {
 // days, waiting included.
 const maxWait = 35 * 24 * time.Hour
 
-// Waits returns the waits that ended in [from, to], whole seconds like every
-// job window. created are the jobs created in [from, to] as QueryJobs returns
+// Waits returns the waits that ended in [from, to], whole seconds and both
+// ends included, like every job window. created are the jobs created in [from, to] as QueryJobs returns
 // them for q's repo and workflow filters; the jobs created earlier whose wait
 // ended in the window are read here.
 func (s *Store) Waits(ctx context.Context, created []JobRecord, from, to time.Time, q JobQuery) ([]Wait, error) {
@@ -55,13 +58,42 @@ func (s *Store) Waits(ctx context.Context, created []JobRecord, from, to time.Ti
 	if err != nil {
 		return nil, err
 	}
+	var fleet []RunnerLabelSnapshot // read once, for the rare job that needs it
+	fleetRead := false
 	out := make([]Wait, 0, len(created)+len(earlier))
 	for _, jobs := range [][]JobRecord{created, earlier} {
 		for i := range jobs {
-			if w, ok := jobs[i].Wait(); ok && w.Ended.Unix() >= from.Unix() && w.Ended.Unix() <= to.Unix() {
+			j := &jobs[i]
+			if j.NeverStarted() && j.QueueS != nil && !j.AskedOwn && !provider.NamesGitHub(j.Labels, j.RunnerGroup) {
+				if !fleetRead {
+					if fleet, err = s.RunnerLabelSnapshots(ctx, s.now()); err != nil {
+						return nil, err
+					}
+					fleetRead = true
+				}
+				j.AskedOwn = fleetCarries(fleet, j)
+			}
+			if w, ok := j.Wait(); ok && w.Ended.Unix() >= from.Unix() && w.Ended.Unix() <= to.Unix() {
 				out = append(out, w)
 			}
 		}
 	}
 	return out, nil
+}
+
+// fleetCarries reports whether one of the fleet's runners has every label the
+// job asked for and is registered to its repo or owner: a third party's label
+// on the operator's own runner, where the job would have counted once started.
+func fleetCarries(fleet []RunnerLabelSnapshot, j *JobRecord) bool {
+	owner, _, _ := strings.Cut(j.Repo, "/")
+	for _, r := range fleet {
+		repo, org := routing.Scope(r.Scope, j.Repo)
+		if !repo && !org && !strings.EqualFold(r.ServiceHint, owner) {
+			continue
+		}
+		if ok, _ := routing.Match(r.Labels, j.Labels); ok {
+			return true
+		}
+	}
+	return false
 }

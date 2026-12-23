@@ -397,7 +397,7 @@ function queueTable(ctx, c, win, selected) {
   const scope = filterOn && c.repos ? h('span', { class: 'muted small' }, projects.label(c.repos)) : null;
   const head = [h('h2', null, selected.length ? 'Queue time by requested label' : 'Queue time by runner label'), scope, kit.infoTip([
     ui.QUEUE_HELP,
-    'Only waits for your own runners, with or without an agent, that ended in this window: GitHub-hosted jobs are left out.',
+    'Only waits for your own runners, with or without an agent, that ended in this window: GitHub-hosted and third-party jobs are left out.',
     'Runner labels: the runs-on labels the job asked for.',
   ], { label: 'About queue time by runner label', key: 'capacity:queue' })];
   if (!q.length) {

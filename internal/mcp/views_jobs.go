@@ -576,7 +576,7 @@ var RepoListSchema = Obj(map[string]Schema{
 	}, "repo", "runs", "jobs", "minutes", "workflows"), ""),
 }, "as_of", "window", "items")
 
-var queueStatsProps = map[string]Schema{"n": Int("Jobs whose wait for one of your own runners ended in the window: started, or cancelled before that. Not GitHub-hosted jobs, nor those still waiting (queued_now)."),
+var queueStatsProps = map[string]Schema{"n": Int("Jobs whose wait for one of your own runners ended in the window: started, or cancelled before that. Not GitHub-hosted or third-party jobs, nor those still waiting (queued_now)."),
 	"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
 	"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0.")}
 
