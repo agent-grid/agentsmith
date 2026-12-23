@@ -1,8 +1,11 @@
 package web
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 // The Overview's on-demand runners panel in words (SPEC.md §3.7): what would
@@ -25,7 +28,7 @@ console.log(b.burstPanel(undefined));`)
 		"Would run 6 cloud VMs now (VM limit reached). 1 more job would still wait. Last 24 hours: at most 6 VMs at once, about 41.3 VM-hours, about $20.63 of the $10.00 a day allowed. At the worst moment 29 more jobs would still have waited.",
 		"Would run no cloud VM now (the day's VM-hours are used). 3 jobs would still wait. Last 24 hours: at most 0 VMs at once, about 0.0 VM-hours, about $0.00 of the $10.00 a day allowed. At the worst moment 1 job would still have waited.",
 		"Would run no cloud VM now (GitHub was not read recently). Last 24 hours: at most 2 VMs at once, about 1.0 VM-hours, about $0.50 of the $10.00 a day allowed.",
-		"Not waiting long enough yet|Not allowed in Settings|One of your runners is free|VM limit reached|The day's VM-hours are used|The day's spend limit is reached|GitHub was not read recently|",
+		"Not waiting long enough yet|Not allowed in Settings|Left to your free runners|VM limit reached|The day's VM-hours are used|The day's spend limit is reached|GitHub was not read recently|",
 		"null",
 	}, "\n")
 	if got != want {
@@ -52,6 +55,52 @@ const { burst } = await handle("GET", "/api/ui/settings", null, "burst");
 await handle("PATCH", "/api/ui/settings", { burst: { ...burst, mode: "off" } }, "burst");
 await say("");`)
 	want := "2 2 max_vms false\n2 2 max_vms true\n2 2 max_vms false\nnone false"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// #507: from a paused sync the panel says its jobs are last known, and their
+// waits stop at that sync.
+func TestBurstPanelLastKnown(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+const { burstPanel } = await import("./js/burst.js");
+const { overviewBurst, BURST_DEMO } = await import("./js/mock_burst.js");
+const { staleSync } = await import("./js/stale.js");
+const now = Date.now(), ago = m => new Date(now - m * 60e3).toISOString();
+const groups = [{ repo: "acme/web", labels: ["self-hosted", "large"], jobs: 2, eligible: 0, eligible_busy: 0, oldest_created_at: ago(22) }];
+const b = overviewBurst({ ...BURST_DEMO, wait_s: 600 }, { groups, stale: true, as_of: ago(20) }, now);
+console.log(b.wanted, b.reason, b.groups[0].overdue);
+console.log(squash(burstPanel(b, null, staleSync({ configured: true, stale: true, last_success_at: ago(20), pause_reason: "github_reserve", next_retry_at: ago(-30) }))));
+process.exit(0);`)
+	for _, want := range []string{"0 stale 0\n", "Waiting, last known", "Oldest wait, last known", " 2m 00s ", "Waiting jobs: As of ", "GitHub sync paused until ", "Would run no cloud VM now (GitHub was not read recently)."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q in\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "22m 00s") {
+		t.Errorf("the wait grew:\n%s", got)
+	}
+}
+
+// The Settings card says when a dry run's limits are above the server's
+// defaults, and only then.
+func TestBurstRaisedLimits(t *testing.T) {
+	def, err := json.Marshal(api.DefaultBurstSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `const { raisedLimits } = await import("./js/burst.js");
+const def = `+string(def)+`;
+const say = x => console.log(raisedLimits({ ...def, mode: "dry_run", ...x }) || "none");
+say({});
+say({ max_vms: 1, max_usd_per_day: 5, max_vm_hours_per_day: 10 });
+say({ mode: "off", max_vms: 50 });
+say({ max_vms: 50, max_usd_per_day: 1000, max_vm_hours_per_day: 480 });
+for (const k of ["max_vms", "max_usd_per_day", "max_vm_hours_per_day"]) console.log(raisedLimits({ ...def, mode: "dry_run", [k]: def[k] + 1 }) !== "");`)
+	want := "none\nnone\nnone\n" +
+		"These limits are raised for measuring: 50 VMs at once, $1000.00 and 480 VM-hours a day. The defaults are 6 VMs at once, $10.00 and 48 VM-hours a day. " +
+		"A dry run spends nothing, but lower them before cloud VMs can be turned on.\ntrue\ntrue\ntrue"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

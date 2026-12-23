@@ -1,5 +1,6 @@
 // Machine detail: health tiles and trends first, then runners and recent
 // jobs. Rename, host details and disconnect live in the Manage menu.
+import { asOf } from '../stale.js';
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { stamp, zoneCaption } from '../clock.js';
@@ -314,7 +315,7 @@ function runnersPanel(m) {
     { flush: true });
 }
 
-function jobsPanel(m, win) {
+export function jobsPanel(m, win) {
   const jobs = m.recent_jobs || [];
   const stats = m.job_stats || {};
   const windowLabel = WIN_WORDS[win] || `last ${win}`;
@@ -332,6 +333,9 @@ function jobsPanel(m, win) {
     stats.started ? h('p', { class: 'muted small' },
       `Execution time from start to finish · ${fmtNum(stats.timed)} of ${fmtNum(stats.started)} jobs timed`,
       stats.started > jobs.length ? ` · Showing the latest ${jobs.length}` : null) : null);
+  // The table's open jobs say what time they had, this line when (#507).
+  const old = jobs.find(j => j.last_known && j.confirmed_at);
+  if (old) report.appendChild(h('p', { class: 'small', 'data-scope': 'machine-jobs-stale' }, `Open jobs are last known, ${asOf(old.confirmed_at)}: GitHub sync is not current.`));
   return ui.panel('Recent jobs', [report, jobs.length ? ui.jobsTable(jobs, { machine: true }) : kit.emptyState({
     text: 'No attributed GitHub jobs with a recorded start in this window. Jobs awaiting attribution may be missing.',
     inline: true,

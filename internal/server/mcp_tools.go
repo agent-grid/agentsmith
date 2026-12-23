@@ -25,7 +25,7 @@ const (
 	mcpMaxLimit     = 100
 	mcpRecentJobs   = 5
 	mcpMaxLabels    = 32
-	syncStaleAfter  = 15 * time.Minute
+	syncStaleAfter  = store.SyncCurrentMax
 )
 
 func (s *Server) mcpTools() []mcp.Tool {
@@ -172,6 +172,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, now),
+		OpenJobs:      mcpOpenJobs(ov.GitHub),
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
@@ -193,7 +194,8 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	} else if ctx.Err() != nil {
 		return nil, 0, err
 	}
-	out.Waiting = mcpWaiting(ov.Waiting, now)
+	openAt := openJobsAt(now, ov.GitHub) // waits are measured to it
+	out.Live, out.Waiting = mcpLive(ov.Live, openAt), mcpWaiting(ov.Waiting, openAt)
 	out.Capability = []mcp.Capability{}
 	out.CapabilityMore, out.CapabilityUnlabelled = ov.CapabilityMore, ov.CapabilityUnlabelled
 	for _, c := range ov.Capability {
@@ -203,11 +205,11 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible,
 			WaitingPossibleBusy: c.WaitingPossibleBusy, WaitingUnmatched: c.WaitingUnmatched, IdleCanTake: c.IdleCanTake}
 		if c.OldestCreatedAt != nil {
-			row.OldestWaitS = ptr(int64(max(now.Sub(*c.OldestCreatedAt), 0) / time.Second))
+			row.OldestWaitS = ptr(int64(max(openAt.Sub(*c.OldestCreatedAt), 0) / time.Second))
 		}
 		out.Capability = append(out.Capability, row)
 	}
-	out.Burst = mcpBurst(ov.Burst, now)
+	out.Burst = mcpBurst(ov.Burst, openAt)
 	for _, dr := range ov.Draining {
 		out.Draining = append(out.Draining, mcp.DrainLine{
 			Machine: mcp.MachineRef{ID: dr.MachineID, Name: mcp.Clean(dr.MachineName)},
@@ -221,9 +223,18 @@ func mcpCounts(c api.Counts) mcp.Counts {
 	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Reserved: c.Reserved}
 }
 
+// mcpLive is fleet_summary.live.
+func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
+	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, Unconfirmed: l.Unconfirmed}
+	if l.OldestCreatedAt != nil {
+		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
+	}
+	return out
+}
+
 // mcpWaiting is fleet_summary.waiting: counts, and names only in the groups'
 // cleaned fields.
-func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
+func mcpWaiting(w api.WaitingNow, at time.Time) mcp.Waiting {
 	out := mcp.Waiting{Jobs: w.Jobs, IdleRunners: w.IdleRunners, IdleCanTake: w.IdleCanTake, IdlePossible: w.IdlePossible,
 		IdlePossibleLabelsUnknown: w.IdlePossibleLabelsUnknown, LabelsUnknown: mcpLabelsUnknown(w.LabelsUnknown),
 		IdleCantTake: w.IdleCantTake, IdleCantTakeReserved: w.IdleCantTakeReserved, IdleCantTakeLabels: w.IdleCantTakeLabels,
@@ -236,7 +247,7 @@ func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 		labels, more := mcpGroupLabels(g.Labels)
 		out.Truncated = out.Truncated || more > 0
 		out.Groups = append(out.Groups, mcp.WaitingGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
-			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
+			OldestWaitS: int64(max(at.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
 			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy,
 			PossibleLabelsUnknown: g.PossibleLabelsUnknown})
 	}
@@ -244,7 +255,7 @@ func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 }
 
 // mcpBurst is fleet_summary.burst; nil while burst is off.
-func mcpBurst(b *api.BurstState, now time.Time) *mcp.Burst {
+func mcpBurst(b *api.BurstState, at time.Time) *mcp.Burst {
 	if b == nil {
 		return nil
 	}
@@ -258,7 +269,7 @@ func mcpBurst(b *api.BurstState, now time.Time) *mcp.Burst {
 		}
 		labels, more := mcpGroupLabels(g.Labels)
 		out.Groups = append(out.Groups, mcp.BurstGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Waiting: g.Waiting, Overdue: g.Overdue,
-			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Wanted: g.Wanted, Reason: g.Reason})
+			OldestWaitS: int64(max(at.Sub(g.OldestCreatedAt), 0) / time.Second), Wanted: g.Wanted, Reason: g.Reason})
 	}
 	return out
 }
@@ -284,10 +295,30 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 	return labels, 0
 }
 
+// mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
+func mcpOpenJobs(g api.GitHubStatus) mcp.OpenJobs {
+	return mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g)}
+}
+
+// slowedNote says in words that the next sync comes later than the interval,
+// "" when it does not.
+func slowedNote(g api.GitHubStatus) string {
+	if g.SlowedBy == "" || g.NextSyncAt == nil {
+		return ""
+	}
+	why := "AgentSmith's own hourly request cap"
+	if g.SlowedBy == api.GitHubPauseReserve {
+		why = "GitHub has few requests left for this account"
+	}
+	return "Sync slowed to save GitHub requests: next at " + g.NextSyncAt.UTC().Format("15:04") + " UTC (" + why + ")."
+}
+
 // mcpSync reduces the GitHub status to the sync state: never the free-text
 // error, the login or any app id.
 func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
-	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt)}
+	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt),
+		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour,
+		SlowedBy: g.SlowedBy, NextSyncAt: mcp.TimePtr(g.NextSyncAt), Note: slowedNote(g)}
 	if g.LastError != "" {
 		out.Error = syncErrorCode(g.LastError)
 	}
@@ -295,7 +326,7 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 		// Every pause is a rate limit, GitHub's or AgentSmith's own.
 		out.Error, out.PauseReason = mcp.SyncErrRateLimited, g.PauseReason
 	}
-	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && now.Sub(*g.LastSuccessAt) < syncStaleAfter
+	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && (!g.Stale || now.Sub(*g.LastSuccessAt) < syncStaleAfter)
 	return out
 }
 
@@ -601,7 +632,7 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 		CreatedAt: mcp.Time(j.CreatedAt), StartedAt: mcp.TimePtr(j.StartedAt), CompletedAt: mcp.TimePtr(j.CompletedAt),
 		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn,
 		RunnerName: mcp.Clean(j.RunnerName), URL: jobURL(j.Repo, j.RunID, j.ID),
-		Unconfirmed: j.Unconfirmed, ConfirmedAt: mcp.TimePtr(j.ConfirmedAt), Copied: j.Copied,
+		Unconfirmed: j.Unconfirmed, ConfirmedAt: mcp.TimePtr(j.ConfirmedAt), LastKnown: j.LastKnown, Copied: j.Copied,
 	}
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}

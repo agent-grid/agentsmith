@@ -23,6 +23,7 @@ func (s *Store) ReplaceSettings(ctx context.Context, in api.Settings) error {
 		{SettingWatchedRepos, in.WatchedRepos},
 		{SettingPollIntervalS, in.PollIntervalS},
 		{SettingBackfillHours, in.BackfillHours},
+		{SettingGitHubRequestsPerHour, in.GitHubRequestsPerHour},
 		{SettingMergesTarget, in.MergesPerDayTarget},
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)

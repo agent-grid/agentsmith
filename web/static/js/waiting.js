@@ -386,6 +386,27 @@ function waitedWords(gs, now, who = 'The oldest of those') {
   return waitTone(s) ? ` ${jobsOf(gs) === 1 ? 'It' : who} has waited ${fmtDur(s)}${longWait(s)}` : '';
 }
 
+// Under a runner filter, the waiting jobs that no selected runner can or might
+// take; [] without one.
+export const outOfReach = w => (w && w.scoped ? fleetGroups(w).filter(g => !g.eligible && !g.possible) : []);
+
+// " Runners outside the selection can.": whether others can take the n jobs of
+// those groups. Singular while no job has more than one such runner (two
+// groups may mean the same one, so it is not counted).
+export function othersCan(groups) {
+  const able = groups.filter(g => g.eligible_outside > 0);
+  if (!able.length) return '';
+  const who = able.every(g => g.eligible_outside === 1) ? 'A runner' : 'Runners';
+  return ` ${who} outside the selection can${able.length === groups.length ? '' : ` take ${jobsOf(able)} of them`}.`;
+}
+
+// The Busy runners tile's tone at a time: the longest wait's of the jobs it is
+// about (under a runner filter, those a selected runner can or might take).
+export function runnersTone(w, at) {
+  const apart = outOfReach(w), gs = ((w && w.groups) || []).filter(g => !apart.includes(g));
+  return gs.length ? waitTone(Math.max(...gs.map(g => waitS(g, at)))) : null;
+}
+
 // The Busy runners tile's sentence (SPEC §7): whether a job waits while a
 // runner that can take it idles. "N runners are idle." in the ok tone only
 // when no job waits. The tone is the longest wait's, whichever group it is
@@ -396,11 +417,10 @@ function waitedWords(gs, now, who = 'The oldest of those') {
 export function runnersSentence(w, { idle, busy = 0, waiting = false, now = Date.now() }) {
   const groups = (w && w.groups) || [];
   const selected = w && w.scoped ? 'selected ' : '';
-  const cant = selected ? fleetGroups(w).filter(g => !g.eligible && !g.possible) : [];
+  const cant = outOfReach(w);
   if (cant.length) {
-    const n = jobsOf(cant), out = jobsOf(cant.filter(g => g.eligible_outside > 0));
-    const none = `one of the selected online runners can take ${n === 1 ? 'it' : 'them'}.${!out ? ''
-      : out === n ? ' Runners outside the selection can.' : ` Runners outside the selection can take ${out} of them.`}`;
+    const n = jobsOf(cant);
+    const none = `one of the selected online runners can take ${n === 1 ? 'it' : 'them'}.${othersCan(cant)}`;
     const rest = groups.filter(g => !cant.includes(g));
     if (!rest.length) return { text: `${plural(n, 'job is', 'jobs are')} waiting. N${none}`, tone: null };
     const said = runnersSentence({ ...w, jobs: jobsOf(rest), groups: rest, apart: cant }, { idle, busy, waiting, now });
@@ -641,13 +661,15 @@ export function machineWaitingWords(mw) {
 // A Machines row's tip lines for Machine.waiting, in full: its runners that
 // match (with the machine's agent-reported pressure), its runners that may
 // match, and each idle entry. disk: the machine's fullest (fullestDisk).
+// From an old sync (mw.stale) the jobs were waiting then, not now.
 export function machineWaitingTip(mw, disk) {
   if (!mw) return [];
+  const jobs = mw.stale ? 'jobs that were waiting at the last GitHub sync' : 'jobs waiting now';
   const press = (mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: disk && disk.pct, disk_mount: disk && disk.mount })} (agent-reported)` : '';
   return [
-    mw.match_runners ? `${mw.match_runners} of its runners can take jobs waiting now, ${mw.match_busy} busy${press}.` : null,
-    mw.possible_runners ? `${mightWho(mw.possible_runners, mw.possible_labels_unknown)} may take jobs waiting now (${mightWhy(mw.possible_runners, mw.possible_labels_unknown)}), ${mw.possible_busy || 0} busy${mw.match_runners ? '' : press}.` : null,
-    ...(mw.idle || []).map(it => `${idleWords(it)}: can't take the jobs waiting now.`),
+    mw.match_runners ? `${mw.match_runners} of its runners can take ${jobs}, ${mw.match_busy} busy${press}.` : null,
+    mw.possible_runners ? `${mightWho(mw.possible_runners, mw.possible_labels_unknown)} may take ${jobs} (${mightWhy(mw.possible_runners, mw.possible_labels_unknown)}), ${mw.possible_busy || 0} busy${mw.match_runners ? '' : press}.` : null,
+    ...(mw.idle || []).map(it => `${idleWords(it)}: can't take the ${jobs}.`),
   ].filter(Boolean);
 }
 

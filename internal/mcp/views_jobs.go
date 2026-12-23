@@ -36,6 +36,7 @@ type JobList struct {
 	Until      Time     `json:"until"`
 	Items      []JobRow `json:"items"`
 	NextCursor string   `json:"next_cursor,omitempty"`
+	OpenJobs   OpenJobs `json:"open_jobs"`
 	// Resume[i] is the cursor whose page starts at Items[i] (i ≥ 1).
 	Resume []string `json:"-"`
 }
@@ -126,6 +127,7 @@ type QueueTimes struct {
 	Previous     QueueStats   `json:"previous"`
 	Groups       []QueueGroup `json:"groups"`
 	QueuedNow    int          `json:"queued_now"`
+	OpenJobs     OpenJobs     `json:"open_jobs"`
 	LongestWaitS *int64       `json:"longest_wait_s,omitempty"`
 	LongestJob   *int64       `json:"longest_wait_job_id,omitempty"`
 	Truncated    bool         `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
@@ -362,6 +364,8 @@ type Evidence struct {
 	BaselineP95S    *int64   `json:"baseline_p95_s,omitempty"`
 	Jobs            *int     `json:"jobs,omitempty"`
 	WaitS           *int64   `json:"wait_s,omitempty"`
+	Stale           bool     `json:"stale,omitempty"` // queue_rising: the waiting jobs are last known (as_of)
+	AsOf            *Time    `json:"as_of,omitempty"`
 	LoadPct         *Pct     `json:"load_pct,omitempty"`
 	PeakHourPct     *Pct     `json:"peak_hour_utilization_pct,omitempty"`
 	DiskPct         *Pct     `json:"disk_pct,omitempty"`
@@ -468,6 +472,7 @@ type Attention struct {
 	OK        bool            `json:"ok"`
 	Items     []AttentionItem `json:"items"`
 	Checked   []Checked       `json:"checked"`
+	OpenJobs  OpenJobs        `json:"open_jobs"`
 	Truncated bool            `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
@@ -516,7 +521,8 @@ func secs(desc string) Schema { return Int(desc + " Seconds.") }
 var JobListSchema = Obj(map[string]Schema{
 	"as_of": timeS("Server time."), "window": Str(""), "since": timeS(""), "until": timeS(""),
 	"items": Arr(JobRowSchema, "Newest first by created_at."), "next_cursor": Str("Pass as cursor for the next page."),
-}, "as_of", "since", "until", "items")
+	"open_jobs": openJobsSchema,
+}, "as_of", "since", "until", "items", "open_jobs")
 
 // JobDetailSchema is get_job's outputSchema.
 var JobDetailSchema = Obj(map[string]Schema{
@@ -553,8 +559,8 @@ var QueueTimesSchema = Obj(map[string]Schema{
 		"key": Untrusted("Group: labels, repo, machine id or hour (00-23 UTC)."), "n": Int(""),
 		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""),
 	}, "key", "n"), ""),
-	"queued_now": Int("Jobs waiting for a runner now."), "longest_wait_s": secs(""), "longest_wait_job_id": Int(""),
-}, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now")
+	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
+}, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now", "open_jobs")
 
 // BenchmarksSchema is benchmarks's outputSchema.
 var BenchmarksSchema = Obj(map[string]Schema{
@@ -656,6 +662,7 @@ var VersionDriftSchema = Obj(map[string]Schema{
 var AttentionSchema = Obj(map[string]Schema{
 	"truncated": Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
 	"as_of":     timeS("Server time."), "ok": Bool("True when nothing needs attention."),
+	"open_jobs": openJobsSchema,
 	"items": Arr(Obj(map[string]Schema{
 		"id":       Str("Kind plus subject; stable while the condition lasts."),
 		"kind":     Enum("", AttentionKinds...),
@@ -668,7 +675,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
 		"evidence": Obj(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
-			"jobs": Int(""), "wait_s": Int(""), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
+			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job has waited; with stale, had waited by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
 			"disk_pct": Num("disk_full: the fullest disk, agent-reported."), "disk_mount": Untrusted("disk_full: its mount, or [path] under a home directory; absent from an older agent."), "agent_version": Str(""),
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
@@ -708,7 +715,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"kind": Enum("", AttentionKinds...), "data_at": timeS("Newest data the kind used."),
 		"unknown": Arr(Str("Machine id."), "Machines whose data for this kind is unknown."),
 	}, "kind"), ""),
-}, "as_of", "ok", "items", "checked")
+}, "as_of", "ok", "items", "checked", "open_jobs")
 
 // cutTail drops the last item of *items, keeping at least one, and marks the
 // result truncated.

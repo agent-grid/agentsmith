@@ -1,5 +1,7 @@
 package api
 
+import "time"
+
 // RunnerLabels is the dashboard's inventory of known runner labels and,
 // when filtered, the counts of runners matching the project, group and labels.
 type RunnerLabels struct {
@@ -8,6 +10,10 @@ type RunnerLabels struct {
 	Options      []string                     `json:"options"`
 	Matching     RunnerLabelCounts            `json:"matching"`
 	ByMachine    map[string]RunnerLabelCounts `json:"by_machine"`
+	// MembershipAsOf is when GitHub last verified the oldest membership
+	// behind Matching.MembershipLastKnown; absent with none, or when that
+	// time is not known.
+	MembershipAsOf *time.Time `json:"membership_as_of,omitempty"`
 }
 
 type RunnerGroupOption struct {
@@ -22,7 +28,12 @@ type RunnerLabelCounts struct {
 	Online   int `json:"online"`
 	Busy     int `json:"busy"`
 	Reserved int `json:"reserved"`
-	Unknown  int `json:"unknown,omitempty"`
+	// Unknown: runners of a serving machine whose last runner scan failed.
+	// Every state here is the agent's, never GitHub's.
+	Unknown int `json:"unknown,omitempty"`
+	// MembershipLastKnown: of Total, runners counted through a runner group
+	// whose membership GitHub has not verified recently.
+	MembershipLastKnown int `json:"membership_last_known,omitempty"`
 	// LabelsUnknown: runners the other filters select whose labels are not
 	// known and don't all prove to match. Not in Total: they might match.
 	LabelsUnknown int `json:"labels_unknown,omitempty"`

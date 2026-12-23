@@ -64,6 +64,44 @@ type DrainLine struct {
 	Waiting int        `json:"waiting"`
 }
 
+// OpenJobs says whether the reply's numbers and rows of open jobs (waiting,
+// queued, running) are current or only last known (SPEC.md §3.1).
+type OpenJobs struct {
+	Stale bool `json:"stale"`
+	// AsOf is the last successful GitHub sync; absent when there was none,
+	// and then a zero means unknown.
+	AsOf        *Time  `json:"as_of,omitempty"`
+	NextRetryAt *Time  `json:"next_retry_at,omitempty"`
+	PauseReason string `json:"pause_reason,omitempty"`
+	Note        string `json:"note,omitempty"`
+}
+
+var openJobsSchema = Obj(map[string]Schema{
+	"stale": Bool("GitHub sync is paused, disconnected or too old: open-job numbers and rows are last known at as_of, not current. A zero then does not mean none now. " +
+		"Runner and machine states stay live: agents report them."),
+	"as_of":         timeS("The last successful GitHub sync. Absent when there was none: open jobs are then unknown."),
+	"next_retry_at": timeS("When a paused sync resumes."),
+	"pause_reason":  Enum("Why it is paused.", "github_reserve", "budget", "github_retry"),
+	"note":          Str("In words, when sync is slowed to save GitHub requests: when the next one comes."),
+}, "stale")
+
+// LiveJobs counts every open job, as the Overview's Live now cards do.
+type LiveJobs struct {
+	Waiting      int    `json:"waiting"`
+	OldestWaitS  *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
+	Running      int    `json:"running"`
+	RunningFleet int    `json:"running_fleet"`
+	Unconfirmed  int    `json:"unconfirmed,omitempty"`
+}
+
+var liveJobsSchema = Obj(map[string]Schema{
+	"waiting":       Int("Jobs waiting for a runner now, exact."),
+	"oldest_wait_s": Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
+	"running":       Int("Jobs running now on any runner, exact."),
+	"running_fleet": Int("Of running, those on the fleet's own runners."),
+	"unconfirmed":   Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+}, "waiting", "running", "running_fleet")
+
 // SyncState is the GitHub sync state. Error is a fixed code.
 type SyncState struct {
 	Configured    bool   `json:"configured"`
@@ -73,6 +111,14 @@ type SyncState struct {
 	Error         string `json:"error,omitempty"`
 	// PauseReason: why polling waits until next_retry_at (api.GitHubPause*).
 	PauseReason string `json:"pause_reason,omitempty"`
+	// The sync interval and hourly request cap in effect (SPEC.md §3.1).
+	PollIntervalS   int `json:"poll_interval_s,omitempty"`
+	RequestsPerHour int `json:"requests_per_hour,omitempty"`
+	// SlowedBy: why the next sync, at NextSyncAt, is later than the interval;
+	// Note says it in words.
+	SlowedBy   string `json:"slowed_by,omitempty"`
+	NextSyncAt *Time  `json:"next_sync_at,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 // Sync error codes (SyncState.Error).
@@ -120,6 +166,11 @@ type FleetSummary struct {
 	Repos     []string `json:"repos,omitempty"`
 	FleetWide []string `json:"fleet_wide,omitempty"`
 	Waiting   Waiting  `json:"waiting"`
+	// Live counts the open jobs, exactly (api.OpenTotals).
+	Live LiveJobs `json:"live"`
+	// OpenJobs: whether live, waiting and capability's waiting jobs are
+	// current.
+	OpenJobs OpenJobs `json:"open_jobs"`
 	// SampleWindow is the span of utilization_pct and coverage_pct: the
 	// window up to 7d, else the last 7 days (samples are kept 7 days).
 	SampleWindow string `json:"sample_window"`
@@ -393,6 +444,8 @@ type JobRow struct {
 	// the last successful sync (SPEC.md §3.1 "Unconfirmed jobs").
 	Unconfirmed bool  `json:"unconfirmed,omitempty"`
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
+	// LastKnown: unconfirmed because no sync is current, but open at the last one.
+	LastKnown bool `json:"last_known,omitempty"`
 	// Copied: a re-run copy GitHub made of a finished job (SPEC.md §6);
 	// only get_job can return one.
 	Copied bool `json:"copied,omitempty"`
@@ -483,13 +536,20 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"error": Enum("Fixed error code.", SyncErrRateLimited, SyncErrPermission, SyncErrAuth, SyncErrNetwork, SyncErrOther),
 		"pause_reason": Enum("Why polling waits until next_retry_at: github_reserve (GitHub's count for this identity, shared with every tool using it, is down to AgentSmith's reserve), budget (AgentSmith's own hourly budget), github_retry (GitHub asked to wait).",
 			"github_reserve", "budget", "github_retry"),
+		"poll_interval_s":   Int("Seconds between syncs in effect; a cycle that cost many requests waits longer."),
+		"slowed_by":         Enum("Sync goes on but later than poll_interval_s: github_reserve (GitHub's remaining count is falling) or budget (AgentSmith's own hourly cap).", "github_reserve", "budget"),
+		"next_sync_at":      timeS("When a slowed sync runs next."),
+		"note":              Str("The slowed state in words."),
+		"requests_per_hour": Int("Cap on AgentSmith's own GitHub requests in effect."),
 	}, "configured", "ok"),
 	"server_version":  Str(""),
 	"attention_count": Int("Items what_needs_attention would list."),
 	"repos":           Arr(Untrusted(""), "The project filter applied."),
 	"fleet_wide":      Arr(Str(""), "Fields the filter doesn't narrow."),
+	"live":            liveJobsSchema,
+	"open_jobs":       openJobsSchema,
 	"waiting": Obj(map[string]Schema{
-		"jobs":                         Int("Confirmed jobs no runner has started."),
+		"jobs":                         Int("Jobs no runner has started, current or last known: see open_jobs."),
 		"idle_runners":                 Int("Online runners with no job."),
 		"idle_can_take":                Int("Idle runners that can take a waiting job: labels match, and registered to its repo or an org runner whose runner group is verified to allow it."),
 		"idle_possible":                Int("Other idle runners that only might, never counted as free: org runners that match, group access not verified, and runners whose labels are not known."),
@@ -502,7 +562,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"groups": Arr(Obj(map[string]Schema{
 			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels requested by the waiting jobs, at most 8."),
 			"more_labels": Int("Labels left out of labels (and N more)."),
-			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited."),
+			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
 			"hosted":                  Bool("GitHub-hosted labels: no fleet runner takes it."),
 			"eligible":                Int("Online runners that can take it: registered to the repo, or org runners whose runner group is verified to allow it."),
 			"eligible_busy":           Int("Of those, busy."),
@@ -530,7 +590,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"possible_labels_unknown": Int("Of possible, those whose labels are not known. Absent when 0."),
 		"possible_busy":           Int("Of possible, busy; the rest are idle. Absent when 0."),
 		"waiting":                 Int("Jobs waiting now that ask for it."),
-		"oldest_wait_s":           Int("How long the oldest of them has waited; absent when none waits."),
+		"oldest_wait_s":           Int("How long the oldest of them has waited; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
 		"waiting_runners":         Int("Of runners, those that serve a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
 		"waiting_possible":        Int("Runners that might take a waiting job: org runners that match, group access to its repo not verified, and runners whose labels are not known. An org runner verified for another repo that asks is in runners too. Absent when 0."),
 		"waiting_labels_unknown":  Int("Of waiting_possible, those whose labels are not known. Absent when 0."),
@@ -550,20 +610,20 @@ var FleetSummarySchema = Obj(map[string]Schema{
 			"more_labels":   Int("Labels left out of labels (and N more)."),
 			"waiting":       Int("Jobs queued for a runner. A job held for an approval is not counted."),
 			"overdue":       Int("Of those, waiting longer than the wait setting."),
-			"oldest_wait_s": Int("How long the oldest has waited."),
+			"oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
 			"wanted":        Int("VMs for this label set."),
-			"reason": Enum("Why it gets fewer VMs than overdue jobs. no_pool: no burst pool covers this repo and these labels. idle_runner: a runner of the fleet is free for them.",
+			"reason": Enum("Why it gets fewer VMs than overdue jobs. no_pool: no burst pool covers this repo and these labels. idle_runner: idle runners of the fleet can take the others, one job each.",
 				api.BurstReasonNotOverdue, api.BurstReasonNoPool, api.BurstReasonIdleRunner, api.BurstReasonMaxVMs, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonStale),
 		}, "repo", "labels", "waiting", "overdue", "oldest_wait_s", "wanted"), "By repo and label set, oldest first; at most 20. Jobs on GitHub-hosted labels and jobs without labels are left out."),
 		"more_groups":       Int("Groups left out. Absent when 0."),
 		"peak_vms_24h":      Int("Most VMs called for at once in the last 24 hours."),
-		"peak_unserved_24h": Int("Most jobs a limit left waiting at one time in the last 24 hours. Above 0: more VMs at once would have helped."),
+		"peak_unserved_24h": Int("Most jobs a limit left waiting at one time in the last 24 hours. The limit can be VMs at once, VM-hours or spend."),
 		"vm_hours_24h":      Num("VM-hours in the last 24 hours; in a dry run an estimate, the wanted count over time."),
 		"hours_covered_24h": Num("Hours of the last 24 with a recorded decision; the rest is unknown, not zero."),
 		"usd_24h":           Num("What vm_hours_24h costs in US dollars at the hourly price set in Settings: an estimate, not a bill."),
 		"max_usd_per_day":   Num("The daily spend cap set in Settings."),
 	}, "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
-}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "sample_window", "capability")
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "live", "waiting", "open_jobs", "sample_window", "capability")
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{
@@ -603,7 +663,8 @@ var JobRowSchema = Obj(map[string]Schema{
 	"url":     Str("GitHub job page, built from ids."),
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
 	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +
-		"its status may be out of date and it may have finished. Not counted as running or queued now."),
+		"its status may be out of date and it may have finished. Never counted as running or queued now."),
+	"last_known":   Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
 	"confirmed_at": timeS("When GitHub last confirmed this open job's status."),
 	"copied": Bool("A re-run copy: GitHub copied this finished job into a later attempt of its run; it did not run again " +
 		"and no statistic counts it."),

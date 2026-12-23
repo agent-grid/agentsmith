@@ -107,7 +107,7 @@ func TestRateReserveSecondaryBackoffAndTokenRotation(t *testing.T) {
 			probes[token]++
 			mu.Unlock()
 			testJSON(t, w, map[string]any{"resources": map[string]any{"core": map[string]any{
-				"limit": 5000, "remaining": 1000, "reset": start.Add(time.Hour).Unix()}}})
+				"limit": 5000, "remaining": githubRateReserve, "reset": start.Add(time.Hour).Unix()}}})
 			return
 		}
 		mu.Lock()
@@ -115,7 +115,7 @@ func TestRateReserveSecondaryBackoffAndTokenRotation(t *testing.T) {
 		mu.Unlock()
 		switch token {
 		case "Bearer asa_TESTRESERVE":
-			w.Header().Set("X-RateLimit-Remaining", "1000")
+			w.Header().Set("X-RateLimit-Remaining", fmt.Sprint(githubRateReserve))
 			w.Header().Set("X-RateLimit-Reset", fmt.Sprint(start.Add(time.Hour).Unix()))
 			testJSON(t, w, map[string]any{})
 		case "Bearer asa_TESTSECONDARY":

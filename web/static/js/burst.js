@@ -1,10 +1,11 @@
 // On-demand cloud runners (SPEC.md §3.7): the Settings card and the Overview
 // panel. The server decides and matches; this only puts it in words. This
 // version has the dry run only: nothing here can start a VM.
-import { h, fmtDur, fmtNum, elapsed } from './dom.js';
+import { h, fmtDur, fmtNum } from './dom.js';
 import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { withIcon } from './icons/lucide.js';
+import { asOfClock, staleLine, waitsTo } from './stale.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -12,7 +13,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const REASONS = {
   not_overdue: 'Not waiting long enough yet',
   no_pool: 'Not allowed in Settings',
-  idle_runner: 'One of your runners is free',
+  idle_runner: 'Left to your free runners',
   max_vms: 'VM limit reached',
   hours_cap: 'The day\'s VM-hours are used',
   spend_cap: 'The day\'s spend limit is reached',
@@ -39,17 +40,22 @@ export function burstWords(b) {
 
 // burstPanel is the Overview's panel; null while burst is off. fleetWide is
 // the page's "fleet-wide" tag under a project or runner filter, which never
-// narrows it.
-export function burstPanel(b, fleetWide = null) {
+// narrows it. st: staleSync, while the waiting jobs are only last known; waits
+// are then as they were at the last sync.
+export function burstPanel(b, fleetWide = null, st = null) {
   if (!b) return null;
+  const at = waitsTo(st);
   const chips = labels => h('span', { class: 'cap-labels', title: labels.join(', ') }, labels.slice(0, 8).map(l => h('span', { class: 'chip' }, l)),
     labels.length > 8 ? h('span', { class: 'muted small' }, `and ${labels.length - 8} more`) : null);
   const cols = [
     { label: 'Jobs ask for', cell: g => chips(g.labels) },
     { label: 'Repository', cell: g => h('span', { class: 'mono' }, g.repo) },
-    { label: 'Waiting', num: true, cell: g => String(g.waiting) },
+    { label: st ? 'Waiting, last known' : 'Waiting', num: true, cell: g => String(g.waiting) },
     { label: 'Too long', full: 'Waiting too long', num: true, cell: g => String(g.overdue) },
-    { label: 'Oldest wait', num: true, cell: g => fmtDur(elapsed(g.oldest_created_at)) },
+    { label: st ? 'Oldest wait, last known' : 'Oldest wait', num: true, cell: g => {
+      const wait = fmtDur(Math.max(0, (at - Date.parse(g.oldest_created_at)) / 1000));
+      return st ? h('span', { title: `Had waited ${wait} ${asOfClock(st)}` }, wait) : wait;
+    } },
     { label: 'VMs', full: 'Cloud VMs it would run', num: true, cell: g => String(g.wanted) },
     { label: 'Why not more', cell: g => burstReason(g.reason) || kit.dash() },
   ];
@@ -62,12 +68,24 @@ export function burstPanel(b, fleetWide = null) {
     h('div', { class: 'panel-head' }, h('h2', null, 'On-demand runners'), h('span', { class: 'tag' }, 'Dry run'), fleetWide,
       kit.infoTip([
         'What would start for the jobs waiting now. No VM is created and nothing is spent.',
-        'One VM per job that has waited too long and that none of your free runners can take, oldest first, up to your limits.',
+        'One VM per job that has waited too long, oldest first, up to your limits. Each of your free runners that can take one of these jobs saves one VM.',
         'VM-hours and money are estimates: the number of VMs over time, at the hourly price in Settings. Not a bill. Jobs on GitHub-hosted labels and jobs that name no label are left out.',
       ], { label: 'About on-demand runners', key: 'burst' }),
       h('span', { class: 'spacer', style: 'flex:1' }), h('a', { class: 'small', href: '#/settings?burst=1' }, 'Settings')),
     h('div', { class: 'panel-body flush' }, table,
+      st ? h('div', { class: 'small cap-note', 'data-scope': 'burst-stale' }, `Waiting jobs: ${staleLine(st)}`) : null,
       burstWords(b).map(t => h('div', { class: 'small cap-note', 'data-scope': 'burst-note' }, t))));
+}
+
+// The server's default limits (api.DefaultBurstSettings).
+const LIMITS = { max_vms: 6, max_usd_per_day: 10, max_vm_hours_per_day: 48 };
+
+// raisedLimits says that a dry run's limits are above the defaults, as they
+// are while the real demand is measured; '' when they are not.
+export function raisedLimits(b) {
+  if (b.mode !== 'dry_run' || !Object.keys(LIMITS).some(k => b[k] > LIMITS[k])) return '';
+  const say = x => `${plural(x.max_vms, 'VM', 'VMs')} at once, ${usd(x.max_usd_per_day)} and ${fmtNum(x.max_vm_hours_per_day, 0)} VM-hours a day`;
+  return `These limits are raised for measuring: ${say(b)}. The defaults are ${say(LIMITS)}. A dry run spends nothing, but lower them before cloud VMs can be turned on.`;
 }
 
 const MAX_POOLS = 10;
@@ -89,8 +107,8 @@ export function burstCard(store) {
   const f = {
     max_vms: num('max', 'VMs at once, at most', b.max_vms, 1, 50),
     wait_s: num('wait', 'Wait before starting one, minutes', b.wait_s, 1, 360, 60),
-    max_lifetime_s: num('life', 'Longest life of a VM, hours', b.max_lifetime_s, 0.5, 24, 3600, 'A VM is deleted at this age, even during a job.'),
-    idle_timeout_s: num('idle', 'Delete an unused VM after, minutes', b.idle_timeout_s, 2, 60, 60),
+    max_lifetime_s: num('life', 'Longest life of a VM, hours', b.max_lifetime_s, 0.5, 24, 3600, 'Not used by the dry run.'),
+    idle_timeout_s: num('idle', 'Delete an unused VM after, minutes', b.idle_timeout_s, 2, 60, 60, 'Not used by the dry run.'),
     max_usd_per_day: num('usd', 'Spend a day, at most, US$', b.max_usd_per_day, 1, 1000),
     vm_usd_per_hour: num('price', 'Price of a VM an hour, US$', b.vm_usd_per_hour, 0.01, 50, 1, 'Used for every estimate. Enter your provider\'s price for your VM size and region.'),
     max_vm_hours_per_day: num('hours', 'VM-hours a day, at most', b.max_vm_hours_per_day, 1, 480),
@@ -116,12 +134,17 @@ export function burstCard(store) {
   sync();
   add.addEventListener('click', () => row().querySelector('input').focus());
 
+  const raised = h('div', { class: 'banner warn small burst-raised', 'data-scope': 'burst-raised' });
+  const sayRaised = x => { raised.textContent = raisedLimits(x); raised.hidden = !raised.textContent; };
+  sayRaised(b);
+
   const form = h('form', { novalidate: true },
     h('div', { class: 'field' }, h('label', { for: 'burst-mode' }, 'Mode'), mode),
     h('div', { class: 'burst-nums' }, f.max_vms.field, f.wait_s.field, f.max_usd_per_day.field),
+    raised,
     h('div', { class: 'row' }, h('h3', null, 'Jobs that may use them'), kit.infoTip([
       'Only these repositories and labels. A job matches when all its labels are in the list.',
-      'The runner group is the organization\'s group the VMs will join. Jobs that name a group only run on runners in it.',
+      'The runner group is the organization\'s group that VMs would join. The dry run does not use it: GitHub does not say which group a job names.',
     ], { label: 'About jobs that may use them', key: 'settings:burst-pools' })),
     list, none, h('div', { class: 'row' }, add),
     kit.fold({ key: 'settings:burst-limits', label: 'More limits',
@@ -138,6 +161,7 @@ export function burstCard(store) {
     }
     try {
       await store.burst(out);
+      sayRaised(out);
       say('ok', out.mode === 'off' ? 'Saved.' : 'Saved. The Overview shows what would start.');
     } catch (err) {
       say('err', err.message);

@@ -9,12 +9,12 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// v23 adds swap_total and disks_json: rows from before read as "not
+// v24 adds swap_total and disks_json: rows from before read as "not
 // reported", never as no swap, and a heartbeat stores and clears both.
 func TestMigrateSwapTotalAndDisks(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentsmith.db")
 	all := migrations
-	migrations = all[:22]
+	migrations = all[:23]
 	s1, err := Open(path)
 	migrations = all
 	if err != nil {
