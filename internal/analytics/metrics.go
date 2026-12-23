@@ -30,8 +30,34 @@ type Population struct {
 	Count, Success, Decided int
 	Seconds                 float64
 	Queues, Durations       []float64
+	Cancelled               api.CancelledWaiting
 }
 
+// AddWaits adds queue times. They are a set of their own (store.Waits, by
+// when the wait ended), beside the jobs Add counts.
+func (p *Population) AddWaits(waits []store.Wait) {
+	for _, w := range waits {
+		p.Queues = append(p.Queues, w.Seconds)
+		CountCancelled(&p.Cancelled, w)
+	}
+}
+
+// CountCancelled adds w to c when its job was cancelled while it waited for a
+// runner.
+func CountCancelled(c *api.CancelledWaiting, w store.Wait) {
+	if !w.Job.NeverStarted() {
+		return
+	}
+	c.Count++
+	if w.Job.Superseded {
+		c.Superseded++
+	} else {
+		c.NotSuperseded++
+	}
+}
+
+// Add counts a job, its result, duration and minutes; its queue time is
+// AddWaits'.
 func (p *Population) Add(job api.Job) {
 	if !job.Counted() {
 		return
@@ -44,24 +70,38 @@ func (p *Population) Add(job api.Job) {
 	case "failure", "timed_out":
 		p.Decided++
 	}
-	if job.QueueS != nil {
-		p.Queues = append(p.Queues, *job.QueueS)
-	}
 	if job.DurationS != nil {
 		p.Durations = append(p.Durations, *job.DurationS)
 		p.Seconds += *job.DurationS
 	}
 }
 
+// longWaitS is the wait the over_5m numbers count from: longer than it.
+const longWaitS = 5 * 60
+
+// Over5m is how many of the queue times are over 5 minutes, and their share
+// of all of them; the share is nil with none.
+func Over5m(queues []float64) (int, *float64) {
+	n := 0
+	for _, q := range queues {
+		if q > longWaitS {
+			n++
+		}
+	}
+	return n, Percent(float64(n), float64(len(queues)))
+}
+
 func (p Population) Summary() api.JobSummary {
 	queues, durations := slices.Clone(p.Queues), slices.Clone(p.Durations)
 	slices.Sort(queues)
 	slices.Sort(durations)
+	over, overPct := Over5m(queues)
 	return api.JobSummary{
+		QueueJobs: len(queues), QueueOver5m: over, QueueOver5mPct: overPct, DurationMaxS: SortedPercentile(durations, 1),
 		Count: p.Count, SuccessPct: Percent(float64(p.Success), float64(p.Decided)), Minutes: p.Seconds / 60,
 		QueueP5S: SortedPercentile(queues, .05), QueueP10S: SortedPercentile(queues, .10),
 		QueueP50S: SortedPercentile(queues, .50), QueueP95S: SortedPercentile(queues, .95),
-		QueueP99S: SortedPercentile(queues, .99), QueueMeanS: Mean(queues),
+		QueueP99S: SortedPercentile(queues, .99), QueueMeanS: Mean(queues), CancelledWaiting: p.Cancelled,
 		DurationP5S: SortedPercentile(durations, .05), DurationP10S: SortedPercentile(durations, .10),
 		DurationP50S: SortedPercentile(durations, .50), DurationP95S: SortedPercentile(durations, .95),
 		DurationP99S: SortedPercentile(durations, .99), DurationMeanS: Mean(durations),

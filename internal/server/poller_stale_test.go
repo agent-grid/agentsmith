@@ -34,7 +34,7 @@ func TestPollerHealsStaleOpenRuns(t *testing.T) {
 			testJSON(t, w, github.Run{ID: 31, Name: "CI", Event: "push", Created: old, Updated: completed, Status: "completed", Conclusion: "success", Attempt: 1})
 		case "/repos/acme/web/actions/runs/31/jobs":
 			testJSON(t, w, map[string]any{"jobs": []github.Job{{ID: 41, Attempt: 1, Name: "test", Created: old, Started: &old,
-				Completed: &completed, Status: "completed", Conclusion: "success"}}})
+				Completed: &completed, RunnerName: "runner-1", Status: "completed", Conclusion: "success"}}})
 		case "/repos/acme/web/actions/runs/32", "/repos/acme/web/actions/runs/32/jobs":
 			http.NotFound(w, r) // deleted on GitHub
 		case "/repos/acme/web/actions/runners":

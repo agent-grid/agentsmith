@@ -957,6 +957,17 @@ func TestBurstSampleFromSync(t *testing.T) {
 		if len(smp.Overdue) != 1 || smp.Overdue[0].Key() != row.Pool().Key() {
 			t.Errorf("%s: overdue %+v", mode, smp.Overdue)
 		}
+		// No VM is meant for a public repository, so its waiting job makes no VM
+		// a failed one. A reading that is broken says nothing.
+		e.ok(e.st.PutState(t.Context(), stateRepoVisibility, map[string]repoVisibility{"acme/web": {true, e.now()}}))
+		public, err := e.srv.burstSample(t.Context(), smp.At)
+		if err != nil || len(public.Overdue) != 0 {
+			t.Errorf("%s: public: overdue %+v, %v", mode, public.Overdue, err)
+		}
+		breakVisibility(t, e.testEnv, brokenVisibility[0])
+		if broken, err := e.srv.burstSample(t.Context(), smp.At); err != nil || len(broken.Overdue) != 1 {
+			t.Errorf("%s: broken: overdue %+v, %v", mode, broken.Overdue, err)
+		}
 		if !slices.Equal(smp.Ran, []burst.RunnerRef{{Org: "acme", ID: 1}}) {
 			t.Errorf("%s: ran %+v", mode, smp.Ran)
 		}

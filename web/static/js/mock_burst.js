@@ -60,8 +60,8 @@ export function burstAct(set, x, all, stale) {
 // overviewBurst stands in for the server's decision, from the waiting groups:
 // it treats a group's jobs as old as its oldest, and counts an idle runner
 // that can serve several groups in each. From an old sync it calls for
-// nothing, and waits are as they were then.
-export function overviewBurst(set, waiting, now) {
+// nothing, and waits are as they were then. isPublic: the repository is public.
+export function overviewBurst(set, waiting, now, isPublic = () => false) {
   if (set.mode === 'off') return undefined;
   const at = waiting.stale && waiting.as_of ? Date.parse(waiting.as_of) : now;
   let left = set.max_vms, unserved = 0, reason = waiting.stale ? 'stale' : undefined;
@@ -72,6 +72,7 @@ export function overviewBurst(set, waiting, now) {
     const out = { repo: g.repo, labels: g.labels, waiting: g.jobs, overdue, oldest_created_at: g.oldest_created_at, wanted: 0 };
     if (waiting.stale) out.reason = 'stale';
     else if (!overdue) out.reason = 'not_overdue';
+    else if (isPublic(g.repo)) out.reason = 'public_repo';
     else if (!pool) out.reason = 'no_pool';
     else {
       const need = Math.max(overdue - (g.eligible - g.eligible_busy), 0);

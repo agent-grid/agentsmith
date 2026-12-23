@@ -51,7 +51,7 @@ export function trendSummary(days, jobs) {
   const n = days.reduce((a, d) => a + (d.n || 0), 0);
   const slow = slowestDay(days);
   const sep = () => h('span', { class: 'sep', 'aria-hidden': 'true' }, '·');
-  if (!n) return h('div', { class: 'chart-summary', 'data-scope': 'trend-summary' }, h('span', null, 'No fleet job started in this window.'));
+  if (!n) return h('div', { class: 'chart-summary', 'data-scope': 'trend-summary' }, h('span', null, 'No job got a runner in this window.'));
   return h('div', { class: 'chart-summary', 'data-scope': 'trend-summary' },
     h('span', null, 'Median ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p50_s))),
     sep(),
@@ -59,7 +59,7 @@ export function trendSummary(days, jobs) {
     sep(),
     h('span', null, pctl(99), ' ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p99_s))),
     sep(),
-    h('span', null, 'over ', h('span', { class: 'mono' }, fmtNum(n)), ` started fleet job${n === 1 ? '' : 's'}`),
+    h('span', null, 'over ', h('span', { class: 'mono' }, fmtNum(n)), ` job${n === 1 ? '' : 's'}`),
     slow ? [sep(), h('span', null, 'slowest day ', h('span', { class: 'mono' }, dayWords(slow.day)),
       ' (p95 ', h('span', { class: 'mono' }, fmtDur(slow.p95_s)), ')')] : null);
 }
@@ -89,7 +89,7 @@ export function trendChart(container, days, { historyStart = null, height = 236 
   const plotW = width - left - right;
   const plotH = height - top - laneH - gap - bottom;
   const svg = s('svg', { class: 'chart queue-trend', width, height, viewBox: `0 0 ${width} ${height}`, role: 'img',
-    'aria-label': `Queue time per UTC day on a log scale: median, p95 and p99, and fleet jobs per day, ${days.length} days` });
+    'aria-label': `Queue time per UTC day on a log scale: median, p95 and p99, and jobs per day, ${days.length} days` });
   const n = days.length;
   if (!n) return svg;
   const colW = plotW / n;
@@ -144,7 +144,7 @@ export function trendChart(container, days, { historyStart = null, height = 236 
   const laneTop = top + plotH + gap;
   const maxN = Math.max(1, ...days.map(d => d.n || 0));
   svg.appendChild(s('text', { x: left - 6, y: (laneTop + 8).toFixed(1), 'text-anchor': 'end' }, fmtNum(maxN)));
-  svg.appendChild(s('text', { class: 'lane-label', x: left + 2, y: (laneTop - 4).toFixed(1) }, 'fleet jobs per day · days in UTC'));
+  svg.appendChild(s('text', { class: 'lane-label', x: left + 2, y: (laneTop - 4).toFixed(1) }, 'jobs per day · days in UTC'));
   svg.appendChild(s('line', { class: 'grid', x1: left, x2: width - right, y1: (laneTop + laneH).toFixed(1), y2: (laneTop + laneH).toFixed(1) }));
   days.forEach((d, i) => {
     if (!d.n) return;
@@ -172,7 +172,7 @@ export function trendChart(container, days, { historyStart = null, height = 236 
 export function trendData(days) {
   return dataToggle(days.slice().reverse(), [
     { label: 'Day (UTC)', cell: d => `${dayWords(d.day)}${d.partial ? ' (part)' : ''}` },
-    { label: 'Fleet jobs (n)', num: true, cell: d => fmtNum(d.n) },
+    { label: 'Jobs (n)', num: true, cell: d => fmtNum(d.n) },
     { label: 'Median', num: true, cell: d => (isNum(d.p50_s) ? fmtDur(d.p50_s) : '—') },
     { label: 'p95', num: true, cell: d => (isNum(d.p95_s) ? fmtDur(d.p95_s) : '—') },
     { label: 'p99', num: true, cell: d => (isNum(d.p99_s) ? fmtDur(d.p99_s) : '—') },

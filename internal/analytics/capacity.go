@@ -15,6 +15,7 @@ type CapacityInput struct {
 	Window    string
 	JobWindow time.Duration
 	Jobs      []store.JobRecord
+	Waits     []store.Wait // that ended in the window: every queue time here
 	Samples   []store.JobSample
 	Machines  []api.MachineRef
 	Attempts  []store.WorkflowAttempt
@@ -57,7 +58,6 @@ func Capacity(in CapacityInput) api.Capacity {
 	poolWeights := make(map[string][]WeightedSample)
 	poolMachines := make(map[string]int)
 	poolDraining := make(map[string]int)
-	var queues Population
 	fleetMachines, fleetDraining := 0, 0
 	for _, machine := range in.Machines {
 		if in.Draining[machine.ID] {
@@ -74,9 +74,6 @@ func Capacity(in CapacityInput) api.Capacity {
 	for _, job := range in.Jobs {
 		if !job.Counted() {
 			continue
-		}
-		if job.RanOn == api.RanOnFleet {
-			queues.Add(job.Job)
 		}
 		if job.DurationS == nil {
 			continue
@@ -109,7 +106,7 @@ func Capacity(in CapacityInput) api.Capacity {
 	}
 	slices.SortFunc(out.Pools, func(a, b api.CapacityPool) int { return cmp.Compare(a.Name, b.Name) })
 	out.WallWorkflow, out.WallP95S = wallTime(in.Attempts)
-	out.QueueByLabels = labelQueues(in.Jobs)
+	out.QueueByLabels = labelQueues(in.Waits)
 	if !in.NoDemand {
 		out.Demand = Demand(append(slices.Clone(in.Earlier), in.Jobs...), weights, in.End.Add(-in.JobWindow), in.End)
 	}
@@ -124,6 +121,8 @@ func Capacity(in CapacityInput) api.Capacity {
 			out.Hints = append(out.Hints, api.Hint{Level: "warn", Text: fmt.Sprintf("The %s pool has only one machine.", p.Name)})
 		}
 	}
+	var queues Population
+	queues.AddWaits(in.Waits)
 	if exceeds(Percentile(queues.Queues, .95), 120) {
 		out.Hints = append(out.Hints, api.Hint{Level: "warn", Text: "The p95 queue time exceeds two minutes."})
 	}
@@ -134,7 +133,7 @@ func Capacity(in CapacityInput) api.Capacity {
 		out.Hints = append(out.Hints, api.Hint{Level: "warn", Text: "Some jobs ran on GitHub-hosted or unclassified runners."})
 	}
 	if ownNoAgentMinutes > 0 {
-		out.Hints = append(out.Hints, api.Hint{Level: "warn", Text: "Some jobs ran on your runners without an agent; these numbers leave them out."})
+		out.Hints = append(out.Hints, api.Hint{Level: "warn", Text: "Some jobs ran on your runners without an agent; load and headroom leave them out."})
 	}
 	return out
 }
@@ -206,17 +205,14 @@ func wallTime(attempts []store.WorkflowAttempt) (string, *float64) {
 	return best.name, Percentile(sample, .95)
 }
 
-func labelQueues(jobs []store.JobRecord) []api.LabelQueue {
+func labelQueues(waits []store.Wait) []api.LabelQueue {
 	type group struct {
 		labels []string
 		values []float64
 	}
 	groups := make(map[string]*group)
-	for _, job := range jobs {
-		if job.QueueS == nil || !job.Counted() {
-			continue
-		}
-		labels := append([]string{}, job.Labels...)
+	for _, w := range waits {
+		labels := append([]string{}, w.Job.Labels...)
 		slices.Sort(labels)
 		labels = slices.Compact(labels)
 		raw, _ := json.Marshal(labels)
@@ -224,7 +220,7 @@ func labelQueues(jobs []store.JobRecord) []api.LabelQueue {
 		if groups[key] == nil {
 			groups[key] = &group{labels: labels}
 		}
-		groups[key].values = append(groups[key].values, *job.QueueS)
+		groups[key].values = append(groups[key].values, w.Seconds)
 	}
 	keys := make([]string, 0, len(groups))
 	for key := range groups {

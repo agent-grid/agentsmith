@@ -1,17 +1,17 @@
 #!/bin/sh
-# check-workflows-selfhosted.sh [DIR]: enforce the runner allowlist. Ordinary
-# CI uses self-hosted runners. Release, Pages and manual benchmarks have fixed
-# selectors. release.yml (that exact file name) runs every job on the literal
-# `ubuntu-latest`, so a release never runs on a persistent runner that PR and
-# branch jobs share. pages.yml (that exact file name) does the same, so the
-# job that deploys the public docs site with a Pages token never runs on a
-# persistent runner either.
+# check-workflows-selfhosted.sh [DIR]: enforce the runner allowlist. Every job
+# in every workflow runs on our own runners; no file may name a GitHub-hosted
+# one, in any form. Only the exact selectors below pass.
+#
+# release.yml (that exact file name) may use only the agentsmith-release label,
+# and no other file may use it: no PR job is pointed at the release runner, and
+# no release job lands on a runner that PR and branch jobs share.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # The dedicated agentsmith-ci group accepts the exact heavy and light job
-# selectors below. The short changes and test jobs name the group alone, so any
-# runner in it can take them. Every registration in the group is Linux.
+# selectors below. Every job that names a runner group also names a label: a
+# group alone could land on any runner in it, so no runner could be drained.
 # Labels match case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
@@ -65,22 +65,20 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (if ($selector | type) == "!!map" then $selector.labels else $selector end) as $list
 		| [$list | select(type == "!!seq") | .[] | select(type == "!!str") | downcase] as $labels
 		| ($labels | length) as $count
-		| (strenv(WORKFLOW_FILE) == "release.yml" or strenv(WORKFLOW_FILE) == "pages.yml") as $hosted_file
 		| strenv(WORKFLOW_FILE) as $file
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"))
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")) as $heavy
-		| ($file == "ci.yml" and .key == "policy") as $light
-		| ($file == "ci.yml" and (.key == "changes" or .key == "test")) as $any
+		| (($file == "ci.yml" and (.key == "changes" or .key == "policy" or .key == "test"))
+			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $light
+		| ($file == "release.yml") as $release
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1
 			and (($heavy and $labels[0] == "agentsmith-linux")
-				or ($light and $labels[0] == "agentsmith-light"))) as $dedicated
-		| ($any and ($selector | type) == "!!map" and ($selector | keys | length) == 1
-			and $selector.group == "agentsmith-ci") as $group_only
-		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
-		| select(((.value | has("uses") | not) and ($dedicated or $group_only or $hosted_release)) | not)
+				or ($light and $labels[0] == "agentsmith-light")
+				or ($release and $labels[0] == "agentsmith-release"))) as $dedicated
+		| select(((.value | has("uses") | not) and $dedicated) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
@@ -97,7 +95,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no ordinary GitHub-hosted minutes); only release.yml and pages.yml may use GitHub-hosted runners." >&2
+	echo "check-workflows-selfhosted: every job must run on our self-hosted runners; no workflow may use a GitHub-hosted runner, and agentsmith-release is for release.yml only." >&2
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"
