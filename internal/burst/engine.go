@@ -71,6 +71,7 @@ type Engine struct {
 
 	reaping  sync.Mutex            // one run of the reaper at a time
 	failing  map[Trouble]time.Time // since when
+	refused  map[Trouble]bool      // of those: the last try was a refused credential
 	sent     map[Trouble]sentDelete
 	unlogged map[Removed]time.Time // deletes whose audit row could not be written yet
 
