@@ -9,9 +9,10 @@ name: Pages
 # empties the workspace first, fetches Node by SHA-256 (scripts/ci-tool.sh),
 # keeps HOME, the npm cache and the npm config in a directory of its own, runs
 # npm with a cleared environment, and removes all of it at the end. It still
-# trusts the runner's OS account, its base OS and the libraries Chromium needs
-# (the build draws the Mermaid diagrams with it). The deploy job checks out
-# nothing, and only it can write to Pages.
+# trusts the runner's OS account and base OS, which must have unzip and the
+# system libraries Chromium needs (npm ci downloads Chromium, and the build
+# draws the Mermaid diagrams with it). The deploy job checks out nothing, and
+# only it can write to Pages.
 
 on:
   push:
