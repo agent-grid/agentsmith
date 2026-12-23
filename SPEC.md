@@ -4185,7 +4185,7 @@ site/                      the docs website: Astro Starlight rendering docs/*.md
   - start the old server binary, and use only the old CLI. A newer CLI would migrate the file again.
 - **What a rollback loses:** every write made after the backup. A machine that was draining keeps its stored drain, because the old server sends no instruction; `agentsmith agent undrain` on the machine returns it (not on Windows yet: §3.4, Local undrain).
 
-Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `job_usage` (v23; unique on machine + root_hash + the agent's start, and on job_id when matched), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `github_runner_groups` (v15, §7.3), `join_tokens` (v21 adds permanent ids and MCP issuer, §5.5), `sessions`, `api_tokens` (v6, §5.5), `secrets`; `runs.fork_pr` (v7, §5.5), `jobs.synced_at` (v8, §3.1 "Unconfirmed jobs"), `runs.jobs_read_at` (v16, §3.1 "Open runs are re-read until final"), `settings`, `schema_migrations`.
+Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `job_usage` (unique on machine + root_hash + the agent's start, and on job_id when matched), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `github_runner_groups` (v15, §7.3), `join_tokens` (v21 adds permanent ids and MCP issuer, §5.5), `sessions`, `api_tokens` (v6, §5.5), `secrets`; `runs.fork_pr` (v7, §5.5), `jobs.synced_at` (v8, §3.1 "Unconfirmed jobs"), `runs.jobs_read_at` (v16, §3.1 "Open runs are re-read until final"), `settings`, `schema_migrations`.
 
 ## 11. Testing
 

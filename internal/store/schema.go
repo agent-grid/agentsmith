@@ -464,7 +464,7 @@ ALTER TABLE join_tokens_v21 RENAME TO join_tokens;
 ALTER TABLE queue_samples ADD COLUMN burst_wanted INTEGER;
 ALTER TABLE queue_samples ADD COLUMN burst_unserved INTEGER;
 `,
-	// v23: what jobs used (SPEC.md §3.3 "Usage per job"): one busy interval of
+	// v23 (v24 when #510 lands first: keep this entry after its): what jobs used (SPEC.md §3.3 "Usage per job"): one busy interval of
 	// a runner, times in Unix ms on the server's clock. job_id is NULL until a
 	// job matches; NULL swap and disk were not counted by the kernel.
 	`
