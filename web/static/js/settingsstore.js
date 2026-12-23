@@ -64,7 +64,7 @@ export function makeStore(st) {
     async burst(value, extra = {}) {
       return serial(async () => {
         const out = await api.patchSettings({ burst: value, ...extra });
-        st.burst = out.burst;
+        for (const k of ['burst', 'burst_azure_secret_set', 'burst_github_token_set']) st[k] = out[k];
         return st;
       });
     },

@@ -170,16 +170,16 @@ export function burstStatus(ctx, onRead = () => {}) {
 
   // draw replaces what is shown. focus: a button was pressed that is gone now.
   // The focus goes to the message, else to the line or at, but never away from
-  // what the reader went on to.
+  // what the reader went on to. One that a read replaces moves the focus too.
   function draw(w, body, last, said, focus, at) {
-    const a = document.activeElement, free = !a || a === document.body || top.contains(a) || foot.contains(a);
+    const a = document.activeElement, inside = top.contains(a) || foot.contains(a);
     const line = w && h('p', { class: ['burst-line', w.bad ? 'bad' : null], tabindex: '-1' }, w.tag ? h('strong', null, `${w.tag}: `) : null, w.line);
     head.replaceChildren(...(w ? [line, ...(w.notes && w.notes.length ? [h('ul', { class: 'burst-notes small' }, w.notes.map(t => h('li', null, t)))] : [])] : []));
     msg.className = `msg ${said ? said[0] : ''}`;
     msg.textContent = said ? said[1] : '';
     rest.replaceChildren(...body);
     foot.replaceChildren(...last);
-    if (focus && free) (said ? msg : line || at).focus();
+    if (inside || focus && (!a || a === document.body)) (said ? msg : line || at).focus();
   }
 
   function show(s, said = null, focus = false) {
