@@ -119,6 +119,9 @@ var (
 	ErrRunnerBusy     = errors.New("runner is running a job")
 	ErrRunnerRefused  = errors.New("GitHub refused the runner")
 	ErrGitHubReserve  = errors.New("GitHub's request count is down to the reserve")
+	// ErrRunnerCredential: GitHub refused burst's token itself, or it lacks a
+	// permission. Any call can return it, with another of these too.
+	ErrRunnerCredential = errors.New("GitHub refused the burst token")
 )
 
 // seen is what one pass read. The zero value is "could not be read", which

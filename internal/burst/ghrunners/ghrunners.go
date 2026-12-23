@@ -51,7 +51,7 @@ func New(base, token, version string) (*Runners, error) {
 func (r *Runners) MayStart(ctx context.Context, org string) error {
 	left, err := r.client().OrgRemaining(ctx, org)
 	if err != nil {
-		return err
+		return credential(err)
 	}
 	if left <= reserve {
 		return burst.ErrGitHubReserve
@@ -67,9 +67,24 @@ func (r *Runners) Register(ctx context.Context, spec burst.RunnerSpec) (int64, s
 	}
 	id, config, err := r.client().OrgJITConfig(ctx, spec.Org, spec.Name, spec.GroupID, spec.Labels)
 	if err != nil {
-		return 0, "", refusal(err)
+		return 0, "", refusal(credential(err))
 	}
 	return id, config, nil
+}
+
+// credential marks an answer that refuses the token itself: it is wrong, has
+// expired or lacks a permission. A rate limit is not one, and neither is a 404,
+// which can be about the thing that was asked for.
+func credential(err error) error {
+	var failure *github.HTTPError
+	if !errors.As(err, &failure) {
+		return err
+	}
+	_, limited := failure.RetryAt(time.Time{})
+	if failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden && !limited {
+		return fmt.Errorf("%w: %w", burst.ErrRunnerCredential, err)
+	}
+	return err
 }
 
 // refusal marks an answer that says no for good. A rate limit is not one.
@@ -118,7 +133,7 @@ func (r *Runners) List(ctx context.Context, org string) ([]burst.Runner, error) 
 		listed, err = c.OrgRunners(ctx, org)
 	}
 	if err != nil {
-		return nil, err
+		return nil, credential(err)
 	}
 	out := make([]burst.Runner, len(listed))
 	for i, x := range listed {
@@ -136,7 +151,7 @@ func (r *Runners) Get(ctx context.Context, org string, id int64) (burst.Runner, 
 		return burst.Runner{}, burst.ErrRunnerNotFound
 	}
 	if err != nil {
-		return burst.Runner{}, err
+		return burst.Runner{}, credential(err)
 	}
 	if x.ID != id {
 		return burst.Runner{}, github.ErrDecode
@@ -166,7 +181,7 @@ func (r *Runners) Delete(ctx context.Context, org string, id int64) error {
 	case http.StatusUnprocessableEntity:
 		return burst.ErrRunnerBusy
 	}
-	return err
+	return credential(err)
 }
 
 // status is the HTTP status GitHub refused with, or 0.
