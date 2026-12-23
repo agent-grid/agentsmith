@@ -196,6 +196,47 @@ for (const words of [w.tileIdleWords(ov), w.whyLines(g)[1]]) {
 	}
 }
 
+// Review of #500: an idle org runner that matches, its group access not
+// verified, might take the jobs: Details never count it among those that
+// can't, and say nothing when it is the only idle one.
+func TestTileIdleWordsLeavesOutOrgRunners(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const org = { reason: "org_runner", runners: 1, os: "Linux", arch: "X64" };
+const pic = idle => ({ jobs: 1, idle_runners: idle.length, idle_possible: 1, groups: [{ repo: "acme/web", labels: ["self-hosted", "gpu"], jobs: 1, cause: "org_only",
+  eligible: 0, eligible_busy: 0, possible: 2, possible_busy: 1, possible_matching: [{ machine: "gpu-1", runners: 2, busy: 1, pressure: [] }], idle }] });
+console.log(w.tileWords(pic([org])));
+console.log(w.tileIdleWords(pic([org])));
+const no = { reason: "missing_labels", runners: 2, os: "Linux", arch: "X64", missing: ["gpu"] };
+console.log(w.tileIdleWords(pic([org, no])));
+// The Why line: one or several, and never "can't take them".
+console.log(w.whyLines(pic([org, no]).groups[0])[1]);
+console.log(w.whyLines(pic([{ ...org, runners: 2 }]).groups[0])[1]);
+// Merged from two platforms: the plural.
+console.log(w.whyLines(pic([org, { ...org, arch: "ARM64" }]).groups[0])[1]);
+// Beside able runners that are all busy, the match names those alone and the
+// tile's sentence says an idle org runner might.
+const both = pic([org]);
+Object.assign(both.groups[0], { cause: "busy", eligible: 1, eligible_busy: 1, oldest_created_at: new Date(0).toISOString(), matching: [{ machine: "build-1", runners: 1, busy: 1, pressure: [] }] });
+Object.assign(both, { idle_can_take: 0 });
+console.log(w.tileWords(both));
+console.log(w.tileIdleWords(both));
+console.log(w.runnersSentence(both, { idle: 1, busy: 2, waiting: true, now: 60e3 }).text);`)
+	want := strings.Join([]string{
+		"acme/web's 1 waiting need gpu: 2 org runners may match, 1 idle, on gpu-1",
+		"null",
+		"2 idle runners can't take them: 2 Linux without the gpu label",
+		"2 idle don't have the gpu label (Linux X64) · 1 idle is an org runner whose group access is not verified",
+		"2 idle are org runners whose group access is not verified",
+		"2 idle are org runners whose group access is not verified",
+		"acme/web's 1 waiting need gpu: 1 matches, busy, on build-1",
+		"null",
+		"1 job waiting needs self-hosted, gpu; the one idle runner is not sure to take it: 2 org runners might, 1 busy and 1 idle (group access not verified). The one runner that can take it is busy.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 // ?mock=orgbusy: the mock server tells the #274 story the same way.
 func TestMockOrgBusy(t *testing.T) {
 	got := runJS(t, mockPrelude+`
@@ -211,7 +252,7 @@ console.log(w.machineWaitingTip(b1).join("|"));`)
 		"acme/web's 2 waiting need gpu: 1 org runner may match, busy, on build-1",
 		"8 idle runners can't take them: 5 Linux without the gpu label · 1 macOS without the gpu label · 1 whose registration is unknown · 1 kept for releases",
 		"1 org runner may match the waiting jobs, busy",
-		"1 org runner may take jobs waiting now (group access unknown), 1 busy.",
+		"1 org runner may take jobs waiting now (group access not verified), 1 busy.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -226,8 +267,8 @@ console.log(w.machineWaitingTip({ match_runners: 0, match_busy: 0, possible_runn
 console.log(w.machineWaitingTip({ match_runners: 2, match_busy: 2, possible_runners: 2, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }] }).join("|"));
 console.log(w.machineWaitingTip(null).length);`)
 	want := strings.Join([]string{
-		"1 org runner may take jobs waiting now (group access unknown), 1 busy; it is 94% disk-full (agent-reported).",
-		"2 of its runners can take jobs waiting now, 2 busy.|2 org runners may take jobs waiting now (group access unknown), 0 busy.|1 idle is kept for releases (acme-release): can't take the jobs waiting now.",
+		"1 org runner may take jobs waiting now (group access not verified), 1 busy; it is 94% disk-full (agent-reported).",
+		"2 of its runners can take jobs waiting now, 2 busy.|2 org runners may take jobs waiting now (group access not verified), 0 busy.|1 idle is kept for releases (acme-release): can't take the jobs waiting now.",
 		"0",
 	}, "\n")
 	if got != want {

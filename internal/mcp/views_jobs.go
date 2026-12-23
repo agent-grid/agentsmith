@@ -386,7 +386,7 @@ type Evidence struct {
 	ReservedPossible []WaitReserved `json:"reserved_possible,omitempty"`
 	Matching         []WaitMatching `json:"matching,omitempty"`
 	// PossibleMatching: machines whose org runners match (possible: group
-	// access unknown), busy or not.
+	// access not verified), busy or not.
 	PossibleMatching []WaitMatching `json:"possible_matching,omitempty"`
 	Idle             []WaitIdle     `json:"idle,omitempty"`
 }
@@ -411,7 +411,8 @@ type WaitReserved struct {
 	Labels    []string `json:"labels"`
 }
 
-// WaitIdle is idle runners that can't take the jobs, by reason.
+// WaitIdle is idle runners that can't take the jobs, by reason; org_runner
+// ones might (group access not verified).
 type WaitIdle struct {
 	Reason        string   `json:"reason"`
 	Runners       int      `json:"runners"`
@@ -678,20 +679,20 @@ var AttentionSchema = Obj(map[string]Schema{
 				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
 			"possible_matching": Arr(Obj(map[string]Schema{
-				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online org runners there whose labels match (possible: group access unknown)."), "busy": Int(""),
+				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online org runners there whose labels match (possible: group access not verified)."), "busy": Int(""),
 				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported, as in matching."),
 				"disk_pct": Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose org runners match, possible only."),
 			"reserved_possible": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int(""), "labels": Arr(Untrusted(""), "The reserved labels."),
-			}, "machine_id", "runners", "labels"), "Waiting item: matching org runners with a reserved label (possible: group access unknown)."),
+			}, "machine_id", "runners", "labels"), "Waiting item: matching org runners with a reserved label (possible: group access not verified)."),
 			"idle": Arr(Obj(map[string]Schema{
 				"reason": Enum("", WaitReasons...), "runners": Int(""),
 				"os":    Enum("GitHub's OS label word; empty when the agent reported another.", "", "macOS", "Linux", "Windows"),
 				"arch":  Enum("GitHub's arch label word; empty when the agent reported another.", "", "X64", "ARM64", "ARM"),
 				"scope": Untrusted("other_repo: the repo or org they are registered to."), "missing": Arr(Untrusted(""), "missing_labels: the labels they lack."),
 				"reserved_label": Untrusted("release_only: the label that reserves them."),
-			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason."),
+			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason; those with org_runner might, their group access is not verified."),
 		}, "affected"),
 		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}, "hint": Str("Fixed text: what to do.")}, "tool", "args"),
 	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),

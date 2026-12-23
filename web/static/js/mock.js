@@ -3,7 +3,7 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -174,6 +174,10 @@ const RUNNER_GROUPS = [
   { owner: 'acme', id: 11, name: 'self-hosted-ci', members: [108, 109], repos: ['acme/web'] },
   { owner: 'acme', id: 12, name: 'Apple builds', members: [107], repos: ['acme/web', 'acme/api'] },
 ];
+
+// The repos an org runner's group is verified for (the server's
+// routing.Runner.Repos); empty for a repo runner.
+const verifiedRepos = r => RUNNER_GROUPS.filter(g => g.owner === r.scope && g.members.includes(r.github_runner_id)).flatMap(g => g.repos);
 
 // When a managed runner stopped for its machine's drain (stops land 20 s
 // apart after the request). Undefined: still running.
@@ -911,7 +915,7 @@ function waitingPicture(data, now, only = null) {
     .map(r => {
       const m = runnerMachine(r);
       return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope || '',
-        labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now), pressure: { pressure: [] } };
+        labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now), repos: verifiedRepos(r), pressure: { pressure: [] } };
     });
   const jobs = data.jobs.filter(j => !j.skipped && j.created <= now && j.created >= now - 3 * DAY && j.start > now && (!only || only.has(j.repo)))
     .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
@@ -1196,7 +1200,7 @@ function runnerLabels(q, mode, waiting = false) {
   const only = repoFilter(q);
   const selected = (q.get('runner_labels') || '').toLowerCase().split(',').filter(Boolean);
   const groupKeys = new Set((q.get('runner_groups') || '').toLowerCase().split(',').filter(Boolean));
-  const groups = waiting || mode === 'empty' ? [] : RUNNER_GROUPS;
+  const groups = waiting ? waitingRunnerGroups() : mode === 'empty' ? [] : RUNNER_GROUPS;
   const options = new Set();
   const empty = () => ({ total: 0, online: 0, busy: 0, reserved: 0 });
   const matching = empty();

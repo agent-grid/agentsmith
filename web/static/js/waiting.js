@@ -35,6 +35,9 @@ export function reservedWords(n, labels) {
 // The rule, for tips beside a reserved count.
 export const RESERVED_RULE = 'Reserved: runners with a label that has the word "release" (such as acme-release). GitHub still gives them any job whose labels they all carry; here they are shown apart from spare capacity.';
 
+// Which runners can take a job (routing.Access), for every tip that says it.
+export const TAKE_RULE = "A runner can take a job only if it has all of the job's labels and serves its repo: it is registered to the repo, or it is an org runner and GitHub's recent list says its runner group may be used by the repo.";
+
 // One group: "6 waiting · 2 eligible runners, both busy".
 export function groupWords(g) {
   const head = `${g.jobs} waiting`;
@@ -117,7 +120,7 @@ const stateWords = (n, busy) => busy === n ? (n === 1 ? 'busy' : n === 2 ? 'both
   : busy ? `${n - busy} idle` : (n === 1 ? 'idle' : 'all idle');
 
 // "2 match, both busy, on mac-1", "1 matches, idle, on mac-1", or for org
-// runners only (group access unknown, so possible, never certain): "1 org
+// runners only (group access not verified, so possible, never certain): "1 org
 // runner may match, busy, on build-1".
 export function matchWords(g) {
   const ms = (g && g.matching) || [];
@@ -129,6 +132,16 @@ export function matchWords(g) {
     return g && g.possible ? `none match for sure: ${plural(g.possible, 'org runner', 'org runners')} might` : 'no online runner matches';
   }
   return `${n === 1 ? '1 matches' : `${n} match`}, ${stateWords(n, busy)}, on ${names(ms)}`;
+}
+
+// "2 org runners might, 1 busy and 1 idle (group access not verified)", "1 org
+// runner might, but it is busy (…)": n org runners that match, busy of them
+// busy, whose group access to the jobs' repo is not verified.
+function mightWords(n, busy) {
+  const state = n === 1 ? (busy ? ', but it is busy' : ', and it is idle')
+    : busy === n ? (n === 2 ? ', both busy' : ', all busy')
+      : busy ? `, ${busy} busy and ${n - busy} idle` : (n === 2 ? ', both idle' : ', all idle');
+  return `${plural(n, 'org runner', 'org runners')} might${state} (group access not verified)`;
 }
 
 // The one-line cause: "the machine that can take them, mac-1, is 94%
@@ -175,7 +188,7 @@ export function idleWords(it) {
     case 'wrong_platform': return plat ? `${what} ${are} ${plat}` : `${what} ${are} on another platform`;
     case 'missing_labels': return `${what} ${it.runners === 1 ? "doesn't" : "don't"} have ${missingWords(it)}${plat ? ` (${plat})` : ''}`;
     case 'release_only': return `${what} ${are} kept for releases${it.reserved_label ? ` (${it.reserved_label})` : ''}`;
-    case 'org_runner': return `${what} ${are} org runners whose group access is unknown`;
+    case 'org_runner': return `${what} ${are} ${it.runners === 1 ? 'an org runner' : 'org runners'} whose group access is not verified`;
     default: return `${what} can't take them`;
   }
 }
@@ -267,7 +280,7 @@ export function plainWhy(g) {
   const ms = g.matching || [];
   const n = ms.reduce((a, m) => a + m.runners, 0), busy = ms.reduce((a, m) => a + m.busy, 0);
   if (!n) {
-    return g.possible ? `No runner is sure to take ${them}: ${plural(g.possible, 'org runner', 'org runners')} might.`
+    return g.possible ? `No runner is sure to take ${them}: ${mightWords(g.possible, g.possible_busy || 0)}.`
       : `No online runner can take ${them}.`;
   }
   if (busy === n) return n === 1 ? `The one runner that can take ${them} is busy.` : `Every runner that can take ${them} is busy (${n} of ${n}).`;
@@ -290,10 +303,13 @@ export function fleetGroups(w) {
   return ((w && w.groups) || []).filter(g => !g.hosted && g.labels && g.labels.length);
 }
 
+// One key per label set: case, order and duplicates ignored.
+const labelKey = labels => [...new Set((labels || []).map(l => l.toLowerCase()))].sort().join('\0');
+
 const jobsOf = gs => gs.reduce((a, g) => a + g.jobs, 0);
 
 // The waiting jobs that name no labels: they may ask for a runner group,
-// which is not matched yet (#495). Nothing says whether a runner can take
+// and GitHub's job record does not say which (#495). Nothing says whether a runner can take
 // them, so no sentence calls an idle runner able or unable to.
 export function unlabelledGroups(w) {
   return ((w && w.groups) || []).filter(g => !g.hosted && !(g.labels && g.labels.length));
@@ -371,10 +387,16 @@ function fleetSentence(w, fleet, busy, now) {
   if (!(idle > 0) || w.idle_can_take > 0) return `${waiting} ${oldest.jobs === all ? plainWhy(oldest) : oldestWords()}`;
   // Runners idle, and none is known to be able to take these jobs.
   const them = total === 1 ? 'it' : 'them';
-  const sets = new Set(fleet.map(g => [...new Set(g.labels.map(l => l.toLowerCase()))].sort().join('\0'))).size;
+  const sets = new Set(fleet.map(g => labelKey(g.labels))).size;
   const need = `${plural(total, 'job waiting needs', 'jobs waiting need')} ${oldest.labels.join(', ')}${sets > 1 ? ` and ${plural(sets - 1, 'more label set', 'more label sets')}` : ''}`;
   if (w.idle_possible > 0) {
-    return `${need}; ${idle === 1 ? 'the one idle runner is not' : `none of the ${idle} idle runners is`} sure to take ${them}: ${plural(w.idle_possible, 'org runner', 'org runners')} might.`;
+    // One group: its org runners that match, busy and idle. Several: the
+    // idle ones over all of them, then why the oldest waits.
+    const one = fleet.length === 1;
+    const might = one ? mightWords(oldest.possible, oldest.possible_busy || 0)
+      : `${plural(w.idle_possible, 'idle org runner', 'idle org runners')} might (group access not verified)`;
+    const rest = !one ? ` ${oldestWords()}` : oldest.eligible > 0 ? ` ${plainWhy(oldest)}` : '';
+    return `${need}; ${idle === 1 ? 'the one idle runner is not' : `none of the ${idle} idle runners is`} sure to take ${them}: ${might}.${rest}`;
   }
   let why = null;
   if (fleet.every(g => g.cause === 'no_match')) why = busy > 0 ? 'No busy runner can either.' : null;
@@ -382,21 +404,55 @@ function fleetSentence(w, fleet, busy, now) {
   return `${need}; ${idle === 1 ? "the one idle runner can't" : `none of the ${idle} idle runners can`} take ${them}.${why ? ` ${why}` : ''}`;
 }
 
+const NOT_VERIFIED = 'group access not verified';
+
+// The org runners of a row whose group access is not verified, for its
+// Matching, Busy and Idle cells: said in words in each, apart from the
+// runners that can take the jobs ("not verified": capabilityNotes explains
+// it once). A cell without any has no entry; null when the row has none.
+export function possibleCells(c) {
+  const n = c.possible || 0, waiting = c.waiting > 0 ? c.waiting_possible || 0 : n;
+  const jobs = c.waiting === 1 ? 'the waiting job' : 'the waiting jobs';
+  // Each is verified for another repo that asks, so it is counted already.
+  if (!n) return waiting ? { match: `${waiting} of them not verified for ${jobs}` } : null;
+  const busy = c.possible_busy || 0;
+  // Those that might take the waiting jobs can include runners verified for
+  // another repo that asks: counted in runners, so not part of n. The bracket
+  // says "of these n", so it is only for when that can't be: no runner is
+  // counted as able, or none might take them.
+  const among = waiting < n && (!c.runners || !waiting);
+  const more = waiting === n ? '' : among ? ` (${waiting} for ${jobs})` : `; ${waiting} might take ${jobs}`;
+  return {
+    match: `+${n} not verified${more}`,
+    ...(busy ? { busy: `+${busy} not verified` } : {}), ...(n > busy ? { idle: `+${n - busy} not verified` } : {}),
+  };
+}
+
 // One row of the "what jobs ask for" table (Overview.capability) in words:
 // [status shape, words]. While jobs wait the words are about the runners
-// registered to those jobs' repos (waiting_*), never about matching runners
+// that serve those jobs' repos (waiting_*), never about matching runners
 // of a repo that only asked for the labels before, and the shape is the
-// longest wait's. An idle runner beside a waiting job it can take is the
-// flagged case once that job has waited past the warning mark.
-export function capabilityState(c, now = Date.now()) {
+// longest wait's. With only org runners whose group access is not verified,
+// the words say so and whether one is idle. An idle runner beside a waiting
+// job it can take is the flagged case once that job has waited past the
+// warning mark. w is Overview.waiting: its groups say, per repo, which of the
+// row's jobs an org runner might take, so none is said to maybe take another's.
+export function capabilityState(c, w, now = Date.now()) {
   const since = t => Math.max(0, (now - Date.parse(t)) / 1000);
   if (!c.waiting) {
-    if (!c.runners) return c.possible > 0 ? ['neutral', 'Only org runners might take these'] : ['offline', 'No online runner can take these'];
+    if (!c.runners) return c.possible > 0 ? ['neutral', `Only org runners match; ${NOT_VERIFIED}`] : ['offline', 'No online runner can take these'];
     return c.busy >= c.runners ? ['running', 'All busy'] : ['pass', 'Runner free'];
   }
   const kind = waitKind(since(c.oldest_created_at));
+  const might = c.waiting_possible || 0, mightIdle = might - (c.waiting_possible_busy || 0);
+  const groups = fleetGroups(w).filter(g => labelKey(g.labels) === labelKey(c.labels));
+  // The jobs in a repo with no runner that can take them: an org runner might
+  // take some (unsure), nothing online the others.
+  const unsure = jobsOf(groups.filter(g => !g.eligible && g.possible > 0)), none = c.waiting_unmatched - unsure;
+  const noRunner = none > 0 ? ` · no runner for ${none} of the ${c.waiting}` : '';
   if (!c.waiting_runners) {
-    if (c.waiting_possible > 0) return [kind, 'Only org runners might take these'];
+    if (mightIdle > 0) return [kind, `${mightIdle === 1 ? 'An org runner that matches is' : `${mightIdle} org runners that match are`} idle; ${NOT_VERIFIED}${noRunner}`];
+    if (might) return [kind, `${might === 1 ? 'The org runner that matches is' : `${might === 2 ? 'Both' : `All ${might}`} org runners that match are`} busy; ${NOT_VERIFIED}${noRunner}`];
     return [kind, c.runners > 0 ? 'No runner can take these: matching ones serve other repos' : 'No online runner can take these'];
   }
   let words;
@@ -404,16 +460,27 @@ export function capabilityState(c, now = Date.now()) {
     if (waitTone(since(c.takeable_since))) words = 'Runner idle, job still waiting';
     else words = kind === 'queued' ? 'Runner idle: should start soon' : 'Runner idle for some, older jobs still wait';
   } else words = c.busy >= c.runners ? 'All busy' : 'Busy: the idle ones serve other repos';
-  // Some of the jobs are in a repo with no such runner.
-  const n = c.waiting_unmatched;
-  if (n > 0) words += ` · ${c.waiting_possible > 0 ? 'no runner is sure to take' : 'no runner for'} ${n} of the ${c.waiting}`;
+  if (unsure > 0) words += ` · no runner is sure to take ${unsure} of the ${c.waiting}`;
+  words += noRunner;
+  // None that can take them is idle, but an org runner that might is: whose
+  // jobs it might take.
+  const whose = groups.filter(g => g.possible > (g.possible_busy || 0));
+  if (!(c.idle_can_take > 0) && mightIdle > 0 && whose.length) {
+    // At most two repos by name, those waiting longest: the cell stays short.
+    const repos = whose.map(g => g.repo), left = repos.length - 2;
+    const jobs = repos.length === 1 ? `${repos[0]}'s ${whose[0].jobs === 1 ? 'job' : 'jobs'}`
+      : left > 0 ? `jobs of ${repos[0]}, ${repos[1]} and ${left} more` : `jobs of ${repos[0]} and ${repos[1]}`;
+    words += ` · ${plural(mightIdle, 'idle org runner', 'idle org runners')} might take ${jobs}`;
+  }
   return [kind, words];
 }
 
-// The quiet lines under that table: the rows and the jobs it leaves out.
+// The quiet lines under that table: what "not verified" means, when a row
+// says it, and the rows and the jobs it leaves out.
 export function capabilityNotes(d) {
   const n = d.capability_unlabelled;
   return [
+    (d.capability || []).some(possibleCells) ? 'Not verified: org runners that match, whose runner group access to the repo is not verified.' : null,
     d.capability_more > 0 ? `${plural(d.capability_more, 'more label set', 'more label sets')} not shown.` : null,
     n > 0 ? `${plural(n, 'job', 'jobs')} asked for no label (for example a runner group), so ${n === 1 ? 'it is' : 'they are'} not in this table.` : null,
   ].filter(Boolean);
@@ -435,10 +502,13 @@ export function tileWords(w) {
 
 // The Busy runners tile's idle line: "8 idle runners can't take them: 4
 // registered to acme/api · 2 without the mac-ci label · 2 kept for
-// releases".
+// releases". An idle org runner that matches, its group access not verified,
+// might take them, so it is never in this line. tileWords counts it only when
+// no runner is sure to match; beside able runners that are all busy it names
+// those alone, and the tile's sentence (runnersSentence) says that one might.
 export function tileIdleWords(w) {
   const g = fleetGroups(w)[0];
-  const idle = mergedIdle(g && g.idle, shortIdle);
+  const idle = mergedIdle(((g && g.idle) || []).filter(it => it.reason !== 'org_runner'), shortIdle);
   const n = idle.reduce((a, it) => a + it.runners, 0);
   if (!n) return null;
   return `${plural(n, 'idle runner', 'idle runners')} can't take them: ${idle.map(shortIdle).join(' · ')}`;
@@ -477,7 +547,7 @@ export function machineWaitingTip(mw, diskPct) {
   const press = (mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: diskPct })} (agent-reported)` : '';
   return [
     mw.match_runners ? `${mw.match_runners} of its runners can take jobs waiting now, ${mw.match_busy} busy${press}.` : null,
-    mw.possible_runners ? `${plural(mw.possible_runners, 'org runner', 'org runners')} may take jobs waiting now (group access unknown), ${mw.possible_busy || 0} busy${mw.match_runners ? '' : press}.` : null,
+    mw.possible_runners ? `${plural(mw.possible_runners, 'org runner', 'org runners')} may take jobs waiting now (group access not verified), ${mw.possible_busy || 0} busy${mw.match_runners ? '' : press}.` : null,
     ...(mw.idle || []).map(it => `${idleWords(it)}: can't take the jobs waiting now.`),
   ].filter(Boolean);
 }
@@ -491,13 +561,13 @@ function machineWhy(it) {
     case 'wrong_platform': return plat ? `they are ${plat}` : 'another platform';
     case 'missing_labels': return `they need ${missingWords(it)}`;
     case 'release_only': return 'kept for releases';
-    default: return 'org runners, access unknown';
+    default: return 'org runners, group access not verified';
   }
 }
 
 // One idle entry, short, for the Busy runners tile: "4 registered to
 // acme/api", "5 Linux without the mac-ci label", "2 are Linux X64", "2 kept for
-// releases", "1 org runner, access unknown".
+// releases", "1 org runner, group access not verified".
 export function shortIdle(it) {
   const n = it.runners, plat = [it.os, it.arch].filter(Boolean).join(' ');
   switch (it.reason) {
@@ -505,6 +575,6 @@ export function shortIdle(it) {
     case 'wrong_platform': return plat ? `${n} ${n === 1 ? 'is' : 'are'} ${plat}` : `${n} on another platform`;
     case 'missing_labels': return `${n}${it.os ? ` ${it.os}` : ''} without ${missingWords(it)}`;
     case 'release_only': return `${n} kept for releases`;
-    default: return `${plural(n, 'org runner', 'org runners')}, access unknown`;
+    default: return `${plural(n, 'org runner', 'org runners')}, group access not verified`;
   }
 }

@@ -112,7 +112,7 @@ for (const g of [
   { jobs: 1, matching: [m(1, 1)] },
   { jobs: 3, matching: [m(3, 1)] },
   { jobs: 2, matching: [] },
-  { jobs: 2, matching: [], possible: 1 },
+  { jobs: 2, matching: [], possible: 1, possible_busy: 1 },
   { jobs: 7, cause: "saturated", matching: [m(2, 2, ["disk_full", "memory_swap"])] },
   { jobs: 2, cause: "idle_match", matching: [m(2, 1)] },
   { jobs: 7, cause: "saturated", matching: [m(2, 2, ["disk_full"]), m(1, 1)] },
@@ -123,7 +123,7 @@ for (const g of [
 The one runner that can take it is busy.
 2 runners that can take them are free: GitHub should start one soon.
 No online runner can take them.
-No runner is sure to take them: 1 org runner might.
+No runner is sure to take them: 1 org runner might, but it is busy (group access not verified).
 The machine that can take them is 94% disk-full and swapping.
 A runner that can take them is free: GitHub should start one soon.
 Some of the machines that can take them are short of disk or memory, or overloaded.

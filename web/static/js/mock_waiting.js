@@ -36,6 +36,16 @@
 //                  whose only runner serves acme/web, and two name no labels
 //                  (they may ask for a runner group, #495).
 //
+//   ?mock=orgfleet  #499: every runner is registered to the org (acme), in
+//                  two runner groups. Group ci is verified for acme/web and
+//                  acme/api, so its runners are able: mac-1's two mac-ci
+//                  runners are busy while three jobs wait, build-1 has a free
+//                  size-s runner. Group lab is not verified for any watched
+//                  repo, so its runners stay possible: a gpu job has waited
+//                  longest while one of gpu-1's two gpu runners is idle (the
+//                  Busy runners Details never call it unable), a big job waits
+//                  while build-2's two are busy, and nothing waits for bench.
+//
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain, capabilities() for internal/routing.Capabilities; the dashboard itself never matches labels.
 import { suggestedSize, releaseLane } from './labels.js';
@@ -45,7 +55,8 @@ export const SATURATED_MODE = 'saturated';
 export const LABELS_MODE = 'labels';
 export const ORG_BUSY_MODE = 'orgbusy';
 export const IDLE_MATCH_MODE = 'idlematch';
-export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE];
+export const ORG_FLEET_MODE = 'orgfleet';
+export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -78,16 +89,26 @@ function askOf(labels) {
   return a;
 }
 
+// routing.Access: 'able' to serve repo (registered to it, or an org runner
+// whose runner group is verified for it: r.repos), 'possible' (another org
+// runner of its owner), or ''.
+function access(r, repo) {
+  const scope = r.scope || '';
+  if (eq(scope, repo)) return 'able';
+  if (!eq(scope, repo.split('/')[0])) return '';
+  return (r.repos || []).some(x => eq(x, repo)) ? 'able' : 'possible';
+}
+
 // routing.Explain: why runner r can or can't take group g.
 function explain(r, g) {
-  const repoRunner = eq(r.scope || '', g.repo), org = eq(r.scope || '', g.repo.split('/')[0]);
+  const how = access(r, g.repo);
   const ok = hasAll(r.labels, g.labels);
-  if (ok && repoRunner) return { reason: 'can_take' };
-  if (ok && org) return { reason: 'org_runner' };
+  if (ok && how === 'able') return { reason: 'can_take' };
+  if (ok && how) return { reason: 'org_runner' };
   if (reservedLabel(r.labels)) return { reason: 'release_only' };
   const missing = g.labels.filter(l => !r.labels.some(x => eq(x, l)));
-  if ((repoRunner || org) && missing.some(l => OS_WORDS.some(w => eq(w, l)) || ARCH_WORDS.some(w => eq(w, l)))) return { reason: 'wrong_platform' };
-  if (repoRunner || org) return { reason: 'missing_labels', missing };
+  if (how && missing.some(l => OS_WORDS.some(w => eq(w, l)) || ARCH_WORDS.some(w => eq(w, l)))) return { reason: 'wrong_platform' };
+  if (how) return { reason: 'missing_labels', missing };
   return { reason: 'other_repo' };
 }
 
@@ -125,8 +146,9 @@ function causeOf(g) {
   return g.matching.some(m => m.pressure.length) ? 'saturated' : 'busy';
 }
 
-// runners: [{ machine_id, machine, os, arch, scope, labels, busy, pressure? }]
-// online and serving (os/arch in label words; pressure: machinePressure).
+// runners: [{ machine_id, machine, os, arch, scope, labels, busy, repos?, pressure? }]
+// online and serving (os/arch in label words; repos: for an org runner, the
+// repos its runner group is verified for; pressure: machinePressure).
 // jobs: [{ repo, labels, created }] waiting. → { waiting, reserved, perMachine }
 export function classify(runners, jobs) {
   const groups = new Map();
@@ -134,7 +156,7 @@ export function classify(runners, jobs) {
     const labels = j.labels || [];
     const key = `${j.repo.toLowerCase()}\0${[...new Set(labels.map(l => l.toLowerCase()))].sort().join('\0')}`;
     let g = groups.get(key);
-    if (!g) groups.set(key, g = { repo: j.repo, labels, jobs: 0, oldest: j.created, hosted: hosted(labels), eligible: 0, eligible_busy: 0, possible: 0 });
+    if (!g) groups.set(key, g = { repo: j.repo, labels, jobs: 0, oldest: j.created, hosted: hosted(labels), eligible: 0, eligible_busy: 0, possible: 0, possible_busy: 0 });
     g.jobs++;
     g.oldest = Math.min(g.oldest, j.created);
   }
@@ -156,11 +178,11 @@ export function classify(runners, jobs) {
     let can = false, possible = false, inScope = false;
     for (const g of list) {
       if (g.hosted || !g.labels.length) continue;
-      const repoRunner = eq(r.scope || '', g.repo), org = eq(r.scope || '', g.repo.split('/')[0]);
-      if (!repoRunner && !org) continue;
+      const how = access(r, g.repo);
+      if (!how) continue;
       inScope = true;
       if (!hasAll(r.labels, g.labels)) continue;
-      if (org) { g.possible++; possible = true; continue; }
+      if (how === 'possible') { g.possible++; if (r.busy) g.possible_busy++; possible = true; continue; }
       g.eligible++;
       if (r.busy) g.eligible_busy++;
       can = true;
@@ -179,7 +201,7 @@ export function classify(runners, jobs) {
   w.groups = list.map(g => {
     const out = {
       repo: g.repo, labels: g.labels, jobs: g.jobs, oldest_created_at: iso(g.oldest), hosted: g.hosted,
-      eligible: g.eligible, eligible_busy: g.eligible_busy, possible: g.possible,
+      eligible: g.eligible, eligible_busy: g.eligible_busy, possible: g.possible, possible_busy: g.possible_busy,
     };
     if (g.hosted) return { ...out, cause: 'hosted' };
     if (!g.labels.length) return { ...out, cause: 'labels_unknown' };
@@ -268,24 +290,21 @@ export function capabilities(runners, waiting, demand) {
   for (const j of demand) add(j.repo, j.labels || [], j.n || 1, null);
   const rows = [...sets.values()].sort((a, b) => (b.waiting > 0) - (a.waiting > 0) || (a.oldest || 0) - (b.oldest || 0) || b.jobs - a.jobs || (a.key < b.key ? -1 : 1))
     .map(c => {
-      const out = { labels: c.labels, ask: askOf(c.labels), runners: 0, busy: 0, possible: 0, waiting: c.waiting,
-        oldest_created_at: c.oldest ? iso(c.oldest) : null, waiting_runners: 0, waiting_possible: 0, waiting_unmatched: 0, idle_can_take: 0, takeable_since: null, jobs: c.jobs };
+      const out = { labels: c.labels, ask: askOf(c.labels), runners: 0, busy: 0, possible: 0, possible_busy: 0, waiting: c.waiting,
+        oldest_created_at: c.oldest ? iso(c.oldest) : null, waiting_runners: 0, waiting_possible: 0, waiting_possible_busy: 0, waiting_unmatched: 0, idle_can_take: 0, takeable_since: null, jobs: c.jobs };
       let takeable = null;
       for (const r of runners) {
         if (!hasAll(r.labels, c.labels)) continue;
-        const scope = (r.scope || '').toLowerCase();
-        const own = c.repos.get(scope);
-        const org = [...c.repos].filter(([k]) => k.split('/')[0] === scope).map(([, a]) => a);
-        if (own) {
-          own.matched = true;
-          out.runners++;
-          if (r.busy) out.busy++;
-          if (own.waiting) out.waiting_runners++;
-          if (own.waiting && !r.busy) { out.idle_can_take++; takeable = Math.min(takeable || own.oldest, own.oldest); }
-        } else if (org.length) {
-          out.possible++;
-          if (org.some(a => a.waiting)) out.waiting_possible++;
+        const of = how => [...c.repos].filter(([k]) => access(r, k) === how).map(([, a]) => a);
+        const able = of('able'), possible = of('possible'), oldest = able.filter(a => a.waiting).map(a => a.oldest);
+        for (const a of able) a.matched = true;
+        if (able.length) { out.runners++; if (r.busy) out.busy++; }
+        else if (possible.length) { out.possible++; if (r.busy) out.possible_busy++; }
+        if (oldest.length) {
+          out.waiting_runners++;
+          if (!r.busy) { out.idle_can_take++; takeable = Math.min(takeable || oldest[0], ...oldest); }
         }
+        if (possible.some(a => a.waiting)) { out.waiting_possible++; if (r.busy) out.waiting_possible_busy++; }
       }
       for (const a of c.repos.values()) if (!a.matched) out.waiting_unmatched += a.waiting;
       if (takeable) out.takeable_since = iso(takeable);
@@ -324,6 +343,46 @@ const ARM = ['self-hosted', 'Linux', 'ARM64'];
 const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, cpu_model: cpu, cores, mem_total: mem * GiB, kernel: os === 'darwin' ? 'Darwin 24.6.0' : '6.8.0-49-generic', uptime_s: 3 * 86400, agent_version: 'v0.4.0', runs_as_root: false });
 
 const FIXTURES = {
+  orgfleet: () => {
+    const WANT = ['self-hosted', 'macOS', 'mac-ci'];
+    const SMALL = ['self-hosted', 'linux', 'x64', 'size-s'], GPU = ['self-hosted', 'linux', 'gpu'];
+    const BIG = ['self-hosted', 'linux', 'big'], BENCH = ['self-hosted', 'linux', 'bench'];
+    const org = (machine, name, group, labels, busy = false) => ({ machine, name, scope: 'acme', group, labels, busy });
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      // Runner groups as GitHub lists them; repos: the watched repos each is
+      // verified for.
+      GROUPS: [
+        { owner: 'acme', id: 21, name: 'ci', repos: ['acme/web', 'acme/api'] },
+        { owner: 'acme', id: 22, name: 'lab', repos: [] },
+      ],
+      MACHINES: [
+        { id: 'm_orgf00000000001', display_name: 'mac-1', host: host('mac-1', 'darwin', 'arm64', 'Apple M2 Pro', 10, 32) },
+        { id: 'm_orgf00000000002', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 7B13', 16, 64) },
+        { id: 'm_orgf00000000003', display_name: 'build-2', host: host('build-2', 'linux', 'amd64', 'AMD EPYC 9454P', 32, 128) },
+        { id: 'm_orgf00000000004', display_name: 'gpu-1', host: host('gpu-1', 'linux', 'amd64', 'AMD EPYC 7B13', 16, 64) },
+      ],
+      RUNNERS: [
+        org(0, 'mac-1-a1', 21, [...MAC, 'mac-ci'], true),
+        org(0, 'mac-1-b2', 21, [...MAC, 'mac-ci'], true),
+        org(1, 'build-1-c1', 21, [...LNX, 'size-s'], true),
+        org(1, 'build-1-c2', 21, [...LNX, 'size-s'], true),
+        org(1, 'build-1-c3', 21, [...LNX, 'size-s']),
+        org(2, 'build-2-d1', 22, [...LNX, 'big'], true),
+        org(2, 'build-2-d2', 22, [...LNX, 'big'], true),
+        org(2, 'build-2-e1', 22, [...LNX, 'bench']),
+        org(3, 'gpu-1-f1', 22, [...LNX, 'gpu'], true),
+        org(3, 'gpu-1-f2', 22, [...LNX, 'gpu']),
+      ],
+      RUNNING: [[0, 'acme/web', 'CI', 'e2e (safari)', WANT, 1530, 1490], [1, 'acme/web', 'CI', 'unit (macos)', WANT, 905, 880],
+        [2, 'acme/web', 'CI', 'lint', SMALL, 210, 205], [3, 'acme/api', 'Tests', 'go test', SMALL, 300, 296],
+        [5, 'acme/web', 'CI', 'build', BIG, 1200, 1150], [6, 'acme/web', 'CI', 'build', BIG, 700, 660], [8, 'acme/web', 'CI', 'train', GPU, 2400, 2390]],
+      WAITING: [[840, 'e2e (safari)', WANT], [610, 'unit (macos)', WANT], [380, 'e2e (safari)', WANT], [900, 'train', GPU], [330, 'build', BIG]],
+      EPISODES: [[5 * HOUR, 4 * HOUR + 40 * MIN, 2, 1], [15 * MIN, 0, 5, 2]],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', SMALL]]
+        : [['CI', 'e2e (safari)', WANT], ['CI', 'lint', SMALL], ['CI', 'build', BIG], ['CI', 'train', GPU], ['Nightly', 'bench', BENCH]]),
+    };
+  },
   idlematch: () => {
     const WANT = ['self-hosted', 'linux', 'big'];
     const GPU = ['self-hosted', 'linux', 'gpu'];
@@ -546,16 +605,25 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : 'waiting';
+  const name = mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
   ({ MACHINES, RUNNERS, EPISODES, WANT } = FX);
+  for (const r of RUNNERS) if (r.group) r.repos = groupOf(r).repos;
   LIVE = [
     ...FX.RUNNING.map(([ri, repo, wf, n, labels, c, st]) => job(repo, wf, n, labels, c, st, RUNNERS[ri])),
     ...(FX.WAITING || []).map(([age, n, labels, repo = 'acme/web']) => job(repo, 'CI', n, labels, age, null)),
     ...(FX.WAITING_AGES_S || []).map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
+}
+
+const groupOf = r => (FX.GROUPS || []).find(g => g.id === r.group);
+const runnerId = r => 2000 + RUNNERS.indexOf(r);
+
+// The fixture's runner groups, with their members' GitHub runner ids.
+export function waitingRunnerGroups() {
+  return (FX.GROUPS || []).map(g => ({ ...g, members: RUNNERS.filter(r => groupOf(r) === g).map(runnerId) }));
 }
 
 let jobSeq = 44100000000;
@@ -570,7 +638,7 @@ function job(repo, workflow, name, labels, createdAgoS, startedAgoS, runner) {
     const m = MACHINES[runner.machine];
     Object.assign(out, {
       status: 'in_progress', started_at: iso(T0 - startedAgoS * S), queue_s: createdAgoS - startedAgoS, runner_name: runner.name,
-      runner_id: 2000 + RUNNERS.indexOf(runner), runner_group: 'Default', ran_on: 'fleet', provider: 'fleet', machine_id: m.id, machine_name: m.display_name,
+      runner_id: runnerId(runner), runner_group: runner.group ? groupOf(runner).name : 'Default', ran_on: 'fleet', provider: 'fleet', machine_id: m.id, machine_name: m.display_name,
     });
   }
   return out;
@@ -582,7 +650,7 @@ const inFilter = (only, repo) => !only || only.has(repo.toLowerCase());
 function picture(now, only = null) {
   const runners = RUNNERS.map(r => {
     const m = MACHINES[r.machine];
-    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope, labels: r.labels, busy: r.busy,
+    return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope, labels: r.labels, busy: r.busy, repos: r.repos,
       pressure: machinePressure(m.host, latestOf(m, r.busy)) };
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
@@ -769,21 +837,24 @@ export function waitingTestWorkflow(repo, base) {
 
 // GET /api/ui/repos/{o}/{r}/routing for this fixture: the same machines and
 // runners as the Overview, through the same reasons as the server's Routing
-// (SPEC.md §3.5). Offline, draining and org runners don't occur here.
+// (SPEC.md §3.5). Offline and draining don't occur here.
 export function waitingRouting(repo, now) {
-  const scoped = RUNNERS.filter(r => r.scope.toLowerCase() === repo.toLowerCase());
+  const scoped = RUNNERS.filter(r => access(r, repo));
   const row = (workflow, job, labels) => {
     const machines = MACHINES.map(m => {
       const rs = scoped.filter(r => MACHINES[r.machine] === m);
       const line = { machine_id: m.id, machine: m.display_name, eligible_runners: 0 };
       if (!rs.length) return { ...line, reason: 'no_runner' };
       const ok = rs.filter(r => hasAll(r.labels, labels));
-      if (ok.length) return { ...line, eligible_runners: ok.length };
+      const possible = ok.filter(r => access(r, repo) === 'possible').length;
+      const might = possible ? { possible_runners: possible } : {};
+      if (ok.length > possible) return { ...line, eligible_runners: ok.length - possible, ...might };
+      if (possible) return { ...line, ...might, reason: 'org_runner' };
       const missing = rs.map(r => labels.filter(l => !r.labels.some(x => eq(x, l)))).sort((a, b) => a.length - b.length)[0];
       return { ...line, reason: 'label_mismatch', missing_labels: missing };
     }).sort((a, b) => b.eligible_runners - a.eligible_runners);
     return { workflow, job, labels, hosted: hosted(labels), eligible_runners: machines.reduce((a, l) => a + l.eligible_runners, 0),
-      possible_runners: 0, unplaced_eligible: 0, rules: [], machines };
+      possible_runners: machines.reduce((a, l) => a + (l.possible_runners || 0), 0), unplaced_eligible: 0, rules: [], machines };
   };
   const items = FX.ROUTING(repo).map(([wf, j, labels]) => row(wf, j, labels));
   return { repo, as_of: iso(now), items };
@@ -803,7 +874,7 @@ export function waitingMachineDetail(id, now) {
   const base = machine(m, now, picture(now));
   const runnerList = RUNNERS.filter(r => MACHINES[r.machine] === m).map((r, i) => ({
     root_hash: `${m.id.slice(-6)}${String(i).padStart(6, '0')}`, name: r.name, scope: r.scope, listener: true, busy: r.busy, managed: r.managed !== false,
-    version: '2.321.0', labels: r.labels, machine_id: m.id, last_seen_at: iso(now - 4 * S), github_labels: r.labels, github_status: 'online',
+    version: '2.321.0', labels: r.labels, machine_id: m.id, last_seen_at: iso(now - 4 * S), github_labels: r.labels, github_status: 'online', ...(r.group ? { github_runner_id: runnerId(r) } : {}),
   }));
   return { ...base, window: '24h', series: [], runner_list: runnerList, recent_jobs: LIVE.filter(j => j.machine_id === m.id) };
 }

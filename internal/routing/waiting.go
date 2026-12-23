@@ -14,7 +14,12 @@ type Runner struct {
 	Scope     string   // "owner/repo" or "owner"
 	Labels    []string // as GitHub matches them
 	Busy      bool     // running a job now
+	// Repos: for an org runner, the repos its runner group is verified to
+	// allow, from fresh evidence only (Access); nil when nothing is verified.
+	Repos []string
 }
+
+func (r Runner) access(repo string) (able, possible bool) { return Access(r.Scope, r.Repos, repo) }
 
 // Job is one job no runner has started yet.
 type Job struct {
@@ -25,8 +30,8 @@ type Job struct {
 
 // Idle runner classes (Waiting.Class), first that applies.
 const (
-	IdleCanTake  = "can_take" // a repo runner whose labels match a waiting job
-	IdlePossible = "possible" // an org runner that matches: group access unknown
+	IdleCanTake  = "can_take" // able (Access) and its labels match a waiting job
+	IdlePossible = "possible" // an org runner that matches: group access not verified
 	IdleReserved = "reserved" // carries a reserved label (Reserved) and matches none
 	IdleLabels   = "labels"   // in scope for a waiting job's repo, labels missing
 	IdleScope    = "scope"    // registered to another repo or org
@@ -40,9 +45,10 @@ type Group struct {
 	Jobs   int
 	Oldest time.Time // creation of the oldest
 	Hosted bool      // names a GitHub-hosted image: no fleet runner takes it
-	// Online runners that can take it: repo runners whose labels match, how
-	// many of them are busy, and matching org runners (possible only).
-	Eligible, EligibleBusy, Possible int
+	// Online runners that can take it (able by Access, labels match) and how
+	// many of them are busy; matching org runners whose group access is not
+	// verified (possible only) and how many of those are busy.
+	Eligible, EligibleBusy, Possible, PossibleBusy int
 }
 
 // Waiting is the live picture: waiting jobs by group and why each idle
@@ -110,16 +116,19 @@ func Classify(runners []Runner, jobs []Job) Waiting {
 			if g.Hosted || len(g.Labels) == 0 {
 				continue
 			}
-			repoRunner, orgRunner := Scope(r.Scope, g.Repo)
-			if !repoRunner && !orgRunner {
+			able, may := r.access(g.Repo)
+			if !able && !may {
 				continue
 			}
 			inScope = true
 			if ok, _ := Match(r.Labels, g.Labels); !ok {
 				continue
 			}
-			if orgRunner {
+			if may {
 				g.Possible++
+				if r.Busy {
+					g.PossibleBusy++
+				}
 				possible = true
 				continue
 			}

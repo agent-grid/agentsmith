@@ -46,7 +46,7 @@ process.exit(0);`)
 		"eligible runners: 4 on build-1; possibly 1 more through org runners",
 		"label mismatch: missing linux",
 		"no runner for acme/web",
-		"org runner: group access unknown (possibly 1 runner)",
+		"org runner: group access not verified (possibly 1 runner)",
 		"drained",
 		"Runs on GitHub-hosted runners: no fleet runner can take it, because GitHub-hosted labels are not self-hosted labels",
 		"runs-on: [self-hosted, linux]",

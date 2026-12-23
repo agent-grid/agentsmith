@@ -137,7 +137,8 @@ export function panel(title, body, { right, flush } = {}) {
 // survives a refresh (kit/preserve.js).
 export function table(cols, rows, { onRow, rowHref, rowClass, rowKey } = {}) {
   // c.opt: a less important column, hidden on narrow screens (app.css .opt).
-  const thead = h('thead', null, h('tr', null, cols.map(c => h('th', { class: [c.num ? 'num' : null, c.opt ? 'opt' : null], title: c.title || null }, c.label))));
+  // c.full: a shortened header's full wording (title and accessible name).
+  const thead = h('thead', null, h('tr', null, cols.map(c => h('th', { class: [c.num ? 'num' : null, c.opt ? 'opt' : null], title: c.title || c.full || null, 'aria-label': c.full || null }, c.label))));
   const tbody = h('tbody', null, rows.map(r => {
     const tr = h('tr', { class: [onRow || rowHref ? 'clickable' : null, rowClass ? rowClass(r) : null], 'data-scope': rowKey ? rowKey(r) : null },
       cols.map(c => {

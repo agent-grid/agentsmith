@@ -22,9 +22,9 @@ import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
+import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, fleetGroups, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
-  runnersSentence, unlabelledGroups, longWait, capabilityState, capabilityNotes } from '../waiting.js';
+  runnersSentence, unlabelledGroups, longWait, capabilityState, capabilityNotes, possibleCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
@@ -356,7 +356,7 @@ function liveRow(d, ls, fw = () => null) {
         meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
         info: ['Runners running a job now, out of runners whose listener is up.',
           RESERVED_RULE,
-          'While jobs wait: how many idle runners can take one. A runner can take a job only if its labels include all of the job\'s labels and it is registered to the job\'s repo.'],
+          `While jobs wait: how many idle runners can take one. ${TAKE_RULE}`],
       }),
       kit.statTile({
         label: 'Waiting for a runner', value: liveCount(ls.waiting.length, ls.capped),
@@ -397,29 +397,41 @@ function capabilityPanel(d, win) {
   if (!rows.length && !notes.length) return null;
   const words = (WINDOW_WORDS[win] || win).toLowerCase();
   const now = Date.now();
+  // A second line under a cell's number.
+  const under = t => (t ? h('span', { class: 'muted small cap-under' }, ` ${t}`) : null);
+  // Org runners whose group access is not verified, in words.
+  const might = (c, part) => under((possibleCells(c) || {})[part]);
   const cols = [
     { label: 'Jobs ask for', cell: labelChips },
-    { label: 'State', cell: c => pill(...capabilityState(c, now)) },
+    { label: 'State', cell: c => pill(...capabilityState(c, d.waiting, now)) },
     // Matching runners of every repo that asks; while jobs wait, how many of
     // them serve those jobs' repos, when that is fewer.
-    { label: 'Matching runners', num: true, cell: c => [String(c.runners),
-      c.waiting > 0 && c.waiting_runners < c.runners ? h('span', { class: 'muted small' }, ` (${c.waiting_runners} for the waiting ${c.waiting === 1 ? 'job' : 'jobs'})`) : null,
-      c.possible > 0 ? h('span', { class: 'muted small' }, ` +${c.possible} org ${c.possible === 1 ? 'runner' : 'runners'} might`) : null] },
-    { label: 'Busy', num: true, cell: c => String(c.busy) },
-    { label: 'Idle', num: true, cell: c => String(c.runners - c.busy) },
-    { label: 'Jobs waiting', num: true, cell: c => String(c.waiting) },
+    { label: 'Matching', full: 'Matching runners', num: true, cell: c => [String(c.runners),
+      c.waiting > 0 && c.waiting_runners < c.runners ? under(`(${c.waiting_runners} for the waiting ${c.waiting === 1 ? 'job' : 'jobs'})`) : null,
+      might(c, 'match')] },
+    { label: 'Busy', num: true, cell: c => [String(c.busy), might(c, 'busy')] },
+    { label: 'Idle', num: true, cell: c => [String(c.runners - c.busy), might(c, 'idle')] },
+    { label: 'Waiting', full: 'Jobs waiting', num: true, cell: c => String(c.waiting) },
     { label: 'Oldest wait', num: true, cell: c => (c.waiting && c.oldest_created_at ? fmtDur(elapsed(c.oldest_created_at)) : kit.dash()) },
-    { label: `Jobs, ${words}`, num: true, opt: true, cell: c => fmtNum(c.jobs) },
+    { label: `Jobs, ${win}`, full: `Jobs, ${words}`, num: true, cell: c => fmtNum(c.jobs) },
   ];
   const head = [h('h2', null, 'Runners by what jobs ask for'), kit.infoTip([
     `One row per set of labels that jobs ask for: the jobs waiting now and the jobs that ran on your runners in the ${words}.`,
-    'A runner can take a job only if it has all of the job\'s labels and is registered to its repo. A runner can be counted in more than one row.',
+    `${TAKE_RULE} A runner can be counted in more than one row.`,
     'Matching runners serve any repo that asks for the labels. While jobs wait, the state is about the runners that serve those jobs\' repos.',
-    'An org runner that matches might take the job: its group access is unknown, so it is never counted as able.',
-    'GitHub-hosted jobs are left out. Runner groups are not matched yet.',
+    'Not verified: an org runner that has the labels, but GitHub\'s runner group list is missing or out of date, the runner is not matched to one group member, or the repo is not on its group\'s list. It might take the job, so it is counted apart, never as able.',
+    'Still unknown: which runner group a job asks for (GitHub gives only its labels, so a job that names only a group is in no row), whether a group is limited to some workflows, and access through groups inherited from an enterprise.',
+    'GitHub-hosted jobs are left out.',
   ], { label: 'About runners by what jobs ask for', key: 'capability' })];
+  let table = null;
+  if (rows.length) {
+    // Too narrow for every column: the table scrolls sideways in the panel,
+    // never the page. In the tab order, so arrow keys scroll it too.
+    table = ui.table(cols, rows, { rowKey: c => `capability:${c.labels.join(',').toLowerCase()}` });
+    for (const [k, v] of [['tabindex', '0'], ['role', 'region'], ['aria-label', 'Runners by what jobs ask for, table']]) table.setAttribute(k, v);
+  }
   const panel = panelWith(head, null, [
-    rows.length ? ui.table(cols, rows, { rowKey: c => `capability:${c.labels.join(',').toLowerCase()}` }) : null,
+    table,
     notes.map(t => h('div', { class: 'muted small cap-note', 'data-scope': 'capability-note' }, t)),
   ], true);
   panel.classList.add('capability-panel');

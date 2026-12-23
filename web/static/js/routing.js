@@ -25,7 +25,7 @@ export function reasonText(m, repo) {
     case 'offline': return m.offline_since ? `offline since ${clock(m.offline_since)}` : 'offline';
     case 'draining': return 'draining';
     case 'drained': return 'drained';
-    case 'org_runner': return `org runner: group access unknown (possibly ${plural(m.possible_runners || 0, 'runner')})`;
+    case 'org_runner': return `org runner: group access not verified (possibly ${plural(m.possible_runners || 0, 'runner')})`;
     default: return '';
   }
 }
@@ -51,7 +51,9 @@ export function summaryText(job) {
 }
 
 function machineLine(m, repo) {
-  const text = m.eligible_runners > 0 ? `${plural(m.eligible_runners, 'eligible runner')}` : reasonText(m, repo);
+  const text = m.eligible_runners > 0
+    ? `${plural(m.eligible_runners, 'eligible runner')}${m.possible_runners > 0 ? `; possibly ${m.possible_runners} more through org runners (group access not verified)` : ''}`
+    : reasonText(m, repo);
   return h('li', { class: ['routing-machine', m.eligible_runners > 0 ? 'ok' : null] },
     h('a', { href: `#/machines/${enc(m.machine_id)}` }, m.machine), ': ', text);
 }

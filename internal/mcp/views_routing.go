@@ -53,8 +53,8 @@ var routingReasons = []string{"no_runner", "label_mismatch", "offline", "drainin
 
 var routingMachineSchema = Obj(map[string]Schema{
 	"machine":          machineRefSchema,
-	"eligible_runners": Int("Runners on this machine whose labels include every label of the job."),
-	"possible_runners": Int("Org runners that match: runner group access unknown, so possibly eligible, never counted."),
+	"eligible_runners": Int("Runners on this machine that can take it: every label, and registered to the repo or an org runner whose runner group is verified to allow it."),
+	"possible_runners": Int("Other org runners that match: group access not verified, so possibly eligible, never counted as eligible."),
 	"reason":           Enum("Why no runner here can take it, first that applies; absent when eligible_runners > 0.", routingReasons...),
 	"missing_labels":   Arr(Untrusted(""), "With label_mismatch: the labels the closest runner lacks."),
 	"offline_since":    timeS("With offline."),
@@ -68,7 +68,7 @@ var RoutingSchema = Obj(map[string]Schema{
 		"workflow": Untrusted("Workflow name."), "job": Untrusted("Job name."),
 		"labels":           Arr(Untrusted(""), "Labels requested by the job in its latest run."),
 		"hosted":           Bool("The labels name a GitHub-hosted image: no fleet runner can take it."),
-		"eligible_runners": Int("Over all machines."), "possible_runners": Int("Org runners, possibly eligible."),
+		"eligible_runners": Int("Over all machines."), "possible_runners": Int("Org runners whose group access is not verified: possibly eligible."),
 		"unplaced_eligible": Int("Matching runners GitHub lists that no machine with an agent reports."),
 		"machines":          Arr(routingMachineSchema, "Machines with eligible runners first."),
 		"rules":             Arr(Str(""), "Routing rules in effect; none yet."),
