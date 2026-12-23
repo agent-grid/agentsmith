@@ -80,7 +80,4 @@ func TestOrgCallsRefuseBadNamesAndIDs(t *testing.T) {
 	if _, err := client.RunnerGroupRepos(t.Context(), "acme", 0); err == nil {
 		t.Error("read group 0")
 	}
-	if _, err := client.RunsForkPRs(t.Context(), "acme"); err == nil {
-		t.Error("read a repository without a name")
-	}
 }

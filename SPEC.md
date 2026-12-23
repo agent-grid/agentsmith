@@ -762,7 +762,8 @@ A provision order is the **second instruction** a server can give an agent, afte
    1. The server checks every machine's eligibility again.
    2. It reads the repo **live with the pasted token**: `GET /repos/{o}/{r}` for `private`/`visibility`, never a cache. It refuses:
       - a public repo;
-      - a private or internal repo whose fork-PR workflows are enabled (`GET /repos/{o}/{r}/actions/permissions/fork-pr-workflows-private-repos`), since fork code reaches a self-hosted runner there just as on a public repo.
+      - a private or internal repo whose fork-PR workflows are enabled (`GET /repos/{o}/{r}/actions/permissions/fork-pr-workflows-private-repos`), since fork code reaches a self-hosted runner there just as on a public repo;
+      - a repo whose policy GitHub's answer does not state: silence is not a no.
    3. It mints **one registration token per machine**, so each order is independent and expires on its own.
 
    Registration tokens are held **in server memory only**, keyed by order. A failed mint or check stops the whole request with one line, and any tokens already minted are dropped.
@@ -1014,7 +1015,7 @@ type ProvisionOrder struct {
 - **The token:** never stored unless Remember is ticked (with the password), never logged, echoed or put in a URL. Registration tokens are memory-only, go to exactly one machine each, and are sent only until its first report.
 - **Repos:** public repos are refused, and so are private or internal repos that run fork-PR workflows, both checked live at mint. The check at mint is not enough on its own, because the runners are persistent. So, for every repo where an order registered runners (on a machine that is not revoked):
   - **The watch:** the poller re-reads `GET /repos/{o}/{r}` and the fork-PR policy with its own read-only credential, hourly per repo. It retries an unknown reading every 5 minutes. A request's own checks count as the first safe reading.
-  - **Unknown is not safe:** a failed read, no reading yet, or a safe reading older than 2 h 15 min (the poller isn't running) is `unknown`.
+  - **Unknown is not safe:** a failed read, an answer that does not state the fork-PR policy, no reading yet, or a safe reading older than 2 h 15 min (the poller isn't running) is `unknown`.
   - **Public or fork-PR:** `what_needs_attention` raises a critical `repo_exposed` item (a warning when `unknown`), with the repo in `subject.repo`, `evidence.exposure` (`public`, `fork_pr` or `unknown`) and the machine count. `Overview.exposed` lists the repo with the machines its order-created runners are on (`{repo, state, checked_at, machines: [{id, name, draining}]}`), and the dashboard offers to drain those machines.
 
   We don't stop runners automatically in this version. If we did, only our own managed runners for that repo, never observed ones.

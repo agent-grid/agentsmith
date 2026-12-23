@@ -132,11 +132,6 @@ type Repo struct {
 	Visibility    string `json:"visibility"` // public | private | internal
 }
 
-// ForkPRPolicy is the fork pull request workflow policy of a private or
-// internal repo (GET …/actions/permissions/fork-pr-workflows-private-repos).
-type ForkPRPolicy struct {
-	RunWorkflows bool `json:"run_workflows_from_fork_pull_requests"`
-}
 type Run struct {
 	ID         int64  `json:"id"`
 	WorkflowID *int64 `json:"workflow_id"`
@@ -211,11 +206,17 @@ func (c *Client) Repo(ctx context.Context, repo string) (out Repo, err error) {
 	return
 }
 
-// ForkPRPolicy reads whether fork pull requests run workflows in a private
-// or internal repo.
-func (c *Client) ForkPRPolicy(ctx context.Context, repo string) (out ForkPRPolicy, err error) {
-	_, err = c.conditional(ctx, c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out)
-	return
+// RunsForkPRs is whether fork pull requests run workflows in a private or
+// internal repo. It is nil when GitHub's answer does not say, which is not a
+// no: callers must not take such a repo for safe.
+func (c *Client) RunsForkPRs(ctx context.Context, repo string) (*bool, error) {
+	var out struct {
+		Run *bool `json:"run_workflows_from_fork_pull_requests"`
+	}
+	if _, err := c.conditional(ctx, c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out); err != nil {
+		return nil, err
+	}
+	return out.Run, nil
 }
 
 func (c *Client) Run(ctx context.Context, repo string, id int64) (out Run, err error) {

@@ -141,16 +141,6 @@ func (c *Client) RunnerGroupRepos(ctx context.Context, org string, id int64) ([]
 	return names, nil
 }
 
-// RunsForkPRs is ForkPRPolicy for a check that must not take silence for no:
-// nil when GitHub's answer does not say.
-func (c *Client) RunsForkPRs(ctx context.Context, repo string) (*bool, error) {
-	var out struct {
-		Run *bool `json:"run_workflows_from_fork_pull_requests"`
-	}
-	_, err := c.request(ctx, "GET", c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out)
-	return out.Run, err
-}
-
 // CoreRemaining is how many requests are left for the token's user. Unlike
 // RateLimit, an answer without the count is an error, not 0.
 func (c *Client) CoreRemaining(ctx context.Context) (int, error) {
