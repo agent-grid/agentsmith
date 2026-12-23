@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,35 @@ func TestBurstCredentialCLI(t *testing.T) {
 				}
 				return v
 			}
+			// audited fails unless exactly these credential rows exist.
+			audited := func(want ...string) {
+				t.Helper()
+				st, err := openStore(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer st.Close()
+				rows, err := st.AuditLog(t.Context(), "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []string
+				for _, r := range rows {
+					if !strings.HasPrefix(r.Action, "burst_") {
+						continue
+					}
+					got = append(got, r.Action)
+					if r.Actor != store.ActorCLI || r.MachineID != "" || r.Detail != `{"credential":"`+key+`"}` {
+						t.Errorf("audit row %+v", r)
+					}
+				}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Errorf("audit rows %v, want %v", got, want)
+				}
+			}
+			const set, cleared = store.AuditBurstCredentialSet, store.AuditBurstCredentialClear
 			exec := func(sql string) {
 				t.Helper()
 				st, err := openStore(dir)
@@ -56,11 +86,13 @@ func TestBurstCredentialCLI(t *testing.T) {
 			if err := run("clear-credential", ""); err != nil {
 				t.Fatalf("clear with none stored: %v", err)
 			}
+			audited()
 			for _, v := range []string{"TESTTOKEN-1", "TESTTOKEN~2._"} {
 				if err := run("set-credential", " "+v+"\r\n"); err != nil || secret() != v {
 					t.Fatalf("set: %v", err)
 				}
 			}
+			audited(set, set)
 			const kept = "TESTTOKEN~2._"
 			for what, in := range map[string]string{
 				"empty": "", "blank": " \n", "too long": strings.Repeat("TESTTOKEN", 60), "over the read limit": strings.Repeat("TESTTOKEN", 600),
@@ -79,6 +111,8 @@ func TestBurstCredentialCLI(t *testing.T) {
 				t.Errorf("a terminal: %v", err)
 			}
 
+			audited(set, set) // a refused one adds none
+
 			// Clearing waits for the VMs; replacing does not.
 			exec(`INSERT INTO burst_vms (id, name, org, repo, labels_json, runner_group, state, state_at, created_at, expires_at) VALUES ('a', 'asb-a', 'acme', '', 'null', '', 'planned', 0, 0, 0)`)
 			for _, state := range []burst.State{burst.Planned, burst.Creating, burst.Booting, burst.Idle, burst.Busy, burst.Deleting} {
@@ -90,6 +124,7 @@ func TestBurstCredentialCLI(t *testing.T) {
 			if err := run("set-credential", kept); err != nil {
 				t.Errorf("replacing with a VM: %v", err)
 			}
+			audited(set, set, set) // also for the same value
 			exec(`UPDATE burst_vms SET state = 'deleted'`)
 			exec(`ALTER TABLE burst_vms RENAME TO hidden`)
 			if err := run("clear-credential", ""); err == nil || secret() != kept {
@@ -99,6 +134,7 @@ func TestBurstCredentialCLI(t *testing.T) {
 			if err := run("clear-credential", ""); err != nil || secret() != "" {
 				t.Errorf("clear: %v", err)
 			}
+			audited(set, set, set, cleared)
 		})
 	}
 	for _, args := range [][]string{nil, {"set-credential"}, {"clear-credential"}, {"clear-credential", "aws"}, {"clear-credential", "azure", "github"}} {

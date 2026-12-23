@@ -236,8 +236,7 @@ func TestBurstAzureChangesWhileVMsExist(t *testing.T) {
 	}
 }
 
-// A page that does not know azure saves burst: azure stays. So it does when
-// the page still has an older object.
+// A page that does not know azure saves burst: azure stays.
 func TestBurstSavedWithoutAzure(t *testing.T) {
 	e := newBurstEnv(t, api.BurstDryRun)
 	e.addVM(burst.Idle)
@@ -354,6 +353,9 @@ func TestBurstOnOrder(t *testing.T) {
 		{"demo", true, on(map[string]any{"wait_s": 1, "max_vms": nil}), nil, 403, "forbidden"},
 		{"demo with everything right", true, map[string]any{"mode": "on"}, map[string]any{"password": testPassword, "confirm_limits": true}, 403, "forbidden"},
 		{"bad field", false, on(map[string]any{"wait_s": 1, "max_vms": nil}), nil, 400, "bad_request"},
+		{"bad max_vms, no max_usd_per_day", false, on(map[string]any{"max_vms": 999, "max_usd_per_day": nil}), nil, 400, "bad_request"},
+		{"bad max_usd_per_day, no hours", false, on(map[string]any{"max_usd_per_day": -1, "max_vm_hours_per_day": nil}), nil, 400, "bad_request"},
+		{"bad hours, no max_vms", false, on(map[string]any{"max_vm_hours_per_day": -1, "max_vms": nil}), nil, 400, "bad_request"},
 		{"no password", false, on(map[string]any{"max_vms": nil}), nil, 401, "wrong_password"},
 		{"no max_vms", false, on(map[string]any{"max_vms": nil}), map[string]any{"password": testPassword, "confirm_limits": true}, 409, "burst_limits"},
 		{"no max_usd_per_day", false, on(map[string]any{"max_usd_per_day": nil}), map[string]any{"password": testPassword, "confirm_limits": true}, 409, "burst_limits"},
@@ -382,6 +384,10 @@ func TestBurstOnOrder(t *testing.T) {
 	e = newBurstEnv(t, api.BurstOn)
 	if status, code := e.patch(e.fields(map[string]any{"wait_s": 900}), map[string]any{"password": testPassword}); code != "burst_unavailable" {
 		t.Errorf("still on: %d %s", status, code)
+	}
+	// A limit left out is refused then too.
+	if status, code := e.patch(e.fields(map[string]any{"max_vms": nil}), map[string]any{"password": testPassword}); code != "burst_limits" {
+		t.Errorf("still on without a limit: %d %s", status, code)
 	}
 }
 

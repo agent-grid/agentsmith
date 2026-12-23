@@ -21,6 +21,9 @@ type burstChange struct {
 	modeOnly  bool // only the mode was sent: everything else stays
 	keepAzure bool // azure was not sent
 	limits    bool // the three limits were sent
+	noVMs     bool // and which one was not
+	noHours   bool
+	noUSD     bool
 	confirm   bool // confirm_limits
 	password  string
 }
@@ -46,7 +49,8 @@ func parseBurstChange(raw json.RawMessage, in api.SettingsPatch) (*burstChange, 
 	_, mode := keys["mode"]
 	c.modeOnly = mode && len(keys) == 1
 	c.keepAzure = sent.Azure == nil // null is sent, and removes it
-	c.limits = jsonSent(sent.MaxVMs) && jsonSent(sent.MaxVMHoursPerDay) && jsonSent(sent.MaxUSDPerDay)
+	c.noVMs, c.noHours, c.noUSD = !jsonSent(sent.MaxVMs), !jsonSent(sent.MaxVMHoursPerDay), !jsonSent(sent.MaxUSDPerDay)
+	c.limits = !c.noVMs && !c.noHours && !c.noUSD
 	return c, nil
 }
 
@@ -60,10 +64,19 @@ func (c *burstChange) clean() (err error) {
 	if c.modeOnly {
 		check = api.DefaultBurstSettings()
 		check.Mode = c.set.Mode
-	} else if check.Mode == api.BurstOn && !c.limits {
-		// A missing limit is burst_limits, after the password, not a 400.
+	} else if check.Mode == api.BurstOn {
+		// A missing limit is burst_limits, after the password, not a 400. A
+		// default stands in for it here; apply refuses before it is stored.
 		def := api.DefaultBurstSettings()
-		check.MaxVMs, check.MaxVMHoursPerDay, check.MaxUSDPerDay = def.MaxVMs, def.MaxVMHoursPerDay, def.MaxUSDPerDay
+		if c.noVMs {
+			check.MaxVMs = def.MaxVMs
+		}
+		if c.noHours {
+			check.MaxVMHoursPerDay = def.MaxVMHoursPerDay
+		}
+		if c.noUSD {
+			check.MaxUSDPerDay = def.MaxUSDPerDay
+		}
 	}
 	c.set, err = cleanBurstSettings(check)
 	return err
