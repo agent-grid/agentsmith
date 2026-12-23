@@ -45,6 +45,26 @@ const STATES = [
   ['burstfail', 'Unknown: Can\'t read whether cloud VMs are running.', 'phone-light'],
 ];
 
+// unreadable is what of the VM table can't be read without scrolling: a cell
+// that is cut or has no column name in view, or a name on more than two lines.
+// Runs in the page.
+function unreadable(sel) {
+  const out = [], box = document.querySelector(sel).parentElement.getBoundingClientRect(), right = Math.min(box.right, innerWidth) + 1;
+  const heads = [...document.querySelectorAll(`${sel} th`)];
+  if (heads.at(-1).textContent !== 'Should end by') out.push('the last column is another one');
+  for (const td of document.querySelectorAll(`${sel} td`)) {
+    const text = document.createRange();
+    text.selectNodeContents(td);
+    const r = text.getBoundingClientRect(), head = heads[td.cellIndex], stacked = head.closest('thead').offsetWidth < 2;
+    if (r.left < box.left || r.right > right) out.push(`${td.textContent} is cut`);
+    if (stacked ? getComputedStyle(td, '::before').content !== `"${head.textContent}"` : head.getBoundingClientRect().right > right) out.push(`${td.textContent} has no column name`);
+    if (td.cellIndex) continue;
+    text.selectNodeContents(td.firstChild); // now one box a line
+    if (text.getClientRects().length > 2) out.push(`${td.textContent} is on more than two lines`);
+  }
+  return out;
+}
+
 // Made-up settings that the server accepts, and made-up credentials.
 const ID = '00000000-0000-0000-0000-000000000000', GROUP = `/subscriptions/${ID}/resourceGroups/burst-rg/providers`;
 const FIELDS = { subscription_id: ID, tenant_id: ID, client_id: ID, resource_group: 'burst-rg', region: 'westeurope', vm_size: 'Standard_D8ads_v6',
@@ -187,6 +207,7 @@ export const SCENARIOS = [
     if (/\d cloud VM/.test(line)) {
       await page.click(`${STATE} .fold-toggle`);
       await page.see(`${STATE} table`, 'asb-mock-1');
+      same(await page.run(unreadable, `${STATE} table`), []);
     }
     await env.shot('settings');
   } })),
@@ -248,12 +269,46 @@ export const SCENARIOS = [
     ok((await focused(page, 'Check again')).endsWith('Cloud VMs'));
   } },
 
+  // In the usual case of no VM, the first answer moves nothing that can be clicked.
+  { name: 'on-demand-first-answer', views: only('phone-light'), async run(page) {
+    await settings(page, 'burst');
+    await page.run(() => { location.hash = '#/repos'; });
+    await page.wait('the card is gone', () => !document.querySelector('#burst'));
+    const [before, after] = await page.run(async none => {
+      Math.random = () => 0.99; // the mock's slowest answer: 230 ms
+      const at = async want => {
+        for (const end = Date.now() + 5000; Date.now() < end; await new Promise(r => setTimeout(r, 5))) {
+          const last = document.querySelector(`${none} .fold-toggle`);
+          if (!last || !want(last.textContent)) continue;
+          const card = document.querySelector('#burst'), y = card.getBoundingClientRect().top;
+          return { height: card.offsetHeight, tops: [...card.querySelectorAll('button, input, select')].filter(e => e.checkVisibility())
+            .map(e => [e.id || (e === last ? 'last' : e.textContent), e.getBoundingClientRect().top - y]) };
+        }
+        return null;
+      };
+      location.hash = '#/settings';
+      return [await at(t => t.includes('Reading whether')), await at(t => t.includes('Cloud VMs'))];
+    }, NONE);
+    ok(before?.tops.some(([name]) => name.includes('Azure')), 'seen before the first answer');
+    same(after, before);
+  } },
+
   { name: 'azure-form', views: only('desktop-dark', 'phone-light'), async run(page, env) {
     await settings(page, 'burst');
     await page.run(() => { Math.random = () => 0.99; }); // the mock's slowest answer: 230 ms
     await page.click(`${AZURE} .fold-toggle`);
     await page.see(AZURE, 'Client secret: not stored.');
     await page.see(AZURE, 'set-credential github < github-token.txt');
+    // What differs between the two commands is in view, and Save keeps off them.
+    same(await page.run(sel => [...document.querySelectorAll(`${sel} pre`)].map(pre => {
+      const word = /(?<=set-credential )\w+/.exec(pre.textContent), text = document.createRange(), box = pre.getBoundingClientRect();
+      text.setStart(pre.firstChild, word.index);
+      text.setEnd(pre.firstChild, word.index + word[0].length);
+      const r = text.getBoundingClientRect();
+      return [word[0], r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom];
+    }), AZURE), [['azure', true], ['github', true]]);
+    const gap = await page.run(sel => document.querySelector('#burst-save').getBoundingClientRect().top - document.querySelector(sel).getBoundingClientRect().bottom, AZURE);
+    ok(gap >= 8, `Save is ${gap} px below the Azure fold`);
     for (const [name, text] of Object.entries(FIELDS)) await fill(page, `azure-${name}`, text);
 
     // Enter saves; what is typed while that runs stays, in the same field.
