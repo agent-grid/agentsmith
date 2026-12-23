@@ -1919,7 +1919,7 @@ The new settings, the `burst_vms` views, the reasons `ramp`, `backoff`, `paused`
 #### Build order
 
 1. **Settings and dry run** (§3.7): built.
-2. **Azure provider and the life of a VM,** tested against a fake provider and a fake GitHub for every row of the state table, every late and failed answer, and a restart in every state, then against a disposable resource group. `on` stays refused in released builds.
+2. **Azure provider and the life of a VM,** tested against a fake provider and a fake GitHub for every row of the state table, every late and failed answer, and a restart in every state, then against a disposable resource group. The life of a VM is in `internal/burst` and its ledger in `burst_vms`; nothing in the server starts it yet. `on` stays refused in released builds.
 3. **Reaper, caps, pause and resume, audit.**
 4. **How many VMs:** its own design, then the dry run changes to it and is measured. Then `on` is allowed, with #513 in the same change.
 5. **Docs:** setup (organization runner groups may need a paid GitHub plan), the image script, the budget alert, costs, restoring a backup.
