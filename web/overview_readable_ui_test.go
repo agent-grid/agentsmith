@@ -65,7 +65,7 @@ for (const min of [5, 15, 45]) {
   let row = null, head = null;
   walk(main, n => { const sc = n.attrs && n.attrs["data-scope"] || ""; if (/^queue:.*:why$/.test(sc)) row = n; if (sc === "live-scope") head = n; });
   const w = part(tile(main, "Waiting for a runner"), "stat-say"), r = part(tile(main, "Busy runners"), "stat-say");
-  if (min === 5) console.log("utilization while waiting: " + txt(part(tile(main, "Utilization"), "stat-say")) + " | " + txt(part(tile(main, "Minutes"), "stat-say")).replace(/^\S+ of/, "N of"));
+  if (min === 5) console.log("utilization while waiting: " + txt(part(tile(main, "Utilization"), "stat-say")) + " | " + txt(part(tile(main, "Minutes"), "stat-say")).replace(/^\S+ of/, "N of").replace(/ \S+ ran on ones/, " N ran on ones"));
   console.log(min + "m: " + txt(part(row, "att-plain")) + " | " + txt(part(row, "fold-toggle")).replace(/^\S+ /, "") + " " + part(row, "fold-body").hidden
     + " | " + txt(w).replace(/\d+m \d+s/, "T") + " [" + tone(w) + "] | " + txt(r) + " [" + tone(r) + "] | " + txt(head));
 }
@@ -90,7 +90,7 @@ Busy runners: Every runner is busy. [plain]
 Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 20m 00s: a long wait. [warn]
 Utilization: Runners are close to full: above 70%, jobs start to queue. Based on partial data: machines reported 60% of the time. [warn]
 Minutes: Most CI time (55%) ran outside your runners, mostly on Blacksmith. [warn]
-utilization while waiting: Not full on average, yet jobs are waiting now: see Busy runners. | N of acme/web's CI time ran on your own runners.
+utilization while waiting: Not full on average, yet jobs are waiting now: see Busy runners. | N of acme/web's CI time ran on your own runners. N ran on ones without an agent.
 5m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T. [plain] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [plain] | Machines and runners: fleet-wide
 15m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: a long wait. [warn] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [warn] | Machines and runners: fleet-wide
 45m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: far too long. [fail] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [fail] | Machines and runners: fleet-wide`
