@@ -36,9 +36,12 @@ cfg=$1
 [ -f "$cfg" ] || fail "config file not found"
 
 # mode FILE: its permission bits in octal, a symlink's target's. GNU stat
-# first: its -f means something else and prints before it fails.
-mode() { stat -L -c '%a' -- "$1" 2> /dev/null || stat -L -f '%Lp' -- "$1"; }
-case $(mode "$cfg") in
+# first: its -f means something else and prints before it fails. Quiet, as
+# stat's own error would print the path; the caller refuses what is not octal.
+mode() { stat -L -c '%a' -- "$1" 2> /dev/null || stat -L -f '%Lp' -- "$1" 2> /dev/null; }
+m=$(mode "$cfg") || m=''
+case $m in
+  '' | *[!0-7]*) fail "cannot read the permissions of the config file" ;;
   *[2367]? | *[2367]) fail "the config file must not be writable by group or others" ;;
 esac
 
@@ -89,7 +92,8 @@ case $CERT_FILE in /*) ;; *) fail "CERT_FILE must be an absolute path" ;; esac
 case $CERT_KEY_FILE in /*) ;; *) fail "CERT_KEY_FILE must be an absolute path" ;; esac
 [ -f "$CERT_FILE" ] || fail "CERT_FILE not found"
 [ -f "$CERT_KEY_FILE" ] || fail "CERT_KEY_FILE not found"
-m=$(mode "$CERT_KEY_FILE")
+m=$(mode "$CERT_KEY_FILE") || m=''
+case $m in '' | *[!0-7]*) fail "cannot read the permissions of the key file (CERT_KEY_FILE)" ;; esac
 [ "$m" = 600 ] || [ "$m" = 400 ] || fail "CERT_KEY_FILE must be mode 0600 (it is $m)"
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }

@@ -661,3 +661,33 @@ func TestAzureSignerStopsWhenOpenSSLGivesNothing(t *testing.T) {
 		})
 	}
 }
+
+// A file whose mode cannot be read is refused, never taken as safe.
+func TestAzureSignerRefusesAnUnreadableMode(t *testing.T) {
+	files := map[string]string{"signer.conf": "the config file", "cert.key": "the key file"}
+	answers := map[string]string{
+		"stat fails":      `echo "stat: $*" >&2; exit 1`,
+		"no answer":       "exit 0",
+		"not octal":       "echo 698; exit 0",
+		"words, then 600": "echo File; echo 600; exit 0",
+	}
+	for file, role := range files {
+		for name, answer := range answers {
+			t.Run(file+", "+name, func(t *testing.T) {
+				f := newAzureFakes(t)
+				f.t = t
+				f.tool("stat", "case \"$*\" in *"+file+") "+answer+" ;; esac")
+				out, stderr, err := f.run(f.config(nil))
+				if err == nil || out != "" || !strings.Contains(stderr, "cannot read the permissions of "+role) {
+					t.Errorf("err = %v, stdout = %q, stderr = %q: want a refusal that names %s", err, out, stderr, role)
+				}
+				if strings.Contains(stderr, f.dir) {
+					t.Errorf("stderr prints a path: %q", stderr)
+				}
+				if len(f.seen) != 0 {
+					t.Errorf("requests were made: %v", f.seen)
+				}
+			})
+		}
+	}
+}
