@@ -156,7 +156,7 @@ type ProvisionFirstJob struct {
 
 // Repo exposure states (RepoExposure.State): a repo where AgentSmith's
 // orders registered runners turned public, enabled fork pull request
-// workflows, or could not be read (SPEC.md §3.5 "Limits → Repos").
+// workflows, or could not be read in full (SPEC.md §3.5 "Limits → Repos").
 const (
 	ExposurePublic  = "public"
 	ExposureForkPR  = "fork_pr"
