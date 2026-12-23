@@ -31,6 +31,8 @@ func incomplete(err error) error {
 // repos are full names. The burst token can't read repositories, so poll
 // does, with the polling credential; nothing else may use poll meanwhile.
 // Any other error than ErrGroupOpen is a read that failed: no start either.
+// burst.ErrRunnerCredential and ErrRunnerForbidden are about burst's token
+// only, never poll's.
 func (r *Runners) CheckGroup(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error) {
 	if len(repos) == 0 {
 		return 0, open("the pool has no repositories")
@@ -38,7 +40,7 @@ func (r *Runners) CheckGroup(ctx context.Context, poll *github.Client, org, name
 	c := r.client()
 	group, err := findGroup(ctx, c, org, name)
 	if err != nil {
-		return 0, incomplete(err)
+		return 0, incomplete(credential(err))
 	}
 	isFalse := func(b *bool) bool { return b != nil && !*b }
 	switch {
@@ -55,7 +57,7 @@ func (r *Runners) CheckGroup(ctx context.Context, poll *github.Client, org, name
 	}
 	admitted, err := c.RunnerGroupRepos(ctx, org, group.ID)
 	if err != nil {
-		return 0, incomplete(err)
+		return 0, incomplete(credential(err))
 	}
 	if !sameRepos(admitted, repos) {
 		return 0, open("its repositories are not the pool's")
