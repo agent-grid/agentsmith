@@ -243,6 +243,20 @@ func TestEvaluateWithoutOneOfItsReads(t *testing.T) {
 			}
 		})
 	}
+	// Only the first read of the rows fails: whether this sample was evaluated
+	// before a restart is not known, so nothing starts.
+	first := newWorld(t)
+	first.e.Ledger = &rowsOnce{Store: first.st}
+	out, err := first.e.Evaluate(t.Context(), first.sample(big))
+	first.wantHeld(out, 0, "unknown")
+	if !errors.Is(err, errDown) || len(first.calls) != 0 {
+		t.Errorf("error %v, calls %v", err, first.calls)
+	}
+	// Who asks for a pause that can't be read is told that burst is paused.
+	first.breakLedger("read pause")
+	if p, err := first.e.PauseState(t.Context()); !p.Paused() || !errors.Is(err, errDown) {
+		t.Errorf("%+v, %v", p, err)
+	}
 	// A pass goes on without the pause.
 	w := newWorld(t)
 	w.mustStart()
@@ -252,6 +266,20 @@ func TestEvaluateWithoutOneOfItsReads(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 	w.want(burst.Idle, "")
+}
+
+// rowsOnce fails the first read of the rows.
+type rowsOnce struct {
+	*store.Store
+	read bool
+}
+
+func (l *rowsOnce) BurstVMsSince(ctx context.Context, since time.Time) ([]burst.Row, error) {
+	if !l.read {
+		l.read = true
+		return nil, errDown
+	}
+	return l.Store.BurstVMsSince(ctx, since)
 }
 
 // One evaluation per sample, also after a restart, and one at a time.
@@ -477,6 +505,26 @@ func TestWhatBreaksARowOfFailures(t *testing.T) {
 	if got := w.outcomes(); got != "failed failed ran failed failed delay failed" {
 		t.Error(got)
 	}
+}
+
+// A job of the pool ends the count of failures. The wait that has begun goes
+// on, though the job was judged after the failure.
+func TestAJobDoesNotEndAWait(t *testing.T) {
+	w := newWorld(t)
+	w.wantHeld(w.evaluate(minute, big), 1)
+	w.createErr = refusedVM
+	w.wantHeld(w.evaluate(minute, big), 1)
+	w.createErr = nil
+	w.wantHeld(w.evaluate(minute, big), 0, "backoff") // the failure is judged
+	w.runner(true, true)
+	w.mustPass(minute)
+	w.jobDone()
+	w.wantHeld(w.evaluate(minute, big), 0, "backoff") // the job is
+	if got := w.outcomes(); got != "ran failed" {
+		t.Fatal(got)
+	}
+	w.wantHeld(w.evaluate(7*minute, big), 0, "backoff")
+	w.wantHeld(w.evaluate(minute, big), 1)
 }
 
 // listCloud and listGitHub are clients whose lists fail with an error of their own.
@@ -739,6 +787,9 @@ func TestPauseThatCannotBeStored(t *testing.T) {
 		}
 		w.wantPaused("")
 		at := w.clock
+		if p, err := w.e.PauseState(t.Context()); p.Reason != burst.PauseQuota || !p.At.Equal(at) || !errors.Is(err, errDown) {
+			t.Errorf("it says %+v, %v", p, err)
+		}
 		w.createErr = nil
 		w.wantHeld(w.evaluate(minute, small), 0, "paused")
 		if err := w.e.Resume(t.Context()); !errors.Is(err, errDown) {
