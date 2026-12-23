@@ -57,7 +57,7 @@ export function view(ctx, st) {
   // ?mock=created: the Created view of a mock token, once per page load.
   const created = api.mode === 'created' && !mockCreateShown ? mockCreated() : null;
   if (created) mockCreateShown = true;
-  if (st.burst) col.appendChild(burstCard(store));
+  if (st.burst) col.appendChild(burstCard(store, ctx));
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
 
   // ?connect=1 when already connected means "add repos": the picker.

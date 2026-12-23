@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,43 @@ const (
 
 	stateBurstInstall = "burst_install_id"
 )
+
+// burstSeen is what attentionBurst needs of the past: when the loops first saw
+// what is still so, zero when it is not. None lies in the future.
+type burstSeen struct {
+	on       time.Time // the mode is on
+	ready    time.Time // on, and nothing is missing for a client
+	noClient time.Time // no client is in use, also no older one
+	failing  time.Time // the clients can't be made, or what is stored for them not be read
+	failed   time.Time // the last of those tries
+	clock    time.Time // the evaluations find the clock set back (burst.ErrClock)
+	// looked is when an evaluation last did its work, or began after one that
+	// had; at first when the loops started. worked: the last one did.
+	looked time.Time
+	worked bool
+}
+
+// since keeps the first time of what is so.
+func since(t *time.Time, so bool, now time.Time) {
+	if !so {
+		*t = time.Time{}
+	} else if t.IsZero() {
+		*t = now
+	}
+}
+
+// tried notes the end of a burstReady.
+func (n *burstSeen) tried(client bool, err error, now time.Time) {
+	since(&n.noClient, !client, now)
+	since(&n.failing, err != nil, now)
+	since(&n.failed, false, now)
+	since(&n.failed, err != nil, now)
+	for _, t := range []*time.Time{&n.on, &n.ready, &n.noClient, &n.failing, &n.clock, &n.looked} {
+		if t.After(now) { // the clock was set back
+			*t = now
+		}
+	}
+}
 
 // burstState is what the loops share.
 type burstState struct {
@@ -46,6 +84,7 @@ type burstState struct {
 	stopped bool
 	// failed: burstReady's last try ended with an error.
 	failed bool
+	seen   burstSeen
 	// access is what the engine's clients were made from, zero when they are
 	// not to be used.
 	access burstAccess
@@ -81,6 +120,9 @@ func (s *Server) startBurst(ctx context.Context) {
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return
 	}
+	s.burst.mu.Lock()
+	s.burst.seen.looked = s.Now()
+	s.burst.mu.Unlock()
 	// While stopped is false this one is waited for, so a Wait that is about to
 	// return can't meet a new one.
 	s.goBackground(func() {
@@ -128,12 +170,19 @@ func (s *Server) burstReady(ctx context.Context) (ready bool, err error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	defer func() { b.failed = err != nil }()
+	now := s.Now()
+	defer func() {
+		b.failed = err != nil
+		b.seen.tried(b.access != burstAccess{}, err, now)
+	}()
 	set, err := s.Store.BurstSettings(ctx)
 	if err != nil {
 		return false, err
 	}
+	on := set.Mode == api.BurstOn
+	since(&b.seen.on, on, now)
 	if set.Azure == nil {
+		since(&b.seen.ready, false, now)
 		b.access = burstAccess{}
 		return false, nil
 	}
@@ -142,12 +191,14 @@ func (s *Server) burstReady(ctx context.Context) (ready bool, err error) {
 	hub, _, hubErr := s.Store.GetSecret(ctx, store.SecretBurstGitHub)
 	a.github = hub
 	if err == nil && a.azureSecret == "" || hubErr == nil && hub == "" {
+		since(&b.seen.ready, false, now)
 		b.access = burstAccess{}
 		return false, nil
 	}
 	if err := errors.Join(err, hubErr); err != nil {
 		return false, err
 	}
+	since(&b.seen.ready, on, now)
 	if _, err := s.Store.GetState(ctx, stateBurstInstall, &a.install); err != nil {
 		return false, err
 	}
@@ -168,8 +219,13 @@ func (s *Server) burstReady(ctx context.Context) (ready bool, err error) {
 	if b.engine.Install == "" { // before its first run; it never changes
 		b.engine.Install = a.install
 	}
-	b.engine.UseClients(c.cloud, c.runners, burst.Changed{Account: !sameAzureAccount(&a.azure, &b.made.azure),
-		CloudCredential: a.azureSecret != b.made.azureSecret, GitHubToken: a.github != b.made.github})
+	changed := burst.Changed{Account: !sameAzureAccount(&a.azure, &b.made.azure), CloudCredential: a.azureSecret != b.made.azureSecret, GitHubToken: a.github != b.made.github}
+	b.engine.UseClients(c.cloud, c.runners, changed)
+	// A list that was refused says nothing about the new credential or account. The next
+	// run of the reaper does, and still knows since when it fails.
+	b.attention = slices.DeleteFunc(slices.Clone(b.attention), func(t burst.Attention) bool {
+		return t.Refused && (t.Org == "" && (changed.CloudCredential || changed.Account) || t.Org != "" && changed.GitHubToken)
+	})
 	b.access, b.made, b.checkGroup = a, a, c.checkGroup
 	return true, nil
 }
@@ -354,10 +410,43 @@ func (s *Server) evaluateBurst(ctx context.Context, smp burst.Sample) {
 		if known, err = s.burstQueueKnown(ctx); !known {
 			smp.Wanted = nil
 		}
-		_, evalErr := s.burst.engine.Evaluate(ctx, smp)
+		s.burstLooks(known)
+		out, evalErr := s.burst.engine.Evaluate(ctx, smp)
+		for _, r := range out.Failed { // fixed codes only; no error need come with it
+			s.Log.Warn("on-demand VM failed", "vm", r.Name, "org", r.Org, "group", r.Group, "labels", r.Labels, "reason", r.EndReason)
+		}
+		// With an error it still did its work if it could say more of any VM
+		// than that something was not known.
+		worked := evalErr == nil || len(out.Started) > 0 || slices.ContainsFunc(out.Held, func(h burst.Held) bool { return h.Reason != burst.HeldUnknown })
+		s.burstLooked(known, worked, evalErr)
 		err = errors.Join(err, evalErr)
 	}
 	s.logBurst(ctx, "evaluation", err)
+}
+
+// burstLooks notes that an evaluation begins. After one that worked that is a
+// look at the waiting jobs too: this one may take minutes. After one that did
+// not it is none, or tries that fail back to back would look like work. known:
+// what waits is.
+func (s *Server) burstLooks(known bool) {
+	b, now := s.burst, s.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if known && b.seen.worked {
+		b.seen.looked = now
+	}
+}
+
+// burstLooked notes its end.
+func (s *Server) burstLooked(known, worked bool, err error) {
+	b, now := s.burst, s.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	since(&b.seen.clock, errors.Is(err, burst.ErrClock), now)
+	b.seen.worked = worked
+	if known && worked {
+		b.seen.looked = now
+	}
 }
 
 func (s *Server) burstQueueKnown(ctx context.Context) (bool, error) {
