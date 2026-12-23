@@ -9,11 +9,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -282,6 +284,9 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step(ctx, "waiting")
+	if serving != nil {
+		addServing(serving, wait.machines, repos)
+	}
 	// Pressure and slow jobs per row (SPEC.md §6 "Machine pressure").
 	alerts, _, err := s.machineAlerts(ctx, now)
 	if err != nil {
@@ -315,6 +320,20 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		out.Items = append(out.Items, mm)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// addServing adds to serving the machines with a runner able to serve one of
+// repos by where GitHub has it registered: a repo runner of it, or an org
+// runner whose group is verified to allow it.
+func addServing(serving map[string]bool, machines []routeMachine, repos []string) {
+	for _, m := range machines {
+		for _, r := range m.runners {
+			serving[m.row.ID] = serving[m.row.ID] || slices.ContainsFunc(repos, func(repo string) bool {
+				able, _ := routing.Access(r.scope, r.repos, repo)
+				return able
+			})
+		}
+	}
 }
 
 // machineOr404 loads one machine with its counts, or writes a 404.

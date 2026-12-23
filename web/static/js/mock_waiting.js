@@ -938,8 +938,8 @@ export function waitingRouting(repo, now) {
 
 export function waitingMachines(now, only = null) {
   const pic = picture(now, only);
-  // Serves the filter: a runner registered to one of its repos.
-  const serves = m => RUNNERS.some(r => MACHINES[r.machine] === m && only.has(r.scope.toLowerCase()));
+  // Serves the filter: a runner able to serve one of its repos.
+  const serves = m => RUNNERS.some(r => MACHINES[r.machine] === m && [...only].some(repo => access(r, repo) === 'able'));
   return { items: MACHINES.map(m => (only ? { ...machine(m, now, pic), serves_filter: serves(m) } : machine(m, now, pic))) };
 }
 
