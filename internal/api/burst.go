@@ -9,7 +9,7 @@ import "time"
 const (
 	BurstOff    = "off"
 	BurstDryRun = "dry_run" // decide and show; create nothing
-	BurstOn     = "on"      // refused until a cloud provider is built
+	BurstOn     = "on"      // reserved: always refused, there is no cloud provider
 )
 
 // Why a label set gets fewer VMs than it has overdue jobs.

@@ -280,6 +280,12 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
+	fleetRunners, queued := wait.runners, wait.queued // before a runner filter narrows them
+	if scoped {
+		if wait, err = wait.scoped(scope); err != nil {
+			return out, err
+		}
+	}
 	out.Waiting = wait.now
 	if !scoped {
 		out.Runners.Reserved = wait.reserved
@@ -287,17 +293,16 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	step(ctx, "waiting")
 	setCapability(&out, wait, records)
 	step(ctx, "capability")
-	// Burst is decided for the whole fleet: a project filter narrows the
-	// view, never the decision.
+	// Burst is decided for the whole fleet: a project or runner filter
+	// narrows the view, never the decision.
 	if settings.Burst.Mode != api.BurstOff {
-		queued := wait.queued
 		if len(repos) > 0 {
 			if _, queued, err = s.waitingJobs(ctx, now); err != nil {
 				return out, err
 			}
 			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
 		}
-		if out.Burst, err = s.burstNow(ctx, wait.runners, queued, settings, status, now); err != nil {
+		if out.Burst, err = s.burstNow(ctx, fleetRunners, queued, settings, status, now); err != nil {
 			return out, err
 		}
 		step(ctx, "burst")

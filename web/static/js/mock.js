@@ -758,6 +758,8 @@ function githubStatus(now) {
 const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage_pct', 'agents', 'draining', 'exposed', 'setup',
   'timeseries.busy_runners', 'timeseries.online_runners', 'timeseries.cpu_pct', 'timeseries.idle_cant_take',
   'waiting.idle_runners', 'waiting.reserved_labels'];
+// Those a runner filter narrows (the server's overviewRunnerScoped).
+const OVERVIEW_RUNNER_SCOPED = /^(machines|runners|utilization_pct|coverage_pct|timeseries\..*|waiting\..*)$/;
 
 function overview(q, mode) {
   // Jobs over the whole window; samples over the last 7 days at most.
@@ -1197,11 +1199,16 @@ function machinesList(q, mode) {
   return { items };
 }
 
+// A request's runner filter, lower case.
+function runnerFilter(q) {
+  const list = k => (q.get(k) || '').toLowerCase().split(',').filter(Boolean);
+  return { labels: list('runner_labels'), groups: new Set(list('runner_groups')) };
+}
+
 function runnerLabels(q, mode, waiting = false) {
   const now = Date.now();
   const only = repoFilter(q);
-  const selected = (q.get('runner_labels') || '').toLowerCase().split(',').filter(Boolean);
-  const groupKeys = new Set((q.get('runner_groups') || '').toLowerCase().split(',').filter(Boolean));
+  const { labels: selected, groups: groupKeys } = runnerFilter(q);
   const groups = waiting ? waitingRunnerGroups() : mode === 'empty' ? [] : RUNNER_GROUPS;
   const options = new Set();
   const empty = () => ({ total: 0, online: 0, busy: 0, reserved: 0 });
@@ -2160,7 +2167,7 @@ function createAPIToken(b) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // The Overview with the on-demand decision on it, made for the whole fleet
-// whatever the project filter: waiting() is the unfiltered queue.
+// whatever the project or runner filter: waiting() is the unfiltered queue.
 function withBurst(d, waiting) {
   const set = state.cur.burst;
   if (set.mode === 'off') return d;
@@ -2197,15 +2204,15 @@ export async function handle(method, path, body, mode) {
       const only = repoFilter(q);
       const w = overviewWindowOf(q);
       const now = Date.now();
-      const base = waitingOverview(sampleWindow(w), now, only);
+      const base = waitingOverview(sampleWindow(w), now, only, runnerFilter(q));
       const trend = waitingTrend(OVERVIEW_WIN[w] * S, now, only);
       // Past 7 days the job tiles follow the trend: the same fleet jobs,
       // minutes in proportion (the fixture's tiles stand for 7 days).
       const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
       return withBurst({ ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
         history_start: waitingHistoryStart(now), queue_trend: trend,
-        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) },
-      () => (only ? waitingOverview(sampleWindow(w), now).waiting : base.waiting));
+        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
+      () => waitingOverview(sampleWindow(w), now).waiting);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
@@ -2229,9 +2236,8 @@ export async function handle(method, path, body, mode) {
   if (route === 'GET /api/ui/overview') {
     const d = overview(q, mode);
     return withBurst(d, () => {
-      if (!repoFilter(q)) return d.waiting;
       const all = new URLSearchParams(q);
-      all.delete('repos');
+      for (const k of ['repos', 'runner_labels', 'runner_groups']) all.delete(k);
       return overview(all, mode).waiting;
     });
   }

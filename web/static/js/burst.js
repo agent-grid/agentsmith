@@ -38,7 +38,8 @@ export function burstWords(b) {
 }
 
 // burstPanel is the Overview's panel; null while burst is off. fleetWide is
-// the page's "fleet-wide" tag under a project filter, which never narrows it.
+// the page's "fleet-wide" tag under a project or runner filter, which never
+// narrows it.
 export function burstPanel(b, fleetWide = null) {
   if (!b) return null;
   const chips = labels => h('span', { class: 'cap-labels', title: labels.join(', ') }, labels.slice(0, 8).map(l => h('span', { class: 'chip' }, l)),

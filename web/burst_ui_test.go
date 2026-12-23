@@ -34,7 +34,7 @@ console.log(b.burstPanel(undefined));`)
 }
 
 // The mock serves the panel's data under ?mock=burst, for the whole fleet
-// under a project filter too, and nothing while the setting is off.
+// under a project or runner filter too, and nothing while the setting is off.
 func TestMockBurstOverview(t *testing.T) {
 	got := runJS(t, `
 const store = new Map([["agentsmith.mock", "burst"], ["agentsmith.mock.authed", "1"]]);
@@ -47,10 +47,11 @@ const say = async q => {
 };
 await say("");
 await say("&repos=acme/api");
+await say("&runner_labels=macos");
 const { burst } = await handle("GET", "/api/ui/settings", null, "burst");
 await handle("PATCH", "/api/ui/settings", { burst: { ...burst, mode: "off" } }, "burst");
 await say("");`)
-	want := "2 2 max_vms false\n2 2 max_vms true\nnone false"
+	want := "2 2 max_vms false\n2 2 max_vms true\n2 2 max_vms false\nnone false"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

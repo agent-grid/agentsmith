@@ -13,6 +13,7 @@ import (
 // unknown live state.
 type RunnerLabelSnapshot struct {
 	MachineID string
+	RootHash  string // with MachineID, the runner's key
 	Scope     string
 	RunnerID  int64
 	Name      string
@@ -43,7 +44,7 @@ type RunnerLabelSnapshot struct {
 func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]RunnerLabelSnapshot, error) {
 	args := append(windowsEvidenceArgs(now), Unix(now.Add(-OnlineAfter)))
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsFleetScope)+`
-		SELECT r.machine_id, COALESCE(w.repo, CASE WHEN `+legacyWindowsServiceHint("r", "m")+` THEN '' ELSE r.scope END), COALESCE(r.github_runner_id, 0), r.name,
+		SELECT r.machine_id, r.root_hash, COALESCE(w.repo, CASE WHEN `+legacyWindowsServiceHint("r", "m")+` THEN '' ELSE r.scope END), COALESCE(r.github_runner_id, 0), r.name,
 		CASE WHEN r.identity_source = 'service' THEN r.service_scope_hint WHEN `+legacyWindowsServiceHint("r", "m")+` THEN r.scope ELSE '' END, COALESCE(g.labels_json, r.labels_json),
 		(COALESCE(`+CurrentSQL+`, 0) AND m.drain_desired <> 'drain'), m.drain_desired = 'drain', m.runner_snapshot_current, r.listener, r.busy, `+runnerListed+`,
 		g.labels_json IS NOT NULL, r.managed, m.os, m.arch
@@ -62,7 +63,7 @@ func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]Runn
 	for rows.Next() {
 		var runner RunnerLabelSnapshot
 		var labels string
-		if err := rows.Scan(&runner.MachineID, &runner.Scope, &runner.RunnerID, &runner.Name, &runner.ServiceHint, &labels,
+		if err := rows.Scan(&runner.MachineID, &runner.RootHash, &runner.Scope, &runner.RunnerID, &runner.Name, &runner.ServiceHint, &labels,
 			&runner.Serving, &runner.Draining, &runner.Current, &runner.Listener, &runner.Busy, &runner.Listed,
 			&runner.LabelsRead, &runner.Managed, &runner.Host.OS, &runner.Host.Arch); err != nil {
 			return nil, err

@@ -78,8 +78,9 @@ func TestBurstSettings(t *testing.T) {
 	if st.Burst.Mode != api.BurstDryRun || st.MergesPerDayTarget != 0 {
 		t.Fatalf("after refusals: %+v", st)
 	}
-	// A full save from an older page never touches it.
-	st.Burst = api.BurstSettings{}
+	// A full save never touches it: not from an older page, and not to turn
+	// it on.
+	st.Burst = on
 	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
 	if b := get(); b.Mode != api.BurstDryRun || len(b.Pools) != 1 {
 		t.Fatalf("after PUT: %+v", b)
@@ -149,6 +150,11 @@ func TestBurstDryRun(t *testing.T) {
 	ov := overview("&repos=acme/api")
 	if ov.Waiting.Jobs != 0 || ov.Burst == nil || ov.Burst.Wanted != 1 || ov.FleetWide[len(ov.FleetWide)-1] != "burst" {
 		t.Fatalf("filtered: waiting %d, burst %+v, fleet_wide %v", ov.Waiting.Jobs, ov.Burst, ov.FleetWide)
+	}
+	// So does a runner filter, here for runners the fleet does not have.
+	ov = overview("&runner_labels=gpu")
+	if !ov.Waiting.Scoped || ov.Waiting.IdleRunners != 0 || ov.Burst == nil || ov.Burst.Wanted != 1 || len(ov.Burst.Groups) != 1 {
+		t.Fatalf("runner filter: %+v", ov.Burst)
 	}
 	out, _, err := f.e.srv.toolFleetSummary(t.Context(), json.RawMessage(`{"window":"1h"}`))
 	if err != nil {

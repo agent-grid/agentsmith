@@ -532,7 +532,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
 	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group; GitHub's job record does not say which): in no item, and whether a runner can take them is unknown. Absent when 0."),
 	"burst": Obj(map[string]Schema{
-		"mode":     Enum("dry_run: it only shows what it would start; no VM is created.", api.BurstDryRun, api.BurstOn),
+		"mode":     Enum("dry_run: it only shows what it would start; no VM is created.", api.BurstDryRun),
 		"wanted":   Int("Cloud VMs the waiting jobs call for now, within the limits."),
 		"unserved": Int("Overdue jobs a VM could take that a limit (reason) leaves waiting."),
 		"reason":   Enum("What holds wanted down for the whole fleet; absent when nothing does.", api.BurstReasonStale, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonMaxVMs),
