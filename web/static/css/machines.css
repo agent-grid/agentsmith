@@ -54,6 +54,7 @@ table.t td.trend-td { padding-top: 4px; padding-bottom: 4px; }
 
 /* Runner inventory (D25) */
 .runner-name { display: inline-flex; align-items: center; gap: 4px; }
+.runner-note { max-width: 46ch; white-space: normal; }
 .chip { display: inline-block; font-size: 11.5px; border: 1px solid var(--as-border-strong); border-radius: var(--as-radius-sm); padding: 0 6px; white-space: nowrap; }
 .chip.quiet { border-color: var(--as-border); color: var(--as-text-muted); }
 

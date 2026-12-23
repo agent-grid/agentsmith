@@ -237,7 +237,11 @@ export function summary(sel, waiting, note = 'Other figures keep their project o
   } else if (counts && complete(sel)) {
     result = sel.groups.length ? 'No runners match the selected filters.' : 'No runners match all selected labels and projects.';
   }
+  // They might match: said apart, never as no match.
+  const n = counts?.labels_unknown || 0;
+  if (n && !counts.total && complete(sel)) result = 'No runner is known to match the selected filters.';
   return panel('Matching runners now', h('div', null, h('div', null, result),
+    n ? h('div', { class: 'small' }, `${fmtNum(n)}${counts.total ? ' more' : ''} might match: ${n === 1 ? 'its' : 'their'} labels are not known.`) : null,
     waiting && sel.selected.length ? h('div', { class: 'small' }, `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`) : null,
     h('div', { class: 'small muted' }, note)));
 }

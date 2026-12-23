@@ -12,6 +12,7 @@ import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import * as dr from '../drain.js';
 import { ordersSentence, ordersHelp, poolLabels, degradedWords } from '../consent.js';
+import { unknownReason } from '../waiting.js';
 import { hasLoad, loadLine, noLoadText, LOAD_INFO, NO_LOAD_INFO } from '../load.js';
 
 export const refreshMs = 30000;
@@ -255,21 +256,36 @@ function ordersPanel(m) {
 function runnersPanel(m) {
   const runners = m.runner_list || [];
   const machineOnline = m.status !== 'offline';
+  // Where a runner is registered: GitHub's record wins over the agent's.
+  const elsewhere = r => (r.github_scope
+    ? `The agent reports this runner as registered to ${r.scope}; GitHub lists it as an org runner of ${r.github_scope}. Shown as GitHub lists it.` : null);
   const details = r => kit.infoTip(kit.tipFacts([
-    ['Scope', r.scope || kit.dash()],
+    ['Scope', r.github_scope || r.scope || kit.dash()],
+    r.github_scope ? ['Agent reports', r.scope] : null,
     ['GitHub', r.github_status || kit.dash()],
     ['Version', r.version || kit.dash()],
     ['Directory ID', r.root_hash],
     r.name ? null : ['Name', 'Not readable. On the machine: agentsmith runner observe <root> --name NAME'],
   ]), { label: `Details for ${r.name || 'unnamed runner'}` });
   const cols = [
-    { label: 'Runner', cls: 'nowrap', cell: r => h('span', { class: 'runner-name' },
-      r.name ? h('span', { class: 'mono' }, r.name) : h('span', { class: 'muted' }, 'Unnamed runner'), details(r)) },
+    { label: 'Runner', cls: 'nowrap', cell: r => [h('span', { class: 'runner-name' },
+      r.name ? h('span', { class: 'mono' }, r.name) : h('span', { class: 'muted' }, 'Unnamed runner'), details(r)),
+      elsewhere(r) ? h('div', { class: 'small muted runner-note', 'data-scope': 'runner-registration' }, elsewhere(r)) : null] },
     { label: 'Status', cell: r => runnerPill(r, machineOnline) },
     { label: 'Management', cell: r => (r.managed ? h('span', { class: 'chip' }, 'Managed') : h('span', { class: 'chip quiet' }, 'Read-only')) },
     { label: 'Labels', cell: r => {
+      const tags = list => list.map(l => h('span', { class: 'tag' }, l));
+      if (r.labels_unknown) {
+        // What is known of them, why the rest is not, and what would fix it.
+        const proven = r.proven_labels || [];
+        const why = unknownReason({ scope: r.github_scope || r.scope, reason: r.labels_unknown });
+        return h('div', { 'data-scope': 'runner-labels-unknown' },
+          proven.length ? h('span', null, tags(proven)) : null,
+          h('div', { class: 'small muted runner-note' }, proven.length ? 'From jobs it ran; it may have others. ' : 'Labels not known. ',
+            `${why[0].toUpperCase()}${why.slice(1)}.`));
+      }
       const labels = (r.labels && r.labels.length ? r.labels : r.github_labels) || [];
-      return labels.length ? h('span', null, labels.map(l => h('span', { class: 'tag' }, l))) : null;
+      return labels.length ? h('span', null, tags(labels)) : null;
     } },
   ];
   return ui.panel(`Runners · ${runners.length}`,

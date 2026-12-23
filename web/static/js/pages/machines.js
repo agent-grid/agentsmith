@@ -188,6 +188,7 @@ export function view(ctx, data) {
   const byMachine = labels.matchInventory(labelSel) ? labelSel.byMachine || {} : null;
   const complete = labels.active(labelSel) && labels.complete(labelSel);
   const match = m => Object.hasOwn(byMachine || {}, m.id) ? byMachine[m.id] : null;
+  // Runners whose labels are not known might match: such a machine is not dimmed.
   const dim = m => byMachine && complete ? !match(m) : !groupOn && notServing(m);
   main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
@@ -220,7 +221,8 @@ export function view(ctx, data) {
         `${counts?.total || 0} matching`,
         counts?.total ? h('div', null, `${counts.busy} busy · ${counts.online} online`) : null,
         counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
-        counts?.unknown ? h('div', null, `${counts.unknown} status unknown`) : null));
+        counts?.unknown ? h('div', null, `${counts.unknown} status unknown`) : null,
+        counts?.labels_unknown ? h('div', null, `${counts.labels_unknown} might: labels not known`) : null));
     } },
     { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
       num: true, cell: m => (isNum(m.utilization_pct) ? h('span', { class: m.status === 'offline' ? 'muted' : null }, fmtPct(m.utilization_pct, 0)) : na()) },
@@ -230,7 +232,7 @@ export function view(ctx, data) {
 
   ];
   const serving = items.filter(m => m.serves_filter === true).length;
-  const matched = items.filter(m => match(m)).length;
+  const matched = items.filter(m => match(m)?.total).length;
   const scope = byMachine && (complete || matched) ? ` · ${matched} matching`
     : filterOn && !groupOn ? ` · ${serving} serving ${projects.label(sel.repos)}` : '';
   const title = `${items.length} machines · ${online} online${scope}`;
@@ -238,6 +240,6 @@ export function view(ctx, data) {
     ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
   if (byMachine && (complete || matched)) main.appendChild(h('p', { class: 'small muted' }, groupOn
     ? 'Matching counts use verified runner group membership. Busy runner totals and resource metrics cover each machine.'
-    : 'Matching counts use reported labels. Busy runner totals and resource metrics cover each machine.'));
+    : 'Matching counts use GitHub\'s labels; without them, the labels of jobs a runner ran. Busy runner totals and resource metrics cover each machine.'));
   if (filterOn) main.appendChild(h('p', { class: 'small muted', 'data-scope': 'machines-fleet-wide' }, 'CPU, RAM, disk and utilization are per machine, for all its work: ', projects.fleetWide()));
 }

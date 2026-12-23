@@ -22,7 +22,7 @@ import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, fleetGroups, askWords, whyLines, waitKind,
+import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, LABELS_RULE, fleetGroups, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
   runnersSentence, unlabelledGroups, longWait, capabilityState, capabilityNotes, possibleCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
@@ -399,7 +399,7 @@ function capabilityPanel(d, win) {
   const now = Date.now();
   // A second line under a cell's number.
   const under = t => (t ? h('span', { class: 'muted small cap-under' }, ` ${t}`) : null);
-  // Org runners whose group access is not verified, in words.
+  // Runners that only might (group access not verified, labels not known), in words.
   const might = (c, part) => under((possibleCells(c) || {})[part]);
   const cols = [
     { label: 'Jobs ask for', cell: labelChips },
@@ -420,6 +420,7 @@ function capabilityPanel(d, win) {
     `${TAKE_RULE} A runner can be counted in more than one row.`,
     'Matching runners serve any repo that asks for the labels. While jobs wait, the state is about the runners that serve those jobs\' repos.',
     'Not verified: an org runner that has the labels, but GitHub\'s runner group list is missing or out of date, the runner is not matched to one group member, or the repo is not on its group\'s list. It might take the job, so it is counted apart, never as able.',
+    LABELS_RULE,
     'Still unknown: which runner group a job asks for (GitHub gives only its labels, so a job that names only a group is in no row), whether a group is limited to some workflows, and access through groups inherited from an enterprise.',
     'GitHub-hosted jobs are left out.',
   ], { label: 'About runners by what jobs ask for', key: 'capability' })];

@@ -50,6 +50,17 @@ say("hosted", pic([g(12, ["ubuntu-latest"], "hosted", 2)], 7));
 say("unlabelled", pic([g(12, [], "labels_unknown", 2)], 7));
 say("one unlabelled", pic([g(1, [], "labels_unknown")], 7));
 say("unlabelled and hosted", pic([g(1, [], "labels_unknown"), g(1, ["ubuntu-latest"], "hosted", 2)], 7));
+// #498: no runner idle, and only jobs no runner of the fleet explains wait.
+say("hosted long, all busy", pic([g(50, ["ubuntu-latest"], "hosted")], 0), 0);
+say("hosted, all busy", pic([g(2, ["ubuntu-latest"], "hosted", 3)], 0), 0);
+say("nothing waits, all busy", pic([], 0), 0);
+say("unlabelled long, all busy", pic([g(50, [], "labels_unknown")], 0), 0);
+say("unlabelled and hosted long", pic([g(12, [], "labels_unknown"), g(35, ["ubuntu-latest"], "hosted", 2)], 7));
+// #501: runners whose labels are not known.
+const unk = (n, busy, idle) => [g(12, ["release-linux"], "runner_labels_unknown", 1, { possible: n, possible_busy: busy, possible_labels_unknown: n }), { idle_possible: idle, idle_possible_labels_unknown: idle }];
+{ const [x, more] = unk(1, 0, 1); say("labels not known, idle", pic([x], 7, more)); }
+{ const [x, more] = unk(2, 2, 0); say("labels not known, busy", pic([x], 7, more)); }
+say("some of each", pic([g(12, GPU, "org_only", 1, { possible: 3, possible_busy: 1, possible_labels_unknown: 1 })], 7, { idle_possible: 2, idle_possible_labels_unknown: 1 }));
 say("labelled and unlabelled", pic([g(50, [], "labels_unknown", 3), g(7, BIG, "no_match", 2)], 7));
 say("live list only", pic([], 3), 3);
 say("scoped", null, 1);`)
@@ -80,10 +91,18 @@ say("scoped", null, 1);`)
 		"one fresh idle match: A job is waiting. A runner that can take it is free: GitHub should start one soon. [plain]",
 		"no idle runner, two groups, older unlabelled: Jobs are waiting. The oldest with self-hosted labels: every runner that can take it is busy (2 of 2). 1 other job names no labels, so what it asks for is not known. It has waited 50m 00s: far too long. [fail]",
 		"labelled, older hosted: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. 2 other jobs ask for GitHub-hosted runners. The oldest of those has waited 50m 00s: far too long. [fail]",
-		"hosted: Jobs are waiting. They ask for GitHub-hosted runners: none of your runners takes them. [warn]",
-		"unlabelled: 2 jobs are waiting. What they ask for is not known from their labels: they name none, and may ask for a runner group. [warn]",
+		"hosted: Jobs are waiting. They ask for GitHub-hosted runners: none of your runners takes them. The oldest has waited 12m 00s: a long wait. [warn]",
+		"unlabelled: 2 jobs are waiting. What they ask for is not known from their labels: they name none, and may ask for a runner group. The oldest has waited 12m 00s: a long wait. [warn]",
 		"one unlabelled: 1 job is waiting. What it asks for is not known from its labels: it names none, and may ask for a runner group. [plain]",
 		"unlabelled and hosted: Jobs are waiting. 1 names no labels, so what it asks for is not known: it may ask for a runner group. 2 ask for GitHub-hosted runners. [plain]",
+		"hosted long, all busy: Every runner is busy. A job is waiting. It asks for GitHub-hosted runners: none of your runners takes it. It has waited 50m 00s: far too long. [fail]",
+		"hosted, all busy: Every runner is busy. Jobs are waiting. They ask for GitHub-hosted runners: none of your runners takes them. [plain]",
+		"nothing waits, all busy: Every runner is busy. [plain]",
+		"unlabelled long, all busy: 1 job is waiting. What it asks for is not known from its labels: it names none, and may ask for a runner group. It has waited 50m 00s: far too long. [fail]",
+		"unlabelled and hosted long: Jobs are waiting. 1 names no labels, so what it asks for is not known: it may ask for a runner group. It has waited 12m 00s: a long wait. 2 ask for GitHub-hosted runners. The oldest of those has waited 35m 00s: far too long. [fail]",
+		"labels not known, idle: 1 job waiting needs release-linux; none of the 7 idle runners is sure to take it: 1 runner might, and it is idle (labels not known). [warn]",
+		"labels not known, busy: 1 job waiting needs release-linux; none of the 7 idle runners can take it. No runner is sure to take it: 2 runners might, both busy (labels not known). [warn]",
+		"some of each: 1 job waiting needs self-hosted, gpu; none of the 7 idle runners is sure to take it: 3 runners might, 1 busy and 2 idle (group access not verified or labels not known). [warn]",
 		"labelled and unlabelled: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. 3 other jobs name no labels, so what they ask for is not known. The oldest of those has waited 50m 00s: far too long. [fail]",
 		"live list only: Jobs are waiting. Whether one of the 3 idle runners can take them is not known here. [plain]",
 		"scoped: Jobs are waiting. Whether the idle runner can take them is not known here. [plain]",
@@ -271,6 +290,7 @@ await show("idlematch", "idlematch");
 await show("waiting", "waiting");
 await show("orgbusy", "orgbusy", o => { o.capability_more = 2; });
 await show("orgfleet", "orgfleet");
+await show("unknownlabels", "unknownlabels");
 await show("only unlabelled", "waiting", o => { o.capability = []; o.capability_unlabelled = 4; });
 await show("nothing asked", "waiting", o => { o.capability = []; });
 await show("scoped", "waiting", o => { o.runner_scope = { labels: ["mac-ci"], groups: [], scoped: true, shared_machines: 0 }; });
@@ -306,6 +326,12 @@ orgfleet
   Linux X64 size-s | Runner free | 3 | 2 | 1 | 0 | – not available | 92
   Linux bench | Only org runners match; group access not verified | 0 +1 not verified | 0 | 0 +1 not verified | 0 | – not available | 30
   Not verified: org runners that match, whose runner group access to the repo is not verified.
+unknownlabels
+  Linux X64 | 1 runner that might match is idle; labels not known | 0 +2 labels not known | 0 +1 labels not known | 0 +1 labels not known | 1 | T | 50
+  release-linux | All busy · 1 idle runner might take acme/web's job | 1 +1 labels not known | 1 | 0 +1 labels not known | 1 | T | 50
+  signing-linux | Runner free | 1 +2 labels not known | 0 +1 labels not known | 1 +1 labels not known | 0 | – not available | 81
+  Linux X64 size-s | Runner free | 2 | 1 | 1 | 0 | – not available | 31
+  Labels not known: GitHub did not give AgentSmith the runner's labels. It then counts as able only for a job whose labels are all on jobs it ran in the last 30 days, and as possible for any other. The labels of 2 runners are not known: GitHub refuses AgentSmith the runner list of acme/web: its credential needs admin access to the repo (for a GitHub App, Administration: read).
 only unlabelled
   4 jobs asked for no label (for example a runner group), so they are not in this table.
 nothing asked

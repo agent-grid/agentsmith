@@ -5,6 +5,7 @@
 import { h, fmtDur, isNum } from './dom.js';
 import { repoFleetHref } from './fleetflow.js';
 import { clockOrStamp as clock } from './clock.js';
+import { LABELS_RULE, unknownWords } from './waiting.js';
 
 const enc = encodeURIComponent;
 
@@ -17,6 +18,17 @@ export function runsOn(labels) {
 
 const HOSTED_TEXT = 'Runs on GitHub-hosted runners: no fleet runner can take it, because GitHub-hosted labels are not self-hosted labels';
 
+// The runners of a line that only might take the job, and why: "possibly 2
+// more: 1 org runner (group access not verified), 1 with labels not known".
+function mightText(n, unknown, short) {
+  const org = n - (unknown || 0);
+  const parts = [
+    org > 0 ? short ? 'org runners' : `${plural(org, 'org runner')} (group access not verified)` : null,
+    unknown > 0 ? short ? 'runners whose labels are not known' : `${plural(unknown, 'runner')} whose labels are not known` : null,
+  ].filter(Boolean);
+  return parts.join(short ? ' or ' : ' and ');
+}
+
 // reasonText is one machine's line for a job without eligible runners.
 export function reasonText(m, repo) {
   switch (m.reason) {
@@ -26,6 +38,7 @@ export function reasonText(m, repo) {
     case 'draining': return 'draining';
     case 'drained': return 'drained';
     case 'org_runner': return `org runner: group access not verified (possibly ${plural(m.possible_runners || 0, 'runner')})`;
+    case 'labels_unknown': return `possibly ${plural(m.possible_runners || 0, 'runner')}: labels not known`;
     default: return '';
   }
 }
@@ -45,15 +58,15 @@ export function summaryText(job) {
   if (willWait(job)) return WAIT_TEXT;
   const parts = (job.machines || []).filter(m => m.eligible_runners > 0).map(m => `${m.eligible_runners} on ${m.machine}`);
   let line = `eligible runners: ${parts.length ? parts.join(', ') : 'none for sure'}`;
-  if (job.possible_runners > 0) line += `; possibly ${job.possible_runners} more through org runners`;
+  if (job.possible_runners > 0) line += `; possibly ${job.possible_runners} more through ${mightText(job.possible_runners, job.possible_labels_unknown, true)}`;
   if (job.unplaced_eligible > 0) line += `; ${job.unplaced_eligible} more on runners without an agent`;
   return line;
 }
 
 function machineLine(m, repo) {
   const text = m.eligible_runners > 0
-    ? `${plural(m.eligible_runners, 'eligible runner')}${m.possible_runners > 0 ? `; possibly ${m.possible_runners} more through org runners (group access not verified)` : ''}`
-    : reasonText(m, repo);
+    ? `${plural(m.eligible_runners, 'eligible runner')}${m.possible_runners > 0 ? `; possibly ${m.possible_runners} more: ${mightText(m.possible_runners, m.possible_labels_unknown)}` : ''}`
+    : m.reason === 'org_runner' && m.possible_labels_unknown > 0 ? `possibly ${mightText(m.possible_runners, m.possible_labels_unknown)}` : reasonText(m, repo);
   return h('li', { class: ['routing-machine', m.eligible_runners > 0 ? 'ok' : null] },
     h('a', { href: `#/machines/${enc(m.machine_id)}` }, m.machine), ': ', text);
 }
@@ -61,12 +74,28 @@ function machineLine(m, repo) {
 // Open rows survive the refresh re-render.
 const openRows = new Set();
 
+// The notice above the rows when some labels are not known: what the page
+// can still say, and what would make them known. When GitHub refuses the
+// repo's runner list, that comes first, with its answer.
+export function unknownNotice(data) {
+  const list = data.runner_list;
+  const refused = list ? `GitHub refused AgentSmith the runner list of ${data.repo}${list.http_status ? ` (HTTP ${list.http_status})` : ''} at ${clock(list.checked_at)}. To let it read the labels of the repo's runners, give its GitHub credential admin access to the repo (for a GitHub App, Administration: read).` : null;
+  const rest = (data.labels_unknown || []).filter(u => !(list && u.reason === 'list_refused'));
+  if (!refused && !rest.length) return null;
+  return h('div', { class: 'routing-unknown', role: 'note', 'data-scope': 'routing-unknown' },
+    refused ? h('p', null, refused) : null,
+    rest.length ? h('p', null, unknownWords(rest)) : null,
+    (data.labels_unknown || []).length ? h('p', { class: 'muted small' }, LABELS_RULE) : null);
+}
+
 // routingPanel renders GET /api/ui/repos/{o}/{r}/routing: one row per
 // workflow job, expandable per machine.
 export function routingPanel(data) {
   const items = (data && data.items) || [];
   if (!items.length) {
-    return h('p', { class: 'muted' }, 'No jobs with runs-on labels in the last 30 days.');
+    const none = h('p', { class: 'muted' }, 'No jobs with runs-on labels in the last 30 days.');
+    const notice = data && unknownNotice(data);
+    return notice ? h('div', { class: 'routing' }, notice, none) : none;
   }
   const intro = h('p', { class: 'muted routing-intro' },
     'GitHub gives a job to an idle runner whose labels include all of its runs-on labels. Among those, GitHub chooses; AgentSmith cannot see or set the order.');
@@ -82,7 +111,7 @@ export function routingPanel(data) {
     d.addEventListener('toggle', () => { if (d.open) openRows.add(key); else openRows.delete(key); });
     return d;
   });
-  return h('div', { class: 'routing' }, intro, rows);
+  return h('div', { class: 'routing' }, unknownNotice(data), intro, rows);
 }
 
 // placementText is the "Why here?" sentence for one job.
