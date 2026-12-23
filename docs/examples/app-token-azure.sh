@@ -64,7 +64,8 @@ for u in "$LOGIN_URL" "$VAULT_URL" "$GITHUB_API"; do
 done
 [ -f "$CERT_FILE" ] || fail "CERT_FILE not found"
 [ -f "$CERT_KEY_FILE" ] || fail "CERT_KEY_FILE not found"
-mode=$(stat -f '%Lp' "$CERT_KEY_FILE" 2> /dev/null || stat -c '%a' "$CERT_KEY_FILE")
+# GNU stat first: its -f means something else and would print on failure.
+mode=$(stat -c '%a' "$CERT_KEY_FILE" 2> /dev/null || stat -f '%Lp' "$CERT_KEY_FILE")
 [ "$mode" = 600 ] || [ "$mode" = 400 ] || fail "CERT_KEY_FILE must be mode 0600 (it is $mode)"
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
