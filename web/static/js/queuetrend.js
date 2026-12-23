@@ -10,11 +10,12 @@
 //   trendChart(container, days, { historyStart, height }) → <svg>
 //   trendData(days)          → { button, box }: the same numbers as a table
 import { h, s, isNum, fmtDur, fmtNum } from './dom.js';
+import { pctl } from './pctl.js';
 import { dataToggle } from './charts.js';
 
 export const TREND_SERIES = [
-  { key: 'p99_s', cls: 'p99', label: '99th percentile' },
-  { key: 'p95_s', cls: 'p95', label: '95th percentile' },
+  { key: 'p99_s', cls: 'p99', label: 'p99' },
+  { key: 'p95_s', cls: 'p95', label: 'p95' },
   { key: 'p50_s', cls: 'p50', label: 'Median' },
 ];
 
@@ -24,12 +25,12 @@ export function dayWords(day) {
   return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 }
 
-// One tooltip line per day: "24 Nov (UTC) · 312 jobs · median 12s · 95th
-// 1m 40s · 99th 4m 02s", or "no jobs" for a gap.
+// One tooltip line per day: "24 Nov (UTC) · 312 jobs · median 12s · p95
+// 1m 40s · p99 4m 02s", or "no jobs" for a gap.
 export function dayText(d) {
   const head = `${dayWords(d.day)} (UTC)${d.partial ? ', part of the day' : ''}`;
   if (!d.n) return `${head} · no jobs`;
-  return `${head} · ${fmtNum(d.n)} job${d.n === 1 ? '' : 's'} · median ${fmtDur(d.p50_s)} · 95th ${fmtDur(d.p95_s)} · 99th ${fmtDur(d.p99_s)}`;
+  return `${head} · ${fmtNum(d.n)} job${d.n === 1 ? '' : 's'} · median ${fmtDur(d.p50_s)} · p95 ${fmtDur(d.p95_s)} · p99 ${fmtDur(d.p99_s)}`;
 }
 
 // The slowest day by its 95th percentile, among whole days with at least
@@ -54,13 +55,13 @@ export function trendSummary(days, jobs) {
   return h('div', { class: 'chart-summary', 'data-scope': 'trend-summary' },
     h('span', null, 'Median ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p50_s))),
     sep(),
-    h('span', null, '95th ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p95_s))),
+    h('span', null, pctl(95), ' ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p95_s))),
     sep(),
-    h('span', null, '99th ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p99_s))),
+    h('span', null, pctl(99), ' ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p99_s))),
     sep(),
     h('span', null, 'over ', h('span', { class: 'mono' }, fmtNum(n)), ` started fleet job${n === 1 ? '' : 's'}`),
     slow ? [sep(), h('span', null, 'slowest day ', h('span', { class: 'mono' }, dayWords(slow.day)),
-      ' (95th ', h('span', { class: 'mono' }, fmtDur(slow.p95_s)), ')')] : null);
+      ' (p95 ', h('span', { class: 'mono' }, fmtDur(slow.p95_s)), ')')] : null);
 }
 
 // The y axis is logarithmic: queue times span seconds (the median) to tens
@@ -88,7 +89,7 @@ export function trendChart(container, days, { historyStart = null, height = 236 
   const plotW = width - left - right;
   const plotH = height - top - laneH - gap - bottom;
   const svg = s('svg', { class: 'chart queue-trend', width, height, viewBox: `0 0 ${width} ${height}`, role: 'img',
-    'aria-label': `Queue time per UTC day on a log scale: median, 95th and 99th percentile, and fleet jobs per day, ${days.length} days` });
+    'aria-label': `Queue time per UTC day on a log scale: median, p95 and p99, and fleet jobs per day, ${days.length} days` });
   const n = days.length;
   if (!n) return svg;
   const colW = plotW / n;
@@ -173,8 +174,8 @@ export function trendData(days) {
     { label: 'Day (UTC)', cell: d => `${dayWords(d.day)}${d.partial ? ' (part)' : ''}` },
     { label: 'Fleet jobs (n)', num: true, cell: d => fmtNum(d.n) },
     { label: 'Median', num: true, cell: d => (isNum(d.p50_s) ? fmtDur(d.p50_s) : '—') },
-    { label: '95th', num: true, cell: d => (isNum(d.p95_s) ? fmtDur(d.p95_s) : '—') },
-    { label: '99th', num: true, cell: d => (isNum(d.p99_s) ? fmtDur(d.p99_s) : '—') },
+    { label: 'p95', num: true, cell: d => (isNum(d.p95_s) ? fmtDur(d.p95_s) : '—') },
+    { label: 'p99', num: true, cell: d => (isNum(d.p99_s) ? fmtDur(d.p99_s) : '—') },
     { label: 'Fleet jobs started', num: true, cell: d => fmtNum(d.jobs_started) },
   ], { name: 'Queue time per day', key: 'queue-trend' });
 }

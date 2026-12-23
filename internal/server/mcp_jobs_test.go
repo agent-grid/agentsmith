@@ -87,6 +87,13 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	if p95, p99 := sj["queue_p95_s"], sj["queue_p99_s"]; p95 == nil || p99 == nil || p99.(float64) < p95.(float64) {
 		t.Fatalf("fleet_summary queue p95 %v, p99 %v", p95, p99)
 	}
+	// The best cases (p5, p10) and the mean come with them, in order.
+	for _, kind := range []string{"queue", "duration"} {
+		p5, p10, p50, mean := sj[kind+"_p5_s"], sj[kind+"_p10_s"], sj[kind+"_p50_s"], sj[kind+"_mean_s"]
+		if p5 == nil || p10 == nil || p50 == nil || mean == nil || p5.(float64) > p10.(float64) || p10.(float64) > p50.(float64) {
+			t.Fatalf("fleet_summary %s p5 %v, p10 %v, p50 %v, mean %v", kind, p5, p10, p50, mean)
+		}
+	}
 	// The mean duration sits beside the median, over the same jobs.
 	if mean, p50 := sj["duration_mean_s"], sj["duration_p50_s"]; mean == nil || p50 == nil || mean.(float64) <= 0 {
 		t.Fatalf("fleet_summary duration mean %v, median %v", mean, p50)

@@ -18,7 +18,7 @@ async function page(edit) {
   d.ov.waiting = null; d.ov.running = [];
   d.ov.machines = { total: 3, online: 3, busy: 1, offline: 0, draining: 0 };
   d.ov.runners = { total: 10, online: 10, busy: 4, offline: 0, draining: 0, reserved: 0 };
-  d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879 };
+  d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_mean_s: 83, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879 };
   d.ov.utilization_pct = 30; d.ov.coverage_pct = 100;
   d.ov.providers = [{ provider: "github", name: "GitHub-hosted", jobs: 2, minutes: 3 }];
   d.ov.runner_minutes = { fleet: 97, outside: 3, total: 100 };
@@ -83,7 +83,7 @@ Fleet jobs: 95.0% succeeded. A typical job takes 2m 23s.
 Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 7m 42s.
 Fleet utilization: Runners have spare capacity.
 Fleet minutes: 97% of CI time ran on your own runners.
-fold: false Details: Median queue time true 95th percentile 7m 42s 99th percentile 14m 39s
+fold: false Details: Median queue time true Queue time: avg 1m 23s · median 3s p5 2s · p10 3s p95 7m 42s · p99 14m 39s
 opened: true false
 after re-render: true false
 no fold without detail: true

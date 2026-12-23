@@ -795,13 +795,23 @@ type ProviderUsage struct {
 	Minutes  float64 `json:"minutes"`
 }
 
+// JobSummary's queue numbers are over the jobs with a queue time and its
+// duration numbers over the jobs with a duration. Each group of numbers
+// is null together when no job has one, never 0. P5 and P10 are the best
+// cases (5% and 10% of the jobs were at or below them), P95 and P99 the
+// worst; with a single job every percentile is that job's value.
 type JobSummary struct {
 	Count        int      `json:"count"`
 	SuccessPct   *float64 `json:"success_pct"`
 	Minutes      float64  `json:"minutes"`
+	QueueP5S     *float64 `json:"queue_p5_s"`
+	QueueP10S    *float64 `json:"queue_p10_s"`
 	QueueP50S    *float64 `json:"queue_p50_s"`
 	QueueP95S    *float64 `json:"queue_p95_s"`
 	QueueP99S    *float64 `json:"queue_p99_s"`
+	QueueMeanS   *float64 `json:"queue_mean_s"`
+	DurationP5S  *float64 `json:"duration_p5_s"`
+	DurationP10S *float64 `json:"duration_p10_s"`
 	DurationP50S *float64 `json:"duration_p50_s"`
 	DurationP95S *float64 `json:"duration_p95_s"`
 	DurationP99S *float64 `json:"duration_p99_s"`

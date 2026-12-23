@@ -218,3 +218,6 @@ a.stat-value:hover { color: var(--as-link); }
 .copybox-hint { margin-top: 4px; }
 .copybox + .copybox { margin-top: 8px; }
 .copy-buffer { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+
+/* A short percentile label ("p95"): what it means is on hover. */
+abbr.pctl { text-decoration: underline dotted; text-decoration-color: var(--as-border-strong); text-underline-offset: 3px; cursor: help; }

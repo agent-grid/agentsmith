@@ -20,7 +20,7 @@ console.log([
 	want := strings.Join([]string{
 		"disk 94% full (14.0 GiB free) | for 1h 00m",
 		"memory 99% full and swapping 35.0 GiB | for 6h 00m",
-		"jobs take 3.2× their usual time | p50 16m 00s vs 5m 00s",
+		"jobs take 3.2× their usual time | median 16m 00s vs 5m 00s",
 		"null,warn,fail",
 		"fail,warn",
 	}, "\n")

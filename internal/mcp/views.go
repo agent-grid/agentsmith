@@ -33,9 +33,14 @@ type JobStats struct {
 	Count        int    `json:"count"`
 	SuccessPct   *Pct   `json:"success_pct,omitempty"`
 	Minutes      int64  `json:"minutes"`
+	QueueP5S     *int64 `json:"queue_p5_s,omitempty"`
+	QueueP10S    *int64 `json:"queue_p10_s,omitempty"`
 	QueueP50S    *int64 `json:"queue_p50_s,omitempty"`
 	QueueP95S    *int64 `json:"queue_p95_s,omitempty"`
 	QueueP99S    *int64 `json:"queue_p99_s,omitempty"`
+	QueueMeanS   *int64 `json:"queue_mean_s,omitempty"`
+	DurationP5S  *int64 `json:"duration_p5_s,omitempty"`
+	DurationP10S *int64 `json:"duration_p10_s,omitempty"`
 	DurationP50S *int64 `json:"duration_p50_s,omitempty"`
 	DurationP95S *int64 `json:"duration_p95_s,omitempty"`
 	DurationP99S *int64 `json:"duration_p99_s,omitempty"`
@@ -352,7 +357,11 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"runners":  countsSchema,
 	"jobs": Obj(map[string]Schema{
 		"count": Int("Jobs that ran on the fleet."), "success_pct": Num(""), "minutes": Int(""),
-		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "queue_p99_s": Int(""), "duration_p50_s": Int(""), "duration_p95_s": Int(""),
+		"queue_p5_s": Int("Best case: 5% of the jobs with a queue time waited this long or less."), "queue_p10_s": Int(""),
+		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "queue_p99_s": Int(""),
+		"queue_mean_s":  Int("Mean queue time of the jobs with a queue time; absent with none."),
+		"duration_p5_s": Int("Best case: 5% of the jobs with a duration took this long or less."), "duration_p10_s": Int(""),
+		"duration_p50_s": Int(""), "duration_p95_s": Int(""),
 		"duration_p99_s": Int(""), "duration_mean_s": Int("Mean duration of the jobs with a duration (completed, started); absent with none."),
 	}, "count", "minutes"),
 	"utilization_pct": Num("Busy runner time over online runner time."),
