@@ -53,7 +53,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 				"status":     mcp.Enum("", "queued", "in_progress", "completed", "waiting", "pending"),
 				"conclusion": mcp.Enum("", "success", "failure", "cancelled", "timed_out", "neutral", "action_required", "stale"),
 				"machine":    machineArg,
-				"ran_on":     mcp.Enum("Where it ran.", api.RanOnFleet, api.RanOnHosted, api.RanOnOther),
+				"ran_on":     mcp.Enum(mcp.RanOnText, mcp.RanOnValues...),
 				"limit":      mcp.LimitArg, "cursor": mcp.CursorArg,
 			}),
 			OutputSchema: mcp.JobListSchema, Call: s.toolListJobs,
@@ -725,6 +725,8 @@ func hintCode(text string) mcp.HintCode {
 		return mcp.HintCode{Code: mcp.HintWallOver600}
 	case strings.Contains(text, "GitHub-hosted or unclassified"):
 		return mcp.HintCode{Code: mcp.HintOutsideFleet}
+	case strings.Contains(text, "your runners without an agent"):
+		return mcp.HintCode{Code: mcp.HintOwnNoAgent}
 	}
 	return mcp.HintCode{Code: mcp.HintUnknown}
 }

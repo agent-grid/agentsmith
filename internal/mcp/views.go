@@ -123,20 +123,22 @@ var (
 
 // LiveJobs counts every open job, as the Overview's Live now cards do.
 type LiveJobs struct {
-	Waiting      int    `json:"waiting"`
-	OldestWaitS  *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
-	Running      int    `json:"running"`
-	RunningFleet int    `json:"running_fleet"`
-	Unconfirmed  int    `json:"unconfirmed,omitempty"`
+	Waiting           int    `json:"waiting"`
+	OldestWaitS       *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
+	Running           int    `json:"running"`
+	RunningFleet      int    `json:"running_fleet"`
+	RunningOwnNoAgent int    `json:"running_own_no_agent"`
+	Unconfirmed       int    `json:"unconfirmed,omitempty"`
 }
 
 var liveJobsSchema = Obj(map[string]Schema{
-	"waiting":       Int("Jobs waiting for a runner now, exact."),
-	"oldest_wait_s": Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
-	"running":       Int("Jobs running now on any runner, exact."),
-	"running_fleet": Int("Of running, those on the fleet's own runners."),
-	"unconfirmed":   Int("Open jobs the last GitHub sync did not confirm, in neither count."),
-}, "waiting", "running", "running_fleet")
+	"waiting":              Int("Jobs waiting for a runner now, exact."),
+	"oldest_wait_s":        Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
+	"running":              Int("Jobs running now on any runner, exact."),
+	"running_fleet":        Int("Of running, those on machines with an agent."),
+	"running_own_no_agent": Int("Of running, those on your own self-hosted runners without an agent. Not a third party."),
+	"unconfirmed":          Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+}, "waiting", "running", "running_fleet", "running_own_no_agent")
 
 // SyncState is the GitHub sync state. Error is a fixed code.
 type SyncState struct {
@@ -173,13 +175,19 @@ const (
 // OutsidePct is the share from the unrounded minutes, not from the rounded
 // ones, so it is the real ratio up to its one decimal.
 type RunnerMins struct {
-	Fleet      int64 `json:"fleet"`
-	Outside    int64 `json:"outside"`
+	Fleet   int64 `json:"fleet"`
+	Outside int64 `json:"outside"`
+	// OwnNoAgent is the part of Outside on the operator's own runners
+	// without an agent; OwnPct is the share of Fleet + OwnNoAgent.
+	OwnNoAgent int64 `json:"own_no_agent"`
 	Total      int64 `json:"total"`
 	OutsidePct *Pct  `json:"outside_pct,omitempty"`
+	OwnPct     *Pct  `json:"own_pct,omitempty"`
 	// MostlyOutside: more than half of the runner seconds ran outside the
-	// fleet (outside × 2 > total, in whole seconds), the card's warning.
+	// fleet (outside × 2 > total, in whole seconds).
 	MostlyOutside bool `json:"mostly_outside,omitempty"`
+	// MostlyNotOwn: the same without OwnNoAgent, the card's warning.
+	MostlyNotOwn bool `json:"mostly_not_own,omitempty"`
 }
 
 // FleetSummary is fleet_summary's result.
@@ -477,6 +485,7 @@ type JobRow struct {
 	QueueS      *int64      `json:"queue_s,omitempty"`
 	DurationS   *int64      `json:"duration_s,omitempty"`
 	RanOn       string      `json:"ran_on,omitempty"`
+	Provider    string      `json:"provider,omitempty"` // api.Provider*
 	Machine     *MachineRef `json:"machine,omitempty"`
 	RunnerName  string      `json:"runner_name,omitempty"`
 	URL         string      `json:"url,omitempty"`
@@ -564,12 +573,15 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"hosted_minutes":  Int("GitHub-hosted job minutes."),
 	"runner_minutes": Obj(map[string]Schema{
 		"fleet":          Int("Job minutes on this fleet."),
-		"outside":        Int("Job minutes on every runner outside it."),
+		"outside":        Int("Job minutes on every runner without an agent: your own (own_no_agent), GitHub-hosted, third-party services and unidentified ones."),
+		"own_no_agent":   Int("The part of outside that ran on your own self-hosted runners without an agent. Not a third party."),
 		"total":          Int("fleet + outside."),
-		"mostly_outside": Bool("More than half the runner seconds ran outside the fleet (integer comparison; exactly half is not). The Overview card's warning."),
+		"mostly_outside": Bool("More than half the runner seconds ran outside the fleet (integer comparison; exactly half is not). Includes own_no_agent: for \"is a third party running our jobs\" use mostly_not_own."),
+		"mostly_not_own": Bool("More than half the runner seconds ran on runners not known to be yours (outside less own_no_agent). The Overview card's warning."),
+		"own_pct":        Num("Share of runner minutes on your own runners, with an agent (fleet) or without (own_no_agent), from the unrounded minutes. Absent with no minutes."),
 		"outside_pct":    Num("Share of runner minutes outside the fleet, from the unrounded minutes (not outside ÷ total of the rounded ones). Absent with no minutes."),
-	}, "fleet", "outside", "total"),
-	"other_minutes": Int("Minutes on runners AgentSmith cannot see."),
+	}, "fleet", "outside", "own_no_agent", "total"),
+	"other_minutes": Int("Job minutes on every runner without an agent that is not GitHub-hosted: your own (runner_minutes.own_no_agent) and the rest."),
 	"agents": Obj(map[string]Schema{
 		"behind": Int(""), "ahead": Int(""), "rejected": Int(""),
 	}, "behind", "ahead", "rejected"),
@@ -704,13 +716,21 @@ var MachineListSchema = Obj(map[string]Schema{
 	"next_cursor": Str("Pass as cursor for the next page."),
 }, "as_of", "items")
 
+// RanOnValues are the values of ran_on, explained by RanOnText.
+var RanOnValues = []string{api.RanOnFleet, api.RanOnOwnNoAgent, api.RanOnHosted, api.RanOnOther}
+
+const RanOnText = "Where it ran. fleet: a machine with an agent. own-no-agent: your own self-hosted runner without an agent, not a third party. " +
+	"hosted: GitHub-hosted. other: a third-party service (see provider) or a runner that can't be identified."
+
 // JobRowSchema is one job.
 var JobRowSchema = Obj(map[string]Schema{
 	"id": Int("GitHub job id."), "repo": Untrusted("owner/repo."), "workflow": Untrusted(""),
 	"name": Untrusted("Job name."), "branch": Untrusted(""), "status": Str(""), "conclusion": Str(""),
 	"created_at": timeS(""), "started_at": timeS("Absent when no runner has started the job, also on a finished job that never got one."), "completed_at": timeS(""),
-	"queue_s": Int("Wait for a runner: until it started, until it ended when it never got one, or so far."), "duration_s": Int("Absent on a job that never started."), "ran_on": Enum("", "fleet", "hosted", "other"),
-	"machine": machineRefSchema, "runner_name": Untrusted(""),
+	"queue_s":    Int("Wait for a runner: until it started, or so far. A job cancelled while it waited: until the cancel. Absent on any other finished job that never got a runner."),
+	"duration_s": Int("Absent on a job that never started."), "ran_on": Enum(RanOnText, RanOnValues...),
+	"provider": Untrusted("Who supplied the runner: fleet, own-no-agent, github, github-larger, blacksmith, depot, namespace, warpbuild, buildjet, ubicloud, custom:<name> (a rule in Settings) or other (can't be identified)."),
+	"machine":  machineRefSchema, "runner_name": Untrusted(""),
 	"url":     Str("GitHub job page, built from ids."),
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
 	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +

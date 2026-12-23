@@ -20,6 +20,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/provider"
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -438,7 +439,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	for _, q := range queued {
 		// A row the last sync did not read may have started long ago: not a
 		// stalled queue.
-		if (q.Unconfirmed && !q.LastKnown) || !routing.AsksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
+		if (q.Unconfirmed && !q.LastKnown) || !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)

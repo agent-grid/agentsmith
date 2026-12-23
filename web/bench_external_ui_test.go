@@ -41,8 +41,8 @@ process.exit(0);`)
 }
 
 // Benchmarks compares fleet machines with external runners on the same
-// job: one column per GitHub-hosted image and per unmanaged self-hosted
-// runner, tagged External, after the fleet with a divider (#357).
+// job: one column per GitHub-hosted image and per self-hosted
+// runner without an agent, after the fleet with a divider (#357).
 func TestBenchmarksExternalColumns(t *testing.T) {
 	got := runJS(t, cardHarness+`
 const bm = await import("./js/pages/benchmarks.js");
@@ -72,7 +72,7 @@ const dep = await run("window=30d&repo=acme/web&workflow=Deploy");
 console.log(dep.b.machines.map(m => m.id).join(","), dep.ext.length === dep.b.machines.length, dep.edges);
 process.exit(0);`)
 	want := "true GitHub-hosted true true true true\n" +
-		"provider:github:ubuntu-24.04-arm,provider:github:ubuntu-latest,provider:depot:depot-ubuntu-24.04-4,provider:other:staging-runner-1,provider:other:staging-runner-2 true 0"
+		"provider:own-no-agent:staging-runner-1,provider:own-no-agent:staging-runner-2,provider:github:ubuntu-24.04-arm,provider:github:ubuntu-latest,provider:depot:depot-ubuntu-24.04-4 true 0"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

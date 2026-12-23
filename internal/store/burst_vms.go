@@ -11,7 +11,7 @@ import (
 // The ledger of burst VMs (SPEC.md §3.8): burst.Ledger.
 
 const burstVMColumns = `id, name, org, repo, labels_json, runner_group, state, state_at, created_at, expires_at,
-	creating_at, sent_at, answered_at, free_since, deleted_at, runner_id, ran_job, end_reason, usd_per_hour, rev`
+	creating_at, sent_at, answered_at, free_since, deleted_at, runner_id, ran_job, end_reason, usd_per_hour, rev, outcome, judged_at`
 
 func unixOrZero(t time.Time) int64 {
 	if t.IsZero() {
@@ -34,15 +34,16 @@ func (s *Store) InsertBurstVM(ctx context.Context, r burst.Row) error {
 		return err
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO burst_vms (`+burstVMColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Name, r.Org, r.Repo, string(labels), r.Group, string(r.State), unixOrZero(r.StateAt), unixOrZero(r.CreatedAt), unixOrZero(r.ExpiresAt),
 		unixOrZero(r.CreatingAt), unixOrZero(r.SentAt), unixOrZero(r.AnsweredAt), unixOrZero(r.FreeSince), unixOrZero(r.DeletedAt),
-		r.RunnerID, r.RanJob, r.EndReason, r.USDPerHour, r.Rev)
+		r.RunnerID, r.RanJob, r.EndReason, r.USDPerHour, r.Rev, string(r.Outcome), unixOrZero(r.JudgedAt))
 	return err
 }
 
 // UpdateBurstVM writes what changes during a VM's life, if the row still has
-// r.Rev and is not deleted, and says whether it did.
+// r.Rev and is not deleted, and says whether it did. The outcome is not part
+// of it: JudgeBurstVM.
 func (s *Store) UpdateBurstVM(ctx context.Context, r burst.Row) (bool, error) {
 	res, err := s.DB.ExecContext(ctx, `UPDATE burst_vms SET state = ?, state_at = ?, creating_at = ?, sent_at = ?, answered_at = ?,
 		free_since = ?, deleted_at = ?, runner_id = ?, ran_job = ?, end_reason = ?, rev = rev + 1
@@ -58,7 +59,50 @@ func (s *Store) UpdateBurstVM(ctx context.Context, r burst.Row) (bool, error) {
 
 // LiveBurstVMs is every row that is not deleted, oldest first.
 func (s *Store) LiveBurstVMs(ctx context.Context) ([]burst.Row, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT `+burstVMColumns+` FROM burst_vms WHERE state <> 'deleted' ORDER BY created_at, id`)
+	return s.burstVMs(ctx, nil, `state <> 'deleted' ORDER BY created_at, id`)
+}
+
+// BurstVMsSince is every row that is live or was deleted after since.
+func (s *Store) BurstVMsSince(ctx context.Context, since time.Time) ([]burst.Row, error) {
+	return s.burstVMs(ctx, nil, `state <> 'deleted' OR deleted_at > ? ORDER BY created_at, id`, since.Unix())
+}
+
+// UnjudgedBurstVMs is every row that has ended and has no outcome.
+func (s *Store) UnjudgedBurstVMs(ctx context.Context) ([]burst.Row, error) {
+	return s.burstVMs(ctx, nil, `end_reason <> '' AND outcome = '' ORDER BY created_at, id`)
+}
+
+// JudgeBurstVM writes an ended VM's outcome, once. It leaves rev alone: a pass
+// may be moving the row, and never writes the outcome.
+func (s *Store) JudgeBurstVM(ctx context.Context, id string, o burst.Outcome, at time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE burst_vms SET outcome = ?, judged_at = ? WHERE id = ? AND end_reason <> '' AND outcome = ''`,
+		string(o), at.Unix(), id)
+	return err
+}
+
+// JudgedBurstVMs is the pool's rows judged after after, newest first, down to
+// the first that ran a job and was judged at settled or before.
+func (s *Store) JudgedBurstVMs(ctx context.Context, pool burst.Pool, after, settled time.Time) ([]burst.Row, error) {
+	key, done := pool.Key(), false
+	return s.burstVMs(ctx, func(r burst.Row) (keep, more bool) {
+		if r.Pool().Key() != key {
+			return false, true
+		}
+		// The whole of that second, whatever the order in it.
+		if done && r.JudgedAt.Before(settled) {
+			return false, false
+		}
+		if r.Outcome == burst.OutcomeRan && !r.JudgedAt.After(settled) {
+			done, settled = true, r.JudgedAt
+		}
+		return true, true
+	}, `outcome <> '' AND judged_at > ? ORDER BY judged_at DESC, id`, unixOrZero(after))
+}
+
+// burstVMs reads rows. pick says of each, in order, whether it is wanted and
+// whether to read on; nil takes all.
+func (s *Store) burstVMs(ctx context.Context, pick func(burst.Row) (keep, more bool), where string, args ...any) ([]burst.Row, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+burstVMColumns+` FROM burst_vms WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -66,20 +110,29 @@ func (s *Store) LiveBurstVMs(ctx context.Context) ([]burst.Row, error) {
 	var out []burst.Row
 	for rows.Next() {
 		var r burst.Row
-		var labels, state string
-		var at [8]int64
+		var labels, state, outcome string
+		var at [9]int64
 		if err := rows.Scan(&r.ID, &r.Name, &r.Org, &r.Repo, &labels, &r.Group, &state, &at[0], &at[1], &at[2],
-			&at[3], &at[4], &at[5], &at[6], &at[7], &r.RunnerID, &r.RanJob, &r.EndReason, &r.USDPerHour, &r.Rev); err != nil {
+			&at[3], &at[4], &at[5], &at[6], &at[7], &r.RunnerID, &r.RanJob, &r.EndReason, &r.USDPerHour, &r.Rev, &outcome, &at[8]); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(labels), &r.Labels); err != nil {
 			return nil, err
 		}
-		r.State = burst.State(state)
-		for i, t := range []*time.Time{&r.StateAt, &r.CreatedAt, &r.ExpiresAt, &r.CreatingAt, &r.SentAt, &r.AnsweredAt, &r.FreeSince, &r.DeletedAt} {
+		r.State, r.Outcome = burst.State(state), burst.Outcome(outcome)
+		for i, t := range []*time.Time{&r.StateAt, &r.CreatedAt, &r.ExpiresAt, &r.CreatingAt, &r.SentAt, &r.AnsweredAt, &r.FreeSince, &r.DeletedAt, &r.JudgedAt} {
 			*t = timeOrZero(at[i])
 		}
-		out = append(out, r)
+		keep, more := true, true
+		if pick != nil {
+			keep, more = pick(r)
+		}
+		if keep {
+			out = append(out, r)
+		}
+		if !more {
+			break
+		}
 	}
 	return out, rows.Err()
 }
@@ -101,4 +154,46 @@ func (s *Store) BurstOrgs(ctx context.Context, since time.Time) ([]string, error
 		out = append(out, org)
 	}
 	return out, rows.Err()
+}
+
+// BurstPause is the stored pause. A missing row is an error: nobody can say
+// that burst is not paused.
+func (s *Store) BurstPause(ctx context.Context) (burst.Pause, error) {
+	var p burst.Pause
+	var at, resumed int64
+	var pool string
+	err := s.DB.QueryRowContext(ctx, `SELECT paused_at, reason, pool_json, resumed_at FROM burst_pause WHERE id = 1`).Scan(&at, &p.Reason, &pool, &resumed)
+	if err != nil {
+		return burst.Pause{}, err
+	}
+	p.At, p.ResumedAt = timeOrZero(at), timeOrZero(resumed)
+	if pool != "" {
+		p.Pool = new(burst.Pool)
+		if err := json.Unmarshal([]byte(pool), p.Pool); err != nil {
+			return burst.Pause{}, err
+		}
+	}
+	return p, nil
+}
+
+// PauseBurst stores a pause, unless there is one.
+func (s *Store) PauseBurst(ctx context.Context, p burst.Pause) error {
+	pool := ""
+	if p.Pool != nil {
+		b, err := json.Marshal(p.Pool)
+		if err != nil {
+			return err
+		}
+		pool = string(b)
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO burst_pause (id, paused_at, reason, pool_json) VALUES (1, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET paused_at = excluded.paused_at, reason = excluded.reason, pool_json = excluded.pool_json
+		WHERE burst_pause.paused_at = 0`, p.At.Unix(), p.Reason, pool)
+	return err
+}
+
+// ResumeBurst ends the pause, if there is one.
+func (s *Store) ResumeBurst(ctx context.Context, at time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE burst_pause SET paused_at = 0, reason = '', pool_json = '', resumed_at = ? WHERE id = 1 AND paused_at <> 0`, at.Unix())
+	return err
 }

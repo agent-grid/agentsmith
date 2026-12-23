@@ -9,9 +9,6 @@ package routing
 import (
 	"slices"
 	"strings"
-
-	"github.com/agent-grid/agentsmith/internal/api"
-	"github.com/agent-grid/agentsmith/internal/provider"
 )
 
 // Match reports whether have holds every label of want, case-insensitive,
@@ -53,15 +50,6 @@ func Fits(have []string, unknown bool, want []string) (fit Fit, missing []string
 		return FitUnknown, missing
 	}
 	return FitNo, missing
-}
-
-// AsksSelfHosted reports whether a job no runner has taken is for a
-// self-hosted runner. A runner need not have the label self-hosted, so
-// neither need the job: its labels must only not be GitHub's or another
-// provider's. One that names no labels may ask for anything.
-func AsksSelfHosted(labels []string, rules []api.ProviderRule) bool {
-	return slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) ||
-		len(labels) > 0 && !Hosted(labels) && provider.Classify(api.RanOnOther, labels, "", "", rules) == api.ProviderOther
 }
 
 // Hosted reports whether a label set names a GitHub-hosted image and not

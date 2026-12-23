@@ -539,7 +539,7 @@ type Overview struct {
 	UtilizationPct *float64   `json:"utilization_pct"` // null without samples
 	CoveragePct    float64    `json:"coverage_pct"`    // share of the window with samples
 	HostedMinutes  float64    `json:"hosted_minutes"`  // ran_on = hosted
-	OtherMinutes   float64    `json:"other_minutes"`   // ran_on = other
+	OtherMinutes   float64    `json:"other_minutes"`   // ran_on = other or own-no-agent
 	// Providers is minutes and jobs per provider outside the fleet, in
 	// provider display order, providers with no jobs left out.
 	Providers []ProviderUsage `json:"providers"`
@@ -608,7 +608,10 @@ type OpenTotals struct {
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
 	Running         int        `json:"running"`
 	RunningFleet    int        `json:"running_fleet"` // of Running, on the fleet's runners
-	Unconfirmed     int        `json:"unconfirmed"`   // open rows in neither (SPEC.md §3.1)
+	// RunningOwnNoAgent: of Running, on the operator's own runners without
+	// an agent (ProviderOwnNoAgent).
+	RunningOwnNoAgent int `json:"running_own_no_agent"`
+	Unconfirmed       int `json:"unconfirmed"` // open rows in neither (SPEC.md §3.1)
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -1020,11 +1023,14 @@ type Release struct {
 
 // RunnerMinutes is job minutes (completed − started) of the jobs created in
 // a window that a runner picked up: on this fleet, and outside it (every
-// other provider). Total = Fleet + Outside.
+// other provider). Total = Fleet + Outside. OwnNoAgent is the part of
+// Outside on the operator's own runners without an agent, so the
+// operator's own share is (Fleet + OwnNoAgent) ÷ Total.
 type RunnerMinutes struct {
-	Fleet   float64 `json:"fleet"`
-	Outside float64 `json:"outside"`
-	Total   float64 `json:"total"`
+	Fleet      float64 `json:"fleet"`
+	Outside    float64 `json:"outside"`
+	OwnNoAgent float64 `json:"own_no_agent"`
+	Total      float64 `json:"total"`
 }
 
 // ProviderUsage is one Overview.providers entry.
@@ -1033,6 +1039,10 @@ type ProviderUsage struct {
 	Name     string  `json:"name"`     // display name
 	Jobs     int     `json:"jobs"`
 	Minutes  float64 `json:"minutes"`
+	// Runners names the runners with the most jobs, at most 5, and
+	// RunnersMore counts the others: ProviderOwnNoAgent only.
+	Runners     []string `json:"runners,omitempty"`
+	RunnersMore int      `json:"runners_more,omitempty"`
 }
 
 // JobSummary's queue numbers are over the jobs with a queue time and its
@@ -1448,13 +1458,18 @@ type Runner struct {
 const (
 	RanOnFleet  = "fleet"  // attributed to a machine with an agent
 	RanOnHosted = "hosted" // GitHub-hosted runner
-	RanOnOther  = "other"  // a runner we cannot see
+	// RanOnOwnNoAgent: a self-hosted runner of the operator's that no agent
+	// reports. Set when jobs are read, with ProviderOwnNoAgent; the database
+	// keeps such a job as RanOnOther.
+	RanOnOwnNoAgent = "own-no-agent"
+	RanOnOther      = "other" // a third-party service, or a runner nobody can name
 )
 
 // Provider values (Job.provider): who supplied the runner, classified per
 // job from its labels, runner name and runner group (SPEC.md §3.1.1).
 const (
 	ProviderFleet        = "fleet"         // ran_on = fleet
+	ProviderOwnNoAgent   = "own-no-agent"  // the operator's self-hosted runners without an agent
 	ProviderGitHub       = "github"        // GitHub's standard hosted runners
 	ProviderGitHubLarger = "github-larger" // GitHub larger hosted runners
 	ProviderBlacksmith   = "blacksmith"
@@ -1463,7 +1478,7 @@ const (
 	ProviderWarpBuild    = "warpbuild"
 	ProviderBuildJet     = "buildjet"
 	ProviderUbicloud     = "ubicloud"
-	ProviderOther        = "other" // outside the fleet, not recognised
+	ProviderOther        = "other" // can't be identified
 	// ProviderCustomPrefix starts the provider of a user-defined rule whose
 	// name is not a built-in one: "custom:<name>".
 	ProviderCustomPrefix = "custom:"
@@ -1486,7 +1501,7 @@ type Job struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
-	QueueS      *float64   `json:"queue_s"`    // started_at − created_at; NeverStarted: completed_at − created_at
+	QueueS      *float64   `json:"queue_s"`    // started_at − created_at; cancelled and NeverStarted: completed_at − created_at; null on any other NeverStarted
 	DurationS   *float64   `json:"duration_s"` // completed_at − started_at; null when NeverStarted
 	RunnerID    *int64     `json:"runner_id"`
 	RunnerName  string     `json:"runner_name,omitempty"`

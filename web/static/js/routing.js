@@ -132,6 +132,7 @@ export function placementText(p) {
     case 'observed':
       return `Ran on an observed runner${p.runner ? ` ${p.runner}` : ''}${p.machine ? ` on ${p.machine}` : ''}.`;
     default:
+      if (p.ran_on === 'own-no-agent') return `Ran on ${p.runner || 'a runner'}: a self-hosted runner of yours AgentSmith can't see a machine for. Install the agent to see it.`;
       return 'Not picked up by a runner AgentSmith can see.';
   }
 }

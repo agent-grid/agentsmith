@@ -73,7 +73,8 @@ func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[st
 			continue
 		}
 		if err := p.remove(ctx, l.address); err != nil {
-			if first == nil {
+			// A refused credential is the one the caller must hear of.
+			if first == nil || err.Code == burst.CloudCredential {
 				first = err
 			}
 			// The rest would get the same answer.

@@ -8,6 +8,7 @@ import { h, fmtDur, fmtPct, fmtNum, isNum, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
+import { OWN_NO_AGENT, OWN_NO_AGENT_ONE } from '../providers.js';
 import { isCurrent, replaceCurrent } from '../navstate.js';
 import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
@@ -52,7 +53,7 @@ function pageTitle() {
     h('span', { class: 'tag' }, 'Successful runs'),
     kit.infoTip([
       'Each cell counts successful runs with a recorded duration for one job on one runner. Its details include the p90 (90% of runs were at or below it) and median queue time.',
-      'External columns ran outside the fleet: one per GitHub-hosted image (its runs-on labels, such as ubuntu-latest), one per other hosted service image, and one per self-hosted runner AgentSmith sees but does not manage.',
+      'After the fleet machines come runners without an agent: one column per runner of yours (tagged No agent), and, tagged External, one per GitHub-hosted image (its runs-on labels, such as ubuntu-latest) and one per other hosted service image.',
       `Self-hosted runners that get a new name for every job rarely reach ${MIN_RUNS} runs each, so they don't show. A provider rule in Settings groups them into one column.`,
       `Medians and speed comparisons need at least ${MIN_RUNS} successful timed runs. Median queue time includes all outcomes.`,
       'Runs differ in commit and cache state, so compare medians over many runs, not single jobs.',
@@ -135,9 +136,8 @@ function cell(r, m, edge) {
 }
 
 const external = m => !!m.provider && m.provider !== 'fleet';
-// The provider line under an external column: "Other" outside the fleet is
-// a self-hosted runner nobody here manages.
-const providerLabel = m => (m.provider === 'other' ? 'Self-hosted, unmanaged' : m.provider_name || '');
+// The provider line under an external column.
+const providerLabel = m => (m.provider === OWN_NO_AGENT ? OWN_NO_AGENT_ONE : m.provider_name || '');
 // "GitHub-hosted · ubuntu-latest", as MCP names it; a fleet machine's name.
 const columnName = m => {
   const p = external(m) ? providerLabel(m) : '';
@@ -145,13 +145,14 @@ const columnName = m => {
 };
 
 // A fleet machine links to its page; an external column is its runs-on
-// labels or runner name, tagged External, with the provider under it.
+// labels or runner name, tagged External (No agent when it is the operator's own), with the
+// provider under it.
 function columnHead(m) {
   if (external(m)) {
     const provider = providerLabel(m);
     const shown = provider === m.display_name ? null : provider;
     return h('span', { class: 'bench-ext-head' },
-      h('span', { class: 'machine-name' }, h('span', { class: 'mono' }, m.display_name), h('span', { class: 'tag ext' }, 'External')),
+      h('span', { class: 'machine-name' }, h('span', { class: 'mono' }, m.display_name), h('span', { class: 'tag ext' }, m.provider === OWN_NO_AGENT ? 'No agent' : 'External')),
       shown ? h('span', { class: 'faint small' }, shown) : null);
   }
   return h('span', { class: 'machine-name' }, osIcon(m.os, { labelled: true }), h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name));

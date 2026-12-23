@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Ledger keeps the rows (table burst_vms).
+// Ledger keeps the rows (table burst_vms) and the pause (burst_pause).
 type Ledger interface {
 	InsertBurstVM(ctx context.Context, r Row) error
 	// LiveBurstVMs is every row that is not deleted, oldest first.
@@ -18,10 +18,29 @@ type Ledger interface {
 	// BurstOrgs is every organization with a row that is live or was deleted
 	// at since or later.
 	BurstOrgs(ctx context.Context, since time.Time) ([]string, error)
+
+	// BurstVMsSince is every row that is live or was deleted after since.
+	BurstVMsSince(ctx context.Context, since time.Time) ([]Row, error)
+	// UnjudgedBurstVMs is every row with an EndReason and no Outcome.
+	UnjudgedBurstVMs(ctx context.Context) ([]Row, error)
+	// JudgeBurstVM writes the outcome of an ended VM that has none.
+	// UpdateBurstVM never writes it.
+	JudgeBurstVM(ctx context.Context, id string, o Outcome, at time.Time) error
+	// JudgedBurstVMs is the pool's rows judged after after, newest first. It
+	// may end with the first that ran a job and was judged at settled or
+	// before.
+	JudgedBurstVMs(ctx context.Context, pool Pool, after, settled time.Time) ([]Row, error)
+
+	// BurstPause is the stored pause.
+	BurstPause(ctx context.Context) (Pause, error)
+	// PauseBurst stores p's time, reason and pool, unless burst is paused.
+	PauseBurst(ctx context.Context, p Pause) error
+	// ResumeBurst ends the pause and stores when. Without one it does nothing.
+	ResumeBurst(ctx context.Context, at time.Time) error
 }
 
-// Engine starts VMs and moves them through their life. It decides nothing
-// about whether or how many to start.
+// Engine starts VMs and moves them through their life. How many a backlog
+// needs it is told.
 type Engine struct {
 	Ledger  Ledger
 	Cloud   Cloud
@@ -38,6 +57,10 @@ type Engine struct {
 
 	mu       sync.Mutex
 	starting map[string]bool // rows whose Start is running in this process
+	unstored *Pause          // a pause that could not be stored yet
+
+	evaluating sync.Mutex // one evaluation at a time
+	evaluated  time.Time  // the last sample
 }
 
 // ErrNotStarted: burst is off or paused, GitHub's count is down to the reserve,
@@ -55,8 +78,18 @@ type StartSpec struct {
 	USDPerHour       float64
 }
 
-func (e *Engine) cloud() boundedCloud     { return boundedCloud{e.Cloud} }
-func (e *Engine) runners() boundedRunners { return boundedRunners{e.Runners} }
+func (e *Engine) cloud() boundedCloud     { return boundedCloud{e.Cloud, e.saw} }
+func (e *Engine) runners() boundedRunners { return boundedRunners{e.Runners, e.saw} }
+
+// control reads the settings and the pause. With an error nothing may start.
+func (e *Engine) control(ctx context.Context) (control, error) {
+	p, err := e.PauseState(ctx)
+	if err != nil {
+		return control{paused: true}, err
+	}
+	c, err := e.Control(ctx)
+	return control{c, p.Paused()}, err
+}
 
 func (e *Engine) setStarting(id string, v bool) {
 	e.mu.Lock()
@@ -91,9 +124,13 @@ func (e *Engine) write(ctx context.Context, r *Row) (bool, error) {
 }
 
 // Start starts one VM: the row first, then the runner, then the VM. The row
-// tells every later pass what may exist, wherever this stops.
+// tells every later pass what may exist, wherever this stops. It asks for the
+// mode, the pause and GitHub's reserve only; Evaluate applies the rest.
 func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
-	c, err := e.Control(ctx)
+	if !(spec.USDPerHour > 0) { // the spend cap would not see it
+		return Row{}, errors.Join(ErrNotStarted, errors.New("the VM has no price"))
+	}
+	c, err := e.control(ctx)
 	if err != nil {
 		return Row{}, err
 	}
@@ -103,7 +140,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	// Asked once, before anything exists. A start under way is finished: the
 	// create needs no GitHub request, and stopping would cost one more.
 	if err := e.runners().MayStart(ctx, spec.Org); err != nil {
-		return Row{}, errors.Join(ErrNotStarted, err)
+		return Row{}, errors.Join(ErrNotStarted, noReserve{err})
 	}
 	now := e.Now()
 	id := NewRowID()
@@ -133,7 +170,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	}
 
 	// The admin may have turned burst off while GitHub answered.
-	if c, err = e.Control(ctx); err != nil || !c.starts() {
+	if c, err = e.control(ctx); err != nil || !c.starts() {
 		return r, errors.Join(ErrNotStarted, err)
 	}
 	r.SentAt = e.Now()
@@ -193,11 +230,12 @@ func ignoreGone(err error) error {
 // Pass reads every live VM and its runner and moves the rows. It runs in
 // every mode. Its error joins what could not be read or done; the rows it
 // concerns stay as they are and are tried again by the next pass.
-func (e *Engine) Pass(ctx context.Context) error {
+func (e *Engine) Pass(ctx context.Context) (err error) {
 	if !e.pass.TryLock() {
 		return nil
 	}
 	defer e.pass.Unlock()
+	defer func() { err = errors.Join(err, e.storePause(ctx)) }()
 	rows, err := e.Ledger.LiveBurstVMs(ctx)
 	if err != nil {
 		return err
@@ -206,10 +244,13 @@ func (e *Engine) Pass(ctx context.Context) error {
 	if len(rows) == 0 {
 		return errors.Join(errs...)
 	}
-	c, err := e.Control(ctx)
+	set, err := e.Control(ctx)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
+	p, err := e.PauseState(ctx) // paused with an error too, and the pass goes on
+	errs = append(errs, err)
+	c := control{set, p.Paused()}
 	view := e.read(ctx, rows)
 	errs = append(errs, view.errs...)
 	for _, r := range rows {
@@ -342,7 +383,7 @@ func runnerSight(x Runner) sight {
 	return off
 }
 
-func (e *Engine) advance(ctx context.Context, r Row, v view, c Control) error {
+func (e *Engine) advance(ctx context.Context, r Row, v view, c control) error {
 	s, readErr := e.look(ctx, r, v)
 	st := next(r, s, c, e.isStarting(r.ID), e.Now())
 	switch {
@@ -432,10 +473,11 @@ func (e *Engine) deleteIdle(ctx context.Context, org string, id int64) (dropped,
 }
 
 // DeleteAll ends every live VM at once, busy ones too, without asking GitHub.
-// The caller pauses burst first, or the same jobs would start new ones. A
+// It pauses burst first, or the same jobs would start new ones; if the pause
+// can't be stored it holds in this process, and the VMs go all the same. A
 // delete the cloud did not take is repeated by every pass.
 func (e *Engine) DeleteAll(ctx context.Context) error {
-	var errs []error
+	errs := []error{e.pause(ctx, Pause{At: e.Now(), Reason: PauseDeleteAll})}
 	for {
 		rows, err := e.Ledger.LiveBurstVMs(ctx)
 		if err != nil {

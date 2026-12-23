@@ -153,7 +153,7 @@ func wantErr(t *testing.T, err, want error) {
 	if err == nil {
 		t.Fatal("got no error")
 	}
-	for _, known := range []error{burst.ErrRunnerNotFound, burst.ErrRunnerBusy, burst.ErrRunnerRefused, burst.ErrGitHubReserve, ErrGroupOpen} {
+	for _, known := range []error{burst.ErrRunnerNotFound, burst.ErrRunnerBusy, burst.ErrRunnerRefused, burst.ErrGitHubReserve, burst.ErrRunnerCredential, burst.ErrRunnerForbidden, ErrGroupOpen} {
 		if errors.Is(err, known) {
 			t.Fatalf("got %v, want an error that is none of the known ones", err)
 		}
@@ -218,7 +218,8 @@ func TestMayStart(t *testing.T) {
 		{"no count", reply(200, `{"total_count":0,"runners":[]}`), errOther},
 		{"not a count", left("many"), errOther},
 		{"negative", left("-1"), errOther},
-		{"401", refuse(401), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"404", refuse(404), errOther},
 	}, failures...), nil, func(ctx context.Context, _ *fake, r *Runners) error { return r.MayStart(ctx, "acme") })
 }
@@ -250,6 +251,20 @@ func TestRegisterAnswers(t *testing.T) {
 		{"409", refuse(409), burst.ErrRunnerRefused},
 		{"422", refuse(422), burst.ErrRunnerRefused},
 	}, failures...), nil, register)
+}
+
+// A refused token is told apart from any other refusal of a runner.
+func TestRegisterTellsARefusedToken(t *testing.T) {
+	for status, want := range map[int]error{401: burst.ErrRunnerCredential, 403: burst.ErrRunnerForbidden, 404: nil, 409: nil, 422: nil} {
+		f, r := newFake(t)
+		f.on("POST "+jitPath, refuse(status))
+		err := register(t.Context(), f, r)
+		if !errors.Is(err, burst.ErrRunnerRefused) ||
+			errors.Is(err, burst.ErrRunnerCredential) != (want == burst.ErrRunnerCredential) ||
+			errors.Is(err, burst.ErrRunnerForbidden) != (want == burst.ErrRunnerForbidden) {
+			t.Errorf("%d: %v", status, err)
+		}
+	}
 }
 
 func TestRegisterNeedsACheckedGroup(t *testing.T) {
@@ -367,8 +382,8 @@ func TestListAnswers(t *testing.T) {
 		{"a busy runner with an unknown status", reply(200, runnerPage(1, runner(1, "paused", true))), errOther},
 		{"a runner with an empty status", reply(200, runnerPage(1, runner(1, "", false))), errOther},
 		{"a runner without status", reply(200, runnerPage(1, `{"id":1,"name":"asb-1","busy":false}`)), errOther},
-		{"401", refuse(401), errOther},
-		{"403", refuse(403), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"404", refuse(404), errOther},
 	}, failures...), nil, list)
 }
@@ -415,8 +430,8 @@ func TestGetAnswers(t *testing.T) {
 		{"unknown status, busy", reply(200, runner(42, "paused", true)), errOther},
 		{"status in capitals", reply(200, runner(42, "Online", false)), errOther},
 		{"empty", reply(200, `{}`), errOther},
-		{"401", refuse(401), errOther},
-		{"403", refuse(403), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 	}, failures...), nil, get)
 }
 
@@ -427,8 +442,8 @@ func TestDeleteAnswers(t *testing.T) {
 		{"422", refuse(422), burst.ErrRunnerBusy},
 		{"200", reply(200, "{}"), errOther},
 		{"202", reply(202, ""), errOther},
-		{"401", refuse(401), errOther},
-		{"403", refuse(403), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"409", refuse(409), errOther},
 	}
 	run(t, "DELETE "+runnersPath+"/42", append(rows, failures...), nil, func(ctx context.Context, _ *fake, r *Runners) error {
@@ -505,8 +520,8 @@ func TestCheckGroupReadsTheGroup(t *testing.T) {
 		{"no such group", groups(), ErrGroupOpen},
 		{"two of that name", groups(goodGroup, strings.Replace(goodGroup, "7", "8", 1)), ErrGroupOpen},
 		{"no count", reply(200, `{"runner_groups":[`+goodGroup+`]}`), ErrGroupOpen},
-		{"401", refuse(401), errOther},
-		{"403", refuse(403), errOther},
+		{"401", refuse(401), burst.ErrRunnerCredential},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"404", refuse(404), errOther},
 	}
 	for _, field := range []string{"visibility", "allows_public_repositories", "inherited", "restricted_to_workflows"} {
@@ -525,7 +540,7 @@ func TestCheckGroupReadsItsRepositories(t *testing.T) {
 		{"no name", reply(200, `{"total_count":1,"repositories":[{"id":1}]}`), ErrGroupOpen},
 		{"no count", reply(200, `{"repositories":[`+web+`]}`), ErrGroupOpen},
 		{"no list", reply(200, `{"total_count":1}`), ErrGroupOpen},
-		{"403", refuse(403), errOther},
+		{"403", refuse(403), burst.ErrRunnerForbidden},
 		{"404", refuse(404), errOther},
 	}, failures...), goodPool, checkGroup)
 }

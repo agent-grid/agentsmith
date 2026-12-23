@@ -52,7 +52,7 @@ func Capacity(in CapacityInput) api.Capacity {
 	for id := range drains {
 		drained[id] = drains.Inside(id, in.End.Add(-in.JobWindow), in.End)
 	}
-	var fleetMinutes, externalMinutes float64
+	var fleetMinutes, externalMinutes, ownNoAgentMinutes float64
 	poolMinutes := make(map[string]float64)
 	poolWeights := make(map[string][]WeightedSample)
 	poolMachines := make(map[string]int)
@@ -90,6 +90,8 @@ func Capacity(in CapacityInput) api.Capacity {
 			poolMinutes[job.OS] += minutes
 		case api.RanOnHosted, api.RanOnOther:
 			externalMinutes += minutes
+		case api.RanOnOwnNoAgent:
+			ownNoAgentMinutes += minutes
 		}
 	}
 	pool := func(name string, n, draining int, minutes float64, samples []WeightedSample) api.CapacityPool {
@@ -132,6 +134,9 @@ func Capacity(in CapacityInput) api.Capacity {
 	}
 	if externalMinutes > 0 {
 		out.Hints = append(out.Hints, api.Hint{Level: "warn", Text: "Some jobs ran on GitHub-hosted or unclassified runners."})
+	}
+	if ownNoAgentMinutes > 0 {
+		out.Hints = append(out.Hints, api.Hint{Level: "warn", Text: "Some jobs ran on your runners without an agent; these numbers leave them out."})
 	}
 	return out
 }

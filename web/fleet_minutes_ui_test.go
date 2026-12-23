@@ -108,15 +108,15 @@ process.exit(0); // the page starts refresh timers`)
 	// The line is the rounded exact outside total (31.2 → 31); each hover is
 	// its provider's own rounded minutes (10.4 → 10), so they need not sum to
 	// the line (the info tip says so).
-	for _, want := range []string{`"line":"31 min outside · 26% of all, mostly GitHub-hosted"`, `"flag":false`, `"outsideSegs":30`, `"fleetSeg":90`,
-		`"title":"31 min outside the fleet: 26% of all runner minutes, mostly GitHub-hosted"`} {
+	for _, want := range []string{`"line":"31 min on other runners · 26% of all, mostly GitHub-hosted"`, `"flag":false`, `"outsideSegs":30`, `"fleetSeg":90`,
+		`"title":"31 min on other runners: 26% of all runner minutes, mostly GitHub-hosted"`} {
 		if !strings.Contains(a, want) {
 			t.Errorf("mostly fleet: lacks %s in %s", want, a)
 		}
 	}
 	// Mostly outside (55%): flagged.
 	b := lines[1]
-	for _, want := range []string{`"line":"12 min outside · 55% of all, mostly Blacksmith"`, `"flag":true`, `"outsideSegs":12`} {
+	for _, want := range []string{`"line":"12 min on other runners · 55% of all, mostly Blacksmith"`, `"flag":true`, `"outsideSegs":12`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("mostly outside: lacks %s in %s", want, b)
 		}
@@ -136,7 +136,7 @@ const r = await render([
 ], { fleet: 84 / 60, outside: 62 / 60, total: 146 / 60 });
 console.log(JSON.stringify(r));
 process.exit(0);`)
-	for _, want := range []string{`"line":"1 min outside · 42% of all,`, `"flag":false`, `"fleetSeg":1`, `GitHub-hosted: 1 min`, `Blacksmith: 1 min`} {
+	for _, want := range []string{`"line":"1 min on other runners · 42% of all,`, `"flag":false`, `"fleetSeg":1`, `GitHub-hosted: 1 min`, `Blacksmith: 1 min`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %s in %s", want, got)
 		}
@@ -165,7 +165,7 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	// One repo: named. 6.8 of 26.8 is 25.4%; Blacksmith (12 s) reads "<1 min".
-	for _, want := range []string{`of acme/web's runner minutes`, `"line":"7 min outside · 25% of all, mostly GitHub-hosted"`, `GitHub-hosted: 7 min`, `Blacksmith: <1 min`, `"fleetSeg":20`} {
+	for _, want := range []string{`of acme/web's runner minutes`, `"line":"7 min on other runners · 25% of all, mostly GitHub-hosted"`, `GitHub-hosted: 7 min`, `Blacksmith: <1 min`, `"fleetSeg":20`} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("one repo: lacks %s in %s", want, lines[0])
 		}
@@ -177,7 +177,7 @@ process.exit(0);`)
 		t.Errorf("several repos: %s", lines[1])
 	}
 	// Everything outside under 30 s: "<1", and still a segment.
-	if !strings.Contains(lines[2], `"line":"<1 min outside · 3% of all, mostly Other"`) || !strings.Contains(lines[2], `Other: <1 min`) {
+	if !strings.Contains(lines[2], `"line":"<1 min on other runners · 3% of all, mostly Other"`) || !strings.Contains(lines[2], `Other: <1 min`) {
 		t.Errorf("all below a minute: %s", lines[2])
 	}
 }
@@ -205,8 +205,8 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, want := range [][]string{
-		{`"line":"1 min outside · 5% of all,`, `"segLabels":"Fleet|3 providers, <1 min each"`, `3 providers, <1 min each`, `"fleetSeg":30`},
-		{`"line":"<1 min outside · 1% of all,`, `"segLabels":"Fleet|2 providers, <1 min each"`, `2 providers, <1 min each`},
+		{`"line":"1 min on other runners · 5% of all,`, `"segLabels":"Fleet|3 providers, <1 min each"`, `3 providers, <1 min each`, `"fleetSeg":30`},
+		{`"line":"<1 min on other runners · 1% of all,`, `"segLabels":"Fleet|2 providers, <1 min each"`, `2 providers, <1 min each`},
 	} {
 		for _, w := range want {
 			if !strings.Contains(lines[i], w) {
@@ -259,8 +259,8 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, want := range [][]string{
-		{`"line":"1 min outside`, `GitHub-hosted: 1 min`},
-		{`"line":"<1 min outside`, `GitHub-hosted: <1 min`},
+		{`"line":"1 min on other runners`, `GitHub-hosted: 1 min`},
+		{`"line":"<1 min on other runners`, `GitHub-hosted: <1 min`},
 		{`"flag":false`, `50% of all`},
 		{`"flag":true`},
 	} {
@@ -295,5 +295,145 @@ process.exit(0);`)
 	}
 	if !strings.Contains(got, `p1 1 <1 <1%`) {
 		t.Errorf("table row for a 5 s provider: %s", got)
+	}
+}
+
+// Only the operator's own runners without an agent (#546): they are theirs,
+// so no warning, no "other runners" line and no third-party wording; the row
+// names the runners and links to Add machine. Beside others, each is apart.
+func TestOverviewOwnRunnersWithoutAgent(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const own = { provider: "own-no-agent", name: "Your runners without an agent", jobs: 9, minutes: 30, runners: ["ci-a", "ci-b"], runners_more: 3 };
+async function page(providers, rm) {
+  const main = new Node("main");
+  const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
+  const d = await ov.load(ctx);
+  Object.assign(d.ov, { providers, runner_minutes: rm, attention: [] });
+  ov.view(ctx, d);
+  const text = n => n.textContent.replace(/\s+/g, " ").replace(/ ,/g, ",").trim();
+  let flag = false, row = "", head = "", addLink = false;
+  walk(card(main), n => { if (n.classList && n.classList.contains("flag")) flag = true; });
+  walk(main, n => {
+    if (n.attrs && n.attrs["data-scope"] === "own-no-agent") { row = text(n); walk(n, k => { if (k.attrs && k.attrs.href === "#/machines?add=1") addLink = true; }); }
+    if (n.tag === "h2" && /^(Your runners|Runners without|Other runners).* · /.test(text(n))) head = text(n);
+  });
+  return { card: text(card(main)), flag, row, head, addLink, whole: text(main) };
+}
+const a = await page([own], { fleet: 10, outside: 30, own_no_agent: 30, total: 40 });
+console.log(JSON.stringify({ ...a, whole: undefined, third: /Outside fleet|outside the fleet|other runners ·|Blacksmith|mostly/i.test(a.card + a.row + a.head) }));
+const b = await page([own, { provider: "blacksmith", name: "Blacksmith", jobs: 1, minutes: 10 }], { fleet: 10, outside: 40, own_no_agent: 30, total: 50 });
+console.log(JSON.stringify({ ...b, whole: undefined }));
+const c = await page([own, { provider: "other", name: "Other", jobs: 1, minutes: 10 }], { fleet: 10, outside: 40, own_no_agent: 30, total: 50 });
+const n = (s, w) => s.split(w).length - 1;
+console.log(n(c.card, 'named "GitHub larger runners"'), n(c.row, 'named "GitHub larger runners"'), n(c.whole, 'named "Your runners without an agent"') - n(c.card, 'named "Your runners without an agent"'));
+process.exit(0);`)
+	lines := strings.Split(got, "\n")
+	if len(lines) != 3 {
+		t.Fatalf("output:\n%s", got)
+	}
+	// The Minutes tip, the row's tip, and the Other row's tip.
+	if lines[2] != "1 1 1" {
+		t.Errorf("tips that name the rules = %s", lines[2])
+	}
+	for i, want := range [][]string{
+		{`All CI time ran on your own runners. 75% ran on ones without an agent.`, `30 min on your runners without an agent · 75% of all`, `"flag":false`, `"third":false`,
+			`"addLink":true`, `ci-a, ci-b and 3 more`, `AgentSmith can't see a machine for`, `"head":"Your runners without an agent · `},
+		{`80% of CI time ran on your own runners. 60% ran on ones without an agent.`, `10 min on other runners · 20% of all, mostly Blacksmith`, `"flag":false`,
+			`"head":"Runners without an agent · `},
+	} {
+		for _, w := range want {
+			if !strings.Contains(lines[i], w) {
+				t.Errorf("case %d: lacks %s in %s", i, w, lines[i])
+			}
+		}
+	}
+}
+
+// The mocks: ?mock=1 has all four kinds, ?mock=ownrunners only own runners
+// without an agent.
+func TestMockOwnRunnersWithoutAgent(t *testing.T) {
+	const script = `
+globalThis.sessionStorage = { getItem: k => (k === "agentsmith.mock" ? MODE : null), setItem() {} };
+globalThis.location = { search: "" };
+const { handle } = await import("./js/mock.js");
+await handle("POST", "/api/ui/login", { password: "x" }, MODE);
+const d = await handle("GET", "/api/ui/overview?window=7d", null, MODE);
+const own = d.providers.find(p => p.provider === "own-no-agent");
+const jobs = await handle("GET", "/api/ui/jobs?window=7d&ran_on=own-no-agent", null, MODE);
+console.log(d.providers.map(p => p.provider).join(","), own.runners.length, own.runners_more || 0, d.runner_minutes.own_no_agent > 0,
+  jobs.items.length > 0 && jobs.items.every(j => j.provider === "own-no-agent" && /^staging-runner-/.test(j.runner_name)));`
+	if got, want := runJS(t, `const MODE = "";`+script), "own-no-agent,github,github-larger,blacksmith,depot,other 2 0 true true"; got != want {
+		t.Errorf("mock=1: got %q, want %q", got, want)
+	}
+	if got, want := runJS(t, `const MODE = "ownrunners";`+script), "own-no-agent 5 3 true true"; got != want {
+		t.Errorf("mock=ownrunners: got %q, want %q", got, want)
+	}
+}
+
+// The Overview as ?mock=ownrunners in the address bar gives it: the scenario
+// comes through api.js, and nothing on the page names anyone else's runners.
+func TestOverviewOwnRunnersScenario(t *testing.T) {
+	harness := strings.Replace(cardHarness, `const ov = await import`, `globalThis.sessionStorage.removeItem("agentsmith.mock");
+Object.assign(location, { search: "?mock=ownrunners", hash: "#/overview?window=7d" });
+const ov = await import`, 1)
+	got := runJS(t, harness+`
+const text = n => (n ? n.textContent.replace(/\s+/g, " ").replace(/ ([,.])/g, "$1").trim() : "");
+const main = new Node("main");
+const ctx = { main, query: new URLSearchParams("window=7d"), reload() {} };
+const say = m => { let s = null; walk(m, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Running") walk(n, k => { if (k.classList && k.classList.contains("stat-say")) s = k; }); }); return text(s); };
+const d = await ov.load(ctx);
+ov.view(ctx, d);
+const rows = [], heads = [], legends = [], cells = [];
+let minutes = "";
+walk(card(main), n => { if (n.classList && n.classList.contains("stat-say")) minutes = text(n); });
+walk(main, n => {
+  if (n.attrs && /^provider:/.test(n.attrs["data-scope"] || "")) rows.push(n.attrs["data-scope"]);
+  if (n.tag === "h2" && /^(Your runners|Runners without|Other runners)/.test(text(n))) heads.push(text(n));
+  if (n.classList && n.classList.contains("legend")) legends.push(text(n));
+  if (n.tag === "td") cells.push(text(n));
+});
+console.log(rows.join(","));
+console.log(heads.join(","));
+console.log(minutes.replace(/\S+% ran/, "N% ran"));
+console.log(legends.some(l => l.includes("Your runners without an agent")), legends.some(l => /Other runners|GitHub-hosted|Blacksmith|Depot|yours/.test(l)));
+const live = d.ov.live, running = d.ov.running.filter(j => j.status === "in_progress");
+// Cancelled while it waited: it ran nowhere, and says so.
+const neverStarted = j => j.conclusion === "cancelled" && !j.started_at && !j.runner_name && j.duration_s == null;
+console.log(live.running_fleet + live.running_own_no_agent === live.running, [...running, ...d.ov.recent].every(j => j.ran_on || neverStarted(j)), cells.includes("not started") && !d.ov.live.waiting, cells.includes("Unknown runner"));
+for (const l of [[7, 3, 4], [4, 0, 4], [1, 0, 1], [8, 3, 4], [5, 0, 4], [7, 3, 0], [3, 3, 0]]) {
+  Object.assign(d.ov.live, { running: l[0], running_fleet: l[1], running_own_no_agent: l[2] });
+  const m = new Node("main");
+  ov.view({ ...ctx, main: m }, d);
+  console.log(say(m));
+}
+process.exit(0);`)
+	want := `provider:own-no-agent
+Your runners without an agent · last 7 days
+All CI time ran on your own runners. N% ran on ones without an agent.
+true false
+true true false false
+3 on machines with an agent, 4 on your runners without one.
+All on your runners without an agent.
+It runs on your runner without an agent.
+3 on machines with an agent, 4 on your runners without one, 1 elsewhere.
+4 on your runners without an agent, 1 elsewhere.
+3 on your own runners, 4 elsewhere.
+All on your own runners.`
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// "not started" is only a job that never started: one that runs or ran
+// without a runner name is on an unknown runner.
+func TestRanOnWithoutRunnerName(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const ui = await import("./js/ui.js");
+const at = "2026-01-02T15:04:05Z";
+for (const j of [{ status: "queued" }, { status: "in_progress", started_at: at }, { status: "completed", conclusion: "success", started_at: at },
+  { status: "completed", conclusion: "cancelled", started_at: at }]) console.log(ui.ranOnCell(j).textContent);
+process.exit(0);`)
+	if want := "not started\nUnknown runner\nUnknown runner\nnot started"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
