@@ -40,14 +40,15 @@ func TestSweepDeletesOnlyOurLeftovers(t *testing.T) {
 		part(live+"-nic", testInstall, "bbbbbbbbbbbb", ""),
 		untagged(burst.VMName(otherInst, testRow)+"-nic"),
 		untagged(testName+"x-nic"), untagged("web-1"),
+		part("web-2", testInstall, "damaged", ""), // ours, and nothing says which VM
 		// In use: it goes with its VM.
 		part(testName+"-used", testInstall, testRow, `"virtualMachine":{"id":"x"}`)),
 		page("", part(testName+"-ip", testInstall, testRow, ""),
 			part(testName+"-ip-used", testInstall, testRow, `"ipConfiguration":{"id":"x"}`)),
 		page("", untagged(testName+"-os"), untagged(live+"-os"),
 			`{"name":"`+testName+`-used","managedBy":"x"}`))
-	f.on("GET", nicsPath, inTurn(f.handlers["GET "+nicsPath], reply(200, page("", untagged(testName+"-nic-1a2b")))))
-	want := []string{nicsPath + "/renamed-by-azure", nicsPath + "/" + testName + "-nic-1a2b", addrsPath + "/" + testName + "-ip", disksPath + "/" + testName + "-os"}
+	f.on("GET", nicsPath, inTurn(f.handlers["GET "+nicsPath], reply(200, page("", untagged(testName+"-nic-1a2b"), part(testName+"-nic-2", testInstall, "damaged", "")))))
+	want := []string{nicsPath + "/renamed-by-azure", nicsPath + "/" + testName + "-nic-1a2b", nicsPath + "/" + testName + "-nic-2", addrsPath + "/" + testName + "-ip", disksPath + "/" + testName + "-os"}
 	for _, path := range want {
 		f.on("DELETE", path, reply(202, ""))
 	}

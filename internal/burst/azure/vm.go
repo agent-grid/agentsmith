@@ -51,7 +51,7 @@ func (p *Provider) vmURL(name string) string {
 // https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/create-or-update?view=rest-compute-2025-04-01
 func (p *Provider) Create(ctx context.Context, vm burst.VMSpec) error {
 	row, ok := p.owned(vm.Name)
-	if !ok || vm.Expires.IsZero() || vm.JITConfig == "" {
+	if !ok || vm.Expires.IsZero() || vm.JITConfig.Reveal() == "" {
 		return refused
 	}
 	expires := vm.Expires.UTC().Format(time.RFC3339)
@@ -60,7 +60,7 @@ func (p *Provider) Create(ctx context.Context, vm burst.VMSpec) error {
 	custom, err := json.Marshal(struct {
 		Expires   string `json:"expires"`
 		JITConfig string `json:"jit_config"`
-	}{expires, vm.JITConfig})
+	}{expires, vm.JITConfig.Reveal()})
 	if err != nil || len(custom) > maxCustomData {
 		return refused
 	}
@@ -210,6 +210,9 @@ func (p *Provider) List(ctx context.Context) ([]burst.VM, error) {
 	}
 	var out []burst.VM
 	for _, r := range all {
+		if r.Name == "" {
+			return nil, unavailable // it may be one of ours
+		}
 		name := strings.ToLower(r.Name) // Azure ignores case, and may change it
 		if _, ok := p.owned(name); !ok {
 			continue

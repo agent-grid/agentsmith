@@ -75,14 +75,20 @@ func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[st
 	return nil
 }
 
-// partOf returns the name of the VM a part was made for. Its tags decide;
-// one without them is ours when its name is a VM's name, alone or with a
-// hyphen after it, since Azure may put a suffix of its own at the end.
+// partOf returns the name of the VM a part was made for. Its tags decide.
+// Without them, or with ours but no usable VM tag, it is ours when its name
+// is a VM's name, alone or with a hyphen after it, since Azure may put a
+// suffix of its own at the end.
 func (p *Provider) partOf(r partResource) (string, bool) {
-	if owner := tag(r.Tags, tagBurst); owner != "" {
+	switch tag(r.Tags, tagBurst) {
+	case "":
+	case p.cfg.InstallID:
 		vm := burst.VMName(p.cfg.InstallID, tag(r.Tags, tagVM))
-		_, ok := p.owned(vm)
-		return vm, ok && owner == p.cfg.InstallID
+		if _, ok := p.owned(vm); ok {
+			return vm, true
+		}
+	default:
+		return "", false
 	}
 	name := strings.ToLower(r.Name)
 	n := len(burst.VMName(p.cfg.InstallID, burst.NewRowID()))

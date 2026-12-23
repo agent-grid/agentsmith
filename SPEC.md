@@ -1899,7 +1899,7 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
 - **Storage:** the client secret and the GitHub burst token are rows in the `secrets` table (§4: `0600` file, `0700` directory). They are set from stdin on the server (`agentsmith server burst set-credential azure|github`), never through the dashboard, an argument or MCP. No API returns them; Settings shows "configured". The client secret, Azure bearer tokens and just-in-time configs are never passed to a logger or put in an error (`internal/redact` knows fixed prefixes only and can't recognise them), and provider errors are mapped to fixed codes before they are logged or shown.
 - **Calls:** plain HTTPS to `login.microsoftonline.com` and `management.azure.com` with the standard library, no SDK, no redirects, deadlines and bounded bodies.
 - **Network:** a subnet in its own virtual network, never peered. Its security group has an explicit rule that denies all inbound, ahead of Azure's default rule that lets machines in one network reach each other. Each VM has its own public address for outbound only, which avoids a NAT gateway's fixed monthly cost.
-- **Disk:** always an ephemeral OS disk on the VM's local NVMe. It costs nothing extra, writes much faster than a network disk (CI saturates those), and leaves no disk behind. By default Azure still reads each part of the image from remote storage the first time it is used. Keeping the whole image on the local disk needs a newer API version than the pinned one and free local space of twice the OS disk plus 1 GiB; measure boot and job times on the default first.
+- **Disk:** always an ephemeral OS disk on the VM's local NVMe. It costs nothing extra, writes much faster than a network disk (CI saturates those), and leaves no disk behind. By default Azure still reads each part of the image from remote storage the first time it is used. Keeping the whole image on the local disk (`enableFullCaching`) needs free local space of twice the OS disk plus 1 GiB and at least 8 vCPU. Azure's guides give the pinned API version as the minimum for it, while the REST reference of that version does not list it, so a live test decides. Measure boot and job times on the default first.
 - **No managed identity** on the VM. The runner's account cannot reach the metadata address or Azure's platform address, from the VM or from inside a container, and is in no group that can read disks or the provisioning CD. Tests check each.
 
 #### Image
@@ -4210,7 +4210,8 @@ internal/server/           HTTP server, routes, auth, sessions, settings, instal
 internal/store/            SQLite schema, migrations, queries
 internal/github/           REST client and poller
 internal/analytics/        utilization, percentiles, benchmarks, capacity
-internal/burst/            how many on-demand cloud VMs the waiting jobs call for (§3.7)
+internal/burst/            on-demand cloud VMs: how many the waiting jobs call for (§3.7), the life of one (§3.8)
+internal/burst/azure/      the Azure client behind it (§3.8)
 internal/agent/            agent loop, heartbeat client, join, status, doctor, config file
 internal/cliutil/          exit codes, one-line errors, --json output, secret files
 internal/runner/           discovery, add/remove/observe, keeper

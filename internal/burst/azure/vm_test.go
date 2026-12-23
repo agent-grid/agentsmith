@@ -2,6 +2,7 @@ package azure
 
 import (
 	"context"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"slices"
@@ -20,6 +21,7 @@ func TestCreateAnswers(t *testing.T) {
 		{"201", reply(201, "{}"), "", false},
 		{"202", reply(202, ""), "", false},
 		{"201 with a broken body", reply(201, "{"), "", false},
+		{"201 cut off", cutOff(201), "", false}, // it was accepted all the same
 		{"quota", failureText(409, "OperationNotAllowed", "Operation could not be completed as it results in exceeding approved Cores quota."), burst.CloudQuota, true},
 		{"not allowed, no quota", failure(409, "OperationNotAllowed"), burst.CloudRefused, true},
 		{"quota as a 403", failure(403, "QuotaExceeded"), burst.CloudQuota, true},
@@ -77,7 +79,7 @@ func TestCreateRequest(t *testing.T) {
 		"properties.storageProfile.osDisk.diffDiskSettings.placement":           "NvmeDisk",
 		"properties.storageProfile.osDisk.caching":                              "ReadOnly",
 		"properties.osProfile.linuxConfiguration.disablePasswordAuthentication": true,
-		"properties.networkProfile.networkApiVersion":                           nicVersion,
+		"properties.networkProfile.networkApiVersion":                           "2022-11-01",
 		nic + ".name":                    testName + "-nic",
 		nic + ".properties.deleteOption": "Delete",
 		nic + ".properties.ipConfigurations.0.properties.subnet.id": subnetPath,
@@ -107,6 +109,8 @@ func TestCreateRequest(t *testing.T) {
 	data, _ := keys[0].(map[string]any)["keyData"].(string)
 	if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(data)); err != nil || key.Type() != ssh.KeyAlgoRSA {
 		t.Errorf("not an RSA key: %v", err)
+	} else if n := key.(ssh.CryptoPublicKey).CryptoPublicKey().(*rsa.PublicKey).N; n.Sign() <= 0 || n.BitLen() != 2048 {
+		t.Errorf("a key of %d bits, sign %d", n.BitLen(), n.Sign())
 	}
 }
 
@@ -115,8 +119,8 @@ func TestCreateRefusesBadSpecsWithoutASingleRequest(t *testing.T) {
 		"foreign name":   func(s *burst.VMSpec) { s.Name = burst.VMName(otherInst, testRow) },
 		"path in name":   func(s *burst.VMSpec) { s.Name += "/../x" },
 		"no end":         func(s *burst.VMSpec) { s.Expires = time.Time{} },
-		"no config":      func(s *burst.VMSpec) { s.JITConfig = "" },
-		"config too big": func(s *burst.VMSpec) { s.JITConfig = strings.Repeat("x", maxCustomData) },
+		"no config":      func(s *burst.VMSpec) { s.JITConfig = burst.Secret{} },
+		"config too big": func(s *burst.VMSpec) { s.JITConfig = burst.NewSecret(strings.Repeat("x", maxCustomData)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f, p := newFake(t)
@@ -157,6 +161,7 @@ func TestGetAnswers(t *testing.T) {
 		{"broken", reply(200, "{"), burst.CloudUnavailable, false},
 		{"no state", reply(200, `{"name":"`+testName+`"}`), burst.CloudUnavailable, false},
 		{"another VM", reply(200, vmBody(burst.VMName(testInstall, "bbbbbbbbbbbb"), "Succeeded")), burst.CloudUnavailable, false},
+		{"cut off", cutOff(200), burst.CloudUnavailable, false},
 		{"oversized", oversized, burst.CloudUnavailable, false},
 	}, commonAnswers...)
 	runAnswers(t, "GET", vmsPath+"/"+testName, rows, getVM)
@@ -222,6 +227,7 @@ func TestListAnswers(t *testing.T) {
 		{"404 is never not found", failure(404, "ResourceNotFound"), burst.CloudRefused, true},
 		{"no value", reply(200, "{}"), burst.CloudUnavailable, false},
 		{"a VM without a state", reply(200, page("", `{"name":"`+testName+`"}`)), burst.CloudUnavailable, false},
+		{"a VM without a name", reply(200, page("", "{}")), burst.CloudUnavailable, false},
 		{"broken", reply(200, `{"value":[`), burst.CloudUnavailable, false},
 		{"oversized", oversized, burst.CloudUnavailable, false},
 		{"next page on another host", reply(200, page("https://example.com"+vmsPath, vmBody(testName, "Succeeded"))), burst.CloudUnavailable, false},

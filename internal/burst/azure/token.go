@@ -16,7 +16,7 @@ import (
 const tokenMargin = 5 * time.Minute
 
 type token struct {
-	value   secret
+	value   burst.Secret
 	renewAt time.Time
 }
 
@@ -29,14 +29,14 @@ func (p *Provider) bearer(ctx context.Context, refused string) (string, *burst.C
 	case <-ctx.Done():
 		return "", unavailable
 	}
-	if t := p.cached.value.reveal(); t != "" && t != refused && p.now().Before(p.cached.renewAt) {
+	if t := p.cached.value.Reveal(); t != "" && t != refused && p.now().Before(p.cached.renewAt) {
 		return t, nil
 	}
 	value, lifetime, err := p.requestToken(ctx)
 	if err != nil {
 		return "", err
 	}
-	p.cached = token{newSecret(value), p.now().Add(lifetime - min(tokenMargin, lifetime/2))}
+	p.cached = token{burst.NewSecret(value), p.now().Add(lifetime - min(tokenMargin, lifetime/2))}
 	return value, nil
 }
 
@@ -46,7 +46,7 @@ func (p *Provider) requestToken(ctx context.Context) (string, time.Duration, *bu
 	form := url.Values{
 		"grant_type":    {"client_credentials"},
 		"client_id":     {p.cfg.ClientID},
-		"client_secret": {p.secret.reveal()},
+		"client_secret": {p.secret.Reveal()},
 		"scope":         {managementURL + "/.default"},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.login+"/"+p.cfg.TenantID+"/oauth2/v2.0/token", strings.NewReader(form.Encode()))

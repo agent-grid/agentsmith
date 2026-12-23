@@ -38,7 +38,7 @@ const (
 var (
 	testName = burst.VMName(testInstall, testRow)
 	testNow  = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	testSpec = burst.VMSpec{Name: testName, Expires: testNow.Add(3 * time.Hour), JITConfig: testJIT}
+	testSpec = burst.VMSpec{Name: testName, Expires: testNow.Add(3 * time.Hour), JITConfig: burst.NewSecret(testJIT)}
 )
 
 func testConfig() Config {
@@ -153,6 +153,15 @@ func failureText(status int, code, message string) http.HandlerFunc {
 // know what became of it.
 func hangUp(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 
+// cutOff sends the status and loses the rest of the body.
+func cutOff(status int) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, "{")
+	}
+}
+
 func redirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
 }
@@ -225,6 +234,7 @@ var commonAnswers = []answer{
 	{"404 group", failure(404, "ResourceGroupNotFound"), burst.CloudRefused, true},
 	{"404 subscription", failure(404, "SubscriptionNotFound"), burst.CloudRefused, true},
 	{"404 not from Azure", reply(404, "<html>no</html>"), burst.CloudUnavailable, false},
+	{"408", failure(408, "RequestTimeout"), burst.CloudUnavailable, false},
 	{"429", failure(429, "TooManyRequests"), burst.CloudRateLimited, true},
 	{"500", failure(500, "InternalServerError"), burst.CloudUnavailable, false},
 	{"503 naming a quota", failure(503, "QuotaExceeded"), burst.CloudUnavailable, false},

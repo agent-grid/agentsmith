@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -42,12 +41,22 @@ type VMSpec struct {
 	Expires time.Time // when it must be gone; also when it powers itself off
 	// JITConfig is the runner's single-use config, a secret: never logged,
 	// never in an error, passed to the VM in a way only its root can read.
-	JITConfig string `json:"-"`
+	JITConfig Secret
 }
 
-// Format prints a VMSpec without its config, whatever the verb.
-func (s VMSpec) Format(f fmt.State, _ rune) {
-	fmt.Fprintf(f, "{%s until %s}", s.Name, s.Expires.UTC().Format(time.RFC3339))
+// Secret keeps a value out of every log line and JSON document. fmt ignores
+// the methods of an unexported field and prints what is in it, so the value
+// sits in a closure, of which fmt can print only an address.
+type Secret struct{ get func() string }
+
+func NewSecret(s string) Secret { return Secret{func() string { return s }} }
+
+// Reveal is the value, "" for the zero Secret.
+func (s Secret) Reveal() string {
+	if s.get == nil {
+		return ""
+	}
+	return s.get()
 }
 
 // VM is one VM as the cloud reports it.
@@ -71,7 +80,8 @@ const (
 // what the cloud answered: that can repeat what was sent.
 type CloudError struct {
 	Code string
-	// Definite: the cloud answered, and did not do what was asked. False
+	// Definite: what was asked was not done, because the cloud said no or
+	// the request was never sent (no token, a spec it can't take). False
 	// when that is unknown: a timeout, a server error, a broken answer.
 	Definite bool
 }

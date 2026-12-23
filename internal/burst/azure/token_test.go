@@ -105,3 +105,19 @@ func TestTokenIsAskedForOnceByCallsAtTheSameTime(t *testing.T) {
 		t.Errorf("%d token requests, want 1", n)
 	}
 }
+
+// Waiting for another call's token ends with the caller's own time.
+func TestWaitingForATokenEndsWithTheContext(t *testing.T) {
+	_, p := newFake(t)
+	p.tokenLock <- struct{}{} // another call holds it
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	done := make(chan error, 1)
+	go func() { done <- p.Delete(ctx, testName) }()
+	select {
+	case err := <-done:
+		wantErr(t, err, burst.CloudUnavailable, true)
+	case <-time.After(5 * time.Second):
+		t.Fatal("still waiting")
+	}
+}

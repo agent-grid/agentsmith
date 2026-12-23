@@ -167,8 +167,8 @@ func (w *world) bounded(ctx context.Context) {
 func (c cloud) Create(ctx context.Context, vm burst.VMSpec) error {
 	c.w.bounded(ctx)
 	c.w.did("create")
-	if vm.JITConfig != jitSecret {
-		c.w.t.Errorf("the VM got the config %q", vm.JITConfig)
+	if got := vm.JITConfig.Reveal(); got != jitSecret {
+		c.w.t.Errorf("the VM got the config %q", got)
 	}
 	if c.w.onCreate != nil {
 		c.w.onCreate()

@@ -57,7 +57,7 @@ type Config struct {
 // Provider is the Azure burst.Cloud.
 type Provider struct {
 	cfg    Config
-	secret secret
+	secret burst.Secret
 	http   *http.Client
 	now    func() time.Time
 	// The two hosts. Only tests in this package change them.
@@ -70,20 +70,6 @@ type Provider struct {
 }
 
 var _ burst.Cloud = (*Provider)(nil)
-
-// secret keeps a value out of every log line. fmt ignores the methods of an
-// unexported field and prints what is in it, so the value sits in a closure,
-// of which fmt can print only an address.
-type secret struct{ get func() string }
-
-func newSecret(s string) secret { return secret{func() string { return s }} }
-
-func (s secret) reveal() string {
-	if s.get == nil {
-		return ""
-	}
-	return s.get()
-}
 
 var (
 	uuidRE   = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
@@ -121,7 +107,7 @@ func New(cfg Config, clientSecret string) (*Provider, error) {
 		}
 	}
 	return &Provider{
-		cfg: cfg, secret: newSecret(clientSecret), now: time.Now,
+		cfg: cfg, secret: burst.NewSecret(clientSecret), now: time.Now,
 		login: loginURL, management: managementURL, tokenLock: make(chan struct{}, 1),
 		http: &http.Client{
 			Timeout:       requestTimeout,
