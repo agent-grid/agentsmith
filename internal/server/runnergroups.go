@@ -54,7 +54,9 @@ type runnerGroupsInventory struct {
 	// share the name (never matched).
 	names   map[string]map[string]int64
 	watched map[string][]string
-	sync    api.GitHubStatus // the last sync, for expires
+	// read: owner → when GitHub gave the stored groups, members or none.
+	read map[string]listRead
+	sync api.GitHubStatus // the last sync, for expires
 	// poll is the interval in effect, for how old a runner list may be.
 	poll time.Duration
 }
@@ -195,6 +197,7 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 	}
 	out.watched = watch
 	out.members = make(map[string]map[int64]runnerGroupMember, len(stored))
+	out.read = make(map[string]listRead, len(stored))
 	out.names = make(map[string]map[string]int64, len(stored))
 	cred, err := s.pollingCredential(ctx)
 	if err != nil {
@@ -222,6 +225,7 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 		}
 		members, names := make(map[int64]runnerGroupMember), make(map[string]int64)
 		out.members[owner], out.names[owner] = members, names
+		out.read[owner] = listRead{at: snapshot.VerifiedAt, fresh: current}
 		for _, group := range snapshot.Groups {
 			key := runnerGroupKey(owner, group.ID)
 			out.options = append(out.options, api.RunnerGroupOption{Key: key, Owner: owner, ID: group.ID, Name: group.Name})

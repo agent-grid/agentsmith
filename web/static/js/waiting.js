@@ -63,6 +63,7 @@ export function unknownReason(u) {
   switch (u.reason) {
     case 'list_refused': return `GitHub refuses AgentSmith the runner list of ${at}: its credential needs admin access to the repo (for a GitHub App, Administration: read)`;
     case 'list_not_read': return `the runner list of ${at} has not been read yet: AgentSmith reads it at its next sync with GitHub`;
+    case 'list_too_old': return `the runner list of ${at} was last read at ${clockOrStamp(u.read_at)}, over 7 days ago: too old to use`;
     case 'repo_not_watched': return `the repo ${at} is not watched, so its runner list is not read: watch it in Settings`;
     case 'not_listed': return `GitHub's runner list of ${at} does not have them: if they have an observe entry on the machine, check its repo, name and ID; if they are org runners, give the credential read access to the organization's self-hosted runners`;
     case 'groups_not_read': return `the runner groups of ${at} could not be read: the credential needs read access to the organization's self-hosted runners`;
@@ -95,8 +96,9 @@ const allOf = g => ({ ...g, eligible: (g.eligible || 0) + (g.eligible_no_agent |
 const onlyNoAgentIdle = g => (g.eligible_no_agent || 0) > (g.eligible_busy_no_agent || 0) && (g.eligible || 0) === (g.eligible_busy || 0);
 
 // A row's Matching, Busy and Idle numbers and the split under each: "7" over
-// "3 without an agent". unread: said under Matching when a runner list could
-// not be read, so the number is a minimum.
+// "3 without an agent". unread: said under Matching when a runner list is not
+// known, or is old and has none of them, so the number is a minimum. While the
+// whole row is only last known, that says it already.
 export function matchingCells(c) {
   const all = withAll(c), old = c.no_agent_stale ? ', last known' : '';
   const part = n => (n > 0 ? `${n} ${NO_AGENT}${old}` : null);
@@ -104,9 +106,16 @@ export function matchingCells(c) {
   return {
     match: all.runners, busy: all.busy, idle: all.runners - all.busy, waiting: all.waiting_runners,
     noAgent: { match: part(c.runners_no_agent), busy: part(c.busy_no_agent), idle: part(c.idle_no_agent) },
-    unread: !list.length ? null : `maybe more: runner list ${list.every(u => u.reason === 'list_not_read') ? 'not read yet' : 'not readable'}`,
+    unread: list.length ? `maybe more: runner list ${list.every(u => u.reason === 'list_not_read') ? 'not read yet' : tooOld(list) ? 'too old to use' : 'not readable'}`
+      : oldList(c) && !c.stale && !c.runners_no_agent ? `maybe more: runner list last read at ${clockOrStamp(c.no_agent_as_of)}` : null,
   };
 }
+
+const tooOld = list => list.every(u => u.reason === 'list_too_old');
+// A list behind a count (NoAgentRead) is old, whatever is on it.
+const oldList = r => !!(r && r.no_agent_stale && r.no_agent_as_of);
+// What an old list means for a count, or null.
+export const oldListWords = r => (oldList(r) ? `GitHub's runner list was last read at ${clockOrStamp(r.no_agent_as_of)}: runners ${NO_AGENT} that started since may be missing` : null);
 
 // "Runners without an agent are not known: …; …", or null when every list
 // was read.
@@ -254,7 +263,7 @@ export function causeWords(g, sel = false) {
       ? `the machine ${sel ? 'with the selected runners ' : ''}that can take them is ${pressureWords(hot[0])}`
       : hot.map(m => `${m.machine} is ${pressureWords(m)}`).join('; ');
   }
-  if (g.cause === 'idle_match') return 'GitHub should start one soon';
+  if (g.cause === 'idle_match') return onlyNoAgentIdle(g) ? 'idle as of the last read' : 'GitHub should start one soon';
   if (g.cause === 'hosted') return 'GitHub-hosted labels: no fleet runner takes them';
   if (g.cause === 'labels_unknown') return 'they name no labels, so what they ask for is not known (maybe a runner group)';
   return null;
@@ -381,7 +390,7 @@ export function plainWhy(g, sel = false) {
     if (hot.length === 1 && all === 1) return `The machine${which} that can take ${them} is ${pressureWords(hot[0])}.`;
     return `${hot.length === all ? 'The machines' : 'Some of the machines'}${which} that can take ${them} are short of disk or memory, or overloaded.`;
   }
-  if (g.cause === 'idle_match') return `A ${selected}runner ${onlyNoAgentIdle(g) ? `${NO_AGENT} ` : ''}that can take ${them} is free: GitHub should start one soon.`;
+  if (g.cause === 'idle_match') return onlyNoAgentIdle(g) ? `A runner ${NO_AGENT} that can take ${them} was idle at the last read.` : `A ${selected}runner that can take ${them} is free: GitHub should start one soon.`;
   const one = g.jobs === 1;
   if (g.cause === 'hosted') return `${one ? 'It asks' : 'They ask'} for GitHub-hosted runners: none of your runners takes ${them}.`;
   if (g.cause === 'labels_unknown') {
@@ -392,7 +401,8 @@ export function plainWhy(g, sel = false) {
   const n = ms.reduce((a, m) => a + m.runners, 0), busy = ms.reduce((a, m) => a + m.busy, 0);
   if (!n) {
     if (g.possible) return `No ${selected}runner is sure to take ${them}: ${mightWords(g.possible, g.possible_busy || 0, g.possible_labels_unknown)}.${outsideWords(g)}`;
-    return sel ? `None of the selected online runners can take ${them}.${outsideWords(g)}` : (g.no_agent_unknown || []).length ? `No online runner is known that can take ${them}: a runner list could not be read.` : `No online runner can take ${them}.`;
+    return sel ? `None of the selected online runners can take ${them}.${outsideWords(g)}` : (g.no_agent_unknown || []).length ? `No online runner is known that can take ${them}: a runner list ${tooOld(g.no_agent_unknown) ? 'is too old to use' : 'could not be read'}.`
+      : oldList(g) ? `No online runner is known that can take ${them}: GitHub's runner list is old.` : `No online runner can take ${them}.`;
   }
   const bare = bareOf(ms);
   if (busy === n) return n === 1 ? `The one ${selected}runner that can take ${them} is busy${bare ? ' (it has no agent)' : ''}.` : `Every ${selected}runner that can take ${them} is busy (${n} of ${n}${bare ? `, ${bare} ${NO_AGENT}` : ''}).`;
@@ -408,7 +418,8 @@ export function whyLines(g, sel = false) {
   const idle = mergedIdle(g.idle, idleWords).map(idleWords);
   const unread = noAgentUnknownWords(g.no_agent_unknown);
   if (unread) lines.push(unread);
-  if (g.no_agent_stale && g.no_agent_as_of) lines.push(`The runners ${NO_AGENT} are last known, as GitHub listed them at ${clockOrStamp(g.no_agent_as_of)}`);
+  if (oldList(g) && g.eligible_no_agent > 0) lines.push(`The runners ${NO_AGENT} are last known, as GitHub listed them at ${clockOrStamp(g.no_agent_as_of)}`);
+  else if (oldList(g) && !g.stale) lines.push(oldListWords(g));
   if (idle.length) lines.push(`${sel ? 'Of the selected runners: ' : ''}${idle.join(' · ')}`);
   return lines;
 }
@@ -528,13 +539,20 @@ function fleetSentence(w, fleet, busy, now) {
   };
   // An idle runner can take some of them: the problem case once one of those
   // has waited past the warning mark. An older blocked job is said too.
-  const startable = fleet.filter(g => g.cause === 'idle_match');
+  // GitHub's word on one without an agent is minutes old: idle then is said, as
+  // in its row, and never flagged beside a job that waits.
+  const free = fleet.filter(g => g.cause === 'idle_match'), sure = free.filter(g => !onlyNoAgentIdle(g));
+  const startable = sure.length ? sure : free;
   if (startable.length) {
     const n = jobsOf(startable), s = waitS(startable[0], now);
     const which = n < all ? `${n} of them` : all === 1 ? 'it' : 'them';
     const its = all === 1 ? 'it' : n === 1 ? 'that one' : older(startable[0]) ? 'the oldest of those' : 'the oldest';
+    const tail = startable.includes(oldest) ? '' : ` ${oldestWords()}`;
+    if (!sure.length) {
+      return `${waiting} A runner ${NO_AGENT} that can take ${which} was idle at the last read.${waitTone(s) ? ` ${its[0].toUpperCase()}${its.slice(1)} has waited ${fmtDur(s)}${longWait(s)}` : ''}${tail}`;
+    }
     const say = waitTone(s) ? `is idle, yet ${its} has waited ${fmtDur(s)}${longWait(s)}` : 'is free: GitHub should start one soon.';
-    return `${waiting} A ${selected}runner ${startable.every(onlyNoAgentIdle) ? `${NO_AGENT} ` : ''}that can take ${which} ${say}${oldest.cause === 'idle_match' ? '' : ` ${oldestWords()}`}`;
+    return `${waiting} A ${selected}runner that can take ${which} ${say}${tail}`;
   }
   const idle = w.idle_runners;
   if (!(idle > 0) || w.idle_can_take > 0) return `${waiting} ${oldest.jobs === all ? plainWhy(oldest, sel) : oldestWords()}`;
@@ -597,7 +615,7 @@ export function capabilityState(row, w, now = Date.now()) {
   const c = withAll(row);
   const since = t => Math.max(0, (now - Date.parse(t)) / 1000);
   const selected = w && w.scoped ? 'selected ' : '';
-  const noneOnline = (c.no_agent_unknown || []).length ? 'No known runner can take these' : `No ${selected}online runner can take these`;
+  const noneOnline = (c.no_agent_unknown || []).length || oldList(c) ? 'No known runner can take these' : `No ${selected}online runner can take these`;
   if (!c.waiting) {
     const unknown = c.possible_labels_unknown || 0;
     if (!c.runners && c.possible > 0) return ['neutral', unknown ? `No ${selected}runner is sure to match; ${mightWhy(c.possible, unknown)}` : `Only ${selected}org runners match; ${NOT_VERIFIED}`];
@@ -651,9 +669,11 @@ export function capabilityNotes(d) {
   const rows = (d.capability || []).filter(possibleCells);
   const some = c => c.possible_labels_unknown > 0;
   const all = d.capability || [], unread = new Map(all.flatMap(c => c.no_agent_unknown || []).map(u => [u.scope, u]));
+  const old = all.filter(c => oldList(c) && !c.stale).sort((a, b) => Date.parse(a.no_agent_as_of) - Date.parse(b.no_agent_as_of))[0];
   return [
     all.some(c => c.runners_no_agent > 0) ? NO_AGENT_RULE : null,
     unread.size ? `${noAgentUnknownWords([...unread.values()])}.` : null,
+    old ? `${oldListWords(old)}.` : null,
     rows.some(c => some(c) && c.possible_labels_unknown < c.possible) ? 'Not sure: some of these are not verified, and the labels of the others are not known.' : null,
     rows.some(c => !some(c) || c.possible_labels_unknown < c.possible) ? 'Not verified: org runners that match, whose runner group access to the repo is not verified.' : null,
     rows.some(some) ? [LABELS_RULE, unknownWords(d.waiting && d.waiting.labels_unknown)].filter(Boolean).join(' ') : null,

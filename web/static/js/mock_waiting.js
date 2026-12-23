@@ -209,9 +209,9 @@ function unknownLabels(runners) {
 // The server's fleetListing: runners without an agent ({ scope, labels, busy,
 // repos }), and the scopes whose runner list was not read, with the reason.
 export const NO_LISTING = { runners: [], unread: {} };
-export const noAgentRead = (listing, n, repos) => {
+export const noAgentRead = (listing, repos) => {
   const scopes = [...new Set(repos.flatMap(r => [r.toLowerCase(), r.toLowerCase().split('/')[0]]))].sort().filter(s => listing.unread[s]);
-  return { ...(n ? { no_agent_as_of: listing.as_of } : {}), ...(scopes.length ? { no_agent_unknown: scopes.map(scope => ({ scope, reason: listing.unread[scope] })) } : {}) };
+  return { ...(listing.as_of ? { no_agent_as_of: listing.as_of } : {}), ...(scopes.length ? { no_agent_unknown: scopes.map(scope => ({ scope, reason: listing.unread[scope] })) } : {}) };
 };
 const count = (key, n) => (n ? { [key]: n } : {});
 
@@ -309,7 +309,7 @@ export function classify(runners, jobs, now, listing = NO_LISTING) {
     }
     sortIdle(out.idle);
     const bare = listing.runners.filter(r => access(r, g.repo) === 'able' && hasAll(r.labels, g.labels)), bareBusy = bare.filter(r => r.busy).length;
-    Object.assign(out, count('eligible_no_agent', bare.length), count('eligible_busy_no_agent', bareBusy), noAgentRead(listing, bare.length, [g.repo]));
+    Object.assign(out, count('eligible_no_agent', bare.length), count('eligible_busy_no_agent', bareBusy), noAgentRead(listing, [g.repo]));
     if (bare.length) out.matching.push({ no_agent: true, machine_id: '', machine: '', runners: bare.length, busy: bareBusy, pressure: [] });
     out.cause = causeOf(out);
     if (!out.matching.length) delete out.matching;
@@ -403,7 +403,7 @@ export function capabilities(runners, waiting, demand, listing = NO_LISTING) {
       return { ...out, ...count('runners_no_agent', bare.length), ...count('busy_no_agent', bare.filter(r => r.busy).length), ...count('idle_no_agent', bare.filter(r => !r.busy).length),
         ...count('waiting_runners_no_agent', bare.filter(serves).length), ...count('idle_can_take_no_agent', bare.filter(r => serves(r) && !r.busy).length),
         ...count('waiting_matched_no_agent', [...c.repos].filter(([k, a]) => !a.matched && bare.some(r => access(r, k) === 'able')).reduce((n, [, a]) => n + a.waiting, 0)),
-        ...noAgentRead(listing, bare.length, repos) };
+        ...noAgentRead(listing, repos) };
     });
   return { capability: rows.slice(0, 20), capability_more: Math.max(0, rows.length - 20), capability_unlabelled: unlabelled };
 }

@@ -189,7 +189,7 @@ func TestFleetRunnerIsNeverCountedAsWithoutAgent(t *testing.T) {
 	none := func(name string) {
 		t.Helper()
 		ov := f.overview(t, "")
-		if c := ov.Capability[0]; c.RunnersNoAgent != 0 || c.NoAgentAsOf != nil {
+		if c := ov.Capability[0]; c.RunnersNoAgent != 0 || c.NoAgentStale || c.NoAgentUnknown != nil {
 			t.Errorf("%s: %d counted without an agent", name, c.RunnersNoAgent)
 		}
 	}
@@ -352,7 +352,7 @@ func TestBurstCountsRunnersWithoutAgent(t *testing.T) {
 	set.Pools[0].Labels = sizeS
 	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
 	f.groups(t, now.Add(-time.Hour))
-	if b := f.overview(t, "").Burst; b.Wanted != 5 || b.ExistingNoAgent != 0 || !b.NoAgentStale || b.NoAgentAsOf != nil {
+	if b := f.overview(t, "").Burst; b.Wanted != 5 || b.ExistingNoAgent != 0 || !b.NoAgentStale || b.NoAgentAsOf == nil || !b.NoAgentAsOf.Equal(now.Add(-time.Hour)) {
 		t.Errorf("old list: %+v", b)
 	}
 	// The recorded sample is the same decision.
@@ -528,6 +528,20 @@ func TestDroppedRunnerIsNotWithoutAgent(t *testing.T) {
 		f.beat(t, four(nil)...)
 		f.counts(t, "reported again", "4+0 (0)")
 	})
+	t.Run("in the second the list was read", func(t *testing.T) {
+		f := start(t)
+		// The drop wins, whichever came first in that second; a second later the
+		// list does.
+		at := f.e.now().Truncate(time.Second).Add(time.Second)
+		f.e.advance(at.Add(100 * time.Millisecond).Sub(f.e.now()))
+		f.beat(t, four(map[string]*api.RunnerState{"a": nil})...)
+		f.groups(t, at.Add(900*time.Millisecond))
+		f.counts(t, "list read after the drop, same second", "3+0 (0)")
+		f.groups(t, at)
+		f.counts(t, "list read before the drop, same second", "3+0 (0)")
+		f.groups(t, at.Add(time.Second))
+		f.counts(t, "list read in the next second", "3+1 (0)")
+	})
 	t.Run("machine removed", func(t *testing.T) {
 		f := start(t)
 		f.e.mustStatus(http.StatusNoContent, "POST", "/api/ui/machines/"+f.build.MachineID+"/revoke", api.MachineRevoke{Force: true})
@@ -575,7 +589,7 @@ func TestDroppedRunnerIsNotWithoutAgent(t *testing.T) {
 			t.Fatalf("janitor: %+v, %v", res, err)
 		}
 		_, l, err := f.e.srv.loadFleet(t.Context(), nil)
-		if err != nil || len(l.noAgent) != 0 || l.unread["acme"] != api.LabelsListNotRead {
+		if err != nil || len(l.noAgent) != 0 || l.unread["acme"].Reason != api.NoAgentListTooOld || l.unread["acme/web"].Reason != api.NoAgentListTooOld || len(l.lists) != 0 {
 			t.Fatalf("%+v, %v, %v", l.noAgent, l.unread, err)
 		}
 	})
@@ -621,6 +635,55 @@ func TestEphemeralRunnersAreCountedOnce(t *testing.T) {
 		if c.RunnersNoAgent != 1 || c.Runners+c.Possible != 4 {
 			t.Fatalf("sync %d: %d runners, %d possible, %d without an agent", sync, c.Runners, c.Possible, c.RunnersNoAgent)
 		}
+	}
+}
+
+// An old list is said to be old also when no runner without an agent is on
+// it: one that started since is missing, so its 0 is not sure.
+func TestOldListWithoutSuchRunnersIsStale(t *testing.T) {
+	f := newNoAgentFixture(t)
+	set := burstDryRun()
+	set.Pools[0].Labels = sizeS
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	f.vms = nil
+	now := f.e.now()
+	old := now.Add(-3 * time.Hour)
+	check := func(name string, stale bool, asOf time.Time) {
+		t.Helper()
+		ov := f.overview(t, "")
+		c := decode[api.Capacity](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/capacity?window=24h", nil))
+		if ov.GitHub.Stale || ov.Capability[0].RunnersNoAgent != 0 || ov.Burst.ExistingNoAgent != 0 || c.Fleet.RunnersNoAgent != 0 {
+			t.Fatalf("%s: stale sync, or counted: %+v", name, ov.Capability[0])
+		}
+		for where, r := range map[string]api.NoAgentRead{"row": ov.Capability[0].NoAgentRead, "group": ov.Waiting.Groups[0].NoAgentRead, "dry run": ov.Burst.NoAgentRead, "capacity": c.NoAgentRead} {
+			if r.NoAgentStale != stale || r.NoAgentAsOf == nil || !r.NoAgentAsOf.Equal(asOf) || r.NoAgentUnknown != nil {
+				t.Errorf("%s, %s: %+v, want stale %v as of %v", name, where, r, stale, asOf)
+			}
+		}
+	}
+	f.groups(t, now)
+	check("both current", false, now)
+	f.groups(t, old)
+	check("old org list", true, old)
+	f.groups(t, now)
+	f.listRepo(t, old)
+	check("old repo list, empty", true, old)
+	sum := structured(t, callTool(t, f.e.srv, "fleet_summary", map[string]any{"window": "24h"}))
+	for name, x := range map[string]any{"row": sum["capability"].([]any)[0], "burst": sum["burst"]} {
+		if m := x.(map[string]any); m["no_agent_stale"] != true || m["no_agent_as_of"] == nil {
+			t.Errorf("fleet_summary %s: %v", name, m)
+		}
+	}
+	// Over 7 days: not used, and said with the time.
+	week := now.Add(-8 * 24 * time.Hour)
+	f.listRepo(t, week)
+	u := f.overview(t, "").Burst.NoAgentUnknown
+	if len(u) != 1 || u[0].Scope != "acme/web" || u[0].Reason != api.NoAgentListTooOld || u[0].ReadAt == nil || !u[0].ReadAt.Equal(week) {
+		t.Errorf("8 days old: %+v", u)
+	}
+	sum = structured(t, callTool(t, f.e.srv, "fleet_summary", map[string]any{"window": "24h"}))
+	if u, _ := sum["burst"].(map[string]any)["no_agent_unknown"].([]any); len(u) != 1 || u[0].(map[string]any)["read_at"] == nil {
+		t.Errorf("fleet_summary, 8 days old: %v", sum["burst"])
 	}
 }
 

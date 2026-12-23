@@ -88,7 +88,8 @@ type BurstState struct {
 	ExistingNoAgent int `json:"existing_no_agent,omitempty"`
 	// Of the runner lists of the pools' repos. Unknown: runners without an
 	// agent there are in no number here, so Wanted may be too high. Stale: the
-	// same, for runners left out because their list is old.
+	// same, because a list is old: what is on it is left out, and what started
+	// since is missing.
 	NoAgentRead
 }
 

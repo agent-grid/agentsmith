@@ -673,8 +673,9 @@ type LabelCapability struct {
 
 // NoAgentRead is said beside every count of runners without an agent (SPEC.md
 // §3.5): online runners GitHub lists that no agent reports. AsOf is when the
-// counted ones were read, the oldest; Stale, that this is not current. Unknown
-// lists what is not known: the count is then a minimum, never a zero.
+// oldest runner list behind it was read, whatever is on it; Stale, that one is
+// not current, so runners that started since are missing. Unknown lists what
+// is not known: the count is then a minimum, never a zero.
 type NoAgentRead struct {
 	NoAgentAsOf    *time.Time       `json:"no_agent_as_of,omitempty"`
 	NoAgentStale   bool             `json:"no_agent_stale,omitempty"`
@@ -684,8 +685,13 @@ type NoAgentRead struct {
 // NoAgentUnknown is one runner list that is not known: a repo's or an org's.
 type NoAgentUnknown struct {
 	Scope  string `json:"scope"`  // "owner/repo" or "owner"
-	Reason string `json:"reason"` // list_refused, list_not_read, repo_not_watched or groups_not_read
+	Reason string `json:"reason"` // list_refused, list_not_read, list_too_old, repo_not_watched or groups_not_read
+	// ReadAt is when a list_too_old one was last read.
+	ReadAt *time.Time `json:"read_at,omitempty"`
 }
+
+// NoAgentListTooOld: the list was last read too long ago to be used (7 days).
+const NoAgentListTooOld = "list_too_old"
 
 // UsageDemand sums up the measured jobs of a group (SPEC.md §6 "Job usage").
 type UsageDemand struct {

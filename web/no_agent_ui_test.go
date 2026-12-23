@@ -85,7 +85,18 @@ console.log(w.runnersSentence(pic(g(0, 0, 1, 1, "busy")), { idle: 3, busy: 1, wa
 const { burstWords } = await import("./js/burst.js");
 const dry = more => burstWords({ wanted: 1, unserved: 0, max_usd_per_day: 10, ...more }).join(" / ");
 console.log(dry({}));
-console.log(dry({ no_agent_stale: true, no_agent_unknown: [{ scope: "acme", reason: "list_not_read" }] }));`)
+console.log(dry({ no_agent_stale: true, no_agent_as_of: ago(180), no_agent_unknown: [{ scope: "acme", reason: "list_not_read" }] }));
+console.log(dry({ no_agent_unknown: [{ scope: "acme/web", reason: "list_too_old", read_at: ago(8 * 24 * 60) }] }));
+console.log(dry({ reason: "stale", no_agent_stale: true, no_agent_as_of: ago(180) }));
+// An old list with none of them: a 0 that is not sure.
+const old = { no_agent_stale: true, no_agent_as_of: ago(180) };
+console.log(w.matchingCells(row(4, 4, 0, 0, old)).unread, "|", w.matchingCells(row(4, 4, 0, 0, { ...old, stale: true })).unread, "|", w.matchingCells(row(4, 4, 0, 0, { no_agent_unknown: [{ scope: "acme", reason: "list_too_old", read_at: ago(1) }] })).unread);
+console.log(w.capabilityNotes({ capability: [row(4, 4, 0, 0, old)] }).join(" / "));
+state(row(0, 0, 0, 0, old));
+const none = { repo: "acme/web", labels: ["self-hosted", "big"], jobs: 1, cause: "no_match", eligible: 0, eligible_busy: 0, possible: 0, oldest_created_at: ago(14), matching: [], ...old };
+console.log(w.plainWhy(none), "/", w.whyLines(none).join(" / "));
+// One the agents know is free too: that one is what the sentence is about.
+console.log(w.runnersSentence({ ...pic(g(1, 1, 1, 0, "idle_match")), groups: [g(1, 1, 1, 0, "idle_match"), { ...g(2, 1, 0, 0, "idle_match"), labels: ["self-hosted", "small"], oldest_created_at: ago(12) }] }, { idle: 3, busy: 1, waiting: true, now }).text);`)
 	want := strings.Join([]string{
 		"running: All busy",
 		"pass: Runner free",
@@ -97,12 +108,19 @@ console.log(dry({ no_agent_stale: true, no_agent_unknown: [{ scope: "acme", reas
 		`{"match":7,"busy":6,"idle":1,"waiting":0,"noAgent":{"match":"3 without an agent, last known","busy":"2 without an agent, last known","idle":"1 without an agent, last known"},"unread":null}`,
 		`{"match":4,"busy":4,"idle":0,"waiting":0,"noAgent":{"match":null,"busy":null,"idle":null},"unread":"maybe more: runner list not read yet"}`,
 		"2 waiting · 1 eligible runner, busy (1 without an agent) / The one runner that can take them is busy (it has no agent). / 1 matches, busy, without an agent",
-		"2 waiting · 2 eligible runners, 1 idle (1 without an agent) / A runner without an agent that can take them is free: GitHub should start one soon. / 2 match, 1 idle, on build-1; 1 of them has no agent; GitHub should start one soon",
+		"2 waiting · 2 eligible runners, 1 idle (1 without an agent) / A runner without an agent that can take them was idle at the last read. / 2 match, 1 idle, on build-1; 1 of them has no agent; idle as of the last read",
 		"2 waiting · 3 eligible runners, all busy (2 without an agent) / Every runner that can take them is busy (3 of 3, 2 without an agent). / 3 match, all busy, on build-1; 2 of them have no agent / The runners without an agent are last known, as GitHub listed them at 2 Jan, 03:55 PT",
-		"Jobs are waiting. A runner without an agent that can take them is idle, yet the oldest has waited 14m 00s: a long wait.",
+		"Jobs are waiting. A runner without an agent that can take them was idle at the last read. The oldest has waited 14m 00s: a long wait.",
 		"2 jobs waiting need self-hosted, big; none of the 3 idle runners can take them. The one runner that can take them is busy (it has no agent).",
 		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours.",
-		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours. / Runners without an agent may be missing: the runner list of acme has not been read yet: AgentSmith reads it at its next sync with GitHub. So this may ask for more VMs than you need. / Some runners without an agent are left out, because GitHub's list of them is old. So this may ask for more VMs than you need.",
+		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours. / Runners without an agent may be missing: the runner list of acme has not been read yet: AgentSmith reads it at its next sync with GitHub. So this may ask for more VMs than you need. / GitHub's runner list was last read at 2 Jan, 01:00 PT: runners without an agent that started since may be missing, and those on it are not counted here. So this may ask for more VMs than you need.",
+		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours. / Runners without an agent may be missing: the runner list of acme/web was last read at 25 Dec, 04:00 PT, over 7 days ago: too old to use. So this may ask for more VMs than you need.",
+		"Would run 1 cloud VM now (GitHub was not read recently). / Nothing recorded yet for the last 24 hours.",
+		"maybe more: runner list last read at 2 Jan, 01:00 PT | null | maybe more: runner list too old to use",
+		"GitHub's runner list was last read at 2 Jan, 01:00 PT: runners without an agent that started since may be missing.",
+		"offline: No known runner can take these",
+		"No online runner is known that can take it: GitHub's runner list is old. / no online runner matches / GitHub's runner list was last read at 2 Jan, 01:00 PT: runners without an agent that started since may be missing",
+		"Jobs are waiting. A runner that can take 2 of them is idle, yet the oldest of those has waited 12m 00s: a long wait. The oldest has waited 14m 00s: a long wait. A runner without an agent that can take it was idle at the last read.",
 	}, "\n")
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)

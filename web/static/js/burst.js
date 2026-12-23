@@ -6,7 +6,7 @@ import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { withIcon } from './icons/lucide.js';
 import { asOfClock, staleLine, waitsTo } from './stale.js';
-import { noAgentUnknownWords } from './waiting.js';
+import { noAgentUnknownWords, oldListWords } from './waiting.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -34,9 +34,9 @@ export function burstWords(b) {
     b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}`;
   const n = b.existing_no_agent || 0;
   const exist = n ? ` ${plural(n, 'runner', 'runners')} without an agent already ${n === 1 ? 'has' : 'have'} these labels: counted as ${n === 1 ? 'a VM that exists' : 'VMs that exist'}, within your VM limit.` : '';
-  const unread = noAgentUnknownWords(b.no_agent_unknown);
+  const unread = noAgentUnknownWords(b.no_agent_unknown), old = oldListWords(b);
   const unseen = [unread ? `${unread}. So this may ask for more VMs than you need.` : null,
-    b.no_agent_stale ? 'Some runners without an agent are left out, because GitHub\'s list of them is old. So this may ask for more VMs than you need.' : null].filter(Boolean);
+    old && b.reason !== 'stale' ? `${old}, and those on it are not counted here. So this may ask for more VMs than you need.` : null].filter(Boolean);
   const d = b.day;
   if (!d || !d.hours_covered) return [now + exist, 'Nothing recorded yet for the last 24 hours.', ...unseen];
   const part = d.hours_covered < 23.5 ? `, from the ${fmtNum(d.hours_covered, 1)} h recorded` : '';

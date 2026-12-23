@@ -321,6 +321,7 @@ type NoAgentRead struct {
 type NoAgentUnknown struct {
 	Scope  string `json:"scope"`
 	Reason string `json:"reason"`
+	ReadAt *Time  `json:"read_at,omitempty"`
 }
 
 // QueueDay is one UTC day of fleet_summary's queue_trend.
@@ -731,13 +732,14 @@ var FleetSummarySchema = Obj(map[string]Schema{
 
 // noAgentSchema adds NoAgentRead's fields to an object's properties.
 func noAgentSchema(props map[string]Schema) map[string]Schema {
-	props["no_agent_as_of"] = timeS("When GitHub gave the state of the runners without an agent counted here (the oldest). Absent when none is counted.")
-	props["no_agent_stale"] = Bool("That is not current: read it as last known.")
+	props["no_agent_as_of"] = timeS("When the oldest of the runner lists behind this count was read, whether or not a runner without an agent is on it. Absent when none is known.")
+	props["no_agent_stale"] = Bool("One of those lists is not current: read the count as last known. Runners that started since are missing, also when the count is 0.")
 	props["no_agent_unknown"] = Arr(Obj(map[string]Schema{
 		"scope": Untrusted("The repo or org."),
-		"reason": Enum("list_refused: GitHub refuses the repo's runner list. list_not_read: not read yet, or not in the last 7 days. repo_not_watched: never read. groups_not_read: the org's runner groups could not be read.",
-			api.LabelsListRefused, api.LabelsListNotRead, api.LabelsNotWatched, api.LabelsGroupsUnread),
-	}, "scope", "reason"), "Runner lists that could not be read, at most 3: runners without an agent there are not known, so a missing count is not zero.")
+		"reason": Enum("list_refused: GitHub refuses the repo's runner list. list_not_read: not read yet. list_too_old: last read at read_at, over 7 days ago. repo_not_watched: never read. groups_not_read: the org's runner groups could not be read.",
+			api.LabelsListRefused, api.LabelsListNotRead, api.NoAgentListTooOld, api.LabelsNotWatched, api.LabelsGroupsUnread),
+		"read_at": timeS("Only with list_too_old."),
+	}, "scope", "reason"), "Runner lists that are not known, at most 3: runners without an agent there are not known, so a missing count is not zero.")
 	props["no_agent_unknown_more"] = Int("Lists left out of no_agent_unknown. Absent when 0.")
 	return props
 }
@@ -745,7 +747,7 @@ func noAgentSchema(props map[string]Schema) map[string]Schema {
 // burstNoAgentSchema is noAgentSchema in burst's words.
 func burstNoAgentSchema(props map[string]Schema) map[string]Schema {
 	props = noAgentSchema(props)
-	props["no_agent_stale"] = Bool("Runners without an agent were left out because their list is old: wanted may be too high.")
+	props["no_agent_stale"] = Bool("A runner list of the burst pools' repos is old: runners without an agent on it are left out and newer ones are missing, so wanted may be too high.")
 	unknown := props["no_agent_unknown"]
 	unknown["description"] = "Runner lists of the burst pools' repos that are not known, at most 3: runners without an agent there count neither as idle nor as VMs that exist, so wanted may be too high."
 	return props

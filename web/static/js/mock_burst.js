@@ -41,7 +41,6 @@ export function overviewBurst(set, waiting, now, listing = NO_LISTING) {
   });
   const wanted = room - left;
   const repos = set.pools.flatMap(p => p.repos);
-  const serving = listing.runners.filter(r => (r.repos || [r.scope]).some(x => repos.includes(x))).length;
-  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), ...(existing ? { existing_no_agent: existing } : {}), ...noAgentRead(listing, serving, repos), groups,
+  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), ...(existing ? { existing_no_agent: existing } : {}), ...noAgentRead(listing, repos), groups,
     day: { peak_vms: Math.max(wanted, 1), peak_unserved: unserved, vm_hours: 9.4, usd: Math.round(940 * set.vm_usd_per_hour) / 100, hours_covered: 18 } };
 }

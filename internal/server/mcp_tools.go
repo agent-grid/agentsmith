@@ -279,7 +279,7 @@ func mcpNoAgent(r api.NoAgentRead) mcp.NoAgentRead {
 			out.NoAgentUnknownMore = len(r.NoAgentUnknown) - i
 			break
 		}
-		out.NoAgentUnknown = append(out.NoAgentUnknown, mcp.NoAgentUnknown{Scope: mcp.Clean(u.Scope), Reason: u.Reason})
+		out.NoAgentUnknown = append(out.NoAgentUnknown, mcp.NoAgentUnknown{Scope: mcp.Clean(u.Scope), Reason: u.Reason, ReadAt: mcp.TimePtr(u.ReadAt)})
 	}
 	return out
 }
