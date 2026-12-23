@@ -15,6 +15,7 @@ import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
+import { asOf } from '../stale.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, machineWaitingTip } from '../waiting.js';
 import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
 import { ordersShort, ordersWords, ordersHelp, poolLabels } from '../consent.js';
@@ -130,7 +131,10 @@ function runnersCell(m) {
   // this machine's pressure), or why its idle runners can't take them.
   const l = m.latest;
   const diskPct = l && l.disk_total ? (l.disk_used / l.disk_total) * 100 : null;
-  const waiting = machineWaitingWords(m.waiting);
+  let waiting = machineWaitingWords(m.waiting);
+  // Its runners are live; the waiting jobs may be last known only (#507).
+  const old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
+  if (waiting && old) waiting += ` (jobs ${old})`;
   const notes = [
     m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
     waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : null),
@@ -139,6 +143,7 @@ function runnersCell(m) {
   const mw = m.waiting;
   const tip = [
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
+    old ? `The waiting jobs are last known, ${old}: GitHub sync is not current. The runners are live, from the agent.` : null,
     ...machineWaitingTip(mw, diskPct),
     !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
   ].filter(Boolean).join('\n');

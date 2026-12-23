@@ -56,6 +56,13 @@
 //                  registered to acme/api, but GitHub lists it as an org
 //                  runner of acme, with the labels of its runner group.
 //
+//   ?mock=paused  #507: GitHub sync has been paused for 8 minutes (the shared
+//                  hourly limit is down to the reserve) and resumes in 33.
+//                  The last sync had 133 jobs waiting and 16 running on 17
+//                  runners in three org machines; group ci's membership is
+//                  as last verified. Everything of GitHub's reads as last
+//                  known, never 0; runners and machines are live.
+//
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain, capabilities() for internal/routing.Capabilities; the dashboard itself never matches labels.
 import { suggestedSize, releaseLane } from './labels.js';
@@ -67,7 +74,8 @@ export const ORG_BUSY_MODE = 'orgbusy';
 export const IDLE_MATCH_MODE = 'idlematch';
 export const ORG_FLEET_MODE = 'orgfleet';
 export const UNKNOWN_LABELS_MODE = 'unknownlabels';
-export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE];
+export const PAUSED_MODE = 'paused';
+export const WAITING_MODES = [PAUSED_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -387,7 +395,48 @@ const ARM = ['self-hosted', 'Linux', 'ARM64'];
 
 const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, cpu_model: cpu, cores, mem_total: mem * GiB, kernel: os === 'darwin' ? 'Darwin 24.6.0' : '6.8.0-49-generic', uptime_s: 3 * 86400, agent_version: 'v0.4.0', runs_as_root: false });
 
+// While the mock's GitHub sync is not current, an overview's open jobs are
+// last known, as the server marks them (store.SyncStale).
+export function markStale(out) {
+  const g = out.github;
+  if (!g.stale) return out;
+  const at = g.last_success_at;
+  return { ...out, running: out.running.map(j => staleJob(j, at)), waiting: { ...out.waiting, stale: true, ...(at ? { as_of: at } : {}) } };
+}
+export const staleJob = (j, at) => (j.status === 'completed' ? j : { ...j, unconfirmed: true, ...(at ? { last_known: true, confirmed_at: at } : {}) });
+
+const PAUSED_SINCE = T0 - 8 * MIN, PAUSED_UNTIL = T0 + 33 * MIN;
+const fixtureGitHub = now => (current === 'paused'
+  ? { configured: true, watched_repos: 2, last_success_at: iso(PAUSED_SINCE), next_retry_at: iso(PAUSED_UNTIL), pause_reason: 'github_reserve', rate_remaining: 0, source: 'app', connection: 'connected', stale: true }
+  : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected' });
+
+// GET /api/ui/jobs in ?mock=paused: the open jobs, newest first.
+export function waitingJobs(q, only) {
+  const limit = Math.min(200, Number(q.get('limit')) || 50), from = Number(q.get('cursor')) || 0;
+  const g = fixtureGitHub(Date.now());
+  const rows = LIVE.filter(j => inFilter(only, j.repo) && ['status', 'workflow', 'name', 'branch', 'provider', 'conclusion'].every(k => !q.get(k) || (j[k] || '') === q.get(k))
+    && (!q.get('machine') || j.machine_id === q.get('machine')))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at)).map(j => (g.stale ? staleJob(j, g.last_success_at) : j));
+  return { items: rows.slice(from, from + limit), ...(rows.length > from + limit ? { next_cursor: String(from + limit) } : {}), github: g };
+}
+
 const FIXTURES = {
+  paused: () => {
+    const SMALL = [...LNX, 'size-s'], BIG = [...LNX, 'size-m'];
+    const m = (n, cores) => ({ id: `m_paus0000000000${n}`, display_name: `build-${n}`, host: host(`build-${n}`, 'linux', 'amd64', 'AMD EPYC 9454P', cores, cores * 4) });
+    const RUNNERS = Array.from({ length: 17 }, (_, i) => ({ machine: i < 6 ? 0 : i < 12 ? 1 : 2, name: `build-${i < 6 ? 1 : i < 12 ? 2 : 3}-${String.fromCharCode(97 + (i % 6))}`,
+      scope: 'acme', group: 41, labels: i < 12 ? SMALL : BIG, busy: i !== 16 }));
+    return {
+      WANT: SMALL, LANE_REPO: 'acme/web', STALE_GROUPS: true,
+      GROUPS: [{ owner: 'acme', id: 41, name: 'ci', repos: ['acme/web', 'acme/api'] }],
+      MACHINES: [m(1, 32), m(2, 32), m(3, 48)],
+      RUNNERS,
+      RUNNING: RUNNERS.slice(0, 16).map((r, i) => [i, i % 4 ? 'acme/web' : 'acme/api', 'CI', i < 12 ? `test (${i + 1})` : 'build', r.labels, 1500 + i * 20, 900 + i * 30]),
+      WAITING: Array.from({ length: 133 }, (_, i) => [600 + i * 25, i % 5 ? `test (${(i % 12) + 1})` : 'build', i % 5 ? SMALL : BIG, i % 3 ? 'acme/web' : 'acme/api']),
+      EPISODES: [[70 * MIN, 8 * MIN, 133, 0]],
+      ROUTING: () => [['CI', 'test (1)', SMALL], ['CI', 'build', BIG]],
+    };
+  },
   unknownlabels: () => {
     const RELEASE = ['release-linux'], SIGN = ['signing-linux'], SMALL = [...LNX, 'size-s'];
     return {
@@ -678,7 +727,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
@@ -695,6 +744,7 @@ const groupOf = r => (FX.GROUPS || []).find(g => g.id === r.group);
 const runnerId = r => 2000 + RUNNERS.indexOf(r);
 
 // The fixture's runner groups, with their members' GitHub runner ids.
+export const waitingGroupsStatus = () => (FX.STALE_GROUPS ? 'stale' : 'available');
 export function waitingRunnerGroups() {
   return (FX.GROUPS || []).map(g => ({ ...g, members: RUNNERS.filter(r => groupOf(r) === g).map(runnerId) }));
 }
@@ -762,7 +812,8 @@ function series(win, now, only = null) {
     // Busy 2–4 of 8: the chart's headroom the waiting jobs can't use.
     const busy = Math.round((3 + Math.sin(x * 0.9) * 0.8 + Math.sin(x * 2.3) * 0.4) * 100) / 100;
     const p = { t: iso(bt), jobs_started: Math.max(0, Math.round(2 + Math.sin(x * 1.7) * 2)), busy_runners: busy, online_runners: RUNNERS.length, cpu_pct: Math.round(busy * 9 + 8), outside_busy_runners: 0 };
-    if (b1 <= QUEUE_SINCE) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
+    // No queue sample while sync is paused: no data, never 0.
+    if (b1 <= QUEUE_SINCE || (current === 'paused' && bt >= PAUSED_SINCE)) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
     else {
       let n = 0, oldest = 0, cant = 0;
       for (const [s, e, most, idle] of EPISODES) {
@@ -835,7 +886,7 @@ export function waitingOverview(win, now, only = null) {
     running: LIVE.filter(j => inFilter(only, j.repo)),
     recent: [],
     timeseries: series(win, now, only),
-    github: { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected' },
+    github: fixtureGitHub(now),
     agents: { behind: 0, ahead: 0, rejected: 0 },
     draining: [],
     exposed: [],
@@ -881,7 +932,7 @@ function machine(m, now, pic) {
     deny_commands: allow.map(e => `sudo agentsmith agent provision deny ${e.entry}`) }, suggestionFor(pic.waiting, m.id));
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
-  if (pm.waiting) out.waiting = pm.waiting;
+  if (pm.waiting) out.waiting = current === 'paused' ? { ...pm.waiting, stale: true, as_of: iso(PAUSED_SINCE) } : pm.waiting;
   const alerts = (FX.ALERTS ? FX.ALERTS(now) : []).filter(a => a.machine_id === m.id);
   if (alerts.length) out.alerts = alerts;
   return out;

@@ -1,0 +1,147 @@
+package web
+
+import (
+	"strings"
+	"testing"
+)
+
+// Renders the Overview of a mock mode and reads it part by part.
+const staleHarness = `
+const { handle } = await import("./js/mock.js");
+const squash = n => n.textContent.replace(/\s+/g, " ").trim();
+const scopeText = (main, scope) => { const out = []; walk(main, n => { if (n.attrs && n.attrs["data-scope"] === scope) out.push(squash(n)); }); return out.join(" | "); };
+async function overview(mode, tweak = () => {}) {
+  const main = new Node("main");
+  const ctx = { main, query: new URLSearchParams("window=1h"), reload() {}, repaint() {} };
+  const d = await ov.load(ctx);
+  d.ov = await handle("GET", "/api/ui/overview?window=1h", null, mode);
+  d.machines = (await handle("GET", "/api/ui/machines", null, mode)).items;
+  d.details = [];
+  tweak(d.ov);
+  ov.view(ctx, d);
+  return main;
+}
+const livePanel = main => { let out = ""; walk(main, n => { if (n.tag === "section" && squash(n).startsWith("Live jobs")) out = squash(n); }); return out; };
+const parts = main => ["tile:Waiting for a runner", "tile:Running", "tile:Busy runners", "github-paused", "capability-stale", "waiting-stale", "panel:Live jobs"]
+  .map(k => k + ": " + (k.startsWith("panel:") ? livePanel(main) : scopeText(main, k))).join("\n");
+`
+
+// Words only a current sync may say.
+var currentOnly = []string{"No job is waiting", "Nothing is running", "Nothing running or waiting", "should start", "waiting now"}
+
+// #507: while GitHub sync is paused, the Overview keeps the last sync's 133
+// waiting and 16 running, each said with its time, age and why, and says what
+// is live. It never states a zero.
+func TestPausedSyncOverview(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+console.log(parts(await overview("paused")));
+process.exit(0);`)
+	for _, want := range []string{
+		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "The oldest was created ",
+		"tile:Running: Running", " 16 As of ",
+		"1 runner is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since",
+		"The limit is that user's, shared with every other tool",
+		"capability-stale: Waiting jobs: As of ", "Runners and machines are live: the agents report them.",
+		"waiting-stale: As of ", "Some may have started since.",
+		"16 running · 133 waiting",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+	for _, bad := range append(currentOnly, "not confirmed", "runner 0 ", "Running 0 ") {
+		if strings.Contains(got, bad) {
+			t.Errorf("a paused sync says %q", bad)
+		}
+	}
+	if t.Failed() {
+		t.Log(got)
+	}
+}
+
+// Every way for a sync not to be current is said, also with no open job
+// known, and without any sync there is no number at all.
+func TestStaleSyncWithoutOpenJobs(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+const none = o => { o.running = []; Object.assign(o.waiting, { jobs: 0, groups: [], idle_can_take: 0, idle_possible: 0, idle_cant_take: 0 }); o.capability = []; };
+console.log(parts(await overview("paused", none)));
+console.log("--");
+console.log(parts(await overview("paused", o => { none(o); o.github = { configured: true, stale: true, last_error: "acme/web: list workflow runs: transport failure", last_success_at: o.github.last_success_at }; })));
+console.log("--");
+console.log(parts(await overview("paused", o => { none(o); o.github = { configured: false, stale: true }; delete o.waiting.as_of; })));
+console.log("--");
+console.log(parts(await overview("paused", o => { none(o); o.github = { configured: true, last_success_at: new Date().toISOString() }; delete o.waiting.stale; })));
+process.exit(0);`)
+	p := strings.Split(got, "\n--\n")
+	if len(p) != 4 {
+		t.Fatalf("output:\n%s", got)
+	}
+	for i, wants := range [][]string{
+		{"No job was waiting then.", "Nothing was running then.", "GitHub sync paused until", "Nothing was running or waiting as of "},
+		{"GitHub sync is failing", "No job was waiting then."},
+		{"Not known: GitHub is not connected, and no sync has succeeded yet.", "Waiting jobs are not known.", "Running and waiting jobs are not known"},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(p[i], want) {
+				t.Errorf("state %d lacks %q in\n%s", i, want, p[i])
+			}
+		}
+		for _, bad := range currentOnly {
+			if strings.Contains(p[i], bad) {
+				t.Errorf("state %d says %q in\n%s", i, bad, p[i])
+			}
+		}
+	}
+	if strings.Contains(p[2], "runner 0") || strings.Contains(p[2], "Running 0") {
+		t.Errorf("never synced shows a number:\n%s", p[2])
+	}
+	// A current sync still says it plainly.
+	for _, want := range []string{"No job is waiting.", "Nothing is running.", "Nothing running or waiting."} {
+		if !strings.Contains(p[3], want) {
+			t.Errorf("a current sync lacks %q in\n%s", want, p[3])
+		}
+	}
+}
+
+// Jobs, Machines and "Matching runners now" mark last known jobs too; the
+// runner counts are the agents' and never turn unknown with GitHub's groups.
+func TestStaleSyncOtherPages(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+const jobs = await import("./js/pages/jobs.js");
+const labels = await import("./js/runnerlabels.js");
+const page = async (q, tweak = () => {}) => {
+  const main = new Node("main");
+  const res = await handle("GET", "/api/ui/jobs?" + q, null, "paused");
+  const d = { window: "24h", filters: Object.fromEntries(new URLSearchParams(q)), sel: { repos: [], all: [], options: [] }, reposParam: "", items: res.items, next: "", stale: null, repos: [], machines: [], providers: [] };
+  d.stale = (await import("./js/stale.js")).staleSync(res.github);
+  tweak(d);
+  jobs.view({ main, query: new URLSearchParams(q), setQuery() {}, reload() {} }, d);
+  return main;
+};
+console.log("jobs: " + scopeText(await page("status=queued&limit=200"), "jobs-stale"));
+console.log("empty: " + squash(await page("status=queued&branch=none")));
+const o = await handle("GET", "/api/ui/overview?window=1h", null, "paused");
+const inv = await handle("GET", "/api/ui/runner-labels?runner_groups=acme:41&runner_labels=size-s", null, "paused");
+const sel = { selected: ["size-s"], groups: ["acme:41"], groupsStatus: inv.groups_status, matching: inv.matching, loaded: true, unreported: [], groupOptions: new Map() };
+console.log("labels: " + squash(labels.summary(sel, o.waiting)));
+const ms = (await handle("GET", "/api/ui/machines", null, "paused")).items;
+console.log("machines: " + ms.every(m => m.waiting.stale && m.waiting.as_of));
+process.exit(0);`)
+	for _, want := range []string{
+		"jobs: 133 open jobs last known As of ", "They may have started or finished since.",
+		"No matching jobs. Open jobs are last known, as of ",
+		"12 matching · 12 online · 12 busy · 0 reserved Runner states are live, from the agents. Runner group membership is as GitHub last verified it.",
+		"106 jobs waiting as of ", "GitHub sync is not current.",
+		"machines: true",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+	if strings.Contains(got, "status unknown") {
+		t.Error("a runner the agent reports reads as unknown")
+	}
+	if t.Failed() {
+		t.Log(got)
+	}
+}

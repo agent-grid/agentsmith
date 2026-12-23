@@ -972,6 +972,13 @@ type GitHubStatus struct {
 	Stale bool `json:"stale,omitempty"`
 }
 
+// JobList is GET /api/ui/jobs: List[Job] with the sync state its open jobs
+// are as current as.
+type JobList struct {
+	List[Job]
+	GitHub GitHubStatus `json:"github"`
+}
+
 // GitHubSync is the Settings view of GitHubStatus. RetryPending includes
 // both a queued manual retry and the cycle servicing it.
 type GitHubSync struct {

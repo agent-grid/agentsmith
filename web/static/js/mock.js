@@ -3,7 +3,7 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingJobs, markStale, staleJob, PAUSED_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -733,14 +733,14 @@ function githubStatus(now) {
   const f = typeof gh !== 'undefined' && gh.flow;
   const confirmPending = !!(f && f.candidate && f.state === 'awaiting_confirmation');
   if (confirmPending && !(state.cur === state.settings && gh.conn === 'connected')) {
-    return { configured: false, confirm_pending: true, watched_repos: state.cur.watched_repos.length };
+    return { configured: false, stale: true, last_success_at: iso(now - 40 * MIN), confirm_pending: true, watched_repos: state.cur.watched_repos.length };
   }
   if (!state.cur.github_token_set && !(state.cur === state.settings && gh.conn === 'connected')) {
-    return { configured: false, watched_repos: state.cur.watched_repos.length };
+    return { configured: false, stale: true, ...(state.cur === state.settings ? { last_success_at: iso(now - 40 * MIN) } : {}), watched_repos: state.cur.watched_repos.length };
   }
   if (gh.pauseUntil > now && gh.conn === 'connected') {
     return {
-      configured: true, watched_repos: state.cur.watched_repos.length,
+      configured: true, stale: true, watched_repos: state.cur.watched_repos.length,
       last_success_at: iso(now - 40 * MIN), next_retry_at: iso(gh.pauseUntil),
       pause_reason: 'github_reserve', rate_remaining: 70, retry_pending: !!gh.retrying,
     };
@@ -872,7 +872,7 @@ function overview(q, mode) {
     machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
   };
   if (pic.reserved) out.runners.reserved = pic.reserved;
-  return out;
+  return markStale(out);
 }
 
 // Overview.waiting for the simulated fleet: confirmed jobs not started,
@@ -1221,6 +1221,7 @@ function runnerLabels(q, mode, waiting = false) {
       } else if (only && !only.has(scope) && !groups.some(g => g.owner === scope && g.members.includes(r.github_runner_id) && g.repos.some(repo => only.has(repo)))) continue;
       if (!fit) { counts.labels_unknown = (counts.labels_unknown || 0) + 1; continue; }
       counts.total++;
+      if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;
@@ -1232,7 +1233,7 @@ function runnerLabels(q, mode, waiting = false) {
     for (const k of Object.keys(counts)) matching[k] = (matching[k] || 0) + counts[k];
   }
   const group_options = groups.map(({ owner, id, name }) => ({ key: `${owner}:${id}`, owner, id, name }));
-  return { options: [...options].sort(), matching, by_machine, group_options, groups_status: 'available' };
+  return { options: [...options].sort(), matching, by_machine, group_options, groups_status: waiting ? waitingGroupsStatus() : 'available' };
 }
 
 // A machine joins about 8 s after an Add machine command is made, in every
@@ -1445,8 +1446,9 @@ function jobsList(q, mode) {
     rows.push(v);
   }
   rows.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
-  const items = rows.slice(offset, offset + limit);
-  const out = { items };
+  const github = githubStatus(now);
+  const items = rows.slice(offset, offset + limit).map(j => (github.stale ? staleJob(j, github.last_success_at) : j));
+  const out = { items, github };
   if (offset + limit < rows.length) out.next_cursor = encodeCursor(offset + limit);
   return out;
 }
@@ -2192,11 +2194,12 @@ export async function handle(method, path, body, mode) {
       // Past 7 days the job tiles follow the trend: the same fleet jobs,
       // minutes in proportion (the fixture's tiles stand for 7 days).
       const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
-      return { ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+      return { ...markStale(base), jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
         history_start: waitingHistoryStart(now), queue_trend: trend,
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
+    if (route === 'GET /api/ui/jobs' && mode === PAUSED_MODE) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {

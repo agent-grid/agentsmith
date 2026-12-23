@@ -1,3 +1,4 @@
+import { asOf } from './stale.js';
 import { h, fmtNum } from './dom.js';
 import { api } from './api.js';
 import { lucide } from './icons/lucide.js';
@@ -240,8 +241,16 @@ export function summary(sel, waiting, note = 'Other figures keep their project o
   // They might match: said apart, never as no match.
   const n = counts?.labels_unknown || 0;
   if (n && !counts.total && complete(sel)) result = 'No runner is known to match the selected filters.';
+  // Membership GitHub has not verified recently: the runners are live, the
+  // group they are counted through is last known.
+  const kept = counts?.membership_last_known || 0;
+  const old = waiting && waiting.stale;
+  const line = !old ? `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`
+    : waiting.as_of ? `${fmtNum(jobs)} ${jobs === 1 ? 'job' : 'jobs'} waiting ${asOf(waiting.as_of)}, requested all selected labels; GitHub sync is not current.`
+      : 'Waiting jobs that request these labels are not known: GitHub has not synced yet.';
   return panel('Matching runners now', h('div', null, h('div', null, result),
+    counts?.total ? h('div', { class: 'small muted', 'data-scope': 'labels-source' }, `Runner states are live, from the agents.${kept ? ` ${kept === counts.total ? 'Runner group membership is' : `For ${fmtNum(kept)} of them, runner group membership is`} as GitHub last verified it.` : ''}`) : null,
     n ? h('div', { class: 'small' }, `${fmtNum(n)}${counts.total ? ' more' : ''} might match: ${n === 1 ? 'its' : 'their'} labels are not known.`) : null,
-    waiting && sel.selected.length ? h('div', { class: 'small' }, `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`) : null,
+    waiting && sel.selected.length ? h('div', { class: 'small', 'data-scope': 'labels-waiting' }, line) : null,
     h('div', { class: 'small muted' }, note)));
 }

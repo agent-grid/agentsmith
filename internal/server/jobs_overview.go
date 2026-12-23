@@ -64,7 +64,12 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	out := api.List[api.Job]{Items: jobItems(records[:min(limit, len(records))])}
+	status, err := s.githubStatus(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	out := api.JobList{List: api.List[api.Job]{Items: jobItems(records[:min(limit, len(records))])}, GitHub: status}
 	if len(records) > limit {
 		last := records[limit-1]
 		var b [16]byte
@@ -73,6 +78,30 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		out.NextCursor = base64.RawURLEncoding.EncodeToString(b[:])
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// githubStatus is the GitHub status the dashboard shows beside open jobs.
+func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return status, err
+	}
+	// Configured: a usable credential (a poll token or an app connection),
+	// never a half-finished connect.
+	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return status, err
+	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return status, err
+	}
+	status.Configured = cred.Source != api.SourceNone && cred.Problem == nil
+	// The demo has no credential; its simulated jobs are kept current.
+	status.Stale = status.Stale || (!status.Configured && !s.Cfg.Demo)
+	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
+	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
+	return status, nil
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
@@ -143,7 +172,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	step(ctx, "recent_jobs")
-	status, err := s.Store.JobGitHubStatus(ctx)
+	status, err := s.githubStatus(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -173,16 +202,6 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
-	// Configured: a usable credential (a poll token or an app connection),
-	// never a half-finished connect.
-	cred, err := s.pollingCredential(ctx)
-	if err != nil {
-		return out, err
-	}
-	status.Configured = cred.Source != api.SourceNone && cred.Problem == nil
-	status.Stale = status.Stale || !status.Configured
-	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
-	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	step(ctx, "settings")
 	machines, runners, err := s.Store.JobFleetCounts(ctx, now)
 	if err != nil {
