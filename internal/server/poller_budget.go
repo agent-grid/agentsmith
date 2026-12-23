@@ -15,8 +15,27 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-const hourlyGitHubRequests = 1200
-const githubRateReserve = 1000
+// Hourly request caps when Settings has none (SPEC.md §3.1 "Own request
+// budget"). A credential that acts as a GitHub user shares that user's 5,000
+// an hour with every other tool signed in as them, so it gets a small part.
+const (
+	hourlyGitHubRequests     = 1200
+	hourlyGitHubRequestsUser = 400
+	// minUserPollIntervalS is the shortest sync interval on a user login.
+	minUserPollIntervalS = 120
+)
+
+// How the poller backs off as GitHub's remaining count falls (SPEC.md §3.1
+// "Less work as the shared quota falls"): optional work shrinks from
+// githubRateEase to none at githubRateReserve and cycles move further apart.
+// On a GitHub user's login everything stops at the reserve: the rest is for
+// that person's other tools. Only a credential with a quota of its own goes on
+// below it, with live work alone, down to githubRateFloor.
+const (
+	githubRateEase    = 2500
+	githubRateReserve = 1000
+	githubRateFloor   = 200
+)
 
 // rateProbeEvery is how often a reserve pause asks GitHub for its own count
 // and reset (GET /rate_limit, not counted by GitHub), so the poller resumes
@@ -42,6 +61,13 @@ func pacedDelay(interval time.Duration, spent, limit int) time.Duration {
 	return max(interval, time.Duration(spent)*time.Hour/time.Duration(max(limit, 1)))
 }
 
+// slowedMargin is how long after the due time of a slowed cycle the last one's
+// data stays current, within store.SyncCurrentMax: the time the next one has
+// to read GitHub.
+func slowedMargin(intervalS int) time.Duration {
+	return max(time.Duration(intervalS)*time.Second, 2*time.Minute)
+}
+
 // optionalCap scales a per-cycle cap on optional work (open-run refreshes
 // outside the live listing, backfill) down linearly once half of the hourly
 // budget is in use, reaching floor at the limit, so the live part of a
@@ -49,6 +75,80 @@ func pacedDelay(interval time.Duration, spent, limit int) time.Duration {
 func optionalCap(base, used, limit, floor int) int {
 	half := max(limit/2, 1)
 	return max(floor, base*min(half, max(limit-used, 0))/half)
+}
+
+// optionalShare is how much of its optional work a cycle may do with
+// remaining requests left in GitHub's own count: all of it (1) down to
+// githubRateEase, none (0) from githubRateReserve. nil: not known, so all.
+func optionalShare(remaining *int) float64 {
+	if remaining == nil {
+		return 1
+	}
+	return min(1, max(0, float64(*remaining-githubRateReserve)/(githubRateEase-githubRateReserve)))
+}
+
+// quotaDelay spaces cycles of spent requests so that until GitHub's reset the
+// poller uses at most a quarter of what GitHub has left above floor (the
+// credential's rateFloor). Above githubRateEase only pacedDelay applies.
+func quotaDelay(spent int, b githubBudget, floor int, now time.Time) time.Duration {
+	if b.Remaining == nil || *b.Remaining >= githubRateEase || !b.Reset.After(now) {
+		return 0
+	}
+	left := b.Reset.Sub(now)
+	return min(left, time.Duration(spent)*left/time.Duration(max(1, (*b.Remaining-floor)/4)))
+}
+
+// userLogin reports whether cred acts as a GitHub user, whose request limit
+// it then shares: an app connection's user token and every personal token.
+// Only an installation token (ghs_) has a quota of its own.
+func (c pollCredential) userLogin() bool {
+	return c.Source == api.SourceApp || !strings.HasPrefix(c.Token, "ghs_")
+}
+
+// rateFloor is GitHub's remaining count at which all polling stops.
+func (c pollCredential) rateFloor() int {
+	if c.userLogin() {
+		return githubRateReserve
+	}
+	return githubRateFloor
+}
+
+func (c pollCredential) defaultHourlyLimit() int {
+	if c.userLogin() {
+		return hourlyGitHubRequestsUser
+	}
+	return hourlyGitHubRequests
+}
+
+// pollIntervalS is the sync interval in effect for the one in Settings.
+func (c pollCredential) pollIntervalS(setting int) int {
+	if c.userLogin() {
+		return max(setting, minUserPollIntervalS)
+	}
+	return max(setting, 1)
+}
+
+// hourlyLimit is the request cap in effect for the one in Settings (0: the
+// default).
+func (c pollCredential) hourlyLimit(setting int) int {
+	if setting > 0 {
+		return setting
+	}
+	return c.defaultHourlyLimit()
+}
+
+// hourlyLimit is the poller's own request cap in effect: the one in Settings
+// (github_requests_per_hour), else the credential's default. It is read for
+// every request, so a change needs no restart.
+func (s *Server) hourlyLimit(ctx context.Context, cred pollCredential) (int, error) {
+	if s.jobs.requestLimit > 0 {
+		return s.jobs.requestLimit, nil
+	}
+	var limit int
+	if _, err := s.Store.GetSetting(ctx, store.SettingGitHubRequestsPerHour, &limit); err != nil {
+		return 0, err
+	}
+	return cred.hourlyLimit(limit), nil
 }
 
 type githubBudget struct {
@@ -130,18 +230,27 @@ func (s *Server) editGitHubBudget(ctx context.Context, key string, edit func(*gi
 
 // configureGitHubBudget counts the client's requests against key's budget.
 // onRequest gets +1 for each request sent and -1 when GitHub answers 304
-// (not counted, SPEC.md §3.1). With pollBudget false (repo discovery) only
-// GitHub's own limits pause the client: Retry-After, a secondary-limit
-// backoff and the reserve; the requests still count for the poller.
-func (s *Server) configureGitHubBudget(client *github.Client, key string, pollBudget bool, onRequest func(int)) {
+// (not counted, SPEC.md §3.1). limit is the poller's hourly cap; when nil
+// (repo discovery, minting) only GitHub's own limits pause the client:
+// Retry-After, a secondary-limit backoff and the reserve; the requests still
+// count for the poller. floor is the credential's rateFloor, used with limit.
+func (s *Server) configureGitHubBudget(client *github.Client, key string, limit func(context.Context) (int, error), floor int, onRequest func(int)) {
 	client.ETags, client.ETagKey = s.jobs.etags, key
 	client.BeforeRequest = func(ctx context.Context) error {
 		var pause *githubPause
+		hourly := 0
+		if limit != nil {
+			var err error
+			if hourly, err = limit(ctx); err != nil {
+				return err
+			}
+		}
 		err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 			now := s.Now().UTC()
-			pause = b.limitPause(now)
-			if pause == nil && pollBudget {
-				pause = b.pause(now, s.jobs.requestLimit)
+			if limit == nil {
+				pause = b.limitPause(now, githubRateReserve)
+			} else {
+				pause = b.pause(now, hourly, floor)
 			}
 			if pause != nil {
 				// Save the pause (PausedUntil) without counting a request.
@@ -247,15 +356,15 @@ func (b *githubBudget) refund(now time.Time) {
 }
 
 // limitPause is a pause GitHub asked for: Retry-After, a secondary-limit
-// backoff, or the primary limit down to the reserve until its reset.
-func (b *githubBudget) limitPause(now time.Time) *githubPause {
+// backoff, or the primary limit down to floor until its reset.
+func (b *githubBudget) limitPause(now time.Time, floor int) *githubPause {
 	if b.RetryAt.After(now) {
 		return &githubPause{b.RetryAt, b.RetryReason, api.GitHubPauseRetry}
 	}
 	if !b.Reset.After(now) {
 		b.Remaining = nil
 	}
-	if b.Remaining != nil && *b.Remaining <= githubRateReserve {
+	if b.Remaining != nil && *b.Remaining <= floor {
 		return &githubPause{b.Reset, "request budget reached (GitHub reserve)", api.GitHubPauseReserve}
 	}
 	return nil
@@ -274,8 +383,10 @@ func (b *githubBudget) used(now time.Time) int {
 	return count
 }
 
-func (b *githubBudget) pause(now time.Time, limit int) *githubPause {
-	if pause := b.limitPause(now); pause != nil {
+// pause is a pause of the poller: GitHub's (limitPause, at the
+// credential's rateFloor) or that of its own cap, limit requests an hour.
+func (b *githubBudget) pause(now time.Time, limit, floor int) *githubPause {
+	if pause := b.limitPause(now, floor); pause != nil {
 		return pause
 	}
 	if b.PausedUntil.After(now) {
@@ -333,9 +444,9 @@ func maxTime(a, b time.Time) time.Time {
 
 // probeGitHubRate reads GitHub's own count and reset for the credential's
 // identity (GET /rate_limit) during a reserve pause, stores them and returns
-// the pause they leave, if any. A failed probe keeps the pause it had and
-// waits rateProbeEvery before the next one.
-func (s *Server) probeGitHubRate(ctx context.Context, cred pollCredential, key string, now time.Time) (*githubPause, githubBudget, error) {
+// the pause pauseOf finds then, if any. A failed probe keeps the pause it had
+// and waits rateProbeEvery before the next one.
+func (s *Server) probeGitHubRate(ctx context.Context, cred pollCredential, key string, now time.Time, pauseOf func(*githubBudget) *githubPause) (*githubPause, githubBudget, error) {
 	var core github.CoreRate
 	client, err := s.newGitHubClient(cred, nil)
 	if err == nil {
@@ -359,7 +470,7 @@ func (s *Server) probeGitHubRate(ctx context.Context, cred pollCredential, key s
 				b.observeFailure(s.Now().UTC(), failure)
 			}
 		}
-		pause, budget = b.pause(now, s.jobs.requestLimit), *b
+		pause, budget = pauseOf(b), *b
 		return nil
 	})
 	return pause, budget, err

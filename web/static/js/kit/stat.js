@@ -75,7 +75,7 @@ export function fold({ key, label = 'Details', about, body, cls } = {}) {
   return h('div', { class: 'fold' }, btn, box);
 }
 
-export function statTile({ id, label, value, unit, of, delta, flag, say, sub, more, info, infoLabel, meter, href, hrefNote, title, tag } = {}) {
+export function statTile({ id, label, value, unit, of, delta, flag, say, sub, more, info, infoLabel, meter, href, hrefNote, title, tag, stale } = {}) {
   const none = missing(value);
   const valueKids = none ? [dash()] : [
     isNum(value) ? String(value) : value,
@@ -96,13 +96,15 @@ export function statTile({ id, label, value, unit, of, delta, flag, say, sub, mo
   const toned = say && typeof say === 'object' && !Array.isArray(say) && !(say instanceof Node);
   const sayText = toned ? say.text : say;
   const sayTone = toned ? say.tone : null;
-  return h('div', { class: 'stat', title: title || null, 'data-scope': `tile:${id || label}` },
+  // stale: a node saying the value is outdated and as of when (stale.js).
+  return h('div', { class: ['stat', stale ? 'stale' : null], title: title || null, 'data-scope': `tile:${id || label}` },
     h('div', { class: 'stat-label' }, h('span', null, label),
       info ? infoTip(info, { label: infoLabel || `About ${String(label).toLowerCase()}`, key: `tile:${id || label}` }) : null,
       tag || null),
     h('div', { class: 'stat-main' }, big,
       delta ? h('span', { class: ['stat-delta', delta.tone || 'neutral'] }, delta.text) : null,
       flag || null),
+    stale ? h('p', { class: 'stat-stale' }, stale) : null,
     hasContent(say) ? h('p', { class: ['stat-say', sayTone || null] }, sayText) : null,
     h('div', { class: 'stat-sub' }, sub === undefined || sub === null ? null : sub),
     fold({ key: `tile:${id || label}`, about: String(label), body: more, cls: 'stat-sub' }),

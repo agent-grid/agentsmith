@@ -136,7 +136,9 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 		k := routing.GroupKey(j.Repo, j.Labels)
 		created[k] = append(created[k], j.CreatedAt)
 	}
-	in := burst.Input{Now: now, Settings: st.Burst, Stale: burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours, USD: out.Day.USD}
+	// While open jobs are only last known, waits are as they were at the last
+	// sync, as on the whole page.
+	in := burst.Input{Now: openJobsAt(now, gh), Settings: st.Burst, Stale: gh.Stale || burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours, USD: out.Day.USD}
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
 			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle})
@@ -151,7 +153,9 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 }
 
 // burstStale: syncing is paused, or GitHub was not read recently enough to
-// know what waits.
+// know what waits. Its age limit is burst's own and stricter than the shared
+// rule's (GitHubStatus.Stale), which spaced-out cycles extend: both must hold
+// before burst calls for a VM.
 func burstStale(gh api.GitHubStatus, pollIntervalS int, now time.Time) bool {
 	return gh.PauseReason != "" || gh.LastSuccessAt == nil ||
 		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin)

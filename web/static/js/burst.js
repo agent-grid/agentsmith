@@ -1,10 +1,11 @@
 // On-demand cloud runners (SPEC.md §3.7): the Settings card and the Overview
 // panel. The server decides and matches; this only puts it in words. This
 // version has the dry run only: nothing here can start a VM.
-import { h, fmtDur, fmtNum, elapsed } from './dom.js';
+import { h, fmtDur, fmtNum } from './dom.js';
 import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { withIcon } from './icons/lucide.js';
+import { asOfClock, staleLine, waitsTo } from './stale.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -39,17 +40,22 @@ export function burstWords(b) {
 
 // burstPanel is the Overview's panel; null while burst is off. fleetWide is
 // the page's "fleet-wide" tag under a project or runner filter, which never
-// narrows it.
-export function burstPanel(b, fleetWide = null) {
+// narrows it. st: staleSync, while the waiting jobs are only last known; waits
+// are then as they were at the last sync.
+export function burstPanel(b, fleetWide = null, st = null) {
   if (!b) return null;
+  const at = waitsTo(st);
   const chips = labels => h('span', { class: 'cap-labels', title: labels.join(', ') }, labels.slice(0, 8).map(l => h('span', { class: 'chip' }, l)),
     labels.length > 8 ? h('span', { class: 'muted small' }, `and ${labels.length - 8} more`) : null);
   const cols = [
     { label: 'Jobs ask for', cell: g => chips(g.labels) },
     { label: 'Repository', cell: g => h('span', { class: 'mono' }, g.repo) },
-    { label: 'Waiting', num: true, cell: g => String(g.waiting) },
+    { label: st ? 'Waiting, last known' : 'Waiting', num: true, cell: g => String(g.waiting) },
     { label: 'Too long', full: 'Waiting too long', num: true, cell: g => String(g.overdue) },
-    { label: 'Oldest wait', num: true, cell: g => fmtDur(elapsed(g.oldest_created_at)) },
+    { label: st ? 'Oldest wait, last known' : 'Oldest wait', num: true, cell: g => {
+      const wait = fmtDur(Math.max(0, (at - Date.parse(g.oldest_created_at)) / 1000));
+      return st ? h('span', { title: `Had waited ${wait} ${asOfClock(st)}` }, wait) : wait;
+    } },
     { label: 'VMs', full: 'Cloud VMs it would run', num: true, cell: g => String(g.wanted) },
     { label: 'Why not more', cell: g => burstReason(g.reason) || kit.dash() },
   ];
@@ -67,6 +73,7 @@ export function burstPanel(b, fleetWide = null) {
       ], { label: 'About on-demand runners', key: 'burst' }),
       h('span', { class: 'spacer', style: 'flex:1' }), h('a', { class: 'small', href: '#/settings?burst=1' }, 'Settings')),
     h('div', { class: 'panel-body flush' }, table,
+      st ? h('div', { class: 'small cap-note', 'data-scope': 'burst-stale' }, `Waiting jobs: ${staleLine(st)}`) : null,
       burstWords(b).map(t => h('div', { class: 'small cap-note', 'data-scope': 'burst-note' }, t))));
 }
 

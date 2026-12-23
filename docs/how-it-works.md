@@ -416,8 +416,8 @@ flowchart TB
 | `GET /repos/{o}/{r}` and `…/actions/permissions/fork-pr-workflows-private-repos` | hourly, for repos where AgentSmith's orders created runners: still private, no fork-PR workflows; a failed read counts as unknown |
 | `POST /repos/{o}/{r}/actions/runners/registration-token` | not by the poller: at enroll with a runner spec, and once per chosen machine when the admin runs a repo on the fleet (with the token pasted for that request, or the remembered provision token; never the poll token) |
 
-- Cycle gap: `poll_interval_s`, default 60, allowed 30–3600. Saving settings or a token wakes the poller at once.
-- Each token has a request cap and a reserve of GitHub's quota. Rate limits (secondary ones included) pause the poller until GitHub's reset or retry time.
+- Cycle gap: `poll_interval_s`, default 60, allowed 30–3600; at least 120 on a GitHub user's login (an app connection or a personal token). Saving settings or a token wakes the poller at once.
+- Each token has a request cap, `github_requests_per_hour` (Settings; default 400 on a user's login, else 1,200). As GitHub's remaining count falls below 2,500 the poller drops optional work and spaces cycles out (the dashboard says "Sync slowed"); at 1,000 it pauses, so a person's other tools keep the rest. A credential with its own quota goes on, live work only, to 200. Rate limits (secondary ones included) pause it until GitHub's reset or retry time. Meanwhile the dashboard shows open jobs as of the last sync, marked so.
 - A run whose jobs sync failed is retried later, with growing back-off.
 - Older re-runs can be missed outside the rolling listing window.
 - Status (`last_success_at`, `next_retry_at`, `last_error`, `rate_remaining`) is shown on Overview.
@@ -575,7 +575,7 @@ flowchart LR
 | Admin password | "stores bcrypt" | stored in the `settings` table as `admin_password_bcrypt` |
 | Run listing query | `created=>={now − 24 h}` | `created=FROM..TO` slices, persisted between cycles |
 | Backfill | first sight lists `backfill_hours` | rolling 24 h window each cycle; older history listed separately, a few requests per cycle |
-| Request budget | "one request budget per token" | about 1,200 requests per token per hour, plus a pause when GitHub reports ≤ 1,000 remaining |
+| Request budget | "one request budget per token" | `github_requests_per_hour` per token (default 400 or 1,200), less work as GitHub's remaining count falls, a pause at 1,000 (200 for a credential with its own quota) |
 | Failed jobs sync | retried next cycle | retried with back-off (from 1 min up to hourly) |
 | Attribution retry | when a machine reports a runner for the first time | whenever a heartbeat adds a runner or changes a runner's name, scope or id |
 | Attribution by name | one machine reports that name with a compatible scope | also only machines seen in the last 72 h, and only for an eligible, unambiguous name match |

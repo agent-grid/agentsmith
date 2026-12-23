@@ -338,3 +338,56 @@ func TestSettingsPatchTargetOnly(t *testing.T) {
 		t.Fatalf("patch touched the watch list: %v", got.WatchedRepos)
 	}
 }
+
+// The sync interval and the hourly request cap: PATCH changes one alone, 0 is
+// the default, a PUT from a client that does not know the cap keeps it, and
+// github_sync says what is in effect.
+func TestSettingsSyncLimits(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	put := validSettings()
+	put.GitHubRequestsPerHour = 900
+	got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", put))
+	want := api.GitHubSyncLimits{UserLogin: true, PollIntervalS: 120, MinPollIntervalS: 120, RequestsPerHour: 900, DefaultRequestsPerHour: 400}
+	if got.GitHubSync == nil || *got.GitHubSync != want || got.GitHubRequestsPerHour != 900 || got.PollIntervalS != 60 {
+		t.Fatalf("after PUT: %+v, limits %+v", got, got.GitHubSync)
+	}
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", `{"watched_repos":["acme/web"],"poll_interval_s":90,"backfill_hours":72,"merges_per_day_target":0}`))
+	if got.GitHubRequestsPerHour != 900 || got.PollIntervalS != 90 {
+		t.Fatalf("PUT without the cap: %+v", got)
+	}
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"poll_interval_s":180}`))
+	if got.PollIntervalS != 180 || got.GitHubSync.PollIntervalS != 180 || got.GitHubRequestsPerHour != 900 || len(got.WatchedRepos) != 1 {
+		t.Fatalf("PATCH interval: %+v, limits %+v", got, got.GitHubSync)
+	}
+	// Burst and the sync limits, together and apart: a PATCH of one keeps the
+	// other, and a PUT without any of them keeps them all.
+	burst := burstDryRun()
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &burst}))
+	if got.Burst.Mode != api.BurstDryRun || got.PollIntervalS != 180 || got.GitHubRequestsPerHour != 900 {
+		t.Fatalf("PATCH burst: %+v", got)
+	}
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"poll_interval_s":240,"github_requests_per_hour":800}`))
+	if got.Burst.Mode != api.BurstDryRun || len(got.Burst.Pools) != 1 || got.PollIntervalS != 240 || got.GitHubRequestsPerHour != 800 {
+		t.Fatalf("PATCH sync limits: %+v", got)
+	}
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", `{"watched_repos":["acme/web"],"backfill_hours":48,"merges_per_day_target":0}`))
+	if got.Burst.Mode != api.BurstDryRun || len(got.Burst.Pools) != 1 || got.PollIntervalS != 240 || got.GitHubRequestsPerHour != 800 || got.BackfillHours != 48 {
+		t.Fatalf("PUT without them: %+v", got)
+	}
+	e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/settings", `{"watched_repos":["acme/web"],"poll_interval_s":0,"backfill_hours":72,"merges_per_day_target":0}`)
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"poll_interval_s":180}`)
+	got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"github_requests_per_hour":0}`))
+	if got.GitHubRequestsPerHour != 0 || got.GitHubSync.RequestsPerHour != 400 || got.PollIntervalS != 180 {
+		t.Fatalf("PATCH default: %+v, limits %+v", got, got.GitHubSync)
+	}
+	for _, body := range []string{`{"poll_interval_s":29}`, `{"poll_interval_s":3601}`, `{"github_requests_per_hour":59}`,
+		`{"github_requests_per_hour":5001}`, `{"github_requests_per_hour":-1}`, `{"poll_interval_s":300,"github_requests_per_hour":10}`} {
+		e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", body)
+	}
+	put.GitHubRequestsPerHour = 59
+	e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/settings", put)
+	if got = decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)); got.PollIntervalS != 180 {
+		t.Fatalf("a refused change was written: %+v", got)
+	}
+}

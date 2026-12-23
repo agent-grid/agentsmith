@@ -86,5 +86,5 @@ func capped[T, B any](ctx context.Context, c *Client, u *url.URL, maxPages int, 
 		}
 		return nil
 	}
-	return pages(ctx, c, u, items, id)
+	return pages(ctx, c, u, false, items, id)
 }

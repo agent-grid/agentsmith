@@ -15,6 +15,7 @@ import * as ag from '../agent.js';
 import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
+import { asOf } from '../stale.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, machineWaitingTip } from '../waiting.js';
 import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
 import { ordersShort, ordersWords, ordersHelp, poolLabels } from '../consent.js';
@@ -130,7 +131,10 @@ function runnersCell(m) {
   // this machine's pressure), or why its idle runners can't take them.
   const l = m.latest;
   const diskPct = l && l.disk_total ? (l.disk_used / l.disk_total) * 100 : null;
-  const waiting = machineWaitingWords(m.waiting);
+  let waiting = machineWaitingWords(m.waiting);
+  // Its runners are live; the waiting jobs may be last known only (#507).
+  const old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
+  if (waiting && old) waiting += ` (jobs ${old})`;
   const notes = [
     m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
     waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : null),
@@ -139,8 +143,9 @@ function runnersCell(m) {
   const mw = m.waiting;
   const tip = [
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
+    old ? `The waiting jobs are last known, ${old}: GitHub sync is not current. The runners are live, from the agent.` : null,
     ...machineWaitingTip(mw, diskPct),
-    !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the jobs waiting now (labels or repo don't match).` : null,
+    !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the waiting jobs (labels or repo don't match).` : null,
   ].filter(Boolean).join('\n');
   return h('span', { class: ['status-stack', 'end'], 'data-scope': `runners-notes:${m.id}`, title: tip }, count, notes.map(n => h('span', { class: 'muted small runners-note' }, n)));
 }
@@ -221,7 +226,8 @@ export function view(ctx, data) {
         `${counts?.total || 0} matching`,
         counts?.total ? h('div', null, `${counts.busy} busy · ${counts.online} online`) : null,
         counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
-        counts?.unknown ? h('div', null, `${counts.unknown} status unknown`) : null,
+        labels.membershipWords(labelSel, counts) ? h('div', { 'data-scope': 'membership-as-of' }, labels.membershipWords(labelSel, counts)) : null,
+        counts?.unknown ? h('div', { title: 'The agent\'s last runner scan failed.' }, `${counts.unknown} status unknown`) : null,
         counts?.labels_unknown ? h('div', null, `${counts.labels_unknown} might: labels not known`) : null));
     } },
     { label: [h('span', { class: 'th-tip' }, '24h utilization', kit.infoTip('Busy runner time ÷ online runner time over the last 24 hours.', { label: 'About 24h utilization' }))],
@@ -239,7 +245,7 @@ export function view(ctx, data) {
   main.appendChild(ui.panel(title,
     ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
   if (byMachine && (complete || matched)) main.appendChild(h('p', { class: 'small muted' }, groupOn
-    ? 'Matching counts use verified runner group membership. Busy runner totals and resource metrics cover each machine.'
+    ? 'Matching counts use the last verified runner group membership; busy and online are live, from the agents. Busy runner totals and resource metrics cover each machine.'
     : 'Matching counts use GitHub\'s labels; without them, the labels of jobs a runner ran. Busy runner totals and resource metrics cover each machine.'));
   if (filterOn) main.appendChild(h('p', { class: 'small muted', 'data-scope': 'machines-fleet-wide' }, 'CPU, RAM, disk and utilization are per machine, for all its work: ', projects.fleetWide()));
 }

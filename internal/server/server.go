@@ -89,6 +89,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux(), started: time.Now(), joinLimit: newJoinLimiter()}
 	if st != nil {
 		st.Clock = func() time.Time { return s.Now() }
+		st.GitHubUsable = s.githubUsable
 	}
 	if err := s.initFleet(); err != nil {
 		return nil, err
