@@ -166,8 +166,11 @@ func TestOutsideProviderNames(t *testing.T) {
 	got := runJS(t, `const p = await import("./js/providers.js");
 const u = [{ provider: "github", name: "GitHub-hosted", minutes: 40 }, { provider: "blacksmith", name: "Blacksmith", minutes: 120 },
   { provider: "depot", name: "Depot", minutes: 40 }, { provider: "other", name: "Other", minutes: 0 }];
-console.log([p.topProviderName(u), p.outsideLabel(u), p.outsideLabel(u.slice(1, 2)), p.outsideLabel([]), p.topProviderName(null) || "-"].join(" | "));`)
-	want := "Blacksmith | Outside fleet (Blacksmith, GitHub-hosted, …) | Outside fleet (Blacksmith) | Outside fleet | -"
+const own = { provider: "own-no-agent", name: "Your runners without an agent", minutes: 500 };
+console.log([p.topProviderName(u), p.outsideLabel(u), p.outsideLabel(u.slice(1, 2)), p.outsideLabel([]), p.topProviderName(null) || "-",
+  p.outsideLabel([own]), p.outsideLabel([own, ...u]), p.topProviderName([own]) || "-"].join(" | "));`)
+	want := "Blacksmith | Other runners (Blacksmith, GitHub-hosted, …) | Other runners (Blacksmith) | Runners without an agent | -" +
+		" | Your runners without an agent | Runners without an agent (yours, Blacksmith, …) | -"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

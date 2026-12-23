@@ -415,7 +415,8 @@ export function openTotals(jobs) {
   const running = jobs.filter(j => j.status === 'in_progress'), waiting = jobs.filter(j => j.status !== 'in_progress');
   return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length,
     oldest_created_at: waiting.length ? waiting.map(j => j.created_at).sort()[0] : null,
-    running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length, unconfirmed: 0 };
+    running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length,
+    running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0 };
 }
 
 // A waiting picture says whether its jobs are last known, as the server's does

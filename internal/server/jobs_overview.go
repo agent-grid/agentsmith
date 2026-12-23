@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -302,7 +303,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 			fleet.Add(job.Job)
 		case api.RanOnHosted:
 			out.HostedMinutes += jobMinutes(job)
-		case api.RanOnOther:
+		case api.RanOnOther, api.RanOnOwnNoAgent:
 			out.OtherMinutes += jobMinutes(job)
 		}
 	}
@@ -552,6 +553,9 @@ func runningAfter(records []store.JobRecord, from time.Time) []store.JobRecord {
 	return out
 }
 
+// providerRunnersShown caps ProviderUsage.Runners.
+const providerRunnersShown = 5
+
 // providerUsage totals jobs and minutes per provider outside the fleet, and
 // splits all job minutes between the fleet and outside it, in one pass over
 // the same durations, so fleet + outside is the total. Durations are summed
@@ -560,6 +564,7 @@ func runningAfter(records []store.JobRecord, from time.Time) []store.JobRecord {
 func providerUsage(records []store.JobRecord) ([]api.ProviderUsage, api.RunnerMinutes) {
 	byID := map[string]*api.ProviderUsage{}
 	provSecs := map[string]int64{}
+	ownRunners := map[string]int{} // jobs per runner without an agent
 	var fleetS, outsideS int64
 	for _, job := range records {
 		switch job.Provider {
@@ -577,13 +582,25 @@ func providerUsage(records []store.JobRecord) ([]api.ProviderUsage, api.RunnerMi
 		}
 		u.Jobs++
 		provSecs[job.Provider] += jobSeconds(job)
+		if job.Provider == api.ProviderOwnNoAgent && job.RunnerName != "" {
+			ownRunners[job.RunnerName]++
+		}
+	}
+	if u := byID[api.ProviderOwnNoAgent]; u != nil {
+		u.Runners = slices.SortedFunc(maps.Keys(ownRunners), func(a, b string) int {
+			return cmp.Or(cmp.Compare(ownRunners[b], ownRunners[a]), cmp.Compare(a, b))
+		})
+		if n := len(u.Runners); n > providerRunnersShown {
+			u.Runners, u.RunnersMore = u.Runners[:providerRunnersShown], n-providerRunnersShown
+		}
 	}
 	out := make([]api.ProviderUsage, 0, len(byID))
 	for id, u := range byID {
 		u.Minutes = float64(provSecs[id]) / 60
 		out = append(out, *u)
 	}
-	split := api.RunnerMinutes{Fleet: float64(fleetS) / 60, Outside: float64(outsideS) / 60}
+	split := api.RunnerMinutes{Fleet: float64(fleetS) / 60, Outside: float64(outsideS) / 60,
+		OwnNoAgent: float64(provSecs[api.ProviderOwnNoAgent]) / 60}
 	slices.SortFunc(out, func(a, b api.ProviderUsage) int {
 		return cmp.Or(cmp.Compare(provider.Order(a.Provider), provider.Order(b.Provider)), cmp.Compare(a.Name, b.Name))
 	})

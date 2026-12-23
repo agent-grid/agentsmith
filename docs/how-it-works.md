@@ -404,6 +404,7 @@ flowchart TB
 ```
 
 - Runs on every jobs sync, inside the same transaction; only jobs without a machine are resolved.
+- When jobs are read, `other` is split: a self-hosted runner with a name that matches no known service is `own-no-agent` ("Your runners without an agent"), the rest stays `other` (`internal/provider`).
 - A job keeps its machine when that machine goes offline; it is cleared and redone only if GitHub reports a different runner.
 - Retried for recent (72 h) unattributed jobs when a heartbeat adds or changes a runner.
 
