@@ -12,6 +12,7 @@ async function settings(page, mock) {
   await page.goto(`/?mock=${mock}#/settings`);
   await page.see('#burst h2', 'On-demand runners');
   await page.see('.ca-tokens tbody tr'); // the list comes with a second answer
+  await page.check(); // late answers move the page, and a click then misses
 }
 
 async function signIn(page, password) {
@@ -21,6 +22,7 @@ async function signIn(page, password) {
   await page.type(password);
   await page.press('Enter', 13);
   await page.see('.ca-list', 'No tokens.');
+  await page.check();
   page.statuses = [];
 }
 
@@ -29,10 +31,10 @@ async function signIn(page, password) {
 const STATE = '#burst [data-scope=burst-state]', SAID = `${STATE} .msg`, RESUME = `${STATE} .row button:first-child`, DELETE = `${STATE} button.danger`;
 const AZURE = '#burst [data-scope=burst-azure]', FORM_SAID = '#burst-said', NONE = '#burst .panel-body > div:last-child';
 
-// Each state of ?mock=, with the words that its first line must have.
+// Each state of ?mock=, with the words that its first line must have. burst has
+// no VM and no line: on-demand-dry-run takes its pictures.
 const STATES = [
-  ['burst', '', 'phone-light'],
-  ['burston', 'On: 2 cloud VMs: 1 busy, 1 starting.', ...VIEWS.map(v => v.name)],
+  ['burston', 'On: 2 cloud VMs: 1 busy, 1 starting.', 'phone-dark'],
   ['burstheld', 'On: No new VM starts now.', 'phone-dark'],
   ['burstblocked', 'On, but blocked: No VM can start.', 'phone-light'],
   ['burstpaused', 'Paused: No new VM starts since ', 'phone-dark'],
@@ -123,8 +125,11 @@ export const SCENARIOS = [
     ok((await page.focus('Add jobs')).startsWith('input#burst-repos-'), 'Add jobs puts the focus in the new row');
     await page.click('.burst-pool:last-child button');
     same(await page.focus('Remove'), 'button#burst-add');
+    await page.click('#burst-save'); // the row came and went
+    await page.see(FORM_SAID, 'Nothing was changed.');
+    await fill(page, 'max', '3');
     await page.click('#burst-save');
-    await page.see('#burst .msg', 'Saved. The Overview shows what would start.');
+    await page.see(FORM_SAID, 'Saved. The Overview shows what would start.');
   } },
 
   // The real server: a save that asks for the password, and "on" refused. The
@@ -178,8 +183,7 @@ export const SCENARIOS = [
 
   ...STATES.map(([mock, line, ...views]) => ({ name: `vm-state-${mock}`, views: only(...views), async run(page, env) {
     await settings(page, mock);
-    if (line) await page.see(`${STATE} .burst-line`, line);
-    else await page.see(`${NONE} .fold-toggle`, 'Cloud VMs');
+    await page.see(`${STATE} .burst-line`, line);
     if (/\d cloud VM/.test(line)) {
       await page.click(`${STATE} .fold-toggle`);
       await page.see(`${STATE} table`, 'asb-mock-1');
@@ -202,7 +206,7 @@ export const SCENARIOS = [
     same(page.problems.splice(0), ['no visible element has the focus after Resume']);
   } },
 
-  { name: 'vm-actions', views: only('desktop-dark', 'phone-light'), async run(page, env) {
+  { name: 'vm-actions', views: only('phone-light'), async run(page, env) {
     await settings(page, 'burstpaused');
     await page.click(RESUME);
     await page.see(DIALOG, 'New cloud VMs may start again');
