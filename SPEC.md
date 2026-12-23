@@ -2094,7 +2094,7 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
 
   | State | The line begins | Buttons |
   |---|---|---|
-  | nothing was answered yet | Reading whether cloud VMs are running… | Delete all |
+  | nothing was answered yet | Reading whether cloud VMs are running…; unless it is on, as the label of the fold at the end of the card, where the usual answer goes, so that nothing in the form moves | Delete all, in that fold |
   | the state can't be read, or the answer is no state | Unknown; never "none" | Try again, Delete all |
   | VMs exist, by rows or by the last list, and something a delete needs is missing or failed, or the pause is `credential`, or the last list is more than 30 minutes older than `as_of`, or there never was one and a VM's row is that old | Problem. Clients made earlier may still serve, or only GitHub refused, so it says "may not work" | Delete all; Resume when paused |
   | paused | Paused, with since when, the cause and what to do, and every `blocked` reason | Resume, Delete all |

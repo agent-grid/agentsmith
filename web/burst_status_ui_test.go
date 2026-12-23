@@ -301,3 +301,64 @@ console.log("focus: " + focus().split(",").pop());
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// While nothing was answered yet: the line is where the usual answer goes, so
+// that answer adds and removes nothing above it, and the focus is passed on.
+func TestBurstStatusReading(t *testing.T) {
+	got := runConnectJS(t, confirmDOM+burstStates+`
+const { burstCard } = await import("./js/burst.js");
+const { BURST_DEMO } = await import("./js/mock_burst.js");
+globalThis.HTMLTableCellElement = class extends Node {};
+let card, answer;
+const inPage = n => [card, byId("confirm-password")].some(root => root && find(root, x => x === n)); // not by parent: one that was replaced keeps it
+Object.defineProperty(Node.prototype, "isConnected", { configurable: true, get() { return inPage(this); } });
+Node.prototype.focus = function () { document.activeElement = this; };
+api.burst = () => new Promise(r => { answer = async x => { r(status(x)); await tick(20); }; });
+const where = () => { const a = document.activeElement; return a && inPage(a) ? text(a) : "LOST"; };
+const open = mode => { document.activeElement = document.body; card = burstCard(makeStore({ burst: { ...BURST_DEMO, mode } }), ctx); };
+const toggle = () => find(card.kids[1].kids.at(-1), n => n.classList.contains("fold-toggle"));
+const top = () => text(find(card, n => n.classList.contains("burst-state")));
+// The controls of the card in their order, but for the text of the last toggle.
+const controls = () => { const out = []; const walk = n => { if (["button", "input", "select"].includes(n.tag)) out.push(n === toggle() ? "LAST" : n.attrs.id || text(n)); if (!n.hidden) n.kids.forEach(walk); }; walk(card); return out.join(); };
+
+open("dry_run");
+const before = controls();
+console.log("top: " + JSON.stringify(top()) + ", last: " + text(toggle()) + ", says none: " + text(card).includes("No cloud VM"));
+toggle().focus();
+await answer({});
+console.log("top: " + JSON.stringify(top()) + ", last: " + text(toggle()) + ", same controls: " + (before === controls()) + ", focus: " + where());
+
+open("off");
+fire(toggle(), "click");
+button(card, "Delete all…").focus();
+await answer({});
+console.log("a button that is gone: " + where() + ", still open: " + toggle().attrs["aria-expanded"]);
+
+open("off");
+fire(button(card, "Delete all…"), "click");
+pwInput().focus();
+await answer({});
+fire(button(byId("confirm-password"), "Cancel"), "click");
+await tick(20);
+console.log("cancelled after the answer: " + where());
+
+open("off");
+toggle().focus();
+await answer({ vms: [vm("busy")] });
+console.log("a VM after all: " + where());
+
+open("on");
+console.log("on: " + top());
+`)
+	want := strings.Join([]string{
+		`top: "", last: › Reading whether cloud VMs are running…, says none: false`,
+		`top: "", last: › Cloud VMs, same controls: true, focus: › Cloud VMs`,
+		"a button that is gone: › Cloud VMs, still open: true",
+		"cancelled after the answer: › Cloud VMs",
+		"a VM after all: Off: No new VM starts. Still there: 1 cloud VM: 1 busy.",
+		"on: Reading whether cloud VMs are running… Delete all…",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

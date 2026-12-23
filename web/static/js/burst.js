@@ -115,7 +115,7 @@ export function burstCard(store, ctx) {
     [['off', 'Off'], ['dry_run', 'Dry run: show what would start'], ...(b.mode === 'on' ? [['on', 'On']] : [])].map(([v, t]) => h('option', { value: v, selected: v === b.mode }, t)));
   const azure = azureFold(store.st, 'burst-said');
   // On is offered once this server can make VMs; until then it refuses it.
-  const status = burstStatus(ctx, s => {
+  const status = burstStatus(ctx, b.mode === 'on', s => {
     azure.credentials(!s.blocked.includes('azure_secret_missing'), !s.blocked.includes('github_token_missing'));
     if (!s.blocked.includes('unavailable') && ![...mode.children].some(o => o.value === 'on')) mode.append(h('option', { value: 'on' }, 'On'));
   });
