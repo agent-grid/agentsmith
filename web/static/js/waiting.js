@@ -51,13 +51,14 @@ const mightWho = (n, unknown, pre = '') => unknown ? plural(n, `${pre}runner`, `
 export const LABELS_RULE = 'Labels not known: GitHub did not give AgentSmith the runner\'s labels. It then counts as able only for a job whose labels are all on jobs it ran in the last 30 days, and as possible for any other.';
 
 // Why GitHub's labels are missing for the runners at one scope (LabelsUnknown,
-// or a runner's own code), and what would make them known.
+// or a runner's own code), and what would make them known. None starts with a
+// name: a page may capitalise the first letter.
 export function unknownReason(u) {
   const at = u.scope || '';
   switch (u.reason) {
     case 'list_refused': return `GitHub refuses AgentSmith the runner list of ${at}: its credential needs admin access to the repo (for a GitHub App, Administration: read)`;
     case 'list_not_read': return `the runner list of ${at} has not been read yet: AgentSmith reads it at its next sync with GitHub`;
-    case 'repo_not_watched': return `${at} is not a watched repo, so its runner list is not read: watch it in Settings`;
+    case 'repo_not_watched': return `the repo ${at} is not watched, so its runner list is not read: watch it in Settings`;
     case 'not_listed': return `GitHub's runner list of ${at} does not have them: if they have an observe entry on the machine, check its repo, name and ID; if they are org runners, give the credential read access to the organization's self-hosted runners`;
     case 'groups_not_read': return `the runner groups of ${at} could not be read: the credential needs read access to the organization's self-hosted runners`;
     case 'not_in_groups': return `the runner groups AgentSmith read in ${at} do not give their labels: check that GitHub still lists them in one of those groups and, if they have an observe entry on the machine, its name and ID`;

@@ -66,7 +66,7 @@ process.exit(0);`)
 	want := strings.Join([]string{
 		"GitHub refuses AgentSmith the runner list of acme/web: its credential needs admin access to the repo (for a GitHub App, Administration: read)",
 		"the runner list of acme/web has not been read yet: AgentSmith reads it at its next sync with GitHub",
-		"acme/web is not a watched repo, so its runner list is not read: watch it in Settings",
+		"the repo acme/web is not watched, so its runner list is not read: watch it in Settings",
 		"GitHub's runner list of acme/web does not have them: if they have an observe entry on the machine, check its repo, name and ID; if they are org runners, give the credential read access to the organization's self-hosted runners",
 		"the runner groups of acme could not be read: the credential needs read access to the organization's self-hosted runners",
 		"the runner groups AgentSmith read in acme do not give their labels: check that GitHub still lists them in one of those groups and, if they have an observe entry on the machine, its name and ID",
