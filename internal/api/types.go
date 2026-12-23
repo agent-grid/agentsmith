@@ -447,7 +447,9 @@ type Counts struct {
 }
 
 type Overview struct {
-	Window string `json:"window"`
+	// JobsFrozenSince: GitHubStatus.JobsFrozenSince; first, absent while current.
+	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"`
+	Window          string `json:"window"`
 	// Windows are the windows the Overview offers now (SPEC.md §7): 1h,
 	// 24h, 7d, 14d and 30d, and 90d once job history reaches back 60 days.
 	Windows []string `json:"windows"`
@@ -545,6 +547,8 @@ type OpenTotals struct {
 // are registered to it, or are org runners whose runner group is verified to
 // allow it, SPEC.md §3.5). Idle runners are Runners − Busy.
 type LabelCapability struct {
+	// Stale: as WaitingNow.Stale, for this row's waiting jobs.
+	Stale   bool       `json:"stale,omitempty"`
 	Labels  []string   `json:"labels"`
 	Ask     WaitingAsk `json:"ask"`
 	Runners int        `json:"runners"`
@@ -628,6 +632,8 @@ type WaitingNow struct {
 
 // WaitingGroup is the waiting jobs of one repo and label set.
 type WaitingGroup struct {
+	// Stale: as WaitingNow.Stale, for this row read alone.
+	Stale           bool      `json:"stale,omitempty"`
 	Repo            string    `json:"repo"`
 	Labels          []string  `json:"labels"`
 	Jobs            int       `json:"jobs"`
@@ -1020,9 +1026,27 @@ type GitHubStatus struct {
 	TokenSource *GitHubTokenSource `json:"token_source,omitempty"`
 }
 
+// NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.
+const NeverSynced = "never_synced"
+
+// JobsFrozenSince is jobs_frozen_since, the first field of every reply built
+// from job data: "" while the data is current, else the last successful sync
+// (ISO 8601 UTC), or NeverSynced.
+func (g GitHubStatus) JobsFrozenSince() string {
+	switch {
+	case !g.Stale:
+		return ""
+	case g.LastSuccessAt == nil:
+		return NeverSynced
+	}
+	return g.LastSuccessAt.UTC().Format("2006-01-02T15:04:05Z")
+}
+
 // JobList is GET /api/ui/jobs: List[Job] with the sync state its open jobs
 // are as current as.
 type JobList struct {
+	// JobsFrozenSince: GitHubStatus.JobsFrozenSince; first, absent while current.
+	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"`
 	List[Job]
 	GitHub GitHubStatus `json:"github"`
 }

@@ -69,7 +69,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	out := api.JobList{List: api.List[api.Job]{Items: jobItems(records[:min(limit, len(records))])}, GitHub: status}
+	out := api.JobList{JobsFrozenSince: status.JobsFrozenSince(), List: api.List[api.Job]{Items: jobItems(records[:min(limit, len(records))])}, GitHub: status}
 	if len(records) > limit {
 		last := records[limit-1]
 		var b [16]byte
@@ -231,7 +231,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	}
 	step(ctx, "fleet_counts")
 
-	out = api.Overview{Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
+	out = api.Overview{JobsFrozenSince: status.JobsFrozenSince(), Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
 		Recent: jobItems(recent), Running: jobItems(running), Live: live, QueueTrend: []api.QueueDay{}}
 	if len(repos) > 0 {
 		out.Repos, out.FleetWide = repos, overviewFleetWide

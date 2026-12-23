@@ -28,6 +28,8 @@ flowchart LR
 | `recent_failures`, `flaky_jobs` | What failed, whether a re-run passed, which jobs flip on the same commit, and on which machines |
 | `version_drift` | Which agents are behind the dashboard |
 
+While GitHub sync is paused, late or disconnected, every answer built from job data starts with `jobs_frozen_since`: its jobs are as they were then. `as_of` is only when the answer was built.
+
 These read tools never return a token, a password, an IP address, a file path or your GitHub identity.
 
 ## 🔑&nbsp;1. Create a token
