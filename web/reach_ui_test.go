@@ -9,8 +9,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runReachJS runs a script against static/js/reach.js under Node, and skips
-// where Node is not installed.
+// runReachJS runs a script against static/js/reach.js under Node (see
+// testutil.NodePath for a machine without it).
 func runReachJS(t *testing.T, body string) string {
 	t.Helper()
 	node := testutil.NodePath(t)

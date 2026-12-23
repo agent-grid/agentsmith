@@ -9,8 +9,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runOpenJS runs a script against static/js/opengh.js under Node, and skips
-// where Node is not installed.
+// runOpenJS runs a script against static/js/opengh.js under Node (see
+// testutil.NodePath for a machine without it).
 func runOpenJS(t *testing.T, body string) string {
 	t.Helper()
 	node := testutil.NodePath(t)

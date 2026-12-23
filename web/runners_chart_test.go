@@ -10,8 +10,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runChartsJS runs a script against static/js/charts.js under Node, and
-// skips where Node is not installed (see runDrainJS).
+// runChartsJS runs a script against static/js/charts.js under Node
+// (see testutil.NodePath for a machine without it).
 func runChartsJS(t *testing.T, body string) string {
 	t.Helper()
 	return runJS(t, `import * as ch from "./js/charts.js";`+"\n"+body)

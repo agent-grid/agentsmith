@@ -9,8 +9,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runCopyJS runs a script against static/js/copy.js under Node, and skips
-// where Node is not installed.
+// runCopyJS runs a script against static/js/copy.js under Node (see
+// testutil.NodePath for a machine without it).
 func runCopyJS(t *testing.T, body string) string {
 	t.Helper()
 	node := testutil.NodePath(t)

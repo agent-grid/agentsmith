@@ -268,7 +268,9 @@ jobs:
       # Node. The planner can put the server ones in any lane.
       - &fetch_node
         name: fetch Node for the UI tests
-        run: sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
+        run: |
+          sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
+          echo "$RUNNER_TEMP/node-bin" >> "$GITHUB_PATH"
       - name: modules verified
         run: go mod verify
       - name: gofmt
@@ -282,7 +284,7 @@ jobs:
           CGO_ENABLED: "1"
           # Each test binary inherits GOMAXPROCS. Run one package at a time.
           GOFLAGS: "-p=1"
-        run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh other
+        run: sh scripts/test-go-race.sh other
       - name: build all targets
         run: |
           build_dir=$(mktemp -d)
@@ -304,7 +306,7 @@ jobs:
           trap 'rm -rf "$build_dir"' EXIT
           CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
           sh scripts/check-go-toolchain.sh "$build_dir/agentsmith"
-      - run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh first
+      - run: sh scripts/test-go-race.sh first
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
@@ -381,7 +383,7 @@ jobs:
       - name: clean the workspace
         if: always() && steps.changes.outputs.run == 'true'
         run: rm -rf dist
-      - run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh rest
+      - run: sh scripts/test-go-race.sh rest
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
@@ -410,7 +412,7 @@ jobs:
       - *checkout
       - *setup-go
       - *fetch_node
-      - run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh third
+      - run: sh scripts/test-go-race.sh third
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json

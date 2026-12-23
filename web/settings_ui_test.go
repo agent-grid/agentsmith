@@ -9,8 +9,8 @@ import (
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runGHStateJS runs a script against static/js/ghstate.js under Node, and
-// skips where Node is not installed (as runDrainJS does).
+// runGHStateJS runs a script against static/js/ghstate.js under Node
+// (see testutil.NodePath for a machine without it).
 func runGHStateJS(t *testing.T, body string) string {
 	t.Helper()
 	node := testutil.NodePath(t)
