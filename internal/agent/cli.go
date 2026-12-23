@@ -18,6 +18,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/provision"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
+	"github.com/agent-grid/agentsmith/internal/jobusage"
 	"github.com/agent-grid/agentsmith/internal/runner"
 	"github.com/agent-grid/agentsmith/internal/stats"
 	"github.com/agent-grid/agentsmith/internal/version"
@@ -115,7 +116,7 @@ func Run(ctx context.Context, ready func()) error {
 	loop := agentLoop{
 		home: home, cfg: cfg, cfgFile: cfgFile, sample: stats.New(ctx, home).Sample, list: runner.ListProcesses,
 		scan: runner.ScanProcesses, keeper: runner.NewKeeper(), drainer: runner.NewDrainer(), boot: runner.BootHash(),
-		client: newClient(), started: now, loadAllow: provision.Load,
+		client: newClient(), started: now, loadAllow: provision.Load, usage: jobusage.New(),
 	}
 	if os.Geteuid() != 0 {
 		// A root agent only watches runners (SPEC.md §4); it takes no orders.

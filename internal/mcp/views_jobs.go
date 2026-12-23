@@ -66,6 +66,8 @@ type JobDetail struct {
 	RunnerGroup     string   `json:"runner_group,omitempty"`
 	// Placement is why it landed where it did (SPEC.md §3.5).
 	Placement *Placement `json:"placement,omitempty"`
+	// Usage is absent when the job was not measured.
+	Usage *JobUsage `json:"usage,omitempty"`
 }
 
 // WorkflowRow is one workflow of a repo.
@@ -384,6 +386,8 @@ type Evidence struct {
 	SinceSuccessS   *int64   `json:"since_success_s,omitempty"`
 	SyncError       string   `json:"sync_error,omitempty"`
 	PauseReason     string   `json:"pause_reason,omitempty"` // github_sync_stale: api.GitHubPause*
+	TokenError      string   `json:"token_error,omitempty"`  // github_token_source: api.TokenErr*
+	Fallback        string   `json:"fallback,omitempty"`     // github_token_source: app | poll_token | none
 	Exposure        string   `json:"exposure,omitempty"`     // repo_exposed: public | fork_pr | unknown
 	ExposedCodes    []string `json:"exposed,omitempty"`      // observed_runner_exposed: write | credentials_read | unknown (alone: couldn't be checked)
 	MemPct          *Pct     `json:"mem_pct,omitempty"`      // memory_pressure, agent-reported
@@ -513,13 +517,17 @@ const (
 	// Subject: the machine and the root_hash only.
 	KindObservedRunnerExposed = "observed_runner_exposed"
 
+	// KindGitHubTokenSource: the GitHub App token cannot be renewed (SPEC.md
+	// §4.1.1); the login polls instead, or nothing does.
+	KindGitHubTokenSource = "github_token_source"
+
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
 	SeverityInfo     = "info"
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -539,7 +547,7 @@ var JobDetailSchema = Obj(map[string]Schema{
 	"jobs_frozen_since": jobsFrozenSchema,
 	"as_of":             asOfSchema, "job": JobRowSchema, "run_id": Int(""), "run_attempt": Int(""),
 	"event": Str(""), "head_sha": Str(""), "labels": Arr(Untrusted(""), ""), "runner_group": Untrusted(""),
-	"placement": PlacementSchema,
+	"placement": PlacementSchema, "usage": JobUsageSchema,
 }, "as_of", "job", "run_id")
 
 var workflowRowSchema = Obj(map[string]Schema{
@@ -698,7 +706,10 @@ var AttentionSchema = Obj(map[string]Schema{
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
-			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
+			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "token_error": Enum("github_token_source: why the GitHub App token is not renewed or not used. no_credential: none is stored for the token URL. not_installed: the App reads no watched repository. restart_needed: the source was changed and the server still runs with the old one.",
+				"failed", "timeout", "unreachable", "bad_answer", "expired", "refused", "no_credential", "not_installed", "restart_needed"),
+			"fallback": Enum("github_token_source: what polls once the current token has expired; none: nothing does.", "app", "poll_token", "none"),
+			"exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
 			"affected": Int("Runners, jobs or machines affected."),
 			"cause":    Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),

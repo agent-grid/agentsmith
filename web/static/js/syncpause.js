@@ -6,12 +6,15 @@ import * as kit from './kit/index.js';
 import { CONNECT_HREF } from './ghstate.js';
 import { clock } from './clock.js';
 
+const left = g => (isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'few');
+
 // The reason, in one sentence; null when GitHub sync is not paused.
 export function pauseWhy(g) {
   if (!g || !g.configured || !g.pause_reason) return null;
   switch (g.pause_reason) {
     case 'github_reserve':
-      return `The GitHub user AgentSmith signs in as has ${isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'few'} requests left this hour${g.rate_remaining === 0 ? '' : ', and AgentSmith leaves them to other tools'}. The limit is that user's, shared with every other tool using the account; a separate GitHub user for AgentSmith has its own.`;
+      if (g.source === 'app_token') return `The GitHub App AgentSmith polls with has ${left(g)} requests left this hour${g.rate_remaining === 0 ? '' : ', and AgentSmith leaves them to whatever else uses the App'}.`;
+      return `The GitHub user AgentSmith signs in as has ${left(g)} requests left this hour${g.rate_remaining === 0 ? '' : ', and AgentSmith leaves them to other tools'}. The limit is that user's, shared with every other tool using the account; a separate GitHub user for AgentSmith has its own.`;
     case 'budget':
       return 'AgentSmith used its own hourly GitHub request budget.';
     case 'github_retry':
@@ -35,6 +38,7 @@ export function slowedWords(g, now = Date.now()) {
 // Whose requests they are, for the tip.
 export const slowedWhy = g => (g.slowed_by === 'budget'
   ? 'AgentSmith is near its own hourly request cap (Settings).'
+  : g.source === 'app_token' ? 'GitHub has few requests left this hour for the GitHub App AgentSmith polls with.'
   : 'GitHub has few requests left this hour for the account AgentSmith uses, and other tools share them.');
 
 // The banner: not dismissible, since open jobs are only last known until it

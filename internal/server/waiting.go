@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -281,8 +282,9 @@ const maxCapabilityRows = 20
 
 // setCapability fills the Overview's label sets (SPEC.md §7 "Runners by what
 // jobs ask for") from the waiting picture's runners and jobs and the
-// window's job records, of which those that ran on the fleet are demand.
-func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecord) {
+// window's job records, of which those that ran on the fleet are demand, and
+// what those jobs used.
+func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecord, usage map[int64]api.JobUsageStats) {
 	var window []routing.Job
 	for _, j := range records {
 		if j.RanOn == api.RanOnFleet {
@@ -305,6 +307,7 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 	}
 	out.Capability, out.CapabilityUnlabelled = []api.LabelCapability{}, unlabelled
 	out.CapabilityMore = max(len(sets)-maxCapabilityRows, 0)
+	used := analytics.LabelUsage(records, usage)
 	for _, c := range sets[:min(len(sets), maxCapabilityRows)] {
 		ask := routing.AskOf(c.Labels)
 		out.Capability = append(out.Capability, api.LabelCapability{Stale: wait.now.Stale, Labels: c.Labels,
@@ -315,7 +318,8 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 			WaitingUnmatched:      c.WaitingUnmatched,
 			PossibleLabelsUnknown: c.PossibleUnknown, PossibleLabelsUnknownBusy: c.PossibleUnknownBusy,
 			WaitingLabelsUnknown: c.WaitingUnknown, WaitingLabelsUnknownBusy: c.WaitingUnknownBusy,
-			IdleCanTake: c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs})
+			IdleCanTake: c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs,
+			Usage: used[routing.LabelKey(c.Labels)].Demand()})
 	}
 }
 

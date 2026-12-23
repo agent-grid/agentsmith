@@ -498,7 +498,37 @@ CREATE INDEX burst_vms_live ON burst_vms (created_at) WHERE state <> 'deleted';
 ALTER TABLE machines ADD COLUMN swap_total INTEGER;
 ALTER TABLE samples ADD COLUMN disks_json TEXT;
 `,
-	// v25: when the agent last reported a runner idle, kept while it is busy
+	// v25: what jobs used (SPEC.md §3.3 "Usage per job"): one busy interval of
+	// a runner, times in Unix ms on the server's clock. job_id is NULL until a
+	// job matches; NULL swap and disk were not counted by the kernel.
+	`
+CREATE TABLE job_usage (
+  id                INTEGER PRIMARY KEY,
+  machine_id        TEXT NOT NULL,
+  root_hash         TEXT NOT NULL,
+  agent_started_ms  INTEGER NOT NULL,        -- the start on the agent's clock: the dedupe key
+  runner_name       TEXT NOT NULL DEFAULT '',
+  github_runner_id  INTEGER,
+  started_ms        INTEGER NOT NULL,
+  ended_ms          INTEGER NOT NULL,
+  cpu_s             REAL NOT NULL,
+  peak_cores        REAL NOT NULL,
+  mem_peak          INTEGER NOT NULL,
+  mem_avg           INTEGER NOT NULL,
+  mem_peak_sampled  INTEGER NOT NULL DEFAULT 0,
+  swap_peak         INTEGER,
+  swap_peak_sampled INTEGER NOT NULL DEFAULT 0,
+  disk_read         INTEGER,
+  disk_written      INTEGER,
+  partial           INTEGER NOT NULL DEFAULT 0,
+  job_id            INTEGER,                 -- jobs.id
+  UNIQUE (machine_id, root_hash, agent_started_ms)
+);
+CREATE UNIQUE INDEX job_usage_by_job ON job_usage(job_id) WHERE job_id IS NOT NULL;
+CREATE INDEX job_usage_unmatched ON job_usage(machine_id, started_ms) WHERE job_id IS NULL;
+CREATE INDEX job_usage_by_start ON job_usage(started_ms);
+`,
+	// v26: when the agent last reported a runner idle, kept while it is busy
 	// again (SPEC.md §3.1 "Probably finished"). Server receipt times: idle_at
 	// of the last idle report, idle_since of the first in that idle spell.
 	// NULL until one arrives.
