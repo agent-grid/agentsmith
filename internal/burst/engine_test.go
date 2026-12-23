@@ -593,7 +593,6 @@ func TestRestart(t *testing.T) {
 	})
 }
 
-// Turned off, paused or deleted while GitHub or the cloud answers.
 // A setting that can't be read right before the create stops the start, even
 // when what came with the error says on.
 func TestUnreadableSettingBeforeTheCreate(t *testing.T) {
@@ -613,6 +612,7 @@ func TestUnreadableSettingBeforeTheCreate(t *testing.T) {
 	equal(t, "audit rows", w.audit(), started, "server burst_vm_deleted restart (no VM)")
 }
 
+// Turned off, paused or deleted while GitHub or the cloud answers.
 func TestChangedDuringStart(t *testing.T) {
 	stop := map[string]func(*world){
 		"off":        func(w *world) { w.ctl.On = false },
@@ -1136,6 +1136,36 @@ func TestEndTimeComesBeforeEveryRead(t *testing.T) {
 	w.e.Control = func(context.Context) (burst.Control, error) { return burst.Control{}, errDown }
 	if err := w.pass(2 * time.Hour); !errors.Is(err, errDown) || len(w.vms) != 0 {
 		t.Fatalf("%v, VMs %v", err, w.vms)
+	}
+}
+
+// A pass that read the row before the create was sent, and acts on it only when
+// the start is over, changes nothing.
+func TestPassWithARowFromBeforeTheCreate(t *testing.T) {
+	w := newWorld(t)
+	listed, started, passed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	reading := false
+	w.onListOrg = func(string) { close(listed); <-started }
+	w.e.Control = func(context.Context) (burst.Control, error) {
+		// Start asks once more between the registration and the create.
+		if !reading && len(w.runners) == 1 {
+			reading = true
+			if r := w.row(); r.State != burst.Creating || !r.SentAt.IsZero() {
+				t.Errorf("the pass would read %+v", r)
+			}
+			go func() { passed <- w.e.Pass(t.Context()) }()
+			<-listed
+		}
+		return w.ctl, nil
+	}
+	w.mustStart()
+	close(started)
+	if err := <-passed; err != nil {
+		t.Error(err)
+	}
+	w.want(burst.Booting, "")
+	if len(w.vms) != 1 || len(w.runners) != 1 {
+		t.Errorf("VMs %v, runners %v; calls %v", w.vms, w.runners, w.calls)
 	}
 }
 

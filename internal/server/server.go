@@ -72,9 +72,10 @@ type Server struct {
 	gh    *ghState    // Connect GitHub (github_*.go)
 	// tokens is the GitHub App token source (token_source.go); nil without one.
 	tokens *tokenSource
-	dev    *devUI     // development mode (devui.go); nil in production
-	mcp    *mcpState  // the MCP endpoint (mcp.go)
-	prov   *provState // run a repo on the fleet (provision.go)
+	dev    *devUI      // development mode (devui.go); nil in production
+	mcp    *mcpState   // the MCP endpoint (mcp.go)
+	prov   *provState  // run a repo on the fleet (provision.go)
+	burst  *burstState // on-demand VMs (burst_loop.go)
 
 	joinLimit *joinLimiter // /join/<code> and asc_ enrolls (join.go)
 	premints  premintStore // registration tokens minted with a one-time runner token (premint.go)
@@ -111,6 +112,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s.initProvision()
 	s.initProvisionMatches()
 	s.initRouting()
+	s.initBurst()
 	return s, nil
 }
 
@@ -128,6 +130,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startFleet(ctx)
 	s.startJobs(ctx)
 	s.startProvision(ctx)
+	s.startBurst(ctx)
 }
 
 // Wait blocks until every loop launched by Start has returned. Cancel the

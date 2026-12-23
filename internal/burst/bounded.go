@@ -76,8 +76,11 @@ type boundedRunners struct {
 func (e *Engine) checkGroup(ctx context.Context, spec StartSpec) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
+	e.mu.Lock()
+	saw := e.sawNow()
+	e.mu.Unlock()
 	id, err := e.CheckGroup(ctx, spec)
-	e.saw(ctx, err, true)
+	saw(ctx, err, true)
 	return id, err
 }
 
