@@ -288,7 +288,7 @@ function githubBanner() {
 }
 
 // Draining (SPEC §7): one row per machine with a drain, its one-line state,
-// "last known HH:MM PST" as its own label when stale; the line never repeats it.
+// "last known HH:MM PT" as its own label when stale; the line never repeats it.
 function drainingRows(d, machines) {
   const list = d.draining || [];
   if (!list.length) return null;

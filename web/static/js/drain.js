@@ -71,7 +71,7 @@ function baseLine(d) {
   }
 }
 
-// The full one line: the state, plus "· offline, last known HH:MM PST" when stale.
+// The full one line: the state, plus "· offline, last known HH:MM PT" when stale.
 export function lineOf(d) {
   if (!d) return '';
   const base = baseLine(d);
@@ -173,7 +173,7 @@ export function runnerLine(r, { fallback } = {}) {
 // runners). The machine's full drain, when loaded, gives the same line as
 // the Machines page instead.
 // The row's line, from the summary alone and without the stale suffix: a
-// stale row carries its own "last known HH:MM PST" label (staleLabel).
+// stale row carries its own "last known HH:MM PT" label (staleLabel).
 export function summaryLine(sum) {
   const d = { ...sum, runners: [] };
   if (sum.state === 'draining' && sum.reason !== 'github_job') {
@@ -185,7 +185,7 @@ export function summaryLine(sum) {
   return baseLine(d);
 }
 
-// "last known 14:02 PST" for a stale summary, else null.
+// "last known 14:02 PT" for a stale summary, else null.
 export function staleLabel(sum) {
   if (!sum.stale) return null;
   const at = clock(sum.reported_at);
