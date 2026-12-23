@@ -114,7 +114,7 @@ func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now 
 		sev, why := mcp.SeverityWarning, ""
 		switch pause.Reason {
 		case burst.PauseFailures:
-			why = "three VMs of one pool failed in a row. The reasons are in the server's database agentsmith.db, table audit_log, actions burst_vm_start_failed and burst_vm_deleted. Fix the cause, then resume."
+			why = "three VMs of one pool failed in a row. The server's log says why; fix that, then resume."
 		case burst.PauseQuota:
 			why = "Azure's quota is used up. Raise it or choose a smaller VM size, then resume."
 		case burst.PauseCredential:

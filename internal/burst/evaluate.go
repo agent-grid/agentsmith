@@ -37,6 +37,8 @@ type Evaluation struct {
 	// its state and EndReason say so.
 	Started []Row
 	Held    []Held // the others, in the order of Wanted
+	// Failed is the VMs that this one judged to be failures, each once.
+	Failed []Row
 }
 
 // Held is a wanted VM that was not started, and why.
@@ -71,7 +73,8 @@ func (e *Engine) Evaluate(ctx context.Context, s Sample) (out Evaluation, err er
 		}
 	}
 
-	errs := []error{e.judge(ctx, s)}
+	out.Failed, err = e.judge(ctx, s)
+	errs := []error{err}
 	// What one start was refused for holds the others of its organization (the
 	// count) or pool (the group) too: they are not asked about again.
 	refusals := map[string]string{}
@@ -168,10 +171,10 @@ func (e *Engine) judged(ctx context.Context, pool Pool, p Pause) ([]Row, error) 
 }
 
 // judge gives every VM that ended before the last sync its outcome, once.
-func (e *Engine) judge(ctx context.Context, s Sample) error {
+func (e *Engine) judge(ctx context.Context, s Sample) (failed []Row, _ error) {
 	rows, err := e.Ledger.UnjudgedBurstVMs(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	overdue, ran := map[string]bool{}, map[RunnerRef]bool{}
 	for _, p := range s.Overdue {
@@ -205,9 +208,11 @@ func (e *Engine) judge(ctx context.Context, s Sample) error {
 		}
 		if err := e.Ledger.JudgeBurstVM(ctx, r.ID, r.Outcome, r.JudgedAt); err != nil {
 			errs = append(errs, err)
+		} else if r.Outcome == OutcomeFailed {
+			failed = append(failed, r)
 		}
 	}
-	return errors.Join(errs...)
+	return failed, errors.Join(errs...)
 }
 
 // pauseAtLimit pauses burst if r, about to be judged a failure, is its pool's

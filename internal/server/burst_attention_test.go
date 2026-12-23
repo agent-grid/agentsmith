@@ -81,7 +81,7 @@ func TestBurstAttention(t *testing.T) {
 		"nothing wrong": {api.BurstOn, func(e *loopEnv) { e.row(burst.Busy, nil); e.later(time.Minute) }, "", ""},
 		"off, no VM":    {api.BurstOff, func(e *loopEnv) { noSecret(e); e.later(wait) }, "", ""},
 
-		"paused: failures":             {api.BurstOn, paused(burst.PauseFailures, 0), "burst_paused:failures warning", "paused for 3 minutes: three VMs of one pool failed in a row. The reasons are in the server's database agentsmith.db, table audit_log"},
+		"paused: failures":             {api.BurstOn, paused(burst.PauseFailures, 0), "burst_paused:failures warning", "paused for 3 minutes: three VMs of one pool failed in a row. The server's log says why"},
 		"paused: quota":                {api.BurstOn, paused(burst.PauseQuota, 0), "burst_paused:quota warning", "quota is used up"},
 		"paused: credential":           {api.BurstOn, paused(burst.PauseCredential, 0), "burst_paused:credential critical", "Store a new one"},
 		"paused: delete all":           {api.BurstOn, paused(burst.PauseDeleteAll, 0), "burst_paused:delete_all info", "an admin deleted them all"},
@@ -303,6 +303,29 @@ func TestBurstAttentionFailingEvaluations(t *testing.T) {
 	e.out.onCheck, e.out.fail = nil, nil
 	e.evaluate()
 	want("one worked", "")
+}
+
+// Every VM that counts as a failure is in the log once, with its reason code:
+// the item for the pause points there.
+func TestBurstFailedVMIsLogged(t *testing.T) {
+	for reason, state := range map[string]burst.VMState{burst.EndBootTimeout: burst.VMRunning, burst.EndProvisionFailed: burst.VMFailed} {
+		e := newLoopEnv(t, api.BurstOn)
+		r := e.row(burst.Booting, func(r *burst.Row) { r.FreeSince = time.Time{} })
+		e.row(burst.Deleting, func(r *burst.Row) { r.EndReason = burst.EndIdle }) // no failure
+		e.out.runners[r.Name] = burst.Runner{ID: 1, Name: r.Name}
+		e.out.vms[r.Name] = burst.VM{Name: r.Name, State: state, Expires: r.ExpiresAt}
+		logs := e.captureLogs()
+		e.later(11 * time.Minute)
+		for range 3 {
+			e.srv.passBurst(t.Context())
+			e.later(time.Minute)
+			e.look()
+		}
+		got := logs.String()
+		if strings.Count(got, "on-demand VM failed") != 1 || !strings.Contains(got, r.Name) || !strings.Contains(got, "reason="+reason) || !strings.Contains(got, "group=ci") {
+			t.Errorf("%s: %s; log %s", reason, e.states(), got)
+		}
+	}
 }
 
 // A refused credential is one item, the pause; a VM that could not be deleted

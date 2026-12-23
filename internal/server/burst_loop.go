@@ -398,6 +398,9 @@ func (s *Server) evaluateBurst(ctx context.Context, smp burst.Sample) {
 		}
 		s.burstLooks(known)
 		out, evalErr := s.burst.engine.Evaluate(ctx, smp)
+		for _, r := range out.Failed { // fixed codes only; no error need come with it
+			s.Log.Warn("on-demand VM failed", "vm", r.Name, "org", r.Org, "group", r.Group, "labels", r.Labels, "reason", r.EndReason)
+		}
 		// With an error it still did its work if it could say more of any VM
 		// than that something was not known.
 		worked := evalErr == nil || len(out.Started) > 0 || slices.ContainsFunc(out.Held, func(h burst.Held) bool { return h.Reason != burst.HeldUnknown })
