@@ -269,7 +269,11 @@ func TestProjectFilterMachinesServing(t *testing.T) {
 	if got := serves("?repos=acme/live"); !is(got["build-2"], true) {
 		t.Fatalf("acme/live: a confirmed running job started 25 h ago doesn't count: %v", got["build-2"])
 	}
-	setSync(now.Add(time.Minute)) // a later sync didn't read it: GitHub stopped confirming it
+	setSync(now.Add(time.Minute)) // a later sync didn't read it: its run waits its turn (#588)
+	if got := serves("?repos=acme/live"); !is(got["build-2"], true) {
+		t.Fatal("acme/live: a running job read a minute before the last sync doesn't count")
+	}
+	setSync(now.Add(10 * time.Minute)) // past the bound: GitHub stopped confirming it
 	if got := serves("?repos=acme/live"); !is(got["build-2"], false) {
 		t.Fatal("acme/live: an unconfirmed (stale) open job still counts")
 	}

@@ -8,6 +8,7 @@ import { withIcon } from './icons/lucide.js';
 import { azureFold, azureLabel } from './burstazure.js';
 import { burstStatus } from './burststatus.js';
 import { confirmPassword } from './confirmpw.js';
+import { clockOrStamp } from './clock.js';
 import { asOfClock, staleLine, waitsTo } from './stale.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -34,7 +35,8 @@ const usd = v => `$${Number(v).toFixed(2)}`;
 export function burstWords(b) {
   const now = `${b.wanted ? `Would run ${plural(b.wanted, 'cloud VM', 'cloud VMs')} now` : 'Would run no cloud VM now'}${
     b.reason ? ` (${burstReason(b.reason).replace(/^(?!GitHub|VM)[A-Z]/, c => c.toLowerCase())})` : ''}.${
-    b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}`;
+    b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}${
+    b.earlier_read ? ` ${b.earlier_read.jobs} of the waiting jobs ${b.earlier_read.jobs === 1 ? 'was' : 'were'} last read ${clockOrStamp(b.earlier_read.read_at)}.` : ''}`;
   const d = b.day;
   if (!d || !d.hours_covered) return [now, 'Nothing recorded yet for the last 24 hours.'];
   const part = d.hours_covered < 23.5 ? `, from the ${fmtNum(d.hours_covered, 1)} h recorded` : '';

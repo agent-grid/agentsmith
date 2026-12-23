@@ -489,7 +489,7 @@ function staleNote(st, items) {
     kit.action({ label: 'Why? See Overview', href: '#/', small: true }));
 }
 
-// Open jobs GitHub has not confirmed since its last sync (SPEC.md §3.1): one
+// Open jobs GitHub has not confirmed lately (Job.unconfirmed, SPEC.md §3.1): one
 // line over the table saying so, with the latest confirmation; the Overview
 // says why GitHub sync stopped (#303).
 function unconfirmedNote(items) {

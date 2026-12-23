@@ -52,7 +52,7 @@ export function pill(kind, word, title) {
 
 // Job status → [kind, word]. Status and conclusion are GitHub's values.
 // Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
-// confirmed them since the last successful sync, or GitHub is not syncing.
+// confirmed them in its last three syncs, or GitHub is not syncing.
 // They may have finished, so they never show an open-ended elapsed time.
 const confirmedWhen = job => clockOrStamp(job.confirmed_at);
 
@@ -80,7 +80,7 @@ export function unconfirmedCell(job) {
       `Had ${running ? 'run' : 'waited'} ${fmtDur(s)}`, h('span', { class: 'vh' }, `, ${when}`));
   }
   const word = running ? 'Running?' : 'Waiting?';
-  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job since its last successful sync, so it may have finished.` },
+  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job in its last three syncs, so it may have finished.` },
     `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }
 
