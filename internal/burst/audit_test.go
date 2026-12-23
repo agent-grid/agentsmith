@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -366,7 +367,9 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 			w.e.Ledger = w.st
 			clear(w.vms) // someone else removes it
 			clear(w.runners)
-			w.mustReap(minute)
+			if out := w.mustReap(minute); len(out.Deleted) != 0 {
+				t.Errorf("reported as deleted by us: %v", out.Deleted)
+			}
 			equal(t, "audit rows", w.audit())
 		})
 	}
@@ -389,6 +392,76 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 		w.resume()
 		equal(t, "audit rows", w.audit(), "dashboard burst_pause delete_all", "dashboard burst_resume")
 	})
+}
+
+// The list is stored before the first delete, one that failed is not, and one
+// that can't be stored holds no delete back.
+func TestReaperStoresTheList(t *testing.T) {
+	w := newWorld(t)
+	w.addVM(burst.VMName("0123456789", "0123456789ab"), w.clock)
+	w.addVM("someone-elses", w.clock)
+	var stored []int
+	w.e.Ledger = listLedger{w.st, func(ctx context.Context, n int) error {
+		if stored = append(stored, n); slices.Contains(w.calls, "delete vm") && len(stored) == 1 || ctx.Err() != nil {
+			t.Error("stored after the delete, or not when the server stops")
+		}
+		return errDown
+	}}
+	if _, err := w.reap(minute); !errors.Is(err, errDown) || len(w.vms) != 1 {
+		t.Errorf("%v, %d VMs left", err, len(w.vms))
+	}
+	w.cloudDown = true
+	_, _ = w.reap(minute)
+	w.cloudDown = false
+	ctx, cancel := context.WithCancel(t.Context())
+	w.onListVMs = cancel
+	_, _ = w.e.Reap(ctx, nil)
+	if !slices.Equal(stored, []int{1, 0}) {
+		t.Errorf("stored %v", stored)
+	}
+}
+
+type listLedger struct {
+	*store.Store
+	listed func(context.Context, int) error
+}
+
+func (l listLedger) BurstVMsListed(ctx context.Context, n int, _ time.Time) error {
+	return l.listed(ctx, n)
+}
+
+// The clients change in the middle of a run or a start: the cloud's stays, and
+// its credential, which is not in use any more, pauses nothing.
+func TestClientsReplacedMeanwhile(t *testing.T) {
+	refused := &burst.CloudError{Code: burst.CloudCredential, Definite: true}
+	w, other := newWorld(t), newWorld(t)
+	w.addVM(burst.VMName("0123456789", "0123456789ab"), w.clock)
+	w.deleteErr = refused
+	w.onListVMs = func() { w.e.UseClients(cloud{other}, github{w}) }
+	if _, err := w.reap(minute); err == nil || !slices.Contains(w.calls, "delete vm") || len(other.calls) != 0 {
+		t.Errorf("%v, calls %v, in the new account %v", err, w.calls, other.calls)
+	}
+	if p, err := w.e.PauseState(t.Context()); err != nil || p.Paused() {
+		t.Errorf("paused by the old credential: %+v %v", p, err)
+	}
+
+	// The row was deleted while the VM was being created, so nothing held the
+	// account any more.
+	w, other = newWorld(t), newWorld(t)
+	w.onCreate = func() {
+		if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
+			t.Error(err)
+		}
+		r := w.row()
+		r.State, r.StateAt, r.DeletedAt = burst.Deleted, w.clock, w.clock
+		if ok, err := w.st.UpdateBurstVM(t.Context(), r); !ok || err != nil {
+			t.Error(ok, err)
+		}
+		w.e.UseClients(cloud{other}, github{w})
+	}
+	if _, err := w.start(); !errors.Is(err, burst.ErrNotStarted) || len(w.vms) != 0 || len(other.calls) != 0 {
+		t.Errorf("%v, %d VMs left, in the new account %v", err, len(w.vms), other.calls)
+	}
 }
 
 // reapLedger runs before for each audit row of the reaper, and fails with it.

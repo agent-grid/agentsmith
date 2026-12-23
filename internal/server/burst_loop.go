@@ -32,11 +32,14 @@ type burstState struct {
 	// PauseState need no client; for the rest ask burstReady first.
 	engine *burst.Engine
 	open   func(base string, a burstAccess) (*burstClients, error) // openBurst; tests replace it
+	// ticks gives a loop its times to run again, until stop; tests replace it.
+	ticks func(every time.Duration) (c <-chan time.Time, stop func())
 
 	samples chan burst.Sample // the newest one not evaluated yet
 
 	mu sync.Mutex
-	// access is what the engine's clients were made from.
+	// access is what the engine's clients were made from, zero when they are
+	// not to be used.
 	access     burstAccess
 	checkGroup func(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error)
 	// attention is what the last run of the reaper could not finish.
@@ -48,6 +51,10 @@ type burstState struct {
 
 func (s *Server) initBurst() {
 	b := &burstState{open: openBurst, samples: make(chan burst.Sample, 1), logged: map[string]time.Time{}}
+	b.ticks = func(every time.Duration) (<-chan time.Time, func()) {
+		t := time.NewTicker(every)
+		return t.C, t.Stop
+	}
 	b.engine = &burst.Engine{Ledger: burstLedger{s.Store, b}, CheckGroup: s.checkBurstGroup, Control: s.burstControl,
 		Now: func() time.Time { return s.Now() }}
 	s.burst = b
@@ -62,14 +69,14 @@ func (s *Server) startBurst(ctx context.Context) {
 	}
 	every := func(d time.Duration, run func(context.Context)) {
 		s.goBackground(func() {
-			t := time.NewTicker(d)
-			defer t.Stop()
+			again, stop := s.burst.ticks(d)
+			defer stop()
 			for {
 				run(ctx)
 				select {
 				case <-ctx.Done():
 					return
-				case <-t.C:
+				case <-again:
 				}
 			}
 		})
@@ -97,14 +104,23 @@ func (s *Server) burstReady(ctx context.Context) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	set, err := s.Store.BurstSettings(ctx)
-	if err != nil || set.Azure == nil {
+	if err != nil {
 		return false, err
 	}
+	if set.Azure == nil {
+		b.access = burstAccess{}
+		return false, nil
+	}
 	a := burstAccess{azure: *set.Azure}
-	for key, dst := range map[string]*string{store.SecretBurstAzure: &a.azureSecret, store.SecretBurstGitHub: &a.github} {
-		if *dst, _, err = s.Store.GetSecret(ctx, key); err != nil || *dst == "" {
-			return false, err
-		}
+	a.azureSecret, _, err = s.Store.GetSecret(ctx, store.SecretBurstAzure)
+	hub, _, hubErr := s.Store.GetSecret(ctx, store.SecretBurstGitHub)
+	a.github = hub
+	if err == nil && a.azureSecret == "" || hubErr == nil && hub == "" {
+		b.access = burstAccess{}
+		return false, nil
+	}
+	if err := errors.Join(err, hubErr); err != nil {
+		return false, err
 	}
 	if _, err := s.Store.GetState(ctx, stateBurstInstall, &a.install); err != nil {
 		return false, err
@@ -118,6 +134,7 @@ func (s *Server) burstReady(ctx context.Context) (bool, error) {
 	if a == b.access {
 		return true, nil // keeps the Azure token they hold
 	}
+	b.access = burstAccess{} // the old ones are not for what is stored now
 	c, err := b.open(s.jobs.githubBase, a)
 	if err != nil || c == nil {
 		return false, err
@@ -128,6 +145,18 @@ func (s *Server) burstReady(ctx context.Context) (bool, error) {
 	b.engine.UseClients(c.cloud, c.runners)
 	b.access, b.checkGroup = a, c.checkGroup
 	return true, nil
+}
+
+// burstCanEnd is burstReady for what ends VMs and starts none. When what is
+// stored can't be read, the clients made before still serve.
+func (s *Server) burstCanEnd(ctx context.Context) (bool, error) {
+	ready, err := s.burstReady(ctx)
+	if err != nil {
+		s.burst.mu.Lock()
+		defer s.burst.mu.Unlock()
+		ready = s.burst.access != burstAccess{}
+	}
+	return ready, err
 }
 
 // burstLedger is the store, and a new row only for the account that the
@@ -188,17 +217,17 @@ func (s *Server) checkBurstGroup(ctx context.Context, spec burst.StartSpec) (int
 }
 
 func (s *Server) passBurst(ctx context.Context) {
-	ready, err := s.burstReady(ctx)
+	ready, err := s.burstCanEnd(ctx)
 	if ready {
-		err = s.burst.engine.Pass(ctx)
+		err = errors.Join(err, s.burst.engine.Pass(ctx))
 	}
 	s.logBurst(ctx, "pass", err)
 }
 
 func (s *Server) reapBurst(ctx context.Context) {
-	ready, err := s.burstReady(ctx)
+	ready, err := s.burstCanEnd(ctx)
+	s.logBurst(ctx, "reaper", err)
 	if !ready {
-		s.logBurst(ctx, "reaper", err)
 		return
 	}
 	set, err := s.Store.BurstSettings(ctx)
@@ -215,13 +244,6 @@ func (s *Server) reapBurst(ctx context.Context) {
 	s.burst.mu.Lock()
 	s.burst.attention = out.Attention
 	s.burst.mu.Unlock()
-	if out.Listed {
-		// Also while the server stops: another process asks for it
-		// (ClearBurstCredential).
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		s.logBurst(ctx, "reaper", s.Store.PutState(ctx, store.StateBurstVMs, store.BurstVMList{At: s.Now().UTC(), VMs: out.Found}))
-	}
 }
 
 // poolOrg is the owner of the pool's repos, all of which have the same.
@@ -318,10 +340,10 @@ var errBurstNotReady = errors.New("on-demand VMs can't be reached: the Azure set
 // asked is gone.
 func (s *Server) deleteAllBurst(ctx context.Context, by string) error {
 	ctx = context.WithoutCancel(ctx)
-	ready, err := s.burstReady(ctx)
+	ready, err := s.burstCanEnd(ctx)
 	switch {
 	case ready:
-		err = s.burst.engine.DeleteAll(ctx, by)
+		err = errors.Join(err, s.burst.engine.DeleteAll(ctx, by))
 	case err == nil:
 		err = errBurstNotReady
 	}

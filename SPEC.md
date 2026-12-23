@@ -1935,11 +1935,12 @@ Three loops run the parts above. They start with the server and stop with it.
 | mode `off` or `dry_run` | runs | runs | runs, starts nothing |
 | mode `on` | runs | runs | runs |
 | GitHub sync paused (by the request cap or GitHub's reserve too), failed or outdated | runs | runs | no queue sample, so not run; if the pause comes after the sample, runs and starts nothing |
-| settings or credentials changed | the next run uses the new ones | same | same |
+| the settings or a credential can't be read | runs with the clients it has, if any | same | not run |
+| settings or credentials changed | the next run uses the new ones | the same; a run under way keeps the Azure client that it listed with | the next run uses the new ones; a start under way keeps its Azure client |
 | the server stops | a call under way is cancelled at once, and its result is then not known; the next start picks up what is left | same | same |
 | `--demo` or `--dev` | never | never | never |
 
-- **One switch.** The clients that reach Azure and GitHub's organization runner API are made in one place, `openBurst`. In this version it makes none, whatever is stored, so every row above acts as if a credential were missing. A test fails when another place makes one. Allowing `on` needs this switch and `burst_unavailable`, each changed on purpose.
+- **One switch.** The clients with which on-demand runners reach Azure and GitHub's organization runner API are made in one place, `openBurst`. (The poller's own reads of runner groups are not part of this.) In this version it makes none, whatever is stored, so every row above acts as if a credential were missing. A test fails when another place makes one. Allowing `on` needs this switch and `burst_unavailable`, each changed on purpose.
 - **`--dev` never runs them,** because it may use a copy of a real database, and its reaper would delete the VMs that only the original knows.
 - **The evaluation has its own loop,** since a start takes minutes and the poller must not wait for it. If it is still busy, only the newest sample waits for it. A sample holds when the last successful sync began, the pools with an overdue job, and every runner without an outcome that a job names. It asks for no VM until #520 says how many.
 - **The same account.** The transaction that inserts a row compares the four Azure fields with those the clients were made from, and needs both credentials to be stored still. Otherwise nothing starts.
@@ -1948,7 +1949,7 @@ Three loops run the parts above. They start with the server and stop with it.
 
 #### Reaper
 
-Every 5 minutes, in every mode while a cloud credential exists, and at server start. The credential can be replaced, but not cleared (409) while any row is not `deleted`, when the rows can't be read, or when the last list found a VM of ours. That last list is stored with its time, because the command line is another process; a list that failed leaves it as it was. The reaper lists first and reads the rows after, so a VM created meanwhile has its row.
+Every 5 minutes, in every mode while the Azure settings and both credentials are stored, and at server start. The credential can be replaced, but not cleared (409) while any row is not `deleted`, when the rows can't be read, or when the last list found a VM of ours. That last list is stored with its time as soon as it is read, before the first delete, because the command line is another process; a list that failed leaves it as it was. If it can't be stored, that is logged and the deletes go on. A run uses one Azure client from its list to its last delete, so it never deletes in another account than the one it listed. The reaper lists first and reads the rows after, so a VM created meanwhile has its row.
 
 - delete any VM of this installation that has no live row (none, or a `deleted` one) or is past its `expires` tag;
 - repeat every unfinished VM delete, with a live row or without, and raise a `what_needs_attention` item for one unfinished after 30 minutes. A list that has failed for 30 minutes raises one too, and so does a row that is not `deleted` when there is no credential;

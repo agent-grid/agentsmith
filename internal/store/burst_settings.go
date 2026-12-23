@@ -94,6 +94,11 @@ type BurstVMList struct {
 	VMs int       `json:"vms"`
 }
 
+// BurstVMsListed stores such a list.
+func (s *Store) BurstVMsListed(ctx context.Context, n int, at time.Time) error {
+	return s.PutState(ctx, StateBurstVMs, BurstVMList{At: at.UTC(), VMs: n})
+}
+
 // burstVMsExist reports whether a row is not deleted or the last list named a
 // VM of ours: one without a row is deleted with the same credential.
 func burstVMsExist(ctx context.Context, tx *sql.Tx) (bool, error) {

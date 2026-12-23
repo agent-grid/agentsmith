@@ -10,9 +10,10 @@ import (
 	"github.com/agent-grid/agentsmith/internal/github"
 )
 
-// burstMayCallOut is the one switch for real calls to Azure and to GitHub's
-// organization runner API. While it is false no build makes one, whatever is
-// stored. It is separate from burst_unavailable (burst_settings.go), which
+// burstMayCallOut is the one switch for real calls to Azure, and for the calls
+// to GitHub's organization runner API that on-demand runners need. While it is
+// false no build makes one, whatever is stored. The poller reads runner groups
+// with its own credential, as before (runnergroups_poll.go). It is separate from burst_unavailable (burst_settings.go), which
 // refuses the mode "on"; allowing "on" needs both, on purpose.
 const burstMayCallOut = false
 
