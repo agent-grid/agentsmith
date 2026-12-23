@@ -3,8 +3,9 @@
 //   setup / connect  one Connect GitHub button. Without an app it opens the
 //                    "Set up GitHub" step (github-setup.js).
 //   connecting       the device-flow code, then the account to confirm.
-//   connected        the account, the repo picker (the watch list) and Disconnect.
-//   token            "Connected with a token" and the watch list.
+//   connected        the account, the repo picker (the watch list), the sync
+//                    interval and request cap, and Disconnect.
+//   token            "Connected with a token", the watch list and the same two.
 //   reconnect, demo  one line each.
 // Tokens are CLI-only (the remembered runner token can be forgotten here);
 // server facts are in `agentsmith server doctor`.
@@ -22,6 +23,7 @@ import { setupStep } from './github-setup.js';
 import { pauseWhy, pausedUntil } from '../syncpause.js';
 import { copyNow } from '../opengh.js';
 import { rowSaver } from '../ticks.js';
+import { syncForm } from '../syncsettings.js';
 
 // A pending retry is polled once a second, for two minutes at most.
 const PENDING_MS = 120000;
@@ -246,7 +248,8 @@ export function githubCard(ctx, store, adv) {
         statusLines().el,
         h('div', { class: 'row gh-repos-head' }, h('span', { class: 'flabel' }, 'Repositories')),
         watchList(store, { editable: true }),
-        repoAddForm(store));
+        repoAddForm(store),
+        syncForm(store));
       return;
     }
     // reconnect
@@ -472,7 +475,8 @@ export function githubCard(ctx, store, adv) {
         h('span', { class: 'small muted' }, 'Not you?'), disconnectButton()),
       ...(own ? [own] : []),
       sync.el,
-      repoPicker(sync));
+      repoPicker(sync),
+      syncForm(store));
   }
 
   // Two quiet status lines while connected: GitHub sync, and whether Add

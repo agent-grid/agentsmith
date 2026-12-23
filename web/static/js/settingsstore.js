@@ -50,6 +50,15 @@ export function makeStore(st) {
         st.mcp_operate = enabled;
       });
     },
+    // sync: the sync interval and the hourly request cap, PATCH. The response
+    // also says what is in effect (github_sync).
+    async sync(patch) {
+      return serial(async () => {
+        const out = await api.patchSettings(patch);
+        for (const k of ['poll_interval_s', 'github_requests_per_hour', 'github_sync']) st[k] = out[k];
+        return st;
+      });
+    },
     // rules: the whole provider rule list, PATCH {provider_rules}. Held by
     // the same one-at-a-time guard as write() for the whole request, so an
     // older list can never land after a newer one, and only the rules are

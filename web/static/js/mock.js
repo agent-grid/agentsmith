@@ -469,6 +469,7 @@ const state = {
   settings: {
     watched_repos: ['acme/web', 'acme/api'],
     poll_interval_s: 60,
+    github_requests_per_hour: 0,
     backfill_hours: 72,
     merges_per_day_target: 0,
     provider_rules: [],
@@ -750,6 +751,8 @@ function githubStatus(now) {
     watched_repos: state.cur.watched_repos.length,
     last_success_at: iso(now - 23 * S),
     rate_remaining: 4812,
+    poll_interval_s: syncLimits().poll_interval_s,
+    requests_per_hour: syncLimits().requests_per_hour,
   };
 }
 
@@ -1811,17 +1814,29 @@ function putSettings(body) {
     throw new ApiError(400, 'bad_request', 'watched_repos must be a list of owner/repo.');
   }
   if (!(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
+  if (b.github_requests_per_hour !== undefined) checkRequests(b.github_requests_per_hour);
   if (!(b.backfill_hours >= 1 && b.backfill_hours <= 168)) throw new ApiError(400, 'bad_request', 'backfill_hours must be 1 to 168.');
   if (!(b.merges_per_day_target >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be 0 or more.');
   s.watched_repos = [...new Set(b.watched_repos)];
   s.poll_interval_s = b.poll_interval_s;
+  if (b.github_requests_per_hour !== undefined) s.github_requests_per_hour = b.github_requests_per_hour;
   s.backfill_hours = b.backfill_hours;
   s.merges_per_day_target = b.merges_per_day_target;
-  return { ...s };
+  return getSettings();
+}
+
+function checkRequests(n) {
+  if (n !== 0 && !(n >= 60 && n <= 5000)) throw new ApiError(400, 'bad_request', 'github_requests_per_hour must be 60–5000, or 0 for the default');
+}
+
+// What the poller works with: both mock credentials act as a GitHub user.
+function syncLimits() {
+  return { user_login: true, poll_interval_s: Math.max(state.cur.poll_interval_s, 120), min_poll_interval_s: 120,
+    requests_per_hour: state.cur.github_requests_per_hour || 400, default_requests_per_hour: 400 };
 }
 
 function getSettings() {
-  const out = { ...state.cur, watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
+  const out = { ...state.cur, github_sync: syncLimits(), watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
   // ?mock=tailnet: a dashboard on a tailnet name (Add machine shows the hint).
   if (SCENARIO === 'tailnet') out.public_url = TAILNET_URL;
   return out;
@@ -2243,7 +2258,10 @@ export async function handle(method, path, body, mode) {
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
     const t = b.merges_per_day_target;
-    if (t === undefined && !b.watch && !b.provider_rules) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch or provider_rules');
+    const { poll_interval_s: every, github_requests_per_hour: hourly } = b;
+    if (t === undefined && !b.watch && !b.provider_rules && every === undefined && hourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, merges_per_day_target, watch or provider_rules');
+    if (every !== undefined && !(every >= 30 && every <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30–3600');
+    if (hourly !== undefined) checkRequests(hourly);
     // Validate rules before writing anything, like the server.
     const rules = b.provider_rules ? cleanRules(b.provider_rules) : null;
     if (t !== undefined) {
@@ -2264,6 +2282,8 @@ export async function handle(method, path, body, mode) {
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
     if (rules) state.cur.provider_rules = rules;
+    if (every !== undefined) state.cur.poll_interval_s = every;
+    if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
