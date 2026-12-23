@@ -42,7 +42,7 @@ func TestBudgetPauseHysteresis(t *testing.T) {
 func TestReservePauseUntilReset(t *testing.T) {
 	now := jobTestNow
 	remaining := githubRateFloor
-	b := githubBudget{Remaining: &remaining, Reset: now.Add(30 * time.Minute), ResetFromHeader: true}
+	b := githubBudget{rateReading: rateReading{Remaining: &remaining, Reset: now.Add(30 * time.Minute), HeaderReset: true}}
 	if p := b.pause(now, hourlyGitHubRequests, githubRateFloor); p == nil || !p.at.Equal(now.Add(30*time.Minute)) || !strings.Contains(p.reason, "reserve") {
 		t.Fatalf("reserve pause %v", p)
 	}

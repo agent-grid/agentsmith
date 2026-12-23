@@ -116,11 +116,11 @@ func (s *Server) discoverRepos(ctx context.Context) api.GitHubRepoList {
 		return out
 	}
 	budget := client.BeforeRequest
-	client.BeforeRequest = func(ctx context.Context) error {
+	client.BeforeRequest = func(ctx context.Context, path string) error {
 		if requests >= maxDiscoveryRequests {
 			return github.ErrPagination
 		}
-		return budget(ctx)
+		return budget(ctx, path)
 	}
 	insts, err := client.Installations(ctx, maxInstallationPages)
 	if err != nil {

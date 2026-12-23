@@ -140,67 +140,6 @@ func TestGitHubSyncRetry(t *testing.T) {
 	}
 }
 
-func TestGitHubSyncReserve(t *testing.T) {
-	for _, tc := range []struct {
-		name            string
-		watch           bool
-		code, remaining int
-		want            string
-	}{
-		{"still low", true, 200, 42, api.GitHubPauseReserve},
-		{"unavailable", true, 502, 0, api.GitHubPauseReserve},
-		{"probe throttled", true, 429, 0, api.GitHubPauseRetry},
-		{"recovered", true, 200, 4200, ""},
-		{"before first watch", false, 200, 4200, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := newTestEnv(t)
-			e.login()
-			e.freeze()
-			now := e.now()
-			var probes, calls atomic.Int32
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/rate_limit" {
-					probes.Add(1)
-					w.Header().Set("Retry-After", "120")
-					w.WriteHeader(tc.code)
-					fmt.Fprintf(w, `{"resources":{"core":{"limit":5000,"remaining":%d,"reset":%d}}}`, tc.remaining, now.Add(10*time.Minute).Unix())
-					return
-				}
-				calls.Add(1)
-				fmt.Fprint(w, `{"default_branch":"main","workflow_runs":[],"total_count":0,"runners":[]}`)
-			}))
-			defer fake.Close()
-			var repos []string
-			if tc.watch {
-				repos = []string{"acme/web"}
-			}
-			configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", repos)
-			left := 70
-			b := githubBudget{Remaining: &left, Reset: now.Add(time.Hour), RateProbedAt: now}
-			if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), b); err != nil {
-				t.Fatal(err)
-			}
-			if st := e.syncStatus(); st.PauseReason != api.GitHubPauseReserve || st.RateRemaining == nil || *st.RateRemaining != left {
-				t.Fatalf("before: %+v", st)
-			}
-			e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
-			if _, err := e.srv.pollCycle(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			st := e.syncStatus()
-			wantSync := tc.watch && tc.want == ""
-			if probes.Load() != 1 || st.RetryPending || st.PauseReason != tc.want ||
-				(calls.Load() > 0) != wantSync || (st.LastSuccessAt != nil) != wantSync {
-				t.Fatalf("result: %+v, probes %d, calls %d", st, probes.Load(), calls.Load())
-			}
-			if tc.code == 429 && (st.NextRetryAt == nil || !st.NextRetryAt.Equal(now.Add(120*time.Second))) {
-				t.Fatalf("lost probe backoff: %+v", st)
-			}
-		})
-	}
-}
-
 func TestGitHubSyncBlocked(t *testing.T) {
 	e := newTestEnv(t)
 	e.login()
@@ -213,7 +152,7 @@ func TestGitHubSyncBlocked(t *testing.T) {
 	until := e.now().Truncate(time.Minute).Add(time.Hour)
 	spent := map[int64]int{until.Add(-budgetWindow).Unix(): hourlyGitHubRequestsUser}
 	for kind, b := range map[string]githubBudget{
-		api.GitHubPauseRetry:  {RetryAt: until},
+		api.GitHubPauseRetry:  {rateReading: rateReading{RetryAt: until}},
 		api.GitHubPauseBudget: {PausedUntil: until},
 	} {
 		b.Minutes = spent
@@ -296,24 +235,22 @@ func TestGitHubSyncRetryWakesSleepingLoop(t *testing.T) {
 }
 
 // A retry belongs to the connection it was requested for. Another identity
-// is refused while it is pending. The next cycle clears it without probing
+// is refused while it is pending. The next cycle clears it without a request
 // for either identity, and the cooldown still applies.
 func TestGitHubSyncIdentityChange(t *testing.T) {
 	e := newTestEnv(t)
 	e.login()
 	e.freeze()
 	now := e.now()
-	var probes atomic.Int32
+	var requests atomic.Int32
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/rate_limit" {
-			probes.Add(1)
-		}
+		requests.Add(1)
 		fmt.Fprint(w, `{"default_branch":"main","workflow_runs":[],"total_count":0,"runners":[]}`)
 	}))
 	defer fake.Close()
 	configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", []string{"acme/web"})
 	left := 70
-	b := githubBudget{Remaining: &left, Reset: now.Add(time.Hour), RateProbedAt: now}
+	b := githubBudget{rateReading: rateReading{Remaining: &left, Reset: now.Add(time.Hour)}}
 	if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), b); err != nil {
 		t.Fatal(err)
 	}
@@ -323,16 +260,16 @@ func TestGitHubSyncIdentityChange(t *testing.T) {
 	if st := e.syncStatus(); st.RetryPending || st.PauseReason != "" {
 		t.Fatalf("new identity shows the old retry or pause: %+v", st)
 	}
-	// The new identity is in its own reserve pause, probed just now. Only a
-	// manual retry may probe again this early, and this retry was not its.
+	// The new identity is in its own reserve pause. Only its own manual retry
+	// may send a request then, and this one was not.
 	if err := e.st.PutState(t.Context(), budgetKey("asa_OTHERTOKEN"), b); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.srv.pollCycle(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if st := e.syncStatus(); probes.Load() != 0 || e.srv.jobs.retry.pending() != "" || st.LastSuccessAt != nil || st.PauseReason != api.GitHubPauseReserve {
-		t.Fatalf("after cycle: %+v, probes %d, pending %q", st, probes.Load(), e.srv.jobs.retry.pending())
+	if st := e.syncStatus(); requests.Load() != 0 || e.srv.jobs.retry.pending() != "" || st.LastSuccessAt != nil || st.PauseReason != api.GitHubPauseReserve {
+		t.Fatalf("after cycle: %+v, requests %d, pending %q", st, requests.Load(), e.srv.jobs.retry.pending())
 	}
 	resp, _ := e.do("POST", syncPath, nil)
 	if resp.StatusCode != http.StatusTooManyRequests {
@@ -403,7 +340,7 @@ func TestGitHubSyncRetryNoWatchedRepos(t *testing.T) {
 			configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", nil)
 			until := e.now().Add(time.Hour)
 			if backoff {
-				if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), githubBudget{RetryAt: until}); err != nil {
+				if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), githubBudget{rateReading: rateReading{RetryAt: until}}); err != nil {
 					t.Fatal(err)
 				}
 			}
