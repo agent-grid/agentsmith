@@ -243,7 +243,7 @@ func TestBurstOneWayOut(t *testing.T) {
 	srv.jobs.githubBase = hub.URL
 	e.row(burst.Idle, nil)
 	if ready, err := srv.burstReady(t.Context()); ready || err != nil {
-		t.Errorf("ready: %v %v", ready, err)
+		t.Fatalf("ready: %v %v", ready, err) // stop here: the rest would make real calls
 	}
 	srv.passBurst(t.Context())
 	srv.reapBurst(t.Context())
@@ -344,7 +344,13 @@ func TestBurstLoopStates(t *testing.T) {
 		"request cap reached": {api.BurstOn, func(e *loopEnv) { e.synced(func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseBudget }) }, true, false},
 		"reserve reached":     {api.BurstOn, func(e *loopEnv) { e.synced(func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseReserve }) }, true, false},
 		"sync outdated":       {api.BurstOn, func(e *loopEnv) { e.advance(time.Hour) }, true, false},
-		"cap 0":               {api.BurstOn, func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.MaxVMs = 0 }) }, true, false},
+		// Current for the pages, which allow for a slowed sync; burst does not.
+		"sync slowed": {api.BurstOn, func(e *loopEnv) {
+			until := e.now().Add(14 * time.Minute)
+			e.synced(func(g *api.GitHubStatus) { g.CurrentUntil = &until })
+			e.advance(10 * time.Minute)
+		}, true, false},
+		"cap 0": {api.BurstOn, func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.MaxVMs = 0 }) }, true, false},
 		"repository unwatched": {api.BurstOn, func(e *loopEnv) {
 			e.ok(e.st.PutSetting(e.t.Context(), store.SettingWatchedRepos, []string{"acme/api"}))
 		}, true, false},
@@ -421,14 +427,21 @@ func TestBurstLoopsStartAndStop(t *testing.T) {
 		orphan := burst.VMName(testInstall, burst.NewRowID())
 		e.out.vms[orphan] = burst.VM{Name: orphan}
 		ctx, stop := context.WithCancel(t.Context())
+		listing := make(chan struct{})
 		if tc.want {
-			listing := make(chan struct{})
 			e.out.onList = func(ctx context.Context) { close(listing); <-ctx.Done(); e.out.err = ctx.Err() }
 			e.srv.startBurst(ctx)
 			<-listing
 			e.srv.burst.samples <- burst.Sample{} // the third loop takes it, or this buffer keeps it
 		} else {
+			e.out.onList = func(context.Context) { close(listing) }
 			e.srv.startBurst(ctx)
+			none := make(chan struct{})
+			go func() { e.srv.Wait(); close(none) }() // returns at once when no loop runs
+			select {
+			case <-none:
+			case <-listing:
+			}
 		}
 		stop()
 		e.srv.Wait()

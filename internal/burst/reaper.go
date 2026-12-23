@@ -101,9 +101,7 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	defer cancel()
 	var out Reaped
 	var errs []error
-	for r := range e.unlogged {
-		errs = append(errs, e.log(ctx, r))
-	}
+	missing := slices.Collect(maps.Keys(e.unlogged)) // of earlier runs
 	errs = append(errs, e.reapVMs(ctx, &out))
 
 	known, err := e.Ledger.BurstOrgs(ctx, e.Now().Add(-orgsFor))
@@ -141,6 +139,16 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	}
 	if complete { // also when the delete of another part failed
 		e.forget(func(t Trouble) bool { return t.Kind == KindPartDelete && !open[t] })
+	}
+
+	// Last, so that a locked database holds no delete back, and with a time of
+	// their own: the deletes may have used up the run's.
+	logCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer done()
+	for _, r := range missing {
+		if _, still := e.unlogged[r]; still {
+			errs = append(errs, e.log(logCtx, r))
+		}
 	}
 
 	for t, since := range e.failing {
@@ -208,13 +216,13 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 		t := trouble(vm.Name)
 		open[t] = true
 		e.fail(t)
+		gone := Removed{Kind: KindVM, Name: vm.Name, Reason: reason}
+		if reason != "" && ctx.Err() == nil {
+			errs = append(errs, e.log(ctx, gone))
+		}
 		if ctx.Err() != nil {
 			errs = append(errs, named("VM "+vm.Name, ctx.Err())) // out of time: nothing is sent
 			continue
-		}
-		gone := Removed{Kind: KindVM, Name: vm.Name, Reason: reason}
-		if reason != "" {
-			errs = append(errs, e.log(ctx, gone))
 		}
 		err := e.cloud().Delete(ctx, vm.Name)
 		errs = append(errs, named("VM "+vm.Name, err))
@@ -317,14 +325,17 @@ func named(what string, err error) error {
 
 // log writes the audit row of a delete that is about to be sent: afterwards, a
 // server that stops could no longer know of it. When that fails the delete goes
-// on, and every run tries the row again.
+// on, and every run tries the row again. Not when the run's time is up: then
+// the delete is not sent either.
 func (e *Engine) log(ctx context.Context, r Removed) error {
 	at, ok := e.unlogged[r]
 	if !ok {
 		at = e.Now()
 	}
 	if err := e.Ledger.AuditBurstReap(ctx, r, at); err != nil {
-		e.unlogged[r] = at
+		if ok || ctx.Err() == nil {
+			e.unlogged[r] = at
+		}
 		return named("audit row of "+r.Kind+" "+r.Name, err)
 	}
 	delete(e.unlogged, r)

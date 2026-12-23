@@ -209,7 +209,7 @@ flowchart LR
       T1["machines · runners · samples"]
       T2["repos · runs · jobs · gh_runners"]
       T3["join_tokens · sessions<br/>(SHA-256 hashes only)"]
-      T4["secrets<br/>github_token, github_provision_token"]
+      T4["secrets<br/>github_token, github_provision_token,<br/>burst_azure_client_secret, burst_github_token"]
       T5["settings<br/>watch list, poll interval,<br/>merges target, admin bcrypt"]
       T6["state<br/>poll status, request budget,<br/>listing cursors"]
       T7["schema_migrations"]

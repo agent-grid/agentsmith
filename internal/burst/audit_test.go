@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/burst"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -320,6 +321,10 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 			t.Error("still missing, and not reported")
 		}
 		fix()
+		late, stop := context.WithCancel(t.Context())
+		stop()
+		_, _ = w.e.Reap(late, nil) // also by a run whose time is up
+		equal(t, "audit rows", w.audit(), "server burst_reaper_delete no_row", "server burst_reaper_delete no_row")
 		w.mustReap(minute)
 		w.mustReap(minute)
 		equal(t, "audit rows", w.audit(), "server burst_reaper_delete no_row", "server burst_reaper_delete no_row")
@@ -327,6 +332,44 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 			t.Errorf("dated %v, deleted at %v", rows[0].At, at)
 		}
 	})
+	t.Run("the reaper deletes first", func(t *testing.T) {
+		w := newWorld(t)
+		first, second := burst.VMName("0123456789", "0123456789ab"), burst.VMName("0123456789", "0123456789cd")
+		w.addVM(first, w.clock)
+		fix := w.breakAudit()
+		_, _ = w.reap(minute)
+		fix()
+		w.addVM(second, w.clock)
+		w.e.Ledger = reapLedger{w.st, func(r burst.Removed) error {
+			if _, left := w.vms[second]; left && r.Name == first {
+				t.Error("a missing row was written before the deletes")
+			}
+			return nil
+		}}
+		w.mustReap(minute)
+		equal(t, "audit rows", w.audit(), "server burst_reaper_delete no_row", "server burst_reaper_delete no_row")
+	})
+	for _, kind := range []string{burst.KindVM, burst.KindRunner} {
+		t.Run("the reaper runs out of time: "+kind, func(t *testing.T) {
+			w := newWorld(t)
+			name := burst.VMName("0123456789", "0123456789ab")
+			if kind == burst.KindVM {
+				w.addVM(name, w.clock)
+			} else {
+				w.addRunner("acme", name, false)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			w.e.Ledger = reapLedger{w.st, func(burst.Removed) error { cancel(); return ctx.Err() }}
+			if _, err := w.e.Reap(ctx, []string{"acme"}); err == nil || len(w.vms)+len(w.runners) != 1 {
+				t.Fatalf("%v, calls %v", err, w.calls)
+			}
+			w.e.Ledger = w.st
+			clear(w.vms) // someone else removes it
+			clear(w.runners)
+			w.mustReap(minute)
+			equal(t, "audit rows", w.audit())
+		})
+	}
 	t.Run("pause and Resume", func(t *testing.T) {
 		w := newWorld(t)
 		fix := w.breakAudit()
@@ -346,6 +389,19 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 		w.resume()
 		equal(t, "audit rows", w.audit(), "dashboard burst_pause delete_all", "dashboard burst_resume")
 	})
+}
+
+// reapLedger runs before for each audit row of the reaper, and fails with it.
+type reapLedger struct {
+	*store.Store
+	before func(burst.Removed) error
+}
+
+func (l reapLedger) AuditBurstReap(ctx context.Context, r burst.Removed, at time.Time) error {
+	if err := l.before(r); err != nil {
+		return err
+	}
+	return l.Store.AuditBurstReap(ctx, r, at)
 }
 
 // The group is checked right before the registration: a VM that can't start for

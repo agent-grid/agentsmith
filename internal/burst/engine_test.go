@@ -1113,6 +1113,36 @@ func TestEndTimeComesBeforeEveryRead(t *testing.T) {
 	}
 }
 
+// A pass that read the row before the create was sent, and acts on it only when
+// the start is over, changes nothing.
+func TestPassWithARowFromBeforeTheCreate(t *testing.T) {
+	w := newWorld(t)
+	listed, started, passed := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	reading := false
+	w.onListOrg = func(string) { close(listed); <-started }
+	w.e.Control = func(context.Context) (burst.Control, error) {
+		// Start asks once more between the registration and the create.
+		if !reading && len(w.runners) == 1 {
+			reading = true
+			if r := w.row(); r.State != burst.Creating || !r.SentAt.IsZero() {
+				t.Errorf("the pass would read %+v", r)
+			}
+			go func() { passed <- w.e.Pass(t.Context()) }()
+			<-listed
+		}
+		return w.ctl, nil
+	}
+	w.mustStart()
+	close(started)
+	if err := <-passed; err != nil {
+		t.Error(err)
+	}
+	w.want(burst.Booting, "")
+	if len(w.vms) != 1 || len(w.runners) != 1 {
+		t.Errorf("VMs %v, runners %v; calls %v", w.vms, w.runners, w.calls)
+	}
+}
+
 // An end time that could not be written down deletes nothing yet.
 func TestEndTimeIsWrittenFirst(t *testing.T) {
 	w := newWorld(t)

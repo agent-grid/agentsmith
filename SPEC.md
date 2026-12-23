@@ -1874,7 +1874,7 @@ What `on` will do, building on the settings and the matcher of §3.7. When jobs 
 | Ended VM | Outcome |
 |---|---|
 | its runner was seen busy, or a synced job names its runner id | `ran`: the count of failures is 0 again |
-| ended by Delete all, by turning burst off, by a pause or by a restart of the server | `none`: changes nothing |
+| ended by Delete all, by turning burst off, by a pause, or because its start broke off before the create was sent (a restart of the server, or a setting or the row that could not be read or written) | `none`: changes nothing |
 | the registration or the create had no definite answer, also until its end time, or no token could be had | `delay`: the pool waits 10 minutes, the count stays |
 | its runner never came online, provisioning failed, or the cloud (its rate limit included) or GitHub refused it | `failed` |
 | online and never took a job, and a job of its pool is still overdue (GitHub does not say which group a job asks for, so it may be one these VMs can't take) | `failed` |
@@ -1999,10 +1999,10 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
 
   The actor is `server`, but for Delete all and Resume, where it is who asked. A reaper row says that the delete was ordered, not that it worked: written afterwards, it would be lost when the server stops in between.
 
-  **When an audit row can't be written,** its transaction fails: no VM starts, a pause holds in the running server and is tried again, Resume fails, and a VM that is gone stays `deleting` until its row is written. **A delete goes on without it;** a locked database can hold it back for a few seconds. A failed start is stored without its `burst_vm_start_failed`, so it still counts for its pool, the error is reported, and the later `burst_vm_deleted` gives the same reason. The exception is a failed registration stored without its audit row: when Delete all or the end time comes before the next pass, `burst_vm_deleted` gives that reason instead. The reaper deletes all the same, reports the error and tries the row again on every run, until the server stops.
+  **When an audit row can't be written,** its transaction fails: no VM starts, a pause holds in the running server and is tried again, Resume fails, and a VM that is gone stays `deleting` until its row is written. **A delete goes on without it;** a locked database can hold it back for a few seconds. A failed start is stored without its `burst_vm_start_failed`, so it still counts for its pool, the error is reported, and the later `burst_vm_deleted` gives the same reason. The exception is a failed registration stored without its audit row: when Delete all or the end time comes before the next pass, `burst_vm_deleted` gives that reason instead. The reaper deletes all the same, reports the error and tries the row again at the end of every run, after its deletes, until the server stops. When a run's time is up while it writes the row, the delete is not sent and the row is not owed.
 - **Enforced in the server**, not the UI: `max_vms`, the daily hours and spend, 2 starts per evaluation, 50 VMs as a hard maximum whatever the settings say, and one evaluation at a time.
 
-The `burst_vms` views, the reasons `ramp`, `backoff`, `paused`, `github_reserve` and `group_open`, Resume and Delete all, and how jobs on burst VMs are classed (`ran_on`) join the contract (§5) with the code that needs them.
+The `burst_vms` views, the reasons `ramp`, `backoff`, `paused`, `github_reserve`, `group_open` and `no_price`, Resume and Delete all, and how jobs on burst VMs are classed (`ran_on`) join the contract (§5) with the code that needs them.
 
 #### Build order
 
