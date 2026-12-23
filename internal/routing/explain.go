@@ -13,7 +13,7 @@ const (
 	WhyPossible = "org_runner"     // an org runner that matches: group access not verified
 	WhyUnknown  = "labels_unknown" // registered for the repo or its org, its labels not known: it might
 	WhyReserved = "release_only"   // a reserved label (Reserved) and no match
-	WhyPlatform = "wrong_platform" // registered for the repo or its org, another OS or arch
+	WhyPlatform = "wrong_platform" // registered for the repo or its org, labelled another OS or arch
 	WhyLabels   = "missing_labels" // registered for the repo or its org, other labels missing
 	WhyScope    = "other_repo"     // registered to another repo or org
 )
@@ -21,13 +21,22 @@ const (
 // Why is one runner's reason for one group.
 type Why struct {
 	Reason  string
-	Missing []string // WhyLabels: the group's labels the runner lacks (never OS or arch)
+	Missing []string // WhyLabels: the group's labels the runner lacks
 }
 
-// platformWord reports whether l is an OS or arch label word.
-func platformWord(l string) bool {
-	eq := func(w string) bool { return strings.EqualFold(w, l) }
-	return slices.ContainsFunc(OSWords, eq) || slices.ContainsFunc(ArchWords, eq)
+// otherPlatform reports whether l is an OS or arch label word and have holds
+// another of the same kind. A runner without any (registered without GitHub's
+// default labels) only lacks the label.
+func otherPlatform(have []string, l string) bool {
+	for _, words := range [][]string{OSWords, ArchWords} {
+		is := func(l string) bool {
+			return slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, l) })
+		}
+		if is(l) {
+			return slices.ContainsFunc(have, is)
+		}
+	}
+	return false
 }
 
 // Explain says why runner r can or can't take group g's jobs, with the same
@@ -46,7 +55,7 @@ func Explain(r Runner, g Group) Why {
 		return Why{Reason: WhyPossible}
 	case Reserved(r.Labels):
 		return Why{Reason: WhyReserved}
-	case (able || possible) && slices.ContainsFunc(missing, platformWord):
+	case (able || possible) && slices.ContainsFunc(missing, func(l string) bool { return otherPlatform(r.Labels, l) }):
 		// Another OS or arch: no label would fix it.
 		return Why{Reason: WhyPlatform}
 	case able || possible:

@@ -101,3 +101,21 @@ func TestNoSelfHostedLabel(t *testing.T) {
 		t.Errorf("standard labels: %+v", w)
 	}
 }
+
+// A runner registered without GitHub's default labels carries no OS label, so
+// a job that asks for one is short of a label, not of a platform.
+func TestExplainNoPlatformLabel(t *testing.T) {
+	g := Group{Repo: "acme/web", Labels: []string{"self-hosted", "Linux"}}
+	for _, c := range []struct {
+		labels []string
+		want   string
+	}{
+		{[]string{"signing-linux"}, WhyLabels},
+		{[]string{"self-hosted", "X64"}, WhyLabels},
+		{[]string{"self-hosted", "macOS"}, WhyPlatform},
+	} {
+		if got := Explain(Runner{Scope: "acme/web", Labels: c.labels}, g); got.Reason != c.want {
+			t.Errorf("%v: %s, want %s", c.labels, got.Reason, c.want)
+		}
+	}
+}
