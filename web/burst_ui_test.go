@@ -22,7 +22,7 @@ say({ wanted: 0, unserved: 3, reason: "hours_cap", groups: [], day: day(0, 0, 24
 const read_at = new Date().toISOString(), hm = new Date(read_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 for (const jobs of [1, 92]) console.log(b.burstWords({ wanted: 5, groups: [], day: day(0, 0, 0), earlier_read: { jobs, read_at } })[0].replace(hm, "HH:MM").replace(/ [^ ]+\.$/, " ZONE."));
 say({ wanted: 0, reason: "stale", groups: [], day: day(2, 1, 24) });
-console.log(["not_overdue", "no_pool", "idle_runner", "max_vms", "hours_cap", "spend_cap", "stale", undefined].map(b.burstReason).join("|"));
+console.log(["not_overdue", "public_repo", "no_pool", "idle_runner", "max_vms", "hours_cap", "spend_cap", "stale", undefined].map(b.burstReason).join("|"));
 console.log(b.burstPanel(undefined));`)
 	want := strings.Join([]string{
 		"Would run no cloud VM now. Nothing recorded yet for the last 24 hours.",
@@ -32,7 +32,7 @@ console.log(b.burstPanel(undefined));`)
 		"Would run 5 cloud VMs now. 1 of the waiting jobs was last read HH:MM ZONE.",
 		"Would run 5 cloud VMs now. 92 of the waiting jobs were last read HH:MM ZONE.",
 		"Would run no cloud VM now (GitHub was not read recently). Last 24 hours: at most 2 VMs at once, about 1.0 VM-hours, about $0.50 of the $10.00 a day allowed.",
-		"Not waiting long enough yet|Not allowed in Settings|Left to your free runners|VM limit reached|The day's VM-hours are used|The day's spend limit is reached|GitHub was not read recently|",
+		"Not waiting long enough yet|Public repositories get no on-demand VMs|Not allowed in Settings|Left to your free runners|VM limit reached|The day's VM-hours are used|The day's spend limit is reached|GitHub was not read recently|",
 		"null",
 	}, "\n")
 	if got != want {
@@ -108,6 +108,28 @@ for (const k of ["max_vms", "max_usd_per_day", "max_vm_hours_per_day"]) console.
 	want := "none\nnone\nnone\n" +
 		"These limits are raised for measuring: 50 VMs at once, $1000.00 and 480 VM-hours a day. The defaults are 6 VMs at once, $10.00 and 48 VM-hours a day. " +
 		"A dry run spends nothing, but lower them before cloud VMs can be turned on.\ntrue\ntrue\ntrue"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// #576: a public repository has its own reason before no_pool, and a new pool
+// can't name one.
+func TestMockBurstPublicRepo(t *testing.T) {
+	got := runJS(t, `
+const store = new Map([["agentsmith.mock", "burst"], ["agentsmith.mock.authed", "1"]]);
+globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+globalThis.location = { search: "" };
+const { handle } = await import("./js/mock.js");
+const { overviewBurst, BURST_DEMO } = await import("./js/mock_burst.js");
+const now = Date.now(), labels = ["self-hosted", "large"];
+const say = (min, isPublic) => console.log(overviewBurst({ ...BURST_DEMO, wait_s: 600 }, { groups: [{ repo: "Acme/Docs", labels, jobs: 2, eligible: 0, eligible_busy: 0, oldest_created_at: new Date(now - min * 60e3).toISOString() }] }, now, isPublic).groups[0].reason);
+say(20, () => true); say(5, () => true); say(20);
+const { burst } = await handle("GET", "/api/ui/settings", null, "burst");
+const pools = [{ repos: ["Acme/Docs"], labels, group: "ci" }];
+const save = () => handle("PATCH", "/api/ui/settings", { burst: { ...burst, pools } }, "burst").then(() => "saved", e => e.status + " " + e.code + " " + e.message);
+console.log(await save());`)
+	want := "public_repo\nnot_overdue\nno_pool\n409 burst_public_repo pool 1: acme/docs is public. Public repositories get no on-demand VMs."
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

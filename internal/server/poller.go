@@ -513,7 +513,8 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 }
 
 // saveOpenAfter stores where the next cycle's re-reads go on: after the last
-// open run this one reached of queued, what it meant to read.
+// open run this one read of queued, what it meant to read. A run whose read
+// was refused is still in repo.refresh (syncQueues), so it keeps its turn.
 func (p *pollCycle) saveOpenAfter(repo *repoCycle, queued []runPollWork) bool {
 	after := repo.openAfter
 	switch read := len(queued) - len(repo.refresh); {
@@ -696,11 +697,10 @@ func (p *pollCycle) syncQueues(repos []*repoCycle, queue func(*repoCycle) *[]run
 				return false
 			}
 			more = true
-			work := (*pending)[0]
-			*pending = (*pending)[1:]
-			if p.syncRun(repo, work) {
-				return true
+			if p.syncRun(repo, (*pending)[0]) {
+				return true // not read, so still pending: refused, or the cycle ended
 			}
+			*pending = (*pending)[1:]
 		}
 	}
 	return false

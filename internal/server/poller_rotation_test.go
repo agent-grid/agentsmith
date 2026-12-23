@@ -24,7 +24,9 @@ type rotationGitHub struct {
 	created   time.Time
 	done      map[int64]bool // runs whose jobs finished
 	remaining int
-	read      []int64 // the runs read by id, in order
+	read      []int64                        // the runs asked for by id, in order
+	turns     []int64                        // the runs whose jobs were then read too, in order
+	refuse    func(id int64, jobs bool) bool // answer 429
 }
 
 const rotationJobsPerRun = 4
@@ -47,6 +49,11 @@ func (g *rotationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(g.now.Add(50*time.Minute).Unix(), 10))
 	_, path, _ := strings.Cut(r.URL.Path, "/actions/")
 	id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, "runs/"), "/jobs"), 10, 64)
+	if id != 0 && g.refuse != nil && g.refuse(id, strings.HasSuffix(path, "/jobs")) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
 	var body any
 	switch {
 	case path == "":
@@ -65,6 +72,7 @@ func (g *rotationGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			jobs = append(jobs, job)
 		}
+		g.turns = append(g.turns, id)
 		body = map[string]any{"jobs": jobs, "total_count": len(jobs)}
 	default:
 		g.read = append(g.read, id)
@@ -206,6 +214,114 @@ func TestRotationNeverLowersTheWaitingCount(t *testing.T) {
 	}
 }
 
+// A run whose re-read is refused keeps its turn: after a 429 on the run or on
+// its jobs, or a pause of the poller's own request budget, in the middle of the
+// re-reads, no run is passed over, so no number drops.
+func TestRotationRefusedRunKeepsItsTurn(t *testing.T) {
+	const perRepo, jobs = 30, 2 * 30 * rotationJobsPerRun
+	const refusedIn = 5 // the cycle: the hour's requests leave no room to re-read all
+	for _, c := range []struct {
+		name   string
+		nth    int // the re-read it happens on
+		jobs   bool
+		budget bool
+	}{
+		{"429 on the first run", 1, false, false},
+		{"429 on a later run", 12, false, false},
+		{"429 on the first run's jobs", 1, true, false},
+		{"429 on a later run's jobs", 12, true, false},
+		{"budget pause before a run's jobs", 12, false, true},
+		{"budget pause before a run", 12, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, g, now := rotationServer(t, perRepo)
+			cycle, seen, refused := 0, 0, 0
+			g.refuse = func(_ int64, ofJobs bool) bool {
+				if cycle != refusedIn || ofJobs != c.jobs {
+					return false
+				}
+				if seen++; seen != c.nth {
+					return false
+				}
+				refused++
+				if !c.budget {
+					return true
+				}
+				// The answer goes out, but another user of the credential has
+				// spent the hour: the next request is not sent.
+				var key string
+				if _, err := s.Store.GetState(t.Context(), "github_poll_budget_key", &key); err != nil {
+					t.Error(err)
+				}
+				if err := s.editGitHubBudget(t.Context(), key, func(b *githubBudget) error {
+					b.Minutes[now.Add(-57*time.Minute).Truncate(time.Minute).Unix()] += 800
+					return nil
+				}); err != nil {
+					t.Error(err)
+				}
+				return false
+			}
+			want := rotationView{jobs, jobs, jobs, jobs, jobs, jobs, jobs, jobs, g.at(100)}
+			for ; cycle < 16; cycle++ {
+				delay, st := quotaCycle(t, s)
+				if cycle == refusedIn && (refused != 1 || st.NextRetryAt == nil) {
+					t.Fatalf("nothing was refused: %d, %+v", refused, st)
+				}
+				got, ov := viewRotation(t, s)
+				if ov.Burst.Reason == api.BurstReasonStale {
+					got.Called = want.Called // paused: no demand is worked out
+				}
+				if got != want || st.Stale != (st.NextRetryAt != nil) {
+					t.Errorf("cycle %d: %+v, stale %v; want %+v", cycle, got, st.Stale, want)
+				}
+				*now = now.Add(delay)
+			}
+			for repo := range int64(2) {
+				var last int64
+				for _, id := range g.turns {
+					if id%2 != repo {
+						continue
+					}
+					next := last - 2
+					if next < 100 {
+						next = 100 + 2*(perRepo-1) + repo
+					}
+					if id != next {
+						t.Fatalf("after run %d came %d, want %d: %v", last, id, next, g.turns)
+					}
+					last = id
+				}
+			}
+		})
+	}
+}
+
+// Runs that wait for a retry take no request, but their turn passes: a whole
+// cycle's worth of them does not keep the runs after them from being read.
+func TestRotationPassesRunsWaitingForARetry(t *testing.T) {
+	const perRepo = 40
+	s, g, now := rotationServer(t, perRepo)
+	failed := 2 * openRunBase(800) // the newest, one cycle's worth in each repository
+	for i := range failed {
+		id := int64(100 + 2*perRepo - 1 - i)
+		if err := s.Store.PutState(t.Context(), store.JobRunFailureKey(id), store.JobRunFailures{Count: 1, NextRetryAt: now.Add(10 * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		delay, _ := quotaCycle(t, s)
+		*now = now.Add(delay)
+	}
+	slices.Sort(g.turns)
+	var want []int64
+	for i := range 2*perRepo - failed {
+		want = append(want, int64(100+i))
+	}
+	if !slices.Equal(g.turns, want) {
+		t.Errorf("read %v, want %v", g.turns, want)
+	}
+}
+
 // checkRotationTools: the MCP tools count every job and carry the same note.
 func checkRotationTools(t *testing.T, s *Server, jobs int) {
 	t.Helper()
@@ -239,15 +355,20 @@ func TestRotationFinishedRunLeavesOnItsTurn(t *testing.T) {
 		v, _ := viewRotation(t, s)
 		return v.Live
 	}
-	for step() < jobs {
+	until := func(what string, done func() bool) {
+		t.Helper()
+		for range 24 {
+			if done() {
+				return
+			}
+		}
+		t.Fatalf("not in 24 cycles: %s", what)
 	}
 	turn := func() bool { return slices.Contains(g.read, 100) }
-	for turn() { // as the hour's requests fill up, fewer runs are read
-		step()
-	}
-	for !turn() {
-		step()
-	}
+	until("every run was read", func() bool { return step() == jobs })
+	// As the hour's requests fill up, fewer runs are read.
+	until("a cycle without the run's turn", func() bool { step(); return !turn() })
+	until("the run's turn", func() bool { step(); return turn() })
 	g.done[100] = true
 	turns := 0
 	for {
