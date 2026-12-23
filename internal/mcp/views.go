@@ -129,15 +129,18 @@ type LiveJobs struct {
 	RunningFleet      int    `json:"running_fleet"`
 	RunningOwnNoAgent int    `json:"running_own_no_agent"`
 	Unconfirmed       int    `json:"unconfirmed,omitempty"`
+	// ProbablyFinished: see JobRow.ProbablyFinishedAt.
+	ProbablyFinished int `json:"probably_finished,omitempty"`
 }
 
 var liveJobsSchema = Obj(map[string]Schema{
 	"waiting":              Int("Jobs waiting for a runner now, exact."),
 	"oldest_wait_s":        Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
-	"running":              Int("Jobs running now on any runner, exact."),
+	"running":              Int("Jobs running now on any runner, exact. Leaves out probably_finished."),
 	"running_fleet":        Int("Of running, those on machines with an agent."),
 	"running_own_no_agent": Int("Of running, those on your own self-hosted runners without an agent. Not a third party."),
 	"unconfirmed":          Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+	"probably_finished":    Int("Jobs GitHub still shows in progress whose runner has gone idle since, in no other count. Absent when none."),
 }, "waiting", "running", "running_fleet", "running_own_no_agent")
 
 // SyncState is the GitHub sync state. Error is a fixed code.
@@ -498,6 +501,8 @@ type JobRow struct {
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
 	// LastKnown: unconfirmed because no sync is current, but open at the last one.
 	LastKnown bool `json:"last_known,omitempty"`
+	// ProbablyFinishedAt: api.Job.ProbablyFinishedAt.
+	ProbablyFinishedAt *Time `json:"probably_finished_at,omitempty"`
 	// Copied: a re-run copy GitHub made of a finished job (SPEC.md §6);
 	// only get_job can return one.
 	Copied bool `json:"copied,omitempty"`
@@ -562,7 +567,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"queue_p5_s": Int("Best case: 5% of the jobs with a queue time waited this long or less."), "queue_p10_s": Int(""),
 		"queue_p50_s": Int(""), "queue_p95_s": Int(""), "queue_p99_s": Int(""),
 		"queue_mean_s": Int("Mean queue time of the jobs with a queue time; absent with none."), "cancelled_waiting": cancelledWaitingSchema,
-		"queue_jobs": Int("Jobs with a queue time: the set behind every queue number here. It has the jobs cancelled while they waited, which count does not."), "queue_over_5m": Int("Of queue_jobs, those that waited over 5 minutes."),
+		"queue_jobs": Int("Jobs whose wait for one of your own runners ended in the window: the set behind every queue number here. Unlike count it has jobs on runners without an agent and jobs cancelled while they waited. Jobs still waiting: live.waiting."), "queue_over_5m": Int("Of queue_jobs, those that waited over 5 minutes."),
 		"queue_over_5m_pct": Num("queue_over_5m as a share of queue_jobs; absent with none."), "duration_max_s": Int("The longest of the jobs with a duration; absent with none."),
 		"duration_p5_s": Int("Best case: 5% of the jobs with a duration took this long or less."), "duration_p10_s": Int(""),
 		"duration_p50_s": Int(""), "duration_p95_s": Int(""),
@@ -638,7 +643,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"queue_trend": Arr(Obj(map[string]Schema{
 		"day":          Str("UTC date, YYYY-MM-DD."),
 		"jobs_started": Int("Fleet jobs that started that day (UTC), whenever they were created."),
-		"n":            Int("Fleet jobs created that day (UTC) that have started or were cancelled before a runner took them: the count behind p50_s, p95_s and p99_s."),
+		"n":            Int("Jobs whose wait for one of your own runners ended that day (UTC), started or cancelled: the count behind p50_s, p95_s and p99_s."),
 		"p50_s":        Int("Absent when n is 0: no data, not 0."), "p95_s": Int(""), "p99_s": Int(""),
 		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("Absent when n is 0."),
 		"partial": Bool("The day is cut by the window's start, or is today."),
@@ -675,8 +680,8 @@ var FleetSummarySchema = Obj(map[string]Schema{
 			"overdue":       Int("Of those, waiting longer than the wait setting."),
 			"oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
 			"wanted":        Int("VMs for this label set."),
-			"reason": Enum("Why it gets fewer VMs than overdue jobs. no_pool: no burst pool covers this repo and these labels. idle_runner: idle runners of the fleet can take the others, one job each.",
-				api.BurstReasonNotOverdue, api.BurstReasonNoPool, api.BurstReasonIdleRunner, api.BurstReasonMaxVMs, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonStale),
+			"reason": Enum("Why it gets fewer VMs than overdue jobs. public_repo: public repositories get no on-demand VMs. no_pool: no burst pool covers this repo and these labels. idle_runner: idle runners of the fleet can take the others, one job each.",
+				api.BurstReasonNotOverdue, api.BurstReasonPublicRepo, api.BurstReasonNoPool, api.BurstReasonIdleRunner, api.BurstReasonMaxVMs, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonStale),
 		}, "repo", "labels", "waiting", "overdue", "oldest_wait_s", "wanted"), "By repo and label set, oldest first; at most 20. Jobs on GitHub-hosted labels and jobs without labels are left out."),
 		"more_groups":       Int("Groups left out. Absent when 0."),
 		"peak_vms_24h":      Int("Most VMs called for at once in the last 24 hours."),
@@ -735,7 +740,9 @@ var JobRowSchema = Obj(map[string]Schema{
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
 	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +
 		"its status may be out of date and it may have finished. Never counted as running or queued now."),
-	"last_known":   Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
+	"last_known": Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
+	"probably_finished_at": timeS("Probably finished, waiting for GitHub to confirm: when the job's runner went idle after the job started, as its agent reported, while status still says in_progress. " +
+		"Do not treat the job as running; no running count includes it. The next GitHub sync brings the real result."),
 	"confirmed_at": timeS("When GitHub last confirmed this open job's status."),
 	"copied": Bool("A re-run copy: GitHub copied this finished job into a later attempt of its run; it did not run again " +
 		"and no statistic counts it."),

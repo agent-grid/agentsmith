@@ -102,14 +102,21 @@ const QUEUE_HREF = `${OPEN_JOBS_HREF}&status=queued`;
 // with their time. Other unconfirmed rows (SPEC.md §3.1) stay in the table,
 // marked, but are only counted as unconfirmed.
 function liveState(d) {
-  const { total, waiting, queued, oldest_created_at: created, running, running_fleet: onFleet, running_own_no_agent: onOwn = 0, unconfirmed } = d.live;
+  const { total, waiting, queued, oldest_created_at: created, running, running_fleet: onFleet, running_own_no_agent: onOwn = 0, unconfirmed, probably_finished: finished = 0 } = d.live;
   // The Jobs status filter takes one value; link only when it covers all of them.
   const allQueued = waiting > 0 && queued === waiting;
   // Waits are measured to at: now, or the last sync while that is all that is
   // known.
   const stale = staleSync(d.github), at = waitsTo(stale);
   const oldest = created ? Math.max(0, (at - Date.parse(created)) / 1000) : 0;
-  return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed };
+  return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished };
+}
+
+// None is left running because all n have probably finished: they were running
+// at the last sync, or GitHub still shows them so while the sync is current.
+function allFinishedSentence(n, stale) {
+  const all = n === 1 ? 'it has probably finished' : 'all have probably finished';
+  return stale ? `${n} ${n === 1 ? 'was' : 'were'} running then; ${all} since.` : `GitHub still shows ${n} running; ${all}.`;
 }
 
 // Where the running jobs run, when not all of them are on the fleet.
@@ -358,6 +365,7 @@ function liveRow(d, ls, fw = () => null) {
   else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting > 0 });
   let runningSay = null;
   if (unknown) runningSay = null;
+  else if (!ls.running && ls.finished) runningSay = allFinishedSentence(ls.finished, st);
   else if (!ls.running && st) runningSay = 'Nothing was running then.';
   else if (!ls.running) runningSay = 'Nothing is running.';
   else if (ls.onFleet === ls.running) runningSay = ls.running === 1 ? 'It runs on your own runners.' : 'All on your own runners.';
@@ -405,7 +413,7 @@ function liveRow(d, ls, fw = () => null) {
       kit.statTile({
         label: 'Running', value: unknown ? null : ls.running,
         stale: st ? staleMark(st) : null,
-        say: runningSay,
+        say: runningSay && ls.running && ls.finished ? `${runningSay} ${ls.finished} more probably finished.` : runningSay,
         info: 'Jobs in progress on any runner: the fleet or any provider outside it.',
       }),
     ],
@@ -690,7 +698,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
         say: queueSay,
         more: queueLines(j),
-        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs. Jobs cancelled while waiting for a self-hosted runner count too, with their wait running until the cancel. Some of these were held by a concurrency group or an approval, not waiting for a runner: GitHub\'s final record looks the same, and more runners would not shorten those.', cancelledWaitingLine(j), PCTL_ABOUT].filter(Boolean),
+        info: ['Queue time: from GitHub creating a job to a runner starting it. Jobs that started in this window on your own runners, with or without an agent; every number here is over the same jobs. Jobs cancelled while waiting for a self-hosted runner count too, with their wait running until the cancel. GitHub-hosted and third-party jobs are left out, and so are jobs still waiting: the Waiting for a runner card counts those. Some of the cancelled ones were held by a concurrency group or an approval, not waiting for a runner: GitHub\'s final record looks the same, and more runners would not shorten those.', cancelledWaitingLine(j), PCTL_ABOUT].filter(Boolean),
       }),
       kit.statTile({
         label: 'Utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
@@ -934,11 +942,11 @@ function queueTrendPanel(d, win) {
   const box = h('div', { class: 'trend-box' });
   const data = trendData(days);
   const before = daysBeforeHistory(days, d.history_start);
-  const legendRow = legend([...TREND_SERIES].reverse().map(sr => [`trend-${sr.cls}`, sr.label]).concat([['trend-n', 'Fleet jobs per day']]));
+  const legendRow = legend([...TREND_SERIES].reverse().map(sr => [`trend-${sr.cls}`, sr.label]).concat([['trend-n', 'Jobs per day']]));
   const head = [h('h2', null, `Queue time per day · ${words}`), kit.infoTip([
-    'Queue time: from GitHub creating a job to a runner starting it, for fleet jobs (the same jobs as the queue tile), by the UTC day each was created.',
-    'The slowest day is the whole day (not today) with at least 20 fleet jobs whose p95 was highest.',
-    'Median, p95 and p99 per day (95% and 99% of that day\'s jobs waited that long or less), on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs each day had.',
+    'Queue time: from GitHub creating a job to a runner starting it, for the same jobs as the queue tile, by the UTC day each wait ended: when a runner took the job, or when it was cancelled.',
+    'The slowest day is the whole day (not today) with at least 20 jobs whose p95 was highest.',
+    'Median, p95 and p99 per day (95% and 99% of that day\'s jobs waited that long or less), on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs stopped waiting each day.',
     'A day without jobs is a gap, never zero. The first and last days are partial.',
     before ? 'Shaded: before job history starts, no records.' : 'Job records are kept indefinitely; machine samples 7 days.',
   ], { label: 'About queue time per day', key: 'queue-trend' })];
@@ -973,7 +981,7 @@ function liveTable(jobs) {
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
     { label: 'Ran on', cell: j => ui.ranOnCell(j) },
     { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : j.unconfirmed ? unconfirmedCell(j) : elapsedCell(j.created_at, 'Waiting so far')) },
-    { label: 'Running for', num: true, cell: j => (j.status !== 'in_progress' ? null : j.unconfirmed ? unconfirmedCell(j) : elapsedCell(j.started_at, 'Running so far')) },
+    { label: 'Running for', num: true, cell: j => (j.status !== 'in_progress' ? null : j.unconfirmed || j.probably_finished_at ? unconfirmedCell(j) : elapsedCell(j.started_at, 'Running so far')) },
   ], jobs, { rowKey: j => `job:${j.id}` });
 }
 
@@ -1097,7 +1105,7 @@ export function view(ctx, data) {
   const cut = ls.rows.length > 0 && ls.total > ls.rows.length;
   const liveHead = [h('h2', null, 'Live jobs'),
     ls.stale ? staleMark(ls.stale) : null,
-    ls.total ? h('span', { class: 'muted small' }, `${ls.running} running · ${ls.waiting} waiting${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
+    ls.total ? h('span', { class: 'muted small' }, `${ls.running} running · ${ls.waiting} waiting${ls.finished ? ` · ${ls.finished} probably finished` : ''}${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
     cut ? h('span', { class: 'muted small', 'data-scope': 'live-cut' }, `Showing the first ${ls.rows.length} of ${ls.total}`) : null];
   main.appendChild(panelWith(liveHead, cut ? kit.action({ label: 'View in Jobs', href: OPEN_JOBS_HREF, icon: 'arrow-right', small: true }) : null,
     ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: !ls.stale ? 'Nothing running or waiting.' : ls.stale.asOf ? `Nothing was running or waiting ${asOf(ls.stale.asOf)}.` : 'Running and waiting jobs are not known: GitHub has not synced yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),

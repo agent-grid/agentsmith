@@ -1,0 +1,6 @@
+{
+  // Vite looks for a tsconfig.json from each source file upwards. This one ends
+  // the search in site/, so a file planted above the checkout on a shared
+  // runner cannot redirect the build's imports.
+  "extends": "astro/tsconfigs/base"
+}

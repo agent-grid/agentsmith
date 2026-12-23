@@ -239,7 +239,7 @@ func mcpCounts(c api.Counts) mcp.Counts {
 
 // mcpLive is fleet_summary.live.
 func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
-	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed}
+	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished}
 	if l.OldestCreatedAt != nil {
 		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
 	}
@@ -656,6 +656,7 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn, Provider: mcp.Clean(j.Provider),
 		RunnerName: mcp.Clean(j.RunnerName), URL: jobURL(j.Repo, j.RunID, j.ID),
 		Unconfirmed: j.Unconfirmed, ConfirmedAt: mcp.TimePtr(j.ConfirmedAt), LastKnown: j.LastKnown, Copied: j.Copied,
+		ProbablyFinishedAt: mcp.TimePtr(j.ProbablyFinishedAt),
 	}
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}

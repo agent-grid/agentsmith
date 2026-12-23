@@ -601,7 +601,7 @@ type Overview struct {
 // the sync is not current (GitHubStatus.stale) the last known ones; Waiting is
 // the same set as WaitingNow.Jobs.
 type OpenTotals struct {
-	Total   int `json:"total"` // Waiting + Running + Unconfirmed
+	Total   int `json:"total"` // Waiting + Running + ProbablyFinished + Unconfirmed
 	Waiting int `json:"waiting"`
 	Queued  int `json:"queued"` // of Waiting, those with status "queued"
 	// OldestCreatedAt is when the oldest waiting job was created, null with none.
@@ -611,7 +611,9 @@ type OpenTotals struct {
 	// RunningOwnNoAgent: of Running, on the operator's own runners without
 	// an agent (ProviderOwnNoAgent).
 	RunningOwnNoAgent int `json:"running_own_no_agent"`
-	Unconfirmed       int `json:"unconfirmed"` // open rows in neither (SPEC.md §3.1)
+	Unconfirmed       int `json:"unconfirmed"` // open rows in none of the others (SPEC.md §3.1)
+	// ProbablyFinished counts the open jobs with Job.ProbablyFinishedAt.
+	ProbablyFinished int `json:"probably_finished"`
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -1045,8 +1047,10 @@ type ProviderUsage struct {
 	RunnersMore int      `json:"runners_more,omitempty"`
 }
 
-// JobSummary's queue numbers are over the jobs with a queue time and its
-// duration numbers over the jobs with a duration. Each group of numbers
+// JobSummary's queue numbers are over the waits that ended in the window
+// (store.Waits, SPEC.md §6 "Which waits count"): not a part of Count, which is
+// the fleet jobs created in it. Its duration numbers are over the jobs of
+// Count with a duration. Each group of numbers
 // is null together when no job has one, never 0. P5 and P10 are the best
 // cases (5% and 10% of the jobs were at or below them), P95 and P99 the
 // worst; with a single job every percentile is that job's value.
@@ -1071,8 +1075,8 @@ type JobSummary struct {
 	// CancelledWaiting counts the jobs among the queue times that were
 	// cancelled before a runner took them. They are not in Count or Minutes.
 	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
-	// QueueJobs is how many jobs have a queue time: the set behind every
-	// queue number here. QueueOver5m of them waited over 5 minutes, and
+	// QueueJobs is how many waits there are: the set behind every queue
+	// number here. Jobs still waiting are not in it: Overview.Live.Waiting. QueueOver5m of them waited over 5 minutes, and
 	// QueueOver5mPct is their share; null when QueueJobs is 0.
 	QueueJobs      int      `json:"queue_jobs"`
 	QueueOver5m    int      `json:"queue_over_5m"`
@@ -1086,10 +1090,8 @@ type JobSummary struct {
 // runner sample in the bucket (none added yet, all offline, drained or with
 // unknown counts); 0 means sampled and nothing busy or online. Unknown is
 // null, never 0.
-// QueueDay is one UTC day of Overview.queue_trend. Both counts are fleet
-// jobs. N, P50S, P95S and P99S: the queue time of the fleet jobs created
-// that day that have started or were cancelled before a runner took them (the
-// population of the Overview's queue tile);
+// QueueDay is one UTC day of Overview.queue_trend. N, P50S, P95S and P99S:
+// the waits that ended that day (the Overview queue tile's set);
 // the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
 // fleet jobs that started that day, whenever created. Partial: the day is
 // cut by the window's start or is today.
@@ -1522,6 +1524,11 @@ type Job struct {
 	// successful sync while no sync is current (GitHubStatus.stale): it
 	// counts in the outdated numbers, which are said with their time.
 	LastKnown bool `json:"last_known,omitempty"`
+	// ProbablyFinishedAt is when the job's runner went idle after the job
+	// started, by its agent, while GitHub still shows the job in progress
+	// (SPEC.md §3.1 "Probably finished"). Status stays GitHub's; the job
+	// counts as neither running nor last known. Absent without that evidence.
+	ProbablyFinishedAt *time.Time `json:"probably_finished_at,omitempty"`
 	// Copied marks a re-run copy: a finished job GitHub copied into a later
 	// attempt of its run when the run was re-run. It keeps the original's
 	// runner and times, so it is a later attempt that started before it was
@@ -1809,7 +1816,7 @@ type CapacityPool struct {
 
 type LabelQueue struct {
 	Labels    []string `json:"labels"`
-	Jobs      int      `json:"jobs"` // with a queue time: started, or cancelled before a runner took them
+	Jobs      int      `json:"jobs"` // waits that ended in the window, on the operator's own runners
 	QueueP50S *float64 `json:"queue_p50_s"`
 	QueueP95S *float64 `json:"queue_p95_s"`
 }

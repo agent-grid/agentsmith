@@ -215,6 +215,46 @@ func TestWindowsDeniedServiceUsesImagePathWithoutServiceIdentity(t *testing.T) {
 	}
 }
 
+// What a denied service looks like to the server, which must not take the
+// named runner's missing worker for an idle runner (SPEC.md §3.1 "Probably
+// finished"; internal/store, TestProbablyFinished sends the same runners).
+func TestWindowsDeniedServiceOnTheWire(t *testing.T) {
+	unknown := []string{api.ExposedUnknown}
+	for name, readable := range map[string]bool{"image path readable": true, "image path denied": false} {
+		t.Run(name, func(t *testing.T) {
+			root, exposed := t.TempDir(), []string(nil)
+			listener := windowsProcess{pid: 11, ppid: 10, image: "Runner.Listener.exe", root: root, imageRead: true, created: 20}
+			if !readable {
+				listener.root, listener.imageRead, exposed = "", false, unknown
+			}
+			scan := matchWindowsRunners([]windowsProcess{
+				{pid: 10, image: runnerServiceImage, created: 10}, listener,
+				{pid: 12, ppid: 11, image: "Runner.Worker.exe", created: 21},
+			}, []windowsRunnerService{{name: "actions.runner.acme-web.build-1-a", restricted: true}})
+			if scan.Incomplete {
+				t.Fatal("the scan is incomplete, so the server gets no runners")
+			}
+			var named, host, real int
+			got := snapshot(root, config.Config{}, scan.Processes, func(string) []string { return nil })
+			for _, r := range got {
+				state := r.RunnerState
+				state.RootHash = ""
+				switch {
+				case reflect.DeepEqual(state, api.RunnerState{Name: "build-1-a", IdentitySource: api.RunnerIdentityService, ServiceScopeHint: "acme-web", Exposed: unknown, Listener: true}):
+					named++
+				case reflect.DeepEqual(state, api.RunnerState{Exposed: unknown, Listener: true}):
+					host++
+				case reflect.DeepEqual(state, api.RunnerState{Exposed: exposed, Listener: true, Busy: true}):
+					real++
+				}
+			}
+			if len(got) != 3 || named != 1 || host != 1 || real != 1 {
+				t.Fatalf("runners %+v", got)
+			}
+		})
+	}
+}
+
 func TestWindowsServiceIdentityParsesFromTheEnds(t *testing.T) {
 	for _, tt := range []struct {
 		service, hint, name string

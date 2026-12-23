@@ -188,6 +188,10 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
+	waits, err := s.Store.Waits(ctx, records, from, now, store.JobQuery{Repos: repos})
+	if err != nil {
+		return out, err
+	}
 	step(ctx, "jobs")
 	recent, err := s.Store.QueryJobs(ctx, store.JobQuery{From: from, To: now, CompletedNewestFirst: true, Limit: 20, Repos: repos})
 	if err != nil {
@@ -305,14 +309,9 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 			out.HostedMinutes += jobMinutes(job)
 		case api.RanOnOther, api.RanOnOwnNoAgent:
 			out.OtherMinutes += jobMinutes(job)
-		default:
-			// It never started, or still waits: only a finished wait for the
-			// fleet counts, in the queue times (SPEC.md §6).
-			if job.FleetWait() {
-				fleet.AddWait(job)
-			}
 		}
 	}
+	fleet.AddWaits(waits)
 	out.Jobs = fleet.Summary()
 	step(ctx, "job_stats")
 	if d >= 14*24*time.Hour {
@@ -322,7 +321,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		if err != nil {
 			return out, err
 		}
-		out.QueueTrend = analytics.QueueTrend(records, starts, from, now)
+		out.QueueTrend = analytics.QueueTrend(waits, starts, from, now)
 		step(ctx, "queue_trend")
 	}
 	out.Timeseries = overviewSeries(sfrom, sd, starts, weights)
