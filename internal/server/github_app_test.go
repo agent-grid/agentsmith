@@ -547,7 +547,7 @@ func TestRefreshRejectedNeedsReconnectWithoutFallback(t *testing.T) {
 		t.Fatal("polling called GitHub with a broken app connection")
 	}
 	status, _ := e.st.JobGitHubStatus(t.Context())
-	if status.Connection != api.GitHubAppReconnectNeeded || status.Source != api.SourceApp {
+	if status.Connection != api.GitHubAppReconnectNeeded || status.Configured || status.Source != "" || status.LastError == "" {
 		t.Fatalf("status: %+v", status)
 	}
 	// One refresh attempt only.

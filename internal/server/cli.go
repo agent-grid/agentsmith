@@ -24,6 +24,8 @@ const serverUsage = `Usage:
   agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] [--json] | list [--json] | revoke ID
   agentsmith server mcp-operate on|off [--data-dir DIR]
   agentsmith server github set-token [--provision] [--token-file FILE]   # else the token on stdin
+  agentsmith server github token-source set (--url URL [--credential-file FILE] | -- PROGRAM [ARG...]) [--no-check] | check | clear
+  agentsmith server github app-token --app-id ID --installation-id ID --key-file FILE   # prints a GitHub App's installation token
   agentsmith server watch add|remove|list [owner/repo]
   agentsmith server doctor [--data-dir DIR] [--json]
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] [--data-dir DIR]
@@ -43,6 +45,8 @@ type cli struct {
 	writeConfig func(Config) error
 	// health replaces server doctor's GET /healthz in tests (nil: real).
 	health func(ctx context.Context, publicURL string) (healthInfo, error)
+	// githubBase replaces GitHub's API address in tests (empty: the real one).
+	githubBase string
 	// now and sleep drive server drain --wait in tests (nil: real time).
 	now   func() time.Time
 	sleep func(time.Duration)
@@ -90,8 +94,14 @@ func (c *cli) main(args []string) error {
 		if len(args) >= 2 && args[1] == "clear-token" {
 			return c.githubClearToken(args[2:])
 		}
+		if len(args) >= 2 && args[1] == "token-source" {
+			return c.tokenSourceCmd(args[2:])
+		}
+		if len(args) >= 2 && args[1] == "app-token" {
+			return c.appToken(args[2:])
+		}
 		if len(args) < 2 || args[1] != "set-token" {
-			return cliutil.Usagef("usage: agentsmith server github set-token [--provision] [--token-file FILE] < token | clear-token --poll|--provision")
+			return cliutil.Usagef("usage: agentsmith server github set-token [--provision] [--token-file FILE] < token | clear-token --poll|--provision | token-source set|check|clear | app-token")
 		}
 		return c.githubSetToken(args[2:])
 	case "watch":
