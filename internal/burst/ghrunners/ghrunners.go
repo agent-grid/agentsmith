@@ -59,17 +59,13 @@ func (r *Runners) MayStart(ctx context.Context) error {
 	return nil
 }
 
-// Register implements burst.Runners.
+// Register implements burst.Runners. It never looks the group up: the id is
+// the one CheckGroup returned.
 func (r *Runners) Register(ctx context.Context, spec burst.RunnerSpec) (int64, string, error) {
-	c := r.client()
-	group, err := findGroup(ctx, c, spec.Org, spec.Group)
-	if err != nil {
-		return 0, "", refusal(err)
+	if spec.GroupID <= 0 {
+		return 0, "", fmt.Errorf("%w: no runner group was checked", burst.ErrRunnerRefused)
 	}
-	if group == nil {
-		return 0, "", fmt.Errorf("%w: no single runner group of that name", burst.ErrRunnerRefused)
-	}
-	id, config, err := c.OrgJITConfig(ctx, spec.Org, spec.Name, group.ID, spec.Labels)
+	id, config, err := r.client().OrgJITConfig(ctx, spec.Org, spec.Name, spec.GroupID, spec.Labels)
 	if err != nil {
 		return 0, "", refusal(err)
 	}
@@ -148,11 +144,15 @@ func (r *Runners) Get(ctx context.Context, org string, id int64) (burst.Runner, 
 	return convert(x)
 }
 
-// convert refuses a runner that GitHub did not describe in full: one taken
-// for free by mistake would lose its VM in the middle of a job.
+// convert refuses a runner that GitHub did not describe in full, or whose
+// status is not one we know: one taken for free by mistake would lose its VM
+// in the middle of a job. An error is a failed read, which moves nothing.
 func convert(x github.OrgRunner) (burst.Runner, error) {
 	if x.Status == nil || x.Busy == nil {
 		return burst.Runner{}, github.ErrDecode
+	}
+	if *x.Status != "online" && *x.Status != "offline" {
+		return burst.Runner{}, fmt.Errorf("%w: a runner's status is neither online nor offline", github.ErrDecode)
 	}
 	return burst.Runner{ID: x.ID, Name: x.Name, Online: *x.Status == "online", Busy: *x.Busy}, nil
 }
