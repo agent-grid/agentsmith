@@ -61,5 +61,12 @@ export function makeStore(st) {
         return st;
       });
     },
+    async telegram(tg) {
+      return serial(async () => {
+        const out = await api.patchSettings({ telegram: tg });
+        st.telegram = out.telegram || tg;
+        return st;
+      });
+    },
   };
 }

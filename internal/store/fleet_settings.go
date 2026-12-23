@@ -9,17 +9,19 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// ReplaceSettings writes every editable field of api.Settings in one
-// transaction, so a failed or cancelled request leaves the old values. The
-// caller validates first.
+// ReplaceSettings writes the PUT-editable fields of api.Settings
+// (watched_repos, poll_interval_s, backfill_hours, merges_per_day_target) in
+// one transaction, so a failed or cancelled request leaves the old values. The
+// caller validates first. Telegram settings are updated only via PATCH.
 func (s *Store) ReplaceSettings(ctx context.Context, in api.Settings) error {
 	if in.WatchedRepos == nil {
 		in.WatchedRepos = []string{}
 	}
-	values := []struct {
+	type kv struct {
 		key string
 		v   any
-	}{
+	}
+	values := []kv{
 		{SettingWatchedRepos, in.WatchedRepos},
 		{SettingPollIntervalS, in.PollIntervalS},
 		{SettingBackfillHours, in.BackfillHours},

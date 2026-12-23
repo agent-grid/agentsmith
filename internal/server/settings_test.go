@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 func validSettings() api.Settings {
@@ -336,5 +337,46 @@ func TestSettingsPatchTargetOnly(t *testing.T) {
 	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", map[string]any{"watched_repos": []string{}})
 	if got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)); len(got.WatchedRepos) != 2 {
 		t.Fatalf("patch touched the watch list: %v", got.WatchedRepos)
+	}
+}
+
+// PUT /api/ui/settings ignores any telegram object so saving general settings
+// never overwrites Telegram configuration (which is updated only via PATCH).
+func TestSettingsPutPreservesTelegram(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+
+	wantTG := api.TelegramSettings{
+		Enabled:             true,
+		ChatID:              "-1001234567890",
+		CommandsEnabled:     true,
+		NotifyCIStart:       true,
+		NotifyCIEnd:         true,
+		CIGranularity:       api.TelegramCIGranularityBoth,
+		NotifyMachineDown:   true,
+		NotifyRunnerFailing: true,
+	}
+	if err := e.st.PutSetting(t.Context(), store.SettingTelegram, wantTG); err != nil {
+		t.Fatal(err)
+	}
+
+	s := validSettings()
+	s.PollIntervalS = 120
+	s.Telegram = &api.TelegramSettings{
+		Enabled:       false,
+		ChatID:        "999999999",
+		CIGranularity: api.TelegramCIGranularityJob,
+	}
+	putResp := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", s))
+	if putResp.PollIntervalS != 120 {
+		t.Fatalf("PollIntervalS = %d, want 120", putResp.PollIntervalS)
+	}
+	if putResp.Telegram == nil || *putResp.Telegram != wantTG {
+		t.Fatalf("PUT response Telegram = %+v, want %+v", putResp.Telegram, wantTG)
+	}
+
+	got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if got.Telegram == nil || *got.Telegram != wantTG {
+		t.Fatalf("GET after PUT Telegram = %+v, want %+v", got.Telegram, wantTG)
 	}
 }

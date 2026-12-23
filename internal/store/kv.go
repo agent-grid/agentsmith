@@ -14,6 +14,7 @@ import (
 const (
 	SecretGitHubToken          = "github_token"           // poller token (read)
 	SecretGitHubProvisionToken = "github_provision_token" // optional; only for runner registration tokens
+	SecretTelegramToken        = "telegram_token"         // Telegram bot token (write-only)
 )
 
 // Setting keys. The value of each is JSON.
@@ -25,6 +26,7 @@ const (
 	SettingProviderRules = "provider_rules"        // []api.ProviderRule
 	SettingMCPOperate    = "mcp_operate"           // bool, defaults to false
 	SettingAdminPassword = "admin_password_bcrypt" // string (a hash, not a secret value)
+	SettingTelegram      = "telegram"              // api.TelegramSettings
 	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
 	// and not yet connected (public identifiers only, never a secret).
 	SettingGitHubAppCandidate = "github_app_candidate"
@@ -172,6 +174,22 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 		return out, err
 	}
 	out.ProvisionTokenSet = found
+	tg := api.TelegramSettings{
+		CIGranularity: api.TelegramCIGranularityRun,
+		BackupHour:    api.TelegramDefaultBackupHour,
+	}
+	if _, err := s.GetSetting(ctx, SettingTelegram, &tg); err != nil {
+		return out, err
+	}
+	if tg.CIGranularity == "" {
+		tg.CIGranularity = api.TelegramCIGranularityRun
+	}
+	_, tgFound, err := s.GetSecret(ctx, SecretTelegramToken)
+	if err != nil {
+		return out, err
+	}
+	tg.TokenSet = tgFound
+	out.Telegram = &tg
 	return out, nil
 }
 
@@ -187,8 +205,17 @@ func (s *Store) ProviderRules(ctx context.Context) ([]api.ProviderRule, error) {
 	return rules, nil
 }
 
+func normalizeTelegramForStore(tg api.TelegramSettings) api.TelegramSettings {
+	tg.TokenSet = false
+	if tg.CIGranularity == "" {
+		tg.CIGranularity = api.TelegramCIGranularityRun
+	}
+	return tg
+}
+
 // SaveSettings persists the editable fields of api.Settings. The caller
-// validates them first. GitHubTokenSet and PublicURL are ignored.
+// validates them first. GitHubTokenSet, ProvisionTokenSet, MCPOperate,
+// PublicURL, GitHubApp and Telegram.TokenSet are ignored.
 func (s *Store) SaveSettings(ctx context.Context, in api.Settings) error {
 	if in.WatchedRepos == nil {
 		in.WatchedRepos = []string{}
@@ -202,5 +229,13 @@ func (s *Store) SaveSettings(ctx context.Context, in api.Settings) error {
 	if err := s.PutSetting(ctx, SettingBackfillHours, in.BackfillHours); err != nil {
 		return err
 	}
-	return s.PutSetting(ctx, SettingMergesTarget, in.MergesPerDayTarget)
+	if err := s.PutSetting(ctx, SettingMergesTarget, in.MergesPerDayTarget); err != nil {
+		return err
+	}
+	if in.Telegram != nil {
+		if err := s.PutSetting(ctx, SettingTelegram, normalizeTelegramForStore(*in.Telegram)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
