@@ -167,6 +167,22 @@ if [ "$uninstrumented" != "'-gcflags=modernc.org/...=-race=false'" ]; then
 	exit 1
 fi
 
+# The daily run must race-test SQLite as well. Record the arguments with a stub.
+mkdir stub
+cat >stub/go <<'EOF'
+#!/bin/sh
+case "$*" in
+"list -race ./internal/server") echo server ;;
+list*) printf 'server\nstore\n' ;;
+*) echo "$*" ;;
+esac
+EOF
+chmod +x stub/go
+PATH="$tmp/stub:$PATH" AGENTSMITH_RACE_SQLITE=true sh scripts/test-go-race.sh other >daily-args
+PATH="$tmp/stub:$PATH" AGENTSMITH_RACE_SQLITE=false sh scripts/test-go-race.sh other >usual-args
+echo 'test -race -count=1 -timeout 25m store' | diff -u - daily-args
+echo 'test -race -gcflags=modernc.org/...=-race=false -timeout 25m store' | diff -u - usual-args
+
 # Abrupt failures may print diagnostics without a terminal test event.
 cat > abrupt-events.json <<'EOF'
 {"Action":"output","Package":"example.com/ci/internal/server","Output":"package diagnostic\n"}

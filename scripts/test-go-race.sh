@@ -8,7 +8,11 @@ set -efu
 # standard library and database/sql stay instrumented, so a race in our code is
 # still reported, around database calls included. Every go test call below
 # passes the flag, so the packages are compiled once.
-sqlite_norace='-gcflags=modernc.org/...=-race=false'
+race_scope='-gcflags=modernc.org/...=-race=false'
+# The daily CI run checks SQLite too, and never reuses a cached result.
+if [ "${AGENTSMITH_RACE_SQLITE:-}" = true ]; then
+	race_scope=-count=1
+fi
 
 case ${1:-} in
 other)
@@ -17,7 +21,7 @@ other)
 	others=$(printf '%s\n' "$packages" | grep -Fvx "$server")
 	# Go import paths have no whitespace. Globbing is disabled above.
 	# shellcheck disable=SC2086
-	exec go test -race "$sqlite_norace" -timeout 25m $others
+	exec go test -race "$race_scope" -timeout 25m $others
 	;;
 first|rest|third) lane=$1 ;;
 *)
@@ -27,10 +31,10 @@ first|rest|third) lane=$1 ;;
 esac
 
 here=$(cd "$(dirname "$0")" && pwd)
-listed=$(go test -race "$sqlite_norace" -list '^(Test|Fuzz|Example)' ./internal/server)
+listed=$(go test -race "$race_scope" -list '^(Test|Fuzz|Example)' ./internal/server)
 pattern=$(printf '%s\n' "$listed" |
 	go run "$here/server-race-shards.go" "$here/server-race-weights.json" "$lane")
-set -- -race "$sqlite_norace" -timeout 25m -run "$pattern" ./internal/server
+set -- -race "$race_scope" -timeout 25m -run "$pattern" ./internal/server
 if [ -z "${AGENTSMITH_RACE_TIMINGS:-}" ]; then
 	exec go test "$@"
 fi
