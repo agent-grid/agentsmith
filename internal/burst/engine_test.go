@@ -593,7 +593,6 @@ func TestRestart(t *testing.T) {
 	})
 }
 
-// Turned off, paused or deleted while GitHub or the cloud answers.
 // A setting that can't be read right before the create stops the start, even
 // when what came with the error says on.
 func TestUnreadableSettingBeforeTheCreate(t *testing.T) {
@@ -613,6 +612,7 @@ func TestUnreadableSettingBeforeTheCreate(t *testing.T) {
 	equal(t, "audit rows", w.audit(), started, "server burst_vm_deleted restart (no VM)")
 }
 
+// Turned off, paused or deleted while GitHub or the cloud answers.
 func TestChangedDuringStart(t *testing.T) {
 	stop := map[string]func(*world){
 		"off":        func(w *world) { w.ctl.On = false },
