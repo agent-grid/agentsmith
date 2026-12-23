@@ -48,7 +48,7 @@ func (s *Store) AddQueueSample(ctx context.Context, fleet QueueSample, perRepo m
 		return err
 	}
 	for repo, q := range perRepo {
-		q.IdleCantTake, q.BurstWanted = 0, nil
+		q.IdleCantTake, q.BurstWanted, q.BurstUnserved = 0, nil, 0
 		if err := put(strings.ToLower(repo), q); err != nil {
 			return err
 		}
@@ -58,10 +58,10 @@ func (s *Store) AddQueueSample(ctx context.Context, fleet QueueSample, perRepo m
 
 // QueueSamples returns one sample per fleet row in [from, to], oldest
 // first. With repos (a project filter), Waiting is the sum of their rows at
-// that time and OldestWaitS the longest; IdleCantTake and the burst counts
-// stay fleet-wide.
+// that time and OldestWaitS the longest; IdleCantTake stays fleet-wide.
+// The burst counts are BurstSamples'.
 func (s *Store) QueueSamples(ctx context.Context, from, to time.Time, repos ...string) ([]QueueSample, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT t, repo, waiting, oldest_wait_s, idle_cant_take, burst_wanted, burst_unserved FROM queue_samples
+	rows, err := s.DB.QueryContext(ctx, `SELECT t, repo, waiting, oldest_wait_s, idle_cant_take FROM queue_samples
 		WHERE t >= ? AND t <= ? ORDER BY t`, Unix(from), Unix(to))
 	if err != nil {
 		return nil, err
@@ -83,16 +83,12 @@ func (s *Store) QueueSamples(ctx context.Context, from, to time.Time, repos ...s
 		var t int64
 		var repo string
 		var waiting, idle int
-		var oldest, burst, unserved sql.NullInt64
-		if err := rows.Scan(&t, &repo, &waiting, &oldest, &idle, &burst, &unserved); err != nil {
+		var oldest sql.NullInt64
+		if err := rows.Scan(&t, &repo, &waiting, &oldest, &idle); err != nil {
 			return nil, err
 		}
 		if repo == "" {
 			q := QueueSample{T: Time(t), IdleCantTake: idle}
-			if burst.Valid {
-				v := int(burst.Int64)
-				q.BurstWanted, q.BurstUnserved = &v, int(unserved.Int64)
-			}
 			if len(want) == 0 {
 				q.Waiting = waiting
 				if oldest.Valid {
@@ -122,4 +118,30 @@ func (s *Store) QueueSamples(ctx context.Context, from, to time.Time, repos ...s
 		}
 	}
 	return out, nil
+}
+
+// BurstSamples returns the fleet rows in [from, to], oldest first, with only
+// T and the burst counts set.
+func (s *Store) BurstSamples(ctx context.Context, from, to time.Time) ([]QueueSample, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT t, burst_wanted, burst_unserved FROM queue_samples
+		WHERE t >= ? AND t <= ? AND repo = '' ORDER BY t`, Unix(from), Unix(to))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []QueueSample
+	for rows.Next() {
+		var t int64
+		var wanted, unserved sql.NullInt64
+		if err := rows.Scan(&t, &wanted, &unserved); err != nil {
+			return nil, err
+		}
+		q := QueueSample{T: Time(t)}
+		if wanted.Valid {
+			v := int(wanted.Int64)
+			q.BurstWanted, q.BurstUnserved = &v, int(unserved.Int64)
+		}
+		out = append(out, q)
+	}
+	return out, rows.Err()
 }

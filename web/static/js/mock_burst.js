@@ -11,11 +11,11 @@ export function overviewBurst(set, waiting, now) {
   let left = set.max_vms, unserved = 0, reason;
   const groups = waiting.groups.filter(g => !g.hosted && g.labels.length).map(g => {
     const overdue = now - Date.parse(g.oldest_created_at) > set.wait_s * 1000 ? g.jobs : 0;
-    const has = new Set();
-    for (const p of set.pools) if (p.repos.includes(g.repo.toLowerCase())) for (const l of p.labels) has.add(l.toLowerCase());
+    const pool = set.pools.find(p => p.repos.includes(g.repo.toLowerCase())
+      && g.labels.every(l => p.labels.some(x => x.toLowerCase() === l.toLowerCase())));
     const out = { repo: g.repo, labels: g.labels, waiting: g.jobs, overdue, oldest_created_at: g.oldest_created_at, wanted: 0 };
     if (!overdue) out.reason = 'not_overdue';
-    else if (!g.labels.every(l => has.has(l.toLowerCase()))) out.reason = 'no_pool';
+    else if (!pool) out.reason = 'no_pool';
     else if (g.eligible > g.eligible_busy) out.reason = 'idle_runner';
     else {
       out.wanted = Math.min(overdue, left);

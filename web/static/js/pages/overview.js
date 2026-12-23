@@ -995,7 +995,7 @@ export function view(ctx, data) {
   main.appendChild(liveRow(d, ls, fw));
   const capability = capabilityPanel(d, win);
   if (capability) main.appendChild(capability);
-  const onDemand = burstPanel(d.burst);
+  const onDemand = burstPanel(d.burst, sel && sel.repos.length ? projects.fleetWide() : null);
   if (onDemand) main.appendChild(onDemand);
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
   const history = historyNote(d, win);

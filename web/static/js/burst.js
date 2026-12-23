@@ -19,20 +19,24 @@ const REASONS = {
 };
 export const burstReason = code => (code ? REASONS[code] || code : '');
 
+// Jobs left waiting: "more" only beside jobs that would get a VM.
+const left = (n, served) => (served ? plural(n, 'more job', 'more jobs') : plural(n, 'job', 'jobs'));
+
 // The panel's two sentences: now, and the last 24 hours.
 export function burstWords(b) {
   const now = `${b.wanted ? `Would run ${plural(b.wanted, 'cloud VM', 'cloud VMs')} now` : 'Would run no cloud VM now'}${
     b.reason ? ` (${burstReason(b.reason).replace(/^(?!GitHub|VM)[A-Z]/, c => c.toLowerCase())})` : ''}.${
-    b.unserved ? ` ${plural(b.unserved, 'more job', 'more jobs')} would still wait.` : ''}`;
+    b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}`;
   const d = b.day;
   if (!d || !d.hours_covered) return [now, 'Nothing recorded yet for the last 24 hours.'];
   const part = d.hours_covered < 23.5 ? `, from the ${fmtNum(d.hours_covered, 1)} h recorded` : '';
   return [now, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}.${
-    d.peak_unserved ? ` At the worst moment ${plural(d.peak_unserved, 'more job', 'more jobs')} would still have waited.` : ''}`];
+    d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`];
 }
 
-// burstPanel is the Overview's panel; null while burst is off.
-export function burstPanel(b) {
+// burstPanel is the Overview's panel; null while burst is off. fleetWide is
+// the page's "fleet-wide" tag under a project filter, which never narrows it.
+export function burstPanel(b, fleetWide = null) {
   if (!b) return null;
   const chips = labels => h('span', { class: 'cap-labels', title: labels.join(', ') }, labels.slice(0, 8).map(l => h('span', { class: 'chip' }, l)),
     labels.length > 8 ? h('span', { class: 'muted small' }, `and ${labels.length - 8} more`) : null);
@@ -51,7 +55,7 @@ export function burstPanel(b) {
     for (const [k, v] of [['tabindex', '0'], ['role', 'region'], ['aria-label', 'On-demand runners, table']]) table.setAttribute(k, v);
   }
   return h('section', { class: 'panel capability-panel', 'data-scope': 'panel:On-demand runners' },
-    h('div', { class: 'panel-head' }, h('h2', null, 'On-demand runners'), h('span', { class: 'tag' }, 'Dry run'),
+    h('div', { class: 'panel-head' }, h('h2', null, 'On-demand runners'), h('span', { class: 'tag' }, 'Dry run'), fleetWide,
       kit.infoTip([
         'What would start for the jobs waiting now. No VM is created and nothing is spent.',
         'One VM per job that has waited too long and that none of your free runners can take, oldest first, up to your limits.',
@@ -74,7 +78,7 @@ export function burstCard(store) {
     [['off', 'Off'], ['dry_run', 'Dry run: show what would start']].map(([v, t]) => h('option', { value: v, selected: v === b.mode }, t)));
   // A number field in a friendlier unit than the API's.
   const num = (id, label, value, min, max, per = 1, help) => {
-    const input = h('input', { id: `burst-${id}`, type: 'number', value: String(value / per), min: String(min), max: String(max), step: 'any', required: true });
+    const input = h('input', { id: `burst-${id}`, type: 'number', value: String(value / per), min: String(min), max: String(max), step: id === 'max' ? '1' : 'any', required: true });
     return { field: h('div', { class: 'field' }, h('label', { for: `burst-${id}` }, label), input, help ? h('div', { class: 'help' }, help) : null),
       get: () => (per === 1 ? Number(input.value) : Math.round(Number(input.value) * per)) };
   };
@@ -122,6 +126,10 @@ export function burstCard(store) {
     const value = c => el => el.querySelector(`.pool-${c}`).value.trim();
     const out = { mode: mode.value, pools: [...list.children].map(el => ({ repos: split(value('repos')(el)), labels: split(value('labels')(el)), group: value('group')(el) })) };
     for (const [k, x] of Object.entries(f)) out[k] = x.get();
+    if (!Number.isInteger(out.max_vms)) {
+      say('err', 'VMs at once must be a whole number.');
+      return;
+    }
     try {
       await store.burst(out);
       say('ok', out.mode === 'off' ? 'Saved.' : 'Saved. The Overview shows what would start.');

@@ -108,46 +108,37 @@ func cleanBurstPool(p api.BurstPool, n int) (api.BurstPool, error) {
 	if l := routing.ReservedLabel(out.Labels); l != "" {
 		return out, inputErrorf("pool %d: the label %q is for release runners; burst runners never take release jobs", n, l)
 	}
-	if routing.Hosted(out.Labels) {
+	// One at a time: beside self-hosted, an image name is not Hosted.
+	if slices.ContainsFunc(out.Labels, func(l string) bool { return routing.Hosted([]string{l}) }) {
 		return out, inputErrorf("pool %d: these labels name a GitHub-hosted runner", n)
 	}
 	return out, nil
 }
 
-// burstDecision is the decision for the fleet-wide waiting picture p. used
-// is the VM-hours of the last 24 hours.
-func burstDecision(p waitPicture, set api.BurstSettings, stale bool, used float64, now time.Time) burst.Decision {
-	created := map[string][]time.Time{}
-	for _, j := range p.jobs {
-		k := routing.GroupKey(j.Repo, j.Labels)
-		created[k] = append(created[k], j.CreatedAt)
+// burstNow makes the decision at now for the whole fleet: every serving
+// runner and every waiting job, never a project filter's. nil while burst
+// is off.
+func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []routing.Job, st api.Settings, gh api.GitHubStatus, now time.Time) (*api.BurstState, error) {
+	if st.Burst.Mode == api.BurstOff {
+		return nil, nil
 	}
-	in := burst.Input{Now: now, Settings: set, Stale: stale, VMHours: used}
-	for _, g := range p.now.Groups { // oldest first
-		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
-			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], IdleEligible: g.Eligible - g.EligibleBusy})
-	}
-	return burst.Decide(in)
-}
-
-// burstNow makes the decision at now from the fleet-wide picture p; nil
-// while burst is off.
-func (s *Server) burstNow(ctx context.Context, p waitPicture, now time.Time) (*api.BurstState, error) {
-	st, err := s.Store.Settings(ctx)
-	if err != nil || st.Burst.Mode == api.BurstOff {
-		return nil, err
-	}
-	samples, err := s.Store.QueueSamples(ctx, now.Add(-burstDay-queueSampleSpanMax), now)
-	if err != nil {
-		return nil, err
-	}
-	gh, err := s.Store.JobGitHubStatus(ctx)
+	samples, err := s.Store.BurstSamples(ctx, now.Add(-burstDay-queueSampleSpanMax), now)
 	if err != nil {
 		return nil, err
 	}
 	out := &api.BurstState{Mode: st.Burst.Mode, AsOf: now, Groups: []api.BurstGroup{},
 		Day: burstUsage(samples, queueSampleSpan(st.PollIntervalS), now)}
-	d := burstDecision(p, st.Burst, burstStale(gh, st.PollIntervalS, now), out.Day.VMHours, now)
+	created := map[string][]time.Time{}
+	for _, j := range jobs {
+		k := routing.GroupKey(j.Repo, j.Labels)
+		created[k] = append(created[k], j.CreatedAt)
+	}
+	in := burst.Input{Now: now, Settings: st.Burst, Stale: burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours}
+	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
+		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
+			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], IdleEligible: g.Eligible - g.EligibleBusy})
+	}
+	d := burst.Decide(in)
 	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason
 	for _, g := range d.Groups {
 		out.Groups = append(out.Groups, api.BurstGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Waiting: g.Waiting, Overdue: g.Overdue,
@@ -156,9 +147,10 @@ func (s *Server) burstNow(ctx context.Context, p waitPicture, now time.Time) (*a
 	return out, nil
 }
 
-// burstStale: GitHub was not read recently enough to know what waits.
+// burstStale: syncing is paused, or GitHub was not read recently enough to
+// know what waits.
 func burstStale(gh api.GitHubStatus, pollIntervalS int, now time.Time) bool {
-	return gh.LastSuccessAt == nil ||
+	return gh.PauseReason != "" || gh.LastSuccessAt == nil ||
 		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin)
 }
 
@@ -177,14 +169,14 @@ func burstUsage(samples []store.QueueSample, span time.Duration, now time.Time) 
 		if i+1 < len(samples) && samples[i+1].T.Before(end) {
 			end = samples[i+1].T
 		}
+		if !end.After(from) {
+			continue // ended before the window
+		}
 		if start.Before(from) {
 			start = from
 		}
 		if end.After(now) {
 			end = now
-		}
-		if end.Before(start) {
-			continue // ended before the window
 		}
 		covered += end.Sub(start)
 		used += time.Duration(*q.BurstWanted) * end.Sub(start)

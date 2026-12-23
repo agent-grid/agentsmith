@@ -15,6 +15,7 @@ const say = x => console.log(b.burstWords(x).join(" "));
 say({ wanted: 0, groups: [], day: day(0, 0, 0) });
 say({ wanted: 1, groups: [], day: day(1, 0.5, 3) });
 say({ wanted: 6, unserved: 1, reason: "max_vms", groups: [], day: day(6, 41.25, 24, 29) });
+say({ wanted: 0, unserved: 3, reason: "hours_cap", groups: [], day: day(0, 0, 24, 1) });
 say({ wanted: 0, reason: "stale", groups: [], day: day(2, 1, 24) });
 console.log(["not_overdue", "no_pool", "idle_runner", "max_vms", "hours_cap", "stale", undefined].map(b.burstReason).join("|"));
 console.log(b.burstPanel(undefined));`)
@@ -22,6 +23,7 @@ console.log(b.burstPanel(undefined));`)
 		"Would run no cloud VM now. Nothing recorded yet for the last 24 hours.",
 		"Would run 1 cloud VM now. Last 24 hours: at most 1 VM at once, about 0.5 VM-hours, from the 3.0 h recorded.",
 		"Would run 6 cloud VMs now (VM limit reached). 1 more job would still wait. Last 24 hours: at most 6 VMs at once, about 41.3 VM-hours. At the worst moment 29 more jobs would still have waited.",
+		"Would run no cloud VM now (the day's VM-hours are used). 3 jobs would still wait. Last 24 hours: at most 0 VMs at once, about 0.0 VM-hours. At the worst moment 1 job would still have waited.",
 		"Would run no cloud VM now (GitHub was not read recently). Last 24 hours: at most 2 VMs at once, about 1.0 VM-hours.",
 		"Not waiting long enough yet|Not allowed in Settings|One of your runners is free|VM limit reached|The day's VM-hours are used|GitHub was not read recently|",
 		"null",

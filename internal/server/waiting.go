@@ -50,24 +50,34 @@ type consentSuggestion struct {
 	repo string
 }
 
+// waitingJobs is the same set as the Overview's "Waiting for a runner":
+// confirmed by GitHub and not started.
+func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string) ([]routing.Job, error) {
+	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
+	if err != nil {
+		return nil, err
+	}
+	var jobs []routing.Job
+	for _, j := range active {
+		if j.Unconfirmed || j.Status == "in_progress" {
+			continue
+		}
+		jobs = append(jobs, routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt})
+	}
+	return jobs, nil
+}
+
 // waitingPicture reads the waiting jobs and the serving runners and
 // classifies them (internal/routing). With a project filter (SPEC §7.1)
 // only the repos' jobs wait, like the Live jobs list; every serving runner
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
 	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
-	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
+	jobs, err := s.waitingJobs(ctx, now, repos...)
 	if err != nil {
 		return out, err
 	}
-	var jobs []routing.Job
-	for _, j := range active {
-		// The same set as the Overview's "Waiting for a runner": confirmed
-		// by GitHub and not started.
-		if j.Unconfirmed || j.Status == "in_progress" {
-			continue
-		}
-		jobs = append(jobs, routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt})
+	for _, j := range jobs {
 		if out.oldest == nil || j.CreatedAt.Before(*out.oldest) {
 			t := j.CreatedAt
 			out.oldest = &t
@@ -279,12 +289,19 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		}
 		perRepo[k] = r
 	}
-	b, err := s.burstNow(ctx, p, now)
-	if err != nil {
-		return err
-	}
-	if b != nil {
-		q.BurstWanted, q.BurstUnserved = &b.Wanted, b.Unserved
+	if settings.Burst.Mode != api.BurstOff {
+		gh, err := s.Store.JobGitHubStatus(ctx)
+		if err != nil {
+			return err
+		}
+		b, err := s.burstNow(ctx, p.runners, p.jobs, settings, gh, now)
+		if err != nil {
+			return err
+		}
+		// Not decided is unknown, never a stored 0.
+		if b.Reason != api.BurstReasonStale {
+			q.BurstWanted, q.BurstUnserved = &b.Wanted, b.Unserved
+		}
 	}
 	return s.Store.AddQueueSample(ctx, q, perRepo)
 }

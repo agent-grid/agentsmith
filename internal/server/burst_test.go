@@ -37,22 +37,23 @@ func TestBurstSettings(t *testing.T) {
 	// A refused object changes nothing, nor does anything sent with it.
 	target := 9.0
 	for name, edit := range map[string]func(*api.BurstSettings){
-		"mode":          func(b *api.BurstSettings) { b.Mode = "auto" },
-		"max_vms 0":     func(b *api.BurstSettings) { b.MaxVMs = 0 },
-		"max_vms 51":    func(b *api.BurstSettings) { b.MaxVMs = 51 },
-		"wait":          func(b *api.BurstSettings) { b.WaitS = 59 },
-		"lifetime":      func(b *api.BurstSettings) { b.MaxLifetimeS = 60 },
-		"idle":          func(b *api.BurstSettings) { b.IdleTimeoutS = 3601 },
-		"hours":         func(b *api.BurstSettings) { b.MaxVMHoursPerDay = 481 },
-		"no repos":      func(b *api.BurstSettings) { b.Pools[0].Repos = nil },
-		"bad repo":      func(b *api.BurstSettings) { b.Pools[0].Repos = []string{"../x"} },
-		"two owners":    func(b *api.BurstSettings) { b.Pools[0].Repos = []string{"acme/web", "other/lib"} },
-		"no group":      func(b *api.BurstSettings) { b.Pools[0].Group = " " },
-		"no labels":     func(b *api.BurstSettings) { b.Pools[0].Labels = nil },
-		"label space":   func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"a b"} },
-		"mac label":     func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"macOS"} },
-		"release label": func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"acme-release"} },
-		"hosted label":  func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"ubuntu-latest"} },
+		"mode":                      func(b *api.BurstSettings) { b.Mode = "auto" },
+		"max_vms 0":                 func(b *api.BurstSettings) { b.MaxVMs = 0 },
+		"max_vms 51":                func(b *api.BurstSettings) { b.MaxVMs = 51 },
+		"wait":                      func(b *api.BurstSettings) { b.WaitS = 59 },
+		"lifetime":                  func(b *api.BurstSettings) { b.MaxLifetimeS = 60 },
+		"idle":                      func(b *api.BurstSettings) { b.IdleTimeoutS = 3601 },
+		"hours":                     func(b *api.BurstSettings) { b.MaxVMHoursPerDay = 481 },
+		"no repos":                  func(b *api.BurstSettings) { b.Pools[0].Repos = nil },
+		"bad repo":                  func(b *api.BurstSettings) { b.Pools[0].Repos = []string{"../x"} },
+		"two owners":                func(b *api.BurstSettings) { b.Pools[0].Repos = []string{"acme/web", "other/lib"} },
+		"no group":                  func(b *api.BurstSettings) { b.Pools[0].Group = " " },
+		"no labels":                 func(b *api.BurstSettings) { b.Pools[0].Labels = nil },
+		"label space":               func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"a b"} },
+		"mac label":                 func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"macOS"} },
+		"release label":             func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"acme-release"} },
+		"hosted beside self-hosted": func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"self-hosted", "macos-14"} },
+		"hosted label":              func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"ubuntu-latest"} },
 		"11 pools": func(b *api.BurstSettings) {
 			for len(b.Pools) < 11 {
 				b.Pools = append(b.Pools, b.Pools[0])
@@ -141,11 +142,28 @@ func TestBurstDryRun(t *testing.T) {
 		t.Fatalf("MCP: %+v", fs.Burst)
 	}
 
-	// GitHub last read 6 minutes ago: the queue is not known.
+	// Syncing is paused: the queue is not known, and the sample says so
+	// instead of storing a 0.
 	status, err := f.e.st.JobGitHubStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	paused := status
+	paused.PauseReason = api.GitHubPauseReserve
+	if err := f.e.st.PutState(t.Context(), "github_status", paused); err != nil {
+		t.Fatal(err)
+	}
+	if b := overview("").Burst; b.Wanted != 0 || b.Reason != api.BurstReasonStale {
+		t.Fatalf("paused: %+v", b)
+	}
+	if err := f.e.srv.recordQueueSample(t.Context(), now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	samples, err := f.e.st.BurstSamples(t.Context(), now.Add(time.Second), now.Add(time.Second))
+	if err != nil || len(samples) != 1 || samples[0].BurstWanted != nil {
+		t.Fatalf("paused sample: %+v, %v", samples, err)
+	}
+	// GitHub last read 6 minutes ago.
 	old := now.Add(-6 * time.Minute)
 	status.LastSuccessAt = &old
 	if err := f.e.st.PutState(t.Context(), "github_status", status); err != nil {
@@ -172,6 +190,7 @@ func TestBurstUsage(t *testing.T) {
 		{"up to now", []store.QueueSample{at(6*time.Minute, 5)}, api.BurstUsage{PeakVMs: 5, VMHours: 0.5, HoursCovered: 0.1}},
 		{"the most jobs left waiting", []store.QueueSample{{T: now.Add(-12 * time.Minute), BurstWanted: new(int), BurstUnserved: 7}, at(6*time.Minute, 0)}, api.BurstUsage{PeakUnserved: 7, HoursCovered: 0.2}},
 		{"off is not coverage", []store.QueueSample{{T: now.Add(-time.Hour)}}, api.BurstUsage{}},
+		{"ended as the window began", []store.QueueSample{at(24*time.Hour+span, 9)}, api.BurstUsage{}},
 		{"ended before the window", []store.QueueSample{at(25*time.Hour, 9)}, api.BurstUsage{}},
 	} {
 		if got := burstUsage(tc.samples, span, now); got != tc.want {

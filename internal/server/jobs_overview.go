@@ -290,14 +290,14 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	// Burst is decided for the whole fleet: a project filter narrows the
 	// view, never the decision.
 	if settings.Burst.Mode != api.BurstOff {
-		all := wait
+		jobs := wait.jobs
 		if len(repos) > 0 {
-			if all, err = s.waitingPicture(ctx, now); err != nil {
+			if jobs, err = s.waitingJobs(ctx, now); err != nil {
 				return out, err
 			}
 			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
 		}
-		if out.Burst, err = s.burstNow(ctx, all, now); err != nil {
+		if out.Burst, err = s.burstNow(ctx, wait.runners, jobs, settings, status, now); err != nil {
 			return out, err
 		}
 		step(ctx, "burst")

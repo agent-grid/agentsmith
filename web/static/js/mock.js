@@ -2261,11 +2261,10 @@ export async function handle(method, path, body, mode) {
     const t = b.merges_per_day_target;
     if (t === undefined && !b.watch && !b.provider_rules && !b.burst) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch, provider_rules or burst');
     if (b.burst) {
-      if (!(b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
-      const bad = b.burst.pools.findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
+      if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
+      const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
       if (bad >= 0) throw new ApiError(400, 'bad_request', `pool ${bad + 1}: name 1–20 repos`);
       if (b.burst.mode === 'on') throw new ApiError(409, 'burst_unavailable', 'This version can only show what it would start (dry run). It can\'t create cloud VMs yet.');
-      state.cur.burst = b.burst;
     }
     // Validate rules before writing anything, like the server.
     const rules = b.provider_rules ? cleanRules(b.provider_rules) : null;
@@ -2287,6 +2286,7 @@ export async function handle(method, path, body, mode) {
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
     if (rules) state.cur.provider_rules = rules;
+    if (b.burst) state.cur.burst = { ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {
