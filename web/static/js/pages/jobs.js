@@ -1,8 +1,8 @@
 // Jobs: filterable, paginated table. Filters live in the URL hash.
 //
 // Vocabulary (one set of words for filters, chips and cells):
-//   Provider     Fleet · GitHub-hosted · Blacksmith · … · Other (provider, SPEC §3.1.1)
-//   Runner       the fleet machine's name, or the provider; a dash until assigned
+//   Provider     Fleet · Your runners without an agent · GitHub-hosted · Blacksmith · … · Other (provider, SPEC §3.1.1)
+//   Runner       the fleet machine's name, the name of a runner without an agent, or the provider; a dash until assigned
 //   Status       Queued · Pending · Awaiting approval · Running · Passed · Failed · …
 import { replaceCurrent } from '../navstate.js';
 import { h, ago, fmtDur, elapsed, isNum, shortSHA } from '../dom.js';
@@ -16,7 +16,7 @@ import { staleSync, staleLine, asOf } from '../stale.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
-import { PROVIDERS, providerName, providerOptions, jobProvider } from '../providers.js';
+import { PROVIDERS, providerName, providerOptions, jobProvider, OWN_NO_AGENT, OWN_NO_AGENT_ONE, OWN_NO_AGENT_HELP } from '../providers.js';
 import { openProviderRules } from '../providerrules.js';
 import { placementLine } from '../routing.js';
 
@@ -30,11 +30,12 @@ const MORE = ['name', 'machine', 'branch']; // behind "More filters"
 const PAGE = 50;
 
 // ran_on is still accepted in links from older pages.
-const RUNNER_TYPES = [['fleet', 'Fleet'], ['hosted', 'GitHub-hosted'], ['other', 'Outside fleet, unclassified']];
+const RUNNER_TYPES = [['fleet', 'Fleet'], [OWN_NO_AGENT, providerName(OWN_NO_AGENT)], ['hosted', 'GitHub-hosted'], ['other', 'Third party or not identified']];
 const RUNNER_TYPE_HELP = [
   'Fleet: a runner on one of your machines.',
-  'Outside the fleet, the provider is named from the job\'s runner labels, runner name and runner group: GitHub-hosted, GitHub larger runners, Blacksmith, Depot, Namespace, WarpBuild, BuildJet or Ubicloud.',
-  'Other: a runner outside the fleet that matches no provider, such as a machine without an agent.',
+  `Your runners without an agent: ${OWN_NO_AGENT_HELP} Any self-hosted runner that matches no provider counts as yours; if a service runs it, name it under Manage providers.`,
+  'On other runners, the provider is named from the job\'s runner labels, runner name and runner group: GitHub-hosted, GitHub larger runners, Blacksmith, Depot, Namespace, WarpBuild, BuildJet or Ubicloud.',
+  'Other: can\'t be identified. GitHub gave no runner name, or the job asked only for a GitHub image and a runner with a name of its own took it.',
 ];
 
 // Status choices: GitHub's lifecycle status and conclusion in one menu.
@@ -141,6 +142,11 @@ export function runnerCell(job) {
       h('a', { href: `#/machines/${encodeURIComponent(job.machine_id)}` }, job.machine_name || job.machine_id));
   }
   const p = jobProvider(job);
+  if (p === OWN_NO_AGENT) {
+    return h('span', { class: 'own-runner', title: OWN_NO_AGENT_HELP },
+      job.runner_name ? h('span', { class: 'mono' }, job.runner_name) : null,
+      h('span', { class: 'muted small' }, OWN_NO_AGENT_ONE));
+  }
   return p ? h('span', { class: 'muted nowrap' }, providerName(p)) : kit.dash();
 }
 

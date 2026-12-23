@@ -38,6 +38,25 @@ func TestQueryJobsProviderPages(t *testing.T) {
 	if err != nil || len(all) != 10 {
 		t.Fatalf("all = %d, %v", len(all), err)
 	}
+	// ran_on splits what the database holds as "other".
+	for ranOn, want := range map[string]int{api.RanOnOwnNoAgent: 490, api.RanOnOther: 10, api.RanOnHosted: 0} {
+		got, err := st.QueryJobs(ctx, JobQuery{RanOn: ranOn})
+		if err != nil || len(got) != want {
+			t.Fatalf("ran_on %s = %d jobs, want %d (%v)", ranOn, len(got), want, err)
+		}
+		for _, job := range got {
+			if job.RanOn != ranOn {
+				t.Fatalf("ran_on %s returned %+v", ranOn, job.Job)
+			}
+		}
+	}
+	page, err := st.QueryJobs(ctx, JobQuery{RanOn: api.RanOnOther, Limit: 4})
+	if err != nil || len(page) != 4 || page[3].ID != 350 {
+		t.Fatalf("ran_on page = %d, %v", len(page), err)
+	}
+	if got, err := st.QueryJobs(ctx, JobQuery{RanOn: api.RanOnOther, Provider: api.ProviderOwnNoAgent}); err != nil || len(got) != 0 {
+		t.Fatalf("contradicting filters = %d, %v", len(got), err)
+	}
 	fleet, err := st.QueryJobs(ctx, JobQuery{Provider: api.ProviderFleet})
 	if err != nil || len(fleet) != 0 {
 		t.Fatalf("fleet = %d, %v", len(fleet), err)

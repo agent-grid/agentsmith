@@ -640,7 +640,7 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 		ID: j.ID, Repo: mcp.Clean(j.Repo), Workflow: mcp.Clean(j.Workflow), Name: mcp.Clean(j.Name),
 		Branch: mcp.Clean(j.Branch), Status: mcp.Clean(j.Status), Conclusion: mcp.Clean(j.Conclusion),
 		CreatedAt: mcp.Time(j.CreatedAt), StartedAt: mcp.TimePtr(j.StartedAt), CompletedAt: mcp.TimePtr(j.CompletedAt),
-		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn,
+		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn, Provider: mcp.Clean(j.Provider),
 		RunnerName: mcp.Clean(j.RunnerName), URL: jobURL(j.Repo, j.RunID, j.ID),
 		Unconfirmed: j.Unconfirmed, ConfirmedAt: mcp.TimePtr(j.ConfirmedAt), LastKnown: j.LastKnown, Copied: j.Copied,
 	}
@@ -667,16 +667,21 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 // in whole seconds and integer math: minutes × 60 rounds back to the whole
 // seconds the durations were; shown minutes round half up, (s + 30) / 60, so
 // 30 s is 1 min; total is the sum of the shown parts; mostly_outside is
-// outside × 2 > total, never a float share; outside_pct is exact, for
-// display.
+// outside × 2 > total, never a float share; outside_pct and own_pct are
+// exact, for display. own_no_agent is the part of outside on the operator's
+// own runners; mostly_not_own, the card's warning, leaves it out.
 func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
 	fs, os := int64(math.Round(m.Fleet*60)), int64(math.Round(m.Outside*60))
 	f, o := (fs+30)/60, (os+30)/60
-	out := mcp.RunnerMins{Fleet: f, Outside: o, Total: f + o}
+	ns := int64(math.Round(m.OwnNoAgent * 60))
+	out := mcp.RunnerMins{Fleet: f, Outside: o, OwnNoAgent: (ns + 30) / 60, Total: f + o}
 	if t := fs + os; t > 0 {
 		pct := float64(os) / float64(t) * 100
 		out.OutsidePct = mcp.PctPtr(&pct)
 		out.MostlyOutside = os*2 > t
+		own := float64(fs+ns) / float64(t) * 100
+		out.OwnPct = mcp.PctPtr(&own)
+		out.MostlyNotOwn = (os-ns)*2 > t
 	}
 	return out
 }

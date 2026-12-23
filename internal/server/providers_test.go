@@ -158,7 +158,7 @@ func TestProviderRulesPatchReclassifies(t *testing.T) {
 	jobs := func() []api.Job {
 		return decode[api.List[api.Job]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/jobs", nil)).Items
 	}
-	if got := jobs(); len(got) != 1 || got[0].Provider != api.ProviderOther {
+	if got := jobs(); len(got) != 1 || got[0].Provider != api.ProviderOwnNoAgent || got[0].RanOn != api.RanOnOwnNoAgent {
 		t.Fatalf("before = %+v", got)
 	}
 	rules := []api.ProviderRule{{Prefix: "acme-ci-", Name: "Acme CI"}}
@@ -177,7 +177,7 @@ func TestProviderRulesPatchReclassifies(t *testing.T) {
 	e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", api.SettingsPatch{ProviderRules: &bad})
 	empty := []api.ProviderRule{}
 	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{ProviderRules: &empty}))
-	if st.ProviderRules == nil || len(st.ProviderRules) != 0 || jobs()[0].Provider != api.ProviderOther {
+	if st.ProviderRules == nil || len(st.ProviderRules) != 0 || jobs()[0].Provider != api.ProviderOwnNoAgent {
 		t.Fatalf("cleared = %+v", st.ProviderRules)
 	}
 }
@@ -286,5 +286,39 @@ func TestRunnerMinsBoundaries(t *testing.T) {
 		if got.Outside != tc.want || got.MostlyOutside != tc.mostly {
 			t.Errorf("outside %v min, fleet %v: %+v, want outside %d, mostly %v", tc.outside, tc.fleet, got, tc.want, tc.mostly)
 		}
+	}
+}
+
+// The operator's runners without an agent count as their own (#546): in
+// own_no_agent and own_pct, never in the majority warning. The fields older
+// clients read keep their meaning.
+func TestRunnerMinutesOwnShareCountsRunnersWithoutAgent(t *testing.T) {
+	d := func(s float64) *float64 { return &s }
+	rec := func(p, runner string, s float64) store.JobRecord {
+		return store.JobRecord{Job: api.Job{Provider: p, RunnerName: runner, DurationS: d(s)}}
+	}
+	records := []store.JobRecord{rec(api.ProviderFleet, "build-1-a", 600), rec(api.ProviderBlacksmith, "blacksmith-x", 300), rec(api.ProviderOther, "pool-a-1", 300)}
+	for i := range 7 {
+		for range 7 - i {
+			records = append(records, rec(api.ProviderOwnNoAgent, "own-"+string(rune('a'+i)), 0))
+		}
+	}
+	records = append(records, rec(api.ProviderOwnNoAgent, "own-a", 1800))
+	rows, split := providerUsage(records)
+	if split != (api.RunnerMinutes{Fleet: 10, Outside: 40, OwnNoAgent: 30, Total: 50}) {
+		t.Fatalf("split = %+v", split)
+	}
+	if len(rows) != 3 || rows[0].Provider != api.ProviderOwnNoAgent || rows[0].Name != "Your runners without an agent" ||
+		strings.Join(rows[0].Runners, ",") != "own-a,own-b,own-c,own-d,own-e" || rows[0].RunnersMore != 2 ||
+		rows[1].Runners != nil || rows[2].Provider != api.ProviderOther || rows[2].Runners != nil {
+		t.Fatalf("rows = %+v", rows)
+	}
+	got := runnerMins(split)
+	if got.Fleet != 10 || got.Outside != 40 || got.Total != 50 || got.OwnNoAgent != 30 || !got.MostlyOutside || got.MostlyNotOwn ||
+		got.OutsidePct == nil || float64(*got.OutsidePct) != 80 || got.OwnPct == nil || float64(*got.OwnPct) != 80 {
+		t.Fatalf("runner_minutes = %+v", got)
+	}
+	if got := runnerMins(api.RunnerMinutes{Fleet: 10, Outside: 40, OwnNoAgent: 10, Total: 50}); !got.MostlyNotOwn {
+		t.Fatalf("30 of 50 min on other runners is not flagged: %+v", got)
 	}
 }

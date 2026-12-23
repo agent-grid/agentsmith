@@ -21,7 +21,7 @@ import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
-import { providerName, topProviderName, outsideLabel } from '../providers.js';
+import { providerName, topProviderName, outsideLabel, outsideTitle, OWN_NO_AGENT, OWN_NO_AGENT_HELP } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
 import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, LABELS_RULE, fleetGroups, outOfReach, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
@@ -470,16 +470,15 @@ function outsideProviders(d) {
     .filter(([, m]) => m > 0).map(([provider, minutes]) => ({ provider, name: providerName(provider), minutes, jobs: null }));
 }
 
-// Minutes and jobs per provider outside the fleet, each linking to its jobs.
 // minutesSplit is the window's runner minutes (SPEC §3.1.1), as whole
 // seconds. Job durations are whole seconds, so minutes × 60 rounds back to
 // them exactly; from there everything is integer math, the same rule as
 // fleet_summary's runner_minutes (mcp_tools.go runnerMins):
 //   - shown minutes round half up: (s + 30) / 60, so 30 s is 1 min, and
-//     "<1 min" only under 30 s. The line's outside figure is the outside
-//     total; each provider's (hover, table) its own, so the rounded parts
+//     "<1 min" only under 30 s. The line's figure is the exact total; each provider's (hover, table) its own, so the rounded parts
 //     may not add up exactly (the info tip says so);
-//   - the majority warning is outside × 2 > total, never a float share;
+//   - ownS, the operator's runners without an agent, counts as theirs: the
+//     majority warning is (outside − own) × 2 > total, never a float share;
 //   - shares and the bar's widths are exact; a share above 0 that rounds to
 //     0 reads "<1%".
 const secs = m => Math.round((m || 0) * 60);
@@ -494,8 +493,10 @@ function minutesSplit(d) {
   const rm = d.runner_minutes || {};
   const fleetS = secs(isNum(rm.fleet) ? rm.fleet : d.jobs && d.jobs.minutes);
   const outsideS = providers.reduce((a, p) => a + p.secs, 0);
+  const ownS = providers.reduce((a, p) => a + (p.provider === OWN_NO_AGENT ? p.secs : 0), 0);
+  const othersS = outsideS - ownS;
   const totalS = fleetS + outsideS;
-  return { fleetS, providers, outsideS, totalS, mostlyOutside: outsideS * 2 > totalS };
+  return { fleetS, providers, ownS, othersS, totalS, mostlyOthers: othersS * 2 > totalS };
 }
 
 // barSegments: the fleet, each provider with 30 s or more, and every
@@ -521,18 +522,32 @@ function shareOf(d) {
   return 'all runner minutes';
 }
 
+// ownRunnersCell: the operator's runners without an agent, what that means,
+// which runners they are, and how to see them.
+function ownRunnersCell(p, link) {
+  const names = p.runners || [];
+  return h('div', { class: 'own-runners', 'data-scope': 'own-no-agent' }, link,
+    h('div', { class: 'muted small' }, OWN_NO_AGENT_HELP, ' ', h('a', { href: ADD_MACHINE_HREF }, 'Add machine')),
+    names.length ? h('div', { class: 'small' }, names.map((n, i) => [i ? ', ' : null, h('span', { class: 'mono' }, n)]),
+      p.runners_more > 0 ? ` and ${p.runners_more} more` : null) : null);
+}
+
+// Minutes and jobs per provider without an agent, each linking to its jobs.
 function providersPanel(d, win) {
   const { providers, totalS } = minutesSplit(d);
   if (!providers.length) return null;
   const jl = jobsLink(win);
   const jobsHref = p => `#/jobs?window=${encodeURIComponent(jl.win)}&provider=${encodeURIComponent(p.provider)}`;
   const cols = [
-    { label: 'Provider', cell: p => h('a', { href: jobsHref(p), title: jl.note }, p.name || providerName(p.provider)) },
+    { label: 'Provider', cell: p => {
+      const link = h('a', { href: jobsHref(p), title: jl.note }, p.name || providerName(p.provider));
+      return p.provider === OWN_NO_AGENT ? ownRunnersCell(p, link) : link;
+    } },
     { label: 'Jobs', num: true, cell: p => (isNum(p.jobs) ? fmtNum(p.jobs, 0) : kit.dash()) },
     { label: 'Minutes', num: true, cell: p => minText(p.secs) },
     { label: 'Share of runner minutes', num: true, cell: p => shareText(p.secs, totalS) || kit.dash() },
   ];
-  const panel = panelWith([h('h2', null, `Outside fleet · ${(WINDOW_WORDS[win] || win).toLowerCase()}`)], null,
+  const panel = panelWith([h('h2', null, `${outsideTitle(providers)} · ${(WINDOW_WORDS[win] || win).toLowerCase()}`)], null,
     ui.table(cols, providers, { rowKey: p => `provider:${p.provider}` }), true);
   return panel;
 }
@@ -574,11 +589,10 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const util = d.utilization_pct;
   const utilHot = isNum(util) && util > UTIL_THRESHOLD;
   const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
-  const { fleetS, providers, outsideS, totalS, mostlyOutside } = minutesSplit(d);
-  const outsideText = minText(outsideS);
-  const share = shareText(outsideS, totalS);
-  const top = outsideS > 0 ? topProviderName(providers) : '';
-  // Most runner minutes outside the fleet: flagged beside the value, like
+  const { fleetS, providers, ownS, othersS, totalS, mostlyOthers } = minutesSplit(d);
+  const share = shareText(othersS, totalS);
+  const top = othersS > 0 ? topProviderName(providers) : '';
+  // Most runner minutes on runners not the operator's: flagged beside the value, like
   // utilization above its mark, so the line below stays one line.
   const short = shortSamples(d, win);
   // One plain sentence per tile; percentiles, coverage and the outside
@@ -621,15 +635,16 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   }
   let minutesSay = null;
   if (totalS > 0) {
-    const fleetPct = (fleetS / totalS) * 100;
+    const ownPct = ((fleetS + ownS) / totalS) * 100;
     // Under a project filter the sentence says whose CI time it is.
     const repos = Array.isArray(d.repos) ? d.repos : [];
     const whose = repos.length === 1 ? `${repos[0]}'s CI time` : repos.length > 1 ? 'the selected projects\' CI time' : 'CI time';
     const Whose = whose === 'CI time' ? 'CI time' : `of ${whose}`;
-    if (!outsideS) minutesSay = { text: `All ${Whose} ran on your own runners.`, tone: 'ok' };
-    else if (mostlyOutside) minutesSay = { text: [`Most ${Whose} (`, mono(share), ') ran outside your runners', top ? `, mostly on ${top}` : '', '.'], tone: 'warn' };
-    else if (fleetPct >= 99.5) minutesSay = { text: `Nearly all ${Whose} ran on your own runners.`, tone: 'ok' };
-    else minutesSay = { text: [mono(fmtPct(fleetPct, 0)), ` of ${whose} ran on your own runners.`], tone: 'ok' };
+    const noAgent = ownS > 0 ? [' ', mono(shareText(ownS, totalS)), ' ran on ones without an agent.'] : null;
+    if (!othersS) minutesSay = { text: [`All ${Whose} ran on your own runners.`, noAgent], tone: 'ok' };
+    else if (mostlyOthers) minutesSay = { text: [`Most ${Whose} (`, mono(share), ') ran outside your runners', top ? `, mostly on ${top}` : '', '.'], tone: 'warn' };
+    else if (ownPct >= 99.5) minutesSay = { text: [`Nearly all ${Whose} ran on your own runners.`, noAgent], tone: 'ok' };
+    else minutesSay = { text: [mono(fmtPct(ownPct, 0)), ` of ${whose} ran on your own runners.`, noAgent], tone: 'ok' };
   }
   return kit.statRow({
     title: WINDOW_WORDS[win] || win,
@@ -669,20 +684,24 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
           'Machine samples are kept 7 days: for a longer window, utilization and coverage cover its last 7 days, never zeros for the rest.',
         ],
       }),
-      // One split card: the fleet's minutes, then the minutes outside it
-      // and their share of all runner minutes; the bar draws both.
+      // One split card: the fleet's minutes, then a line for the operator's
+      // runners without an agent and one for everyone else's, each with its
+      // share of all runner minutes; the bar draws them all.
       kit.statTile({
         label: 'Minutes', value: minText(fleetS), unit: 'min',
-        flag: mostlyOutside ? ui.flag('warn', `Most runner minutes (${share}) ran outside the fleet`) : null,
+        flag: mostlyOthers ? ui.flag('warn', `Most runner minutes (${share}) ran outside your runners`) : null,
         say: minutesSay,
         // The share says what it is a share of; the whole sentence is the title.
-        more: totalS > 0
-          ? h('span', {
-            class: 'fm-line',
-            title: `${outsideText} min outside the fleet: ${share} of ${shareOf(d)}${top ? `, mostly ${top}` : ''}`,
-          }, h('span', { class: 'mono' }, outsideText), ' min outside · ', h('span', { class: 'mono' }, share), ' of all',
-          top ? `, mostly ${top}` : '')
-          : null,
+        more: totalS > 0 ? [
+          ownS > 0 ? h('span', {
+            class: 'stat-sub-line fm-own',
+            title: `${minText(ownS)} min on your runners without an agent: ${shareText(ownS, totalS)} of ${shareOf(d)}`,
+          }, mono(minText(ownS)), ' min on your runners without an agent · ', mono(shareText(ownS, totalS)), ' of all') : null,
+          othersS > 0 || !ownS ? h('span', {
+            class: 'stat-sub-line fm-line',
+            title: `${minText(othersS)} min on other runners: ${share} of ${shareOf(d)}${top ? `, mostly ${top}` : ''}`,
+          }, mono(minText(othersS)), ' min on other runners · ', mono(share), ' of all', top ? `, mostly ${top}` : '') : null,
+        ] : null,
         meter: kit.stackBar({
           label: 'Runner minutes',
           format: v => `${minText(v)} min`,
@@ -692,10 +711,11 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         }),
         info: [
           'Minutes: job minutes (completed − started) on this fleet\'s runners, for jobs created in this window.',
-          'Outside fleet: the same, on every other runner, by provider. Fleet + outside = all runner minutes; the share is of all of them.',
+          `Your runners without an agent: ${OWN_NO_AGENT_HELP} They count as your own.`,
+          'Other runners: GitHub-hosted, third-party services and runners that can\'t be identified. Shares are of all runner minutes.',
           'Shares and minutes use exact seconds; shown minutes are rounded (under 30 s shows as <1 min), so the rounded parts may not add up exactly.',
           'Providers are named from each job\'s runner labels, runner name and runner group.',
-          'Other: runners outside the fleet that match no provider, such as a machine without an agent.',
+          'A self-hosted runner that matches no provider counts as yours: if a service runs it, name it on Jobs → Manage providers. Other: can\'t be identified.',
         ],
       }),
     ],
@@ -714,6 +734,8 @@ function durWords(sec) {
   if (m < 60) return `${Math.max(1, m)} min`;
   return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
 }
+
+const lowerFirst = s => s.charAt(0).toLowerCase() + s.slice(1);
 
 // "0.4", or "<0.1" for a busy average too small to round to one decimal.
 function avgWords(v) {
@@ -789,7 +811,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const keptNote = short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
     `The last 7 days: ${SAMPLES_KEPT}.`) : null;
   const head = [h('h2', null, `Runners · ${words}`), filterNote,
-    kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Outside fleet (dashed): jobs running on any other provider, from GitHub job times.', rs?.scoped
+    kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', `${outsideTitle(outsideProviders(d))} (dashed): jobs running on them, from GitHub job times.`, rs?.scoped
       ? 'How many idle runners couldn\'t take the waiting jobs is recorded for the whole fleet only, so the chart can\'t say it for the selected runners. The Busy runners card says it for now.'
       : 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has && noRunnersInScope(d)) {
@@ -811,7 +833,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
     { label: 'State', cell: state },
     { label: 'Online (avg)', num: true, cell: p => (isNum(p.online_runners) ? fmtNum(p.online_runners, 1) : kit.dash()) },
     { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : kit.dash()) },
-    { label: 'Outside fleet busy (avg)', num: true, cell: p => (isNum(p.outside_busy_runners) ? avgWords(p.outside_busy_runners) : kit.dash()) },
+    { label: `${outsideTitle(outsideProviders(d))}: busy (avg)`, num: true, cell: p => (isNum(p.outside_busy_runners) ? avgWords(p.outside_busy_runners) : kit.dash()) },
     { label: 'Jobs started', num: true, cell: p => String(p.jobs_started) },
     { label: 'Jobs waiting (most)', num: true, cell: p => (isNum(p.waiting_jobs) ? String(p.waiting_jobs) : kit.dash()) },
     { label: 'Longest wait', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.waiting_oldest_s) ? fmtDur(p.waiting_oldest_s) : kit.dash()) },
@@ -821,7 +843,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
   ].filter(Boolean), { name: 'Runners chart', key: 'runners-chart' });
   const tip = p => {
     const jobs = p.jobs_started ? `${p.jobs_started} job${p.jobs_started > 1 ? 's' : ''} started` : null;
-    const outside = p.outside_busy_runners > 0 ? `outside fleet ${avgWords(p.outside_busy_runners)}` : null;
+    const outside = p.outside_busy_runners > 0 ? `${lowerFirst(outsideTitle(outsideProviders(d)))}: ${avgWords(p.outside_busy_runners)}` : null;
     let waited = null;
     if (!isNum(p.waiting_jobs)) waited = 'no queue data';
     else if (p.waiting_jobs > 0) {
@@ -845,7 +867,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
     stepMs: stepS * 1000,
     max: Math.max(total, sum.maxOnline, ...pts.map(p => (isNum(p.outside_busy_runners) ? Math.ceil(p.outside_busy_runners) : 0))),
     yLabel: 'Runners',
-    label: `Busy and online fleet runners, busy runners outside the fleet, and jobs waiting for a runner, ${words}, ${bucket} buckets; hatched spans have no data`,
+    label: `Busy and online fleet runners, busy runners without an agent, and jobs waiting for a runner, ${words}, ${bucket} buckets; hatched spans have no data`,
     tip,
   })));
   // Under a runner scope idle_cant_take is null (fleet-wide data only).

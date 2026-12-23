@@ -49,7 +49,7 @@ func TestProviderOptionsIncludeCustom(t *testing.T) {
 const opts = p.providerOptions([{ prefix: "a-", name: "Acme CI" }, { prefix: "b-", name: "acme ci" }, { prefix: "bs-", name: "blacksmith" }, { prefix: "c-", name: "Acme CI" }]);
 console.log(opts.map(o => o[0]).join(","));
 console.log([p.ruleProviderID("Fleet"), p.providerName("custom:Acme CI")].join(","));`)
-	want := "fleet,github,github-larger,blacksmith,depot,namespace,warpbuild,buildjet,ubicloud,custom:Acme CI,custom:acme ci,other\ncustom:Fleet,Acme CI"
+	want := "fleet,own-no-agent,github,github-larger,blacksmith,depot,namespace,warpbuild,buildjet,ubicloud,custom:Acme CI,custom:acme ci,other\ncustom:Fleet,Acme CI"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

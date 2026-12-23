@@ -47,8 +47,9 @@ type JobRecord struct {
 	ForkPR bool
 }
 
-// QueryJobs lists jobs. A Provider filter other than the fleet is applied
-// after classification, so pages are read until Limit jobs match.
+// QueryJobs lists jobs. A Provider filter other than the fleet, and a RanOn
+// of own-no-agent or other, are applied after classification, so pages are
+// read until Limit jobs match.
 func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) {
 	rules, err := s.ProviderRules(ctx)
 	if err != nil {
@@ -58,17 +59,21 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	if err != nil {
 		return nil, err
 	}
-	switch q.Provider {
-	case "":
+	classified := q.RanOn == api.RanOnOwnNoAgent || q.RanOn == api.RanOnOther
+	switch {
+	case q.Provider == "" && !classified:
 		return queryJobs(ctx, s.DB, q, rules, fresh, false)
-	case api.ProviderFleet:
+	case q.Provider == api.ProviderFleet:
 		if q.RanOn != "" && q.RanOn != api.RanOnFleet {
 			return []JobRecord{}, nil
 		}
 		q.RanOn = api.RanOnFleet
 		return queryJobs(ctx, s.DB, q, rules, fresh, false)
 	}
-	want, limit := q.Provider, q.Limit
+	want, ranOn, limit := q.Provider, q.RanOn, q.Limit
+	if classified {
+		q.RanOn = "" // not what the database holds; checked below
+	}
 	out := make([]JobRecord, 0)
 	if q.CompletedNewestFirst {
 		q.Limit = 0 // cursor paging follows created_at only
@@ -81,7 +86,7 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 			return nil, err
 		}
 		for _, job := range page {
-			if job.Provider == want {
+			if (want == "" || job.Provider == want) && (ranOn == "" || job.RanOn == ranOn) {
 				out = append(out, job)
 				if limit > 0 && len(out) == limit {
 					return out, nil
@@ -364,6 +369,9 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
 	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
+	if job.Provider == api.ProviderOwnNoAgent {
+		job.RanOn, job.MachineName = api.RanOnOwnNoAgent, provider.Name(job.Provider)
+	}
 	if job.Status != "completed" {
 		job.ConfirmedAt = NullTime(synced)
 		open := fresh.open(&job.Job)

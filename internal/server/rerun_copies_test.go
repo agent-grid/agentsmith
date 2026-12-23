@@ -15,7 +15,7 @@ import (
 
 // rerunCopyFixture stores one run of acme/web re-run with "Re-run failed
 // jobs" (SPEC.md §6 "Re-run copies"). Attempt 1: Test (fleet, passed, 120 s,
-// queue 30 s), Lint (outside the fleet on an unknown runner, passed, 60 s,
+// queue 30 s), Lint (on a runner without an agent, passed, 60 s,
 // queue 20 s) and E2E (fleet, failed, 300 s, queue 40 s). Attempt 2, created
 // 30 minutes later: GitHub's copies of Test (job 11) and Lint (job 12), with
 // the first attempt's runner, start and completion, and E2E (job 13), which
@@ -115,8 +115,8 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 	if !near(ov.OtherMinutes, 1) || ov.HostedMinutes != 0 {
 		t.Errorf("other minutes %v hosted %v, want 1 and 0", ov.OtherMinutes, ov.HostedMinutes)
 	}
-	if len(ov.Providers) != 1 || ov.Providers[0].Provider != api.ProviderOther || ov.Providers[0].Jobs != 1 || !near(ov.Providers[0].Minutes, 1) {
-		t.Errorf("providers = %+v, want one other job of 1 min", ov.Providers)
+	if len(ov.Providers) != 1 || ov.Providers[0].Provider != api.ProviderOwnNoAgent || ov.Providers[0].Jobs != 1 || !near(ov.Providers[0].Minutes, 1) {
+		t.Errorf("providers = %+v, want one job of 1 min on an own runner without an agent", ov.Providers)
 	}
 	started := 0
 	for _, p := range ov.Timeseries {

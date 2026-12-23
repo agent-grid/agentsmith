@@ -64,7 +64,7 @@ export function providerRulesSection(store) {
   });
   return h('div', { class: 'adv-section' },
     h('div', { class: 'row' }, h('h3', null, 'Runner providers'),
-      kit.infoTip('A job outside the fleet whose label or runner name starts with a prefix is shown as that provider, before the built-in ones (Blacksmith, Depot, GitHub-hosted and others).',
+      kit.infoTip('A job outside the fleet whose label or runner name starts with a prefix is shown as that provider, before the built-in ones (Blacksmith, Depot, GitHub-hosted and others). A self-hosted runner that matches none counts as yours: if a service runs it, add a rule with that service\'s name.',
         { label: 'About runner provider rules', key: 'settings:provider-rules' })),
     hint, form, msg);
 }

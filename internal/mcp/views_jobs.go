@@ -200,6 +200,7 @@ const (
 	HintQueueOver120  = "queue_p95_over_120_s"
 	HintWallOver600   = "workflow_wall_p95_over_600_s"
 	HintOutsideFleet  = "jobs_outside_fleet"
+	HintOwnNoAgent    = "jobs_on_own_no_agent"
 	HintUnknown       = "other"
 )
 
@@ -603,7 +604,7 @@ var CapacitySchema = Obj(map[string]Schema{
 	"fleet":                 poolSchema, "pools": Arr(poolSchema, ""),
 	"wall_workflow": Untrusted("Busiest pull request workflow."), "wall_p95_s": Int(""),
 	"hints": Arr(Obj(map[string]Schema{
-		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintUnknown),
+		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintOwnNoAgent, HintUnknown),
 		"pool": Str(""),
 	}, "code"), ""),
 	"repos":      Arr(Untrusted(""), "The project filter applied."),

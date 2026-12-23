@@ -33,8 +33,14 @@ func TestClassify(t *testing.T) {
 		{"github macos large", api.RanOnHosted, []string{"macos-14-large"}, "GitHub Actions 3", GitHubHostedGroup, api.ProviderGitHubLarger},
 		{"github macos xlarge", api.RanOnHosted, []string{"macos-latest-xlarge"}, "GitHub Actions 4", GitHubHostedGroup, api.ProviderGitHubLarger},
 		{"github larger in custom group", api.RanOnOther, []string{"ubuntu-24.04-16core"}, "GitHub Actions 7", "larger-runners", api.ProviderGitHubLarger},
-		{"unrecognised self-hosted", api.RanOnOther, []string{"self-hosted", "linux"}, "build-9", "Default", api.ProviderOther},
-		{"prefix must lead", api.RanOnOther, []string{"my-blacksmith-runner"}, "my-depot", "", api.ProviderOther},
+		{"unrecognised self-hosted", api.RanOnOther, []string{"self-hosted", "linux"}, "build-9", "Default", api.ProviderOwnNoAgent},
+		{"own runner, labels of its own", api.RanOnOther, []string{"release-linux"}, "build-9", "Release", api.ProviderOwnNoAgent},
+		{"own runner, no labels (group only)", api.RanOnOther, nil, "build-9", "Release", api.ProviderOwnNoAgent},
+		{"own runner, a GitHub image beside self-hosted", api.RanOnOther, []string{"self-hosted", "ubuntu-24.04"}, "build-9", "Default", api.ProviderOwnNoAgent},
+		{"larger runner in GitHub's default group", api.RanOnOther, []string{"big"}, "big-1", "Default Larger Runners", api.ProviderGitHubLarger},
+		{"only a GitHub image on an own-named runner", api.RanOnOther, []string{"ubuntu-24.04"}, "pool-a-1", "Pool A", api.ProviderOther},
+		{"no runner name", api.RanOnOther, []string{"self-hosted"}, " ", "Default", api.ProviderOther},
+		{"prefix must lead", api.RanOnOther, []string{"my-blacksmith-runner"}, "my-depot", "", api.ProviderOwnNoAgent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,14 +79,15 @@ func TestClassifyUserRules(t *testing.T) {
 		{"built-in name maps to built-in", api.RanOnOther, []string{"bs-4vcpu"}, "", api.ProviderBlacksmith},
 		{"rules before the mapping", api.RanOnOther, []string{"depot-ubuntu-24.04", "acme-ci-x"}, "", "custom:Acme CI"},
 		{"fleet still wins", api.RanOnFleet, []string{"acme-ci-x"}, "build-1", api.ProviderFleet},
-		{"empty prefix never matches", api.RanOnOther, []string{"self-hosted"}, "build-9", api.ProviderOther},
+		{"empty prefix never matches", api.RanOnOther, []string{"self-hosted"}, "build-9", api.ProviderOwnNoAgent},
 	}
 	for _, tc := range cases {
 		if got := Classify(tc.ranOn, tc.labels, tc.runner, "Default", rules); got != tc.want {
 			t.Errorf("%s: Classify = %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	if Name("custom:Acme CI") != "Acme CI" || RuleID(" GitHub-hosted ") != api.ProviderGitHub || RuleID("Fleet") != "custom:Fleet" {
+	if Name("custom:Acme CI") != "Acme CI" || RuleID(" GitHub-hosted ") != api.ProviderGitHub || RuleID("Fleet") != "custom:Fleet" ||
+		RuleID("your runners without an agent") != api.ProviderOwnNoAgent {
 		t.Error("custom names")
 	}
 	if !(Order(api.ProviderUbicloud) < Order("custom:x") && Order("custom:x") < Order(api.ProviderOther)) {

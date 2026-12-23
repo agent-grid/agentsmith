@@ -184,6 +184,8 @@ tr.offline-row .pbar > i { background: var(--as-offline); }
 .capability-panel .table-wrap:focus-visible { outline: 2px solid var(--as-accent); outline-offset: -2px; }
 .capability-panel .table-wrap::-webkit-scrollbar { height: 8px; }
 .capability-panel .table-wrap::-webkit-scrollbar-thumb { background: var(--as-border-strong); border-radius: 4px; }
+.own-runner { display: inline-flex; flex-direction: column; }
+.own-runners { white-space: normal; max-width: 60ch; }
 .cap-note { padding: 8px 10px; border-top: 1px solid var(--as-border); }
 table.t { width: 100%; border-collapse: collapse; font-size: 12.5px; font-family: var(--as-font-sans); }
 table.t th {
