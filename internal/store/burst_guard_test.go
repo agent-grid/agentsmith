@@ -164,6 +164,17 @@ func TestBurstPause(t *testing.T) {
 	}
 	resume(6)
 	want(burst.Pause{ResumedAt: at(6)})
+	var got []string
+	rows, err := s.AuditLog(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		got = append(got, r.Actor+" "+r.Action+" "+r.At.UTC().Format("04"))
+	}
+	if all := []string{"server burst_pause 02", "dashboard burst_resume 04", "server burst_pause 05", "server burst_pause 02", "dashboard burst_resume 06"}; !reflect.DeepEqual(got, all) {
+		t.Errorf("audit rows %q, want %q", got, all)
+	}
 }
 
 // v26 adds to burst_vms (v23) and keeps the rows of a database that is at v25.

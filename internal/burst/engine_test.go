@@ -44,6 +44,7 @@ type world struct {
 	hangDelete bool   // a VM's delete is never answered
 	deleteLost bool   // a VM's delete works and its answer is lost
 	onSweep    func() // after its lists were made
+	onDelete   func() // before a VM or a runner is deleted
 
 	runners     map[int64]burst.Runner
 	nextID      int64
@@ -111,7 +112,7 @@ func (w *world) checkGroup(ctx context.Context, spec burst.StartSpec) (int64, er
 }
 
 func (w *world) start() (burst.Row, error) {
-	return w.e.Start(w.t.Context(), burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", PoolRepos: []string{"acme/web"}, Labels: []string{"linux", "big"}, Lifetime: 3 * time.Hour, USDPerHour: 0.5})
+	return w.e.Start(w.t.Context(), burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", PoolRepos: []string{"acme/web"}, Labels: []string{"linux", "big"}, Size: "size-1", Lifetime: 3 * time.Hour, USDPerHour: 0.5})
 }
 
 // pause is a pause that something else caused.
@@ -245,6 +246,9 @@ func (c cloud) Get(ctx context.Context, name string) (burst.VM, error) {
 func (c cloud) Delete(ctx context.Context, name string) error {
 	if err := c.w.bounded(ctx); err != nil {
 		return err
+	}
+	if c.w.onDelete != nil {
+		c.w.onDelete()
 	}
 	c.w.did("delete vm")
 	if err := c.down(); err != nil {
@@ -400,6 +404,9 @@ func (g github) Delete(ctx context.Context, _ string, id int64) error {
 	}
 	if g.w.dropErr != nil {
 		return g.w.dropErr
+	}
+	if g.w.onDelete != nil {
+		g.w.onDelete()
 	}
 	g.w.did("delete runner")
 	r, ok := g.w.runners[id]
@@ -587,6 +594,25 @@ func TestRestart(t *testing.T) {
 }
 
 // Turned off, paused or deleted while GitHub or the cloud answers.
+// A setting that can't be read right before the create stops the start, even
+// when what came with the error says on.
+func TestUnreadableSettingBeforeTheCreate(t *testing.T) {
+	w := newWorld(t)
+	read := w.e.Control
+	w.onRegister = func() {
+		w.e.Control = func(context.Context) (burst.Control, error) { return w.ctl, errDown }
+	}
+	if _, err := w.start(); !errors.Is(err, burst.ErrNotStarted) || !errors.Is(err, errDown) {
+		t.Fatalf("error %v", err)
+	}
+	w.e.Control = read
+	w.mustPass(minute)
+	w.mustPass(minute)
+	w.clean()
+	equal(t, "calls", w.calls, "register", "delete runner")
+	equal(t, "audit rows", w.audit(), started, "server burst_vm_deleted restart (no VM)")
+}
+
 func TestChangedDuringStart(t *testing.T) {
 	stop := map[string]func(*world){
 		"off":        func(w *world) { w.ctl.On = false },

@@ -154,7 +154,8 @@ func (e *Engine) write(ctx context.Context, r *Row) (bool, error) {
 
 // Start starts one VM: the row first, then the runner, then the VM. The row
 // tells every later pass what may exist, wherever this stops. It asks for the
-// mode, the pause and GitHub's reserve only; Evaluate applies the rest.
+// price, the mode, the pause, GitHub's reserve and the runner group; Evaluate
+// applies the limits.
 func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	if !(spec.USDPerHour > 0) { // the spend cap would not see it
 		return Row{}, refuse(HeldNoPrice, errors.New("the VM has no price"))
