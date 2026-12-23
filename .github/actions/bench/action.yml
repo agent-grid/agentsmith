@@ -56,7 +56,10 @@ runs:
           git clone -q --depth 1 --branch v0.172.0 https://github.com/gohugoio/hugo "$RUNNER_TEMP/hugo"
           test "$(git -C "$RUNNER_TEMP/hugo" rev-parse HEAD)" = 86b371b00c938f08539384d15142eac4078b58c5
           ;;
-        test) ;;
+        test)
+          # The web UI tests need Node and fail without it in Actions.
+          TMPDIR="$RUNNER_TEMP/bench-tmp" sh scripts/ci-tool.sh node "$RUNNER_TEMP/bench-bin"
+          ;;
         *) echo "bench: unknown workload $WORKLOAD" >&2; exit 2 ;;
         esac
         if [ "$PERSISTENT" = true ] && [ "$CACHE" = warm ]; then
@@ -93,7 +96,7 @@ runs:
         test)
           # -count=1: no cached test results, so warm measures the build
           # cache, not skipped tests.
-          CGO_ENABLED=1 go test -race -count=1 -timeout 25m ./...
+          PATH="$RUNNER_TEMP/bench-bin:$PATH" CGO_ENABLED=1 go test -race -count=1 -timeout 25m ./...
           ;;
         hugo)
           (cd "$RUNNER_TEMP/hugo" && CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/hugo-bin" .)

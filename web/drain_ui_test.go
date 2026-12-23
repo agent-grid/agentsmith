@@ -8,7 +8,7 @@ import (
 )
 
 // runDrainJS runs a script against static/js/drain.js under Node, and skips
-// where Node is not installed. The UI has no browser test runner; these are
+// without it (see nodePath). The UI has no browser test runner; these are
 // the drain rules that decide what "safe to reboot" looks like. The JS tree
 // is copied beside a package.json that declares ES modules, so no Node
 // version has to detect the module syntax (Node 21 does not).

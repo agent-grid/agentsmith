@@ -272,12 +272,18 @@ jobs:
         run: go vet ./...
       - name: race lane routing tests
         run: sh scripts/test-go-race_test.sh
+      # The web UI tests run the dashboard's JavaScript under Node.
+      - name: fetch Node for the web UI tests
+        run: sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
       - name: race tests outside internal/server
         env:
           CGO_ENABLED: "1"
           # Each test binary inherits GOMAXPROCS. Run one package at a time.
           GOFLAGS: "-p=1"
-        run: sh scripts/test-go-race.sh other
+        run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh other
+      - name: remove Node
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/node-bin"
       - name: build all targets
         run: |
           build_dir=$(mktemp -d)
