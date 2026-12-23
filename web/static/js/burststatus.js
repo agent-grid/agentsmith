@@ -202,7 +202,7 @@ export function burstStatus(ctx, on, onRead = () => {}) {
       return;
     }
     draw(w, [h('div', { class: 'row' }, s.pause ? resume() : null, deleteAll()),
-      ...(s.vms.length ? [kit.fold({ key: 'settings:burst-vms', label: `Show ${count(s.vms.length)}`, body: vmTable(s) })] : []), day], [], said, focus);
+      ...(s.vms.length ? [kit.fold({ key: 'settings:burst-vms', label: count(s.vms.length), body: vmTable(s) })] : []), day], [], said, focus);
   }
 
   async function refresh(said = null, focus = false) {

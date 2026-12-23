@@ -113,7 +113,7 @@ export function burstCard(store, ctx) {
   const b = store.st.burst;
   const mode = h('select', { id: 'burst-mode' },
     [['off', 'Off'], ['dry_run', 'Dry run: show what would start'], ...(b.mode === 'on' ? [['on', 'On']] : [])].map(([v, t]) => h('option', { value: v, selected: v === b.mode }, t)));
-  const azure = azureFold(store.st, 'burst-said');
+  const azure = azureFold(store.st);
   // On is offered once this server can make VMs; until then it refuses it.
   const status = burstStatus(ctx, b.mode === 'on', s => {
     azure.credentials(!s.blocked.includes('azure_secret_missing'), !s.blocked.includes('github_token_missing'));
@@ -233,7 +233,7 @@ export function burstCard(store, ctx) {
     }
     say('err', err.lost ? `${err.message.replace(/\.?$/, '.')} The change may have been saved. Reload to see what is stored.` : err.message);
     if (err.lost) status.refresh(); // it says whether it is on
-    if (err.field) azure.mark(err.field);
+    if (err.field) azure.mark(err.field, err.message);
     if (err.code !== 'burst_vms_exist') return;
     azure.mark();
     const undo = h('button', { class: 'btn small', type: 'button' }, 'Undo Azure changes');

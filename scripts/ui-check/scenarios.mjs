@@ -320,6 +320,7 @@ export const SCENARIOS = [
     ok(await page.run(() => document.querySelector('#burst-save').disabled), 'the save was still running');
     await page.run(() => { Math.random = () => 0.99; });
     await page.see(FORM_SAID, 'Saved.');
+    await page.check();
     same(await page.focus('Enter in a field'), 'input#burst-azure-image_id');
     ok(await page.run(() => document.activeElement.mine), 'the field was rebuilt');
     same(await azureValues(page), { ...FIELDS, image_id: `${FIELDS.image_id}9` });
@@ -369,6 +370,8 @@ export const SCENARIOS = [
     page.statuses = [400];
     await page.click('#burst-save');
     await page.see(FORM_SAID, 'Tenant ID is missing or not valid.');
+    await page.see(`${AZURE} .field .msg`, 'Tenant ID is missing or not valid.');
+    await page.check();
     same(await page.focus('a refused field'), 'input#burst-azure-tenant_id');
     same(await azureValues(page), { ...FIELDS, tenant_id: 'example.com' });
     await env.shot('refused');

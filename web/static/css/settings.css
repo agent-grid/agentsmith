@@ -303,7 +303,8 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 /* On-demand runners. The first line of the state is the only prominent text. */
 .burst-line { margin: 0 0 4px; font-size: 15px; outline: none; }
 .burst-line.bad { color: var(--as-fail); }
-.burst-state .msg { outline: none; }
+.burst-state .msg { outline: none; margin-bottom: 8px; }
+.burst-state .row + .row { margin-top: 8px; }
 .burst-state .msg:empty { display: none; }
 .burst-notes { margin: 0 0 8px; padding-left: 18px; }
 .burst-state:has(.burst-line) { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--as-border); }
