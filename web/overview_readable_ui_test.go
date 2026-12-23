@@ -18,7 +18,7 @@ async function page(edit) {
   d.ov.waiting = null; d.ov.running = [];
   d.ov.machines = { total: 3, online: 3, busy: 1, offline: 0, draining: 0 };
   d.ov.runners = { total: 10, online: 10, busy: 4, offline: 0, draining: 0, reserved: 0 };
-  d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879 };
+  d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_mean_s: 83, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879 };
   d.ov.utilization_pct = 30; d.ov.coverage_pct = 100;
   d.ov.providers = [{ provider: "github", name: "GitHub-hosted", jobs: 2, minutes: 3 }];
   d.ov.runner_minutes = { fleet: 97, outside: 3, total: 100 };

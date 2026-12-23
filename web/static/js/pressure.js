@@ -31,8 +31,8 @@ export function alertWords(a, now = Date.now()) {
         meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
     case 'jobs_slow':
       return { what: slowWords(a), hint,
-        meta: `p50 ${fmtDur(a.p50_s)} vs ${fmtDur(a.baseline_p50_s)}`,
-        tip: `p50 job duration over the last 6 h (${a.jobs} jobs) against the 7 days before (${a.baseline_jobs} jobs). ${JOB_DATA}` };
+        meta: `median ${fmtDur(a.p50_s)} vs ${fmtDur(a.baseline_p50_s)}`,
+        tip: `Median job duration over the last 6 h (${a.jobs} jobs) against the 7 days before (${a.baseline_jobs} jobs). ${JOB_DATA}` };
     default:
       return { what: a.kind, meta: null, tip: null };
   }
