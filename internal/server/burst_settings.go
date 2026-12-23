@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -26,6 +27,7 @@ type burstChange struct {
 	noUSD     bool
 	confirm   bool // confirm_limits
 	password  string
+	public    map[string]bool // the repositories known to be public
 }
 
 // parseBurstChange reads the burst object, nil when none was sent.
@@ -110,6 +112,17 @@ func (c *burstChange) apply(cur api.BurstSettings, confirmed bool, live func() (
 	if next.Mode == api.BurstOn && (!c.limits || cur.Mode != api.BurstOn && !c.confirm) {
 		return cur, &conflictError{"burst_limits", "To turn on-demand VMs on, send max_vms, max_usd_per_day and max_vm_hours_per_day with confirm_limits: true."}
 	}
+	// A saved pool whose repository turned public blocks no other change.
+	named := func(pools []api.BurstPool, repo string) bool {
+		return slices.ContainsFunc(pools, func(p api.BurstPool) bool { return slices.Contains(p.Repos, repo) })
+	}
+	for i, p := range next.Pools {
+		for _, repo := range p.Repos {
+			if c.public[repo] && !named(cur.Pools, repo) {
+				return cur, &conflictError{"burst_public_repo", fmt.Sprintf("pool %d: %s is public. Public repositories get no on-demand VMs.", i+1, repo)}
+			}
+		}
+	}
 	if !sameAzureAccount(cur.Azure, next.Azure) {
 		exist, err := live()
 		if err != nil {
@@ -143,13 +156,18 @@ func sameAzureAccount(a, b *api.AzureSettings) bool {
 // transaction asks for it: the password is then checked outside and the change
 // tried once more.
 func (s *Server) saveBurst(w http.ResponseWriter, r *http.Request, c *burstChange) bool {
+	var err error
+	if c.public, err = s.publicRepos(r.Context(), s.Now()); err != nil {
+		s.internalError(w, r, err)
+		return false
+	}
 	save := func(hash string) error {
 		return s.Store.UpdateBurstSettings(r.Context(), hash, store.ActorDashboard, s.Now(),
 			func(cur api.BurstSettings, live func() (bool, error)) (api.BurstSettings, error) {
 				return c.apply(cur, hash != "", live)
 			})
 	}
-	err := save("")
+	err = save("")
 	if errors.Is(err, errBurstPassword) {
 		hash := s.confirmedPasswordHash(w, r, nil, func() string { return c.password }, "burst settings")
 		if hash == "" {

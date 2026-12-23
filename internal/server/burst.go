@@ -167,9 +167,13 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 	// While open jobs are only last known, waits are as they were at the last
 	// sync, as on the whole page.
 	in := burst.Input{Now: openJobsAt(now, gh), Settings: st.Burst, Stale: gh.Stale || burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours, USD: out.Day.USD}
+	public, err := s.publicRepos(ctx, now)
+	if err != nil {
+		return nil, err
+	}
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
-			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle})
+			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle, Public: public[strings.ToLower(g.Repo)]})
 	}
 	d := burst.Decide(in)
 	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason
