@@ -19,6 +19,8 @@ say({ wanted: 0, groups: [], day: day(0, 0, 0) });
 say({ wanted: 1, groups: [], day: day(1, 0.5, 3) });
 say({ wanted: 6, unserved: 1, reason: "max_vms", groups: [], day: day(6, 41.25, 24, 29) });
 say({ wanted: 0, unserved: 3, reason: "hours_cap", groups: [], day: day(0, 0, 24, 1) });
+const read_at = new Date().toISOString(), hm = new Date(read_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+for (const jobs of [1, 92]) console.log(b.burstWords({ wanted: 5, groups: [], day: day(0, 0, 0), earlier_read: { jobs, read_at } })[0].replace(hm, "HH:MM").replace(/ [^ ]+\.$/, " ZONE."));
 say({ wanted: 0, reason: "stale", groups: [], day: day(2, 1, 24) });
 console.log(["not_overdue", "public_repo", "no_pool", "idle_runner", "max_vms", "hours_cap", "spend_cap", "stale", undefined].map(b.burstReason).join("|"));
 console.log(b.burstPanel(undefined));`)
@@ -27,6 +29,8 @@ console.log(b.burstPanel(undefined));`)
 		"Would run 1 cloud VM now. Last 24 hours: at most 1 VM at once, about 0.5 VM-hours, from the 3.0 h recorded, about $0.25 of the $10.00 a day allowed.",
 		"Would run 6 cloud VMs now (VM limit reached). 1 more job would still wait. Last 24 hours: at most 6 VMs at once, about 41.3 VM-hours, about $20.63 of the $10.00 a day allowed. At the worst moment 29 more jobs would still have waited.",
 		"Would run no cloud VM now (the day's VM-hours are used). 3 jobs would still wait. Last 24 hours: at most 0 VMs at once, about 0.0 VM-hours, about $0.00 of the $10.00 a day allowed. At the worst moment 1 job would still have waited.",
+		"Would run 5 cloud VMs now. 1 of the waiting jobs was last read HH:MM ZONE.",
+		"Would run 5 cloud VMs now. 92 of the waiting jobs were last read HH:MM ZONE.",
 		"Would run no cloud VM now (GitHub was not read recently). Last 24 hours: at most 2 VMs at once, about 1.0 VM-hours, about $0.50 of the $10.00 a day allowed.",
 		"Not waiting long enough yet|Public repositories get no on-demand VMs|Not allowed in Settings|Left to your free runners|VM limit reached|The day's VM-hours are used|The day's spend limit is reached|GitHub was not read recently|",
 		"null",

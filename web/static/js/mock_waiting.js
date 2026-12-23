@@ -70,6 +70,10 @@
 //   ?mock=backlog  #507: 218 jobs wait and 30 run, more than the 200 the
 //                  Overview's live list holds: every number is still exact,
 //                  and only the Live jobs table says it is cut.
+//
+//   ?mock=rotation  #588: 167 jobs wait and 30 run in more open runs than one
+//                  sync re-reads: 92 of the waiting and 8 of the running were
+//                  last read 12 minutes ago. All count, and the dry run says so.
 // Each answers the runner filters too (#503): ?mock=orgfleet#/overview?
 // runner_groups=acme:21 scopes the Overview to group ci, whose mac-ci runners
 // are busy while its free size-s runner can take none of the waiting jobs, and
@@ -90,9 +94,10 @@ export const UNKNOWN_LABELS_MODE = 'unknownlabels';
 export const PAUSED_MODE = 'paused';
 export const FINISHED_MODE = 'finished';
 export const BACKLOG_MODE = 'backlog';
+export const ROTATION_MODE = 'rotation';
 // The labels fixture with the on-demand dry run on (mock_burst.js).
 export const BURST_MODE = 'burst';
-export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, BURST_MODE];
+export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -415,14 +420,20 @@ const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, c
 
 // Overview.live over every open job, before the live list is cut to LIVE_CAP
 // (the server counts them in its database, store.OpenJobTotals).
+// Only a job an earlier sync read has a confirmed_at here.
 export const LIVE_CAP = 200;
+const earlierRead = (name, jobs) => {
+  const at = jobs.map(j => j.confirmed_at).filter(Boolean).sort();
+  return at.length ? { [name]: { jobs: at.length, read_at: at[0] } } : {};
+};
 export function openTotals(jobs) {
   const finished = jobs.filter(j => j.probably_finished_at).length;
   const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress');
   return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length,
     oldest_created_at: waiting.length ? waiting.map(j => j.created_at).sort()[0] : null,
     running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length,
-    running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished };
+    running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished,
+    ...earlierRead('waiting_earlier_read', waiting), ...earlierRead('running_earlier_read', running) };
 }
 
 // A waiting picture says whether its jobs are last known, as the server's does
@@ -452,7 +463,7 @@ const fixtureGitHub = now => (FX.PAUSED
   ? { configured: true, watched_repos: 2, last_success_at: iso(PAUSED_SINCE), next_retry_at: iso(PAUSED_UNTIL), pause_reason: 'github_reserve', rate_remaining: 0, source: 'app', connection: 'connected', stale: true }
   : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected' });
 
-// GET /api/ui/jobs in ?mock=paused, ?mock=finished and ?mock=backlog: the open jobs, newest first.
+// GET /api/ui/jobs in ?mock=paused, ?mock=finished, ?mock=backlog and ?mock=rotation: the open jobs, newest first.
 export function waitingJobs(q, only) {
   const limit = Math.min(200, Number(q.get('limit')) || 50), from = Number(q.get('cursor')) || 0;
   const g = fixtureGitHub(Date.now());
@@ -499,6 +510,10 @@ const FIXTURES = {
       EPISODES: [[30 * MIN, 0, 218, 0]],
       ROUTING: () => [['CI', 'test (1)', SMALL], ['CI', 'build', BIG]],
     };
+  },
+  rotation: () => {
+    const fx = FIXTURES.backlog();
+    return { ...fx, WAITING: fx.WAITING.slice(0, 167), EPISODES: [[30 * MIN, 0, 167, 0]], EARLIER: { running: 8, waiting: 92, ago: 12 * MIN } };
   },
   unknownlabels: () => {
     const RELEASE = ['release-linux'], SIGN = ['signing-linux'], SMALL = [...LNX, 'size-s'];
@@ -790,7 +805,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
@@ -802,6 +817,10 @@ export function useFixture(mode) {
     ...(FX.WAITING_AGES_S || []).map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
   for (const [i, ago] of FX.FINISHED || []) LIVE[i].probably_finished_at = iso(T0 - ago * S);
+  if (FX.EARLIER) {
+    const early = [...LIVE.slice(0, FX.RUNNING.length).slice(-FX.EARLIER.running), ...LIVE.slice(-FX.EARLIER.waiting)];
+    for (const j of early) j.confirmed_at = iso(T0 - FX.EARLIER.ago);
+  }
 }
 
 const groupOf = r => (FX.GROUPS || []).find(g => g.id === r.group);

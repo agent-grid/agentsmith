@@ -959,7 +959,7 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 	if err != nil {
 		return nil, err
 	}
-	query := `SELECT ` + jobCols(fresh.now) + `
+	query := `SELECT ` + jobCols(fresh) + `
 		FROM jobs j LEFT JOIN machines m ON j.machine_id=m.id WHERE `
 	var args []any
 	if gid != 0 {

@@ -583,13 +583,13 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, 0, err
 	}
 	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
-	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, openJobsFrom(now, status), a.Repo, a.Workflow, repos...)
+	queued, err := s.Store.QueuedSummary(ctx, openJobsFrom(now, status), a.Repo, a.Workflow, repos...)
 	if err != nil {
 		return nil, 0, err
 	}
-	out.QueuedNow = n
-	if n > 0 {
-		w, id := int64(max(openJobsAt(now, status).Sub(oldest), 0).Seconds()), oldestID
+	out.QueuedNow, out.QueuedEarlierRead = queued.Jobs, mcpEarlierRead(queued.EarlierRead)
+	if queued.Jobs > 0 {
+		w, id := int64(max(openJobsAt(now, status).Sub(queued.Oldest), 0).Seconds()), queued.OldestID
 		out.LongestWaitS, out.LongestJob = &w, &id
 	}
 	return &out, len(out.Groups), nil
