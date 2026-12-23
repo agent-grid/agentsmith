@@ -61,13 +61,13 @@ export function unconfirmedSince(job) {
   return job.confirmed_at ? `not confirmed since ${confirmedWhen(job)}` : 'never confirmed by GitHub';
 }
 
-// "Running? · since 22:18 PST" (a full date when not today): the short cell text
+// "Running? · as of 22:18 PST" (a full date when not today): the short cell text
 // for an unconfirmed job, in place of "Running 17h". It may wrap; the full
 // sentence is the tooltip.
 export function unconfirmedCell(job) {
   const word = job.status === 'in_progress' ? 'Running?' : 'Waiting?';
   return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job since its last successful sync, so it may have finished.` },
-    `${word} · ${job.confirmed_at ? `since ${confirmedWhen(job)}` : 'never confirmed'}`);
+    `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }
 
 export function jobState(job) {

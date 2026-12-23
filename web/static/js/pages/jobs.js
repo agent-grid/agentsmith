@@ -475,7 +475,7 @@ export function view(ctx, d) {
 function staleNote(st, items) {
   const open = (items || []).filter(j => j.last_known).length;
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'jobs-stale' },
-    pill('warn', open ? `${open} open job${open === 1 ? '' : 's'} last known` : 'Open jobs outdated'),
+    pill('warn', open ? `${open} open job${open === 1 ? '' : 's'} below last known` : 'Open jobs outdated'),
     h('span', null, ` ${staleLine(st)}${st.asOf ? ' They may have started or finished since.' : ''}`),
     h('span', { class: 'spacer' }),
     kit.action({ label: 'Why? See Overview', href: '#/', small: true }));

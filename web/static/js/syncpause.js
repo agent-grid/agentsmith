@@ -31,7 +31,6 @@ export function pauseBanner(g) {
   if (!why) return null;
   const since = g.last_success_at ? ` Last sync ${clock(g.last_success_at)}: open jobs are shown as they were then. Runners and machines stay live, from the agents.` : '';
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'github-paused' },
-    icon('warn'), h('span', null, h('strong', null, pausedUntil(g)), ` · ${why}${since}`),
-    h('span', { class: 'spacer' }),
+    icon('warn'), h('span', { class: 'statusline-text' }, h('strong', null, pausedUntil(g)), ` · ${why}${since}`),
     kit.action({ label: 'GitHub settings', href: CONNECT_HREF, small: true }));
 }

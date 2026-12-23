@@ -7,7 +7,7 @@ import (
 )
 
 // An unconfirmed open job (SPEC.md §3.1) never shows an open-ended
-// "Running 17h": its pill reads "running?" and its time cell says since when
+// "Running 17h": its pill reads "running?" and its time cell says as of when
 // GitHub has not confirmed it. Confirmed jobs keep their usual words.
 func TestUnconfirmedJobWords(t *testing.T) {
 	dir := t.TempDir()
@@ -27,7 +27,7 @@ console.log([st.jobState(stale).join(":"), st.unconfirmedCell(stale).textContent
 const tip = st.unconfirmedCell(stale).getAttribute("title");
 if (!tip.includes("not confirmed since 2 Jan, 05:07 PST")) console.log("tooltip: " + tip);
 process.exit(0);`)
-	want := "warn:running? | Running? · since 2 Jan, 05:07 PST | Running? · since 2 Jan, 05:07 PST | " +
+	want := "warn:running? | Running? · as of 2 Jan, 05:07 PST | Running? · as of 2 Jan, 05:07 PST | " +
 		"warn:waiting? | Waiting? · never confirmed | running:running"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

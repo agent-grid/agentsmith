@@ -141,6 +141,8 @@ a.stat-value:hover { color: var(--as-link); }
   padding: 6px 8px 6px 12px; margin-bottom: 14px; font-size: 12.5px; min-height: 40px;
 }
 .statusline .spacer { flex: 1; }
+/* Text of more than one line: it wraps beside its icon, not under it */
+.statusline-text { flex: 1 1 220px; min-width: 0; }
 .statusline .btn { padding: 3px 10px; }
 
 /* Charts: keyboard cursor, measure label, "View data" table (charts.js) */

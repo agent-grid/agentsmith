@@ -128,7 +128,7 @@ const ms = (await handle("GET", "/api/ui/machines", null, "paused")).items;
 console.log("machines: " + ms.every(m => m.waiting.stale && m.waiting.as_of));
 process.exit(0);`)
 	for _, want := range []string{
-		"jobs: 133 open jobs last known As of ", "They may have started or finished since.",
+		"jobs: 133 open jobs below last known As of ", "They may have started or finished since.",
 		"No matching jobs. Open jobs are last known, as of ",
 		"12 matching · 12 online · 12 busy · 0 reserved Runner states are live, from the agents. Runner group membership is as GitHub last verified it.",
 		"106 jobs waiting as of ", "GitHub sync is not current.",
