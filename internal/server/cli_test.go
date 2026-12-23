@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -488,10 +489,12 @@ func assertRunCleanedUp(t *testing.T, dir string) {
 func TestRunTLSFixesHTTPPublicURL(t *testing.T) {
 	dir := initForTest(t, "--listen", "127.0.0.1:65530")
 	c := newTestCLI("")
+	addr := c.holdListener(t)
 	missing := filepath.Join(t.TempDir(), "missing.pem")
-	err := c.main([]string{"run", "--data-dir", dir, "--listen", "127.0.0.1:65531", "--tls-cert", missing, "--tls-key", missing})
-	if err == nil { // the certificate does not exist, so serving fails after the policy
-		t.Fatal("run with a missing certificate succeeded")
+	err := c.main([]string{"run", "--data-dir", dir, "--listen", addr, "--tls-cert", missing, "--tls-key", missing})
+	// The certificate does not exist, so serving fails after the policy.
+	if err == nil || !strings.Contains(err.Error(), "missing.pem") {
+		t.Fatalf("run with a missing certificate: %v, want a certificate load error", err)
 	}
 	if !strings.Contains(c.errOut.String(), "the public URL is https://127.0.0.1:65530") {
 		t.Fatalf("public URL not switched to https:\n%s", c.errOut)
@@ -505,7 +508,9 @@ func TestRunTLSFixesHTTPPublicURL(t *testing.T) {
 func TestRunServeErrorStopsBackgroundWork(t *testing.T) {
 	dir := initForTest(t, "--listen", "127.0.0.1:65530")
 	missing := filepath.Join(t.TempDir(), "missing.pem")
-	err := newTestCLI("").main([]string{"run", "--data-dir", dir, "--listen", freeAddr(t), "--tls-cert", missing, "--tls-key", missing})
+	c := newTestCLI("")
+	addr := c.holdListener(t)
+	err := c.main([]string{"run", "--data-dir", dir, "--listen", addr, "--tls-cert", missing, "--tls-key", missing})
 	// The error must come from loading the certificate inside ServeTLS,
 	// after the background loops started, not from an earlier bind failure.
 	if err == nil || !strings.Contains(err.Error(), "missing.pem") {
@@ -524,13 +529,15 @@ func TestRunSignalStopsBackgroundWork(t *testing.T) {
 	sigc := make(chan os.Signal, 1)
 	signal.Notify(sigc, os.Interrupt)
 	defer signal.Stop(sigc)
-	addr := freeAddr(t)
+	c := newTestCLI("")
+	addr := c.holdListener(t)
 	dir := initForTest(t, "--listen", addr)
 	done := make(chan error, 1)
-	go func() { done <- newTestCLI("").main([]string{"run", "--data-dir", dir}) }()
+	go func() { done <- c.main([]string{"run", "--data-dir", dir}) }()
 
 	// Signal only once the server answers: run has registered its signal
 	// handler by then, so the signal cannot kill the test binary.
+	// A request sent before run serves waits in the held listener's queue.
 	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -551,8 +558,7 @@ func TestRunSignalStopsBackgroundWork(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// The healthy answer must be from this run, not another process that
-	// took the port after a failed bind.
+	// run must still be serving when the signal is sent.
 	select {
 	case err := <-done:
 		t.Fatalf("run returned before the signal: %v", err)
@@ -708,15 +714,24 @@ func TestInitForcePasswordFailureAfterConfig(t *testing.T) {
 	}
 }
 
-// freeAddr returns a loopback address that was free a moment ago.
-func freeAddr(t *testing.T) string {
+// holdListener opens a loopback listener, has run serve on it and returns its
+// address. The port is never released before run uses it, so no other process
+// can take it.
+func (c *testCLI) holdListener(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().String()
+	t.Cleanup(func() { _ = ln.Close() })
+	addr := ln.Addr().String()
+	c.listen = func(network, address string) (net.Listener, error) {
+		if network != "tcp" || address != addr {
+			return nil, fmt.Errorf("run listens on %s %s, want tcp %s", network, address, addr)
+		}
+		return ln, nil
+	}
+	return addr
 }
 
 func TestTokenCreateShort(t *testing.T) {

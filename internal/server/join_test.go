@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // joinEnv is a test server with the real scripts/install.sh in dist/.
@@ -586,12 +586,7 @@ func TestPastedCommandsFailFastWhenUnreachable(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl is not installed")
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url := "http://" + l.Addr().String()
-	l.Close()
+	url := "http://" + testutil.RefusedAddr(t)
 	run := func(cmd string) (string, error) {
 		out, err := exec.Command("/bin/sh", "-c", cmd).CombinedOutput()
 		return string(out), err
