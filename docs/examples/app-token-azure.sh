@@ -19,6 +19,9 @@
 #   CERT_KEY_FILE             that certificate's private key (PEM, mode 0600)
 #   VAULT_URL                 https://<vault>.vault.azure.net
 #   KEY_NAME                  the App key's name in the vault
+#   KEY_VERSION               optional: that key's version; the current one if absent
+# Nothing in it is a secret, but it decides where tokens are sent: only root
+# or the account that runs this may be able to write it.
 #
 # Nothing secret is put in a program argument or written to stdout or stderr.
 # Needs: sh, curl, openssl, sed, tr, date, stat.
@@ -31,9 +34,18 @@ fail() { echo "app-token-azure: $1" >&2; exit 1; }
 cfg=$1
 [ -f "$cfg" ] || fail "config file not found"
 
-APP_ID='' INSTALLATION_ID='' TENANT_ID='' CLIENT_ID='' CERT_FILE='' CERT_KEY_FILE='' VAULT_URL='' KEY_NAME=''
+# mode FILE: its permission bits in octal. GNU stat first: its -f means
+# something else and prints before it fails.
+mode() { stat -c '%a' "$1" 2> /dev/null || stat -f '%Lp' "$1"; }
+case $(mode "$cfg") in
+  *[2367]? | *[2367]) fail "the config file must not be writable by group or others" ;;
+esac
+
+APP_ID='' INSTALLATION_ID='' TENANT_ID='' CLIENT_ID='' CERT_FILE='' CERT_KEY_FILE='' VAULT_URL='' KEY_NAME='' KEY_VERSION=''
 LOGIN_URL=https://login.microsoftonline.com GITHUB_API=https://api.github.com
+n=0
 while IFS= read -r line || [ -n "$line" ]; do
+  n=$((n + 1))
   case $line in '' | '#'*) continue ;; esac
   k=${line%%=*} v=${line#*=}
   case $k in
@@ -45,16 +57,17 @@ while IFS= read -r line || [ -n "$line" ]; do
     CERT_KEY_FILE) CERT_KEY_FILE=$v ;;
     VAULT_URL) VAULT_URL=${v%/} ;;
     KEY_NAME) KEY_NAME=$v ;;
+    KEY_VERSION) KEY_VERSION=$v ;;
     LOGIN_URL) LOGIN_URL=${v%/} ;;   # for tests
     GITHUB_API) GITHUB_API=${v%/} ;; # for tests
-    *) fail "unknown setting in the config file: $k" ;;
+    *) fail "unknown setting in the config file, line $n" ;;
   esac
 done < "$cfg"
 [ -n "$APP_ID" ] && [ -n "$INSTALLATION_ID" ] && [ -n "$TENANT_ID" ] && [ -n "$CLIENT_ID" ] &&
   [ -n "$CERT_FILE" ] && [ -n "$CERT_KEY_FILE" ] && [ -n "$VAULT_URL" ] && [ -n "$KEY_NAME" ] ||
   fail "the config file needs APP_ID, INSTALLATION_ID, TENANT_ID, CLIENT_ID, CERT_FILE, CERT_KEY_FILE, VAULT_URL and KEY_NAME"
 case $APP_ID$INSTALLATION_ID in *[!0-9]*) fail "APP_ID and INSTALLATION_ID must be numbers" ;; esac
-case $TENANT_ID$CLIENT_ID$KEY_NAME in *[!A-Za-z0-9.-]*) fail "TENANT_ID, CLIENT_ID and KEY_NAME may hold only letters, digits, dot and dash" ;; esac
+case $TENANT_ID$CLIENT_ID$KEY_NAME$KEY_VERSION in *[!A-Za-z0-9.-]*) fail "TENANT_ID, CLIENT_ID, KEY_NAME and KEY_VERSION may hold only letters, digits, dot and dash" ;; esac
 for u in "$LOGIN_URL" "$VAULT_URL" "$GITHUB_API"; do
   case $u in
     *[!A-Za-z0-9.:/-]*) fail "a URL in the config file has a character that is not allowed" ;;
@@ -64,28 +77,32 @@ for u in "$LOGIN_URL" "$VAULT_URL" "$GITHUB_API"; do
 done
 [ -f "$CERT_FILE" ] || fail "CERT_FILE not found"
 [ -f "$CERT_KEY_FILE" ] || fail "CERT_KEY_FILE not found"
-# GNU stat first: its -f means something else and would print on failure.
-mode=$(stat -c '%a' "$CERT_KEY_FILE" 2> /dev/null || stat -f '%Lp' "$CERT_KEY_FILE")
-[ "$mode" = 600 ] || [ "$mode" = 400 ] || fail "CERT_KEY_FILE must be mode 0600 (it is $mode)"
+m=$(mode "$CERT_KEY_FILE")
+[ "$m" = 600 ] || [ "$m" = 400 ] || fail "CERT_KEY_FILE must be mode 0600 (it is $m)"
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 # field NAME: the string value of "NAME" in the JSON on stdin. The values read
 # here (tokens, a signature, a time) hold no quote or backslash.
 field() { tr -d '\n' | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'; }
-# call: curl that reads its secret part as a config on stdin.
-call() { curl -sS --fail --max-time 8 --config - "$@"; }
+# call: curl that reads its secret part as a config on stdin. -q: no ~/.curlrc,
+# which could turn on a trace file.
+call() { curl -q -sS --fail --max-time 8 --config - "$@"; }
 
 now=$(date +%s)
 
-# 1. Sign in to Azure: a 5-minute assertion signed with the certificate's key.
-x5t=$(openssl x509 -in "$CERT_FILE" -outform DER | openssl dgst -sha1 -binary | b64url)
-[ -n "$x5t" ] || fail "CERT_FILE is not a certificate"
+# 1. Sign in to Azure: a 5-minute assertion signed with the certificate's key
+# (PS256, named by the certificate's SHA-256 thumbprint).
+der=$(openssl x509 -in "$CERT_FILE" -outform DER 2> /dev/null | openssl base64 -A) || der=''
+[ -n "$der" ] || fail "CERT_FILE is not a certificate"
+thumb=$(printf '%s' "$der" | openssl base64 -d -A | openssl dgst -sha256 -binary | b64url)
 token_url="$LOGIN_URL/$TENANT_ID/oauth2/v2.0/token"
-ahead=$(printf '{"alg":"RS256","typ":"JWT","x5t":"%s"}' "$x5t" | b64url)
+ahead=$(printf '{"alg":"PS256","typ":"JWT","x5t#S256":"%s"}' "$thumb" | b64url)
 aclaims=$(printf '{"aud":"%s","iss":"%s","sub":"%s","jti":"%s","nbf":%d,"exp":%d}' \
   "$token_url" "$CLIENT_ID" "$CLIENT_ID" "$(openssl rand -hex 16)" $((now - 60)) $((now + 300)) | b64url)
-asig=$(printf '%s.%s' "$ahead" "$aclaims" | openssl dgst -sha256 -sign "$CERT_KEY_FILE" | b64url)
-[ -n "$asig" ] || fail "CERT_KEY_FILE could not sign"
+asig=$(printf '%s.%s' "$ahead" "$aclaims" |
+  openssl dgst -sha256 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32 -sign "$CERT_KEY_FILE" 2> /dev/null |
+  openssl base64 -A | tr '+/' '-_' | tr -d '=') || asig=''
+[ -n "$asig" ] || fail "CERT_KEY_FILE is not a private key that can sign"
 login=$(printf 'data = "client_assertion=%s.%s.%s"\n' "$ahead" "$aclaims" "$asig" |
   call -X POST "$token_url" \
     --data "grant_type=client_credentials" \
@@ -102,7 +119,7 @@ head=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
 claims=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64url)
 digest=$(printf '%s.%s' "$head" "$claims" | openssl dgst -sha256 -binary | b64url)
 signed=$(printf 'header = "Authorization: Bearer %s"\n' "$access" |
-  call -X POST "$VAULT_URL/keys/$KEY_NAME/sign?api-version=7.4" \
+  call -X POST "$VAULT_URL/keys/$KEY_NAME${KEY_VERSION:+/$KEY_VERSION}/sign?api-version=7.4" \
     -H 'Content-Type: application/json' \
     --data "{\"alg\":\"RS256\",\"value\":\"$digest\"}") ||
   fail "the key vault refused to sign (vault URL, key name, or the principal's right to sign)"

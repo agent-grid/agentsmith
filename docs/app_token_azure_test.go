@@ -5,7 +5,6 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -45,10 +44,12 @@ type azureFakes struct {
 	certDER []byte
 	srv     *httptest.Server
 	dir     string
+	path    string // put before PATH, for a stand-in curl
 
 	mu        sync.Mutex
 	seen      []string // "METHOD path" of each request
 	vaultCode int      // the vault's status, 200 unless a test sets it
+	ghAnswer  string   // GitHub's answer, a token unless a test sets it
 }
 
 func newAzureFakes(t *testing.T) *azureFakes {
@@ -88,6 +89,7 @@ func newAzureFakes(t *testing.T) *azureFakes {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /tenant-1/oauth2/v2.0/token", f.signIn)
 	mux.HandleFunc("POST /keys/app-key/sign", f.vaultSign)
+	mux.HandleFunc("POST /keys/app-key/0123abcd/sign", f.vaultSign)
 	mux.HandleFunc("POST /app/installations/42/access_tokens", f.github)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -136,7 +138,7 @@ func (f *azureFakes) run(cfg string) (stdout, stderr string, err error) {
 	f.t.Helper()
 	cmd := exec.Command("sh", "examples/app-token-azure.sh", cfg)
 	// What the dashboard gives a token command: no secrets of its own.
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + f.dir}
+	cmd.Env = []string{"PATH=" + f.path + os.Getenv("PATH"), "HOME=" + f.dir}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err = cmd.Run()
@@ -152,8 +154,9 @@ func b64(t *testing.T, s string) []byte {
 	return b
 }
 
-// verifyJWT checks an RS256 JWT against pub and returns its header and claims.
-func verifyJWT(t *testing.T, jwt string, pub *rsa.PublicKey) (head, claims map[string]any, ok bool) {
+// verifyJWT checks a JWT signed with alg (RS256 or PS256) against pub and
+// returns its header and claims.
+func verifyJWT(t *testing.T, jwt, alg string, pub *rsa.PublicKey) (head, claims map[string]any, ok bool) {
 	t.Helper()
 	parts := strings.Split(jwt, ".")
 	if len(parts) != 3 {
@@ -161,8 +164,14 @@ func verifyJWT(t *testing.T, jwt string, pub *rsa.PublicKey) (head, claims map[s
 		return nil, nil, false
 	}
 	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], b64(t, parts[2])); err != nil {
-		t.Errorf("JWT signature: %v", err)
+	var err error
+	if alg == "PS256" {
+		err = rsa.VerifyPSS(pub, crypto.SHA256, sum[:], b64(t, parts[2]), &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+	} else {
+		err = rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], b64(t, parts[2]))
+	}
+	if err != nil {
+		t.Errorf("%s JWT signature: %v", alg, err)
 		return nil, nil, false
 	}
 	if err := json.Unmarshal(b64(t, parts[0]), &head); err != nil {
@@ -171,8 +180,8 @@ func verifyJWT(t *testing.T, jwt string, pub *rsa.PublicKey) (head, claims map[s
 	if err := json.Unmarshal(b64(t, parts[1]), &claims); err != nil {
 		t.Errorf("JWT claims: %v", err)
 	}
-	if head["alg"] != "RS256" {
-		t.Errorf("JWT alg = %v", head["alg"])
+	if head["alg"] != alg {
+		t.Errorf("JWT alg = %v, want %s", head["alg"], alg)
 	}
 	return head, claims, true
 }
@@ -196,14 +205,17 @@ func (f *azureFakes) signIn(w http.ResponseWriter, r *http.Request) {
 	if r.PostForm.Has("client_secret") {
 		t.Error("sign-in sent a client secret")
 	}
-	head, claims, ok := verifyJWT(t, r.PostForm.Get("client_assertion"), &f.certKey.PublicKey)
+	head, claims, ok := verifyJWT(t, r.PostForm.Get("client_assertion"), "PS256", &f.certKey.PublicKey)
 	if !ok {
 		http.Error(w, "bad assertion", http.StatusUnauthorized)
 		return
 	}
-	thumb := sha1.Sum(f.certDER)
-	if head["x5t"] != base64.RawURLEncoding.EncodeToString(thumb[:]) {
-		t.Errorf("assertion x5t = %v, not the certificate's SHA-1 thumbprint", head["x5t"])
+	thumb := sha256.Sum256(f.certDER)
+	if head["x5t#S256"] != base64.RawURLEncoding.EncodeToString(thumb[:]) {
+		t.Errorf("assertion x5t#S256 = %v, not the certificate's SHA-256 thumbprint", head["x5t#S256"])
+	}
+	if _, old := head["x5t"]; old {
+		t.Error("assertion carries the SHA-1 thumbprint x5t")
 	}
 	if aud := f.srv.URL + "/tenant-1/oauth2/v2.0/token"; claims["aud"] != aud {
 		t.Errorf("assertion aud = %v, want %s", claims["aud"], aud)
@@ -270,7 +282,7 @@ func (f *azureFakes) github(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		t.Errorf("GitHub Authorization = %q", r.Header.Get("Authorization"))
 	}
-	_, claims, ok := verifyJWT(t, jwt, &f.appKey.PublicKey)
+	_, claims, ok := verifyJWT(t, jwt, "RS256", &f.appKey.PublicKey)
 	if !ok {
 		http.Error(w, `{"message":"A JSON web token could not be decoded"}`, http.StatusUnauthorized)
 		return
@@ -280,7 +292,13 @@ func (f *azureFakes) github(w http.ResponseWriter, r *http.Request) {
 	}
 	checkTimes(t, "App JWT", claims, "iat", 10*time.Minute)
 	w.WriteHeader(http.StatusCreated)
-	fmt.Fprintf(w, "{\n  \"token\": \"%s\",\n  \"expires_at\": \"%s\",\n  \"permissions\": {\"actions\": \"read\"},\n  \"repository_selection\": \"selected\"\n}", fakeToken, fakeExpiry)
+	f.mu.Lock()
+	answer := f.ghAnswer
+	f.mu.Unlock()
+	if answer == "" {
+		answer = fmt.Sprintf("{\n  \"token\": \"%s\",\n  \"expires_at\": \"%s\",\n  \"permissions\": {\"actions\": \"read\"},\n  \"repository_selection\": \"selected\"\n}", fakeToken, fakeExpiry)
+	}
+	io.WriteString(w, answer)
 }
 
 func TestAzureSignerPrintsAToken(t *testing.T) {
@@ -337,19 +355,30 @@ func TestAzureSignerFailsWithoutLeaking(t *testing.T) {
 
 func TestAzureSignerRefusesBadSetup(t *testing.T) {
 	cases := []struct {
-		name string
-		over map[string]string
-		prep func(f *azureFakes)
-		want string
+		name    string
+		over    map[string]string
+		prep    func(f *azureFakes)
+		cfgMode os.FileMode
+		want    string
+		not     string // must not be in stderr
 	}{
 		{name: "key file readable by others", prep: func(f *azureFakes) {
 			if err := os.Chmod(filepath.Join(f.dir, "cert.key"), 0o644); err != nil {
 				f.t.Fatal(err)
 			}
-		}, want: "must be mode 0600"},
+		}, want: "must be mode 0600 (it is 644)"},
+		{name: "config writable by others", cfgMode: 0o622, want: "must not be writable by group or others"},
+		{name: "config writable by group", cfgMode: 0o660, want: "must not be writable by group or others"},
+		{name: "certificate file is not one", prep: func(f *azureFakes) {
+			f.write("cert.pem", []byte("not a certificate\n"), 0o644)
+		}, want: "CERT_FILE is not a certificate"},
+		{name: "key file is not a key", prep: func(f *azureFakes) {
+			f.write("cert.key", []byte("not a key\n"), 0o600)
+		}, want: "CERT_KEY_FILE is not a private key"},
+		{name: "odd character in the key version", over: map[string]string{"KEY_VERSION": "1/../x"}, want: "may hold only"},
 		{name: "plain http", over: map[string]string{"VAULT_URL": "http://vault.example.com"}, want: "must be https://"},
 		{name: "missing setting", over: map[string]string{"KEY_NAME": ""}, want: "the config file needs"},
-		{name: "unknown setting", over: map[string]string{"CLIENT_SECRET": "x"}, want: "unknown setting"},
+		{name: "unknown setting", over: map[string]string{"CLIENT_SECRET": "sEcReT-value"}, want: "unknown setting", not: "sEcReT-value"},
 		{name: "app id not a number", over: map[string]string{"APP_ID": "7; id"}, want: "must be numbers"},
 		{name: "odd character in a URL", over: map[string]string{"GITHUB_API": "https://api.example.com/$(id)"}, want: "not allowed"},
 	}
@@ -360,12 +389,21 @@ func TestAzureSignerRefusesBadSetup(t *testing.T) {
 			if c.prep != nil {
 				c.prep(f)
 			}
-			out, stderr, err := f.run(f.config(c.over))
+			cfg := f.config(c.over)
+			if c.cfgMode != 0 {
+				if err := os.Chmod(cfg, c.cfgMode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, stderr, err := f.run(cfg)
 			if err == nil || out != "" {
 				t.Fatalf("err = %v, stdout = %q: want a failure and no output", err, out)
 			}
 			if !strings.Contains(stderr, c.want) {
 				t.Errorf("stderr = %q, want it to hold %q", stderr, c.want)
+			}
+			if c.not != "" && strings.Contains(stderr, c.not) {
+				t.Errorf("stderr repeats a config line: %q", stderr)
 			}
 			if len(f.seen) != 0 {
 				t.Errorf("requests were made: %v", f.seen)
@@ -401,5 +439,83 @@ func TestAzureSignerRefusesAnotherAppsKey(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "GitHub refused") {
 		t.Errorf("stderr = %q", stderr)
+	}
+}
+
+func TestAzureSignerNamesAKeyVersion(t *testing.T) {
+	f := newAzureFakes(t)
+	out, stderr, err := f.run(f.config(map[string]string{"KEY_VERSION": "0123abcd"}))
+	if err != nil || !strings.Contains(out, fakeToken) {
+		t.Fatalf("err = %v, stdout = %q, stderr = %q", err, out, stderr)
+	}
+	if len(f.seen) != 3 || f.seen[1] != "POST /keys/app-key/0123abcd/sign" {
+		t.Errorf("requests = %v, want the sign call to name the version", f.seen)
+	}
+}
+
+func TestAzureSignerRefusesOddAnswers(t *testing.T) {
+	cases := map[string]struct{ answer, want string }{
+		"a token that acts as a person": {`{"token":"ghp_TESTTOKEN","expires_at":"2026-01-02T17:00:00Z"}`, "not an installation token"},
+		"no token":                      {`{"message":"ok"}`, "had no token"},
+		"no expiry":                     {`{"token":"ghs_TESTTOKEN"}`, "had no token"},
+		"not JSON":                      {`<html>busy</html>`, "had no token"},
+		"an odd character":              {`{"token":"ghs_TEST$(id)","expires_at":"2026-01-02T17:00:00Z"}`, "unexpected character"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newAzureFakes(t)
+			f.t = t
+			f.ghAnswer = c.answer
+			out, stderr, err := f.run(f.config(nil))
+			if err == nil || out != "" {
+				t.Fatalf("err = %v, stdout = %q: want a failure and no output", err, out)
+			}
+			if !strings.Contains(stderr, c.want) {
+				t.Errorf("stderr = %q, want it to hold %q", stderr, c.want)
+			}
+		})
+	}
+}
+
+// Nothing that could be used again may be in curl's arguments, where every
+// account on the machine can read it. A stand-in curl records them.
+func TestAzureSignerKeepsSecretsOutOfArguments(t *testing.T) {
+	f := newAzureFakes(t)
+	real, err := exec.LookPath("curl")
+	if err != nil {
+		t.Skip("curl is not installed")
+	}
+	bin := filepath.Join(f.dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args := filepath.Join(f.dir, "curl-args")
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '" + args + "'; done\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.path = bin + string(os.PathListSeparator)
+	out, stderr, err := f.run(f.config(nil))
+	if err != nil || !strings.Contains(out, fakeToken) {
+		t.Fatalf("err = %v, stdout = %q, stderr = %q", err, out, stderr)
+	}
+	seen, err := os.ReadFile(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(seen), "\n") {
+		switch {
+		case strings.Contains(line, fakeAccess):
+			t.Error("the vault access token is a curl argument")
+		case strings.Contains(line, "client_assertion="):
+			t.Error("the sign-in assertion is a curl argument")
+		case strings.Contains(line, "Bearer"):
+			t.Errorf("an Authorization header is a curl argument")
+		case strings.Count(line, ".") == 2 && strings.HasPrefix(line, "ey"):
+			t.Error("a JWT is a curl argument")
+		}
+	}
+	if !strings.Contains(string(seen), "-q\n") || !strings.HasPrefix(string(seen), "-q\n") {
+		t.Error("curl's first argument is not -q, so ~/.curlrc is read")
 	}
 }
