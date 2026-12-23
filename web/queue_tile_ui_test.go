@@ -3,7 +3,7 @@ package web
 import "testing"
 
 // The Overview's Median queue time tile shows the same three lines as the
-// Fleet jobs tile's duration: average and median, the best cases (p5, p10),
+// Jobs tile's duration: average and median, the best cases (p5, p10),
 // the worst (p95, p99), over the same jobs (Overview.jobs). No queue time
 // at all leaves no line; a missing p99 beside a p95 is the quiet dash,
 // never 0.

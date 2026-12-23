@@ -31,7 +31,7 @@ async function scoped(rs, repos) {
   ov.view(ctx, d);
   let liveHead = "";
   walk(main, n => { if (n.attrs && n.attrs["data-scope"] === "row:Live now") liveHead = n.kids[0].textContent.replace(/\s+/g, " ").trim(); });
-  return ["head: " + liveHead, text(main, "tile:Busy runners"), text(main, "tile:Machines online"), text(main, "tile:Fleet utilization"),
+  return ["head: " + liveHead, text(main, "tile:Busy runners"), text(main, "tile:Machines online"), text(main, "tile:Utilization"),
     text(main, "chart-runner-scope") || text(main, "chart-fleet-wide"), text(main, "runners-summary"),
     "idle why tagged: " + (() => { let why = null; walk(main, n => { if (!why && n.attrs && /^queue:.*:why$/.test(n.attrs["data-scope"] || "")) why = n; });
       return !why ? "no row" : has(why, n => n.classList && n.classList.contains("fleet-wide")) ? "yes" : "no"; })(),
