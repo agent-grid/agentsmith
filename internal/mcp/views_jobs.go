@@ -141,10 +141,12 @@ type QueueTimes struct {
 	Previous        QueueStats   `json:"previous"`
 	Groups          []QueueGroup `json:"groups"`
 	QueuedNow       int          `json:"queued_now"`
-	OpenJobs        OpenJobs     `json:"open_jobs"`
-	LongestWaitS    *int64       `json:"longest_wait_s,omitempty"`
-	LongestJob      *int64       `json:"longest_wait_job_id,omitempty"`
-	Truncated       bool         `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
+	// QueuedEarlierRead: of QueuedNow.
+	QueuedEarlierRead *EarlierRead `json:"queued_earlier_read,omitempty"`
+	OpenJobs          OpenJobs     `json:"open_jobs"`
+	LongestWaitS      *int64       `json:"longest_wait_s,omitempty"`
+	LongestJob        *int64       `json:"longest_wait_job_id,omitempty"`
+	Truncated         bool         `json:"truncated,omitempty"` // cut to fit 64 KiB: lower limit or narrow the filters
 }
 
 // Cut implements Pager.
@@ -608,7 +610,7 @@ var QueueTimesSchema = Obj(map[string]Schema{
 		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
 		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0."),
 	}, "key", "n", "cancelled_waiting", "over_5m"), ""),
-	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
+	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "queued_earlier_read": earlierReadSchema("queued_now"), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
 }, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now", "open_jobs")
 
 // BenchmarksSchema is benchmarks's outputSchema.

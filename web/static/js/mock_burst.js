@@ -4,6 +4,10 @@ export const BURST_DEFAULT = { mode: 'off', max_vms: 6, wait_s: 600, max_lifetim
 export const BURST_DEMO = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 2, wait_s: 60,
   pools: [{ repos: ['acme/web'], labels: ['self-hosted', 'linux', 'x64', 'large'], group: 'ci' }] };
 
+// ?mock=rotation: enough for its 167 waiting jobs to call for VMs.
+export const BURST_ROTATION = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 20,
+  pools: [{ repos: ['acme/web', 'acme/api'], labels: ['self-hosted', 'linux', 'x64', 'size-s', 'size-m'], group: 'ci' }] };
+
 const ID = '00000000-0000-0000-0000-000000000000', GROUP = `/subscriptions/${ID}/resourceGroups/burst-rg/providers`;
 const AZURE = { subscription_id: ID, tenant_id: ID, client_id: ID, resource_group: 'burst-rg', region: 'westeurope', vm_size: 'Standard_D8ads_v6',
   subnet_id: `${GROUP}/Microsoft.Network/virtualNetworks/burst/subnets/vms`, image_id: `${GROUP}/Microsoft.Compute/galleries/burst/images/runner/versions/1.0.0` };
@@ -21,7 +25,7 @@ const SCENES = {
   burstoff: { mode: 'off', vms: ['busy', 'idle'] },
   burstfail: { mode: 'on', vms: [] },
 };
-export const burstSettings = name => (SCENES[name] ? { ...BURST_DEMO, mode: SCENES[name].mode, azure: AZURE } : name === 'burst' ? BURST_DEMO : BURST_DEFAULT);
+export const burstSettings = name => (SCENES[name] ? { ...BURST_DEMO, mode: SCENES[name].mode, azure: AZURE } : name === 'burst' ? BURST_DEMO : name === 'rotation' ? BURST_ROTATION : BURST_DEFAULT);
 
 const refOf = p => ({ org: p.repos[0].split('/')[0], group: p.group, labels: p.labels });
 
@@ -60,8 +64,9 @@ export function burstAct(set, x, all, stale) {
 // overviewBurst stands in for the server's decision, from the waiting groups:
 // it treats a group's jobs as old as its oldest, and counts an idle runner
 // that can serve several groups in each. From an old sync it calls for
-// nothing, and waits are as they were then. isPublic: the repository is public.
-export function overviewBurst(set, waiting, now, isPublic = () => false) {
+// nothing, and waits are as they were then. isPublic: the repository is public;
+// earlier: the live totals' note.
+export function overviewBurst(set, waiting, now, isPublic = () => false, earlier = undefined) {
   if (set.mode === 'off') return undefined;
   const at = waiting.stale && waiting.as_of ? Date.parse(waiting.as_of) : now;
   let left = set.max_vms, unserved = 0, reason = waiting.stale ? 'stale' : undefined;
@@ -85,6 +90,6 @@ export function overviewBurst(set, waiting, now, isPublic = () => false) {
     return out;
   });
   const wanted = set.max_vms - left;
-  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), groups,
+  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), groups, ...(earlier ? { earlier_read: earlier } : {}),
     day: { peak_vms: Math.max(wanted, 1), peak_unserved: unserved, vm_hours: 9.4, usd: Math.round(940 * set.vm_usd_per_hour) / 100, hours_covered: 18 } };
 }
