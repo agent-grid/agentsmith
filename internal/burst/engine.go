@@ -93,7 +93,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	}
 	// Asked once, before anything exists. A start under way is finished: the
 	// create needs no GitHub request, and stopping would cost one more.
-	if err := e.runners().MayStart(ctx); err != nil {
+	if err := e.runners().MayStart(ctx, spec.Org); err != nil {
 		return Row{}, errors.Join(ErrNotStarted, err)
 	}
 	now := e.Now()

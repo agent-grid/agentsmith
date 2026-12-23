@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	// reserve is how many requests are left to the poller (SPEC.md §3.1).
+	// reserve is how many requests are kept for cleaning up (SPEC.md §3.1).
 	reserve = 1000
 	// rereads is how often a list that changed while it was read is read again.
 	rereads = 3
@@ -48,8 +48,8 @@ func New(base, token, version string) (*Runners, error) {
 }
 
 // MayStart implements burst.Runners.
-func (r *Runners) MayStart(ctx context.Context) error {
-	left, err := r.client().CoreRemaining(ctx)
+func (r *Runners) MayStart(ctx context.Context, org string) error {
+	left, err := r.client().OrgRemaining(ctx, org)
 	if err != nil {
 		return err
 	}

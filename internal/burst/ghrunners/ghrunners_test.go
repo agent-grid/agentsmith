@@ -199,18 +199,25 @@ func run(t *testing.T, call string, rows []answer, setup func(*fake), do func(co
 	}
 }
 
+// The count is that of a real answer under /orgs. The fake fails the test on a
+// GET /rate_limit.
 func TestMayStart(t *testing.T) {
-	rate := func(core string) http.HandlerFunc { return reply(200, `{"resources":{"core":`+core+`}}`) }
-	run(t, "GET /rate_limit", append([]answer{
-		{"above the reserve", rate(`{"limit":5000,"remaining":1001,"reset":1}`), nil},
-		{"at the reserve", rate(`{"limit":5000,"remaining":1000,"reset":1}`), burst.ErrGitHubReserve},
-		{"nothing left", rate(`{"limit":5000,"remaining":0,"reset":1}`), burst.ErrGitHubReserve},
-		{"no count", rate(`{"limit":5000,"reset":1}`), errOther},
-		{"no core", reply(200, `{"resources":{}}`), errOther},
-		{"negative", rate(`{"remaining":-1}`), errOther},
+	left := func(n string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", n)
+			reply(200, `{"total_count":0,"runners":[]}`)(w, r)
+		}
+	}
+	run(t, "GET "+runnersPath, append([]answer{
+		{"above the reserve", left("1001"), nil},
+		{"at the reserve", left("1000"), burst.ErrGitHubReserve},
+		{"nothing left", left("0"), burst.ErrGitHubReserve},
+		{"no count", reply(200, `{"total_count":0,"runners":[]}`), errOther},
+		{"not a count", left("many"), errOther},
+		{"negative", left("-1"), errOther},
 		{"401", refuse(401), errOther},
 		{"404", refuse(404), errOther},
-	}, failures...), nil, func(ctx context.Context, _ *fake, r *Runners) error { return r.MayStart(ctx) })
+	}, failures...), nil, func(ctx context.Context, _ *fake, r *Runners) error { return r.MayStart(ctx, "acme") })
 }
 
 func groups(items ...string) http.HandlerFunc {

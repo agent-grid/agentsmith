@@ -228,7 +228,10 @@ func (c cloud) Check(context.Context) error { return c.down() }
 
 type github struct{ w *world }
 
-func (g github) MayStart(ctx context.Context) error {
+func (g github) MayStart(ctx context.Context, org string) error {
+	if org != "acme" {
+		g.w.t.Errorf("asked for the count of %q", org)
+	}
 	g.w.bounded(ctx)
 	if g.w.reserve {
 		return burst.ErrGitHubReserve

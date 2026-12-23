@@ -151,25 +151,22 @@ func (c *Client) RunsForkPRs(ctx context.Context, repo string) (*bool, error) {
 	return out.Run, err
 }
 
-// CoreRemaining is how many requests are left for the token's user. Unlike
-// RateLimit, an answer without the count is an error, not 0.
-func (c *Client) CoreRemaining(ctx context.Context) (int, error) {
-	u := *c.base
-	u.Path = strings.TrimRight(u.Path, "/") + "/rate_limit"
-	u.RawPath, u.RawQuery = "", ""
-	var out struct {
-		Resources struct {
-			Core struct {
-				Remaining *int `json:"remaining"`
-			} `json:"core"`
-		} `json:"resources"`
-	}
-	if _, err := c.request(context.WithValue(ctx, freeRequest{}, true), "GET", &u, &out); err != nil {
-		return 0, err
-	}
-	n := out.Resources.Core.Remaining
-	if n == nil || *n < 0 {
+// OrgRemaining is how many requests the token has left under /orgs, from the
+// headers of a real answer. GitHub counts those apart from /repos, and
+// GET /rate_limit can't be trusted for either (SPEC.md §3.1). An answer
+// without the count is an error.
+func (c *Client) OrgRemaining(ctx context.Context, org string) (int, error) {
+	u := c.orgEndpoint(org, "/actions/runners")
+	if u == nil {
 		return 0, ErrDecode
 	}
-	return *n, nil
+	u.RawQuery = "per_page=1"
+	var out struct{}
+	if _, err := c.request(ctx, "GET", u, &out); err != nil {
+		return 0, err
+	}
+	if c.Remaining == nil {
+		return 0, ErrDecode
+	}
+	return *c.Remaining, nil
 }
