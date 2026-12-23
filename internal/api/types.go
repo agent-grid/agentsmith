@@ -517,6 +517,9 @@ type Overview struct {
 	// CapabilityUnmatched (Waiting.scoped only) counts the label sets left
 	// out because no runner in scope matches them and no job waits for them.
 	CapabilityUnmatched int `json:"capability_unmatched,omitempty"`
+	// Burst is the on-demand VMs the waiting jobs call for (SPEC.md §3.7),
+	// always for the whole fleet; absent while its mode is off.
+	Burst *BurstState `json:"burst,omitempty"`
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -1569,6 +1572,7 @@ type Settings struct {
 	PublicURL          string            `json:"public_url"`            // read-only
 	GitHubApp          *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 	ProviderRules      []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+	Burst              BurstSettings     `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
 }
 
 // ProviderRule is a user-defined runner provider rule (SPEC.md §3.1.1): a
@@ -1590,6 +1594,8 @@ type SettingsPatch struct {
 	Watch *WatchChange `json:"watch,omitempty"`
 	// ProviderRules replaces the whole rule list; [] clears it.
 	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
+	// Burst replaces the whole object.
+	Burst *BurstSettings `json:"burst,omitempty"`
 }
 
 // WatchChange is one repo tick: watch (true) or stop watching (false).

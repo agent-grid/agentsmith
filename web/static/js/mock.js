@@ -3,6 +3,7 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
+import { BURST_DEFAULT, BURST_DEMO, overviewBurst } from './mock_burst.js';
 import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
@@ -491,6 +492,7 @@ const state = {
     backfill_hours: 72,
     merges_per_day_target: 0,
     provider_rules: [],
+    burst: SCENARIO === 'burst' ? BURST_DEMO : BURST_DEFAULT,
     github_token_set: true,
     provision_token_set: false,
     mcp_operate: false,
@@ -2183,6 +2185,14 @@ function createAPIToken(b) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// The Overview with the on-demand decision on it, made for the whole fleet
+// whatever the project or runner filter: waiting() is the unfiltered queue.
+function withBurst(d, waiting) {
+  const set = state.cur.burst;
+  if (set.mode === 'off') return d;
+  return { ...d, burst: overviewBurst(set, waiting(), Date.now()), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
+}
+
 export async function handle(method, path, body, mode) {
   await sleep(90 + Math.random() * 140);
   state.cur = mode === 'empty' ? state.emptySettings : state.settings;
@@ -2218,9 +2228,10 @@ export async function handle(method, path, body, mode) {
       // Past 7 days the job tiles follow the trend: the same fleet jobs,
       // minutes in proportion (the fixture's tiles stand for 7 days).
       const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
-      return { ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+      return withBurst({ ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
         history_start: waitingHistoryStart(now), queue_trend: trend,
-        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) };
+        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
+      () => waitingOverview(sampleWindow(w), now).waiting);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
@@ -2241,7 +2252,14 @@ export async function handle(method, path, body, mode) {
   const fleet = handleFleet(method, p, body, mode, q);
   if (fleet !== undefined) return fleet;
 
-  if (route === 'GET /api/ui/overview') return overview(q, mode);
+  if (route === 'GET /api/ui/overview') {
+    const d = overview(q, mode);
+    return withBurst(d, () => {
+      const all = new URLSearchParams(q);
+      for (const k of ['repos', 'runner_labels', 'runner_groups']) all.delete(k);
+      return overview(all, mode).waiting;
+    });
+  }
   if (route === 'GET /api/ui/machines') return machinesList(q, mode);
   if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode);
   let m = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
@@ -2266,7 +2284,13 @@ export async function handle(method, path, body, mode) {
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
     const t = b.merges_per_day_target;
-    if (t === undefined && !b.watch && !b.provider_rules) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch or provider_rules');
+    if (t === undefined && !b.watch && !b.provider_rules && !b.burst) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch, provider_rules or burst');
+    if (b.burst) {
+      if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
+      const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
+      if (bad >= 0) throw new ApiError(400, 'bad_request', `pool ${bad + 1}: name 1–20 repos`);
+      if (b.burst.mode === 'on') throw new ApiError(409, 'burst_unavailable', 'This version can only show what it would start (dry run). It can\'t create cloud VMs yet.');
+    }
     // Validate rules before writing anything, like the server.
     const rules = b.provider_rules ? cleanRules(b.provider_rules) : null;
     if (t !== undefined) {
@@ -2287,6 +2311,7 @@ export async function handle(method, path, body, mode) {
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
     if (rules) state.cur.provider_rules = rules;
+    if (b.burst) state.cur.burst = { ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {

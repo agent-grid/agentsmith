@@ -117,8 +117,8 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if !readObject(w, r, &in, maxJSONBody) {
 		return
 	}
-	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil {
-		badRequest(w, "nothing to change: send merges_per_day_target, watch or provider_rules")
+	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil && in.Burst == nil {
+		badRequest(w, "nothing to change: send merges_per_day_target, watch, provider_rules or burst")
 		return
 	}
 	ctx := r.Context()
@@ -137,6 +137,18 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var burstSet api.BurstSettings
+	if in.Burst != nil {
+		var err error
+		if burstSet, err = cleanBurstSettings(*in.Burst); err != nil {
+			s.writeInputOrInternal(w, r, err)
+			return
+		}
+		if burstSet.Mode == api.BurstOn {
+			writeError(w, http.StatusConflict, "burst_unavailable", "This version can only show what it would start (dry run). It can't create cloud VMs yet.")
+			return
+		}
+	}
 	if in.Watch != nil {
 		if err := s.applyWatch(ctx, *in.Watch); err != nil {
 			s.writeInputOrInternal(w, r, err)
@@ -151,6 +163,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.ProviderRules != nil {
 		if err := s.Store.PutSetting(ctx, store.SettingProviderRules, rules); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	if in.Burst != nil {
+		if err := s.Store.PutSetting(ctx, store.SettingBurst, burstSet); err != nil {
 			s.internalError(w, r, err)
 			return
 		}

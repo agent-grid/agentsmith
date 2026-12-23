@@ -40,6 +40,7 @@ type waitPicture struct {
 	// The matcher's input: every serving runner and the waiting jobs.
 	runners []routing.Runner
 	jobs    []routing.Job
+	queued  []routing.Job // the jobs with status queued: ready for a runner now
 	// Per runner: as loadFleet read it, and its machine.
 	online []routeRunner
 	hosts  []routeMachine
@@ -57,24 +58,38 @@ type consentSuggestion struct {
 	repo string
 }
 
+// waitingJobs is the same set as the Overview's "Waiting for a runner":
+// confirmed by GitHub and not started. queued leaves out those GitHub holds
+// back (waiting for an approval, pending): no runner could start them yet.
+func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string) (jobs, queued []routing.Job, err error) {
+	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, j := range active {
+		if j.Unconfirmed || j.Status == "in_progress" {
+			continue
+		}
+		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt}
+		jobs = append(jobs, job)
+		if j.Status == "queued" {
+			queued = append(queued, job)
+		}
+	}
+	return jobs, queued, nil
+}
+
 // waitingPicture reads the waiting jobs and the serving runners and
 // classifies them (internal/routing). With a project filter (SPEC §7.1)
 // only the repos' jobs wait, like the Live jobs list; every serving runner
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
 	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
-	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
+	jobs, queued, err := s.waitingJobs(ctx, now, repos...)
 	if err != nil {
 		return out, err
 	}
-	var jobs []routing.Job
-	for _, j := range active {
-		// The same set as the Overview's "Waiting for a runner": confirmed
-		// by GitHub and not started.
-		if j.Unconfirmed || j.Status == "in_progress" {
-			continue
-		}
-		jobs = append(jobs, routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt})
+	for _, j := range jobs {
 		if out.oldest == nil || j.CreatedAt.Before(*out.oldest) {
 			t := j.CreatedAt
 			out.oldest = &t
@@ -121,7 +136,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	for _, o := range open {
 		inProgress[[2]string{o.MachineID, strings.ToLower(o.Repo)}] = true
 	}
-	out.runners, out.jobs, out.online, out.hosts = runners, jobs, online, hosts
+	out.runners, out.jobs, out.queued, out.online, out.hosts = runners, jobs, queued, online, hosts
 	press := map[string]pressureFacts{}
 	out.pressure = func(m routeMachine) (pressureFacts, error) {
 		if p, ok := press[m.row.ID]; ok {
@@ -320,6 +335,20 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 			r.OldestWaitS = w
 		}
 		perRepo[k] = r
+	}
+	if settings.Burst.Mode != api.BurstOff {
+		gh, err := s.Store.JobGitHubStatus(ctx)
+		if err != nil {
+			return err
+		}
+		b, err := s.burstNow(ctx, p.runners, p.queued, settings, gh, now)
+		if err != nil {
+			return err
+		}
+		// Not decided is unknown, never a stored 0.
+		if b.Reason != api.BurstReasonStale {
+			q.BurstWanted, q.BurstUnserved = &b.Wanted, b.Unserved
+		}
 	}
 	return s.Store.AddQueueSample(ctx, q, perRepo)
 }

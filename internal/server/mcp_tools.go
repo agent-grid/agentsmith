@@ -112,7 +112,7 @@ func (s *Server) mcpNow() time.Time { return s.Now().UTC().Truncate(time.Second)
 // fields fleet_summary doesn't have (timeseries.*, exposed, setup); only
 // these are reported, so every name in fleet_wide is one the reply carries.
 var fleetSummaryFields = map[string]bool{"machines": true, "runners": true, "utilization_pct": true, "coverage_pct": true, "agents": true, "draining": true,
-	"waiting.idle_runners": true}
+	"waiting.idle_runners": true, "burst": true}
 
 func mcpFleetWide(names []string) []string {
 	var out []string
@@ -207,6 +207,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		}
 		out.Capability = append(out.Capability, row)
 	}
+	out.Burst = mcpBurst(ov.Burst, now)
 	for _, dr := range ov.Draining {
 		out.Draining = append(out.Draining, mcp.DrainLine{
 			Machine: mcp.MachineRef{ID: dr.MachineID, Name: mcp.Clean(dr.MachineName)},
@@ -238,6 +239,26 @@ func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
 			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy,
 			PossibleLabelsUnknown: g.PossibleLabelsUnknown})
+	}
+	return out
+}
+
+// mcpBurst is fleet_summary.burst; nil while burst is off.
+func mcpBurst(b *api.BurstState, now time.Time) *mcp.Burst {
+	if b == nil {
+		return nil
+	}
+	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
+		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered,
+		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay}
+	for _, g := range b.Groups {
+		if len(out.Groups) == mcp.MaxWaitingGroups {
+			out.MoreGroups = len(b.Groups) - len(out.Groups)
+			break
+		}
+		labels, more := mcpGroupLabels(g.Labels)
+		out.Groups = append(out.Groups, mcp.BurstGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Waiting: g.Waiting, Overdue: g.Overdue,
+			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Wanted: g.Wanted, Reason: g.Reason})
 	}
 	return out
 }
