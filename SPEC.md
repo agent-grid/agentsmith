@@ -2085,7 +2085,7 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
   |---|---|---|
   | nothing was answered yet | Reading whether cloud VMs are running… | Delete all |
   | the state can't be read, or the answer is no state | Unknown; never "none" | Try again, Delete all |
-  | VMs exist, by rows or by the last list, and something a delete needs is missing or failed, or the pause is `credential`, or the last list is more than 30 minutes older than `as_of` | Problem. Clients made earlier may still serve, or only GitHub refused, so it says "may not work" | Delete all; Resume when paused |
+  | VMs exist, by rows or by the last list, and something a delete needs is missing or failed, or the pause is `credential`, or the last list is more than 30 minutes older than `as_of`, or there never was one and a VM's row is that old | Problem. Clients made earlier may still serve, or only GitHub refused, so it says "may not work" | Delete all; Resume when paused |
   | paused | Paused, with since when, the cause and what to do, and every `blocked` reason | Resume, Delete all |
   | on, `blocked` holds something | On, but blocked, with every reason | Delete all |
   | on, each pool has a reason | On, with the reasons | Delete all |
@@ -2095,7 +2095,7 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
   | on, no VM is known | On, with when the cloud was last listed, or that it never was | Delete all |
   | nothing of these | no line; Delete all is folded at the end of the card | |
 
-  The page promises a delete only outside of Problem. The reaper lists every 5 minutes in every mode while it has clients, and a run ends after 15, so an old list means that it fails; `burst_cleanup` has the same 30 minutes. Right after a start, or after a missing credential was stored, the list can be old until the reaper's next run. Both actions open **Confirm it's you** (§5.5). The answer of Delete all stays under the line until the next read; for `nothing` it gives the time of the last list, or says that the cloud was never listed. The fold for "nothing" says the same.
+  The page promises a delete only outside of Problem. The reaper lists every 5 minutes in every mode while it has clients, and a run ends after 15, so an old list means that it fails; `burst_cleanup` has the same 30 minutes. Right after a start, or after a missing or refused credential was replaced, the list can be old until the reaper's next run. Both actions open **Confirm it's you** (§5.5). The answer of Delete all stays under the line until the next read; for `nothing` it gives the time of the last list, or says that the cloud was never listed. The fold for "nothing" says the same.
 - **Audit:** one `audit_log` row (`machine_id` empty) for every settings change and every event below. Each names fixed codes only, never a credential, a runner's config or the text of an answer from Azure or GitHub.
 
   | Event | Action | Holds | Written |
