@@ -247,24 +247,35 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
+// killGroup kills cmd and everything in its process group, but only while cmd
+// itself has not been waited for: until then its PID, which is the group's too,
+// cannot be another process's. Afterwards it answers os.ErrProcessDone.
+func killGroup(cmd *exec.Cmd) error {
+	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		return err
+	}
+	return platform.SignalGroup(cmd.Process.Pid, syscall.SIGKILL)
+}
+
+// runTokenCommand runs argv for its stdout. Past the time limit or the cap it
+// is killed with its process group. What a command that ended by itself leaves
+// running stays: its PID may be another process's by then, and macOS has no
+// reliable way to see it end without giving the PID back (Go issue 19314).
 func runTokenCommand(ctx context.Context, argv []string, stderr io.Writer) ([]byte, error) {
 	ctx, kill := context.WithCancel(ctx)
 	defer kill()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	out := &cappedBuffer{max: maxTokenAnswer, full: kill}
+	// Killed here and not only through ctx: once Write has failed the pipe
+	// closes, and a command that dies of that would leave its children.
+	out := &cappedBuffer{max: maxTokenAnswer, full: func() { _ = killGroup(cmd); kill() }}
 	cmd.Stdout, cmd.Stderr, cmd.Env = out, stderr, platform.MinimalEnv()
 	// Its own process group, so that whatever it started ends with it.
 	if err := platform.NewProcessGroup(cmd); err != nil {
 		return nil, &tokenSourceError{api.TokenErrFailed}
 	}
-	cmd.Cancel = func() error { return platform.SignalGroup(cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.Cancel = func() error { return killGroup(cmd) }
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
-	if cmd.Process != nil {
-		// What it left running, however it ended: a leftover at every renewal
-		// would pile up. No process is left in the group in the usual case.
-		_ = platform.SignalGroup(cmd.Process.Pid, syscall.SIGKILL)
-	}
 	switch {
 	case out.over:
 		return nil, &tokenSourceError{api.TokenErrAnswer}
@@ -536,13 +547,18 @@ func (s *Server) renewAppToken(ctx context.Context) (moved bool) {
 		return false // shutting down
 	}
 	now = s.Now().UTC()
-	t.checked(watched)
+	code := ""
 	if err != nil {
-		code := api.TokenErrFailed
+		code = api.TokenErrFailed
 		var te *tokenSourceError
 		if errors.As(err, &te) {
 			code = te.code
 		}
+	}
+	if err == nil || code == api.TokenErrNotInstalled {
+		t.checked(watched) // GitHub was asked about this watch list
+	}
+	if err != nil {
 		t.failed(now, code)
 		s.Log.Warn("GitHub App token could not be renewed", "reason", code)
 	} else {

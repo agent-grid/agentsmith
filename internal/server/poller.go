@@ -140,12 +140,12 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	status.Stale = false // computed on every read, never stored
 	now := s.Now().UTC().Truncate(time.Second)
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
-	status.Configured, status.WatchedRepos = cred.Source != api.SourceNone, len(repos)
+	status.Configured, status.WatchedRepos = cred.usable(), len(repos) // as githubStatus says it
 	status.Source, status.Connection = "", ""
 	status.PauseReason = ""
 	status.PollIntervalS, status.RequestsPerHour = interval, limit
 	status.SlowedBy, status.NextSyncAt, status.CurrentUntil = "", nil, nil // of the last cycle
-	if cred.Source != api.SourceNone {
+	if status.Configured {
 		status.Source = cred.Source
 	}
 	if cred.Source == api.SourceApp {

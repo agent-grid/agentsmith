@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -345,6 +347,12 @@ func TestAppTokenDownWithoutLogin(t *testing.T) {
 	if st.Configured || st.Source != "" || st.LastError == "" || st.TokenSource.InUse || st.TokenSource.Fallback != api.SourceNone {
 		t.Fatalf("status %+v token source %+v", st, st.TokenSource)
 	}
+	if stored, err := e.st.JobGitHubStatus(t.Context()); err != nil || stored.Configured || stored.Source != "" {
+		t.Fatalf("stored status %+v %v", stored, err)
+	}
+	if repos := e.srv.tokens.repos; repos != "" {
+		t.Fatalf("%q counts as checked, and GitHub was never asked", repos)
+	}
 	if it := e.attentionItem(mcp.KindGitHubTokenSource); it == nil || it.Severity != mcp.SeverityCritical || !strings.Contains(it.Summary, "nothing polls GitHub") {
 		t.Fatalf("attention %+v", it)
 	}
@@ -567,40 +575,72 @@ func TestAppTokenLimits(t *testing.T) {
 	}
 }
 
-// Whatever a token command started ends with it: when it writes past the cap
-// and when it ends normally.
-func TestTokenCommandLeavesNothingRunning(t *testing.T) {
-	good := `{"token":"ghs_TESTTOKEN","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
-	for name, tc := range map[string]struct{ body, want string }{
-		"past the cap":                 {`while :; do echo ` + strings.Repeat("x", 1000) + `; done`, api.TokenErrAnswer},
-		"past the cap, still running":  {`trap '' PIPE; while :; do echo ` + strings.Repeat("x", 1000) + ` 2>/dev/null; done`, api.TokenErrAnswer},
-		"past the cap, then it sleeps": {`head -c 100000 /dev/zero; sleep 300`, api.TokenErrAnswer},
-		"ends":                         {`echo '` + good + `'`, ""},
+// childPID reads the PID a script wrote with `echo $!`.
+func childPID(t *testing.T, file string) int {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	return pid
+}
+
+// A token command past the cap or the time limit is killed with what it started.
+func TestTokenCommandKilledWithItsGroup(t *testing.T) {
+	line := strings.Repeat("x", 1000)
+	for name, tc := range map[string]struct {
+		body, want string
+		limit      time.Duration
+	}{
+		"past the cap":                 {`while :; do echo ` + line + `; done`, api.TokenErrAnswer, time.Minute},
+		"past the cap, still running":  {`trap '' PIPE; while :; do echo ` + line + ` 2>/dev/null; done`, api.TokenErrAnswer, time.Minute},
+		"past the cap, then it sleeps": {`head -c 100000 /dev/zero; sleep 300`, api.TokenErrAnswer, time.Minute},
+		"past the time":                {`sleep 300`, api.TokenErrTimeout, 2 * time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pidFile := filepath.Join(t.TempDir(), "pid")
 			program := script(t, `sleep 300 >/dev/null 2>&1 & echo $! > '`+pidFile+`'; `+tc.body)
+			ctx, cancel := context.WithTimeout(t.Context(), tc.limit)
+			defer cancel()
 			start := time.Now()
-			tok, err := tokenSourceConfig{Command: []string{program}}.fetchToken(t.Context(), "", nil, time.Now)
+			tok, err := tokenSourceConfig{Command: []string{program}}.fetchToken(ctx, "", nil, time.Now)
 			checkTokenResult(t, name, tok, err, tc.want)
 			if took := time.Since(start); took > tokenSourceTimeout/2 {
 				t.Errorf("took %s: only the time limit ended it", took)
 			}
-			raw, err := os.ReadFile(pidFile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-			if err != nil {
-				t.Fatal(err)
-			}
+			pid := childPID(t, pidFile)
 			for wait := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
 				if time.Now().After(wait) {
-					_ = syscall.Kill(pid, syscall.SIGKILL)
 					t.Fatal("the command's child still runs")
 				}
 			}
 		})
+	}
+}
+
+// Once a command was waited for, its PID is free for another process: its
+// group is never signalled any more. The child left in it shows that.
+func TestTokenCommandGroupNotSignalledAfterWait(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cmd := exec.Command(script(t, `sleep 300 >/dev/null 2>&1 & echo $! > '`+pidFile+`'`))
+	if err := platform.NewProcessGroup(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	pid := childPID(t, pidFile)
+	if err := killGroup(cmd); !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("killGroup: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Fatalf("the group was signalled: its child is gone (%v)", err)
 	}
 }
 
