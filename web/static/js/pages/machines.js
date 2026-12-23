@@ -17,7 +17,7 @@ import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
 import { asOf } from '../stale.js';
 import { reservedWords, RESERVED_RULE, machineWaitingWords, machineWaitingTip } from '../waiting.js';
-import { alertOf, alertKind, alertWords, diskLevel, slowWords } from '../pressure.js';
+import { alertOf, alertKind, alertWords, diskLevel, slowWords, fullestDisk, swapWords } from '../pressure.js';
 import { ordersShort, ordersWords, ordersHelp, poolLabels } from '../consent.js';
 
 export const refreshMs = 30000;
@@ -85,20 +85,26 @@ function cpuCell(m) {
 }
 
 // RAM: flagged only for memory pressure (≥ 90% with swap, sustained), like
-// MCP memory_pressure; swap in use shows under it. Agent-reported.
+// MCP memory_pressure; swap shows under it, used / total or "no swap". An
+// older agent sends no total: only 1 GiB or more in use shows. Agent-reported.
 function ramCell(m) {
   const l = m.latest, a = alertOf(m, 'memory_pressure');
-  const swap = l && l.swap_used >= 1024 ** 3 ? `swap ${fmtBytes(l.swap_used)}` : null;
+  const words = l ? swapWords(m.host, l) : null;
   return trendCell(m, 'RAM', l ? pctOf(l.mem_used, m.host.mem_total) : null, 'mem_spark',
-    l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(m.host.mem_total)}${l.swap_used ? `, ${fmtBytes(l.swap_used)} swap` : ''} (agent-reported)` : null,
-    { level: a ? alertKind(a) : null, why: a ? 'memory full and swapping' : null, sub: swap });
+    l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(m.host.mem_total)}${words ? `, ${words}` : l.swap_used ? `, ${fmtBytes(l.swap_used)} swap` : ''} (agent-reported)` : null,
+    { level: a ? alertKind(a) : null, why: a ? 'memory full and swapping' : null, sub: words });
 }
 
-// Disk: flagged at 90% (warning) and 95% (critical), like MCP disk_full.
+// Disk: the agent home's volume. The flag is the fullest disk's, at 90%
+// (warning) and 95% (critical), like MCP disk_full; when that is another
+// disk, its mount and % show under the value.
 function diskCell(m) {
-  const l = m.latest, pct = l ? pctOf(l.disk_used, l.disk_total) : null, level = diskLevel(pct);
-  return trendCell(m, 'Disk', pct, 'disk_spark', l ? `${fmtBytes(l.disk_used)} of ${fmtBytes(l.disk_total)} (agent-reported)` : null,
-    { level, why: level === 'fail' ? 'at or above 95%' : 'at or above 90%' });
+  const l = m.latest, pct = l ? pctOf(l.disk_used, l.disk_total) : null;
+  const full = fullestDisk(l), level = diskLevel(full && full.pct);
+  const other = full && !full.home ? `${full.mount} ${fmtPct(full.pct, 0)}` : null;
+  const all = l && l.disks && l.disks.length ? l.disks.map(d => `${d.mount}: ${fmtBytes(d.used)} of ${fmtBytes(d.total)}`).join('\n') : null;
+  return trendCell(m, 'Disk', pct, 'disk_spark', l ? `${all || `${fmtBytes(l.disk_used)} of ${fmtBytes(l.disk_total)}`} (agent-reported)` : null,
+    { level, why: `${other ? `${full.mount} ` : ''}${level === 'fail' ? 'at or above 95%' : 'at or above 90%'}`, sub: other });
 }
 
 function statusCell(m) {
@@ -129,8 +135,6 @@ function runnersCell(m) {
   // Short in the cell so the table fits at 1280 px; the tip says it in full.
   // Its part in the jobs waiting now (#187): runners that match them (and
   // this machine's pressure), or why its idle runners can't take them.
-  const l = m.latest;
-  const diskPct = l && l.disk_total ? (l.disk_used / l.disk_total) * 100 : null;
   let waiting = machineWaitingWords(m.waiting);
   // Its runners are live; the waiting jobs may be last known only (#507).
   const old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
@@ -144,7 +148,7 @@ function runnersCell(m) {
   const tip = [
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
     old ? `The waiting jobs are last known, ${old}: GitHub sync is not current. The runners are live, from the agent.` : null,
-    ...machineWaitingTip(mw, diskPct),
+    ...machineWaitingTip(mw, fullestDisk(m.latest)),
     !mw && m.idle_cant_take > 0 ? `${m.idle_cant_take} idle, can't take the waiting jobs (labels or repo don't match).` : null,
   ].filter(Boolean).join('\n');
   return h('span', { class: ['status-stack', 'end'], 'data-scope': `runners-notes:${m.id}`, title: tip }, count, notes.map(n => h('span', { class: 'muted small runners-note' }, n)));

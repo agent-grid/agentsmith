@@ -39,6 +39,26 @@ func Clean(s string) string {
 	return clip(scrub(strings.TrimRight(b.String(), " ")), MaxText)
 }
 
+// CleanMount is Clean for a disk's mount point, the one path MCP shows: an
+// alert must say which disk is full. Every part of it is cleaned on its own.
+// Anything below a directory that holds one entry per person (home, users,
+// root, media), at any depth, is masked whole: the next part names a user.
+func CleanMount(s string) string {
+	parts := strings.Split(strings.ReplaceAll(s, `\`, "/"), "/")
+	personal := false
+	for i, p := range parts {
+		parts[i] = Clean(p)
+		if personal && parts[i] != "" {
+			return maskPath
+		}
+		switch strings.ToLower(parts[i]) {
+		case "home", "users", "root", "media":
+			personal = true
+		}
+	}
+	return clip(strings.Join(parts, "/"), MaxText)
+}
+
 // Placeholders for what scrub removes.
 const (
 	maskIP     = "[ip]"
