@@ -948,6 +948,53 @@ func TestHeartbeatObservedRunnerExposure(t *testing.T) {
 	}
 }
 
+// An unknown-only runner couldn't be checked, which is not an exposure; any
+// write or credentials_read code keeps the exposure words (SPEC.md §3.6).
+func TestObservedRunnerExposedSummary(t *testing.T) {
+	e := newTestEnv(t)
+	enrolled := e.mustEnroll()
+	host := testHost("build-1")
+	host.OS = "windows"
+	exposed := "An observed runner on machine " + enrolled.MachineID + " has files a job could change or read, or that could not be checked."
+	unchecked := "An observed runner on machine " + enrolled.MachineID + " couldn't be checked (usually no read access)."
+	now := e.now()
+	for _, tc := range []struct {
+		codes []string
+		want  string
+	}{
+		{[]string{api.ExposedUnknown}, unchecked},
+		{[]string{api.ExposedWrite}, exposed},
+		{[]string{api.ExposedCredentialsRead}, exposed},
+		{[]string{api.ExposedWrite, api.ExposedCredentialsRead}, exposed},
+		{[]string{api.ExposedWrite, api.ExposedUnknown}, exposed},
+		{[]string{api.ExposedCredentialsRead, api.ExposedUnknown}, exposed},
+		{[]string{api.ExposedWrite, api.ExposedCredentialsRead, api.ExposedUnknown}, exposed},
+	} {
+		hb := api.Heartbeat{SentAt: now, Host: host, RunnersOK: true, Runners: []api.RunnerState{{RootHash: "aaaaaaaaaaaa", Exposed: tc.codes}}}
+		if status, body := e.heartbeat(enrolled.AgentToken, hb); status != http.StatusOK {
+			t.Fatalf("%v: heartbeat: %d %s", tc.codes, status, body)
+		}
+		now = now.Add(time.Second)
+		att, err := e.srv.attention(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for _, it := range att.Items {
+			if it.Kind != mcp.KindObservedRunnerExposed {
+				continue
+			}
+			found++
+			if it.Summary != tc.want || it.Severity != mcp.SeverityWarning || !slices.Equal(it.Evidence.ExposedCodes, tc.codes) {
+				t.Errorf("%v: %s %q, evidence %v; want warning %q", tc.codes, it.Severity, it.Summary, it.Evidence.ExposedCodes, tc.want)
+			}
+		}
+		if found != 1 {
+			t.Errorf("%v: %d items, want 1", tc.codes, found)
+		}
+	}
+}
+
 func TestHeartbeatServiceIdentityIsOnlyAHint(t *testing.T) {
 	e := newTestEnv(t)
 	enrolled := e.mustEnroll()

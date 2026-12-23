@@ -143,7 +143,8 @@ type RunnerState struct {
 }
 
 // RunnerState.Exposed codes for an observed Windows runner (SPEC.md §3.6),
-// sent in this order. Any code means the runner is exposed.
+// sent in this order. ExposedUnknown alone is reported as "couldn't be
+// checked", never as an exposure.
 const (
 	ExposedWrite           = "write"            // a job could change what the runner runs
 	ExposedCredentialsRead = "credentials_read" // a job could read .credentials*

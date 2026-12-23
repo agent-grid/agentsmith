@@ -14,8 +14,10 @@ name: CI
 # - test: the required check for classification, policy and the three heavy jobs.
 #
 # Heavy jobs use agentsmith-linux. Keep Go concurrency at three on shared
-# Linux hosts. The classifier, policy and required gate
-# use agentsmith-light. Both labels are Linux-only.
+# Linux hosts. Policy uses agentsmith-light, so it never holds a race job's
+# runner. The classifier and the required gate are short and take any runner in
+# the group: the classifier starts with policy and gates the heavy jobs. Every
+# runner in the group is Linux.
 
 on:
   pull_request:
@@ -39,7 +41,6 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
     timeout-minutes: 2
     outputs:
       docs_only: ${{ steps.paths.outputs.docs_only }}
@@ -416,7 +417,6 @@ jobs:
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: agentsmith-ci
-      labels: [agentsmith-light]
     timeout-minutes: 2
     steps:
       - *resource_start

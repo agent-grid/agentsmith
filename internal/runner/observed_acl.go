@@ -84,7 +84,8 @@ type observedACLProbe struct {
 // and returns the fixed codes of SPEC.md §3.6 in the order write,
 // credentials_read, unknown, or nil when every check is clear. A missing
 // object is clear; a descriptor that cannot be read, a reparse point or a
-// listing that fails is unknown, which counts as exposed.
+// listing that fails is unknown, which on its own is reported as couldn't
+// be checked, not as an exposure.
 func (probe observedACLProbe) exposed(root, agentSID string) []string {
 	var write, credentialsRead, unknown bool
 	readable := func(path string) (runnerACL, bool) {
