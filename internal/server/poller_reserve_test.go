@@ -66,7 +66,7 @@ func TestReservePauseEndsAtTheHeadersReset(t *testing.T) {
 				if got, err := s.githubSync(t.Context()); err != nil || got.PauseReason != st.PauseReason || !got.NextRetryAt.Equal(until) || *got.RateRemaining != left {
 					t.Fatalf("at +%s: Settings %+v (%v)", now.Sub(start), got, err)
 				}
-				if m := mcpSync(st, now); m.OK || m.PauseReason != st.PauseReason || m.NextRetryAt == nil {
+				if m := mcpSync(st); m.OK || m.PauseReason != st.PauseReason || m.Error != "rate_limited" || m.NextRetryAt == nil {
 					t.Fatalf("at +%s: MCP %+v", now.Sub(start), m)
 				}
 			}
@@ -81,9 +81,14 @@ func TestReservePauseEndsAtTheHeadersReset(t *testing.T) {
 				return
 			}
 			requests = 0
-			if _, st := quotaCycle(t, s); requests == 0 || st.PauseReason != "" || st.NextRetryAt != nil || st.LastError != "" ||
+			_, st := quotaCycle(t, s)
+			if requests == 0 || st.PauseReason != "" || st.NextRetryAt != nil || st.LastError != "" ||
 				st.LastSuccessAt == nil || !st.LastSuccessAt.Equal(now) || st.RateRemaining == nil || *st.RateRemaining > next.remaining || *st.RateRemaining < next.remaining-requests {
 				t.Fatalf("after the reset: %d requests, %+v", requests, st)
+			}
+			// Synced again: the MCP sync state is ok and names no pause.
+			if m := mcpSync(st); !m.OK || m.PauseReason != "" || m.Error != "" {
+				t.Fatalf("after the reset: MCP %+v", m)
 			}
 		})
 	}
