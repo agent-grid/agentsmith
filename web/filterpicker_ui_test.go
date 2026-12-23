@@ -115,7 +115,8 @@ globalThis.removeEventListener = () => {};
 globalThis.dispatchEvent = e => (heard[e.type] || []).forEach(f => f(e));
 const entries = [{ url: "#/overview", state: null }];
 let at = 0;
-const go = to => { at = to; setTimeout(() => dispatchEvent({ type: "hashchange" }), 0); };
+// As in a browser: hashchange only when the URL differs.
+const go = to => { if (!entries[to]) return; const from = entries[at].url; at = to; setTimeout(() => { dispatchEvent({ type: "popstate" }); if (entries[at].url !== from) dispatchEvent({ type: "hashchange" }); }, 0); };
 globalThis.entries = entries;
 globalThis.history = {
   get state() { return entries[at].state; },
@@ -125,7 +126,7 @@ globalThis.history = {
 };
 Object.defineProperty(globalThis, "location", { value: { search: "", host: "example.com",
   get hash() { return entries[at].url; },
-  set hash(v) { if (v === entries[at].url) return; entries.splice(at + 1); entries.push({ url: v, state: null }); go(at + 1); } } });
+  set hash(v) { if (v === entries[at].url) return; entries.splice(at + 1); entries.push({ url: v, state: null }); go(entries.length - 1); } } });
 const boxOf = map => ({ getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: k => map.delete(k) });
 globalThis.stored = new Map();
 globalThis.localStorage = boxOf(stored);
@@ -142,6 +143,7 @@ import * as labels from '../runnerlabels.js';
 export const refreshMs = 10000;
 export const title = () => 'Overview';
 export async function load(ctx) {
+  globalThis.pageCtx = ctx;
   const sel = await projects.selection(ctx);
   const labelSel = labels.selection(ctx, sel.repos);
   const asked = [sel.repos, labelSel.selected, labelSel.groups].map(x => x.join(',') || 'all').join(' ');
@@ -182,6 +184,14 @@ const click = el => { fire(el, "pointerdown"); fire(el, "pointerup"); fire(el, "
 const boxes = key => $$("#filter-" + key + " input").filter(b => b.getAttribute("value") ?? b.value);
 const box = (key, v) => $$("#filter-" + key + " input").find(b => b.value === v);
 const tick = el => { el.focus(); fire(el, "pointerdown"); fire(el, "pointerup"); fire(el, "click"); el.checked = !el.checked; fire(el, "change"); };
+// A mouse click as WebKit does it: the focus goes to the nearest ancestor that
+// takes it (tabindex), never to the checkbox or button itself, else to body.
+const blur = el => {
+  const to = el.closest("[tabindex]") || document.body, from = document.activeElement;
+  document.activeElement = to;
+  if (from !== to) fire(from, "focusout", { relatedTarget: to === document.body ? null : to });
+};
+const mouse = el => { fire(el, "pointerdown"); blur(el); fire(el, "pointerup"); fire(el, "click"); if (el.getAttribute("type") === "checkbox") { el.checked = !el.checked; fire(el, "change"); } };
 const press = key => fire(document.activeElement, "keydown", { key });
 const button = key => $('[data-key="' + key + ':picker"]');
 const data = () => $("#data")?.textContent;
@@ -210,7 +220,6 @@ for (const [key, param, first, second, all, both, name] of [
   ["runner-labels", "runner_labels", "macos", "arm64", "Show all labels", "arm64,macos", "2 labels"],
   ["runner-groups", "runner_groups", "acme:12", "acme:11", "Show all runner groups", "acme:11,acme:12", "2 runner groups"],
 ]) {
-  const before = entries.length;
   const btn = button(key), menu = $("#filter-" + key);
   assert.equal(btn.getAttribute("aria-expanded"), "false");
   assert.equal(btn.getAttribute("aria-controls"), menu.getAttribute("id"));
@@ -244,7 +253,8 @@ for (const [key, param, first, second, all, both, name] of [
   assert.equal($('[data-scope="filter-live"]').getAttribute("aria-live"), "polite");
   assert.equal(stored.get("agentsmith." + { repos: "projects", runner_labels: "runnerLabels", runner_groups: "runnerGroups" }[param]), both);
 
-  // One click back to all, still open; the whole visit is one history entry.
+  // One click back to all, still open; the whole visit is one history entry,
+  // which the next filter's visit takes over, as nothing changed.
   const showAll = $('[data-key="' + key + ':all"]');
   assert.equal(showAll.textContent, all);
   showAll.focus();
@@ -254,7 +264,7 @@ for (const [key, param, first, second, all, both, name] of [
   assert.equal(data(), "all all all");
   assert.equal(said(), "Showing " + all.slice(5) + ".");
   assert.ok(!menu.hidden && document.activeElement === showAll && boxes(key).every(b => !b.checked));
-  assert.equal(entries.length, before + 1);
+  assert.equal(entries.length, 2, "a visit that changed nothing leaves its entry to the next");
   press("Escape");
   assert.ok(menu.hidden && document.activeElement === btn && btn.getAttribute("aria-expanded") === "false");
 }
@@ -421,5 +431,118 @@ reported = ["a-new-one", ...labels.slice(0, 23)];
 tick(kept); await settle();
 assert.equal(shown()[0], "a-new-one");
 assert.ok(box(key, "pool-19") === kept && document.activeElement === kept && !box(key, "pool-24").disabled);
+`)
+}
+
+// Clicks that do not focus what they hit, as in WebKit: the focus stays in the
+// menu, so the arrows and Escape go on working (#557).
+func TestFilterMouseKeepsKeys(t *testing.T) {
+	runFilterJS(t, `
+for (const [key, first, second] of [["projects", "acme/api", "acme/docs"], ["runner-labels", "arm64", "linux"], ["runner-groups", "acme:11", "acme:12"]]) {
+  const menu = () => $("#filter-" + key), all = () => $('[data-key="' + key + ':all"]');
+  const closed = why => assert.ok(menu().hidden && document.activeElement === button(key), key + ": " + why);
+  mouse(button(key));
+  mouse(box(key, first));
+  assert.equal(document.activeElement, box(key, first), "the row that was clicked");
+  await settle();
+  press("ArrowDown");
+  assert.equal(document.activeElement, box(key, second));
+  press("Escape");
+  closed("Escape after a click on a row");
+
+  mouse(button(key));
+  mouse($$("#filter-" + key + " .proj-note").at(-1));
+  assert.ok(menu().contains(document.activeElement) && !menu().hidden, "a click on text");
+  press("ArrowDown");
+  assert.equal(document.activeElement, box(key, first));
+  mouse($$("#filter-" + key + " .proj-note").at(-1));
+  press("ArrowUp");
+  assert.equal(document.activeElement, all());
+  mouse($$("#filter-" + key + " .proj-note").at(-1));
+  press("Escape");
+  closed("Escape after a click on text");
+
+  mouse(button(key));
+  mouse(all());
+  assert.equal(document.activeElement, all());
+  await settle();
+  mouse(all()); // nothing left to clear
+  press("Escape");
+  closed("Escape after Show all");
+
+  mouse(button(key));
+  button(key).focus();
+  press("Escape");
+  closed("Escape on the button");
+}
+`)
+}
+
+// A visit to the menu that ends where it began leaves no Back step that seems
+// to do nothing, and what the live message said goes with its page.
+func TestFilterUnchangedVisit(t *testing.T) {
+	runFilterJS(t, `
+location.hash = "#/overview?window=7d"; await settle();
+const back = async () => { history.back(); await settle(); return location.hash; };
+const visit = async (...repos) => { click(button("projects")); for (const r of repos) { tick(box("projects", r)); await settle(); } press("Escape"); };
+await visit("acme/web", "acme/web");
+assert.equal(entries.length, 3);
+assert.equal(await back(), "#/overview", "one Back leaves the page it was opened on");
+history.forward(); await settle();
+assert.equal(location.hash, "#/overview?window=7d");
+history.forward(); await settle();
+assert.equal(location.hash, "#/overview?window=7d", "Forward is not turned round");
+
+// The next visit takes over the entry that changed nothing.
+await visit("acme/api");
+assert.equal(entries.length, 3);
+assert.equal(said(), "Filtered by project acme/api.");
+assert.equal(await back(), "#/overview?window=7d");
+assert.equal(data(), "all all all");
+assert.equal(said(), "", "the old message is gone");
+assert.equal(await back(), "#/overview");
+`)
+}
+
+// A tick made while an earlier tick's data waited for the pointer: once its
+// own data is drawn, a repaint waits for a busy user again.
+func TestFilterDueIsCleared(t *testing.T) {
+	runFilterJS(t, `
+const answers = [];
+globalThis.hold = () => new Promise(r => answers.push(r));
+click(button("projects"));
+tick(box("projects", "acme/web")); await settle();
+const next = box("projects", "acme/api");
+fire(next, "pointerdown");
+answers[0](); await settle();
+assert.equal(data(), "all all all", "waits for the pointer");
+fire(next, "pointerup"); next.checked = true; fire(next, "change"); // before the release is handled
+await settle();
+answers[1](); await settle();
+assert.equal(data(), "acme/api,acme/web all all");
+const drawn = $("#data");
+pageCtx.paused = true;
+pageCtx.repaint();
+assert.equal($("#data"), drawn, "a paused page is not drawn");
+pageCtx.paused = false;
+pageCtx.repaint();
+assert.notEqual($("#data"), drawn);
+`)
+}
+
+// A long list that arrives in an open menu brings its search box; the focus
+// stays where it was.
+func TestFilterLateSearchBox(t *testing.T) {
+	runFilterJS(t, `
+const key = "runner-labels", find = () => $("#filter-" + key + " .proj-search");
+click(button(key));
+assert.ok(find().hidden && document.activeElement === box(key, "arm64"));
+reported = Array.from({ length: 12 }, (_, i) => "pool-" + (i + 10)).concat("arm64");
+tick(box(key, "arm64")); await settle();
+assert.ok(!find().hidden && document.activeElement === box(key, "arm64"));
+press("ArrowUp");
+assert.equal(document.activeElement, find());
+find().value = "pool-1"; fire(find(), "input");
+assert.equal($$("#filter-" + key + " li").filter(li => !li.hidden).length, 10);
 `)
 }

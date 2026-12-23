@@ -165,8 +165,32 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+// The ticks of one visit to a filter menu are one history entry, pushed by the
+// first. When the visit ends on the filter it began with, that entry shows the
+// same page as the one before it, which a Back would seem to do nothing on:
+// Back passes over it. from: the URL a visit began at; start: the entry it
+// began on. unchanged is the URL of such an entry while it is the current one.
+let unchanged = null;
+const noteEntry = () => { unchanged = history.state?.from === location.hash ? location.hash : null; };
+function writeFilterURL(url, replace) {
+  if (replace || unchanged === location.hash) {
+    history.replaceState({ from: history.state?.from }, '', url);
+  } else {
+    const from = location.hash || '#/overview';
+    history.replaceState({ ...history.state, start: true }, '', from);
+    history.pushState({ from }, '', url);
+  }
+  noteEntry();
+}
+window.addEventListener('popstate', () => {
+  const same = unchanged !== null && location.hash === unchanged && history.state?.start;
+  noteEntry();
+  if (same) history.back();
+});
+
 async function route() {
   current?.ctx.openFilter?.close(false);
+  announce('');
   const my = ++seq;
   // Every route change is a new navigation, even to the same URL: loads
   // from an earlier one write nothing (projects.js, SPEC §7.1).
@@ -255,7 +279,7 @@ async function route() {
         if (filter) settled();
         ctx.data = data;
         ctx.filterRetried = false;
-        repaintPending = false;
+        repaintPending = filterDue = false;
         ctx.updatedAt = Date.now();
         if (filter && pressed) { // drawn once the pressed control has had its click
           filterDue = true;
@@ -309,7 +333,7 @@ async function route() {
       for (const [k, v] of Object.entries(next)) {
         if (v) ctx.query.set(k, v); else ctx.query.delete(k);
       }
-      if (url !== location.hash) history[replace ? 'replaceState' : 'pushState'](null, '', url);
+      if (url !== location.hash) writeFilterURL(url, replace);
       const asked = ctx.nav = nextNavigation();
       filtering = true;
       main.setAttribute('aria-busy', 'true');

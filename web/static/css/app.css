@@ -531,7 +531,9 @@ button.warnings-toggle:hover { background: var(--as-surface-2); }
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.18); padding: 10px; display: flex; flex-direction: column; gap: 8px;
 }
 .proj-pop[hidden] { display: none; }
+.proj-pop:focus { outline: none; }
 .proj-search { width: 100%; }
+.proj-search[hidden] { display: none; }
 .proj-list { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow-y: auto; }
 .proj-list li { border-radius: var(--as-radius-sm); }
 .proj-list li[hidden], .proj-note[hidden] { display: none; }

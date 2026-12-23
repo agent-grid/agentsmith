@@ -34,11 +34,11 @@ export function filterPicker(ctx, props) {
   const empty = h('p', { class: 'small muted proj-note' });
   const note = h('p', { class: 'small muted proj-note' });
   const all = h('button', { type: 'button', class: 'btn small', 'data-key': `${key}:all` }, `Show all ${kind}s`);
-  const find = p.options.length > searchAt
-    ? h('input', { type: 'search', class: 'proj-search', placeholder: `Search ${itemName}`, 'aria-label': `Search ${itemName}`, autocomplete: 'off' })
-    : null;
-  const pop = h('div', { class: 'proj-pop', id, role: 'group', 'aria-label': `Filter by ${kind}`, hidden: true },
-    [find, list, empty, note].filter(Boolean), h('div', { class: 'proj-actions' }, all));
+  // Shown once there are many options, also when they come into an open menu.
+  const find = h('input', { type: 'search', class: 'proj-search', placeholder: `Search ${itemName}`, 'aria-label': `Search ${itemName}`, autocomplete: 'off', hidden: true });
+  // tabindex: a click on text in the menu keeps the focus, and so the keys, in it.
+  const pop = h('div', { class: 'proj-pop', id, role: 'group', 'aria-label': `Filter by ${kind}`, tabindex: '-1', hidden: true },
+    find, list, empty, note, h('div', { class: 'proj-actions' }, all));
   const wrap = h('div', { class: 'proj' }, btn, pop);
 
   const paintButton = () => {
@@ -58,6 +58,7 @@ export function filterPicker(ctx, props) {
     const name = h('span', { class: 'proj-name' });
     const row = { li: h('li', null, h('label', { class: 'proj-tick' }, box, name)), box, name, words: null };
     box.addEventListener('change', () => {
+      box.focus({ preventScroll: true }); // WebKit does not focus what is clicked
       const next = new Set(chosen);
       if (box.checked) next.add(item); else next.delete(item);
       apply(next);
@@ -70,7 +71,8 @@ export function filterPicker(ctx, props) {
   // paint puts options, ticks and the note into the rows there are: a row that
   // has the focus, and the list's scroll offset, stay as they are.
   const paint = () => {
-    const term = find ? find.value.trim().toLowerCase() : '';
+    if (p.options.length > searchAt) find.hidden = false;
+    const term = find.value.trim().toLowerCase();
     const full = chosen.size >= limit;
     let at = list.firstChild, shown = 0;
     const offered = p.options.map(item => rowOf(item).li);
@@ -133,7 +135,8 @@ export function filterPicker(ctx, props) {
   const open = () => {
     ctx.openFilter?.close(false);
     changed = false;
-    if (find) find.value = '';
+    find.value = '';
+    find.hidden = true;
     rows.clear();
     rowAt.clear();
     clear(list);
@@ -154,7 +157,7 @@ export function filterPicker(ctx, props) {
   };
 
   // What the arrow keys walk through, top to bottom.
-  const stops = () => [find, ...[...list.children].filter(li => !li.hidden).map(li => rowAt.get(li).box).filter(box => !box.disabled), all].filter(Boolean);
+  const stops = () => [!find.hidden && find, ...[...list.children].filter(li => !li.hidden).map(li => rowAt.get(li).box).filter(box => !box.disabled), all].filter(Boolean);
 
   btn.addEventListener('click', () => (pop.hidden ? open() : close()));
   btn.addEventListener('keydown', e => {
@@ -168,14 +171,17 @@ export function filterPicker(ctx, props) {
     const to = stops();
     const i = to.indexOf(document.activeElement);
     const step = e.key === 'ArrowDown' ? 1 : -1;
-    to[i < 0 ? 0 : (i + step + to.length) % to.length].focus();
+    to[i < 0 ? (step > 0 ? 0 : to.length - 1) : (i + step + to.length) % to.length].focus();
   });
   // Tab past the end leaves the menu: it must not stay over the page.
   wrap.addEventListener('focusout', e => {
     if (e.relatedTarget && !wrap.contains(e.relatedTarget)) close(false);
   });
-  if (find) find.addEventListener('input', paint);
-  all.addEventListener('click', () => { if (chosen.size) apply(new Set()); });
+  find.addEventListener('input', paint);
+  all.addEventListener('click', () => {
+    all.focus({ preventScroll: true });
+    if (chosen.size) apply(new Set());
+  });
 
   paintButton();
   if (refocus) setTimeout(focusButton, 0);
@@ -191,8 +197,10 @@ export function filteredWords(kind, names) {
 let live = null;
 
 // announce tells a screen reader, politely, that the page was filtered. The
-// region is outside the page's content, which every load replaces.
+// region is outside the page's content, which every load replaces. '' takes
+// the old words away: they are not true of the next page.
 export function announce(text) {
+  if (!live && !text) return;
   if (!live) document.body.appendChild(live = h('div', { class: 'sr', role: 'status', 'aria-live': 'polite', 'data-scope': 'filter-live' }));
   live.textContent = text;
 }
