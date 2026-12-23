@@ -1929,6 +1929,10 @@ function getSettings() {
 //   apptokenfail    its renewal fails and it has expired: the connected
 //                   account syncs. "Try again now" brings the App token back
 //   apptokendown    the same without any login: nothing syncs
+//   apptokennotinstalled  the App is on none of the watched repositories: the
+//                   connected account syncs
+//   apptokenrestart the token source was changed and the server not restarted:
+//                   the last token still works
 
 const GH_KEY = 'agentsmith.mock.gh';
 const gh = (() => {
@@ -1938,7 +1942,7 @@ const gh = (() => {
     if (q.has('gh')) sessionStorage.setItem(GH_KEY, q.get('gh'));
     start = sessionStorage.getItem(GH_KEY) || start;
   } catch { /* default */ }
-  const conn = { apptoken: 'connected', apptokenfail: 'connected', runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
+  const conn = { apptoken: 'connected', apptokenfail: 'connected', apptokennotinstalled: 'connected', apptokenrestart: 'connected', runners: 'connected', connected: 'connected', listlimited: 'connected', listempty: 'connected', wide: 'connected', noinstall: 'connected', savefail: 'connected', connected_own: 'connected', reconnect: 'reconnect_needed', not_configured: 'not_configured', candidate: 'not_configured', token: 'not_configured', demo: 'demo_disabled' }[start] || 'disconnected';
   // candidate: a pasted Client ID not yet connected; uiApp: the connected
   // dashboard-created app ({client_id, slug}).
   const s = { conn, flow: null, repoError: '', candidate: null, uiApp: null, wide: start === 'wide', listLimited: start === 'listlimited' ? 'cached' : start === 'listempty' ? 'empty' : '', noinstall: start === 'noinstall', savefail: start === 'savefail' };
@@ -1950,9 +1954,9 @@ const gh = (() => {
     s.conn = 'connected';
     s.pauseUntil = Date.now() + 20 * MIN;
   }
-  if (start.startsWith('apptoken')) s.appToken = start === 'apptoken' ? 'ok' : 'failing';
+  if (start.startsWith('apptoken')) s.appToken = { apptoken: 'ok', apptokennotinstalled: 'not_installed', apptokenrestart: 'restart_needed' }[start] || 'failed';
   if (start === 'runners') state.settings.provision_token_set = true;
-  if (['apptoken', 'apptokenfail', 'apptokendown', 'runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
+  if (['apptoken', 'apptokenfail', 'apptokendown', 'apptokennotinstalled', 'apptokenrestart', 'runners', 'not_configured', 'candidate', 'connect', 'pending', 'confirm', 'connected', 'listlimited', 'listempty', 'wide', 'noinstall', 'savefail', 'own', 'ownconfirm', 'midflow', 'connected_own'].includes(start)) state.settings.github_token_set = false;
   if (start === 'midflow') s.flow = { state: 'pending', started: Date.now() + 14e3, expires: Date.now() + 15 * 60e3, id: mockFlowId() };
   if (start === 'ownconfirm') s.flow = { state: 'awaiting_confirmation', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId(), candidate: true };
   if (start === 'pending' || start === 'confirm') s.flow = { state: start === 'confirm' ? 'awaiting_confirmation' : 'pending', started: Date.now(), expires: Date.now() + 15 * 60e3, id: mockFlowId() };
@@ -1971,9 +1975,10 @@ function tokenSource(now) {
   if (!gh.appToken) return null;
   const fallback = gh.conn === 'connected' ? 'app' : state.cur.github_token_set ? 'poll_token' : 'none';
   if (gh.appToken === 'ok') return { kind: 'command', in_use: true, expires_at: iso(now + 42 * MIN), renews_at: iso(now + 37 * MIN), fallback };
-  return { kind: 'command', in_use: false, error: 'failed', failing_since: iso(now - 26 * MIN), next_attempt_at: iso(now + 9 * MIN), fallback };
+  if (gh.appToken === 'restart_needed') return { kind: 'url', in_use: true, expires_at: iso(now + 42 * MIN), renews_at: iso(now + 37 * MIN), error: 'restart_needed', failing_since: iso(now - 4 * MIN), fallback };
+  return { kind: 'command', in_use: false, error: gh.appToken, failing_since: iso(now - 26 * MIN), next_attempt_at: iso(now + 9 * MIN), fallback };
 }
-const appTokenInUse = () => gh.appToken === 'ok';
+const appTokenInUse = () => gh.appToken === 'ok' || gh.appToken === 'restart_needed';
 
 function ghSources() {
   const s = state.cur;
@@ -2063,7 +2068,7 @@ function githubRoute(method, p, body) {
   if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
   if (route === 'POST /api/ui/github/sync') {
     if (gh.cooldown && Date.now() < (gh.cooldownUntil ||= Date.now() + 8000)) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
-    if (gh.appToken === 'failing' && !gh.retrying) {
+    if (['failed', 'not_installed'].includes(gh.appToken) && !gh.retrying) {
       gh.retrying = true;
       setTimeout(() => { gh.appToken = 'ok'; gh.retrying = false; }, 1000);
     }

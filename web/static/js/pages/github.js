@@ -26,7 +26,7 @@ import { pauseWhy, pausedUntil, slowedWords } from '../syncpause.js';
 import { copyNow } from '../opengh.js';
 import { rowSaver } from '../ticks.js';
 import { syncForm } from '../syncsettings.js';
-import { tokenWords } from '../tokensource.js';
+import { canTryAgain, tokenWords } from '../tokensource.js';
 
 // A pending retry is polled once a second, for two minutes at most.
 const PENDING_MS = 120000;
@@ -516,7 +516,7 @@ export function githubCard(ctx, store, adv) {
           words.append(pill(w.kind, w.title), h('div', { class: 'small muted' }, w.detail));
         }
         again.disabled = busy;
-        if (src.error) el.append(again); else again.remove();
+        if (canTryAgain(src)) el.append(again); else again.remove();
       },
     };
   }

@@ -621,7 +621,8 @@ func TestMCPJobFindings(t *testing.T) {
 }
 
 // An app-only GitHub connection with no successful poll raises
-// github_sync_stale (the poll-token secret is not the configuration).
+// github_sync_stale (the poll-token secret is not the configuration). One that
+// must be reconnected cannot poll: it is stale too, and not "configured".
 func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 	s := jobTestServer(t, false)
 	ctx := t.Context()
@@ -644,9 +645,14 @@ func TestMCPSyncStaleWithAppOnly(t *testing.T) {
 	if !found {
 		t.Fatalf("no github_sync_stale for an app connection: %+v", att.Items)
 	}
-	sum := structured(t, callTool(t, s, "fleet_summary", nil))
-	if gh := sum["github"].(map[string]any); gh["configured"] != true || gh["ok"] != false {
-		t.Fatalf("fleet_summary github: %v", gh)
+	for id, configured := range map[string]bool{"Iv1.test": false, s.configuredApp().ClientID: true} {
+		if err := s.Store.PutSecret(ctx, store.SecretGitHubApp, `{"connection_id":"c_test","client_id":"`+id+`","user_id":1}`); err != nil {
+			t.Fatal(err)
+		}
+		sum := structured(t, callTool(t, s, "fleet_summary", nil))
+		if gh := sum["github"].(map[string]any); gh["configured"] != configured || gh["ok"] != false {
+			t.Fatalf("fleet_summary github with client ID %q: %v", id, gh)
+		}
 	}
 }
 

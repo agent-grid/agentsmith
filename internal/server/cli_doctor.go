@@ -272,8 +272,8 @@ func checkGitHubSettings(ctx context.Context, out *serverChecks, dir string, src
 		extra = "; provision token configured"
 	}
 	if src.configured() {
-		_, credential, err := st.GetSecret(ctx, store.SecretGitHubTokenURL)
-		checkTokenSource(out, src, err == nil && credential)
+		credential, err := urlCredential(ctx, st, src.URL)
+		checkTokenSource(out, src, err == nil && credential != "")
 	}
 	if !poll && src.configured() {
 		out.add("github.token", api.CheckOK, "no GitHub poll token; the GitHub App token source polls"+extra, "")
@@ -301,7 +301,7 @@ func checkTokenSource(out *serverChecks, src tokenSourceConfig, credential bool)
 	try := "; `agentsmith server github token-source check` asks it for one"
 	if src.URL != "" {
 		if !credential {
-			out.add(name, api.CheckFail, "GitHub App tokens come from a URL, but the credential to call it with is not stored", again)
+			out.add(name, api.CheckFail, "GitHub App tokens come from a URL, but no credential is stored for that URL", again)
 			return
 		}
 		out.add(name, api.CheckOK, "GitHub App tokens come from a URL; its credential is stored"+try, "")

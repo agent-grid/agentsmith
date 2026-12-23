@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -59,6 +60,31 @@ func (c Config) tokenSource() tokenSourceConfig {
 }
 
 func (c tokenSourceConfig) configured() bool { return len(c.Command) > 0 || c.URL != "" }
+
+func (c tokenSourceConfig) equal(o tokenSourceConfig) bool {
+	return c.URL == o.URL && slices.Equal(c.Command, o.Command)
+}
+
+// tokenURLCredential is the stored credential, in one record with the only URL
+// it may be sent to.
+type tokenURLCredential struct {
+	URL        string `json:"url"`
+	Credential string `json:"credential"`
+}
+
+// urlCredential is the credential the store has for address, "" when it has
+// none or one for another URL.
+func urlCredential(ctx context.Context, st *store.Store, address string) (string, error) {
+	raw, found, err := st.GetSecret(ctx, store.SecretGitHubTokenURL)
+	if err != nil || !found {
+		return "", err
+	}
+	var c tokenURLCredential
+	if json.Unmarshal([]byte(raw), &c) != nil || c.URL != address {
+		return "", nil
+	}
+	return c.Credential, nil
+}
 
 func (c tokenSourceConfig) kind() string {
 	if c.URL != "" {
@@ -128,7 +154,11 @@ func tokenErrWords(code string) string {
 	case api.TokenErrRefused:
 		return "GitHub did not accept the token"
 	case api.TokenErrCredential:
-		return "the credential for the token URL is not stored"
+		return "no credential is stored for the token URL"
+	case api.TokenErrNotInstalled:
+		return "the GitHub App is not installed on any watched repository"
+	case api.TokenErrRestart:
+		return "the token source was changed; the server must be restarted to use it"
 	}
 	return "unknown reason"
 }
@@ -188,31 +218,46 @@ func parseTokenAnswer(raw []byte, now time.Time) (installationToken, error) {
 	return installationToken{token: body.Token, expiresAt: body.ExpiresAt.UTC()}, nil
 }
 
-// cappedBuffer fails the write that would pass max, which ends the command.
+// cappedBuffer fails the write that would pass max and calls full.
 // The buffer is not embedded: io.Copy would use its ReadFrom, past the cap.
 type cappedBuffer struct {
-	buf bytes.Buffer
-	max int
+	buf  bytes.Buffer
+	max  int
+	full func()
+	over bool
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	if b.buf.Len()+len(p) > b.max {
+		b.over = true
+		b.full()
 		return 0, errors.New("answer too long")
 	}
 	return b.buf.Write(p)
 }
 
 func runTokenCommand(ctx context.Context, argv []string, stderr io.Writer) ([]byte, error) {
+	ctx, kill := context.WithCancel(ctx)
+	defer kill()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	out := &cappedBuffer{max: maxTokenAnswer}
-	cmd.Stdout, cmd.Stderr = out, stderr
+	out := &cappedBuffer{max: maxTokenAnswer, full: kill}
+	cmd.Stdout, cmd.Stderr, cmd.Env = out, stderr, platform.MinimalEnv()
 	// Its own process group, so that whatever it started ends with it.
 	if err := platform.NewProcessGroup(cmd); err != nil {
 		return nil, &tokenSourceError{api.TokenErrFailed}
 	}
 	cmd.Cancel = func() error { return platform.SignalGroup(cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	if cmd.Process != nil {
+		// What it left running, however it ended: a leftover at every renewal
+		// would pile up. No process is left in the group in the usual case.
+		_ = platform.SignalGroup(cmd.Process.Pid, syscall.SIGKILL)
+	}
+	switch {
+	case out.over:
+		return nil, &tokenSourceError{api.TokenErrAnswer}
+	case err != nil:
 		return nil, &tokenSourceError{api.TokenErrFailed}
 	}
 	return out.buf.Bytes(), nil
@@ -275,6 +320,8 @@ type tokenSource struct {
 	since    time.Time
 	failures int
 	nextTry  time.Time
+	// repos is the watch list the App's access was last checked for.
+	repos string
 }
 
 // newTokenSource is nil unless a source is configured and this server polls.
@@ -297,15 +344,24 @@ func (t *tokenSource) usable(now time.Time) bool {
 	return t.cur.token != "" && now.Before(t.cur.expiresAt)
 }
 
-// due says whether to ask the source now, and otherwise when.
-func (t *tokenSource) due(now time.Time) (bool, time.Time) {
+// next is when to ask the source again.
+func (t *tokenSource) next() time.Time {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	at := t.renewAt
 	if t.failure != "" {
-		at = t.nextTry
+		return t.nextTry
 	}
-	return !now.Before(at), at
+	return t.renewAt
+}
+
+// due says whether to ask the source now for a token to read repos with.
+func (t *tokenSource) due(now time.Time, repos string) bool {
+	if !now.Before(t.next()) {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.failure == api.TokenErrNotInstalled && repos != t.repos // another watch list
 }
 
 // view is the state for the API. fallback is the login that polls meanwhile.
@@ -318,7 +374,10 @@ func (t *tokenSource) view(now time.Time, fallback string) *api.GitHubTokenSourc
 		out.ExpiresAt, out.RenewsAt = at(t.cur.expiresAt), at(t.renewAt)
 	}
 	if t.failure != "" {
-		out.Error, out.FailingSince, out.NextAttemptAt = t.failure, at(t.since), at(t.nextTry)
+		out.Error, out.FailingSince = t.failure, at(t.since)
+		if t.failure != api.TokenErrRestart {
+			out.NextAttemptAt = at(t.nextTry)
+		}
 	}
 	return out
 }
@@ -344,6 +403,46 @@ func (t *tokenSource) failed(now time.Time, code string) {
 	t.failure = code
 	t.nextTry = now.Add(min(tokenRetryMax, time.Minute<<min(t.failures, 4)))
 	t.failures++
+}
+
+// setChanged records whether server.json names another source than this one,
+// which is then not asked: it is no longer the operator's choice.
+func (t *tokenSource) setChanged(now time.Time, changed bool) (first bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !changed {
+		if t.failure == api.TokenErrRestart { // changed back
+			t.failure, t.since, t.nextTry = "", time.Time{}, time.Time{}
+		}
+		return false
+	}
+	if first = t.failure != api.TokenErrRestart; first {
+		t.failure, t.since, t.failures = api.TokenErrRestart, now, 0
+	}
+	t.nextTry = now.Add(time.Minute) // to look again
+	return first
+}
+
+// unchecked is the token in use when its access to repos was not checked yet.
+func (t *tokenSource) unchecked(now time.Time, repos string) (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cur.token, t.usable(now) && repos != "" && repos != t.repos
+}
+
+func (t *tokenSource) checked(repos string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.repos = repos
+}
+
+// notInstalled puts the token in use away: it reads none of the watched
+// repositories, and the login may.
+func (t *tokenSource) notInstalled(now time.Time) {
+	t.mu.Lock()
+	t.cur, t.failures = installationToken{}, 0
+	t.mu.Unlock()
+	t.failed(now, api.TokenErrNotInstalled)
 }
 
 // drop forgets the token of version, which GitHub refused, and makes a new one
@@ -376,15 +475,42 @@ func (s *Server) renewAppToken(ctx context.Context) {
 	t.renewMu.Lock()
 	defer t.renewMu.Unlock()
 	now := s.Now().UTC()
-	if due, _ := t.due(now); !due {
+	changed := s.tokenSourceChanged()
+	if t.setChanged(now, changed) {
+		s.Log.Warn("GitHub App token source changed in server.json: restart the server to use it")
+	}
+	if changed {
 		return
 	}
+	repos, err := s.watchedRepos(ctx)
+	if err != nil {
+		return
+	}
+	watched := strings.Join(repos, "\n")
 	_, _, before := t.current(now)
-	tok, err := s.fetchAppToken(ctx)
+	if token, ok := t.unchecked(now, watched); ok {
+		// The watch list changed, or every repository answered 404.
+		covered := s.appCovers(ctx, token, repos)
+		if ctx.Err() != nil {
+			return
+		}
+		t.checked(watched)
+		if !covered {
+			t.notInstalled(now)
+			s.Log.Warn("GitHub App token not used", "reason", api.TokenErrNotInstalled)
+			s.onSettingsChanged(ctx)
+			return
+		}
+	}
+	if !t.due(now, watched) {
+		return
+	}
+	tok, err := s.fetchAppToken(ctx, repos)
 	if ctx.Err() != nil {
 		return // shutting down
 	}
 	now = s.Now().UTC()
+	t.checked(watched)
 	if err != nil {
 		code := api.TokenErrFailed
 		var te *tokenSourceError
@@ -402,15 +528,61 @@ func (s *Server) renewAppToken(ctx context.Context) {
 	}
 }
 
+// tokenSourceChanged says whether server.json names another source than the one
+// this server started with. One that cannot be read says nothing.
+func (s *Server) tokenSourceChanged() bool {
+	cfg, err := loadConfig(s.Cfg.DataDir)
+	return err == nil && !cfg.tokenSource().equal(s.tokens.cfg)
+}
+
+func (s *Server) watchedRepos(ctx context.Context) ([]string, error) {
+	settings, err := s.Store.Settings(ctx)
+	return store.CanonicalJobRepos(settings.WatchedRepos), err
+}
+
+// appTokenClient is a client for one token of the App, counted in its budget.
+func (s *Server) appTokenClient(token string) (*github.Client, error) {
+	client, err := github.New(s.jobs.githubBase, token, api.Version)
+	if err == nil {
+		s.configureGitHubBudget(client, s.tokens.key, nil, 0, nil)
+	}
+	return client, err
+}
+
+// appCovers says whether token reads at least one of repos; it stops at the
+// first. Only a 404 for each says no.
+func (s *Server) appCovers(ctx context.Context, token string, repos []string) bool {
+	client, err := s.appTokenClient(token)
+	if err != nil {
+		return true
+	}
+	for _, repo := range repos {
+		if in, err := repoReadable(ctx, client, repo); in || err != nil {
+			return true
+		}
+	}
+	return len(repos) == 0
+}
+
+// repoReadable: GitHub answers 404 for a repository the token has no access to.
+func repoReadable(ctx context.Context, client *github.Client, repo string) (bool, error) {
+	_, err := client.Repo(ctx, repo)
+	var he *github.HTTPError
+	if errors.As(err, &he) && he.Status == http.StatusNotFound {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // fetchAppToken gets a token and has GitHub accept it, so that a token that
-// does not work never takes over from the login. When GitHub cannot be asked
-// (it is down, or limits us), the token is taken as it is.
-func (s *Server) fetchAppToken(ctx context.Context) (installationToken, error) {
+// does not work, or reads none of repos, never takes over from the login. When
+// GitHub cannot be asked (it is down, or limits us), the token is taken as it is.
+func (s *Server) fetchAppToken(ctx context.Context, repos []string) (installationToken, error) {
 	t := s.tokens
 	credential := ""
 	if t.cfg.URL != "" {
 		var err error
-		if credential, _, err = s.Store.GetSecret(ctx, store.SecretGitHubTokenURL); err != nil {
+		if credential, err = urlCredential(ctx, s.Store, t.cfg.URL); err != nil {
 			return installationToken{}, &tokenSourceError{api.TokenErrCredential}
 		}
 	}
@@ -418,17 +590,19 @@ func (s *Server) fetchAppToken(ctx context.Context) (installationToken, error) {
 	if err != nil {
 		return tok, err
 	}
-	client, err := github.New(s.jobs.githubBase, tok.token, api.Version)
+	client, err := s.appTokenClient(tok.token)
 	if err != nil {
 		return tok, nil
 	}
-	s.configureGitHubBudget(client, t.key, nil, 0, nil)
 	var he *github.HTTPError
 	if _, err := client.CheckInstallation(ctx); errors.As(err, &he) {
 		_, throttled := he.RetryAt(s.Now())
 		if !throttled && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
 			return installationToken{}, &tokenSourceError{api.TokenErrRefused}
 		}
+	}
+	if !s.appCovers(ctx, tok.token, repos) {
+		return installationToken{}, &tokenSourceError{api.TokenErrNotInstalled}
 	}
 	return tok, nil
 }
@@ -437,9 +611,9 @@ func (s *Server) fetchAppToken(ctx context.Context) (installationToken, error) {
 func (s *Server) tokenLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		s.renewAppToken(ctx)
-		_, at := s.tokens.due(s.Now())
-		// Looks again at least once a minute, so a corrected clock counts.
-		timer := time.NewTimer(min(time.Minute, max(time.Second, at.Sub(s.Now()))))
+		// Looks again at least once a minute, so a corrected clock and a
+		// changed server.json count.
+		timer := time.NewTimer(min(time.Minute, max(time.Second, s.tokens.next().Sub(s.Now()))))
 		select {
 		case <-ctx.Done():
 		case <-timer.C:

@@ -24,6 +24,15 @@ func TestTokenSourceCard(t *testing.T) {
 				"GitHub App: requests per hour", "Connect GitHub"},
 			[]string{"GitHub login: requests per hour", "Disconnect"},
 		},
+		"apptokennotinstalled": {
+			[]string{"@octo-admin", "GitHub App is not installed on the watched repositories", "Its token reads none of them, since ",
+				"AgentSmith syncs with the connected GitHub account until it is. Next try ", "Try again now"},
+			[]string{"Syncing with a GitHub App token", "can't be renewed"},
+		},
+		"apptokenrestart": {
+			[]string{"Restart the server to use the new token source", "The token source was changed on the server, since ", "The current token works until ", "then the connected GitHub account takes over."},
+			[]string{"Try again now", "Next try", "can't be renewed"},
+		},
 		"connected": {[]string{"@octo-admin", "GitHub requests per hour"}, []string{"App token", "GitHub App: requests"}},
 	} {
 		got := runCardJS(t, state)
@@ -71,6 +80,8 @@ console.log(say(tokenWords({ ...bad, in_use: true, expires_at: at(1, 5), fallbac
 const row = tokenWarning({ configured: true, token_source: { ...bad, in_use: false, fallback: "app" } });
 console.log(row.kind, row.key, row.sig, row.meta);
 console.log(tokenWarning({ configured: true, token_source: { in_use: true, fallback: "app" } }), tokenWarning({ configured: false, token_source: { ...bad, fallback: "none" } }), tokenWarning({ configured: true }));
+console.log(say(tokenWords({ ...bad, error: "not_installed", in_use: false, fallback: "none" })));
+console.log(say(tokenWords({ ...bad, error: "restart_needed", next_attempt_at: undefined, in_use: false, fallback: "app" })));
 console.log(tokenBanner({ ...bad, in_use: false, fallback: "none" }).textContent.replace(/\s+/g, " ").trim());
 console.log(pauseWhy({ configured: true, source: "app_token", pause_reason: "github_reserve", rate_remaining: 200 }));
 console.log(slowedWhy({ source: "app_token", slowed_by: "github_reserve" }));
@@ -89,6 +100,8 @@ process.exit(0);`)
 		"fail | GitHub App token can't be renewed | The token source did not answer in time, since 01:00 PT. The current token works until 01:05 PT; then sync stops, because no GitHub login is connected. Next try 01:08 PT.",
 		"warn github-token-source warn:timeout:false Syncing with the connected GitHub account",
 		"null null null",
+		"fail | GitHub App is not installed on the watched repositories | Its token reads none of them, since 01:00 PT. Sync has stopped, because no GitHub login is connected. Next try 01:08 PT.",
+		"warn | Restart the server to use the new token source | The token source was changed on the server, since 01:00 PT. AgentSmith syncs with the connected GitHub account until then.",
 		"GitHub App token can't be renewed · The token source did not answer in time, since 01:00 PT. Sync has stopped, because no GitHub login is connected. Next try 01:08 PT. GitHub settings",
 		"The GitHub App AgentSmith polls with has 200 requests left this hour, and AgentSmith leaves them to whatever else uses the App.",
 		"GitHub has few requests left this hour for the GitHub App AgentSmith polls with.",

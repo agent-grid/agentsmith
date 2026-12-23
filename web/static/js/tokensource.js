@@ -1,6 +1,6 @@
 // The operator's own GitHub App as the polling credential (SPEC.md §4.1.1):
 // which credential is in use, and the warning while its token can't be
-// renewed. src is Settings.github_token_source or GitHubStatus.token_source.
+// renewed or isn't used. src is Settings.github_token_source or GitHubStatus.token_source.
 import { h } from './dom.js';
 import { icon } from './status.js';
 import * as kit from './kit/index.js';
@@ -15,7 +15,15 @@ const WHY = {
   bad_answer: 'The token source gave an answer in another form than expected',
   expired: 'The token source gave a token that has expired',
   refused: 'GitHub did not accept the token',
-  no_credential: 'The credential for the token URL is not stored',
+  no_credential: 'No credential is stored for the token URL',
+  not_installed: 'Its token reads none of them',
+  restart_needed: 'The token source was changed on the server',
+};
+
+// What is wrong, when it is not the renewal.
+const TITLE = {
+  not_installed: 'GitHub App is not installed on the watched repositories',
+  restart_needed: 'Restart the server to use the new token source',
 };
 
 // What polls, in words, by GitHubStatus.source.
@@ -34,15 +42,20 @@ export function tokenWords(src) {
   }
   const why = `${WHY[src.error] || 'Unknown reason'}, since ${clock(src.failing_since)}.`;
   const next = src.next_attempt_at ? ` Next try ${clock(src.next_attempt_at)}.` : '';
-  const title = 'GitHub App token can\'t be renewed';
+  const title = TITLE[src.error] || 'GitHub App token can\'t be renewed';
+  const until = { not_installed: 'until it is', restart_needed: 'until then' }[src.error] || 'until it works again';
   if (src.in_use) {
     return { kind: login ? 'warn' : 'fail', title,
       detail: `${why} The current token works until ${clock(src.expires_at)}; then ${login ? `the ${login} takes over` : 'sync stops, because no GitHub login is connected'}.${next}` };
   }
   return login
-    ? { kind: 'warn', title, detail: `${why} AgentSmith syncs with the ${login} until it works again.${next}` }
+    ? { kind: 'warn', title, detail: `${why} AgentSmith syncs with the ${login} ${until}.${next}` }
     : { kind: 'fail', title, detail: `${why} Sync has stopped, because no GitHub login is connected.${next}` };
 }
+
+// canTryAgain: asking the source again can help. A server that still runs with
+// the old source does not ask it.
+export const canTryAgain = src => !!src.error && src.error !== 'restart_needed';
 
 // The Overview warning: a row while a login covers the token, null otherwise.
 // Dismissed, it comes back when the reason or what covers it changes.

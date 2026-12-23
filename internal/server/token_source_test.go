@@ -11,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -36,13 +38,14 @@ type appFake struct {
 	made   int             // tokens given out
 	valid  map[string]bool // tokens GitHub accepts
 	answer func(w http.ResponseWriter) bool
-	used   map[string]int // requests to the repo API by token
+	used   map[string]int  // requests to the repo API by token
+	hidden map[string]bool // repos the App is not installed on
 	signer *httptest.Server
 	github *httptest.Server
 }
 
 func newAppFake(t *testing.T, now func() time.Time) *appFake {
-	f := &appFake{t: t, now: now, valid: map[string]bool{testLoginToken: true}, used: map[string]int{}}
+	f := &appFake{t: t, now: now, valid: map[string]bool{testLoginToken: true}, used: map[string]int{}, hidden: map[string]bool{}}
 	f.signer = httptest.NewServer(http.HandlerFunc(f.sign))
 	f.github = httptest.NewServer(http.HandlerFunc(f.api))
 	t.Cleanup(f.signer.Close)
@@ -81,16 +84,29 @@ func (f *appFake) api(w http.ResponseWriter, r *http.Request) {
 	case p == "/installation/repositories":
 		fmt.Fprint(w, `{"total_count":3,"repositories":[]}`)
 		return
-	case p == "/repos/acme/web":
+	case strings.HasPrefix(tok, "ghs_") && f.hidden[strings.Join(strings.SplitN(p, "/", 5)[2:4], "/")]:
+		http.NotFound(w, r)
+		return
+	case p == "/repos/acme/web", p == "/repos/acme/api":
 		testJSON(f.t, w, github.Repo{DefaultBranch: "main"})
-	case p == "/repos/acme/web/actions/runs":
+	case strings.HasSuffix(p, "/actions/runs"):
 		fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
-	case p == "/repos/acme/web/actions/runners":
+	case strings.HasSuffix(p, "/actions/runners"):
 		fmt.Fprint(w, `{"total_count":0,"runners":[]}`)
 	default:
 		http.NotFound(w, r)
 	}
 	f.used[tok]++
+}
+
+// hide takes repos out of the App's installation; the rest are in it.
+func (f *appFake) hide(repos ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	clear(f.hidden)
+	for _, repo := range repos {
+		f.hidden[repo] = true
+	}
 }
 
 func (f *appFake) set(answer func(http.ResponseWriter) bool) {
@@ -138,7 +154,11 @@ func appEnv(t *testing.T, login bool) (*testEnv, *appFake, *syncBuffer) {
 	if err := e.st.PutSetting(ctx, store.SettingWatchedRepos, []string{"acme/web"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.PutSecret(ctx, store.SecretGitHubTokenURL, testSignerCredential); err != nil {
+	record, err := json.Marshal(tokenURLCredential{URL: e.srv.Cfg.GitHubTokenURL, Credential: testSignerCredential})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutSecret(ctx, store.SecretGitHubTokenURL, string(record)); err != nil {
 		t.Fatal(err)
 	}
 	if login {
@@ -453,7 +473,7 @@ func TestTokenCommandAnswers(t *testing.T) {
 		"arguments":     {[]string{script(t, `[ "$1" = '$(id); *' ] && [ $# = 1 ] && echo '`+good+`'`), "$(id); *"}, ""},
 		"fails":         {[]string{script(t, `echo '`+good+`'; exit 3`)}, api.TokenErrFailed},
 		"no program":    {[]string{filepath.Join(t.TempDir(), "none")}, api.TokenErrFailed},
-		"endless":       {[]string{script(t, `while :; do echo '`+good+`'; done`)}, api.TokenErrFailed},
+		"endless":       {[]string{script(t, `while :; do echo '`+good+`'; done`)}, api.TokenErrAnswer},
 		"prints a word": {[]string{script(t, `echo hello`)}, api.TokenErrAnswer},
 	} {
 		tok, err := tokenSourceConfig{Command: tc.argv}.fetchToken(t.Context(), "", nil, time.Now)
@@ -490,17 +510,21 @@ func TestTokenRenewalTimes(t *testing.T) {
 	now := jobTestNow
 	for _, want := range []time.Duration{1, 2, 4, 8, 15, 15, 15} {
 		ts.failed(now, api.TokenErrFailed)
-		if due, at := ts.due(now); due || at.Sub(now) != want*time.Minute {
-			t.Fatalf("next attempt in %s, want %d minutes", at.Sub(now), want)
+		if in := ts.next().Sub(now); ts.due(now, "") || in != want*time.Minute {
+			t.Fatalf("next attempt in %s, want %d minutes", in, want)
 		}
 	}
 	ts.succeeded(now, installationToken{token: "ghs_TESTTOKEN", expiresAt: now.Add(4 * time.Minute)})
-	if _, at := ts.due(now); at.Sub(now) != 2*time.Minute {
-		t.Fatalf("renewal in %s", at.Sub(now))
+	if in := ts.next().Sub(now); in != 2*time.Minute {
+		t.Fatalf("renewal in %s", in)
 	}
 	ts.failed(now, api.TokenErrFailed)
-	if _, at := ts.due(now); at.Sub(now) != time.Minute {
+	if ts.next().Sub(now) != time.Minute {
 		t.Fatal("the wait does not start over after a success")
+	}
+	// A changed source is looked at again once a minute, not in a loop.
+	if !ts.setChanged(now, true) || ts.setChanged(now, true) || ts.next().Sub(now) != time.Minute {
+		t.Fatal("a changed source")
 	}
 }
 
@@ -532,5 +556,166 @@ func TestAppTokenLimits(t *testing.T) {
 	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", map[string]any{"watched_repos": []string{"acme/web"}, "backfill_hours": 72})
 	if st = get(); st.GitHubAppRequestsPerHour != 9000 {
 		t.Fatalf("a PUT without the cap set it to %d", st.GitHubAppRequestsPerHour)
+	}
+}
+
+// Whatever a token command started ends with it: when it writes past the cap
+// and when it ends normally.
+func TestTokenCommandLeavesNothingRunning(t *testing.T) {
+	good := `{"token":"ghs_TESTTOKEN","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`
+	for name, tc := range map[string]struct{ body, want string }{
+		"past the cap":                 {`while :; do echo ` + strings.Repeat("x", 1000) + `; done`, api.TokenErrAnswer},
+		"past the cap, still running":  {`trap '' PIPE; while :; do echo ` + strings.Repeat("x", 1000) + ` 2>/dev/null; done`, api.TokenErrAnswer},
+		"past the cap, then it sleeps": {`head -c 100000 /dev/zero; sleep 300`, api.TokenErrAnswer},
+		"ends":                         {`echo '` + good + `'`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			program := script(t, `sleep 300 >/dev/null 2>&1 & echo $! > '`+pidFile+`'; `+tc.body)
+			start := time.Now()
+			tok, err := tokenSourceConfig{Command: []string{program}}.fetchToken(t.Context(), "", nil, time.Now)
+			checkTokenResult(t, name, tok, err, tc.want)
+			if took := time.Since(start); took > tokenSourceTimeout/2 {
+				t.Errorf("took %s: only the time limit ended it", took)
+			}
+			raw, err := os.ReadFile(pidFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for wait := time.Now().Add(10 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(wait) {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+					t.Fatal("the command's child still runs")
+				}
+			}
+		})
+	}
+}
+
+// A token command gets the documented variables and none of the server's others.
+func TestTokenCommandEnvironment(t *testing.T) {
+	t.Setenv("AGENTSMITH_TEST_SECRET", "asa_TESTENVIRONMENT")
+	t.Setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+	t.Setenv("LC_TIME", "C")
+	out := filepath.Join(t.TempDir(), "env")
+	tokenSourceConfig{Command: []string{script(t, `/usr/bin/env > '`+out+`'`)}}.fetchToken(t.Context(), "", nil, time.Now)
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := string(raw)
+	if strings.Contains(env, "asa_TESTENVIRONMENT") || !strings.Contains(env, "HTTPS_PROXY=http://proxy.example.com:3128") ||
+		!strings.Contains(env, "LC_TIME=C") || !strings.Contains(env, "PATH=") {
+		t.Fatalf("the command's environment:\n%s", env)
+	}
+}
+
+// An App that is installed on no watched repository never looks like a sync
+// that works: its token is not used, the login polls, and the reason is shown.
+func TestAppNotInstalledOnWatchedRepos(t *testing.T) {
+	e, f, _ := appEnv(t, true)
+	f.hide("acme/web")
+	st := e.cycle()
+	if got := f.usedNow(); !slices.Equal(got, []string{testLoginToken}) {
+		t.Fatalf("polled with %v", got)
+	}
+	src := st.TokenSource
+	if st.Source != api.SourcePollToken || st.LastError != "" || src.InUse || src.Error != api.TokenErrNotInstalled || src.NextAttemptAt == nil {
+		t.Fatalf("status %+v token source %+v", st, src)
+	}
+	it := e.attentionItem(mcp.KindGitHubTokenSource)
+	if it == nil || it.Evidence.TokenError != api.TokenErrNotInstalled || !strings.Contains(it.Summary, "not been installed on any watched repository") || !strings.Contains(it.Summary, "Until it is the GitHub login polls.") {
+		t.Fatalf("attention %+v", it)
+	}
+	// No new token before the next attempt.
+	e.cycle()
+	if f.made != 1 {
+		t.Fatalf("%d tokens asked for", f.made)
+	}
+	// Another watch list counts at once.
+	if err := e.st.PutSetting(t.Context(), store.SettingWatchedRepos, []string{"acme/web", "acme/api"}); err != nil {
+		t.Fatal(err)
+	}
+	f.usedNow()
+	st = e.cycle()
+	if got := f.usedNow(); !slices.Equal(got, []string{testAppToken(2)}) {
+		t.Fatalf("polled with %v", got)
+	}
+	// The App covers one of the two: it polls, and the other one's 404 shows.
+	if st.Source != api.SourceAppToken || st.TokenSource.Error != "" || !strings.Contains(st.LastError, "acme/web") {
+		t.Fatalf("status %+v token source %+v", st, st.TokenSource)
+	}
+
+	// It is taken off both while its token is in use.
+	f.hide("acme/web", "acme/api")
+	e.advance(2 * time.Minute)
+	e.cycle()
+	e.advance(2 * time.Minute)
+	f.usedNow()
+	st = e.cycle()
+	if got := f.usedNow(); !slices.Equal(got, []string{testLoginToken}) || st.Source != api.SourcePollToken || st.TokenSource.Error != api.TokenErrNotInstalled {
+		t.Fatalf("polled with %v: %+v %+v", got, st, st.TokenSource)
+	}
+	// And put back: "Try again now" finds it.
+	f.hide()
+	e.mustStatus(http.StatusAccepted, "POST", "/api/ui/github/sync", struct{}{})
+	if st = e.cycle(); st.Source != api.SourceAppToken || st.TokenSource.Error != "" || st.LastError != "" {
+		t.Fatalf("status %+v token source %+v", st, st.TokenSource)
+	}
+}
+
+// The same without a login: nothing polls, and every surface says so.
+func TestAppNotInstalledWithoutLogin(t *testing.T) {
+	e, f, _ := appEnv(t, false)
+	f.hide("acme/web")
+	if st := e.cycle(); st.Configured || st.LastSuccessAt != nil || st.LastError == "" || st.TokenSource.Error != api.TokenErrNotInstalled || st.TokenSource.Fallback != api.SourceNone {
+		t.Fatalf("status %+v token source %+v", st, st.TokenSource)
+	}
+	if it := e.attentionItem(mcp.KindGitHubTokenSource); it == nil || it.Severity != mcp.SeverityCritical {
+		t.Fatalf("attention %+v", it)
+	}
+	if gh := structured(t, callTool(t, e.srv, "fleet_summary", nil))["github"].(map[string]any); gh["configured"] != false || gh["ok"] != false || gh["credential"] != nil {
+		t.Fatalf("fleet_summary github: %v", gh)
+	}
+}
+
+// "Try again now" is about the token source: it works while the login needs
+// reconnecting, and until then MCP says nothing is configured that can poll.
+func TestAppTokenRetryWithLoginToReconnect(t *testing.T) {
+	e, f, _ := appEnv(t, false)
+	if err := e.st.PutSecret(t.Context(), store.SecretGitHubApp, `{"connection_id":"c_test","client_id":"","user_id":1,"broken":"refresh_rejected"}`); err != nil {
+		t.Fatal(err)
+	}
+	if cred, err := e.srv.loginCredential(t.Context()); err != nil || cred.Source != api.SourceApp || cred.Problem == nil {
+		t.Fatalf("login %+v %v", cred, err)
+	}
+	f.set(signerDown)
+	e.cycle()
+	if gh := structured(t, callTool(t, e.srv, "fleet_summary", nil))["github"].(map[string]any); gh["configured"] != false {
+		t.Fatalf("fleet_summary github: %v", gh)
+	}
+	f.set(nil)
+	sync := func() api.GitHubSync {
+		return decode[api.GitHubSync](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/sync", nil))
+	}
+	if s := sync(); s.Configured || s.RetryPending || !s.Stale {
+		t.Fatalf("before: %+v", s)
+	}
+	e.mustStatus(http.StatusAccepted, "POST", "/api/ui/github/sync", struct{}{})
+	if s := sync(); !s.RetryPending {
+		t.Fatalf("while it is pending: %+v", s)
+	}
+	if st := e.cycle(); st.Source != api.SourceAppToken || !st.TokenSource.InUse {
+		t.Fatalf("status %+v token source %+v", st, st.TokenSource)
+	}
+	if s := sync(); !s.Configured || s.RetryPending {
+		t.Fatalf("after: %+v", s)
+	}
+	if gh := structured(t, callTool(t, e.srv, "fleet_summary", nil))["github"].(map[string]any); gh["configured"] != true || gh["credential"] != api.SourceAppToken {
+		t.Fatalf("fleet_summary github: %v", gh)
 	}
 }

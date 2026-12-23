@@ -1986,7 +1986,11 @@ const (
 	TokenErrAnswer      = "bad_answer"    // not {"token": "ghs_...", "expires_at": "..."}, or too long
 	TokenErrExpired     = "expired"       // the token it gave has expired, or is about to
 	TokenErrRefused     = "refused"       // GitHub did not accept the token
-	TokenErrCredential  = "no_credential" // the URL's credential is not stored
+	TokenErrCredential  = "no_credential" // no credential is stored for this URL
+	// The App works, but none of the watched repositories is in its installation.
+	TokenErrNotInstalled = "not_installed"
+	// server.json names another source than the one this server started with.
+	TokenErrRestart = "restart_needed"
 )
 
 // GitHubTokenSource is the state of the operator's own GitHub App token

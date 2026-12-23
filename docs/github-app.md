@@ -36,6 +36,8 @@ After creating it, note the **App ID** (or the Client ID) and click **Generate a
 
 On the App's page: **Install App** → your organization → **Only select repositories** → the repositories you watch. The address of the page you land on ends in the **installation ID**: `https://github.com/organizations/acme/settings/installations/INSTALLATION_ID`.
 
+The App must be on at least one watched repository, or its token is not used. A watched repository it is not on is not synced with it; the sync status names one, and `token-source check` lists them all.
+
 One token source is one installation. Repositories of another organization need the App's installation there, and a dashboard polls with one of them.
 
 ## 3. Keep the key where no CI job can read it
@@ -56,7 +58,7 @@ Then delete the downloaded copy.
 
 ## 4. Point the dashboard at it
 
-Run these on the dashboard's machine, as the account the server runs as, and restart the server afterwards.
+Run these on the dashboard's machine, as the account the server runs as, then restart the server.
 
 **A command.** `agentsmith` comes with a signer that uses a key file:
 
@@ -68,15 +70,23 @@ agentsmith server github token-source set -- \
 
 Everything after `--` is the program and its arguments. The program needs its absolute path. It runs without a shell, as the server's account, and must print the JSON above on stdout and exit 0. Never put a secret in the arguments: other accounts on the machine can see them.
 
+**Its environment** is not the server's, which may hold secrets the program has no use for. It gets only these, when they are set: `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (also in lower case), `SSL_CERT_FILE` and `SSL_CERT_DIR`. A program that needs another one, such as `AWS_PROFILE`, sets it itself, or gets it from `env` (nothing secret: these are arguments too):
+
+```sh
+agentsmith server github token-source set -- /usr/bin/env AWS_PROFILE=signer /usr/local/bin/my-signer
+```
+
 **A URL.** The dashboard sends `GET` with `Authorization: Bearer <credential>` and expects status 200 and the JSON above:
 
 ```sh
 agentsmith server github token-source set --url https://signer.example.com/token --credential-file ./signer-credential
 ```
 
-The credential comes from that file (it must be `0600`) or from stdin. It is stored in the dashboard's database next to its other secrets, never in `server.json`, and no page or API shows it. The URL must be `https://`, except to the same machine. Redirects are not followed.
+The credential comes from that file (it must be `0600`) or from stdin. It is stored in the dashboard's database next to its other secrets, never in `server.json`, and no page or API shows it. It is stored together with the URL and sent to no other: to use another URL, run `set` again with its credential. The URL must be `https://`, except to the same machine. Redirects are not followed.
 
 `set` first asks the source for a token and tries it on GitHub. It changes nothing when that fails.
+
+**Restart the server after `set` with another source, and after `clear`.** Until then it does not ask the old source any more, says "Restart the server to use the new token source", and polls with its current token until that expires, then with the login. A new credential for the same URL needs no restart: the next renewal uses it.
 
 | Command | What it does |
 |---|---|
@@ -90,7 +100,8 @@ The source can only be set here, on the server: a command runs as the server's a
 ## What happens then
 
 - **Renewal.** The dashboard asks for a new token 5 minutes before the current one expires. A source has 30 seconds to answer, with at most 64 KiB.
-- **A new token is tried first** with one request to GitHub, so one that GitHub refuses never replaces a login that works.
+- **A new token is tried first**: GitHub must accept it, and it must read at least one watched repository. One that does not never replaces a login that works.
+- **A command ends with its processes.** Past 30 seconds or 64 KiB it is killed, with everything it started; what a command that ended leaves in the background is killed as well.
 - **Only in memory.** Tokens are never written to disk or to a log. After a restart the dashboard asks for a new one.
 - **When renewal fails,** the Overview and the GitHub card in Settings say so and why, and MCP's `what_needs_attention` lists `github_token_source`. The current token stays in use until it expires. Then the login (Connect GitHub or a poll token) polls, with its own limits. Keep one connected as a fallback: without one, sync stops. The dashboard tries again after 1, 2, 4 and 8 minutes, then every 15, or at once with **Try again now**. When a token comes, it goes back to the App.
 - **Requests.** The App has a budget and an hourly cap of its own: 4,000 unless you set another (Settings → GitHub → **GitHub App: requests per hour**, 60 to 15,000). If other tools use the same installation, lower it. The rules for a person's login (sync at most every 2 minutes, 1,000 requests left for their other tools) do not apply; AgentSmith stops when GitHub says 200 are left.
@@ -105,8 +116,12 @@ If it does not work, run `token-source check`: it shows what your command writes
 | could not be reached | the URL's name, port and certificate |
 | gave an answer in another form | the JSON above; the token must start with `ghs_`, since any other acts as a person |
 | gave a token that has expired | a cache in the signer, or a wrong clock |
-| GitHub did not accept the token | the App is suspended, uninstalled or lacks a permission |
-| the credential is not stored | run `token-source set --url` again |
+| GitHub did not accept the token | the App is suspended or uninstalled |
+| GitHub App is not installed on the watched repositories | the repositories in the App's installation (step 2). The dashboard looks again on its own, at once with **Try again now** |
+| no credential is stored for the token URL | run `token-source set --url` again; the stored one, if any, is for another URL |
+| Restart the server to use the new token source | `set` or `clear` was run and the server not restarted |
+
+A permission the App lacks shows as a sync error that names the repository and what could not be read.
 
 ## A signer that keeps the key in a key vault
 

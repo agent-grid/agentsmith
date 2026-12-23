@@ -45,17 +45,19 @@ func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
 		s.internalError(w, req, err)
 		return
 	}
-	noToken := cred.Source == api.SourceAppToken && cred.Problem != nil
-	if cred.Source == api.SourceNone || cred.Problem != nil && !noToken {
+	// With a token source there is always something to retry, whatever the
+	// state of the login.
+	if s.tokens == nil && !cred.usable() {
 		writeError(w, http.StatusConflict, "conflict", "Connect GitHub before retrying sync.")
 		return
 	}
+	key := s.retryKey(cred)
 	r := &s.jobs.retry
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := s.Now()
 	switch {
-	case r.key == cred.GroupKey:
+	case r.key == key:
 		// The same request is already queued or in progress.
 	case r.key != "":
 		writeError(w, http.StatusConflict, "conflict", "The previous connection is still syncing.")
@@ -66,13 +68,22 @@ func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "Try again in "+strconv.Itoa(seconds)+" seconds.")
 		return
 	default:
-		r.key, r.after = cred.GroupKey, now.Add(syncRetryInterval)
+		r.key, r.after = key, now.Add(syncRetryInterval)
 		if s.tokens != nil {
 			s.tokens.retryNow()
 		}
 		s.onSettingsChanged(req.Context())
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// retryKey names what a retry asked for while cred is in use is about: the
+// token source when nothing else can poll.
+func (s *Server) retryKey(cred pollCredential) string {
+	if s.tokens != nil && !cred.usable() {
+		return s.tokens.key
+	}
+	return cred.GroupKey
 }
 
 func (s *Server) handleGitHubSync(w http.ResponseWriter, r *http.Request) {
@@ -96,19 +107,18 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 	if out.TokenSource, err = s.tokenSourceView(ctx); err != nil {
 		return out, err
 	}
-	if cred.Source == api.SourceAppToken && cred.Problem != nil {
-		out.RetryPending = s.jobs.retry.pending() == cred.GroupKey
+	// Sample pending first. Once it is false the retry's writes are visible.
+	out.RetryPending = cred.Source != api.SourceNone && s.jobs.retry.pending() == s.retryKey(cred)
+	if s.tokens != nil && !cred.usable() {
 		status, err := s.Store.JobGitHubStatus(ctx)
 		if err != nil {
 			return out, err
 		}
 		out.LastSuccessAt, out.Stale = status.LastSuccessAt, true
 	}
-	if cred.Source == api.SourceNone || cred.Problem != nil {
+	if !cred.usable() {
 		return out, nil
 	}
-	// Sample pending first. Once it is false the retry's writes are visible.
-	out.RetryPending = s.jobs.retry.pending() == cred.GroupKey
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err

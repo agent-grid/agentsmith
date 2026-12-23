@@ -621,17 +621,28 @@ func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.Attenti
 	return it
 }
 
-// mcpTokenSource is the item for a GitHub App token that cannot be renewed.
+// mcpTokenSource is the item for a GitHub App token that cannot be renewed, or
+// that reads no watched repository.
 func mcpTokenSource(src *api.GitHubTokenSource, now time.Time) mcp.AttentionItem {
 	sev, then := mcp.SeverityWarning, "the GitHub login polls"
 	if src.Fallback == api.SourceNone {
 		sev, then = mcp.SeverityCritical, "nothing polls GitHub: no login is connected"
 	}
-	summary := fmt.Sprintf("The GitHub App token could not be renewed for %s: %s. ", humanDur(max(0, now.Sub(*src.FailingSince))), tokenErrWords(src.Error))
+	since := humanDur(max(0, now.Sub(*src.FailingSince)))
+	summary := fmt.Sprintf("The GitHub App token could not be renewed for %s: %s. ", since, tokenErrWords(src.Error))
+	until := "Until it works again "
+	switch src.Error {
+	case api.TokenErrNotInstalled:
+		summary = fmt.Sprintf("The GitHub App has not been installed on any watched repository for %s, so its token is not used. ", since)
+		until = "Until it is "
+	case api.TokenErrRestart:
+		summary = fmt.Sprintf("The GitHub App token source was changed %s ago; the AgentSmith server must be restarted to use it. ", since)
+		until = "Until then "
+	}
 	if src.InUse {
 		summary += "The current one works until " + src.ExpiresAt.Format("15:04") + " UTC; after that " + then + "."
 	} else {
-		summary += "Until it works again " + then + "."
+		summary += until + then + "."
 	}
 	return mcp.AttentionItem{ID: mcp.KindGitHubTokenSource, Kind: mcp.KindGitHubTokenSource, Severity: sev,
 		Since: mcp.TimePtr(src.FailingSince), Summary: summary,

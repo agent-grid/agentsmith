@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -71,7 +72,9 @@ type pollCycle struct {
 	budgetKey string
 	requests  int
 	liveOK    bool
-	limit     int // the hourly request cap this cycle works with
+	// unreadable: the repositories whose run listing answered 404.
+	unreadable map[string]bool
+	limit      int // the hourly request cap this cycle works with
 	// Per-cycle caps on optional work, lowered as the hourly budget fills
 	// (optionalCap) and as GitHub's remaining count falls (optionalShare).
 	openRunCap, backfillCap int
@@ -232,7 +235,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		return pause.wake(now), s.Store.PutState(ctx, "github_status", status)
 	}
 	status.NextRetryAt, status.LastError, status.PauseReason = nil, "", ""
-	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key, limit: limit}
+	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key, limit: limit, unreadable: map[string]bool{}}
 	if err := cycle.shed(); err != nil {
 		return delay, err
 	}
@@ -243,6 +246,9 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	cycle.client = client
 	s.jobs.cycles++
 	cycle.run(repos, settings.BackfillHours)
+	if cred.Source == api.SourceAppToken && len(repos) > 0 && len(cycle.unreadable) == len(repos) {
+		s.tokens.checked("") // the next cycle asks GitHub whether the App still has access
+	}
 	if cycle.liveOK {
 		cycle.status.LastSuccessAt = &now
 	}
@@ -531,6 +537,10 @@ func (p *pollCycle) listPage(repo *repoCycle, historical bool) (stop, advanced b
 		}
 	}
 	if err != nil {
+		var he *github.HTTPError
+		if errors.As(err, &he) && he.Status == http.StatusNotFound {
+			p.unreadable[repo.name] = true
+		}
 		return p.record(repo.name, "list workflow runs", err), false
 	}
 	// During a failed live listing keep its saved cursor while history advances.

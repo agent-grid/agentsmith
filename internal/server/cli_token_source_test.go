@@ -126,7 +126,16 @@ func TestAppTokenSigner(t *testing.T) {
 func TestTokenSourceCLI(t *testing.T) {
 	expires := time.Now().Add(time.Hour)
 	accepted := true
+	readable := map[string]bool{}
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if repo, ok := strings.CutPrefix(r.URL.Path, "/repos/"); ok {
+			if !readable[repo] {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, `{"default_branch":"main"}`)
+			return
+		}
 		if !accepted || r.URL.Path != "/installation/repositories" || r.Header.Get("Authorization") != "Bearer ghs_TESTTOKEN" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -157,9 +166,13 @@ func TestTokenSourceCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer st.Close()
-		cred, _, err := st.GetSecret(t.Context(), store.SecretGitHubTokenURL)
+		raw, found, err := st.GetSecret(t.Context(), store.SecretGitHubTokenURL)
 		if err != nil {
 			t.Fatal(err)
+		}
+		cred, err := urlCredential(t.Context(), st, cfg.GitHubTokenURL)
+		if err != nil || found != (cred != "") {
+			t.Fatalf("stored %q for another URL than %q (%v)", raw, cfg.GitHubTokenURL, err)
 		}
 		return cfg, cred
 	}
@@ -205,6 +218,48 @@ func TestTokenSourceCLI(t *testing.T) {
 	}
 	if ch := doctorCheck(doctor(), "github.token_source"); ch.Status != api.CheckOK || strings.Contains(ch.Message, signer.URL) {
 		t.Fatalf("doctor: %+v", ch)
+	}
+
+	// Edited to another URL, the stored credential is not that one's.
+	other := cfg
+	other.GitHubTokenURL = "https://signer.example.com/token"
+	if err := saveConfig(other); err != nil {
+		t.Fatal(err)
+	}
+	if ch := doctorCheck(doctor(), "github.token_source"); ch.Status != api.CheckFail || ch.Fix == "" {
+		t.Fatalf("doctor with another URL's credential: %+v", ch)
+	}
+	if err := saveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	// Set again, the running server needs no restart.
+	if c, err = run(testSignerCredential, "set", "--url", signer.URL); err != nil || !strings.Contains(c.out.String(), "needs no restart") {
+		t.Fatalf("the same source again: %v %q", err, c.out)
+	}
+
+	// The App has to be installed on the watched repositories.
+	watch := func(repos ...string) {
+		t.Helper()
+		_, st, err := openAdmin(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		if err := st.PutSetting(t.Context(), store.SettingWatchedRepos, repos); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watch("acme/web", "acme/api")
+	if _, err := run("", "check"); err == nil || !strings.Contains(err.Error(), "not installed on any watched repository") {
+		t.Fatalf("check with an App on no watched repo: %v", err)
+	}
+	readable["acme/web"] = true
+	if c, err = run("", "check"); err != nil || !strings.Contains(c.out.String(), "not synced with it: acme/api.") {
+		t.Fatalf("check with an App on one of two: %v %q", err, c.out)
+	}
+	readable["acme/api"] = true
+	if c, err = run("", "check"); err != nil || strings.Contains(c.out.String(), "acme/") {
+		t.Fatalf("check with an App on both: %v %q", err, c.out)
 	}
 
 	// A command replaces the URL, and its credential goes.

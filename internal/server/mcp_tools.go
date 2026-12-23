@@ -183,10 +183,9 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
 			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Partial: q.Partial})
 	}
-	// The overview's "configured" is the legacy poll token; the sync state
-	// uses the effective credential (an app connection counts).
+	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
 	if cred, err := s.pollingCredential(ctx); err == nil {
-		ov.GitHub.Configured = cred.Source != api.SourceNone
+		ov.GitHub.Configured = cred.usable()
 		out.GitHub = mcpSync(ov.GitHub, now)
 		if cred.usable() {
 			out.GitHub.Credential = cred.Source

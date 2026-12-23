@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -83,27 +84,54 @@ func (c *cli) tokenSourceSet(args []string) error {
 	}
 	defer st.Close()
 	if !*noCheck {
-		if err := c.tryTokenSource(src, credential); err != nil {
+		if err := c.tryTokenSource(st, src, credential); err != nil {
 			return fmt.Errorf("%w; nothing was changed (--no-check saves it anyway)", err)
 		}
 	}
-	ctx := context.Background()
-	if src.URL != "" {
-		if err := st.PutSecret(ctx, store.SecretGitHubTokenURL, credential); err != nil {
-			return err
+	changed, err := c.saveTokenSource(cfg, st, src, credential)
+	if err != nil {
+		return err
+	}
+	if changed {
+		fmt.Fprintf(c.stdout, "GitHub App token source saved in %s. Restart the server to use it.\n", configPath(cfg.DataDir))
+	} else {
+		fmt.Fprintln(c.stdout, "This token source was already set; what is stored for it is up to date. A server that started with it needs no restart: it goes on at its next renewal.")
+	}
+	return nil
+}
+
+// saveTokenSource saves src and its credential, or changes nothing. The
+// credential is stored with the URL it is for, so no order of these writes, and
+// no failure between them, lets a server send it anywhere else. server.json
+// goes first: from then on a running server no longer asks its old source.
+func (c *cli) saveTokenSource(cfg Config, st *store.Store, src tokenSourceConfig, credential string) (changed bool, err error) {
+	next := cfg
+	next.GitHubTokenCommand, next.GitHubTokenURL = src.Command, src.URL
+	if changed = !src.equal(cfg.tokenSource()); changed {
+		if err := c.writeConfig(next); err != nil {
+			return false, fmt.Errorf("writing %s: %w; nothing was changed", configPath(cfg.DataDir), err)
 		}
 	}
-	cfg.GitHubTokenCommand, cfg.GitHubTokenURL = src.Command, src.URL
-	if err := c.writeConfig(cfg); err != nil {
-		return fmt.Errorf("writing %s: %w", configPath(cfg.DataDir), err)
-	}
+	ctx := context.Background()
 	if src.URL == "" {
 		if err := st.DeleteSecret(ctx, store.SecretGitHubTokenURL); err != nil {
-			return err
+			return changed, fmt.Errorf("the token source is saved, but the credential of the URL before it could not be removed (it is sent nowhere): %w", err)
+		}
+		return changed, nil
+	}
+	record, err := json.Marshal(tokenURLCredential{URL: src.URL, Credential: credential})
+	if err == nil {
+		err = st.PutSecret(ctx, store.SecretGitHubTokenURL, string(record))
+	}
+	if err == nil {
+		return changed, nil
+	}
+	if changed {
+		if undo := c.writeConfig(cfg); undo != nil {
+			return false, fmt.Errorf("storing the credential: %w; and %s, which now names the new URL, could not be put back: %w. Run this command again", err, configPath(cfg.DataDir), undo)
 		}
 	}
-	fmt.Fprintf(c.stdout, "GitHub App token source saved in %s. Restart the server to use it.\n", configPath(cfg.DataDir))
-	return nil
+	return false, fmt.Errorf("storing the credential: %w; nothing was changed", err)
 }
 
 // tokenCredential reads the credential for the URL.
@@ -149,9 +177,10 @@ func checkProgram(path string) error {
 	return nil
 }
 
-// tryTokenSource gets one token, has GitHub accept it and forgets it. What the
-// command writes to stderr is shown: it is the operator's own program.
-func (c *cli) tryTokenSource(src tokenSourceConfig, credential string) error {
+// tryTokenSource gets one token, has GitHub accept it, looks which watched
+// repositories it reads, and forgets it. What the command writes to stderr is
+// shown: it is the operator's own program.
+func (c *cli) tryTokenSource(st *store.Store, src tokenSourceConfig, credential string) error {
 	ctx := context.Background()
 	tok, err := src.fetchToken(ctx, credential, c.stderr, time.Now)
 	if err != nil {
@@ -165,8 +194,29 @@ func (c *cli) tryTokenSource(src tokenSourceConfig, credential string) error {
 	if err != nil {
 		return fmt.Errorf("the source gave a token, but GitHub did not accept it: %w", err)
 	}
+	settings, err := st.Settings(ctx)
+	if err != nil {
+		return err
+	}
+	watched := store.CanonicalJobRepos(settings.WatchedRepos)
+	var missing []string
+	for _, repo := range watched {
+		in, err := repoReadable(ctx, client, repo)
+		if err != nil {
+			return fmt.Errorf("the source gave a token, but GitHub could not say whether it reads %s: %w", repo, err)
+		}
+		if !in {
+			missing = append(missing, repo)
+		}
+	}
+	if len(missing) > 0 && len(missing) == len(watched) {
+		return errors.New("the source gave a token, but the GitHub App is not installed on any watched repository; add them to its installation on GitHub")
+	}
 	fmt.Fprintf(c.stdout, "The token source works: GitHub accepts its token, which can read %d repositories and expires %s.\n",
 		repos, tok.expiresAt.Format(time.RFC3339))
+	if len(missing) > 0 {
+		fmt.Fprintf(c.stdout, "Not in the App's installation, so not synced with it: %s. Add them on GitHub.\n", strings.Join(missing, ", "))
+	}
 	return nil
 }
 
@@ -188,11 +238,11 @@ func (c *cli) tokenSourceCheck(args []string) error {
 	if !src.configured() {
 		return cliutil.Errorf(cliutil.NotConfigured, "no GitHub App token source is configured; run `agentsmith server github token-source set`")
 	}
-	credential, _, err := st.GetSecret(context.Background(), store.SecretGitHubTokenURL)
+	credential, err := urlCredential(context.Background(), st, src.URL)
 	if err != nil {
 		return err
 	}
-	return c.tryTokenSource(src, credential)
+	return c.tryTokenSource(st, src, credential)
 }
 
 func (c *cli) tokenSourceClear(args []string) error {
@@ -213,11 +263,11 @@ func (c *cli) tokenSourceClear(args []string) error {
 	if had {
 		cfg.GitHubTokenCommand, cfg.GitHubTokenURL = nil, ""
 		if err := c.writeConfig(cfg); err != nil {
-			return fmt.Errorf("writing %s: %w", configPath(cfg.DataDir), err)
+			return fmt.Errorf("writing %s: %w; nothing was changed", configPath(cfg.DataDir), err)
 		}
 	}
 	if err := st.DeleteSecret(context.Background(), store.SecretGitHubTokenURL); err != nil {
-		return err
+		return fmt.Errorf("no token source is set now, but the URL's credential could not be removed (it is sent nowhere): %w", err)
 	}
 	if !had {
 		fmt.Fprintln(c.stdout, "No GitHub App token source is configured.")
