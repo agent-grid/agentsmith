@@ -3,6 +3,7 @@ package burst_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -864,6 +865,65 @@ func (c duringDelete) Delete(ctx context.Context, name string) error {
 	return c.cloud.Delete(ctx, name)
 }
 
+// oneFailsOneBusy starts two VMs of big, has the first in order fail and the
+// other take a job, and gives the function that ends that job.
+func (w *world) oneFailsOneBusy() (jobDone func()) {
+	w.t.Helper()
+	w.wantHeld(w.evaluate(21*minute, big, big), 2)
+	first := w.firstLive()
+	for id, r := range w.runners {
+		if r.Name != first {
+			r.Online, r.Busy = true, true
+			w.runners[id] = r
+		}
+	}
+	w.mustPass(minute)
+	w.vms[first] = burst.VM{Name: first, State: burst.VMFailed}
+	return func() {
+		maps.DeleteFunc(w.runners, func(_ int64, r burst.Runner) bool { return r.Name != first })
+	}
+}
+
+// One evaluation that judges a job and a failure counts the job first: the
+// failure is not the third in a row.
+func TestJobAndThirdFailureJudgedTogether(t *testing.T) {
+	w := newWorld(t)
+	w.fail(big)
+	w.fail(big)
+	w.oneFailsOneBusy()()
+	w.mustPass(minute)
+	w.mustPass(minute)
+	if got := w.outcomes(); got != "failed failed" {
+		t.Fatalf("judged too early: %q", got)
+	}
+	w.evaluate(minute)
+	if got := w.outcomes(); got != "failed failed failed ran" {
+		t.Fatal(got)
+	}
+	w.wantPaused("")
+}
+
+// A job does not cut the wait after a second failure down to the first's.
+func TestAJobDoesNotShortenTheLongerWait(t *testing.T) {
+	w := newWorld(t)
+	w.fail(big)
+	jobDone := w.oneFailsOneBusy()
+	w.mustPass(minute)
+	w.wantHeld(w.evaluate(minute, big), 0, "backoff") // the failure is judged
+	if got := w.outcomes(); got != "failed failed" {
+		t.Fatal(got)
+	}
+	jobDone()
+	w.mustPass(minute)
+	w.wantHeld(w.evaluate(minute, big), 0, "backoff") // the job is
+	if got := w.outcomes(); got != "failed failed ran" {
+		t.Fatal(got)
+	}
+	w.wantHeld(w.evaluate(10*minute, big), 0, "backoff")
+	w.wantHeld(w.evaluate(7*minute, big), 0, "backoff")
+	w.wantHeld(w.evaluate(minute, big), 1)
+}
+
 // A pause that can't be stored holds in this process, stops the evaluation
 // that found its cause, is reported, and is stored as soon as that works.
 func TestPauseThatCannotBeStored(t *testing.T) {
@@ -937,6 +997,25 @@ func TestPauseThatCannotBeStored(t *testing.T) {
 		}
 		w.noVMs()
 		w.wantHeld(w.evaluate(minute, small), 0, "paused")
+	})
+	t.Run("an evaluation that wants nothing stores it", func(t *testing.T) {
+		w := newWorld(t)
+		l := w.breakLedger("pause")
+		w.e.Saw(t.Context(), burst.ErrRunnerCredential)
+		w.wantPaused("")
+		l.fail["pause"] = false
+		if _, err := w.e.Evaluate(t.Context(), w.sample()); err != nil {
+			t.Error(err)
+		}
+		w.wantPaused(burst.PauseCredential)
+	})
+	t.Run("met while the server stops", func(t *testing.T) {
+		w := newWorld(t)
+		ctx, stop := context.WithCancel(t.Context())
+		w.onCreate = stop
+		w.createErr = &burst.CloudError{Code: burst.CloudQuota, Definite: true}
+		_, _ = w.e.Evaluate(ctx, w.sample(big))
+		w.wantPaused(burst.PauseQuota)
 	})
 	t.Run("the reaper and a pass report it", func(t *testing.T) {
 		w := newWorld(t)
