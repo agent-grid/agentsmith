@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,14 @@ type burstState struct {
 	stopped bool
 	// failed: burstReady's last try ended with an error.
 	failed bool
+	// tried: burstReady has ended once, so access says what there is.
+	tried bool
+	// looked is when an evaluation last did its work, at first when the loops
+	// started; looking: one is going on; clockBack: since when they find the
+	// clock set back (burst.ErrClock).
+	looked    time.Time
+	looking   bool
+	clockBack time.Time
 	// access is what the engine's clients were made from, zero when they are
 	// not to be used.
 	access burstAccess
@@ -81,6 +90,9 @@ func (s *Server) startBurst(ctx context.Context) {
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return
 	}
+	s.burst.mu.Lock()
+	s.burst.looked = s.Now()
+	s.burst.mu.Unlock()
 	// While stopped is false this one is waited for, so a Wait that is about to
 	// return can't meet a new one.
 	s.goBackground(func() {
@@ -128,7 +140,7 @@ func (s *Server) burstReady(ctx context.Context) (ready bool, err error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	defer func() { b.failed = err != nil }()
+	defer func() { b.failed, b.tried = err != nil, true }()
 	set, err := s.Store.BurstSettings(ctx)
 	if err != nil {
 		return false, err
@@ -345,10 +357,33 @@ func (s *Server) evaluateBurst(ctx context.Context, smp burst.Sample) {
 		if known, err = s.burstQueueKnown(ctx); !known {
 			smp.Wanted = nil
 		}
-		_, evalErr := s.burst.engine.Evaluate(ctx, smp)
+		s.burstLooks(true, false, nil)
+		out, evalErr := s.burst.engine.Evaluate(ctx, smp)
+		// With an error it still did its work if it could say more of any VM
+		// than that something was not known.
+		worked := evalErr == nil || len(out.Started) > 0 || slices.ContainsFunc(out.Held, func(h burst.Held) bool { return h.Reason != burst.HeldUnknown })
+		s.burstLooks(false, known && worked, evalErr)
 		err = errors.Join(err, evalErr)
 	}
 	s.logBurst(ctx, "evaluation", err)
+}
+
+// burstLooks notes an evaluation that begins or ends, for attentionBurst.
+func (s *Server) burstLooks(begins, worked bool, err error) {
+	b, now := s.burst, s.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.looking = begins
+	switch {
+	case begins:
+	case !errors.Is(err, burst.ErrClock):
+		b.clockBack = time.Time{}
+	case b.clockBack.IsZero():
+		b.clockBack = now
+	}
+	if worked {
+		b.looked = now
+	}
 }
 
 func (s *Server) burstQueueKnown(ctx context.Context) (bool, error) {

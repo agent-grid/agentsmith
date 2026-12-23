@@ -360,6 +360,7 @@ func (r *VersionDrift) Cut() bool { return cutTail(&r.Agents, &r.Truncated) }
 // Subject is what an attention item is about. Names are structured data;
 // they never appear in Summary.
 type Subject struct {
+	Org     string      `json:"org,omitempty"` // the burst kinds
 	Machine *MachineRef `json:"machine,omitempty"`
 	Runner  string      `json:"runner,omitempty"`
 	Pool    string      `json:"pool,omitempty"`
@@ -407,6 +408,11 @@ type Evidence struct {
 	// access not verified, or labels not known), busy or not.
 	PossibleMatching []WaitMatching `json:"possible_matching,omitempty"`
 	Idle             []WaitIdle     `json:"idle,omitempty"`
+	// The burst kinds: fixed codes.
+	BurstPause   string   `json:"burst_pause,omitempty"`
+	BurstBlocked []string `json:"burst_blocked,omitempty"`
+	BurstTrouble string   `json:"burst_trouble,omitempty"`
+	ListAgeS     *int64   `json:"list_age_s,omitempty"`
 }
 
 // WaitMatching is one machine whose online runners can take the jobs.
@@ -522,13 +528,21 @@ const (
 	// §4.1.1); the login polls instead, or nothing does.
 	KindGitHubTokenSource = "github_token_source"
 
+	// On-demand VMs (SPEC.md §3.8).
+	KindBurstPaused      = "burst_paused"
+	KindBurstUnreachable = "burst_unreachable" // VMs, and no client to delete them with
+	KindBurstCleanup     = "burst_cleanup"     // the reaper could not finish something
+	KindBurstClock       = "burst_clock"
+	KindBurstBlind       = "burst_blind" // on, and nothing looks at the waiting jobs
+
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
 	SeverityInfo     = "info"
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
+	KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -696,7 +710,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"severity": Enum("", SeverityCritical, SeverityWarning, SeverityInfo),
 		"subject": Obj(map[string]Schema{
 			"machine": machineRefSchema, "runner": Untrusted("Runner name."), "pool": Str(""),
-			"repo": Untrusted(""), "labels": Arr(Untrusted(""), ""),
+			"repo": Untrusted(""), "labels": Arr(Untrusted(""), ""), "org": Untrusted("Burst items: the GitHub organization."),
 		}),
 		"since":   timeS("When the condition began, from the data."),
 		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
@@ -709,11 +723,15 @@ var AttentionSchema = Obj(map[string]Schema{
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
 			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "token_error": Enum("github_token_source: why the GitHub App token is not renewed or not used. no_credential: none is stored for the token URL. not_installed: the App reads no watched repository. restart_needed: the source was changed and the server still runs with the old one.",
 				"failed", "timeout", "unreachable", "bad_answer", "expired", "refused", "no_credential", "not_installed", "restart_needed"),
-			"fallback": Enum("github_token_source: what polls once the current token has expired; none: nothing does.", "app", "poll_token", "none"),
-			"exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
-			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
-			"affected": Int("Runners, jobs or machines affected."),
-			"cause":    Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
+			"fallback":      Enum("github_token_source: what polls once the current token has expired; none: nothing does.", "app", "poll_token", "none"),
+			"exposure":      Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
+			"exposed":       Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
+			"affected":      Int("Runners, jobs, machines or on-demand VMs affected."),
+			"burst_pause":   Enum("burst_paused: why.", "failures", "quota", "credential", "delete_all"),
+			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
+			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),
+			"list_age_s":    Int("burst_unreachable: how old the list of the cloud is that counted the VMs."),
+			"cause":         Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
 				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
