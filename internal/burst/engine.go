@@ -39,7 +39,8 @@ type Ledger interface {
 	// PauseBurst stores p's time, reason and pool, unless burst is paused.
 	PauseBurst(ctx context.Context, p Pause) error
 	// ResumeBurst ends the pause and stores when. Without one it does nothing.
-	ResumeBurst(ctx context.Context, by string, at time.Time) error
+	// A passwordHash that is not empty must still be the admin password's.
+	ResumeBurst(ctx context.Context, by, passwordHash string, at time.Time) error
 
 	// AuditBurstReap writes the audit row of a delete by the reaper, unless
 	// that VM or runner has one.
@@ -536,7 +537,7 @@ func (e *Engine) deleteIdle(ctx context.Context, org string, id int64, before fu
 // delete the cloud did not take is repeated by every pass. by is who asked,
 // for the audit row.
 func (e *Engine) DeleteAll(ctx context.Context, by string) error {
-	errs := []error{e.pause(ctx, Pause{At: e.Now(), Reason: PauseDeleteAll, By: by})}
+	errs := []error{e.PauseForDeleteAll(ctx, by)}
 	for {
 		rows, err := e.Ledger.LiveBurstVMs(ctx)
 		if err != nil {

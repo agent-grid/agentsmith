@@ -4,6 +4,14 @@ export const BURST_DEFAULT = { mode: 'off', max_vms: 6, wait_s: 600, max_lifetim
 export const BURST_DEMO = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 2, wait_s: 60,
   pools: [{ repos: ['acme/web'], labels: ['self-hosted', 'linux', 'x64', 'large'], group: 'ci' }] };
 
+// burstStatus is GET /api/ui/burst: this version makes no VM, so there is none.
+export function burstStatus(set, pause, stale) {
+  return { as_of: new Date().toISOString(), mode: set.mode,
+    blocked: ['unavailable', ...(set.azure ? [] : ['azure_unset']), 'azure_secret_missing', 'github_token_missing', ...(stale ? ['sync_stale'] : []), ...(set.pools.length ? [] : ['no_pools'])],
+    ...(pause ? { pause } : {}), states: {}, vms: [],
+    pools: set.pools.map(p => ({ org: p.repos[0].split('/')[0], group: p.group, labels: p.labels, reason: pause ? 'paused' : 'off' })), day: { vm_hours: 0, usd: 0 } };
+}
+
 // overviewBurst stands in for the server's decision, from the waiting groups:
 // it treats a group's jobs as old as its oldest, and counts an idle runner
 // that can serve several groups in each. From an old sync it calls for

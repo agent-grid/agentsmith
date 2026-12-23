@@ -33,9 +33,13 @@ type burstState struct {
 	engine *burst.Engine
 	open   func(base string, a burstAccess) (*burstClients, error) // openBurst; tests replace it
 
+	// closed: this version has no way out. Tests that replace open clear it.
+	closed bool
+
 	samples chan burst.Sample // the newest one not evaluated yet
 
-	mu sync.Mutex
+	mu   sync.Mutex
+	base context.Context // ends with the server
 	// access is what the engine's clients were made from.
 	access     burstAccess
 	checkGroup func(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error)
@@ -47,16 +51,20 @@ type burstState struct {
 }
 
 func (s *Server) initBurst() {
-	b := &burstState{open: openBurst, samples: make(chan burst.Sample, 1), logged: map[string]time.Time{}}
+	b := &burstState{open: openBurst, closed: !burstMayCallOut, base: context.Background(), samples: make(chan burst.Sample, 1), logged: map[string]time.Time{}}
 	b.engine = &burst.Engine{Ledger: burstLedger{s.Store, b}, CheckGroup: s.checkBurstGroup, Control: s.burstControl,
 		Now: func() time.Time { return s.Now() }}
 	s.burst = b
+	s.initBurstAPI()
 }
 
 // startBurst starts the loops. The demo has no cloud, and a development server
 // may run on a copy of a real database: its reaper would delete the VMs that
 // only the original knows.
 func (s *Server) startBurst(ctx context.Context) {
+	s.burst.mu.Lock()
+	s.burst.base = ctx
+	s.burst.mu.Unlock()
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return
 	}
@@ -90,10 +98,13 @@ func (s *Server) startBurst(ctx context.Context) {
 }
 
 // burstReady gives the engine clients for what is stored now and says whether
-// there are any: not without the Azure settings and both credentials, and not
-// while openBurst gives none.
+// there are any: not without the Azure settings and both credentials, not in a
+// demo or development server, and not while openBurst gives none.
 func (s *Server) burstReady(ctx context.Context) (bool, error) {
 	b := s.burst
+	if s.Cfg.Demo || s.Cfg.Dev {
+		return false, nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	set, err := s.Store.BurstSettings(ctx)
@@ -309,24 +320,6 @@ func (s *Server) burstQueueKnown(ctx context.Context) (bool, error) {
 	}
 	settings, err := s.Store.Settings(ctx)
 	return err == nil && !gh.Stale && !burstStale(gh, settings.PollIntervalS, s.Now()), err
-}
-
-// errBurstNotReady: nothing can reach the cloud.
-var errBurstNotReady = errors.New("on-demand VMs can't be reached: the Azure settings or a credential is missing")
-
-// deleteAllBurst is Delete all; by is who asked. It goes on when the one who
-// asked is gone.
-func (s *Server) deleteAllBurst(ctx context.Context, by string) error {
-	ctx = context.WithoutCancel(ctx)
-	ready, err := s.burstReady(ctx)
-	switch {
-	case ready:
-		err = s.burst.engine.DeleteAll(ctx, by)
-	case err == nil:
-		err = errBurstNotReady
-	}
-	s.logBurst(ctx, "delete all", err)
-	return err
 }
 
 // logBurst logs each error in err, one that was logged in the last hour not

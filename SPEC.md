@@ -1922,7 +1922,7 @@ One row per VM in `burst_vms`, written **before** the first outside call. The in
 - **At once.** For an end time or Delete all the row goes straight to `deleting`, even while busy, and the VM is deleted without asking GitHub. A pass ends the rows past their end time before it reads anything else, so slow reads in the same pass can't delay them.
 - **What "not found" means.** For a runner: GitHub's 404 for that runner's id, in a pass whose list of the runners with the same token succeeded, since a token that lost its access can get 404 too. Absence from a list is not an answer, with one exception: in `planned` the id may be unknown, so the runner is looked up by name, and a complete, successful answer without it is not found. That is safe because no VM was requested yet, and the reaper removes a runner that shows up later. For a VM: the cloud's own not found for that name, never an error. A read that fails or is rate limited changes no state; a runner whose status is neither `online` nor `offline` counts as such a read. One such runner, also one that is not ours, fails the list of its whole organization, so idle and finished VMs there stay until it is over or until their end time. The start and idle timeouts act only in a pass that has just read the runner. The end time is measured by our own clock and needs no read.
 - **Late answers.** An answer applies only while the row is still in the state that asked, so nothing moves a `deleting` or `deleted` row back; a VM whose create is answered after its row ended is deleted at once. Mode and pause are read again just before a create. When a create was sent and never answered, not found makes the row `deleted` only 10 minutes after it was sent.
-- **Off, `dry_run` and Delete all.** Leaving `on` for either mode starts nothing more, removes every VM that is not busy and lets busy ones finish. **Delete all burst VMs** removes every one at once, after a confirmation, and pauses burst until Resume; otherwise the same waiting jobs would start new ones. It needs no password, because it only stops spending. Resume needs it.
+- **Off, `dry_run` and Delete all.** Leaving `on` for either mode starts nothing more, removes every VM that is not busy and lets busy ones finish. **Delete all burst VMs** removes every one at once, after a confirmation, and pauses burst until Resume; otherwise the same waiting jobs would start new ones. Both need the admin password (In the API, below).
 - **What can end a running job:** the end time, Delete all, and the reaper for a VM past its `expires` tag or unknown to the database (Restored database, below). Nothing else.
 
 #### In the server
@@ -1945,6 +1945,31 @@ Three loops run the parts above. They start with the server and stop with it.
 - **The same account.** The transaction that inserts a row compares the four Azure fields with those the clients were made from, and needs both credentials to be stored still. Otherwise nothing starts.
 - **The group check** reads the repositories with a client of its own, which keeps to the poller's budget and reserve.
 - **Errors** of the loops and of Delete all are logged through `internal/redact`, each distinct error at most once an hour. For a missing audit row the log is the only sign.
+
+#### In the API
+
+| Request | Answer |
+|---|---|
+| `GET /api/ui/burst`, and MCP `burst_status` | `BurstStatus`: the VMs that are not `deleted`, with state, labels and times, and their count by state; the pause and its cause; `blocked`, every reason why no VM can start for any pool; for each pool the first limit its next VM would meet, by the rule the evaluation uses; VM-hours and estimated cost of the last 24 hours. `usd` is absent when a VM has no price. It asks nobody outside |
+| `POST /api/ui/burst/resume` | ends the pause, whatever its cause, and returns `BurstStatus`. Not paused: changes nothing. A missing credential or an old sync does not matter, since a start checks those itself |
+| `POST /api/ui/burst/delete-all` | `BurstDeleteAll`: burst is paused, and `result` is `deleting` (it goes on in the background), `nothing` (no VM is known) or `unreachable` (there are VMs, and `status.blocked` says why they can't be deleted) |
+
+```go
+type BurstStatus struct {
+	AsOf    time.Time         `json:"as_of"`
+	Mode    string            `json:"mode"`
+	Blocked []string          `json:"blocked"`         // below
+	Pause   *BurstPause       `json:"pause,omitempty"` // since, reason (failures | quota | credential | delete_all), pool (failures only)
+	States  map[string]int    `json:"states"`          // a state without a VM is left out
+	VMs     []BurstVM         `json:"vms"`             // org, group, labels, name, state, repo, state_since, created_at, expires_at, end_reason; oldest first
+	Pools   []BurstPoolStatus `json:"pools"`           // org, group, labels, reason (paused | off | backoff | hours_cap | spend_cap | max_vms)
+	Day     BurstDay          `json:"day"`             // vm_hours, usd
+}
+```
+
+- **`blocked`** holds `unavailable` (this version, or a `--demo` or `--dev` server, can't make VMs), `azure_unset`, `azure_secret_missing`, `github_token_missing`, `sync_stale` (GitHub was not read recently, or never, so what waits is not known) and `no_pools`.
+- **Both POSTs** carry `{password}` and follow the rules of the other browser writes. In order: 403 in the demo, whose password is public; 429 from the login limiter; 401 `wrong_password`; 401 `unauthorized` when the password changed before the write. Neither is on MCP.
+- **Delete all always pauses first,** also without a credential and in a version that can't make VMs: stopping the cost must not depend on a credential that works. An audit row or pause that can't be written holds back no delete. When the rows can't be read the answer is 500 `burst_state_unknown`, which says that nothing new starts.
 
 #### Reaper
 
@@ -1996,13 +2021,14 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
   | the reaper deletes a VM or runner for a reason of its own | `burst_reaper_delete` | name, kind, `no_row`, `expired` or `row_ended`, a runner's organization | just before the delete is sent, once for each VM and each runner, however often it is tried and across restarts |
   | burst pauses | `burst_pause` | cause, and the pool for `failures` | in the transaction that stores the pause; none for a second cause while paused |
   | Resume | `burst_resume` | | in the transaction that ends the pause |
+  | Delete all is asked for, also while burst is paused | `burst_delete_all` | | before the pause |
 
   The actor is `server`, but for Delete all and Resume, where it is who asked. A reaper row says that the delete was ordered, not that it worked: written afterwards, it would be lost when the server stops in between.
 
   **When an audit row can't be written,** its transaction fails: no VM starts, a pause holds in the running server and is tried again, Resume fails, and a VM that is gone stays `deleting` until its row is written. **A delete goes on without it;** a locked database can hold it back for a few seconds. A failed start is stored without its `burst_vm_start_failed`, so it still counts for its pool, the error is reported, and the later `burst_vm_deleted` gives the same reason. The exception is a failed registration stored without its audit row: when Delete all or the end time comes before the next pass, `burst_vm_deleted` gives that reason instead. The reaper deletes all the same, reports the error and tries the row again at the end of every run, after its deletes, until the server stops. When a run's time is up while it writes the row, the delete is not sent and the row is not owed.
 - **Enforced in the server**, not the UI: `max_vms`, the daily hours and spend, 2 starts per evaluation, 50 VMs as a hard maximum whatever the settings say, and one evaluation at a time.
 
-The `burst_vms` views, the reasons `ramp`, `backoff`, `paused`, `github_reserve`, `group_open` and `no_price`, Resume and Delete all, and how jobs on burst VMs are classed (`ran_on`) join the contract (§5) with the code that needs them.
+The reasons `ramp`, `github_reserve`, `group_open` and `no_price`, which only an evaluation that wants a VM can give, and how jobs on burst VMs are classed (`ran_on`) join the contract (§5) with the code that needs them.
 
 #### Build order
 
@@ -2848,6 +2874,8 @@ type StopAck struct {
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=&scheduled=1` | `Benchmarks` (all events by default, `scheduled=1` restricts to GitHub event `schedule` before computing options, job counts, the busiest matching pair and its statistics) |
 | GET | `/api/ui/capacity?window=` | `Capacity`. Built from machine samples, kept 7 days: `14d` and `30d` are answered for the last 7 days; `window` echoes the request and `effective_window` is the span every number covers (`7d` then, else the window). `demand` (§6 job demand) is fleet-wide and absent when no fleet job started in or ran during the window, so `demand.jobs` can be 0 |
 | GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored; a PUT without `poll_interval_s` or `github_requests_per_hour` keeps the stored value, and `burst` is changed only with PATCH) |
+| GET | `/api/ui/burst` | `BurstStatus` (§3.8 In the API) |
+| POST | `/api/ui/burst/resume`, `/api/ui/burst/delete-all`, body `BurstConfirm` | `BurstStatus` / `BurstDeleteAll` (401, 403, 429, 500 as in §3.8) |
 | PUT / DELETE | `/api/ui/settings/github-token?kind=poll\|provision` body `SetTokenRequest` | 204 |
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` (`id`, `token`, `expires_at`, `command`, `windows`; with `kind: "short"` also `short_command`; Windows `ok` adds `powershell_command` and, for short tokens, `powershell_short_command`; `no-store`) |
 | PATCH | `/api/ui/settings` body `SettingsPatch` (`poll_interval_s`, `github_requests_per_hour` (0 = the default), `merges_per_day_target`, `watch` `{repo, watch}`, `provider_rules` (§3.1.1), `burst` (§3.7, the whole object, but a missing `azure` stays; 409 `burst_unavailable` for mode `on`), with `password` and `confirm_limits` for a `burst` that needs them (§3.8)) | `Settings`. Changes only the fields present, so saving the capacity target never rewrites a watch list saved meanwhile, and a repo tick (`watch`) adds or removes that one repo in one read-modify-write of the stored list, never touching other settings or another tab's picks. A `watch` addition must come from the app's last repo discovery, as with PUT; repeating a tick is a no-op. 400 when no known field is present |
@@ -3104,6 +3132,7 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 | `recent_failures` | `window` (24h), `repo` or `repos`, `workflow`, `machine`, `group` (true), `limit` | Jobs that ended in `failure` or `timed_out`, newest first. Grouped by (repo, workflow, job name): `count`, `last_at`, `machines` and `branches`, whether the same commit later passed (a re-run), and the newest job's `url` |
 | `flaky_jobs` | `window` (7d; at most 30d), `repo` or `repos`, `min_commits` (3), `limit` | Per (repo, workflow, job name): `flips` (commits on which the job both passed and failed, across runs and attempts), `commits`, `flip_pct`, `failure_pct`, `last_flip_at`, and the failures per machine, so "fails only on build-3" shows. Ranked by `flips`, then `flip_pct` |
 | `version_drift` | — | The server's version, protocol window and `dist` state. Per machine: agent version, protocol, `drift` and refusal. The upgrade command (§9.1) when one applies; it holds no secret |
+| `burst_status` | — | The on-demand VMs that exist, by state, the pause, why none can start, and the last 24 hours' VM-hours and estimated cost (§3.8 In the API). `vms` is cut to fit, with `truncated`; `states` counts them all |
 | `what_needs_attention` | — | The ranked list below |
 
 **Result privacy.**

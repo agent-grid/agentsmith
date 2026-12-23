@@ -39,6 +39,7 @@ const (
 	AuditBurstReap        = "burst_reaper_delete"
 	AuditBurstPause       = "burst_pause"
 	AuditBurstResume      = "burst_resume"
+	AuditBurstDeleteAll   = "burst_delete_all"
 )
 
 // burstAudit is the detail of each. Only names, settings and fixed codes: never
@@ -344,9 +345,26 @@ func auditIfChanged(ctx context.Context, tx *sql.Tx, res sql.Result, err error, 
 	return auditMCPAccess(ctx, tx, at, actor, action, d)
 }
 
-// ResumeBurst ends the pause, if there is one.
-func (s *Store) ResumeBurst(ctx context.Context, by string, at time.Time) error {
+// AuditBurstDeleteAll writes who asked for Delete all, also when burst is
+// paused already. The passwordHash must still be the admin password's.
+func (s *Store) AuditBurstDeleteAll(ctx context.Context, by, passwordHash string, at time.Time) error {
 	return s.burstTx(ctx, func(tx *sql.Tx) error {
+		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+			return err
+		}
+		return auditMCPAccess(ctx, tx, at, by, AuditBurstDeleteAll, burstAudit{})
+	})
+}
+
+// ResumeBurst ends the pause, if there is one. A passwordHash that is not
+// empty must still be the admin password's.
+func (s *Store) ResumeBurst(ctx context.Context, by, passwordHash string, at time.Time) error {
+	return s.burstTx(ctx, func(tx *sql.Tx) error {
+		if passwordHash != "" {
+			if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+				return err
+			}
+		}
 		res, err := tx.ExecContext(ctx, `UPDATE burst_pause SET paused_at = 0, reason = '', pool_json = '', resumed_at = ? WHERE id = 1 AND paused_at <> 0`, at.Unix())
 		return auditIfChanged(ctx, tx, res, err, at, by, AuditBurstResume, burstAudit{})
 	})

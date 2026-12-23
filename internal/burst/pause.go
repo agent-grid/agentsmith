@@ -83,13 +83,19 @@ func (e *Engine) PauseState(ctx context.Context) (Pause, error) {
 	return p, errors.Join(storeErr, err)
 }
 
+// PauseForDeleteAll is the first step of DeleteAll. It needs no client.
+func (e *Engine) PauseForDeleteAll(ctx context.Context, by string) error {
+	return e.pause(ctx, Pause{At: e.Now(), Reason: PauseDeleteAll, By: by})
+}
+
 // Resume ends the pause. The failures judged before it no longer count. When
-// burst is not paused it changes nothing. by is who asked, for the audit row.
-func (e *Engine) Resume(ctx context.Context, by string) error {
+// burst is not paused it changes nothing. by is who asked, for the audit row,
+// and passwordHash what they confirmed with: see Ledger.ResumeBurst.
+func (e *Engine) Resume(ctx context.Context, by, passwordHash string) error {
 	if err := e.storePause(ctx); err != nil {
 		return err
 	}
-	return e.Ledger.ResumeBurst(ctx, by, e.Now())
+	return e.Ledger.ResumeBurst(ctx, by, passwordHash, e.Now())
 }
 
 // saw pauses burst when err, of a call to the cloud or GitHub, says that a

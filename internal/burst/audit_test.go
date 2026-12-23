@@ -381,7 +381,7 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 		w.mustPass(minute)
 		w.wantPaused(burst.PauseDeleteAll)
 		fix = w.breakAudit()
-		if err := w.e.Resume(t.Context(), "dashboard"); err == nil {
+		if err := w.e.Resume(t.Context(), "dashboard", ""); err == nil {
 			t.Error("Resume without its row")
 		}
 		w.wantPaused(burst.PauseDeleteAll)

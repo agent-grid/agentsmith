@@ -98,7 +98,7 @@ func (w *world) fail(spec burst.StartSpec) {
 
 func (w *world) resume() {
 	w.t.Helper()
-	if err := w.e.Resume(w.t.Context(), "dashboard"); err != nil {
+	if err := w.e.Resume(w.t.Context(), "dashboard", ""); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -884,7 +884,7 @@ func TestPauseThatCannotBeStored(t *testing.T) {
 		}
 		w.createErr = nil
 		w.wantHeld(w.evaluate(minute, small), 0, "paused")
-		if err := w.e.Resume(t.Context(), "dashboard"); !errors.Is(err, errDown) {
+		if err := w.e.Resume(t.Context(), "dashboard", ""); !errors.Is(err, errDown) {
 			t.Errorf("resumed what is not stored: %v", err)
 		}
 		l.fail["pause"] = false

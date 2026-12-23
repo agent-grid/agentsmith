@@ -32,6 +32,7 @@ type outside struct {
 	runners map[string]burst.Runner // by name, all of acme
 	opened  []burstAccess
 	did     []string        // creates and deletes
+	last    context.Context // of the last delete
 	lists   int             // of VMs
 	orgs    map[string]bool // whose runners were listed
 	err     error           // of every list of VMs
@@ -73,9 +74,10 @@ func (c outsideCloud) Get(_ context.Context, name string) (burst.VM, error) {
 	return burst.VM{}, &burst.CloudError{Code: burst.CloudNotFound, Definite: true}
 }
 
-func (c outsideCloud) Delete(_ context.Context, name string) error {
+func (c outsideCloud) Delete(ctx context.Context, name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.last = ctx
 	c.did = append(c.did, "delete "+name)
 	delete(c.vms, name)
 	return nil
@@ -158,7 +160,7 @@ func newLoopEnv(t *testing.T, mode string) *loopEnv {
 	t.Helper()
 	e := &loopEnv{newBurstEnv(t, mode), &outside{vms: map[string]burst.VM{}, runners: map[string]burst.Runner{}, orgs: map[string]bool{}}}
 	e.freeze()
-	e.srv.burst.open = e.out.open
+	e.srv.burst.open, e.srv.burst.closed = e.out.open, false
 	e.ok(e.st.PutSetting(t.Context(), store.SettingWatchedRepos, []string{"acme/web"}))
 	e.ok(e.st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTTOKEN"))
 	for _, key := range []string{store.SecretBurstAzure, store.SecretBurstGitHub} {
@@ -249,8 +251,8 @@ func TestBurstOneWayOut(t *testing.T) {
 	srv.reapBurst(t.Context())
 	srv.offerBurstSample(t.Context(), e.now())
 	srv.evaluateBurst(t.Context(), burst.Sample{At: e.now().Add(time.Minute), Wanted: []burst.StartSpec{loopSpec()}})
-	if err := srv.deleteAllBurst(t.Context(), store.ActorDashboard); !errors.Is(err, errBurstNotReady) {
-		t.Errorf("delete all: %v", err)
+	if !srv.burst.closed {
+		t.Error("the state would not say that this version can't make VMs")
 	}
 	if n := asked.Load(); n != 0 || len(srv.burst.samples) != 0 || e.states() != "idle" {
 		t.Errorf("%d requests, %d samples, rows %s", n, len(srv.burst.samples), e.states())
@@ -655,7 +657,7 @@ func TestBurstErrorsLogged(t *testing.T) {
 		"pass":       func() { e.srv.passBurst(t.Context()) },
 		"reaper":     func() { e.srv.reapBurst(t.Context()) },
 		"evaluation": e.evaluate,
-		"delete all": func() { _ = e.srv.deleteAllBurst(t.Context(), store.ActorDashboard) },
+		"delete all": func() { e.deleteAll(); e.srv.Wait() },
 	} {
 		clear(e.srv.burst.logged)
 		e.hideVMs()
@@ -670,14 +672,16 @@ func TestBurstErrorsLogged(t *testing.T) {
 	}
 }
 
-// Delete all goes on when the one who asked has gone, and what the reaper
+// Delete all belongs to the server, not to the request, and what the reaper
 // could not finish is kept for the attention list.
 func TestBurstDeleteAllAndAttention(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
 	r := e.row(burst.Busy, nil)
-	gone, leave := context.WithCancel(t.Context())
-	leave()
-	e.ok(e.srv.deleteAllBurst(gone, store.ActorDashboard))
+	e.deleteAll()
+	e.srv.Wait()
+	if e.out.last == nil || e.out.last.Value(http.ServerContextKey) != nil {
+		t.Error("the deletes end with the request")
+	}
 	p, err := e.srv.burst.engine.PauseState(t.Context())
 	if e.ok(err); p.Reason != burst.PauseDeleteAll || !slices.Contains(e.out.did, "delete "+r.Name) || e.states() != "deleting delete_all" {
 		t.Errorf("paused %q, did %v, %s", p.Reason, e.out.did, e.states())
