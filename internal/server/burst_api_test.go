@@ -210,6 +210,18 @@ func TestBurstDeleteAll(t *testing.T) {
 		t.Errorf("rows that can't be read: %d %s", code, body)
 	}
 	e.srv.Wait()
+
+	// While the settings can't be read, the clients made before still delete.
+	e = newLoopEnv(t, api.BurstOn)
+	e.srv.passBurst(t.Context())
+	e.row(burst.Busy, nil)
+	_, err = e.st.DB.Exec(`UPDATE settings SET value_json = 'broken' WHERE key = 'burst'`)
+	e.ok(err)
+	code, body = e.deleteAll()
+	e.srv.Wait()
+	if code != http.StatusInternalServerError || !strings.Contains(string(body), "burst_state_unknown") || len(e.out.vms) != 0 {
+		t.Errorf("settings that can't be read: %d %s, %d VMs", code, body, len(e.out.vms))
+	}
 }
 
 // Who may: the password through the login limiter, never in the demo, and

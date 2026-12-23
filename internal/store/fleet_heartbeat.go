@@ -27,6 +27,8 @@ type HeartbeatResult struct {
 	Drain api.DrainOrder
 	// StopsRecorded acknowledges the reported stops stored with their drain.
 	StopsRecorded []api.StopAck
+	// JobUsageRecorded acknowledges Heartbeat.JobUsage: its highest seq.
+	JobUsageRecorded int64
 }
 
 // ApplyHeartbeat records one heartbeat for a machine in one transaction:
@@ -59,13 +61,13 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
 		`UPDATE machines SET hostname = ?, os = ?, arch = ?, cpu_model = ?, cores = ?, mem_total = ?, kernel = ?,
-		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?,
+		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?, swap_total = ?,
 		        heartbeat_received_ns = ?, runner_snapshot_current = 0
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
 		   AND (last_seen_at IS NULL OR last_seen_at <= ?)
 		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), now.UnixNano(), machineID, Unix(now), now.UnixNano())
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), nullU64(h.SwapTotal), now.UnixNano(), machineID, Unix(now), now.UnixNano())
 	latest := oneRow(res, err)
 	if errors.Is(latest, ErrNotFound) {
 		var live int
@@ -90,7 +92,7 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	if len(hb.Samples) > 0 {
 		stmt, err := tx.PrepareContext(ctx,
 			`INSERT OR IGNORE INTO samples (machine_id, t, cpu_pct, load1, load5, load15, mem_used, swap_used,
-			   disk_total, disk_used, runners_online, runners_busy) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			   disk_total, disk_used, runners_online, runners_busy, disks_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return out, err
 		}
@@ -100,9 +102,13 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			if sm.T.Before(lo) || sm.T.After(hi) {
 				continue
 			}
+			disks, err := disksJSON(sm.Disks)
+			if err != nil {
+				return out, err
+			}
 			r, err := stmt.ExecContext(ctx, machineID, Unix(sm.T), sm.CPUPct, sm.Load1, sm.Load5, sm.Load15,
 				clampU64(sm.MemUsed), clampU64(sm.SwapUsed), clampU64(sm.DiskTotal), clampU64(sm.DiskUsed),
-				nullInt(sm.RunnersOnline), nullInt(sm.RunnersBusy))
+				nullInt(sm.RunnersOnline), nullInt(sm.RunnersBusy), disks)
 			if err != nil {
 				return out, err
 			}
@@ -145,6 +151,16 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	// whatever the runner snapshot's freshness.
 	if out.StopsRecorded, err = recordReportedStops(ctx, tx, machineID, now, hc, hb.Drain); err != nil {
 		return out, err
+	}
+	recorded, stored, err := recordJobUsage(ctx, tx, machineID, now, hc.AgentSentAt, hb.JobUsage)
+	if err != nil {
+		return out, err
+	}
+	out.JobUsageRecorded = recorded
+	if stored {
+		if err := matchJobUsage(ctx, tx, usageOfMachine, machineID); err != nil {
+			return out, err
+		}
 	}
 	out.Drain, err = applyDrainHeartbeat(ctx, tx, machineID, now, hc, prevSeen, hb, out.SnapshotApplied)
 	if err != nil {

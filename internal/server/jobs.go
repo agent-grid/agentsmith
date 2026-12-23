@@ -27,6 +27,7 @@ type jobsState struct {
 func (s *Server) initJobs() error {
 	s.jobs = &jobsState{wake: make(chan struct{}, 1), etags: github.NewETagCache(etagCacheBytes)}
 	s.mux.HandleFunc("GET /api/ui/jobs", s.requireSession(s.listJobs))
+	s.mux.HandleFunc("GET /api/ui/job-usage", s.requireSession(s.jobUsage))
 	s.mux.HandleFunc("GET /api/ui/overview", s.requireSession(s.overview))
 	s.mux.HandleFunc("GET /api/ui/repos", s.requireSession(s.repos))
 	s.mux.HandleFunc("GET /api/ui/benchmarks", s.requireSession(s.benchmarks))
@@ -43,6 +44,9 @@ func (s *Server) startJobs(ctx context.Context) {
 		// A dev server never spends the shared GitHub request budget.
 		s.Log.Info("GitHub polling is off in --dev")
 		return
+	}
+	if s.tokens != nil {
+		s.goBackground(func() { s.tokenLoop(ctx) })
 	}
 	s.goBackground(func() { s.pollLoop(ctx) })
 }

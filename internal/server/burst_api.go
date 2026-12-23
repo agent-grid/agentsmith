@@ -142,7 +142,7 @@ func (s *Server) handleBurstDeleteAll(w http.ResponseWriter, r *http.Request) {
 	// stored holds in this process.
 	s.logBurst(ctx, "delete all", errors.Join(err, s.burst.engine.PauseForDeleteAll(ctx, store.ActorDashboard)))
 	st, statusErr := s.burstStatus(ctx)
-	ready, err := s.burstReady(ctx)
+	ready, err := s.burstCanEnd(ctx)
 	s.logBurst(ctx, "delete all", errors.Join(statusErr, err))
 	if ready {
 		s.burst.mu.Lock()

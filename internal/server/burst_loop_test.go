@@ -38,6 +38,7 @@ type outside struct {
 	err     error           // of every list of VMs
 	onCheck func()          // while the runner group is checked
 	onList  func(ctx context.Context)
+	onDrop  func() // before a VM is deleted
 }
 
 func (o *outside) open(_ string, a burstAccess) (*burstClients, error) {
@@ -75,6 +76,9 @@ func (c outsideCloud) Get(_ context.Context, name string) (burst.VM, error) {
 }
 
 func (c outsideCloud) Delete(ctx context.Context, name string) error {
+	if c.onDrop != nil {
+		c.onDrop()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.last = ctx
@@ -216,7 +220,9 @@ func (e *loopEnv) row(state burst.State, edit func(*burst.Row)) burst.Row {
 	}
 	e.ok(e.st.InsertBurstVM(e.t.Context(), r))
 	if !r.SentAt.IsZero() {
+		e.out.mu.Lock()
 		e.out.vms[r.Name] = burst.VM{Name: r.Name, State: burst.VMRunning, Expires: r.ExpiresAt}
+		e.out.mu.Unlock()
 	}
 	return r
 }
@@ -232,8 +238,9 @@ func (e *loopEnv) states() string {
 	return strings.Join(out, ", ")
 }
 
-// No build of this version reaches Azure or GitHub's organization runners,
-// whatever is stored, and one place would have to change for that.
+// No build of this version reaches Azure or makes the organization calls of
+// on-demand runners, whatever is stored, and one place would have to change for
+// that.
 func TestBurstOneWayOut(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
 	var asked atomic.Int32
@@ -265,8 +272,23 @@ func TestBurstOneWayOut(t *testing.T) {
 		"burst/azure internal/server/burst.go":             {"Config", "DefaultVMSize"},
 		"burst/ghrunners internal/server/burst_clients.go": {"New"},
 	}
-	orgCalls := []string{"OrgRunners", "OrgRunner", "DeleteOrgRunner", "OrgJITConfig", "OrgRunnerGroups", "RunnerGroupRepos", "OrgRemaining"}
+	// Who may name an organization's path, and how often. The poller's reads of
+	// runner groups are older than burst and have their own functions.
+	const orgFile, groupFile = "internal/github/orgrunners.go", "internal/github/runnergroups.go"
+	orgPaths := map[string]int{orgFile: 1, groupFile: 1, "internal/server/runnergroups_poll.go": 1}
+	groupFuncs := []string{"runnerGroupEndpoint", "RunnerGroups", "RunnerGroupMembers"}
 	root, files := filepath.Join("..", ".."), 0
+	var orgCalls []string // every function of that file, under whatever name
+	org, err := parser.ParseFile(token.NewFileSet(), filepath.Join(root, filepath.FromSlash(orgFile)), nil, 0)
+	e.ok(err)
+	for _, d := range org.Decls {
+		if f, ok := d.(*ast.FuncDecl); ok {
+			orgCalls = append(orgCalls, f.Name.Name)
+		}
+	}
+	if !slices.Contains(orgCalls, "DeleteOrgRunner") {
+		t.Fatalf("organization calls: %v", orgCalls)
+	}
 	e.ok(filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
@@ -305,16 +327,28 @@ func TestBurstOneWayOut(t *testing.T) {
 				if id, ok := x.X.(*ast.Ident); ok && uses[id.Name] != nil && !slices.Contains(uses[id.Name], x.Sel.Name) {
 					t.Errorf("%s uses %s.%s", rel, id.Name, x.Sel.Name)
 				}
-				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && !strings.HasPrefix(rel, "internal/github/") {
+				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && rel != orgFile {
+					t.Errorf("%s calls %s", rel, x.Sel.Name)
+				}
+				if x.Sel.Name == "runnerGroupEndpoint" && rel != groupFile && rel != orgFile {
 					t.Errorf("%s calls %s", rel, x.Sel.Name)
 				}
 			case *ast.BasicLit:
 				if (strings.Contains(x.Value, "management.azure.com") || strings.Contains(x.Value, "login.microsoftonline.com")) && !strings.HasPrefix(rel, "internal/burst/azure/") {
 					t.Errorf("%s names Azure's host", rel)
 				}
+				if x.Kind == token.STRING && strings.Contains(x.Value, "orgs/") {
+					if orgPaths[rel]--; orgPaths[rel] < 0 {
+						t.Errorf("%s names an organization's path: %s", rel, x.Value)
+					}
+				}
 			case *ast.FuncDecl:
-				if rel == "internal/server/burst_clients.go" && x.Name.Name != "openBurst" {
-					t.Errorf("%s has %s beside openBurst", rel, x.Name.Name)
+				if rel == "internal/server/burst_clients.go" && x.Name.Name != "openBurst" || rel == groupFile && !slices.Contains(groupFuncs, x.Name.Name) {
+					t.Errorf("%s has the function %s", rel, x.Name.Name)
+				}
+			case *ast.GenDecl:
+				if rel == "internal/server/burst_clients.go" && x.Tok == token.VAR && slices.Contains(f.Decls, ast.Decl(x)) {
+					t.Errorf("%s has a variable, which could hold a client", rel)
 				}
 			}
 			return true
@@ -433,7 +467,11 @@ func TestBurstLoopsStartAndStop(t *testing.T) {
 		if tc.want {
 			e.out.onList = func(ctx context.Context) { close(listing); <-ctx.Done(); e.out.err = ctx.Err() }
 			e.srv.startBurst(ctx)
-			<-listing
+			select {
+			case <-listing:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the reaper does not run")
+			}
 			e.srv.burst.samples <- burst.Sample{} // the third loop takes it, or this buffer keeps it
 		} else {
 			e.out.onList = func(context.Context) { close(listing) }
@@ -449,6 +487,169 @@ func TestBurstLoopsStartAndStop(t *testing.T) {
 		e.srv.Wait()
 		if got := e.out.lists == 1; got != tc.want {
 			t.Errorf("%+v: %d lists", tc, e.out.lists)
+		}
+	}
+}
+
+// Start starts each loop, and each runs again: the pass every minute, the
+// reaper every five, the evaluation for each sample.
+func TestBurstLoopsRepeat(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOff)
+	hub := httptest.NewServer(http.NotFoundHandler())
+	defer hub.Close()
+	e.srv.jobs.githubBase = hub.URL
+	e.ok(e.st.PutSecret(t.Context(), store.SecretGitHubToken, "")) // the poller has nothing to do
+	ticks := map[time.Duration]chan time.Time{time.Minute: make(chan time.Time), 5 * time.Minute: make(chan time.Time)}
+	e.srv.burst.ticks = func(d time.Duration) (<-chan time.Time, func()) {
+		if ticks[d] == nil {
+			t.Errorf("a loop runs every %v", d)
+		}
+		return ticks[d], func() {}
+	}
+	var at time.Time
+	sample := func() burst.Sample { at = at.Add(time.Second); return burst.Sample{At: at, SyncedAt: at} }
+	// A loop takes the next one only when it is done with the one before, so
+	// after two more, one whole run came after whatever was set up.
+	again := func(what string, send func(late <-chan time.Time) bool) {
+		t.Helper()
+		late := time.After(30 * time.Second)
+		for range 2 {
+			if !send(late) {
+				t.Fatalf("%s does not run again", what)
+			}
+		}
+	}
+	tick := func(d time.Duration) func(<-chan time.Time) bool {
+		return func(late <-chan time.Time) bool {
+			select {
+			case ticks[d] <- time.Time{}:
+				return true
+			case <-late:
+				return false
+			}
+		}
+	}
+	at = e.now().Add(time.Minute)
+	ctx, stop := context.WithCancel(t.Context())
+	defer func() { stop(); e.srv.Wait() }()
+	e.srv.Start(ctx)
+	for round := range 2 {
+		old := e.row(burst.Deleting, func(r *burst.Row) { r.EndReason, r.SentAt, r.RunnerID = burst.EndIdle, time.Time{}, 0 })
+		again("the evaluation", func(late <-chan time.Time) bool {
+			for range 2 { // the buffer holds one
+				select {
+				case e.srv.burst.samples <- sample():
+				case <-late:
+					return false
+				}
+			}
+			return true
+		})
+		rows, err := e.st.BurstVMsSince(t.Context(), time.Unix(0, 0))
+		e.ok(err)
+		if i := slices.IndexFunc(rows, func(r burst.Row) bool { return r.ID == old.ID }); rows[i].Outcome == "" {
+			t.Errorf("round %d: no outcome", round)
+		}
+		late := e.row(burst.Busy, func(r *burst.Row) { r.ExpiresAt = e.now() })
+		again("the pass", tick(time.Minute))
+		rows, err = e.st.BurstVMsSince(t.Context(), time.Unix(0, 0))
+		e.ok(err)
+		// The reaper changes no row.
+		if i := slices.IndexFunc(rows, func(r burst.Row) bool { return r.ID == late.ID }); rows[i].EndReason != burst.EndExpired {
+			t.Errorf("round %d: the row past its end time is %s", round, rows[i].State)
+		}
+		orphan := burst.VMName(testInstall, burst.NewRowID())
+		e.out.mu.Lock()
+		e.out.vms[orphan] = burst.VM{Name: orphan} // the pass looks only at rows
+		e.out.mu.Unlock()
+		again("the reaper", tick(5*time.Minute))
+		e.out.mu.Lock()
+		if _, there := e.out.vms[orphan]; there {
+			t.Errorf("round %d: the VM without a row is still there", round)
+		}
+		e.out.mu.Unlock()
+	}
+}
+
+// A sync that failed or was paused leaves no sample.
+func TestBurstNoSampleWithoutSync(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		header map[string]string
+		pause  string
+	}{
+		"failed":      {http.StatusInternalServerError, nil, ""},
+		"rate limit":  {http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "4102444800"}, "github_retry"},
+		"request cap": {0, nil, api.GitHubPauseBudget},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLoopEnv(t, api.BurstOn)
+			hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for k, v := range tc.header {
+					w.Header().Set(k, v)
+				}
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					return
+				}
+				testJSON(t, w, github.Repo{DefaultBranch: "main"})
+			}))
+			defer hub.Close()
+			e.srv.jobs.githubBase = hub.URL
+			if tc.status == 0 {
+				e.srv.jobs.requestLimit = 1
+			}
+			_, _ = e.srv.pollCycle(t.Context())
+			gh, err := e.st.JobGitHubStatus(t.Context())
+			if e.ok(err); gh.LastError == "" || gh.PauseReason != tc.pause {
+				t.Fatalf("status %+v", gh)
+			}
+			if n := len(e.srv.burst.samples); n != 0 {
+				t.Error("a sample was handed over")
+			}
+		})
+	}
+}
+
+// While what is stored can't be read, end times and the reaper go on with the
+// clients there are; nothing is judged or started.
+func TestBurstUnreadableSettings(t *testing.T) {
+	for name, hide := range map[string]string{
+		"settings":    `UPDATE settings SET value_json = 'broken' WHERE key = 'burst'`,
+		"credentials": `ALTER TABLE secrets RENAME TO hidden`,
+	} {
+		for _, had := range []string{"clients", "no clients", "a credential that was removed"} {
+			t.Run(name+", "+had, func(t *testing.T) {
+				e := newLoopEnv(t, api.BurstOn)
+				if had != "no clients" {
+					e.srv.passBurst(t.Context())
+				}
+				if had == "a credential that was removed" {
+					e.ok(e.st.PutSecret(t.Context(), store.SecretBurstGitHub, ""))
+					e.srv.passBurst(t.Context())
+				}
+				old := e.row(burst.Busy, func(r *burst.Row) { r.ExpiresAt = e.now() })
+				if _, err := e.st.DB.Exec(hide); err != nil {
+					t.Fatal(err)
+				}
+				logs := e.captureLogs()
+				want := had == "clients"
+				e.srv.passBurst(t.Context())
+				if got := e.states() == "deleting expired"; got != want { // the reaper changes no row
+					t.Errorf("the pass ran: %v; %s", got, e.states())
+				}
+				e.srv.reapBurst(t.Context())
+				e.evaluate()
+				if rows, err := e.st.BurstVMsSince(t.Context(), time.Unix(0, 0)); err != nil || rows[0].Outcome != "" {
+					t.Errorf("judged: %v, %v", rows, err)
+				}
+				if e.out.lists > 0 != want || slices.Contains(e.out.did, "delete "+old.Name) != want || slices.Contains(e.out.did, "create") {
+					t.Errorf("%d lists, did %v", e.out.lists, e.out.did)
+				}
+				if s := logs.String(); !strings.Contains(s, "pass failed") { // the others say the same
+					t.Errorf("log: %s", s)
+				}
+			})
 		}
 	}
 }
@@ -550,6 +751,54 @@ func TestBurstLastListKeepsCredentials(t *testing.T) {
 		t.Errorf("another account when none is left: %d", code)
 	}
 	e.ok(clearing())
+}
+
+// The list holds from the moment it was read, and a run stays in the account
+// that it listed, also when that changes under it.
+func TestBurstAccountDuringReaper(t *testing.T) {
+	setup := func() (*loopEnv, *outside, string, func() int) {
+		e := newLoopEnv(t, api.BurstOff)
+		next := &outside{vms: map[string]burst.VM{}, runners: map[string]burst.Runner{}, orgs: map[string]bool{}}
+		orphan := burst.VMName(testInstall, burst.NewRowID())
+		e.out.vms[orphan] = burst.VM{Name: orphan}
+		return e, next, orphan, func() int {
+			b := e.fields(nil)
+			b["azure"].(map[string]any)["client_id"] = otherUUID
+			code, _ := e.patch(b, nil)
+			return code
+		}
+	}
+	e, _, _, move := setup()
+	asked := false
+	e.out.onDrop = func() {
+		asked = true
+		if _, err := e.st.ClearBurstCredential(t.Context(), store.SecretBurstAzure, store.ActorCLI, e.now()); !errors.Is(err, store.ErrBurstVMsExist) {
+			t.Errorf("clear during the delete: %v", err)
+		}
+		if code := move(); code != http.StatusConflict {
+			t.Errorf("another account during the delete: %d", code)
+		}
+	}
+	e.srv.reapBurst(t.Context())
+	if !asked || len(e.out.vms) != 0 {
+		t.Errorf("not deleted: %v", e.out.did)
+	}
+
+	// The one moment that is left: after the list, before it is stored.
+	e, next, orphan, move := setup()
+	e.out.onList = func(context.Context) {
+		if code := move(); code != http.StatusOK {
+			t.Errorf("another account: %d", code)
+		}
+		e.srv.burst.open = next.open
+		if ready, err := e.srv.burstReady(t.Context()); !ready || err != nil { // as the next pass does
+			t.Errorf("%v %v", ready, err)
+		}
+	}
+	e.srv.reapBurst(t.Context())
+	if !slices.Equal(e.out.did, []string{"delete " + orphan}) || len(next.did) != 0 || next.lists != 0 {
+		t.Errorf("did %v, in the new account %v", e.out.did, next.did)
+	}
 }
 
 // The sample says when the sync began, which pools have an overdue job and

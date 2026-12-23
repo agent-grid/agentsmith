@@ -24,6 +24,7 @@ func (s *Store) ReplaceSettings(ctx context.Context, in api.Settings) error {
 		{SettingPollIntervalS, in.PollIntervalS},
 		{SettingBackfillHours, in.BackfillHours},
 		{SettingGitHubRequestsPerHour, in.GitHubRequestsPerHour},
+		{SettingGitHubAppRequestsPerHour, in.GitHubAppRequestsPerHour},
 		{SettingMergesTarget, in.MergesPerDayTarget},
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)

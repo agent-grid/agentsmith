@@ -48,10 +48,6 @@ type Reaped struct {
 	// Skipped: another run is going on, and this one knows nothing. The
 	// other fields being empty then does not mean that all is well.
 	Skipped bool
-	// Listed: the cloud's list was read, and Found is how many VMs of this
-	// installation it named, with a row or without.
-	Listed bool
-	Found  int
 	// Deleted is what was deleted, each VM and runner once. One whose
 	// delete was not answered is in it as soon as a list lacks it. A delete
 	// that only repeats that of a deleting row is not in it. The memory for
@@ -102,7 +98,8 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	var out Reaped
 	var errs []error
 	missing := slices.Collect(maps.Keys(e.unlogged)) // of earlier runs
-	errs = append(errs, e.reapVMs(ctx, &out))
+	cloud := e.cloud()                               // one for the whole run: see UseClients
+	errs = append(errs, e.reapVMs(ctx, cloud, &out))
 
 	known, err := e.Ledger.BurstOrgs(ctx, e.Now().Add(-orgsFor))
 	errs = append(errs, err)
@@ -121,7 +118,7 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 		maps.DeleteFunc(e.sent, func(t Trouble, _ sentDelete) bool { return nobodys(t) })
 	}
 
-	left, complete, err := e.cloud().Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
+	left, complete, err := cloud.Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
 		rows, err := e.liveByName(ctx)
 		live := map[string]bool{}
 		for name := range rows {
@@ -162,19 +159,22 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	return out, errors.Join(errs...)
 }
 
-func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
-	list, listErr := e.cloud().List(ctx)
+func (e *Engine) reapVMs(ctx context.Context, cloud boundedCloud, out *Reaped) error {
+	list, listErr := cloud.List(ctx)
 	e.note(Trouble{Kind: KindVMList}, listErr)
 	listErr = named("VM list", listErr)
+	var errs []error
 	if listErr == nil {
-		names := map[string]bool{}
-		out.Listed = true
+		names, ours := map[string]bool{}, 0
 		for _, vm := range list {
 			names[vm.Name] = true
 			if _, ok := ParseVMName(e.Install, vm.Name); ok {
-				out.Found++
+				ours++
 			}
 		}
+		// At once: until it is stored, nothing keeps the credentials and the
+		// account for a VM without a row. When that fails, the deletes go on.
+		errs = append(errs, e.listed(ctx, ours))
 		for t := range e.sent {
 			if t.Kind == KindVMDelete && !names[t.Name] {
 				e.settle(t, out)
@@ -183,7 +183,7 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 	}
 	rows, err := e.liveByName(ctx)
 	if err != nil {
-		return errors.Join(listErr, err)
+		return errors.Join(append(errs, listErr, err)...)
 	}
 	trouble := func(name string) Trouble { return Trouble{Kind: KindVMDelete, Name: name} }
 	open := map[Trouble]bool{} // deletes that are not finished
@@ -197,7 +197,6 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 	if listErr != nil {
 		return listErr
 	}
-	var errs []error
 	for _, vm := range list {
 		if _, ok := ParseVMName(e.Install, vm.Name); !ok {
 			continue
@@ -224,7 +223,7 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 			errs = append(errs, named("VM "+vm.Name, ctx.Err())) // out of time: nothing is sent
 			continue
 		}
-		err := e.cloud().Delete(ctx, vm.Name)
+		err := cloud.Delete(ctx, vm.Name)
 		errs = append(errs, named("VM "+vm.Name, err))
 		var ce *CloudError
 		refused := errors.As(err, &ce) && ce.Definite
@@ -237,6 +236,14 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 	}
 	e.forget(func(t Trouble) bool { return t.Kind == KindVMDelete && !open[t] })
 	return errors.Join(errs...)
+}
+
+// listed stores how many VMs of ours the list named. It finishes even when the
+// server is stopping.
+func (e *Engine) listed(ctx context.Context, n int) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return named("store the VM list", e.Ledger.BurstVMsListed(ctx, n, e.Now()))
 }
 
 // reapRunners deletes the organization's runners of ended VMs. One that is
