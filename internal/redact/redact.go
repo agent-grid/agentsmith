@@ -15,7 +15,11 @@ import (
 // Mask replaces the secret part of a matched token.
 const Mask = "[REDACTED]"
 
-var tokenRE = regexp.MustCompile(`(asj_|asa_|ask_|gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}`)
+var tokenRE = regexp.MustCompile(`(asj_|asa_|ask_|gh[pour]_|github_pat_)[A-Za-z0-9_]{8,}`)
+
+// A GitHub App installation token can hold a JWT, which has dots and dashes:
+// masking only up to the first one would leave its signature readable.
+var installationRE = regexp.MustCompile(`(ghs_)[A-Za-z0-9_.-]{8,}`)
 
 // Short join codes (asc_ + 16 base32) and the join link path that carries
 // one; backstops only, since the server never logs either.
@@ -31,6 +35,7 @@ func String(s string) string {
 		return s
 	}
 	s = tokenRE.ReplaceAllString(s, "${1}"+Mask)
+	s = installationRE.ReplaceAllString(s, "${1}"+Mask)
 	s = shortCodeRE.ReplaceAllString(s, "${1}"+Mask)
 	return joinPathRE.ReplaceAllString(s, "${1}"+Mask)
 }

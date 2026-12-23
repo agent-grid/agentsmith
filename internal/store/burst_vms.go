@@ -347,7 +347,9 @@ func auditIfChanged(ctx context.Context, tx *sql.Tx, res sql.Result, err error, 
 // ResumeBurst ends the pause, if there is one.
 func (s *Store) ResumeBurst(ctx context.Context, by string, at time.Time) error {
 	return s.burstTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE burst_pause SET paused_at = 0, reason = '', pool_json = '', resumed_at = ? WHERE id = 1 AND paused_at <> 0`, at.Unix())
+		res, err := tx.ExecContext(ctx, `INSERT INTO burst_pause (id, resumed_at) VALUES (1, ?)
+		ON CONFLICT (id) DO UPDATE SET paused_at = 0, reason = '', pool_json = '', resumed_at = excluded.resumed_at
+		WHERE burst_pause.paused_at <> 0`, at.Unix())
 		return auditIfChanged(ctx, tx, res, err, at, by, AuditBurstResume, burstAudit{})
 	})
 }

@@ -505,6 +505,7 @@ func TestSchemasMatchTypes(t *testing.T) {
 		"job":                 {JobRowSchema, JobRow{}},
 		"get_job":             {JobDetailSchema, JobDetail{}},
 		"get_routing":         {RoutingSchema, Routing{}},
+		"job_demand":          {JobDemandSchema, JobDemand{}},
 	} {
 		checkSchemaType(t, name, tc.s, reflect.TypeOf(tc.v))
 	}
@@ -675,5 +676,22 @@ func TestOversizedPageIsCut(t *testing.T) {
 	raw, _ := json.Marshal(res) // structured content and its text copy
 	if len(raw) > MaxResult {
 		t.Fatalf("%d bytes", len(raw))
+	}
+}
+
+// A mount point is the one path shown; a user's name or a secret in it is not.
+func TestCleanMount(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "/": "/", "/mnt/data": "/mnt/data", "C:": "C:", `D:\work`: "D:/work",
+		"/home/runner/disk": "[path]", "/Users/runner/x": "[path]", `C:\Users\runner\x`: "[path]", "/media/runner/usb": "[path]",
+		"/home": "/home", "/home/": "/home/", "/Volumes/Backup": "/Volumes/Backup", "/mnt/homework": "/mnt/homework", "/mnt/media": "/mnt/media",
+		"/var/home/alice": "[path]", "/mnt/home/alice": "[path]", "/export/home/alice/x": "[path]", "/data/users/alice": "[path]",
+		"//home/alice": "[path]", "/home//alice": "[path]", "/run/media/alice/usb": "[path]", `C:\Users\alice\x`: "[path]", "/HOME/alice": "[path]",
+		"/ho\u200bme/alice": "[path]", "/root/x": "[path]",
+		"/mnt/10.0.0.1": "/mnt/[ip]", "/mnt/a\u202eb": "/mnt/ab", "/mnt/ask_TESTTOKEN": "/mnt/[redacted]",
+	} {
+		if got := CleanMount(in); got != want {
+			t.Errorf("CleanMount(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

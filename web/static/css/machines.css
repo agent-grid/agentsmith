@@ -204,9 +204,21 @@ tr.row-new > td { animation: row-new 4s ease-out; }
   border: 1px solid var(--as-fail); border-radius: var(--as-radius); background: color-mix(in srgb, var(--as-fail) 8%, transparent); }
 .msg.warn.fleet-release svg { color: var(--as-fail); vertical-align: -2px; }
 .fleet-ack-release { margin-top: 6px; font-weight: 600; }
-/* Machine pressure (SPEC.md §6): swap under the RAM value. */
-.trend-cell:has(.trend-sub) { flex-wrap: wrap; row-gap: 0; }
-.trend-sub { flex-basis: 100%; text-align: right; font-size: 11px; line-height: 1.2; }
+/* Machine pressure (SPEC.md §6): swap under the RAM value, a fuller disk's
+   mount under the Disk value. */
+.trend-cell:has(.trend-sub) { flex-wrap: wrap; row-gap: 0; min-width: 122px; justify-content: flex-end; }
+.trend-sub { flex-basis: 100%; text-align: right; font-size: 11px; line-height: 1.2;
+  white-space: normal; overflow-wrap: anywhere; contain: inline-size; /* wraps; never widens its column */ }
+/* Machine page: one line per data disk. */
+.disk-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.disk-list li { display: grid; grid-template-columns: minmax(6em, 16em) minmax(60px, 1fr) 3.5em 11em 1.5em; align-items: center; gap: 12px; }
+.disk-mount { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disk-pct { text-align: right; font-variant-numeric: tabular-nums; }
+.panel.stale :is(.disk-mount, .disk-pct) { color: var(--as-text-muted); }
+@media (max-width: 640px) {
+  .disk-list li { grid-template-columns: 1fr 3.5em 1.5em; gap: 2px 8px; }
+  .disk-list li > :is(.gauge, .muted) { grid-column: 1 / -1; order: 1; }
+}
 .jobs-slow { white-space: normal; max-width: 11em; display: inline-block; line-height: 1.3; }
 .jobs-slow .pill, .jobs-slow .pill .word { white-space: normal; align-items: flex-start; }
 

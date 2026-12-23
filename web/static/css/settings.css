@@ -228,6 +228,13 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 @media (max-width: 560px) {
   .gh-sync-alert .btn { min-height: 44px; }
 }
+/* The GitHub App token: in use, or why it can't be renewed (SPEC §4.1.1). */
+.gh-token { display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-bottom: 4px; }
+.gh-token > div { flex: 1 1 360px; }
+.gh-token .muted { margin-top: 2px; }
+.gh-token .btn { min-height: 32px; }
+@media (max-width: 560px) { .gh-token .btn { min-height: 44px; } }
+.gh-fallback-login { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--as-border); }
 /* Sync interval and request cap: two fields side by side, stacked on a phone. */
 .sync-form { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 20px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--as-border); }
 .sync-form .field { margin-bottom: 4px; }

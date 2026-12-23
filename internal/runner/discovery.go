@@ -38,6 +38,8 @@ type Process struct {
 type Local struct {
 	Root     string
 	Removing bool
+	// WorkerPID is a Runner.Worker of this runner, 0 without one.
+	WorkerPID int
 	api.RunnerState
 }
 
@@ -189,8 +191,11 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 		if local == nil {
 			local = byRoot[physicalRoot(process.Root)]
 		}
-		if local != nil && local.Listener {
-			local.Busy = true
+		if local != nil {
+			local.WorkerPID = process.PID
+			if local.Listener {
+				local.Busy = true
+			}
 		}
 	}
 

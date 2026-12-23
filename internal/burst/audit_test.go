@@ -174,6 +174,31 @@ func TestAuditOfTheReaper(t *testing.T) {
 	}
 }
 
+// Each VM and each runner has its own row, and it is there before the delete is
+// sent: written afterwards, it is lost when the server stops in between.
+func TestReaperWritesTheRowFirst(t *testing.T) {
+	w := newWorld(t)
+	for _, id := range []string{"0123456789ab", "0123456789cd"} {
+		name := burst.VMName("0123456789", id)
+		w.addVM(name, w.clock)
+		w.addRunner("acme", name, false)
+	}
+	var rows []string
+	w.onDelete = func() { rows = append(rows, fmt.Sprint(len(w.audit()))) }
+	w.mustReap(minute)
+	w.clean()
+	equal(t, "rows at each delete", rows, "1", "2", "3", "4")
+}
+
+func TestAuditOfAStartHasTheSize(t *testing.T) {
+	w := newWorld(t)
+	w.mustStart()
+	rows, err := w.st.AuditLog(t.Context(), "")
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Detail, `"size":"size-1"`) {
+		t.Errorf("%+v, %v", rows, err)
+	}
+}
+
 // dying is a ledger whose process ends after n more writes of a VM.
 type dying struct {
 	*store.Store
