@@ -167,8 +167,8 @@ agentsmith server github token-source set -- /usr/local/bin/app-token-kms APP_ID
 
 [`examples/app-token-azure.sh`](examples/app-token-azure.sh) is a complete signer for Azure Key Vault. It needs only `sh`, `curl` and `openssl`, and it signs in to Azure with a certificate, so no shared secret exists anywhere: the certificate's private key is made on the dashboard's machine and stays there.
 
-1. **In Azure:** a key vault with role-based access, and a service principal for the dashboard.
-2. **On the dashboard's machine,** install the script and make the service principal's certificate. Only `signer.crt`, the public half, goes to Azure (the service principal's **Certificates & secrets**):
+1. **In Azure:** a key vault with role-based access, and an **App registration** for the dashboard (in the portal: Microsoft Entra ID, **App registrations**). It needs no redirect URI and no client secret. Its overview page shows the two ids for step 5: **Application (client) ID** is `CLIENT_ID` and **Directory (tenant) ID** is `TENANT_ID`. The registration's service principal, which has the same name, is what gets the right to sign in step 4.
+2. **On the dashboard's machine,** install the script and make the certificate it signs in with. Only `signer.crt`, the public half, goes to Azure (the App registration's **Certificates & secrets**):
 
    ```sh
    # as root, for a server that runs as the user "agentsmith-server"
@@ -188,7 +188,7 @@ agentsmith server github token-source set -- /usr/local/bin/app-token-kms APP_ID
    ```
 
 4. **Give the service principal the right to sign with that one key** and nothing else: a role with the single data action `Microsoft.KeyVault/vaults/keys/sign/action`, assigned on the key itself. The built-in **Key Vault Crypto User** also works, but allows more than signing.
-5. **Write the config,** `/etc/agentsmith-app/signer.conf`, mode `0600`. Nothing in it is a secret, but it decides where tokens are sent, so only root or the server's account may be able to write it; the script refuses one that group or others can write. `KEY_VERSION=…` is optional and names one version of the key; without it the vault uses the current one:
+5. **Write the config as `agentsmith-server`,** the account that made the certificate in step 2: `/etc/agentsmith-app/signer.conf`, mode `0600`. If you write it as root instead, give it to that account afterwards (`chown agentsmith-server`), or the server cannot read it. Nothing in it is a secret, but it decides where tokens are sent, so only root or the server's account may be able to write it; the script refuses one that group or others can write. Both file paths must be absolute. `KEY_VERSION=…` is optional and names one version of the key; without it the vault uses the current one:
 
    ```
    APP_ID=123456
@@ -208,6 +208,6 @@ agentsmith server github token-source set -- /usr/local/bin/app-token-kms APP_ID
      /bin/sh /usr/local/bin/app-token-azure.sh /etc/agentsmith-app/signer.conf
    ```
 
-- **The certificate ends** after the days you gave it (365 above). Renewal then fails with "the sign-in to Azure failed" and the dashboard falls back to the login, so note the date: make a new certificate, add its public half to the service principal, then remove the old one.
-- **`signer.key` can be copied.** Unlike a cloud machine's own identity, whoever copies it can ask the vault for signatures from anywhere, until the certificate is removed from the service principal. After a break-in, remove it there first. They still never get the App's key, and the vault logs each signature.
+- **The certificate ends** after the days you gave it (365 above). Renewal then fails with "the sign-in to Azure failed" and the dashboard falls back to the login, so note the date: make a new certificate, add its public half to the App registration, then remove the old one.
+- **`signer.key` can be copied.** Unlike a cloud machine's own identity, whoever copies it can ask the vault for signatures from anywhere, until the certificate is removed from the App registration. After a break-in, remove it there first. They still never get the App's key, and the vault logs each signature.
 - A vault of its own for this one key keeps the role simple.
