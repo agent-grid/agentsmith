@@ -113,11 +113,18 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		default:
 		}
 	}
+	if s.tokens != nil {
+		s.renewAppToken(ctx)
+		// This cycle serves the wake of a new token. Settings are read after it.
+		select {
+		case <-s.jobs.wake:
+		default:
+		}
+	}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return time.Minute, err
 	}
-	s.renewAppToken(ctx)
 	cred, err := s.pollingCredential(ctx)
 	if err != nil {
 		return time.Duration(max(settings.PollIntervalS, 1)) * time.Second, err

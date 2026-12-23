@@ -424,7 +424,7 @@ func (s *Server) fetchAppToken(ctx context.Context) (installationToken, error) {
 	}
 	s.configureGitHubBudget(client, t.key, nil, 0, nil)
 	var he *github.HTTPError
-	if err := client.CheckInstallation(ctx); errors.As(err, &he) {
+	if _, err := client.CheckInstallation(ctx); errors.As(err, &he) {
 		_, throttled := he.RetryAt(s.Now())
 		if !throttled && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
 			return installationToken{}, &tokenSourceError{api.TokenErrRefused}

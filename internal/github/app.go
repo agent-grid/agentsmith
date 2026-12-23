@@ -64,13 +64,14 @@ func (c *Client) InstallationRepos(ctx context.Context, installationID int64, ma
 }
 
 // CheckInstallation asks GitHub for something only an installation token may
-// read. An error says whether GitHub accepts the token.
-func (c *Client) CheckInstallation(ctx context.Context) error {
+// read: how many repositories the token covers. An error says whether GitHub
+// accepts the token.
+func (c *Client) CheckInstallation(ctx context.Context) (int, error) {
 	var out struct {
-		Total *int `json:"total_count"`
+		Total int `json:"total_count"`
 	}
 	_, err := c.request(ctx, "GET", c.path("/installation/repositories", "per_page=1"), &out)
-	return err
+	return out.Total, err
 }
 
 func (c *Client) path(p, query string) *url.URL {

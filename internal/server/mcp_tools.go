@@ -188,6 +188,9 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	if cred, err := s.pollingCredential(ctx); err == nil {
 		ov.GitHub.Configured = cred.Source != api.SourceNone
 		out.GitHub = mcpSync(ov.GitHub, now)
+		if cred.usable() {
+			out.GitHub.Credential = cred.Source
+		}
 	}
 	if att, err := s.attention(ctx); err == nil {
 		out.AttentionCount = ptr(len(att.Items))
@@ -309,6 +312,9 @@ func slowedNote(g api.GitHubStatus) string {
 	why := "AgentSmith's own hourly request cap"
 	if g.SlowedBy == api.GitHubPauseReserve {
 		why = "GitHub has few requests left for this account"
+		if g.Source == api.SourceAppToken {
+			why = "GitHub has few requests left for this GitHub App"
+		}
 	}
 	return "Sync slowed to save GitHub requests: next at " + g.NextSyncAt.UTC().Format("15:04") + " UTC (" + why + ")."
 }
