@@ -614,7 +614,7 @@ func TestMCPJobFindings(t *testing.T) {
 		m := c.(map[string]any)["machine"].(map[string]any)
 		got[m["id"].(string)] = m["name"].(string)
 	}
-	want := map[string]string{"provider:github:ubuntu-latest": "GitHub-hosted · ubuntu-latest", "provider:other:ci-runner": "Other · ci-runner"}
+	want := map[string]string{"provider:github:ubuntu-latest": "GitHub-hosted · ubuntu-latest", "provider:own-no-agent:ci-runner": "Your runners without an agent · ci-runner"}
 	if len(got) != len(want) || got["provider:github:ubuntu-latest"] != want["provider:github:ubuntu-latest"] || got["provider:other:ci-runner"] != want["provider:other:ci-runner"] {
 		t.Fatalf("benchmarks columns %q, want %q", got, want)
 	}

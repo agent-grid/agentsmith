@@ -252,7 +252,7 @@ func Benchmarks(jobs []store.JobRecord, window, repo, workflow string) api.Bench
 // (SPEC.md §6 "Benchmark"). A hosted service (GitHub-hosted, GitHub larger
 // runners, a recognised third-party service) gets one column per runs-on
 // label set, so each image and size is its own comparison point; a
-// self-hosted runner AgentSmith observes but does not manage (other) gets
+// self-hosted runner without an agent, or one nobody can name (other), gets
 // one per runner name; a user rule (custom:<name>) is one group. Without a
 // key the column is the provider's.
 func externalColumn(job api.Job) api.MachineRef {
@@ -260,7 +260,7 @@ func externalColumn(job api.Job) api.MachineRef {
 	key := ""
 	switch {
 	case strings.HasPrefix(job.Provider, api.ProviderCustomPrefix):
-	case job.Provider == api.ProviderOther:
+	case job.Provider == api.ProviderOther, job.Provider == api.ProviderOwnNoAgent:
 		// A runner name keeps its case, as GitHub shows it; labels are
 		// case-insensitive in runs-on, so they are lower-cased.
 		key = strings.TrimSpace(job.RunnerName)

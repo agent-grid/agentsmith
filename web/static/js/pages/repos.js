@@ -265,7 +265,7 @@ export function view(ctx, data) {
 // counts and medians sit in a disclosure under it.
 // Fleet machines first, largest share first. Each machine keeps one shade
 // (dark or mid, from a hash of its id) on every job and every refresh;
-// Providers outside the fleet (SPEC.md §3.1.1) come last, one segment each,
+// Runners without an agent, by provider (SPEC.md §3.1.1) come last, one segment each,
 // in provider order, in the light shade.
 const FLEET_TONES = ['strong', 'mid'];
 function machineTone(id) {
