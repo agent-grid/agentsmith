@@ -431,13 +431,16 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 				continue
 			}
 		}
-		if l := routing.ReservedLabel(r.Labels); why.Reason == routing.WhyPossible && l != "" {
+		if l := routing.ReservedLabel(r.Labels); (why.Reason == routing.WhyPossible || why.Reason == routing.WhyUnknown) && l != "" {
 			i := slices.IndexFunc(ag.ReservedPossible, func(x api.WaitingReserved) bool { return x.MachineID == m.row.ID })
 			if i < 0 {
 				i = len(ag.ReservedPossible)
 				ag.ReservedPossible = append(ag.ReservedPossible, api.WaitingReserved{MachineID: m.row.ID, Machine: m.row.DisplayName})
 			}
 			ag.ReservedPossible[i].Runners++
+			if why.Reason == routing.WhyUnknown {
+				ag.ReservedPossible[i].LabelsUnknown++
+			}
 			ag.ReservedPossible[i].Labels = addSorted(ag.ReservedPossible[i].Labels, l)
 		}
 		if r.Busy {

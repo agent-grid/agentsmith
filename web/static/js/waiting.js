@@ -56,12 +56,12 @@ export function unknownReason(u) {
   const at = u.scope || '';
   switch (u.reason) {
     case 'list_refused': return `GitHub refuses AgentSmith the runner list of ${at}: its credential needs admin access to the repo (for a GitHub App, Administration: read)`;
-    case 'list_not_read': return `the runner list of ${at} has not been read yet`;
+    case 'list_not_read': return `the runner list of ${at} has not been read yet: AgentSmith reads it at its next sync with GitHub`;
     case 'repo_not_watched': return `${at} is not a watched repo, so its runner list is not read: watch it in Settings`;
-    case 'not_listed': return `GitHub's runner list of ${at} does not have them`;
+    case 'not_listed': return `GitHub's runner list of ${at} does not have them: if they have an observe entry on the machine, check its repo, name and ID; if they are org runners, give the credential read access to the organization's self-hosted runners`;
     case 'groups_not_read': return `the runner groups of ${at} could not be read: the credential needs read access to the organization's self-hosted runners`;
-    case 'not_in_groups': return `none of the runner groups AgentSmith read in ${at} lists them`;
-    default: return 'the agent cannot read where they are registered';
+    case 'not_in_groups': return `the runner groups AgentSmith read in ${at} do not give their labels: check that GitHub still lists them in one of those groups and, if they have an observe entry on the machine, its name and ID`;
+    default: return 'the agent cannot read where they are registered: give their repo or org, name and ID in an observe entry on the machine';
   }
 }
 
@@ -273,9 +273,10 @@ export function reservedMatchWords(g) {
   const p = (g && g.reserved_possible) || [];
   const pn = p.reduce((a, r) => a + r.runners, 0);
   const pl = [...new Set(p.flatMap(r => r.labels || []))];
+  const kind = p.some(r => r.labels_unknown) ? 'release-only' : 'release-only org';
   const parts = [];
   if (n) parts.push(`can run on ${n === 1 ? 'a release-only runner' : `${n} release-only runners`}${labels.length ? ` (${labels.join(', ')})` : ''}`);
-  if (pn) parts.push(`may run on ${pn === 1 ? 'a release-only org runner' : `${pn} release-only org runners`}${pl.length ? ` (${pl.join(', ')})` : ''}`);
+  if (pn) parts.push(`may run on ${pn === 1 ? `a ${kind} runner` : `${pn} ${kind} runners`}${pl.length ? ` (${pl.join(', ')})` : ''}`);
   if (!parts.length) return null;
   const s = parts.join('; ');
   return s[0].toUpperCase() + s.slice(1);

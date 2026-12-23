@@ -80,6 +80,27 @@ func TestUnknownLabelsProvenByJobs(t *testing.T) {
 	}
 }
 
+// A release runner whose labels are not known is named as one when it only
+// might take the jobs, busy or not, here and over MCP.
+func TestReservedUnknownRunnerIsNamed(t *testing.T) {
+	for _, busy := range []bool{true, false} {
+		f := newReportedRepoFixture(t)
+		f.setAsk(t, `["self-hosted","linux"]`)
+		f.ranJob(t, 801, "acme/web", "build-1-release", 101, `["release-linux"]`, time.Hour)
+		f.beatRelease(t, api.RunnerState{Busy: busy})
+		g := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil)).Waiting.Groups[0]
+		if g.PossibleLabelsUnknown != 1 || len(g.ReservedPossible) != 1 || g.ReservedPossible[0].MachineID != f.build.MachineID ||
+			g.ReservedPossible[0].Runners != 1 || g.ReservedPossible[0].LabelsUnknown != 1 || fmt.Sprint(g.ReservedPossible[0].Labels) != "[release-linux]" {
+			t.Errorf("busy %v: possible %d, reserved_possible %+v", busy, g.PossibleLabelsUnknown, g.ReservedPossible)
+		}
+		ev := &mcp.Evidence{}
+		mcpWaitWhy(g, ev)
+		if len(ev.ReservedPossible) != 1 || ev.ReservedPossible[0].Runners != 1 || ev.ReservedPossible[0].LabelsUnknown != 1 {
+			t.Errorf("busy %v: MCP %+v", busy, ev.ReservedPossible)
+		}
+	}
+}
+
 func (f *orgBusyFixture) setAsk(t *testing.T, labels string) {
 	t.Helper()
 	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET labels_json = ? WHERE status = 'queued'`, labels); err != nil {

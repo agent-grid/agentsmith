@@ -406,11 +406,13 @@ type WaitMatching struct {
 	MemPct         *Pct     `json:"mem_pct,omitempty"`
 }
 
-// WaitReserved is a machine's matching org runners with a reserved label.
+// WaitReserved is a machine's runners with a reserved label that only might
+// take the jobs.
 type WaitReserved struct {
-	MachineID string   `json:"machine_id"`
-	Runners   int      `json:"runners"`
-	Labels    []string `json:"labels"`
+	MachineID     string   `json:"machine_id"`
+	Runners       int      `json:"runners"`
+	LabelsUnknown int      `json:"labels_unknown,omitempty"`
+	Labels        []string `json:"labels"`
 }
 
 // WaitIdle is idle runners that can't take the jobs, by reason; org_runner
@@ -688,7 +690,8 @@ var AttentionSchema = Obj(map[string]Schema{
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners only might take them."),
 			"reserved_possible": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int(""), "labels": Arr(Untrusted(""), "The reserved labels."),
-			}, "machine_id", "runners", "labels"), "Waiting item: matching org runners with a reserved label (possible: group access not verified)."),
+				"labels_unknown": Int("Of runners, those whose labels are not known: a job they ran proves the reserved one."),
+			}, "machine_id", "runners", "labels"), "Waiting item: runners with a reserved label that only might take them, busy or not: org runners whose labels match, group access not verified, and runners whose labels are not known."),
 			"idle": Arr(Obj(map[string]Schema{
 				"reason": Enum("", WaitReasons...), "runners": Int(""),
 				"os":    Enum("GitHub's OS label word; empty when the agent reported another.", "", "macOS", "Linux", "Windows"),

@@ -151,8 +151,8 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 	// Release jobs wait for their own runner (security review, #205): no
 	// suggestion when a reserved runner matches the group, here or as a
 	// possible org runner, anywhere in the fleet, or when a label has a
-	// release-lane word.
-	if len(ag.ReservedPossible) > 0 || slices.ContainsFunc(ag.Matching, func(m api.WaitingMachine) bool { return m.Reserved > 0 }) {
+	// release-lane word. One whose labels are not known is not said to match.
+	if slices.ContainsFunc(ag.ReservedPossible, func(r api.WaitingReserved) bool { return r.Runners > r.LabelsUnknown }) || slices.ContainsFunc(ag.Matching, func(m api.WaitingMachine) bool { return m.Reserved > 0 }) {
 		return nil
 	}
 	for _, l := range ag.Labels {

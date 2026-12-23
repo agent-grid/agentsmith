@@ -256,11 +256,12 @@ export function classify(runners, jobs) {
         if (rl) { m.reserved = (m.reserved || 0) + 1; m.reserved_labels = [...new Set([...(m.reserved_labels || []), rl])].sort(); }
       } else {
         const rl = reservedLabel(r.labels);
-        if (why.reason === 'org_runner' && rl) {
+        if ((why.reason === 'org_runner' || why.reason === 'labels_unknown') && rl) {
           const rp = out.reserved_possible || (out.reserved_possible = []);
           let x = rp.find(y => y.machine_id === r.machine_id);
           if (!x) rp.push(x = { machine_id: r.machine_id, machine: r.machine || r.machine_id, runners: 0, labels: [] });
-          x.runners++; if (!x.labels.includes(rl)) x.labels = [...x.labels, rl].sort();
+          x.runners++; if (why.reason === 'labels_unknown') x.labels_unknown = (x.labels_unknown || 0) + 1;
+          if (!x.labels.includes(rl)) x.labels = [...x.labels, rl].sort();
         }
         if (!r.busy) addIdle(out.idle, idleOf(why, r));
       }
@@ -653,7 +654,7 @@ export function addConsent(w, hosts) {
   for (const g of (w && w.groups) || []) {
     if (!g.ask || (g.ask.labels || []).length > 1 || !['no_match', 'org_only', 'runner_labels_unknown', 'busy', 'saturated'].includes(g.cause)) continue;
     // Never for release jobs: a reserved runner matches, or a label is a release word.
-    if ((g.reserved_possible || []).length || (g.matching || []).some(x => x.reserved) || g.labels.some(l => releaseLane(l))) continue;
+    if ((g.reserved_possible || []).some(x => x.runners > (x.labels_unknown || 0)) || (g.matching || []).some(x => x.reserved) || g.labels.some(l => releaseLane(l))) continue;
     const owner = g.repo.split('/')[0];
     const role = (g.ask.labels || [])[0];
     if (!suggestedSize(role)) continue;

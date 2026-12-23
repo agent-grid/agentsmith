@@ -615,8 +615,8 @@ type WaitingGroup struct {
 	// pressure. Idle: every idle runner that can't take them, grouped by
 	// reason and by what it is. Absent for a hosted or unlabelled group.
 	Ask *WaitingAsk `json:"ask,omitempty"`
-	// ReservedPossible: matching org runners (possible) with a reserved
-	// label, per machine; a flag like WaitingMachine.reserved.
+	// ReservedPossible: the runners that only might (Possible) with a reserved
+	// label, busy or not, per machine; a flag like WaitingMachine.reserved.
 	ReservedPossible []WaitingReserved `json:"reserved_possible,omitempty"`
 	Cause            string            `json:"cause,omitempty"`
 	Matching         []WaitingMachine  `json:"matching,omitempty"`
@@ -705,12 +705,15 @@ type WaitingMachine struct {
 	LoadPct       *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
 }
 
-// WaitingReserved is a machine's matching org runners with a reserved label.
+// WaitingReserved is a machine's runners with a reserved label that only
+// might take the jobs: matching org runners, and LabelsUnknown whose labels
+// are not known but whose jobs prove the reserved one.
 type WaitingReserved struct {
-	MachineID string   `json:"machine_id"`
-	Machine   string   `json:"machine"`
-	Runners   int      `json:"runners"`
-	Labels    []string `json:"labels"`
+	MachineID     string   `json:"machine_id"`
+	Machine       string   `json:"machine"`
+	Runners       int      `json:"runners"`
+	LabelsUnknown int      `json:"labels_unknown,omitempty"` // of Runners
+	Labels        []string `json:"labels"`
 }
 
 // WaitingIdle is idle runners that can't take a waiting group, or for

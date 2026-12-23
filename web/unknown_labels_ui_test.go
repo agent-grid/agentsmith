@@ -32,7 +32,7 @@ process.exit(0);`)
 	want := strings.Join([]string{
 		"2 jobs waiting need self-hosted, Linux, X64 and 1 more label set; none of the 3 idle runners is sure to take them: 1 idle runner might (labels not known). The oldest has waited T: a long wait. No runner is sure to take it: 2 runners might, 1 busy and 1 idle (labels not known). [warn]",
 		"acme/web's 1 waiting need Linux X64: 2 runners may match (labels not known), 1 idle, on build-1 (+1 other group)",
-		"self-hosted,Linux,X64 runner_labels_unknown | 1 waiting · no eligible runner online · 2 runners may match (labels not known) | 2 runners may match (labels not known), 1 idle, on build-1 / 1 idle might: its labels are not known · 1 idle doesn't have the self-hosted, Linux and X64 labels (on a Linux X64 machine) · 1 idle is Linux X64, registered to acme/api",
+		"self-hosted,Linux,X64 runner_labels_unknown | 1 waiting · no eligible runner online · 2 runners may match (labels not known) | 2 runners may match (labels not known), 1 idle, on build-1 / May run on a release-only runner (release-linux) / 1 idle might: its labels are not known · 1 idle doesn't have the self-hosted, Linux and X64 labels (on a Linux X64 machine) · 1 idle is Linux X64, registered to acme/api",
 		"release-linux busy | 1 waiting · 1 eligible runner, busy · 1 runner may match (labels not known) | 1 matches, busy, on build-1 / Can run on a release-only runner (release-linux) / 1 idle might: its labels are not known · 1 idle doesn't have the release-linux label (Linux X64) · 1 idle is Linux X64, registered to acme/api",
 		`self-hosted,Linux,X64 "1 runner that might match is idle; labels not known" {"match":"+2 labels not known","busy":"+1 labels not known","idle":"+1 labels not known"}`,
 		`release-linux "All busy · 1 idle runner might take acme/web's job" {"match":"+1 labels not known","idle":"+1 labels not known"}`,
@@ -51,6 +51,26 @@ process.exit(0);`)
 		`self-hosted {"total":2,"online":2,"busy":1,"reserved":0,"labels_unknown":2}`,
 		`signing-linux&repos=acme/web {"total":1,"online":1,"busy":0,"reserved":0,"labels_unknown":2}`,
 		`signing-linux&runner_groups=acme:31 {"total":1,"online":1,"busy":0,"reserved":0}`,
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Each reason says what would make the labels known.
+func TestUnknownReasonRemedies(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+for (const reason of ["list_refused", "list_not_read", "repo_not_watched", "not_listed", "groups_not_read", "not_in_groups", "registration_unknown"])
+  console.log(w.unknownReason({ reason, scope: reason.includes("groups") ? "acme" : "acme/web" }));
+process.exit(0);`)
+	want := strings.Join([]string{
+		"GitHub refuses AgentSmith the runner list of acme/web: its credential needs admin access to the repo (for a GitHub App, Administration: read)",
+		"the runner list of acme/web has not been read yet: AgentSmith reads it at its next sync with GitHub",
+		"acme/web is not a watched repo, so its runner list is not read: watch it in Settings",
+		"GitHub's runner list of acme/web does not have them: if they have an observe entry on the machine, check its repo, name and ID; if they are org runners, give the credential read access to the organization's self-hosted runners",
+		"the runner groups of acme could not be read: the credential needs read access to the organization's self-hosted runners",
+		"the runner groups AgentSmith read in acme do not give their labels: check that GitHub still lists them in one of those groups and, if they have an observe entry on the machine, its name and ID",
+		"the agent cannot read where they are registered: give their repo or org, name and ID in an observe entry on the machine",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
