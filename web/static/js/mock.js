@@ -1885,7 +1885,7 @@ function checkAppRequests(n) {
 function syncLimits() {
   const app = state.cur.github_app_requests_per_hour || 4000;
   const source = gh.appToken ? { app_requests_per_hour: app, default_app_requests_per_hour: 4000 } : {};
-  if (appTokenInUse()) return { user_login: false, poll_interval_s: state.cur.poll_interval_s, min_poll_interval_s: 1, requests_per_hour: app, default_requests_per_hour: 400, ...source };
+  if (appTokenInUse() || tokenSource(0)?.fallback === 'none') return { user_login: false, poll_interval_s: state.cur.poll_interval_s, min_poll_interval_s: 1, requests_per_hour: app, default_requests_per_hour: 400, ...source };
   return { ...source, user_login: true, poll_interval_s: Math.max(state.cur.poll_interval_s, 120), min_poll_interval_s: 120,
     requests_per_hour: state.cur.github_requests_per_hour || 400, default_requests_per_hour: 400 };
 }

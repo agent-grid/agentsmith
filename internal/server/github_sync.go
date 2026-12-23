@@ -98,6 +98,11 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 	}
 	if cred.Source == api.SourceAppToken && cred.Problem != nil {
 		out.RetryPending = s.jobs.retry.pending() == cred.GroupKey
+		status, err := s.Store.JobGitHubStatus(ctx)
+		if err != nil {
+			return out, err
+		}
+		out.LastSuccessAt, out.Stale = status.LastSuccessAt, true
 	}
 	if cred.Source == api.SourceNone || cred.Problem != nil {
 		return out, nil

@@ -20,7 +20,7 @@ func TestTokenSourceCard(t *testing.T) {
 			[]string{"Syncing with a GitHub App token"},
 		},
 		"apptokendown": {
-			[]string{"GitHub App token can't be renewed", "Sync has stopped, because no GitHub login is connected.", "Try again now", "Add repository",
+			[]string{"GitHub App token can't be renewed", "Sync has stopped, because no GitHub login is connected.", "Try again now", "Add repository", "Not syncing since ",
 				"GitHub App: requests per hour", "Connect GitHub"},
 			[]string{"GitHub login: requests per hour", "Disconnect"},
 		},

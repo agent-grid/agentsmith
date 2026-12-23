@@ -870,7 +870,7 @@ export function syncWords(g, now) {
   if (!g) return '';
   if (pauseWhy(g)) return pausedUntil(g);
   const at = g.last_success_at ? new Date(g.last_success_at).getTime() : 0;
-  if (g.last_error || g.next_retry_at) return at ? `Not syncing since ${clock(at)}` : 'Not syncing';
+  if (g.last_error || g.next_retry_at || (g.token_source && !g.configured)) return at ? `Not syncing since ${clock(at)}` : 'Not syncing';
   if (!at) return 'Not synced yet';
   const s = Math.max(0, Math.round((now - at) / 1000));
   const ago = s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : `${Math.round(s / 3600)}h`;
