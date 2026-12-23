@@ -148,6 +148,9 @@ func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, j
 	if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRunScope, run.ID); err != nil {
 		return err
 	}
+	if err := matchJobUsage(ctx, tx, usageOfRun, run.ID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=?,jobs_synced_attempt=?,jobs_read_at=?
 		WHERE id=? AND updated_at=? AND run_attempt=?`, run.Updated.Unix(), attempt, now.Unix(), run.ID, run.Updated.Unix(), attempt); err != nil {
 		return err
@@ -245,7 +248,18 @@ func (s *Store) RetryAttribution(ctx context.Context, machineID string, now time
 		now, now.Add(-72*time.Hour).Unix(), machineID, machineID); err != nil {
 		return err
 	}
-	return resolveWindowsServiceJobs(ctx, s.DB, now, windowsMachineScope, machineID)
+	if err := resolveWindowsServiceJobs(ctx, s.DB, now, windowsMachineScope, machineID); err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := matchJobUsage(ctx, tx, usageOfMachine, machineID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func attributeJobs(ctx context.Context, db pollRunExecutor, where string, arg any, now time.Time) error {

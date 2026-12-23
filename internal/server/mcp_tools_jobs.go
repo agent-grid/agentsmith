@@ -61,7 +61,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		{
 			Access: mcp.ReadTool,
 			Name:   "get_job", Title: "Get job",
-			Description:  "One job by its GitHub job id: the list_jobs row plus run id, attempt, event, commit, labels, runner group and placement (why it landed where it did, as a fixed code with counts).",
+			Description:  "One job by its GitHub job id: the list_jobs row plus run id, attempt, event, commit, labels, runner group, placement (why it landed where it did, as a fixed code with counts) and usage (CPU, memory, swap and disk, when measured).",
 			InputSchema:  mcp.Obj(map[string]mcp.Schema{"job_id": mcp.Int("GitHub job id.").With("minimum", 1)}, "job_id"),
 			OutputSchema: mcp.JobDetailSchema, Call: s.toolGetJob,
 		},
@@ -104,6 +104,19 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 				"repos":                 reposArg,
 			}),
 			OutputSchema: mcp.CapacitySchema, Call: s.toolCapacity,
+		},
+		{
+			Access: mcp.ReadTool,
+			Name:   "job_demand", Title: "Job demand", Heavy: true,
+			Description: "What finished fleet jobs used, per label set and per job name: average cores p50 and p95, peak cores p95, peak memory p95 and disk written p50 and p95, over n measured jobs. " +
+				"For sizing runners and label sets. Measured on Linux runners with their own systemd unit; usage is absent where nothing was measured. Container jobs are undercounted. Memory includes page cache left by earlier jobs on the same runner, so it can be far above what a job needed: an upper bound.",
+			InputSchema: mcp.Obj(map[string]mcp.Schema{
+				"window":    mcp.WindowArg("7d", allWindows...),
+				"label_set": mcp.Arr(mcp.Untrusted("Label.").With("maxLength", 256), "Only jobs that ask for exactly these labels; case and order don't matter.").With("maxItems", 64),
+				"job_name":  mcp.Untrusted("Only this exact job name.").With("maxLength", 256),
+				"repo":      repoArg, "repos": reposArg,
+			}),
+			OutputSchema: mcp.JobDemandSchema, Call: s.toolJobDemand,
 		},
 		{
 			Access: mcp.ReadTool,
@@ -397,6 +410,13 @@ func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int,
 		JobsFrozenSince: frozen,
 		AsOf:            mcp.Time(s.mcpNow()), Job: row, RunID: j.RunID, RunAttempt: j.RunAttempt,
 		Event: mcp.Clean(j.Event), HeadSHA: cleanSHA(j.HeadSHA), Labels: cleanLabels(j.Labels), RunnerGroup: mcp.Clean(j.RunnerGroup),
+	}
+	usage, err := s.Store.JobUsage(ctx, []int64{j.ID})
+	if err != nil {
+		return nil, 0, err
+	}
+	if u, ok := usage[j.ID]; ok {
+		out.Usage = mcpJobUsage(u)
 	}
 	if j.Status == "completed" || j.StartedAt != nil {
 		p, err := s.placementFor(ctx, j)

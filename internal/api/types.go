@@ -206,6 +206,49 @@ type Heartbeat struct {
 	// provisioning with the root-owned allowlist (SPEC.md §3.5); absent, the
 	// server sends it no orders.
 	Provision *ProvisionCapability `json:"provision,omitempty"`
+	// JobUsage is what jobs used on this machine's runners, oldest first, at
+	// most MaxJobUsage: each record until the server acknowledged it (SPEC.md
+	// §3.3 "Usage per job"). Only Linux agents send any.
+	JobUsage []JobUsage `json:"job_usage,omitempty"`
+}
+
+// MaxJobUsage caps Heartbeat.job_usage.
+const MaxJobUsage = 50
+
+// JobUsage is one busy interval of a runner, from its Runner.Worker starting
+// to it exiting, measured from the cgroup of the runner's systemd unit. Times
+// are on the agent's clock. The agent does not know the GitHub job; the
+// server attributes the record.
+type JobUsage struct {
+	Seq            int64     `json:"seq"` // counts up from 1 within one agent process
+	RootHash       string    `json:"root_hash"`
+	Name           string    `json:"name,omitempty"`
+	GitHubRunnerID int64     `json:"github_runner_id,omitempty"`
+	StartedAt      time.Time `json:"started_at"` // the Worker's process start, whole milliseconds; the server's key with root_hash
+	EndedAt        time.Time `json:"ended_at"`   // the first tick without it
+	UsageNumbers
+}
+
+// UsageNumbers is what a job used. Memory includes the page cache charged to
+// the runner's cgroup, also what earlier jobs on the runner left there, so it
+// can be far above what the job needed. A peak is the kernel's own unless marked
+// sampled: then it is the highest 10 s sample and the true one may be higher.
+// Swap and disk are absent when the kernel does not count them for the
+// runner's unit (disk needs the io controller): unknown,
+// never 0.
+type UsageNumbers struct {
+	CPUS             float64 `json:"cpu_s"`      // CPU seconds
+	PeakCores        float64 `json:"peak_cores"` // busiest tick (about 10 s)
+	MemPeak          uint64  `json:"mem_peak"`
+	MemAvg           uint64  `json:"mem_avg"` // mean of the 10 s samples
+	MemPeakSampled   bool    `json:"mem_peak_sampled,omitempty"`
+	SwapPeak         *uint64 `json:"swap_peak,omitempty"`
+	SwapPeakSampled  bool    `json:"swap_peak_sampled,omitempty"`
+	DiskReadBytes    *uint64 `json:"disk_read,omitempty"`
+	DiskWrittenBytes *uint64 `json:"disk_written,omitempty"`
+	// Partial: a counter could not be read during the interval, so the
+	// numbers may be too low. Left out of every aggregate.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // HeartbeatResponse is the server's reply.
@@ -227,6 +270,11 @@ type HeartbeatResponse struct {
 	// is sent until the agent's first report for the order, then only the
 	// id. Never logged or stored by either side.
 	Provision []ProvisionOrder `json:"provision,omitempty"`
+	// JobUsageRecorded is the highest Heartbeat.job_usage seq of the request
+	// the server is done with; the agent forgets the records up to it. Absent
+	// from a server that predates job usage: the agent then drops what it
+	// sent, so the queue never grows for it.
+	JobUsageRecorded int64 `json:"job_usage_recorded,omitempty"`
 }
 
 // ProvisionCapability is Heartbeat.provision (SPEC.md §3.5).
@@ -605,6 +653,47 @@ type LabelCapability struct {
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
 	Jobs          int        `json:"jobs"` // fleet jobs in the window that asked for it
+	// Usage is what those jobs used, absent when none was measured.
+	Usage *UsageDemand `json:"usage,omitempty"`
+}
+
+// UsageDemand sums up the measured jobs of a group (SPEC.md §6 "Job usage").
+type UsageDemand struct {
+	N            int     `json:"n"` // measured jobs; partial ones are left out
+	AvgCoresP50  float64 `json:"avg_cores_p50"`
+	AvgCoresP95  float64 `json:"avg_cores_p95"`
+	PeakCoresP95 float64 `json:"peak_cores_p95"`
+	MemPeakP95   uint64  `json:"mem_peak_p95"`
+	// Over the jobs whose disk writes were counted; absent with none.
+	DiskWrittenP50 *uint64 `json:"disk_written_p50,omitempty"`
+	DiskWrittenP95 *uint64 `json:"disk_written_p95,omitempty"`
+}
+
+// JobUsageReport is GET /api/ui/job-usage: demand per label set and per job
+// name, most jobs first, at most 100 of each (the More counts say how many
+// were left out). Jobs counts finished fleet jobs, measured or not.
+type JobUsageReport struct {
+	Window        string          `json:"window"`
+	LabelSets     []LabelSetUsage `json:"label_sets"`
+	LabelSetsMore int             `json:"label_sets_more"`
+	Jobs          []JobNameUsage  `json:"jobs"`
+	JobsMore      int             `json:"jobs_more"`
+}
+
+// LabelSetUsage is one label set of a JobUsageReport.
+type LabelSetUsage struct {
+	Labels []string     `json:"labels"`
+	Jobs   int          `json:"jobs"`
+	Usage  *UsageDemand `json:"usage,omitempty"` // absent when none was measured
+}
+
+// JobNameUsage is one job (repo, workflow, name) of a JobUsageReport.
+type JobNameUsage struct {
+	Repo     string       `json:"repo"`
+	Workflow string       `json:"workflow"`
+	Name     string       `json:"name"`
+	Jobs     int          `json:"jobs"`
+	Usage    *UsageDemand `json:"usage,omitempty"` // absent when none was measured
 }
 
 // WaitingNow is Overview.waiting: confirmed jobs created in the last 72 h
@@ -1018,7 +1107,7 @@ type GitHubStatus struct {
 	NextRetryAt   *time.Time `json:"next_retry_at,omitempty"`
 	LastError     string     `json:"last_error,omitempty"`
 	RateRemaining *int       `json:"rate_remaining,omitempty"`
-	Source        string     `json:"source,omitempty"`     // app | poll_token
+	Source        string     `json:"source,omitempty"`     // app_token | app | poll_token: the credential in use
 	Connection    string     `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
 	// ConfirmPending: see GitHubConnection.ConfirmPending (Overview only).
 	ConfirmPending bool `json:"confirm_pending,omitempty"`
@@ -1045,6 +1134,9 @@ type GitHubStatus struct {
 	// it to run, but never more than 15 minutes after LastSuccessAt
 	// (store.SyncCurrentMax). A failed cycle or a pause clears it.
 	CurrentUntil *time.Time `json:"current_until,omitempty"`
+	// TokenSource is set when a GitHub App token source is configured.
+	// Computed on every read.
+	TokenSource *GitHubTokenSource `json:"token_source,omitempty"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.
@@ -1408,6 +1500,18 @@ type Job struct {
 	// again. Copies are listed but left out of every statistic, like skipped
 	// jobs (SPEC.md §6 "Re-run copies").
 	Copied bool `json:"copied,omitempty"`
+	// Usage is what the job used on its runner; absent when not measured
+	// (SPEC.md §3.3 "Usage per job").
+	Usage *JobUsageStats `json:"usage,omitempty"`
+}
+
+// JobUsageStats is Job.usage. The interval is the runner's, on the server's
+// clock: a few seconds around the job's own times.
+type JobUsageStats struct {
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
+	AvgCores  float64   `json:"avg_cores"` // cpu_s ÷ the interval
+	UsageNumbers
 }
 
 // Counted reports whether a job is in the statistics population: not
@@ -1673,17 +1777,26 @@ type Settings struct {
 	// GitHubRequestsPerHour caps the poller's own GitHub requests, 60–5000;
 	// 0 = the default for the polling credential (GitHubSync). A PUT without
 	// the field keeps the stored value.
-	GitHubRequestsPerHour int               `json:"github_requests_per_hour"`
-	GitHubSync            *GitHubSyncLimits `json:"github_sync,omitempty"` // read-only; what is in effect
-	BackfillHours         int               `json:"backfill_hours"`        // 1–168
-	MergesPerDayTarget    float64           `json:"merges_per_day_target"` // 0 = use observed
-	GitHubTokenSet        bool              `json:"github_token_set"`      // read-only
-	ProvisionTokenSet     bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
-	MCPOperate            bool              `json:"mcp_operate"`           // read-only in the general Settings API
-	PublicURL             string            `json:"public_url"`            // read-only
-	GitHubApp             *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
-	ProviderRules         []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
-	Burst                 BurstSettings     `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
+	GitHubRequestsPerHour int `json:"github_requests_per_hour"`
+	// GitHubAppRequestsPerHour is the same for the GitHub App token of a token
+	// source (§4.1.1), 60–15000; 0 = the default. It never applies to a login.
+	GitHubAppRequestsPerHour int `json:"github_app_requests_per_hour"`
+	// GitHubTokenSource is set when one is configured; read-only.
+	GitHubTokenSource  *GitHubTokenSource `json:"github_token_source,omitempty"`
+	GitHubSync         *GitHubSyncLimits  `json:"github_sync,omitempty"` // read-only; what is in effect
+	BackfillHours      int                `json:"backfill_hours"`        // 1–168
+	MergesPerDayTarget float64            `json:"merges_per_day_target"` // 0 = use observed
+	GitHubTokenSet     bool               `json:"github_token_set"`      // read-only
+	ProvisionTokenSet  bool               `json:"provision_token_set"`   // read-only; optional second token used only to register runners
+	MCPOperate         bool               `json:"mcp_operate"`           // read-only in the general Settings API
+	PublicURL          string             `json:"public_url"`            // read-only
+	GitHubApp          *GitHubConnection  `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
+	ProviderRules      []ProviderRule     `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+	Burst              BurstSettings      `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
+	// Whether the two credentials of on-demand VMs are stored (SPEC.md §3.8);
+	// read-only. Only `agentsmith server burst` changes them.
+	BurstAzureSecretSet bool `json:"burst_azure_secret_set"`
+	BurstGitHubTokenSet bool `json:"burst_github_token_set"`
 }
 
 // GitHubSyncLimits is what the poller works with now (SPEC.md §3.1 "Own
@@ -1691,11 +1804,17 @@ type Settings struct {
 type GitHubSyncLimits struct {
 	// UserLogin: the credential acts as a GitHub user, whose hourly limit
 	// AgentSmith shares with every other tool that user is signed in to.
-	UserLogin              bool `json:"user_login"`
-	PollIntervalS          int  `json:"poll_interval_s"`
-	MinPollIntervalS       int  `json:"min_poll_interval_s"`
-	RequestsPerHour        int  `json:"requests_per_hour"`
-	DefaultRequestsPerHour int  `json:"default_requests_per_hour"`
+	UserLogin        bool `json:"user_login"`
+	PollIntervalS    int  `json:"poll_interval_s"`
+	MinPollIntervalS int  `json:"min_poll_interval_s"`
+	RequestsPerHour  int  `json:"requests_per_hour"`
+	// DefaultRequestsPerHour is what an unset github_requests_per_hour is: that
+	// of the login, also while an App token is in use.
+	DefaultRequestsPerHour int `json:"default_requests_per_hour"`
+	// AppRequestsPerHour is the cap of the GitHub App token and
+	// DefaultAppRequestsPerHour what an unset one is. Only with a token source.
+	AppRequestsPerHour        int `json:"app_requests_per_hour,omitempty"`
+	DefaultAppRequestsPerHour int `json:"default_app_requests_per_hour,omitempty"`
 }
 
 // ProviderRule is a user-defined runner provider rule (SPEC.md §3.1.1): a
@@ -1713,15 +1832,23 @@ type ProviderRule struct {
 type SettingsPatch struct {
 	PollIntervalS *int `json:"poll_interval_s,omitempty"` // 30–3600
 	// GitHubRequestsPerHour: 60–5000, or 0 for the default.
-	GitHubRequestsPerHour *int     `json:"github_requests_per_hour,omitempty"`
-	MergesPerDayTarget    *float64 `json:"merges_per_day_target,omitempty"`
+	GitHubRequestsPerHour *int `json:"github_requests_per_hour,omitempty"`
+	// GitHubAppRequestsPerHour: 60–15000, or 0 for the default.
+	GitHubAppRequestsPerHour *int     `json:"github_app_requests_per_hour,omitempty"`
+	MergesPerDayTarget       *float64 `json:"merges_per_day_target,omitempty"`
 	// Watch adds or removes one repo, merged into the stored watch list on
 	// the server, so a repo tick never rewrites anything else.
 	Watch *WatchChange `json:"watch,omitempty"`
 	// ProviderRules replaces the whole rule list; [] clears it.
 	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
-	// Burst replaces the whole object.
+	// Burst replaces the whole object, but for a missing azure, which keeps
+	// the stored one. With only a mode it changes the mode alone.
 	Burst *BurstSettings `json:"burst,omitempty"`
+	// Password is the admin password, for a burst change that needs it
+	// (SPEC.md §3.8). Never stored or returned.
+	Password string `json:"password,omitempty"`
+	// ConfirmLimits confirms the three limits sent with burst, for turning it on.
+	ConfirmLimits bool `json:"confirm_limits,omitempty"`
 }
 
 // WatchChange is one repo tick: watch (true) or stop watching (false).
@@ -1966,6 +2093,9 @@ const (
 const (
 	SourceApp       = "app"
 	SourcePollToken = "poll_token"
+	// SourceAppToken: an installation token of the operator's own GitHub App,
+	// from the token command or URL in server.json (GitHubTokenSource).
+	SourceAppToken  = "app_token"
 	SourceProvision = "provision_token"
 	SourceNone      = "none"
 )
@@ -1996,9 +2126,52 @@ type GitHubAppCandidate struct {
 
 // GitHubSources is the effective credential per operation.
 type GitHubSources struct {
-	Polling      string `json:"polling"`      // app | poll_token | none
-	Runners      string `json:"runners"`      // app | poll_token | none
+	Polling      string `json:"polling"`      // app_token | app | poll_token | none
+	Runners      string `json:"runners"`      // app_token | app | poll_token | none
 	Registration string `json:"registration"` // provision_token | poll_token | none
+}
+
+// Kinds of GitHubTokenSource.
+const (
+	TokenSourceCommand = "command"
+	TokenSourceURL     = "url"
+)
+
+// Why a GitHub App token could not be renewed (GitHubTokenSource.Error).
+const (
+	TokenErrFailed      = "failed"        // the command could not run, exited with an error, the URL did not answer 200, or its credential could not be read
+	TokenErrTimeout     = "timeout"       // no answer in time
+	TokenErrUnreachable = "unreachable"   // no connection to the URL
+	TokenErrAnswer      = "bad_answer"    // not {"token": "ghs_...", "expires_at": "..."}, or too long
+	TokenErrExpired     = "expired"       // the token it gave has expired, or is about to
+	TokenErrRefused     = "refused"       // GitHub did not accept the token
+	TokenErrCredential  = "no_credential" // no credential is stored for this URL
+	// The App works, but none of the watched repositories is in its installation.
+	TokenErrNotInstalled = "not_installed"
+	// server.json names another source than the one this server started with.
+	TokenErrRestart = "restart_needed"
+)
+
+// GitHubTokenSource is the state of the operator's own GitHub App token
+// source (SPEC.md §4.1.1): Settings.github_token_source and
+// GitHubStatus.token_source. It never carries the token, the command, the
+// URL or anything they answered.
+type GitHubTokenSource struct {
+	Kind string `json:"kind"` // command | url
+	// InUse: polling signs in with the App token. False before the first one,
+	// and once the last one has expired while renewing fails.
+	InUse bool `json:"in_use"`
+	// ExpiresAt and RenewsAt are those of the token in use.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	RenewsAt  *time.Time `json:"renews_at,omitempty"`
+	// Error is a TokenErr code while renewing fails, since FailingSince; the
+	// next attempt is at NextAttemptAt.
+	Error         string     `json:"error,omitempty"`
+	FailingSince  *time.Time `json:"failing_since,omitempty"`
+	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+	// Fallback is the login that polls while the App token is not in use: app
+	// | poll_token | none (nothing polls).
+	Fallback string `json:"fallback"`
 }
 
 // GitHubConnection is the sanitized app connection: GET

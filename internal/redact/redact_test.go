@@ -17,6 +17,7 @@ func TestString(t *testing.T) {
 		"gho_TESTTOKEN0000 ghs_TESTTOKEN0000":  "gho_" + Mask + " ghs_" + Mask,
 		"ghu_TESTTOKEN0000,ghr_TESTTOKEN0000":  "ghu_" + Mask + ",ghr_" + Mask,
 		"github_pat_TESTTOKEN_00000000000":     "github_pat_" + Mask,
+		"ghs_1_TESTa.TESTb-c.TESTd_e, next":    "ghs_" + Mask + ", next",
 		"x=asj_TESTTOKENbbbbbbbb&y=1":          "x=asj_" + Mask + "&y=1",
 		"nothing to see here":                  "nothing to see here",
 		"short asa_x stays":                    "short asa_x stays",

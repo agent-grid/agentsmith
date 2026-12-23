@@ -22,7 +22,7 @@ func jobTools(e *testEnv) map[string]map[string]any {
 	}
 	return map[string]map[string]any{
 		"fleet_summary": {}, "list_jobs": {}, "queue_times": {}, "get_job": {"job_id": 201}, "what_needs_attention": {},
-		"recent_failures": {}, "flaky_jobs": {}, "list_repos": {}, "benchmarks": {}, "capacity": {},
+		"recent_failures": {}, "flaky_jobs": {}, "list_repos": {}, "benchmarks": {}, "capacity": {}, "job_demand": {},
 		"get_machine": {"machine": ms[0].ID}, "get_routing": {"repo": "acme/api"},
 	}
 }
