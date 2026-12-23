@@ -5,13 +5,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // runCopyJS runs a script against static/js/copy.js under Node, and skips
 // where Node is not installed.
 func runCopyJS(t *testing.T, body string) string {
 	t.Helper()
-	node := nodePath(t)
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)

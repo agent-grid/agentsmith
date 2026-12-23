@@ -5,16 +5,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // runDrainJS runs a script against static/js/drain.js under Node, and skips
-// without it (see nodePath). The UI has no browser test runner; these are
+// without it (see testutil.NodePath). The UI has no browser test runner; these are
 // the drain rules that decide what "safe to reboot" looks like. The JS tree
 // is copied beside a package.json that declares ES modules, so no Node
 // version has to detect the module syntax (Node 21 does not).
 func runDrainJS(t *testing.T, body string) string {
 	t.Helper()
-	node := nodePath(t)
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)

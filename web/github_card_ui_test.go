@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // fakeDOM is just enough DOM to render the Settings GitHub card under Node.
@@ -83,7 +85,7 @@ func runCardScript(t *testing.T, ghState, tail string) string {
 // Install overrides before the card starts discovery and reads sync status.
 func runCardWithAPI(t *testing.T, ghState, setup, tail string) string {
 	t.Helper()
-	node := nodePath(t)
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)

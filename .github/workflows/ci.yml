@@ -264,6 +264,11 @@ jobs:
         with:
           go-version: "1.27.4"
           cache: false
+      # Tests in web and internal/server run the dashboard's JavaScript under
+      # Node. The planner can put the server ones in any lane.
+      - &fetch_node
+        name: fetch Node for the UI tests
+        run: sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
       - name: modules verified
         run: go mod verify
       - name: gofmt
@@ -272,18 +277,12 @@ jobs:
         run: go vet ./...
       - name: race lane routing tests
         run: sh scripts/test-go-race_test.sh
-      # The web UI tests run the dashboard's JavaScript under Node.
-      - name: fetch Node for the web UI tests
-        run: sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
       - name: race tests outside internal/server
         env:
           CGO_ENABLED: "1"
           # Each test binary inherits GOMAXPROCS. Run one package at a time.
           GOFLAGS: "-p=1"
         run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh other
-      - name: remove Node
-        if: always()
-        run: rm -rf "$RUNNER_TEMP/node-bin"
       - name: build all targets
         run: |
           build_dir=$(mktemp -d)
@@ -305,11 +304,15 @@ jobs:
           trap 'rm -rf "$build_dir"' EXIT
           CGO_ENABLED=0 go build -o "$build_dir/agentsmith" ./cmd/agentsmith
           sh scripts/check-go-toolchain.sh "$build_dir/agentsmith"
-      - run: sh scripts/test-go-race.sh first
+      - run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh first
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - &remove_node
+        name: remove Node
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/node-bin"
       - name: Upload first shard timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -338,6 +341,7 @@ jobs:
           persist-credentials: false
           clean: true
       - *setup-go
+      - *fetch_node
       # On a pull request, run only when a release or installer file changed.
       - name: release files changed
         id: changes
@@ -377,11 +381,12 @@ jobs:
       - name: clean the workspace
         if: always() && steps.changes.outputs.run == 'true'
         run: rm -rf dist
-      - run: sh scripts/test-go-race.sh rest
+      - run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh rest
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
       - name: Upload rest shard timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -404,10 +409,12 @@ jobs:
       - *resource_start
       - *checkout
       - *setup-go
-      - run: sh scripts/test-go-race.sh third
+      - *fetch_node
+      - run: PATH="$RUNNER_TEMP/node-bin:$PATH" sh scripts/test-go-race.sh third
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
       - name: Upload third shard timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

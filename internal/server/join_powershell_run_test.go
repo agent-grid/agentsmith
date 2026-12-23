@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // The pasted PowerShell line (SPEC.md §3.6): what it must contain, and what it
@@ -439,10 +440,7 @@ $settings = Get-InstallerSettings $source
 // (web/static/js/mock.js). The two must not drift: screenshots and the
 // dialog's tests show the mock's.
 func TestMockPowerShellCommandMatchesServer(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("../../web/static/js")); err != nil {
 		t.Fatal(err)

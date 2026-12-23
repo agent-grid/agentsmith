@@ -5,12 +5,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // In the empty-fleet mock, a machine joined through Add machine is listed
 // and its "View machine" page opens: list and detail share one fixture.
 func TestMockJoinedMachineOpensInEmptyFleet(t *testing.T) {
-	node := nodePath(t)
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)
