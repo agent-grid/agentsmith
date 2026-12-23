@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -296,12 +295,7 @@ func TestPowerShellCommandRuns(t *testing.T) {
 	}
 
 	// A port nothing listens on: the dashboard cannot be reached.
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := "http://" + l.Addr().String()
-	l.Close()
+	closed := "http://" + testutil.RefusedAddr(t)
 	// An https dashboard whose certificate this machine does not trust.
 	untrusted := scriptServer(t, true, serve)
 	// A 200 whose script fails: a parse error (which would print the script,

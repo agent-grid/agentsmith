@@ -19,6 +19,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // drainServer answers heartbeats with a settable drain instruction and
@@ -144,6 +145,8 @@ func TestAgentFirstHeartbeatGoesOutBeforeTheFirstKeeperPass(t *testing.T) {
 // starts.
 func TestAgentStartsNothingBeforeTheServerAnswersAfterAReboot(t *testing.T) {
 	d := newDrainServer(t)
+	d.srv.Close()
+	d.srv.URL = "http://" + testutil.RefusedAddr(t)
 	a := drainLoop(t, d)
 	if err := config.Update(a.home, func(cfg *config.Config) error {
 		return cfg.SetDrainState(config.DrainState{Desired: config.DesiredDrain, Rev: 7, MachineID: "m_build1"})
@@ -151,7 +154,6 @@ func TestAgentStartsNothingBeforeTheServerAnswersAfterAReboot(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.reload()
-	d.srv.Close()
 	a.tick(t.Context(), time.Now())
 	a.tick(t.Context(), time.Now())
 	for _, e := range d.events {

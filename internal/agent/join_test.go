@@ -13,6 +13,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // credentialServer answers the credential check with status (and machine id
@@ -128,10 +129,9 @@ func TestJoinCheckSendsNothingForNoneAndOther(t *testing.T) {
 }
 
 func TestJoinCheckNetworkFailureIsAnError(t *testing.T) {
-	srv := credentialServer(t, 200, "m_build1")
-	home := enrolledHandshakeHome(t, srv.URL)
-	srv.Close()
-	if got, err := checkWord(t, home, srv.URL, "--allow-http"); err == nil || got != "" {
+	url := "http://" + testutil.RefusedAddr(t)
+	home := enrolledHandshakeHome(t, url)
+	if got, err := checkWord(t, home, url, "--allow-http"); err == nil || got != "" {
 		t.Fatalf("network failure classified as %q", got)
 	}
 }
