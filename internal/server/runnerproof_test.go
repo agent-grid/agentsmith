@@ -2,7 +2,9 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +16,15 @@ import (
 // ranJob stores a finished job that ran on build-1's release runner.
 func (f *orgBusyFixture) ranJob(t *testing.T, id int, repo, runner string, runnerID int64, labels string, ago time.Duration) {
 	t.Helper()
+	f.ranJobOn(t, f.build.MachineID, id, repo, runner, runnerID, labels, ago)
+}
+
+func (f *orgBusyFixture) ranJobOn(t *testing.T, machine string, id int, repo, runner string, runnerID int64, labels string, ago time.Duration) {
+	t.Helper()
 	at := f.e.now().Add(-ago).Unix()
 	if _, err := f.e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, conclusion, created_at, started_at, completed_at,
 		runner_name, runner_id, ran_on, machine_id, labels_json, synced_at) VALUES (?, 2, ?, 'Release', 'publish', 'completed', 'success', ?, ?, ?, ?, NULLIF(?, 0), 'fleet', ?, ?, ?)`,
-		id, repo, at, at, at+60, runner, runnerID, f.build.MachineID, labels, at); err != nil {
+		id, repo, at, at, at+60, runner, runnerID, machine, labels, at); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -105,6 +112,76 @@ func (f *orgBusyFixture) setAsk(t *testing.T, labels string) {
 	t.Helper()
 	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET labels_json = ? WHERE status = 'queued'`, labels); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// proofRead is the machines whose jobs were read for label proof.
+func (f *orgBusyFixture) proofRead() []string {
+	f.e.srv.proof.mu.Lock()
+	defer f.e.srv.proof.mu.Unlock()
+	return slices.Sorted(maps.Keys(f.e.srv.proof.byMachine))
+}
+
+// The filters place a runner before they look at its labels: with labels from
+// its runner group its past jobs are not read, and one it no longer has is no
+// option of the picker.
+func TestFilterLabelsKnownFromGroup(t *testing.T) {
+	f := newReportedRepoFixture(t)
+	f.saveReleaseGroup(t, nil)
+	f.ranJob(t, 801, "acme/web", "build-1-release", 101, `["old-gpu"]`, 5*24*time.Hour)
+	for q, want := range map[string]api.RunnerLabelCounts{"": {}, "?runner_labels=old-gpu": {}, "?runner_labels=release-linux": {Total: 1, Online: 1, Reserved: 1}} {
+		got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels"+q, nil))
+		if slices.Contains(got.Options, "old-gpu") || !slices.Contains(got.Options, "release-linux") || got.ByMachine[f.build.MachineID] != want {
+			t.Errorf("%q: options %v, build-1 %+v", q, got.Options, got.ByMachine[f.build.MachineID])
+		}
+	}
+	if got := f.proofRead(); len(got) != 0 {
+		t.Errorf("jobs read for %v", got)
+	}
+	// Without the group's evidence the job is what is known.
+	if _, err := f.e.st.DB.Exec(`DELETE FROM github_runner_groups`); err != nil {
+		t.Fatal(err)
+	}
+	if got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels", nil)); !slices.Contains(got.Options, "old-gpu") {
+		t.Errorf("no group evidence: options %v", got.Options)
+	}
+	if got := f.proofRead(); !slices.Equal(got, []string{f.build.MachineID}) {
+		t.Errorf("no group evidence: jobs read for %v", got)
+	}
+}
+
+// A Windows service hint, or a legacy flattened scope, that nothing confirms
+// is no registration: the jobs of an owner with that name prove nothing, in
+// any view, and are not read.
+func TestServiceHintProvesNoLabels(t *testing.T) {
+	f := newReportedRepoFixture(t)
+	f.ranJobOn(t, f.win.MachineID, 801, "acme-web/app", "win-1-a", 0, `["hinted"]`, time.Hour)
+	f.ranJobOn(t, f.win.MachineID, 802, "zeta-tools/app", "win-1-b", 0, `["hinted"]`, time.Hour)
+	got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_labels=hinted", nil))
+	if slices.Contains(got.Options, "hinted") || got.Matching.Total != 0 || got.ByMachine[f.win.MachineID] != (api.RunnerLabelCounts{LabelsUnknown: 2}) {
+		t.Errorf("options %v, win-1 %+v", got.Options, got.ByMachine[f.win.MachineID])
+	}
+	for _, r := range decode[api.MachineDetail](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+f.win.MachineID, nil)).RunnerList {
+		if r.LabelsUnknown != api.LabelsNoScope || r.ProvenLabels != nil {
+			t.Errorf("%s: %q, proven %v", r.Name, r.LabelsUnknown, r.ProvenLabels)
+		}
+	}
+	if slices.Contains(f.proofRead(), f.win.MachineID) {
+		t.Error("read jobs that can prove nothing")
+	}
+}
+
+// Expired evidence is dropped, whichever machines are asked about.
+func TestLabelProofCacheBounded(t *testing.T) {
+	f := newReportedRepoFixture(t)
+	now := f.e.now()
+	for i, want := range [][]string{{"m_1", "m_2"}, {"m_3"}} {
+		if _, err := f.e.srv.jobLabelSets(t.Context(), want, now.Add(time.Duration(i)*labelProofTTL)); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.proofRead(); !slices.Equal(got, want) {
+			t.Errorf("read %d: %v, want %v", i, got, want)
+		}
 	}
 }
 

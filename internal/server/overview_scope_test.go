@@ -269,11 +269,7 @@ func TestRunnerGroupMemberByIDOrName(t *testing.T) {
 		{"service owner", []store.RunnerLabelSnapshot{run("m1", "", "acme", "c", 0)}, 1},
 	} {
 		groups := map[string]bool{"acme:1": true, "acme-web:1": true}
-		var fleet []filterRunner
-		for _, r := range tc.fleet {
-			fleet = append(fleet, filterRunner{RunnerLabelSnapshot: r})
-		}
-		if got := runnerLabelInventory(fleet, nil, nil, groups, inv).Matching.Total; got != tc.want {
+		if got := runnerLabelInventory(placeRunners(tc.fleet, inv), nil, nil, groups, inv).Matching.Total; got != tc.want {
 			t.Errorf("%s: %d matching, want %d", tc.name, got, tc.want)
 		}
 	}

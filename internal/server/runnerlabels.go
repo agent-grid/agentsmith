@@ -68,7 +68,7 @@ func (s *Server) handleRunnerLabels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runnerFilterInputs(ctx context.Context, now time.Time) ([]filterRunner, runnerGroupsInventory, error) {
-	fleet, err := s.Store.RunnerLabelSnapshots(ctx, now)
+	snapshots, err := s.Store.RunnerLabelSnapshots(ctx, now)
 	if err != nil {
 		return nil, runnerGroupsInventory{}, err
 	}
@@ -76,51 +76,79 @@ func (s *Server) runnerFilterInputs(ctx context.Context, now time.Time) ([]filte
 	if err != nil {
 		return nil, runnerGroupsInventory{}, err
 	}
-	proven, err := s.filterLabels(ctx, now, fleet)
-	return proven, inventory, err
+	fleet := placeRunners(snapshots, inventory)
+	return fleet, inventory, s.proveFilterLabels(ctx, now, fleet)
 }
 
-// filterRunner is a fleet runner a runner filter looks at. Without labels
-// from GitHub (its runner list, or a runner group's membership) they are not
-// known: Labels then are those its past jobs prove (SPEC.md §3.5).
+// filterRunner is a fleet runner a runner filter looks at, where GitHub has
+// it registered: owner and, for an org runner, member. Labels are the ones
+// that count: its group membership's or its repo's runner list's, an empty
+// set included; for one AgentSmith registered, those it was given. Any
+// other's are unknown: then Labels are those the agent reports and its past
+// jobs prove (SPEC.md §3.5).
 type filterRunner struct {
 	store.RunnerLabelSnapshot
+	owner   string
+	member  runnerGroupMember
 	unknown bool
 }
 
-func (s *Server) filterLabels(ctx context.Context, now time.Time, fleet []store.RunnerLabelSnapshot) ([]filterRunner, error) {
-	out := make([]filterRunner, len(fleet))
-	var ids []string
+func placeRunners(fleet []store.RunnerLabelSnapshot, groups runnerGroupsInventory) []filterRunner {
+	ids := make([]runnerIdentity, len(fleet))
 	for i, r := range fleet {
-		out[i] = filterRunner{RunnerLabelSnapshot: r, unknown: !r.LabelsRead && !r.Managed}
-		if r.Managed && !r.LabelsRead {
-			out[i].Labels = addLabels(defaultRunnerLabels(r.Host), r.Labels)
+		ids[i] = runnerIdentity{owner: runnerOwner(r), id: r.RunnerID, name: r.Name, listed: r.Listed}
+	}
+	ids = groups.registrations(ids)
+	match := groups.matcher(ids)
+	out := make([]filterRunner, len(fleet))
+	for i, r := range fleet {
+		f := filterRunner{RunnerLabelSnapshot: r, owner: ids[i].owner, member: match.member(ids[i])}
+		switch {
+		case f.member.labels != nil:
+			f.Labels = f.member.labels
+		case r.LabelsRead:
+		case r.Managed:
+			f.Labels = addLabels(defaultRunnerLabels(r.Host), r.Labels)
+		default:
+			f.unknown = true
 		}
-		if out[i].unknown && !slices.Contains(ids, r.MachineID) {
+		out[i] = f
+	}
+	return out
+}
+
+// proveFilterLabels adds what past jobs prove to the runners whose labels are
+// unknown, and reads the jobs for no other. A runner without a registration
+// (Scope "", at most a service hint, which establishes none) proves nothing.
+func (s *Server) proveFilterLabels(ctx context.Context, now time.Time, fleet []filterRunner) error {
+	need := func(r filterRunner) bool { return r.unknown && r.Scope != "" }
+	var ids []string
+	for _, r := range fleet {
+		if need(r) && !slices.Contains(ids, r.MachineID) {
 			ids = append(ids, r.MachineID)
 		}
 	}
 	if len(ids) == 0 {
-		return out, nil
+		return nil
 	}
 	sets, err := s.jobLabelSets(ctx, ids, now)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for i := range out {
-		if r := &out[i]; r.unknown {
+	for i := range fleet {
+		if r := &fleet[i]; need(*r) {
 			for _, x := range sets[r.MachineID] {
-				if ranOn(x, routeRunner{name: r.Name, githubID: r.RunnerID, scope: runnerOwner(r.RunnerLabelSnapshot)}) {
+				if ranOn(x, routeRunner{name: r.Name, githubID: r.RunnerID, scope: r.owner}) {
 					r.Labels = addLabels(r.Labels, x.Labels)
 				}
 			}
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // scopedRunner is a fleet runner a runner filter selects: its known labels
-// (the group's when GitHub reported them) and whether its live state counts.
+// and whether its live state counts.
 type scopedRunner struct {
 	store.RunnerLabelSnapshot
 	known   []string
@@ -133,43 +161,30 @@ type scopedRunner struct {
 // only counted beside it.
 func runnersInScope(fleet []filterRunner, repos, labels []string, selected map[string]bool, groups runnerGroupsInventory) (in, maybe []scopedRunner, options map[string]bool) {
 	options = map[string]bool{}
-	ids := make([]runnerIdentity, len(fleet))
-	for i, runner := range fleet {
-		ids[i] = runnerIdentity{owner: runnerOwner(runner.RunnerLabelSnapshot), id: runner.RunnerID, name: runner.Name, listed: runner.Listed}
-	}
-	ids = groups.registrations(ids)
-	match := groups.matcher(ids)
-	for i, runner := range fleet {
-		owner := ids[i].owner
-		member := match.member(ids[i])
+	for _, runner := range fleet {
+		member := runner.member
 		known := inventoryLabels(options, runner.Labels)
-		groupLabels := inventoryLabels(options, member.labels)
 		current := runner.Current
+		viaGroup := slices.ContainsFunc(repos, func(repo string) bool {
+			return slices.Contains(member.repos, repo) && slices.Contains(groups.watched[runner.owner], repo)
+		})
 		if len(selected) > 0 {
-			if !selected[member.key] || (len(repos) > 0 && !slices.ContainsFunc(repos, func(repo string) bool {
-				return slices.Contains(member.repos, repo) && slices.Contains(groups.watched[owner], repo)
-			})) {
+			if !selected[member.key] || (len(repos) > 0 && !viaGroup) {
 				continue
 			}
 			current = current && member.fresh
 		} else if len(labels) == 0 {
 			continue
-		} else if len(repos) > 0 && !slices.Contains(repos, owner) {
+		} else if len(repos) > 0 && !slices.Contains(repos, runner.owner) {
 			// In these projects through its group only, so as current as the
 			// group's evidence is.
-			if !slices.ContainsFunc(repos, func(repo string) bool { return slices.Contains(member.repos, repo) }) {
+			if !viaGroup {
 				continue
 			}
 			current = current && member.fresh
 		}
-		// An org runner's labels are its group membership's: no repo list has
-		// it, and agents don't report the labels of runners they only observe.
-		unknown := runner.unknown
-		if member.labels != nil {
-			known, unknown = groupLabels, false
-		}
 		sr := scopedRunner{RunnerLabelSnapshot: runner.RunnerLabelSnapshot, known: known, current: current}
-		switch fit, _ := routing.Fits(known, unknown, labels); fit {
+		switch fit, _ := routing.Fits(known, runner.unknown, labels); fit {
 		case routing.FitYes:
 			in = append(in, sr)
 		case routing.FitUnknown:

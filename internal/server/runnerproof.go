@@ -31,35 +31,44 @@ type machineProof struct {
 
 // jobLabelSets is Store.RunnerJobLabels over the Routing window, at most
 // labelProofTTL old, with one query for all the machines that need reading.
+// The lock is never held across the query, so requests that find their
+// machines here don't wait for one that reads; two that miss at once both
+// read. Expired entries are dropped, so the cache holds only the machines
+// read in the last labelProofTTL.
 func (s *Server) jobLabelSets(ctx context.Context, machines []string, now time.Time) (map[string][]store.RunnerJobLabels, error) {
-	s.proof.mu.Lock()
-	defer s.proof.mu.Unlock()
+	out := map[string][]store.RunnerJobLabels{}
 	var read []string
+	s.proof.mu.Lock()
+	for id, p := range s.proof.byMachine {
+		if now.Before(p.at) || now.Sub(p.at) >= labelProofTTL {
+			delete(s.proof.byMachine, id)
+		}
+	}
 	for _, id := range machines {
-		if p, ok := s.proof.byMachine[id]; !ok || now.Before(p.at) || now.Sub(p.at) >= labelProofTTL {
+		if p, ok := s.proof.byMachine[id]; ok {
+			out[id] = p.sets
+		} else {
 			read = append(read, id)
 		}
 	}
-	if len(read) > 0 {
-		sets, err := s.Store.RunnerJobLabels(ctx, read, now.Add(-routingWindow))
-		if err != nil {
-			return nil, err
-		}
-		if s.proof.byMachine == nil {
-			s.proof.byMachine = map[string]machineProof{}
-		}
-		for _, id := range read {
-			s.proof.byMachine[id] = machineProof{at: now}
-		}
-		for _, x := range sets {
-			p := s.proof.byMachine[x.MachineID]
-			p.sets = append(p.sets, x)
-			s.proof.byMachine[x.MachineID] = p
-		}
+	s.proof.mu.Unlock()
+	if len(read) == 0 {
+		return out, nil
 	}
-	out := map[string][]store.RunnerJobLabels{}
-	for _, id := range machines {
-		out[id] = s.proof.byMachine[id].sets
+	sets, err := s.Store.RunnerJobLabels(ctx, read, now.Add(-routingWindow))
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range sets {
+		out[x.MachineID] = append(out[x.MachineID], x)
+	}
+	s.proof.mu.Lock()
+	defer s.proof.mu.Unlock()
+	if s.proof.byMachine == nil {
+		s.proof.byMachine = map[string]machineProof{}
+	}
+	for _, id := range read {
+		s.proof.byMachine[id] = machineProof{at: now, sets: out[id]}
 	}
 	return out, nil
 }

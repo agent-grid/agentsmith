@@ -216,10 +216,11 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		out = append(out, rm)
 	}
 	// Only runners whose repo was read: another repo's list was not, so its
-	// runners are not unknown, and no caller asks about them.
+	// runners are not unknown, and no caller asks about them. One without a
+	// registration can't be matched to a job.
 	if err := s.proveLabels(ctx, now, out, func(scope string) bool {
 		_, read := gh[scope]
-		return read || !strings.Contains(scope, "/")
+		return scope != "" && (read || !strings.Contains(scope, "/"))
 	}); err != nil {
 		return nil, nil, err
 	}

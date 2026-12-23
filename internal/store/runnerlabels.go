@@ -16,8 +16,10 @@ type RunnerLabelSnapshot struct {
 	Scope     string
 	RunnerID  int64
 	Name      string
-	// ServiceHint is a Windows service identity's flattened scope, for an
-	// org runner its owner; empty otherwise.
+	// ServiceHint is a Windows service identity's flattened scope (or a
+	// legacy runner's, as RunnerRow.ServiceHint), for an org runner its
+	// owner; empty otherwise. Alone it establishes no registration: Scope is
+	// then the repo it was resolved to, or empty.
 	ServiceHint string
 	Labels      []string
 	// LabelsRead: Labels are GitHub's for this runner, even when empty;
@@ -41,8 +43,8 @@ type RunnerLabelSnapshot struct {
 func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]RunnerLabelSnapshot, error) {
 	args := append(windowsEvidenceArgs(now), Unix(now.Add(-OnlineAfter)))
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsFleetScope)+`
-		SELECT r.machine_id, COALESCE(w.repo, r.scope), COALESCE(r.github_runner_id, 0), r.name,
-		CASE r.identity_source WHEN 'service' THEN r.service_scope_hint ELSE '' END, COALESCE(g.labels_json, r.labels_json),
+		SELECT r.machine_id, COALESCE(w.repo, CASE WHEN `+legacyWindowsServiceHint("r", "m")+` THEN '' ELSE r.scope END), COALESCE(r.github_runner_id, 0), r.name,
+		CASE WHEN r.identity_source = 'service' THEN r.service_scope_hint WHEN `+legacyWindowsServiceHint("r", "m")+` THEN r.scope ELSE '' END, COALESCE(g.labels_json, r.labels_json),
 		(COALESCE(`+CurrentSQL+`, 0) AND m.drain_desired <> 'drain'), m.drain_desired = 'drain', m.runner_snapshot_current, r.listener, r.busy, `+runnerListed+`,
 		g.labels_json IS NOT NULL, r.managed, m.os, m.arch
 		FROM runners r JOIN machines m ON m.id = r.machine_id
