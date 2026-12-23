@@ -62,7 +62,8 @@ const WAIT_ALERT_S = 60;
 const MAX_GROUP_ROWS = 3;
 // Utilization above this is where jobs start to queue (SPEC §6).
 const UTIL_THRESHOLD = 70;
-// "1 in 20 waits longer than X" (the 95th percentile) needs this many jobs.
+// "1 in 20 waited longer than X" (the 95th percentile) needs this many jobs
+// with a queue time (jobs.queue_jobs, not count: some never ran).
 const TAIL_MIN_JOBS = 20;
 // Telemetry coverage below this gets a "low" flag.
 const LOW_COVERAGE = 80;
@@ -603,13 +604,14 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   if (!isNum(j.queue_p50_s)) queueSay = 'No job has started on your runners in this window yet.';
   else {
     // "1 in 20" is the 95th percentile in plain words: only said with at
-    // least 20 jobs, or it is not true. The slow tail is said in words,
+    // least 20 jobs with a queue time, or it is not true. Those include jobs
+    // cancelled before a runner took them, so no sentence says "got a runner". The slow tail is said in words,
     // never by the edge's colour alone.
-    const tail = isNum(j.queue_p95_s) && j.count >= TAIL_MIN_JOBS;
+    const tail = isNum(j.queue_p95_s) && j.queue_jobs >= TAIL_MIN_JOBS;
     const slowTail = tail && j.queue_p95_s > WAIT_WARN_S;
     queueSay = {
-      text: ['Half of the jobs get a runner within ', mono(fmtDur(j.queue_p50_s)), '.',
-        tail ? [' 1\u00a0in\u00a020 waits longer than ', mono(fmtDur(j.queue_p95_s)), slowTail ? ': a long wait.' : '.'] : null,
+      text: ['Half of the jobs waited ', mono(fmtDur(j.queue_p50_s)), ' or less.',
+        tail ? [' 1\u00a0in\u00a020 waited longer than ', mono(fmtDur(j.queue_p95_s)), slowTail ? ': a long wait.' : '.'] : null,
         isNum(j.queue_over_5m_pct) ? [' ', mono(fmtPct(j.queue_over_5m_pct, 1)), ' waited over 5\u00a0minutes.'] : null],
       tone: slowTail ? 'warn' : null,
     };
@@ -661,7 +663,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
         say: queueSay,
         more: queueLines(j),
-        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs. Jobs cancelled while waiting for a self-hosted runner count too, with their wait running until the cancel.', cancelledWaitingLine(j), PCTL_ABOUT].filter(Boolean),
+        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs. Jobs cancelled while waiting for a self-hosted runner count too, with their wait running until the cancel. Some of these were held by a concurrency group or an approval, not waiting for a runner: GitHub\'s final record looks the same, and more runners would not shorten those.', cancelledWaitingLine(j), PCTL_ABOUT].filter(Boolean),
       }),
       kit.statTile({
         label: 'Utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],

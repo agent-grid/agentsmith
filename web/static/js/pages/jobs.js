@@ -45,7 +45,7 @@ const STATUS_GROUPS = [
 ];
 const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts));
 
-const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it. A job that ended without ever getting a runner (cancelled while it waited, for example) counts with the time until it ended.';
+const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it. A job cancelled before a runner took it counts with the time until the cancel.';
 
 // More filters: null follows the filters (open when one of them is set);
 // true/false is the user's own choice, kept across the 30 s refresh.

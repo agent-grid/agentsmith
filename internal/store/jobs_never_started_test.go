@@ -8,8 +8,9 @@ import (
 )
 
 // A completed job without a runner never ran (#559): GitHub sends started_at
-// = created_at for it, which is no start. Its queue time is the whole time to
-// its completion, never 0, and it has no duration. One that did get a runner
+// = created_at for it, which is no start, and it has no duration. Cancelled,
+// its queue time is the whole time to the cancel, never 0; with any other
+// conclusion it has none. One that did get a runner
 // keeps its start, its queue time and its duration.
 func TestNeverStartedJobTimes(t *testing.T) {
 	ctx := t.Context()
@@ -30,11 +31,13 @@ func TestNeverStartedJobTimes(t *testing.T) {
 		return github.Job{ID: id, Attempt: 1, Name: "test", Status: "completed", Conclusion: conclusion, Created: created,
 			Started: at(started), Completed: at(completed), Labels: selfHosted}
 	}
+	// A check made through the Checks API: a success without a runner.
+	passed, backwards := job(16, "success", 0, 600), job(17, "cancelled", 0, -5)
 	idZero, failed, atOnce, ran, equal := job(11, "cancelled", 0, 600), job(12, "failure", 0, 200), job(13, "cancelled", 0, 0), job(14, "cancelled", 20, 60), job(15, "success", 0, 90)
 	idZero.RunnerID = &zero
 	ran.RunnerID, ran.RunnerName = &runner, "runner-1"
 	equal.RunnerID, equal.RunnerName = &runner, "runner-1" // picked up within its first second
-	if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{idZero, failed, atOnce, ran, equal}, *at(700)); err != nil {
+	if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{idZero, failed, atOnce, ran, equal, passed, backwards}, *at(700)); err != nil {
 		t.Fatal(err)
 	}
 	f := func(v float64) *float64 { return &v }
@@ -51,7 +54,9 @@ func TestNeverStartedJobTimes(t *testing.T) {
 		}
 	}
 	check(11, true, true, f(600), nil)
-	check(12, true, true, f(200), nil)
+	check(12, true, true, nil, nil)
+	check(16, true, true, nil, nil)
+	check(17, true, true, nil, nil) // GitHub can send an end before the creation
 	check(13, true, true, nil, nil) // never waited: no queue time, not 0
 	check(14, false, false, f(20), f(40))
 	check(15, false, false, f(0), f(90))
@@ -60,7 +65,7 @@ func TestNeverStartedJobTimes(t *testing.T) {
 	if _, err := st.DB.ExecContext(ctx, `UPDATE jobs SET runner_id=0 WHERE id=12`); err != nil {
 		t.Fatal(err)
 	}
-	check(12, true, true, f(200), nil)
+	check(12, true, true, nil, nil)
 	starts, err := st.JobStarts(ctx, created, created.Add(time.Hour), time.Hour)
 	if err != nil || starts[0] != 2 {
 		t.Fatalf("starts %v %v, want the 2 jobs that ran", starts, err)
@@ -93,6 +98,7 @@ func TestCancelledWaitingSuperseded(t *testing.T) {
 		"an earlier run":            {newer{7, "CI", "push", "acme/web", "feat/a", "bbb", -5}, false},
 		"another event":             {newer{7, "CI", "pull_request", "acme/web", "feat/a", "bbb", done}, false},
 		"another branch":            {newer{7, "CI", "push", "acme/web", "feat/b", "bbb", done}, false},
+		"no branch":                 {newer{7, "CI", "push", "acme/web", "", "bbb", done}, false},
 		"another workflow":          {newer{8, "Lint", "push", "acme/web", "feat/a", "bbb", done}, false},
 		"the workflow's name again": {newer{8, "CI", "push", "acme/web", "feat/a", "bbb", done}, true},
 		"another repo":              {newer{7, "CI", "push", "acme/api", "feat/a", "bbb", done}, false},
@@ -105,7 +111,11 @@ func TestCancelledWaitingSuperseded(t *testing.T) {
 			defer st.Close()
 			at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
 			created, cancelled, updated := at(0), at(done), at(5000)
-			run := github.Run{ID: 100, WorkflowID: new(int64(7)), Name: "CI", Event: "push", Branch: "feat/a", SHA: "aaa", Created: created, Updated: updated, Status: "completed", Conclusion: "cancelled", Attempt: 2}
+			branch := "feat/a"
+			if c.run.branch == "" {
+				branch = "" // neither run has one
+			}
+			run := github.Run{ID: 100, WorkflowID: new(int64(7)), Name: "CI", Event: "push", Branch: branch, SHA: "aaa", Created: created, Updated: updated, Status: "completed", Conclusion: "cancelled", Attempt: 2}
 			n := c.run
 			if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
 				t.Fatal(err)

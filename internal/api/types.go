@@ -1078,7 +1078,7 @@ type JobSummary struct {
 // null, never 0.
 // QueueDay is one UTC day of Overview.queue_trend. Both counts are fleet
 // jobs. N, P50S, P95S and P99S: the queue time of the fleet jobs created
-// that day that have started or ended without ever getting a runner (the
+// that day that have started or were cancelled before a runner took them (the
 // population of the Overview's queue tile);
 // the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
 // fleet jobs that started that day, whenever created. Partial: the day is
@@ -1536,8 +1536,8 @@ func (j Job) Counted() bool { return j.Conclusion != "skipped" && !j.Copied }
 // NeverStarted reports whether a finished job never got a runner: completed,
 // whatever its conclusion, with no runner id and no runner name. It did not
 // run, though GitHub sends started_at = created_at for it: it has no start,
-// no duration and no minutes, and its queue time is the whole time until it
-// completed (SPEC.md §6 "Jobs that never started"). The store's startedJob is
+// no duration and no minutes. Only a cancelled one has a queue time, the whole
+// time until the cancel (SPEC.md §6 "Jobs that never started"). The store's startedJob is
 // the opposite in SQL.
 func (j Job) NeverStarted() bool {
 	return j.Status == "completed" && (j.RunnerID == nil || *j.RunnerID == 0) && j.RunnerName == ""
@@ -1794,7 +1794,7 @@ type CapacityPool struct {
 
 type LabelQueue struct {
 	Labels    []string `json:"labels"`
-	Jobs      int      `json:"jobs"` // with a queue time: started, or ended without ever getting a runner
+	Jobs      int      `json:"jobs"` // with a queue time: started, or cancelled before a runner took them
 	QueueP50S *float64 `json:"queue_p50_s"`
 	QueueP95S *float64 `json:"queue_p95_s"`
 }

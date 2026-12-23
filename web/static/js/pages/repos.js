@@ -77,7 +77,7 @@ function winQS(ctx) {
 }
 
 const PASS_TIP = ['Passed ÷ (passed + failed + timed out).', 'Cancelled and skipped jobs, and re-run copies, do not count.'];
-const QUEUE_TIP = 'p95 (95% of jobs were at or below this) of the time from GitHub creating a job to a runner starting it, or to its end when no runner ever did.';
+const QUEUE_TIP = 'p95 (95% of jobs were at or below this) of the time from GitHub creating a job to a runner starting it, or to the cancel for a job cancelled before that.';
 const TIME_TIP = ['Completed jobs only.', 'Median and p95: one job\'s run time; 95% of jobs were at or below the p95.', 'Runner min: all completed jobs added up.'];
 
 // Pass rate below 95% warns and below 80% is bad, with the shape next to it.

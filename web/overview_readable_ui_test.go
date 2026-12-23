@@ -19,7 +19,8 @@ async function page(edit) {
   d.ov.waiting = null; d.ov.running = []; d.ov.live = openTotals([]);
   d.ov.machines = { total: 3, online: 3, busy: 1, offline: 0, draining: 0 };
   d.ov.runners = { total: 10, online: 10, busy: 4, offline: 0, draining: 0, reserved: 0 };
-  d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_mean_s: 83, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879 };
+  d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_mean_s: 83, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879,
+    queue_jobs: 120, queue_over_5m: 12, queue_over_5m_pct: 10 };
   d.ov.utilization_pct = 30; d.ov.coverage_pct = 100;
   d.ov.providers = [{ provider: "github", name: "GitHub-hosted", jobs: 2, minutes: 3 }];
   d.ov.runner_minutes = { fleet: 97, outside: 3, total: 100 };
@@ -70,31 +71,41 @@ for (const min of [5, 15, 45]) {
     + " | " + txt(w).replace(/\d+m \d+s/, "T") + " [" + tone(w) + "] | " + txt(r) + " [" + tone(r) + "] | " + txt(head));
 }
 // Never stated past the data: too few jobs for "1 in 20".
-const few = await page(o => { o.jobs.count = 1; o.jobs.queue_p95_s = 3; });
+const few = await page(o => { o.jobs.queue_jobs = 1; o.jobs.queue_p95_s = 3; });
 console.log("1 job: " + txt(part(tile(few, "Median queue time"), "stat-say")));
+// 40 jobs cancelled after a long wait: the warning does not depend on how
+// many jobs ran, and no sentence says that they got a runner.
+for (const count of [0, 10, 25]) {
+  const m = await page(o => { o.jobs = { ...o.jobs, count, queue_jobs: 40, queue_p50_s: 1500, queue_p95_s: 3000, queue_over_5m: 40, queue_over_5m_pct: 100 }; });
+  const s = part(tile(m, "Median queue time"), "stat-say");
+  console.log(count + " ran: " + txt(s) + " [" + tone(s) + "]");
+}
 process.exit(0);`)
 	want := `Machines online: All machines are up.
 Busy runners: 6 runners are idle.
 Waiting for a runner: No job is waiting.
 Running: Nothing is running.
 Jobs: 95.0% succeeded. A typical job takes 2m 23s.
-Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 7m 42s. 8.5% waited over 5 minutes.
+Median queue time: Half of the jobs waited 3s or less. 1 in 20 waited longer than 7m 42s. 10.0% waited over 5 minutes.
 Utilization: Runners have spare capacity.
 Minutes: 97% of CI time ran on your own runners.
-fold: false Details: Median queue time true Queue time: avg 1m 23s · median 3s p5 2s · p10 3s p95 7m 42s · p99 14m 39s over 5 minutes 8.5% · 16 of 189 jobs
+fold: false Details: Median queue time true Queue time: avg 1m 23s · median 3s p5 2s · p10 3s p95 7m 42s · p99 14m 39s over 5 minutes 10.0% · 12 of 120 jobs
 opened: true false
 after re-render: true false
 no fold without detail: true
 Machines online: 2 machines are offline. [warn]
 Busy runners: Every runner is busy. [plain]
-Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 20m 00s: a long wait. 8.5% waited over 5 minutes. [warn]
+Median queue time: Half of the jobs waited 3s or less. 1 in 20 waited longer than 20m 00s: a long wait. 10.0% waited over 5 minutes. [warn]
 Utilization: Runners are close to full: above 70%, jobs start to queue. Based on partial data: machines reported 60% of the time. [warn]
 Minutes: Most CI time (55%) ran outside your runners, mostly on Blacksmith. [warn]
 utilization while waiting: Not full on average, yet jobs are waiting now: see Busy runners. | N of acme/web's CI time ran on your own runners.
 5m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T. [plain] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [plain] | Machines and runners: fleet-wide
 15m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: a long wait. [warn] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [warn] | Machines and runners: fleet-wide
 45m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: far too long. [fail] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [fail] | Machines and runners: fleet-wide`
-	want += "\n1 job: Half of the jobs get a runner within 3s. 8.5% waited over 5 minutes."
+	want += "\n1 job: Half of the jobs waited 3s or less. 10.0% waited over 5 minutes."
+	for _, ran := range []string{"0", "10", "25"} {
+		want += "\n" + ran + " ran: Half of the jobs waited 25m 00s or less. 1 in 20 waited longer than 50m 00s: a long wait. 100.0% waited over 5 minutes. [warn]"
+	}
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

@@ -37,7 +37,7 @@ type CancelledWaiting struct {
 }
 
 var cancelledWaitingSchema = Obj(map[string]Schema{
-	"count":          Int("Jobs cancelled before any runner took them. They ran 0 minutes; their wait until the cancel is in the queue times beside this."),
+	"count":          Int("Jobs cancelled before any runner took them. They ran 0 minutes; their wait until the cancel is in the queue times beside this. Some were held by a concurrency group or an approval, not waiting for a runner: GitHub's final record does not tell them apart."),
 	"superseded":     Int("Of count: a newer run of the same repo, branch, workflow and event was created after the job's run and at most 60 s after the job completed. Told by those times: GitHub's job record does not give the reason."),
 	"not_superseded": Int("Of count: every other one, for example cancelled by a person."),
 }, "count", "superseded", "not_superseded")
@@ -626,7 +626,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"queue_trend": Arr(Obj(map[string]Schema{
 		"day":          Str("UTC date, YYYY-MM-DD."),
 		"jobs_started": Int("Fleet jobs that started that day (UTC), whenever they were created."),
-		"n":            Int("Fleet jobs created that day (UTC) that have started or ended without ever getting a runner: the count behind p50_s, p95_s and p99_s."),
+		"n":            Int("Fleet jobs created that day (UTC) that have started or were cancelled before a runner took them: the count behind p50_s, p95_s and p99_s."),
 		"p50_s":        Int("Absent when n is 0: no data, not 0."), "p95_s": Int(""), "p99_s": Int(""),
 		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("Absent when n is 0."),
 		"partial": Bool("The day is cut by the window's start, or is today."),

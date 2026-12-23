@@ -575,7 +575,7 @@ var RepoListSchema = Obj(map[string]Schema{
 	}, "repo", "runs", "jobs", "minutes", "workflows"), ""),
 }, "as_of", "window", "items")
 
-var queueStatsProps = map[string]Schema{"n": Int("Jobs with a queue time: started, or ended without ever getting a runner."),
+var queueStatsProps = map[string]Schema{"n": Int("Jobs with a queue time: started, or cancelled before a runner took them."),
 	"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
 	"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0.")}
 
@@ -587,7 +587,7 @@ var QueueTimesSchema = Obj(map[string]Schema{
 	"overall":  Obj(queueStatsProps, "n", "cancelled_waiting", "over_5m"),
 	"previous": Obj(queueStatsProps, "n", "cancelled_waiting", "over_5m"),
 	"groups": Arr(Obj(map[string]Schema{
-		"key": Untrusted("Group: labels, repo, machine id (not_started for jobs that never got a runner) or hour (00-23 UTC)."), "n": Int(""),
+		"key": Untrusted("Group: labels, repo, machine id (not_started for jobs cancelled before they got a runner) or hour (00-23 UTC)."), "n": Int(""),
 		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
 		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0."),
 	}, "key", "n", "cancelled_waiting", "over_5m"), ""),

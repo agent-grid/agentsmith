@@ -10,9 +10,10 @@ import (
 	"github.com/agent-grid/agentsmith/internal/mcp"
 )
 
-// Jobs that ended without ever getting a runner (#559) ran 0 minutes, have
-// no duration, and count in every queue time with the whole time they
-// waited: Overview, Repos, Capacity and MCP agree. Those cancelled are also
+// Jobs that ended without ever getting a runner (#559) ran 0 minutes and have
+// no duration. The cancelled ones count in every queue time with the whole
+// time they waited, those with another conclusion in none: Overview, Repos,
+// Capacity and MCP agree. Those cancelled are also
 // counted apart, split by whether a newer run took their run's place.
 func TestNeverStartedJobsEverywhere(t *testing.T) {
 	s := jobTestServer(t, false)
@@ -54,26 +55,26 @@ func TestNeverStartedJobsEverywhere(t *testing.T) {
 	run(104, "feat/c", "ddd", c, 901,
 		waited(5, c, "cancelled", 400, labels...), // by hand: no newer run
 		ran(6, c, "cancelled", 20, 40),            // cancelled while it ran: as before
-		waited(7, c, "failure", 200, labels...),   // failed before it got a runner
+		waited(7, c, "failure", 200, labels...),   // failed before it got a runner: no wait
 		waited(8, c, "cancelled", 0, labels...),   // cancelled the second it was created: never waited
 		waited(9, c, "cancelled", 900, "ubuntu-latest"))
 	request := jobEndpointRequests(t, s)
 
 	var ov api.Overview
 	decodeEndpoint(t, request("/api/ui/overview?window=24h"), &ov)
-	// Fleet waits: 10, 20, 30, 200, 300, 400, 600.
+	// Fleet waits: 10, 20, 30, 300, 400, 600.
 	j := ov.Jobs
 	if j.Count != 3 || !near(j.Minutes, 220.0/60) || j.DurationMeanS == nil || !near(*j.DurationMeanS, 220.0/3) || j.DurationP50S == nil || *j.DurationP50S != 60 {
 		t.Errorf("jobs: count %d minutes %v durations %v %v, want the 3 that ran", j.Count, j.Minutes, j.DurationMeanS, j.DurationP50S)
 	}
-	if j.QueueP50S == nil || *j.QueueP50S != 200 || j.QueueP95S == nil || !near(*j.QueueP95S, 540) || !near(*j.QueueMeanS, 1560.0/7) {
-		t.Errorf("queue: p50 %v p95 %v mean %v, want 200, 540, %v", j.QueueP50S, j.QueueP95S, j.QueueMeanS, 1560.0/7)
+	if j.QueueP50S == nil || *j.QueueP50S != 165 || j.QueueP95S == nil || !near(*j.QueueP95S, 550) || !near(*j.QueueMeanS, 1360.0/6) {
+		t.Errorf("queue: p50 %v p95 %v mean %v, want 165, 550, %v", j.QueueP50S, j.QueueP95S, j.QueueMeanS, 1360.0/6)
 	}
 	if want := (api.CancelledWaiting{Count: 3, Superseded: 2, NotSuperseded: 1}); j.CancelledWaiting != want {
 		t.Errorf("cancelled waiting %+v, want %+v", j.CancelledWaiting, want)
 	}
-	if j.QueueJobs != 7 || j.QueueOver5m != 2 || j.QueueOver5mPct == nil || !near(*j.QueueOver5mPct, 200.0/7) || j.DurationMaxS == nil || *j.DurationMaxS != 120 {
-		t.Errorf("over 5 minutes: %d of %d, %v; longest %v, want 2 of 7 (300 s is not over) and 120", j.QueueOver5m, j.QueueJobs, j.QueueOver5mPct, j.DurationMaxS)
+	if j.QueueJobs != 6 || j.QueueOver5m != 2 || j.QueueOver5mPct == nil || !near(*j.QueueOver5mPct, 200.0/6) || j.DurationMaxS == nil || *j.DurationMaxS != 120 {
+		t.Errorf("over 5 minutes: %d of %d, %v; longest %v, want 2 of 6 (300 s is not over) and 120", j.QueueOver5m, j.QueueJobs, j.QueueOver5mPct, j.DurationMaxS)
 	}
 	if !near(ov.RunnerMinutes.Total, 220.0/60) || len(ov.Providers) != 0 {
 		t.Errorf("runner minutes %+v providers %+v", ov.RunnerMinutes, ov.Providers)
@@ -93,14 +94,14 @@ func TestNeverStartedJobsEverywhere(t *testing.T) {
 			t.Errorf("queue trend %s: share %v of %d", d.Day, d.Over5mPct, d.N)
 		}
 	}
-	if n != 7 || days != 3 || over != 2 {
-		t.Errorf("queue trend: %d waits, %d starts, %d over 5 minutes, want 7, 3 and 2", n, days, over)
+	if n != 6 || days != 3 || over != 2 {
+		t.Errorf("queue trend: %d waits, %d starts, %d over 5 minutes, want 6, 3 and 2", n, days, over)
 	}
 
 	var repos api.List[api.RepoRollup]
 	decodeEndpoint(t, request("/api/ui/repos?window=24h"), &repos)
 	for _, r := range repos.Items {
-		if r.Repo == "acme/web" && (!near(r.Stats.Minutes, 220.0/60) || r.Stats.QueueP95S == nil || !near(*r.Stats.QueueP95S, 795)) {
+		if r.Repo == "acme/web" && (!near(r.Stats.Minutes, 220.0/60) || r.Stats.QueueP95S == nil || !near(*r.Stats.QueueP95S, 810)) {
 			t.Errorf("repo stats %+v", r.Stats) // its waits include the hosted job's 900 s
 		}
 	}
@@ -112,8 +113,8 @@ func TestNeverStartedJobsEverywhere(t *testing.T) {
 
 	text := func(v any) string { return fmt.Sprint(v) }
 	jobs := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "24h"}))["jobs"].(map[string]any)
-	if jobs["queue_jobs"] != float64(7) || jobs["queue_over_5m"] != float64(2) || jobs["queue_over_5m_pct"] != 28.6 || jobs["duration_max_s"] != float64(120) ||
-		jobs["minutes"] != float64(4) || jobs["queue_p50_s"] != float64(200) ||
+	if jobs["queue_jobs"] != float64(6) || jobs["queue_over_5m"] != float64(2) || jobs["queue_over_5m_pct"] != 33.3 || jobs["duration_max_s"] != float64(120) ||
+		jobs["minutes"] != float64(4) || jobs["queue_p50_s"] != float64(165) ||
 		text(jobs["cancelled_waiting"]) != "map[count:3 not_superseded:1 superseded:2]" {
 		t.Errorf("fleet_summary jobs %+v", jobs)
 	}
@@ -122,7 +123,7 @@ func TestNeverStartedJobsEverywhere(t *testing.T) {
 	if prev := qt["previous"].(map[string]any); prev["over_5m"] != float64(0) || prev["over_5m_pct"] != nil {
 		t.Errorf("queue_times previous %+v", prev)
 	}
-	if all["over_5m"] != float64(3) || all["over_5m_pct"] != 37.5 || all["n"] != float64(8) || all["max_s"] != float64(900) || text(all["cancelled_waiting"]) != "map[count:4 not_superseded:2 superseded:2]" {
+	if all["over_5m"] != float64(3) || all["over_5m_pct"] != 42.9 || all["n"] != float64(7) || all["max_s"] != float64(900) || text(all["cancelled_waiting"]) != "map[count:4 not_superseded:2 superseded:2]" {
 		t.Errorf("queue_times overall %+v", all)
 	}
 	groups := map[any]any{}
@@ -133,7 +134,7 @@ func TestNeverStartedJobsEverywhere(t *testing.T) {
 			t.Errorf("group %v: %v over 5 minutes, want %v", m["key"], m["over_5m"], want)
 		}
 	}
-	if len(groups) != 2 || groups["build-1"] != float64(3) || groups["not_started"] != float64(5) {
+	if len(groups) != 2 || groups["build-1"] != float64(3) || groups["not_started"] != float64(4) {
 		t.Errorf("queue_times by machine %+v", groups)
 	}
 	row := structured(t, callTool(t, s, "get_job", map[string]any{"job_id": 2}))["job"].(map[string]any)

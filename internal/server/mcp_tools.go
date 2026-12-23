@@ -645,7 +645,7 @@ func jobURL(repo string, runID, jobID int64) string {
 
 // jobRow is one job for the MCP tools. queue_s is the queue time
 // (started_at − created_at) once a runner started the job, or completed_at −
-// created_at when it ended without ever getting one; while it still
+// created_at when it was cancelled before one did; while it still
 // waits, the wait so far: up to now, or up to confirmed_at when unconfirmed
 // (SPEC.md §3.1), never an open-ended guess.
 func jobRow(j api.Job, now time.Time) mcp.JobRow {
