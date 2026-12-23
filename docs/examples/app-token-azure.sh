@@ -34,6 +34,7 @@ fail() { echo "app-token-azure: $1" >&2; exit 1; }
 [ $# -eq 1 ] || fail "usage: app-token-azure.sh CONFIG_FILE"
 cfg=$1
 [ -f "$cfg" ] || fail "config file not found"
+[ -r "$cfg" ] || fail "cannot read the config file: the account that runs this has no right to"
 
 # mode FILE: its permission bits in octal, a symlink's target's. GNU stat
 # first: its -f means something else and prints before it fails. Quiet, as
@@ -47,9 +48,10 @@ esac
 
 APP_ID='' INSTALLATION_ID='' TENANT_ID='' CLIENT_ID='' CERT_FILE='' CERT_KEY_FILE='' VAULT_URL='' KEY_NAME='' KEY_VERSION=''
 LOGIN_URL=https://login.microsoftonline.com GITHUB_API=https://api.github.com
-n=0
+n=0 cr=$(printf '\r')
 while IFS= read -r line || [ -n "$line" ]; do
   n=$((n + 1))
+  line=${line%"$cr"} # a file saved with Windows line ends
   case $line in
     '#'*) continue ;;
     *=*) ;;
@@ -92,6 +94,8 @@ case $CERT_FILE in /*) ;; *) fail "CERT_FILE must be an absolute path" ;; esac
 case $CERT_KEY_FILE in /*) ;; *) fail "CERT_KEY_FILE must be an absolute path" ;; esac
 [ -f "$CERT_FILE" ] || fail "CERT_FILE not found"
 [ -f "$CERT_KEY_FILE" ] || fail "CERT_KEY_FILE not found"
+[ -r "$CERT_FILE" ] || fail "cannot read CERT_FILE as the account that runs this"
+[ -r "$CERT_KEY_FILE" ] || fail "cannot read CERT_KEY_FILE as the account that runs this"
 m=$(mode "$CERT_KEY_FILE") || m=''
 case $m in '' | *[!0-7]*) fail "cannot read the permissions of the key file (CERT_KEY_FILE)" ;; esac
 [ "$m" = 600 ] || [ "$m" = 400 ] || fail "CERT_KEY_FILE must be mode 0600 (it is $m)"
@@ -104,8 +108,9 @@ field() { tr -d '\r\n' | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)
 # which could turn on a trace file.
 call() { curl -q -sS --fail --max-time 8 --config - "$@"; }
 
-# A pipe's status is its last command's, so what openssl makes in one is
-# checked for being there before it is used.
+# A pipe's status is its last command's, so the thumbprint, the signatures and
+# the digest are checked for being there before they are used. An empty header
+# or claims part is not: the service it goes to refuses it.
 now=$(date +%s)
 
 # 1. Sign in to Azure: a 5-minute assertion signed with the certificate's key

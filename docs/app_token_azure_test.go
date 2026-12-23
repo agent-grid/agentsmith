@@ -691,3 +691,47 @@ func TestAzureSignerRefusesAnUnreadableMode(t *testing.T) {
 		}
 	}
 }
+
+func TestAzureSignerNamesAFileItCannotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read every file")
+	}
+	for file, want := range map[string]string{
+		"signer.conf": "cannot read the config file",
+		"cert.pem":    "cannot read CERT_FILE",
+		"cert.key":    "cannot read CERT_KEY_FILE",
+	} {
+		t.Run(file, func(t *testing.T) {
+			f := newAzureFakes(t)
+			f.t = t
+			cfg := f.config(nil)
+			if err := os.Chmod(filepath.Join(f.dir, file), 0); err != nil {
+				t.Fatal(err)
+			}
+			out, stderr, err := f.run(cfg)
+			if err == nil || out != "" || !strings.HasPrefix(stderr, "app-token-azure: "+want) || strings.Count(stderr, "\n") != 1 {
+				t.Errorf("err = %v, stdout = %q, stderr = %q: want one line, %q", err, out, stderr, want)
+			}
+			if strings.Contains(stderr, f.dir) {
+				t.Errorf("stderr prints a path: %q", stderr)
+			}
+			if len(f.seen) != 0 {
+				t.Errorf("requests were made: %v", f.seen)
+			}
+		})
+	}
+}
+
+func TestAzureSignerReadsACRLFConfig(t *testing.T) {
+	f := newAzureFakes(t)
+	cfg := f.config(nil)
+	data, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("signer.conf", bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n")), 0o600)
+	out, stderr, err := f.run(cfg)
+	if err != nil || !strings.Contains(out, fakeToken) || stderr != "" {
+		t.Fatalf("err = %v, stdout = %q, stderr = %q", err, out, stderr)
+	}
+}
