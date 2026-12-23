@@ -14,7 +14,7 @@ const (
 	RoutingOffline       = "offline"        // matching runners, machine offline
 	RoutingDraining      = "draining"       // matching runners, machine draining
 	RoutingDrained       = "drained"        // matching runners, machine drained
-	RoutingOrgRunner     = "org_runner"     // only org runners match: group access unknown, possibly eligible
+	RoutingOrgRunner     = "org_runner"     // only org runners match whose group access is not verified: possibly eligible
 )
 
 // Routing is GET /api/ui/repos/{owner}/{repo}/routing.
@@ -34,13 +34,16 @@ type RoutingJob struct {
 	// self-hosted, so no fleet runner can take it.
 	Hosted           bool             `json:"hosted"`
 	EligibleRunners  int              `json:"eligible_runners"`  // over all machines
-	PossibleRunners  int              `json:"possible_runners"`  // org runners: never counted as eligible
+	PossibleRunners  int              `json:"possible_runners"`  // org runners whose group access is not verified: never counted as eligible
 	UnplacedEligible int              `json:"unplaced_eligible"` // matching runners GitHub lists that no machine reports
 	Machines         []RoutingMachine `json:"machines"`
 	Rules            []string         `json:"rules"` // rules in effect; none in phase 1
 }
 
-// RoutingMachine is one machine's line for a job.
+// RoutingMachine is one machine's line for a job. EligibleRunners counts
+// runners registered to the repo and org runners whose runner group is
+// verified to allow it; PossibleRunners the other matching org runners,
+// beside eligible ones too.
 type RoutingMachine struct {
 	MachineID       string     `json:"machine_id"`
 	Machine         string     `json:"machine"`

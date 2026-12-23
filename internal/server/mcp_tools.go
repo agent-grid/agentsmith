@@ -198,9 +198,9 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	out.CapabilityMore, out.CapabilityUnlabelled = ov.CapabilityMore, ov.CapabilityUnlabelled
 	for _, c := range ov.Capability {
 		labels, more := mcpGroupLabels(c.Labels)
-		row := mcp.Capability{Labels: labels, MoreLabels: more, Runners: c.Runners, Busy: c.Busy, Possible: c.Possible,
-			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingUnmatched: c.WaitingUnmatched,
-			IdleCanTake: c.IdleCanTake}
+		row := mcp.Capability{Labels: labels, MoreLabels: more, Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
+			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible,
+			WaitingPossibleBusy: c.WaitingPossibleBusy, WaitingUnmatched: c.WaitingUnmatched, IdleCanTake: c.IdleCanTake}
 		if c.OldestCreatedAt != nil {
 			row.OldestWaitS = ptr(int64(max(now.Sub(*c.OldestCreatedAt), 0) / time.Second))
 		}
@@ -234,7 +234,7 @@ func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 		out.Truncated = out.Truncated || more > 0
 		out.Groups = append(out.Groups, mcp.WaitingGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
 			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
-			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible})
+			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy})
 	}
 	return out
 }

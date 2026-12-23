@@ -38,7 +38,12 @@ const (
 type routeRunner struct {
 	name  string
 	scope string
-	org   bool // owner-scoped: an org runner (set by forRepo)
+	// repos: for an org runner, the watched repos its runner group is
+	// verified to allow (routing.Access); nil without fresh evidence.
+	repos []string
+	// possible: an org runner whose access to the repo at hand is not
+	// verified (set by loadRouteFleet).
+	possible bool
 	// hinted: scope was resolved from a flattened Windows service hint
 	// (ResolvedWindowsRunners), not reported as a registration.
 	hinted   bool
@@ -82,10 +87,11 @@ func defaultRunnerLabels(h api.Host) []string {
 // runner (read for ghRepos, or for every repo scope when ghRepos is nil);
 // an org runner's from its runner group membership (SPEC.md §7.3's
 // matcher), which GitHub's repo lists never include; otherwise the
-// snapshot's plus the defaults. A flattened Windows service scope is
-// resolved by the store (ResolvedWindowsRunners), never kept as a
-// registration. unplaced holds, per
-// repo read, the labels of GitHub-listed runners no machine reports.
+// snapshot's plus the defaults. With fresh evidence the membership also
+// gives the repos an org runner is verified to serve. A flattened Windows
+// service scope is resolved by the store (ResolvedWindowsRunners), never
+// kept as a registration. unplaced holds, per repo read, the labels of
+// GitHub-listed runners no machine reports.
 func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachine, map[string][][]string, error) {
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {
@@ -175,6 +181,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		for _, i := range byMachine[m.ID] {
 			r := snap[i]
 			labels := append(defaultRunnerLabels(m.Host), r.Labels...)
+			var repos []string
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
 			if g, ok := gh[scope][name]; ok {
 				placed[scope+"\x00"+name] = true
@@ -184,12 +191,18 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			} else if scope != "" && !strings.Contains(scope, "/") {
 				// An org runner: GitHub's labels for its group membership;
 				// without an inventory, today's labels.
-				if g := match.member(ids[i]); len(g.labels) > 0 {
+				g := match.member(ids[i])
+				if len(g.labels) > 0 {
 					labels = g.labels
+				}
+				// Access is only ever taken from fresh evidence: stale
+				// membership or repo access leaves the runner possible.
+				if g.fresh {
+					repos = g.repos
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{name: r.Name, scope: r.Scope, managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, labels: labels, hinted: hinted[i]})
+				listener: r.Listener, busy: r.Busy, labels: labels, repos: repos, hinted: hinted[i]})
 		}
 		out = append(out, rm)
 	}
@@ -217,11 +230,11 @@ func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, e
 		rm := m
 		rm.runners = nil
 		for _, r := range m.runners {
-			repoRunner, org := routing.Scope(r.scope, repo)
-			if !repoRunner && !org {
+			able, possible := routing.Access(r.scope, r.repos, repo)
+			if !able && !possible {
 				continue
 			}
-			r.org = org
+			r.possible = possible
 			rm.runners = append(rm.runners, r)
 		}
 		out.machines = append(out.machines, rm)
@@ -230,19 +243,21 @@ func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, e
 }
 
 // routeLine is one machine's line for a label set: the first reason that
-// applies (no runner, label mismatch, offline, draining, org runner).
+// applies (no runner, label mismatch, offline, draining, org runner whose
+// group access is not verified). Such org runners are counted beside
+// eligible ones too, as possible.
 func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	line := api.RoutingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName}
-	var repoMatch, orgMatch int
+	var match, possible int
 	var closest []string
 	closestSet := false
 	for _, r := range m.runners {
 		ok, missing := routing.Match(r.labels, labels)
 		switch {
-		case ok && r.org:
-			orgMatch++
+		case ok && r.possible:
+			possible++
 		case ok:
-			repoMatch++
+			match++
 		}
 		if !ok && (!closestSet || len(missing) < len(closest)) {
 			closest, closestSet = missing, true
@@ -251,7 +266,7 @@ func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	switch {
 	case len(m.runners) == 0:
 		line.Reason = api.RoutingNoRunner
-	case repoMatch == 0 && orgMatch == 0:
+	case match == 0 && possible == 0:
 		line.Reason, line.MissingLabels = api.RoutingLabelMismatch, closest
 	case !m.current:
 		line.Reason, line.OfflineSince = api.RoutingOffline, m.row.LastSeenAt
@@ -259,10 +274,10 @@ func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 		line.Reason = api.RoutingDrained
 	case m.draining:
 		line.Reason = api.RoutingDraining
-	case repoMatch > 0:
-		line.EligibleRunners = repoMatch
+	case match > 0:
+		line.EligibleRunners, line.PossibleRunners = match, possible
 	default:
-		line.Reason, line.PossibleRunners = api.RoutingOrgRunner, orgMatch
+		line.Reason, line.PossibleRunners = api.RoutingOrgRunner, possible
 	}
 	return line
 }

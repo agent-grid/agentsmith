@@ -85,7 +85,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		}
 		for _, r := range m.runners {
 			if r.listener {
-				runners = append(runners, routing.Runner{MachineID: m.row.ID, Scope: r.scope, Labels: r.labels, Busy: r.busy})
+				runners = append(runners, routing.Runner{MachineID: m.row.ID, Scope: r.scope, Labels: r.labels, Busy: r.busy, Repos: r.repos})
 				hosts = append(hosts, m)
 			}
 		}
@@ -129,7 +129,8 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	}
 	for _, g := range w.Groups {
 		ag := api.WaitingGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
-			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible}
+			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy,
+			Possible: g.Possible, PossibleBusy: g.PossibleBusy}
 		if err := explainGroup(&ag, g, runners, hosts, pressureOf); err != nil {
 			return out, err
 		}
@@ -213,10 +214,11 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 		ask := routing.AskOf(c.Labels)
 		out.Capability = append(out.Capability, api.LabelCapability{Labels: c.Labels,
 			Ask:     api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)},
-			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible,
+			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
 			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest),
-			WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingUnmatched: c.WaitingUnmatched,
-			IdleCanTake: c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs})
+			WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingPossibleBusy: c.WaitingPossibleBusy,
+			WaitingUnmatched: c.WaitingUnmatched,
+			IdleCanTake:      c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs})
 	}
 }
 
