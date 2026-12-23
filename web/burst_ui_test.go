@@ -1,8 +1,11 @@
 package web
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 // The Overview's on-demand runners panel in words (SPEC.md §3.7): what would
@@ -52,6 +55,29 @@ const { burst } = await handle("GET", "/api/ui/settings", null, "burst");
 await handle("PATCH", "/api/ui/settings", { burst: { ...burst, mode: "off" } }, "burst");
 await say("");`)
 	want := "2 2 max_vms false\n2 2 max_vms true\n2 2 max_vms false\nnone false"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The Settings card says when a dry run's limits are above the server's
+// defaults, and only then.
+func TestBurstRaisedLimits(t *testing.T) {
+	def, err := json.Marshal(api.DefaultBurstSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := runJS(t, `const { raisedLimits } = await import("./js/burst.js");
+const def = `+string(def)+`;
+const say = x => console.log(raisedLimits({ ...def, mode: "dry_run", ...x }) || "none");
+say({});
+say({ max_vms: 1, max_usd_per_day: 5, max_vm_hours_per_day: 10 });
+say({ mode: "off", max_vms: 50 });
+say({ max_vms: 50, max_usd_per_day: 1000, max_vm_hours_per_day: 480 });
+for (const k of ["max_vms", "max_usd_per_day", "max_vm_hours_per_day"]) console.log(raisedLimits({ ...def, mode: "dry_run", [k]: def[k] + 1 }) !== "");`)
+	want := "none\nnone\nnone\n" +
+		"These limits are raised for measuring: 50 VMs at once, $1000.00 and 480 VM-hours a day. The defaults are 6 VMs at once, $10.00 and 48 VM-hours a day. " +
+		"A dry run spends nothing, but lower them before cloud VMs can be turned on.\ntrue\ntrue\ntrue"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

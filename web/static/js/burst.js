@@ -70,6 +70,17 @@ export function burstPanel(b, fleetWide = null) {
       burstWords(b).map(t => h('div', { class: 'small cap-note', 'data-scope': 'burst-note' }, t))));
 }
 
+// The server's default limits (api.DefaultBurstSettings).
+const LIMITS = { max_vms: 6, max_usd_per_day: 10, max_vm_hours_per_day: 48 };
+
+// raisedLimits says that a dry run's limits are above the defaults, as they
+// are while the real demand is measured; '' when they are not.
+export function raisedLimits(b) {
+  if (b.mode !== 'dry_run' || !Object.keys(LIMITS).some(k => b[k] > LIMITS[k])) return '';
+  const say = x => `${plural(x.max_vms, 'VM', 'VMs')} at once, ${usd(x.max_usd_per_day)} and ${fmtNum(x.max_vm_hours_per_day, 0)} VM-hours a day`;
+  return `These limits are raised for measuring: ${say(b)}. The defaults are ${say(LIMITS)}. A dry run spends nothing, but lower them before cloud VMs can be turned on.`;
+}
+
 const MAX_POOLS = 10;
 const split = v => v.split(/[\s,]+/).filter(Boolean);
 
@@ -89,8 +100,8 @@ export function burstCard(store) {
   const f = {
     max_vms: num('max', 'VMs at once, at most', b.max_vms, 1, 50),
     wait_s: num('wait', 'Wait before starting one, minutes', b.wait_s, 1, 360, 60),
-    max_lifetime_s: num('life', 'Longest life of a VM, hours', b.max_lifetime_s, 0.5, 24, 3600, 'A VM is deleted at this age, even during a job.'),
-    idle_timeout_s: num('idle', 'Delete an unused VM after, minutes', b.idle_timeout_s, 2, 60, 60),
+    max_lifetime_s: num('life', 'Longest life of a VM, hours', b.max_lifetime_s, 0.5, 24, 3600, 'Not used by the dry run.'),
+    idle_timeout_s: num('idle', 'Delete an unused VM after, minutes', b.idle_timeout_s, 2, 60, 60, 'Not used by the dry run.'),
     max_usd_per_day: num('usd', 'Spend a day, at most, US$', b.max_usd_per_day, 1, 1000),
     vm_usd_per_hour: num('price', 'Price of a VM an hour, US$', b.vm_usd_per_hour, 0.01, 50, 1, 'Used for every estimate. Enter your provider\'s price for your VM size and region.'),
     max_vm_hours_per_day: num('hours', 'VM-hours a day, at most', b.max_vm_hours_per_day, 1, 480),
@@ -116,12 +127,17 @@ export function burstCard(store) {
   sync();
   add.addEventListener('click', () => row().querySelector('input').focus());
 
+  const raised = h('div', { class: 'banner warn small burst-raised', 'data-scope': 'burst-raised' });
+  const sayRaised = x => { raised.textContent = raisedLimits(x); raised.hidden = !raised.textContent; };
+  sayRaised(b);
+
   const form = h('form', { novalidate: true },
     h('div', { class: 'field' }, h('label', { for: 'burst-mode' }, 'Mode'), mode),
     h('div', { class: 'burst-nums' }, f.max_vms.field, f.wait_s.field, f.max_usd_per_day.field),
+    raised,
     h('div', { class: 'row' }, h('h3', null, 'Jobs that may use them'), kit.infoTip([
       'Only these repositories and labels. A job matches when all its labels are in the list.',
-      'The runner group is the organization\'s group the VMs will join. Jobs that name a group only run on runners in it.',
+      'The runner group is the organization\'s group that VMs would join. The dry run does not use it: GitHub does not say which group a job names.',
     ], { label: 'About jobs that may use them', key: 'settings:burst-pools' })),
     list, none, h('div', { class: 'row' }, add),
     kit.fold({ key: 'settings:burst-limits', label: 'More limits',
@@ -138,6 +154,7 @@ export function burstCard(store) {
     }
     try {
       await store.burst(out);
+      sayRaised(out);
       say('ok', out.mode === 'off' ? 'Saved.' : 'Saved. The Overview shows what would start.');
     } catch (err) {
       say('err', err.message);
