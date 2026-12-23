@@ -180,6 +180,10 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
+	live, err := s.Store.OpenJobTotals(ctx, openJobsFrom(now, status), now, repos...)
+	if err != nil {
+		return out, err
+	}
 	step(ctx, "live_jobs")
 	bucket := bucketFor(sd)
 	starts, err := s.Store.JobStarts(ctx, sfrom, now, bucket, repos...)
@@ -213,7 +217,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	step(ctx, "fleet_counts")
 
 	out = api.Overview{Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
-		Recent: jobItems(recent), Running: jobItems(running), QueueTrend: []api.QueueDay{}}
+		Recent: jobItems(recent), Running: jobItems(running), Live: live, QueueTrend: []api.QueueDay{}}
 	if len(repos) > 0 {
 		out.Repos, out.FleetWide = repos, overviewFleetWide
 		if scoped {

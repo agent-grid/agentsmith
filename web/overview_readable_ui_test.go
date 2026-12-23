@@ -8,6 +8,7 @@ import "testing"
 // reader opened it, across a re-render.
 func TestOverviewCardsSayItPlainly(t *testing.T) {
 	got := runJS(t, cardHarness+`
+const { openTotals } = await import("./js/mock_waiting.js");
 const tile = (main, id) => { let f = null; walk(main, n => { if (!f && n.attrs && n.attrs["data-scope"] === "tile:" + id) f = n; }); return f; };
 const part = (t, cls) => { let f = null; walk(t, n => { if (!f && n.classList && n.classList.contains(cls)) f = n; }); return f; };
 const txt = n => (n ? n.textContent.replace(/\s+/g, " ").replace(/ ([.,):])/g, "$1").replace(/\( /g, "(").trim() : "none");
@@ -15,7 +16,7 @@ async function page(edit) {
   const main = new Node("main");
   const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
   const d = await ov.load(ctx);
-  d.ov.waiting = null; d.ov.running = [];
+  d.ov.waiting = null; d.ov.running = []; d.ov.live = openTotals([]);
   d.ov.machines = { total: 3, online: 3, busy: 1, offline: 0, draining: 0 };
   d.ov.runners = { total: 10, online: 10, busy: 4, offline: 0, draining: 0, reserved: 0 };
   d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_mean_s: 83, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879 };
@@ -58,7 +59,7 @@ for (const min of [5, 15, 45]) {
   const main = new Node("main");
   const ctx = { main, query: new URLSearchParams("window=24h"), reload() {}, repaint() {} };
   const d = await ov.load(ctx);
-  d.ov.waiting = { jobs: 2, groups: [group(min)] }; d.ov.running = [job(1, min), job(2, 1)];
+  d.ov.waiting = { jobs: 2, groups: [group(min)] }; d.ov.running = [job(1, min), job(2, 1)]; d.ov.live = openTotals(d.ov.running);
   d.sel.repos = ["acme/web"]; d.ov.repos = ["acme/web"];
   ov.view(ctx, d);
   let row = null, head = null;
@@ -68,12 +69,9 @@ for (const min of [5, 15, 45]) {
   console.log(min + "m: " + txt(part(row, "att-plain")) + " | " + txt(part(row, "fold-toggle")).replace(/^\S+ /, "") + " " + part(row, "fold-body").hidden
     + " | " + txt(w).replace(/\d+m \d+s/, "T") + " [" + tone(w) + "] | " + txt(r) + " [" + tone(r) + "] | " + txt(head));
 }
-// Never stated past the data: too few jobs for "1 in 20", and a capped
-// live list (lower bounds) gets no "nothing is waiting or running".
+// Never stated past the data: too few jobs for "1 in 20".
 const few = await page(o => { o.jobs.count = 1; o.jobs.queue_p95_s = 3; });
 console.log("1 job: " + txt(part(tile(few, "Median queue time"), "stat-say")));
-const capped = await page(o => { o.running = Array.from({ length: 200 }, (_, i) => ({ id: i, repo: "acme/web", name: "unit", workflow: "CI", status: "in_progress", ran_on: "fleet", unconfirmed: true, created_at: new Date().toISOString() })); });
-console.log("capped: " + txt(part(tile(capped, "Waiting for a runner"), "stat-say")) + " | " + txt(part(tile(capped, "Running"), "stat-say")));
 process.exit(0);`)
 	want := `Machines online: All machines are up.
 Busy runners: 6 runners are idle.
@@ -96,7 +94,7 @@ utilization while waiting: Not full on average, yet jobs are waiting now: see Bu
 5m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T. [plain] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [plain] | Machines and runners: fleet-wide
 15m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: a long wait. [warn] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [warn] | Machines and runners: fleet-wide
 45m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: far too long. [fail] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [fail] | Machines and runners: fleet-wide`
-	want += "\n1 job: Half of the jobs get a runner within 3s.\ncapped: none | none"
+	want += "\n1 job: Half of the jobs get a runner within 3s."
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

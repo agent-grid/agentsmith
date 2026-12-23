@@ -46,14 +46,14 @@ export const sinceThen = t => (typeof t === 'string' ? t.replace(/should start o
 const jobsWere = n => (n === 1 ? '1 job was' : `${n} jobs were`);
 
 // The Busy runners tile's sentence: the runners now, against the jobs last
-// known to wait. n: that count in words ("133", "200+"); w: Overview.waiting,
+// known to wait (waiting: their count); w: Overview.waiting,
 // whose runners are the selected ones under a runner filter (w.scoped).
-export function staleRunnersSentence(st, w, { idle, waiting, n }) {
+export function staleRunnersSentence(st, w, { idle, waiting }) {
   const selected = w && w.scoped ? 'selected ' : '';
   const now = `${idle ? `${idle} ${selected}${idle === 1 ? 'runner is' : 'runners are'} idle` : `Every ${selected}runner is busy`} (live, from the agents).`;
   if (!st.asOf) return `${now} Waiting jobs are not known.`;
   if (!waiting) return `${now} No job was waiting ${asOf(st.asOf)}.`;
-  const were = `${n === String(waiting) ? jobsWere(waiting) : `${n} jobs were`} waiting ${asOf(st.asOf)}`;
+  const were = `${jobsWere(waiting)} waiting ${asOf(st.asOf)}`;
   // Under a filter: the jobs that are none of the selected runners' to take,
   // said last, or alone when that is all of them.
   const cant = outOfReach(w), nCant = cant.reduce((a, g) => a + g.jobs, 0);

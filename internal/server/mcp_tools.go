@@ -194,7 +194,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	} else if ctx.Err() != nil {
 		return nil, 0, err
 	}
-	out.Waiting = mcpWaiting(ov.Waiting, now)
+	out.Live, out.Waiting = mcpLive(ov.Live, now), mcpWaiting(ov.Waiting, now)
 	out.Capability = []mcp.Capability{}
 	out.CapabilityMore, out.CapabilityUnlabelled = ov.CapabilityMore, ov.CapabilityUnlabelled
 	for _, c := range ov.Capability {
@@ -219,6 +219,15 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 
 func mcpCounts(c api.Counts) mcp.Counts {
 	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Reserved: c.Reserved}
+}
+
+// mcpLive is fleet_summary.live.
+func mcpLive(l api.OpenTotals, now time.Time) mcp.LiveJobs {
+	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, Unconfirmed: l.Unconfirmed}
+	if l.OldestCreatedAt != nil {
+		out.OldestWaitS = ptr(int64(max(now.Sub(*l.OldestCreatedAt), 0) / time.Second))
+	}
+	return out
 }
 
 // mcpWaiting is fleet_summary.waiting: counts, and names only in the groups'

@@ -85,6 +85,23 @@ var openJobsSchema = Obj(map[string]Schema{
 	"note":          Str("In words, when sync is slowed to save GitHub requests: when the next one comes."),
 }, "stale")
 
+// LiveJobs counts every open job, as the Overview's Live now cards do.
+type LiveJobs struct {
+	Waiting      int    `json:"waiting"`
+	OldestWaitS  *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
+	Running      int    `json:"running"`
+	RunningFleet int    `json:"running_fleet"`
+	Unconfirmed  int    `json:"unconfirmed,omitempty"`
+}
+
+var liveJobsSchema = Obj(map[string]Schema{
+	"waiting":       Int("Jobs waiting for a runner now, exact."),
+	"oldest_wait_s": Int("How long the oldest of them has waited, in seconds. Absent when none waits."),
+	"running":       Int("Jobs running now on any runner, exact."),
+	"running_fleet": Int("Of running, those on the fleet's own runners."),
+	"unconfirmed":   Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+}, "waiting", "running", "running_fleet")
+
 // SyncState is the GitHub sync state. Error is a fixed code.
 type SyncState struct {
 	Configured    bool   `json:"configured"`
@@ -149,7 +166,10 @@ type FleetSummary struct {
 	Repos     []string `json:"repos,omitempty"`
 	FleetWide []string `json:"fleet_wide,omitempty"`
 	Waiting   Waiting  `json:"waiting"`
-	// OpenJobs: whether waiting and capability's waiting jobs are current.
+	// Live counts the open jobs, exactly (api.OpenTotals).
+	Live LiveJobs `json:"live"`
+	// OpenJobs: whether live, waiting and capability's waiting jobs are
+	// current.
 	OpenJobs OpenJobs `json:"open_jobs"`
 	// SampleWindow is the span of utilization_pct and coverage_pct: the
 	// window up to 7d, else the last 7 days (samples are kept 7 days).
@@ -481,6 +501,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"attention_count": Int("Items what_needs_attention would list."),
 	"repos":           Arr(Untrusted(""), "The project filter applied."),
 	"fleet_wide":      Arr(Str(""), "Fields the filter doesn't narrow."),
+	"live":            liveJobsSchema,
 	"open_jobs":       openJobsSchema,
 	"waiting": Obj(map[string]Schema{
 		"jobs":                         Int("Jobs no runner has started, current or last known: see open_jobs."),
@@ -534,7 +555,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	}, "labels", "runners", "busy", "waiting", "waiting_runners", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
 	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
 	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group; GitHub's job record does not say which): in no item, and whether a runner can take them is unknown. Absent when 0."),
-}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "open_jobs", "sample_window", "capability")
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "live", "waiting", "open_jobs", "sample_window", "capability")
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{

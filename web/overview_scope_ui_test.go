@@ -151,7 +151,7 @@ async function page(rs, empty) {
     d.ov.machines = { total: 0, online: 0, busy: 0, offline: 0, draining: 0 };
     d.ov.runners = { total: 0, online: 0, busy: 0, offline: 0, draining: 0 };
     d.ov.timeseries = d.ov.timeseries.map(p => ({ ...p, online_runners: null, busy_runners: null, cpu_pct: null, outside_busy_runners: 0 }));
-    d.ov.running = []; d.ov.recent = []; d.ov.providers = [];
+    d.ov.running = []; d.ov.live = { total: 0, waiting: 0, queued: 0, oldest_created_at: null, running: 0, running_fleet: 0, unconfirmed: 0 }; d.ov.recent = []; d.ov.providers = [];
   }
   ov.view(ctx, d);
   return main.textContent.replace(/\s+/g, " ");

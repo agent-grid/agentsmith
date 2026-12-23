@@ -58,9 +58,6 @@ export const title = () => 'Overview';
 const WAIT_ALERT_S = 60;
 // At most this many waiting groups get their own attention row.
 const MAX_GROUP_ROWS = 3;
-// Overview.running is the live list: active jobs from the last 72 h,
-// independent of the window, capped by the server at this many.
-const LIVE_CAP = 200;
 // Fleet utilization above this is where jobs start to queue (SPEC §6).
 const UTIL_THRESHOLD = 70;
 // "1 in 20 waits longer than X" (the 95th percentile) needs this many jobs.
@@ -70,10 +67,6 @@ const LOW_COVERAGE = 80;
 
 const WINDOW_WORDS = { '1h': 'Last hour', '24h': 'Last 24h', '7d': 'Last 7 days', '14d': 'Last 14 days', '30d': 'Last 30 days', '90d': 'Last 90 days' };
 
-// "12", or "200+" when the live list hit the cap and counts are lower bounds.
-function liveCount(n, capped) {
-  return capped ? `${n}+` : String(n);
-}
 // Machine details are only fetched for online machines with runners down,
 // to name failing runners; a healthy fleet costs no extra requests.
 const MAX_DETAIL_FETCHES = 8;
@@ -96,23 +89,20 @@ const machineHref = id => `#/machines/${encodeURIComponent(id)}`;
 const viewMachine = id => ({ label: 'View machine', href: machineHref(id), small: true });
 // The live list holds active jobs created in the last 72 h; the Jobs page's
 // 7-day window covers all of them (its default 24 h would drop older ones).
-const QUEUE_HREF = '#/jobs?window=7d&status=queued';
+const OPEN_JOBS_HREF = '#/jobs?window=7d';
+const QUEUE_HREF = `${OPEN_JOBS_HREF}&status=queued`;
 
+// The open jobs now. Every number is the server's exact count
+// (Overview.live), never the rows of the live list, which stops at 200 jobs.
 // Counts take the jobs open at the last successful sync: confirmed ones, or
 // while no sync is current (stale) the last known, which every reader marks
 // with their time. Other unconfirmed rows (SPEC.md §3.1) stay in the table,
-// marked, but are never counted.
+// marked, but are only counted as unconfirmed.
 function liveState(d) {
-  const live = d.running || [];
-  const stale = staleSync(d.github);
-  const capped = live.length >= LIVE_CAP;
-  const counted = live.filter(j => !j.unconfirmed || j.last_known);
-  const waiting = counted.filter(j => j.status !== 'in_progress');
-  const oldest = waiting.reduce((a, j) => Math.max(a, elapsed(j.created_at) || 0), 0);
+  const { total, waiting, queued, oldest_created_at: oldest, running, running_fleet: onFleet, unconfirmed } = d.live;
   // The Jobs status filter takes one value; link only when it covers all of them.
-  const allQueued = waiting.length > 0 && waiting.every(j => j.status === 'queued');
-  const onFleet = counted.filter(j => j.status === 'in_progress' && j.ran_on === 'fleet').length;
-  return { live, stale, capped, waiting, running: counted.length - waiting.length, onFleet, oldest, allQueued, unconfirmed: live.length - counted.length };
+  const allQueued = waiting > 0 && queued === waiting;
+  return { rows: d.running || [], stale: staleSync(d.github), total, waiting, running, onFleet, oldest: elapsed(oldest) || 0, allQueued, unconfirmed };
 }
 
 // Everything wrong right now, worst first. Each row: a status shape, the
@@ -229,15 +219,15 @@ function attentionItems(d, machines, details, ls) {
   // GitHub-hosted or unlabelled jobs: one counting row from their own count
   // and oldest wait, so an old hosted job never hides behind (or raises) the
   // self-hosted rows. A server without Overview.waiting: the live list.
-  const legacy = !d.waiting && ls.waiting.length;
+  const legacy = !d.waiting && ls.waiting;
   if (plan.other || (legacy && ls.oldest > WAIT_ALERT_S)) {
     // Hosted jobs have no fleet route: no Routing button, no idle reasons.
     const groups = legacy ? [] : plan.other.groups;
     const routing = null;
-    const n = legacy ? ls.waiting.length : plan.other.jobs, oldest = legacy ? ls.oldest : plan.other.oldestS;
+    const n = legacy ? ls.waiting : plan.other.jobs, oldest = legacy ? ls.oldest : plan.other.oldestS;
     items.push({
       key: 'queue',
-      kind: waitKind(oldest), what: [`${legacy ? liveCount(n, ls.capped) : n} job${n > 1 ? 's' : ''} ${old ? 'last known waiting' : 'waiting'}`,
+      kind: waitKind(oldest), what: [`${n} job${n > 1 ? 's' : ''} ${old ? 'last known waiting' : 'waiting'}`,
         legacy ? null : h('span', { class: 'att-why', 'data-scope': 'waiting-why' }, ' · GitHub-hosted or unlabelled')],
       meta: `Oldest ${fmtDur(oldest)}`,
       detail: old ? [then()] : null,
@@ -341,18 +331,17 @@ function liveRow(d, ls, fw = () => null) {
   else if (!r.online) runnersSay = { text: `No ${d.runner_scope?.scoped ? 'selected ' : ''}runner is online.`, tone: 'warn' };
   // Idle runners are "idle" and fine only while no job waits; else whether
   // one of them can take the waiting jobs, with the wait's severity.
-  else if (st) runnersSay = { text: staleRunnersSentence(st, w, { idle, waiting: ls.waiting.length, n: liveCount(ls.waiting.length, ls.capped) }), tone: ls.waiting.length ? 'warn' : null };
-  else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting.length > 0 });
+  else if (st) runnersSay = { text: staleRunnersSentence(st, w, { idle, waiting: ls.waiting }), tone: ls.waiting ? 'warn' : null };
+  else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting > 0 });
   let runningSay = null;
-  // A capped live list holds lower bounds: no sentence states them as exact.
-  if (unknown || ls.capped) runningSay = null;
+  if (unknown) runningSay = null;
   else if (!ls.running && st) runningSay = 'Nothing was running then.';
   else if (!ls.running) runningSay = 'Nothing is running.';
-  else if (!ls.capped && ls.onFleet === ls.running) runningSay = ls.running === 1 ? 'It runs on your own runners.' : 'All on your own runners.';
-  else if (!ls.capped) runningSay = `${ls.onFleet} on your own runners, ${ls.running - ls.onFleet} elsewhere.`;
+  else if (ls.onFleet === ls.running) runningSay = ls.running === 1 ? 'It runs on your own runners.' : 'All on your own runners.';
+  else runningSay = `${ls.onFleet} on your own runners, ${ls.running - ls.onFleet} elsewhere.`;
   let waitingSay;
-  if (unknown || (ls.capped && !ls.waiting.length)) waitingSay = null;
-  else if (!ls.waiting.length) waitingSay = st ? 'No job was waiting then.' : { text: 'No job is waiting.', tone: 'ok' };
+  if (unknown) waitingSay = null;
+  else if (!ls.waiting) waitingSay = st ? 'No job was waiting then.' : { text: 'No job is waiting.', tone: 'ok' };
   else {
     waitingSay = { text: [st ? 'The oldest was created ' : 'The oldest has waited ', h('span', { class: 'mono' }, fmtDur(ls.oldest)), st ? ' ago.' : longWait(ls.oldest)],
       tone: oldestKind === 'queued' ? null : oldestKind };
@@ -383,7 +372,7 @@ function liveRow(d, ls, fw = () => null) {
           `While jobs wait: how many idle runners can take one. ${TAKE_RULE}`],
       }),
       kit.statTile({
-        label: 'Waiting for a runner', value: unknown ? null : liveCount(ls.waiting.length, ls.capped),
+        label: 'Waiting for a runner', value: unknown ? null : ls.waiting,
         href: ls.allQueued ? QUEUE_HREF : null,
         stale: st ? staleMark(st) : null,
         say: waitingSay,
@@ -391,10 +380,9 @@ function liveRow(d, ls, fw = () => null) {
           'A job waits until a runner whose labels include all of its labels is idle; other idle runners can\'t take it.'],
       }),
       kit.statTile({
-        label: 'Running', value: unknown ? null : liveCount(ls.running, ls.capped),
+        label: 'Running', value: unknown ? null : ls.running,
         stale: st ? staleMark(st) : null,
         say: runningSay,
-        sub: ls.running && ls.capped ? [h('span', { class: 'mono' }, String(ls.onFleet)), ' on your own runners'] : null,
         info: 'Jobs in progress on any runner: the fleet or any provider outside it.',
       }),
     ],
@@ -843,7 +831,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
     // only where the filtered lane shows waits.
     filtered: !!(d.repos && d.repos.length),
     // "N waiting now": the Waiting card's live number, not the bucket peak.
-    waitingNow: (() => { const ls = liveState(d); return ls.waiting.length && !ls.stale ? liveCount(ls.waiting.length, ls.capped) : null; })(),
+    waitingNow: (() => { const ls = liveState(d); return ls.waiting && !ls.stale ? ls.waiting : null; })(),
     stepMs: stepS * 1000,
     max: Math.max(total, sum.maxOnline, ...pts.map(p => (isNum(p.outside_busy_runners) ? Math.ceil(p.outside_busy_runners) : 0))),
     yLabel: 'Runners',
@@ -990,7 +978,7 @@ export function view(ctx, data) {
   const setup = setupChecklist(d.setup, { onDismiss: () => ctx.reload({ quiet: true, force: true }) });
   if (setup) main.appendChild(setup);
 
-  if (d.machines.total === 0 && !d.runner_scope?.scoped && !ls.live.length && !recent.length && !outsideProviders(d).length) {
+  if (d.machines.total === 0 && !d.runner_scope?.scoped && !ls.total && !recent.length && !outsideProviders(d).length) {
     // No Warnings section on this page: the inventory notice stays a line.
     const notice = labels.groupNoticeItem(labelSel);
     if (notice) main.appendChild(h('div', { class: 'statusline', role: 'status' }, notice.what));
@@ -1039,11 +1027,14 @@ export function view(ctx, data) {
   if (byProvider) main.appendChild(byProvider);
 
   // Live work is the primary table; it ignores the window.
+  // The counts are of every open job; only the table stops at the newest 200.
+  const cut = ls.rows.length > 0 && ls.total > ls.rows.length;
   const liveHead = [h('h2', null, 'Live jobs'),
     ls.stale ? staleMark(ls.stale) : null,
-    ls.live.length ? h('span', { class: 'muted small' }, `${liveCount(ls.running, ls.capped)} running · ${liveCount(ls.waiting.length, ls.capped)} waiting${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}${ls.capped ? ` · first ${LIVE_CAP} shown` : ''}`) : null];
-  main.appendChild(panelWith(liveHead, null,
-    ls.live.length ? liveTable(ls.live) : kit.emptyState({ text: !ls.stale ? 'Nothing running or waiting.' : ls.stale.asOf ? `Nothing was running or waiting ${asOf(ls.stale.asOf)}.` : 'Running and waiting jobs are not known: GitHub has not synced yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
+    ls.total ? h('span', { class: 'muted small' }, `${ls.running} running · ${ls.waiting} waiting${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
+    cut ? h('span', { class: 'muted small', 'data-scope': 'live-cut' }, `Showing the first ${ls.rows.length} of ${ls.total}`) : null];
+  main.appendChild(panelWith(liveHead, cut ? kit.action({ label: 'View in Jobs', href: OPEN_JOBS_HREF, icon: 'arrow-right', small: true }) : null,
+    ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: !ls.stale ? 'Nothing running or waiting.' : ls.stale.asOf ? `Nothing was running or waiting ${asOf(ls.stale.asOf)}.` : 'Running and waiting jobs are not known: GitHub has not synced yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
     true));
 
   // The Jobs page goes back 30 days.

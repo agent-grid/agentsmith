@@ -96,6 +96,9 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	}
 }
 
+// jobActive: the job has not completed.
+const jobActive = "j.status IN ('in_progress','queued','waiting','pending','requested')"
+
 const jobsNotSkipped = "j.conclusion<>'skipped'"
 
 // notCopied is the SQL side of api.Job.Copied, negated: a re-run copy is a
@@ -186,7 +189,7 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 		args = append(args, q.RunningAfter.Unix())
 	}
 	if q.ActiveOnly {
-		query += " AND j.status IN ('in_progress','queued','waiting','pending','requested')"
+		query += " AND " + jobActive
 	}
 	if q.CompletedNewestFirst {
 		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"
@@ -213,6 +216,44 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// OpenJobTotals counts the open jobs created in [from, to] in the database:
+// all that QueryJobs would list with ActiveOnly and no Limit, split by the
+// rule scanJob marks them with (confirmed, or last known while stale).
+func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...string) (api.OpenTotals, error) {
+	var out api.OpenTotals
+	fresh, err := s.jobFreshness(ctx)
+	if err != nil {
+		return out, err
+	}
+	// freshness.open in SQL; without any sync no job is known to be open.
+	open, args := "0", []any{}
+	if !fresh.lastSuccess.IsZero() {
+		open, args = "COALESCE(j.synced_at>=?,0)", append(args, fresh.lastSuccess.Unix())
+	}
+	query := `SELECT COUNT(*),
+		COUNT(CASE WHEN known AND status<>'in_progress' THEN 1 END),
+		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
+		MIN(CASE WHEN known AND status<>'in_progress' THEN created_at END),
+		COUNT(CASE WHEN known AND status='in_progress' THEN 1 END),
+		COUNT(CASE WHEN known AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END)
+		FROM (SELECT j.status,j.created_at,j.ran_on,` + open + ` AS known FROM jobs j INDEXED BY jobs_by_created
+		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
+	args = append(args, from.Unix(), to.Unix())
+	if len(repos) > 0 {
+		query += " AND j.repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
+	}
+	var oldest sql.NullInt64
+	if err := s.DB.QueryRowContext(ctx, query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet); err != nil {
+		return out, err
+	}
+	out.OldestCreatedAt = NullTime(oldest)
+	out.Unconfirmed = out.Total - out.Waiting - out.Running
+	return out, nil
 }
 
 // jobCols is what scanJob reads, over jobs j LEFT JOIN machines m.

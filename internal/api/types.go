@@ -476,11 +476,14 @@ type Overview struct {
 	// every runner outside it, from the same job durations as Providers;
 	// Total is Fleet + Outside.
 	RunnerMinutes RunnerMinutes `json:"runner_minutes"`
-	Running       []Job         `json:"running"`
-	Recent        []Job         `json:"recent"`
-	Timeseries    []OverviewPt  `json:"timeseries"`
-	GitHub        GitHubStatus  `json:"github"`
-	Agents        AgentCounts   `json:"agents"` // drift and refusals; revoked machines left out
+	// Running lists the open jobs, newest first, at most 200; Live counts
+	// them all, so every number comes from Live, never from the list.
+	Running    []Job        `json:"running"`
+	Live       OpenTotals   `json:"live"`
+	Recent     []Job        `json:"recent"`
+	Timeseries []OverviewPt `json:"timeseries"`
+	GitHub     GitHubStatus `json:"github"`
+	Agents     AgentCounts  `json:"agents"` // drift and refusals; revoked machines left out
 	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
 	Draining []DrainSummary `json:"draining"`
 	// Exposed lists repos with runners AgentSmith's orders created that
@@ -517,6 +520,21 @@ type Overview struct {
 	// CapabilityUnmatched (Waiting.scoped only) counts the label sets left
 	// out because no runner in scope matches them and no job waits for them.
 	CapabilityUnmatched int `json:"capability_unmatched,omitempty"`
+}
+
+// OpenTotals counts every open job the live list draws from, exactly, in the
+// database (SPEC.md §5.2). Waiting and Running take confirmed jobs, or while
+// the sync is not current (GitHubStatus.stale) the last known ones; Waiting is
+// the same set as WaitingNow.Jobs.
+type OpenTotals struct {
+	Total   int `json:"total"` // Waiting + Running + Unconfirmed
+	Waiting int `json:"waiting"`
+	Queued  int `json:"queued"` // of Waiting, those with status "queued"
+	// OldestCreatedAt is when the oldest waiting job was created, null with none.
+	OldestCreatedAt *time.Time `json:"oldest_created_at"`
+	Running         int        `json:"running"`
+	RunningFleet    int        `json:"running_fleet"` // of Running, on the fleet's runners
+	Unconfirmed     int        `json:"unconfirmed"`   // open rows in neither (SPEC.md §3.1)
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that

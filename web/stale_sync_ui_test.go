@@ -63,7 +63,7 @@ process.exit(0);`)
 // known, and without any sync there is no number at all.
 func TestStaleSyncWithoutOpenJobs(t *testing.T) {
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
-const none = o => { o.running = []; Object.assign(o.waiting, { jobs: 0, groups: [], idle_can_take: 0, idle_possible: 0, idle_cant_take: 0 }); o.capability = []; };
+const none = o => { o.running = []; o.live = { total: 0, waiting: 0, queued: 0, oldest_created_at: null, running: 0, running_fleet: 0, unconfirmed: 0 }; Object.assign(o.waiting, { jobs: 0, groups: [], idle_can_take: 0, idle_possible: 0, idle_cant_take: 0 }); o.capability = []; };
 console.log(parts(await overview("paused", none)));
 console.log("--");
 console.log(parts(await overview("paused", o => { none(o); o.github = { configured: true, stale: true, last_error: "acme/web: list workflow runs: transport failure", last_success_at: o.github.last_success_at }; })));
