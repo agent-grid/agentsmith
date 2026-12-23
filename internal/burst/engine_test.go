@@ -1,0 +1,725 @@
+package burst_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/burst"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+const jitSecret = "fake-jit-config"
+
+var errDown = errors.New("connection reset")
+
+// world is a simulated cloud and GitHub, and the clock. A hook runs inside a
+// call, where another part of the server can act at the same moment.
+type world struct {
+	t     *testing.T
+	st    *store.Store
+	e     *burst.Engine
+	ctl   burst.Control
+	clock time.Time
+
+	vms        map[string]burst.VM
+	createErr  error
+	createLost bool // the create works and its answer is lost
+	cloudDown  bool
+	deleteErr  error
+	stuck      bool // a delete is accepted and nothing happens
+	hideVMs    bool // the list lags; Get does not
+	onCreate   func()
+
+	runners     map[int64]burst.Runner
+	nextID      int64
+	registerErr error
+	registered  bool // with registerErr: GitHub made the runner all the same
+	githubDown  bool
+	noAccess    bool // the token lost its access: every read is a 404
+	hideRunners bool // the list lags; Get does not
+	freeDelete  bool // deletes work even while busy, unlike GitHub's
+	onRegister  func()
+	onGet       func(id int64)
+
+	calls []string // everything that changes something, in order
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	st, err := store.Open(store.Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	w := &world{t: t, st: st, vms: map[string]burst.VM{}, runners: map[int64]burst.Runner{}, nextID: 100,
+		clock: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC), ctl: burst.Control{On: true, IdleTimeout: 10 * time.Minute}}
+	w.restart()
+	return w
+}
+
+// restart is a new process on the same database.
+func (w *world) restart() {
+	w.e = &burst.Engine{Ledger: w.st, Cloud: cloud{w}, Runners: github{w}, Install: "0123456789",
+		Now:     func() time.Time { return w.clock },
+		Control: func(context.Context) (burst.Control, error) { return w.ctl, nil }}
+}
+
+func (w *world) did(format string, a ...any) { w.calls = append(w.calls, fmt.Sprintf(format, a...)) }
+
+func (w *world) start() (burst.Row, error) {
+	return w.e.Start(w.t.Context(), burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", Labels: []string{"linux", "big"}, Lifetime: 3 * time.Hour, USDPerHour: 0.5})
+}
+
+func (w *world) mustStart() burst.Row {
+	w.t.Helper()
+	r, err := w.start()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return r
+}
+
+// pass advances the clock and runs one pass, whose error is the test's to
+// expect.
+func (w *world) pass(d time.Duration) error {
+	w.clock = w.clock.Add(d)
+	return w.e.Pass(w.t.Context())
+}
+
+func (w *world) mustPass(d time.Duration) {
+	w.t.Helper()
+	if err := w.pass(d); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// row is the only VM's row, deleted or not.
+func (w *world) row() burst.Row {
+	w.t.Helper()
+	live, err := w.st.LiveBurstVMs(w.t.Context())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if len(live) == 1 {
+		return live[0]
+	}
+	var r burst.Row
+	var state string
+	if err := w.st.DB.QueryRow(`SELECT id, state, end_reason, ran_job FROM burst_vms ORDER BY created_at DESC, id LIMIT 1`).Scan(&r.ID, &state, &r.EndReason, &r.RanJob); err != nil {
+		w.t.Fatal(err)
+	}
+	r.State = burst.State(state)
+	return r
+}
+
+func (w *world) want(state burst.State, reason string) {
+	w.t.Helper()
+	if r := w.row(); r.State != state || r.EndReason != reason {
+		w.t.Fatalf("row is %s (%q), want %s (%q); calls %v", r.State, r.EndReason, state, reason, w.calls)
+	}
+}
+
+// clean: nothing is left that costs money or could take a job.
+func (w *world) clean() {
+	w.t.Helper()
+	if len(w.vms) != 0 || len(w.runners) != 0 {
+		w.t.Fatalf("left behind: VMs %v, runners %v; calls %v", w.vms, w.runners, w.calls)
+	}
+}
+
+func (w *world) runner(online, busy bool) {
+	for id, r := range w.runners {
+		r.Online, r.Busy = online, busy
+		w.runners[id] = r
+	}
+}
+
+// jobDone: GitHub removes a single-use runner after its job.
+func (w *world) jobDone() { clear(w.runners) }
+
+type cloud struct{ w *world }
+
+func (c cloud) down() error {
+	if c.w.cloudDown {
+		return &burst.CloudError{Code: burst.CloudUnavailable}
+	}
+	return nil
+}
+
+func (c cloud) Create(_ context.Context, vm burst.VMSpec) error {
+	c.w.did("create")
+	if vm.JITConfig != jitSecret {
+		c.w.t.Errorf("the VM got the config %q", vm.JITConfig)
+	}
+	if c.w.onCreate != nil {
+		c.w.onCreate()
+	}
+	if c.w.createErr != nil && !c.w.createLost {
+		return c.w.createErr
+	}
+	c.w.vms[vm.Name] = burst.VM{Name: vm.Name, State: burst.VMRunning, Expires: vm.Expires}
+	return c.w.createErr
+}
+
+func (c cloud) Get(_ context.Context, name string) (burst.VM, error) {
+	if err := c.down(); err != nil {
+		return burst.VM{}, err
+	}
+	vm, ok := c.w.vms[name]
+	if !ok {
+		return burst.VM{}, &burst.CloudError{Code: burst.CloudNotFound, Definite: true}
+	}
+	return vm, nil
+}
+
+func (c cloud) Delete(_ context.Context, name string) error {
+	c.w.did("delete vm")
+	if err := c.down(); err != nil {
+		return err
+	}
+	if c.w.deleteErr == nil && !c.w.stuck {
+		delete(c.w.vms, name)
+	}
+	return c.w.deleteErr
+}
+
+func (c cloud) List(context.Context) ([]burst.VM, error) {
+	if err := c.down(); err != nil {
+		return nil, err
+	}
+	var out []burst.VM
+	for _, vm := range c.w.vms {
+		if !c.w.hideVMs {
+			out = append(out, vm)
+		}
+	}
+	return out, nil
+}
+
+func (c cloud) Sweep(context.Context, func(context.Context) (map[string]bool, error)) error {
+	return nil
+}
+func (c cloud) Check(context.Context) error { return c.down() }
+
+type github struct{ w *world }
+
+func (g github) Register(_ context.Context, spec burst.RunnerSpec) (int64, string, error) {
+	g.w.did("register")
+	if g.w.onRegister != nil {
+		g.w.onRegister()
+	}
+	if g.w.registerErr != nil && !g.w.registered {
+		return 0, "", g.w.registerErr
+	}
+	g.w.nextID++
+	g.w.runners[g.w.nextID] = burst.Runner{ID: g.w.nextID, Name: spec.Name}
+	if g.w.registerErr != nil {
+		return 0, "", g.w.registerErr
+	}
+	return g.w.nextID, jitSecret, nil
+}
+
+func (g github) List(context.Context, string) ([]burst.Runner, error) {
+	if g.w.githubDown || g.w.noAccess {
+		return nil, errDown
+	}
+	var out []burst.Runner
+	for _, r := range g.w.runners {
+		if !g.w.hideRunners {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func (g github) Get(_ context.Context, _ string, id int64) (burst.Runner, error) {
+	if g.w.onGet != nil {
+		g.w.onGet(id)
+	}
+	if g.w.githubDown {
+		return burst.Runner{}, errDown
+	}
+	r, ok := g.w.runners[id]
+	if !ok || g.w.noAccess {
+		return burst.Runner{}, burst.ErrRunnerNotFound
+	}
+	return r, nil
+}
+
+func (g github) Delete(_ context.Context, _ string, id int64) error {
+	g.w.did("delete runner")
+	r, ok := g.w.runners[id]
+	switch {
+	case g.w.githubDown:
+		return errDown
+	case !ok:
+		return burst.ErrRunnerNotFound
+	case r.Busy && !g.w.freeDelete:
+		return burst.ErrRunnerBusy
+	}
+	delete(g.w.runners, id)
+	return nil
+}
+
+const minute = time.Minute
+
+// One job: the whole life, with the runner idle in between or not.
+func TestLifeOfOneJob(t *testing.T) {
+	for _, seenIdle := range []bool{true, false} {
+		w := newWorld(t)
+		r := w.mustStart()
+		w.want(burst.Booting, "")
+		if !strings.HasPrefix(r.Name, "asb-0123456789-") || r.RunnerID == 0 || r.CreatingAt.IsZero() || !r.ExpiresAt.Equal(w.clock.Add(3*time.Hour)) || !w.vms[r.Name].Expires.Equal(r.ExpiresAt) {
+			t.Fatalf("row %+v, VM %+v", r, w.vms[r.Name])
+		}
+		w.mustPass(minute)
+		w.want(burst.Booting, "")
+		if seenIdle {
+			w.runner(true, false)
+			w.mustPass(minute)
+			w.want(burst.Idle, "")
+		}
+		w.runner(true, true)
+		w.mustPass(minute)
+		w.want(burst.Busy, "")
+		w.mustPass(2 * time.Hour)
+		w.want(burst.Busy, "")
+		w.jobDone()
+		w.mustPass(minute)
+		w.want(burst.Deleting, burst.EndDone)
+		w.mustPass(minute)
+		w.want(burst.Deleted, burst.EndDone)
+		if !w.row().RanJob {
+			t.Error("the job was not recorded")
+		}
+		w.clean()
+		if got := strings.Join(w.calls, ", "); got != "register, create, delete vm" {
+			t.Errorf("calls: %s", got)
+		}
+	}
+}
+
+// No start while burst is off or paused.
+func TestStartNeedsOn(t *testing.T) {
+	for _, ctl := range []burst.Control{{}, {On: true, Paused: true}} {
+		w := newWorld(t)
+		w.ctl = ctl
+		if _, err := w.start(); !errors.Is(err, burst.ErrNotStarted) || len(w.calls) != 0 {
+			t.Errorf("%+v: %v, calls %v", ctl, err, w.calls)
+		}
+	}
+}
+
+// A start that fails at any point, or whose answer is lost, ends with nothing
+// left behind and never creates twice.
+func TestStartFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		set    func(*world)
+		reason string
+		waits  bool // for 10 minutes, because the VM may still turn up
+	}{
+		{name: "GitHub refuses", set: func(w *world) { w.registerErr = burst.ErrRunnerRefused }, reason: burst.EndRegisterRefused},
+		{name: "GitHub does not answer", set: func(w *world) { w.registerErr = errDown }, reason: burst.EndRegisterFailed},
+		{name: "GitHub's answer is lost", set: func(w *world) { w.registerErr, w.registered = errDown, true }, reason: burst.EndRegisterFailed},
+		{name: "no quota", set: func(w *world) { w.createErr = &burst.CloudError{Code: burst.CloudQuota, Definite: true} }, reason: "cloud_quota"},
+		{name: "credential refused", set: func(w *world) { w.createErr = &burst.CloudError{Code: burst.CloudCredential, Definite: true} }, reason: "cloud_credential"},
+		{name: "the cloud does not answer", set: func(w *world) { w.createErr = &burst.CloudError{Code: burst.CloudUnavailable} }, reason: burst.EndCreateTimeout, waits: true},
+	} {
+		w := newWorld(t)
+		tc.set(w)
+		if _, err := w.start(); err == nil || strings.Contains(err.Error(), jitSecret) {
+			t.Fatalf("%s: error %v", tc.name, err)
+		}
+		if tc.waits {
+			w.mustPass(9 * minute)
+			w.want(burst.Creating, "")
+			w.mustPass(minute)
+		} else {
+			w.mustPass(minute)
+		}
+		w.mustPass(minute)
+		w.want(burst.Deleted, tc.reason)
+		// The reaper removes the runner of a VM the cloud refused.
+		if w.createErr != nil && !tc.waits {
+			w.jobDone()
+		}
+		w.clean()
+		if n := strings.Count(strings.Join(w.calls, ","), "create"); n > 1 {
+			t.Errorf("%s: %d creates", tc.name, n)
+		}
+	}
+}
+
+// A create that worked but whose answer was lost is found by name.
+func TestCreateAnswerLost(t *testing.T) {
+	w := newWorld(t)
+	w.createErr, w.createLost, w.hideVMs = &burst.CloudError{Code: burst.CloudUnavailable}, true, true
+	if _, err := w.start(); err == nil {
+		t.Fatal("no error")
+	}
+	w.want(burst.Creating, "")
+	w.mustPass(minute)
+	w.want(burst.Booting, "")
+	w.runner(true, true)
+	w.mustPass(minute)
+	w.want(burst.Busy, "")
+}
+
+// A restart in every state: the new process finishes what it finds.
+func TestRestart(t *testing.T) {
+	t.Run("planned", func(t *testing.T) {
+		w := newWorld(t)
+		w.onRegister = func() {
+			w.restart() // the old process never hears the answer
+			w.mustPass(0)
+			w.want(burst.Deleting, burst.EndRestart)
+		}
+		_, _ = w.start()
+		w.mustPass(minute)
+		w.want(burst.Deleted, burst.EndRestart)
+		w.clean()
+	})
+	t.Run("creating, the VM came", func(t *testing.T) {
+		w := newWorld(t)
+		w.createErr, w.createLost = errDown, true
+		_, _ = w.start()
+		w.restart()
+		w.mustPass(minute)
+		w.want(burst.Booting, "")
+	})
+	t.Run("creating, no VM came", func(t *testing.T) {
+		w := newWorld(t)
+		w.createErr = errDown
+		_, _ = w.start()
+		w.restart()
+		w.mustPass(10 * minute)
+		w.mustPass(minute)
+		w.want(burst.Deleted, burst.EndCreateTimeout)
+		w.clean()
+	})
+	for _, tc := range []struct {
+		state        burst.State
+		online, busy bool
+	}{{burst.Booting, false, false}, {burst.Idle, true, false}, {burst.Busy, true, true}} {
+		t.Run(string(tc.state), func(t *testing.T) {
+			w := newWorld(t)
+			w.mustStart()
+			w.runner(tc.online, tc.busy)
+			w.mustPass(minute)
+			w.restart()
+			w.mustPass(minute)
+			w.want(tc.state, "")
+		})
+	}
+	t.Run("deleting", func(t *testing.T) {
+		w := newWorld(t)
+		w.mustStart()
+		w.stuck = true
+		w.jobDone()
+		w.mustPass(minute)
+		w.restart()
+		w.mustPass(minute)
+		w.want(burst.Deleting, burst.EndRunnerGone)
+		w.stuck = false
+		w.mustPass(minute)
+		w.mustPass(minute)
+		w.want(burst.Deleted, burst.EndRunnerGone)
+		w.clean()
+	})
+}
+
+// Turned off, paused or deleted while GitHub or the cloud answers.
+func TestChangedDuringStart(t *testing.T) {
+	stop := map[string]func(*world){
+		"off":        func(w *world) { w.ctl.On = false },
+		"paused":     func(w *world) { w.ctl.Paused = true },
+		"off, seen":  func(w *world) { w.ctl.On = false; w.mustPass(0) },
+		"delete all": func(w *world) { w.ctl.Paused = true; _ = w.e.DeleteAll(w.t.Context()) },
+	}
+	for name, change := range stop {
+		t.Run("registering, "+name, func(t *testing.T) {
+			w := newWorld(t)
+			w.onRegister = func() { change(w) }
+			if _, err := w.start(); !errors.Is(err, burst.ErrNotStarted) {
+				t.Fatalf("error %v", err)
+			}
+			w.mustPass(minute)
+			w.mustPass(minute)
+			if r := w.row(); r.State != burst.Deleted {
+				t.Fatalf("row %+v", r)
+			}
+			w.clean()
+			if strings.Contains(strings.Join(w.calls, ","), "create") {
+				t.Errorf("a VM was asked for: %v", w.calls)
+			}
+		})
+		t.Run("creating, "+name, func(t *testing.T) {
+			w := newWorld(t)
+			w.onCreate = func() { change(w) }
+			_, _ = w.start()
+			w.mustPass(minute)
+			if name == "paused" { // a pause leaves what exists
+				w.want(burst.Booting, "")
+				return
+			}
+			w.mustPass(minute)
+			if len(w.vms) != 0 {
+				t.Fatalf("a VM is left: %v", w.calls)
+			}
+			w.mustPass(10 * minute) // the late create would have shown by now
+			w.mustPass(minute)
+			if r := w.row(); r.State != burst.Deleted {
+				t.Fatalf("row %+v", r)
+			}
+		})
+	}
+}
+
+// A pass that read the rows before a start went on does not take the runner
+// the new VM needs.
+func TestPassBehindAStart(t *testing.T) {
+	w := newWorld(t)
+	rows := make(chan []burst.Row, 1)
+	w.onRegister = func() {
+		r, err := w.st.LiveBurstVMs(t.Context())
+		if err != nil {
+			t.Error(err)
+		}
+		rows <- r
+	}
+	w.mustStart()
+	w.e.Ledger = staleLedger{w.st, <-rows}
+	w.mustPass(minute)
+	w.want(burst.Booting, "")
+	if len(w.runners) != 1 {
+		t.Fatalf("the runner was deleted: %v", w.calls)
+	}
+}
+
+type staleLedger struct {
+	*store.Store
+	rows []burst.Row
+}
+
+func (l staleLedger) LiveBurstVMs(context.Context) ([]burst.Row, error) { return l.rows, nil }
+
+// Turning burst off removes every VM without a job and lets a busy one
+// finish; Delete all removes both.
+func TestOffAndDeleteAll(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		online, busy bool
+		off, all     bool // the VM is removed by turning off, by Delete all
+	}{{"booting", false, false, true, true}, {"idle", true, false, true, true}, {"busy", true, true, false, true}} {
+		w := newWorld(t)
+		w.mustStart()
+		w.runner(tc.online, tc.busy)
+		w.mustPass(minute)
+		w.ctl.On = false
+		w.mustPass(minute)
+		if removed := len(w.vms) == 0; removed != tc.off {
+			t.Errorf("%s, off: removed %v", tc.name, removed)
+		}
+		w = newWorld(t)
+		w.mustStart()
+		w.runner(tc.online, tc.busy)
+		w.mustPass(minute)
+		if err := w.e.DeleteAll(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if removed := len(w.vms) == 0; removed != tc.all {
+			t.Errorf("%s, Delete all: removed %v", tc.name, removed)
+		}
+		w.want(burst.Deleting, burst.EndDeleteAll)
+	}
+}
+
+// Delete all reaches every VM even when the cloud fails, and passes repeat it.
+func TestDeleteAllDuringAnOutage(t *testing.T) {
+	w := newWorld(t)
+	w.mustStart()
+	w.mustStart()
+	w.cloudDown = true
+	if err := w.e.DeleteAll(t.Context()); burst.CloudCode(err) != burst.CloudUnavailable {
+		t.Fatalf("error %v", err)
+	}
+	rows, err := w.st.LiveBurstVMs(t.Context())
+	if err != nil || len(rows) != 2 || rows[0].State != burst.Deleting || rows[1].State != burst.Deleting {
+		t.Fatalf("%+v, %v", rows, err)
+	}
+	if w.pass(minute) == nil {
+		t.Error("a pass that could not read the cloud says nothing")
+	}
+	w.cloudDown = false
+	w.mustPass(minute)
+	if len(w.vms) != 0 {
+		t.Fatalf("left: %v", w.vms)
+	}
+}
+
+// Delete all reads again what moved while it worked: no VM is skipped.
+func TestDeleteAllBehindAPass(t *testing.T) {
+	w := newWorld(t)
+	w.mustStart()
+	old, err := w.st.LiveBurstVMs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.runner(true, false)
+	w.mustPass(minute)
+	w.want(burst.Idle, "")
+	w.e.Ledger = &staleOnce{w.st, old}
+	if err := w.e.DeleteAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w.want(burst.Deleting, burst.EndDeleteAll)
+	if len(w.vms) != 0 {
+		t.Fatal("the VM is left")
+	}
+}
+
+type staleOnce struct {
+	*store.Store
+	rows []burst.Row
+}
+
+func (l *staleOnce) LiveBurstVMs(ctx context.Context) ([]burst.Row, error) {
+	if rows := l.rows; rows != nil {
+		l.rows = nil
+		return rows, nil
+	}
+	return l.Store.LiveBurstVMs(ctx)
+}
+
+// A runner that takes a job between the pass's read and its delete keeps its
+// VM, whether the last read or only GitHub's refusal shows it.
+func TestJobJustBeforeDelete(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		w := newWorld(t)
+		w.mustStart()
+		w.runner(true, false)
+		w.mustPass(minute)
+		w.want(burst.Idle, "")
+		w.freeDelete = !late // then only the read can save the job
+		w.onGet = func(int64) {
+			if !late {
+				w.runner(true, true)
+			}
+		}
+		if late { // busy only once the read has answered
+			w.e.Runners = busyOnDelete{github{w}}
+		}
+		w.mustPass(10 * minute)
+		if len(w.vms) != 1 || len(w.runners) != 1 {
+			t.Fatalf("late %v: the job was killed: %v", late, w.calls)
+		}
+		w.mustPass(minute)
+		w.want(burst.Busy, "")
+	}
+}
+
+type busyOnDelete struct{ github }
+
+func (g busyOnDelete) Delete(ctx context.Context, org string, id int64) error {
+	g.w.runner(true, true)
+	return g.github.Delete(ctx, org, id)
+}
+
+// A read that fails moves nothing but the end time, however long it lasts.
+func TestOutages(t *testing.T) {
+	for name, set := range map[string]func(*world, bool){
+		"GitHub is down":            func(w *world, v bool) { w.githubDown = v },
+		"the token lost its access": func(w *world, v bool) { w.noAccess = v },
+		"both are down":             func(w *world, v bool) { w.githubDown, w.cloudDown = v, v },
+	} {
+		for _, st := range []struct {
+			state        burst.State
+			online, busy bool
+		}{{burst.Booting, false, false}, {burst.Idle, true, false}, {burst.Busy, true, true}} {
+			w := newWorld(t)
+			w.mustStart()
+			w.runner(st.online, st.busy)
+			w.mustPass(minute)
+			set(w, true)
+			for range 5 {
+				if w.pass(20*minute) == nil {
+					t.Errorf("%s, %s: the pass says nothing", name, st.state)
+				}
+			}
+			w.want(st.state, "")
+			_ = w.pass(2 * time.Hour)
+			w.want(burst.Deleting, burst.EndExpired)
+			set(w, false)
+			w.mustPass(minute)
+			w.mustPass(minute)
+			w.want(burst.Deleted, burst.EndExpired)
+			if len(w.vms) != 0 {
+				t.Errorf("%s, %s: a VM is left", name, st.state)
+			}
+		}
+	}
+}
+
+// A list that lags does not make a runner or a VM "gone".
+func TestLaggingLists(t *testing.T) {
+	w := newWorld(t)
+	w.mustStart()
+	w.hideRunners, w.hideVMs = true, true
+	w.runner(true, true)
+	w.mustPass(minute)
+	w.want(burst.Busy, "")
+}
+
+// A VM is deleted only when the cloud says it is gone, and until then every
+// pass asks again.
+func TestDeleteIsRepeated(t *testing.T) {
+	w := newWorld(t)
+	w.mustStart()
+	w.deleteErr = &burst.CloudError{Code: burst.CloudRateLimited, Definite: true}
+	w.jobDone()
+	for range 3 {
+		if w.pass(minute) == nil {
+			t.Error("a failed delete says nothing")
+		}
+		w.want(burst.Deleting, burst.EndRunnerGone)
+	}
+	w.deleteErr = nil
+	w.mustPass(minute)
+	w.want(burst.Deleting, burst.EndRunnerGone) // accepted is not gone
+	w.mustPass(minute)
+	w.want(burst.Deleted, burst.EndRunnerGone)
+}
+
+// The runner config is a secret: it is in no row.
+func TestConfigIsNeverStored(t *testing.T) {
+	w := newWorld(t)
+	w.mustStart()
+	rows, err := w.st.DB.Query(`SELECT * FROM burst_vms`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	cols, _ := rows.Columns()
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		for i := range vals {
+			vals[i] = new(any)
+		}
+		if err := rows.Scan(vals...); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range vals {
+			if strings.Contains(fmt.Sprint(*v.(*any)), jitSecret) {
+				t.Errorf("column %s holds the config", cols[i])
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
