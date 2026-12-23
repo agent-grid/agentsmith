@@ -417,9 +417,9 @@ type OverviewRunnerScope struct {
 	// GroupsStatus is the group inventory's: available, partial, stale or
 	// unavailable; empty without a group filter.
 	GroupsStatus string `json:"groups_status,omitempty"`
-	// Scoped: machines, runners, utilization, coverage and the runner and
-	// CPU series cover only the runners in scope and their machines, by the
-	// last verified membership. False when a selected group's owner has no
+	// Scoped: machines, runners, utilization, coverage, the runner and CPU
+	// series, and the runners in waiting and capability cover only the
+	// runners in scope and their machines, by the last verified membership. False when a selected group's owner has no
 	// verified inventory (GroupsStatus partial or unavailable): those
 	// numbers stay fleet-wide.
 	Scoped bool `json:"scoped"`
@@ -514,6 +514,9 @@ type Overview struct {
 	// label (they may ask for a runner group, which GitHub's job record does not name,
 	// #495): in no row, and no runner is called able or unable to take them.
 	CapabilityUnlabelled int `json:"capability_unlabelled"`
+	// CapabilityUnmatched (Waiting.scoped only) counts the label sets left
+	// out because no runner in scope matches them and no job waits for them.
+	CapabilityUnmatched int `json:"capability_unmatched,omitempty"`
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -569,10 +572,14 @@ type LabelCapability struct {
 // sync, AsOf (absent when there was none: then nothing is known, and 0 is
 // not a count). The runners matched against them are live, from the agents.
 type WaitingNow struct {
-	Stale       bool       `json:"stale,omitempty"`
-	AsOf        *time.Time `json:"as_of,omitempty"`
-	Jobs        int        `json:"jobs"`
-	IdleRunners int        `json:"idle_runners"`
+	Stale bool       `json:"stale,omitempty"`
+	AsOf  *time.Time `json:"as_of,omitempty"`
+	// Scoped: under a runner filter (Overview.runner_scope.scoped), every
+	// runner here and in Overview.capability is one the filter selects,
+	// never the whole fleet's. The jobs are still all that wait.
+	Scoped      bool `json:"scoped,omitempty"`
+	Jobs        int  `json:"jobs"`
+	IdleRunners int  `json:"idle_runners"`
 	// IdleCanTake: idle runners that can take a waiting job.
 	IdleCanTake int `json:"idle_can_take"`
 	// IdlePossible: the other idle runners that only might, never counted as
@@ -615,6 +622,9 @@ type WaitingGroup struct {
 	PossibleBusy              int `json:"possible_busy"`
 	PossibleLabelsUnknown     int `json:"possible_labels_unknown,omitempty"`
 	PossibleLabelsUnknownBusy int `json:"possible_labels_unknown_busy,omitempty"`
+	// EligibleOutside (WaitingNow.scoped only): online runners the runner
+	// filter leaves out that can take it.
+	EligibleOutside int `json:"eligible_outside,omitempty"`
 	// Why they wait (SPEC.md §7 "Waiting jobs"). Ask: what the labels ask
 	// for. Cause: one Waiting* code. Matching: per machine, the online
 	// runners that can take them and whether that machine is under

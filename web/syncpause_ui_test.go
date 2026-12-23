@@ -31,7 +31,7 @@ out.push(sp.pauseWhy({ ...g, pause_reason: "github_retry" }));
 console.log(out.join(" | "));
 process.exit(0);`)
 	for _, want := range []string{
-		"GitHub sync paused until 02:07 PST · The GitHub user AgentSmith signs in as has 70 requests left this hour, and AgentSmith leaves them to other tools. The limit is that user's, shared with every other tool using the account; a separate GitHub user for AgentSmith has its own. Last sync 00:50 PST: open jobs are shown as they were then. Runners and machines stay live, from the agents.",
+		"GitHub sync paused until 02:07 PT · The GitHub user AgentSmith signs in as has 70 requests left this hour, and AgentSmith leaves them to other tools. The limit is that user's, shared with every other tool using the account; a separate GitHub user for AgentSmith has its own. Last sync 00:50 PT: open jobs are shown as they were then. Runners and machines stay live, from the agents.",
 		"| null | null | AgentSmith used its own hourly GitHub request budget. | GitHub asked AgentSmith to wait (rate limited).",
 	} {
 		if !strings.Contains(got, want) {

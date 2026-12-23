@@ -62,6 +62,10 @@
 //                  runners in three org machines; group ci's membership is
 //                  as last verified. Everything of GitHub's reads as last
 //                  known, never 0; runners and machines are live.
+// Each answers the runner filters too (#503): ?mock=orgfleet#/overview?
+// runner_groups=acme:21 scopes the Overview to group ci, whose mac-ci runners
+// are busy while its free size-s runner can take none of the waiting jobs, and
+// ?mock=waiting#/overview?runner_labels=linux to runners that can take none.
 //
 // classify() is the mock server's stand-in for internal/routing.Classify
 // and Explain, capabilities() for internal/routing.Capabilities; the dashboard itself never matches labels.
@@ -770,26 +774,48 @@ function job(repo, workflow, name, labels, createdAgoS, startedAgoS, runner) {
 // only: a project filter (a Set of repos) or null. Only its jobs wait; every
 // runner is still classified against them (reserved stays fleet-wide).
 const inFilter = (only, repo) => !only || only.has(repo.toLowerCase());
-function picture(now, only = null) {
-  const runners = RUNNERS.map(r => {
+
+// The runners a runner filter selects (the server's runnersInScope), or null
+// without one. filter: { labels: [label], groups: Set of "owner:id" }, lower
+// case. A runner whose labels are not known counts for its proven ones.
+function selectedRunners(filter, only) {
+  if (!filter || (!filter.labels.length && !filter.groups.size)) return null;
+  return RUNNERS.filter(r => {
+    const g = groupOf(r), viaGroup = !!g && (!only || g.repos.some(x => only.has(x)));
+    if (filter.groups.size ? !(g && filter.groups.has(`${g.owner}:${g.id}`) && viaGroup) : !viaGroup && !inFilter(only, r.scope || '')) return false;
+    return hasAll(r.labels, filter.labels);
+  });
+}
+
+// scope: a runner filter's runners, or null. The same jobs are then matched
+// against those only (the server's waitPicture.scoped).
+function picture(now, only = null, scope = null) {
+  const view = list => list.map(r => {
     const m = MACHINES[r.machine];
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope, labels: r.labels, unknown: r.unknown, busy: r.busy, repos: r.repos,
       pressure: machinePressure(m.host, latestOf(m, r.busy)) };
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
-  const pic = classify(runners, jobs, now);
+  const runners = view(RUNNERS), pic = classify(runners, jobs, now);
   // Window demand: each repo's jobs, spread over what its workflows ask for.
   const demand = Object.keys(JOBS).filter(repo => inFilter(only, repo)).flatMap(repo => {
     const rows = FX.ROUTING(repo);
     return rows.map(([, , labels]) => ({ repo, labels, n: Math.round(JOBS[repo].count / rows.length) }));
   });
-  pic.capability = capabilities(runners, jobs, demand);
+  pic.capability = capabilities(scope ? view(scope) : runners, jobs, demand);
   addConsent(pic.waiting, MACHINES.map(m => {
     const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy), scopes: rs.map(r => r.scope || ''),
       reserved: rs.some(r => r.labels.some(l => /(^|[-_.])releases?($|[-_.])/i.test(l))), pressure: machinePressure(m.host, latestOf(m, false)).pressure, orders: m.orders || null };
   }));
-  return pic;
+  if (!scope) return pic;
+  const own = classify(view(scope), jobs, now), all = pic.capability.capability;
+  const waiting = { ...own.waiting, scoped: true, groups: own.waiting.groups.map((g, i) => {
+    const fleet = pic.waiting.groups[i], outside = fleet.eligible - g.eligible;
+    return { ...g, ...(outside ? { eligible_outside: outside } : {}), ...(fleet.consent ? { consent: fleet.consent } : {}) };
+  }) };
+  const capability = all.filter(c => c.waiting || c.runners || c.possible), left = all.length - capability.length;
+  return { ...own, waiting, capability: { ...pic.capability, capability, ...(left ? { capability_unmatched: left } : {}) } };
 }
 
 const WIN = { '1h': 3600, '24h': 86400, '7d': 7 * 86400 };
@@ -874,18 +900,39 @@ export function waitingTrend(winMs, now, only = null) {
   return out;
 }
 
-export function waitingOverview(win, now, only = null) {
-  const pic = picture(now, only);
-  const online = RUNNERS.length, busy = RUNNERS.filter(r => r.busy).length;
+// Overview.runner_scope for a runner filter's runners (scope).
+function runnerScope(filter, scope) {
+  const hosts = new Set(scope.map(r => r.machine));
+  return {
+    labels: [...filter.labels].sort(),
+    groups: [...filter.groups].sort().map(key => {
+      const [owner, id] = key.split(':'), g = (FX.GROUPS || []).find(x => x.owner === owner && x.id === Number(id));
+      return { key, owner, id: Number(id), name: g ? g.name : '' };
+    }),
+    ...(filter.groups.size ? { groups_status: 'available' } : {}),
+    scoped: true,
+    shared_machines: [...hosts].filter(m => RUNNERS.some(r => r.machine === m && !scope.includes(r))).length,
+  };
+}
+
+// filter: the request's runner filter (selectedRunners), or null.
+export function waitingOverview(win, now, only = null, filter = null) {
+  const scope = selectedRunners(filter, only), pic = picture(now, only, scope), runners = scope || RUNNERS;
+  const online = runners.length, busy = runners.filter(r => r.busy).length;
+  const hosts = scope ? new Set(scope.map(r => r.machine)).size : MACHINES.length;
+  // Past buckets clipped to the runners in scope; can't take is fleet-wide only.
+  const points = series(win, now, only).map(p => (!scope ? p : { ...p, online_runners: online ? Math.min(p.online_runners, online) : null,
+    busy_runners: online ? Math.min(p.busy_runners, online) : null, cpu_pct: online ? p.cpu_pct : null, idle_cant_take: null }));
   return {
     window: win,
-    machines: { total: MACHINES.length, online: MACHINES.length, busy: new Set(RUNNERS.filter(r => r.busy).map(r => r.machine)).size, offline: 0, draining: 0 },
+    ...(scope ? { runner_scope: runnerScope(filter, scope) } : {}),
+    machines: { total: hosts, online: hosts, busy: new Set(runners.filter(r => r.busy).map(r => r.machine)).size, offline: 0, draining: 0 },
     runners: { total: online, online, busy, offline: 0, draining: 0, reserved: pic.reserved },
     jobs: jobsFor(only),
     utilization_pct: 41, coverage_pct: 100, hosted_minutes: 0, other_minutes: 0, providers: [],
     running: LIVE.filter(j => inFilter(only, j.repo)),
     recent: [],
-    timeseries: series(win, now, only),
+    timeseries: points,
     github: fixtureGitHub(now),
     agents: { behind: 0, ahead: 0, rejected: 0 },
     draining: [],

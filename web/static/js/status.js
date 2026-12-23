@@ -61,7 +61,7 @@ export function unconfirmedSince(job) {
   return job.confirmed_at ? `not confirmed since ${confirmedWhen(job)}` : 'never confirmed by GitHub';
 }
 
-// "Running? · as of 22:18 PST" (a full date when not today): the short cell text
+// "Running? · as of 22:18 PT" (a full date when not today): the short cell text
 // for an unconfirmed job, in place of "Running 17h". It may wrap; the full
 // sentence is the tooltip.
 export function unconfirmedCell(job) {

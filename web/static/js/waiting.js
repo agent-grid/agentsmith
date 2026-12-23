@@ -1,6 +1,10 @@
 // Waiting jobs beside idle runners (SPEC.md §7 "Waiting jobs"): the words
 // for Overview.waiting and Machine.idle_cant_take. The server classifies
 // (the Routing matcher, internal/routing); this only words it.
+//
+// Under a runner filter (WaitingNow.scoped, SPEC.md §7.4) the runners are the
+// selected ones only. Words that would then read as about the whole fleet say
+// "selected": sel is true in the functions that take one group.
 
 import { fmtDur } from './dom.js';
 
@@ -160,17 +164,19 @@ const stateWords = (n, busy) => busy === n ? (n === 1 ? 'busy' : n === 2 ? 'both
 // "2 match, both busy, on mac-1", "1 matches, idle, on mac-1", or when none
 // is certain: "1 org runner may match, busy, on build-1", "1 runner may match
 // (labels not known), busy, on build-1".
-export function matchWords(g) {
+export function matchWords(g, sel = false) {
   const ms = (g && g.matching) || [];
   const n = ms.reduce((a, m) => a + m.runners, 0), busy = ms.reduce((a, m) => a + m.busy, 0);
   if (!n) {
     const ps = (g && g.possible_matching) || [];
     const pn = ps.reduce((a, m) => a + m.runners, 0), pb = ps.reduce((a, m) => a + m.busy, 0);
     const pu = ps.reduce((a, m) => a + (m.labels_unknown || 0), 0);
-    if (pn) return `${mightWho(pn, pu)} may match${pu ? ` (${mightWhy(pn, pu)})` : ''}, ${stateWords(pn, pb)}, on ${names(ps)}`;
-    return g && g.possible ? `none match for sure: ${mightWho(g.possible, g.possible_labels_unknown)} might` : 'no online runner matches';
+    if (pn) return `${mightWho(pn, pu, sel ? 'selected ' : '')} may match${pu ? ` (${mightWhy(pn, pu)})` : ''}, ${stateWords(pn, pb)}, on ${names(ps)}`;
+    if (g && g.possible) return `none match for sure: ${mightWho(g.possible, g.possible_labels_unknown, sel ? 'selected ' : '')} might`;
+    return `no ${sel ? 'selected ' : ''}online runner matches`;
   }
-  return `${n === 1 ? '1 matches' : `${n} match`}, ${stateWords(n, busy)}, on ${names(ms)}`;
+  const match = sel ? plural(n, 'selected runner matches', 'selected runners match') : n === 1 ? '1 matches' : `${n} match`;
+  return `${match}, ${stateWords(n, busy)}, on ${names(ms)}`;
 }
 
 // "2 org runners might, 1 busy and 1 idle (group access not verified)", "1
@@ -185,13 +191,13 @@ function mightWords(n, busy, unknown) {
 
 // The one-line cause: "the machine that can take them, mac-1, is 94%
 // disk-full and swapping", or null when the match line says it all.
-export function causeWords(g) {
+export function causeWords(g, sel = false) {
   if (!g) return null;
   if (g.cause === 'saturated') {
     const hot = (g.matching || []).filter(m => (m.pressure || []).length);
     const one = hot.length === 1 && (g.matching || []).length === 1;
     return one
-      ? `the machine that can take them is ${pressureWords(hot[0])}`
+      ? `the machine ${sel ? 'with the selected runners ' : ''}that can take them is ${pressureWords(hot[0])}`
       : hot.map(m => `${m.machine} is ${pressureWords(m)}`).join('; ');
   }
   if (g.cause === 'idle_match') return 'GitHub should start one soon';
@@ -299,24 +305,29 @@ export function queueRowsPlan(w, now, alertS, max) {
 
 // The cause in the row's own words, for the tip: "the machine that can
 // take them is 94% disk-full and swapping", else the match line.
-export function causeText(g) {
-  const c = causeWords(g);
-  return c ? c[0].toUpperCase() + c.slice(1) : (() => { const m = matchWords(g); return m[0].toUpperCase() + m.slice(1); })();
+export function causeText(g, sel = false) {
+  const c = causeWords(g, sel);
+  return c ? c[0].toUpperCase() + c.slice(1) : (() => { const m = matchWords(g, sel); return m[0].toUpperCase() + m.slice(1); })();
 }
+
+// " 2 runners outside the selection can.", or '' when none can.
+const outsideWords = g => (g.eligible_outside > 0 ? ` ${plural(g.eligible_outside, 'runner', 'runners')} outside the selection can.` : '');
 
 // One plain sentence for why a group waits, with no runner or label names
 // (those are in whyLines, behind the row's toggle): "Every runner that can
-// take them is busy."
-export function plainWhy(g) {
+// take them is busy." With sel it is about the selected runners, and says so
+// when none of them is sure to take the jobs but a runner outside is.
+export function plainWhy(g, sel = false) {
   if (!g) return null;
+  const selected = sel ? 'selected ' : '', which = sel ? ' with the selected runners' : '';
   const them = g.jobs === 1 ? 'it' : 'them';
   if (g.cause === 'saturated') {
     const hot = (g.matching || []).filter(m => (m.pressure || []).length);
     const all = (g.matching || []).length;
-    if (hot.length === 1 && all === 1) return `The machine that can take ${them} is ${pressureWords(hot[0])}.`;
-    return `${hot.length === all ? 'The machines' : 'Some of the machines'} that can take ${them} are short of disk or memory, or overloaded.`;
+    if (hot.length === 1 && all === 1) return `The machine${which} that can take ${them} is ${pressureWords(hot[0])}.`;
+    return `${hot.length === all ? 'The machines' : 'Some of the machines'}${which} that can take ${them} are short of disk or memory, or overloaded.`;
   }
-  if (g.cause === 'idle_match') return `A runner that can take ${them} is free: GitHub should start one soon.`;
+  if (g.cause === 'idle_match') return `A ${selected}runner that can take ${them} is free: GitHub should start one soon.`;
   const one = g.jobs === 1;
   if (g.cause === 'hosted') return `${one ? 'It asks' : 'They ask'} for GitHub-hosted runners: none of your runners takes ${them}.`;
   if (g.cause === 'labels_unknown') {
@@ -326,21 +337,21 @@ export function plainWhy(g) {
   const ms = g.matching || [];
   const n = ms.reduce((a, m) => a + m.runners, 0), busy = ms.reduce((a, m) => a + m.busy, 0);
   if (!n) {
-    return g.possible ? `No runner is sure to take ${them}: ${mightWords(g.possible, g.possible_busy || 0, g.possible_labels_unknown)}.`
-      : `No online runner can take ${them}.`;
+    if (g.possible) return `No ${selected}runner is sure to take ${them}: ${mightWords(g.possible, g.possible_busy || 0, g.possible_labels_unknown)}.${outsideWords(g)}`;
+    return sel ? `None of the selected online runners can take ${them}.${outsideWords(g)}` : `No online runner can take ${them}.`;
   }
-  if (busy === n) return n === 1 ? `The one runner that can take ${them} is busy.` : `Every runner that can take ${them} is busy (${n} of ${n}).`;
-  return `${plural(n - busy, 'runner', 'runners')} that can take ${them} ${n - busy === 1 ? 'is' : 'are'} free: GitHub should start one soon.`;
+  if (busy === n) return n === 1 ? `The one ${selected}runner that can take ${them} is busy.` : `Every ${selected}runner that can take ${them} is busy (${n} of ${n}).`;
+  return `${plural(n - busy, `${selected}runner`, `${selected}runners`)} that can take ${them} ${n - busy === 1 ? 'is' : 'are'} free: GitHub should start one soon.`;
 }
 
 // The detail lines of one group: the match (with the cause) and the idle.
-export function whyLines(g) {
-  const cause = causeWords(g);
-  const lines = [cause && g.cause === 'saturated' ? `${matchWords(g)}. ${cause[0].toUpperCase()}${cause.slice(1)}` : [matchWords(g), cause].filter(Boolean).join('; ')];
+export function whyLines(g, sel = false) {
+  const cause = causeWords(g, sel), match = matchWords(g, sel);
+  const lines = [cause && g.cause === 'saturated' ? `${match}. ${cause[0].toUpperCase()}${cause.slice(1)}` : [match, cause].filter(Boolean).join('; ')];
   const reserved = reservedMatchWords(g);
   if (reserved) lines.push(reserved);
   const idle = mergedIdle(g.idle, idleWords).map(idleWords);
-  if (idle.length) lines.push(idle.join(' · '));
+  if (idle.length) lines.push(`${sel ? 'Of the selected runners: ' : ''}${idle.join(' · ')}`);
   return lines;
 }
 
@@ -375,14 +386,39 @@ function waitedWords(gs, now, who = 'The oldest of those') {
   return waitTone(s) ? ` ${jobsOf(gs) === 1 ? 'It' : who} has waited ${fmtDur(s)}${longWait(s)}` : '';
 }
 
+// Under a runner filter, the waiting jobs that no selected runner can or might
+// take; [] without one.
+export const outOfReach = w => (w && w.scoped ? fleetGroups(w).filter(g => !g.eligible && !g.possible) : []);
+
+// " Runners outside the selection can.": whether others can take the n jobs of
+// those groups. Singular while no job has more than one such runner (two
+// groups may mean the same one, so it is not counted).
+export function othersCan(groups) {
+  const able = groups.filter(g => g.eligible_outside > 0);
+  if (!able.length) return '';
+  const who = able.every(g => g.eligible_outside === 1) ? 'A runner' : 'Runners';
+  return ` ${who} outside the selection can${able.length === groups.length ? '' : ` take ${jobsOf(able)} of them`}.`;
+}
+
 // The Busy runners tile's sentence (SPEC §7): whether a job waits while a
 // runner that can take it idles. "N runners are idle." in the ok tone only
 // when no job waits. The tone is the longest wait's, whichever group it is
 // in, like the Waiting tile. idle: the tile's idle runners; waiting: whether
 // the live list holds waiting jobs, which w may lack (read at another
-// moment, or w is left out under a runner filter).
+// moment). Under a runner filter (w.scoped) it is about the selected runners:
+// jobs none of them can take are counted apart, and set no tone.
 export function runnersSentence(w, { idle, busy = 0, waiting = false, now = Date.now() }) {
   const groups = (w && w.groups) || [];
+  const selected = w && w.scoped ? 'selected ' : '';
+  const cant = outOfReach(w);
+  if (cant.length) {
+    const n = jobsOf(cant);
+    const none = `one of the selected online runners can take ${n === 1 ? 'it' : 'them'}.${othersCan(cant)}`;
+    const rest = groups.filter(g => !cant.includes(g));
+    if (!rest.length) return { text: `${plural(n, 'job is', 'jobs are')} waiting. N${none}`, tone: null };
+    const said = runnersSentence({ ...w, jobs: jobsOf(rest), groups: rest, apart: cant }, { idle, busy, waiting, now });
+    return { ...said, text: `${said.text} ${plural(n, 'other job is', 'other jobs are')} waiting; n${none}` };
+  }
   const fleet = fleetGroups(w), bare = unlabelledGroups(w), hosted = groups.filter(g => g.hosted);
   const nBare = jobsOf(bare), nHosted = jobsOf(hosted);
   const tone = groups.length ? waitTone(Math.max(...groups.map(g => waitS(g, now)))) : null;
@@ -402,23 +438,27 @@ export function runnersSentence(w, { idle, busy = 0, waiting = false, now = Date
       : `${plural(nBare, 'job is', 'jobs are')} waiting. ${plainWhy({ jobs: nBare, cause: 'labels_unknown' })}${waitedWords(bare, now, 'The oldest')}`;
     return { text, tone };
   }
-  if (nHosted) return { text: `${idle ? '' : 'Every runner is busy. '}${nHosted === 1 ? 'A job is' : 'Jobs are'} waiting. ${plainWhy({ jobs: nHosted, cause: 'hosted' })}${waitedWords(hosted, now, 'The oldest')}`, tone };
-  if (!idle) return 'Every runner is busy.';
-  if (waiting) return { text: `Jobs are waiting. Whether ${idle === 1 ? 'the idle runner' : `one of the ${idle} idle runners`} can take them is not known here.`, tone: null };
-  return { text: `${idle} ${idle === 1 ? 'runner is' : 'runners are'} idle.`, tone: 'ok' };
+  if (nHosted) return { text: `${idle ? '' : `Every ${selected}runner is busy. `}${nHosted === 1 ? 'A job is' : 'Jobs are'} waiting. ${plainWhy({ jobs: nHosted, cause: 'hosted' })}${waitedWords(hosted, now, 'The oldest')}`, tone };
+  if (!idle) return `Every ${selected}runner is busy.`;
+  if (waiting) {
+    const can = `whether ${idle === 1 ? `the idle ${selected}runner` : `one of the ${idle} idle ${selected}runners`} can take them.`;
+    return { text: `Jobs are waiting. ${w ? 'They are not matched to runners yet: the next refresh says' : 'The server did not say'} ${can}`, tone: null };
+  }
+  return { text: `${idle} ${selected}${idle === 1 ? 'runner is' : 'runners are'} idle.`, tone: 'ok' };
 }
 
 // runnersSentence for the waiting jobs that name self-hosted labels (fleet,
-// oldest first).
+// oldest first). w.apart: the groups it counts apart, which may be older.
 function fleetSentence(w, fleet, busy, now) {
   const oldest = fleet[0], total = jobsOf(fleet), all = jobsOf(w.groups);
-  const older = g => w.groups.some(x => waitS(x, now) > waitS(g, now));
+  const sel = !!w.scoped, selected = sel ? 'selected ' : '';
+  const older = (g, gs = [...w.groups, ...(w.apart || [])]) => gs.some(x => waitS(x, now) > waitS(g, now));
   const waiting = all === 1 ? 'A job is waiting.' : 'Jobs are waiting.';
   // Why the oldest job waits, when it is one of several: "The oldest has
   // waited 40m 00s: far too long. No online runner can take it."
   const oldestWords = () => {
-    const who = older(oldest) ? 'The oldest with self-hosted labels' : 'The oldest';
-    const s = waitS(oldest, now), why = plainWhy({ ...oldest, jobs: 1 });
+    const who = older(oldest, w.apart || []) ? 'The oldest of those' : older(oldest) ? 'The oldest with self-hosted labels' : 'The oldest';
+    const s = waitS(oldest, now), why = plainWhy({ ...oldest, jobs: 1 }, sel);
     return waitTone(s) ? `${who} has waited ${fmtDur(s)}${longWait(s)} ${why}` : `${who}: ${lower(why)}`;
   };
   // An idle runner can take some of them: the problem case once one of those
@@ -429,10 +469,10 @@ function fleetSentence(w, fleet, busy, now) {
     const which = n < all ? `${n} of them` : all === 1 ? 'it' : 'them';
     const its = all === 1 ? 'it' : n === 1 ? 'that one' : older(startable[0]) ? 'the oldest of those' : 'the oldest';
     const say = waitTone(s) ? `is idle, yet ${its} has waited ${fmtDur(s)}${longWait(s)}` : 'is free: GitHub should start one soon.';
-    return `${waiting} A runner that can take ${which} ${say}${oldest.cause === 'idle_match' ? '' : ` ${oldestWords()}`}`;
+    return `${waiting} A ${selected}runner that can take ${which} ${say}${oldest.cause === 'idle_match' ? '' : ` ${oldestWords()}`}`;
   }
   const idle = w.idle_runners;
-  if (!(idle > 0) || w.idle_can_take > 0) return `${waiting} ${oldest.jobs === all ? plainWhy(oldest) : oldestWords()}`;
+  if (!(idle > 0) || w.idle_can_take > 0) return `${waiting} ${oldest.jobs === all ? plainWhy(oldest, sel) : oldestWords()}`;
   // Runners idle, and none is known to be able to take these jobs.
   const them = total === 1 ? 'it' : 'them';
   const sets = new Set(fleet.map(g => labelKey(g.labels))).size;
@@ -444,13 +484,13 @@ function fleetSentence(w, fleet, busy, now) {
     const unknown = w.idle_possible_labels_unknown || 0;
     const might = one ? mightWords(oldest.possible, oldest.possible_busy || 0, oldest.possible_labels_unknown)
       : `${mightWho(w.idle_possible, unknown, 'idle ')} might (${mightWhy(w.idle_possible, unknown)})`;
-    const rest = !one ? ` ${oldestWords()}` : oldest.eligible > 0 ? ` ${plainWhy(oldest)}` : '';
-    return `${need}; ${idle === 1 ? 'the one idle runner is not' : `none of the ${idle} idle runners is`} sure to take ${them}: ${might}.${rest}`;
+    const rest = !one ? ` ${oldestWords()}` : oldest.eligible > 0 ? ` ${plainWhy(oldest, sel)}` : outsideWords(oldest);
+    return `${need}; ${idle === 1 ? `the one idle ${selected}runner is not` : `none of the ${idle} idle ${selected}runners is`} sure to take ${them}: ${might}.${rest}`;
   }
   let why = null;
   if (fleet.every(g => g.cause === 'no_match')) why = busy > 0 ? 'No busy runner can either.' : null;
-  else why = fleet.length === 1 ? plainWhy(oldest) : oldestWords();
-  return `${need}; ${idle === 1 ? "the one idle runner can't" : `none of the ${idle} idle runners can`} take ${them}.${why ? ` ${why}` : ''}`;
+  else why = fleet.length === 1 ? plainWhy(oldest, sel) : oldestWords();
+  return `${need}; ${idle === 1 ? `the one idle ${selected}runner can't` : `none of the ${idle} idle ${selected}runners can`} take ${them}.${why ? ` ${why}` : ''}`;
 }
 
 // The runners of a row that only might take its jobs, for its Matching, Busy
@@ -486,35 +526,39 @@ export function possibleCells(c) {
 // job it can take is the flagged case once that job has waited past the
 // warning mark. w is Overview.waiting: its groups say, per repo, which of the
 // row's jobs such a runner might take, so none is said to maybe take another's.
+// Under a runner filter (w.scoped) the row is about the selected runners: its
+// shape is the longest wait's among the jobs one of them can or might take.
 export function capabilityState(c, w, now = Date.now()) {
   const since = t => Math.max(0, (now - Date.parse(t)) / 1000);
+  const selected = w && w.scoped ? 'selected ' : '';
   if (!c.waiting) {
     const unknown = c.possible_labels_unknown || 0;
-    if (!c.runners && c.possible > 0) return ['neutral', unknown ? `No runner is sure to match; ${mightWhy(c.possible, unknown)}` : `Only org runners match; ${NOT_VERIFIED}`];
-    if (!c.runners) return ['offline', 'No online runner can take these'];
+    if (!c.runners && c.possible > 0) return ['neutral', unknown ? `No ${selected}runner is sure to match; ${mightWhy(c.possible, unknown)}` : `Only ${selected}org runners match; ${NOT_VERIFIED}`];
+    if (!c.runners) return ['offline', `No ${selected}online runner can take these`];
     return c.busy >= c.runners ? ['running', 'All busy'] : ['pass', 'Runner free'];
   }
-  const kind = waitKind(since(c.oldest_created_at));
   const might = c.waiting_possible || 0, mightIdle = might - (c.waiting_possible_busy || 0);
   const unk = c.waiting_labels_unknown || 0, unkBusy = c.waiting_labels_unknown_busy || 0;
   const groups = fleetGroups(w).filter(g => labelKey(g.labels) === labelKey(c.labels));
+  const takeable = groups.filter(g => g.eligible || g.possible);
+  const kind = waitKind(!selected ? since(c.oldest_created_at) : Math.max(0, ...takeable.map(g => since(g.oldest_created_at))));
   // The jobs in a repo with no runner that can take them: some runner might
   // take some (unsure), nothing online the others.
   const unsure = jobsOf(groups.filter(g => !g.eligible && g.possible > 0)), none = c.waiting_unmatched - unsure;
-  const noRunner = none > 0 ? ` · no runner for ${none} of the ${c.waiting}` : '';
+  const noRunner = none > 0 ? ` · no ${selected}runner for ${none} of the ${c.waiting}` : '';
   if (!c.waiting_runners) {
-    if (unk && mightIdle > 0) return [kind, `${plural(mightIdle, 'runner that might match is', 'runners that might match are')} idle; ${mightWhy(mightIdle, unk - unkBusy)}${noRunner}`];
-    if (unk) return [kind, `${might === 1 ? 'The one runner that might match is' : `${might === 2 ? 'Both' : `All ${might}`} runners that might match are`} busy; ${mightWhy(might, unk)}${noRunner}`];
-    if (mightIdle > 0) return [kind, `${mightIdle === 1 ? 'An org runner that matches is' : `${mightIdle} org runners that match are`} idle; ${NOT_VERIFIED}${noRunner}`];
-    if (might) return [kind, `${might === 1 ? 'The org runner that matches is' : `${might === 2 ? 'Both' : `All ${might}`} org runners that match are`} busy; ${NOT_VERIFIED}${noRunner}`];
-    return [kind, c.runners > 0 ? 'No runner can take these: matching ones serve other repos' : 'No online runner can take these'];
+    if (unk && mightIdle > 0) return [kind, `${plural(mightIdle, `${selected}runner that might match is`, `${selected}runners that might match are`)} idle; ${mightWhy(mightIdle, unk - unkBusy)}${noRunner}`];
+    if (unk) return [kind, `${might === 1 ? `The one ${selected}runner that might match is` : `${might === 2 ? 'Both' : `All ${might}`} ${selected}runners that might match are`} busy; ${mightWhy(might, unk)}${noRunner}`];
+    if (mightIdle > 0) return [kind, `${mightIdle === 1 ? `${selected ? 'A selected' : 'An'} org runner that matches is` : `${mightIdle} ${selected}org runners that match are`} idle; ${NOT_VERIFIED}${noRunner}`];
+    if (might) return [kind, `${might === 1 ? `The ${selected}org runner that matches is` : `${might === 2 ? 'Both' : `All ${might}`} ${selected}org runners that match are`} busy; ${NOT_VERIFIED}${noRunner}`];
+    return [kind, c.runners > 0 ? `No ${selected}runner can take these: matching ones serve other repos` : `No ${selected}online runner can take these`];
   }
   let words;
   if (c.idle_can_take > 0) {
     if (waitTone(since(c.takeable_since))) words = 'Runner idle, job still waiting';
     else words = kind === 'queued' ? 'Runner idle: should start soon' : 'Runner idle for some, older jobs still wait';
   } else words = c.busy >= c.runners ? 'All busy' : 'Busy: the idle ones serve other repos';
-  if (unsure > 0) words += ` · no runner is sure to take ${unsure} of the ${c.waiting}`;
+  if (unsure > 0) words += ` · no ${selected}runner is sure to take ${unsure} of the ${c.waiting}`;
   words += noRunner;
   // None that can take them is idle, but one that might is: whose
   // jobs it might take.
@@ -524,7 +568,7 @@ export function capabilityState(c, w, now = Date.now()) {
     const repos = whose.map(g => g.repo), left = repos.length - 2;
     const jobs = repos.length === 1 ? `${repos[0]}'s ${whose[0].jobs === 1 ? 'job' : 'jobs'}`
       : left > 0 ? `jobs of ${repos[0]}, ${repos[1]} and ${left} more` : `jobs of ${repos[0]} and ${repos[1]}`;
-    words += ` · ${mightWho(mightIdle, unk - unkBusy, 'idle ')} might take ${jobs}`;
+    words += ` · ${mightWho(mightIdle, unk - unkBusy, `idle ${selected}`)} might take ${jobs}`;
   }
   return [kind, words];
 }
@@ -541,6 +585,7 @@ export function capabilityNotes(d) {
     rows.some(c => !some(c) || c.possible_labels_unknown < c.possible) ? 'Not verified: org runners that match, whose runner group access to the repo is not verified.' : null,
     rows.some(some) ? [LABELS_RULE, unknownWords(d.waiting && d.waiting.labels_unknown)].filter(Boolean).join(' ') : null,
     d.capability_more > 0 ? `${plural(d.capability_more, 'more label set', 'more label sets')} not shown.` : null,
+    d.capability_unmatched > 0 ? `${plural(d.capability_unmatched, 'label set', 'label sets')} that no selected runner matches and no job waits for ${d.capability_unmatched === 1 ? 'is' : 'are'} not shown.` : null,
     n > 0 ? `${plural(n, 'job', 'jobs')} asked for no label (for example a runner group), so ${n === 1 ? 'it is' : 'they are'} not in this table.` : null,
   ].filter(Boolean);
 }
@@ -549,14 +594,20 @@ export function capabilityNotes(d) {
 // match, e.g. "acme/web's 7 waiting need macOS · mac-ci: 2 match, both
 // busy, on mac-1".
 export function tileWords(w) {
-  const gs = fleetGroups(w);
-  if (!gs.length) return null;
-  const g = gs[0];
+  const gs = fleetGroups(w), g = tileGroup(w);
+  if (!g) return null;
   const more = gs.length > 1 ? ` (+${plural(gs.length - 1, 'other group', 'other groups')})` : '';
   // Saturated is not "add runners": the tile says the machine's state too.
   const hot = g.cause === 'saturated' ? (g.matching || []).filter(m => (m.pressure || []).length) : [];
   const sat = hot.length === 1 ? `, which is ${pressureWords(hot[0])}` : hot.length ? `; ${hot.map(m => `${m.machine} is ${pressureWords(m)}`).join(', ')}` : '';
-  return `${g.repo}'s ${g.jobs} waiting need ${askWords(g)}: ${matchWords(g)}${sat}${more}`;
+  return `${g.repo}'s ${g.jobs} waiting need ${askWords(g)}: ${matchWords(g, !!w.scoped)}${sat}${more}`;
+}
+
+// The group both Details lines are about: the oldest, or under a runner
+// filter the oldest that a selected runner can or might take, if any.
+function tileGroup(w) {
+  const gs = fleetGroups(w);
+  return (w && w.scoped && gs.find(g => g.eligible || g.possible)) || gs[0];
 }
 
 // The Busy runners tile's idle line: "8 idle runners can't take them: 4
@@ -566,11 +617,12 @@ export function tileWords(w) {
 // no runner is sure to match; beside able runners that are all busy it names
 // those alone, and the tile's sentence (runnersSentence) says that one might.
 export function tileIdleWords(w) {
-  const g = fleetGroups(w)[0];
+  const g = tileGroup(w);
   const idle = mergedIdle(((g && g.idle) || []).filter(it => it.reason !== 'org_runner' && it.reason !== 'labels_unknown'), shortIdle);
   const n = idle.reduce((a, it) => a + it.runners, 0);
   if (!n) return null;
-  return `${plural(n, 'idle runner', 'idle runners')} can't take them: ${idle.map(shortIdle).join(' · ')}`;
+  const selected = w.scoped ? 'selected ' : '';
+  return `${plural(n, `idle ${selected}runner`, `idle ${selected}runners`)} can't take them: ${idle.map(shortIdle).join(' · ')}`;
 }
 
 // A Machines row's waiting line (Machine.waiting), short enough for the

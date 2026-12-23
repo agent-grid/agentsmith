@@ -63,7 +63,7 @@ const unk = (n, busy, idle) => [g(12, ["release-linux"], "runner_labels_unknown"
 say("some of each", pic([g(12, GPU, "org_only", 1, { possible: 3, possible_busy: 1, possible_labels_unknown: 1 })], 7, { idle_possible: 2, idle_possible_labels_unknown: 1 }));
 say("labelled and unlabelled", pic([g(50, [], "labels_unknown", 3), g(7, BIG, "no_match", 2)], 7));
 say("live list only", pic([], 3), 3);
-say("scoped", null, 1);`)
+say("no waiting picture", null, 1);`)
 	want := strings.Join([]string{
 		"nothing waits: 7 runners are idle. [ok]",
 		"no match: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. [plain]",
@@ -104,8 +104,78 @@ say("scoped", null, 1);`)
 		"labels not known, busy: 1 job waiting needs release-linux; none of the 7 idle runners can take it. No runner is sure to take it: 2 runners might, both busy (labels not known). [warn]",
 		"some of each: 1 job waiting needs self-hosted, gpu; none of the 7 idle runners is sure to take it: 3 runners might, 1 busy and 2 idle (group access not verified or labels not known). [warn]",
 		"labelled and unlabelled: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. 3 other jobs name no labels, so what they ask for is not known. The oldest of those has waited 50m 00s: far too long. [fail]",
-		"live list only: Jobs are waiting. Whether one of the 3 idle runners can take them is not known here. [plain]",
-		"scoped: Jobs are waiting. Whether the idle runner can take them is not known here. [plain]",
+		"live list only: Jobs are waiting. They are not matched to runners yet: the next refresh says whether one of the 3 idle runners can take them. [plain]",
+		"no waiting picture: Jobs are waiting. The server did not say whether the idle runner can take them. [plain]",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// #503: under a runner filter the sentence is about the selected runners.
+// Jobs none of them can take are counted apart, set no tone, and never read
+// as jobs no runner of the fleet can take.
+func TestRunnersSentenceScoped(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const now = Date.parse("2026-01-02T12:00:00Z");
+const g = (min, labels, cause, jobs = 1, more = {}) => ({ repo: "acme/web", labels, jobs, cause, hosted: cause === "hosted",
+  oldest_created_at: new Date(now - min * 60e3).toISOString(), eligible: 0, possible: 0, ...more });
+const m = (runners, busy) => ({ eligible: runners, eligible_busy: busy, matching: [{ machine: "build-1", runners, busy, pressure: [] }] });
+const BIG = ["self-hosted", "linux", "big"], GPU = ["self-hosted", "gpu"], MAC = ["self-hosted", "macos"];
+const say = (name, groups, idle, more = {}) => {
+  const s = w.runnersSentence({ scoped: true, jobs: groups.reduce((a, x) => a + x.jobs, 0), idle_runners: idle, idle_can_take: 0, idle_possible: 0, groups, ...more },
+    { idle, busy: 2, waiting: groups.length > 0, now });
+  console.log(name + ": " + (s.text || s) + " [" + (s.tone || "plain") + "]");
+};
+say("nothing waits", [], 3);
+say("nothing waits, all busy", [], 0);
+say("none can", [g(50, GPU, "no_match", 2)], 3);
+say("none can, others can", [g(50, GPU, "no_match", 2, { eligible_outside: 1 })], 3);
+say("none can, two others can", [g(50, GPU, "no_match", 2, { eligible_outside: 2 })], 3);
+say("none can, others can some", [g(50, GPU, "no_match", 2, { eligible_outside: 1 }), g(40, MAC, "no_match")], 1);
+say("busy", [g(12, BIG, "busy", 2, m(2, 2))], 0);
+say("busy, others idle", [g(12, BIG, "busy", 2, m(2, 2))], 3);
+say("busy, older job none can", [g(50, GPU, "no_match", 1, { eligible_outside: 2 }), g(5, BIG, "busy", 2, m(2, 2))], 1);
+say("two sets, older job none can", [g(50, GPU, "no_match"), g(12, BIG, "busy", 1, m(1, 1)), g(5, MAC, "busy", 1, m(1, 1))], 0);
+say("idle match", [g(50, GPU, "no_match"), g(14, BIG, "idle_match", 2, m(2, 1))], 1, { idle_can_take: 1 });
+say("might", [g(5, GPU, "org_only", 1, { possible: 1, eligible_outside: 1 })], 1, { idle_possible: 1 });
+say("might, idle one beside an able one outside, two sets", [g(12, GPU, "org_only", 1, { possible: 1, eligible_outside: 2 }), g(5, BIG, "busy", 1, m(1, 1))], 1, { idle_possible: 1 });
+say("hosted and none", [g(5, ["ubuntu-latest"], "hosted"), g(4, GPU, "no_match")], 0);
+const one = g(5, GPU, "no_match", 1, { eligible_outside: 1, idle: [{ reason: "missing_labels", runners: 2, os: "Linux", arch: "X64", missing: ["gpu"] }] });
+console.log([w.plainWhy(one, true), w.plainWhy(one), ...w.whyLines(one, true)].join(" | "));
+const pic = { scoped: true, groups: [one, g(4, BIG, "busy", 2, { ...m(2, 2), idle: one.idle })] };
+console.log(w.tileWords(pic) + " | " + w.tileIdleWords(pic));
+const cap = (more, groups = []) => { const [k, s] = w.capabilityState({ labels: GPU, runners: 0, busy: 0, possible: 0, waiting: 1, waiting_runners: 0, waiting_possible: 0, waiting_unmatched: 1, idle_can_take: 0, oldest_created_at: one.oldest_created_at, ...more }, { scoped: true, groups }, now); return k + ": " + s; };
+console.log([cap({}), cap({ runners: 1 }), cap({ waiting: 0 }), cap({ runners: 1, busy: 1, waiting_runners: 1, waiting_unmatched: 0 }, [g(35, GPU, "busy", 1, m(1, 1))])].join(" | "));
+// Two repos ask for the same labels: acme/api's job, 3 h old, is none of the
+// selected runners' to take, and acme/web's two are a minute old.
+const mixed = (mine, more) => cap({ runners: 2, busy: 2, waiting: 3, waiting_runners: 2, oldest_created_at: new Date(now - 180 * 60e3).toISOString(), ...more },
+  [{ ...g(180, GPU, "no_match"), repo: "acme/api" }, g(mine, GPU, "busy", 2, m(2, 2))]);
+console.log([mixed(1), mixed(12), mixed(1, { busy: 1, idle_can_take: 1, takeable_since: new Date(now - 60e3).toISOString() })].join(" | "));
+console.log(cap({ possible: 1, waiting: 3, waiting_possible: 1, waiting_unmatched: 3, oldest_created_at: new Date(now - 180 * 60e3).toISOString() },
+  [{ ...g(180, GPU, "no_match"), repo: "acme/api" }, g(1, GPU, "org_only", 2, { possible: 1 })]));
+console.log(w.capabilityNotes({ capability: [], capability_unmatched: 1 }).join(" ") + " " + w.capabilityNotes({ capability: [], capability_unmatched: 3 }).join(" "));`)
+	want := strings.Join([]string{
+		"nothing waits: 3 selected runners are idle. [ok]",
+		"nothing waits, all busy: Every selected runner is busy. [plain]",
+		"none can: 2 jobs are waiting. None of the selected online runners can take them. [plain]",
+		"none can, others can: 2 jobs are waiting. None of the selected online runners can take them. A runner outside the selection can. [plain]",
+		"none can, two others can: 2 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can. [plain]",
+		"none can, others can some: 3 jobs are waiting. None of the selected online runners can take them. A runner outside the selection can take 2 of them. [plain]",
+		"busy: Jobs are waiting. Every selected runner that can take them is busy (2 of 2). [warn]",
+		"busy, others idle: 2 jobs waiting need self-hosted, linux, big; none of the 3 idle selected runners can take them. Every selected runner that can take them is busy (2 of 2). [warn]",
+		"busy, older job none can: 2 jobs waiting need self-hosted, linux, big; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 1 other job is waiting; none of the selected online runners can take it. Runners outside the selection can. [plain]",
+		"two sets, older job none can: Jobs are waiting. The oldest of those has waited 12m 00s: a long wait. The one selected runner that can take it is busy. 1 other job is waiting; none of the selected online runners can take it. [warn]",
+		"idle match: Jobs are waiting. A selected runner that can take them is idle, yet the oldest of those has waited 14m 00s: a long wait. 1 other job is waiting; none of the selected online runners can take it. [warn]",
+		"might: 1 job waiting needs self-hosted, gpu; the one idle selected runner is not sure to take it: 1 org runner might, and it is idle (group access not verified). 1 runner outside the selection can. [plain]",
+		"might, idle one beside an able one outside, two sets: 2 jobs waiting need self-hosted, gpu and 1 more label set; the one idle selected runner is not sure to take them: 1 idle org runner might (group access not verified). The oldest has waited 12m 00s: a long wait. No selected runner is sure to take it: 1 org runner might, and it is idle (group access not verified). 2 runners outside the selection can. [warn]",
+		"hosted and none: Every selected runner is busy. A job is waiting. It asks for GitHub-hosted runners: none of your runners takes it. 1 other job is waiting; none of the selected online runners can take it. [plain]",
+		"None of the selected online runners can take it. 1 runner outside the selection can. | No online runner can take it. | no selected online runner matches | Of the selected runners: 2 idle don't have the gpu label (Linux X64)",
+		"acme/web's 2 waiting need linux, big: 2 selected runners match, both busy, on build-1 (+1 other group) | 2 idle selected runners can't take them: 2 Linux without the gpu label",
+		"queued: No selected online runner can take these | queued: No selected runner can take these: matching ones serve other repos | offline: No selected online runner can take these | fail: All busy",
+		"queued: All busy · no selected runner for 1 of the 3 | warn: All busy · no selected runner for 1 of the 3 | queued: Runner idle: should start soon · no selected runner for 1 of the 3",
+		"queued: A selected org runner that matches is idle; group access not verified · no selected runner for 1 of the 3",
+		"1 label set that no selected runner matches and no job waits for is not shown. 3 label sets that no selected runner matches and no job waits for are not shown.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -261,17 +331,16 @@ process.exit(0);`)
 	}
 }
 
-// The panel on the page, from the mock states; hidden under a runner filter
-// and for a server without Overview.capability.
+// The panel on the page, from the mock states; hidden for a server without Overview.capability.
 func TestCapabilityPanel(t *testing.T) {
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
 const { handle } = await import("./js/mock.js");
 const txt = n => (n ? n.textContent.replace(/\s+/g, " ").trim() : "none");
-async function show(name, mode, tweak = () => {}) {
+async function show(name, mode, tweak = () => {}, filter = "") {
   const main = new Node("main");
   const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
   const d = await ov.load(ctx);
-  d.ov = await handle("GET", "/api/ui/overview?window=24h", null, mode);
+  d.ov = await handle("GET", "/api/ui/overview?window=24h" + filter, null, mode);
   tweak(d.ov);
   ov.view(ctx, d);
   const rows = [], notes = [];
@@ -293,7 +362,7 @@ await show("orgfleet", "orgfleet");
 await show("unknownlabels", "unknownlabels");
 await show("only unlabelled", "waiting", o => { o.capability = []; o.capability_unlabelled = 4; });
 await show("nothing asked", "waiting", o => { o.capability = []; });
-await show("scoped", "waiting", o => { o.runner_scope = { labels: ["mac-ci"], groups: [], scoped: true, shared_machines: 0 }; });
+await show("scoped", "waiting", () => {}, "&runner_labels=linux");
 await show("older server", "waiting", o => { delete o.capability; });
 process.exit(0);`)
 	want := `idlematch
@@ -336,6 +405,9 @@ only unlabelled
   4 jobs asked for no label (for example a runner group), so they are not in this table.
 nothing asked
 scoped
+  macOS mac-ci | No selected online runner can take these | 0 | 0 | 0 | 6 | T | 100
+  Linux X64 | All busy | 2 | 2 | 0 | 0 | – not available | 62
+  1 label set that no selected runner matches and no job waits for is not shown.
 older server`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
