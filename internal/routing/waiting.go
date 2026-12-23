@@ -38,6 +38,11 @@ type Job struct {
 	Repo      string
 	Labels    []string
 	CreatedAt time.Time
+	// ReadAt is when a sync last read it from GitHub, zero when not known.
+	// EarlierRead: that was a sync before the last one, which is only said while
+	// syncing is current. Matching uses neither.
+	ReadAt      time.Time
+	EarlierRead bool
 }
 
 // Idle runner classes (Waiting.Class), first that applies.
