@@ -531,9 +531,13 @@ func TestReapAsksForARunnerTheListLacks(t *testing.T) {
 	w.hideRunners = true
 	equal(t, "missed", removed(w.mustReap(5*minute)))
 	w.getErr = errDown
-	equal(t, "missed, and no answer", removed(w.mustReap(5*minute)))
+	out, err := w.reap(5 * minute)
+	equal(t, "missed, and no answer", removed(out))
+	if err == nil || !strings.Contains(err.Error(), "runner "+ours+" of acme: ") {
+		t.Errorf("the error %v does not name the runner", err)
+	}
 	w.hideRunners, w.getErr = false, nil
-	out, _ := w.reap(20 * minute)
+	out, _ = w.reap(20 * minute)
 	equal(t, "listed again", removed(out))
 	equal(t, "since the first", troubles(out), "runner_delete acme "+ours)
 	w.dropErr = nil
@@ -569,6 +573,45 @@ func TestReapTellsOnceWithAListThatLags(t *testing.T) {
 		w.addRunner("acme", ours, false)
 		w.addVM(ours, w.clock.Add(9*time.Hour))
 		equal(t, "a new one", removed(w.mustReap(minute)), told...)
+	}
+}
+
+// A runner that took a job after a delete whose answer was lost is no trouble
+// either, whether the list shows it or misses it.
+func TestReapBusyAfterALostDeleteIsNoTrouble(t *testing.T) {
+	for _, missed := range []bool{false, true} {
+		w := newWorld(t)
+		id := w.addRunner("acme", ours, false)
+		w.dropErr = errDown
+		_, _ = w.reap(0)
+		r := w.runners[id]
+		r.Busy = true
+		w.runners[id] = r
+		w.hideRunners = missed
+		equal(t, "busy", troubles(w.mustReap(10*minute)))
+		equal(t, "long after", troubles(w.mustReap(2*time.Hour)))
+		// Free again: a new 30 minutes.
+		r.Busy = false
+		w.runners[id] = r
+		_, _ = w.reap(minute)
+		out, _ := w.reap(29 * minute)
+		equal(t, "free for 29 minutes", troubles(out))
+		out, _ = w.reap(minute)
+		equal(t, "free for 30 minutes", troubles(out), "runner_delete acme "+ours)
+	}
+}
+
+// GitHub said that it is deleted. That a later read of it fails changes
+// nothing.
+func TestReapDoneIsNoTroubleWhenTheNextReadFails(t *testing.T) {
+	w := newWorld(t)
+	w.addRunner("acme", ours, false)
+	equal(t, "deleted", removed(w.mustReap(0)), "runner "+ours+" "+burst.ReapNoRow)
+	w.getErr = errDown
+	for range 3 {
+		out, _ := w.reap(20 * minute)
+		equal(t, "attention", troubles(out))
+		equal(t, "again", removed(out))
 	}
 }
 

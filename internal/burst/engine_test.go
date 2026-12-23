@@ -357,7 +357,7 @@ func (g github) List(ctx context.Context, org string) ([]burst.Runner, error) {
 	return out, nil
 }
 
-func (g github) Get(ctx context.Context, _ string, id int64) (burst.Runner, error) {
+func (g github) Get(ctx context.Context, org string, id int64) (burst.Runner, error) {
 	if err := g.w.bounded(ctx); err != nil {
 		return burst.Runner{}, err
 	}
@@ -371,7 +371,7 @@ func (g github) Get(ctx context.Context, _ string, id int64) (burst.Runner, erro
 		return burst.Runner{}, errDown
 	}
 	r, ok := g.w.runners[id]
-	if !ok || g.w.noAccess {
+	if !ok || g.w.noAccess || cmp.Or(g.w.orgOf[id], "acme") != org {
 		return burst.Runner{}, burst.ErrRunnerNotFound
 	}
 	return r, nil
