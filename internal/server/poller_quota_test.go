@@ -277,13 +277,13 @@ func TestPauseEndsWithOnePacedCycle(t *testing.T) {
 		return true
 	}
 	delay, status := quotaCycle(t, s)
-	if delay != 20*time.Minute || status.PauseReason != api.GitHubPauseRetry || !status.Stale {
+	if delay != pauseCheckEvery || !status.NextRetryAt.Equal(now.Add(20*time.Minute)) || status.PauseReason != api.GitHubPauseRetry || !status.Stale {
 		t.Fatalf("throttled: next in %s, status %+v", delay, status)
 	}
 	q.fail = nil
 	q.reset()
-	*now = now.Add(10 * time.Minute)
-	if delay, _ = quotaCycle(t, s); len(q.sent) != 0 || delay != 10*time.Minute {
+	*now = now.Add(16 * time.Minute)
+	if delay, _ = quotaCycle(t, s); len(q.sent) != 0 || delay != 4*time.Minute {
 		t.Fatalf("mid pause: sent %v, next in %s", q.sent, delay)
 	}
 	*now = now.Add(delay)

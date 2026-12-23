@@ -59,7 +59,7 @@ func TestReservePauseEndsAtTheHeadersReset(t *testing.T) {
 				if requests != sent {
 					t.Fatalf("at +%s: %d requests, want %d", now.Sub(start), requests, sent)
 				}
-				if st.PauseReason != api.GitHubPauseReserve || st.NextRetryAt == nil || !st.NextRetryAt.Equal(until) || delay != until.Sub(now) ||
+				if st.PauseReason != api.GitHubPauseReserve || st.NextRetryAt == nil || !st.NextRetryAt.Equal(until) || delay != min(pauseCheckEvery, until.Sub(now)) ||
 					st.RateRemaining == nil || *st.RateRemaining != left || !strings.HasSuffix(st.LastError, pausedSuffix(&until)) {
 					t.Fatalf("at +%s: wake in %s, status %+v", now.Sub(start), delay, st)
 				}
@@ -249,20 +249,82 @@ func TestOtherEndpointFamiliesNeverMoveTheReserve(t *testing.T) {
 			t.Errorf("%s: %d left after /user, want 850", name, *b.Remaining)
 		}
 	}
-	// GitHub's names win over the paths when they tell the counters apart.
+	// A counter GitHub names otherwise is not that of /repos, also on a path
+	// that usually is.
 	var b githubBudget
-	b.observe(now, answer("/repos/acme/web", "repo_core", 900, 10*time.Minute), nil)
+	b.observe(now, answer("/repos/acme/web", "core", 900, 10*time.Minute), nil)
 	b.observe(now, answer("/user", "org_core", 4835, 50*time.Minute), nil)
 	if *b.Remaining != 900 || !b.Reset.Equal(now.Add(10*time.Minute)) {
 		t.Errorf("/user on another counter: %+v", b.rateReading)
 	}
-	b.observe(now, answer("/user", "org_core", 0, 50*time.Minute), nil)
-	if b.familyPause(now, "/user") == nil || *b.Remaining != 900 {
-		t.Errorf("/user used up on its own counter: %+v", b)
+	// Refused there, no other request would wait: the credential does.
+	refused := answer("/repos/acme/web/other", "other", 0, 50*time.Minute)
+	b.observe(now, refused, &github.HTTPError{Status: 403, Remaining: refused.Remaining, Reset: refused.Reset})
+	if p := b.limitPause(now, githubRateReserve); p == nil || p.kind != api.GitHubPauseRetry || !p.at.Equal(now.Add(50*time.Minute)) || *b.Remaining != 900 {
+		t.Errorf("refused on another counter: pause %+v, %d left", p, *b.Remaining)
 	}
-	b.observe(now, answer(groups, "repo_core", 880, 10*time.Minute), nil)
-	if *b.Remaining != 880 {
-		t.Errorf("/orgs on the /repos counter: %d left, want 880", *b.Remaining)
+}
+
+// Minting a runner registration token is a /repos path with a counter of its
+// own (actions_runner_registration). In the PAT-only setup it shares the
+// poller's token and budget row, and must not hide what /repos has left.
+func TestRunnerRegistrationNeverMovesTheReserve(t *testing.T) {
+	now := jobTestNow
+	const runs, mint = "/repos/acme/web/actions/runs", "/repos/acme/web/actions/runners/registration-token"
+	for _, name := range []string{registrationResource, "", "core"} {
+		var b githubBudget
+		step := func(path, resource string, remaining int, reset time.Duration, want int, paused bool) {
+			t.Helper()
+			b.observe(now, github.Rate{Path: path, Resource: resource, Remaining: &remaining, Reset: now.Add(reset)}, nil)
+			p := b.limitPause(now, githubRateReserve)
+			if *b.Remaining != want || !b.Reset.Equal(now.Add(10*time.Minute)) || (p != nil) != paused || (paused && !p.at.Equal(b.Reset)) {
+				t.Errorf("named %q, %d left on %s: %+v, pause %+v", name, remaining, path, b.rateReading, p)
+			}
+		}
+		step(runs, "core", 1100, 10*time.Minute, 1100, false)
+		b.spend(now, mint)
+		step(mint, name, 9999, time.Hour, 1100, false)
+		step(runs, "core", 900, 10*time.Minute, 900, true)
+		step(runs, "core", 20, 10*time.Minute, 20, true)
+		// Used up, it holds back minting alone.
+		step(mint, name, 0, time.Hour, 20, true)
+		if p := b.familyPause(now, mint); p == nil || !p.at.Equal(now.Add(time.Hour)) || b.familyPause(now, runs) != nil {
+			t.Errorf("named %q: registrations used up: %+v", name, p)
+		}
+	}
+}
+
+// A late answer, sent before the reset and overtaken by one of the new hour,
+// says nothing about the new hour.
+func TestLateAnswerFromTheHourBefore(t *testing.T) {
+	now := jobTestNow
+	answer := func(remaining int, reset time.Duration) github.Rate {
+		return github.Rate{Path: "/repos/acme/web", Remaining: &remaining, Reset: now.Add(reset)}
+	}
+	var b githubBudget
+	b.observe(now, answer(4900, time.Hour), nil)
+	for _, passed := range []time.Duration{-time.Second, 0} {
+		b.observe(now, answer(800, passed), nil)
+		if p := b.limitPause(now, githubRateReserve); p != nil || *b.Remaining != 4900 || !b.Reset.Equal(now.Add(time.Hour)) || !b.HeaderReset {
+			t.Fatalf("reset %s: %+v, pause %+v", passed, b.rateReading, p)
+		}
+	}
+	b.observe(now, answer(800, time.Hour), nil)
+	if p := b.limitPause(now, githubRateReserve); p == nil || *b.Remaining != 800 {
+		t.Fatalf("same hour: %+v, pause %+v", b.rateReading, p)
+	}
+}
+
+// A server clock hours behind makes the reset look that far off. Once it is
+// put right the next check, minutes later, ends the pause.
+func TestPauseIsCheckedAgainWithinMinutes(t *testing.T) {
+	now := jobTestNow
+	p := githubPause{at: now.Add(5 * time.Hour)}
+	if d := p.wake(now); d != pauseCheckEvery {
+		t.Errorf("sleeps %s", d)
+	}
+	if d := p.wake(p.at.Add(-time.Minute)); d != time.Minute {
+		t.Errorf("sleeps %s with a minute to go", d)
 	}
 }
 

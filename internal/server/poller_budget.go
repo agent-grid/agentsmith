@@ -151,10 +151,8 @@ func (s *Server) hourlyLimit(ctx context.Context, cred pollCredential) (int, err
 // alone drives the reserve, the pause and every number shown.
 type githubBudget struct {
 	rateReading
-	// Resource is what GitHub calls the /repos counter, when it says.
-	Resource string
-	// Others are the readings of other families, by the first part of their
-	// path ("orgs"). One pauses only its own requests, once it is used up.
+	// Others are the readings of other families (pathFamily, answered). One
+	// pauses only its own requests, once it is used up.
 	Others  map[string]*rateReading
 	Minutes map[int64]int
 	// PausedUntil holds a budget pause until resumeHeadroom requests have
@@ -176,19 +174,25 @@ type rateReading struct {
 	SecondaryFailures int
 }
 
+// GitHub's names (x-ratelimit-resource) for the counter of /repos and for that
+// of runner registrations.
+const (
+	mainResource         = "core"
+	registrationResource = "actions_runner_registration"
+)
+
 // pathFamily is the endpoint family of an API path; "" for that of /repos,
-// whose counter /user and /users share.
+// whose counter /user and /users share. Minting a runner registration token is
+// a /repos path with a counter of its own.
 func pathFamily(path string) string {
-	first := pathHead(path)
+	if strings.HasSuffix(path, "/actions/runners/registration-token") {
+		return registrationResource
+	}
+	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	switch first {
 	case "repos", "user", "users":
 		return ""
 	}
-	return first
-}
-
-func pathHead(path string) string {
-	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	return first
 }
 
@@ -206,35 +210,30 @@ func (b *githubBudget) other(family string) *rateReading {
 	return b.Others[family]
 }
 
-// answered is the reading an answer is about, nil for that of /repos. The path
-// decides, unless GitHub names the two counters: then its names do. It may
-// call both "core".
+// answered is the reading an answer is about, nil for that of /repos. When
+// GitHub names the counter, only the main one is that of /repos. Other
+// families stay apart whatever the name: GitHub calls that of /orgs the same.
 func (b *githubBudget) answered(rate github.Rate) *rateReading {
-	first := pathHead(rate.Path)
-	switch {
-	case first == "repos":
-		if rate.Resource != "" {
-			b.Resource = rate.Resource
-		}
-		return nil
-	case rate.Resource != "" && b.Resource != "" && rate.Resource != b.Resource:
-		return b.other(first)
-	case rate.Resource != "" && rate.Resource == b.Resource && rate.Resource != "core":
-		return nil
+	family := pathFamily(rate.Path)
+	if family == "" && rate.Resource != "" && rate.Resource != mainResource {
+		family = rate.Resource
 	}
-	return b.other(pathFamily(rate.Path))
+	return b.other(family)
 }
 
 // familyPause is a pause of the requests to path's family alone: its own
 // counter is used up, or GitHub refused it.
 func (b *githubBudget) familyPause(now time.Time, path string) *githubPause {
-	family := pathHead(path)
-	if b.Others[family] == nil {
+	family := pathFamily(path)
+	if family == "" || b.Others[family] == nil {
 		return nil
 	}
 	pause := b.Others[family].limitPause(now, 0)
 	if pause != nil && pause.kind == api.GitHubPauseReserve {
 		pause.reason = "GitHub limit for /" + family + " requests reached"
+		if family == registrationResource {
+			pause.reason = "GitHub limit for runner registrations reached"
+		}
 	}
 	return pause
 }
@@ -393,10 +392,12 @@ func (b *githubBudget) observe(now time.Time, rate github.Rate, failure *github.
 		if other != nil {
 			other.SecondaryFailures = 0
 		}
-	case other != nil && failure.RetryAfter == "":
+	case failure.RetryAfter == "" && pathFamily(rate.Path) != "":
 		other.observeFailure(now, failure)
 	default:
-		// Retry-After tells the whole credential to wait, whatever the path.
+		// Retry-After tells the whole credential to wait, whatever the path. So
+		// does a refused /repos path on a counter no path is known for: nothing
+		// else would hold its next request.
 		b.observeFailure(now, failure)
 	}
 }
@@ -421,6 +422,9 @@ func (b *rateReading) observeFailure(now time.Time, failure *github.HTTPError) {
 func (b *rateReading) observeRate(now time.Time, rate github.Rate) {
 	if rate.Remaining == nil {
 		return
+	}
+	if !rate.Reset.IsZero() && !rate.Reset.After(now) && b.Reset.After(now) {
+		return // a late answer about the hour before the stored one
 	}
 	if rate.Reset.After(now) {
 		if b.HeaderReset && b.Reset.After(rate.Reset) {
@@ -526,9 +530,15 @@ func (b *githubBudget) pause(now time.Time, limit, floor int) *githubPause {
 	return &githubPause{b.PausedUntil, "request budget reached", api.GitHubPauseBudget}
 }
 
-// wake is how long the poller sleeps in pause: until its end, unless Settings
-// wakes it.
-func (p *githubPause) wake(now time.Time) time.Duration { return max(time.Second, p.at.Sub(now)) }
+// pauseCheckEvery bounds one sleep in a pause. Waking sends nothing while the
+// pause holds; it only notices a server clock that has been put right.
+const pauseCheckEvery = 5 * time.Minute
+
+// wake is how long the poller sleeps before it looks at the pause again: at
+// its end at the latest, unless Settings wakes it.
+func (p *githubPause) wake(now time.Time) time.Duration {
+	return min(pauseCheckEvery, max(time.Second, p.at.Sub(now)))
+}
 
 func maxTime(a, b time.Time) time.Time {
 	if b.After(a) {
