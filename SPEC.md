@@ -1847,12 +1847,25 @@ What `on` will do, building on the settings and the matcher of §3.7. When jobs 
 **How many VMs a backlog needs is a separate design (#520), not written yet, and `on` stays refused until it is agreed, built and measured in the dry run.** One VM per overdue job, as the dry run of §3.7 counts, is too many for a backlog our own runners will soon clear. That design must size for the time to clear the queue, and must not count on a runner or VM that is tied up in a long job. This section fixes only what holds whatever it says:
 
 - **At most** one VM for each overdue job that rules 1 to 4 of §3.7 leave, less the pool's VMs that can still take a job (`planned`, `creating`, `booting` and `idle`, unless the runner has gone offline). Each VM counts once, for one label set. A busy one takes no other job, so it does not count.
-- **Limits, in order:** `hours_cap`, `spend_cap`, `max_vms`, and at most 2 new VMs per evaluation (`ramp`).
-- **One evaluation per queue sample** (§6), one at a time. Opening the Overview or calling `fleet_summary` shows a decision and never starts a VM.
+- **Limits, in order,** the first that applies being the reason: `paused`; `backoff`, while the pool waits or has an ended VM that is not judged yet; `hours_cap`; `spend_cap`; `max_vms`, which is never more than 50; and at most 2 new VMs per evaluation (`ramp`), one that fails at once included. They are checked again before each start, and a limit counts as reached at its exact value. When a setting, the pause or the rows can't be read, nothing starts.
+- **One evaluation per queue sample** (§6), one at a time, also across a restart: a sample is skipped when a VM was made since it was taken. Opening the Overview or calling `fleet_summary` shows a decision and never starts a VM.
 
-**Failures and backoff.** A VM *ran a job* if its runner was seen busy or a synced job names its runner id. Whether it ran one is judged after a GitHub sync newer than its end, since a short job can start and finish between two passes. A VM that ended without running one is a **failure** if its runner never came online, or if a job of its pool is still overdue (GitHub does not say which group a job asks for, so it may be one these VMs can't take). It is never a failure when the admin removed it, or burst was paused or turned off before the VM was created. After a failure its pool waits 10 minutes, after a second in a row 20, and a third pauses burst (`paused`) until the admin presses Resume. VMs of the pool that had already started when one failed count with it as one failure, so a bad image does not use up all three at once. The count is per pool and worked out from the rows, so a restart keeps it; a VM of that pool that ran a job, or Resume, resets it. The pause is stored.
+**What an ended VM says about its pool.** A VM has ended once it has a reason to go, not only when it is deleted. Each is judged once, after a GitHub sync that began later than its end, since a short job can start and finish between two passes. The outcome is stored on its row. The first line that fits:
 
-A quota error, or a refused credential on any call, deletes included, pauses at once. A rate limit or a server error does not: it is retried. **A pause stops new starts only.** Existing VMs, deletes and the reaper go on. Nothing else in AgentSmith depends on burst.
+| Ended VM | Outcome |
+|---|---|
+| its runner was seen busy, or a synced job names its runner id | `ran`: the count of failures is 0 again |
+| ended by Delete all, by turning burst off, by a pause or by a restart of the server | `none`: changes nothing |
+| the registration or the create had no definite answer, also until its end time, or no token could be had | `delay`: the pool waits 10 minutes, the count stays |
+| its runner never came online, provisioning failed, or the cloud (its rate limit included) or GitHub refused it | `failed` |
+| online and never took a job, and a job of its pool is still overdue (GitHub does not say which group a job asks for, so it may be one these VMs can't take) | `failed` |
+| online and never took a job, and none is overdue | `none` |
+
+**Backoff.** A pool is its organization, runner group and labels; letter case and the order of the labels make no difference, so corrected labels start a new count. After a failure it waits 10 minutes from the judgement, after a second in a row 20, and a third pauses burst for every pool. VMs that existed when a failure was judged count with it as one, so a bad image does not use up all three at once; each still makes the pool wait from its own judgement. A job ends the count, not a wait that has begun. All of it is worked out from the rows, so a restart keeps it. The third failure is stored only after its pause, so a crash between the two can't lose it.
+
+**The pause** is stored (`burst_pause`) with its time, its cause and, for failures, the pool. Its causes are `failures`, `quota`, `credential` and `delete_all`. The first stays until Resume, after which the failures judged before it no longer count; Resume while burst is not paused changes nothing. A pause that can't be stored still holds in the running server and is tried again by every pass, reaper run and evaluation. If the stored pause can't be read, burst counts as paused.
+
+A quota error on a create, or a refused credential on any call, deletes included, pauses at once. For GitHub that is a 401, or a 403 that is not a rate limit; a 404 is not one, since it can be about the thing asked for. A rate limit or a server error does not: it is retried. **A pause stops new starts only.** Existing VMs, deletes and the reaper go on. Nothing else in AgentSmith depends on burst.
 
 #### Runner registration
 
