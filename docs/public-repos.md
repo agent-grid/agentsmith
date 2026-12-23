@@ -240,9 +240,9 @@ steps:
   The call sets all three fields: read `orgs/ORG/actions/permissions` first and send your org's current `enabled_repositories` and `allowed_actions`.
 - `persist-credentials: false` on `actions/checkout`, so the git token isn't left in `.git/config` for the next job on a persistent runner.
 
-### 3.4 Release builds on fresh GitHub-hosted VMs
+### 3.4 Release builds on a dedicated runner
 
-`release.yml` runs every job on `ubuntu-latest`, a fresh VM per job, so nothing left on a persistent runner can reach a release. `check-workflows-selfhosted.sh` allows GitHub-hosted runners only for releases and Pages. The manual benchmark workflow runs on the dedicated self-hosted pool. Release and benchmark jobs carry the fork guard from 3.1.
+Run releases on a fresh VM per job that serves nothing else, so nothing left on a persistent runner can reach a release. Here, `release.yml` runs only on the `agentsmith-release` label, and `check-workflows-selfhosted.sh` refuses that label in every other workflow and GitHub-hosted runners in all of them. No runner has the label yet, so a release waits in the queue until one does. The manual benchmark workflow runs on the dedicated self-hosted pool. Release and benchmark jobs carry the fork guard from 3.1.
 
 ## 🔒&nbsp;4. The maintainer habit
 
