@@ -3,9 +3,10 @@ package mcp
 // DrainResult projects the dashboard's drain view without exposing machine
 // facts, job records or audit identities. Serving machines omit drain.
 type DrainResult struct {
-	AsOf    Time         `json:"as_of"`
-	Machine DrainMachine `json:"machine"`
-	Changed bool         `json:"changed"`
+	JobsFrozenSince string       `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time         `json:"as_of"`
+	Machine         DrainMachine `json:"machine"`
+	Changed         bool         `json:"changed"`
 }
 
 type DrainMachine struct {
@@ -51,8 +52,9 @@ func (r *DrainResult) Cut() bool {
 }
 
 var DrainResultSchema = Obj(map[string]Schema{
-	"as_of":   timeS("Server time."),
-	"changed": Bool("Whether this call changed the drain intent."),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"as_of":             asOfSchema,
+	"changed":           Bool("Whether this call changed the drain intent."),
 	"machine": Obj(map[string]Schema{
 		"id": Str("Machine id."), "name": Untrusted("Display name."), "status": Enum("", "online", "busy", "offline"),
 		"drain": Obj(map[string]Schema{

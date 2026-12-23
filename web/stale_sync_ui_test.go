@@ -130,6 +130,13 @@ const scoped = await handle("GET", "/api/ui/overview?window=1h&runner_labels=siz
 console.log("scoped: " + scoped.waiting.scoped + " " + squash(labels.summary({ ...sel, groups: [] }, scoped.waiting)));
 const ms = (await handle("GET", "/api/ui/machines", null, "paused")).items;
 console.log("machines: " + ms.every(m => m.waiting.stale && m.waiting.as_of));
+// #538: the mock marks what the server marks, first and on each row.
+const list = await handle("GET", "/api/ui/jobs?status=queued", null, "paused");
+for (const [k, r] of [["overview", o], ["scoped overview", scoped], ["jobs", list]]) console.log("frozen " + k + ": " + (Object.keys(r)[0] === "jobs_frozen_since" && r.jobs_frozen_since === r.github.last_success_at));
+const rows = [o, scoped].flatMap(r => [...r.waiting.groups, ...r.capability]);
+console.log("rows: " + (rows.length > 0 && rows.every(r => r.stale === true)));
+const cur = await handle("GET", "/api/ui/overview?window=1h", null, "waiting");
+console.log("current: " + ("jobs_frozen_since" in cur || [...cur.waiting.groups, ...cur.capability].some(r => "stale" in r)));
 process.exit(0);`)
 	for _, want := range []string{
 		"jobs: 133 open jobs below last known As of ", "They may have started or finished since.",
@@ -138,6 +145,7 @@ process.exit(0);`)
 		"106 jobs waiting as of ", "GitHub sync is not current.",
 		"scoped: true Matching runners now ",
 		"machines: true",
+		"frozen overview: true", "frozen scoped overview: true", "frozen jobs: true", "rows: true", "current: false",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q", want)

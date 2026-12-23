@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"runtime"
 	"strings"
@@ -45,6 +46,9 @@ type cli struct {
 	// now and sleep drive server drain --wait in tests (nil: real time).
 	now   func() time.Time
 	sleep func(time.Duration)
+	// listen replaces server run's net.Listen in tests (nil: real), so a test
+	// can hand over a listener it already holds.
+	listen func(network, address string) (net.Listener, error)
 }
 
 func osCLI() *cli {

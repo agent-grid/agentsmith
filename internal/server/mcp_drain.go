@@ -90,8 +90,13 @@ func (s *Server) mcpChangeDrain(ctx context.Context, id, until string) (any, int
 	if err != nil {
 		return nil, 0, err
 	}
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	out := &mcp.DrainResult{
-		AsOf: mcp.Time(now), Changed: change.Action != "",
+		JobsFrozenSince: frozen,
+		AsOf:            mcp.Time(now), Changed: change.Action != "",
 		Machine: mcp.DrainMachine{ID: m.ID, Name: mcp.Clean(m.DisplayName), Status: m.Status},
 	}
 	if d := m.Drain; d != nil {
