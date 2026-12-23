@@ -19,6 +19,7 @@ import (
 type Sampler struct {
 	home     string
 	previous cpu.TimesStat
+	pending  chan []api.DiskMount // a disk read still running (disks.go)
 }
 
 func New(ctx context.Context, home string) *Sampler {
@@ -44,7 +45,7 @@ func (s *Sampler) Sample(ctx context.Context, now time.Time) (api.Sample, api.Ho
 		return sample, facts, fmt.Errorf("sample memory: %w", err)
 	}
 	facts.MemTotal, sample.MemUsed = memory.Total, memory.Used
-	sample.SwapUsed, err = swapUsed(ctx)
+	sample.SwapUsed, facts.SwapTotal, err = swapStats(ctx)
 	if err != nil {
 		return sample, facts, fmt.Errorf("sample swap: %w", err)
 	}
@@ -53,6 +54,7 @@ func (s *Sampler) Sample(ctx context.Context, now time.Time) (api.Sample, api.Ho
 		return sample, facts, fmt.Errorf("sample disk: %w", err)
 	}
 	sample.DiskTotal, sample.DiskUsed = volume.Total, volume.Used
+	sample.Disks = s.disks(ctx, readDisks)
 	return sample, facts, nil
 }
 
@@ -60,6 +62,9 @@ func Host(ctx context.Context) api.Host {
 	facts := hostFacts(ctx)
 	if memory, err := mem.VirtualMemoryWithContext(ctx); err == nil {
 		facts.MemTotal = memory.Total
+	}
+	if _, total, err := swapStats(ctx); err == nil {
+		facts.SwapTotal = total
 	}
 	return facts
 }

@@ -159,6 +159,8 @@ function attentionItems(d, machines, details, ls) {
     const m = byId.get(a.machine_id);
     items.push({
       key: `${a.kind}:${a.machine_id}`,
+      // A dismissed disk row shows again when another disk becomes the fullest.
+      sig: a.disk_mount ? `${alertKind(a)}:${a.disk_mount}` : undefined,
       kind: alertKind(a),
       what: [m ? osIcon(m.host && m.host.os) : null, h('strong', null, a.machine), ` ${w.what}`],
       meta: w.meta,

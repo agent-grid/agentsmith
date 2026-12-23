@@ -20,6 +20,10 @@ func TestSampleLoadUnix(t *testing.T) {
 			t.Fatalf("%s = %v, want a number", name, v)
 		}
 	}
+	// The configured swap comes with the use, so 0 in use is not "no swap".
+	if facts.SwapTotal == nil || got.SwapUsed > *facts.SwapTotal {
+		t.Fatalf("swap %d of %v", got.SwapUsed, facts.SwapTotal)
+	}
 	if facts.OS != runtime.GOOS {
 		t.Fatalf("os %q", facts.OS)
 	}

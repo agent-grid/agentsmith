@@ -145,7 +145,7 @@ export function askWords(g) {
 export function pressureWords(m) {
   const p = (m && m.pressure) || [];
   const parts = [];
-  if (p.includes('disk_full')) parts.push(`${m.disk_pct != null ? Math.round(m.disk_pct) : 90}% disk-full`);
+  if (p.includes('disk_full')) parts.push(`${m.disk_pct != null ? Math.round(m.disk_pct) : 90}% disk-full${m.disk_mount ? ` on ${m.disk_mount}` : ''}`);
   if (p.includes('memory_swap')) parts.push('swapping');
   if (p.includes('load_high')) parts.push(m.load_pct != null ? `at ${Math.round(m.load_pct)}% load` : 'overloaded');
   if (!parts.length) return '';
@@ -660,12 +660,12 @@ export function machineWaitingWords(mw) {
 
 // A Machines row's tip lines for Machine.waiting, in full: its runners that
 // match (with the machine's agent-reported pressure), its runners that may
-// match, and each idle entry. diskPct: the machine's latest disk %. From an old
-// sync (mw.stale) the jobs were waiting then, not now.
-export function machineWaitingTip(mw, diskPct) {
+// match, and each idle entry. disk: the machine's fullest (fullestDisk).
+// From an old sync (mw.stale) the jobs were waiting then, not now.
+export function machineWaitingTip(mw, disk) {
   if (!mw) return [];
   const jobs = mw.stale ? 'jobs that were waiting at the last GitHub sync' : 'jobs waiting now';
-  const press = (mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: diskPct })} (agent-reported)` : '';
+  const press = (mw.pressure || []).length ? `; it is ${pressureWords({ pressure: mw.pressure, disk_pct: disk && disk.pct, disk_mount: disk && disk.mount })} (agent-reported)` : '';
   return [
     mw.match_runners ? `${mw.match_runners} of its runners can take ${jobs}, ${mw.match_busy} busy${press}.` : null,
     mw.possible_runners ? `${mightWho(mw.possible_runners, mw.possible_labels_unknown)} may take ${jobs} (${mightWhy(mw.possible_runners, mw.possible_labels_unknown)}), ${mw.possible_busy || 0} busy${mw.match_runners ? '' : press}.` : null,

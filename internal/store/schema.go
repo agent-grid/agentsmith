@@ -492,7 +492,13 @@ CREATE TABLE burst_vms (
 );
 CREATE INDEX burst_vms_live ON burst_vms (created_at) WHERE state <> 'deleted';
 `,
-	// v24: when the agent last reported a runner idle, kept while it is busy
+	// v24: configured swap and every data disk (#510, SPEC.md §3.3). NULL
+	// where the agent sent none: older agents, and samples from before.
+	`
+ALTER TABLE machines ADD COLUMN swap_total INTEGER;
+ALTER TABLE samples ADD COLUMN disks_json TEXT;
+`,
+	// v25: when the agent last reported a runner idle, kept while it is busy
 	// again (SPEC.md §3.1 "Probably finished"). Server receipt times: idle_at
 	// of the last idle report, idle_since of the first in that idle spell.
 	// NULL until one arrives.
