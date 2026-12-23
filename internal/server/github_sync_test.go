@@ -210,10 +210,11 @@ func TestGitHubSyncBlocked(t *testing.T) {
 	}))
 	defer fake.Close()
 	configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", []string{"acme/web"})
-	until := e.now().Add(time.Hour)
+	until := e.now().Truncate(time.Minute).Add(time.Hour)
+	spent := map[int64]int{until.Add(-budgetWindow).Unix(): hourlyGitHubRequestsUser}
 	for kind, b := range map[string]githubBudget{
 		api.GitHubPauseRetry:  {RetryAt: until},
-		api.GitHubPauseBudget: {PausedUntil: until},
+		api.GitHubPauseBudget: {Minutes: spent, PausedUntil: until},
 	} {
 		if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), b); err != nil {
 			t.Fatal(err)
