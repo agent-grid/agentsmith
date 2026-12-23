@@ -396,6 +396,9 @@ type pollCredential struct {
 	Problem   error  // app connection present but unusable
 }
 
+// usable: there is a credential, and it can be used.
+func (c pollCredential) usable() bool { return c.Source != api.SourceNone && c.Problem == nil }
+
 func (s *Server) pollingCredential(ctx context.Context) (pollCredential, error) {
 	c, found, err := s.loadAppCredential(ctx)
 	if err != nil {
@@ -436,7 +439,11 @@ func (s *Server) newBudgetClient(cred pollCredential, pollBudget bool, onRequest
 	if err != nil {
 		return nil, err
 	}
-	s.configureGitHubBudget(client, cred.BudgetKey, pollBudget, onRequest)
+	var limit func(context.Context) (int, error)
+	if pollBudget {
+		limit = func(ctx context.Context) (int, error) { return s.hourlyLimit(ctx, cred) }
+	}
+	s.configureGitHubBudget(client, cred.BudgetKey, limit, cred.rateFloor(), onRequest)
 	return client, nil
 }
 

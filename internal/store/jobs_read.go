@@ -96,6 +96,9 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 	}
 }
 
+// jobActive: the job has not completed.
+const jobActive = "j.status IN ('in_progress','queued','waiting','pending','requested')"
+
 const jobsNotSkipped = "j.conclusion<>'skipped'"
 
 // notCopied is the SQL side of api.Job.Copied, negated: a re-run copy is a
@@ -186,7 +189,7 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 		args = append(args, q.RunningAfter.Unix())
 	}
 	if q.ActiveOnly {
-		query += " AND j.status IN ('in_progress','queued','waiting','pending','requested')"
+		query += " AND " + jobActive
 	}
 	if q.CompletedNewestFirst {
 		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"
@@ -215,6 +218,44 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	return out, rows.Err()
 }
 
+// OpenJobTotals counts the open jobs created in [from, to] in the database:
+// all that QueryJobs would list with ActiveOnly and no Limit, split by the
+// rule scanJob marks them with (confirmed, or last known while stale).
+func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...string) (api.OpenTotals, error) {
+	var out api.OpenTotals
+	fresh, err := s.jobFreshness(ctx)
+	if err != nil {
+		return out, err
+	}
+	// freshness.open in SQL; without any sync no job is known to be open.
+	open, args := "0", []any{}
+	if !fresh.lastSuccess.IsZero() {
+		open, args = "COALESCE(j.synced_at>=?,0)", append(args, fresh.lastSuccess.Unix())
+	}
+	query := `SELECT COUNT(*),
+		COUNT(CASE WHEN known AND status<>'in_progress' THEN 1 END),
+		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
+		MIN(CASE WHEN known AND status<>'in_progress' THEN created_at END),
+		COUNT(CASE WHEN known AND status='in_progress' THEN 1 END),
+		COUNT(CASE WHEN known AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END)
+		FROM (SELECT j.status,j.created_at,j.ran_on,` + open + ` AS known FROM jobs j INDEXED BY jobs_by_created
+		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
+	args = append(args, from.Unix(), to.Unix())
+	if len(repos) > 0 {
+		query += " AND j.repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
+		for _, r := range repos {
+			args = append(args, strings.ToLower(r))
+		}
+	}
+	var oldest sql.NullInt64
+	if err := s.DB.QueryRowContext(ctx, query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet); err != nil {
+		return out, err
+	}
+	out.OldestCreatedAt = NullTime(oldest)
+	out.Unconfirmed = out.Total - out.Waiting - out.Running
+	return out, nil
+}
+
 // jobCols is what scanJob reads, over jobs j LEFT JOIN machines m.
 const jobCols = `j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
@@ -227,11 +268,44 @@ func UnconfirmedAfter(pollIntervalS int) time.Duration {
 	return max(3*time.Duration(pollIntervalS)*time.Second, 5*time.Minute)
 }
 
-// freshness is what decides whether an open job is confirmed (SPEC.md §3.1
-// "Unconfirmed jobs"), read once per query.
+// SyncCurrentMax caps GitHubStatus.CurrentUntil: however far apart cycles are
+// spaced, open jobs are only last known once the last successful sync is this
+// old.
+const SyncCurrentMax = 15 * time.Minute
+
+// CapCurrentUntil is until, at most SyncCurrentMax after the last successful
+// sync; nil without either.
+func CapCurrentUntil(until, lastSuccess *time.Time) *time.Time {
+	if until == nil || lastSuccess == nil {
+		return nil
+	}
+	if limit := lastSuccess.Add(SyncCurrentMax); until.After(limit) {
+		return &limit
+	}
+	return until
+}
+
+// SyncStale is the one rule for whether open jobs are current or only last
+// known (SPEC.md §3.1 "Current or last known"). They are current while GitHub
+// is connected, polling is not paused, and the last successful sync is within
+// UnconfirmedAfter or, when that cycle was spaced out, still before
+// CurrentUntil: the next one is not due yet, and SyncCurrentMax is not over
+// (CapCurrentUntil). A pause ends with the next cycle,
+// not at its own time.
+// pollIntervalS is the one in Settings; the poller may be on a longer one.
+func SyncStale(g api.GitHubStatus, now time.Time, pollIntervalS int) bool {
+	if !g.Configured || g.Connection == api.GitHubAppReconnectNeeded || g.PauseReason != "" || g.NextRetryAt != nil || g.LastSuccessAt == nil {
+		return true
+	}
+	return now.Sub(*g.LastSuccessAt) > UnconfirmedAfter(max(pollIntervalS, g.PollIntervalS)) &&
+		(g.CurrentUntil == nil || now.After(*g.CurrentUntil))
+}
+
+// freshness is what decides whether an open job is confirmed or last known
+// (SPEC.md §3.1), read once per query.
 type freshness struct {
-	syncing     bool
-	lastSuccess time.Time
+	stale       bool
+	lastSuccess time.Time // zero: never synced
 }
 
 func (s *Store) jobFreshness(ctx context.Context) (freshness, error) {
@@ -239,25 +313,17 @@ func (s *Store) jobFreshness(ctx context.Context) (freshness, error) {
 	if err != nil {
 		return freshness{}, err
 	}
-	interval := 60
-	if _, err := s.GetSetting(ctx, SettingPollIntervalS, &interval); err != nil {
-		return freshness{}, err
-	}
-	var f freshness
+	f := freshness{stale: status.Stale}
 	if status.LastSuccessAt != nil {
 		f.lastSuccess = *status.LastSuccessAt
-		f.syncing = status.Configured && s.now().Sub(f.lastSuccess) <= UnconfirmedAfter(interval)
 	}
 	return f, nil
 }
 
-// unconfirmed: an open job is confirmed only while GitHub syncs and the
-// poller read it in (or after) the last successful sync.
-func (f freshness) unconfirmed(job *api.Job) bool {
-	if job.Status == "completed" {
-		return false
-	}
-	return !f.syncing || job.ConfirmedAt == nil || job.ConfirmedAt.Before(f.lastSuccess)
+// open: the poller read this open job in (or after) the last successful
+// sync, so it was open then.
+func (f freshness) open(job *api.Job) bool {
+	return !f.lastSuccess.IsZero() && job.ConfirmedAt != nil && !job.ConfirmedAt.Before(f.lastSuccess)
 }
 
 func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobRecord, error) {
@@ -300,7 +366,8 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
 	if job.Status != "completed" {
 		job.ConfirmedAt = NullTime(synced)
-		job.Unconfirmed = fresh.unconfirmed(&job.Job)
+		open := fresh.open(&job.Job)
+		job.Unconfirmed, job.LastKnown = fresh.stale || !open, fresh.stale && open
 	}
 	return job, err
 }
@@ -540,10 +607,10 @@ func (s *Store) JobSampleMachines(ctx context.Context, from, to time.Time) ([]st
 // scope alone is not here: where it is registered is the caller's to say
 // (internal/server's registeredRunners). A job counts by when it
 // ran (completed, else started, else created), so a job created before from
-// that ran after it counts. An older job counts only while it is really
-// running: in progress and confirmed by GitHub, the same rule as the
-// "Running? · since" flag (SPEC §3.1 "Unconfirmed jobs"). A job GitHub stopped
-// confirming, or one marked gone (completed, no completion time), doesn't.
+// that ran after it counts. An older job counts only when it was running at
+// the last successful sync, since from: in progress and read by it, current
+// or last known (SPEC §3.1). A job GitHub stopped confirming, or one marked
+// gone (completed, no completion time), doesn't.
 // repos are canonical lower-case names.
 func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.Time) (map[string]bool, error) {
 	out := map[string]bool{}
@@ -571,10 +638,10 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 	// (or, for an org runner, its owner) the runner is registered to (#186).
 	// An org runner's id can collide with a repo runner's, so where both
 	// sides have a name it must match too.
-	// Running and confirmed: only while GitHub syncs, read in (or after) the
-	// last successful sync.
+	// Running when last synced, so it ran since from: a paused sync drops no
+	// machine.
 	running := `0`
-	if fresh.syncing {
+	if !fresh.lastSuccess.IsZero() && !fresh.lastSuccess.Before(from) {
 		running = `(status='in_progress' AND started_at IS NOT NULL AND completed_at IS NULL AND synced_at>=?)`
 		args = append(args, Unix(fresh.lastSuccess))
 	}

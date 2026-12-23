@@ -39,7 +39,7 @@ const (
 	attnPeakWarn         = 85.0
 	attnDiskWarn         = 90.0
 	attnDiskCrit         = 95.0
-	attnSyncStale        = 15 * time.Minute
+	attnSyncStale        = store.SyncCurrentMax
 	attnMaxItems         = 100
 	attnSelfHostedLabel  = "self-hosted"
 	attnRunnerLookback   = time.Hour
@@ -218,6 +218,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if err != nil {
 		return out, err
 	}
+	out.OpenJobs = mcpOpenJobs(status)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
@@ -237,7 +238,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		if status.PauseReason != "" {
 			code = mcp.SyncErrRateLimited
 		}
-		stale := status.LastSuccessAt == nil || now.Sub(*status.LastSuccessAt) >= attnSyncStale
+		stale := status.LastSuccessAt == nil || status.Stale && now.Sub(*status.LastSuccessAt) >= attnSyncStale
 		if stale || code == mcp.SyncErrRateLimited || code == mcp.SyncErrPermission || code == mcp.SyncErrAuth {
 			ev := mcp.Evidence{SyncError: code, PauseReason: status.PauseReason}
 			summary := "GitHub has not been polled successfully yet; job numbers are empty or stale."
@@ -250,6 +251,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			}
 			if status.PauseReason != "" && status.NextRetryAt != nil {
 				summary += " " + pauseSentence(status.PauseReason, *status.NextRetryAt, status.RateRemaining)
+			}
+			if note := slowedNote(status); note != "" {
+				summary += " " + note
 			}
 			add(mcp.AttentionItem{ID: mcp.KindGitHubSyncStale, Kind: mcp.KindGitHubSyncStale, Severity: mcp.SeverityWarning,
 				Since: mcp.TimePtr(status.LastSuccessAt), Summary: summary, Evidence: ev,
@@ -282,7 +286,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	step(ctx, "attn_exposure")
 	// queue_rising
 	fresh(mcp.KindQueueRising, status.LastSuccessAt)
-	if err := s.attentionQueue(ctx, now, add); err != nil {
+	if err := s.attentionQueue(ctx, now, status, add); err != nil {
 		return out, err
 	}
 	step(ctx, "attn_queue")
@@ -360,8 +364,9 @@ func compareSince(a, b *mcp.Time) int {
 // attentionQueue adds queue_rising: the last hour's queue p95 on self-hosted
 // runners (the fleet's, or by label) above both 120 s and twice the 24 h before it (at least 10 jobs),
 // and one critical item per repo and label set with a job waiting more than
-// 10 minutes now.
-func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp.AttentionItem)) error {
+// 10 minutes: now, or, while GitHub sync is stale, among the jobs last known
+// to wait, which the item says with their time.
+func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.GitHubStatus, add func(mcp.AttentionItem)) error {
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-25 * time.Hour), To: now})
 	if err != nil {
 		return err
@@ -390,7 +395,9 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	// Every job that has already waited over 10 minutes, with no page
 	// limit: newer queued jobs cannot crowd out the oldest stalled one.
-	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now.Add(-attnQueueWaitWarn), Status: "queued"})
+	// Last known jobs are measured at the last sync (openJobsAt).
+	at := openJobsAt(now, status)
+	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, status), To: at.Add(-attnQueueWaitWarn), Status: "queued"})
 	if err != nil {
 		return err
 	}
@@ -408,8 +415,9 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
-		// An unconfirmed row may have started long ago: not a stalled queue.
-		if q.Unconfirmed || !asksSelfHosted(q.Labels, rules) || now.Sub(q.CreatedAt) <= attnQueueWaitWarn {
+		// A row the last sync did not read may have started long ago: not a
+		// stalled queue.
+		if (q.Unconfirmed && !q.LastKnown) || !asksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
@@ -439,16 +447,22 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	for k, w := range waits {
 		sev := mcp.SeverityWarning
-		if now.Sub(w.oldest) > attnQueueWaitCrit {
+		if at.Sub(w.oldest) > attnQueueWaitCrit {
 			sev = mcp.SeverityCritical
 		}
-		ev := mcp.Evidence{WaitS: secondsSince(now, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n}
+		ev := mcp.Evidence{WaitS: secondsSince(at, w.oldest), Jobs: ptr(w.n), RunnersAffected: w.n}
 		if g, ok := why[w.group]; ok {
 			mcpWaitWhy(g, &ev)
 		}
+		summary := fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(now.Sub(w.oldest)))
+		if status.Stale && status.LastSuccessAt != nil {
+			ev.Stale, ev.AsOf = true, mcp.TimePtr(status.LastSuccessAt)
+			summary = fmt.Sprintf("%d job(s) had waited more than 10 minutes for a self-hosted runner as of the last GitHub sync, %s ago; the longest %s by then. They may have started since: GitHub sync is not current.",
+				w.n, humanDur(now.Sub(at)), humanDur(at.Sub(w.oldest)))
+		}
 		add(mcp.AttentionItem{ID: mcp.KindQueueRising + ":wait:" + shortHash(k.repo+"|"+k.labels), Kind: mcp.KindQueueRising,
 			Severity: sev, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
-			Summary:  fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(now.Sub(w.oldest))),
+			Summary:  summary,
 			Evidence: ev,
 			Next:     mcp.Next{Tool: "list_jobs", Args: map[string]string{"repo": w.repo, "status": "queued"}}})
 	}
@@ -605,8 +619,8 @@ func pauseSentence(reason string, until time.Time, remaining *int) string {
 		if remaining != nil {
 			left = fmt.Sprintf(" (%d left)", *remaining)
 		}
-		return "Polling is paused until " + at + ": GitHub's hourly request limit for the account AgentSmith uses is nearly used up" + left +
-			", and other tools signed in as that account share it."
+		return "Polling is paused until " + at + ": GitHub's hourly request limit for the account AgentSmith uses is running low" + left +
+			"; AgentSmith leaves the rest to the other tools signed in as that account."
 	case api.GitHubPauseBudget:
 		return "Polling is paused until " + at + ": AgentSmith used its own hourly GitHub request budget."
 	case api.GitHubPauseRetry:

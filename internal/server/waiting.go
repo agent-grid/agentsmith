@@ -25,6 +25,23 @@ const (
 	queueSampleSpanMax = 10 * time.Minute
 )
 
+// openJobsFrom is where the live jobs list starts: waitingHorizon ago, or
+// before the last successful sync while that is all that is known (SPEC.md
+// §3.1 "Current or last known"), so last known jobs never age out into a zero.
+func openJobsFrom(now time.Time, g api.GitHubStatus) time.Time {
+	return openJobsAt(now, g).Add(-waitingHorizon)
+}
+
+// openJobsAt is the time waits are measured to: now, or the last successful
+// sync while open jobs are only last known. A wait never grows, and never
+// becomes a warning, while nothing new is known.
+func openJobsAt(now time.Time, g api.GitHubStatus) time.Time {
+	if g.Stale && g.LastSuccessAt != nil && g.LastSuccessAt.Before(now) {
+		return *g.LastSuccessAt
+	}
+	return now
+}
+
 // waitPicture is the live waiting picture with per-machine counts.
 type waitPicture struct {
 	now      api.WaitingNow
@@ -59,15 +76,16 @@ type consentSuggestion struct {
 }
 
 // waitingJobs is the same set as the Overview's "Waiting for a runner":
-// confirmed by GitHub and not started. queued leaves out those GitHub holds
+// confirmed by GitHub and not started, or while gh is stale those last known.
+// queued leaves out those GitHub holds
 // back (waiting for an approval, pending): no runner could start them yet.
-func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string) (jobs, queued []routing.Job, err error) {
-	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
+func (s *Server) waitingJobs(ctx context.Context, now time.Time, gh api.GitHubStatus, repos ...string) (jobs, queued []routing.Job, err error) {
+	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, gh), To: now, ActiveOnly: true, Repos: repos})
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, j := range active {
-		if j.Unconfirmed || j.Status == "in_progress" {
+		if (j.Unconfirmed && !j.LastKnown) || j.Status == "in_progress" {
 			continue
 		}
 		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt}
@@ -85,7 +103,12 @@ func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
 	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
-	jobs, queued, err := s.waitingJobs(ctx, now, repos...)
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.now.Stale, out.now.AsOf = status.Stale, status.LastSuccessAt
+	jobs, queued, err := s.waitingJobs(ctx, now, status, repos...)
 	if err != nil {
 		return out, err
 	}
@@ -171,6 +194,11 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		if out.machWait, err = machineWaiting(w.Groups, runners, hosts, out.pressure); err != nil {
 			return out, err
 		}
+		if status.Stale {
+			for _, mw := range out.machWait {
+				mw.Stale, mw.AsOf = true, status.LastSuccessAt
+			}
+		}
 	}
 	for i, r := range runners {
 		if l := routing.ReservedLabel(r.Labels); l != "" {
@@ -191,7 +219,7 @@ func fleetGroup(g routing.Group) bool { return !g.Hosted && len(g.Labels) > 0 }
 // consent suggestions.
 func (p *waitPicture) classify() (routing.Waiting, error) {
 	w := routing.Classify(p.runners, p.jobs)
-	p.now = api.WaitingNow{Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
+	p.now = api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf, Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
 	for _, g := range w.Groups {
 		ag := api.WaitingGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
 			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy,
@@ -229,7 +257,7 @@ func (p waitPicture) scoped(sc *overviewScope) (waitPicture, error) {
 	for _, r := range sc.runners {
 		in[[2]string{r.MachineID, r.RootHash}] = true
 	}
-	out := waitPicture{jobs: p.jobs, oldest: p.oldest, pressure: p.pressure, machines: p.machines}
+	out := waitPicture{now: api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf}, jobs: p.jobs, oldest: p.oldest, pressure: p.pressure, machines: p.machines}
 	for i, r := range p.online {
 		if m := p.hosts[i]; in[[2]string{m.row.ID, r.rootHash}] {
 			out.runners, out.online, out.hosts = append(out.runners, p.runners[i]), append(out.online, r), append(out.hosts, m)

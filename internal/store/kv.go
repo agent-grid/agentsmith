@@ -18,14 +18,17 @@ const (
 
 // Setting keys. The value of each is JSON.
 const (
-	SettingWatchedRepos  = "watched_repos"         // []string of "owner/repo"
-	SettingPollIntervalS = "poll_interval_s"       // int
-	SettingBackfillHours = "backfill_hours"        // int
-	SettingMergesTarget  = "merges_per_day_target" // float64
-	SettingProviderRules = "provider_rules"        // []api.ProviderRule
-	SettingBurst         = "burst"                 // api.BurstSettings
-	SettingMCPOperate    = "mcp_operate"           // bool, defaults to false
-	SettingAdminPassword = "admin_password_bcrypt" // string (a hash, not a secret value)
+	SettingWatchedRepos  = "watched_repos"   // []string of "owner/repo"
+	SettingPollIntervalS = "poll_interval_s" // int
+	SettingBackfillHours = "backfill_hours"  // int
+	// SettingGitHubRequestsPerHour is the poller's hourly request cap; 0 or
+	// unset = the polling credential's default.
+	SettingGitHubRequestsPerHour = "github_requests_per_hour"
+	SettingMergesTarget          = "merges_per_day_target" // float64
+	SettingProviderRules         = "provider_rules"        // []api.ProviderRule
+	SettingBurst                 = "burst"                 // api.BurstSettings
+	SettingMCPOperate            = "mcp_operate"           // bool, defaults to false
+	SettingAdminPassword         = "admin_password_bcrypt" // string (a hash, not a secret value)
 	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
 	// and not yet connected (public identifiers only, never a secret).
 	SettingGitHubAppCandidate = "github_app_candidate"
@@ -149,6 +152,9 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	if _, err := s.GetSetting(ctx, SettingBackfillHours, &out.BackfillHours); err != nil {
 		return out, err
 	}
+	if _, err := s.GetSetting(ctx, SettingGitHubRequestsPerHour, &out.GitHubRequestsPerHour); err != nil {
+		return out, err
+	}
 	if _, err := s.GetSetting(ctx, SettingMergesTarget, &out.MergesPerDayTarget); err != nil {
 		return out, err
 	}
@@ -214,6 +220,9 @@ func (s *Store) SaveSettings(ctx context.Context, in api.Settings) error {
 		return err
 	}
 	if err := s.PutSetting(ctx, SettingBackfillHours, in.BackfillHours); err != nil {
+		return err
+	}
+	if err := s.PutSetting(ctx, SettingGitHubRequestsPerHour, in.GitHubRequestsPerHour); err != nil {
 		return err
 	}
 	return s.PutSetting(ctx, SettingMergesTarget, in.MergesPerDayTarget)

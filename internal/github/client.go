@@ -27,7 +27,8 @@ type Client struct {
 	// is then retried exactly once).
 	Auth Auth
 	// ETags, with a non-empty ETagKey (the credential's budget key), makes
-	// the conditional reads (Run, the run listing, runner groups) send
+	// the conditional reads (every GET the poller repeats: Run, the run
+	// listing, an open run's jobs, runners, runner groups, Repo) send
 	// If-None-Match and reuse the cached body on 304.
 	ETags   *ETagCache
 	ETagKey string
@@ -206,14 +207,14 @@ type Registration struct {
 }
 
 func (c *Client) Repo(ctx context.Context, repo string) (out Repo, err error) {
-	_, err = c.request(ctx, "GET", c.endpoint(repo, ""), &out)
+	_, err = c.conditional(ctx, c.endpoint(repo, ""), &out)
 	return
 }
 
 // ForkPRPolicy reads whether fork pull requests run workflows in a private
 // or internal repo.
 func (c *Client) ForkPRPolicy(ctx context.Context, repo string) (out ForkPRPolicy, err error) {
-	_, err = c.request(ctx, "GET", c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out)
+	_, err = c.conditional(ctx, c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out)
 	return
 }
 
@@ -230,13 +231,16 @@ func (c *Client) Registration(ctx context.Context, repo string) (out Registratio
 	return
 }
 
-func (c *Client) Jobs(ctx context.Context, repo string, id int64) ([]Job, error) {
+// Jobs lists a run's jobs. open: the run is not completed, so the same list
+// is read again soon and goes through the ETag cache; a completed run's list
+// is read once and would only push others out.
+func (c *Client) Jobs(ctx context.Context, repo string, id int64, open bool) ([]Job, error) {
 	u := c.endpoint(repo, fmt.Sprintf("/actions/runs/%d/jobs", id))
 	if u == nil {
 		return nil, errors.New("invalid GitHub repository")
 	}
 	u.RawQuery = "filter=all&per_page=100"
-	return pages(ctx, c, u, func(body struct {
+	return pages(ctx, c, u, open, func(body struct {
 		Items []Job `json:"jobs"`
 		Total *int  `json:"total_count"`
 	}) ([]Job, *int) {
@@ -250,7 +254,7 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 		return nil, errors.New("invalid GitHub repository")
 	}
 	u.RawQuery = "per_page=100"
-	return pages(ctx, c, u, func(body struct {
+	return pages(ctx, c, u, true, func(body struct {
 		Items []Runner `json:"runners"`
 		Total *int     `json:"total_count"`
 	}) ([]Runner, *int) {
@@ -258,11 +262,11 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 	}, func(runner Runner) int64 { return runner.ID })
 }
 
-func pages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
-	return readPages(ctx, c, u, items, id, false)
+func pages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
+	return readPages(ctx, c, u, cached, items, id, false)
 }
 
-func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(B) ([]T, *int), id func(T) int64, groupInventory bool) ([]T, error) {
+func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool, items func(B) ([]T, *int), id func(T) int64, groupInventory bool) ([]T, error) {
 	first := u
 	var out []T
 	var expected *int
@@ -274,8 +278,7 @@ func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(
 		}
 		seen[u.String()] = true
 		var body B
-		// Runner group inventories are conditional reads; job pages are not.
-		next, err := c.send(ctx, "GET", u, nil, &body, groupInventory && c.cacheable())
+		next, err := c.send(ctx, "GET", u, nil, &body, cached && c.cacheable())
 		if err != nil {
 			return nil, err
 		}

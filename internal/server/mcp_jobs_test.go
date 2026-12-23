@@ -193,6 +193,18 @@ func ids(att map[string]any) []string {
 	return out
 }
 
+// connectGitHub stores a poll token when there is none, so a good sync counts
+// as current.
+func connectGitHub(t *testing.T, st *store.Store) {
+	t.Helper()
+	if token, _, err := st.GetSecret(t.Context(), store.SecretGitHubToken); err != nil || token != "" {
+		return
+	}
+	if err := st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTPOLL"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // seedRun stores one run with its jobs.
 func seedRun(t *testing.T, s *Server, repo string, run github.Run, jobs ...github.Job) {
 	t.Helper()
@@ -205,6 +217,7 @@ func seedRun(t *testing.T, s *Server, repo string, run github.Run, jobs ...githu
 	}
 	// As the poller does at the end of a good cycle: the jobs just read are
 	// confirmed (SPEC.md §3.1 "Unconfirmed jobs").
+	connectGitHub(t, s.Store)
 	status, err := s.Store.JobGitHubStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)

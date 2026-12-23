@@ -53,7 +53,7 @@ globalThis.setTimeout = fn => { poll = fn; };
 await settle();
 initial(healthy); // The pre-discovery read arrives late.
 await settle();
-assert.match(text(), /GitHub sync paused until 02:07 PT .*70 requests left this hour.*share its limit/);
+assert.match(text(), /GitHub sync paused until 02:07 PT .*70 requests left this hour.*shared with every other tool/);
 assert.doesNotMatch(text(), /Not syncing|retry later/i);
 assert.equal(buttons().filter(b => /Retry/.test(b.textContent)).length, 1);
 const box = () => all(card).find(n => n.value === "acme/web");
