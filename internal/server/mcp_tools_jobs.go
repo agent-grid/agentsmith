@@ -109,7 +109,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			Access: mcp.ReadTool,
 			Name:   "job_demand", Title: "Job demand", Heavy: true,
 			Description: "What finished fleet jobs used, per label set and per job name: average cores p50 and p95, peak cores p95, peak memory p95 and disk written p50 and p95, over n measured jobs. " +
-				"For sizing runners and label sets. Measured on Linux runners with their own systemd unit; usage is absent where nothing was measured. Container jobs are undercounted.",
+				"For sizing runners and label sets. Measured on Linux runners with their own systemd unit; usage is absent where nothing was measured. Container jobs are undercounted. Memory includes page cache left by earlier jobs on the same runner, so it can be far above what a job needed: an upper bound.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window":    mcp.WindowArg("7d", allWindows...),
 				"label_set": mcp.Arr(mcp.Untrusted("Label.").With("maxLength", 256), "Only jobs that ask for exactly these labels; case and order don't matter.").With("maxItems", 64),

@@ -17,9 +17,13 @@ import (
 // JobUsageUnmatchedRetention is how long a record no job matches is kept.
 const JobUsageUnmatchedRetention = 7 * 24 * time.Hour
 
-// jobUsageStartSlack: a Worker starts within seconds of its job; the rest is
-// clock skew. A job that started longer before it is another one.
-const jobUsageStartSlack = 120
+// A Worker starts within seconds of its job. A job that started longer before
+// the record (Slack, seconds: mostly clock skew) or after it (Lead) is
+// another one: a short job can lie wholly inside a record's last tick.
+const (
+	jobUsageStartSlack = 120
+	jobUsageStartLead  = 10
+)
 
 // recordJobUsage stores a heartbeat's records and returns the highest seq,
 // for the acknowledgement. A record that is a duplicate, or that lies outside
@@ -71,8 +75,8 @@ const (
 )
 
 // matchJobUsage gives each unmatched record in scope the finished job on the
-// same machine and runner that overlaps it most, one job per record. The
-// overlap must cover at least half of the job: a record whose own job is not
+// same machine and runner that began with it and overlaps it most, one job per
+// record. The overlap must cover at least half of the job: a record whose own job is not
 // synced yet must not take the next one, which its last seconds can touch.
 // Open jobs are left for a later pass: until GitHub says when they ended,
 // any later interval would seem to overlap them.
@@ -80,12 +84,12 @@ func matchJobUsage(ctx context.Context, tx *sql.Tx, scope string, arg any) error
 	// GitHub's times are whole seconds: a job lasts to the end of its last.
 	const overlap = `(MIN(u.ended_ms, (j.completed_at+1)*1000) - MAX(u.started_ms, j.started_at*1000))`
 	rows, err := tx.QueryContext(ctx, `SELECT u.id, j.id, `+overlap+` FROM job_usage u JOIN jobs j ON j.machine_id=u.machine_id
-		AND j.started_at BETWEEN u.started_ms/1000-? AND u.ended_ms/1000
+		AND j.started_at BETWEEN u.started_ms/1000-? AND u.started_ms/1000+?
 		WHERE u.job_id IS NULL AND `+scope+` AND j.status='completed' AND j.completed_at>=j.started_at AND `+notCopied("j.")+`
 		AND ((u.github_runner_id IS NOT NULL AND u.github_runner_id=j.runner_id) OR (u.runner_name<>'' AND u.runner_name=j.runner_name))
 		AND NOT EXISTS (SELECT 1 FROM runners r WHERE r.machine_id=u.machine_id AND r.root_hash=u.root_hash AND NOT `+runnerScopeFits("r")+`)
 		AND NOT EXISTS (SELECT 1 FROM job_usage x WHERE x.job_id=j.id)
-		AND `+overlap+`*2 >= (j.completed_at+1-j.started_at)*1000`, jobUsageStartSlack, arg)
+		AND `+overlap+`*2 >= (j.completed_at+1-j.started_at)*1000`, jobUsageStartSlack, jobUsageStartLead, arg)
 	if err != nil {
 		return err
 	}

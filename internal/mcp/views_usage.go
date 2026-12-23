@@ -61,11 +61,13 @@ func (d *JobDemand) Cut() bool {
 	return cutTail(&d.Jobs, &d.Truncated) || cutTail(&d.LabelSets, &d.Truncated)
 }
 
+const pageCache = "Includes page cache left by earlier jobs on the same runner, so it can be far above what the job needed."
+
 // JobUsageSchema is get_job's usage.
 var JobUsageSchema = Obj(map[string]Schema{
 	"started_at": timeS("When the runner's worker process started, on the server's clock."), "ended_at": timeS("Up to 10 s after the job ended."),
-	"cpu_s": Num("CPU seconds."), "avg_cores": Num("cpu_s over the interval."), "peak_cores": Num("Busiest 10 s."),
-	"mem_peak": Int("Bytes, page cache included."), "mem_avg": Int("Bytes, mean of 10 s samples."),
+	"cpu_s": Num("CPU seconds."), "avg_cores": Num("cpu_s over the interval, whose end is up to 10 s late: reads low for short jobs (up to about 40% for a 15 s job)."), "peak_cores": Num("Busiest 10 s."),
+	"mem_peak": Int("Bytes. " + pageCache), "mem_avg": Int("Bytes, mean of 10 s samples. " + pageCache),
 	"mem_peak_sampled": Bool("mem_peak is the highest 10 s sample; the true peak may be higher."),
 	"swap_peak":        Int("Bytes. Absent: not counted on this runner."), "swap_peak_sampled": Bool("As mem_peak_sampled."),
 	"disk_read": Int("Bytes. Absent: not counted on this runner."), "disk_written": Int("Bytes. Absent: not counted on this runner."),
@@ -75,7 +77,7 @@ var JobUsageSchema = Obj(map[string]Schema{
 var usageDemandSchema = Obj(map[string]Schema{
 	"n":             Int("Measured jobs behind the numbers."),
 	"avg_cores_p50": Num("A typical job's average cores."), "avg_cores_p95": Num(""), "peak_cores_p95": Num("Of each job's busiest 10 s."),
-	"mem_peak_p95": Int("Bytes, page cache included."), "disk_written_p50": Int("Bytes. Absent: not counted on these runners."), "disk_written_p95": Int("Bytes."),
+	"mem_peak_p95": Int("Bytes. " + pageCache), "disk_written_p50": Int("Bytes. Absent: not counted on these runners."), "disk_written_p95": Int("Bytes."),
 }, "n", "avg_cores_p50", "avg_cores_p95", "peak_cores_p95", "mem_peak_p95")
 
 // JobDemandSchema is job_demand's outputSchema.

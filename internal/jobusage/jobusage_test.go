@@ -280,6 +280,40 @@ func TestBackToBackJobs(t *testing.T) {
 	}
 }
 
+// A peak that rose in the read the next Worker is already in may be the next
+// job's: the first job keeps the peak from before it, marked sampled.
+func TestBackToBackPeak(t *testing.T) {
+	for name, tc := range map[string]struct {
+		alone, shared int // memory.peak while the first job ran alone, then with the next Worker there
+		want          uint64
+		sampled       bool
+	}{
+		"rose only while alone": {1500, 1500, 1500, false},
+		"rose in the handover":  {900, 5000, 300, true},
+		"rose in both":          {1500, 5000, 1500, true},
+		"an earlier job's peak": {900, 900, 300, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHost(t)
+			read := func(peak int) {
+				h.use(1, 300, peak, 0, 0)
+				h.write("aaaaaaaaaaaa", map[string]string{"memory.swap.current": "300", "memory.swap.peak": fmt.Sprint(peak)})
+			}
+			read(900)
+			h.tick(0)
+			h.starts[200] = h.now
+			read(tc.alone)
+			h.tick(200)
+			h.starts[300] = h.now.Add(7 * time.Second)
+			read(tc.shared)
+			got := h.one(h.tick(300))
+			if got.MemPeak != tc.want || got.MemPeakSampled != tc.sampled || *got.SwapPeak != tc.want || got.SwapPeakSampled != tc.sampled {
+				t.Fatalf("memory %d %v, swap %d %v, want %d %v", got.MemPeak, got.MemPeakSampled, *got.SwapPeak, got.SwapPeakSampled, tc.want, tc.sampled)
+			}
+		})
+	}
+}
+
 // A runner started by hand is not in its unit's cgroup, a Worker already
 // gone has no start, and old counters may hold another job: never guessed.
 func TestNeverGuessed(t *testing.T) {

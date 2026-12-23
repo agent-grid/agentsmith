@@ -65,6 +65,7 @@ type interval struct {
 	memMax, swapMax, sum uint64   // of the samples of memory.current
 	samples              uint64
 	noDisk, noSwap       bool
+	memRose, swapRose    bool // the peak rose in the read shared with the next job
 }
 
 // counters is one read of a unit's cgroup files. Swap and disk are nil when
@@ -143,8 +144,11 @@ func (m *Meter) tick(now time.Time, t *tracked, r runner.Local) {
 		if err != nil {
 			t.cur.rec.Partial = true
 		} else {
+			before := t.cur.last
 			t.cur.add(t.last, c, now.Sub(t.lastAt))
-			if !begins && r.WorkerPID != 0 {
+			if begins {
+				t.cur.handOver(before, c)
+			} else if r.WorkerPID != 0 {
 				t.cur.sample(c)
 			}
 		}
@@ -232,6 +236,14 @@ func (cur *interval) sample(c counters) {
 	}
 }
 
+// handOver keeps the peaks from before a read the next Worker is already in: a
+// peak that rose in it may be either job's, so this job's may be higher.
+func (cur *interval) handOver(before, c counters) {
+	rose := func(from, to *uint64) bool { return from != nil && to != nil && *to > *from }
+	cur.memRose, cur.swapRose = rose(before.memPeak, c.memPeak), rose(before.swapPeak, c.swapPeak)
+	cur.last.memPeak, cur.last.swapPeak = before.memPeak, before.swapPeak
+}
+
 // peak is the kernel's peak when it rose during the interval: only then is
 // it the interval's own. Otherwise the highest sample, exact only if the
 // lifetime peak is no higher.
@@ -254,12 +266,14 @@ func (m *Meter) finish(cur *interval, end time.Time) {
 	}
 	rec.CPUS = float64(cur.usec) / 1e6
 	rec.MemPeak, rec.MemPeakSampled = peak(cur.base.memPeak, cur.last.memPeak, cur.memMax)
+	rec.MemPeakSampled = rec.MemPeakSampled || cur.memRose
 	if cur.samples > 0 {
 		rec.MemAvg = cur.sum / cur.samples
 	}
 	if !cur.noSwap {
 		var v uint64
 		v, rec.SwapPeakSampled = peak(cur.base.swapPeak, cur.last.swapPeak, cur.swapMax)
+		rec.SwapPeakSampled = rec.SwapPeakSampled || cur.swapRose
 		rec.SwapPeak = &v
 	}
 	if !cur.noDisk {

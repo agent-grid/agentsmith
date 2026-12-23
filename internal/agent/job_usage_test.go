@@ -25,6 +25,8 @@ type usageAgent struct {
 	old    bool
 	status int
 	sent   [][]api.JobUsage
+	// restart gives the agent the meter of a new process.
+	restart func()
 }
 
 func newUsageAgent(t *testing.T) *usageAgent {
@@ -74,10 +76,13 @@ func newUsageAgent(t *testing.T) *usageAgent {
 			}
 			return procs, nil
 		},
-		usage: jobusage.NewAt(cgroups, func(local []runner.Local) map[string]string {
-			return map[string]string{local[0].RootHash: unit}
-		}, func(int) (time.Time, error) { return u.now.Add(-3 * time.Second), nil }),
 	}
+	u.restart = func() {
+		u.a.usage = jobusage.NewAt(cgroups, func(local []runner.Local) map[string]string {
+			return map[string]string{local[0].RootHash: unit}
+		}, func(int) (time.Time, error) { return u.now.Add(-3 * time.Second), nil })
+	}
+	u.restart()
 	return u
 }
 
@@ -125,5 +130,43 @@ func TestJobUsageOldServer(t *testing.T) {
 	}
 	if got := u.tick(t, false); len(got) != 0 {
 		t.Fatalf("kept for a server that does not know job usage: %+v", got)
+	}
+}
+
+// The queue is in memory only: a restart loses the records not yet sent.
+func TestJobUsageRestartLosesQueue(t *testing.T) {
+	u := newUsageAgent(t)
+	u.tick(t, false)
+	u.tick(t, true)
+	u.status = http.StatusServiceUnavailable
+	u.tick(t, false)
+	u.restart()
+	u.status = http.StatusOK
+	if got := u.tick(t, false); len(got) != 0 {
+		t.Fatalf("sent after a restart: %+v", got)
+	}
+}
+
+// Queued records belong to the old enrollment; a job still running when the
+// machine is enrolled again is reported to the new one.
+func TestJobUsageReEnroll(t *testing.T) {
+	u := newUsageAgent(t)
+	u.tick(t, false)
+	u.tick(t, true)
+	u.status = http.StatusServiceUnavailable
+	u.tick(t, false)
+	u.tick(t, true)
+	if err := config.Update(u.a.home, func(cfg *config.Config) error {
+		cfg.MachineID, cfg.AgentToken = "m_build2", "asa_TESTTOKEN2"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	u.status = http.StatusOK
+	if got := u.tick(t, true); len(got) != 0 {
+		t.Fatalf("the old enrollment's records were sent: %+v", got)
+	}
+	if got := u.tick(t, false); len(got) != 1 || got[0].Seq != 2 {
+		t.Fatalf("sent %+v", got)
 	}
 }

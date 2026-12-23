@@ -208,11 +208,12 @@ type JobUsage struct {
 	UsageNumbers
 }
 
-// UsageNumbers is what a job used. Memory includes the page cache the kernel
-// charges to the job's cgroup. A peak is the kernel's own unless marked
+// UsageNumbers is what a job used. Memory includes the page cache charged to
+// the runner's cgroup, also what earlier jobs on the runner left there, so it
+// can be far above what the job needed. A peak is the kernel's own unless marked
 // sampled: then it is the highest 10 s sample and the true one may be higher.
 // Swap and disk are absent when the kernel does not count them for the
-// runner's unit (disk needs the io controller, IOAccounting=yes): unknown,
+// runner's unit (disk needs the io controller): unknown,
 // never 0.
 type UsageNumbers struct {
 	CPUS             float64 `json:"cpu_s"`      // CPU seconds

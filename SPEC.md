@@ -213,10 +213,10 @@ On Linux the agent measures what each job uses: CPU, memory, swap and disk. A ru
 **Who does what.** The agent sees exact counters and interval edges but not which job ran: that is written only inside the runner's directory, which it does not open. So it reports *busy intervals*, and the server, which knows the jobs, attributes them.
 
 **The interval** runs from the start of the `Runner.Worker` process to the first tick without it (up to 10 s late), or to the next Worker's start when one is already there. The counters are cumulative and also read while the runner is idle: the baseline is the last idle read, so a job that overlaps one tick has all its CPU and disk counted.
-- **CPU:** CPU seconds, average cores (CPU seconds ÷ the interval) and peak cores (the busiest tick).
-- **Memory and swap peak:** the kernel's own peak when it rose during the job. Otherwise an earlier job's was higher, and the highest 10 s sample is used and marked `…_peak_sampled`: the true peak may be higher. Average memory is the mean of the samples. Memory includes the page cache the kernel charges to the job.
+- **CPU:** CPU seconds, average cores (CPU seconds ÷ the interval) and peak cores (the busiest tick). A job's end is recorded up to one tick (10 s) after it really ended, so average cores read low for short jobs: a 15 s job can show up to about 40% less. CPU seconds and the memory and swap peaks are unaffected. Peak cores is itself a mean over a tick, so a burst shorter than one reads lower.
+- **Memory and swap peak:** the kernel's own peak when it rose during the job. Otherwise an earlier job's was higher, and the highest 10 s sample is used and marked `…_peak_sampled`: the true peak may be higher. Average memory is the mean of the samples. **Memory includes the page cache charged to the runner's cgroup, also what earlier jobs on the same runner left there**, so peak and average can be far above what the job needed: read them as an upper bound.
 - **Disk:** bytes read and written, summed over the devices in `io.stat`.
-- **Not counted is absent, never 0.** `io.stat` exists only when the io controller is on for the unit (`IOAccounting=yes`, or `DefaultIOAccounting=yes` in `system.conf`); many distributions leave it off, and then disk is absent. Swap is absent where the kernel does not account it.
+- **Not counted is absent, never 0.** `io.stat` exists only when the io controller is on for the unit (`IOAccounting=yes` turns it on for a unit; it can also be on with `DefaultIOAccounting=no`, when something else on the host needs it). Without it disk is absent. Swap is absent where the kernel does not account it.
 
 | State | Event | Next |
 |---|---|---|
@@ -225,18 +225,23 @@ On Linux the agent measures what each job uses: CPU, memory, swap and disk. A ru
 | busy | Worker gone | idle; the record is queued |
 | busy | the agent restarts | the baseline is lost: the interval is dropped and counted in the agent's log, never guessed. The same when the last read is over a minute old, or the Worker is not in the unit's cgroup |
 | busy | a read fails, or the unit restarts | the record is marked `partial` |
+| busy | the next Worker is already there | the first record ends at the second's start; a memory or swap peak that rose in that tick may be either job's, so the first keeps the peak from before it, marked sampled |
+| busy | the runner leaves the snapshot | the record ends at that tick, `partial` if the cgroup can't be read |
 | queued | sent and acknowledged | removed |
 | queued | sending fails | kept: at most 200, then the oldest is dropped and counted in the log |
 | queued | the reply has no acknowledgement (an older server) | dropped, so the queue never grows for it |
+| queued | the agent restarts | lost, not counted: the queue is in memory only |
+| queued | the machine is enrolled again (another machine id or server) | the queue is dropped; an interval still running goes to the new enrollment |
+| queued | the heartbeat would pass 256 KiB | usage is left out of it and kept, at most 200 |
 | server | duplicate record | ignored and acknowledged; the key is machine, `root_hash` and the start on the agent's clock |
 | server | record before its job is synced | stored unmatched; matched when the job is synced or attributed |
 | server | no job matches | deleted after 7 days |
 
-**Attribution.** A record goes to the finished job on the same machine and runner (GitHub id or name, in the runner's repo, §3.4) that overlaps it most, one job per record. The overlap must cover at least half of the job, so a record whose own job is not synced yet does not take the next one. Open jobs wait: their end is unknown. Times move to the server's clock first, by the gap between `sent_at` and receipt. Matched records are kept as long as the jobs.
+**Attribution.** A record goes to the finished job on the same machine and runner (GitHub id or name, in the runner's repo, §3.4) that overlaps it most, one job per record. The job must have started from 120 s before the record to 10 s after it, since a Worker starts within seconds of its job, and the overlap must cover at least half of the job. So a record whose own job is not synced yet takes neither the next job nor a short one inside its last tick. Open jobs wait: their end is unknown. Times move to the server's clock first, by the gap between `sent_at` and receipt. Matched records are kept as long as the jobs.
 
 **Limits.**
 - A job that starts and ends between two ticks (under 10 s) is not measured. Its job has no `usage`; comparing `n` with the number of jobs shows how many.
-- When two jobs of a runner meet within one tick, what both used in that tick counts for the first.
+- When two jobs of a runner meet within one tick, what both used in that tick counts for the first, and so does a job too short to be seen that ran just after it.
 - Container jobs and service containers run in Docker's cgroup, not the runner's: **undercounted**.
 - Written data the kernel flushes after the job ended counts for the runner's next job, or none. On stacked devices (LVM, dm-crypt) `io.stat` can list the same bytes for each layer.
 - Not measured: runners that share a cgroup (managed runners, which the agent starts itself, and any started by hand), units moved out of `system.slice`, and macOS and Windows, whose agents send nothing.
@@ -3259,7 +3264,7 @@ UI, and end to end:
   - `duration`: over completed jobs that started in the window, `p50_s`, `p90_s`, `p99_s`, and `buckets` `{le_s, jobs, runner_s}` with inclusive upper edges 60, 300, 600, 900, 1,200, 1,800, 3,600 s and a last bucket with `le_s` null.
   - `workflows`: the top 8 (repo, workflow) by runner time, with completed `jobs`, `runner_hours_per_day` and duration `p50_s`/`p90_s`/`p99_s`.
   - `days`: per UTC date the window overlaps (a window ending exactly on midnight adds no date for that instant): `jobs` started on it; `runner_hours`, the time fleet jobs ran on it inside the window by the running rule above, so running jobs and jobs that started before the window count, clipped to the window and the date (it agrees with `concurrency`; `duration` stays completed jobs only); `slot_hours`, the online runner-hours of machine samples with runner counts (outside drains, as for utilization; a sample covers the stretch before its time, split at midnight), null where no such sample covers any of the date, including a date whose samples were all drained (they cover no time), and 0 where samples saw no runner online; and `partial: true` for a date the window covers only in part.
-- **Job usage (`UsageDemand`, §3.3).** Over the measured fleet jobs of a group created in the window, partial records left out: `n`, `avg_cores_p50` and `avg_cores_p95` (each job's average cores), `peak_cores_p95`, `mem_peak_p95` (sampled peaks included), and `disk_written_p50` and `disk_written_p95` over the jobs whose disk was counted (absent with none). A group is a label set (case, order and duplicates ignored) or a job (repo, workflow, name). `jobs` beside it counts the group's finished fleet jobs, measured or not. Skipped jobs and re-run copies are in neither.
+- **Job usage (`UsageDemand`, §3.3).** Over the measured fleet jobs of a group created in the window, partial records left out: `n`, `avg_cores_p50` and `avg_cores_p95` (each job's average cores), `peak_cores_p95`, `mem_peak_p95` (sampled peaks and page cache included, also cache left by earlier jobs, §3.3), and `disk_written_p50` and `disk_written_p95` over the jobs whose disk was counted (absent with none). A group is a label set (case, order and duplicates ignored) or a job (repo, workflow, name). `jobs` beside it counts the group's finished fleet jobs, measured or not. Skipped jobs and re-run copies are in neither.
 - **Hosted and other minutes:** job minutes in the window with `ran_on` = `hosted` or `other`: work that ran outside the fleet, on GitHub-hosted runners or on runners no agent reports.
 - **Provider minutes:** the same minutes split by `provider` (§3.1.1), with the job count.
 

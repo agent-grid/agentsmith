@@ -145,6 +145,18 @@ func TestJobUsageMostOverlap(t *testing.T) {
 	f.matched(map[float64]int64{-10: 1, -5: 2})
 }
 
+// A short job wholly inside the record's last tick is synced before the
+// record's own: it must not take the record.
+func TestJobUsageShortJobInTail(t *testing.T) {
+	f := newUsageFixture(t)
+	const s = 1.0 / 60
+	f.beat(0, usageRecord(1, f.at(-10), f.at(-5+9*s)))
+	f.job(2, f.at(-5+2*s), f.at(-5+7*s))
+	f.matched(map[float64]int64{-10: 0})
+	f.job(1, f.at(-10), f.at(-5))
+	f.matched(map[float64]int64{-10: 1})
+}
+
 // Only the runner's own jobs, in its repo, count.
 func TestJobUsageOtherRunner(t *testing.T) {
 	f := newUsageFixture(t)
