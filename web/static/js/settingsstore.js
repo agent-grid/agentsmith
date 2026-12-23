@@ -59,11 +59,13 @@ export function makeStore(st) {
         return st;
       });
     },
-    // burst: the whole on-demand runners object, PATCH {burst}.
-    async burst(value) {
+    // burst: the on-demand runners object, or only its mode, PATCH {burst}.
+    // extra goes beside it: password, confirm_limits.
+    async burst(value, extra = {}) {
       return serial(async () => {
-        const out = await api.patchSettings({ burst: value });
-        st.burst = out.burst;
+        const out = await api.patchSettings({ burst: value, ...extra });
+        if (!out || !out.burst) throw new Error('The answer could not be read.');
+        for (const k of ['burst', 'burst_azure_secret_set', 'burst_github_token_set']) st[k] = out[k];
         return st;
       });
     },

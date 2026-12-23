@@ -3,7 +3,7 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { BURST_DEFAULT, burstAct, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
+import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
 import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
@@ -537,8 +537,7 @@ const state = {
     burst: burstSettings(SCENARIO),
     github_token_set: true,
     provision_token_set: false,
-    burst_azure_secret_set: false,
-    burst_github_token_set: false,
+    ...burstCredentials(SCENARIO),
     mcp_operate: false,
     public_url: PUBLIC_URL,
   },
@@ -2461,6 +2460,8 @@ export async function handle(method, path, body, mode) {
     if (every !== undefined && !(every >= 30 && every <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30–3600');
     if (hourly !== undefined) checkRequests(hourly);
     if (appHourly !== undefined) checkAppRequests(appHourly);
+    // The mode alone changes nothing else.
+    if (b.burst && Object.keys(b.burst).length === 1 && b.burst.mode) b.burst = { ...state.cur.burst, mode: b.burst.mode };
     if (b.burst) {
       if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
       const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
@@ -2495,6 +2496,7 @@ export async function handle(method, path, body, mode) {
     if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
     if (appHourly !== undefined) state.cur.github_app_requests_per_hour = appHourly;
     // A missing azure keeps the stored one; null removes it.
+    if (b.burst?.azure) b.burst.azure = { vm_size: 'Standard_D8ads_v6', ...b.burst.azure };
     if (b.burst) state.cur.burst = { azure: state.cur.burst.azure, ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }

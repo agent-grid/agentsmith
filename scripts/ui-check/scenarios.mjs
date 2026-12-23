@@ -64,8 +64,8 @@ export const SCENARIOS = [
     ok((await page.focus('Add jobs')).startsWith('input#burst-repos-'), 'Add jobs puts the focus in the new row');
     await page.click('.burst-pool:last-child button');
     same(await page.focus('Remove'), 'button#burst-add');
-    await page.click('#burst-save');
-    await page.see('#burst .msg', 'Saved. The Overview shows what would start.');
+    await page.click('#burst-save'); // the row came and went
+    await page.see('#burst .msg', 'Nothing was changed.');
   } },
 
   // The real server: a save that asks for the password, and "on" refused. The

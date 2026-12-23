@@ -26,6 +26,10 @@ const SCENES = {
   burstfail: { mode: 'on', vms: [] },
 };
 export const burstSettings = name => (SCENES[name] ? { ...BURST_DEMO, mode: SCENES[name].mode, azure: AZURE } : name === 'burst' ? BURST_DEMO : name === 'rotation' ? BURST_ROTATION : BURST_DEFAULT);
+export const burstCredentials = name => {
+  const x = SCENES[name], lacks = code => !x || (x.blocked || []).includes(code);
+  return { burst_azure_secret_set: !lacks('azure_secret_missing'), burst_github_token_set: !lacks('github_token_missing') };
+};
 
 const refOf = p => ({ org: p.repos[0].split('/')[0], group: p.group, labels: p.labels });
 
