@@ -32,21 +32,22 @@ function browserName(d, style) {
   return '';
 }
 
+// The generic names no other zone goes by. Not every one is safe: Adelaide's
+// is "ACT", which reads as Canberra, and Berlin's is its winter name, CET.
+const GENERIC = new Set(['PT', 'MT', 'CT', 'ET', 'AKT', 'HT']);
+
+// Whether the clock shows d's time twice: the hour the clocks go back over.
+const repeated = d => [-1, 1].some(h => new Date(d.getTime() + h * 3600e3).getTimezoneOffset() === d.getTimezoneOffset() + h * 60);
+
 // The viewer's zone at t: its short name, or its offset, "UTC−8", when it has
-// none. A name for summer or winter time (PDT, PST) gives way to the one that
-// claims neither, "PT", when the browser has it: a zone that stopped changing
-// its clocks can read "PDT" in December. Some zones' generic name is their
-// winter one (CET, in July too): that claims a season, so it is not used.
+// none. Where the browser has a GENERIC name, that one: a zone that stopped
+// changing its clocks can read "PDT" in December. In a repeated hour the short
+// name stays, since only PDT or PST tells the two apart.
 export function zoneName(t = Date.now()) {
   const d = new Date(t);
   if (Number.isNaN(d.getTime())) return '';
-  const short = browserName(d, 'short');
-  if (/[SD]T$/.test(short)) {
-    const generic = browserName(d, 'shortGeneric');
-    const seasonal = m => browserName(new Date(Date.UTC(d.getUTCFullYear(), m, 1)), 'short');
-    if (generic && generic !== seasonal(0) && generic !== seasonal(6)) return generic;
-  }
-  return short || offsetName(d);
+  const generic = repeated(d) ? '' : browserName(d, 'shortGeneric');
+  return (GENERIC.has(generic) && generic) || browserName(d, 'short') || offsetName(d);
 }
 
 function zoneWithOffset(t) {
