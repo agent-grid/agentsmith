@@ -3,6 +3,7 @@ package stats
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -65,10 +66,9 @@ func TestDisksHungMount(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &Sampler{}
 		release := make(chan struct{})
-		calls := 0
+		var calls atomic.Int32
 		read := func(context.Context) []api.DiskMount {
-			calls++
-			if calls == 1 {
+			if calls.Add(1) == 1 {
 				<-release
 				return []api.DiskMount{{Mount: "/stale"}}
 			}
@@ -78,13 +78,13 @@ func TestDisksHungMount(t *testing.T) {
 		if got := s.disks(t.Context(), read); got != nil || time.Since(start) != disksTimeout {
 			t.Fatalf("hung read: %v after %v", got, time.Since(start))
 		}
-		if got := s.disks(t.Context(), read); got != nil || calls != 1 {
-			t.Fatalf("while hung: %v, %d reads", got, calls)
+		if got := s.disks(t.Context(), read); got != nil || calls.Load() != 1 {
+			t.Fatalf("while hung: %v, %d reads", got, calls.Load())
 		}
 		close(release)
 		synctest.Wait()
-		if got := s.disks(t.Context(), read); len(got) != 1 || got[0].Mount != "/" || calls != 2 {
-			t.Fatalf("after: %v, %d reads", got, calls)
+		if got := s.disks(t.Context(), read); len(got) != 1 || got[0].Mount != "/" || calls.Load() != 2 {
+			t.Fatalf("after: %v, %d reads", got, calls.Load())
 		}
 	})
 }
