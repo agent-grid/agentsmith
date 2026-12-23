@@ -265,8 +265,8 @@ let nextRunID = 11873400000;
 let nextJobID = 33150000000;
 const RUNS = [];
 const JOBS = [];
-// Jobs cancelled before a runner took them, by job id: superseded, new_event
-// or no_newer_run (SPEC.md §6 "Jobs that never started").
+// Jobs cancelled before a runner took them, by job id: superseded
+// or not_superseded (SPEC.md §6 "Jobs that never started").
 const CANCELLED_WAITING = new Map();
 
 function simulateRun(repo, workflow, at, event, branch, sha) {
@@ -413,11 +413,11 @@ function diurnal(ms) {
       break;
     }
   }
-  // Jobs cancelled while they waited: replaced by a push, by a second run of
-  // the same commit, and by hand. No rnd(), as above.
+  // Jobs cancelled while they waited: replaced by a push and by a second
+  // run of the same commit, and by hand. No rnd(), as above.
   if (!HEALTHY) {
-    const cancelled = (by, kind, repo, branch, created, end, sha, names) => {
-      const run = { id: nextRunID += 17, repo, workflow: Object.keys(WORKFLOWS[repo])[0], event: 'pull_request', branch, sha, created, attempt: 1 };
+    const cancelled = (by, kind, repo, branch, event, created, end, sha, names) => {
+      const run = { id: nextRunID += 17, repo, workflow: Object.keys(WORKFLOWS[repo])[0], event, branch, sha, created, attempt: 1 };
       RUNS.push(run);
       for (const name of names) {
         const id = nextJobID += 11;
@@ -426,11 +426,11 @@ function diurnal(ms) {
         CANCELLED_WAITING.set(id, by);
       }
     };
-    const next = branch => RUNS.findLast(r => r.branch === branch && r.created >= T0 - 7 * MIN);
+    const next = branch => RUNS.findLast(r => r.branch === branch && r.workflow === Object.keys(WORKFLOWS[r.repo])[0] && r.created >= T0 - 7 * MIN);
     const push = next('agent/add-metrics'), again = next('agent/retry-queue');
-    if (push) cancelled('superseded', LNX, push.repo, push.branch, push.created - 390 * S, push.created + S, 'cd'.repeat(20), ['lint', 'unit (linux)']);
-    if (again) cancelled('new_event', LNX, again.repo, again.branch, again.created - 250 * S, again.created + S, again.sha, ['unit (linux)']);
-    cancelled('no_newer_run', MAC, 'acme/api', 'fix/cache-key', T0 - 55 * MIN, T0 - 44 * MIN, 'ef'.repeat(20), ['ios-client']);
+    if (push) cancelled('superseded', LNX, push.repo, push.branch, push.event, push.created - 390 * S, push.created + S, 'cd'.repeat(20), ['lint', 'unit (linux)']);
+    if (again) cancelled('superseded', LNX, again.repo, again.branch, again.event, again.created - 250 * S, again.created + S, again.sha, ['unit (linux)']);
+    cancelled('not_superseded', MAC, 'acme/api', 'fix/cache-key', 'pull_request', T0 - 55 * MIN, T0 - 44 * MIN, 'ef'.repeat(20), ['ios-client']);
   }
   // Defence in depth: one non-GitHub URL that must not become a link.
   const victim = JOBS.find(j => j.repo === 'acme/api' && j.created < T0 - 4 * DAY && !j.skipped);
@@ -576,10 +576,17 @@ function successPct(jobs) {
 
 const cancelledWaits = jobs => jobs.filter(j => CANCELLED_WAITING.has(j.id) && j.status === 'completed');
 
+// Of the queue times, those over 5 minutes, and their share.
+function over5m(queues) {
+  const qs = queues.filter(q => typeof q === 'number'), n = qs.filter(q => q > 300).length;
+  return { n, pct: qs.length ? round1((n / qs.length) * 100) : null, of: qs.length };
+}
+
 // waits: jobs that never started, in the queue times only (SPEC.md §6).
 function summary(jobs, waits = []) {
   const done = jobs.filter(j => j.status === 'completed');
   const queues = [...jobs, ...waits].map(j => j.queue_s);
+  const over = over5m(queues);
   const by = kind => waits.filter(j => CANCELLED_WAITING.get(j.id) === kind).length;
   return {
     count: jobs.length,
@@ -588,7 +595,7 @@ function summary(jobs, waits = []) {
     queue_p5_s: pctl(queues, 5),
     queue_p10_s: pctl(queues, 10),
     queue_mean_s: mean(queues),
-    cancelled_waiting: { count: waits.length, superseded: by('superseded'), new_event: by('new_event'), no_newer_run: by('no_newer_run') },
+    cancelled_waiting: { count: waits.length, superseded: by('superseded'), not_superseded: by('not_superseded') },
     duration_p5_s: pctl(done.map(j => j.duration_s), 5),
     duration_p10_s: pctl(done.map(j => j.duration_s), 10),
     queue_p50_s: pctl(queues, 50),
@@ -598,6 +605,8 @@ function summary(jobs, waits = []) {
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
     duration_p99_s: pctl(done.map(j => j.duration_s), 99),
     duration_mean_s: mean(done.map(j => j.duration_s)),
+    duration_max_s: pctl(done.map(j => j.duration_s), 100),
+    queue_jobs: over.of, queue_over_5m: over.n, queue_over_5m_pct: over.pct,
   };
 }
 
@@ -732,7 +741,7 @@ function queueTrend(all, from, now, starts = []) {
   for (const st of starts) if (st >= from && st <= now && at(st)) at(st).started++;
   return days.map((d, i) => {
     const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
-      p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99) };
+      p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99), over_5m: over5m(d.q).n, over_5m_pct: over5m(d.q).pct };
     if ((i === 0 && d.t < from) || i === days.length - 1) out.partial = true;
     return out;
   });

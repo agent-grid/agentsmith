@@ -50,13 +50,10 @@ func CountCancelled(c *api.CancelledWaiting, job store.JobRecord) {
 		return
 	}
 	c.Count++
-	switch job.NewerRun {
-	case store.NewerRunOtherCommit:
+	if job.Superseded {
 		c.Superseded++
-	case store.NewerRunSameCommit:
-		c.NewEvent++
-	default:
-		c.NoNewerRun++
+	} else {
+		c.NotSuperseded++
 	}
 }
 
@@ -81,11 +78,28 @@ func (p *Population) Add(job api.Job) {
 	}
 }
 
+// longWaitS is the wait the over_5m numbers count from: longer than it.
+const longWaitS = 5 * 60
+
+// Over5m is how many of the queue times are over 5 minutes, and their share
+// of all of them; the share is nil with none.
+func Over5m(queues []float64) (int, *float64) {
+	n := 0
+	for _, q := range queues {
+		if q > longWaitS {
+			n++
+		}
+	}
+	return n, Percent(float64(n), float64(len(queues)))
+}
+
 func (p Population) Summary() api.JobSummary {
 	queues, durations := slices.Clone(p.Queues), slices.Clone(p.Durations)
 	slices.Sort(queues)
 	slices.Sort(durations)
+	over, overPct := Over5m(queues)
 	return api.JobSummary{
+		QueueJobs: len(queues), QueueOver5m: over, QueueOver5mPct: overPct, DurationMaxS: SortedPercentile(durations, 1),
 		Count: p.Count, SuccessPct: Percent(float64(p.Success), float64(p.Decided)), Minutes: p.Seconds / 60,
 		QueueP5S: SortedPercentile(queues, .05), QueueP10S: SortedPercentile(queues, .10),
 		QueueP50S: SortedPercentile(queues, .50), QueueP95S: SortedPercentile(queues, .95),

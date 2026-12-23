@@ -492,6 +492,8 @@ func queueStats(w waits) mcp.QueueStats {
 		return out
 	}
 	out.P50S, out.P95S, out.P99S = mcp.Seconds(analytics.Percentile(qs, .5)), mcp.Seconds(analytics.Percentile(qs, .95)), mcp.Seconds(analytics.Percentile(qs, .99))
+	over, overPct := analytics.Over5m(qs)
+	out.Over5m, out.Over5mPct = over, mcp.PctPtr(overPct)
 	m := slices.Max(qs)
 	out.MaxS = mcp.Seconds(&m)
 	return out
@@ -553,7 +555,7 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 		Overall: queueStats(cur), Previous: queueStats(prev), Groups: []mcp.QueueGroup{}}
 	for k, w := range groups {
 		st := queueStats(*w)
-		out.Groups = append(out.Groups, mcp.QueueGroup{Key: k, N: st.N, P50S: st.P50S, P95S: st.P95S, P99S: st.P99S, MaxS: st.MaxS, CancelledWaiting: st.CancelledWaiting})
+		out.Groups = append(out.Groups, mcp.QueueGroup{Key: k, N: st.N, P50S: st.P50S, P95S: st.P95S, P99S: st.P99S, MaxS: st.MaxS, Over5m: st.Over5m, Over5mPct: st.Over5mPct, CancelledWaiting: st.CancelledWaiting})
 	}
 	slices.SortFunc(out.Groups, func(x, y mcp.QueueGroup) int { return cmp.Or(cmp.Compare(y.N, x.N), cmp.Compare(x.Key, y.Key)) })
 	if len(out.Groups) > mcpMaxLimit {

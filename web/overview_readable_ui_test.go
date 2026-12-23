@@ -78,23 +78,23 @@ Busy runners: 6 runners are idle.
 Waiting for a runner: No job is waiting.
 Running: Nothing is running.
 Jobs: 95.0% succeeded. A typical job takes 2m 23s.
-Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 7m 42s.
+Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 7m 42s. 8.5% waited over 5 minutes.
 Utilization: Runners have spare capacity.
 Minutes: 97% of CI time ran on your own runners.
-fold: false Details: Median queue time true Queue time: avg 1m 23s · median 3s p5 2s · p10 3s p95 7m 42s · p99 14m 39s
+fold: false Details: Median queue time true Queue time: avg 1m 23s · median 3s p5 2s · p10 3s p95 7m 42s · p99 14m 39s over 5 minutes 8.5% · 16 of 189 jobs
 opened: true false
 after re-render: true false
 no fold without detail: true
 Machines online: 2 machines are offline. [warn]
 Busy runners: Every runner is busy. [plain]
-Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 20m 00s: a long wait. [warn]
+Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 20m 00s: a long wait. 8.5% waited over 5 minutes. [warn]
 Utilization: Runners are close to full: above 70%, jobs start to queue. Based on partial data: machines reported 60% of the time. [warn]
 Minutes: Most CI time (55%) ran outside your runners, mostly on Blacksmith. [warn]
 utilization while waiting: Not full on average, yet jobs are waiting now: see Busy runners. | N of acme/web's CI time ran on your own runners.
 5m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T. [plain] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [plain] | Machines and runners: fleet-wide
 15m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: a long wait. [warn] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [warn] | Machines and runners: fleet-wide
 45m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: far too long. [fail] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [fail] | Machines and runners: fleet-wide`
-	want += "\n1 job: Half of the jobs get a runner within 3s."
+	want += "\n1 job: Half of the jobs get a runner within 3s. 8.5% waited over 5 minutes."
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

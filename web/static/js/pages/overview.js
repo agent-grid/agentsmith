@@ -545,22 +545,25 @@ function providersPanel(d, win) {
 // number is the quiet dash, never 0.
 function spreadLines(name, scope, v) {
   const dur = x => (isNum(x) ? h('span', { class: 'mono' }, fmtDur(x)) : kit.dash());
+  const longest = name === 'Duration' ? [' · longest ', dur(v.max)] : null;
   const pair = (a, b) => [pctl(a), ' ', dur(v[`p${a}`]), ' · ', pctl(b), ' ', dur(v[`p${b}`])];
   return [
     h('span', { class: 'stat-sub-line', 'data-scope': scope }, `${name}: avg `, dur(v.mean), ' · median ', dur(v.p50)),
     h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-best` }, pair(5, 10)),
-    h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-tail` }, pair(95, 99)),
+    h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-tail` }, pair(95, 99), longest),
   ];
 }
 const spreadOf = (j, kind) => ({ mean: j[`${kind}_mean_s`], p5: j[`${kind}_p5_s`], p10: j[`${kind}_p10_s`],
-  p50: j[`${kind}_p50_s`], p95: j[`${kind}_p95_s`], p99: j[`${kind}_p99_s`] });
+  p50: j[`${kind}_p50_s`], p95: j[`${kind}_p95_s`], p99: j[`${kind}_p99_s`], max: j[`${kind}_max_s`] });
 // The Median queue time tile's Details. With no queue time at all there is
 // no line.
 export function queueLines(j) {
   if (!j) return null;
   const v = spreadOf(j, 'queue');
   if (!Object.values(v).some(isNum)) return null;
-  return spreadLines('Queue time', 'queue-time', v);
+  return [...spreadLines('Queue time', 'queue-time', v), isNum(j.queue_over_5m_pct)
+    ? h('span', { class: 'stat-sub-line', 'data-scope': 'queue-over-5m' }, 'over 5 minutes ', h('span', { class: 'mono' }, fmtPct(j.queue_over_5m_pct, 1)),
+      ` · ${fmtNum(j.queue_over_5m)} of ${fmtNum(j.queue_jobs)} jobs`) : null];
 }
 // The Jobs tile's Details: success %, then the job duration in the
 // same three lines (Overview.jobs). With no finished job each is the quiet
@@ -602,7 +605,8 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
     const slowTail = tail && j.queue_p95_s > WAIT_WARN_S;
     queueSay = {
       text: ['Half of the jobs get a runner within ', mono(fmtDur(j.queue_p50_s)), '.',
-        tail ? [' 1\u00a0in\u00a020 waits longer than ', mono(fmtDur(j.queue_p95_s)), slowTail ? ': a long wait.' : '.'] : null],
+        tail ? [' 1\u00a0in\u00a020 waits longer than ', mono(fmtDur(j.queue_p95_s)), slowTail ? ': a long wait.' : '.'] : null,
+        isNum(j.queue_over_5m_pct) ? [' ', mono(fmtPct(j.queue_over_5m_pct, 1)), ' waited over 5\u00a0minutes.'] : null],
       tone: slowTail ? 'warn' : null,
     };
   }
@@ -653,7 +657,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
         say: queueSay,
         more: queueLines(j),
-        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs. A job that ended without ever getting a runner (cancelled while it waited, for example) counts with the time until it ended.', cancelledWaitingLine(j), PCTL_ABOUT].filter(Boolean),
+        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs. Jobs cancelled while waiting for a self-hosted runner count too, with their wait running until the cancel.', cancelledWaitingLine(j), PCTL_ABOUT].filter(Boolean),
       }),
       kit.statTile({
         label: 'Utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
@@ -878,7 +882,7 @@ function historyNote(d, win) {
 function cancelledWaitingLine(j) {
   const c = j.cancelled_waiting;
   if (!c || !c.count) return null;
-  return `Cancelled while waiting: ${fmtNum(c.count)}. Replaced by a run of a newer commit: ${fmtNum(c.superseded)}. By a new run of the same commit: ${fmtNum(c.new_event)}. No newer run: ${fmtNum(c.no_newer_run)}.`;
+  return `Cancelled while waiting: ${fmtNum(c.count)}. Replaced by a newer run of the same branch, workflow and event: ${fmtNum(c.superseded)}. Not replaced: ${fmtNum(c.not_superseded)}.`;
 }
 
 // Queue time per day: the main view at 14 days and more (Overview.queue_trend).

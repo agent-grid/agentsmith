@@ -26,17 +26,17 @@ async function jobs(over) {
   walk(t, n => { if (n.classList && n.classList.contains("stat-sub-line")) lines.push(n.textContent.replace(/\s+/g, " ").trim()); });
   return { lines, all: t.textContent, main };
 }
-const a = await jobs({ count: 212, success_pct: 96.1, duration_mean_s: 450, duration_p5_s: 62, duration_p10_s: 95, duration_p50_s: 310, duration_p95_s: 1642, duration_p99_s: 2531 });
+const a = await jobs({ count: 212, success_pct: 96.1, duration_mean_s: 450, duration_p5_s: 62, duration_p10_s: 95, duration_p50_s: 310, duration_p95_s: 1642, duration_p99_s: 2531, duration_max_s: 4210 });
 console.log(JSON.stringify(a.lines), /queue time is not included/.test(a.all), /left out of the success rate/.test(a.all), /Skipped jobs never ran/.test(a.all), /p5 and p10 are the best cases/.test(a.all));
 const tips = [];
 walk(tile(a.main), n => { if (n.tag === "abbr") tips.push(n.attrs.title); });
 console.log(JSON.stringify(tips));
-const b = await jobs({ count: 3, success_pct: null, duration_mean_s: null, duration_p5_s: null, duration_p10_s: null, duration_p50_s: null, duration_p95_s: null, duration_p99_s: null });
+const b = await jobs({ count: 3, success_pct: null, duration_mean_s: null, duration_p5_s: null, duration_p10_s: null, duration_p50_s: null, duration_p95_s: null, duration_p99_s: null, duration_max_s: null });
 console.log(JSON.stringify(b.lines));
 process.exit(0);`)
-	want := `["96.1% success","Duration: avg 7m 30s · median 5m 10s","p5 1m 02s · p10 1m 35s","p95 27m 22s · p99 42m 11s"] true true true true
+	want := `["96.1% success","Duration: avg 7m 30s · median 5m 10s","p5 1m 02s · p10 1m 35s","p95 27m 22s · p99 42m 11s · longest 1h 10m"] true true true true
 ["p5: 5% of jobs were at or below this.","p10: 10% of jobs were at or below this.","p95: 95% of jobs were at or below this.","p99: 99% of jobs were at or below this."]
-["Duration: avg – not available · median – not available","p5 – not available · p10 – not available","p95 – not available · p99 – not available"]`
+["Duration: avg – not available · median – not available","p5 – not available · p10 – not available","p95 – not available · p99 – not available · longest – not available"]`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

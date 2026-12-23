@@ -67,36 +67,35 @@ func TestNeverStartedJobTimes(t *testing.T) {
 	}
 }
 
-// Why a waiting job was cancelled, from the runs stored around it: a later
-// run of the same repo, workflow and branch, created within 240 s of the
-// last update of the job's run, with another commit or with the same one.
-func TestCancelledWaitingNewerRun(t *testing.T) {
+// Whether a newer run replaced a job cancelled while it waited: one of the same
+// repo, branch, workflow name and event, created after the job's run and at
+// most 60 s after the job completed, however long the cancel took. The run's
+// last update, long after (a re-run), says nothing.
+func TestCancelledWaitingSuperseded(t *testing.T) {
 	ctx := t.Context()
 	base := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
-	const updated = 600
+	const done = 598
 	type newer struct {
-		workflow     int64
-		repo, branch string
-		sha          string
-		created      int
+		id                                 int64
+		workflow, event, repo, branch, sha string
+		created                            int
 	}
 	for name, c := range map[string]struct {
-		runs []newer
-		want NewerRun
+		run  newer
+		want bool
 	}{
-		"none":                         {nil, NewerRunNone},
-		"another commit":               {[]newer{{7, "acme/web", "feat/a", "bbb", 599}}, NewerRunOtherCommit},
-		"same commit":                  {[]newer{{7, "acme/web", "feat/a", "aaa", 599}}, NewerRunSameCommit},
-		"both":                         {[]newer{{7, "acme/web", "feat/a", "bbb", 500}, {7, "acme/web", "feat/a", "aaa", 599}}, NewerRunOtherCommit},
-		"240 s before the update":      {[]newer{{7, "acme/web", "feat/a", "bbb", updated - 240}}, NewerRunOtherCommit},
-		"241 s before the update":      {[]newer{{7, "acme/web", "feat/a", "bbb", updated - 241}}, NewerRunNone},
-		"240 s after the update":       {[]newer{{7, "acme/web", "feat/a", "bbb", updated + 240}}, NewerRunOtherCommit},
-		"241 s after the update":       {[]newer{{7, "acme/web", "feat/a", "bbb", updated + 241}}, NewerRunNone},
-		"another branch":               {[]newer{{7, "acme/web", "feat/b", "bbb", 599}}, NewerRunNone},
-		"another workflow":             {[]newer{{8, "acme/web", "feat/a", "bbb", 599}}, NewerRunNone},
-		"another repo":                 {[]newer{{7, "acme/api", "feat/a", "bbb", 599}}, NewerRunNone},
-		"an earlier run":               {[]newer{{7, "acme/web", "feat/a", "bbb", -5}}, NewerRunNone},
-		"a later run, no commit known": {[]newer{{7, "acme/web", "feat/a", "", 599}}, NewerRunNone},
+		"another commit":            {newer{7, "CI", "push", "acme/web", "feat/a", "bbb", done - 1}, true},
+		"the same commit":           {newer{7, "CI", "push", "acme/web", "feat/a", "aaa", done - 1}, true},
+		"a cancel of 10 minutes":    {newer{7, "CI", "push", "acme/web", "feat/a", "bbb", 1}, true},
+		"60 s after":                {newer{7, "CI", "push", "acme/web", "feat/a", "bbb", done + 60}, true},
+		"61 s after":                {newer{7, "CI", "push", "acme/web", "feat/a", "bbb", done + 61}, false},
+		"created with the run":      {newer{7, "CI", "push", "acme/web", "feat/a", "bbb", 0}, false},
+		"an earlier run":            {newer{7, "CI", "push", "acme/web", "feat/a", "bbb", -5}, false},
+		"another event":             {newer{7, "CI", "pull_request", "acme/web", "feat/a", "bbb", done}, false},
+		"another branch":            {newer{7, "CI", "push", "acme/web", "feat/b", "bbb", done}, false},
+		"another workflow":          {newer{8, "Lint", "push", "acme/web", "feat/a", "bbb", done}, false},
+		"the workflow's name again": {newer{8, "CI", "push", "acme/web", "feat/a", "bbb", done}, true},
+		"another repo":              {newer{7, "CI", "push", "acme/api", "feat/a", "bbb", done}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st, err := Open(Memory)
@@ -105,31 +104,31 @@ func TestCancelledWaitingNewerRun(t *testing.T) {
 			}
 			defer st.Close()
 			at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
-			created, cancelled := at(0), at(598)
-			run := github.Run{ID: 100, WorkflowID: new(int64(7)), Name: "CI", Event: "push", Branch: "feat/a", SHA: "aaa", Created: created, Updated: at(updated), Status: "completed", Conclusion: "cancelled", Attempt: 1}
+			created, cancelled, updated := at(0), at(done), at(5000)
+			run := github.Run{ID: 100, WorkflowID: new(int64(7)), Name: "CI", Event: "push", Branch: "feat/a", SHA: "aaa", Created: created, Updated: updated, Status: "completed", Conclusion: "cancelled", Attempt: 2}
+			n := c.run
 			if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
 				t.Fatal(err)
 			}
-			for i, n := range c.runs {
-				if err := st.UpsertPollRun(ctx, n.repo, github.Run{ID: 101 + int64(i), WorkflowID: &n.workflow, Name: "CI", Event: "push", Branch: n.branch, SHA: n.sha,
-					Created: at(n.created), Updated: at(n.created), Status: "queued", Attempt: 1}); err != nil {
-					t.Fatal(err)
-				}
+			if err := st.UpsertPollRun(ctx, n.repo, github.Run{ID: 101, WorkflowID: &n.id, Name: n.workflow, Event: n.event, Branch: n.branch, SHA: n.sha,
+				Created: at(n.created), Updated: at(n.created), Status: "queued", Attempt: 1}); err != nil {
+				t.Fatal(err)
 			}
-			waiting := github.Job{ID: 1, Name: "test", Status: "completed", Conclusion: "cancelled", Created: created, Started: &created, Completed: &cancelled}
+			waiting := github.Job{ID: 1, Attempt: 1, Name: "test", Status: "completed", Conclusion: "cancelled", Created: created, Started: &created, Completed: &cancelled}
 			runner := int64(100)
-			ran := waiting
+			ran, copied := waiting, waiting
 			ran.ID, ran.RunnerID, ran.RunnerName = 2, &runner, "runner-1"
-			if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{waiting, ran}, at(updated)); err != nil {
+			copied.ID, copied.Attempt, copied.Created = 3, 2, at(4000) // GitHub's copy of it in the re-run
+			if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{waiting, ran, copied}, updated); err != nil {
 				t.Fatal(err)
 			}
 			jobs, err := st.QueryJobs(ctx, JobQuery{})
 			if err != nil || len(jobs) != 2 {
-				t.Fatalf("%+v %v", jobs, err)
+				t.Fatalf("%+v %v, want the two jobs without the copy", jobs, err)
 			}
 			for _, j := range jobs {
-				if want := map[int64]NewerRun{1: c.want, 2: NewerRunNone}[j.ID]; j.NewerRun != want {
-					t.Errorf("job %d: newer run %v, want %v", j.ID, j.NewerRun, want)
+				if want := c.want && j.ID == 1; j.Superseded != want {
+					t.Errorf("job %d: superseded %v, want %v", j.ID, j.Superseded, want)
 				}
 			}
 		})

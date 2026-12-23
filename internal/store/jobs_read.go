@@ -49,20 +49,10 @@ type JobRecord struct {
 	// AsksSelfHosted: a job that never started asked for a self-hosted
 	// runner, so its wait counts as a wait for the fleet.
 	AsksSelfHosted bool
-	// NewerRun: for a job cancelled before a runner took it, whether a later
-	// run took its run's place (newerRun). Zero on every other job.
-	NewerRun NewerRun
+	// Superseded: a job cancelled before a runner took it, whose run a newer
+	// one replaced (supersededJob). False on every other job.
+	Superseded bool
 }
-
-// NewerRun is what a later run of the same repo, workflow and branch, created
-// around the last update of a cancelled job's run, says about the cancel.
-type NewerRun int
-
-const (
-	NewerRunNone        NewerRun = iota
-	NewerRunSameCommit           // only of the same commit: a new event
-	NewerRunOtherCommit          // of another commit: the run was superseded
-)
 
 // FleetWait reports whether the job's queue time, if it has one, is a wait
 // for this fleet: it ran on it, or it never started and asked for a
@@ -289,20 +279,18 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 const jobCols = `j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url,
-		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + newerRun
+		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + supersededJob
 
-// newerRun is JobRecord.NewerRun in SQL. GitHub's job record does not say why
-// a job was cancelled, so the runs around it do: a run of the same repo,
-// workflow and branch, created later than the job's own run and within 240 s
-// of that run's last update, before or after it. A run without a branch or a
-// commit SHA says nothing.
-const newerRun = `CASE WHEN j.status='completed' AND j.conclusion='cancelled' AND COALESCE(j.runner_id,0)=0 AND j.runner_name='' THEN
-		COALESCE((SELECT MAX(CASE WHEN newer.head_sha<>mine.head_sha THEN 2 ELSE 1 END)
-		FROM runs mine CROSS JOIN runs newer INDEXED BY runs_by_repo_created
-		WHERE mine.id=j.run_id AND mine.head_branch<>'' AND mine.head_sha<>'' AND newer.head_sha<>'' AND newer.repo=mine.repo
-		AND newer.created_at BETWEEN mine.updated_at-240 AND mine.updated_at+240
-		AND (newer.created_at,newer.id)>(mine.created_at,mine.id)
-		AND newer.workflow_id=mine.workflow_id AND newer.head_branch=mine.head_branch),0) ELSE 0 END`
+// supersededJob is JobRecord.Superseded in SQL. GitHub's job record does not
+// say why a job was cancelled, so the runs around it do: a run of the same
+// repo, branch, workflow name and event, created after the job's own run and
+// at most 60 s after the job completed. completed_at, not the run's
+// updated_at: a re-run moves that one.
+const supersededJob = `CASE WHEN j.status='completed' AND j.conclusion='cancelled' AND COALESCE(j.runner_id,0)=0 AND j.runner_name='' THEN
+		EXISTS(SELECT 1 FROM runs mine CROSS JOIN runs newer INDEXED BY runs_by_repo_created
+		WHERE mine.id=j.run_id AND mine.head_branch<>'' AND newer.repo=mine.repo
+		AND newer.created_at>mine.created_at AND newer.created_at<=j.completed_at+60
+		AND newer.head_branch=mine.head_branch AND newer.workflow_name=mine.workflow_name AND newer.event=mine.event) ELSE 0 END`
 
 // UnconfirmedAfter is how long after the last successful GitHub sync the
 // poller counts as not syncing: three poll intervals, at least 5 minutes.
@@ -375,7 +363,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	var labels string
 	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
 		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
-		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.NewerRun)
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded)
 	if err != nil {
 		return job, err
 	}

@@ -172,7 +172,9 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 			QueueP5S: mcp.Seconds(ov.Jobs.QueueP5S), QueueP10S: mcp.Seconds(ov.Jobs.QueueP10S),
 			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S), QueueP99S: mcp.Seconds(ov.Jobs.QueueP99S),
 			QueueMeanS: mcp.Seconds(ov.Jobs.QueueMeanS), CancelledWaiting: mcp.CancelledWaiting(ov.Jobs.CancelledWaiting),
-			DurationP5S: mcp.Seconds(ov.Jobs.DurationP5S), DurationP10S: mcp.Seconds(ov.Jobs.DurationP10S),
+			QueueJobs: ov.Jobs.QueueJobs, QueueOver5m: ov.Jobs.QueueOver5m, QueueOver5mPct: mcp.PctPtr(ov.Jobs.QueueOver5mPct),
+			DurationMaxS: mcp.Seconds(ov.Jobs.DurationMaxS),
+			DurationP5S:  mcp.Seconds(ov.Jobs.DurationP5S), DurationP10S: mcp.Seconds(ov.Jobs.DurationP10S),
 			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
 			DurationP99S: mcp.Seconds(ov.Jobs.DurationP99S), DurationMeanS: mcp.Seconds(ov.Jobs.DurationMeanS),
 		},
@@ -191,7 +193,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	}
 	for _, q := range ov.QueueTrend {
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
-			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Partial: q.Partial})
+			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Over5m: q.Over5m, Over5mPct: mcp.PctPtr(q.Over5mPct), Partial: q.Partial})
 	}
 	// The overview's "configured" is the legacy poll token; the sync state
 	// uses the effective credential (an app connection counts).

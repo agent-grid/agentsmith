@@ -972,6 +972,14 @@ type JobSummary struct {
 	// CancelledWaiting counts the jobs among the queue times that were
 	// cancelled before a runner took them. They are not in Count or Minutes.
 	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
+	// QueueJobs is how many jobs have a queue time: the set behind every
+	// queue number here. QueueOver5m of them waited over 5 minutes, and
+	// QueueOver5mPct is their share; null when QueueJobs is 0.
+	QueueJobs      int      `json:"queue_jobs"`
+	QueueOver5m    int      `json:"queue_over_5m"`
+	QueueOver5mPct *float64 `json:"queue_over_5m_pct"`
+	// DurationMaxS is the longest of the jobs with a duration; null with none.
+	DurationMaxS *float64 `json:"duration_max_s"`
 }
 
 // OverviewPt is one time bucket (1 min for 1h, 5 min for 24h, 1 h for 7d).
@@ -993,6 +1001,8 @@ type QueueDay struct {
 	P50S        *float64 `json:"p50_s"`
 	P95S        *float64 `json:"p95_s"`
 	P99S        *float64 `json:"p99_s"`
+	Over5m      int      `json:"over_5m"`     // of N, those that waited over 5 minutes
+	Over5mPct   *float64 `json:"over_5m_pct"` // null when N is 0
 	Partial     bool     `json:"partial,omitempty"`
 }
 
@@ -1430,14 +1440,13 @@ func (j Job) NeverStarted() bool {
 }
 
 // CancelledWaiting counts jobs cancelled while they waited for a runner. They
-// are in the queue times beside it, with their wait until the cancel. The
-// split looks for a later run of the same repo, workflow and branch, created
-// within 240 s of the last update of the job's run (SPEC.md §6 "Jobs that never started").
+// are in the queue times beside it, with their wait until the cancel. One is
+// superseded when a newer run of the same branch, workflow and event replaced
+// its run (SPEC.md §6 "Jobs that never started").
 type CancelledWaiting struct {
-	Count      int `json:"count"`        // the sum of the three below
-	Superseded int `json:"superseded"`   // such a run, with another commit
-	NewEvent   int `json:"new_event"`    // such a run, but only with the same commit
-	NoNewerRun int `json:"no_newer_run"` // anything else
+	Count         int `json:"count"` // the sum of the two below
+	Superseded    int `json:"superseded"`
+	NotSuperseded int `json:"not_superseded"`
 }
 
 type RollupStats struct {

@@ -59,7 +59,7 @@ export function trendSummary(days, jobs) {
     sep(),
     h('span', null, pctl(99), ' ', h('span', { class: 'mono' }, fmtDur(jobs && jobs.queue_p99_s))),
     sep(),
-    h('span', null, 'over ', h('span', { class: 'mono' }, fmtNum(n)), ` started fleet job${n === 1 ? '' : 's'}`),
+    h('span', null, 'over ', h('span', { class: 'mono' }, fmtNum(n)), ` fleet job${n === 1 ? '' : 's'}`),
     slow ? [sep(), h('span', null, 'slowest day ', h('span', { class: 'mono' }, dayWords(slow.day)),
       ' (p95 ', h('span', { class: 'mono' }, fmtDur(slow.p95_s)), ')')] : null);
 }

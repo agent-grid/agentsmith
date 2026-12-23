@@ -49,9 +49,10 @@ func QueueTrend(records []store.JobRecord, starts map[int]int, from, now time.Ti
 	for i := range out {
 		day := first.Add(time.Duration(i) * 24 * time.Hour)
 		q := queues[i]
+		over, overPct := Over5m(q)
 		out[i] = api.QueueDay{
 			Day: day.Format(time.DateOnly), JobsStarted: starts[i], N: len(q),
-			P50S: Percentile(q, .50), P95S: Percentile(q, .95), P99S: Percentile(q, .99),
+			P50S: Percentile(q, .50), P95S: Percentile(q, .95), P99S: Percentile(q, .99), Over5m: over, Over5mPct: overPct,
 			Partial: (i == 0 && day.Before(from)) || i == n-1,
 		}
 	}
