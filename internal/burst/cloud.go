@@ -28,7 +28,11 @@ type Cloud interface {
 	// Sweep deletes leftover network interfaces, addresses and disks of this
 	// installation. It lists them first and calls live, the names of VMs
 	// that still have a live row, only then: a VM started meanwhile is safe.
-	Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) error
+	// left names every part it found without a live row, the same way each
+	// time, whatever became of its delete: an accepted one may still not
+	// happen. complete says that left lacks none, because everything could be
+	// read. It says nothing about the deletes: err is set when one failed.
+	Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) (left []string, complete bool, err error)
 	// Check says whether the credential works and the image and the VM list
 	// can be read. It writes nothing.
 	Check(ctx context.Context) error

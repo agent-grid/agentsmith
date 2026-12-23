@@ -159,7 +159,8 @@ type githubBudget struct {
 	Others  map[string]*rateReading
 	Minutes map[int64]int
 	// PausedUntil holds a budget pause until resumeHeadroom requests have
-	// expired from the window, so one expired minute does not end it.
+	// expired from the window, so one expired minute does not end it. pause
+	// recomputes it for the cap in effect.
 	PausedUntil time.Time
 }
 
@@ -526,15 +527,15 @@ func (b *githubBudget) pause(now time.Time, limit, floor int) *githubPause {
 	if pause := b.limitPause(now, floor); pause != nil {
 		return pause
 	}
-	if b.PausedUntil.After(now) {
-		return &githubPause{b.PausedUntil, "request budget reached", api.GitHubPauseBudget}
-	}
+	// A pause starts at the cap and ends once enough buckets expired to leave
+	// resumeHeadroom free. Its end is worked out again on every check, so a
+	// changed cap moves or ends a saved pause too.
 	count := b.used(now)
-	if count < limit {
+	need := count - limit + resumeHeadroom(limit)
+	if count < limit && (need <= 0 || !b.PausedUntil.After(now)) {
+		b.PausedUntil = time.Time{}
 		return nil
 	}
-	// Resume once enough buckets expired to leave resumeHeadroom free.
-	need := count - limit + resumeHeadroom(limit)
 	minutes := make([]int64, 0, len(b.Minutes))
 	for minute := range b.Minutes {
 		minutes = append(minutes, minute)

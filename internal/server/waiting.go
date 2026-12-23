@@ -445,9 +445,53 @@ type pressureFacts struct {
 	codes           []string
 	disk, mem, load *float64
 	swap            *uint64
+	diskMount       string
 }
 
-// machinePressure reads a machine's latest sample: disk at or above
+// fullDisk is a machine's fullest disk by used ÷ total. mount is "" when only
+// the agent home's volume is known and unnamed (an older agent, or a home on
+// a filesystem the list leaves out). home: the disk holds the agent home, so
+// every sample's DiskUsed is its history.
+type fullDisk struct {
+	mount string
+	pct   float64
+	free  uint64
+	home  bool
+}
+
+// fullestDisk reads the fullest disk from a sample; ok is false when the
+// sample has no disk reading at all.
+func fullestDisk(l *api.Sample) (out fullDisk, ok bool) {
+	if l == nil {
+		return out, false
+	}
+	// The listed disk that is the home's volume: the same size, and of
+	// several, the nearest use (the two readings are moments apart).
+	home := -1
+	gap := func(d api.DiskMount) uint64 { return max(d.Used, l.DiskUsed) - min(d.Used, l.DiskUsed) }
+	for i, d := range l.Disks {
+		if d.Total == l.DiskTotal && (home < 0 || gap(d) < gap(l.Disks[home])) {
+			home = i
+		}
+	}
+	add := func(d api.DiskMount, home bool) {
+		if d.Total == 0 {
+			return
+		}
+		if pct := min(100, float64(d.Used)/float64(d.Total)*100); !ok || pct > out.pct {
+			out, ok = fullDisk{mount: d.Mount, pct: pct, free: d.Total - min(d.Used, d.Total), home: home}, true
+		}
+	}
+	for i, d := range l.Disks {
+		add(d, i == home)
+	}
+	if home < 0 {
+		add(api.DiskMount{Total: l.DiskTotal, Used: l.DiskUsed}, true)
+	}
+	return out, ok
+}
+
+// machinePressure reads a machine's latest sample: its fullest disk at or above
 // attnDiskWarn, memory at or above pressureMemPct with pressureSwapBytes of
 // swap in use, or the 5-minute load above pressureLoadPct % of its cores.
 // A machine without a load average (Windows: null) is never load_high, and
@@ -457,10 +501,9 @@ func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 	if l == nil {
 		return p
 	}
-	if l.DiskTotal > 0 {
-		v := min(100, float64(l.DiskUsed)/float64(l.DiskTotal)*100)
-		p.disk = &v
-		if v >= attnDiskWarn {
+	if d, ok := fullestDisk(l); ok {
+		p.disk, p.diskMount = &d.pct, d.mount
+		if d.pct >= attnDiskWarn {
 			p.codes = append(p.codes, api.PressureDisk)
 		}
 	}
@@ -513,7 +556,7 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 				}
 				k = len(*list)
 				*list = append(*list, api.WaitingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName,
-					Pressure: p.codes, DiskPct: p.disk, MemPct: p.mem, SwapUsed: p.swap, LoadPct: p.load})
+					Pressure: p.codes, DiskPct: p.disk, DiskMount: p.diskMount, MemPct: p.mem, SwapUsed: p.swap, LoadPct: p.load})
 			}
 			(*list)[k].Runners++
 			if r.Busy {
