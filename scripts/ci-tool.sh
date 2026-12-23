@@ -1,15 +1,17 @@
 #!/bin/sh
 # ci-tool.sh TOOL DESTDIR: download a pinned CI tool for this runner,
 # check it against a SHA-256 pinned here, and unpack its binary into DESTDIR.
+# chrome-headless-shell is a directory: it becomes DESTDIR/chrome-headless-shell/.
 # Used by self-hosted CI, Pages, releases and the manual benchmark workflow.
 # node-npm is the same Node download as node, with the npm it ships: it
 # unpacks DESTDIR/bin/{node,npm} and npm's own files under DESTDIR/lib.
 # To bump a tool, change its version and both checksums from the release's
-# own checksums file.
+# own checksums file. Google publishes no SHA-256 for chrome-headless-shell: those
+# two are of the files as first downloaded from its official address.
 set -eu
 
-tool=${1:?usage: ci-tool.sh gitleaks|goreleaser|node|node-npm|yq DESTDIR}
-dest=${2:?usage: ci-tool.sh gitleaks|goreleaser|node|node-npm|yq DESTDIR}
+tool=${1:?usage: ci-tool.sh chrome-headless-shell|gitleaks|goreleaser|node|node-npm|yq DESTDIR}
+dest=${2:?usage: ci-tool.sh chrome-headless-shell|gitleaks|goreleaser|node|node-npm|yq DESTDIR}
 
 case "$(uname -s)/$(uname -m)" in
 Linux/aarch64 | Linux/arm64) arch=arm64 ;;
@@ -22,6 +24,16 @@ Darwin/arm64) arch=darwin-arm64 ;;
 esac
 
 case "$tool/$arch" in
+chrome-headless-shell/arm64)
+	url=https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux-arm64/chrome-headless-shell-linux-arm64.zip
+	sum=c9133d3f2ab193c266b6b5611e65d30813c8168896e15d00440df4030757bd00
+	bin=chrome-headless-shell-linux-arm64
+	;;
+chrome-headless-shell/amd64)
+	url=https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip
+	sum=698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
+	bin=chrome-headless-shell-linux64
+	;;
 gitleaks/arm64)
 	url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz
 	sum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
@@ -96,6 +108,15 @@ if command -v sha256sum >/dev/null 2>&1; then
 	echo "$sum  $tmp/dl" | sha256sum -c - >/dev/null
 else
 	echo "$sum  $tmp/dl" | shasum -a 256 -c - >/dev/null
+fi
+if [ "$tool" = chrome-headless-shell ]; then
+	# A zip; python3 is on every runner, unzip may not be. It drops the modes.
+	python3 -I -m zipfile -e "$tmp/dl" "$tmp/unpacked"
+	chmod 0755 "$tmp/unpacked/$bin/$tool"
+	rm -rf "${dest:?}/$tool"
+	mv "$tmp/unpacked/$bin" "$dest/$tool"
+	echo "ci-tool: $tool ($arch) verified into $dest"
+	exit 0
 fi
 if [ "$tool" = node-npm ]; then
 	# bin/npm is a relative link into lib/node_modules/npm.
