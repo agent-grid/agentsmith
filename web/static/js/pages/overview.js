@@ -9,6 +9,7 @@
 // utilization, coverage and the runners chart cover the last 7 days (machine
 // samples are kept 7 days) and say so; a window that starts before job
 // history says where history starts.
+import { burstPanel } from '../burst.js';
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, elapsed } from '../dom.js';
 import { api } from '../api.js';
 import { runnerStates, runnerSummary, waitingSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
@@ -994,6 +995,8 @@ export function view(ctx, data) {
   main.appendChild(liveRow(d, ls, fw));
   const capability = capabilityPanel(d, win);
   if (capability) main.appendChild(capability);
+  const onDemand = burstPanel(d.burst);
+  if (onDemand) main.appendChild(onDemand);
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
   const history = historyNote(d, win);
   if (history) main.appendChild(history);

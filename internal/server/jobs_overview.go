@@ -287,6 +287,21 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	step(ctx, "waiting")
 	setCapability(&out, wait, records)
 	step(ctx, "capability")
+	// Burst is decided for the whole fleet: a project filter narrows the
+	// view, never the decision.
+	if settings.Burst.Mode != api.BurstOff {
+		all := wait
+		if len(repos) > 0 {
+			if all, err = s.waitingPicture(ctx, now); err != nil {
+				return out, err
+			}
+			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
+		}
+		if out.Burst, err = s.burstNow(ctx, all, now); err != nil {
+			return out, err
+		}
+		step(ctx, "burst")
+	}
 	queue, err := s.Store.QueueSamples(ctx, sfrom.Add(-queueSampleSpanMax), now, repos...)
 	if err != nil {
 		return out, err

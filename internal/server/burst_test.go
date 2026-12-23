@@ -1,0 +1,181 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+func burstDryRun() api.BurstSettings {
+	b := api.DefaultBurstSettings()
+	b.Mode = api.BurstDryRun
+	b.Pools = []api.BurstPool{{Repos: []string{"Acme/Web"}, Group: " ci ", Labels: []string{"self-hosted", "linux", "big", "BIG"}}}
+	return b
+}
+
+func TestBurstSettings(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	get := func() api.BurstSettings {
+		return decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)).Burst
+	}
+	if b := get(); b.Mode != api.BurstOff || b.MaxVMs != 6 || b.WaitS != 600 || b.Pools == nil || len(b.Pools) != 0 {
+		t.Fatalf("defaults: %+v", b)
+	}
+	set := burstDryRun()
+	b := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})).Burst
+	if b.Mode != api.BurstDryRun || len(b.Pools) != 1 || b.Pools[0].Repos[0] != "acme/web" || b.Pools[0].Group != "ci" || len(b.Pools[0].Labels) != 3 {
+		t.Fatalf("saved: %+v", b)
+	}
+
+	// A refused object changes nothing, nor does anything sent with it.
+	target := 9.0
+	for name, edit := range map[string]func(*api.BurstSettings){
+		"mode":          func(b *api.BurstSettings) { b.Mode = "auto" },
+		"max_vms 0":     func(b *api.BurstSettings) { b.MaxVMs = 0 },
+		"max_vms 51":    func(b *api.BurstSettings) { b.MaxVMs = 51 },
+		"wait":          func(b *api.BurstSettings) { b.WaitS = 59 },
+		"lifetime":      func(b *api.BurstSettings) { b.MaxLifetimeS = 60 },
+		"idle":          func(b *api.BurstSettings) { b.IdleTimeoutS = 3601 },
+		"hours":         func(b *api.BurstSettings) { b.MaxVMHoursPerDay = 481 },
+		"no repos":      func(b *api.BurstSettings) { b.Pools[0].Repos = nil },
+		"bad repo":      func(b *api.BurstSettings) { b.Pools[0].Repos = []string{"../x"} },
+		"two owners":    func(b *api.BurstSettings) { b.Pools[0].Repos = []string{"acme/web", "other/lib"} },
+		"no group":      func(b *api.BurstSettings) { b.Pools[0].Group = " " },
+		"no labels":     func(b *api.BurstSettings) { b.Pools[0].Labels = nil },
+		"label space":   func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"a b"} },
+		"mac label":     func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"macOS"} },
+		"release label": func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"acme-release"} },
+		"hosted label":  func(b *api.BurstSettings) { b.Pools[0].Labels = []string{"ubuntu-latest"} },
+		"11 pools": func(b *api.BurstSettings) {
+			for len(b.Pools) < 11 {
+				b.Pools = append(b.Pools, b.Pools[0])
+			}
+		},
+	} {
+		bad := burstDryRun()
+		edit(&bad)
+		if resp, _ := e.do("PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &bad, MergesPerDayTarget: &target}); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: status %d", name, resp.StatusCode)
+		}
+	}
+	// No provider is built: burst can't be turned on.
+	on := burstDryRun()
+	on.Mode = api.BurstOn
+	if resp, body := e.do("PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &on, MergesPerDayTarget: &target}); resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "burst_unavailable") {
+		t.Errorf("on: %d %s", resp.StatusCode, body)
+	}
+	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
+	if st.Burst.Mode != api.BurstDryRun || st.MergesPerDayTarget != 0 {
+		t.Fatalf("after refusals: %+v", st)
+	}
+	// A full save from an older page never touches it.
+	st.Burst = api.BurstSettings{}
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
+	if b := get(); b.Mode != api.BurstDryRun || len(b.Pools) != 1 {
+		t.Fatalf("after PUT: %+v", b)
+	}
+}
+
+// The dry run on the Overview and in MCP: the waiting fixture's three jobs
+// (12, 5 and 2 minutes old) ask for labels no runner has.
+func TestBurstDryRun(t *testing.T) {
+	f := newWaitingFixture(t)
+	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET labels_json = '["self-hosted","linux","big"]' WHERE status = 'queued'`); err != nil {
+		t.Fatal(err)
+	}
+	overview := func(q string) api.Overview {
+		return decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h"+q, nil))
+	}
+	if ov := overview(""); ov.Burst != nil {
+		t.Fatalf("off: %+v", ov.Burst)
+	}
+	now := f.e.now()
+	if err := f.e.srv.recordQueueSample(t.Context(), now.Add(-3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	set := burstDryRun()
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	if err := f.e.srv.recordQueueSample(t.Context(), now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	b := overview("").Burst
+	if b == nil || b.Mode != api.BurstDryRun || b.Wanted != 1 || b.Reason != "" || len(b.Groups) != 1 {
+		t.Fatalf("dry run: %+v", b)
+	}
+	if g := b.Groups[0]; g.Repo != "acme/web" || g.Waiting != 3 || g.Overdue != 1 || g.Wanted != 1 || g.Reason != "" {
+		t.Fatalf("group: %+v", g)
+	}
+	// One recorded minute is under a tenth of an hour; the sample from when
+	// burst was off is not coverage.
+	if b.Day.PeakVMs != 1 || b.Day.VMHours != 0 || b.Day.HoursCovered != 0 {
+		t.Fatalf("day: %+v", b.Day)
+	}
+	// With the oldest two overdue and room for one, the other is counted, now
+	// and in the day's samples.
+	set.WaitS, set.MaxVMs = 240, 1
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	if err := f.e.srv.recordQueueSample(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if b := overview("").Burst; b.Wanted != 1 || b.Unserved != 1 || b.Reason != api.BurstReasonMaxVMs || b.Day.PeakUnserved != 1 {
+		t.Fatalf("one VM at most: %+v", b)
+	}
+	// A project filter narrows the page, never the decision.
+	ov := overview("&repos=acme/api")
+	if ov.Waiting.Jobs != 0 || ov.Burst == nil || ov.Burst.Wanted != 1 || ov.FleetWide[len(ov.FleetWide)-1] != "burst" {
+		t.Fatalf("filtered: waiting %d, burst %+v, fleet_wide %v", ov.Waiting.Jobs, ov.Burst, ov.FleetWide)
+	}
+	out, _, err := f.e.srv.toolFleetSummary(t.Context(), json.RawMessage(`{"window":"1h"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := out.(*mcp.FleetSummary)
+	if fs.Burst == nil || fs.Burst.Mode != api.BurstDryRun || fs.Burst.Wanted != 1 || len(fs.Burst.Groups) != 1 || fs.Burst.Groups[0].OldestWaitS < 720 {
+		t.Fatalf("MCP: %+v", fs.Burst)
+	}
+
+	// GitHub last read 6 minutes ago: the queue is not known.
+	status, err := f.e.st.JobGitHubStatus(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := now.Add(-6 * time.Minute)
+	status.LastSuccessAt = &old
+	if err := f.e.st.PutState(t.Context(), "github_status", status); err != nil {
+		t.Fatal(err)
+	}
+	if b := overview("").Burst; b.Wanted != 0 || b.Reason != api.BurstReasonStale {
+		t.Fatalf("stale: %+v", b)
+	}
+}
+
+func TestBurstUsage(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	at := func(ago time.Duration, n int) store.QueueSample {
+		return store.QueueSample{T: now.Add(-ago), BurstWanted: &n}
+	}
+	span := 10 * time.Minute
+	for _, tc := range []struct {
+		name    string
+		samples []store.QueueSample
+		want    api.BurstUsage
+	}{
+		{"none", nil, api.BurstUsage{}},
+		{"a gap counts for one span only", []store.QueueSample{at(3*time.Hour, 6), at(30*time.Minute, 6)}, api.BurstUsage{PeakVMs: 6, VMHours: 2, HoursCovered: 0.3}},
+		{"up to now", []store.QueueSample{at(6*time.Minute, 5)}, api.BurstUsage{PeakVMs: 5, VMHours: 0.5, HoursCovered: 0.1}},
+		{"the most jobs left waiting", []store.QueueSample{{T: now.Add(-12 * time.Minute), BurstWanted: new(int), BurstUnserved: 7}, at(6*time.Minute, 0)}, api.BurstUsage{PeakUnserved: 7, HoursCovered: 0.2}},
+		{"off is not coverage", []store.QueueSample{{T: now.Add(-time.Hour)}}, api.BurstUsage{}},
+		{"ended before the window", []store.QueueSample{at(25*time.Hour, 9)}, api.BurstUsage{}},
+	} {
+		if got := burstUsage(tc.samples, span, now); got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}

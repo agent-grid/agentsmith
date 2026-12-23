@@ -279,6 +279,13 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		}
 		perRepo[k] = r
 	}
+	b, err := s.burstNow(ctx, p, now)
+	if err != nil {
+		return err
+	}
+	if b != nil {
+		q.BurstWanted, q.BurstUnserved = &b.Wanted, b.Unserved
+	}
 	return s.Store.AddQueueSample(ctx, q, perRepo)
 }
 

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Settings is two cards. Use your own GitHub App lives in the GitHub
+// Settings is three cards. Use your own GitHub App lives in the GitHub
 // card's ⋯ menu, shown only while disconnected; the connected card shows
 // sync and runner status lines.
 func TestGitHubCardMenuOnlyWhenDisconnected(t *testing.T) {

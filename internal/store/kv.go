@@ -23,6 +23,7 @@ const (
 	SettingBackfillHours = "backfill_hours"        // int
 	SettingMergesTarget  = "merges_per_day_target" // float64
 	SettingProviderRules = "provider_rules"        // []api.ProviderRule
+	SettingBurst         = "burst"                 // api.BurstSettings
 	SettingMCPOperate    = "mcp_operate"           // bool, defaults to false
 	SettingAdminPassword = "admin_password_bcrypt" // string (a hash, not a secret value)
 	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
@@ -159,6 +160,9 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	if out.MCPOperate, err = s.MCPOperateEnabled(ctx); err != nil {
 		return out, err
 	}
+	if out.Burst, err = s.BurstSettings(ctx); err != nil {
+		return out, err
+	}
 	if out.WatchedRepos == nil {
 		out.WatchedRepos = []string{}
 	}
@@ -173,6 +177,16 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	}
 	out.ProvisionTokenSet = found
 	return out, nil
+}
+
+// BurstSettings returns the burst settings, the defaults when unset.
+func (s *Store) BurstSettings(ctx context.Context) (api.BurstSettings, error) {
+	out := api.DefaultBurstSettings()
+	_, err := s.GetSetting(ctx, SettingBurst, &out)
+	if out.Pools == nil {
+		out.Pools = []api.BurstPool{}
+	}
+	return out, err
 }
 
 // ProviderRules returns the user-defined provider rules, [] when unset.

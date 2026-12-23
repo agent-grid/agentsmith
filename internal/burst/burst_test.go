@@ -1,0 +1,94 @@
+package burst
+
+import (
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+var now = time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+
+func ages(minutes ...int) []time.Time {
+	var out []time.Time
+	for _, m := range minutes {
+		out = append(out, now.Add(-time.Duration(m)*time.Minute))
+	}
+	return out
+}
+
+func settings() api.BurstSettings {
+	return api.BurstSettings{Mode: api.BurstDryRun, MaxVMs: 3, WaitS: 600, MaxVMHoursPerDay: 48, Pools: []api.BurstPool{
+		{Repos: []string{"acme/web"}, Group: "ci", Labels: []string{"self-hosted", "linux", "x64", "big"}},
+	}}
+}
+
+// Every reason of SPEC.md §3.7 "Trigger", and that the order between them
+// holds.
+func TestDecideReasons(t *testing.T) {
+	big := []string{"self-hosted", "Linux", "BIG"}
+	for _, tc := range []struct {
+		name        string
+		group       Group
+		edit        func(*Input)
+		wanted      int
+		overdue     int
+		unserved    int
+		reason, all string
+	}{
+		{name: "overdue", group: Group{Repo: "Acme/Web", Labels: big, Jobs: ages(30, 11, 5)}, wanted: 2, overdue: 2},
+		{name: "exactly the wait is not overdue", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(10)}, reason: api.BurstReasonNotOverdue},
+		{name: "another repo", group: Group{Repo: "acme/api", Labels: big, Jobs: ages(30)}, overdue: 1, reason: api.BurstReasonNoPool},
+		{name: "a label the pool lacks", group: Group{Repo: "acme/web", Labels: []string{"linux", "gpu"}, Jobs: ages(30)}, overdue: 1, reason: api.BurstReasonNoPool},
+		{name: "no pools", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30)}, edit: func(in *Input) { in.Settings.Pools = nil }, overdue: 1, reason: api.BurstReasonNoPool},
+		{name: "a runner of ours is idle", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30), IdleEligible: 1}, overdue: 1, reason: api.BurstReasonIdleRunner},
+		{name: "more jobs than VMs", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29, 28, 27)}, wanted: 3, overdue: 4, unserved: 1, reason: api.BurstReasonMaxVMs, all: api.BurstReasonMaxVMs},
+		{name: "exactly as many jobs as VMs", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29, 28)}, wanted: 3, overdue: 3},
+		{name: "the day's hours are used", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30)}, edit: func(in *Input) { in.VMHours = 48 }, overdue: 1, unserved: 1, reason: api.BurstReasonHoursCap, all: api.BurstReasonHoursCap},
+		{name: "old GitHub data", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30)}, edit: func(in *Input) { in.Stale = true }, overdue: 1, reason: api.BurstReasonStale, all: api.BurstReasonStale},
+	} {
+		in := Input{Now: now, Settings: settings(), Groups: []Group{tc.group}}
+		if tc.edit != nil {
+			tc.edit(&in)
+		}
+		d := Decide(in)
+		if len(d.Groups) != 1 {
+			t.Fatalf("%s: groups %+v", tc.name, d.Groups)
+		}
+		g := d.Groups[0]
+		if d.Wanted != tc.wanted || g.Wanted != tc.wanted || g.Overdue != tc.overdue || g.Waiting != len(tc.group.Jobs) || g.Reason != tc.reason || d.Reason != tc.all || d.Unserved != tc.unserved {
+			t.Errorf("%s: wanted %d, unserved %d (%q), group %+v", tc.name, d.Wanted, d.Unserved, d.Reason, g)
+		}
+	}
+}
+
+// Hosted and unlabelled jobs are never burst's.
+func TestDecideLeavesOutHostedAndUnlabelled(t *testing.T) {
+	d := Decide(Input{Now: now, Settings: settings(), Groups: []Group{
+		{Repo: "acme/web", Labels: []string{"ubuntu-latest"}, Jobs: ages(30)},
+		{Repo: "acme/web", Jobs: ages(30)},
+	}})
+	if d.Wanted != 0 || len(d.Groups) != 0 || d.Reason != "" {
+		t.Fatalf("%+v", d)
+	}
+}
+
+// The oldest jobs get the VMs, across groups; a group with no VM left says why.
+func TestDecideOldestFirstAcrossGroups(t *testing.T) {
+	d := Decide(Input{Now: now, Settings: settings(), Groups: []Group{
+		{Repo: "acme/web", Labels: []string{"big"}, Jobs: ages(20, 40)},
+		{Repo: "acme/web", Labels: []string{"linux"}, Jobs: ages(50, 30, 15)},
+		{Repo: "acme/web", Labels: []string{"x64"}, Jobs: ages(12)},
+	}})
+	if d.Wanted != 3 || d.Unserved != 3 || d.Groups[0].Wanted != 1 || d.Groups[1].Wanted != 2 || d.Groups[2].Wanted != 0 {
+		t.Fatalf("%+v", d)
+	}
+	for i, g := range d.Groups {
+		if g.Reason != api.BurstReasonMaxVMs {
+			t.Errorf("group %d: reason %q", i, g.Reason)
+		}
+	}
+	if !d.Groups[0].Oldest.Equal(now.Add(-40 * time.Minute)) {
+		t.Errorf("oldest %v", d.Groups[0].Oldest)
+	}
+}

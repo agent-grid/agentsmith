@@ -1,0 +1,55 @@
+package web
+
+import (
+	"strings"
+	"testing"
+)
+
+// The Overview's on-demand runners panel in words (SPEC.md §3.7): what would
+// run now, what holds it down, and the last 24 hours with how much of them
+// was recorded.
+func TestBurstWords(t *testing.T) {
+	got := runJS(t, `const b = await import("./js/burst.js");
+const day = (peak_vms, vm_hours, hours_covered, peak_unserved = 0) => ({ peak_vms, vm_hours, hours_covered, peak_unserved });
+const say = x => console.log(b.burstWords(x).join(" "));
+say({ wanted: 0, groups: [], day: day(0, 0, 0) });
+say({ wanted: 1, groups: [], day: day(1, 0.5, 3) });
+say({ wanted: 6, unserved: 1, reason: "max_vms", groups: [], day: day(6, 41.25, 24, 29) });
+say({ wanted: 0, reason: "stale", groups: [], day: day(2, 1, 24) });
+console.log(["not_overdue", "no_pool", "idle_runner", "max_vms", "hours_cap", "stale", undefined].map(b.burstReason).join("|"));
+console.log(b.burstPanel(undefined));`)
+	want := strings.Join([]string{
+		"Would run no cloud VM now. Nothing recorded yet for the last 24 hours.",
+		"Would run 1 cloud VM now. Last 24 hours: at most 1 VM at once, about 0.5 VM-hours, from the 3.0 h recorded.",
+		"Would run 6 cloud VMs now (VM limit reached). 1 more job would still wait. Last 24 hours: at most 6 VMs at once, about 41.3 VM-hours. At the worst moment 29 more jobs would still have waited.",
+		"Would run no cloud VM now (GitHub was not read recently). Last 24 hours: at most 2 VMs at once, about 1.0 VM-hours.",
+		"Not waiting long enough yet|Not allowed in Settings|One of your runners is free|VM limit reached|The day's VM-hours are used|GitHub was not read recently|",
+		"null",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The mock serves the panel's data under ?mock=burst, for the whole fleet
+// under a project filter too, and nothing while the setting is off.
+func TestMockBurstOverview(t *testing.T) {
+	got := runJS(t, `
+const store = new Map([["agentsmith.mock", "burst"], ["agentsmith.mock.authed", "1"]]);
+globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+globalThis.location = { search: "" };
+const { handle } = await import("./js/mock.js");
+const say = async q => {
+  const d = await handle("GET", "/api/ui/overview?window=24h" + q, null, "burst");
+  console.log(d.burst ? [d.burst.wanted, d.burst.unserved, d.burst.reason].join(" ") : "none", (d.fleet_wide || []).includes("burst"));
+};
+await say("");
+await say("&repos=acme/api");
+const { burst } = await handle("GET", "/api/ui/settings", null, "burst");
+await handle("PATCH", "/api/ui/settings", { burst: { ...burst, mode: "off" } }, "burst");
+await say("");`)
+	want := "2 2 max_vms false\n2 2 max_vms true\nnone false"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

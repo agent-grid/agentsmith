@@ -1,0 +1,197 @@
+package server
+
+import (
+	"context"
+	"math"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/burst"
+	"github.com/agent-grid/agentsmith/internal/routing"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// Burst runners (SPEC.md §3.7): the settings and the dry run. Nothing here
+// creates a VM or calls a cloud.
+
+const (
+	burstDay          = 24 * time.Hour
+	burstStaleMin     = 5 * time.Minute // at least this old before the queue counts as unknown
+	maxBurstPools     = 10
+	maxBurstPoolRepos = 20
+	maxBurstLabels    = 20
+	maxBurstLabelLen  = 100
+	maxBurstGroupLen  = 100
+)
+
+// cleanBurstSettings validates and normalizes the whole object.
+func cleanBurstSettings(in api.BurstSettings) (api.BurstSettings, error) {
+	if !slices.Contains([]string{api.BurstOff, api.BurstDryRun, api.BurstOn}, in.Mode) {
+		return in, inputErrorf("burst mode must be off, dry_run or on")
+	}
+	for _, f := range []struct {
+		name      string
+		v, lo, hi float64
+	}{
+		{"max_vms", float64(in.MaxVMs), 1, 50},
+		{"wait_s", float64(in.WaitS), 60, 21600},
+		{"max_lifetime_s", float64(in.MaxLifetimeS), 1800, 86400},
+		{"idle_timeout_s", float64(in.IdleTimeoutS), 120, 3600},
+		{"max_vm_hours_per_day", in.MaxVMHoursPerDay, 1, 480},
+	} {
+		if !(f.v >= f.lo && f.v <= f.hi) {
+			return in, inputErrorf("burst %s must be %g–%g", f.name, f.lo, f.hi)
+		}
+	}
+	if len(in.Pools) > maxBurstPools {
+		return in, inputErrorf("at most %d burst pools", maxBurstPools)
+	}
+	pools := make([]api.BurstPool, 0, len(in.Pools))
+	for i, p := range in.Pools {
+		clean, err := cleanBurstPool(p, i+1)
+		if err != nil {
+			return in, err
+		}
+		pools = append(pools, clean)
+	}
+	in.Pools = pools
+	return in, nil
+}
+
+func cleanBurstPool(p api.BurstPool, n int) (api.BurstPool, error) {
+	out := api.BurstPool{Group: strings.TrimSpace(p.Group), Repos: []string{}, Labels: []string{}}
+	owner := ""
+	for _, r := range p.Repos {
+		r = strings.ToLower(strings.TrimSpace(r))
+		if !validRepo(r) {
+			return out, inputErrorf("pool %d: %q is not owner/repo", n, r)
+		}
+		o, _, _ := strings.Cut(r, "/")
+		if owner != "" && o != owner {
+			return out, inputErrorf("pool %d: all repos must have the same owner, because a runner group belongs to one organization", n)
+		}
+		owner = o
+		if !slices.Contains(out.Repos, r) {
+			out.Repos = append(out.Repos, r)
+		}
+	}
+	if len(out.Repos) == 0 || len(out.Repos) > maxBurstPoolRepos {
+		return out, inputErrorf("pool %d: name 1–%d repos", n, maxBurstPoolRepos)
+	}
+	unprintable := func(c rune) bool { return !unicode.IsPrint(c) }
+	if out.Group == "" || utf8.RuneCountInString(out.Group) > maxBurstGroupLen || strings.ContainsFunc(out.Group, unprintable) {
+		return out, inputErrorf("pool %d: name the runner group (1–%d characters)", n, maxBurstGroupLen)
+	}
+	for _, l := range p.Labels {
+		l = strings.TrimSpace(l)
+		if l == "" || utf8.RuneCountInString(l) > maxBurstLabelLen ||
+			strings.ContainsFunc(l, func(c rune) bool { return c == ',' || unicode.IsSpace(c) || unprintable(c) }) {
+			return out, inputErrorf("pool %d: a label must be 1–%d characters without spaces or commas", n, maxBurstLabelLen)
+		}
+		if !slices.ContainsFunc(out.Labels, func(have string) bool { return strings.EqualFold(have, l) }) {
+			out.Labels = append(out.Labels, l)
+		}
+	}
+	if len(out.Labels) == 0 || len(out.Labels) > maxBurstLabels {
+		return out, inputErrorf("pool %d: name 1–%d labels", n, maxBurstLabels)
+	}
+	// The VMs are Linux x64, and never a runner kept for releases.
+	for _, l := range out.Labels {
+		if slices.ContainsFunc([]string{"macos", "windows", "arm", "arm64"}, func(w string) bool { return strings.EqualFold(w, l) }) {
+			return out, inputErrorf("pool %d: burst runners are Linux x64, so they can't carry the label %q", n, l)
+		}
+	}
+	if l := routing.ReservedLabel(out.Labels); l != "" {
+		return out, inputErrorf("pool %d: the label %q is for release runners; burst runners never take release jobs", n, l)
+	}
+	if routing.Hosted(out.Labels) {
+		return out, inputErrorf("pool %d: these labels name a GitHub-hosted runner", n)
+	}
+	return out, nil
+}
+
+// burstDecision is the decision for the fleet-wide waiting picture p. used
+// is the VM-hours of the last 24 hours.
+func burstDecision(p waitPicture, set api.BurstSettings, stale bool, used float64, now time.Time) burst.Decision {
+	created := map[string][]time.Time{}
+	for _, j := range p.jobs {
+		k := routing.GroupKey(j.Repo, j.Labels)
+		created[k] = append(created[k], j.CreatedAt)
+	}
+	in := burst.Input{Now: now, Settings: set, Stale: stale, VMHours: used}
+	for _, g := range p.now.Groups { // oldest first
+		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
+			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], IdleEligible: g.Eligible - g.EligibleBusy})
+	}
+	return burst.Decide(in)
+}
+
+// burstNow makes the decision at now from the fleet-wide picture p; nil
+// while burst is off.
+func (s *Server) burstNow(ctx context.Context, p waitPicture, now time.Time) (*api.BurstState, error) {
+	st, err := s.Store.Settings(ctx)
+	if err != nil || st.Burst.Mode == api.BurstOff {
+		return nil, err
+	}
+	samples, err := s.Store.QueueSamples(ctx, now.Add(-burstDay-queueSampleSpanMax), now)
+	if err != nil {
+		return nil, err
+	}
+	gh, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := &api.BurstState{Mode: st.Burst.Mode, AsOf: now, Groups: []api.BurstGroup{},
+		Day: burstUsage(samples, queueSampleSpan(st.PollIntervalS), now)}
+	d := burstDecision(p, st.Burst, burstStale(gh, st.PollIntervalS, now), out.Day.VMHours, now)
+	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason
+	for _, g := range d.Groups {
+		out.Groups = append(out.Groups, api.BurstGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Waiting: g.Waiting, Overdue: g.Overdue,
+			OldestCreatedAt: g.Oldest, Wanted: g.Wanted, Reason: g.Reason})
+	}
+	return out, nil
+}
+
+// burstStale: GitHub was not read recently enough to know what waits.
+func burstStale(gh api.GitHubStatus, pollIntervalS int, now time.Time) bool {
+	return gh.LastSuccessAt == nil ||
+		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin)
+}
+
+// burstUsage adds up the recorded decisions of the last 24 hours. As in the
+// chart (queueSeries), a sample stands until the next one, at most span and
+// never past now.
+func burstUsage(samples []store.QueueSample, span time.Duration, now time.Time) api.BurstUsage {
+	var out api.BurstUsage
+	var used, covered time.Duration
+	from := now.Add(-burstDay)
+	for i, q := range samples {
+		if q.BurstWanted == nil {
+			continue
+		}
+		start, end := q.T, q.T.Add(span)
+		if i+1 < len(samples) && samples[i+1].T.Before(end) {
+			end = samples[i+1].T
+		}
+		if start.Before(from) {
+			start = from
+		}
+		if end.After(now) {
+			end = now
+		}
+		if end.Before(start) {
+			continue // ended before the window
+		}
+		covered += end.Sub(start)
+		used += time.Duration(*q.BurstWanted) * end.Sub(start)
+		out.PeakVMs = max(out.PeakVMs, *q.BurstWanted)
+		out.PeakUnserved = max(out.PeakUnserved, q.BurstUnserved)
+	}
+	tenth := func(d time.Duration) float64 { return math.Round(d.Hours()*10) / 10 }
+	out.VMHours, out.HoursCovered = tenth(used), tenth(covered)
+	return out
+}
