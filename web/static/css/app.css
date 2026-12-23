@@ -162,7 +162,7 @@ tr.offline-row .pbar > i { background: var(--as-offline); }
 @media (max-width: 1100px) { .grid-2, .grid-even { grid-template-columns: minmax(0, 1fr); } }
 
 /* Legend */
-.legend { display: inline-flex; gap: 14px; color: var(--as-text-muted); font-size: 12px; }
+.legend { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; color: var(--as-text-muted); font-size: 12px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .swatch.online { background: var(--as-chart-online); border: 1px solid var(--as-border-strong); }
@@ -550,6 +550,11 @@ button.warnings-toggle:hover { background: var(--as-surface-2); }
   display: inline-block; margin-left: 6px; padding: 0 6px; font-size: 12px; line-height: 18px; font-weight: 400; text-transform: none; letter-spacing: 0;
   color: var(--as-text-muted); border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); white-space: nowrap;
 }
+/* Chips beside a card title go to the next line when they do not fit, and a
+   chip wider than the card wraps its own text: never cut off, since a phone
+   cannot hover to read a title. */
+.stat-label:has(> .fleet-wide) { flex-wrap: wrap; }
+.stat-label > .fleet-wide { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 /* Machines with a project filter: rows that serve none of the repos */
 /* The status and agent cells stay at full contrast: a filter never mutes a warning. */
 tr.not-serving > td:not(.keep-contrast) { opacity: 0.45; }

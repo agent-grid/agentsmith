@@ -8,7 +8,7 @@
 //     threshold  optional, e.g. 70: a tick on the track; a value above it
 //                turns the fill warn (unless tone is given). Its meaning goes
 //                in the owning tile's InfoTip, not on the bar.
-//     label      accessible name, e.g. 'Fleet utilization'.
+//     label      accessible name, e.g. 'Utilization'.
 //     format     v → text for aria-valuetext and the tooltip (default "55%").
 //     tone       'busy' (default), 'warn', 'fail' or 'muted'.
 //     scale      true shows "0 · threshold · max" under the bar.

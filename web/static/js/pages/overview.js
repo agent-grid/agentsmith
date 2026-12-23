@@ -60,7 +60,7 @@ const MAX_GROUP_ROWS = 3;
 // Overview.running is the live list: active jobs from the last 72 h,
 // independent of the window, capped by the server at this many.
 const LIVE_CAP = 200;
-// Fleet utilization above this is where jobs start to queue (SPEC §6).
+// Utilization above this is where jobs start to queue (SPEC §6).
 const UTIL_THRESHOLD = 70;
 // "1 in 20 waits longer than X" (the 95th percentile) needs this many jobs.
 const TAIL_MIN_JOBS = 20;
@@ -515,7 +515,7 @@ function providersPanel(d, win) {
   return panel;
 }
 
-// One layout for a time's Details, on both the Fleet jobs and the Median
+// One layout for a time's Details, on both the Jobs and the Median
 // queue time tile: "<Name>: avg X · median Y", then the best cases "p5 X ·
 // p10 Y", then the worst "p95 X · p99 Y", all over the same jobs. A missing
 // number is the quiet dash, never 0.
@@ -538,7 +538,7 @@ export function queueLines(j) {
   if (!Object.values(v).some(isNum)) return null;
   return spreadLines('Queue time', 'queue-time', v);
 }
-// The Fleet jobs tile's Details: success %, then the job duration in the
+// The Jobs tile's Details: success %, then the job duration in the
 // same three lines (Overview.jobs). With no finished job each is the quiet
 // dash, never 0.
 export function jobsLines(j) {
@@ -611,7 +611,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
     tiles: [
       kit.statTile({
         // Under a filter the title names it, like the chip.
-        label: scope ? `Fleet jobs · ${scope}` : 'Fleet jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
+        label: scope ? `Jobs · ${scope}` : 'Jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
         href: `#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=fleet`, hrefNote: jobsLink(win).note,
         say: jobsSay,
         more: jobsLines(j),
@@ -628,14 +628,14 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs.', PCTL_ABOUT],
       }),
       kit.statTile({
-        label: 'Fleet utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
+        label: 'Utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
         value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
         flag: utilHot ? ui.flag('warn', `above ${UTIL_THRESHOLD}%`) : null,
         say: utilSay,
         more: [short ? h('span', { class: 'samples-kept' }, 'Samples kept 7 days · ') : null,
           short ? 'coverage ' : 'Telemetry coverage ', h('span', { class: 'mono' }, isNum(d.coverage_pct) ? fmtPct(d.coverage_pct, 0) : kit.dash()),
           lowCov ? pill('warn', 'low') : null],
-        meter: kit.gauge({ value: util, threshold: UTIL_THRESHOLD, label: 'Fleet utilization' }),
+        meter: kit.gauge({ value: util, threshold: UTIL_THRESHOLD, label: 'Utilization' }),
         info: [
           'Busy runner time ÷ online runner time, from machine samples.',
           `The mark is ${UTIL_THRESHOLD}%: above it, jobs start to queue.`,
@@ -646,7 +646,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
       // One split card: the fleet's minutes, then the minutes outside it
       // and their share of all runner minutes; the bar draws both.
       kit.statTile({
-        label: 'Fleet minutes', value: minText(fleetS), unit: 'min',
+        label: 'Minutes', value: minText(fleetS), unit: 'min',
         flag: mostlyOutside ? ui.flag('warn', `Most runner minutes (${share}) ran outside the fleet`) : null,
         say: minutesSay,
         // The share says what it is a share of; the whole sentence is the title.
@@ -665,7 +665,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
           segments: barSegments(fleetS, providers),
         }),
         info: [
-          'Fleet minutes: job minutes (completed − started) on this fleet\'s runners, for jobs created in this window.',
+          'Minutes: job minutes (completed − started) on this fleet\'s runners, for jobs created in this window.',
           'Outside fleet: the same, on every other runner, by provider. Fleet + outside = all runner minutes; the share is of all of them.',
           'Shares and minutes use exact seconds; shown minutes are rounded (under 30 s shows as <1 min), so the rounded parts may not add up exactly.',
           'Providers are named from each job\'s runner labels, runner name and runner group.',

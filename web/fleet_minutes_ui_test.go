@@ -7,9 +7,16 @@ import (
 
 // ?mock=1 serves Overview.runner_minutes like the server: fleet is the
 // fleet jobs' minutes, outside is the provider rows' sum, and total is
-// fleet + outside, in every Overview window (SPEC §3.1.1).
+// fleet + outside, in every Overview window (SPEC §3.1.1). The clock is
+// pinned to a time of day at which the generated history has no finished
+// fleet job in the last hour.
 func TestMockRunnerMinutesAddUp(t *testing.T) {
 	got := runJS(t, `
+const RealDate = Date, NOW = RealDate.parse("2026-12-22T06:40:00Z");
+globalThis.Date = class extends RealDate {
+  constructor(...a) { super(...(a.length ? a : [NOW])); }
+  static now() { return NOW; }
+};
 const store = new Map();
 globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
 globalThis.location = { search: "" };
@@ -28,11 +35,11 @@ for (const w of ["1h", "24h", "7d"]) {
 	}
 }
 
-// The Overview row's last card is the split: Fleet minutes, then the
+// The Overview row's last card is the split: Minutes, then the
 // minutes outside the fleet and what their share is of; a majority outside
 // the fleet is flagged (#169 review).
 // cardHarness renders the Overview under Node with a fake DOM and defines
-// render(providers, runner_minutes) → the Fleet minutes card's line, title,
+// render(providers, runner_minutes) → the Minutes card's line, title,
 // flag and bar (hover minutes per segment).
 var cardHarness = `
 ` + fakeDOM + `Node.prototype.replaceChildren = function (...xs) { this.kids = []; this.append(...xs); };
@@ -48,7 +55,7 @@ const ov = await import("./js/pages/overview.js");
 const walk = (n, f) => { f(n); for (const k of n.kids || []) walk(k, f); };
 const card = main => {
   let found = null;
-  walk(main, n => { if (!found && n.attrs && n.attrs["data-scope"] === "tile:Fleet minutes") found = n; });
+  walk(main, n => { if (!found && n.attrs && n.attrs["data-scope"] === "tile:Minutes") found = n; });
   return found;
 };
 async function render(providers, rm, repos) {

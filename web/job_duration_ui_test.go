@@ -2,7 +2,7 @@ package web
 
 import "testing"
 
-// The Overview's Fleet jobs tile shows success %, then the mean job duration
+// The Overview's Jobs tile shows success %, then the mean job duration
 // with the median beside it on its own line, the best cases (p5, p10) on the
 // next and the worst (p95, p99) on the last (Overview.jobs). With no finished
 // job each is the quiet dash, never 0; with no success % the duration lines
@@ -12,7 +12,7 @@ func TestOverviewJobsTileShowsDuration(t *testing.T) {
 	got := runJS(t, cardHarness+`
 const tile = main => {
   let found = null;
-  walk(main, n => { if (!found && n.attrs && n.attrs["data-scope"] === "tile:Fleet jobs") found = n; });
+  walk(main, n => { if (!found && n.attrs && n.attrs["data-scope"] === "tile:Jobs") found = n; });
   return found;
 };
 async function jobs(over) {
