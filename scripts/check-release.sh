@@ -71,7 +71,7 @@ done
 python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$site/www" >"$site/http.log" 2>&1 &
 pid=$!
 i=0
-until port=$(sed -n 's/^Serving HTTP on .* port \([0-9][0-9]*\) .*/\1/p' "$site/http.log") && [ -n "$port" ] &&
+until port=$(sed -n 's/^Serving HTTP on .* port \([0-9][0-9]*\) .*/\1/p' "$site/http.log" 2>/dev/null) && [ -n "$port" ] &&
 	curl -fsS -o /dev/null "http://127.0.0.1:$port/checksums.txt" 2>/dev/null; do
 	i=$((i + 1))
 	[ "$i" -lt 50 ] || { echo "check-release: HTTP server did not start" >&2; exit 1; }
