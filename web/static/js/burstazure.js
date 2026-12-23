@@ -63,7 +63,7 @@ export function azureFold(st, msgId) {
   // saved: the save that value() was for is done. What was typed since stays.
   function saved(now) {
     fill(now, name => (sent ? inputs[name].value.trim() === sent[name] : removing));
-    if (!sent) setRemoving(false);
+    if (!sent || !stored) setRemoving(false);
   }
 
   function undo() {

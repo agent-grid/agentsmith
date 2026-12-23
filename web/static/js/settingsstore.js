@@ -64,6 +64,7 @@ export function makeStore(st) {
     async burst(value, extra = {}) {
       return serial(async () => {
         const out = await api.patchSettings({ burst: value, ...extra });
+        if (!out || !out.burst) throw new Error('The answer could not be read.');
         for (const k of ['burst', 'burst_azure_secret_set', 'burst_github_token_set']) st[k] = out[k];
         return st;
       });

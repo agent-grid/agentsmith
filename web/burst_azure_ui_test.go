@@ -116,17 +116,22 @@ console.log(costWords({ ...BURST_DEMO, max_vms: 1, max_usd_per_day: 1.5, max_vm_
 func TestBurstAzureRefused(t *testing.T) {
 	got := runConnectJS(t, azureCard+`
 let c = await open({ azure: AZ });
-const max = field(c, "max");
+let max = field(c, "max");
 max.value = "4";
+const fresh = async () => { c = await open({ azure: AZ }); max = field(c, "max"); max.value = "4"; };
 const say = async what => { await save(c); console.log(what + ": " + said(c) + " | " + sent.splice(0).length + " sent, " + max.value + (byId("confirm-password") ? ", asks" : "")); };
 refuse(401, "wrong_password", "Wrong admin password.");
 await say("turned on elsewhere");
+await fresh();
 refuse(429, "rate_limited", "too many wrong passwords; try again later");
 await say("the same, limited");
+await fresh();
 refuse(500, "internal", "internal error");
 await say("500");
+await fresh();
 refuse(0, "network", "Could not reach the server.");
 await say("no answer");
+await fresh();
 refuse(409, "burst_public_repo", "pool 1: acme/web is public. Public repositories get no on-demand VMs.");
 await say("public");
 
@@ -183,7 +188,7 @@ for (const mode of ["on", "dry_run"]) {
 	want := strings.Join([]string{
 		"turned on elsewhere: On-demand VMs were turned on elsewhere, so nothing was saved. Reload to see the current settings. | 1 sent, 4",
 		"the same, limited: On-demand VMs were turned on elsewhere, so nothing was saved. Reload to see the current settings. | 1 sent, 4",
-		"500: internal error | 1 sent, 4",
+		"500: internal error. The change may have been saved. Reload to see what is stored. | 1 sent, 4",
 		"no answer: Could not reach the server. The change may have been saved. Reload to see what is stored. | 1 sent, 4",
 		"public: pool 1: acme/web is public. Public repositories get no on-demand VMs. | 1 sent, 4",
 		"a field: Tenant ID is missing or not valid. | 1 sent, 4",
@@ -340,6 +345,17 @@ fire(field(c, "azure-remove"), "click");
 await save(c);
 console.log("removed:", took(), JSON.stringify(group.value), group.disabled);
 
+// Remove pressed while a save runs that finds Azure already removed.
+kept = AZ;
+c = await open({ azure: AZ });
+field(c, "max").value = "3";
+kept = null;
+end = slow();
+await save(c);
+fire(field(c, "azure-remove"), "click");
+await end();
+console.log("removed elsewhere:", field(c, "azure-region").disabled);
+
 // A read replaces the buttons and the copy box.
 kept = AZ;
 blocked = ["azure_secret_missing"];
@@ -366,8 +382,137 @@ console.log("a button in the state:", at());`)
 		`undone meanwhile: [{"whole":"dry_run","azure":null},{}] true typed-rg false`,
 		`sent next: [{"whole":"dry_run","azure":"8 eastus"},{}]`,
 		`removed: [{"whole":"dry_run","azure":null},{}] "" false`,
+		"removed elsewhere: false",
 		"copy box: › Azure: set",
 		"a button in the state: › Cloud VMs",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// After a save whose result is not known, or a change elsewhere: Off or dry run
+// still gets out, nothing else does, and no edit is called no change.
+func TestBurstAzureUnsure(t *testing.T) {
+	got := runConnectJS(t, azureCard+`
+const good = answer;
+let c;
+const say = async (what, set = {}) => { for (const [id, v] of Object.entries(set)) field(c, id).value = v; await save(c); console.log(what + ": " + took() + (byId("confirm-password") ? " asks" : "") + " | " + said(c)); };
+const lose = async (what, burst, set) => { c = await open({ azure: AZ, ...burst }); await say(what, set); if (byId("confirm-password")) { await confirm("pw"); fire(button(byId("confirm-password"), "Cancel"), "click"); await tick(20); console.log(took() + " | " + said(c)); } };
+const lost = () => refuse(0, "network", "Could not reach the server.");
+
+lost();
+let before = reads;
+await lose("lost, dry run", { mode: "off" }, { mode: "dry_run" });
+console.log(reads - before, "reads"); // the card opens, and the lost answer
+answer = good;
+await say("back to Off", { mode: "off" });
+await say("again", {});
+await say("then a limit", { max: "3" });
+await say("then dry run", { mode: "dry_run" });
+
+lost();
+await lose("lost, on and a limit", { mode: "off" }, { mode: "on", max: "3" });
+await say("on again");
+await say("Off, lost too", { mode: "off" });
+answer = good;
+await say("Off, not a number beside it", { max: "x" });
+
+lost();
+await lose("lost, a limit", {}, { max: "3" });
+answer = good;
+await say("another limit", { max: "5" });
+await say("put back", { max: "2" });
+
+for (const [what, no] of [["502", async () => { throw new ApiError(502, "http_502", "Request failed (502)."); }], ["not readable", async () => null], ["no settings", async () => ({})]]) {
+  answer = no;
+  await lose(what, {}, { max: "3" });
+  answer = good;
+  await say("then back", { max: "2" });
+}
+
+refuse(401, "wrong_password", "Wrong admin password.");
+await lose("on elsewhere", {}, { max: "3" });
+answer = good;
+await say("the same again");
+await say("then Off", { mode: "off" });
+refuse(409, "burst_limits", "send confirm_limits: true.");
+await lose("off elsewhere", { mode: "on" }, { max: "3" });
+answer = good;
+await say("nothing edited", { max: "2" });
+
+// Lost in the dialog, then a wrong password there: the card still says so.
+c = await open({ mode: "on", azure: AZ });
+field(c, "max").value = "3";
+await save(c);
+lost();
+await confirm("pw");
+refuse(401, "wrong_password", "Wrong admin password.");
+await confirm("pw");
+fire(button(byId("confirm-password"), "Cancel"), "click");
+await tick(20);
+console.log(said(c));
+// Lost in the dialog, then saved there: known again.
+c = await open({ mode: "on", azure: AZ });
+field(c, "max").value = "3";
+await save(c);
+lost();
+await confirm("pw");
+answer = good;
+await confirm("pw");
+sent = [];
+await say("saved in the end");
+
+// A refusal is an answer, and so is "another save is still running".
+refuse(400, "bad_request", "pool 1: name 1–20 repos");
+await lose("refused", {}, { max: "3" });
+answer = good;
+await say("put back", { max: "2" });
+const store = makeStore({ burst: { ...BURST_DEMO, mode: "dry_run" } });
+c = burstCard(store, ctx);
+field(c, "mode").value = "dry_run";
+let go;
+answer = () => new Promise(r => { go = r; });
+const other = store.burst({ mode: "dry_run" });
+await say("busy", { max: "3" });
+go({ burst: { ...BURST_DEMO, mode: "dry_run" } });
+await other;
+answer = good;
+await say("put back", { max: "2" });`)
+	const mayBe, unknown, mode = "The change may have been saved. Reload to see what is stored.", "It is not known what is stored. Reload to see it.", "Only the mode was saved. Reload to see the other settings."
+	want := strings.Join([]string{
+		`lost, dry run: [{"mode":"dry_run"},{}] | Could not reach the server. ` + mayBe,
+		"2 reads",
+		`back to Off: [{"mode":"off"},{}] | ` + mode,
+		`again: [{"mode":"off"},{}] | ` + mode,
+		"then a limit: nothing | " + unknown,
+		`then dry run: [{"mode":"dry_run"},{}] | ` + mode,
+		"lost, on and a limit: nothing asks | ",
+		`[{"whole":"on"},{"password":"pw","confirm_limits":true}] | Could not reach the server. ` + mayBe,
+		"on again: nothing | " + unknown,
+		`Off, lost too: [{"mode":"off"},{}] | Could not reach the server. ` + mayBe,
+		`Off, not a number beside it: [{"mode":"off"},{}] | ` + mode,
+		`lost, a limit: [{"whole":"dry_run"},{}] | Could not reach the server. ` + mayBe,
+		"another limit: nothing | " + unknown,
+		`put back: [{"mode":"dry_run"},{}] | ` + mode,
+		`502: [{"whole":"dry_run"},{}] | Request failed (502). ` + mayBe,
+		`then back: [{"mode":"dry_run"},{}] | ` + mode,
+		`not readable: [{"whole":"dry_run"},{}] | The answer could not be read. ` + mayBe,
+		`then back: [{"mode":"dry_run"},{}] | ` + mode,
+		`no settings: [{"whole":"dry_run"},{}] | The answer could not be read. ` + mayBe,
+		`then back: [{"mode":"dry_run"},{}] | ` + mode,
+		`on elsewhere: [{"whole":"dry_run"},{}] | On-demand VMs were turned on elsewhere, so nothing was saved. Reload to see the current settings.`,
+		"the same again: nothing | " + unknown,
+		`then Off: [{"mode":"off"},{}] | ` + mode,
+		"off elsewhere: nothing asks | ",
+		`[{"whole":"on"},{"password":"pw"}] | On-demand VMs were turned off elsewhere, so nothing was saved. Reload to see the current settings.`,
+		"nothing edited: nothing | " + unknown,
+		unknown,
+		"saved in the end: nothing | Nothing was changed.",
+		`refused: [{"whole":"dry_run"},{}] | pool 1: name 1–20 repos`,
+		"put back: nothing | Nothing was changed.",
+		`busy: [{"mode":"dry_run"},{}] | Another save is still running. Try again in a moment.`,
+		"put back: nothing | Nothing was changed.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
