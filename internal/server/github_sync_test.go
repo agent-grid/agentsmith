@@ -214,8 +214,9 @@ func TestGitHubSyncBlocked(t *testing.T) {
 	spent := map[int64]int{until.Add(-budgetWindow).Unix(): hourlyGitHubRequestsUser}
 	for kind, b := range map[string]githubBudget{
 		api.GitHubPauseRetry:  {RetryAt: until},
-		api.GitHubPauseBudget: {Minutes: spent, PausedUntil: until},
+		api.GitHubPauseBudget: {PausedUntil: until},
 	} {
+		b.Minutes = spent
 		if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), b); err != nil {
 			t.Fatal(err)
 		}
