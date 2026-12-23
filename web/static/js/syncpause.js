@@ -4,10 +4,7 @@ import { h, fmtNum, isNum } from './dom.js';
 import { icon } from './status.js';
 import * as kit from './kit/index.js';
 import { CONNECT_HREF } from './ghstate.js';
-
-function clock(t) {
-  return new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-}
+import { clock } from './clock.js';
 
 // The reason, in one sentence; null when GitHub sync is not paused.
 export function pauseWhy(g) {

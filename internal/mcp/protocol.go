@@ -91,8 +91,7 @@ const (
 	OperateWriteTool
 )
 
-// IsOperateTool reports which tool names can be granted, including tools
-// that are not implemented yet.
+// IsOperateTool reports which tool names can be granted.
 func IsOperateTool(name string) bool { return operateToolAccess(name) != 0 }
 
 func operateToolAccess(name string) ToolAccess {
@@ -140,7 +139,11 @@ type Pager interface{ Cut() bool }
 
 // ToolError is a tool-level problem: the result carries isError and Msg,
 // which names the next step. Msg is fixed text plus cleaned values only.
-type ToolError struct{ Msg string }
+type ToolError struct {
+	Msg string
+	// Refusal is a fixed, argument-free reason code for a denied operate call.
+	Refusal string
+}
 
 func (e *ToolError) Error() string { return e.Msg }
 
@@ -487,8 +490,9 @@ func (c *call) instructions() string {
 
 func (t Tool) annotations() map[string]bool {
 	write := t.Access == OperateWriteTool
+	idempotent := !write || t.Name == "drain_machine" || t.Name == "undrain_machine" || t.Name == "revoke_join_command"
 	return map[string]bool{
-		"readOnlyHint": !write, "destructiveHint": write, "idempotentHint": !write, "openWorldHint": false,
+		"readOnlyHint": !write, "destructiveHint": write && t.Name != "revoke_join_command", "idempotentHint": idempotent, "openWorldHint": false,
 	}
 }
 
@@ -547,6 +551,9 @@ func (c *call) callTool(params json.RawMessage) {
 	}
 	var decoded any
 	if err := json.Unmarshal(args, &decoded); err != nil {
+		if t.Access != ReadTool {
+			c.logRefusal(t, "invalid_arguments")
+		}
 		c.fail(http.StatusBadRequest, CodeInvalidParams, "arguments must be a JSON object", nil)
 		return
 	}
@@ -558,6 +565,11 @@ func (c *call) callTool(params json.RawMessage) {
 		sort.Strings(argNames)
 	}
 	if err := t.InputSchema.Validate(decoded); err != nil {
+		if t.Access != ReadTool {
+			c.logRefusal(t, "invalid_arguments")
+			c.fail(http.StatusBadRequest, CodeInvalidParams, "invalid arguments; check tools/list", nil)
+			return
+		}
 		c.fail(http.StatusBadRequest, CodeInvalidParams, err.Error(), nil)
 		return
 	}
@@ -608,20 +620,25 @@ func (c *call) callTool(params json.RawMessage) {
 	}
 	start := time.Now()
 	result, items, err := t.Call(ctx, args)
+	var toolErr *ToolError
+	if errors.As(err, &toolErr) && toolErr.Refusal != "" {
+		c.logRefusal(t, toolErr.Refusal)
+		c.ok(c.toolResult(nil, toolErr.Msg))
+		return
+	}
 	status := "ok"
 	defer func() {
 		c.s.logger().Info("mcp call", "token_id", c.principal.TokenID, "tool", t.Name, "status", status,
 			"dur_ms", time.Since(start).Milliseconds(), "items", items, "args", argNames)
 	}()
 	var argErr *ArgError
-	var toolErr *ToolError
 	switch {
 	case err == nil:
 	case errors.As(err, &argErr):
 		status = "bad_args"
 		c.fail(http.StatusBadRequest, CodeInvalidParams, argErr.Msg, nil)
 		return
-	case errors.As(err, &toolErr):
+	case toolErr != nil:
 		status = "tool_error"
 		c.ok(c.toolResult(nil, toolErr.Msg))
 		return

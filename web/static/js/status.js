@@ -1,6 +1,7 @@
 // Status pills: every status has its own shape and a word, never colour alone.
 import { h, s } from './dom.js';
 import { providerName, jobProvider } from './providers.js';
+import { clockOrStamp } from './clock.js';
 
 // Shapes from the brand kit (BRAND.md "Job statuses"), 12x12, drawn with
 // currentColor: check in a circle, cross in a square, half-filled ring,
@@ -53,20 +54,14 @@ export function pill(kind, word, title) {
 // Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
 // confirmed them since the last successful sync, or GitHub is not syncing.
 // They may have finished, so they never show an open-ended elapsed time.
-function confirmedWhen(job) {
-  const t = new Date(job.confirmed_at);
-  const today = new Date().toDateString() === t.toDateString();
-  return t.toLocaleString('en-GB', today
-    ? { hour: '2-digit', minute: '2-digit', hour12: false }
-    : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-}
+const confirmedWhen = job => clockOrStamp(job.confirmed_at);
 
 // The full sentence, for the tooltip.
 export function unconfirmedSince(job) {
   return job.confirmed_at ? `not confirmed since ${confirmedWhen(job)}` : 'never confirmed by GitHub';
 }
 
-// "Running? · since 22:18" (a full date when not today): the short cell text
+// "Running? · since 22:18 PT" (a full date when not today): the short cell text
 // for an unconfirmed job, in place of "Running 17h". It may wrap; the full
 // sentence is the tooltip.
 export function unconfirmedCell(job) {

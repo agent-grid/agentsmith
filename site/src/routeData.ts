@@ -1,4 +1,5 @@
 import { defineRouteMiddleware } from '@astrojs/starlight/route-data'
+import { getCollection } from 'astro:content'
 
 // Pages are built as .html files (build.format 'preserve') so GitHub Pages serves
 // <base>/docs/<slug> with a 200 and never a slash redirect. Astro's page URL at
@@ -6,9 +7,21 @@ import { defineRouteMiddleware } from '@astrojs/starlight/route-data'
 // here: <base>/docs/setup.html -> <base>/docs/setup, <base>/index.html -> <base>.
 const clean = (href: string) => href.replace(/\/index\.html$/, '').replace(/\.html$/, '')
 
-export const onRequest = defineRouteMiddleware((context) => {
+// The sidebar shows short labels (sidebar.label in each page's front matter),
+// and Starlight reuses them for the Previous / Next links under a page. Those
+// links name the page they open, so they get its full title back.
+let titles: Promise<Map<string, string>> | undefined
+const pageTitles = (base: string) =>
+  (titles ??= getCollection('docs').then((entries) => new Map(entries.map((e) => [`${base}/${e.id}`, e.data.title]))))
+
+export const onRequest = defineRouteMiddleware(async (context) => {
   const route = context.locals.starlightRoute
   const base = import.meta.env.BASE_URL.replace(/\/$/, '')
+  const byHref = await pageTitles(base)
+  for (const link of [route.pagination.prev, route.pagination.next]) {
+    const title = link && byHref.get(clean(link.href).replace(/\/$/, ''))
+    if (link && title) link.label = title
+  }
   const path = clean(context.url.pathname).replace(/\/$/, '')
   if (path === base || path === `${base}/docs/self-hosted-runners-in-5-minutes`) {
     route.head.push({ tag: 'script', attrs: { type: 'module', src: `${base}/demo-video.js` } })

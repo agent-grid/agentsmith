@@ -91,4 +91,5 @@ artifact build receipts privately with the result block.
 Runner checks (no installation):
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test_windows_test.ps1`.
 The separate `make install-test-windows` target remains #324's installer check.
-This runner does not perform #324's install cases or remove preview wording.
+This runner does not perform #324's install cases (fresh install, re-run,
+expired code), which were run on a fresh VM and recorded on #324.

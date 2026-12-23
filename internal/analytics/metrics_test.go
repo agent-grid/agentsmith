@@ -87,6 +87,12 @@ func TestJobSummary(t *testing.T) {
 		t.Fatalf("job summary = %+v", out)
 	}
 	nearMetric(t, out.SuccessPct, 100.0/3)
+	// The best cases sit at the low end, interpolated like the tail.
+	nearMetric(t, out.QueueP5S, 11)
+	nearMetric(t, out.QueueP10S, 12)
+	nearMetric(t, out.QueueMeanS, 20)
+	nearMetric(t, out.DurationP5S, 16.75)
+	nearMetric(t, out.DurationP10S, 23.5)
 	nearMetric(t, out.QueueP50S, 20)
 	nearMetric(t, out.QueueP95S, 29)
 	nearMetric(t, out.QueueP99S, 29.8)
@@ -97,7 +103,8 @@ func TestJobSummary(t *testing.T) {
 	// so mean × those jobs ÷ 60 is the summary's minutes.
 	nearMetric(t, out.DurationMeanS, 190.0/4)
 	var empty Population
-	if s := empty.Summary(); s.SuccessPct != nil || s.DurationP95S != nil || s.DurationP99S != nil || s.QueueP50S != nil || s.DurationMeanS != nil {
+	if s := empty.Summary(); s.SuccessPct != nil || s.DurationP95S != nil || s.DurationP99S != nil || s.QueueP50S != nil || s.DurationMeanS != nil ||
+		s.QueueP5S != nil || s.QueueP10S != nil || s.QueueMeanS != nil || s.DurationP5S != nil || s.DurationP10S != nil {
 		t.Fatalf("empty summary = %+v", s)
 	}
 }

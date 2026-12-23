@@ -23,6 +23,35 @@ func Match(have, want []string) (bool, []string) {
 	return len(missing) == 0, missing
 }
 
+// Fit is how a runner's labels stand to a job's.
+type Fit int
+
+const (
+	FitNo      Fit = iota // its known labels lack one
+	FitUnknown            // its labels are not known, and not all of these are proven
+	FitYes                // it carries them all
+)
+
+// Fits is the one rule for labels, known or not. A runner's labels are known
+// when GitHub gave them (its runner list or its runner group's membership) or
+// AgentSmith registered it with them: then Match decides. Otherwise have is
+// only what is proven, by the jobs it ran (a job that ran on it with a label
+// proves it carried that label), and absence proves nothing: it fits a job
+// whose labels are all proven, and for any other the answer is unknown, never
+// no (SPEC.md §3.5 "Unknown labels"). missing is what FitNo lacks, or what
+// FitUnknown has no proof of. No label is special, self-hosted included: a
+// runner can be registered without GitHub's defaults.
+func Fits(have []string, unknown bool, want []string) (fit Fit, missing []string) {
+	ok, missing := Match(have, want)
+	switch {
+	case ok:
+		return FitYes, nil
+	case unknown:
+		return FitUnknown, missing
+	}
+	return FitNo, missing
+}
+
 // Hosted reports whether a label set names a GitHub-hosted image and not
 // self-hosted.
 func Hosted(labels []string) bool {
@@ -41,11 +70,27 @@ func Hosted(labels []string) bool {
 }
 
 // Scope tells how a runner registered at scope ("owner/repo" or "owner")
-// relates to repo: a repo runner of it, an org runner of its owner (group
-// access unknown: possibly eligible, never counted), or neither.
+// relates to repo: a repo runner of it, an org runner of its owner, or
+// neither. Whether an org runner may take the repo's jobs is Access's.
 func Scope(scope, repo string) (repoRunner, orgRunner bool) {
 	owner, _, _ := strings.Cut(repo, "/")
 	return strings.EqualFold(scope, repo), owner != "" && strings.EqualFold(scope, owner)
+}
+
+// Access tells whether a runner registered at scope is known to serve
+// repo's jobs, labels aside (able), or only might (possible). A repo runner
+// of it is able. So is an org runner of its owner whose runner group is
+// verified to allow the repo: granted lists those repos, and only from fresh
+// evidence. Any other org runner of its owner is possible, never able. That
+// includes a repo a fresh list leaves out: GitHub's answer was no when the
+// list was read, but access given since would show only at the next refresh,
+// so the runner is not called unable (SPEC.md §5.2 "Runner groups").
+func Access(scope string, granted []string, repo string) (able, possible bool) {
+	repoRunner, orgRunner := Scope(scope, repo)
+	if orgRunner && slices.ContainsFunc(granted, func(g string) bool { return strings.EqualFold(g, repo) }) {
+		return true, false
+	}
+	return repoRunner, orgRunner
 }
 
 // Reserved reports whether a runner is kept for one kind of work: one of

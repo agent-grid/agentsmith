@@ -20,9 +20,9 @@ func TestRunnerLabelFilter(t *testing.T) {
 		api.RunnerState{RootHash: "ccccccccccc4", Name: "build-1-d", Scope: "acme", Listener: true, Labels: []string{"fast", "linux"}},
 	)
 	rf.beat(f.build2, "linux", "amd64",
-		api.RunnerState{RootHash: "ddddddddddd1", Name: "renamed-runner", Scope: "acme/web", Labels: []string{"fast", "Linux"}},
+		api.RunnerState{RootHash: "ddddddddddd1", Name: "build-1-a", Scope: "acme/web", Labels: []string{"fast", "Linux"}},
 	)
-	runners := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"renamed-runner","labels":[{"name":"Fast"},{"name":"gpu"}]}]`))
+	runners := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"build-1-a","labels":[{"name":"Fast"},{"name":"gpu"}]}]`))
 	if err := f.e.st.SaveGitHubRunners(t.Context(), "acme/web", runners, f.e.now()); err != nil {
 		t.Fatal(err)
 	}
@@ -32,24 +32,26 @@ func TestRunnerLabelFilter(t *testing.T) {
 		want  api.RunnerLabelCounts
 	}{
 		{"", api.RunnerLabelCounts{}},
-		{"?repos=Acme/Web&runner_labels=FAST,liNUX,fast", api.RunnerLabelCounts{Total: 1}},
+		{"?repos=Acme/Web&runner_labels=FAST,liNUX,fast", api.RunnerLabelCounts{Total: 1, LabelsUnknown: 1}},
 		{"?repos=acme/api&runner_labels=fast,linux", api.RunnerLabelCounts{Total: 1, Online: 1}},
-		{"?runner_labels=fast,linux", api.RunnerLabelCounts{Total: 3, Online: 2}},
-		{"?repos=acme/web&runner_labels=gpu", api.RunnerLabelCounts{Total: 1, Online: 1}},
-		{"?runner_labels=self-hosted", api.RunnerLabelCounts{}},
-		{"?runner_labels=MAC-CI", api.RunnerLabelCounts{Total: 2, Online: 2, Busy: 2}},
-		{"?runner_labels=acme-release", api.RunnerLabelCounts{Total: 1, Online: 1, Reserved: 1}},
+		{"?runner_labels=fast,linux", api.RunnerLabelCounts{Total: 3, Online: 2, LabelsUnknown: 1}},
+		{"?repos=acme/web&runner_labels=gpu", api.RunnerLabelCounts{Total: 1, Online: 1, LabelsUnknown: 2}},
+		// The three AgentSmith registered have it; the other four, whose labels
+		// GitHub never gave, only might.
+		{"?runner_labels=self-hosted", api.RunnerLabelCounts{Total: 3, Online: 3, Busy: 2, Reserved: 1, LabelsUnknown: 4}},
+		{"?runner_labels=MAC-CI", api.RunnerLabelCounts{Total: 2, Online: 2, Busy: 2, LabelsUnknown: 4}},
+		{"?runner_labels=acme-release", api.RunnerLabelCounts{Total: 1, Online: 1, Reserved: 1, LabelsUnknown: 4}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels"+tc.query, nil))
 			if got.Matching != tc.want {
 				t.Fatalf("matching: %+v want %+v", got.Matching, tc.want)
 			}
-			if want := []string{"acme-release", "fast", "gpu", "linux", "mac-ci"}; !reflect.DeepEqual(got.Options, want) {
+			if want := []string{"acme-release", "arm64", "fast", "gpu", "linux", "mac-ci", "macos", "self-hosted"}; !reflect.DeepEqual(got.Options, want) {
 				t.Fatalf("options: %v want %v", got.Options, want)
 			}
 			if tc.want.Total == 1 && tc.want.Online == 0 {
-				if got.ByMachine[f.build2.MachineID] != tc.want || len(got.ByMachine) != 1 {
+				if got.ByMachine[f.build2.MachineID] != (api.RunnerLabelCounts{Total: 1}) || got.ByMachine[f.build1.MachineID] != (api.RunnerLabelCounts{LabelsUnknown: 1}) || len(got.ByMachine) != 2 {
 					t.Fatalf("per machine: %+v", got.ByMachine)
 				}
 			}
@@ -120,7 +122,7 @@ func TestRunnerLabelFilterOutOfOrderSameSecond(t *testing.T) {
 	if got := get("current-ci"); got != (api.RunnerLabelCounts{Total: 1, Unknown: 1}) {
 		t.Errorf("latest scan should remain visible with unknown live status: %+v", got)
 	}
-	if got := get("old-ci"); got != (api.RunnerLabelCounts{}) {
+	if got := get("old-ci"); got != (api.RunnerLabelCounts{LabelsUnknown: 1}) {
 		t.Errorf("superseded scan should not contribute labels or counts: %+v", got)
 	}
 

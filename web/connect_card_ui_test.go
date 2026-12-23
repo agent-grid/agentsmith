@@ -43,9 +43,7 @@ process.exit(0);
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(node, path)
-	cmd.Env = append(os.Environ(), "NO_COLOR=1", "FORCE_COLOR=0")
-	out, err := cmd.CombinedOutput()
+	out, err := nodeCommand(node, path).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
@@ -251,6 +249,9 @@ assert.deepEqual(expiry().children.map(o => o.value), ["30", "90", "365"]);
 assert.equal(expiry().value, "90");
 choose("operate");
 assert.ok(!grants().hidden && tools.every(tool => !input(tool).checked));
+assert.match(text(grants()), /Agents can drain machines or issue join commands/);
+assert.match(text(grants()), /Keep join commands private/);
+assert.match(text(grants()), /client settings determine whether/);
 assert.deepEqual(expiry().children.map(o => o.value), ["7", "30"]);
 assert.equal(expiry().value, "7");
 await submit(form);

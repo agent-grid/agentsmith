@@ -172,6 +172,17 @@ tr.offline-row .pbar > i { background: var(--as-offline); }
 
 /* Tables */
 .table-wrap { position: relative; overflow-x: auto; }
+/* Overview: runners by what jobs ask for. Chips keep a row and the state and
+   second lines wrap, so every column fits a 1280 px window; on less the
+   table scrolls in its panel, with a scrollbar that stays visible. */
+.cap-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 150px; }
+.cap-labels .chip { max-width: 24em; overflow: hidden; text-overflow: ellipsis; }
+.capability-panel td .pill { white-space: normal; overflow-wrap: anywhere; min-width: 150px; }
+.cap-under { display: block; font-family: var(--as-font-sans); white-space: normal; min-width: 92px; }
+.capability-panel .table-wrap:focus-visible { outline: 2px solid var(--as-accent); outline-offset: -2px; }
+.capability-panel .table-wrap::-webkit-scrollbar { height: 8px; }
+.capability-panel .table-wrap::-webkit-scrollbar-thumb { background: var(--as-border-strong); border-radius: 4px; }
+.cap-note { padding: 8px 10px; border-top: 1px solid var(--as-border); }
 table.t { width: 100%; border-collapse: collapse; font-size: 12.5px; font-family: var(--as-font-sans); }
 table.t th {
   text-align: left; font-weight: 500; color: var(--as-text-muted); font-size: 11.5px;
@@ -231,6 +242,7 @@ table.t .pbar { width: 44px; }
 .chart .dot { fill: var(--as-chart-line); }
 .spark { display: block; }
 .spark .line { fill: none; stroke: var(--as-text-muted); stroke-width: 1.2; }
+.chart-zone { color: var(--as-text-muted); font-size: 11px; text-align: right; }
 .chart-tip { color: var(--as-text-muted); font-family: var(--as-font-mono); font-size: 11px; min-height: 16px; margin-top: 4px; }
 
 /* Runners chart (Overview): no data (hatched, never zero) · idle (baseline) · busy */
@@ -496,6 +508,8 @@ button.warnings-toggle:hover { background: var(--as-surface-2); }
 .why-body { max-width: 36em; white-space: normal; color: var(--as-text-muted); }
 .placement-line { margin: 4px 0 0; }
 .routing-intro { margin: 0 0 8px; }
+.routing-unknown { margin: 0 0 10px; padding-left: 10px; border-left: 2px solid var(--as-warn); }
+.routing-unknown p { margin: 0 0 4px; max-width: 90ch; }
 .routing-row { border-top: 1px solid var(--as-border); padding: 6px 0; }
 .routing-row summary { cursor: pointer; }
 .routing-labels { font-size: 12px; }

@@ -48,7 +48,7 @@ flowchart LR
 
 **What the dashboard machine needs.**
 
-- macOS or Linux, x86_64 or arm64.
+- macOS or Linux, x86_64 or arm64. Only a Windows PC? Use WSL2: [Only a Windows PC](#only-a-windows-pc).
 - Root, or an account with `sudo`.
 - `curl`, and `sha256sum` or `shasum`.
 - [Tailscale](https://tailscale.com) on this machine and every CI machine: by default the dashboard listens only there. Otherwise see [Another address or HTTPS](#another-address-or-https).
@@ -324,12 +324,38 @@ Two failures look alike but are not:
 
 ## 💻&nbsp;Install the Windows agent
 
-> [!NOTE]
-> **Preview:** the Windows install path is not yet verified on a fresh machine ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
+**What works on Windows today:** the agent installs from Add machine's **Windows** tab, joins the fleet, and reports the machine's CPU, memory and disk and the runners already on it. Verified on a fresh Windows Server 2025 VM: install, re-run, expired code and uninstall ([#324](https://github.com/agent-grid/agentsmith/issues/324)).
 
-Windows is watch-only for now: AgentSmith shows the runners already on the machine and can't create its own yet ([#227](https://github.com/agent-grid/agentsmith/issues/227)). The dashboard says so on the machine and offers no command for it, and `agent provision allow|deny`, `runner add` and `runner remove` answer with one line and exit 2 there.
+**What doesn't yet:** AgentSmith can't create or manage runners on Windows ([#227](https://github.com/agent-grid/agentsmith/issues/227)), and the dashboard itself runs on macOS or Linux only. Only have a Windows PC? Run the dashboard in WSL2: [Only a Windows PC](#only-a-windows-pc). The dashboard says so on the machine and offers no command for it, and `agent provision allow|deny`, `runner add` and `runner remove` answer with one line and exit 2 there.
 
 Use Windows 11 or Windows Server 2022 or later and an elevated 64-bit Windows PowerShell (5.1 is enough; 7 works). Examples use `https://dash.example.com`. The dashboard's dist must hold `checksums.txt`, the Windows executables and, for the script path, `install.ps1`, all from one release (or `make dist`); the Windows tab says which are missing.
+
+### Only a Windows PC
+
+`agentsmith server` refuses to run on Windows (`run the dashboard on macOS or Linux; Windows supports the agent`). Run it in Ubuntu on [WSL2](https://learn.microsoft.com/windows/wsl/install) instead; Windows reaches it at `http://localhost:7878`, and no Tailscale is needed. In Ubuntu, as your own user (only the install step uses `sudo`; on an Arm PC, use `agentsmith-linux-arm64`):
+
+```sh
+curl --proto '=https' -fsSL -o agentsmith \
+  https://github.com/agent-grid/agentsmith/releases/latest/download/agentsmith-linux-amd64
+sudo install -m 0755 agentsmith /usr/local/bin/agentsmith
+```
+
+**Look around with fake data:** `agentsmith server run --demo`, then open the URL it prints in a Windows browser and sign in with `demo`.
+
+**Add this PC to a real dashboard:** stop the demo, then:
+
+```sh
+agentsmith server init --public-url http://localhost:7878   # prints the admin password once
+mkdir -p ~/.agentsmith/server/dist && cd ~/.agentsmith/server/dist
+for f in checksums.txt install.sh install.ps1 \
+  agentsmith-darwin-amd64 agentsmith-darwin-arm64 agentsmith-linux-amd64 agentsmith-linux-arm64 \
+  agentsmith-windows-amd64.exe agentsmith-windows-arm64.exe; do
+  curl --proto '=https' -fsSLO "https://github.com/agent-grid/agentsmith/releases/latest/download/$f"
+done
+agentsmith server run
+```
+
+Open `http://localhost:7878` in Windows, sign in with that password, and paste Add machine's **Windows** command into PowerShell with **Run as administrator**. The machine shows online with its CPU, memory and disk, and any runners already on it. The dashboard runs only while that Ubuntu terminal stays open, and only this PC can reach it: for a fleet, move it to a Mac or Linux machine.
 
 ### Install from Add machine
 
@@ -470,7 +496,7 @@ The dashboard is meant for a private network: Tailscale, WireGuard or a trusted 
   - The agent and its managed runners share one OS account and one trust domain: a job can read and rewrite the agent's config and interfere with sibling runners. From AgentSmith it gains only forged heartbeats for that machine. Give that account no sudo.
   - A root agent only observes runners and never starts managed ones.
   - The agent refuses to start when its home, or any directory above it, is owned by another account or writable by group or others (so not under `/tmp`).
-- **AI agents over MCP** get read-only API tokens (`ask_…`): shown once, stored as a hash, expiring (30, 90 or 365 days), revocable at once, revoked by a password reset, accepted only on `/mcp`. Creating one needs the admin password again. A token in an agent's config or environment is readable by that agent's tools; the `agentsmith mcp` bridge keeps it in a `0600` file instead. See docs/connect-an-agent.md.
+- **AI agents over MCP** use API tokens (`ask_…`) accepted only on `/mcp`. Read access is the default (30, 90 or 365 days). With operate enabled, an admin can grant individual drain and join command tools for 7 or 30 days. The dashboard asks for the admin password again to create a token. Tokens are shown once, stored as hashes, revocable at once and revoked by a password reset. A token in an agent's config or environment is readable by that agent's tools; the `agentsmith mcp` bridge keeps it in a `0600` file instead. See docs/connect-an-agent.md.
 - **One account per repo.** Put managed runners for different repos under separate OS accounts or machines; runners sharing an account can tamper with each other.
 
 Known limits:
@@ -510,12 +536,12 @@ agentsmith version [--features]
 | `server [run]` | Runs the dashboard. `--demo`: an in-memory database with fake machines and jobs. |
 | `server passwd` | Resets the admin password; same `--password-*` flags as init. |
 | `server token create` | Creates a join token, optionally with a runner spec. `--short` makes a short join link. |
-| `server api-token create\|list\|revoke` | Read-only API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
+| `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |
 | `server doctor` | Checks config, data dir modes, listen/TLS policy, health, GitHub token and `dist/`. Read-only. |
 | `join` | Enrolls this machine. The token comes from stdin (`-`), `--token-file` or `AGENTSMITH_JOIN_TOKEN`. Already enrolled with that dashboard, it changes nothing; `--re-enroll` makes a new identity. `--check` only prints `none`, `enrolled`, `revoked`, `unverified` or `other`. |
-| `mcp` | Stdio bridge from an AI agent's MCP client to the dashboard's read-only `/mcp`. The token comes from `--token-file`, `AGENTSMITH_MCP_TOKEN` or the file `mcp login` saved (`0600`, tied to that dashboard). |
+| `mcp` | Stdio bridge from an AI agent's MCP client to the dashboard's `/mcp`. The token comes from `--token-file`, `AGENTSMITH_MCP_TOKEN` or the file `mcp login` saved (`0600`, tied to that dashboard). |
 | `agent [run]` | Runs the agent: stats, runner discovery, heartbeats, managed-runner keeper. |
 | `agent provision allow\|deny OWNER\|OWNER/REPO`, `agent provision list` | The root-owned allowlist of repos (or whole owners) whose runner orders this machine accepts (SPEC.md §3.5). `allow` and `deny` need root. |
 | `runner list` | Lists the runners on this machine. |
@@ -580,4 +606,17 @@ Details in SPEC.md §8, "Development".
 
 ## 📋&nbsp;Roadmap
 
-Not in v0, planned or under consideration: webhooks instead of polling; whole-org watch and org-scoped runners; ephemeral and just-in-time runners, and VM-per-job isolation; autoscaling; alerts; a published Homebrew tap and apt repository; multiple users and SSO; automatic TLS; cache and artifact metrics; hardware cost inputs. Full list: [SPEC.md](../SPEC.md).
+Not in v0, planned or under consideration:
+
+- Webhooks instead of polling
+- Whole-org watch and org-scoped runners
+- Ephemeral and just-in-time runners, and VM-per-job isolation
+- Autoscaling
+- Alerts
+- A published Homebrew tap and apt repository
+- Multiple users and SSO
+- Automatic TLS
+- Cache and artifact metrics
+- Hardware cost inputs
+
+Full list: [SPEC.md](../SPEC.md).

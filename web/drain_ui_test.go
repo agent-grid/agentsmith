@@ -30,7 +30,7 @@ func runDrainJS(t *testing.T, body string) string {
 	if err := os.WriteFile(script, []byte(`import * as dr from "./js/drain.js";`+"\n"+body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, script).CombinedOutput()
+	out, err := nodeCommand(node, script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}

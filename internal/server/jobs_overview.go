@@ -280,11 +280,18 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
+	if scoped {
+		if wait, err = wait.scoped(scope); err != nil {
+			return out, err
+		}
+	}
 	out.Waiting = wait.now
 	if !scoped {
 		out.Runners.Reserved = wait.reserved
 	}
 	step(ctx, "waiting")
+	setCapability(&out, wait, records)
+	step(ctx, "capability")
 	queue, err := s.Store.QueueSamples(ctx, sfrom.Add(-queueSampleSpanMax), now, repos...)
 	if err != nil {
 		return out, err

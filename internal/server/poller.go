@@ -121,7 +121,16 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if previous != key {
 		s.jobs.etags.Clear()
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
-		if err := s.Store.PutState(ctx, "github_poll_budget_key", key); err != nil {
+		// The replaced credential's budget row goes with the key change (#44),
+		// unless a stored token still uses it (retiredBudgetKey).
+		retired, err := s.retiredBudgetKey(ctx, previous)
+		if err != nil {
+			return delay, err
+		}
+		s.jobs.budgetMu.Lock()
+		err = s.Store.ReplaceState(ctx, "github_poll_budget_key", key, retired)
+		s.jobs.budgetMu.Unlock()
+		if err != nil {
 			return delay, err
 		}
 	}
@@ -572,10 +581,16 @@ func (p *pollCycle) refreshBranch(repo *repoCycle) bool {
 	return p.record(repo.name, "store branch refresh state", st.PutState(p.ctx, key, p.now))
 }
 
+// runnerPollStatus is the state github_runners_status/<repo>: the last
+// definitive answer to reading a repo's runner list. Error and Status are set
+// when GitHub refused it (403 or 404); Status is 0 in one stored before #501.
 type runnerPollStatus struct {
 	CheckedAt time.Time
 	Error     string
+	Status    int `json:",omitempty"`
 }
+
+const runnerPollStatusKey = "github_runners_status/"
 
 func (p *pollCycle) refreshRunners(repo string) bool {
 	st := p.server.Store
@@ -585,13 +600,13 @@ func (p *pollCycle) refreshRunners(repo string) bool {
 	if errors.As(err, &failure) {
 		_, throttled := failure.RetryAt(p.now)
 		if !throttled && (failure.Status == 403 || failure.Status == 404) {
-			checked.Error = failure.Error()
+			checked.Error, checked.Status = failure.Error(), failure.Status
 			// Drop stale metadata on a definitive permission or missing-repo
 			// response so readers do not display it as fresh.
 			if err := st.SaveGitHubRunners(p.ctx, repo, nil, p.now); err != nil {
 				return p.record(repo, "clear inaccessible runners", err)
 			}
-			return p.record(repo, "save runner capability", st.PutState(p.ctx, "github_runners_status/"+repo, checked))
+			return p.record(repo, "save runner capability", st.PutState(p.ctx, runnerPollStatusKey+repo, checked))
 		}
 	}
 	if err != nil {
@@ -600,7 +615,7 @@ func (p *pollCycle) refreshRunners(repo string) bool {
 	if err := st.SaveGitHubRunners(p.ctx, repo, runners, p.now); err != nil {
 		return p.record(repo, "store repository runners", err)
 	}
-	return p.record(repo, "save runner capability", st.PutState(p.ctx, "github_runners_status/"+repo, checked))
+	return p.record(repo, "save runner capability", st.PutState(p.ctx, runnerPollStatusKey+repo, checked))
 }
 
 func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {

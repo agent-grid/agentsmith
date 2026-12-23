@@ -2,6 +2,7 @@
 // jobs. Rename, host details and disconnect live in the Manage menu.
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
+import { stamp, zoneCaption } from '../clock.js';
 import { lineChart, chartSlot, dataToggle } from '../charts.js';
 import { machinePill, runnerPill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
@@ -11,6 +12,7 @@ import { osIcon } from '../icons/platform.js';
 import * as ag from '../agent.js';
 import * as dr from '../drain.js';
 import { ordersSentence, ordersHelp, poolLabels, degradedWords } from '../consent.js';
+import { unknownReason } from '../waiting.js';
 import { hasLoad, loadLine, noLoadText, LOAD_INFO, NO_LOAD_INFO } from '../load.js';
 
 export const refreshMs = 30000;
@@ -44,20 +46,20 @@ function lastNum(points) {
 function chartPanel(grid, label, points, opts) {
   const box = h('div');
   const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
-  const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const zone = points.length ? h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(points[0].t, points[points.length - 1].t)) : null;
   const last = lastNum(points);
   const latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
     h('span', { class: 'muted' }, `last ${opts.bucket} avg `), opts.latest(last.v)) : null;
   const data = dataToggle(points, [
-    { label: 'Time', cell: pt => fmtT(pt.t) },
+    { label: 'Time', cell: pt => stamp(pt.t) },
     { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
   ], { name: label, key: `machine-chart:${label}` });
-  grid.appendChild(ui.panel(label, [box, tip, data.box], { right: [latest, data.button] }));
+  grid.appendChild(ui.panel(label, [box, zone, tip, data.box], { right: [latest, data.button] }));
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
     height: 130,
     ...opts,
     label,
-    onHover: pt => { tip.textContent = `${fmtT(pt.t)}  ${opts.tip(pt)}`; },
+    onHover: pt => { tip.textContent = `${stamp(pt.t)}  ${opts.tip(pt)}`; },
   })));
 }
 
@@ -254,21 +256,36 @@ function ordersPanel(m) {
 function runnersPanel(m) {
   const runners = m.runner_list || [];
   const machineOnline = m.status !== 'offline';
+  // Where a runner is registered: GitHub's record wins over the agent's.
+  const elsewhere = r => (r.github_scope
+    ? `The agent reports this runner as registered to ${r.scope}; GitHub lists it as an org runner of ${r.github_scope}. Shown as GitHub lists it.` : null);
   const details = r => kit.infoTip(kit.tipFacts([
-    ['Scope', r.scope || kit.dash()],
+    ['Scope', r.github_scope || r.scope || kit.dash()],
+    r.github_scope ? ['Agent reports', r.scope] : null,
     ['GitHub', r.github_status || kit.dash()],
     ['Version', r.version || kit.dash()],
     ['Directory ID', r.root_hash],
     r.name ? null : ['Name', 'Not readable. On the machine: agentsmith runner observe <root> --name NAME'],
   ]), { label: `Details for ${r.name || 'unnamed runner'}` });
   const cols = [
-    { label: 'Runner', cls: 'nowrap', cell: r => h('span', { class: 'runner-name' },
-      r.name ? h('span', { class: 'mono' }, r.name) : h('span', { class: 'muted' }, 'Unnamed runner'), details(r)) },
+    { label: 'Runner', cls: 'nowrap', cell: r => [h('span', { class: 'runner-name' },
+      r.name ? h('span', { class: 'mono' }, r.name) : h('span', { class: 'muted' }, 'Unnamed runner'), details(r)),
+      elsewhere(r) ? h('div', { class: 'small muted runner-note', 'data-scope': 'runner-registration' }, elsewhere(r)) : null] },
     { label: 'Status', cell: r => runnerPill(r, machineOnline) },
     { label: 'Management', cell: r => (r.managed ? h('span', { class: 'chip' }, 'Managed') : h('span', { class: 'chip quiet' }, 'Read-only')) },
     { label: 'Labels', cell: r => {
+      const tags = list => list.map(l => h('span', { class: 'tag' }, l));
+      if (r.labels_unknown) {
+        // What is known of them, why the rest is not, and what would fix it.
+        const proven = r.proven_labels || [];
+        const why = unknownReason({ scope: r.github_scope || r.scope, reason: r.labels_unknown });
+        return h('div', { 'data-scope': 'runner-labels-unknown' },
+          proven.length ? h('span', null, tags(proven)) : null,
+          h('div', { class: 'small muted runner-note' }, proven.length ? 'From jobs it ran; it may have others. ' : 'Labels not known. ',
+            `${why[0].toUpperCase()}${why.slice(1)}.`));
+      }
       const labels = (r.labels && r.labels.length ? r.labels : r.github_labels) || [];
-      return labels.length ? h('span', null, labels.map(l => h('span', { class: 'tag' }, l))) : null;
+      return labels.length ? h('span', null, tags(labels)) : null;
     } },
   ];
   return ui.panel(`Runners · ${runners.length}`,
@@ -282,10 +299,10 @@ function jobsPanel(m, win) {
   const windowLabel = WIN_WORDS[win] || `last ${win}`;
   const facts = [
     ['Jobs started', fmtNum(stats.started)],
-    ['Mean', isNum(stats.duration_mean_s) ? fmtDur(stats.duration_mean_s) : null],
+    ['Average', isNum(stats.duration_mean_s) ? fmtDur(stats.duration_mean_s) : null],
     ['Median', isNum(stats.duration_p50_s) ? fmtDur(stats.duration_p50_s) : null],
-    ['P95', isNum(stats.duration_p95_s) ? fmtDur(stats.duration_p95_s) : null],
-    ['P99', isNum(stats.duration_p99_s) ? fmtDur(stats.duration_p99_s) : null],
+    ['p95', isNum(stats.duration_p95_s) ? fmtDur(stats.duration_p95_s) : null],
+    ['p99', isNum(stats.duration_p99_s) ? fmtDur(stats.duration_p99_s) : null],
   ];
   const report = h('div', { class: 'panel-body machine-job-report' },
     h('p', { class: 'muted small' }, `Jobs attributed to this machine · ${windowLabel}`),

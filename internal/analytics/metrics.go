@@ -54,11 +54,17 @@ func (p *Population) Add(job api.Job) {
 }
 
 func (p Population) Summary() api.JobSummary {
+	queues, durations := slices.Clone(p.Queues), slices.Clone(p.Durations)
+	slices.Sort(queues)
+	slices.Sort(durations)
 	return api.JobSummary{
 		Count: p.Count, SuccessPct: Percent(float64(p.Success), float64(p.Decided)), Minutes: p.Seconds / 60,
-		QueueP50S: Percentile(p.Queues, .50), QueueP95S: Percentile(p.Queues, .95), QueueP99S: Percentile(p.Queues, .99),
-		DurationP50S: Percentile(p.Durations, .50), DurationP95S: Percentile(p.Durations, .95),
-		DurationP99S: Percentile(p.Durations, .99), DurationMeanS: Mean(p.Durations),
+		QueueP5S: SortedPercentile(queues, .05), QueueP10S: SortedPercentile(queues, .10),
+		QueueP50S: SortedPercentile(queues, .50), QueueP95S: SortedPercentile(queues, .95),
+		QueueP99S: SortedPercentile(queues, .99), QueueMeanS: Mean(queues),
+		DurationP5S: SortedPercentile(durations, .05), DurationP10S: SortedPercentile(durations, .10),
+		DurationP50S: SortedPercentile(durations, .50), DurationP95S: SortedPercentile(durations, .95),
+		DurationP99S: SortedPercentile(durations, .99), DurationMeanS: Mean(durations),
 	}
 }
 

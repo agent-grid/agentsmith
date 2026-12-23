@@ -69,7 +69,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			Access: mcp.ReadTool,
 			Name:   "get_routing", Title: "Get routing", Heavy: true,
 			Description: "Where a repo's jobs can run: per workflow job (latest runs-on labels in the last 30 days), eligible fleet runners per machine, " +
-				"and for a machine with none the first reason as a fixed code (no_runner, label_mismatch with missing_labels, offline, draining, drained, org_runner). " +
+				"and for a machine with none the first reason as a fixed code (no_runner, label_mismatch with missing_labels, offline, draining, drained, org_runner, labels_unknown). " +
 				"GitHub picks among eligible idle runners; the order cannot be seen or set.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"repo": repoArg, "workflow": workflowArg,
@@ -423,14 +423,17 @@ func (s *Server) toolGetRouting(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
-	out := mcp.Routing{AsOf: mcp.Time(s.mcpNow()), Repo: mcp.Clean(r.Repo), Items: []mcp.RoutingJob{}}
+	out := mcp.Routing{AsOf: mcp.Time(s.mcpNow()), Repo: mcp.Clean(r.Repo), Items: []mcp.RoutingJob{}, LabelsUnknown: mcpLabelsUnknown(r.LabelsUnknown)}
+	if p := r.RunnerList; p != nil {
+		out.RunnerList = &mcp.RunnerListProblem{CheckedAt: mcp.Time(p.CheckedAt), HTTPStatus: p.HTTPStatus}
+	}
 	for _, it := range r.Items {
 		row := mcp.RoutingJob{Workflow: mcp.Clean(it.Workflow), Job: mcp.Clean(it.Job), Labels: nonNil(cleanLabels(it.Labels)), Hosted: it.Hosted,
-			EligibleRunners: it.EligibleRunners, PossibleRunners: it.PossibleRunners, UnplacedEligible: it.UnplacedEligible,
+			EligibleRunners: it.EligibleRunners, PossibleRunners: it.PossibleRunners, PossibleLabelsUnknown: it.PossibleLabelsUnknown, UnplacedEligible: it.UnplacedEligible,
 			Machines: []mcp.RoutingMachine{}, Rules: []string{}}
 		for _, m := range it.Machines {
 			rm := mcp.RoutingMachine{Machine: mcp.MachineRef{ID: m.MachineID, Name: mcp.Clean(m.Machine)}, EligibleRunners: m.EligibleRunners,
-				PossibleRunners: m.PossibleRunners, Reason: m.Reason, MissingLabels: cleanLabels(m.MissingLabels)}
+				PossibleRunners: m.PossibleRunners, PossibleLabelsUnknown: m.PossibleLabelsUnknown, Reason: m.Reason, MissingLabels: cleanLabels(m.MissingLabels)}
 			if m.OfflineSince != nil {
 				t := mcp.Time(*m.OfflineSince)
 				rm.OfflineSince = &t

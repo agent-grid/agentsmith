@@ -1,6 +1,7 @@
 // Inline SVG charts built with DOM APIs. Sizes come from the container width at
 // render time; the app re-renders on resize.
 import { h, s, isNum } from './dom.js';
+import { bareTime, clockRange } from './clock.js';
 
 function niceMax(v) {
   if (!isNum(v) || v <= 0) return 1;
@@ -11,11 +12,12 @@ function niceMax(v) {
 }
 
 // Short spans show clock times; the first tick and the first tick of each new
-// day also carry the date, so an overnight range is never ambiguous.
+// day also carry the date, so an overnight range is never ambiguous. Bare
+// local times: the page says the zone once by the axis (clock.js zoneCaption).
 function tickLabel(t, spanMs, prevT) {
   const d = new Date(t);
   if (spanMs <= 36 * 3600 * 1000) {
-    const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const time = bareTime(t);
     const newDay = prevT === undefined || new Date(prevT).toDateString() !== d.toDateString();
     return newDay ? `${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} ${time}` : time;
   }
@@ -252,14 +254,13 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
 
   if (waiting) waitingLane(svg, points, { xAt, bw, left, right, width, laneTop: base + laneGap, laneH, hatch: id, waitingNow });
 
-  const timeOf = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
   const tipAt = i => {
     if (!tip) return;
     const r = svg.getBoundingClientRect();
     const [line, sub] = tip(points[i]);
     const t = Date.parse(points[i].t);
     showSparkTip(svg, r.left + ((xAt(i) + bw / 2) / width) * r.width, r.top + (top / height) * r.height,
-      [line, `${timeOf(t)}–${timeOf(t + stepMs)}${sub ? ` · ${sub}` : ''}`]);
+      [line, `${clockRange(t, t + stepMs)}${sub ? ` · ${sub}` : ''}`]);
   };
   const hitH = plotH + laneGap + laneH;
   const show = keyNav(svg, n, { label, onPoint: tipAt, cursorAt: i => [xAt(i), top, bw, hitH] });
@@ -467,10 +468,10 @@ export function sparkTrend(points, { width = 84, height = 22, max = 100, from, t
     if (!prev && !next) svg.appendChild(s('circle', { class: 'dot', cx: xAt(ts[i]).toFixed(1), cy: yAt(p.v).toFixed(1), r: 1.3 }));
   });
   const vals = pts.map(p => p.v);
-  const timeOf = t => new Date(t).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  const dayOf = t => new Date(t).toLocaleDateString('en-GB', { weekday: 'short' });
   const tipAt = i => {
     const r = svg.getBoundingClientRect();
-    showSparkTip(svg, r.left + (xAt(ts[i]) / width) * r.width, r.top, [`${label} ${fmt(pts[i].v)}`, `${timeOf(ts[i])}–${timeOf(ts[i] + step).slice(-5)} avg`]);
+    showSparkTip(svg, r.left + (xAt(ts[i]) / width) * r.width, r.top, [`${label} ${fmt(pts[i].v)}`, `${dayOf(ts[i])} ${clockRange(ts[i], ts[i] + step)} avg`]);
   };
   const cw = Math.max(2, (step / span) * (width - 2));
   const show = keyNav(svg, pts.length, {

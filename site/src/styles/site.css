@@ -180,6 +180,12 @@ nav.sidebar a[aria-current='page']:focus {
 .landing-shot img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--as-border); }
 .landing-shot figcaption { margin-top: 0.5rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
 
+/* The benchmark chart in the landing page's Why section. No display rule on the
+   images: Starlight's light:sl-hidden / dark:sl-hidden pick one per theme. */
+.landing-chart { margin-block: 1rem 1.5rem; }
+.landing-chart img { width: 100%; max-width: 840px; height: auto; }
+.landing-chart figcaption { margin-top: 0.5rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
+
 .landing-actions { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 /* The splash hero leaves a tall gap above the actions that follow it. */
 .hero { padding-bottom: 1rem; }
@@ -195,3 +201,85 @@ nav.sidebar a[aria-current='page']:focus {
 .ph-badge a:focus-visible { outline: 2px solid var(--as-text); outline-offset: 3px; }
 /* No display here: Starlight's light:sl-hidden and dark:sl-hidden pick the image. */
 .ph-badge img { height: auto; max-width: 100%; vertical-align: middle; margin: 0; }
+
+/* The CI cost calculator page (src/components/CostCalculator.astro, at
+   <base>/calculator). Neutral surfaces per the brand kit: the accent is for
+   links and focus only, the mark colour for the slider and the chosen OS, and
+   the pass colour only for a Yes. Starlight spaces markdown siblings apart,
+   so the calculator sets its own margins. */
+.cc-intro { color: var(--as-muted); max-width: 40rem; font-size: var(--sl-text-lg); }
+.cc { display: flex; flex-direction: column; gap: 1.5rem; max-width: 46rem; margin-top: 1.5rem; }
+.cc :is(p, label, output, span, ul, li, fieldset, legend, div, details, summary, input, select) { margin-top: 0; }
+.cc :focus-visible { outline: 2px solid var(--as-accent); outline-offset: 2px; }
+
+/* The two controls. */
+.cc-controls { display: grid; grid-template-columns: 1fr auto; gap: 1.5rem 2rem; align-items: end; }
+@media (max-width: 40rem) { .cc-controls { grid-template-columns: 1fr; } }
+.cc-slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.cc-slider-head label { color: var(--as-muted); }
+.cc-slider-head output { font-family: var(--as-font-display); font-size: 2rem; font-weight: 700; line-height: 1.1; color: var(--as-text); font-variant-numeric: tabular-nums; }
+.cc input[type='range'] { --fill: 50%; display: block; width: 100%; height: 2rem; margin: 0.5rem 0 0; background: transparent; appearance: none; -webkit-appearance: none; cursor: pointer; }
+.cc input[type='range']::-webkit-slider-runnable-track { height: 0.5rem; border-radius: 999px; background: linear-gradient(to right, var(--as-mark) var(--fill), var(--as-border) var(--fill)); }
+.cc input[type='range']::-moz-range-track { height: 0.5rem; border-radius: 999px; background: var(--as-border); }
+.cc input[type='range']::-moz-range-progress { height: 0.5rem; border-radius: 999px; background: var(--as-mark); }
+.cc input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; width: 1.5rem; height: 1.5rem; margin-top: -0.5rem; border-radius: 50%; background: var(--as-bg); border: 3px solid var(--as-mark); box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); transition: transform 0.1s ease; }
+.cc input[type='range']::-moz-range-thumb { width: 1.125rem; height: 1.125rem; border-radius: 50%; background: var(--as-bg); border: 3px solid var(--as-mark); box-shadow: 0 1px 3px rgb(0 0 0 / 0.3); }
+.cc input[type='range']:active::-webkit-slider-thumb { transform: scale(1.15); }
+.cc input[type='range']:focus-visible { outline-offset: 4px; border-radius: 999px; }
+.cc-ticks { position: relative; height: 1.25rem; margin: 0 0.75rem; color: var(--as-muted); font-size: var(--sl-text-xs); font-variant-numeric: tabular-nums; }
+.cc-ticks span { position: absolute; transform: translateX(-50%); }
+
+.cc-os { margin: 0; padding: 0; border: 0; min-width: 0; }
+.cc-os legend { padding: 0; margin-bottom: 0.5rem; color: var(--as-muted); }
+.cc-segments { display: inline-flex; padding: 3px; background: var(--as-sunken); border: 1px solid var(--as-border); border-radius: 999px; }
+.cc-segments label { position: relative; }
+.cc-segments input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.cc-segments span { display: block; padding: 0.5rem 1rem; border-radius: 999px; color: var(--as-muted); font-weight: 600; white-space: nowrap; transition: background-color 0.15s ease, color 0.15s ease; }
+.cc-segments input:checked + span { color: var(--as-bg); background: var(--as-mark); }
+.cc-segments input:focus-visible + span { outline: 2px solid var(--as-accent); outline-offset: 2px; }
+
+/* The result: the verdict and the Mac mini count, then hosted vs self-hosted bars. */
+.cc-hero { display: flex; flex-direction: column; gap: 0.25rem; padding: 1.5rem 1.75rem; background: var(--as-surface); border: 1px solid var(--as-border); border-radius: 12px; }
+.cc-verdict { font-family: var(--as-font-display); font-size: 1.5rem; font-weight: 700; line-height: 1.2; color: var(--as-pass); }
+.cc-hero.cc-neutral .cc-verdict { color: var(--as-text); }
+.cc-why { color: var(--as-muted); font-size: var(--sl-text-sm); }
+.cc-hero-value { font-family: var(--as-font-display); font-size: clamp(3rem, 10vw, 4.5rem); font-weight: 700; line-height: 1; color: var(--as-pass); font-variant-numeric: tabular-nums; }
+.cc-hero.cc-neutral .cc-hero-value { color: var(--as-text); }
+.cc-unit { margin-left: 0.5rem; font-size: 0.45em; font-weight: 700; color: var(--as-text); }
+.cc-hero-line { color: var(--as-text); }
+.cc-bars { display: grid; gap: 0.875rem; margin-top: 1.25rem; }
+.cc-bar-row { display: grid; grid-template-columns: 1fr auto; gap: 0.375rem 1rem; }
+.cc-bar-name { color: var(--as-muted); font-size: var(--sl-text-sm); }
+.cc-bar-value { color: var(--as-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cc-bar-track { grid-column: 1 / -1; display: block; height: 0.75rem; background: var(--as-sunken); border-radius: 999px; overflow: hidden; }
+.cc-bar { display: block; height: 100%; width: 0; border-radius: 999px; }
+.cc-live .cc-bar { transition: width 0.35s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.cc-bar-hosted { background: var(--as-muted); }
+.cc-bar-self { background: var(--as-pass); }
+/* Not yet: self-hosted costs more, so its bar loses the success colour. */
+.cc-hero.cc-neutral .cc-bar-self { background: var(--as-text); }
+@media (prefers-reduced-motion: reduce) { .cc-live .cc-bar, .cc-segments span, .cc input[type='range']::-webkit-slider-thumb { transition: none; } }
+
+.cc-assume { margin-top: -0.75rem; color: var(--as-muted); font-size: var(--sl-text-sm); }
+
+/* Customise and How we calculate this: folded away by default. */
+.cc-custom,
+.cc-how { border: 1px solid var(--as-border); border-radius: 10px; background: var(--as-surface); font-size: var(--sl-text-sm); }
+.cc-custom > summary,
+.cc-how > summary { cursor: pointer; padding: 0.75rem 1rem; color: var(--as-text); font-weight: 600; }
+.cc-custom[open] > summary,
+.cc-how[open] > summary { border-bottom: 1px solid var(--as-border); }
+.cc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr)); gap: 1.25rem 1.5rem; padding: 1rem; }
+.cc-grid fieldset { display: flex; flex-direction: column; gap: 0.625rem; margin: 0; padding: 0; border: 0; min-width: 0; }
+.cc-grid legend { padding: 0; margin-bottom: 0.625rem; font-weight: 600; color: var(--as-text); }
+.cc-grid label { display: flex; flex-direction: column; gap: 0.25rem; color: var(--as-muted); }
+.cc-grid input,
+.cc-grid select { width: 100%; min-height: 2.25rem; padding: 0.375rem 0.5rem; font: inherit; color: var(--as-text); background: var(--as-sunken); border: 1px solid var(--as-border-strong); border-radius: 6px; font-variant-numeric: tabular-nums; }
+.cc-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.625rem; align-items: end; }
+.cc-stats { color: var(--as-muted); font-size: var(--sl-text-xs); }
+
+.cc-fine { color: var(--as-muted); font-size: var(--sl-text-xs); }
+.cc-fine + .cc-how { margin-top: -0.75rem; }
+.cc-how ul { margin: 0; padding: 0.75rem 1rem 1rem 2rem; color: var(--as-muted); font-size: var(--sl-text-xs); }
+.cc-how li + li { margin-top: 0.5rem; }
+.cc-how strong { color: var(--as-text); }

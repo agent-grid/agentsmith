@@ -18,7 +18,7 @@ async function page(edit) {
   d.ov.waiting = null; d.ov.running = [];
   d.ov.machines = { total: 3, online: 3, busy: 1, offline: 0, draining: 0 };
   d.ov.runners = { total: 10, online: 10, busy: 4, offline: 0, draining: 0, reserved: 0 };
-  d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879 };
+  d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_mean_s: 83, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879 };
   d.ov.utilization_pct = 30; d.ov.coverage_pct = 100;
   d.ov.providers = [{ provider: "github", name: "GitHub-hosted", jobs: 2, minutes: 3 }];
   d.ov.runner_minutes = { fleet: 97, outside: 3, total: 100 };
@@ -83,7 +83,7 @@ Fleet jobs: 95.0% succeeded. A typical job takes 2m 23s.
 Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 7m 42s.
 Fleet utilization: Runners have spare capacity.
 Fleet minutes: 97% of CI time ran on your own runners.
-fold: false Details: Median queue time true 95th percentile 7m 42s 99th percentile 14m 39s
+fold: false Details: Median queue time true Queue time: avg 1m 23s · median 3s p5 2s · p10 3s p95 7m 42s · p99 14m 39s
 opened: true false
 after re-render: true false
 no fold without detail: true
@@ -112,7 +112,7 @@ for (const g of [
   { jobs: 1, matching: [m(1, 1)] },
   { jobs: 3, matching: [m(3, 1)] },
   { jobs: 2, matching: [] },
-  { jobs: 2, matching: [], possible: 1 },
+  { jobs: 2, matching: [], possible: 1, possible_busy: 1 },
   { jobs: 7, cause: "saturated", matching: [m(2, 2, ["disk_full", "memory_swap"])] },
   { jobs: 2, cause: "idle_match", matching: [m(2, 1)] },
   { jobs: 7, cause: "saturated", matching: [m(2, 2, ["disk_full"]), m(1, 1)] },
@@ -123,14 +123,14 @@ for (const g of [
 The one runner that can take it is busy.
 2 runners that can take them are free: GitHub should start one soon.
 No online runner can take them.
-No runner is sure to take them: 1 org runner might.
+No runner is sure to take them: 1 org runner might, but it is busy (group access not verified).
 The machine that can take them is 94% disk-full and swapping.
 A runner that can take them is free: GitHub should start one soon.
 Some of the machines that can take them are short of disk or memory, or overloaded.
 It asks for GitHub-hosted runners: none of your runners takes it.
 They ask for GitHub-hosted runners: none of your runners takes them.
-Its labels are not known yet.
-Their labels are not known yet.`
+What it asks for is not known from its labels: it names none, and may ask for a runner group.
+What they ask for is not known from their labels: they name none, and may ask for a runner group.`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

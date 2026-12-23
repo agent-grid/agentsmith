@@ -151,8 +151,8 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 	// Release jobs wait for their own runner (security review, #205): no
 	// suggestion when a reserved runner matches the group, here or as a
 	// possible org runner, anywhere in the fleet, or when a label has a
-	// release-lane word.
-	if len(ag.ReservedPossible) > 0 || slices.ContainsFunc(ag.Matching, func(m api.WaitingMachine) bool { return m.Reserved > 0 }) {
+	// release-lane word. One whose labels are not known is not said to match.
+	if slices.ContainsFunc(ag.ReservedPossible, func(r api.WaitingReserved) bool { return r.Runners > r.LabelsUnknown }) || slices.ContainsFunc(ag.Matching, func(m api.WaitingMachine) bool { return m.Reserved > 0 }) {
 		return nil
 	}
 	for _, l := range ag.Labels {
@@ -160,6 +160,7 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 			return nil
 		}
 	}
+	// A runner whose labels are not known counts here for its proven ones.
 	for _, m := range machines {
 		for _, r := range m.runners {
 			if ok, _ := routing.Match(r.labels, ag.Labels); ok && routing.Reserved(r.labels) {
@@ -168,7 +169,7 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 		}
 	}
 	switch ag.Cause {
-	case api.WaitingNoMatch, api.WaitingOrgOnly, api.WaitingBusy, api.WaitingSaturated:
+	case api.WaitingNoMatch, api.WaitingOrgOnly, api.WaitingRunnerLabels, api.WaitingBusy, api.WaitingSaturated:
 	default:
 		return nil
 	}
@@ -206,8 +207,8 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 		}
 		idle, managed, reserved := true, 0, false
 		// Never steer an admin into merging trust between owners: skip a
-		// machine with a runner of another owner's repo, an org runner
-		// (group access unknown) or a runner of unknown scope; a scope
+		// machine with a runner of another owner's repo, an org runner (its
+		// group may allow other repos) or a runner of unknown scope; a scope
 		// resolved from a flattened service hint is not a known one.
 		if slices.ContainsFunc(m.runners, func(r routeRunner) bool {
 			ro, name, ok := strings.Cut(strings.ToLower(r.scope), "/")
@@ -289,7 +290,7 @@ func (s *Server) consentData(ctx context.Context) (consentInfo, error) {
 	if c.facts, err = s.Store.ProvisionFacts(ctx); err != nil {
 		return c, err
 	}
-	if c.runners, err = s.Store.AllRunners(ctx); err != nil {
+	if c.runners, err = s.registeredRows(ctx); err != nil {
 		return c, err
 	}
 	st, err := s.Store.Settings(ctx)

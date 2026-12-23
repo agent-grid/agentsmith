@@ -2,10 +2,11 @@ package web
 
 import "testing"
 
-// The Overview's Median queue time tile shows the 95th percentile, then the
-// 99th on its own line below it, over the same jobs (Overview.jobs). No
-// queue time at all leaves no line; a missing 99th beside a 95th is the
-// quiet dash, never 0.
+// The Overview's Median queue time tile shows the same three lines as the
+// Fleet jobs tile's duration: average and median, the best cases (p5, p10),
+// the worst (p95, p99), over the same jobs (Overview.jobs). No queue time
+// at all leaves no line; a missing p99 beside a p95 is the quiet dash,
+// never 0.
 func TestOverviewQueueTileShowsP99(t *testing.T) {
 	got := runJS(t, cardHarness+`
 const tile = main => {
@@ -28,15 +29,15 @@ async function queue(jobs) {
   });
   return { lines, sub: sub ? sub.textContent.replace(/\s+/g, " ").trim() : null, all: t.textContent };
 }
-const a = await queue({ queue_p50_s: 21, queue_p95_s: 540, queue_p99_s: 1150 });
-console.log(JSON.stringify(a.lines), /99th percentiles are over the same jobs/.test(a.all));
-const b = await queue({ queue_p50_s: 21, queue_p95_s: 540, queue_p99_s: null });
+const a = await queue({ queue_mean_s: 95, queue_p5_s: 2, queue_p10_s: 4, queue_p50_s: 21, queue_p95_s: 540, queue_p99_s: 1150 });
+console.log(JSON.stringify(a.lines), /every number here is over the same jobs/.test(a.all));
+const b = await queue({ queue_mean_s: 95, queue_p5_s: 2, queue_p10_s: 4, queue_p50_s: 21, queue_p95_s: 540, queue_p99_s: null });
 console.log(JSON.stringify(b.lines));
-const c = await queue({ queue_p50_s: null, queue_p95_s: null, queue_p99_s: null });
+const c = await queue({ queue_mean_s: null, queue_p5_s: null, queue_p10_s: null, queue_p50_s: null, queue_p95_s: null, queue_p99_s: null });
 console.log(JSON.stringify(c.lines), JSON.stringify(c.sub));
 process.exit(0);`)
-	want := `["95th percentile 9m 00s","99th percentile 19m 10s"] true
-["95th percentile 9m 00s","99th percentile – not available"]
+	want := `["Queue time: avg 1m 35s · median 21s","p5 2s · p10 4s","p95 9m 00s · p99 19m 10s"] true
+["Queue time: avg 1m 35s · median 21s","p5 2s · p10 4s","p95 9m 00s · p99 – not available"]
 [] ""`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

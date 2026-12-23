@@ -19,6 +19,8 @@ import { CardGrid, LinkButton, LinkCard, Steps } from '@astrojs/starlight/compon
 import demoVideo from '../../../../docs/images/demo-video.jpg'
 import overviewLight from '../../../../docs/images/landing-overview-light.webp'
 import overviewDark from '../../../../docs/images/landing-overview-dark.webp'
+import coldLight from '../../../../docs/images/benchmarks/release-cold.light.svg?url'
+import coldDark from '../../../../docs/images/benchmarks/release-cold.dark.svg?url'
 
 {/* The landing page is served at <base> with no trailing slash, so every link here is absolute. */}
 export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
@@ -41,6 +43,19 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
   <a href="https://youtu.be/e0W4xRaoQG8" aria-label="▶ Watch the demo (5 min)"><img src={demoVideo.src} width="640" height="360" alt="AgentSmith demo video (YouTube)" /><span>▶ Watch the demo (5 min)</span></a>
 </p>
 
+## 💸&nbsp;Why
+
+Same release job, same source code: **45s** on a Mac mini we already owned, against **2m 06s** on GitHub-hosted Linux.
+
+{/* The README's chart. Starlight's theme classes show the dark SVG on the dark theme and the light one otherwise. */}
+<figure class="landing-chart">
+  <img class="dark:sl-hidden" src={coldLight} width="840" height="292" loading="lazy" decoding="async" alt="Cold release job medians over five runs each. GitHub-hosted Linux took 2m 06s, self-hosted Azure Linux 1m 48s (17% faster), and a self-hosted Mac mini 45s (180% faster)." />
+  <img class="light:sl-hidden" src={coldDark} width="840" height="292" loading="lazy" decoding="async" alt="Cold release job medians over five runs each. GitHub-hosted Linux took 2m 06s, self-hosted Azure Linux 1m 48s (17% faster), and a self-hosted Mac mini 45s (180% faster)." />
+  <figcaption>Cold-cache medians over five runs each, queue time excluded. With warm caches GitHub-hosted Linux was faster: 27s against 53s on the Mac mini, where three of five warm jobs spent about 33s seeding its cache. <a href={`${base}/docs/benchmarks`}>Full results and caveats</a>.</figcaption>
+</figure>
+
+Renting cloud VMs instead? Startup credits can pay for them at first: <a href={`${base}/docs/cloud-credits`}>what the credits buy</a>.
+
 ## 🚀&nbsp;Quickstart
 
 <Steps>
@@ -58,6 +73,8 @@ export const base = import.meta.env.BASE_URL.replace(/\/$/, '')
 3. **Add machines** from **Machines → Add machine**. Their runners take your jobs.
 
 </Steps>
+
+**Only have a Windows PC?** The dashboard runs on macOS or Linux, not on Windows. Run it in Ubuntu on WSL2, try it with fake data (`agentsmith server run --demo`), then add the PC itself from the Windows tab. On Windows the agent shows the runners already on the machine; AgentSmith can't create runners there yet. <a href={`${base}/docs/setup#only-a-windows-pc`}>Only a Windows PC</a>.
 
 Every step and flag: <a href={`${base}/docs/setup`}>Full setup</a>.
 

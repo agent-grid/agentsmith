@@ -3,7 +3,7 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, classify, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -174,6 +174,10 @@ const RUNNER_GROUPS = [
   { owner: 'acme', id: 11, name: 'self-hosted-ci', members: [108, 109], repos: ['acme/web'] },
   { owner: 'acme', id: 12, name: 'Apple builds', members: [107], repos: ['acme/web', 'acme/api'] },
 ];
+
+// The repos an org runner's group is verified for (the server's
+// routing.Runner.Repos); empty for a repo runner.
+const verifiedRepos = r => RUNNER_GROUPS.filter(g => g.owner === r.scope && g.members.includes(r.github_runner_id)).flatMap(g => g.repos);
 
 // When a managed runner stopped for its machine's drain (stops land 20 s
 // apart after the request). Undefined: still running.
@@ -525,6 +529,11 @@ function summary(jobs) {
     count: jobs.length,
     success_pct: successPct(jobs),
     minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
+    queue_p5_s: pctl(jobs.map(j => j.queue_s), 5),
+    queue_p10_s: pctl(jobs.map(j => j.queue_s), 10),
+    queue_mean_s: mean(jobs.map(j => j.queue_s)),
+    duration_p5_s: pctl(done.map(j => j.duration_s), 5),
+    duration_p10_s: pctl(done.map(j => j.duration_s), 10),
     queue_p50_s: pctl(jobs.map(j => j.queue_s), 50),
     queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
     queue_p99_s: pctl(jobs.map(j => j.queue_s), 99),
@@ -747,6 +756,8 @@ function githubStatus(now) {
 const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage_pct', 'agents', 'draining', 'exposed', 'setup',
   'timeseries.busy_runners', 'timeseries.online_runners', 'timeseries.cpu_pct', 'timeseries.idle_cant_take',
   'waiting.idle_runners', 'waiting.reserved_labels'];
+// Those a runner filter narrows (the server's overviewRunnerScoped).
+const OVERVIEW_RUNNER_SCOPED = /^(machines|runners|utilization_pct|coverage_pct|timeseries\..*|waiting\..*)$/;
 
 function overview(q, mode) {
   // Jobs over the whole window; samples over the last 7 days at most.
@@ -859,6 +870,7 @@ function overview(q, mode) {
     setup: setupFor(mode),
     exposed: exposedFor(mode),
     waiting: pic.waiting,
+    ...capabilities(pic.runners, pic.jobs, all.filter(j => j.ran_on === 'fleet')),
     machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
   };
   if (pic.reserved) out.runners.reserved = pic.reserved;
@@ -905,13 +917,13 @@ function waitingPicture(data, now, only = null) {
     .map(r => {
       const m = runnerMachine(r);
       return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope || '',
-        labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now), pressure: { pressure: [] } };
+        labels: r.labels || r.github_labels || [], busy: runnerBusy(data, r, now), repos: verifiedRepos(r), pressure: { pressure: [] } };
     });
   const jobs = data.jobs.filter(j => !j.skipped && j.created <= now && j.created >= now - 3 * DAY && j.start > now && (!only || only.has(j.repo)))
     .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
   const pic = classify(runners, jobs);
   addConsent(pic.waiting, consentHosts(data, now));
-  return pic;
+  return { ...pic, runners, jobs };
 }
 
 function runnerBusy(data, r, now) {
@@ -1185,12 +1197,17 @@ function machinesList(q, mode) {
   return { items };
 }
 
+// A request's runner filter, lower case.
+function runnerFilter(q) {
+  const list = k => (q.get(k) || '').toLowerCase().split(',').filter(Boolean);
+  return { labels: list('runner_labels'), groups: new Set(list('runner_groups')) };
+}
+
 function runnerLabels(q, mode, waiting = false) {
   const now = Date.now();
   const only = repoFilter(q);
-  const selected = (q.get('runner_labels') || '').toLowerCase().split(',').filter(Boolean);
-  const groupKeys = new Set((q.get('runner_groups') || '').toLowerCase().split(',').filter(Boolean));
-  const groups = waiting || mode === 'empty' ? [] : RUNNER_GROUPS;
+  const { labels: selected, groups: groupKeys } = runnerFilter(q);
+  const groups = waiting ? waitingRunnerGroups() : mode === 'empty' ? [] : RUNNER_GROUPS;
   const options = new Set();
   const empty = () => ({ total: 0, online: 0, busy: 0, reserved: 0 });
   const matching = empty();
@@ -1200,14 +1217,16 @@ function runnerLabels(q, mode, waiting = false) {
     const detail = waiting ? waitingMachineDetail(m.id, now) : machineDetail(m.id, new URLSearchParams(), mode);
     const counts = empty();
     for (const r of detail.runner_list || []) {
-      const known = (r.github_labels || r.labels || []).map(label => label.toLowerCase());
+      const known = (r.github_labels || r.labels || r.proven_labels || []).map(label => label.toLowerCase());
       for (const label of known) options.add(label);
-      if ((!selected.length && !groupKeys.size) || !selected.every(label => known.includes(label))) continue;
-      const scope = r.scope?.toLowerCase();
+      const fit = selected.every(label => known.includes(label));
+      if ((!selected.length && !groupKeys.size) || (!fit && !r.labels_unknown)) continue;
+      const scope = (r.github_scope || r.scope)?.toLowerCase();
       if (groupKeys.size) {
         if (!groups.some(g => groupKeys.has(`${g.owner}:${g.id}`) && g.owner === scope
           && g.members.includes(r.github_runner_id) && (!only || g.repos.some(repo => only.has(repo))))) continue;
-      } else if (only && !only.has(scope)) continue;
+      } else if (only && !only.has(scope) && !groups.some(g => g.owner === scope && g.members.includes(r.github_runner_id) && g.repos.some(repo => only.has(repo)))) continue;
+      if (!fit) { counts.labels_unknown = (counts.labels_unknown || 0) + 1; continue; }
       counts.total++;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
@@ -1215,9 +1234,9 @@ function runnerLabels(q, mode, waiting = false) {
         if (known.some(label => /(?:^|[-_.:/])releases?(?:$|[-_.:/])/.test(label))) counts.reserved++;
       }
     }
-    if (!counts.total) continue;
+    if (!counts.total && !counts.labels_unknown) continue;
     by_machine[m.id] = counts;
-    for (const k of Object.keys(matching)) matching[k] += counts[k];
+    for (const k of Object.keys(counts)) matching[k] = (matching[k] || 0) + counts[k];
   }
   const group_options = groups.map(({ owner, id, name }) => ({ key: `${owner}:${id}`, owner, id, name }));
   return { options: [...options].sort(), matching, by_machine, group_options, groups_status: 'available' };
@@ -2175,14 +2194,14 @@ export async function handle(method, path, body, mode) {
       const only = repoFilter(q);
       const w = overviewWindowOf(q);
       const now = Date.now();
-      const base = waitingOverview(sampleWindow(w), now, only);
+      const base = waitingOverview(sampleWindow(w), now, only, runnerFilter(q));
       const trend = waitingTrend(OVERVIEW_WIN[w] * S, now, only);
       // Past 7 days the job tiles follow the trend: the same fleet jobs,
       // minutes in proportion (the fixture's tiles stand for 7 days).
       const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
       return { ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
         history_start: waitingHistoryStart(now), queue_trend: trend,
-        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
+        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) };
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);

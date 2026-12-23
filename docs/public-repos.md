@@ -37,7 +37,7 @@ Calls that change settings (`PUT`, `PATCH`, `POST`) need admin rights on the rep
 
 ### 2.1 Runner group: "Allow public repositories"
 
-Allow it **only** on the group the public repo's CI uses. Keep it off on every other group the repo can reach: Default included, and any group with a test machine or a release runner.
+Allow it **only** on the group the public repo's CI uses. Keep it off on every other group the repo can reach: Default included, and any group with a test machine. A dedicated release group may allow them only when its workflow access is limited to the release workflows on `main` ([3.4](#34-release-and-pages-jobs-on-their-own-runners)).
 
 ```sh
 # Find the group id.
@@ -151,7 +151,7 @@ UI: **Settings → Rules → Rulesets → New ruleset → New branch ruleset**, 
 
 ### 2.6 A ruleset for `v*` tags (admins only)
 
-An operator dispatches the release workflow on main with an annotated, protected `v*` tag and its expected commit.
+A release publishes an existing `v*` tag, so who may create one decides what can be published.
 
 ```sh
 gh api -X POST repos/ORG/REPO/rulesets --input - <<'EOF'
@@ -168,7 +168,7 @@ EOF
 
 UI: **Settings → Rules → Rulesets → New ruleset → New tag ruleset**, target `v*`, restrict creations, updates and deletions, and add **Admin** to the bypass list.
 
-Keep the release tag ruleset and restrict release workflow access. The main workflow independently verifies that the tag points to the supplied commit on main before checks or publication.
+AgentSmith's `release.yml` does not run on a tag push, because that would run the workflow file from the tagged commit. An operator dispatches it on `main` with the tag and its full commit SHA, and it refuses a tag that is not annotated, resolves to another commit, or is not on `main`.
 
 ### 2.7 A `release` environment: required reviewer, deployment policy
 
@@ -240,9 +240,16 @@ steps:
   The call sets all three fields: read `orgs/ORG/actions/permissions` first and send your org's current `enabled_repositories` and `allowed_actions`.
 - `persist-credentials: false` on `actions/checkout`, so the git token isn't left in `.git/config` for the next job on a persistent runner.
 
-### 3.4 Dedicated release and Pages runners
+### 3.4 Release and Pages jobs on their own runners
 
-The `agentsmith-release` group is private-only. Its Linux build and publish registrations use separate OS users, reject jobs outside the publisher allowlist at startup, and wipe work, temp and caches after each job. These are interim controls on a shared kernel. A move to public requires publisher runners that can accept public repository jobs under the isolation policy in [SPEC](../SPEC.md). The repository guard forbids every GitHub-hosted selector.
+A job that holds a write token must not run where a pull request job has run: a persistent runner can keep what that job left behind. A fresh VM per job solves this. AgentSmith uses only its own runners, so it uses a separate machine and group instead:
+
+- The `agentsmith-release` group is on a machine that takes no pull request or branch job.
+- The group allows public repositories, but only this one, and its **workflow access** is limited to `release.yml` and `pages.yml` at `refs/heads/main`. This is the enforced barrier: a pull request that names the group gets no runner.
+- The read-only build job and the publishing job use separate registrations under separate OS users.
+- A root-owned job-start hook refuses any other repository, workflow, ref, event or job. A wipe after each job clears the workspace, temp files and caches, and a failed wipe takes the runner out of service.
+
+`check-workflows-selfhosted.sh` refuses every GitHub-hosted runner, and accepts the publisher labels only for these jobs. `check-workflows-outsiders.sh` requires a guard on them that admits `main` only and never a pull request.
 
 ## 🔒&nbsp;4. The maintainer habit
 
@@ -297,7 +304,7 @@ UI: **Organization → Settings → Actions → Runner groups → the group → 
 
 Each entry is `OWNER/REPO/.github/workflows/FILE@REF`; the ref is required (ref, tag or full SHA).
 
-It suits a group that serves one project, with a few workflow files pinned to a **commit SHA** (keep that commit reachable from a branch) and changed rarely. It does not suit a shared pool whose repos call reusable workflows by local path (`./.github/...`) or change workflows often. Don't pin to `@refs/heads/main`: a pull request run's ref is `refs/pull/N/merge`, so your own pull request runs are blocked. Branch pins fail the same way for every other branch.
+It suits a group that serves one project, with a few workflow files pinned to a **commit SHA** (keep that commit reachable from a branch) and changed rarely. It does not suit a shared pool whose repos call reusable workflows by local path (`./.github/...`) or change workflows often. Don't pin to `@refs/heads/main`: a pull request run's ref is `refs/pull/N/merge`, so your own pull request runs are blocked. Branch pins fail the same way for every other branch. For a release group that block is the goal, so pin that one to `main` ([3.4](#34-release-and-pages-jobs-on-their-own-runners)).
 
 We don't enforce one on our shared pool. If you do, a later `PATCH` (such as 2.1) can clear `selected_workflows`: read it back.
 
@@ -321,7 +328,7 @@ Neither builds per-job isolation (a VM).
    - Org fork approval = all external contributors.
    - Read-only workflow token (org and repo).
    - No repo-level runners.
-   - Every group except the shared CI group refuses public repos.
+   - Every group except the CI group and the release group (3.4) refuses public repos.
    - History and issue/PR text clean of secrets and internal names.
    - Every self-hosted job has the guard.
 2. **Make the repo public.**

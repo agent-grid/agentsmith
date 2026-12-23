@@ -27,7 +27,7 @@ func runReachJS(t *testing.T, body string) string {
 	if err := os.WriteFile(script, []byte(`import * as r from "./js/reach.js";`+"\n"+body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, script).CombinedOutput()
+	out, err := nodeCommand(node, script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
@@ -92,7 +92,7 @@ console.log([
 	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command(node, script).CombinedOutput()
+	out, err := nodeCommand(node, script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, out)
 	}

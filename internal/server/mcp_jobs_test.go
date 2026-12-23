@@ -22,12 +22,17 @@ import (
 // outputSchema.
 func callTool(t *testing.T, s *Server, name string, args map[string]any) map[string]any {
 	t.Helper()
+	return callToolAs(t, s, mcp.Principal{TokenID: "tk_test"}, name, args)
+}
+
+func callToolAs(t *testing.T, s *Server, principal mcp.Principal, name string, args map[string]any) map[string]any {
+	t.Helper()
 	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": name, "arguments": args}})
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, mcp.Principal{TokenID: "tk_test"})
+	s.mcp.srv.Serve(w, r, principal)
 	var env struct {
 		Result map[string]any `json:"result"`
 		Error  map[string]any `json:"error"`
@@ -60,7 +65,8 @@ func items(m map[string]any, key string) []any {
 	return v
 }
 
-// TestMCPToolsOnDemo runs every tool on the demo fleet: /mcp serves fake
+// TestMCPToolsOnDemo checks reads and drains. TestMCPJoinDemoAndBudget
+// checks join commands with an isolated installer fixture. /mcp serves fake
 // data in demo mode, and every result matches its schema.
 func TestMCPToolsOnDemo(t *testing.T) {
 	s := sparseDemoTestServer(t)
@@ -69,8 +75,8 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	// what_needs_attention) can pass the 10 s production deadline, which
 	// internal/mcp tests on its own (TestToolErrors).
 	s.mcp.srv.Timeout = 2 * time.Minute
-	if got := len(s.mcp.srv.Tools); got != 14 {
-		t.Fatalf("%d tools, want 14", got)
+	if got := len(s.mcp.srv.Tools); got != 19 {
+		t.Fatalf("%d tools, want 19", got)
 	}
 	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
 	if sum["attention_count"] == nil {
@@ -80,6 +86,13 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	sj := sum["jobs"].(map[string]any)
 	if p95, p99 := sj["queue_p95_s"], sj["queue_p99_s"]; p95 == nil || p99 == nil || p99.(float64) < p95.(float64) {
 		t.Fatalf("fleet_summary queue p95 %v, p99 %v", p95, p99)
+	}
+	// The best cases (p5, p10) and the mean come with them, in order.
+	for _, kind := range []string{"queue", "duration"} {
+		p5, p10, p50, mean := sj[kind+"_p5_s"], sj[kind+"_p10_s"], sj[kind+"_p50_s"], sj[kind+"_mean_s"]
+		if p5 == nil || p10 == nil || p50 == nil || mean == nil || p5.(float64) > p10.(float64) || p10.(float64) > p50.(float64) {
+			t.Fatalf("fleet_summary %s p5 %v, p10 %v, p50 %v, mean %v", kind, p5, p10, p50, mean)
+		}
 	}
 	// The mean duration sits beside the median, over the same jobs.
 	if mean, p50 := sj["duration_mean_s"], sj["duration_p50_s"]; mean == nil || p50 == nil || mean.(float64) <= 0 {
@@ -160,6 +173,15 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	again := structured(t, callTool(t, s, "what_needs_attention", nil))
 	if fmt.Sprint(ids(att)) != fmt.Sprint(ids(again)) {
 		t.Fatalf("order changed: %v vs %v", ids(att), ids(again))
+	}
+	// The fixed-clock reads use the read token's entire burst. Exercise both
+	// writes with a separate operate token and the demo's own machine id.
+	operator := mcp.Principal{TokenID: "tk_operator", OperateTools: []string{"drain_machine", "undrain_machine"}}
+	for _, name := range operator.OperateTools {
+		res := structured(t, callToolAs(t, s, operator, name, map[string]any{"machine": "box-2"}))
+		if res["changed"] != true {
+			t.Fatalf("demo %s had no effect", name)
+		}
 	}
 }
 

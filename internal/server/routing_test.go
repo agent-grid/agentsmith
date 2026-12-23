@@ -72,6 +72,15 @@ func (f *routingFixture) routing() map[string]api.RoutingJob {
 	return out
 }
 
+// listMac puts mac-1's runner in GitHub's runner list for the repo.
+func (f *routingFixture) listMac(t *testing.T) {
+	t.Helper()
+	if _, err := f.e.st.DB.Exec(`INSERT INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at)
+		VALUES ('acme/web', 501, 'mac-1-a', 'macOS', 'online', 0, '["self-hosted","macOS","ARM64"]', ?)`, f.e.now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func lineFor(t *testing.T, j api.RoutingJob, id string) api.RoutingMachine {
 	t.Helper()
 	for _, m := range j.Machines {
@@ -90,13 +99,13 @@ func TestRoutingReasons(t *testing.T) {
 	if test.EligibleRunners != 2 || test.Hosted || test.Machines[0].MachineID != f.build1.MachineID {
 		t.Fatalf("test: %+v", test)
 	}
-	if m := lineFor(t, test, f.mac1.MachineID); m.Reason != api.RoutingLabelMismatch || len(m.MissingLabels) != 1 || m.MissingLabels[0] != "linux" {
-		t.Fatalf("mac-1: %+v", m)
+	if m := lineFor(t, test, f.mac1.MachineID); m.Reason != api.RoutingLabelsUnknown || m.PossibleRunners != 1 || m.PossibleLabelsUnknown != 1 {
+		t.Fatalf("mac-1, labels never read: %+v", m)
 	}
 	if m := lineFor(t, test, f.build3.MachineID); m.Reason != api.RoutingOrgRunner || m.PossibleRunners != 1 || m.EligibleRunners != 0 {
 		t.Fatalf("build-3: %+v", m)
 	}
-	if test.PossibleRunners != 1 {
+	if test.PossibleRunners != 2 || test.PossibleLabelsUnknown != 1 {
 		t.Fatalf("possible: %d", test.PossibleRunners)
 	}
 	if gpu := r["gpu"]; lineFor(t, gpu, f.build1.MachineID).EligibleRunners != 1 {
@@ -104,6 +113,12 @@ func TestRoutingReasons(t *testing.T) {
 	}
 	if lint := r["lint"]; !lint.Hosted || lint.EligibleRunners != 0 {
 		t.Fatalf("lint: %+v", lint)
+	}
+
+	// Its labels read from GitHub's list: a mismatch is one again.
+	f.listMac(t)
+	if m := lineFor(t, f.routing()["test"], f.mac1.MachineID); m.Reason != api.RoutingLabelMismatch || len(m.MissingLabels) != 1 || m.MissingLabels[0] != "linux" || m.PossibleRunners != 0 {
+		t.Fatalf("mac-1: %+v", m)
 	}
 
 	// Draining, then offline: matching runners no longer count.
@@ -179,6 +194,7 @@ func TestPlacement(t *testing.T) {
 
 func TestMCPRouting(t *testing.T) {
 	f := newRoutingFixture(t)
+	f.listMac(t)
 	s := f.e.srv
 	res := structured(t, callTool(t, s, "get_routing", map[string]any{"repo": "acme/web", "job": "test"}))
 	its := items(res, "items")

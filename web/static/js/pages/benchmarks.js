@@ -51,7 +51,7 @@ function pageTitle() {
     h('h1', null, 'Benchmarks'),
     h('span', { class: 'tag' }, 'Successful runs'),
     kit.infoTip([
-      'Each cell counts successful runs with a recorded duration for one job on one runner. Its details include the 90th percentile and median queue time.',
+      'Each cell counts successful runs with a recorded duration for one job on one runner. Its details include the p90 (90% of runs were at or below it) and median queue time.',
       'External columns ran outside the fleet: one per GitHub-hosted image (its runs-on labels, such as ubuntu-latest), one per other hosted service image, and one per self-hosted runner AgentSmith sees but does not manage.',
       `Self-hosted runners that get a new name for every job rarely reach ${MIN_RUNS} runs each, so they don't show. A provider rule in Settings groups them into one column.`,
       `Medians and speed comparisons need at least ${MIN_RUNS} successful timed runs. Median queue time includes all outcomes.`,
@@ -124,7 +124,7 @@ function cell(r, m, edge) {
     : slower(r, c) === null ? null : h('span', { class: 'bench-badge' }, slower(r, c));
   const tip = kit.infoTip(kit.tipFacts([
     ['Median', fmtDur(c.p50_s)],
-    ['90th percentile', fmtDur(c.p90_s)],
+    ['p90', fmtDur(c.p90_s)],
     ['Median queue', isNum(c.queue_p50_s) ? fmtDur(c.queue_p50_s) : kit.dash()],
     ['Success', isNum(c.success_pct) ? fmtPct(c.success_pct, 1) : kit.dash()],
     fastest ? null : ['vs fastest', isNum(c.ratio) ? `${c.ratio.toFixed(2)}×` : kit.dash()],

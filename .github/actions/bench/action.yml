@@ -46,9 +46,10 @@ runs:
         PERSISTENT: ${{ inputs.persistent }}
       run: |
         set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/bench-tmp"
         case "$WORKLOAD" in
         release)
-          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          TMPDIR="$RUNNER_TEMP/bench-tmp" sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bench-bin"
           ;;
         hugo)
           rm -rf "$RUNNER_TEMP/hugo"
@@ -85,7 +86,7 @@ runs:
         case "$WORKLOAD" in
         release)
           rm -rf dist
-          "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
+          "$RUNNER_TEMP/bench-bin/goreleaser" release --snapshot --clean --skip=publish
           sh scripts/check-release.sh dist
           rm -rf dist
           ;;
@@ -114,12 +115,13 @@ runs:
         if [ ! -f "$BENCH_ROOT/primed-$SHA" ]; then
           echo "CACHE_PRIMED_IN_JOB=true" >> "$GITHUB_ENV"
           if [ "$WORKLOAD" = test ]; then
-            CGO_ENABLED=1 go test -race -run '^$' -count=1 -timeout 25m ./...
+            TMPDIR="$RUNNER_TEMP/bench-tmp" CGO_ENABLED=1 go test -race -run '^$' -count=1 -timeout 25m ./...
           else
-            bash "$RUNNER_TEMP/bench-workload.sh"
+            TMPDIR="$RUNNER_TEMP/bench-tmp" bash "$RUNNER_TEMP/bench-workload.sh"
           fi
           touch "$BENCH_ROOT/primed-$SHA"
         fi
+        touch "$BENCH_ROOT/.last-used"
 
     - name: start clock
       shell: bash
@@ -144,7 +146,7 @@ runs:
         WORKLOAD: ${{ inputs.workload }}
       run: |
         python3 -c "import time; print(time.time())" > "$RUNNER_TEMP/bench-t1"
-        bash "$RUNNER_TEMP/bench-workload.sh"
+        TMPDIR="$RUNNER_TEMP/bench-tmp" bash "$RUNNER_TEMP/bench-workload.sh"
         python3 -c "import time; print(time.time())" > "$RUNNER_TEMP/bench-t2"
         { cut -d" " -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg 2>/dev/null | tr -d "{}" | cut -d" " -f2 || echo null; } > "$RUNNER_TEMP/bench-load1"
 
@@ -231,12 +233,30 @@ runs:
     - name: clean up
       if: always()
       shell: bash
-      env:
-        CACHE: ${{ inputs.cache }}
-        PERSISTENT: ${{ inputs.persistent }}
       run: |
-        rm -rf dist "$RUNNER_TEMP/hugo" "$RUNNER_TEMP/hugo-bin" "$RUNNER_TEMP/bench-out"
-        if [ ! "$PERSISTENT" = true ] || [ ! "$CACHE" = warm ]; then
-          chmod -R u+w "$RUNNER_TEMP/bench-cache" 2>/dev/null || true
-          rm -rf "$RUNNER_TEMP/bench-cache"
-        fi
+        set -euo pipefail
+        # The workflow serializes benchmark jobs, and each cache belongs to
+        # the registration's own home. Sweep only these benchmark paths.
+        chmod -R u+w "$RUNNER_TEMP/bench-cache" "$RUNNER_TEMP/bench-tmp" 2>/dev/null || true
+        rm -rf dist "$RUNNER_TEMP/hugo" "$RUNNER_TEMP/hugo-bin" "$RUNNER_TEMP/bench-out" \
+          "$RUNNER_TEMP/bench-bin" "$RUNNER_TEMP/bench-tmp" "$RUNNER_TEMP/bench-cache"
+        rm -f "$RUNNER_TEMP/bench-workload.sh" "$RUNNER_TEMP/bench-t0" \
+          "$RUNNER_TEMP/bench-t1" "$RUNNER_TEMP/bench-t2" \
+          "$RUNNER_TEMP/bench-load0" "$RUNNER_TEMP/bench-load1"
+
+        cache_dir="$HOME/.cache/agentsmith-bench"
+        [ -d "$cache_dir" ] && [ ! -L "$cache_dir" ] || exit 0
+        for workload in release test hugo; do
+          cache="$cache_dir/$workload"
+          [ -d "$cache" ] && [ ! -L "$cache" ] || continue
+          # Legacy caches predate the last-used marker. Use their directory
+          # age until the next successful warm priming or cache reuse.
+          used="$cache/.last-used"
+          [ -f "$used" ] || used="$cache"
+          size=$(du -sk "$cache" | cut -f1)
+          if [ "$size" -gt 2097152 ] || [ -n "$(find "$used" -maxdepth 0 -mtime +6 -print)" ]; then
+            chmod -R u+w "$cache"
+            rm -rf "$cache"
+            printf 'bench: pruned %s warm cache (%s KiB)\n' "$workload" "$size"
+          fi
+        done

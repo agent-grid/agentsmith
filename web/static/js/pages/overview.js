@@ -22,13 +22,16 @@ import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
-  tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S } from '../waiting.js';
+import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, LABELS_RULE, fleetGroups, askWords, whyLines, waitKind,
+  tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
+  runnersSentence, unlabelledGroups, longWait, capabilityState, capabilityNotes, possibleCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
 import { pauseBanner, pausedUntil, pauseWhy } from '../syncpause.js';
+import { pctl, PCTL_ABOUT } from '../pctl.js';
+import { clock, stamp, zoneCaption } from '../clock.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
 
 // The Overview's windows; the server says which it offers now (90d once job
@@ -183,9 +186,11 @@ function attentionItems(d, machines, details, ls) {
   // runner can't take them. Severity like MCP: over 10 min a warning, over
   // 30 min critical.
   const plan = queueRowsPlan(d.waiting, Date.now(), WAIT_ALERT_S, MAX_GROUP_ROWS);
-  // Idle runners are fleet-wide under a project filter and under a runner
-  // scope alike: the last line says so.
-  const filtered = !!(d.repos && d.repos.length) || !!d.runner_scope?.scoped;
+  // Under a runner scope each row's runners are the selected ones, and its
+  // words say so. Under a project filter alone the idle runners are
+  // fleet-wide: the last line says so.
+  const sel = !!d.waiting?.scoped;
+  const filtered = !sel && !!(d.repos && d.repos.length);
   for (const { g, waitS } of plan.rows) {
     const [o, r] = g.repo.split('/');
     items.push({
@@ -198,15 +203,15 @@ function attentionItems(d, machines, details, ls) {
       meta: `Oldest ${fmtDur(waitS)}`,
       // A match on a release-only runner stays on the row: it must never
       // read as all is well (SPEC §7).
-      detail: [h('span', { class: 'att-plain', 'data-scope': 'waiting-plain' }, plainWhy(g)),
+      detail: [h('span', { class: 'att-plain', 'data-scope': 'waiting-plain' }, plainWhy(g, sel)),
         reservedMatchWords(g) ? h('span', { 'data-scope': 'waiting-reserved' }, `${reservedMatchWords(g)}.`) : null,
         ...consentLines(g)].filter(Boolean),
       moreLabel: 'Why',
       // Under a project filter the idle runners are fleet-wide, like the
       // Busy runners card: the last line says so.
       more: [['They need: ', h('span', { class: 'mono' }, askWords(g))],
-        ...whyLines(g).filter(l => l !== reservedMatchWords(g)).map((l, i, all) => (filtered && (g.idle || []).length && i === all.length - 1 ? [l, ' ', projects.fleetWide()] : l))],
-      info: [kit.tipFacts([['Labels', h('span', { class: 'mono' }, (g.labels || []).join(', '))], ['Why', causeText(g)]]),
+        ...whyLines(g, sel).filter(l => l !== reservedMatchWords(g)).map((l, i, all) => (filtered && (g.idle || []).length && i === all.length - 1 ? [l, ' ', projects.fleetWide()] : l))],
+      info: [kit.tipFacts([['Labels', h('span', { class: 'mono' }, (g.labels || []).join(', '))], ['Why', causeText(g, sel)]]),
         (g.matching || []).some(m => (m.pressure || []).length) ? 'Disk, memory, swap and load are agent-reported: the machine sends them.' : null].filter(Boolean),
       actions: [
         o && r ? { label: 'Routing', href: `#/repos/${encodeURIComponent(o)}/${encodeURIComponent(r)}?tab=routing`, small: true } : null,
@@ -248,10 +253,6 @@ function attentionItems(d, machines, details, ls) {
   return items;
 }
 
-function clock(t) {
-  return new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-}
-
 // GitHub sync status for the page header: one compact item, counters in the
 // InfoTip. Null when GitHub is not connected (the banner covers that).
 function syncStatus(g) {
@@ -287,7 +288,7 @@ function githubBanner() {
 }
 
 // Draining (SPEC §7): one row per machine with a drain, its one-line state,
-// "last known HH:MM" as its own label when stale; the line never repeats it.
+// "last known HH:MM PT" as its own label when stale; the line never repeats it.
 function drainingRows(d, machines) {
   const list = d.draining || [];
   if (!list.length) return null;
@@ -311,16 +312,12 @@ function drainingRows(d, machines) {
 }
 
 function liveRow(d, ls, fw = () => null) {
-  const m = d.machines, r = d.runners;
-  // The waiting lines name fleet-wide runners: kept out of a scoped tile.
-  const w = d.runner_scope?.scoped ? null : d.waiting;
+  // Under a runner scope waiting is about the same runners as the tile.
+  const m = d.machines, r = d.runners, w = d.waiting;
   const offlineChip = (n, what) => (n > 0 ? pill('offline', `${n} ${what} offline`) : null);
   const drainingChip = n => (n > 0 ? pill('running', `${n} draining`) : null);
   const idle = Math.max(0, r.online - r.busy);
-  const g0 = fleetGroups(w)[0];
   const oldestKind = waitKind(ls.oldest);
-  // A long wait is said in words, never by the edge's colour alone.
-  const longWait = { warn: ': a long wait.', fail: ': far too long.' }[oldestKind] || '.';
   let machinesSay = null;
   if (m.offline > 0) machinesSay = { text: `${m.offline} ${m.offline === 1 ? 'machine is' : 'machines are'} offline.`, tone: 'warn' };
   else if (m.total > 0 && !m.draining) machinesSay = { text: m.total === 1 ? 'Your machine is up.' : 'All machines are up.', tone: 'ok' };
@@ -328,12 +325,10 @@ function liveRow(d, ls, fw = () => null) {
   // fine. Names, labels and breakdowns sit behind each tile's Details.
   let runnersSay;
   if (!r.total) runnersSay = null;
-  else if (!r.online) runnersSay = { text: 'No runner is online.', tone: 'warn' };
-  // The same severity as the Waiting card and the warning row: a warning
-  // only once the oldest job has waited past the warning mark.
-  else if (g0) runnersSay = { text: `Jobs are waiting. ${plainWhy(g0)}`, tone: g0.cause === 'idle_match' || oldestKind === 'queued' ? null : oldestKind };
-  else if (!idle) runnersSay = 'Every runner is busy.';
-  else runnersSay = { text: `${idle} ${idle === 1 ? 'runner is' : 'runners are'} idle.`, tone: 'ok' };
+  else if (!r.online) runnersSay = { text: `No ${d.runner_scope?.scoped ? 'selected ' : ''}runner is online.`, tone: 'warn' };
+  // Idle runners are "idle" and fine only while no job waits; else whether
+  // one of them can take the waiting jobs, with the wait's severity.
+  else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting.length > 0 });
   let runningSay = null;
   // A capped live list holds lower bounds: no sentence states them as exact.
   if (ls.capped) runningSay = null;
@@ -356,19 +351,19 @@ function liveRow(d, ls, fw = () => null) {
         label: 'Busy runners', value: r.busy, of: `of ${r.online} online`,
         say: runnersSay,
         sub: [offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining)],
-        more: [r.reserved > 0 ? h('span', { class: 'stat-note', 'data-scope': 'runners-reserved' }, reservedWords(r.reserved, d.waiting && d.waiting.reserved_labels)) : null,
+        more: [r.reserved > 0 ? h('span', { class: 'stat-note', 'data-scope': 'runners-reserved' }, reservedWords(r.reserved, w && w.reserved_labels)) : null,
           tileWords(w) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, tileWords(w)) : null,
           tileIdleWords(w) ? h('span', { class: 'stat-note', 'data-scope': 'runners-idle-why' }, tileIdleWords(w)) : null],
         meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
         info: ['Runners running a job now, out of runners whose listener is up.',
           RESERVED_RULE,
-          'While jobs wait: how many idle runners can take one. A runner can take a job only if its labels include all of the job\'s labels and it is registered to the job\'s repo.'],
+          `While jobs wait: how many idle runners can take one. ${TAKE_RULE}`],
       }),
       kit.statTile({
         label: 'Waiting for a runner', value: liveCount(ls.waiting.length, ls.capped),
         href: ls.allQueued ? QUEUE_HREF : null,
         say: ls.waiting.length
-          ? { text: ['The oldest has waited ', h('span', { class: 'mono' }, fmtDur(ls.oldest)), longWait], tone: oldestKind === 'queued' ? null : oldestKind }
+          ? { text: ['The oldest has waited ', h('span', { class: 'mono' }, fmtDur(ls.oldest)), longWait(ls.oldest)], tone: oldestKind === 'queued' ? null : oldestKind }
           : ls.capped ? null : { text: 'No job is waiting.', tone: 'ok' },
         info: ['Jobs created in the last 72 h that no runner has started yet.',
           'A job waits until a runner whose labels include all of its labels is idle; other idle runners can\'t take it.'],
@@ -381,6 +376,68 @@ function liveRow(d, ls, fw = () => null) {
       }),
     ],
   });
+}
+
+// Runners by what jobs ask for (SPEC §7, Overview.capability): one row per
+// label set, so spare capacity is read per kind of job. The server matches,
+// under a runner filter the selected runners only.
+const MAX_CHIPS = 8;
+function labelChips(c) {
+  const a = c.ask || {};
+  const words = [a.os, a.arch, ...(a.labels || [])].filter(Boolean);
+  // Nothing beyond self-hosted: any runner of the repo.
+  const all = words.length ? words : c.labels;
+  return h('span', { class: 'cap-labels', title: c.labels.join(', ') },
+    all.slice(0, MAX_CHIPS).map(l => h('span', { class: 'chip' }, l)),
+    all.length > MAX_CHIPS ? h('span', { class: 'muted small' }, `and ${all.length - MAX_CHIPS} more`) : null);
+}
+function capabilityPanel(d, win) {
+  if (!Array.isArray(d.capability)) return null;
+  const rows = d.capability, notes = capabilityNotes(d);
+  if (!rows.length && !notes.length) return null;
+  const words = (WINDOW_WORDS[win] || win).toLowerCase();
+  const now = Date.now();
+  // A second line under a cell's number.
+  const under = t => (t ? h('span', { class: 'muted small cap-under' }, ` ${t}`) : null);
+  // Runners that only might (group access not verified, labels not known), in words.
+  const might = (c, part) => under((possibleCells(c) || {})[part]);
+  const cols = [
+    { label: 'Jobs ask for', cell: labelChips },
+    { label: 'State', cell: c => pill(...capabilityState(c, d.waiting, now)) },
+    // Matching runners of every repo that asks; while jobs wait, how many of
+    // them serve those jobs' repos, when that is fewer.
+    { label: 'Matching', full: 'Matching runners', num: true, cell: c => [String(c.runners),
+      c.waiting > 0 && c.waiting_runners < c.runners ? under(`(${c.waiting_runners} for the waiting ${c.waiting === 1 ? 'job' : 'jobs'})`) : null,
+      might(c, 'match')] },
+    { label: 'Busy', num: true, cell: c => [String(c.busy), might(c, 'busy')] },
+    { label: 'Idle', num: true, cell: c => [String(c.runners - c.busy), might(c, 'idle')] },
+    { label: 'Waiting', full: 'Jobs waiting', num: true, cell: c => String(c.waiting) },
+    { label: 'Oldest wait', num: true, cell: c => (c.waiting && c.oldest_created_at ? fmtDur(elapsed(c.oldest_created_at)) : kit.dash()) },
+    { label: `Jobs, ${win}`, full: `Jobs, ${words}`, num: true, cell: c => fmtNum(c.jobs) },
+  ];
+  const head = [h('h2', null, 'Runners by what jobs ask for'), runnerScopeTag(d.runner_scope), kit.infoTip([
+    d.waiting?.scoped ? 'Only the runners the filter selects are counted here; the jobs are every waiting job, whichever runners can take it.' : null,
+    `One row per set of labels that jobs ask for: the jobs waiting now and the jobs that ran on your runners in the ${words}.`,
+    `${TAKE_RULE} A runner can be counted in more than one row.`,
+    'Matching runners serve any repo that asks for the labels. While jobs wait, the state is about the runners that serve those jobs\' repos.',
+    'Not verified: an org runner that has the labels, but GitHub\'s runner group list is missing or out of date, the runner is not matched to one group member, or the repo is not on its group\'s list. It might take the job, so it is counted apart, never as able.',
+    LABELS_RULE,
+    'Still unknown: which runner group a job asks for (GitHub gives only its labels, so a job that names only a group is in no row), whether a group is limited to some workflows, and access through groups inherited from an enterprise.',
+    'GitHub-hosted jobs are left out.',
+  ].filter(Boolean), { label: 'About runners by what jobs ask for', key: 'capability' })];
+  let table = null;
+  if (rows.length) {
+    // Too narrow for every column: the table scrolls sideways in the panel,
+    // never the page. In the tab order, so arrow keys scroll it too.
+    table = ui.table(cols, rows, { rowKey: c => `capability:${c.labels.join(',').toLowerCase()}` });
+    for (const [k, v] of [['tabindex', '0'], ['role', 'region'], ['aria-label', 'Runners by what jobs ask for, table']]) table.setAttribute(k, v);
+  }
+  const panel = panelWith(head, null, [
+    table,
+    notes.map(t => h('div', { class: 'muted small cap-note', 'data-scope': 'capability-note' }, t)),
+  ], true);
+  panel.classList.add('capability-panel');
+  return panel;
 }
 
 // Overview.providers, falling back to hosted/other minutes from an older
@@ -458,29 +515,37 @@ function providersPanel(d, win) {
   return panel;
 }
 
-// The median queue tile's tail: the 95th percentile, then the 99th on its own
-// line below it, over the same jobs. With no queue time at all there is no
-// line; a missing 99th beside a 95th shows the quiet dash, never 0.
-export function queueTailLines(j) {
-  if (!isNum(j.queue_p95_s)) return null;
-  const line = (label, v) => h('span', { class: 'stat-sub-line' }, `${label} `,
-    isNum(v) ? h('span', { class: 'mono' }, fmtDur(v)) : kit.dash());
-  return [line('95th percentile', j.queue_p95_s), line('99th percentile', j.queue_p99_s)];
+// One layout for a time's Details, on both the Fleet jobs and the Median
+// queue time tile: "<Name>: avg X · median Y", then the best cases "p5 X ·
+// p10 Y", then the worst "p95 X · p99 Y", all over the same jobs. A missing
+// number is the quiet dash, never 0.
+function spreadLines(name, scope, v) {
+  const dur = x => (isNum(x) ? h('span', { class: 'mono' }, fmtDur(x)) : kit.dash());
+  const pair = (a, b) => [pctl(a), ' ', dur(v[`p${a}`]), ' · ', pctl(b), ' ', dur(v[`p${b}`])];
+  return [
+    h('span', { class: 'stat-sub-line', 'data-scope': scope }, `${name}: avg `, dur(v.mean), ' · median ', dur(v.p50)),
+    h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-best` }, pair(5, 10)),
+    h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-tail` }, pair(95, 99)),
+  ];
 }
-// The Fleet jobs tile: success %, then the mean job duration with the
-// median beside it, on its own line, and the 95th and 99th percentile on the
-// line below (Overview.jobs, all over the same jobs). With no finished job,
-// each is the quiet dash, never 0.
+const spreadOf = (j, kind) => ({ mean: j[`${kind}_mean_s`], p5: j[`${kind}_p5_s`], p10: j[`${kind}_p10_s`],
+  p50: j[`${kind}_p50_s`], p95: j[`${kind}_p95_s`], p99: j[`${kind}_p99_s`] });
+// The Median queue time tile's Details. With no queue time at all there is
+// no line.
+export function queueLines(j) {
+  if (!j) return null;
+  const v = spreadOf(j, 'queue');
+  if (!Object.values(v).some(isNum)) return null;
+  return spreadLines('Queue time', 'queue-time', v);
+}
+// The Fleet jobs tile's Details: success %, then the job duration in the
+// same three lines (Overview.jobs). With no finished job each is the quiet
+// dash, never 0.
 export function jobsLines(j) {
   if (!j) return null;
   const success = isNum(j.success_pct)
     ? h('span', { class: 'stat-sub-line' }, h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success') : null;
-  const dur = v => (isNum(v) ? h('span', { class: 'mono' }, fmtDur(v)) : kit.dash());
-  const duration = h('span', { class: 'stat-sub-line', 'data-scope': 'job-duration' },
-    'Duration: avg ', dur(j.duration_mean_s), ' · median ', dur(j.duration_p50_s));
-  const tail = h('span', { class: 'stat-sub-line', 'data-scope': 'job-duration-tail' },
-    'p95 ', dur(j.duration_p95_s), ' · p99 ', dur(j.duration_p99_s));
-  return [success, duration, tail];
+  return [success, ...spreadLines('Duration', 'job-duration', spreadOf(j, 'duration'))];
 }
 function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const j = d.jobs;
@@ -520,9 +585,10 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   let utilSay;
   if (!isNum(util)) utilSay = 'No runner data in this window.';
   else if (utilHot) utilSay = { text: `Runners are close to full: above ${UTIL_THRESHOLD}%, jobs start to queue.`, tone: 'warn' };
-  // Jobs waiting now for runners that can't take them is not spare
-  // capacity (SPEC §7), whatever the window's average says.
-  else if (fleetGroups(d.waiting).some(g => g.cause !== 'idle_match')) utilSay = 'Not full on average, yet jobs are waiting now: see Busy runners.';
+  // Jobs waiting now for runners that can't take them, or that nobody can
+  // match (no labels), are not spare capacity (SPEC §7), whatever the
+  // window's average says.
+  else if (fleetGroups(d.waiting).some(g => g.cause !== 'idle_match') || unlabelledGroups(d.waiting).length) utilSay = 'Not full on average, yet jobs are waiting now: see Busy runners.';
   else utilSay = { text: 'Runners have spare capacity.', tone: 'ok' };
   if (lowCov && isNum(util)) {
     utilSay = { text: [utilSay.text || utilSay, ' Based on partial data: machines reported ', mono(fmtPct(d.coverage_pct, 0)), ' of the time.'], tone: 'warn' };
@@ -552,14 +618,14 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         info: [
           'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out of the success rate.',
           'Duration: from a runner starting a job to the job finishing; queue time is not included. Over the jobs that finished after starting, whether they succeeded, failed, timed out or were cancelled, since each held a runner that long. Skipped jobs never ran and are left out, as are re-run copies (a finished job GitHub copied into a re-run); running jobs count once they finish.',
-          'Average is the mean; the median is the middle job, less pulled up by a few long ones. p95 and p99 are the tail: 95% and 99% of those jobs finished within that time.',
+          PCTL_ABOUT,
         ],
       }),
       kit.statTile({
         label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
         say: queueSay,
-        more: queueTailLines(j),
-        info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started. The 95th and 99th percentiles are over the same jobs.',
+        more: queueLines(j),
+        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs.', PCTL_ABOUT],
       }),
       kit.statTile({
         label: 'Fleet utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
@@ -683,7 +749,6 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const stepS = bucketSeconds(pts, win);
   const bucket = durWords(stepS);
   const box = h('div');
-  const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const rs = d.runner_scope;
   let filterNote = null;
   if (rs) {
@@ -698,7 +763,9 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const keptNote = short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
     `The last 7 days: ${SAMPLES_KEPT}.`) : null;
   const head = [h('h2', null, `Runners · ${words}`), filterNote,
-    kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Outside fleet (dashed): jobs running on any other provider, from GitHub job times.', 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
+    kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', 'Outside fleet (dashed): jobs running on any other provider, from GitHub job times.', rs?.scoped
+      ? 'How many idle runners couldn\'t take the waiting jobs is recorded for the whole fleet only, so the chart can\'t say it for the selected runners. The Busy runners card says it for now.'
+      : 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has && noRunnersInScope(d)) {
     return panelWith(head, null, kit.emptyState({ text: `No runners in ${scopeWords(d.runner_scope)}.`, inline: true }), true);
   }
@@ -714,7 +781,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const total = d.runners.total || 0;
   const state = p => (!isNum(p.busy_runners) ? 'No data' : p.busy_runners > 0 ? 'Busy' : 'Idle');
   const data = dataToggle(pts, [
-    { label: 'Bucket start', cell: p => fmtT(p.t) },
+    { label: 'Bucket start', cell: p => stamp(p.t) },
     { label: 'State', cell: state },
     { label: 'Online (avg)', num: true, cell: p => (isNum(p.online_runners) ? fmtNum(p.online_runners, 1) : kit.dash()) },
     { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : kit.dash()) },
@@ -758,7 +825,8 @@ function runnersChart(ctx, d, win, fw = () => null) {
   // Under a runner scope idle_cant_take is null (fleet-wide data only).
   const cant = d.runner_scope?.scoped ? [] : [['cant', 'Idle, can\'t take waiting jobs']];
   const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ...cant, ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ['nodata', 'No data']]);
-  const panel = panelWith(head, [legendRow, data.button], [keptNote, runnersSummary(sum, total, stepS, ws), box, data.box]);
+  const panel = panelWith(head, [legendRow, data.button], [keptNote, runnersSummary(sum, total, stepS, ws), box,
+    h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(pts[0].t, pts[pts.length - 1].t)), data.box]);
   panel.draw = draw;
   return panel;
 }
@@ -789,8 +857,8 @@ function queueTrendPanel(d, win) {
   const legendRow = legend([...TREND_SERIES].reverse().map(sr => [`trend-${sr.cls}`, sr.label]).concat([['trend-n', 'Fleet jobs per day']]));
   const head = [h('h2', null, `Queue time per day · ${words}`), kit.infoTip([
     'Queue time: from GitHub creating a job to a runner starting it, for fleet jobs (the same jobs as the queue tile), by the UTC day each was created.',
-    'The slowest day is the whole day (not today) with at least 20 fleet jobs whose 95th percentile was highest.',
-    'Median, 95th and 99th percentile per day, on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs each day had.',
+    'The slowest day is the whole day (not today) with at least 20 fleet jobs whose p95 was highest.',
+    'Median, p95 and p99 per day (95% and 99% of that day\'s jobs waited that long or less), on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs each day had.',
     'A day without jobs is a gap, never zero. The first and last days are partial.',
     before ? 'Shaded: before job history starts, no records.' : 'Job records are kept indefinitely; machine samples 7 days.',
   ], { label: 'About queue time per day', key: 'queue-trend' })];
@@ -884,7 +952,7 @@ export function view(ctx, data) {
   const labelStatus = labels.status(ctx, labelSel, { groupNotice: false });
   if (labelStatus) main.appendChild(labelStatus);
   const matching = labels.summary(labelSel, d.waiting, d.runner_scope?.scoped
-    ? 'The machine, runner and utilization figures and the runners chart cover these runners; job figures keep their project or fleet scope.' : undefined);
+    ? 'The machine, runner and utilization figures and the runners chart cover these runners, and waiting jobs are matched with these only; job figures keep their project or fleet scope.' : undefined);
   if (matching) main.appendChild(matching);
 
   // First run: nothing to show yet, so one line and the next step.
@@ -927,6 +995,8 @@ export function view(ctx, data) {
   if (draining) main.appendChild(draining);
 
   main.appendChild(liveRow(d, ls, fw));
+  const capability = capabilityPanel(d, win);
+  if (capability) main.appendChild(capability);
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
   const history = historyNote(d, win);
   if (history) main.appendChild(history);

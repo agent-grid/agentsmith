@@ -30,6 +30,8 @@ const (
 
 func (s *Server) mcpTools() []mcp.Tool {
 	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	tools = append(tools, s.mcpDrainTools()...)
+	tools = append(tools, s.mcpJoinTools()...)
 	// Every call times its steps; a slow one logs them (issue #189).
 	for i := range tools {
 		call, what := tools[i].Call, "mcp "+tools[i].Name
@@ -49,7 +51,8 @@ func (s *Server) mcpFleetTools() []mcp.Tool {
 			Name:   "fleet_summary",
 			Title:  "Fleet summary",
 			Heavy:  true, // it counts what_needs_attention
-			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue p50/p95/p99, " +
+			Description: "Machines and runners by state, jobs in the window with success rate, utilization, queue time and duration " +
+				"(mean, p5, p10, p50, p95, p99), " +
 				"hosted minutes, agent drift, draining machines and the GitHub sync state. Start here.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", "1h", "24h", "7d", "14d", "30d", "90d").With("description",
@@ -156,7 +159,10 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Machines: mcpCounts(ov.Machines), Runners: mcpCounts(ov.Runners),
 		Jobs: mcp.JobStats{
 			Count: ov.Jobs.Count, SuccessPct: mcp.PctPtr(ov.Jobs.SuccessPct), Minutes: int64(math.Round(ov.Jobs.Minutes)),
+			QueueP5S: mcp.Seconds(ov.Jobs.QueueP5S), QueueP10S: mcp.Seconds(ov.Jobs.QueueP10S),
 			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S), QueueP99S: mcp.Seconds(ov.Jobs.QueueP99S),
+			QueueMeanS:  mcp.Seconds(ov.Jobs.QueueMeanS),
+			DurationP5S: mcp.Seconds(ov.Jobs.DurationP5S), DurationP10S: mcp.Seconds(ov.Jobs.DurationP10S),
 			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
 			DurationP99S: mcp.Seconds(ov.Jobs.DurationP99S), DurationMeanS: mcp.Seconds(ov.Jobs.DurationMeanS),
 		},
@@ -188,6 +194,19 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		return nil, 0, err
 	}
 	out.Waiting = mcpWaiting(ov.Waiting, now)
+	out.Capability = []mcp.Capability{}
+	out.CapabilityMore, out.CapabilityUnlabelled = ov.CapabilityMore, ov.CapabilityUnlabelled
+	for _, c := range ov.Capability {
+		labels, more := mcpGroupLabels(c.Labels)
+		row := mcp.Capability{Labels: labels, MoreLabels: more, Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
+			PossibleLabelsUnknown: c.PossibleLabelsUnknown, WaitingLabelsUnknown: c.WaitingLabelsUnknown,
+			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible,
+			WaitingPossibleBusy: c.WaitingPossibleBusy, WaitingUnmatched: c.WaitingUnmatched, IdleCanTake: c.IdleCanTake}
+		if c.OldestCreatedAt != nil {
+			row.OldestWaitS = ptr(int64(max(now.Sub(*c.OldestCreatedAt), 0) / time.Second))
+		}
+		out.Capability = append(out.Capability, row)
+	}
 	for _, dr := range ov.Draining {
 		out.Draining = append(out.Draining, mcp.DrainLine{
 			Machine: mcp.MachineRef{ID: dr.MachineID, Name: mcp.Clean(dr.MachineName)},
@@ -205,6 +224,7 @@ func mcpCounts(c api.Counts) mcp.Counts {
 // cleaned fields.
 func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 	out := mcp.Waiting{Jobs: w.Jobs, IdleRunners: w.IdleRunners, IdleCanTake: w.IdleCanTake, IdlePossible: w.IdlePossible,
+		IdlePossibleLabelsUnknown: w.IdlePossibleLabelsUnknown, LabelsUnknown: mcpLabelsUnknown(w.LabelsUnknown),
 		IdleCantTake: w.IdleCantTake, IdleCantTakeReserved: w.IdleCantTakeReserved, IdleCantTakeLabels: w.IdleCantTakeLabels,
 		IdleCantTakeScope: w.IdleCantTakeScope, Groups: []mcp.WaitingGroup{}}
 	for _, g := range w.Groups {
@@ -212,17 +232,35 @@ func mcpWaiting(w api.WaitingNow, now time.Time) mcp.Waiting {
 			out.Truncated = true
 			break
 		}
-		labels := nonNil(cleanLabels(g.Labels))
-		more := 0
-		if len(labels) > mcp.MaxWaitingLabels {
-			more, labels = len(labels)-mcp.MaxWaitingLabels, labels[:mcp.MaxWaitingLabels]
-			out.Truncated = true
-		}
+		labels, more := mcpGroupLabels(g.Labels)
+		out.Truncated = out.Truncated || more > 0
 		out.Groups = append(out.Groups, mcp.WaitingGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
 			OldestWaitS: int64(max(now.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
-			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible})
+			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy,
+			PossibleLabelsUnknown: g.PossibleLabelsUnknown})
 	}
 	return out
+}
+
+func mcpLabelsUnknown(in []api.LabelsUnknown) []mcp.LabelsUnknown {
+	var out []mcp.LabelsUnknown
+	for _, l := range in {
+		if len(out) == mcp.MaxWaitingGroups {
+			break
+		}
+		out = append(out, mcp.LabelsUnknown{Scope: mcp.Clean(l.Scope), Reason: l.Reason, Runners: l.Runners})
+	}
+	return out
+}
+
+// mcpGroupLabels is a label set's cleaned labels, at most MaxWaitingLabels,
+// and how many were left out.
+func mcpGroupLabels(set []string) (labels []string, more int) {
+	labels = nonNil(cleanLabels(set))
+	if n := len(labels) - mcp.MaxWaitingLabels; n > 0 {
+		return labels[:mcp.MaxWaitingLabels], n
+	}
+	return labels, 0
 }
 
 // mcpSync reduces the GitHub status to the sync state: never the free-text
@@ -476,13 +514,19 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 			Load1: mcp.PctPtr(p.Load1), BusyRunners: mcp.PctPtr(p.BusyRunners),
 		})
 	}
+	fleet, _, err := s.loadFleet(ctx, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	describeRunners(m.runners, m.m.ID, fleet)
 	// The runner list is paged: cursor gives the runner offset, and a page
 	// over 64 KiB is cut short with next_cursor (MachineDetail.Cut).
 	for _, r := range m.runners[out.RunnerStart:] {
 		out.Runners = append(out.Runners, mcp.RunnerView{
 			Name: mcp.Clean(r.Name), RootHash: r.RootHash, Managed: r.Managed, Listener: r.Listener, Busy: r.Busy,
 			Failing: r.Failing, Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
-			GitHubStatus: mcp.Clean(r.GitHubStatus),
+			GitHubStatus: mcp.Clean(r.GitHubStatus), Scope: mcp.Clean(r.Scope), GitHubScope: mcp.Clean(r.GitHubScope),
+			LabelsUnknown: r.LabelsUnknown, ProvenLabels: cleanLabels(r.ProvenLabels),
 		})
 	}
 	for _, j := range jobs {

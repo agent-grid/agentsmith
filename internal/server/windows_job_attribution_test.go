@@ -71,7 +71,7 @@ func TestWindowsServiceHeartbeatAttributesRetainedJob(t *testing.T) {
 			t.Fatalf("%s: matches %+v, want %+v", path, got.Matching, want)
 		}
 	}
-	checkCounts("windows", api.RunnerLabelCounts{})
+	checkCounts("windows", api.RunnerLabelCounts{LabelsUnknown: 1}) // registered nobody knows where
 	checkCounts("local-ci", api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1})
 	checkCounts("local-ci&repos=acme/web", api.RunnerLabelCounts{})
 
@@ -132,7 +132,7 @@ func TestWindowsServiceHeartbeatAttributesRetainedJob(t *testing.T) {
 		t.Fatalf("competing heartbeat: %d %s", code, body)
 	}
 	getJobMachine(er.MachineID)
-	checkCounts("windows", api.RunnerLabelCounts{})
+	checkCounts("windows", api.RunnerLabelCounts{LabelsUnknown: 2})
 	checkCounts("local-ci", api.RunnerLabelCounts{Total: 2, Online: 2, Busy: 2})
 	checkCounts("local-ci&repos=acme/web", api.RunnerLabelCounts{})
 }

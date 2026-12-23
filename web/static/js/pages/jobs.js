@@ -7,6 +7,7 @@
 import { replaceCurrent } from '../navstate.js';
 import { h, ago, fmtDur, elapsed, isNum, shortSHA } from '../dom.js';
 import { api } from '../api.js';
+import { clock } from '../clock.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
@@ -473,7 +474,7 @@ function unconfirmedNote(items) {
   const open = (items || []).filter(j => j.unconfirmed);
   if (!open.length) return null;
   const last = open.reduce((t, j) => (j.confirmed_at && (!t || j.confirmed_at > t) ? j.confirmed_at : t), '');
-  const when = last ? new Date(last).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const when = clock(last);
   return h('div', { class: 'statusline', role: 'status', 'data-scope': 'jobs-unconfirmed' },
     pill('warn', `${open.length} open job${open.length === 1 ? '' : 's'} not confirmed`),
     h('span', null, last ? ` GitHub has not confirmed them since ${when}; they may have finished.` : ' GitHub has never confirmed them.'),

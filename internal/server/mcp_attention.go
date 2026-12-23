@@ -20,6 +20,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/provider"
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -45,11 +46,20 @@ const (
 	attnDiskSinceLookbck = 24 * time.Hour
 )
 
+// observedExposedSummary words an observed runner's codes. Unknown alone
+// means the agent couldn't check the files, so it never reads as an exposure.
+func observedExposedSummary(machineID string, codes []string) string {
+	if !slices.ContainsFunc(codes, func(c string) bool { return c != api.ExposedUnknown }) {
+		return fmt.Sprintf("An observed runner on machine %s couldn't be checked (usually no read access).", machineID)
+	}
+	return fmt.Sprintf("An observed runner on machine %s has files a job could change or read, or that could not be checked.", machineID)
+}
+
 func (s *Server) mcpAttentionTool() mcp.Tool {
 	return mcp.Tool{
 		Access: mcp.ReadTool,
 		Name:   "what_needs_attention", Title: "What needs attention", Heavy: true,
-		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync and exposed observed Windows runners. " +
+		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, and observed Windows runners that are exposed or couldn't be checked. " +
 			"Each item has a stable id, a severity, the subject, the numbers and the next tool to call. Poll at most once a minute; ok is true when the list is empty.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
@@ -161,7 +171,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			}
 			add(mcp.AttentionItem{ID: mcp.KindObservedRunnerExposed + ":" + m.ID + ":" + r.RootHash, Kind: mcp.KindObservedRunnerExposed,
 				Severity: mcp.SeverityWarning, Subject: mcp.Subject{Machine: ref, Runner: r.RootHash},
-				Summary:  fmt.Sprintf("An observed runner on machine %s has files a job could change or read, or that could not be checked.", m.ID),
+				Summary:  observedExposedSummary(m.ID, r.Exposed),
 				Evidence: mcp.Evidence{ExposedCodes: r.Exposed, RunnersAffected: 1}, Next: machineNext(m.ID)})
 		}
 
@@ -348,7 +358,7 @@ func compareSince(a, b *mcp.Time) int {
 }
 
 // attentionQueue adds queue_rising: the last hour's queue p95 on self-hosted
-// labels above both 120 s and twice the 24 h before it (at least 10 jobs),
+// runners (the fleet's, or by label) above both 120 s and twice the 24 h before it (at least 10 jobs),
 // and one critical item per repo and label set with a job waiting more than
 // 10 minutes now.
 func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp.AttentionItem)) error {
@@ -358,7 +368,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	var last, base []float64
 	for _, r := range records {
-		if r.QueueS == nil || r.StartedAt == nil || !selfHosted(r.Labels) {
+		if r.QueueS == nil || r.StartedAt == nil || (r.RanOn != api.RanOnFleet && !selfHosted(r.Labels)) {
 			continue
 		}
 		if r.StartedAt.After(now.Add(-time.Hour)) {
@@ -384,6 +394,10 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	if err != nil {
 		return err
 	}
+	rules, err := s.Store.ProviderRules(ctx)
+	if err != nil {
+		return err
+	}
 	type key struct{ repo, labels string }
 	type wait struct {
 		n      int
@@ -395,7 +409,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	waits := map[key]*wait{}
 	for _, q := range queued {
 		// An unconfirmed row may have started long ago: not a stalled queue.
-		if q.Unconfirmed || !selfHosted(q.Labels) || now.Sub(q.CreatedAt) <= attnQueueWaitWarn {
+		if q.Unconfirmed || !asksSelfHosted(q.Labels, rules) || now.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
@@ -443,6 +457,15 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 
 func selfHosted(labels []string) bool {
 	return slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, attnSelfHostedLabel) })
+}
+
+// asksSelfHosted reports whether a waiting job is for a self-hosted runner.
+// A runner need not have the label self-hosted, so neither need the job: its
+// labels must only not be GitHub's or another provider's. One that names no
+// labels may ask for anything.
+func asksSelfHosted(labels []string, rules []api.ProviderRule) bool {
+	return selfHosted(labels) || len(labels) > 0 && !routing.Hosted(labels) &&
+		provider.Classify(api.RanOnOther, labels, "", "", rules) == api.ProviderOther
 }
 
 // shortHash is a stable 12-hex id part for a subject made of outside text,
@@ -518,7 +541,7 @@ func mcpWaitWhy(g api.WaitingGroup, ev *mcp.Evidence) {
 		var out []mcp.WaitMatching
 		for _, m := range ms {
 			out = append(out, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
-				Pressure: nonNil(m.Pressure), Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
+				Pressure: nonNil(m.Pressure), LabelsUnknown: m.LabelsUnknown, Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
 				DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
 		}
 		return out
@@ -529,7 +552,7 @@ func mcpWaitWhy(g api.WaitingGroup, ev *mcp.Evidence) {
 			Missing: cleanLabels(it.Missing), ReservedLabel: mcp.Clean(it.ReservedLabel)})
 	}
 	for _, r := range g.ReservedPossible {
-		ev.ReservedPossible = append(ev.ReservedPossible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, Labels: nonNil(cleanLabels(r.Labels))})
+		ev.ReservedPossible = append(ev.ReservedPossible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, LabelsUnknown: r.LabelsUnknown, Labels: nonNil(cleanLabels(r.Labels))})
 	}
 }
 
