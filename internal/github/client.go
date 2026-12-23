@@ -275,7 +275,7 @@ func readPages[T, B any](ctx context.Context, c *Client, u *url.URL, items func(
 		seen[u.String()] = true
 		var body B
 		// Runner group inventories are conditional reads; job pages are not.
-		next, err := c.send(ctx, "GET", u, &body, groupInventory && c.cacheable())
+		next, err := c.send(ctx, "GET", u, nil, &body, groupInventory && c.cacheable())
 		if err != nil {
 			return nil, err
 		}
@@ -321,32 +321,34 @@ func validSegment(s string) bool {
 }
 
 func (c *Client) request(ctx context.Context, method string, u *url.URL, dst any) (*url.URL, error) {
-	return c.send(ctx, method, u, dst, false)
+	return c.send(ctx, method, u, nil, dst, false)
 }
 
 // conditional is a GET that uses the ETag cache when the client has one.
 func (c *Client) conditional(ctx context.Context, u *url.URL, dst any) (*url.URL, error) {
-	return c.send(ctx, "GET", u, dst, c.cacheable())
+	return c.send(ctx, "GET", u, nil, dst, c.cacheable())
 }
 
 func (c *Client) cacheable() bool { return c.ETags != nil && c.ETagKey != "" }
 
-func (c *Client) send(ctx context.Context, method string, u *url.URL, dst any, cached bool) (*url.URL, error) {
+// send makes one request. body, when not nil, is JSON; a nil dst wants the
+// answer that has no body, a 204.
+func (c *Client) send(ctx context.Context, method string, u *url.URL, body []byte, dst any, cached bool) (*url.URL, error) {
 	if u == nil || u.User != nil || u.Scheme != c.base.Scheme || u.Host != c.base.Host {
 		return nil, ErrPagination
 	}
-	next, err := c.attempt(ctx, method, u, dst, cached)
+	next, err := c.attempt(ctx, method, u, body, dst, cached)
 	var failure *HTTPError
 	if c.Auth != nil && errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
 		if rerr := c.Auth.Unauthorized(ctx, failure.version); rerr != nil {
 			return nil, rerr
 		}
-		next, err = c.attempt(ctx, method, u, dst, cached)
+		next, err = c.attempt(ctx, method, u, body, dst, cached)
 	}
 	return next, err
 }
 
-func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any, cached bool) (*url.URL, error) {
+func (c *Client) attempt(ctx context.Context, method string, u *url.URL, payload []byte, dst any, cached bool) (*url.URL, error) {
 	token, version := c.token, any(nil)
 	if c.Auth != nil {
 		var err error
@@ -354,7 +356,7 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 			return nil, err
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(payload))
 	if err != nil {
 		return nil, errors.New("could not create GitHub request")
 	}
@@ -362,6 +364,9 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "agentsmith/"+c.version)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	var entry etagEntry
 	if cached {
 		var hit bool
@@ -419,6 +424,12 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 			return nil, nil
 		}
 		return c.nextLink(u, "<"+entry.next+`>; rel="next"`)
+	}
+	if dst == nil {
+		if resp.StatusCode != http.StatusNoContent {
+			return nil, ErrDecode
+		}
+		return nil, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
 	if err != nil {
