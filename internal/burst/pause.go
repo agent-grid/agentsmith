@@ -47,6 +47,12 @@ func (e *Engine) pause(ctx context.Context, p Pause) error {
 // storePause stores the pause that could not be stored before, if any. It
 // finishes even when the server is stopping.
 func (e *Engine) storePause(ctx context.Context) error {
+	e.storing.Lock()
+	defer e.storing.Unlock()
+	return e.storePauseLocked(ctx)
+}
+
+func (e *Engine) storePauseLocked(ctx context.Context) error {
 	e.mu.Lock()
 	p := e.unstored
 	e.mu.Unlock()
@@ -86,7 +92,10 @@ func (e *Engine) PauseState(ctx context.Context) (Pause, error) {
 // Resume ends the pause. The failures judged before it no longer count. When
 // burst is not paused it changes nothing. by is who asked, for the audit row.
 func (e *Engine) Resume(ctx context.Context, by string) error {
-	if err := e.storePause(ctx); err != nil {
+	// Nobody who read the pause before may store it after its end.
+	e.storing.Lock()
+	defer e.storing.Unlock()
+	if err := e.storePauseLocked(ctx); err != nil {
 		return err
 	}
 	return e.Ledger.ResumeBurst(ctx, by, e.Now())

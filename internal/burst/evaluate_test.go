@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -307,6 +308,28 @@ func TestEvaluateWithoutOneOfItsReads(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 	w.want(burst.Idle, "")
+}
+
+// refuseSweep is a run of the reaper whose credential is refused.
+func (w *world) refuseSweep() {
+	w.sweepErr = &burst.CloudError{Code: burst.CloudCredential, Definite: true}
+	_, _ = w.e.Reap(w.t.Context(), nil)
+	w.sweepErr = nil
+}
+
+// slowPause holds the first pause to be stored until goOn.
+type slowPause struct {
+	*store.Store
+	held          atomic.Bool
+	reached, goOn chan struct{}
+}
+
+func (l *slowPause) PauseBurst(ctx context.Context, p burst.Pause) error {
+	if !l.held.Swap(true) {
+		close(l.reached)
+		<-l.goOn
+	}
+	return l.Store.PauseBurst(ctx, p)
 }
 
 // rowsOnce fails the first read of the rows.
@@ -801,6 +824,30 @@ func TestPauseAndResume(t *testing.T) {
 		w.fail(big)
 		w.wantPaused(burst.PauseFailures)
 	})
+	t.Run("Resume while someone stores the pause", func(t *testing.T) {
+		w := newWorld(t)
+		l := w.breakLedger("pause")
+		w.refuseSweep() // not stored yet
+		l.fail["pause"] = false
+		slow := &slowPause{Store: w.st, reached: make(chan struct{}), goOn: make(chan struct{})}
+		w.e.Ledger = slow
+		passed, resumed := make(chan error, 1), make(chan error, 1)
+		go func() { passed <- w.e.Pass(t.Context()) }()
+		<-slow.reached
+		go func() { resumed <- w.e.Resume(t.Context(), "dashboard") }()
+		var err error
+		select {
+		case err = <-resumed: // it did not wait
+			close(slow.goOn)
+		case <-time.After(100 * time.Millisecond):
+			close(slow.goOn)
+			err = <-resumed
+		}
+		if err := errors.Join(err, <-passed); err != nil {
+			t.Error(err)
+		}
+		w.wantPaused("")
+	})
 	t.Run("a pause during a start", func(t *testing.T) {
 		w := newWorld(t)
 		w.onRegister = w.pause // before the create is sent
@@ -1002,7 +1049,7 @@ func TestPauseThatCannotBeStored(t *testing.T) {
 	t.Run("an evaluation that wants nothing stores it", func(t *testing.T) {
 		w := newWorld(t)
 		l := w.breakLedger("pause")
-		w.e.Saw(t.Context(), burst.ErrRunnerCredential)
+		w.refuseSweep()
 		w.wantPaused("")
 		l.fail["pause"] = false
 		if _, err := w.e.Evaluate(t.Context(), w.sample()); err != nil {

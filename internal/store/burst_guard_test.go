@@ -158,6 +158,12 @@ func TestBurstPause(t *testing.T) {
 	}
 	pause(first)
 	want(first)
+	// Resume puts the row back too.
+	if _, err := s.DB.Exec(`DELETE FROM burst_pause`); err != nil {
+		t.Fatal(err)
+	}
+	resume(6)
+	want(burst.Pause{ResumedAt: at(6)})
 }
 
 // v26 adds to burst_vms (v23) and keeps the rows of a database that is at v25.

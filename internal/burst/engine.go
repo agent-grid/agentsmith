@@ -72,6 +72,8 @@ type Engine struct {
 	starting map[string]bool // rows whose Start is running in this process
 	unstored *Pause          // a pause that could not be stored yet
 
+	storing sync.Mutex // held while unstored is stored, and while Resume ends a pause
+
 	evaluating sync.Mutex // one evaluation at a time
 	evaluated  time.Time  // the last sample
 }
