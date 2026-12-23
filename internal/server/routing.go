@@ -36,8 +36,12 @@ const (
 // routeRunner is one runner a machine reports, with its labels as GitHub
 // matches them.
 type routeRunner struct {
-	name  string
-	scope string
+	rootHash string
+	name     string
+	scope    string // where GitHub has it registered, as far as we know
+	// reported: the repo the agent reports instead, when GitHub's record
+	// says scope (registrations); "" when they agree.
+	reported string
 	// repos: for an org runner, the watched repos its runner group is
 	// verified to allow (routing.Access); nil without fresh evidence.
 	repos []string
@@ -101,30 +105,13 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 	if err != nil {
 		return nil, nil, err
 	}
-	snap, err := s.Store.AllRunners(ctx)
+	now := s.Now()
+	reg, err := s.registeredRunners(ctx, now)
 	if err != nil {
 		return nil, nil, err
 	}
-	now := s.Now()
-	// Group labels are extra evidence: an unreadable credential or snapshot
-	// leaves today's labels, never a failed fleet page.
-	groups, err := s.runnerGroupInventory(ctx, now)
-	if err != nil {
-		s.Log.Warn("runner group inventory unavailable; org runner labels fall back to the defaults", "err", err)
-		groups = runnerGroupsInventory{}
-	}
-	ids := make([]runnerIdentity, len(snap))
-	for i, r := range snap {
-		owner := r.Scope
-		if r.ServiceHint != "" {
-			owner = r.ServiceHint
-		}
-		ids[i] = runnerIdentity{owner: strings.ToLower(owner), name: r.Name}
-		if r.GitHubID != nil {
-			ids[i].id = *r.GitHubID
-		}
-	}
-	match := groups.matcher(ids)
+	snap, ids := reg.rows, reg.ids
+	match := reg.groups.matcher(ids)
 	// A flattened Windows service hint is never a registration: its repo is
 	// the store's resolution (the Runner labels page's and job
 	// attribution's), else unknown.
@@ -201,7 +188,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 					repos = g.repos
 				}
 			}
-			rm.runners = append(rm.runners, routeRunner{name: r.Name, scope: r.Scope, managed: r.Managed,
+			rm.runners = append(rm.runners, routeRunner{rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
 				listener: r.Listener, busy: r.Busy, labels: labels, repos: repos, hinted: hinted[i]})
 		}
 		out = append(out, rm)

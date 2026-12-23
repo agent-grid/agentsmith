@@ -90,8 +90,9 @@ func runnersInScope(fleet []store.RunnerLabelSnapshot, repos, labels []string, s
 	options := map[string]bool{}
 	ids := make([]runnerIdentity, len(fleet))
 	for i, runner := range fleet {
-		ids[i] = runnerIdentity{runnerOwner(runner), runner.RunnerID, runner.Name}
+		ids[i] = runnerIdentity{owner: runnerOwner(runner), id: runner.RunnerID, name: runner.Name, listed: runner.Listed}
 	}
+	ids = groups.registrations(ids)
 	match := groups.matcher(ids)
 	var out []scopedRunner
 	for i, runner := range fleet {
@@ -106,12 +107,16 @@ func runnersInScope(fleet []store.RunnerLabelSnapshot, repos, labels []string, s
 			})) {
 				continue
 			}
-			if member.labels != nil {
-				known = groupLabels
-			}
 			current = current && member.fresh
-		} else if len(labels) == 0 || (len(repos) > 0 && !slices.Contains(repos, owner)) {
+		} else if len(labels) == 0 || (len(repos) > 0 && !slices.Contains(repos, owner) && !slices.ContainsFunc(repos, func(repo string) bool {
+			return slices.Contains(member.repos, repo)
+		})) {
 			continue
+		}
+		// An org runner's labels are its group membership's: no repo list has
+		// it, and agents don't report the labels of runners they only observe.
+		if member.labels != nil {
+			known = groupLabels
 		}
 		if matches, _ := routing.Match(known, labels); !matches {
 			continue

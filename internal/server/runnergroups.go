@@ -37,6 +37,7 @@ func runnerGroupKey(owner string, id int64) string {
 
 type runnerGroupMember struct {
 	key           string
+	name          string // GitHub's name for it, "" when the snapshot has none
 	repos, labels []string
 	fresh         bool
 }
@@ -71,6 +72,43 @@ type runnerIdentity struct {
 	owner string
 	id    int64
 	name  string
+	// listed: GitHub's own runner list for the repo in owner has it.
+	listed bool
+}
+
+// registrations is fleet with each runner where GitHub has it registered. An
+// agent can report a repo for a runner GitHub has at org level: an observe
+// entry is what an operator typed (#501). When the exact GitHub runner id is
+// a member of a runner group of that repo's owner, GitHub's record wins and
+// owner becomes the org. Never by name alone, and never when it could be
+// another runner: the repo's own runner list has it, GitHub names the member
+// differently (repo and org runner ids can collide, #186), or two fleet
+// runners claim the id.
+func (g runnerGroupsInventory) registrations(fleet []runnerIdentity) []runnerIdentity {
+	claim := func(r runnerIdentity) (owner string, ok bool) {
+		owner, repo, isRepo := strings.Cut(r.owner, "/")
+		m := g.members[owner][r.id]
+		if r.id <= 0 || m.key == "" {
+			return "", false
+		}
+		if isRepo && (repo == "" || r.listed || (m.name != "" && r.name != "" && !strings.EqualFold(m.name, r.name))) {
+			return "", false
+		}
+		return owner, true
+	}
+	claims := map[string]int{}
+	for _, r := range fleet {
+		if owner, ok := claim(r); ok {
+			claims[runnerGroupKey(owner, r.id)]++
+		}
+	}
+	out := slices.Clone(fleet)
+	for i, r := range fleet {
+		if owner, ok := claim(r); ok && claims[runnerGroupKey(owner, r.id)] == 1 {
+			out[i].owner = owner
+		}
+	}
+	return out
 }
 
 // groupMatcher is member with SPEC.md §7.3's ambiguity rules over one
@@ -159,7 +197,7 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 			key := runnerGroupKey(owner, group.ID)
 			out.options = append(out.options, api.RunnerGroupOption{Key: key, Owner: owner, ID: group.ID, Name: group.Name})
 			for id, labels := range group.Members {
-				members[id] = runnerGroupMember{key: key, repos: group.Repos, labels: labels, fresh: current}
+				members[id] = runnerGroupMember{key: key, name: group.Names[id], repos: group.Repos, labels: labels, fresh: current}
 				if name := group.Names[id]; name != "" {
 					if _, dup := names[name]; dup {
 						names[name] = -1

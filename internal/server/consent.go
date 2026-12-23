@@ -289,7 +289,7 @@ func (s *Server) consentData(ctx context.Context) (consentInfo, error) {
 	if c.facts, err = s.Store.ProvisionFacts(ctx); err != nil {
 		return c, err
 	}
-	if c.runners, err = s.Store.AllRunners(ctx); err != nil {
+	if c.runners, err = s.registeredRows(ctx); err != nil {
 		return c, err
 	}
 	st, err := s.Store.Settings(ctx)
