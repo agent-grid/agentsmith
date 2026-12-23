@@ -128,6 +128,26 @@ type FleetSummary struct {
 	HistoryStart *Time `json:"history_start,omitempty"`
 	// QueueTrend is the daily queue time, for windows of 14d and more.
 	QueueTrend []QueueDay `json:"queue_trend,omitempty"`
+	// Capability is the runners by what jobs ask for (SPEC.md §7): one item
+	// per label set, at most 20. CapabilityMore counts the label sets left
+	// out, CapabilityUnlabelled the jobs that name no label.
+	Capability           []Capability `json:"capability"`
+	CapabilityMore       int          `json:"capability_more,omitempty"`
+	CapabilityUnlabelled int          `json:"capability_unlabelled,omitempty"`
+}
+
+// Capability is one label set jobs ask for and the online runners that can
+// take it. IdleCanTake, not Runners − Busy, says whether an idle runner can
+// take a waiting job: an idle one may serve another repo.
+type Capability struct {
+	Labels      []string `json:"labels"`
+	MoreLabels  int      `json:"more_labels,omitempty"` // labels left out of Labels
+	Runners     int      `json:"runners"`
+	Busy        int      `json:"busy"`
+	Possible    int      `json:"possible,omitempty"`
+	Waiting     int      `json:"waiting"`
+	OldestWaitS *int64   `json:"oldest_wait_s,omitempty"` // absent when none waits
+	IdleCanTake int      `json:"idle_can_take"`
 }
 
 // QueueDay is one UTC day of fleet_summary's queue_trend.
@@ -141,8 +161,16 @@ type QueueDay struct {
 	Partial     bool   `json:"partial,omitempty"`
 }
 
-// Cut implements Pager: the last waiting group goes; the counts stay.
-func (f *FleetSummary) Cut() bool { return cutTail(&f.Waiting.Groups, &f.Waiting.Truncated) }
+// Cut implements Pager: the last label set goes, then (with one left) the
+// last waiting group, which says more; the counts stay.
+func (f *FleetSummary) Cut() bool {
+	var cut bool
+	if cutTail(&f.Capability, &cut) {
+		f.CapabilityMore++
+		return true
+	}
+	return cutTail(&f.Waiting.Groups, &f.Waiting.Truncated)
+}
 
 // MaxWaitingGroups caps fleet_summary.waiting.groups and MaxWaitingLabels
 // the labels of one group (MoreLabels counts the rest). Over MaxResult,
@@ -398,7 +426,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"idle_runners":            Int("Online runners with no job."),
 		"idle_can_take":           Int("Idle repo runners whose labels match a waiting job."),
 		"idle_possible":           Int("Idle org runners that match: group access unknown, never counted as free."),
-		"idle_cant_take":          Int("Idle runners that match no waiting self-hosted job: reserved + labels + scope."),
+		"idle_cant_take":          Int("Idle runners that match no waiting self-hosted job that names labels: reserved + labels + scope. Says nothing about waiting jobs without labels."),
 		"idle_cant_take_reserved": Int("Of those: a reserved label."),
 		"idle_cant_take_labels":   Int("Of those: in scope for the job's repo or org, labels missing."),
 		"idle_cant_take_scope":    Int("Of those: registered to another repo or org."),
@@ -422,7 +450,19 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"p50_s":        Int("Absent when n is 0: no data, not 0."), "p95_s": Int(""), "p99_s": Int(""),
 		"partial": Bool("The day is cut by the window's start, or is today."),
 	}, "day", "jobs_started", "n"), "Daily queue time, oldest first; for windows of 14d and more."),
-}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "sample_window")
+	"capability": Arr(Obj(map[string]Schema{
+		"labels":        Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
+		"more_labels":   Int("Labels left out of labels (and N more)."),
+		"runners":       Int("Online runners that can take it: every label, and registered to a repo that asks for it."),
+		"busy":          Int("Of those, busy."),
+		"possible":      Int("Matching org runners: group access unknown, not in runners. Absent when 0."),
+		"waiting":       Int("Jobs waiting now that ask for it."),
+		"oldest_wait_s": Int("How long the oldest of them has waited; absent when none waits."),
+		"idle_can_take": Int("Idle runners that can take one of the waiting jobs. Above 0 with a long wait is the problem case; an idle runner that serves only another repo is not counted."),
+	}, "labels", "runners", "busy", "waiting", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
+	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
+	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group, which is not matched yet): in no item, and whether a runner can take them is unknown. Absent when 0."),
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "sample_window", "capability")
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{
