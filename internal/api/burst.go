@@ -16,7 +16,7 @@ const (
 const (
 	BurstReasonNotOverdue = "not_overdue" // none waited longer than wait_s
 	BurstReasonNoPool     = "no_pool"     // no pool covers the repo and labels
-	BurstReasonIdleRunner = "idle_runner" // a runner of ours is free for them
+	BurstReasonIdleRunner = "idle_runner" // idle runners of ours can take them
 	BurstReasonMaxVMs     = "max_vms"
 	BurstReasonHoursCap   = "hours_cap"
 	BurstReasonSpendCap   = "spend_cap"

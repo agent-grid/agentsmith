@@ -41,7 +41,10 @@ func TestDecideReasons(t *testing.T) {
 		{name: "another repo", group: Group{Repo: "acme/api", Labels: big, Jobs: ages(30)}, overdue: 1, reason: api.BurstReasonNoPool},
 		{name: "a label the pool lacks", group: Group{Repo: "acme/web", Labels: []string{"linux", "gpu"}, Jobs: ages(30)}, overdue: 1, reason: api.BurstReasonNoPool},
 		{name: "no pools", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30)}, edit: func(in *Input) { in.Settings.Pools = nil }, overdue: 1, reason: api.BurstReasonNoPool},
-		{name: "a runner of ours is idle", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30), IdleEligible: 1}, overdue: 1, reason: api.BurstReasonIdleRunner},
+		{name: "a runner of ours is idle", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30), Idle: []int{0}}, overdue: 1, reason: api.BurstReasonIdleRunner},
+		{name: "one idle runner takes one job, not all", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29, 28), Idle: []int{0}}, wanted: 2, overdue: 3, reason: api.BurstReasonIdleRunner},
+		{name: "more idle runners than jobs", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29), Idle: []int{0, 1, 2}}, overdue: 2, reason: api.BurstReasonIdleRunner},
+		{name: "idle runners first, then the VM limit", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29, 28, 27, 26), Idle: []int{0}}, wanted: 3, overdue: 5, unserved: 1, reason: api.BurstReasonMaxVMs, all: api.BurstReasonMaxVMs},
 		{name: "more jobs than VMs", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29, 28, 27)}, wanted: 3, overdue: 4, unserved: 1, reason: api.BurstReasonMaxVMs, all: api.BurstReasonMaxVMs},
 		{name: "exactly as many jobs as VMs", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29, 28)}, wanted: 3, overdue: 3},
 		{name: "the day's hours are used", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30)}, edit: func(in *Input) { in.VMHours = 48 }, overdue: 1, unserved: 1, reason: api.BurstReasonHoursCap, all: api.BurstReasonHoursCap},
@@ -91,5 +94,36 @@ func TestDecideOldestFirstAcrossGroups(t *testing.T) {
 	}
 	if !d.Groups[0].Oldest.Equal(now.Add(-40 * time.Minute)) {
 		t.Errorf("oldest %v", d.Groups[0].Oldest)
+	}
+}
+
+// An idle runner that can serve several label sets takes one job of one of
+// them, and as many jobs as possible find an idle runner.
+func TestDecideSharesIdleRunners(t *testing.T) {
+	in := func(a, b, c Group) Input {
+		a.Repo, b.Repo, c.Repo = "acme/web", "acme/web", "acme/web"
+		a.Labels, b.Labels, c.Labels = []string{"big"}, []string{"linux"}, []string{"x64"}
+		return Input{Now: now, Settings: settings(), Groups: []Group{a, b, c}}
+	}
+	for _, tc := range []struct {
+		name string
+		in   Input
+		want [3]int
+	}{
+		{"one runner for all three takes the oldest job", in(Group{Jobs: ages(20), Idle: []int{7}}, Group{Jobs: ages(30), Idle: []int{7}}, Group{Jobs: ages(15), Idle: []int{7}}), [3]int{1, 0, 1}},
+		{"the oldest job leaves the runner another one needs", in(Group{Jobs: ages(30), Idle: []int{1, 2}}, Group{Jobs: ages(20), Idle: []int{1}}, Group{}), [3]int{0, 0, 0}},
+		{"a chain of three", in(Group{Jobs: ages(30), Idle: []int{1, 2}}, Group{Jobs: ages(20), Idle: []int{2, 3}}, Group{Jobs: ages(15), Idle: []int{1, 2}}), [3]int{0, 0, 0}},
+		{"an idle runner for one set leaves the others alone", in(Group{Jobs: ages(30, 29)}, Group{Jobs: ages(20), Idle: []int{1}}, Group{}), [3]int{2, 0, 0}},
+	} {
+		d, total := Decide(tc.in), 0
+		for i, g := range d.Groups {
+			total += g.Wanted
+			if g.Wanted != tc.want[i] {
+				t.Errorf("%s: group %d wants %d, want %d", tc.name, i, g.Wanted, tc.want[i])
+			}
+		}
+		if d.Wanted != total || d.Unserved != 0 {
+			t.Errorf("%s: %+v", tc.name, d)
+		}
 	}
 }

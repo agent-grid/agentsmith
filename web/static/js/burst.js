@@ -12,7 +12,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const REASONS = {
   not_overdue: 'Not waiting long enough yet',
   no_pool: 'Not allowed in Settings',
-  idle_runner: 'One of your runners is free',
+  idle_runner: 'Left to your free runners',
   max_vms: 'VM limit reached',
   hours_cap: 'The day\'s VM-hours are used',
   spend_cap: 'The day\'s spend limit is reached',
@@ -62,7 +62,7 @@ export function burstPanel(b, fleetWide = null) {
     h('div', { class: 'panel-head' }, h('h2', null, 'On-demand runners'), h('span', { class: 'tag' }, 'Dry run'), fleetWide,
       kit.infoTip([
         'What would start for the jobs waiting now. No VM is created and nothing is spent.',
-        'One VM per job that has waited too long and that none of your free runners can take, oldest first, up to your limits.',
+        'One VM per job that has waited too long, oldest first, up to your limits. Each of your free runners that can take one of these jobs saves one VM.',
         'VM-hours and money are estimates: the number of VMs over time, at the hourly price in Settings. Not a bill. Jobs on GitHub-hosted labels and jobs that name no label are left out.',
       ], { label: 'About on-demand runners', key: 'burst' }),
       h('span', { class: 'spacer', style: 'flex:1' }), h('a', { class: 'small', href: '#/settings?burst=1' }, 'Settings')),

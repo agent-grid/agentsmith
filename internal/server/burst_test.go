@@ -232,3 +232,35 @@ func TestBurstUsage(t *testing.T) {
 		}
 	}
 }
+
+// Two idle runners take two of three overdue jobs; the third still calls for
+// a VM, on the Overview and in the recorded sample. A runner turning busy or
+// idle moves the count by one.
+func TestBurstIdleRunnersTakeOneJobEach(t *testing.T) {
+	f := newWaitingFixture(t)
+	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET labels_json = '["self-hosted","linux"]' WHERE status = 'queued'`); err != nil {
+		t.Fatal(err)
+	}
+	set := burstDryRun()
+	set.WaitS = 60
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	now := f.e.now()
+	for i, busy := range []bool{false, true} {
+		(&routingFixture{e: f.e}).beat(f.build1, "linux", "amd64",
+			api.RunnerState{RootHash: "ccccccccccc1", Name: "build-1-a", Scope: "acme/web", Managed: true, Listener: true},
+			api.RunnerState{RootHash: "ccccccccccc2", Name: "build-1-b", Scope: "acme/web", Managed: true, Listener: true, Busy: busy})
+		want := i + 1
+		b := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil)).Burst
+		if b.Wanted != want || len(b.Groups) != 1 || b.Groups[0].Overdue != 3 || b.Groups[0].Reason != api.BurstReasonIdleRunner {
+			t.Fatalf("%d idle: %+v", 2-i, b)
+		}
+		at := now.Add(time.Duration(i) * time.Second)
+		if err := f.e.srv.recordQueueSample(t.Context(), at); err != nil {
+			t.Fatal(err)
+		}
+		samples, err := f.e.st.BurstSamples(t.Context(), at, at)
+		if err != nil || len(samples) != 1 || samples[0].BurstWanted == nil || *samples[0].BurstWanted != want {
+			t.Fatalf("%d idle: sample %+v, %v", 2-i, samples, err)
+		}
+	}
+}
