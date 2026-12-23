@@ -206,11 +206,31 @@ const pic = idle => ({ jobs: 1, idle_runners: idle.length, idle_possible: 1, gro
   eligible: 0, eligible_busy: 0, possible: 2, possible_busy: 1, possible_matching: [{ machine: "gpu-1", runners: 2, busy: 1, pressure: [] }], idle }] });
 console.log(w.tileWords(pic([org])));
 console.log(w.tileIdleWords(pic([org])));
-console.log(w.tileIdleWords(pic([org, { reason: "missing_labels", runners: 2, os: "Linux", arch: "X64", missing: ["gpu"] }])));`)
+const no = { reason: "missing_labels", runners: 2, os: "Linux", arch: "X64", missing: ["gpu"] };
+console.log(w.tileIdleWords(pic([org, no])));
+// The Why line: one or several, and never "can't take them".
+console.log(w.whyLines(pic([org, no]).groups[0])[1]);
+console.log(w.whyLines(pic([{ ...org, runners: 2 }]).groups[0])[1]);
+// Merged from two platforms: the plural.
+console.log(w.whyLines(pic([org, { ...org, arch: "ARM64" }]).groups[0])[1]);
+// Beside able runners that are all busy, the match names those alone and the
+// tile's sentence says an idle org runner might.
+const both = pic([org]);
+Object.assign(both.groups[0], { cause: "busy", eligible: 1, eligible_busy: 1, oldest_created_at: new Date(0).toISOString(), matching: [{ machine: "build-1", runners: 1, busy: 1, pressure: [] }] });
+Object.assign(both, { idle_can_take: 0 });
+console.log(w.tileWords(both));
+console.log(w.tileIdleWords(both));
+console.log(w.runnersSentence(both, { idle: 1, busy: 2, waiting: true, now: 60e3 }).text);`)
 	want := strings.Join([]string{
 		"acme/web's 1 waiting need gpu: 2 org runners may match, 1 idle, on gpu-1",
 		"null",
 		"2 idle runners can't take them: 2 Linux without the gpu label",
+		"2 idle don't have the gpu label (Linux X64) · 1 idle is an org runner whose group access is not verified",
+		"2 idle are org runners whose group access is not verified",
+		"2 idle are org runners whose group access is not verified",
+		"acme/web's 1 waiting need gpu: 1 matches, busy, on build-1",
+		"null",
+		"1 job waiting needs self-hosted, gpu; the one idle runner is not sure to take it: 2 org runners might, 1 busy and 1 idle (group access not verified). The one runner that can take it is busy.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

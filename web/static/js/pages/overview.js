@@ -22,7 +22,7 @@ import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
+import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, fleetGroups, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
   runnersSentence, unlabelledGroups, longWait, capabilityState, capabilityNotes, possibleCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
@@ -356,7 +356,7 @@ function liveRow(d, ls, fw = () => null) {
         meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
         info: ['Runners running a job now, out of runners whose listener is up.',
           RESERVED_RULE,
-          'While jobs wait: how many idle runners can take one. A runner can take a job only if its labels include all of the job\'s labels and it is registered to the job\'s repo.'],
+          `While jobs wait: how many idle runners can take one. ${TAKE_RULE}`],
       }),
       kit.statTile({
         label: 'Waiting for a runner', value: liveCount(ls.waiting.length, ls.capped),
@@ -417,7 +417,7 @@ function capabilityPanel(d, win) {
   ];
   const head = [h('h2', null, 'Runners by what jobs ask for'), kit.infoTip([
     `One row per set of labels that jobs ask for: the jobs waiting now and the jobs that ran on your runners in the ${words}.`,
-    'A runner can take a job only if it has all of the job\'s labels and serves its repo: it is registered to the repo, or it is an org runner and GitHub\'s recent list says its runner group may be used by the repo. A runner can be counted in more than one row.',
+    `${TAKE_RULE} A runner can be counted in more than one row.`,
     'Matching runners serve any repo that asks for the labels. While jobs wait, the state is about the runners that serve those jobs\' repos.',
     'Not verified: an org runner that has the labels, but GitHub\'s runner group list is missing or out of date, the runner is not matched to one group member, or the repo is not on its group\'s list. It might take the job, so it is counted apart, never as able.',
     'Still unknown: which runner group a job asks for (GitHub gives only its labels, so a job that names only a group is in no row), whether a group is limited to some workflows, and access through groups inherited from an enterprise.',

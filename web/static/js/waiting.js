@@ -35,6 +35,9 @@ export function reservedWords(n, labels) {
 // The rule, for tips beside a reserved count.
 export const RESERVED_RULE = 'Reserved: runners with a label that has the word "release" (such as acme-release). GitHub still gives them any job whose labels they all carry; here they are shown apart from spare capacity.';
 
+// Which runners can take a job (routing.Access), for every tip that says it.
+export const TAKE_RULE = "A runner can take a job only if it has all of the job's labels and serves its repo: it is registered to the repo, or it is an org runner and GitHub's recent list says its runner group may be used by the repo.";
+
 // One group: "6 waiting · 2 eligible runners, both busy".
 export function groupWords(g) {
   const head = `${g.jobs} waiting`;
@@ -185,7 +188,7 @@ export function idleWords(it) {
     case 'wrong_platform': return plat ? `${what} ${are} ${plat}` : `${what} ${are} on another platform`;
     case 'missing_labels': return `${what} ${it.runners === 1 ? "doesn't" : "don't"} have ${missingWords(it)}${plat ? ` (${plat})` : ''}`;
     case 'release_only': return `${what} ${are} kept for releases${it.reserved_label ? ` (${it.reserved_label})` : ''}`;
-    case 'org_runner': return `${what} ${are} org runners whose group access is not verified`;
+    case 'org_runner': return `${what} ${are} ${it.runners === 1 ? 'an org runner' : 'org runners'} whose group access is not verified`;
     default: return `${what} can't take them`;
   }
 }
@@ -413,9 +416,12 @@ export function possibleCells(c) {
   // Each is verified for another repo that asks, so it is counted already.
   if (!n) return waiting ? { match: `${waiting} of them not verified for ${jobs}` } : null;
   const busy = c.possible_busy || 0;
-  // More than n might take the waiting jobs: some of them are verified for
-  // another repo that asks and counted in runners, so they are not part of n.
-  const more = waiting > n ? `; ${waiting} might take ${jobs}` : waiting < n ? ` (${waiting} for ${jobs})` : '';
+  // Those that might take the waiting jobs can include runners verified for
+  // another repo that asks: counted in runners, so not part of n. The bracket
+  // says "of these n", so it is only for when that can't be: no runner is
+  // counted as able, or none might take them.
+  const among = waiting < n && (!c.runners || !waiting);
+  const more = waiting === n ? '' : among ? ` (${waiting} for ${jobs})` : `; ${waiting} might take ${jobs}`;
   return {
     match: `+${n} not verified${more}`,
     ...(busy ? { busy: `+${busy} not verified` } : {}), ...(n > busy ? { idle: `+${n - busy} not verified` } : {}),
@@ -460,8 +466,10 @@ export function capabilityState(c, w, now = Date.now()) {
   // jobs it might take.
   const whose = groups.filter(g => g.possible > (g.possible_busy || 0));
   if (!(c.idle_can_take > 0) && mightIdle > 0 && whose.length) {
-    const repos = whose.map(g => g.repo);
-    const jobs = repos.length > 1 ? `jobs of ${repos.slice(0, -1).join(', ')} and ${repos[repos.length - 1]}` : `${repos[0]}'s ${whose[0].jobs === 1 ? 'job' : 'jobs'}`;
+    // At most two repos by name, those waiting longest: the cell stays short.
+    const repos = whose.map(g => g.repo), left = repos.length - 2;
+    const jobs = repos.length === 1 ? `${repos[0]}'s ${whose[0].jobs === 1 ? 'job' : 'jobs'}`
+      : left > 0 ? `jobs of ${repos[0]}, ${repos[1]} and ${left} more` : `jobs of ${repos[0]} and ${repos[1]}`;
     words += ` · ${plural(mightIdle, 'idle org runner', 'idle org runners')} might take ${jobs}`;
   }
   return [kind, words];
@@ -495,7 +503,9 @@ export function tileWords(w) {
 // The Busy runners tile's idle line: "8 idle runners can't take them: 4
 // registered to acme/api · 2 without the mac-ci label · 2 kept for
 // releases". An idle org runner that matches, its group access not verified,
-// might take them, so it is never in this line: tileWords counts it.
+// might take them, so it is never in this line. tileWords counts it only when
+// no runner is sure to match; beside able runners that are all busy it names
+// those alone, and the tile's sentence (runnersSentence) says that one might.
 export function tileIdleWords(w) {
   const g = fleetGroups(w)[0];
   const idle = mergedIdle(((g && g.idle) || []).filter(it => it.reason !== 'org_runner'), shortIdle);
