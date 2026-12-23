@@ -956,7 +956,7 @@ func TestObservedRunnerExposedSummary(t *testing.T) {
 	host := testHost("build-1")
 	host.OS = "windows"
 	exposed := "An observed runner on machine " + enrolled.MachineID + " has files a job could change or read, or that could not be checked."
-	unchecked := "An observed runner on machine " + enrolled.MachineID + " couldn't be checked (no read access)."
+	unchecked := "An observed runner on machine " + enrolled.MachineID + " couldn't be checked (usually no read access)."
 	now := e.now()
 	for _, tc := range []struct {
 		codes []string

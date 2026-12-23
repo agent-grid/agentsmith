@@ -49,7 +49,7 @@ const (
 // means the agent couldn't check the files, so it never reads as an exposure.
 func observedExposedSummary(machineID string, codes []string) string {
 	if !slices.ContainsFunc(codes, func(c string) bool { return c != api.ExposedUnknown }) {
-		return fmt.Sprintf("An observed runner on machine %s couldn't be checked (no read access).", machineID)
+		return fmt.Sprintf("An observed runner on machine %s couldn't be checked (usually no read access).", machineID)
 	}
 	return fmt.Sprintf("An observed runner on machine %s has files a job could change or read, or that could not be checked.", machineID)
 }
