@@ -200,7 +200,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if manual && pause != nil && pause.kind == api.GitHubPauseReserve {
 		// The pause ends at the reset GitHub's headers gave. A manual retry may
 		// check that with one real request.
-		if pause, budget, err = s.retryReserve(ctx, cred, limit, pauseOf); err != nil {
+		if pause, budget, err = s.retryReserve(ctx, cred, repos, limit, pauseOf); err != nil {
 			return delay, err
 		}
 	}

@@ -77,12 +77,12 @@ func capped[T, B any](ctx context.Context, c *Client, u *url.URL, maxPages int, 
 	n := 0
 	inner := c.BeforeRequest
 	defer func() { c.BeforeRequest = inner }()
-	c.BeforeRequest = func(ctx context.Context) error {
+	c.BeforeRequest = func(ctx context.Context, path string) error {
 		if n++; n > maxPages {
 			return ErrPagination
 		}
 		if inner != nil {
-			return inner(ctx)
+			return inner(ctx, path)
 		}
 		return nil
 	}

@@ -151,7 +151,7 @@ func TestGitHubSyncBlocked(t *testing.T) {
 	configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", []string{"acme/web"})
 	until := e.now().Add(time.Hour)
 	for kind, b := range map[string]githubBudget{
-		api.GitHubPauseRetry:  {RetryAt: until},
+		api.GitHubPauseRetry:  {rateReading: rateReading{RetryAt: until}},
 		api.GitHubPauseBudget: {PausedUntil: until},
 	} {
 		if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), b); err != nil {
@@ -248,7 +248,7 @@ func TestGitHubSyncIdentityChange(t *testing.T) {
 	defer fake.Close()
 	configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", []string{"acme/web"})
 	left := 70
-	b := githubBudget{Remaining: &left, Reset: now.Add(time.Hour)}
+	b := githubBudget{rateReading: rateReading{Remaining: &left, Reset: now.Add(time.Hour)}}
 	if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), b); err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +338,7 @@ func TestGitHubSyncRetryNoWatchedRepos(t *testing.T) {
 			configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", nil)
 			until := e.now().Add(time.Hour)
 			if backoff {
-				if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), githubBudget{RetryAt: until}); err != nil {
+				if err := e.st.PutState(t.Context(), budgetKey("asa_TESTTOKEN"), githubBudget{rateReading: rateReading{RetryAt: until}}); err != nil {
 					t.Fatal(err)
 				}
 			}

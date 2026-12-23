@@ -19,8 +19,10 @@ type Client struct {
 	token, version string
 	http           *http.Client
 	// Polling calls are sequential. Remaining reflects the latest response.
-	Remaining     *int
-	BeforeRequest func(context.Context) error
+	Remaining *int
+	// BeforeRequest gets the request's path below the API base ("/repos/…"):
+	// GitHub counts endpoint families apart.
+	BeforeRequest func(ctx context.Context, path string) error
 	AfterResponse func(context.Context, Rate, *HTTPError) error
 	// Auth, when set, supplies the bearer token per request instead of the
 	// fixed token, and gets one chance to refresh it after a 401 (the request
@@ -50,6 +52,9 @@ const maxResponseBody = 8 << 20
 type Rate struct {
 	Remaining *int
 	Reset     time.Time
+	// Path is the request's, as BeforeRequest got it. Resource is what GitHub
+	// calls the counter (x-ratelimit-resource); "core" can be several.
+	Path, Resource string
 	// NotModified: GitHub answered a conditional request with 304, which
 	// does not count against its primary rate limit.
 	NotModified bool
@@ -373,8 +378,9 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 		}
 		entry.key = c.ETagKey + "\x00" + u.String()
 	}
+	path := strings.TrimPrefix(u.Path, strings.TrimRight(c.base.Path, "/"))
 	if c.BeforeRequest != nil {
-		if err := c.BeforeRequest(ctx); err != nil {
+		if err := c.BeforeRequest(ctx, path); err != nil {
 			return nil, err
 		}
 	}
@@ -383,7 +389,7 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, dst any
 		return nil, ErrTransport
 	}
 	defer resp.Body.Close()
-	var rate Rate
+	rate := Rate{Path: path, Resource: resp.Header.Get("X-RateLimit-Resource")}
 	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && n >= 0 {
 		rate.Remaining = &n
 	}

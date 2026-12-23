@@ -232,7 +232,7 @@ func TestSlowedSyncIsSaid(t *testing.T) {
 func TestQuotaDelay(t *testing.T) {
 	now := jobTestNow
 	b := func(remaining int) githubBudget {
-		return githubBudget{Remaining: &remaining, Reset: now.Add(time.Hour)}
+		return githubBudget{rateReading: rateReading{Remaining: &remaining, Reset: now.Add(time.Hour)}}
 	}
 	for _, c := range []struct {
 		remaining, floor int

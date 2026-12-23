@@ -145,17 +145,98 @@ func (s *Server) hourlyLimit(ctx context.Context, cred pollCredential) (int, err
 	return cred.hourlyLimit(limit), nil
 }
 
+// githubBudget is what is known of a credential's requests. GitHub counts
+// endpoint families apart, whatever the token (SPEC.md §3.1 "Rate limits").
+// The embedded reading is that of /repos (and /user), which runs out first: it
+// alone drives the reserve, the pause and every number shown.
 type githubBudget struct {
-	Minutes           map[int64]int
-	Remaining         *int
-	Reset             time.Time
-	ResetFromHeader   bool
-	RetryAt           time.Time
-	RetryReason       string
-	SecondaryFailures int
+	rateReading
+	// Resource is what GitHub calls the /repos counter, when it says.
+	Resource string
+	// Others are the readings of other families, by the first part of their
+	// path ("orgs"). One pauses only its own requests, once it is used up.
+	Others  map[string]*rateReading
+	Minutes map[int64]int
 	// PausedUntil holds a budget pause until resumeHeadroom requests have
 	// expired from the window, so one expired minute does not end it.
 	PausedUntil time.Time
+}
+
+// rateReading is one GitHub counter: the latest rate headers, and the wait
+// after it refused a request.
+type rateReading struct {
+	Remaining *int
+	Reset     time.Time
+	// HeaderReset: Reset is from a header of this family. A row stored before
+	// the families were kept apart does not have it, so the first header
+	// replaces what may be another family's reading.
+	HeaderReset       bool
+	RetryAt           time.Time
+	RetryReason       string
+	SecondaryFailures int
+}
+
+// pathFamily is the endpoint family of an API path; "" for that of /repos,
+// whose counter /user and /users share.
+func pathFamily(path string) string {
+	first := pathHead(path)
+	switch first {
+	case "repos", "user", "users":
+		return ""
+	}
+	return first
+}
+
+func pathHead(path string) string {
+	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	return first
+}
+
+// other is the reading of path's family, nil for that of /repos.
+func (b *githubBudget) other(family string) *rateReading {
+	if family == "" {
+		return nil
+	}
+	if b.Others[family] == nil {
+		if b.Others == nil {
+			b.Others = map[string]*rateReading{}
+		}
+		b.Others[family] = &rateReading{}
+	}
+	return b.Others[family]
+}
+
+// answered is the reading an answer is about, nil for that of /repos. The path
+// decides, unless GitHub names the two counters: then its names do. It may
+// call both "core".
+func (b *githubBudget) answered(rate github.Rate) *rateReading {
+	first := pathHead(rate.Path)
+	switch {
+	case first == "repos":
+		if rate.Resource != "" {
+			b.Resource = rate.Resource
+		}
+		return nil
+	case rate.Resource != "" && b.Resource != "" && rate.Resource != b.Resource:
+		return b.other(first)
+	case rate.Resource != "" && rate.Resource == b.Resource && rate.Resource != "core":
+		return nil
+	}
+	return b.other(pathFamily(rate.Path))
+}
+
+// familyPause is a pause of the requests to path's family alone: its own
+// counter is used up, or GitHub refused it.
+func (b *githubBudget) familyPause(now time.Time, path string) *githubPause {
+	family := pathHead(path)
+	if b.Others[family] == nil {
+		return nil
+	}
+	pause := b.Others[family].limitPause(now, 0)
+	if pause != nil && pause.kind == api.GitHubPauseReserve {
+		pause.reason = "GitHub limit for /" + family + " requests reached"
+	}
+	return pause
 }
 
 type githubPause struct {
@@ -228,7 +309,7 @@ func (s *Server) editGitHubBudget(ctx context.Context, key string, edit func(*gi
 // count for the poller. floor is the credential's rateFloor, used with limit.
 func (s *Server) configureGitHubBudget(client *github.Client, key string, limit func(context.Context) (int, error), floor int, onRequest func(int)) {
 	client.ETags, client.ETagKey = s.jobs.etags, key
-	client.BeforeRequest = func(ctx context.Context) error {
+	client.BeforeRequest = func(ctx context.Context, path string) error {
 		var pause *githubPause
 		hourly := 0
 		if limit != nil {
@@ -244,11 +325,14 @@ func (s *Server) configureGitHubBudget(client *github.Client, key string, limit 
 			} else {
 				pause = b.pause(now, hourly, floor)
 			}
+			if pause == nil {
+				pause = b.familyPause(now, path)
+			}
 			if pause != nil {
 				// Save the pause (PausedUntil) without counting a request.
 				return nil
 			}
-			b.spend(now)
+			b.spend(now, path)
 			return nil
 		})
 		if err != nil {
@@ -275,28 +359,49 @@ func (s *Server) configureGitHubBudget(client *github.Client, key string, limit 
 
 // spend reserves quota for one request before it is sent, including when
 // requests share a token with enrollment. A failed transport still spent it.
-func (b *githubBudget) spend(now time.Time) {
+func (b *githubBudget) spend(now time.Time, path string) {
 	if b.Minutes == nil {
 		b.Minutes = make(map[int64]int)
 	}
 	b.Minutes[now.Truncate(time.Minute).Unix()]++
-	if b.Remaining != nil {
-		*b.Remaining--
+	if left := b.reserved(path); left != nil {
+		*left--
 	}
+}
+
+// reserved is the count a request to path is reserved from, nil if not known.
+func (b *githubBudget) reserved(path string) *int {
+	if o := b.other(pathFamily(path)); o != nil {
+		return o.Remaining
+	}
+	return b.Remaining
 }
 
 // observe takes in the answer to one request.
 func (b *githubBudget) observe(now time.Time, rate github.Rate, failure *github.HTTPError) {
 	if rate.NotModified {
-		b.refund(now)
+		b.refund(now, rate.Path)
 	}
-	b.observeRate(now, rate)
-	if failure != nil {
+	other := b.answered(rate)
+	if other == nil {
+		b.observeRate(now, rate)
+	} else {
+		other.observeRate(now, rate)
+	}
+	switch {
+	case failure == nil:
+		if other != nil {
+			other.SecondaryFailures = 0
+		}
+	case other != nil && failure.RetryAfter == "":
+		other.observeFailure(now, failure)
+	default:
+		// Retry-After tells the whole credential to wait, whatever the path.
 		b.observeFailure(now, failure)
 	}
 }
 
-func (b *githubBudget) observeFailure(now time.Time, failure *github.HTTPError) {
+func (b *rateReading) observeFailure(now time.Time, failure *github.HTTPError) {
 	retry, ok := failure.RetryAt(now)
 	if !ok {
 		return
@@ -313,18 +418,18 @@ func (b *githubBudget) observeFailure(now time.Time, failure *github.HTTPError) 
 
 // observeRate takes in the rate headers of a real answer, the only source of
 // GitHub's count and reset (SPEC.md §3.1 "Rate limits").
-func (b *githubBudget) observeRate(now time.Time, rate github.Rate) {
+func (b *rateReading) observeRate(now time.Time, rate github.Rate) {
 	if rate.Remaining == nil {
 		return
 	}
 	if rate.Reset.After(now) {
-		if b.ResetFromHeader && b.Reset.After(rate.Reset) {
+		if b.HeaderReset && b.Reset.After(rate.Reset) {
 			return
 		}
-		if !b.ResetFromHeader || rate.Reset.After(b.Reset) {
+		if !b.HeaderReset || rate.Reset.After(b.Reset) {
 			b.Remaining = rate.Remaining
 		}
-		b.Reset, b.ResetFromHeader = rate.Reset, true
+		b.Reset, b.HeaderReset = rate.Reset, true
 	} else if !b.Reset.After(now) {
 		// No reset to go by: guess one. A header whose reset has just passed
 		// (the two clocks differ a little) is about an hour that is ending, so
@@ -333,7 +438,7 @@ func (b *githubBudget) observeRate(now time.Time, rate github.Rate) {
 		if !rate.Reset.IsZero() {
 			guess = time.Minute
 		}
-		b.Reset, b.ResetFromHeader = now.Add(guess), false
+		b.Reset, b.HeaderReset = now.Add(guess), false
 	}
 	// Preserve the low-water mark within a reset window. Another request may
 	// have already reserved a slot or returned a newer balance.
@@ -344,7 +449,7 @@ func (b *githubBudget) observeRate(now time.Time, rate github.Rate) {
 
 // refund takes back a request GitHub answered 304: it was reserved before
 // sending but counts neither here nor against GitHub's primary limit.
-func (b *githubBudget) refund(now time.Time) {
+func (b *githubBudget) refund(now time.Time, path string) {
 	minute := now.Truncate(time.Minute).Unix()
 	if b.Minutes[minute] == 0 {
 		// The request was reserved in an earlier minute: take the newest.
@@ -358,14 +463,14 @@ func (b *githubBudget) refund(now time.Time) {
 	if b.Minutes[minute] > 0 {
 		b.Minutes[minute]--
 	}
-	if b.Remaining != nil {
-		*b.Remaining++
+	if left := b.reserved(path); left != nil {
+		*left++
 	}
 }
 
 // limitPause is a pause GitHub asked for: Retry-After, a secondary-limit
 // backoff, or the primary limit down to floor until its reset.
-func (b *githubBudget) limitPause(now time.Time, floor int) *githubPause {
+func (b *rateReading) limitPause(now time.Time, floor int) *githubPause {
 	if b.RetryAt.After(now) {
 		return &githubPause{b.RetryAt, b.RetryReason, api.GitHubPauseRetry}
 	}
@@ -433,24 +538,25 @@ func maxTime(a, b time.Time) time.Time {
 }
 
 // retryReserve makes the one real request a manual retry may make during a
-// reserve pause (GET /user), and returns the pause pauseOf finds then, if any.
+// reserve pause (to a watched repo, else GET /user: the same counter), and
+// returns the pause pauseOf finds then, if any.
 // The rate headers of its answer replace the stored count and reset; without
 // them the pause stays as it was. It counts like any request and still waits
 // for GitHub's backoff and the poller's own cap. GET /rate_limit is never
 // asked: its count and reset can differ from the headers the token really gets.
-func (s *Server) retryReserve(ctx context.Context, cred pollCredential, limit int, pauseOf func(*githubBudget) *githubPause) (*githubPause, githubBudget, error) {
+func (s *Server) retryReserve(ctx context.Context, cred pollCredential, repos []string, limit int, pauseOf func(*githubBudget) *githubPause) (*githubPause, githubBudget, error) {
 	client, err := s.newGitHubClient(cred, nil)
 	if err != nil {
 		return nil, githubBudget{}, err
 	}
-	client.BeforeRequest = func(ctx context.Context) error {
+	client.BeforeRequest = func(ctx context.Context, path string) error {
 		var held *githubPause
 		err := s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
 			now := s.Now().UTC()
 			other := *b
 			other.Remaining = nil // every pause but the reserve
 			if held = other.pause(now, limit, 0); held == nil {
-				b.spend(now)
+				b.spend(now, path)
 			}
 			return nil
 		})
@@ -462,15 +568,19 @@ func (s *Server) retryReserve(ctx context.Context, cred pollCredential, limit in
 	client.AfterResponse = func(ctx context.Context, rate github.Rate, failure *github.HTTPError) error {
 		return s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
 			now := s.Now().UTC()
-			if rate.Remaining != nil && rate.Reset.After(now) {
-				b.Remaining, b.Reset, b.ResetFromHeader = nil, time.Time{}, false
+			if rate.Remaining != nil && rate.Reset.After(now) && b.answered(rate) == nil {
+				b.Remaining, b.Reset, b.HeaderReset = nil, time.Time{}, false
 			}
 			b.observe(now, rate, failure)
 			return nil
 		})
 	}
 	// Whatever the answer, the budget now says whether the pause goes on.
-	_, _ = client.User(ctx)
+	if len(repos) > 0 {
+		_, _ = client.Repo(ctx, repos[0])
+	} else {
+		_, _ = client.User(ctx)
+	}
 	if ctx.Err() != nil {
 		return nil, githubBudget{}, ctx.Err()
 	}
