@@ -40,6 +40,7 @@ type runnerGroupMember struct {
 	name          string // GitHub's name for it, "" when the snapshot has none
 	repos, labels []string
 	fresh         bool
+	verifiedAt    time.Time // when GitHub gave the membership; zero when not known
 }
 
 type runnerGroupsInventory struct {
@@ -203,7 +204,7 @@ func (s *Server) runnerGroupInventory(ctx context.Context, now time.Time) (runne
 			key := runnerGroupKey(owner, group.ID)
 			out.options = append(out.options, api.RunnerGroupOption{Key: key, Owner: owner, ID: group.ID, Name: group.Name})
 			for id, labels := range group.Members {
-				members[id] = runnerGroupMember{key: key, name: group.Names[id], repos: group.Repos, labels: labels, fresh: current}
+				members[id] = runnerGroupMember{key: key, name: group.Names[id], repos: group.Repos, labels: labels, fresh: current, verifiedAt: snapshot.VerifiedAt}
 				if name := group.Names[id]; name != "" {
 					if _, dup := names[name]; dup {
 						names[name] = -1

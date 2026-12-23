@@ -143,6 +143,7 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 	get("runner_groups=acme:9", "partial", empty)
 	get("repos=acme/web&runner_labels=repo-only", "partial", one)
 	poll(1)
+	verified := e.now()
 	all := get("", "available", empty)
 	if want := []api.RunnerGroupOption{
 		{Key: "acme:10", Owner: "acme", ID: 10, Name: "Second"},
@@ -168,6 +169,10 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 	e.watch("acme/web", "acme/api", "other/web")
 	poll(2)
 	stale := get("runner_groups=acme:9", "stale", api.RunnerLabelCounts{Total: 1, Online: 1, MembershipLastKnown: 1})
+	// Said as of the last success, not of the attempt that failed since.
+	if stale.MembershipAsOf == nil || !stale.MembershipAsOf.Equal(verified) || all.MembershipAsOf != nil {
+		t.Fatalf("membership as of %v, want %v", stale.MembershipAsOf, verified)
+	}
 	if !reflect.DeepEqual(stale.GroupOptions, all.GroupOptions) {
 		t.Fatalf("partially fetched metadata replaced verified options: %v", stale.GroupOptions)
 	}
@@ -183,9 +188,20 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 	if len(removed.GroupOptions) != 1 || removed.GroupOptions[0].Key != "other:9" || laterPage.Load() != 3 {
 		t.Fatalf("removed groups or missing pagination: %v, %d", removed.GroupOptions, laterPage.Load())
 	}
+	verified = e.now()
 	e.advance(2 * runnerGroupRefreshInterval)
 	beat()
 	get("runner_groups=other:9", "stale", api.RunnerLabelCounts{Total: 1, Online: 1, MembershipLastKnown: 1})
+	// #507: the machine's own counts follow its agent while membership is
+	// old, a runner that turns busy included; never "status unknown".
+	busy := runner("bbbbbbbbbbb1", "other", 41, "other-local")
+	busy.Busy = true
+	f.beat(build2, "linux", "amd64", busy)
+	live := api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1, MembershipLastKnown: 1}
+	last := get("runner_groups=other:9", "stale", live)
+	if last.ByMachine[build2.MachineID] != live || last.MembershipAsOf == nil || !last.MembershipAsOf.Equal(verified) {
+		t.Fatalf("per machine on stale membership: %+v as of %v, want as of %v", last.ByMachine, last.MembershipAsOf, verified)
+	}
 	for _, invalid := range []string{"acme:0", "acme:-1", "acme:9223372036854775808", "acme/web:1", "acme:1,", strings.Repeat("acme:1,", 20) + "acme:1"} {
 		e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/runner-labels?runner_groups="+invalid, nil)
 	}

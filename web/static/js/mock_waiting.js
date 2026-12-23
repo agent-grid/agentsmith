@@ -781,6 +781,8 @@ const groupOf = r => (FX.GROUPS || []).find(g => g.id === r.group);
 const runnerId = r => 2000 + RUNNERS.indexOf(r);
 
 // The fixture's runner groups, with their members' GitHub runner ids.
+// When that membership was last verified: the paused fixture's last sync.
+export const waitingGroupsAsOf = () => iso(PAUSED_SINCE);
 export const waitingGroupsStatus = () => (FX.STALE_GROUPS ? 'stale' : 'available');
 export function waitingRunnerGroups() {
   return (FX.GROUPS || []).map(g => ({ ...g, members: RUNNERS.filter(r => groupOf(r) === g).map(runnerId) }));

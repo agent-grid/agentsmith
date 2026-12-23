@@ -155,7 +155,8 @@ type scopedRunner struct {
 	// lastKnown: it is in scope through a runner group whose evidence is not
 	// fresh, so its membership is the last verified one. Its state is the
 	// agent's either way.
-	lastKnown bool
+	lastKnown  bool
+	verifiedAt time.Time // when that membership was verified; zero when not known
 }
 
 // runnersInScope is every fleet runner the filters select, and every label
@@ -185,7 +186,7 @@ func runnersInScope(fleet []filterRunner, repos, labels []string, selected map[s
 			}
 			lastKnown = !member.fresh
 		}
-		sr := scopedRunner{RunnerLabelSnapshot: runner.RunnerLabelSnapshot, known: known, lastKnown: lastKnown}
+		sr := scopedRunner{RunnerLabelSnapshot: runner.RunnerLabelSnapshot, known: known, lastKnown: lastKnown, verifiedAt: member.verifiedAt}
 		switch fit, _ := routing.Fits(known, runner.unknown, labels); fit {
 		case routing.FitYes:
 			in = append(in, sr)
@@ -208,6 +209,7 @@ func runnerOwner(runner store.RunnerLabelSnapshot) string {
 
 func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected map[string]bool, groups runnerGroupsInventory) api.RunnerLabels {
 	out := api.RunnerLabels{Options: []string{}, GroupOptions: groups.options, GroupsStatus: groups.status, ByMachine: map[string]api.RunnerLabelCounts{}}
+	var asOf []time.Time
 	runners, maybe, options := runnersInScope(fleet, repos, labels, selected, groups)
 	for _, runner := range runners {
 		counts := out.ByMachine[runner.MachineID]
@@ -216,6 +218,7 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 		if runner.lastKnown {
 			counts.MembershipLastKnown++
 			out.Matching.MembershipLastKnown++
+			asOf = append(asOf, runner.verifiedAt)
 		}
 		// The state is the agent's report: unknown only when its machine's
 		// last runner scan failed.
@@ -236,6 +239,12 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 			}
 		}
 		out.ByMachine[runner.MachineID] = counts
+	}
+	// The oldest membership counted; not said when one's time is not known.
+	if len(asOf) > 0 {
+		if t := slices.MinFunc(asOf, time.Time.Compare); !t.IsZero() {
+			out.MembershipAsOf = &t
+		}
 	}
 	for _, runner := range maybe {
 		counts := out.ByMachine[runner.MachineID]

@@ -145,3 +145,47 @@ process.exit(0);`)
 		t.Log(got)
 	}
 }
+
+// #507: a runner group filter while GitHub is stale. Which runners belong to
+// the group is last known, their states are the agents': the Machines rows
+// keep the live busy and online counts and say when membership was verified.
+// "status unknown" is only for a machine whose own agent did not report.
+func TestStaleGroupMembershipKeepsLiveCountsOnMachines(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+const machines = await import("./js/pages/machines.js");
+const labels = await import("./js/runnerlabels.js");
+const items = (await handle("GET", "/api/ui/machines", null, "paused")).items;
+const show = async (name, edit = () => {}) => {
+  const inv = await handle("GET", "/api/ui/runner-labels?runner_groups=acme:41", null, "paused");
+  edit(inv);
+  const labelSel = { selected: [], groups: ["acme:41"], options: inv.options, groupsStatus: inv.groups_status, matching: inv.matching, byMachine: inv.by_machine, membershipAsOf: inv.membership_as_of || "", loaded: true, unreported: [], groupOptions: new Map() };
+  const main = new Node("main");
+  machines.view({ main, query: new URLSearchParams(), setQuery() {}, reload() {}, repaint() {} }, { items, sel: { repos: [], all: [], options: [] }, labelSel });
+  const rows = [];
+  walk(main, n => { if (n.classList && n.classList.contains("machine-label-match")) rows.push(squash(n)); });
+  console.log(name + ": " + rows.join(" | "));
+  if (name === "stale") console.log("notice: " + squash(labels.status({}, labelSel)));
+};
+await show("stale");
+await show("no time", inv => { delete inv.membership_as_of; });
+await show("agent silent", inv => { inv.by_machine[items[0].id] = { total: 6, online: 0, busy: 0, reserved: 0, unknown: 6, membership_last_known: 6 }; });
+process.exit(0);`)
+	lines := strings.Split(got, "\n")
+	if len(lines) != 4 {
+		t.Fatalf("output:\n%s", got)
+	}
+	for _, want := range []string{"6 matching 6 busy · 6 online group membership as of ", "5 matching 4 busy · 5 online group membership as of "} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("lacks %q in %q", want, lines[0])
+		}
+	}
+	if strings.Contains(lines[0], "status unknown") || !strings.Contains(lines[1], "Busy and online counts are live, from the agents.") {
+		t.Errorf("stale membership hides the agents' counts:\n%s\n%s", lines[0], lines[1])
+	}
+	if !strings.Contains(lines[2], "group membership as last verified") {
+		t.Errorf("no time known: %s", lines[2])
+	}
+	if strings.Count(lines[3], "status unknown") != 1 || !strings.Contains(lines[3], "6 status unknown") {
+		t.Errorf("a machine whose agent did not report: %s", lines[3])
+	}
+}

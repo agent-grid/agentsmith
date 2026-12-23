@@ -1,5 +1,7 @@
 package api
 
+import "time"
+
 // RunnerLabels is the dashboard's inventory of known runner labels and,
 // when filtered, the counts of runners matching the project, group and labels.
 type RunnerLabels struct {
@@ -8,6 +10,10 @@ type RunnerLabels struct {
 	Options      []string                     `json:"options"`
 	Matching     RunnerLabelCounts            `json:"matching"`
 	ByMachine    map[string]RunnerLabelCounts `json:"by_machine"`
+	// MembershipAsOf is when GitHub last verified the oldest membership
+	// behind Matching.MembershipLastKnown; absent with none, or when that
+	// time is not known.
+	MembershipAsOf *time.Time `json:"membership_as_of,omitempty"`
 }
 
 type RunnerGroupOption struct {

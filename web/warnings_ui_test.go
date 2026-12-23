@@ -148,9 +148,9 @@ console.log("status: " + (l.status({}, sel)?.textContent || "").trim());
 console.log("overview status: " + l.status({}, sel, { groupNotice: false }));
 `)
 	want := strings.Join([]string{
-		"runner-groups:stale | warn | Runner group inventory is stale. Showing matches from the last verified membership.",
+		"runner-groups:stale | warn | Runner group inventory is stale. Showing matches from the last verified membership. Busy and online counts are live, from the agents.",
 		"available: null",
-		"status: Runner group inventory is stale. Showing matches from the last verified membership.",
+		"status: Runner group inventory is stale. Showing matches from the last verified membership. Busy and online counts are live, from the agents.",
 		"overview status: null",
 	}, "\n")
 	if got != want {

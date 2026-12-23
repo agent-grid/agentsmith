@@ -1,4 +1,5 @@
 import { asOf } from './stale.js';
+import { clockOrStamp } from './clock.js';
 import { h, fmtNum } from './dom.js';
 import { api } from './api.js';
 import { lucide } from './icons/lucide.js';
@@ -80,6 +81,7 @@ function refresh(ctx, sel, repos) {
     sel.groupsStatus = GROUP_STATUS.has(snapshot.groups_status) ? snapshot.groups_status : 'unavailable';
     sel.matching = snapshot.matching;
     sel.byMachine = snapshot.by_machine;
+    sel.membershipAsOf = snapshot.membership_as_of || '';
     sel.loaded = true;
     sel.failed = false;
   }).catch(() => {
@@ -97,9 +99,24 @@ const GROUP_STATUS = new Map([
   ['unavailable', 'Runner group inventory is unavailable.'],
 ]);
 
+// Old evidence is only about which runners are in a group; their states come
+// from the agents (#507).
+function groupStatusWords(sel) {
+  const text = GROUP_STATUS.get(sel.groupsStatus);
+  return text && sel.groupsStatus === 'stale' ? `${text} Busy and online counts are live, from the agents.` : text;
+}
+
+// "group membership as of 23:21 PT", for kept of a machine's total matching
+// runners counted through a membership GitHub has not verified recently.
+export function membershipWords(sel, counts) {
+  const kept = counts?.membership_last_known || 0;
+  if (!kept) return '';
+  return `${kept < counts.total ? `${kept} by ` : ''}group membership ${sel.membershipAsOf ? `as of ${clockOrStamp(sel.membershipAsOf)}` : 'as last verified'}`;
+}
+
 // The runner group inventory notice as an Overview Warnings row, or null.
 export function groupNoticeItem(sel) {
-  const text = sel && GROUP_STATUS.get(sel.groupsStatus);
+  const text = sel && groupStatusWords(sel);
   if (!text) return null;
   return { key: `runner-groups:${sel.groupsStatus}`, kind: 'warn', what: text };
 }
@@ -111,7 +128,7 @@ export function status(ctx, sel, { groupNotice: withNotice = true } = {}) {
   const inventory = sel.groups.length ? 'runner filters' : 'runner labels';
   const subject = sel.groups.length ? 'Runner filters' : 'Runner labels';
   const retry = sel.groups.length ? 'runner filters' : 'labels';
-  const groupNotice = withNotice ? GROUP_STATUS.get(sel.groupsStatus) : '';
+  const groupNotice = withNotice ? groupStatusWords(sel) : '';
   const lines = [];
   if (sel.failed) {
     lines.push(h('div', { class: 'statusline', role: 'status', 'data-scope': 'runner-label-status' },
@@ -249,7 +266,7 @@ export function summary(sel, waiting, note = 'Other figures keep their project o
     : waiting.as_of ? `${fmtNum(jobs)} ${jobs === 1 ? 'job' : 'jobs'} waiting ${asOf(waiting.as_of)}, requested all selected labels; GitHub sync is not current.`
       : 'Waiting jobs that request these labels are not known: GitHub has not synced yet.';
   return panel('Matching runners now', h('div', null, h('div', null, result),
-    counts?.total ? h('div', { class: 'small muted', 'data-scope': 'labels-source' }, `Runner states are live, from the agents.${kept ? ` ${kept === counts.total ? 'Runner group membership is' : `For ${fmtNum(kept)} of them, runner group membership is`} as GitHub last verified it.` : ''}`) : null,
+    counts?.total ? h('div', { class: 'small muted', 'data-scope': 'labels-source' }, `Runner states are live, from the agents.${kept ? ` ${kept === counts.total ? 'Runner group membership is' : `For ${fmtNum(kept)} of them, runner group membership is`} as GitHub last verified it${sel.membershipAsOf ? `, ${asOf(sel.membershipAsOf)}` : ''}.` : ''}`) : null,
     n ? h('div', { class: 'small' }, `${fmtNum(n)}${counts.total ? ' more' : ''} might match: ${n === 1 ? 'its' : 'their'} labels are not known.`) : null,
     waiting && sel.selected.length ? h('div', { class: 'small', 'data-scope': 'labels-waiting' }, line) : null,
     h('div', { class: 'small muted' }, note)));
