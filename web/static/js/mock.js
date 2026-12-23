@@ -2044,6 +2044,7 @@ const GH_REPOS = [
   { id: 103, full_name: 'acme/docs', private: false, installation_id: 7 },
   { id: 104, full_name: 'acme/infra', private: true, installation_id: 7 },
 ];
+const isPublicRepo = repo => GH_REPOS.some(g => !g.private && g.full_name === repo.toLowerCase());
 
 // The GitHub App token source (api.GitHubTokenSource), null without one.
 function tokenSource(now) {
@@ -2337,7 +2338,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function withBurst(d, waiting) {
   const set = state.cur.burst;
   if (set.mode === 'off') return d;
-  return { ...d, burst: overviewBurst(set, waiting(), Date.now()), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
+  return { ...d, burst: overviewBurst(set, waiting(), Date.now(), isPublicRepo), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
 }
 
 export async function handle(method, path, body, mode) {
@@ -2441,6 +2442,10 @@ export async function handle(method, path, body, mode) {
       if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
       const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
       if (bad >= 0) throw new ApiError(400, 'bad_request', `pool ${bad + 1}: name 1–20 repos`);
+      const saved = state.cur.burst.pools.flatMap(p => p.repos);
+      (b.burst.pools || []).forEach((p, i) => p.repos.map(r => r.toLowerCase()).forEach(r => {
+        if (isPublicRepo(r) && !saved.includes(r)) throw new ApiError(409, 'burst_public_repo', `pool ${i + 1}: ${r} is public. Public repositories get no on-demand VMs.`);
+      }));
       if (b.burst.mode === 'on') throw new ApiError(409, 'burst_unavailable', 'This version can only show what it would start (dry run). It can\'t create cloud VMs yet.');
     }
     // Validate rules before writing anything, like the server.

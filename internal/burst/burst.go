@@ -22,6 +22,8 @@ type Group struct {
 	// Idle: the idle runners known to be able to take these jobs, each by
 	// a number that is the same in every group it can serve.
 	Idle []int
+	// Public: the repo is known to be public.
+	Public bool
 }
 
 // Input is everything one decision depends on.
@@ -85,6 +87,8 @@ func Decide(in Input) Decision {
 			d.Reason = api.BurstReasonStale
 		case d.Overdue == 0:
 			d.Reason = api.BurstReasonNotOverdue
+		case g.Public:
+			d.Reason = api.BurstReasonPublicRepo
 		case PoolFor(in.Settings.Pools, g.Repo, g.Labels) < 0:
 			d.Reason = api.BurstReasonNoPool
 		default:
