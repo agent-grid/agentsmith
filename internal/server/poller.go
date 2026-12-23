@@ -273,7 +273,10 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	// jobs it read count as confirmed, so only now is the queue known
 	// (#170 review: sampling before the status was saved stored a false 0).
 	if cycle.liveOK {
-		if err := s.recordQueueSample(ctx, s.Now().UTC().Truncate(time.Second)); err != nil && ctx.Err() == nil {
+		at := s.Now().UTC().Truncate(time.Second)
+		if err := s.recordQueueSample(ctx, at); err == nil {
+			s.offerBurstSample(ctx, at)
+		} else if ctx.Err() == nil {
 			s.Log.Warn("could not record queue sample")
 		}
 	}

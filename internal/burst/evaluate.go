@@ -1,6 +1,7 @@
 package burst
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -14,8 +15,7 @@ type Sample struct {
 	// SyncedAt is when the last successful GitHub sync began. Overdue and Ran
 	// are what it found.
 	SyncedAt time.Time
-	// Wanted is the VMs the backlog needs, oldest need first. Their runner
-	// groups were just checked.
+	// Wanted is the VMs the backlog needs, oldest need first.
 	Wanted  []StartSpec
 	Overdue []Pool      // the pools with an overdue job
 	Ran     []RunnerRef // the runners that jobs name, at least since the oldest VM not judged
@@ -45,11 +45,6 @@ type Held struct {
 	Reason string // a Held* code
 }
 
-// noReserve is a MayStart that said no or could not say.
-type noReserve struct{ error }
-
-func (e noReserve) Unwrap() error { return e.error }
-
 // Evaluate judges the VMs that ended, and starts those of s.Wanted that the
 // caps, the pools' waits and the pause allow. It is called for every queue
 // sample, in every mode, also when nothing is wanted: only it judges.
@@ -77,7 +72,9 @@ func (e *Engine) Evaluate(ctx context.Context, s Sample) (out Evaluation, err er
 	}
 
 	errs := []error{e.judge(ctx, s)}
-	noCount := map[string]bool{} // organizations whose GitHub count allows no start
+	// What one start was refused for holds the others of its organization (the
+	// count) or pool (the group) too: they are not asked about again.
+	refusals := map[string]string{}
 	for i, spec := range s.Wanted {
 		// Read again for each: a start takes minutes.
 		reason, err := e.held(ctx, spec, len(out.Started))
@@ -86,9 +83,9 @@ func (e *Engine) Evaluate(ctx context.Context, s Sample) (out Evaluation, err er
 			errs = append(errs, err)
 			break
 		}
-		org := strings.ToLower(spec.Org)
-		if reason == "" && noCount[org] {
-			reason = HeldReserve
+		org, pool := strings.ToLower(spec.Org), Pool{spec.Org, spec.Group, spec.Labels}.Key()
+		if reason == "" {
+			reason = cmp.Or(refusals[org], refusals[pool])
 		}
 		if reason == "" {
 			row, err := e.Start(ctx, spec)
@@ -100,8 +97,15 @@ func (e *Engine) Evaluate(ctx context.Context, s Sample) (out Evaluation, err er
 				continue
 			}
 			reason = HeldUnknown
-			if errors.As(err, new(noReserve)) {
-				noCount[org], reason = true, HeldReserve
+			var no refused
+			if errors.As(err, &no) {
+				reason = no.reason
+				switch reason {
+				case HeldReserve:
+					refusals[org] = reason
+				case HeldGroupOpen, HeldUnknown:
+					refusals[pool] = reason
+				}
 			}
 			if now, _ := e.held(ctx, spec, len(out.Started)); now != "" {
 				reason = now // paused or turned off just then

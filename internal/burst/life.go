@@ -3,6 +3,7 @@ package burst
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -35,7 +36,7 @@ const (
 	EndExpired         = "expired"          // its end time passed
 	EndDeleteAll       = "delete_all"       // the admin deleted every burst VM
 	EndCancelled       = "cancelled"        // burst was turned off or paused
-	EndRestart         = "restart"          // the server restarted while it was planned
+	EndRestart         = "restart"          // its start broke off before a VM was asked for, mostly by a restart
 	EndRegisterRefused = "register_refused" // GitHub refused the runner
 	EndRegisterFailed  = "register_failed"  // GitHub gave no usable answer
 	EndRegisterTimeout = "register_timeout"
@@ -66,6 +67,8 @@ type Row struct {
 	RunnerID  int64 // GitHub's, 0 until registered
 	RanJob    bool  // its runner was seen busy
 	EndReason string
+	// Size goes into the audit row of the start only and is never read back.
+	Size string
 	// USDPerHour is the price when it started, for the estimates.
 	USDPerHour float64
 	// Outcome is what an ended VM says about its pool, "" until it is judged.
@@ -74,6 +77,15 @@ type Row struct {
 	// Rev changes with every write. A write names the one it read, so a
 	// decision made on an old row changes nothing.
 	Rev int64
+}
+
+// StartFailed: GitHub or the cloud did not give what the start asked for.
+func (r Row) StartFailed() bool {
+	switch r.EndReason {
+	case EndRegisterRefused, EndRegisterFailed, EndRegisterTimeout, EndCreateTimeout, EndProvisionFailed:
+		return true
+	}
+	return strings.HasPrefix(r.EndReason, endCloud)
 }
 
 // Live: not deleted.
@@ -212,6 +224,8 @@ func next(r Row, s seen, c control, starting bool, now time.Time) step {
 			return step{to: Booting}
 		case !c.On || c.paused && r.SentAt.IsZero():
 			return first(EndCancelled)
+		case r.SentAt.IsZero() && (!starting || late):
+			return first(EndRestart) // the cloud was never asked, and won't be
 		case late:
 			return first(EndCreateTimeout)
 		}

@@ -324,7 +324,10 @@ function checks(c, win) {
     rows.push({ kind: 'warn', what: `Workflow p95 ${fmtDur(c.wall_p95_s)}`, meta: c.wall_workflow || null });
   }
   if (hints.some(t => /hosted|unclassified|other runners/i.test(t))) {
-    rows.push({ kind: 'warn', what: 'Jobs ran outside the fleet', action: { label: 'View jobs', href: `#/jobs?window=${encodeURIComponent(win)}`, small: true } });
+    rows.push({ kind: 'warn', what: 'Jobs ran on runners that aren\'t known to be yours', action: { label: 'View jobs', href: `#/jobs?window=${encodeURIComponent(win)}`, small: true } });
+  }
+  if (hints.some(t => /your runners without an agent/i.test(t))) {
+    rows.push({ kind: 'warn', what: 'Jobs ran on your runners without an agent', meta: 'Not in these numbers', action: addMachine });
   }
   if (!rows.length) {
     return h('div', { class: 'statusline cap-ok', role: 'status' }, h('span', { class: 'att-shape pass' }, icon('pass')), h('span', null, 'No capacity warnings'), fw());

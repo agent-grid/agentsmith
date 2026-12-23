@@ -7,13 +7,16 @@ import (
 	"time"
 )
 
-// Ledger keeps the rows (table burst_vms) and the pause (burst_pause).
+// Ledger keeps the rows (table burst_vms) and the pause (burst_pause). Each
+// write that the audit log names adds its audit row in the same transaction,
+// and fails with it. The one exception is the end reason of a failed start.
 type Ledger interface {
 	InsertBurstVM(ctx context.Context, r Row) error
 	// LiveBurstVMs is every row that is not deleted, oldest first.
 	LiveBurstVMs(ctx context.Context) ([]Row, error)
 	// UpdateBurstVM writes r if the row still has r.Rev, and says whether it
-	// did. The stored Rev then is r.Rev+1.
+	// did. The stored Rev then is r.Rev+1. It can be true beside an error: r
+	// is written and only the audit row of a failed start is missing.
 	UpdateBurstVM(ctx context.Context, r Row) (bool, error)
 	// BurstOrgs is every organization with a row that is live or was deleted
 	// at since or later.
@@ -36,50 +39,127 @@ type Ledger interface {
 	// PauseBurst stores p's time, reason and pool, unless burst is paused.
 	PauseBurst(ctx context.Context, p Pause) error
 	// ResumeBurst ends the pause and stores when. Without one it does nothing.
-	ResumeBurst(ctx context.Context, at time.Time) error
+	ResumeBurst(ctx context.Context, by string, at time.Time) error
+
+	// AuditBurstReap writes the audit row of a delete by the reaper, unless
+	// that VM or runner has one.
+	AuditBurstReap(ctx context.Context, r Removed, at time.Time) error
+	// BurstVMsListed stores that the cloud's list, read at at, named n VMs of
+	// this installation, with a row or without.
+	BurstVMsListed(ctx context.Context, n int, at time.Time) error
 }
 
 // Engine starts VMs and moves them through their life. How many a backlog
 // needs it is told.
 type Engine struct {
-	Ledger  Ledger
+	Ledger Ledger
+	// Cloud and Runners are changed by UseClients once anything runs.
 	Cloud   Cloud
 	Runners Runners
-	Control func(context.Context) (Control, error)
-	Now     func() time.Time
-	Install string // this installation's id
+	// CheckGroup returns the id of the spec's runner group, read live, when
+	// only the pool's repositories can use it and none of them runs code from
+	// outside, else an error: ErrGroupOpen, or that of a read that failed.
+	// Only Start calls it.
+	CheckGroup func(context.Context, StartSpec) (int64, error)
+	Control    func(context.Context) (Control, error)
+	Now        func() time.Time
+	Install    string // this installation's id
 
 	pass sync.Mutex // one pass at a time
 
-	reaping sync.Mutex            // one run of the reaper at a time
-	failing map[Trouble]time.Time // since when
-	sent    map[Trouble]sentDelete
+	reaping  sync.Mutex            // one run of the reaper at a time
+	failing  map[Trouble]time.Time // since when
+	sent     map[Trouble]sentDelete
+	unlogged map[Removed]time.Time // deletes whose audit row could not be written yet
 
 	mu       sync.Mutex
 	starting map[string]bool // rows whose Start is running in this process
+	replaced replaced        // how often each part was
 	unstored *Pause          // a pause that could not be stored yet
+
+	storing sync.Mutex // held while unstored is stored, and while Resume ends a pause
 
 	evaluating sync.Mutex // one evaluation at a time
 	evaluated  time.Time  // the last sample
 }
 
 // ErrNotStarted: burst is off or paused, GitHub's count is down to the reserve,
-// or the row was ended while the VM was being started. The next pass clears up
-// what is left.
+// the runner group is not safe, or the row was ended while the VM was being
+// started. The next pass clears up what is left.
 var ErrNotStarted = errors.New("burst VM not started")
 
-// StartSpec is one VM to start. GroupID is the runner group that was checked
-// just before; Group is its name, for the row only.
+// ErrGroupOpen: the runner group admits more than the pool's repositories, or
+// one of those could run a stranger's code, or GitHub did not say.
+var ErrGroupOpen = errors.New("the runner group is open")
+
+// refused is why Start wrote no row, as a Held* code.
+type refused struct {
+	reason string
+	error
+}
+
+func (r refused) Unwrap() error { return r.error }
+
+func refuse(reason string, err error) error { return errors.Join(ErrNotStarted, refused{reason, err}) }
+
+// StartSpec is one VM to start.
 type StartSpec struct {
 	Org, Repo, Group string
-	GroupID          int64
+	PoolRepos        []string // the only ones the group may admit
 	Labels           []string
+	Size             string // the cloud's name for it, for the audit row
 	Lifetime         time.Duration
 	USDPerHour       float64
 }
 
-func (e *Engine) cloud() boundedCloud     { return boundedCloud{e.Cloud, e.saw} }
-func (e *Engine) runners() boundedRunners { return boundedRunners{e.Runners, e.saw} }
+// UseClients replaces the clients, for new settings or credentials. What is
+// going on uses the new ones from its next call on, but a run of the reaper
+// and a start keep their cloud client: the new one may reach another account
+// once no row is live. The caller sees to it that it reaches the same VMs
+// while one is. changed is what an answer that is still to come can no longer
+// speak for: see saw.
+func (e *Engine) UseClients(c Cloud, r Runners, changed Changed) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.Cloud, e.Runners = c, r
+	if changed.Account {
+		e.replaced.account++
+	}
+	if changed.Account || changed.CloudCredential {
+		e.replaced.cloudCredential++
+	}
+	if changed.GitHubToken {
+		e.replaced.githubToken++
+	}
+}
+
+// Changed is what new clients have that those before did not. Other settings,
+// such as the size of a VM, are not in it.
+type Changed struct {
+	Account         bool // the cloud's, so its quota and its credential too
+	CloudCredential bool
+	GitHubToken     bool
+}
+
+type replaced struct{ account, cloudCredential, githubToken int }
+
+func (e *Engine) cloud() boundedCloud {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return boundedCloud{e.Cloud, e.sawNow()}
+}
+
+func (e *Engine) runners() boundedRunners {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return boundedRunners{e.Runners, e.sawNow()}
+}
+
+// sawNow is saw for a call with the clients of now. Hold e.mu.
+func (e *Engine) sawNow() sawFunc {
+	asked := e.replaced
+	return func(ctx context.Context, err error, start bool) { e.saw(ctx, err, start, asked) }
+}
 
 // control reads the settings and the pause. With an error nothing may start.
 func (e *Engine) control(ctx context.Context) (control, error) {
@@ -125,10 +205,11 @@ func (e *Engine) write(ctx context.Context, r *Row) (bool, error) {
 
 // Start starts one VM: the row first, then the runner, then the VM. The row
 // tells every later pass what may exist, wherever this stops. It asks for the
-// mode, the pause and GitHub's reserve only; Evaluate applies the rest.
+// price, the mode, the pause, GitHub's reserve and the runner group; Evaluate
+// applies the limits.
 func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	if !(spec.USDPerHour > 0) { // the spend cap would not see it
-		return Row{}, errors.Join(ErrNotStarted, errors.New("the VM has no price"))
+		return Row{}, refuse(HeldNoPrice, errors.New("the VM has no price"))
 	}
 	c, err := e.control(ctx)
 	if err != nil {
@@ -140,19 +221,32 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	// Asked once, before anything exists. A start under way is finished: the
 	// create needs no GitHub request, and stopping would cost one more.
 	if err := e.runners().MayStart(ctx, spec.Org); err != nil {
-		return Row{}, errors.Join(ErrNotStarted, noReserve{err})
+		return Row{}, refuse(HeldReserve, err)
+	}
+	// Last, so that a VM that can't start for another reason costs none of its
+	// requests, and so that little can change before the registration.
+	group, err := e.checkGroup(ctx, spec)
+	if err != nil {
+		reason := HeldUnknown
+		if errors.Is(err, ErrGroupOpen) {
+			reason = HeldGroupOpen
+		}
+		return Row{}, refuse(reason, named("runner group", err))
 	}
 	now := e.Now()
 	id := NewRowID()
-	r := Row{ID: id, Name: VMName(e.Install, id), Org: spec.Org, Repo: spec.Repo, Labels: spec.Labels, Group: spec.Group,
+	r := Row{ID: id, Name: VMName(e.Install, id), Org: spec.Org, Repo: spec.Repo, Labels: spec.Labels, Group: spec.Group, Size: spec.Size,
 		State: Planned, StateAt: now, CreatedAt: now, ExpiresAt: now.Add(spec.Lifetime), USDPerHour: spec.USDPerHour}
 	e.setStarting(id, true)
 	defer e.setStarting(id, false)
 	if err := e.Ledger.InsertBurstVM(ctx, r); err != nil {
 		return Row{}, err
 	}
+	// Kept to the end. From here on the row holds the account, until a pass
+	// or Delete all ends it.
+	cloud := e.cloud()
 
-	runner, jit, err := e.runners().Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, GroupID: spec.GroupID, Labels: r.Labels})
+	runner, jit, err := e.runners().Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, GroupID: group, Labels: r.Labels})
 	if err != nil {
 		// It may be registered all the same: the pass looks it up by name.
 		r.EndReason = EndRegisterFailed
@@ -177,7 +271,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	if ok, err := e.write(ctx, &r); !ok || err != nil {
 		return r, errors.Join(ErrNotStarted, err)
 	}
-	err = e.cloud().Create(ctx, VMSpec{Name: r.Name, Expires: r.ExpiresAt, JITConfig: NewSecret(jit)})
+	err = cloud.Create(ctx, VMSpec{Name: r.Name, Expires: r.ExpiresAt, JITConfig: NewSecret(jit)})
 	var refused *CloudError
 	switch {
 	case err == nil:
@@ -193,13 +287,13 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 		return r, errors.Join(err, werr)
 	}
 	// A pass or Delete all was quicker, and what it wrote stands.
-	return e.overtaken(ctx, r, err)
+	return e.overtaken(ctx, cloud, r, err)
 }
 
 // overtaken is the end of a start whose row was changed meanwhile. If the row
 // has ended, the VM is deleted here: a row that is deleted already is in no
 // later pass.
-func (e *Engine) overtaken(ctx context.Context, r Row, createErr error) (Row, error) {
+func (e *Engine) overtaken(ctx context.Context, cloud boundedCloud, r Row, createErr error) (Row, error) {
 	ctx = context.WithoutCancel(ctx)
 	rows, err := e.Ledger.LiveBurstVMs(ctx)
 	if err != nil {
@@ -217,7 +311,7 @@ func (e *Engine) overtaken(ctx context.Context, r Row, createErr error) (Row, er
 	if !live {
 		r = r.move(Deleted, "", e.Now())
 	}
-	return r, errors.Join(ErrNotStarted, createErr, e.cloud().Delete(ctx, r.Name))
+	return r, errors.Join(ErrNotStarted, createErr, cloud.Delete(ctx, r.Name))
 }
 
 func ignoreGone(err error) error {
@@ -429,7 +523,7 @@ func (e *Engine) dropRunner(ctx context.Context, r Row, v view) (bool, error) {
 		}
 		id = x.ID
 	}
-	d, err := e.deleteIdle(ctx, r.Org, id)
+	d, err := e.deleteIdle(ctx, r.Org, id, func() {})
 	if d == dropBusy && (r.State == Booting || r.State == Idle) {
 		r = r.move(Busy, "", e.Now())
 		_, err = e.write(ctx, &r)
@@ -449,8 +543,9 @@ const (
 )
 
 // deleteIdle deletes a runner unless it has a job. It reads it just before,
-// and GitHub's refusal is the last word.
-func (e *Engine) deleteIdle(ctx context.Context, org string, id int64) (dropped, error) {
+// and GitHub's refusal is the last word. before runs when it is about to send
+// the delete, and when the time is up by then, none is sent.
+func (e *Engine) deleteIdle(ctx context.Context, org string, id int64, before func()) (dropped, error) {
 	x, err := e.runners().Get(ctx, org, id)
 	switch {
 	case errors.Is(err, ErrRunnerNotFound):
@@ -459,6 +554,10 @@ func (e *Engine) deleteIdle(ctx context.Context, org string, id int64) (dropped,
 		return dropKept, err
 	case x.Busy:
 		return dropBusy, nil
+	}
+	before()
+	if err := ctx.Err(); err != nil {
+		return dropKept, err
 	}
 	switch err := e.runners().Delete(ctx, org, id); {
 	case err == nil:
@@ -475,9 +574,10 @@ func (e *Engine) deleteIdle(ctx context.Context, org string, id int64) (dropped,
 // DeleteAll ends every live VM at once, busy ones too, without asking GitHub.
 // It pauses burst first, or the same jobs would start new ones; if the pause
 // can't be stored it holds in this process, and the VMs go all the same. A
-// delete the cloud did not take is repeated by every pass.
-func (e *Engine) DeleteAll(ctx context.Context) error {
-	errs := []error{e.pause(ctx, Pause{At: e.Now(), Reason: PauseDeleteAll})}
+// delete the cloud did not take is repeated by every pass. by is who asked,
+// for the audit row.
+func (e *Engine) DeleteAll(ctx context.Context, by string) error {
+	errs := []error{e.pause(ctx, Pause{At: e.Now(), Reason: PauseDeleteAll, By: by})}
 	for {
 		rows, err := e.Ledger.LiveBurstVMs(ctx)
 		if err != nil {
@@ -490,11 +590,10 @@ func (e *Engine) DeleteAll(ctx context.Context) error {
 			}
 			r = r.move(Deleting, EndDeleteAll, e.Now())
 			ok, err := e.write(ctx, &r)
+			errs = append(errs, err) // the other VMs still go
 			switch {
-			case err != nil:
-				errs = append(errs, err) // the other VMs still go
 			case !ok:
-				again = true // it moved since it was read: read it again
+				again = again || err == nil // it moved since it was read: read it again
 			case !r.SentAt.IsZero():
 				errs = append(errs, e.cloud().Delete(ctx, r.Name))
 			}

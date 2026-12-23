@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,24 +11,37 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// v27 keeps a v26 database's runners, and from then on what an agent stops
-// reporting is remembered until the Janitor's retention is over.
+// idleV27 is the migration of #558 ("Probably finished"), which goes before
+// dropped_runners: that is v28 once #558 is in.
+const idleV27 = `ALTER TABLE runners ADD COLUMN idle_at INTEGER; ALTER TABLE runners ADD COLUMN idle_since INTEGER;`
+
+// The table is added to a v27 database, whose runners stay as they are, and
+// from then on what an agent stops reporting is remembered until the
+// Janitor's retention is over.
 func TestDroppedRunnersAreRemembered(t *testing.T) {
-	const version = 27
-	if len(migrations) < version || !strings.Contains(migrations[version-1], "CREATE TABLE dropped_runners") {
-		t.Fatalf("dropped_runners must be migration v%d, among %d", version, len(migrations))
-	}
-	path := filepath.Join(t.TempDir(), "v26.db")
 	all := migrations
-	migrations = all[:version-1]
+	defer func() { migrations = all }()
+	at := slices.IndexFunc(all, func(m string) bool { return strings.Contains(m, "CREATE TABLE dropped_runners") })
+	if at < 0 {
+		t.Fatal("no migration adds dropped_runners")
+	}
+	before := slices.Clone(all[:at])
+	if !slices.ContainsFunc(before, func(m string) bool { return strings.Contains(m, "ADD COLUMN idle_at ") }) {
+		before = append(before, idleV27)
+	}
+	if len(before) != 27 {
+		t.Fatalf("dropped_runners must be v28, after the idle times, not v%d", len(before)+1)
+	}
+	path := filepath.Join(t.TempDir(), "v27.db")
+	migrations = before
 	old, err := Open(path)
-	migrations = all
+	migrations = append(slices.Clone(before), all[at])
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := old.DB.Exec(`INSERT INTO machines (id, display_name, token_hash, created_at) VALUES ('m_1', 'build-1', 'x', 1);
-		INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, first_seen_at, last_seen_at)
-		VALUES ('m_1', 'a00000000001', 'build-1-a', 'acme', 101, 1, 1), ('m_1', 'a00000000002', 'build-1-b', 'acme/web', NULL, 1, 1)`); err != nil {
+		INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, first_seen_at, last_seen_at, idle_at, idle_since)
+		VALUES ('m_1', 'a00000000001', 'build-1-a', 'acme', 101, 1, 1, 9, 8), ('m_1', 'a00000000002', 'build-1-b', 'acme/web', NULL, 1, 1, NULL, NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	old.Close()
@@ -36,6 +50,10 @@ func TestDroppedRunnersAreRemembered(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	var idleAt, idleSince int64
+	if err := s.DB.QueryRow(`SELECT idle_at, idle_since FROM runners WHERE root_hash = 'a00000000001'`).Scan(&idleAt, &idleSince); err != nil || idleAt != 9 || idleSince != 8 || schemaVersion(t, s) != 28 {
+		t.Fatalf("after v28: idle %d since %d, v%d, %v", idleAt, idleSince, schemaVersion(t, s), err)
+	}
 
 	t0 := time.Unix(1_800_000_000, 0)
 	beat := func(at time.Time, runners ...api.RunnerState) {

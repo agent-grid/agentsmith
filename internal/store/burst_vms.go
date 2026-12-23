@@ -1,10 +1,14 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/burst"
 )
 
@@ -27,34 +31,149 @@ func timeOrZero(sec int64) time.Time {
 	return time.Unix(sec, 0).UTC()
 }
 
-// InsertBurstVM writes a new row.
+// audit_log actions of on-demand VMs (SPEC.md §3.8 "Audit").
+const (
+	AuditBurstStart       = "burst_vm_start"
+	AuditBurstStartFailed = "burst_vm_start_failed"
+	AuditBurstDeleted     = "burst_vm_deleted"
+	AuditBurstReap        = "burst_reaper_delete"
+	AuditBurstPause       = "burst_pause"
+	AuditBurstResume      = "burst_resume"
+)
+
+// burstAudit is the detail of each. Only names, settings and fixed codes: never
+// a credential, a runner's config or what a provider answered.
+type burstAudit struct {
+	VM     string      `json:"vm,omitempty"`   // the name, also that of its runner
+	Kind   string      `json:"kind,omitempty"` // of a reaper delete: burst.KindVM or KindRunner
+	Reason string      `json:"reason,omitempty"`
+	Pool   *burst.Pool `json:"pool,omitempty"`
+	Org    string      `json:"org,omitempty"`  // of a runner
+	Repo   string      `json:"repo,omitempty"` // whose waiting job it was started for
+	Size   string      `json:"size,omitempty"`
+	// ExpiresAt is the end time, Unix seconds.
+	ExpiresAt int64 `json:"expires_at,omitempty"`
+	// NoVM: it ended before the cloud was asked for a VM.
+	NoVM bool `json:"no_vm,omitempty"`
+}
+
+// burstTx runs fn in one transaction.
+func (s *Store) burstTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// InsertBurstVM writes a new row, and that the VM is being started.
 func (s *Store) InsertBurstVM(ctx context.Context, r burst.Row) error {
+	return s.insertBurstVM(ctx, r, func(*sql.Tx) error { return nil })
+}
+
+// InsertBurstVMIf is InsertBurstVM if, in the same transaction, both
+// credentials are stored and may allows the settings. From then on the row
+// keeps them from being removed or moved to another account.
+func (s *Store) InsertBurstVMIf(ctx context.Context, r burst.Row, may func(api.BurstSettings) error) error {
+	return s.insertBurstVM(ctx, r, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM secrets WHERE key IN (?, ?) AND value <> ''`, SecretBurstAzure, SecretBurstGitHub).Scan(&n); err != nil {
+			return err
+		}
+		if n != 2 {
+			return errors.New("a credential of on-demand VMs was removed")
+		}
+		cur, err := burstSettings(ctx, tx)
+		if err != nil {
+			return err
+		}
+		return may(cur)
+	})
+}
+
+func (s *Store) insertBurstVM(ctx context.Context, r burst.Row, check func(*sql.Tx) error) error {
 	labels, err := json.Marshal(r.Labels)
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO burst_vms (`+burstVMColumns+`)
+	pool := r.Pool()
+	return s.burstTx(ctx, func(tx *sql.Tx) error {
+		if err := check(tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO burst_vms (`+burstVMColumns+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Name, r.Org, r.Repo, string(labels), r.Group, string(r.State), unixOrZero(r.StateAt), unixOrZero(r.CreatedAt), unixOrZero(r.ExpiresAt),
-		unixOrZero(r.CreatingAt), unixOrZero(r.SentAt), unixOrZero(r.AnsweredAt), unixOrZero(r.FreeSince), unixOrZero(r.DeletedAt),
-		r.RunnerID, r.RanJob, r.EndReason, r.USDPerHour, r.Rev, string(r.Outcome), unixOrZero(r.JudgedAt))
-	return err
+			r.ID, r.Name, r.Org, r.Repo, string(labels), r.Group, string(r.State), unixOrZero(r.StateAt), unixOrZero(r.CreatedAt), unixOrZero(r.ExpiresAt),
+			unixOrZero(r.CreatingAt), unixOrZero(r.SentAt), unixOrZero(r.AnsweredAt), unixOrZero(r.FreeSince), unixOrZero(r.DeletedAt),
+			r.RunnerID, r.RanJob, r.EndReason, r.USDPerHour, r.Rev, string(r.Outcome), unixOrZero(r.JudgedAt)); err != nil {
+			return err
+		}
+		return auditMCPAccess(ctx, tx, r.CreatedAt, ActorServer, AuditBurstStart,
+			burstAudit{VM: r.Name, Reason: "overdue_job", Pool: &pool, Repo: r.Repo, Size: r.Size, ExpiresAt: unixOrZero(r.ExpiresAt)})
+	})
 }
 
 // UpdateBurstVM writes what changes during a VM's life, if the row still has
 // r.Rev and is not deleted, and says whether it did. The outcome is not part
-// of it: JudgeBurstVM.
-func (s *Store) UpdateBurstVM(ctx context.Context, r burst.Row) (bool, error) {
-	res, err := s.DB.ExecContext(ctx, `UPDATE burst_vms SET state = ?, state_at = ?, creating_at = ?, sent_at = ?, answered_at = ?,
-		free_since = ?, deleted_at = ?, runner_id = ?, ran_job = ?, end_reason = ?, rev = rev + 1
-		WHERE id = ? AND rev = ? AND state <> 'deleted'`,
-		string(r.State), unixOrZero(r.StateAt), unixOrZero(r.CreatingAt), unixOrZero(r.SentAt), unixOrZero(r.AnsweredAt),
-		unixOrZero(r.FreeSince), unixOrZero(r.DeletedAt), r.RunnerID, r.RanJob, r.EndReason, r.ID, r.Rev)
+// of it: JudgeBurstVM. The end of a VM is written only with its audit
+// row. A failed start is written without it too, and the answer is then true
+// with the error: the VM or runner must go, and the failure must count. The
+// later audit row, that the VM is deleted, gives the same reason.
+func (s *Store) UpdateBurstVM(ctx context.Context, r burst.Row) (ok bool, err error) {
+	var auditErr error
+	err = s.burstTx(ctx, func(tx *sql.Tx) error {
+		var before string
+		err := tx.QueryRowContext(ctx, `SELECT end_reason FROM burst_vms WHERE id = ? AND rev = ? AND state <> 'deleted'`, r.ID, r.Rev).Scan(&before)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := updateBurstVM(ctx, tx, r); err != nil {
+			return err
+		}
+		if r.StartFailed() && r.EndReason != before {
+			pool := r.Pool()
+			auditErr = auditMCPAccess(ctx, tx, s.now(), ActorServer, AuditBurstStartFailed, burstAudit{VM: r.Name, Reason: r.EndReason, Pool: &pool})
+		}
+		if r.State == burst.Deleted {
+			if err := auditMCPAccess(ctx, tx, s.now(), ActorServer, AuditBurstDeleted, burstAudit{VM: r.Name, Reason: r.EndReason, NoVM: r.SentAt.IsZero()}); err != nil {
+				return err
+			}
+		}
+		ok = true
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	return ok, auditErr
+}
+
+func updateBurstVM(ctx context.Context, tx *sql.Tx, r burst.Row) error {
+	_, err := tx.ExecContext(ctx, `UPDATE burst_vms SET state = ?, state_at = ?, creating_at = ?, sent_at = ?, answered_at = ?,
+		free_since = ?, deleted_at = ?, runner_id = ?, ran_job = ?, end_reason = ?, rev = rev + 1
+		WHERE id = ?`,
+		string(r.State), unixOrZero(r.StateAt), unixOrZero(r.CreatingAt), unixOrZero(r.SentAt), unixOrZero(r.AnsweredAt),
+		unixOrZero(r.FreeSince), unixOrZero(r.DeletedAt), r.RunnerID, r.RanJob, r.EndReason, r.ID)
+	return err
+}
+
+// AuditBurstReap writes that the reaper deletes a VM or runner, once for each.
+func (s *Store) AuditBurstReap(ctx context.Context, r burst.Removed, at time.Time) error {
+	return s.burstTx(ctx, func(tx *sql.Tx) error {
+		var told bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM audit_log WHERE machine_id = '' AND action = ?
+			AND json_extract(detail_json, '$.vm') = ? AND json_extract(detail_json, '$.kind') = ?)`, AuditBurstReap, r.Name, r.Kind).Scan(&told); err != nil || told {
+			return err
+		}
+		return auditMCPAccess(ctx, tx, at, ActorServer, AuditBurstReap, burstAudit{VM: r.Name, Kind: r.Kind, Reason: r.Reason, Org: r.Org})
+	})
 }
 
 // LiveBurstVMs is every row that is not deleted, oldest first.
@@ -70,6 +189,26 @@ func (s *Store) BurstVMsSince(ctx context.Context, since time.Time) ([]burst.Row
 // UnjudgedBurstVMs is every row that has ended and has no outcome.
 func (s *Store) UnjudgedBurstVMs(ctx context.Context) ([]burst.Row, error) {
 	return s.burstVMs(ctx, nil, `end_reason <> '' AND outcome = '' ORDER BY created_at, id`)
+}
+
+// BurstJobRunners is every runner of a VM without an outcome that a synced job
+// names, with the organization of the job.
+func (s *Store) BurstJobRunners(ctx context.Context) ([]burst.RunnerRef, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT lower(substr(repo, 1, instr(repo, '/') - 1)), runner_id FROM jobs
+		WHERE runner_id IN (SELECT runner_id FROM burst_vms WHERE runner_id <> 0 AND outcome = '')`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []burst.RunnerRef
+	for rows.Next() {
+		var r burst.RunnerRef
+		if err := rows.Scan(&r.Org, &r.ID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 // JudgeBurstVM writes an ended VM's outcome, once. It leaves rev alone: a pass
@@ -186,14 +325,31 @@ func (s *Store) PauseBurst(ctx context.Context, p burst.Pause) error {
 		}
 		pool = string(b)
 	}
-	_, err := s.DB.ExecContext(ctx, `INSERT INTO burst_pause (id, paused_at, reason, pool_json) VALUES (1, ?, ?, ?)
+	return s.burstTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT INTO burst_pause (id, paused_at, reason, pool_json) VALUES (1, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET paused_at = excluded.paused_at, reason = excluded.reason, pool_json = excluded.pool_json
 		WHERE burst_pause.paused_at = 0`, p.At.Unix(), p.Reason, pool)
-	return err
+		return auditIfChanged(ctx, tx, res, err, p.At, cmp.Or(p.By, ActorServer), AuditBurstPause, burstAudit{Reason: p.Reason, Pool: p.Pool})
+	})
+}
+
+// auditIfChanged writes the audit row of a write that changed something.
+func auditIfChanged(ctx context.Context, tx *sql.Tx, res sql.Result, err error, at time.Time, actor, action string, d burstAudit) error {
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	return auditMCPAccess(ctx, tx, at, actor, action, d)
 }
 
 // ResumeBurst ends the pause, if there is one.
-func (s *Store) ResumeBurst(ctx context.Context, at time.Time) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE burst_pause SET paused_at = 0, reason = '', pool_json = '', resumed_at = ? WHERE id = 1 AND paused_at <> 0`, at.Unix())
-	return err
+func (s *Store) ResumeBurst(ctx context.Context, by string, at time.Time) error {
+	return s.burstTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT INTO burst_pause (id, resumed_at) VALUES (1, ?)
+		ON CONFLICT (id) DO UPDATE SET paused_at = 0, reason = '', pool_json = '', resumed_at = excluded.resumed_at
+		WHERE burst_pause.paused_at <> 0`, at.Unix())
+		return auditIfChanged(ctx, tx, res, err, at, by, AuditBurstResume, burstAudit{})
+	})
 }

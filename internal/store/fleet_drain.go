@@ -62,6 +62,7 @@ const (
 	ActorDashboard = "dashboard"
 	ActorCLI       = "cli"
 	ActorAgent     = "agent"
+	ActorServer    = "server" // by itself: on-demand VMs
 
 	ActionDrain        = "drain"
 	ActionUntilChanged = "until_changed"

@@ -77,7 +77,7 @@ function winQS(ctx) {
 }
 
 const PASS_TIP = ['Passed ÷ (passed + failed + timed out).', 'Cancelled and skipped jobs, and re-run copies, do not count.'];
-const QUEUE_TIP = 'p95 (95% of jobs were at or below this) of the time from GitHub creating a job to a runner starting it.';
+const QUEUE_TIP = 'p95 (95% of jobs were at or below this) of the time from GitHub creating a job to a runner starting it, or to the cancel for a job cancelled before that.';
 const TIME_TIP = ['Completed jobs only.', 'Median and p95: one job\'s run time; 95% of jobs were at or below the p95.', 'Runner min: all completed jobs added up.'];
 
 // Pass rate below 95% warns and below 80% is bad, with the shape next to it.
@@ -265,7 +265,7 @@ export function view(ctx, data) {
 // counts and medians sit in a disclosure under it.
 // Fleet machines first, largest share first. Each machine keeps one shade
 // (dark or mid, from a hash of its id) on every job and every refresh;
-// Providers outside the fleet (SPEC.md §3.1.1) come last, one segment each,
+// Runners without an agent, by provider (SPEC.md §3.1.1) come last, one segment each,
 // in provider order, in the light shade.
 const FLEET_TONES = ['strong', 'mid'];
 function machineTone(id) {

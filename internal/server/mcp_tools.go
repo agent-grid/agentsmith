@@ -171,8 +171,10 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 			Count: ov.Jobs.Count, SuccessPct: mcp.PctPtr(ov.Jobs.SuccessPct), Minutes: int64(math.Round(ov.Jobs.Minutes)),
 			QueueP5S: mcp.Seconds(ov.Jobs.QueueP5S), QueueP10S: mcp.Seconds(ov.Jobs.QueueP10S),
 			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S), QueueP99S: mcp.Seconds(ov.Jobs.QueueP99S),
-			QueueMeanS:  mcp.Seconds(ov.Jobs.QueueMeanS),
-			DurationP5S: mcp.Seconds(ov.Jobs.DurationP5S), DurationP10S: mcp.Seconds(ov.Jobs.DurationP10S),
+			QueueMeanS: mcp.Seconds(ov.Jobs.QueueMeanS), CancelledWaiting: mcp.CancelledWaiting(ov.Jobs.CancelledWaiting),
+			QueueJobs: ov.Jobs.QueueJobs, QueueOver5m: ov.Jobs.QueueOver5m, QueueOver5mPct: mcp.PctPtr(ov.Jobs.QueueOver5mPct),
+			DurationMaxS: mcp.Seconds(ov.Jobs.DurationMaxS),
+			DurationP5S:  mcp.Seconds(ov.Jobs.DurationP5S), DurationP10S: mcp.Seconds(ov.Jobs.DurationP10S),
 			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
 			DurationP99S: mcp.Seconds(ov.Jobs.DurationP99S), DurationMeanS: mcp.Seconds(ov.Jobs.DurationMeanS),
 		},
@@ -191,7 +193,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	}
 	for _, q := range ov.QueueTrend {
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
-			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Partial: q.Partial})
+			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Over5m: q.Over5m, Over5mPct: mcp.PctPtr(q.Over5mPct), Partial: q.Partial})
 	}
 	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
 	if cred, err := s.pollingCredential(ctx); err == nil {
@@ -240,7 +242,7 @@ func mcpCounts(c api.Counts) mcp.Counts {
 
 // mcpLive is fleet_summary.live.
 func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
-	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, Unconfirmed: l.Unconfirmed}
+	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed}
 	if l.OldestCreatedAt != nil {
 		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
 	}
@@ -658,7 +660,8 @@ func jobURL(repo string, runID, jobID int64) string {
 }
 
 // jobRow is one job for the MCP tools. queue_s is the queue time
-// (started_at − created_at) once a runner started the job; while it still
+// (started_at − created_at) once a runner started the job, or completed_at −
+// created_at when it was cancelled before one did; while it still
 // waits, the wait so far: up to now, or up to confirmed_at when unconfirmed
 // (SPEC.md §3.1), never an open-ended guess.
 func jobRow(j api.Job, now time.Time) mcp.JobRow {
@@ -666,7 +669,7 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 		ID: j.ID, Repo: mcp.Clean(j.Repo), Workflow: mcp.Clean(j.Workflow), Name: mcp.Clean(j.Name),
 		Branch: mcp.Clean(j.Branch), Status: mcp.Clean(j.Status), Conclusion: mcp.Clean(j.Conclusion),
 		CreatedAt: mcp.Time(j.CreatedAt), StartedAt: mcp.TimePtr(j.StartedAt), CompletedAt: mcp.TimePtr(j.CompletedAt),
-		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn,
+		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn, Provider: mcp.Clean(j.Provider),
 		RunnerName: mcp.Clean(j.RunnerName), URL: jobURL(j.Repo, j.RunID, j.ID),
 		Unconfirmed: j.Unconfirmed, ConfirmedAt: mcp.TimePtr(j.ConfirmedAt), LastKnown: j.LastKnown, Copied: j.Copied,
 	}
@@ -693,16 +696,21 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 // in whole seconds and integer math: minutes × 60 rounds back to the whole
 // seconds the durations were; shown minutes round half up, (s + 30) / 60, so
 // 30 s is 1 min; total is the sum of the shown parts; mostly_outside is
-// outside × 2 > total, never a float share; outside_pct is exact, for
-// display.
+// outside × 2 > total, never a float share; outside_pct and own_pct are
+// exact, for display. own_no_agent is the part of outside on the operator's
+// own runners; mostly_not_own, the card's warning, leaves it out.
 func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
 	fs, os := int64(math.Round(m.Fleet*60)), int64(math.Round(m.Outside*60))
 	f, o := (fs+30)/60, (os+30)/60
-	out := mcp.RunnerMins{Fleet: f, Outside: o, Total: f + o}
+	ns := int64(math.Round(m.OwnNoAgent * 60))
+	out := mcp.RunnerMins{Fleet: f, Outside: o, OwnNoAgent: (ns + 30) / 60, Total: f + o}
 	if t := fs + os; t > 0 {
 		pct := float64(os) / float64(t) * 100
 		out.OutsidePct = mcp.PctPtr(&pct)
 		out.MostlyOutside = os*2 > t
+		own := float64(fs+ns) / float64(t) * 100
+		out.OwnPct = mcp.PctPtr(&own)
+		out.MostlyNotOwn = (os-ns)*2 > t
 	}
 	return out
 }

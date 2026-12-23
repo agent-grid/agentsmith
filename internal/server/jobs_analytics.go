@@ -180,8 +180,10 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 		}
 		listing.capacityNoAgent(&out, sync.Stale)
 	}
-	for _, q := range out.QueueByLabels {
-		out.JobsStarted += q.Jobs
+	for _, j := range jobs {
+		if j.StartedAt != nil && j.QueueS != nil {
+			out.JobsStarted++
+		}
 	}
 	if len(repos) == 0 {
 		return out, nil

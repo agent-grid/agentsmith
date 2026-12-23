@@ -111,6 +111,10 @@ type QueueStats struct {
 	P95S *int64 `json:"p95_s,omitempty"`
 	P99S *int64 `json:"p99_s,omitempty"`
 	MaxS *int64 `json:"max_s,omitempty"`
+	// CancelledWaiting: of N, those cancelled before a runner took them.
+	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
+	Over5m           int              `json:"over_5m"` // of N, those that waited over 5 minutes
+	Over5mPct        *Pct             `json:"over_5m_pct,omitempty"`
 }
 
 // QueueGroup is QueueStats for one group.
@@ -121,6 +125,10 @@ type QueueGroup struct {
 	P95S *int64 `json:"p95_s,omitempty"`
 	P99S *int64 `json:"p99_s,omitempty"`
 	MaxS *int64 `json:"max_s,omitempty"`
+	// CancelledWaiting: of N, those cancelled before a runner took them.
+	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
+	Over5m           int              `json:"over_5m"` // of N, those that waited over 5 minutes
+	Over5mPct        *Pct             `json:"over_5m_pct,omitempty"`
 }
 
 // QueueTimes is queue_times's result.
@@ -204,6 +212,7 @@ const (
 	HintQueueOver120  = "queue_p95_over_120_s"
 	HintWallOver600   = "workflow_wall_p95_over_600_s"
 	HintOutsideFleet  = "jobs_outside_fleet"
+	HintOwnNoAgent    = "jobs_on_own_no_agent"
 	HintUnknown       = "other"
 )
 
@@ -573,19 +582,22 @@ var RepoListSchema = Obj(map[string]Schema{
 	}, "repo", "runs", "jobs", "minutes", "workflows"), ""),
 }, "as_of", "window", "items")
 
-var queueStatsProps = map[string]Schema{"n": Int(""), "p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs("")}
+var queueStatsProps = map[string]Schema{"n": Int("Jobs with a queue time: started, or cancelled before a runner took them."),
+	"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
+	"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0.")}
 
 // QueueTimesSchema is queue_times's outputSchema.
 var QueueTimesSchema = Obj(map[string]Schema{
 	"jobs_frozen_since": jobsFrozenSchema,
 	"truncated":         Bool("Cut to fit 64 KiB: lower limit or narrow the filters."),
 	"as_of":             asOfSchema, "window": Str(""), "group_by": Str(""),
-	"overall":  Obj(queueStatsProps, "n"),
-	"previous": Obj(queueStatsProps, "n"),
+	"overall":  Obj(queueStatsProps, "n", "cancelled_waiting", "over_5m"),
+	"previous": Obj(queueStatsProps, "n", "cancelled_waiting", "over_5m"),
 	"groups": Arr(Obj(map[string]Schema{
-		"key": Untrusted("Group: labels, repo, machine id or hour (00-23 UTC)."), "n": Int(""),
-		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""),
-	}, "key", "n"), ""),
+		"key": Untrusted("Group: labels, repo, machine id (not_started for jobs cancelled before they got a runner) or hour (00-23 UTC)."), "n": Int(""),
+		"p50_s": secs(""), "p95_s": secs(""), "p99_s": secs(""), "max_s": secs(""), "cancelled_waiting": cancelledWaitingSchema,
+		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("over_5m as a share of n; absent when n is 0."),
+	}, "key", "n", "cancelled_waiting", "over_5m"), ""),
 	"queued_now": Int("Jobs waiting for a runner, now or when last synced: see open_jobs."), "open_jobs": openJobsSchema, "longest_wait_s": secs("To open_jobs.as_of while open_jobs.stale."), "longest_wait_job_id": Int(""),
 }, "as_of", "window", "group_by", "overall", "previous", "groups", "queued_now", "open_jobs")
 
@@ -621,7 +633,7 @@ var CapacitySchema = Obj(noAgentSchema(map[string]Schema{
 	"fleet":                 poolSchema, "pools": Arr(poolSchema, ""),
 	"wall_workflow": Untrusted("Busiest pull request workflow."), "wall_p95_s": Int(""),
 	"hints": Arr(Obj(map[string]Schema{
-		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintUnknown),
+		"code": Enum("", HintLoadOver70, HintPeakOver85, HintSingleMachine, HintQueueOver120, HintWallOver600, HintOutsideFleet, HintOwnNoAgent, HintUnknown),
 		"pool": Str(""),
 	}, "code"), ""),
 	"repos":      Arr(Untrusted(""), "The project filter applied."),

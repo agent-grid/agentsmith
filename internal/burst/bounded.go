@@ -73,6 +73,17 @@ type boundedRunners struct {
 	saw sawFunc
 }
 
+func (e *Engine) checkGroup(ctx context.Context, spec StartSpec) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	e.mu.Lock()
+	saw := e.sawNow()
+	e.mu.Unlock()
+	id, err := e.CheckGroup(ctx, spec)
+	saw(ctx, err, true)
+	return id, err
+}
+
 func (b boundedRunners) MayStart(ctx context.Context, org string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()

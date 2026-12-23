@@ -22,6 +22,9 @@ type Pause struct {
 	At     time.Time // zero: not paused
 	Reason string
 	Pool   *Pool // of PauseFailures
+	// By is who paused it, "" for the server itself. It goes into the audit
+	// row only and is never read back.
+	By string
 	// ResumedAt is the last Resume. Failures judged until then don't count.
 	ResumedAt time.Time
 }
@@ -44,6 +47,12 @@ func (e *Engine) pause(ctx context.Context, p Pause) error {
 // storePause stores the pause that could not be stored before, if any. It
 // finishes even when the server is stopping.
 func (e *Engine) storePause(ctx context.Context) error {
+	e.storing.Lock()
+	defer e.storing.Unlock()
+	return e.storePauseLocked(ctx)
+}
+
+func (e *Engine) storePauseLocked(ctx context.Context) error {
 	e.mu.Lock()
 	p := e.unstored
 	e.mu.Unlock()
@@ -81,30 +90,34 @@ func (e *Engine) PauseState(ctx context.Context) (Pause, error) {
 }
 
 // Resume ends the pause. The failures judged before it no longer count. When
-// burst is not paused it changes nothing.
-func (e *Engine) Resume(ctx context.Context) error {
-	if err := e.storePause(ctx); err != nil {
+// burst is not paused it changes nothing. by is who asked, for the audit row.
+func (e *Engine) Resume(ctx context.Context, by string) error {
+	// Nobody who read the pause before may store it after its end.
+	e.storing.Lock()
+	defer e.storing.Unlock()
+	if err := e.storePauseLocked(ctx); err != nil {
 		return err
 	}
-	return e.Ledger.ResumeBurst(ctx, e.Now())
+	return e.Ledger.ResumeBurst(ctx, by, e.Now())
 }
 
-// Saw pauses burst when err, of a call to the cloud or GitHub with burst's
-// credentials, says that one was refused. The engine does it for its own
-// calls; the caller does for the check of the runner group before a start.
-func (e *Engine) Saw(ctx context.Context, err error) { e.saw(ctx, err, true) }
-
-// saw: no access to one organization pauses only on a start. Passes and the
-// reaper also ask about organizations that are in no pool any more, and those
-// must not stop the others.
-func (e *Engine) saw(ctx context.Context, err error, start bool) {
+// saw pauses burst when err, of a call to the cloud or GitHub, says that a
+// credential was refused or a quota is used up. No access to one organization
+// pauses only on a start: passes and the reaper also ask about organizations
+// that are in no pool any more, and those must not stop the others. asked is
+// what the call was made with: a refusal of a credential that was replaced
+// since, or the quota of an account that was, says nothing about what is in
+// use now.
+func (e *Engine) saw(ctx context.Context, err error, start bool, asked replaced) {
+	e.mu.Lock()
+	now := e.replaced
+	e.mu.Unlock()
 	reason := ""
 	switch {
-	case has(err, func(err error) bool {
-		return err == ErrRunnerCredential || start && err == ErrRunnerForbidden || cloudCode(err) == CloudCredential
-	}):
+	case asked.cloudCredential == now.cloudCredential && has(err, func(err error) bool { return cloudCode(err) == CloudCredential }),
+		asked.githubToken == now.githubToken && has(err, func(err error) bool { return err == ErrRunnerCredential || start && err == ErrRunnerForbidden }):
 		reason = PauseCredential
-	case start && has(err, func(err error) bool { return cloudCode(err) == CloudQuota }):
+	case asked.account == now.account && start && has(err, func(err error) bool { return cloudCode(err) == CloudQuota }):
 		reason = PauseQuota
 	default:
 		return

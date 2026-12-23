@@ -210,7 +210,7 @@ flowchart LR
       T1["machines · runners · samples"]
       T2["repos · runs · jobs · gh_runners"]
       T3["join_tokens · sessions<br/>(SHA-256 hashes only)"]
-      T4["secrets<br/>github_token, github_provision_token"]
+      T4["secrets<br/>github_token, github_provision_token,<br/>burst_azure_client_secret, burst_github_token"]
       T5["settings<br/>watch list, poll interval,<br/>merges target, admin bcrypt"]
       T6["state<br/>poll status, request budget,<br/>listing cursors"]
       T7["schema_migrations"]
@@ -246,7 +246,7 @@ flowchart LR
 | Agent credential `asa_…` | server: `machines.token_hash` (SHA-256)<br/>machine: `agent.json` `agent_token` (plain) | | `agent.json` 0600 in a 0700 dir; the agent refuses to load any other mode |
 | GitHub poll token | `secrets` key `github_token` | plain text | db file 0600 |
 | GitHub provision token | `secrets` key `github_provision_token` | plain text | db file 0600 |
-| Azure client secret and GitHub token for on-demand VMs (optional, not used yet) | `secrets` keys `burst_azure_client_secret`, `burst_github_token` | plain text | db file 0600 |
+| Azure client secret and GitHub token for on-demand VMs (optional; no request carries them yet) | `secrets` keys `burst_azure_client_secret`, `burst_github_token` | plain text | db file 0600 |
 | Credential for the GitHub App token URL | `secrets` key `github_token_url_credential` | plain text | db file 0600 |
 | GitHub App installation token | nowhere: in the server's memory only | | |
 | Runner registration token | nowhere: in memory, passed to `config.sh` via `ACTIONS_RUNNER_INPUT_TOKEN` | | output is masked |
@@ -404,6 +404,7 @@ flowchart TB
 ```
 
 - Runs on every jobs sync, inside the same transaction; only jobs without a machine are resolved.
+- When jobs are read, `other` is split: a self-hosted runner with a name that matches no known service is `own-no-agent` ("Your runners without an agent"), the rest stays `other` (`internal/provider`).
 - A job keeps its machine when that machine goes offline; it is cleared and redone only if GitHub reports a different runner.
 - Retried for recent (72 h) unattributed jobs when a heartbeat adds or changes a runner.
 

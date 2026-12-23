@@ -542,7 +542,7 @@ CREATE TABLE burst_pause (
 );
 INSERT INTO burst_pause (id) VALUES (1);
 `,
-	// v27: runners an agent stopped reporting (#561, SPEC.md §3.5 "Runners
+	// v28: runners an agent stopped reporting (#561, SPEC.md §3.5 "Runners
 	// without an agent"), kept for SampleRetention: a GitHub runner list read
 	// before dropped_at can still have them. Unknown name '', unknown id 0.
 	`

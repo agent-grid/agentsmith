@@ -26,7 +26,7 @@ const (
 
 // UpdateBurstSettings changes the burst settings in one transaction, with one
 // audit row. fn gets what is stored and returns what to store; live, for fn,
-// says whether any VM is not deleted. An error from fn writes nothing. A
+// says whether any VM may exist. An error from fn writes nothing. A
 // nonempty passwordHash must still be the admin password's.
 func (s *Store) UpdateBurstSettings(ctx context.Context, passwordHash, actor string, now time.Time,
 	fn func(cur api.BurstSettings, live func() (bool, error)) (api.BurstSettings, error)) error {
@@ -44,7 +44,7 @@ func (s *Store) UpdateBurstSettings(ctx context.Context, passwordHash, actor str
 	if err != nil {
 		return err
 	}
-	next, err := fn(cur, func() (bool, error) { return burstVMsLive(ctx, tx) })
+	next, err := fn(cur, func() (bool, error) { return burstVMsExist(ctx, tx) })
 	if err != nil || reflect.DeepEqual(cur, next) {
 		return err
 	}
@@ -84,10 +84,39 @@ func burstSettings(ctx context.Context, q queryer) (api.BurstSettings, error) {
 	return out, err
 }
 
-// burstVMsLive reports whether any VM is not deleted.
-func burstVMsLive(ctx context.Context, tx *sql.Tx) (live bool, err error) {
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM burst_vms WHERE state <> 'deleted')`).Scan(&live)
-	return live, err
+// StateBurstVMs is the state key of BurstVMList.
+const StateBurstVMs = "burst_vm_list"
+
+// BurstVMList is the cloud's last list that could be read: how many VMs of
+// ours it named, with a row or without.
+type BurstVMList struct {
+	At  time.Time `json:"at"`
+	VMs int       `json:"vms"`
+}
+
+// BurstVMsListed stores such a list.
+func (s *Store) BurstVMsListed(ctx context.Context, n int, at time.Time) error {
+	return s.PutState(ctx, StateBurstVMs, BurstVMList{At: at.UTC(), VMs: n})
+}
+
+// burstVMsExist reports whether a row is not deleted or the last list named a
+// VM of ours: one without a row is deleted with the same credential.
+func burstVMsExist(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var live bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM burst_vms WHERE state <> 'deleted')`).Scan(&live); err != nil || live {
+		return live, err
+	}
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT value_json FROM state WHERE key = ?`, StateBurstVMs).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var last BurstVMList
+	err = json.Unmarshal([]byte(raw), &last)
+	return last.VMs > 0, err
 }
 
 type burstCredentialAudit struct {
@@ -112,7 +141,7 @@ func (s *Store) SetBurstCredential(ctx context.Context, key, value, actor string
 	return tx.Commit()
 }
 
-// ClearBurstCredential removes one, unless a VM is not deleted
+// ClearBurstCredential removes one, unless a VM may exist
 // (ErrBurstVMsExist) or that can't be read. found is false when none was
 // stored.
 func (s *Store) ClearBurstCredential(ctx context.Context, key, actor string, now time.Time) (found bool, err error) {
@@ -121,7 +150,7 @@ func (s *Store) ClearBurstCredential(ctx context.Context, key, actor string, now
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	live, err := burstVMsLive(ctx, tx)
+	live, err := burstVMsExist(ctx, tx)
 	if err != nil {
 		return false, err
 	}

@@ -423,7 +423,7 @@ func TestMCPQueueRisingBoundary(t *testing.T) {
 			done := started.Add(time.Minute)
 			id++
 			run := github.Run{ID: id, Name: "CI", Event: "push", Created: created, Updated: done, Status: "completed", Attempt: 1}
-			seedRun(t, s, "acme/web", run, github.Job{ID: id, Name: "b", Created: created, Started: &started, Completed: &done,
+			seedRun(t, s, "acme/web", run, github.Job{ID: id, Name: "b", RunnerName: "runner-1", Created: created, Started: &started, Completed: &done,
 				Status: "completed", Conclusion: "success", Labels: []string{"self-hosted"}})
 		}
 	}
@@ -614,7 +614,7 @@ func TestMCPJobFindings(t *testing.T) {
 		m := c.(map[string]any)["machine"].(map[string]any)
 		got[m["id"].(string)] = m["name"].(string)
 	}
-	want := map[string]string{"provider:github:ubuntu-latest": "GitHub-hosted · ubuntu-latest", "provider:other:ci-runner": "Other · ci-runner"}
+	want := map[string]string{"provider:github:ubuntu-latest": "GitHub-hosted · ubuntu-latest", "provider:own-no-agent:ci-runner": "Your runners without an agent · ci-runner"}
 	if len(got) != len(want) || got["provider:github:ubuntu-latest"] != want["provider:github:ubuntu-latest"] || got["provider:other:ci-runner"] != want["provider:other:ci-runner"] {
 		t.Fatalf("benchmarks columns %q, want %q", got, want)
 	}
