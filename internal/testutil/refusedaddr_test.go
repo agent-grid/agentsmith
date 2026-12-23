@@ -40,6 +40,7 @@ func TestRefusedAddrNeverAnswersItself(t *testing.T) {
 		refused = syscall.Errno(10061) // WSAECONNREFUSED
 	}
 	addr := RefusedAddr(t)
+	t.Logf("%d connects to %s", n, PortFacts(addr))
 	sockets := 0
 	d := net.Dialer{Timeout: 10 * time.Second, Control: func(string, string, syscall.RawConn) error {
 		sockets++

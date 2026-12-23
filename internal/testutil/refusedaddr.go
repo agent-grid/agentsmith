@@ -2,6 +2,10 @@ package testutil
 
 import (
 	"net"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -29,4 +33,32 @@ func RefusedAddr(t testing.TB) string {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn.LocalAddr().String()
+}
+
+// PortFacts describes the port of addr and, on Linux, the ports the kernel
+// picks from for outgoing connections: whether a client could have been given
+// that port as its own (#560).
+func PortFacts(addr string) string {
+	_, port, _ := net.SplitHostPort(addr)
+	parity := "even"
+	if n, err := strconv.Atoi(port); err != nil {
+		parity = "not a number"
+	} else if n%2 == 1 {
+		parity = "odd"
+	}
+	facts := "port " + port + " (" + parity + ")"
+	if runtime.GOOS != "linux" {
+		return facts
+	}
+	for _, name := range []string{"ip_local_port_range", "ip_local_reserved_ports"} {
+		b, err := os.ReadFile("/proc/sys/net/ipv4/" + name)
+		v := strings.Join(strings.Fields(string(b)), "-")
+		if err != nil {
+			v = "unreadable"
+		} else if v == "" {
+			v = "none"
+		}
+		facts += ", " + name + " " + v
+	}
+	return facts
 }
