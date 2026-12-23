@@ -492,7 +492,43 @@ CREATE TABLE burst_vms (
 );
 CREATE INDEX burst_vms_live ON burst_vms (created_at) WHERE state <> 'deleted';
 `,
-	// v24: what each ended burst VM says about its pool ('' until judged), and
+	// v24: configured swap and every data disk (#510, SPEC.md §3.3). NULL
+	// where the agent sent none: older agents, and samples from before.
+	`
+ALTER TABLE machines ADD COLUMN swap_total INTEGER;
+ALTER TABLE samples ADD COLUMN disks_json TEXT;
+`,
+	// v25: what jobs used (SPEC.md §3.3 "Usage per job"): one busy interval of
+	// a runner, times in Unix ms on the server's clock. job_id is NULL until a
+	// job matches; NULL swap and disk were not counted by the kernel.
+	`
+CREATE TABLE job_usage (
+  id                INTEGER PRIMARY KEY,
+  machine_id        TEXT NOT NULL,
+  root_hash         TEXT NOT NULL,
+  agent_started_ms  INTEGER NOT NULL,        -- the start on the agent's clock: the dedupe key
+  runner_name       TEXT NOT NULL DEFAULT '',
+  github_runner_id  INTEGER,
+  started_ms        INTEGER NOT NULL,
+  ended_ms          INTEGER NOT NULL,
+  cpu_s             REAL NOT NULL,
+  peak_cores        REAL NOT NULL,
+  mem_peak          INTEGER NOT NULL,
+  mem_avg           INTEGER NOT NULL,
+  mem_peak_sampled  INTEGER NOT NULL DEFAULT 0,
+  swap_peak         INTEGER,
+  swap_peak_sampled INTEGER NOT NULL DEFAULT 0,
+  disk_read         INTEGER,
+  disk_written      INTEGER,
+  partial           INTEGER NOT NULL DEFAULT 0,
+  job_id            INTEGER,                 -- jobs.id
+  UNIQUE (machine_id, root_hash, agent_started_ms)
+);
+CREATE UNIQUE INDEX job_usage_by_job ON job_usage(job_id) WHERE job_id IS NOT NULL;
+CREATE INDEX job_usage_unmatched ON job_usage(machine_id, started_ms) WHERE job_id IS NULL;
+CREATE INDEX job_usage_by_start ON job_usage(started_ms);
+`,
+	// v26: what each ended burst VM says about its pool ('' until judged), and
 	// the pause of burst: always one row, paused_at 0 while it is not paused.
 	`
 ALTER TABLE burst_vms ADD COLUMN outcome TEXT NOT NULL DEFAULT '';

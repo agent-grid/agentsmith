@@ -14,6 +14,13 @@ import (
 const (
 	SecretGitHubToken          = "github_token"           // poller token (read)
 	SecretGitHubProvisionToken = "github_provision_token" // optional; only for runner registration tokens
+	// The two credentials of on-demand VMs (SPEC.md §3.8). Written only by
+	// SetBurstCredential and ClearBurstCredential.
+	SecretBurstAzure  = "burst_azure_client_secret"
+	SecretBurstGitHub = "burst_github_token"
+	// SecretGitHubTokenURL is the credential sent to server.json's
+	// github_token_url, never to GitHub.
+	SecretGitHubTokenURL = "github_token_url_credential"
 )
 
 // Setting keys. The value of each is JSON.
@@ -24,11 +31,14 @@ const (
 	// SettingGitHubRequestsPerHour is the poller's hourly request cap; 0 or
 	// unset = the polling credential's default.
 	SettingGitHubRequestsPerHour = "github_requests_per_hour"
-	SettingMergesTarget          = "merges_per_day_target" // float64
-	SettingProviderRules         = "provider_rules"        // []api.ProviderRule
-	SettingBurst                 = "burst"                 // api.BurstSettings
-	SettingMCPOperate            = "mcp_operate"           // bool, defaults to false
-	SettingAdminPassword         = "admin_password_bcrypt" // string (a hash, not a secret value)
+	// SettingGitHubAppRequestsPerHour is the same for the GitHub App token of a
+	// token source (SPEC.md §4.1.1), so its cap never applies to a login.
+	SettingGitHubAppRequestsPerHour = "github_app_requests_per_hour"
+	SettingMergesTarget             = "merges_per_day_target" // float64
+	SettingProviderRules            = "provider_rules"        // []api.ProviderRule
+	SettingBurst                    = "burst"                 // api.BurstSettings
+	SettingMCPOperate               = "mcp_operate"           // bool, defaults to false
+	SettingAdminPassword            = "admin_password_bcrypt" // string (a hash, not a secret value)
 	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
 	// and not yet connected (public identifiers only, never a secret).
 	SettingGitHubAppCandidate = "github_app_candidate"
@@ -155,6 +165,9 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 	if _, err := s.GetSetting(ctx, SettingGitHubRequestsPerHour, &out.GitHubRequestsPerHour); err != nil {
 		return out, err
 	}
+	if _, err := s.GetSetting(ctx, SettingGitHubAppRequestsPerHour, &out.GitHubAppRequestsPerHour); err != nil {
+		return out, err
+	}
 	if _, err := s.GetSetting(ctx, SettingMergesTarget, &out.MergesPerDayTarget); err != nil {
 		return out, err
 	}
@@ -182,16 +195,10 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 		return out, err
 	}
 	out.ProvisionTokenSet = found
-	return out, nil
-}
-
-// BurstSettings returns the burst settings, the defaults when unset.
-func (s *Store) BurstSettings(ctx context.Context) (api.BurstSettings, error) {
-	out := api.DefaultBurstSettings()
-	_, err := s.GetSetting(ctx, SettingBurst, &out)
-	if out.Pools == nil {
-		out.Pools = []api.BurstPool{}
+	if _, out.BurstAzureSecretSet, err = s.GetSecret(ctx, SecretBurstAzure); err != nil {
+		return out, err
 	}
+	_, out.BurstGitHubTokenSet, err = s.GetSecret(ctx, SecretBurstGitHub)
 	return out, err
 }
 
@@ -223,6 +230,9 @@ func (s *Store) SaveSettings(ctx context.Context, in api.Settings) error {
 		return err
 	}
 	if err := s.PutSetting(ctx, SettingGitHubRequestsPerHour, in.GitHubRequestsPerHour); err != nil {
+		return err
+	}
+	if err := s.PutSetting(ctx, SettingGitHubAppRequestsPerHour, in.GitHubAppRequestsPerHour); err != nil {
 		return err
 	}
 	return s.PutSetting(ctx, SettingMergesTarget, in.MergesPerDayTarget)

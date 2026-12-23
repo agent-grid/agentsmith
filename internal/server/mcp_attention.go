@@ -254,7 +254,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 				summary += " The poller reports " + code + "."
 			}
 			if status.PauseReason != "" && status.NextRetryAt != nil {
-				summary += " " + pauseSentence(status.PauseReason, *status.NextRetryAt, status.RateRemaining)
+				summary += " " + pauseSentence(status.Source, status.PauseReason, *status.NextRetryAt, status.RateRemaining)
 			}
 			if note := slowedNote(status); note != "" {
 				summary += " " + note
@@ -262,6 +262,18 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			add(mcp.AttentionItem{ID: mcp.KindGitHubSyncStale, Kind: mcp.KindGitHubSyncStale, Severity: mcp.SeverityWarning,
 				Since: mcp.TimePtr(status.LastSuccessAt), Summary: summary, Evidence: ev,
 				Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}})
+		}
+	}
+
+	// github_token_source
+	src, err := s.tokenSourceView(ctx)
+	if err != nil {
+		return out, err
+	}
+	if src != nil {
+		fresh(mcp.KindGitHubTokenSource, &now)
+		if src.Error != "" {
+			add(mcpTokenSource(src, now))
 		}
 	}
 
@@ -515,7 +527,7 @@ func runnerDownSince(samples []store.UtilSample, now time.Time) (time.Time, bool
 	return store.Time(since), down
 }
 
-// diskFullSince is the first sample of the trailing run at or above the
+// diskFullSince, for the agent home's volume, is the first sample of the trailing run at or above the
 // warning threshold within the samples (24 h).
 func diskFullSince(samples []store.UtilSample) *time.Time {
 	var at *time.Time
@@ -560,7 +572,7 @@ func mcpWaitWhy(g api.WaitingGroup, ev *mcp.Evidence) {
 		for _, m := range ms {
 			out = append(out, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
 				Pressure: nonNil(m.Pressure), LabelsUnknown: m.LabelsUnknown, Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
-				DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
+				DiskPct: mcp.PctPtr(m.DiskPct), DiskMount: mcp.CleanMount(m.DiskMount), MemPct: mcp.PctPtr(m.MemPct)})
 		}
 		return out
 	}
@@ -596,8 +608,8 @@ func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.Attenti
 	it.Next.Hint = a.Hint
 	switch a.Kind {
 	case api.AlertDiskFull:
-		it.Summary = fmt.Sprintf("The agent's disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
-		it.Evidence.DiskPct = mcp.PctPtr(a.DiskPct)
+		it.Summary = fmt.Sprintf("The fullest disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
+		it.Evidence.DiskPct, it.Evidence.DiskMount = mcp.PctPtr(a.DiskPct), mcp.CleanMount(a.DiskMount)
 	case api.AlertMemoryPressure:
 		it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, humanDur(a.LastAt.Sub(*a.Since)))
 		it.Evidence.MemPct = mcp.PctPtr(a.MemPct)
@@ -613,15 +625,48 @@ func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.Attenti
 	return it
 }
 
+// mcpTokenSource is the item for a GitHub App token that cannot be renewed, or
+// that reads no watched repository.
+func mcpTokenSource(src *api.GitHubTokenSource, now time.Time) mcp.AttentionItem {
+	sev, then := mcp.SeverityWarning, "the GitHub login polls"
+	if src.Fallback == api.SourceNone {
+		sev, then = mcp.SeverityCritical, "nothing polls GitHub: no login is connected"
+	}
+	since := humanDur(max(0, now.Sub(*src.FailingSince)))
+	summary := fmt.Sprintf("The GitHub App token could not be renewed for %s: %s. ", since, tokenErrWords(src.Error))
+	until := "Until it works again "
+	switch src.Error {
+	case api.TokenErrNotInstalled:
+		summary = fmt.Sprintf("The GitHub App has not been installed on any watched repository for %s, so its token is not used. ", since)
+		until = "Until it is "
+	case api.TokenErrRestart:
+		summary = fmt.Sprintf("The GitHub App token source was changed %s ago; the AgentSmith server must be restarted to use it. ", since)
+		until = "Until then "
+	}
+	if src.InUse {
+		summary += "The current one works until " + src.ExpiresAt.Format("15:04") + " UTC; after that " + then + "."
+	} else {
+		summary += until + then + "."
+	}
+	return mcp.AttentionItem{ID: mcp.KindGitHubTokenSource, Kind: mcp.KindGitHubTokenSource, Severity: sev,
+		Since: mcp.TimePtr(src.FailingSince), Summary: summary,
+		Evidence: mcp.Evidence{TokenError: src.Error, Fallback: src.Fallback},
+		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+}
+
 // pauseSentence says why polling is paused and until when, in words the
 // dashboard uses too (SPEC.md §3.1 "Rate limits").
-func pauseSentence(reason string, until time.Time, remaining *int) string {
+func pauseSentence(source, reason string, until time.Time, remaining *int) string {
 	at := until.UTC().Format("15:04") + " UTC"
 	switch reason {
 	case api.GitHubPauseReserve:
 		left := ""
 		if remaining != nil {
 			left = fmt.Sprintf(" (%d left)", *remaining)
+		}
+		if source == api.SourceAppToken {
+			return "Polling is paused until " + at + ": GitHub's hourly request limit for the GitHub App AgentSmith polls with is running low" + left +
+				"; AgentSmith leaves the rest to whatever else uses that App."
 		}
 		return "Polling is paused until " + at + ": GitHub's hourly request limit for the account AgentSmith uses is running low" + left +
 			"; AgentSmith leaves the rest to the other tools signed in as that account."

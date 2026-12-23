@@ -7,7 +7,7 @@ import { api, afterWrite } from './api.js';
 import { lucide } from './icons/lucide.js';
 import { KEY, MAX, SEARCH_AT, resolve, label } from './projectstate.js';
 import { isCurrent, replaceCurrent } from './navstate.js';
-import { filterPicker } from './filterpicker.js';
+import { filterPicker, filteredWords } from './filterpicker.js';
 
 export { label };
 
@@ -65,7 +65,7 @@ function entryFilter() {
 // remembered filter. That is judged by ctx.nav, the router's navigation id,
 // not by the URL.
 export async function selection(ctx, { legacy = false } = {}) {
-  const q = ctx.query;
+  const q = ctx.query, nav = ctx.nav;
   const pick = watched => resolve({
     urlRepos: q.has('repos') ? q.get('repos') : null,
     urlRepo: legacy ? q.get('repo') : null,
@@ -83,6 +83,9 @@ export async function selection(ctx, { legacy = false } = {}) {
     watched = await watchedRepos();
     r = pick(watched);
   }
+  // Another filter was picked on this page meanwhile: its own load is on the
+  // way, and the router drops this one (app.js setFilter).
+  if (nav !== ctx.nav) throw new Error('superseded by a newer filter');
   const out = { repos: r.repos, watched: watched || [], dropped: r.dropped || [] };
   if (!isCurrent(ctx.nav)) return out;
   if (r.remember !== null) remember(r.remember);
@@ -98,19 +101,18 @@ export async function selection(ctx, { legacy = false } = {}) {
   return out;
 }
 
-// After the picker or the chip changes the filter, the next render puts
-// focus back on the picker button (the old one is gone with the page).
+// After the chip clears the filter, the next render puts focus on the picker
+// button (the chip is gone with the filter).
 let refocus = false;
 
-// Pick repos (none: all projects): remember them and re-route.
-export function setRepos(ctx, repos) {
+// Pick repos (none: all projects): remember them and show the page with them.
+// replace: a further change in the same open menu, no history entry of its own.
+export function setRepos(ctx, repos, { replace = false } = {}) {
   if (!isCurrent(ctx.nav)) return;
-  refocus = true;
-  const v = [...repos].sort().join(',');
-  remember(v);
-  const before = location.hash;
-  ctx.setQuery({ repos: v || null, repo: null });
-  if (location.hash === before) ctx.reload();
+  refocus = !ctx.openFilter;
+  const names = [...repos].sort();
+  remember(names.join(','));
+  ctx.setFilter({ repos: names.join(','), repo: null }, { replace, said: filteredWords('project', names) });
 }
 
 // "Filtered: acme/web ✕", under the page header; null with no filter. A
@@ -137,18 +139,15 @@ export function fleetWide() {
   return h('span', { class: 'fleet-wide', title: 'Machine numbers can\'t be split by project: this is the whole fleet.' }, 'fleet-wide');
 }
 
-// The header picker, the first action in every page header: a button that
-// opens a small panel of watched repos. Ticks are a draft until Apply (or
-// Enter); clicking a repo's name applies that repo alone at once. Escape,
-// Cancel or a click outside drop the draft. The page doesn't refresh while
-// the panel is open. null with no watched repos (nothing to filter by).
+// The header picker, the first action in every page header (filterpicker.js).
+// null with no watched repos (nothing to filter by).
 export function picker(ctx, sel) {
   const watched = sel && sel.watched;
   if (!watched || !watched.length) return null;
   const node = filterPicker(ctx, {
     key: 'projects', kind: 'project', itemName: 'repos', icon: 'folder-git-2',
-    options: watched, selected: sel.repos, caption: label(sel.repos), limit: MAX, searchAt: SEARCH_AT,
-    onApply: repos => setRepos(ctx, repos), refocus,
+    options: watched, selected: sel.repos, caption: label, limit: MAX, searchAt: SEARCH_AT,
+    onApply: (repos, how) => setRepos(ctx, repos, how), refocus,
   });
   refocus = false;
   return node;

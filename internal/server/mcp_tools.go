@@ -193,11 +193,13 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
 			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Partial: q.Partial})
 	}
-	// The overview's "configured" is the legacy poll token; the sync state
-	// uses the effective credential (an app connection counts).
+	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
 	if cred, err := s.pollingCredential(ctx); err == nil {
-		ov.GitHub.Configured = cred.Source != api.SourceNone
+		ov.GitHub.Configured = cred.usable()
 		out.GitHub = mcpSync(ov.GitHub)
+		if cred.usable() {
+			out.GitHub.Credential = cred.Source
+		}
 	}
 	if att, err := s.attention(ctx); err == nil {
 		out.AttentionCount = ptr(len(att.Items))
@@ -319,6 +321,9 @@ func slowedNote(g api.GitHubStatus) string {
 	why := "AgentSmith's own hourly request cap"
 	if g.SlowedBy == api.GitHubPauseReserve {
 		why = "GitHub has few requests left for this account"
+		if g.Source == api.SourceAppToken {
+			why = "GitHub has few requests left for this GitHub App"
+		}
 	}
 	return "Sync slowed to save GitHub requests: next at " + g.NextSyncAt.UTC().Format("15:04") + " UTC (" + why + ")."
 }
@@ -570,10 +575,15 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		RunnerStart: min(runnerStart, len(m.runners)),
 		Host: mcp.HostFacts{
 			Hostname: mcp.Clean(h.Hostname), CPUModel: mcp.Clean(h.CPUModel), Cores: h.Cores,
-			MemTotal: h.MemTotal, Kernel: mcp.Clean(h.Kernel), UptimeS: h.UptimeS,
+			MemTotal: h.MemTotal, SwapTotal: h.SwapTotal, Kernel: mcp.Clean(h.Kernel), UptimeS: h.UptimeS,
 		},
 		Series: make([]mcp.SeriesPt, 0, len(series)), Runners: make([]mcp.RunnerView, 0, len(m.runners)),
 		RecentJobs: make([]mcp.JobRow, 0, len(jobs)),
+	}
+	if m.m.Latest != nil {
+		for _, d := range m.m.Latest.Disks {
+			out.Disks = append(out.Disks, mcp.Disk{Mount: mcp.CleanMount(d.Mount), Total: d.Total, Used: d.Used})
+		}
 	}
 	for _, p := range series {
 		out.Series = append(out.Series, mcp.SeriesPt{

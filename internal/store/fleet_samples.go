@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -14,10 +15,11 @@ func (s *Store) LatestSample(ctx context.Context, machineID string) (*api.Sample
 	var sm api.Sample
 	var t, mem, swap, dt, du int64
 	var on, busy sql.NullInt64
+	var disks sql.NullString
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy
+		`SELECT t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy, disks_json
 		 FROM samples WHERE machine_id = ? ORDER BY t DESC LIMIT 1`, machineID).
-		Scan(&t, &sm.CPUPct, &sm.Load1, &sm.Load5, &sm.Load15, &mem, &swap, &dt, &du, &on, &busy)
+		Scan(&t, &sm.CPUPct, &sm.Load1, &sm.Load5, &sm.Load15, &mem, &swap, &dt, &du, &on, &busy, &disks)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -27,7 +29,56 @@ func (s *Store) LatestSample(ctx context.Context, machineID string) (*api.Sample
 	sm.T = Time(t)
 	sm.MemUsed, sm.SwapUsed, sm.DiskTotal, sm.DiskUsed = uint64(max(mem, 0)), uint64(max(swap, 0)), uint64(max(dt, 0)), uint64(max(du, 0))
 	sm.RunnersOnline, sm.RunnersBusy = intPtr(on), intPtr(busy)
+	if disks.Valid {
+		if err := json.Unmarshal([]byte(disks.String), &sm.Disks); err != nil {
+			return nil, err
+		}
+	}
 	return &sm, nil
+}
+
+// disksJSON is a sample's disks_json: NULL without a list.
+func disksJSON(d []api.DiskMount) (any, error) {
+	if len(d) == 0 {
+		return nil, nil
+	}
+	b, err := json.Marshal(d)
+	return string(b), err
+}
+
+// MountFullSince is the first sample of the trailing run, within [since,
+// until], in which mount was at least pct % full, or nil. Samples without a
+// disk list say nothing about it and neither end nor extend the run. It reads
+// newest first and stops where the run does.
+func (s *Store) MountFullSince(ctx context.Context, machineID, mount string, pct float64, since, until time.Time) (*time.Time, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT t, disks_json FROM samples
+		 WHERE machine_id = ? AND t >= ? AND t <= ? AND disks_json IS NOT NULL ORDER BY t DESC`,
+		machineID, Unix(since), Unix(until))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var at *time.Time
+	for rows.Next() {
+		var t int64
+		var raw string
+		if err := rows.Scan(&t, &raw); err != nil {
+			return nil, err
+		}
+		var disks []api.DiskMount
+		if err := json.Unmarshal([]byte(raw), &disks); err != nil {
+			return nil, err
+		}
+		full := false
+		for _, d := range disks {
+			full = full || d.Mount == mount && d.Total > 0 && float64(d.Used)/float64(d.Total)*100 >= pct
+		}
+		if !full {
+			break
+		}
+		at = new(Time(t))
+	}
+	return at, rows.Err()
 }
 
 func intPtr(v sql.NullInt64) *int {
@@ -114,10 +165,11 @@ func (s *Store) SeriesBuckets(ctx context.Context, machineID string, since time.
 
 // JanitorResult counts what one janitor pass deleted.
 type JanitorResult struct {
-	Samples, QueueSamples, Sessions, JoinTokens int64
+	Samples, QueueSamples, JobUsage, Sessions, JoinTokens int64
 }
 
-// Janitor deletes machine and queue samples older than SampleRetention,
+// Janitor deletes machine and queue samples older than SampleRetention, job
+// usage no job matched within JobUsageUnmatchedRetention,
 // expired sessions and join tokens that expired or have no uses left.
 func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, error) {
 	var out JanitorResult
@@ -128,6 +180,7 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 	}{
 		{`DELETE FROM samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.Samples},
 		{`DELETE FROM queue_samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.QueueSamples},
+		{`DELETE FROM job_usage WHERE job_id IS NULL AND ended_ms < ?*1000`, Unix(now.Add(-JobUsageUnmatchedRetention)), &out.JobUsage},
 		{`DELETE FROM sessions WHERE expires_at <= ?`, Unix(now), &out.Sessions},
 		// Short codes stay a day past expiry so the dashboard can still say
 		// who used one; long tokens go as soon as they are dead.

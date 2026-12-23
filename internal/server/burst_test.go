@@ -68,10 +68,10 @@ func TestBurstSettings(t *testing.T) {
 			t.Errorf("%s: status %d", name, resp.StatusCode)
 		}
 	}
-	// No provider is built: burst can't be turned on.
+	// Burst can't be turned on yet, whatever is sent.
 	on := burstDryRun()
 	on.Mode = api.BurstOn
-	if resp, body := e.do("PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &on, MergesPerDayTarget: &target}); resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "burst_unavailable") {
+	if resp, body := e.do("PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &on, MergesPerDayTarget: &target, Password: testPassword, ConfirmLimits: true}); resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "burst_unavailable") {
 		t.Errorf("on: %d %s", resp.StatusCode, body)
 	}
 	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))

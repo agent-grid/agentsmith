@@ -160,13 +160,13 @@ func TestBurstPause(t *testing.T) {
 	want(first)
 }
 
-// v24 comes after v23 and keeps the rows of a database that is at v23.
-func TestMigrateBurstPauseAfterV23(t *testing.T) {
-	const version = 24
-	if len(migrations) < version || !strings.Contains(migrations[version-1], "CREATE TABLE burst_pause") || !strings.Contains(migrations[version-2], "CREATE TABLE burst_vms") {
-		t.Fatalf("burst_pause must be migration v%d, right after burst_vms, among %d", version, len(migrations))
+// v26 adds to burst_vms (v23) and keeps the rows of a database that is at v25.
+func TestMigrateBurstPauseAfterV25(t *testing.T) {
+	const version = 26
+	if len(migrations) < version || !strings.Contains(migrations[version-1], "CREATE TABLE burst_pause") || !strings.Contains(migrations[version-2], "CREATE TABLE job_usage") {
+		t.Fatalf("burst_pause must be migration v%d, right after job_usage, among %d", version, len(migrations))
 	}
-	path := filepath.Join(t.TempDir(), "v23.db")
+	path := filepath.Join(t.TempDir(), "v25.db")
 	all := migrations
 	migrations = all[:version-1]
 	old, err := Open(path)

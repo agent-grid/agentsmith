@@ -3,7 +3,7 @@ import { clockOrStamp } from './clock.js';
 import { h, fmtNum } from './dom.js';
 import { api } from './api.js';
 import { lucide } from './icons/lucide.js';
-import { filterPicker } from './filterpicker.js';
+import { filterPicker, filteredWords } from './filterpicker.js';
 import { isCurrent, replaceCurrent } from './navstate.js';
 import { panel } from './ui.js';
 
@@ -60,7 +60,14 @@ export function selection(ctx, repos) {
   }
   const key = JSON.stringify([repos, selected, groups]);
   if (ctx.runnerLabels?.key !== key) {
-    const sel = { key, selected, groups, options: selected, groupOptions: new Map() };
+    // The choices known so far stay until the new inventory is here, so the
+    // pickers do not empty or go away after every tick.
+    const known = ctx.runnerLabels;
+    const sel = {
+      key, selected, groups,
+      options: [...new Set([...(known?.options || []), ...selected])].sort(),
+      groupOptions: known?.groupOptions || new Map(),
+    };
     sel.refresh = () => refresh(ctx, sel, repos);
     ctx.runnerLabels = sel;
   }
@@ -149,14 +156,12 @@ export function status(ctx, sel, { groupNotice: withNotice = true } = {}) {
 }
 
 let refocus;
-function apply(ctx, filter, values) {
+function apply(ctx, filter, values, { replace = false, said } = {}) {
   if (!isCurrent(ctx.nav)) return;
-  refocus = filter;
+  refocus = ctx.openFilter ? undefined : filter;
   const value = [...values].sort().join(',');
   remember(filter, value);
-  const before = location.hash;
-  ctx.setQuery({ [filter.param]: value });
-  if (before === location.hash) ctx.reload();
+  ctx.setFilter({ [filter.param]: value }, { replace, said });
 }
 
 const caption = labels => labels.length === 1 ? labels[0] : labels.length ? `${labels.length} labels` : 'All labels';
@@ -165,7 +170,7 @@ export function picker(ctx, sel) {
   if (!sel || !sel.options.length) return null;
   return pickerFor(ctx, LABELS, {
     kind: 'label', itemName: 'labels', icon: 'tag', options: sel.options,
-    selected: sel.selected, unreported: sel.unreported, caption: caption(sel.selected),
+    selected: sel.selected, unreported: sel.unreported, caption,
   });
 }
 
@@ -180,20 +185,20 @@ export function groupPicker(ctx, sel) {
     .sort((a, b) => display(a).localeCompare(display(b)) || a.localeCompare(b));
   return pickerFor(ctx, GROUPS, {
     kind: 'runner group', itemName: 'runner groups', icon: 'server', options, selected: sel.groups,
-    caption: sel.groups.length === 1 ? display(sel.groups[0])
-      : sel.groups.length ? `${sel.groups.length} runner groups` : 'Runner groups',
+    caption: keys => keys.length === 1 ? display(keys[0]) : keys.length ? `${keys.length} runner groups` : 'Runner groups',
     selectionLabel: 'Runner groups',
     display, detail: key => sel.groupOptions.get(key)?.owner,
     unreported: missingGroups(sel), missingText: missingText(sel),
-    emptyText: !options.length ? GROUP_STATUS.get(sel.groupsStatus) || (sel.pending ? 'Loading runner groups…'
-      : sel.failed ? 'Runner groups could not load.' : 'No runner groups reported.') : undefined,
+    emptyText: GROUP_STATUS.get(sel.groupsStatus) || (sel.pending ? 'Loading runner groups…'
+      : sel.failed ? 'Runner groups could not load.' : 'No runner groups reported.'),
   });
 }
 
 function pickerFor(ctx, filter, props) {
   const node = filterPicker(ctx, {
     ...props, key: filter.key, limit: MAX, searchAt: 8,
-    onApply: values => apply(ctx, filter, values), refocus: refocus === filter,
+    onApply: (values, how) => apply(ctx, filter, values, { ...how, said: filteredWords(props.kind, values.map(props.display || String)) }),
+    refocus: refocus === filter,
   });
   if (refocus === filter) refocus = undefined;
   return node;
@@ -207,7 +212,7 @@ function chip(ctx, filter, kind, values, missing, missingLabel) {
     h('span', { class: 'chip-v', title: names }, names),
     h('button', {
       type: 'button', class: 'chip-x', 'aria-label': `Clear the ${kind} filter`, title: 'Clear', 'data-key': `${filter.key}:clear`,
-      onclick: () => apply(ctx, filter, []),
+      onclick: () => apply(ctx, filter, [], { said: filteredWords(kind === 'label' ? 'label' : 'runner group', []) }),
     }, lucide('x', { size: 12 }))),
   missing?.length ? h('li', { class: 'muted small unreported-labels' }, `${missingLabel}: ${missing.join(', ')}`) : null);
 }

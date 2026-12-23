@@ -53,8 +53,11 @@ await say("&repos=acme/api");
 await say("&runner_labels=macos");
 const { burst } = await handle("GET", "/api/ui/settings", null, "burst");
 await handle("PATCH", "/api/ui/settings", { burst: { ...burst, mode: "off" } }, "burst");
-await say("");`)
-	want := "2 2 max_vms false\n2 2 max_vms true\n2 2 max_vms false\nnone false"
+await say("");
+// As on the server, a page that does not send azure keeps it, and null removes it.
+const save = async x => (await handle("PATCH", "/api/ui/settings", { burst: { ...burst, ...x } }, "burst")).burst.azure;
+console.log((await save({ azure: { region: "westeurope" } })).region, (await save({})).region, await save({ azure: null }));`)
+	want := "2 2 max_vms false\n2 2 max_vms true\n2 2 max_vms false\nnone false\nwesteurope westeurope null"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

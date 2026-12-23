@@ -20,6 +20,10 @@ import (
 const (
 	hourlyGitHubRequests     = 1200
 	hourlyGitHubRequestsUser = 400
+	// hourlyGitHubRequestsApp is for the operator's own GitHub App: GitHub
+	// gives an installation at least 5,000 an hour, and the rest is left to
+	// whatever else uses that App.
+	hourlyGitHubRequestsApp = 4000
 	// minUserPollIntervalS is the shortest sync interval on a user login.
 	minUserPollIntervalS = 120
 )
@@ -94,8 +98,12 @@ func quotaDelay(spent int, b githubBudget, floor int, now time.Time) time.Durati
 
 // userLogin reports whether cred acts as a GitHub user, whose request limit
 // it then shares: an app connection's user token and every personal token.
-// Only an installation token (ghs_) has a quota of its own.
+// Only an installation token (ghs_, or that of a token source) has a quota of
+// its own.
 func (c pollCredential) userLogin() bool {
+	if c.Source == api.SourceAppToken {
+		return false
+	}
 	return c.Source == api.SourceApp || !strings.HasPrefix(c.Token, "ghs_")
 }
 
@@ -108,6 +116,9 @@ func (c pollCredential) rateFloor() int {
 }
 
 func (c pollCredential) defaultHourlyLimit() int {
+	if c.Source == api.SourceAppToken {
+		return hourlyGitHubRequestsApp
+	}
 	if c.userLogin() {
 		return hourlyGitHubRequestsUser
 	}
@@ -132,14 +143,18 @@ func (c pollCredential) hourlyLimit(setting int) int {
 }
 
 // hourlyLimit is the poller's own request cap in effect: the one in Settings
-// (github_requests_per_hour), else the credential's default. It is read for
-// every request, so a change needs no restart.
+// (github_requests_per_hour, or github_app_requests_per_hour for a GitHub App
+// token), else the credential's default. It is read for every request, so a
+// change needs no restart.
 func (s *Server) hourlyLimit(ctx context.Context, cred pollCredential) (int, error) {
 	if s.jobs.requestLimit > 0 {
 		return s.jobs.requestLimit, nil
 	}
-	var limit int
-	if _, err := s.Store.GetSetting(ctx, store.SettingGitHubRequestsPerHour, &limit); err != nil {
+	key, limit := store.SettingGitHubRequestsPerHour, 0
+	if cred.Source == api.SourceAppToken {
+		key = store.SettingGitHubAppRequestsPerHour
+	}
+	if _, err := s.Store.GetSetting(ctx, key, &limit); err != nil {
 		return 0, err
 	}
 	return cred.hourlyLimit(limit), nil
@@ -159,7 +174,8 @@ type githubBudget struct {
 	Others  map[string]*rateReading
 	Minutes map[int64]int
 	// PausedUntil holds a budget pause until resumeHeadroom requests have
-	// expired from the window, so one expired minute does not end it.
+	// expired from the window, so one expired minute does not end it. pause
+	// recomputes it for the cap in effect.
 	PausedUntil time.Time
 }
 
@@ -286,6 +302,16 @@ func budgetKey(token string) string {
 func (s *Server) retiredBudgetKey(ctx context.Context, previous string) (string, error) {
 	if !strings.HasPrefix(previous, budgetKeyPrefix) {
 		return "", nil
+	}
+	if s.tokens != nil {
+		// Polling moves between the App token and the login it falls back to:
+		// each keeps its count.
+		if previous == s.tokens.key {
+			return "", nil
+		}
+		if login, err := s.loginCredential(ctx); err != nil || login.BudgetKey == previous {
+			return "", err
+		}
 	}
 	for _, secret := range []string{store.SecretGitHubToken, store.SecretGitHubProvisionToken} {
 		token, _, err := s.Store.GetSecret(ctx, secret)
@@ -526,15 +552,15 @@ func (b *githubBudget) pause(now time.Time, limit, floor int) *githubPause {
 	if pause := b.limitPause(now, floor); pause != nil {
 		return pause
 	}
-	if b.PausedUntil.After(now) {
-		return &githubPause{b.PausedUntil, "request budget reached", api.GitHubPauseBudget}
-	}
+	// A pause starts at the cap and ends once enough buckets expired to leave
+	// resumeHeadroom free. Its end is worked out again on every check, so a
+	// changed cap moves or ends a saved pause too.
 	count := b.used(now)
-	if count < limit {
+	need := count - limit + resumeHeadroom(limit)
+	if count < limit && (need <= 0 || !b.PausedUntil.After(now)) {
+		b.PausedUntil = time.Time{}
 		return nil
 	}
-	// Resume once enough buckets expired to leave resumeHeadroom free.
-	need := count - limit + resumeHeadroom(limit)
 	minutes := make([]int64, 0, len(b.Minutes))
 	for minute := range b.Minutes {
 		minutes = append(minutes, minute)
