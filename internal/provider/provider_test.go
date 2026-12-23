@@ -67,7 +67,8 @@ func TestNamesCoverIDs(t *testing.T) {
 }
 
 func TestClassifyUserRules(t *testing.T) {
-	rules := []api.ProviderRule{{Prefix: "acme-ci-", Name: "Acme CI"}, {Prefix: "bs-", Name: "blacksmith"}, {Prefix: "", Name: "ignored"}}
+	rules := []api.ProviderRule{{Prefix: "acme-ci-", Name: "Acme CI"}, {Prefix: "bs-", Name: "blacksmith"}, {Prefix: "", Name: "ignored"},
+		{Prefix: "macos-m2", Name: "Your runners without an agent"}, {Prefix: "linux-16core", Name: "GitHub larger runners"}}
 	cases := []struct {
 		name, ranOn string
 		labels      []string
@@ -79,6 +80,9 @@ func TestClassifyUserRules(t *testing.T) {
 		{"built-in name maps to built-in", api.RanOnOther, []string{"bs-4vcpu"}, "", api.ProviderBlacksmith},
 		{"rules before the mapping", api.RanOnOther, []string{"depot-ubuntu-24.04", "acme-ci-x"}, "", "custom:Acme CI"},
 		{"fleet still wins", api.RanOnFleet, []string{"acme-ci-x"}, "build-1", api.ProviderFleet},
+		{"own runner with a GitHub-like label", api.RanOnOther, []string{"macos-m2", "xcode-16"}, "studio-1", api.ProviderOwnNoAgent},
+		{"the same without a matching rule", api.RanOnOther, []string{"macos-m3", "xcode-16"}, "studio-1", api.ProviderOther},
+		{"larger runner with a name of its own", api.RanOnOther, []string{"linux-16core"}, "linux-16core_ab12cd34", api.ProviderGitHubLarger},
 		{"empty prefix never matches", api.RanOnOther, []string{"self-hosted"}, "build-9", api.ProviderOwnNoAgent},
 	}
 	for _, tc := range cases {

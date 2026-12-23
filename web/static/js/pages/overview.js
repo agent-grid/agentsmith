@@ -21,7 +21,7 @@ import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
-import { providerName, topProviderName, outsideLabel, outsideTitle, OWN_NO_AGENT, OWN_NO_AGENT_HELP } from '../providers.js';
+import { providerName, topProviderName, outsideLabel, outsideTitle, OWN_NO_AGENT, OWN_NO_AGENT_HELP, OWN_NO_AGENT_LIMITS, OTHER_HELP } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
 import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, LABELS_RULE, fleetGroups, outOfReach, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
@@ -536,7 +536,8 @@ function shareOf(d) {
 // which runners they are, and how to see them.
 function ownRunnersCell(p, link) {
   const names = p.runners || [];
-  return h('div', { class: 'own-runners', 'data-scope': 'own-no-agent' }, link,
+  return h('div', { class: 'own-runners', 'data-scope': 'own-no-agent' }, link, ' ',
+    kit.infoTip(OWN_NO_AGENT_LIMITS, { label: 'About your runners without an agent', key: 'providers:own-no-agent' }),
     h('div', { class: 'muted small' }, OWN_NO_AGENT_HELP, ' ', h('a', { href: ADD_MACHINE_HREF }, 'Add machine')),
     names.length ? h('div', { class: 'small' }, names.map((n, i) => [i ? ', ' : null, h('span', { class: 'mono' }, n)]),
       p.runners_more > 0 ? ` and ${p.runners_more} more` : null) : null);
@@ -551,7 +552,8 @@ function providersPanel(d, win) {
   const cols = [
     { label: 'Provider', cell: p => {
       const link = h('a', { href: jobsHref(p), title: jl.note }, p.name || providerName(p.provider));
-      return p.provider === OWN_NO_AGENT ? ownRunnersCell(p, link) : link;
+      if (p.provider === OWN_NO_AGENT) return ownRunnersCell(p, link);
+      return p.provider === 'other' ? h('span', null, link, ' ', kit.infoTip(OTHER_HELP, { label: 'About Other', key: 'providers:other' })) : link;
     } },
     { label: 'Jobs', num: true, cell: p => (isNum(p.jobs) ? fmtNum(p.jobs, 0) : kit.dash()) },
     { label: 'Minutes', num: true, cell: p => minText(p.secs) },
@@ -725,7 +727,8 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
           'Other runners: GitHub-hosted, third-party services and runners that can\'t be identified. Shares are of all runner minutes.',
           'Shares and minutes use exact seconds; shown minutes are rounded (under 30 s shows as <1 min), so the rounded parts may not add up exactly.',
           'Providers are named from each job\'s runner labels, runner name and runner group.',
-          'A self-hosted runner that matches no provider counts as yours: if a service runs it, name it on Jobs → Manage providers. Other: can\'t be identified.',
+          OWN_NO_AGENT_LIMITS,
+          OTHER_HELP,
         ],
       }),
     ],

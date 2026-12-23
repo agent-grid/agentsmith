@@ -19,6 +19,10 @@ export const PROVIDERS = [
 export const OWN_NO_AGENT = 'own-no-agent';
 export const OWN_NO_AGENT_ONE = 'Your runner without an agent';
 export const OWN_NO_AGENT_HELP = 'Jobs ran on self-hosted runners AgentSmith can\'t see a machine for. Install the agent to see them.';
+// Where the names are a guess, and the provider rule that corrects each
+// (SPEC.md §3.1.1). The rule names are PROVIDERS' own, so they map to them.
+export const OWN_NO_AGENT_LIMITS = 'Any self-hosted runner that matches no known provider counts as yours. If a service runs it, name that service under Jobs → Manage providers. A GitHub larger runner with its own name, label and group also looks like yours, although GitHub bills it: add a rule named "GitHub larger runners".';
+export const OTHER_HELP = 'Other: can\'t be identified. GitHub gave no runner name, or the job asked for a label that starts with ubuntu-, windows- or macos- without self-hosted, and a runner with its own name took it. If that runner is yours, add a rule named "Your runners without an agent" under Jobs → Manage providers.';
 
 const NAMES = Object.fromEntries(PROVIDERS);
 

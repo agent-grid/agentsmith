@@ -16,7 +16,7 @@ import { staleSync, staleLine, asOf } from '../stale.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
-import { PROVIDERS, providerName, providerOptions, jobProvider, OWN_NO_AGENT, OWN_NO_AGENT_ONE, OWN_NO_AGENT_HELP } from '../providers.js';
+import { PROVIDERS, providerName, providerOptions, jobProvider, OWN_NO_AGENT, OWN_NO_AGENT_ONE, OWN_NO_AGENT_HELP, OWN_NO_AGENT_LIMITS, OTHER_HELP } from '../providers.js';
 import { openProviderRules } from '../providerrules.js';
 import { placementLine } from '../routing.js';
 
@@ -33,9 +33,9 @@ const PAGE = 50;
 const RUNNER_TYPES = [['fleet', 'Fleet'], [OWN_NO_AGENT, providerName(OWN_NO_AGENT)], ['hosted', 'GitHub-hosted'], ['other', 'Third party or not identified']];
 const RUNNER_TYPE_HELP = [
   'Fleet: a runner on one of your machines.',
-  `Your runners without an agent: ${OWN_NO_AGENT_HELP} Any self-hosted runner that matches no provider counts as yours; if a service runs it, name it under Manage providers.`,
+  `Your runners without an agent: ${OWN_NO_AGENT_HELP} ${OWN_NO_AGENT_LIMITS}`,
   'On other runners, the provider is named from the job\'s runner labels, runner name and runner group: GitHub-hosted, GitHub larger runners, Blacksmith, Depot, Namespace, WarpBuild, BuildJet or Ubicloud.',
-  'Other: can\'t be identified. GitHub gave no runner name, or the job asked only for a GitHub image and a runner with a name of its own took it.',
+  OTHER_HELP,
 ];
 
 // Status choices: GitHub's lifecycle status and conclusion in one menu.

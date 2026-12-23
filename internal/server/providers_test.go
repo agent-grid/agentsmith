@@ -182,6 +182,41 @@ func TestProviderRulesPatchReclassifies(t *testing.T) {
 	}
 }
 
+// A rule named "Your runners without an agent" moves a runner whose label
+// looks like a GitHub image out of Other, and its minutes count as own; one
+// named "GitHub larger runners" takes a larger runner out of them.
+func TestProviderRulesCorrectOwnRunners(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	start := time.Now().UTC().Add(-time.Hour)
+	for i, j := range []struct {
+		runner, labels string
+		minutes        int
+	}{{"studio-1", `["macos-m2"]`, 10}, {"linux-16core_ab12cd34", `["linux-16core"]`, 20}} {
+		if _, err := e.st.DB.ExecContext(t.Context(), `INSERT INTO jobs(id,run_id,repo,workflow_name,name,status,conclusion,created_at,started_at,completed_at,
+			runner_id,runner_name,runner_group_name,ran_on,labels_json,html_url) VALUES (?,1,'acme/web','Checks','Test','completed','success',?,?,?,?,?,'Big builds','other',?,'')`,
+			i+1, start.Unix(), start.Unix(), start.Add(time.Duration(j.minutes)*time.Minute).Unix(), i+1, j.runner, j.labels); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string, own float64, ownID, otherID int64, other string) {
+		t.Helper()
+		ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=24h", nil))
+		if ov.RunnerMinutes != (api.RunnerMinutes{Outside: 30, OwnNoAgent: own, Total: 30}) {
+			t.Errorf("%s: runner_minutes = %+v", when, ov.RunnerMinutes)
+		}
+		for q, id := range map[string]int64{"ran_on=own-no-agent": ownID, "provider=" + other: otherID} {
+			if got := decode[api.List[api.Job]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/jobs?"+q, nil)).Items; len(got) != 1 || got[0].ID != id {
+				t.Errorf("%s: %s = %+v", when, q, got)
+			}
+		}
+	}
+	check("no rules", 20, 2, 1, api.ProviderOther)
+	rules := []api.ProviderRule{{Prefix: "macos-m2", Name: "Your runners without an agent"}, {Prefix: "linux-16core", Name: "GitHub larger runners"}}
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{ProviderRules: &rules})
+	check("with rules", 10, 1, 2, api.ProviderGitHubLarger)
+}
+
 // Under a project filter, runner_minutes counts only the filtered repos'
 // jobs, as providers and jobs do: it still adds up, matches them, is not in
 // fleet_wide, and fleet_summary with the same repos agrees (SPEC §7.1).

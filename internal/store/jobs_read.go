@@ -71,8 +71,10 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 		return queryJobs(ctx, s.DB, q, rules, fresh, false)
 	}
 	want, ranOn, limit := q.Provider, q.RanOn, q.Limit
-	if classified {
-		q.RanOn = "" // not what the database holds; checked below
+	if ranOn == api.RanOnOwnNoAgent {
+		// Not in the database: "other" rows, and "hosted" ones a rule names.
+		// RanOnOther stays: every such job is stored as "other".
+		q.RanOn = ""
 	}
 	out := make([]JobRecord, 0)
 	if q.CompletedNewestFirst {

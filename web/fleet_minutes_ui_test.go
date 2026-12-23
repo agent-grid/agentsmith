@@ -323,10 +323,17 @@ const a = await page([own], { fleet: 10, outside: 30, own_no_agent: 30, total: 4
 console.log(JSON.stringify({ ...a, whole: undefined, third: /Outside fleet|outside the fleet|other runners ·|Blacksmith|mostly/i.test(a.card + a.row + a.head) }));
 const b = await page([own, { provider: "blacksmith", name: "Blacksmith", jobs: 1, minutes: 10 }], { fleet: 10, outside: 40, own_no_agent: 30, total: 50 });
 console.log(JSON.stringify({ ...b, whole: undefined }));
+const c = await page([own, { provider: "other", name: "Other", jobs: 1, minutes: 10 }], { fleet: 10, outside: 40, own_no_agent: 30, total: 50 });
+const n = (s, w) => s.split(w).length - 1;
+console.log(n(c.card, 'named "GitHub larger runners"'), n(c.row, 'named "GitHub larger runners"'), n(c.whole, 'named "Your runners without an agent"') - n(c.card, 'named "Your runners without an agent"'));
 process.exit(0);`)
 	lines := strings.Split(got, "\n")
-	if len(lines) != 2 {
+	if len(lines) != 3 {
 		t.Fatalf("output:\n%s", got)
+	}
+	// The Minutes tip, the row's tip, and the Other row's tip.
+	if lines[2] != "1 1 1" {
+		t.Errorf("tips that name the rules = %s", lines[2])
 	}
 	for i, want := range [][]string{
 		{`All CI time ran on your own runners. 75% ran on ones without an agent.`, `30 min on your runners without an agent · 75% of all`, `"flag":false`, `"third":false`,

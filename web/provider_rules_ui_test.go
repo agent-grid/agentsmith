@@ -55,6 +55,17 @@ console.log([p.ruleProviderID("Fleet"), p.providerName("custom:Acme CI")].join("
 	}
 }
 
+// The tips name the rules that correct a wrong guess, by names that map to
+// the built-in providers.
+func TestProviderTipsNameTheRules(t *testing.T) {
+	got := runJS(t, `const p = await import("./js/providers.js");
+const quoted = s => s.match(/"([^"]+)"/)[1];
+console.log([p.OWN_NO_AGENT_LIMITS, p.OTHER_HELP].map(s => p.ruleProviderID(quoted(s))).join(","));`)
+	if want := "github-larger,own-no-agent"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
 // An empty rule list shows one hint line; it hides once a rule exists.
 func TestProviderRulesEmptyHint(t *testing.T) {
 	dir := t.TempDir()

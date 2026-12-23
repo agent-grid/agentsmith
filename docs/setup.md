@@ -477,7 +477,10 @@ For a runner owned by another OS user whose files the agent cannot read: `agents
 - **Capacity (an estimate)**: merges per day, runner minutes per merge and available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 for your busiest pull request workflow. Merges per day counts distinct commits pushed to each watched repo's default branch, direct pushes included.
 - **Minutes**: job minutes that ran on your fleet, beside those on your runners without an agent and on other runners, with their shares. Both of the first two count as your own runners.
 - **Your runners without an agent**: jobs that ran on self-hosted runners AgentSmith can't see a machine for. Install the agent to see them. Any self-hosted runner that matches no known service counts as yours; if a service runs it, name it under Jobs → **Manage providers…**
+  - GitHub's larger runners can be counted here by mistake: one with its own name, label and runner group looks like a self-hosted runner, so **Minutes** can count time GitHub bills as your own. If you use them, add a provider rule with their label prefix, named "GitHub larger runners".
 - **GitHub-hosted, third parties and Other**: each has its own row. GitHub-hosted is a heuristic (GitHub's runner groups and names). "Other" is a runner that can't be identified.
+  - A runner of yours lands in "Other" when its job asks for a label that starts with `ubuntu-`, `windows-` or `macos-` (for example `macos-m2`) without `self-hosted`. Add a provider rule with that label or the runner's name as the prefix, named "Your runners without an agent", and it counts as your own.
+  - Pick a prefix only those runners have: `ubuntu-` would match GitHub-hosted jobs as well.
 
 ## 🔒&nbsp;Security model
 
