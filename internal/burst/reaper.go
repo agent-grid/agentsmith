@@ -223,21 +223,32 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 	for _, x := range list {
 		names[x.Name] = true
 	}
+	var errs []error
+	open := map[Trouble]bool{} // deletes that are not finished
 	for t, s := range e.sent {
 		if t.Kind != KindRunnerDelete || t.Org != org || names[t.Name] {
 			continue
 		}
 		// A list read in pages can miss a runner that is still there.
-		if _, err := e.runners().Get(ctx, org, s.id); errors.Is(err, ErrRunnerNotFound) {
+		x, err := e.runners().Get(ctx, org, s.id)
+		switch {
+		case errors.Is(err, ErrRunnerNotFound):
 			e.settle(t, out)
+			continue
+		case err != nil:
+			errs = append(errs, named("runner "+t.Name+" of "+org, err))
+		case x.Busy:
+			continue // it stays until its job is over
+		}
+		if !s.told {
+			open[t] = true
+			e.fail(t)
 		}
 	}
 	rows, err := e.liveByName(ctx)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
-	var errs []error
-	open := map[Trouble]bool{}
 	for _, x := range list {
 		r, live := rows[x.Name]
 		if _, ok := ParseVMName(e.Install, x.Name); !ok || x.Busy || live && r.State != Deleting {
@@ -261,11 +272,7 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 			errs = append(errs, named("runner "+x.Name+" of "+org, err))
 		}
 	}
-	e.forget(func(t Trouble) bool {
-		s, sent := e.sent[t]
-		missed := sent && !s.told // not in the list, and not confirmed gone
-		return t.Kind == KindRunnerDelete && t.Org == org && !open[t] && !missed
-	})
+	e.forget(func(t Trouble) bool { return t.Kind == KindRunnerDelete && t.Org == org && !open[t] })
 	return errors.Join(errs...)
 }
 
