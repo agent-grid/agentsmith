@@ -48,7 +48,7 @@ process.exit(0);`)
 		"21 Nov (UTC) · no jobs",
 		"20 Nov (UTC) · 52 jobs · median 10s · p95 1m 30s · p99 5m 00s",
 		"before history 2",
-		"Median 11s · p95 1m 35s · p99 4m 50s · over 158 started fleet jobs · slowest day 22 Nov (p95 1m 40s)",
+		"Median 11s · p95 1m 35s · p99 4m 50s · over 158 fleet jobs · slowest day 22 Nov (p95 1m 40s)",
 		"utc on chart true",
 	}, "\n")
 	if got != want {

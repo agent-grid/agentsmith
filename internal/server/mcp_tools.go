@@ -171,8 +171,10 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 			Count: ov.Jobs.Count, SuccessPct: mcp.PctPtr(ov.Jobs.SuccessPct), Minutes: int64(math.Round(ov.Jobs.Minutes)),
 			QueueP5S: mcp.Seconds(ov.Jobs.QueueP5S), QueueP10S: mcp.Seconds(ov.Jobs.QueueP10S),
 			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S), QueueP99S: mcp.Seconds(ov.Jobs.QueueP99S),
-			QueueMeanS:  mcp.Seconds(ov.Jobs.QueueMeanS),
-			DurationP5S: mcp.Seconds(ov.Jobs.DurationP5S), DurationP10S: mcp.Seconds(ov.Jobs.DurationP10S),
+			QueueMeanS: mcp.Seconds(ov.Jobs.QueueMeanS), CancelledWaiting: mcp.CancelledWaiting(ov.Jobs.CancelledWaiting),
+			QueueJobs: ov.Jobs.QueueJobs, QueueOver5m: ov.Jobs.QueueOver5m, QueueOver5mPct: mcp.PctPtr(ov.Jobs.QueueOver5mPct),
+			DurationMaxS: mcp.Seconds(ov.Jobs.DurationMaxS),
+			DurationP5S:  mcp.Seconds(ov.Jobs.DurationP5S), DurationP10S: mcp.Seconds(ov.Jobs.DurationP10S),
 			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
 			DurationP99S: mcp.Seconds(ov.Jobs.DurationP99S), DurationMeanS: mcp.Seconds(ov.Jobs.DurationMeanS),
 		},
@@ -191,7 +193,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	}
 	for _, q := range ov.QueueTrend {
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
-			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Partial: q.Partial})
+			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Over5m: q.Over5m, Over5mPct: mcp.PctPtr(q.Over5mPct), Partial: q.Partial})
 	}
 	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
 	if cred, err := s.pollingCredential(ctx); err == nil {
@@ -237,7 +239,7 @@ func mcpCounts(c api.Counts) mcp.Counts {
 
 // mcpLive is fleet_summary.live.
 func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
-	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed}
+	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished}
 	if l.OldestCreatedAt != nil {
 		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
 	}
@@ -642,7 +644,8 @@ func jobURL(repo string, runID, jobID int64) string {
 }
 
 // jobRow is one job for the MCP tools. queue_s is the queue time
-// (started_at − created_at) once a runner started the job; while it still
+// (started_at − created_at) once a runner started the job, or completed_at −
+// created_at when it was cancelled before one did; while it still
 // waits, the wait so far: up to now, or up to confirmed_at when unconfirmed
 // (SPEC.md §3.1), never an open-ended guess.
 func jobRow(j api.Job, now time.Time) mcp.JobRow {
@@ -653,6 +656,7 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn, Provider: mcp.Clean(j.Provider),
 		RunnerName: mcp.Clean(j.RunnerName), URL: jobURL(j.Repo, j.RunID, j.ID),
 		Unconfirmed: j.Unconfirmed, ConfirmedAt: mcp.TimePtr(j.ConfirmedAt), LastKnown: j.LastKnown, Copied: j.Copied,
+		ProbablyFinishedAt: mcp.TimePtr(j.ProbablyFinishedAt),
 	}
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}

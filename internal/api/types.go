@@ -601,7 +601,7 @@ type Overview struct {
 // the sync is not current (GitHubStatus.stale) the last known ones; Waiting is
 // the same set as WaitingNow.Jobs.
 type OpenTotals struct {
-	Total   int `json:"total"` // Waiting + Running + Unconfirmed
+	Total   int `json:"total"` // Waiting + Running + ProbablyFinished + Unconfirmed
 	Waiting int `json:"waiting"`
 	Queued  int `json:"queued"` // of Waiting, those with status "queued"
 	// OldestCreatedAt is when the oldest waiting job was created, null with none.
@@ -611,7 +611,9 @@ type OpenTotals struct {
 	// RunningOwnNoAgent: of Running, on the operator's own runners without
 	// an agent (ProviderOwnNoAgent).
 	RunningOwnNoAgent int `json:"running_own_no_agent"`
-	Unconfirmed       int `json:"unconfirmed"` // open rows in neither (SPEC.md §3.1)
+	Unconfirmed       int `json:"unconfirmed"` // open rows in none of the others (SPEC.md §3.1)
+	// ProbablyFinished counts the open jobs with Job.ProbablyFinishedAt.
+	ProbablyFinished int `json:"probably_finished"`
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -1068,6 +1070,17 @@ type JobSummary struct {
 	// DurationMeanS is the mean over the same jobs as the duration
 	// percentiles; null when none has a duration, never 0.
 	DurationMeanS *float64 `json:"duration_mean_s"`
+	// CancelledWaiting counts the jobs among the queue times that were
+	// cancelled before a runner took them. They are not in Count or Minutes.
+	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
+	// QueueJobs is how many jobs have a queue time: the set behind every
+	// queue number here. QueueOver5m of them waited over 5 minutes, and
+	// QueueOver5mPct is their share; null when QueueJobs is 0.
+	QueueJobs      int      `json:"queue_jobs"`
+	QueueOver5m    int      `json:"queue_over_5m"`
+	QueueOver5mPct *float64 `json:"queue_over_5m_pct"`
+	// DurationMaxS is the longest of the jobs with a duration; null with none.
+	DurationMaxS *float64 `json:"duration_max_s"`
 }
 
 // OverviewPt is one time bucket (1 min for 1h, 5 min for 24h, 1 h for 7d).
@@ -1077,7 +1090,8 @@ type JobSummary struct {
 // null, never 0.
 // QueueDay is one UTC day of Overview.queue_trend. Both counts are fleet
 // jobs. N, P50S, P95S and P99S: the queue time of the fleet jobs created
-// that day that have started (the population of the Overview's queue tile);
+// that day that have started or were cancelled before a runner took them (the
+// population of the Overview's queue tile);
 // the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
 // fleet jobs that started that day, whenever created. Partial: the day is
 // cut by the window's start or is today.
@@ -1088,6 +1102,8 @@ type QueueDay struct {
 	P50S        *float64 `json:"p50_s"`
 	P95S        *float64 `json:"p95_s"`
 	P99S        *float64 `json:"p99_s"`
+	Over5m      int      `json:"over_5m"`     // of N, those that waited over 5 minutes
+	Over5mPct   *float64 `json:"over_5m_pct"` // null when N is 0
 	Partial     bool     `json:"partial,omitempty"`
 }
 
@@ -1487,8 +1503,8 @@ type Job struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
-	QueueS      *float64   `json:"queue_s"`    // started_at − created_at
-	DurationS   *float64   `json:"duration_s"` // completed_at − started_at
+	QueueS      *float64   `json:"queue_s"`    // started_at − created_at; cancelled and NeverStarted: completed_at − created_at; null on any other NeverStarted
+	DurationS   *float64   `json:"duration_s"` // completed_at − started_at; null when NeverStarted
 	RunnerID    *int64     `json:"runner_id"`
 	RunnerName  string     `json:"runner_name,omitempty"`
 	RunnerGroup string     `json:"runner_group,omitempty"`
@@ -1508,6 +1524,11 @@ type Job struct {
 	// successful sync while no sync is current (GitHubStatus.stale): it
 	// counts in the outdated numbers, which are said with their time.
 	LastKnown bool `json:"last_known,omitempty"`
+	// ProbablyFinishedAt is when the job's runner went idle after the job
+	// started, by its agent, while GitHub still shows the job in progress
+	// (SPEC.md §3.1 "Probably finished"). Status stays GitHub's; the job
+	// counts as neither running nor last known. Absent without that evidence.
+	ProbablyFinishedAt *time.Time `json:"probably_finished_at,omitempty"`
 	// Copied marks a re-run copy: a finished job GitHub copied into a later
 	// attempt of its run when the run was re-run. It keeps the original's
 	// runner and times, so it is a later attempt that started before it was
@@ -1533,6 +1554,26 @@ type JobUsageStats struct {
 // skipped and not a re-run copy (SPEC.md §6). The store's countedJob is the
 // same rule in SQL.
 func (j Job) Counted() bool { return j.Conclusion != "skipped" && !j.Copied }
+
+// NeverStarted reports whether a finished job never got a runner: completed,
+// whatever its conclusion, with no runner id and no runner name. It did not
+// run, though GitHub sends started_at = created_at for it: it has no start,
+// no duration and no minutes. Only a cancelled one has a queue time, the whole
+// time until the cancel (SPEC.md §6 "Jobs that never started"). The store's startedJob is
+// the opposite in SQL.
+func (j Job) NeverStarted() bool {
+	return j.Status == "completed" && (j.RunnerID == nil || *j.RunnerID == 0) && j.RunnerName == ""
+}
+
+// CancelledWaiting counts jobs cancelled while they waited for a runner. They
+// are in the queue times beside it, with their wait until the cancel. One is
+// superseded when a newer run of the same branch, workflow and event replaced
+// its run (SPEC.md §6 "Jobs that never started").
+type CancelledWaiting struct {
+	Count         int `json:"count"` // the sum of the two below
+	Superseded    int `json:"superseded"`
+	NotSuperseded int `json:"not_superseded"`
+}
 
 type RollupStats struct {
 	Runs       int      `json:"runs"`
@@ -1775,7 +1816,7 @@ type CapacityPool struct {
 
 type LabelQueue struct {
 	Labels    []string `json:"labels"`
-	Jobs      int      `json:"jobs"`
+	Jobs      int      `json:"jobs"` // with a queue time: started, or cancelled before a runner took them
 	QueueP50S *float64 `json:"queue_p50_s"`
 	QueueP95S *float64 `json:"queue_p95_s"`
 }
