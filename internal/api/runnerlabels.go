@@ -22,7 +22,12 @@ type RunnerLabelCounts struct {
 	Online   int `json:"online"`
 	Busy     int `json:"busy"`
 	Reserved int `json:"reserved"`
-	Unknown  int `json:"unknown,omitempty"`
+	// Unknown: runners of a serving machine whose last runner scan failed.
+	// Every state here is the agent's, never GitHub's.
+	Unknown int `json:"unknown,omitempty"`
+	// MembershipLastKnown: of Total, runners counted through a runner group
+	// whose membership GitHub has not verified recently.
+	MembershipLastKnown int `json:"membership_last_known,omitempty"`
 	// LabelsUnknown: runners the other filters select whose labels are not
 	// known and don't all prove to match. Not in Total: they might match.
 	LabelsUnknown int `json:"labels_unknown,omitempty"`

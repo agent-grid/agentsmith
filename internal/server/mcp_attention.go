@@ -218,6 +218,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if err != nil {
 		return out, err
 	}
+	out.OpenJobs = mcpOpenJobs(status)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
@@ -282,7 +283,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	step(ctx, "attn_exposure")
 	// queue_rising
 	fresh(mcp.KindQueueRising, status.LastSuccessAt)
-	if err := s.attentionQueue(ctx, now, add); err != nil {
+	if err := s.attentionQueue(ctx, now, status, add); err != nil {
 		return out, err
 	}
 	step(ctx, "attn_queue")
@@ -360,8 +361,9 @@ func compareSince(a, b *mcp.Time) int {
 // attentionQueue adds queue_rising: the last hour's queue p95 on self-hosted
 // runners (the fleet's, or by label) above both 120 s and twice the 24 h before it (at least 10 jobs),
 // and one critical item per repo and label set with a job waiting more than
-// 10 minutes now.
-func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp.AttentionItem)) error {
+// 10 minutes: now, or, while GitHub sync is stale, among the jobs last known
+// to wait, which the item says with their time.
+func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.GitHubStatus, add func(mcp.AttentionItem)) error {
 	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-25 * time.Hour), To: now})
 	if err != nil {
 		return err
@@ -390,7 +392,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	// Every job that has already waited over 10 minutes, with no page
 	// limit: newer queued jobs cannot crowd out the oldest stalled one.
-	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now.Add(-attnQueueWaitWarn), Status: "queued"})
+	queued, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, status), To: now.Add(-attnQueueWaitWarn), Status: "queued"})
 	if err != nil {
 		return err
 	}
@@ -408,8 +410,9 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 	}
 	waits := map[key]*wait{}
 	for _, q := range queued {
-		// An unconfirmed row may have started long ago: not a stalled queue.
-		if q.Unconfirmed || !asksSelfHosted(q.Labels, rules) || now.Sub(q.CreatedAt) <= attnQueueWaitWarn {
+		// A row the last sync did not read may have started long ago: not a
+		// stalled queue.
+		if (q.Unconfirmed && !q.LastKnown) || !asksSelfHosted(q.Labels, rules) || now.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
@@ -446,9 +449,15 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, add func(mcp
 		if g, ok := why[w.group]; ok {
 			mcpWaitWhy(g, &ev)
 		}
+		summary := fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(now.Sub(w.oldest)))
+		if status.Stale && status.LastSuccessAt != nil {
+			ev.Stale, ev.AsOf = true, mcp.TimePtr(status.LastSuccessAt)
+			summary = fmt.Sprintf("%d job(s) created more than 10 minutes ago were waiting for a self-hosted runner at the last GitHub sync, %s ago; the oldest was created %s ago. They may have started since: GitHub sync is not current.",
+				w.n, humanDur(now.Sub(*status.LastSuccessAt)), humanDur(now.Sub(w.oldest)))
+		}
 		add(mcp.AttentionItem{ID: mcp.KindQueueRising + ":wait:" + shortHash(k.repo+"|"+k.labels), Kind: mcp.KindQueueRising,
 			Severity: sev, Subject: mcp.Subject{Repo: w.repo, Labels: w.labels}, Since: mcp.TimePtr(&w.oldest),
-			Summary:  fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(now.Sub(w.oldest))),
+			Summary:  summary,
 			Evidence: ev,
 			Next:     mcp.Next{Tool: "list_jobs", Args: map[string]string{"repo": w.repo, "status": "queued"}}})
 	}

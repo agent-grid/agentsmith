@@ -360,10 +360,18 @@ func (s *Store) MarkRunGone(ctx context.Context, repo string, runID int64, now t
 	return tx.Commit()
 }
 
+// JobGitHubStatus is the poller's stored status, with Stale as of now.
 func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	var status api.GitHubStatus
-	_, err := s.GetState(ctx, "github_status", &status)
-	return status, err
+	if _, err := s.GetState(ctx, "github_status", &status); err != nil {
+		return status, err
+	}
+	interval := 60
+	if _, err := s.GetSetting(ctx, SettingPollIntervalS, &interval); err != nil {
+		return status, err
+	}
+	status.Stale = SyncStale(status, s.now(), interval)
+	return status, nil
 }
 
 // JobWatched compares GitHub's case-insensitive repository names.

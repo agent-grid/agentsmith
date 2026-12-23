@@ -80,7 +80,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		{
 			Access: mcp.ReadTool,
 			Name:   "queue_times", Title: "Queue times", Heavy: true,
-			Description: "How long jobs waited for a runner: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued right now.",
+			Description: "How long jobs waited for a runner: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued now (or when GitHub was last synced: open_jobs.stale).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg,
 				"group_by": mcp.Enum("Default none.", "none", "labels", "repo", "machine", "hour"),
@@ -345,6 +345,11 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		return nil, 0, err
 	}
 	out.Since, out.Until = mcp.Time(q.From), mcp.Time(q.To)
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out.OpenJobs = mcpOpenJobs(status)
 	// Resume[i] continues at Items[i], so a page over 64 KiB can be cut
 	// short with the right next_cursor (JobList.Cut).
 	out.Resume = []string{""}
@@ -525,7 +530,12 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	// Over every queued job, not a page: a busy queue must not hide its
 	// oldest stalled job (Codex review of #139). With repos, only theirs,
 	// as on the dashboard's Jobs and Overview (Codex review of #163).
-	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, now.Add(-72*time.Hour), a.Repo, a.Workflow, repos...)
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out.OpenJobs = mcpOpenJobs(status)
+	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, openJobsFrom(now, status), a.Repo, a.Workflow, repos...)
 	if err != nil {
 		return nil, 0, err
 	}

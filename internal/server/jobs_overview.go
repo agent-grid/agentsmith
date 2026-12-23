@@ -143,7 +143,11 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	step(ctx, "recent_jobs")
-	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200, Repos: repos})
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, status), To: now, ActiveOnly: true, Limit: 200, Repos: repos})
 	if err != nil {
 		return out, err
 	}
@@ -169,10 +173,6 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
-	status, err := s.Store.JobGitHubStatus(ctx)
-	if err != nil {
-		return out, err
-	}
 	// Configured: a usable credential (a poll token or an app connection),
 	// never a half-finished connect.
 	cred, err := s.pollingCredential(ctx)
@@ -180,6 +180,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	status.Configured = cred.Source != api.SourceNone && cred.Problem == nil
+	status.Stale = status.Stale || !status.Configured
 	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
 	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	step(ctx, "settings")
@@ -281,6 +282,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	out.Waiting = wait.now
+	out.Waiting.Stale = status.Stale
 	if !scoped {
 		out.Runners.Reserved = wait.reserved
 	}

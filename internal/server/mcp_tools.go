@@ -172,6 +172,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, now),
+		OpenJobs:      mcpOpenJobs(ov.GitHub),
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
@@ -261,6 +262,11 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 		return labels[:mcp.MaxWaitingLabels], n
 	}
 	return labels, 0
+}
+
+// mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
+func mcpOpenJobs(g api.GitHubStatus) mcp.OpenJobs {
+	return mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason}
 }
 
 // mcpSync reduces the GitHub status to the sync state: never the free-text
@@ -575,7 +581,7 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 		CreatedAt: mcp.Time(j.CreatedAt), StartedAt: mcp.TimePtr(j.StartedAt), CompletedAt: mcp.TimePtr(j.CompletedAt),
 		QueueS: mcp.Seconds(j.QueueS), DurationS: mcp.Seconds(j.DurationS), RanOn: j.RanOn,
 		RunnerName: mcp.Clean(j.RunnerName), URL: jobURL(j.Repo, j.RunID, j.ID),
-		Unconfirmed: j.Unconfirmed, ConfirmedAt: mcp.TimePtr(j.ConfirmedAt), Copied: j.Copied,
+		Unconfirmed: j.Unconfirmed, ConfirmedAt: mcp.TimePtr(j.ConfirmedAt), LastKnown: j.LastKnown, Copied: j.Copied,
 	}
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}

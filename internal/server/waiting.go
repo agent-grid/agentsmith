@@ -25,6 +25,16 @@ const (
 	queueSampleSpanMax = 10 * time.Minute
 )
 
+// openJobsFrom is where the live jobs list starts: waitingHorizon ago, or
+// before the last successful sync while that is all that is known (SPEC.md
+// §3.1 "Current or last known"), so last known jobs never age out into a zero.
+func openJobsFrom(now time.Time, g api.GitHubStatus) time.Time {
+	if g.Stale && g.LastSuccessAt != nil && g.LastSuccessAt.Before(now) {
+		now = *g.LastSuccessAt
+	}
+	return now.Add(-waitingHorizon)
+}
+
 // waitPicture is the live waiting picture with per-machine counts.
 type waitPicture struct {
 	now      api.WaitingNow
@@ -56,15 +66,20 @@ type consentSuggestion struct {
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
 	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
-	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.now.Stale, out.now.AsOf = status.Stale, status.LastSuccessAt
+	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, status), To: now, ActiveOnly: true, Repos: repos})
 	if err != nil {
 		return out, err
 	}
 	var jobs []routing.Job
 	for _, j := range active {
-		// The same set as the Overview's "Waiting for a runner": confirmed
-		// by GitHub and not started.
-		if j.Unconfirmed || j.Status == "in_progress" {
+		// The same set as the Overview's "Waiting for a runner": not started
+		// when GitHub was last synced.
+		if (j.Unconfirmed && !j.LastKnown) || j.Status == "in_progress" {
 			continue
 		}
 		jobs = append(jobs, routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt})
@@ -155,6 +170,11 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	if fleetWaits {
 		if out.machWait, err = machineWaiting(w.Groups, runners, hosts, pressureOf); err != nil {
 			return out, err
+		}
+		if status.Stale {
+			for _, mw := range out.machWait {
+				mw.Stale, mw.AsOf = true, status.LastSuccessAt
+			}
 		}
 	}
 	if out.now.Groups == nil {

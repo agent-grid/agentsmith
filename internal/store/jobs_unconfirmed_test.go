@@ -11,8 +11,10 @@ import (
 // An open job is confirmed only while GitHub syncs (configured, a success
 // within UnconfirmedAfter) and the poller read it at or after that success
 // (SPEC.md §3.1 "Unconfirmed jobs"). Completed jobs are never unconfirmed.
-// Queued-now counts only confirmed jobs; a completed run with a job still
-// open stays pending for the poller.
+// While no sync is current, the jobs open at the last one are last known (~)
+// and queued-now still counts them, never a zero (#507); a job the last sync
+// did not read (?) never counts. A completed run with a job still open stays
+// pending for the poller.
 func TestUnconfirmedJobs(t *testing.T) {
 	ctx := t.Context()
 	st, err := Open(Memory)
@@ -40,9 +42,9 @@ func TestUnconfirmedJobs(t *testing.T) {
 	// A completed run whose job GitHub still reported open when read.
 	save(4, "completed", at(-1), github.Job{ID: 41, Name: "lagging", Created: at(-60), Started: &started, Status: "in_progress"},
 		github.Job{ID: 42, Name: "done", Created: at(-60), Started: &started, Completed: &started, Status: "completed", Conclusion: "success"})
-	setStatus := func(configured bool, success *time.Time) {
+	setStatus := func(configured bool, success *time.Time, pause string) {
 		t.Helper()
-		if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: configured, LastSuccessAt: success}); err != nil {
+		if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: configured, LastSuccessAt: success, PauseReason: pause}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -57,6 +59,9 @@ func TestUnconfirmedJobs(t *testing.T) {
 			mark := "ok"
 			if j.Unconfirmed {
 				mark = "?"
+			}
+			if j.LastKnown {
+				mark = "~"
 			}
 			out += j.Name + ":" + mark + " "
 		}
@@ -78,13 +83,15 @@ func TestUnconfirmedJobs(t *testing.T) {
 		clock      time.Time
 		want       string
 		queued     int
+		pause      string
 	}{
-		{"never synced", false, nil, now, "waiting:? done:ok lagging:? stale:? fresh:? ", 0},
-		{"syncing", true, &last, now, "waiting:ok done:ok lagging:ok stale:? fresh:ok ", 1},
-		{"disconnected", false, &last, now, "waiting:? done:ok lagging:? stale:? fresh:? ", 0},
-		{"sync stalled", true, &last, at(5), "waiting:? done:ok lagging:? stale:? fresh:? ", 0},
+		{"never synced", false, nil, now, "waiting:? done:ok lagging:? stale:? fresh:? ", 0, ""},
+		{"syncing", true, &last, now, "waiting:ok done:ok lagging:ok stale:? fresh:ok ", 1, ""},
+		{"disconnected", false, &last, now, "waiting:~ done:ok lagging:~ stale:? fresh:~ ", 1, ""},
+		{"sync stalled", true, &last, at(5), "waiting:~ done:ok lagging:~ stale:? fresh:~ ", 1, ""},
+		{"paused, last sync a minute ago", true, &last, now, "waiting:~ done:ok lagging:~ stale:? fresh:~ ", 1, api.GitHubPauseReserve},
 	} {
-		setStatus(tc.configured, tc.success)
+		setStatus(tc.configured, tc.success, tc.pause)
 		now = tc.clock
 		if got := states(); got != tc.want {
 			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)

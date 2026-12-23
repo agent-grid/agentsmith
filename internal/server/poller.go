@@ -90,6 +90,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return delay, err
 	}
+	status.Stale = false // computed on every read, never stored
 	now := s.Now().UTC().Truncate(time.Second)
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
 	status.Configured, status.WatchedRepos = cred.Source != api.SourceNone, len(repos)

@@ -167,7 +167,7 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 	get("repos=acme/new&runner_groups=acme:9", "partial", empty)
 	e.watch("acme/web", "acme/api", "other/web")
 	poll(2)
-	stale := get("runner_groups=acme:9", "stale", api.RunnerLabelCounts{Total: 1, Unknown: 1})
+	stale := get("runner_groups=acme:9", "stale", api.RunnerLabelCounts{Total: 1, Online: 1, MembershipLastKnown: 1})
 	if !reflect.DeepEqual(stale.GroupOptions, all.GroupOptions) {
 		t.Fatalf("partially fetched metadata replaced verified options: %v", stale.GroupOptions)
 	}
@@ -185,7 +185,7 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 	}
 	e.advance(2 * runnerGroupRefreshInterval)
 	beat()
-	get("runner_groups=other:9", "stale", api.RunnerLabelCounts{Total: 1, Unknown: 1})
+	get("runner_groups=other:9", "stale", api.RunnerLabelCounts{Total: 1, Online: 1, MembershipLastKnown: 1})
 	for _, invalid := range []string{"acme:0", "acme:-1", "acme:9223372036854775808", "acme/web:1", "acme:1,", strings.Repeat("acme:1,", 20) + "acme:1"} {
 		e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/runner-labels?runner_groups="+invalid, nil)
 	}

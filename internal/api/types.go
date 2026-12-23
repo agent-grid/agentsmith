@@ -564,9 +564,15 @@ type LabelCapability struct {
 // the Routing matcher's (SPEC.md §3.5): all of the job's labels, and the
 // runner registered to the repo or an org runner whose runner group is
 // verified to allow it (other org runners: possible only).
+//
+// Stale (GitHubStatus.stale): the jobs are those open at the last successful
+// sync, AsOf (absent when there was none: then nothing is known, and 0 is
+// not a count). The runners matched against them are live, from the agents.
 type WaitingNow struct {
-	Jobs        int `json:"jobs"`
-	IdleRunners int `json:"idle_runners"`
+	Stale       bool       `json:"stale,omitempty"`
+	AsOf        *time.Time `json:"as_of,omitempty"`
+	Jobs        int        `json:"jobs"`
+	IdleRunners int        `json:"idle_runners"`
 	// IdleCanTake: idle runners that can take a waiting job.
 	IdleCanTake int `json:"idle_can_take"`
 	// IdlePossible: the other idle runners that only might, never counted as
@@ -741,8 +747,11 @@ type WaitingIdle struct {
 // none, grouped as in WaitingGroup.idle against the oldest waiting group
 // each is registered for (else the oldest).
 type MachineWaiting struct {
-	MatchRunners int `json:"match_runners"`
-	MatchBusy    int `json:"match_busy"`
+	// Stale and AsOf: as WaitingNow's, whose jobs these are.
+	Stale        bool       `json:"stale,omitempty"`
+	AsOf         *time.Time `json:"as_of,omitempty"`
+	MatchRunners int        `json:"match_runners"`
+	MatchBusy    int        `json:"match_busy"`
 	// PossibleRunners: runners that only might take some group's jobs,
 	// PossibleBusy of them busy, PossibleLabelsUnknown for their unknown
 	// labels. Omitted when 0.
@@ -955,6 +964,12 @@ type GitHubStatus struct {
 	// PauseReason says why polling is paused until NextRetryAt (SPEC.md
 	// §3.1 "Rate limits"); empty when it is not paused.
 	PauseReason string `json:"pause_reason,omitempty"`
+	// Stale: what is known of open jobs is not current (SPEC.md §3.1
+	// "Current or last known"): polling is paused, GitHub is not connected,
+	// or the last successful sync is older than its freshness mark. Open-job
+	// numbers are then those of LastSuccessAt, or unknown without one; a
+	// zero from them never means "none now". Computed on every read.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // GitHubSync is the Settings view of GitHubStatus. RetryPending includes
@@ -1282,6 +1297,10 @@ type Job struct {
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+	// LastKnown marks an unconfirmed job that was open at the last
+	// successful sync while no sync is current (GitHubStatus.stale): it
+	// counts in the outdated numbers, which are said with their time.
+	LastKnown bool `json:"last_known,omitempty"`
 	// Copied marks a re-run copy: a finished job GitHub copied into a later
 	// attempt of its run when the run was re-run. It keeps the original's
 	// runner and times, so it is a later attempt that started before it was

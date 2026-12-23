@@ -124,5 +124,6 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 		out.NextRetryAt, out.PauseReason = &pause.at, pause.kind
 	}
 	out.RateRemaining = b.Remaining
+	out.Stale = store.SyncStale(out.GitHubStatus, now, settings.PollIntervalS)
 	return out, nil
 }

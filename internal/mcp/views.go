@@ -64,6 +64,25 @@ type DrainLine struct {
 	Waiting int        `json:"waiting"`
 }
 
+// OpenJobs says whether the reply's numbers and rows of open jobs (waiting,
+// queued, running) are current or only last known (SPEC.md §3.1).
+type OpenJobs struct {
+	Stale bool `json:"stale"`
+	// AsOf is the last successful GitHub sync; absent when there was none,
+	// and then a zero means unknown.
+	AsOf        *Time  `json:"as_of,omitempty"`
+	NextRetryAt *Time  `json:"next_retry_at,omitempty"`
+	PauseReason string `json:"pause_reason,omitempty"`
+}
+
+var openJobsSchema = Obj(map[string]Schema{
+	"stale": Bool("GitHub sync is paused, disconnected or too old: open-job numbers and rows are last known at as_of, not current. A zero then does not mean none now. " +
+		"Runner and machine states stay live: agents report them."),
+	"as_of":         timeS("The last successful GitHub sync. Absent when there was none: open jobs are then unknown."),
+	"next_retry_at": timeS("When a paused sync resumes."),
+	"pause_reason":  Enum("Why it is paused.", "github_reserve", "budget", "github_retry"),
+}, "stale")
+
 // SyncState is the GitHub sync state. Error is a fixed code.
 type SyncState struct {
 	Configured    bool   `json:"configured"`
@@ -120,6 +139,8 @@ type FleetSummary struct {
 	Repos     []string `json:"repos,omitempty"`
 	FleetWide []string `json:"fleet_wide,omitempty"`
 	Waiting   Waiting  `json:"waiting"`
+	// OpenJobs: whether waiting and capability's waiting jobs are current.
+	OpenJobs OpenJobs `json:"open_jobs"`
 	// SampleWindow is the span of utilization_pct and coverage_pct: the
 	// window up to 7d, else the last 7 days (samples are kept 7 days).
 	SampleWindow string `json:"sample_window"`
@@ -349,6 +370,8 @@ type JobRow struct {
 	// the last successful sync (SPEC.md §3.1 "Unconfirmed jobs").
 	Unconfirmed bool  `json:"unconfirmed,omitempty"`
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
+	// LastKnown: unconfirmed because no sync is current, but open at the last one.
+	LastKnown bool `json:"last_known,omitempty"`
 	// Copied: a re-run copy GitHub made of a finished job (SPEC.md §6);
 	// only get_job can return one.
 	Copied bool `json:"copied,omitempty"`
@@ -443,8 +466,9 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"attention_count": Int("Items what_needs_attention would list."),
 	"repos":           Arr(Untrusted(""), "The project filter applied."),
 	"fleet_wide":      Arr(Str(""), "Fields the filter doesn't narrow."),
+	"open_jobs":       openJobsSchema,
 	"waiting": Obj(map[string]Schema{
-		"jobs":                         Int("Confirmed jobs no runner has started."),
+		"jobs":                         Int("Jobs no runner has started, current or last known: see open_jobs."),
 		"idle_runners":                 Int("Online runners with no job."),
 		"idle_can_take":                Int("Idle runners that can take a waiting job: labels match, and registered to its repo or an org runner whose runner group is verified to allow it."),
 		"idle_possible":                Int("Other idle runners that only might, never counted as free: org runners that match, group access not verified, and runners whose labels are not known."),
@@ -495,7 +519,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	}, "labels", "runners", "busy", "waiting", "waiting_runners", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
 	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
 	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group; GitHub's job record does not say which): in no item, and whether a runner can take them is unknown. Absent when 0."),
-}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "sample_window", "capability")
+}, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "open_jobs", "sample_window", "capability")
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{
@@ -535,7 +559,8 @@ var JobRowSchema = Obj(map[string]Schema{
 	"url":     Str("GitHub job page, built from ids."),
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
 	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +
-		"its status may be out of date and it may have finished. Not counted as running or queued now."),
+		"its status may be out of date and it may have finished. Never counted as running or queued now."),
+	"last_known":   Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
 	"confirmed_at": timeS("When GitHub last confirmed this open job's status."),
 	"copied": Bool("A re-run copy: GitHub copied this finished job into a later attempt of its run; it did not run again " +
 		"and no statistic counts it."),
