@@ -8,6 +8,7 @@ import (
 // Settings → GitHub: the sync interval and the request cap, what is in
 // effect in words, and a save that changes only the two (#507).
 func TestSyncSettings(t *testing.T) {
+	t.Parallel()
 	out := runCardScript(t, "connected", `const { syncPatch, syncForm, intervalHelp, requestsHelp } = await import("./js/syncsettings.js");
 const { makeStore } = await import("./js/settingsstore.js");
 const say = p => p.error || JSON.stringify(p.patch);

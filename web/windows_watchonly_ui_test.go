@@ -12,6 +12,7 @@ import (
 // fleet" say so in fixed words and never show a command, even when one is
 // sent.
 func TestWindowsWatchOnlyWords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
@@ -43,6 +44,7 @@ process.exit(0);`)
 // ?mock=windows: win-1's Machines row and machine page carry the sentence,
 // no sudo and no command box; box-1 beside it keeps its command.
 func TestWindowsMachineRowAndPage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
@@ -103,6 +105,7 @@ process.exit(0);`)
 // listed, can't be ticked, reads "Runners on Windows aren't available yet"
 // with no fix line, and step 0 never asks for the allow command on it.
 func TestWindowsFleetListLine(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {

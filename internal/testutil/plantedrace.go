@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -31,5 +33,27 @@ func SkipUnlessPlanted(t *testing.T) {
 	t.Helper()
 	if os.Getenv(plantedRaceEnv) == "" {
 		t.Skip("run by RequireRaceReported")
+	}
+}
+
+// HandOverThroughSyncMap hands a value from one goroutine to another through a
+// sync.Map, which is safe. The race detector reports it when the test binary
+// holds an uninstrumented copy of the map's code.
+func HandOverThroughSyncMap(t *testing.T) {
+	t.Helper()
+	var shared sync.Map
+	go func() {
+		n := new(int)
+		*n = 1
+		shared.Store("n", n)
+	}()
+	for {
+		if n, ok := shared.Load("n"); ok {
+			if *n.(*int) != 1 {
+				t.Fatal("wrong value")
+			}
+			return
+		}
+		runtime.Gosched()
 	}
 }

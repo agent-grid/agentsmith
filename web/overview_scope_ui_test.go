@@ -10,6 +10,7 @@ import (
 // chart name the scope instead of "fleet-wide", and say so when the group
 // inventory is unavailable and the numbers stay fleet-wide.
 func TestOverviewRunnerScopeTags(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const text = (main, scope) => {
   let out = [];
@@ -86,6 +87,7 @@ process.exit(0);`)
 // attention rows and the panel are about the selected runners, and agree with
 // the card's own count. No sentence says less than it can.
 func TestOverviewWaitingUnderARunnerFilter(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
 const { handle } = await import("./js/mock.js");
 const txt = n => n.textContent.replace(/\s+/g, " ").trim();
@@ -140,6 +142,7 @@ process.exit(0);`)
 // disjoint filters) gets its own empty state, never the empty fleet's
 // "No machines yet · Add machine"; a partial inventory stays fleet-wide.
 func TestOverviewRunnerScopeEmptyAndPartial(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const ci = { labels: [], groups: [{ key: "acme:1", owner: "acme", id: 1, name: "self-hosted-ci" }], groups_status: "available", scoped: true, shared_machines: 0 };
 async function page(rs, empty) {
@@ -181,6 +184,7 @@ process.exit(0);`)
 
 // The Overview request carries the runner filters.
 func TestOverviewRequestCarriesRunnerFilters(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, fakeDOM+`
 globalThis.sessionStorage = { getItem: () => null };
 let url = "";

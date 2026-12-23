@@ -11,6 +11,7 @@ import (
 // Every clock time names the viewer's zone (SPEC.md §7 "Time zones"). The
 // browser's names and offsets are stubbed: zone data differs by machine.
 func TestClockNamesItsZone(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const dec = Date.UTC(2026, 11, 22, 7, 17), july = Date.UTC(2026, 6, 2, 21, 42);
 const summer = d => +d >= Date.UTC(2026, 2, 8, 10) && +d < Date.UTC(2026, 10, 1, 9);
@@ -77,6 +78,7 @@ console.log([at(10, 1, 7), at(10, 1, 8), at(10, 1, 9), at(10, 1, 10), at(2, 8, 9
 
 // The forms a clock time takes, in runJS's zone.
 func TestClockForms(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const t = Date.UTC(2026, 0, 2, 22, 42);
 const c = await import("./js/clock.js");
@@ -91,6 +93,7 @@ console.log(JSON.stringify([c.clock(null), c.clock(""), c.stamp("nope"), c.clock
 // A clock time is formatted only by clock.js, which names the zone: any
 // other file asking for hours or minutes would show a bare local time.
 func TestClockTimesOnlyFromClockJS(t *testing.T) {
+	t.Parallel()
 	bare := regexp.MustCompile(`toLocaleTimeString|hour: '2-digit'|toLocaleString\(\)`)
 	err := filepath.WalkDir("static/js", func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || filepath.Ext(p) != ".js" || filepath.Base(p) == "clock.js" {
@@ -110,6 +113,7 @@ func TestClockTimesOnlyFromClockJS(t *testing.T) {
 // Where the words appear: drain lines, chart tips, and one caption by the
 // Overview's chart.
 func TestClockTimesOnThePages(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
 const dr = await import("./js/drain.js");
 const ff = await import("./js/routing.js");

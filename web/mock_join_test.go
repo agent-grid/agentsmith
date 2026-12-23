@@ -12,6 +12,7 @@ import (
 // In the empty-fleet mock, a machine joined through Add machine is listed
 // and its "View machine" page opens: list and detail share one fixture.
 func TestMockJoinedMachineOpensInEmptyFleet(t *testing.T) {
+	t.Parallel()
 	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {

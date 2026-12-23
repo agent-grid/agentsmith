@@ -11,6 +11,7 @@ import (
 // a second rule save or a settings write is refused, so an older rule list
 // can never land after a newer one.
 func TestProviderRuleSavesAreSerialized(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
@@ -45,6 +46,7 @@ process.exit(0);`)
 // Custom providers named by user rules join the Jobs Provider filter, once
 // each, before Other; a rule named after a built-in extends it instead.
 func TestProviderOptionsIncludeCustom(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const p = await import("./js/providers.js");
 const opts = p.providerOptions([{ prefix: "a-", name: "Acme CI" }, { prefix: "b-", name: "acme ci" }, { prefix: "bs-", name: "blacksmith" }, { prefix: "c-", name: "Acme CI" }]);
 console.log(opts.map(o => o[0]).join(","));
@@ -58,6 +60,7 @@ console.log([p.ruleProviderID("Fleet"), p.providerName("custom:Acme CI")].join("
 // The tips name the rules that correct a wrong guess, by names that map to
 // the built-in providers.
 func TestProviderTipsNameTheRules(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const p = await import("./js/providers.js");
 const quoted = s => s.match(/"([^"]+)"/)[1];
 console.log([p.OWN_NO_AGENT_LIMITS, p.OTHER_HELP].map(s => p.ruleProviderID(quoted(s))).join(","));`)
@@ -68,6 +71,7 @@ console.log([p.OWN_NO_AGENT_LIMITS, p.OTHER_HELP].map(s => p.ruleProviderID(quot
 
 // An empty rule list shows one hint line; it hides once a rule exists.
 func TestProviderRulesEmptyHint(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {

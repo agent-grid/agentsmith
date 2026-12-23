@@ -34,6 +34,7 @@ globalThis.copyPromptOf = root => find(root, n => n.tag === "button" && n.classL
 // The picker shows one client at a time, switches content, and remembers the
 // choice; a fresh block starts on the remembered client.
 func TestConnectSetupPickerSwitchesAndRemembers(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const { connectSetup, CLIENT_KEY } = await import("./js/connectsetup.js");
 const url = "https://agentsmith.example.com";
@@ -63,6 +64,7 @@ console.log("FRESH:" + text(panelOf(b)).includes("roles.json") + ":" + tab(b, "a
 // The Created view: the token is shown, but it is never in the copied setup
 // prompt, never in the prompt text, and never written to storage.
 func TestCreatedViewKeepsTokenOutOfPromptAndStorage(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const { openCreate } = await import("./js/pages/connect.js");
 const tok = "ask_TESTTOKEN";
@@ -102,6 +104,7 @@ console.log("STORED_TOKEN:" + writes.some(w => w.includes(tok) || w.includes("as
 
 // The Settings card shows the same setup block as the Created view.
 func TestCardShowsSameSetup(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const card = connectCard(ctx, makeStore({ public_url: "https://agentsmith.example.com" }));
 await card.loaded;
@@ -117,6 +120,7 @@ console.log("CARD:" + s.includes("Copy setup prompt for your agent") + ":" + s.i
 // page served over plain http (not loopback) one warning sits above the
 // steps for every choice, and every command and copy button stays.
 func TestConnectSetupHTTPWarnings(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const { connectSetup, manualSteps, plainHTTP } = await import("./js/connectsetup.js");
 const url = "https://agentsmith.example.com";
@@ -157,6 +161,7 @@ console.log("DETECT:" + [P("http:", "dash.example.com"), P("http:", "localhost")
 // up by hand" open; step 1 says where it runs; the card says to create a
 // token first; the dialog title says "Token created" once it exists.
 func TestConnectSetupWordingAndOneLogin(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const { connectSetup } = await import("./js/connectsetup.js");
 const { openCreate } = await import("./js/pages/connect.js");
@@ -193,6 +198,7 @@ console.log("TITLE:" + text(h2) + ":" + d.attrs["aria-label"]);
 // The Settings card has one heading for this ("Connect an agent"), not a
 // second "Connect your agent" inside it.
 func TestCardHasOneHeading(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const card = connectCard(ctx, makeStore({ public_url: "https://agentsmith.example.com" }));
 await card.loaded;
@@ -211,6 +217,7 @@ console.log("HEADS:" + JSON.stringify(heads));
 // prompt carry it; for https and loopback, none do. The decision follows the
 // URL put into the commands, not the page's location.
 func TestAllowHTTPFollowsTheCommandURL(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const { setupPrompt, needsAllowHTTP, manualSteps } = await import("./js/connectsetup.js");
 const all = n => [n, ...(n.kids || []).flatMap(all)];
@@ -253,6 +260,7 @@ console.log("OTHER:" + ["http://dash.example.com", "http://192.0.2.10:7878", "ht
 // commands through zsh and sh with the program swapped for printf and check
 // each URL arrives as one argument, flags after it.
 func TestCommandsQuoteTheURL(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const { setupPrompt } = await import("./js/connectsetup.js");
 const url = "http://[fd00::1]:7878";
@@ -303,6 +311,7 @@ console.log("UNQUOTED:" + /[^']http:\/\/\[/.test(cmds.join(" ")) + ":" + spans.l
 // AgentGrid: a Claude worker needs an SDK role ("backend": "sdk"), because an
 // Interactive CLI worker discards mcpServers; then a worker started with it.
 func TestAgentGridNeedsSDKRole(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const { manualSteps, setupPrompt } = await import("./js/connectsetup.js");
 const url = "https://agentsmith.example.com";
@@ -328,6 +337,7 @@ console.log("PROMPT:" + p.includes('"backend":"sdk"') + ":" + p.includes("start 
 // in common; a choice in one moves the other; the prompt and "Set up by
 // hand" are never open together.
 func TestTwoBlocksUniqueIdsAndSync(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, setupDOM+`
 const bus = {};
 globalThis.addEventListener = (t, f) => { (bus[t] ||= []).push(f); };
