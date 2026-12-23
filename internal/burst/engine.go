@@ -46,6 +46,9 @@ type StartSpec struct {
 	USDPerHour       float64
 }
 
+func (e *Engine) cloud() boundedCloud     { return boundedCloud{e.Cloud} }
+func (e *Engine) runners() boundedRunners { return boundedRunners{e.Runners} }
+
 func (e *Engine) setStarting(id string, v bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -90,7 +93,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	}
 	// Asked once, before anything exists. A start under way is finished: the
 	// create needs no GitHub request, and stopping would cost one more.
-	if err := e.Runners.MayStart(ctx); err != nil {
+	if err := e.runners().MayStart(ctx); err != nil {
 		return Row{}, errors.Join(ErrNotStarted, err)
 	}
 	now := e.Now()
@@ -103,7 +106,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 		return Row{}, err
 	}
 
-	runner, jit, err := e.Runners.Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, Group: r.Group, Labels: r.Labels})
+	runner, jit, err := e.runners().Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, Group: r.Group, Labels: r.Labels})
 	if err != nil {
 		// It may be registered all the same: the pass looks it up by name.
 		r.EndReason = EndRegisterFailed
@@ -117,7 +120,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	r.RunnerID = runner
 	if ok, err := e.write(ctx, &r); !ok || err != nil {
 		// The row ended meanwhile, and nobody else knows this runner's id.
-		return r, errors.Join(ErrNotStarted, err, ignoreGone(e.Runners.Delete(context.WithoutCancel(ctx), r.Org, runner)))
+		return r, errors.Join(ErrNotStarted, err, ignoreGone(e.runners().Delete(context.WithoutCancel(ctx), r.Org, runner)))
 	}
 
 	// The admin may have turned burst off while GitHub answered.
@@ -128,7 +131,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	if ok, err := e.write(ctx, &r); !ok || err != nil {
 		return r, errors.Join(ErrNotStarted, err)
 	}
-	err = e.Cloud.Create(ctx, VMSpec{Name: r.Name, Expires: r.ExpiresAt, JITConfig: jit})
+	err = e.cloud().Create(ctx, VMSpec{Name: r.Name, Expires: r.ExpiresAt, JITConfig: jit})
 	var refused *CloudError
 	switch {
 	case err == nil:
@@ -139,9 +142,35 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	default:
 		return r, err // unknown: every pass looks for the VM by name
 	}
-	// Not written: a pass or Delete all was quicker, and what it wrote stands.
-	_, werr := e.write(ctx, &r)
-	return r, errors.Join(err, werr)
+	ok, werr := e.write(ctx, &r)
+	if ok || werr != nil {
+		return r, errors.Join(err, werr)
+	}
+	// A pass or Delete all was quicker, and what it wrote stands.
+	return e.overtaken(ctx, r, err)
+}
+
+// overtaken is the end of a start whose row was changed meanwhile. If the row
+// has ended, the VM is deleted here: a row that is deleted already is in no
+// later pass.
+func (e *Engine) overtaken(ctx context.Context, r Row, createErr error) (Row, error) {
+	ctx = context.WithoutCancel(ctx)
+	rows, err := e.Ledger.LiveBurstVMs(ctx)
+	if err != nil {
+		return r, errors.Join(createErr, err)
+	}
+	for _, x := range rows {
+		if x.ID == r.ID && x.State != Deleting {
+			return x, createErr
+		}
+		if x.ID == r.ID {
+			r = x
+		}
+	}
+	if r.State != Deleting {
+		r = r.move(Deleted, "", e.Now())
+	}
+	return r, errors.Join(ErrNotStarted, createErr, e.cloud().Delete(ctx, r.Name))
 }
 
 func ignoreGone(err error) error {
@@ -197,7 +226,7 @@ func (e *Engine) read(ctx context.Context, rows []Row) view {
 			continue
 		}
 		tried[r.Org] = true
-		list, err := e.Runners.List(ctx, r.Org)
+		list, err := e.runners().List(ctx, r.Org)
 		if err != nil {
 			v.errs = append(v.errs, err)
 			continue
@@ -211,7 +240,7 @@ func (e *Engine) read(ctx context.Context, rows []Row) view {
 	if !sent {
 		return v
 	}
-	list, err := e.Cloud.List(ctx)
+	list, err := e.cloud().List(ctx)
 	if err != nil {
 		v.errs = append(v.errs, err)
 		return v
@@ -236,7 +265,7 @@ func (e *Engine) look(ctx context.Context, r Row, v view) (seen, error) {
 		case r.RunnerID == 0:
 			s.runner = gone // planned: no id to ask for, and no VM was requested
 		default:
-			x, err := e.Runners.Get(ctx, r.Org, r.RunnerID)
+			x, err := e.runners().Get(ctx, r.Org, r.RunnerID)
 			switch {
 			case errors.Is(err, ErrRunnerNotFound):
 				s.runner = gone
@@ -256,7 +285,7 @@ func (e *Engine) look(ctx context.Context, r Row, v view) (seen, error) {
 	x, listed := v.vms[r.Name]
 	if !listed {
 		var err error
-		if x, err = e.Cloud.Get(ctx, r.Name); CloudCode(err) == CloudNotFound {
+		if x, err = e.cloud().Get(ctx, r.Name); CloudCode(err) == CloudNotFound {
 			s.vm = gone
 			return s, errors.Join(errs...)
 		} else if err != nil {
@@ -286,7 +315,7 @@ func (e *Engine) advance(ctx context.Context, r Row, v view, c Control) error {
 		_, err := e.write(ctx, &r)
 		return errors.Join(readErr, err)
 	case st.to == "" && r.State == Deleting:
-		return errors.Join(readErr, e.Cloud.Delete(ctx, r.Name))
+		return errors.Join(readErr, e.cloud().Delete(ctx, r.Name))
 	case st.to == "":
 		return readErr
 	}
@@ -303,7 +332,7 @@ func (e *Engine) advance(ctx context.Context, r Row, v view, c Control) error {
 	r = r.move(st.to, st.reason, e.Now())
 	ok, err := e.write(ctx, &r)
 	if ok && r.State == Deleting && !r.SentAt.IsZero() {
-		err = errors.Join(err, e.Cloud.Delete(ctx, r.Name))
+		err = errors.Join(err, e.cloud().Delete(ctx, r.Name))
 	}
 	return errors.Join(readErr, err)
 }
@@ -323,7 +352,7 @@ func (e *Engine) dropRunner(ctx context.Context, r Row, v view) (bool, error) {
 		}
 		id = x.ID
 	}
-	x, err := e.Runners.Get(ctx, r.Org, id)
+	x, err := e.runners().Get(ctx, r.Org, id)
 	switch {
 	case errors.Is(err, ErrRunnerNotFound):
 		return true, nil
@@ -336,7 +365,7 @@ func (e *Engine) dropRunner(ctx context.Context, r Row, v view) (bool, error) {
 		}
 		return false, err
 	}
-	switch err := e.Runners.Delete(ctx, r.Org, id); {
+	switch err := e.runners().Delete(ctx, r.Org, id); {
 	case err == nil, errors.Is(err, ErrRunnerNotFound):
 		return true, nil
 	case errors.Is(err, ErrRunnerBusy):
@@ -365,11 +394,11 @@ func (e *Engine) DeleteAll(ctx context.Context) error {
 			ok, err := e.write(ctx, &r)
 			switch {
 			case err != nil:
-				return errors.Join(append(errs, err)...)
+				errs = append(errs, err) // the other VMs still go
 			case !ok:
 				again = true // it moved since it was read: read it again
 			case !r.SentAt.IsZero():
-				errs = append(errs, e.Cloud.Delete(ctx, r.Name))
+				errs = append(errs, e.cloud().Delete(ctx, r.Name))
 			}
 		}
 		if !again {
