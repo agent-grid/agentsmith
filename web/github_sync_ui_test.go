@@ -53,7 +53,7 @@ globalThis.setTimeout = fn => { poll = fn; };
 await settle();
 initial(healthy); // The pre-discovery read arrives late.
 await settle();
-assert.match(text(), /GitHub sync paused until 02:07 PST .*70 requests left this hour.*share its limit/);
+assert.match(text(), /GitHub sync paused until 02:07 PT .*70 requests left this hour.*share its limit/);
 assert.doesNotMatch(text(), /Not syncing|retry later/i);
 assert.equal(buttons().filter(b => /Retry/.test(b.textContent)).length, 1);
 const box = () => all(card).find(n => n.value === "acme/web");
@@ -100,7 +100,7 @@ assert.match(text(), /AgentSmith used its own hourly GitHub request budget/);
 assert.doesNotMatch(text(), /dedicated GitHub account/);
 click("Retry sync");
 await settle();
-assert.match(text(), /paused until 02:07 PST.*Wait a minute/);
+assert.match(text(), /paused until 02:07 PT.*Wait a minute/);
 status = { ...paused, pause_reason: "github_retry" };
 click("Retry sync");
 await settle();
@@ -230,19 +230,19 @@ await settle();
 click("Retry sync");
 await settle();
 // The pause stays explained and the server's wording is not shown.
-assert.match(text(), /paused until 02:07 PST.*70 requests left.*Could not retry GitHub sync\./);
+assert.match(text(), /paused until 02:07 PT.*70 requests left.*Could not retry GitHub sync\./);
 assert.doesNotMatch(text(), /bad gateway/);
 assert.ok(!button("Retry sync").disabled);
 // A refusal the server words for the operator is shown as it is.
 refuse = Object.assign(new Error("Connect GitHub before retrying sync."), { status: 409 });
 click("Retry sync");
 await settle();
-assert.match(text(), /paused until 02:07 PST.*Connect GitHub before retrying sync\./);
+assert.match(text(), /paused until 02:07 PT.*Connect GitHub before retrying sync\./);
 assert.doesNotMatch(text(), /Could not retry/);
 refuse = Object.assign(new Error("GitHub polling is disabled in development mode."), { status: 403 });
 click("Retry sync");
 await settle();
-assert.match(text(), /paused until 02:07 PST.*GitHub polling is disabled in development mode\./);
+assert.match(text(), /paused until 02:07 PT.*GitHub polling is disabled in development mode\./);
 assert.doesNotMatch(text(), /Could not retry|Connect GitHub before/);
 refuse = null;
 status = healthy;
@@ -301,7 +301,7 @@ api.githubRepos = async () => { lists++; return { items: `+items+`, error: "rate
 globalThis.setTimeout = () => {};
 `, `
 await settle();
-assert.match(text(), /paused until 02:07 PST|Not syncing since/);
+assert.match(text(), /paused until 02:07 PT|Not syncing since/);
 assert.match(text(), /Showing cached repositories|rate limit blocked the repository list/);
 assert.deepEqual(buttons().filter(b => /Retry/.test(b.textContent)).map(b => b.textContent.trim()), ["Retry sync"]);
 click("Retry sync");
@@ -354,7 +354,7 @@ assert.equal(reads, 6);
 assert.equal(button("Retry sync"), retry);
 assert.ok(!retry.disabled);
 assert.equal(focused, 1); // Focus goes back to the button when the retry ends.
-assert.match(text(), /paused until 02:07 PST.*GitHub asked AgentSmith to wait/);
+assert.match(text(), /paused until 02:07 PT.*GitHub asked AgentSmith to wait/);
 assert.doesNotMatch(text(), /70 requests/);
 `)
 }
@@ -382,7 +382,7 @@ for (let i = 0; i < 200; i++) {
 assert.equal(reads, 81); // 80 polls of 1.5 s, not 120 reads.
 assert.ok(now - start >= 120000 && now - start < 122000);
 assert.equal(posts, 0);
-assert.match(text(), /paused until 02:07 PST.*The retry is taking longer than expected\./);
+assert.match(text(), /paused until 02:07 PT.*The retry is taking longer than expected\./);
 status = healthy;
 click("Check status");
 await settle();
@@ -429,10 +429,10 @@ globalThis.setTimeout = () => {};
 await settle();
 click("Retry sync");
 await settle();
-assert.match(text(), /paused until 02:07 PST.*Try again in 8 seconds\./);
+assert.match(text(), /paused until 02:07 PT.*Try again in 8 seconds\./);
 first({ items: [{ full_name: "acme/web" }], error: "rate_limited" });
 await settle();
-assert.match(text(), /paused until 02:07 PST.*Try again in 8 seconds\..*Showing cached repositories/);
+assert.match(text(), /paused until 02:07 PT.*Try again in 8 seconds\..*Showing cached repositories/);
 assert.equal(posts, 1);
 assert.equal(lists, 1);
 assert.ok(!button("Retry sync").disabled);

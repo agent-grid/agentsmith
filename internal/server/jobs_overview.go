@@ -280,6 +280,11 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
+	if scoped {
+		if wait, err = wait.scoped(scope); err != nil {
+			return out, err
+		}
+	}
 	out.Waiting = wait.now
 	if !scoped {
 		out.Runners.Reserved = wait.reserved
