@@ -144,7 +144,7 @@ func TestReservePauseProbesRateLimit(t *testing.T) {
 		t.Fatalf("recovered: status %+v", status)
 	}
 	// Synced again: the MCP sync state is ok and names no pause.
-	if g := mcpSync(status, now); !g.OK || g.PauseReason != "" || g.Error != "" {
+	if g := mcpSync(status); !g.OK || g.PauseReason != "" || g.Error != "" {
 		t.Fatalf("mcp after recovery: %+v", g)
 	}
 }
@@ -205,7 +205,7 @@ func TestReservePauseProbeFailureKeepsPause(t *testing.T) {
 		if delay > rateProbeEvery {
 			t.Fatalf("cycle %d: wake in %v, more than %v", i, delay, rateProbeEvery)
 		}
-		if g := mcpSync(status, now); g.OK || g.PauseReason != api.GitHubPauseReserve || g.Error != "rate_limited" {
+		if g := mcpSync(status); g.OK || g.PauseReason != api.GitHubPauseReserve || g.Error != "rate_limited" {
 			t.Fatalf("cycle %d: mcp %+v", i, g)
 		}
 		now = now.Add(3 * time.Minute)

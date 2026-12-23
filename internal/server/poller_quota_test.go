@@ -209,7 +209,7 @@ func TestSlowedSyncIsSaid(t *testing.T) {
 			t.Fatalf("next in %s, want slowed by %s: %+v", delay, by, st)
 		}
 		note := "Sync slowed to save GitHub requests: next at " + st.NextSyncAt.Format("15:04") + " UTC"
-		if sync := mcpSync(st, *now); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st).Note != sync.Note {
+		if sync := mcpSync(st); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st).Note != sync.Note {
 			t.Fatalf("MCP: %+v", sync)
 		}
 		if got, err := s.githubSync(t.Context()); err != nil || got.SlowedBy != by || got.NextSyncAt == nil {
@@ -402,7 +402,7 @@ func TestSlowedCycleIsCurrentForAtMost15Minutes(t *testing.T) {
 				if set, err := s.githubSync(t.Context()); err != nil || set.Stale != stale {
 					t.Fatalf("%s: Settings stale %v (%v)", after, set.Stale, err)
 				}
-				sync := mcpSync(st, *now)
+				sync := mcpSync(st)
 				if sync.OK == stale || !strings.HasPrefix(sync.Note, "Sync slowed to save GitHub requests: next at "+last.Add(c.next).Format("15:04")) {
 					t.Fatalf("%s: MCP sync %+v", after, sync)
 				}
