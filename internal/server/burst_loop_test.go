@@ -631,10 +631,16 @@ func TestBurstUnreadableSettings(t *testing.T) {
 					t.Fatal(err)
 				}
 				logs := e.captureLogs()
+				want := had == "clients"
 				e.srv.passBurst(t.Context())
+				if got := e.states() == "deleting expired"; got != want { // the reaper changes no row
+					t.Errorf("the pass ran: %v; %s", got, e.states())
+				}
 				e.srv.reapBurst(t.Context())
 				e.evaluate()
-				want := had == "clients"
+				if rows, err := e.st.BurstVMsSince(t.Context(), time.Unix(0, 0)); err != nil || rows[0].Outcome != "" {
+					t.Errorf("judged: %v, %v", rows, err)
+				}
 				if e.out.lists > 0 != want || slices.Contains(e.out.did, "delete "+old.Name) != want || slices.Contains(e.out.did, "create") {
 					t.Errorf("%d lists, did %v", e.out.lists, e.out.did)
 				}
