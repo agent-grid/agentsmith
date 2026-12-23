@@ -256,15 +256,15 @@ func (c cloud) List(ctx context.Context) ([]burst.VM, error) {
 }
 
 // Sweep lists first and asks for the live rows after, as the interface says.
-func (c cloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, error) {
+func (c cloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if d, ok := ctx.Deadline(); !ok || time.Until(d) < 5*time.Minute || time.Until(d) > time.Hour {
 		c.w.t.Error("a sweep has no deadline, or that of a single call")
 	}
 	if c.w.sweepErr != nil {
-		return nil, c.w.sweepErr
+		return nil, false, c.w.sweepErr
 	}
 	found := maps.Clone(c.w.parts)
 	if c.w.onSweep != nil {
@@ -272,7 +272,7 @@ func (c cloud) Sweep(ctx context.Context, live func(context.Context) (map[string
 	}
 	alive, err := live(ctx)
 	if err != nil {
-		return nil, &burst.CloudError{Code: burst.CloudUnavailable}
+		return nil, false, &burst.CloudError{Code: burst.CloudUnavailable}
 	}
 	var left []string
 	for part, vm := range found {
@@ -284,7 +284,7 @@ func (c cloud) Sweep(ctx context.Context, live func(context.Context) (map[string
 			delete(c.w.parts, part)
 		}
 	}
-	return left, c.w.partErr
+	return left, true, c.w.partErr
 }
 func (c cloud) Check(context.Context) error { return c.down() }
 

@@ -38,7 +38,7 @@ func (r partResource) inUse() bool {
 // Sweep implements burst.Cloud. It deletes nothing unless it could read all
 // three lists and the live rows. A part in use is left alone and named too:
 // what holds it may never go.
-func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, error) {
+func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, bool, error) {
 	type leftover struct {
 		vm, name, address string
 		inUse             bool
@@ -47,7 +47,7 @@ func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[st
 	for _, kind := range partKinds {
 		parts, err := list[partResource](ctx, p, kind.path, kind.version)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, part := range parts {
 			if vm, ok := p.partOf(part); ok && validSegment(part.Name) {
@@ -60,7 +60,7 @@ func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[st
 	// Only now: a VM started while the lists were read has its row already.
 	alive, err := live(ctx)
 	if err != nil {
-		return nil, unavailable
+		return nil, false, unavailable
 	}
 	found = slices.DeleteFunc(found, func(l leftover) bool { return alive[l.vm] })
 	left := make([]string, len(found))
@@ -83,9 +83,9 @@ func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[st
 		}
 	}
 	if first != nil {
-		return left, first
+		return left, true, first
 	}
-	return left, nil
+	return left, true, nil
 }
 
 // partOf returns the name of the VM a part was made for. Its tags decide.

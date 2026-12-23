@@ -521,6 +521,26 @@ func TestReapTellsALostDeleteLater(t *testing.T) {
 	equal(t, "again", removed(w.mustReap(5*minute)))
 }
 
+// A list read in pages can miss a runner that is still there. It is not
+// reported then, and its trouble goes on.
+func TestReapAsksForARunnerTheListLacks(t *testing.T) {
+	w := newWorld(t)
+	w.addRunner("acme", ours, false)
+	w.dropErr = errDown // sent, and nothing came of it
+	_, _ = w.reap(0)
+	w.hideRunners = true
+	equal(t, "missed", removed(w.mustReap(5*minute)))
+	w.getErr = errDown
+	equal(t, "missed, and no answer", removed(w.mustReap(5*minute)))
+	w.hideRunners, w.getErr = false, nil
+	out, _ := w.reap(20 * minute)
+	equal(t, "listed again", removed(out))
+	equal(t, "since the first", troubles(out), "runner_delete acme "+ours)
+	w.dropErr = nil
+	equal(t, "deleted", removed(w.mustReap(minute)), "runner "+ours+" "+burst.ReapNoRow)
+	equal(t, "over", removed(w.mustReap(minute)))
+}
+
 // A list that still names what is deleted makes it no news, and no trouble.
 // Once it has caught up, the same name would be news again.
 func TestReapTellsOnceWithAListThatLags(t *testing.T) {
@@ -604,16 +624,16 @@ func TestReapAttentionForAPart(t *testing.T) {
 	if !out.Attention[0].Since.Equal(since) {
 		t.Errorf("since %s", out.Attention[0].Since)
 	}
-	// Only a complete sweep can say that one is gone.
+	// Only a sweep that could read everything can say that one is gone.
 	delete(w.parts, "ip/1")
-	w.partErr = errDown
-	out, _ = w.reap(minute)
-	equal(t, "a partly failed sweep", troubles(out), "part_delete  ip/1", "part_delete  nic/1")
-	w.partErr, w.sweepErr = nil, errDown
+	w.sweepErr = errDown
 	out, _ = w.reap(minute)
 	equal(t, "a failed sweep", troubles(out), "part_delete  ip/1", "part_delete  nic/1")
-	w.sweepErr = nil
-	equal(t, "one is gone", troubles(w.mustReap(minute)), "part_delete  nic/1")
+	// It can also when the delete of another part fails.
+	w.sweepErr, w.partErr = nil, errDown
+	out, _ = w.reap(minute)
+	equal(t, "one is gone, the other fails", troubles(out), "part_delete  nic/1")
+	w.partErr = nil
 	w.partsStuck = false
 	w.mustReap(minute)
 	equal(t, "both are gone", troubles(w.mustReap(minute)))

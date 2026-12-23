@@ -69,10 +69,12 @@ type Attention struct {
 	Since time.Time
 }
 
-// sentDelete is a delete that was sent, kept until a list lacks its name.
+// sentDelete is a delete that was sent, kept until a list lacks its name (and,
+// for a runner, GitHub says that its id is gone).
 type sentDelete struct {
 	Removed
-	told bool // it is in a Reaped
+	id   int64 // a runner's
+	told bool  // it is in a Reaped
 }
 
 // Reap runs in every mode, below GitHub's reserve too. orgs are those of the
@@ -109,7 +111,7 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (Reaped, error) {
 		maps.DeleteFunc(e.sent, func(t Trouble, _ sentDelete) bool { return nobodys(t) })
 	}
 
-	left, err := e.cloud().Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
+	left, complete, err := e.cloud().Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
 		rows, err := e.liveByName(ctx)
 		live := map[string]bool{}
 		for name := range rows {
@@ -125,7 +127,7 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (Reaped, error) {
 		open[t] = true
 		e.fail(t)
 	}
-	if err == nil {
+	if complete { // also when the delete of another part failed
 		e.forget(func(t Trouble) bool { return t.Kind == KindPartDelete && !open[t] })
 	}
 
@@ -149,7 +151,11 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 		for _, vm := range list {
 			names[vm.Name] = true
 		}
-		e.settle(KindVMDelete, "", names, out)
+		for t := range e.sent {
+			if t.Kind == KindVMDelete && !names[t.Name] {
+				e.settle(t, out)
+			}
+		}
 	}
 	rows, err := e.liveByName(ctx)
 	if err != nil {
@@ -195,7 +201,7 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 		var ce *CloudError
 		refused := errors.As(err, &ce) && ce.Definite
 		if reason != "" && !refused {
-			e.send(t, Removed{Kind: KindVM, Name: vm.Name, Reason: reason})
+			e.send(t, Removed{Kind: KindVM, Name: vm.Name, Reason: reason}, 0)
 		}
 		if err == nil {
 			e.tell(t, out)
@@ -217,7 +223,15 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 	for _, x := range list {
 		names[x.Name] = true
 	}
-	e.settle(KindRunnerDelete, org, names, out)
+	for t, s := range e.sent {
+		if t.Kind != KindRunnerDelete || t.Org != org || names[t.Name] {
+			continue
+		}
+		// A list read in pages can miss a runner that is still there.
+		if _, err := e.runners().Get(ctx, org, s.id); errors.Is(err, ErrRunnerNotFound) {
+			e.settle(t, out)
+		}
+	}
 	rows, err := e.liveByName(ctx)
 	if err != nil {
 		return err
@@ -236,7 +250,7 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 		t := Trouble{KindRunnerDelete, org, x.Name}
 		d, err := e.deleteIdle(ctx, org, x.ID)
 		if d == dropDone || d == dropUnsure {
-			e.send(t, Removed{KindRunner, org, x.Name, reason})
+			e.send(t, Removed{KindRunner, org, x.Name, reason}, x.ID)
 		}
 		if d == dropDone || d == dropGone { // gone is news only if a delete was sent before
 			e.tell(t, out)
@@ -247,7 +261,11 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 			errs = append(errs, named("runner "+x.Name+" of "+org, err))
 		}
 	}
-	e.forget(func(t Trouble) bool { return t.Kind == KindRunnerDelete && t.Org == org && !open[t] })
+	e.forget(func(t Trouble) bool {
+		s, sent := e.sent[t]
+		missed := sent && !s.told // not in the list, and not confirmed gone
+		return t.Kind == KindRunnerDelete && t.Org == org && !open[t] && !missed
+	})
 	return errors.Join(errs...)
 }
 
@@ -260,9 +278,9 @@ func named(what string, err error) error {
 }
 
 // send remembers a delete that was sent, unless it is known already.
-func (e *Engine) send(t Trouble, r Removed) {
+func (e *Engine) send(t Trouble, r Removed, id int64) {
 	if _, ok := e.sent[t]; !ok {
-		e.sent[t] = sentDelete{Removed: r}
+		e.sent[t] = sentDelete{Removed: r, id: id}
 	}
 }
 
@@ -275,15 +293,11 @@ func (e *Engine) tell(t Trouble, out *Reaped) {
 	}
 }
 
-// settle takes a complete list: a delete whose name it lacks has worked. Only
-// then is it forgotten, so a list that lags can't make it news again.
-func (e *Engine) settle(kind, org string, names map[string]bool, out *Reaped) {
-	for t := range e.sent {
-		if t.Kind == kind && t.Org == org && !names[t.Name] {
-			e.tell(t, out)
-			delete(e.sent, t)
-		}
-	}
+// settle ends a delete that has worked: a list no longer names it. Only then
+// is it forgotten, so a list that lags can't make it news again.
+func (e *Engine) settle(t Trouble, out *Reaped) {
+	e.tell(t, out)
+	delete(e.sent, t)
 }
 
 func (e *Engine) liveByName(ctx context.Context) (map[string]Row, error) {

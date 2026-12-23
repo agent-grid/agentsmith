@@ -30,8 +30,9 @@ type Cloud interface {
 	// that still have a live row, only then: a VM started meanwhile is safe.
 	// left names every part it found without a live row, the same way each
 	// time, whatever became of its delete: an accepted one may still not
-	// happen. With an error, left may lack some.
-	Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) (left []string, err error)
+	// happen. complete says that left lacks none, because everything could be
+	// read. It says nothing about the deletes: err is set when one failed.
+	Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) (left []string, complete bool, err error)
 	// Check says whether the credential works and the image and the VM list
 	// can be read. It writes nothing.
 	Check(ctx context.Context) error

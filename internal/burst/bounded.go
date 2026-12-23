@@ -46,7 +46,7 @@ func (b boundedCloud) List(ctx context.Context) ([]VM, error) {
 	return b.c.List(ctx)
 }
 
-func (b boundedCloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, error) {
+func (b boundedCloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
 	return b.c.Sweep(ctx, live)

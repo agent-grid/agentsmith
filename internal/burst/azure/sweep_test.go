@@ -26,7 +26,10 @@ func (f *fake) parts(nics, addrs, disks string) {
 }
 
 func sweep(t *testing.T, p *Provider, live func(context.Context) (map[string]bool, error)) error {
-	_, err := p.Sweep(t.Context(), live)
+	left, complete, err := p.Sweep(t.Context(), live)
+	if complete != (left != nil) {
+		t.Errorf("complete %v with %v", complete, left)
+	}
 	return err
 }
 
@@ -58,10 +61,13 @@ func TestSweepDeletesOnlyOurLeftovers(t *testing.T) {
 	for _, path := range want {
 		f.on("DELETE", path, reply(202, ""))
 	}
-	left, err := p.Sweep(t.Context(), func(context.Context) (map[string]bool, error) {
+	left, complete, err := p.Sweep(t.Context(), func(context.Context) (map[string]bool, error) {
 		return map[string]bool{live: true}, nil
 	})
 	wantErr(t, err, "", false)
+	if !complete {
+		t.Error("everything was read, and it does not say so")
+	}
 	// What is in use is named too, and nothing of a live VM or anyone else's.
 	if want := []string{"networkInterfaces/renamed-by-azure", "networkInterfaces/" + testName + "-used",
 		"networkInterfaces/" + testName + "-nic-1a2b", "networkInterfaces/" + testName + "-nic-2",
@@ -136,8 +142,11 @@ func TestSweepDeleteAnswers(t *testing.T) {
 			f.parts(page("", untagged(testName+"-nic")), page(""), page("", untagged(testName+"-os")))
 			f.on("DELETE", nicsPath+"/"+testName+"-nic", row.h)
 			f.on("DELETE", disksPath+"/"+testName+"-os", reply(202, ""))
-			left, err := p.Sweep(t.Context(), noneLive)
+			left, complete, err := p.Sweep(t.Context(), noneLive)
 			wantErr(t, err, row.code, row.definite)
+			if !complete {
+				t.Error("everything was read, and it does not say so")
+			}
 			// All that was found, also what an early end did not reach.
 			if want := []string{"networkInterfaces/" + testName + "-nic", "disks/" + testName + "-os"}; !slices.Equal(left, want) {
 				t.Errorf("left %v, want %v", left, want)
@@ -159,8 +168,11 @@ func TestSweepNamesAPartUntilItIsGone(t *testing.T) {
 	f.on("DELETE", nicsPath+"/"+name, reply(202, ""))
 	f.on("DELETE", nicsPath+"/"+strings.ToUpper(name), reply(202, ""))
 	for _, want := range [][]string{{"networkInterfaces/" + name}, {"networkInterfaces/" + name}, {}} {
-		left, err := p.Sweep(t.Context(), noneLive)
+		left, complete, err := p.Sweep(t.Context(), noneLive)
 		wantErr(t, err, "", false)
+		if !complete {
+			t.Error("everything was read, and it does not say so")
+		}
 		if !slices.Equal(left, want) {
 			t.Errorf("left %v, want %v", left, want)
 		}
