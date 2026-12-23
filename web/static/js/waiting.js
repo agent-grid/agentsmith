@@ -300,6 +300,9 @@ export function fleetGroups(w) {
   return ((w && w.groups) || []).filter(g => !g.hosted && g.labels && g.labels.length);
 }
 
+// One key per label set: case, order and duplicates ignored.
+const labelKey = labels => [...new Set((labels || []).map(l => l.toLowerCase()))].sort().join('\0');
+
 const jobsOf = gs => gs.reduce((a, g) => a + g.jobs, 0);
 
 // The waiting jobs that name no labels: they may ask for a runner group,
@@ -381,7 +384,7 @@ function fleetSentence(w, fleet, busy, now) {
   if (!(idle > 0) || w.idle_can_take > 0) return `${waiting} ${oldest.jobs === all ? plainWhy(oldest) : oldestWords()}`;
   // Runners idle, and none is known to be able to take these jobs.
   const them = total === 1 ? 'it' : 'them';
-  const sets = new Set(fleet.map(g => [...new Set(g.labels.map(l => l.toLowerCase()))].sort().join('\0'))).size;
+  const sets = new Set(fleet.map(g => labelKey(g.labels))).size;
   const need = `${plural(total, 'job waiting needs', 'jobs waiting need')} ${oldest.labels.join(', ')}${sets > 1 ? ` and ${plural(sets - 1, 'more label set', 'more label sets')}` : ''}`;
   if (w.idle_possible > 0) {
     // One group: its org runners that match, busy and idle. Several: the
@@ -410,8 +413,11 @@ export function possibleCells(c) {
   // Each is verified for another repo that asks, so it is counted already.
   if (!n) return waiting ? { match: `${waiting} of them not verified for ${jobs}` } : null;
   const busy = c.possible_busy || 0;
+  // More than n might take the waiting jobs: some of them are verified for
+  // another repo that asks and counted in runners, so they are not part of n.
+  const more = waiting > n ? `; ${waiting} might take ${jobs}` : waiting < n ? ` (${waiting} for ${jobs})` : '';
   return {
-    match: `+${n} not verified${waiting !== n ? ` (${waiting} for ${jobs})` : ''}`,
+    match: `+${n} not verified${more}`,
     ...(busy ? { busy: `+${busy} not verified` } : {}), ...(n > busy ? { idle: `+${n - busy} not verified` } : {}),
   };
 }
@@ -423,8 +429,9 @@ export function possibleCells(c) {
 // longest wait's. With only org runners whose group access is not verified,
 // the words say so and whether one is idle. An idle runner beside a waiting
 // job it can take is the flagged case once that job has waited past the
-// warning mark.
-export function capabilityState(c, now = Date.now()) {
+// warning mark. w is Overview.waiting: its groups say, per repo, which of the
+// row's jobs an org runner might take, so none is said to maybe take another's.
+export function capabilityState(c, w, now = Date.now()) {
   const since = t => Math.max(0, (now - Date.parse(t)) / 1000);
   if (!c.waiting) {
     if (!c.runners) return c.possible > 0 ? ['neutral', `Only org runners match; ${NOT_VERIFIED}`] : ['offline', 'No online runner can take these'];
@@ -432,9 +439,14 @@ export function capabilityState(c, now = Date.now()) {
   }
   const kind = waitKind(since(c.oldest_created_at));
   const might = c.waiting_possible || 0, mightIdle = might - (c.waiting_possible_busy || 0);
+  const groups = fleetGroups(w).filter(g => labelKey(g.labels) === labelKey(c.labels));
+  // The jobs in a repo with no runner that can take them: an org runner might
+  // take some (unsure), nothing online the others.
+  const unsure = jobsOf(groups.filter(g => !g.eligible && g.possible > 0)), none = c.waiting_unmatched - unsure;
+  const noRunner = none > 0 ? ` · no runner for ${none} of the ${c.waiting}` : '';
   if (!c.waiting_runners) {
-    if (mightIdle > 0) return [kind, `${mightIdle === 1 ? 'An org runner that matches is' : `${mightIdle} org runners that match are`} idle; ${NOT_VERIFIED}`];
-    if (might) return [kind, `${might === 1 ? 'The org runner that matches is' : `${might === 2 ? 'Both' : `All ${might}`} org runners that match are`} busy; ${NOT_VERIFIED}`];
+    if (mightIdle > 0) return [kind, `${mightIdle === 1 ? 'An org runner that matches is' : `${mightIdle} org runners that match are`} idle; ${NOT_VERIFIED}${noRunner}`];
+    if (might) return [kind, `${might === 1 ? 'The org runner that matches is' : `${might === 2 ? 'Both' : `All ${might}`} org runners that match are`} busy; ${NOT_VERIFIED}${noRunner}`];
     return [kind, c.runners > 0 ? 'No runner can take these: matching ones serve other repos' : 'No online runner can take these'];
   }
   let words;
@@ -442,11 +454,16 @@ export function capabilityState(c, now = Date.now()) {
     if (waitTone(since(c.takeable_since))) words = 'Runner idle, job still waiting';
     else words = kind === 'queued' ? 'Runner idle: should start soon' : 'Runner idle for some, older jobs still wait';
   } else words = c.busy >= c.runners ? 'All busy' : 'Busy: the idle ones serve other repos';
-  // Some of the jobs are in a repo with no such runner.
-  const n = c.waiting_unmatched;
-  if (n > 0) words += ` · ${c.waiting_possible > 0 ? 'no runner is sure to take' : 'no runner for'} ${n} of the ${c.waiting}`;
-  // None that can take them is idle, but an org runner that might is.
-  if (!(c.idle_can_take > 0) && mightIdle > 0) words += ` · ${plural(mightIdle, 'idle org runner', 'idle org runners')} might`;
+  if (unsure > 0) words += ` · no runner is sure to take ${unsure} of the ${c.waiting}`;
+  words += noRunner;
+  // None that can take them is idle, but an org runner that might is: whose
+  // jobs it might take.
+  const whose = groups.filter(g => g.possible > (g.possible_busy || 0));
+  if (!(c.idle_can_take > 0) && mightIdle > 0 && whose.length) {
+    const repos = whose.map(g => g.repo);
+    const jobs = repos.length > 1 ? `jobs of ${repos.slice(0, -1).join(', ')} and ${repos[repos.length - 1]}` : `${repos[0]}'s ${whose[0].jobs === 1 ? 'job' : 'jobs'}`;
+    words += ` · ${plural(mightIdle, 'idle org runner', 'idle org runners')} might take ${jobs}`;
+  }
   return [kind, words];
 }
 
@@ -477,10 +494,11 @@ export function tileWords(w) {
 
 // The Busy runners tile's idle line: "8 idle runners can't take them: 4
 // registered to acme/api · 2 without the mac-ci label · 2 kept for
-// releases".
+// releases". An idle org runner that matches, its group access not verified,
+// might take them, so it is never in this line: tileWords counts it.
 export function tileIdleWords(w) {
   const g = fleetGroups(w)[0];
-  const idle = mergedIdle(g && g.idle, shortIdle);
+  const idle = mergedIdle(((g && g.idle) || []).filter(it => it.reason !== 'org_runner'), shortIdle);
   const n = idle.reduce((a, it) => a + it.runners, 0);
   if (!n) return null;
   return `${plural(n, 'idle runner', 'idle runners')} can't take them: ${idle.map(shortIdle).join(' · ')}`;

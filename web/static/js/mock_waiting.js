@@ -41,8 +41,9 @@
 //                  acme/api, so its runners are able: mac-1's two mac-ci
 //                  runners are busy while three jobs wait, build-1 has a free
 //                  size-s runner. Group lab is not verified for any watched
-//                  repo, so its runners stay possible: a gpu job waits while
-//                  one of gpu-1's two gpu runners is idle, a big job waits
+//                  repo, so its runners stay possible: a gpu job has waited
+//                  longest while one of gpu-1's two gpu runners is idle (the
+//                  Busy runners Details never call it unable), a big job waits
 //                  while build-2's two are busy, and nothing waits for bench.
 //
 // classify() is the mock server's stand-in for internal/routing.Classify
@@ -376,8 +377,8 @@ const FIXTURES = {
       RUNNING: [[0, 'acme/web', 'CI', 'e2e (safari)', WANT, 1530, 1490], [1, 'acme/web', 'CI', 'unit (macos)', WANT, 905, 880],
         [2, 'acme/web', 'CI', 'lint', SMALL, 210, 205], [3, 'acme/api', 'Tests', 'go test', SMALL, 300, 296],
         [5, 'acme/web', 'CI', 'build', BIG, 1200, 1150], [6, 'acme/web', 'CI', 'build', BIG, 700, 660], [8, 'acme/web', 'CI', 'train', GPU, 2400, 2390]],
-      WAITING: [[840, 'e2e (safari)', WANT], [610, 'unit (macos)', WANT], [380, 'e2e (safari)', WANT], [400, 'train', GPU], [330, 'build', BIG]],
-      EPISODES: [[5 * HOUR, 4 * HOUR + 40 * MIN, 2, 1], [14 * MIN, 0, 5, 2]],
+      WAITING: [[840, 'e2e (safari)', WANT], [610, 'unit (macos)', WANT], [380, 'e2e (safari)', WANT], [900, 'train', GPU], [330, 'build', BIG]],
+      EPISODES: [[5 * HOUR, 4 * HOUR + 40 * MIN, 2, 1], [15 * MIN, 0, 5, 2]],
       ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', SMALL]]
         : [['CI', 'e2e (safari)', WANT], ['CI', 'lint', SMALL], ['CI', 'build', BIG], ['CI', 'train', GPU], ['Nightly', 'bench', BENCH]]),
     };

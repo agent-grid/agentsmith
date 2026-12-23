@@ -52,8 +52,10 @@ func Scope(scope, repo string) (repoRunner, orgRunner bool) {
 // repo's jobs, labels aside (able), or only might (possible). A repo runner
 // of it is able. So is an org runner of its owner whose runner group is
 // verified to allow the repo: granted lists those repos, and only from fresh
-// evidence. Any other org runner of its owner is possible, never able: no
-// evidence is not evidence of access, or of none.
+// evidence. Any other org runner of its owner is possible, never able. That
+// includes a repo a fresh list leaves out: GitHub's answer was no when the
+// list was read, but access given since would show only at the next refresh,
+// so the runner is not called unable (SPEC.md §5.2 "Runner groups").
 func Access(scope string, granted []string, repo string) (able, possible bool) {
 	repoRunner, orgRunner := Scope(scope, repo)
 	if orgRunner && slices.ContainsFunc(granted, func(g string) bool { return strings.EqualFold(g, repo) }) {

@@ -411,7 +411,8 @@ type WaitReserved struct {
 	Labels    []string `json:"labels"`
 }
 
-// WaitIdle is idle runners that can't take the jobs, by reason.
+// WaitIdle is idle runners that can't take the jobs, by reason; org_runner
+// ones might (group access not verified).
 type WaitIdle struct {
 	Reason        string   `json:"reason"`
 	Runners       int      `json:"runners"`
@@ -691,7 +692,7 @@ var AttentionSchema = Obj(map[string]Schema{
 				"arch":  Enum("GitHub's arch label word; empty when the agent reported another.", "", "X64", "ARM64", "ARM"),
 				"scope": Untrusted("other_repo: the repo or org they are registered to."), "missing": Arr(Untrusted(""), "missing_labels: the labels they lack."),
 				"reserved_label": Untrusted("release_only: the label that reserves them."),
-			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason."),
+			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason; those with org_runner might, their group access is not verified."),
 		}, "affected"),
 		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}, "hint": Str("Fixed text: what to do.")}, "tool", "args"),
 	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),

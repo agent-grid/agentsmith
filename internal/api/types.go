@@ -692,7 +692,8 @@ type WaitingReserved struct {
 	Labels    []string `json:"labels"`
 }
 
-// WaitingIdle is idle runners that can't take a waiting group, by reason
+// WaitingIdle is idle runners that can't take a waiting group, or for
+// org_runner only might (group access not verified), by reason
 // (routing Why* codes other than can_take: other_repo, wrong_platform,
 // missing_labels, release_only, org_runner) and what they are: OS and arch
 // (a known label word, else ""),

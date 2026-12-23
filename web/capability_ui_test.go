@@ -100,6 +100,8 @@ const now = Date.parse("2026-01-02T12:00:00Z");
 const ago = min => new Date(now - min * 60e3).toISOString();
 const row = (name, runners, busy, more) => ({ name, labels: ["self-hosted"], runners, busy, possible: 0, waiting: 0, idle_can_take: 0,
   waiting_runners: 0, waiting_possible: 0, waiting_unmatched: 0, ...more, oldest_created_at: more.oldest ? ago(more.oldest) : null, takeable_since: more.since ? ago(more.since) : null });
+// A waiting group of the rows' label set, spelled another way.
+const grp = (repo, jobs, eligible, possible, possible_busy = 0) => ({ repo, jobs, labels: ["Self-Hosted"], eligible, eligible_busy: eligible, possible, possible_busy });
 for (const c of [
   row("fresh", 2, 1, { waiting: 1, oldest: 2, waiting_runners: 2, idle_can_take: 1, since: 2 }),
   row("long", 2, 1, { waiting: 1, oldest: 12, waiting_runners: 2, idle_can_take: 1, since: 12 }),
@@ -107,20 +109,26 @@ for (const c of [
   row("fresh beside older without a runner", 2, 1, { waiting: 3, oldest: 40, waiting_runners: 2, waiting_unmatched: 1, idle_can_take: 1, since: 1 }),
   row("busy", 2, 2, { waiting: 1, oldest: 12, waiting_runners: 2 }),
   row("busy, one job without a runner", 2, 2, { waiting: 3, oldest: 12, waiting_runners: 2, waiting_unmatched: 1 }),
-  row("busy, one job org only", 2, 2, { waiting: 3, oldest: 12, waiting_runners: 2, waiting_unmatched: 1, waiting_possible: 1, waiting_possible_busy: 1 }),
-  row("busy, an idle org runner might", 2, 2, { waiting: 1, oldest: 12, waiting_runners: 2, possible: 2, waiting_possible: 2, waiting_possible_busy: 1 }),
+  row("busy, one job org only", 2, 2, { waiting: 3, oldest: 12, waiting_runners: 2, waiting_unmatched: 1, waiting_possible: 1, waiting_possible_busy: 1,
+    groups: [grp("acme/web", 2, 2, 0), grp("acme/api", 1, 0, 1, 1)] }),
+  row("busy, an idle org runner might", 2, 2, { waiting: 1, oldest: 12, waiting_runners: 2, possible: 2, waiting_possible: 2, waiting_possible_busy: 1, groups: [grp("acme/web", 1, 2, 2, 1)] }),
+  row("busy, an idle org runner might take one job, nothing the other", 1, 1, { waiting: 2, oldest: 12, waiting_runners: 1, waiting_unmatched: 1, possible: 1, waiting_possible: 1,
+    groups: [grp("acme/web", 1, 1, 1), grp("beta/app", 1, 0, 0), { ...grp("acme/other", 9, 0, 1), labels: ["self-hosted", "gpu"] }] }),
+  row("busy, an idle org runner might for two repos", 1, 1, { waiting: 4, oldest: 12, waiting_runners: 1, waiting_unmatched: 2, possible: 1, waiting_possible: 1,
+    groups: [grp("acme/web", 2, 1, 1), grp("acme/api", 1, 0, 1), grp("beta/app", 1, 0, 0)] }),
+  row("org only for one job, nothing for the other", 0, 0, { waiting: 2, oldest: 12, waiting_unmatched: 2, possible: 1, waiting_possible: 1, groups: [grp("acme/web", 1, 0, 1), grp("beta/app", 1, 0, 0)] }),
   row("busy, idle elsewhere", 2, 1, { waiting: 1, oldest: 12, waiting_runners: 1 }),
   row("busy for other repos only", 2, 2, { waiting: 1, oldest: 40, waiting_unmatched: 1 }),
   row("idle for other repos only", 2, 0, { waiting: 1, oldest: 2, waiting_unmatched: 1 }),
   row("no runner", 0, 0, { waiting: 1, oldest: 31, waiting_unmatched: 1 }),
-  row("org only", 0, 0, { waiting: 1, oldest: 3, waiting_unmatched: 1, possible: 2, waiting_possible: 2 }),
-  row("org only, one idle", 0, 0, { waiting: 1, oldest: 12, waiting_unmatched: 1, possible: 3, possible_busy: 2, waiting_possible: 3, waiting_possible_busy: 2 }),
-  row("org only, all busy", 0, 0, { waiting: 1, oldest: 31, waiting_unmatched: 1, possible: 2, possible_busy: 2, waiting_possible: 2, waiting_possible_busy: 2 }),
-  row("org only, one, busy", 0, 0, { waiting: 1, oldest: 3, waiting_unmatched: 1, possible: 1, possible_busy: 1, waiting_possible: 1, waiting_possible_busy: 1 }),
-  row("able for another repo, might for the waiting one", 1, 0, { waiting: 1, oldest: 3, waiting_unmatched: 1, waiting_possible: 1 }),
+  row("org only", 0, 0, { waiting: 1, oldest: 3, waiting_unmatched: 1, possible: 2, waiting_possible: 2, groups: [grp("acme/web", 1, 0, 2)] }),
+  row("org only, one idle", 0, 0, { waiting: 1, oldest: 12, waiting_unmatched: 1, possible: 3, possible_busy: 2, waiting_possible: 3, waiting_possible_busy: 2, groups: [grp("acme/web", 1, 0, 3, 2)] }),
+  row("org only, all busy", 0, 0, { waiting: 1, oldest: 31, waiting_unmatched: 1, possible: 2, possible_busy: 2, waiting_possible: 2, waiting_possible_busy: 2, groups: [grp("acme/web", 1, 0, 2, 2)] }),
+  row("org only, one, busy", 0, 0, { waiting: 1, oldest: 3, waiting_unmatched: 1, possible: 1, possible_busy: 1, waiting_possible: 1, waiting_possible_busy: 1, groups: [grp("acme/web", 1, 0, 1, 1)] }),
+  row("able for another repo, might for the waiting one", 1, 0, { waiting: 1, oldest: 3, waiting_unmatched: 1, waiting_possible: 1, groups: [grp("acme/web", 1, 0, 1)] }),
   row("another org's runners", 0, 0, { waiting: 1, oldest: 3, waiting_unmatched: 1, possible: 2 }),
   row("free", 2, 1, {}), row("taken", 2, 2, {}), row("gone", 0, 0, {}), row("org", 0, 0, { possible: 1 }),
-]) console.log(c.name + " = " + w.capabilityState(c, now).join(": "));
+]) console.log(c.name + " = " + w.capabilityState(c, { groups: c.groups || [] }, now).join(": "));
 console.log(JSON.stringify([w.capabilityNotes({ capability_more: 0, capability_unlabelled: 0 }), w.capabilityNotes({ capability_more: 1, capability_unlabelled: 1 })]));`)
 	want := strings.Join([]string{
 		"fresh = queued: Runner idle: should start soon",
@@ -130,7 +138,10 @@ console.log(JSON.stringify([w.capabilityNotes({ capability_more: 0, capability_u
 		"busy = warn: All busy",
 		"busy, one job without a runner = warn: All busy · no runner for 1 of the 3",
 		"busy, one job org only = warn: All busy · no runner is sure to take 1 of the 3",
-		"busy, an idle org runner might = warn: All busy · 1 idle org runner might",
+		"busy, an idle org runner might = warn: All busy · 1 idle org runner might take acme/web's job",
+		"busy, an idle org runner might take one job, nothing the other = warn: All busy · no runner for 1 of the 2 · 1 idle org runner might take acme/web's job",
+		"busy, an idle org runner might for two repos = warn: All busy · no runner is sure to take 1 of the 4 · no runner for 1 of the 4 · 1 idle org runner might take jobs of acme/web and acme/api",
+		"org only for one job, nothing for the other = warn: An org runner that matches is idle; group access not verified · no runner for 1 of the 2",
 		"busy, idle elsewhere = warn: Busy: the idle ones serve other repos",
 		"busy for other repos only = fail: No runner can take these: matching ones serve other repos",
 		"idle for other repos only = queued: No runner can take these: matching ones serve other repos",
@@ -162,6 +173,7 @@ for (const c of [
   { possible: 3, possible_busy: 2, waiting: 1, waiting_possible: 3 },
   { possible: 3, possible_busy: 0, waiting: 2, waiting_possible: 1 },
   { possible: 0, waiting: 2, waiting_possible: 2 },
+  { runners: 2, possible: 1, possible_busy: 0, waiting: 1, waiting_possible: 3 },
 ]) console.log(Object.entries(w.possibleCells(c) || { none: "" }).map(e => e.join("=")).join(" | "));`)
 	want := strings.Join([]string{
 		"none=",
@@ -169,6 +181,7 @@ for (const c of [
 		"match=+3 not verified | busy=+2 not verified | idle=+1 not verified",
 		"match=+3 not verified (1 for the waiting jobs) | idle=+3 not verified",
 		"match=2 of them not verified for the waiting jobs",
+		"match=+1 not verified; 3 might take the waiting job | idle=+1 not verified",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -185,6 +198,8 @@ const get = p => handle("GET", p, null, "orgfleet");
 const ov = await get("/api/ui/overview?window=24h");
 const s = w.runnersSentence(ov.waiting, { idle: ov.waiting.idle_runners, busy: ov.runners.busy, waiting: true });
 console.log((s.text + " [" + s.tone + "]").replace(/\d+m \d+s/g, "T"));
+console.log(w.tileWords(ov.waiting));
+console.log(w.tileIdleWords(ov.waiting));
 for (const g of ov.waiting.groups) console.log(g.ask.labels.join(), g.cause, g.eligible + "/" + g.eligible_busy, g.possible + "/" + g.possible_busy, w.matchWords(g));
 const rt = await get("/api/ui/repos/acme/web/routing");
 for (const j of rt.items) console.log(j.job, j.eligible_runners, j.possible_runners, j.machines.map(m => m.machine + ":" + (m.eligible_runners || m.reason)).join(" "));
@@ -194,9 +209,11 @@ const lab = await get("/api/ui/runner-labels?runner_groups=acme:22");
 console.log(lab.group_options.map(g => g.name).join(), lab.matching.total, (await get("/api/ui/runner-labels?runner_groups=acme:22&repos=acme/web")).matching.total);
 process.exit(0);`)
 	want := strings.Join([]string{
-		"5 jobs waiting need self-hosted, macOS, mac-ci and 2 more label sets; none of the 3 idle runners is sure to take them: 1 idle org runner might (group access not verified). The oldest has waited T: a long wait. Every runner that can take it is busy (2 of 2). [warn]",
-		"mac-ci busy 2/2 0/0 2 match, both busy, on mac-1",
+		"5 jobs waiting need self-hosted, linux, gpu and 2 more label sets; none of the 3 idle runners is sure to take them: 1 idle org runner might (group access not verified). The oldest has waited T: a long wait. No runner is sure to take it: 2 org runners might, 1 busy and 1 idle (group access not verified). [warn]",
+		"acme/web's 1 waiting need Linux · gpu: 2 org runners may match, 1 idle, on gpu-1 (+2 other groups)",
+		"2 idle runners can't take them: 2 Linux without the gpu label",
 		"gpu org_only 0/0 2/1 2 org runners may match, 1 idle, on gpu-1",
+		"mac-ci busy 2/2 0/0 2 match, both busy, on mac-1",
 		"big org_only 0/0 2/2 2 org runners may match, both busy, on build-2",
 		"e2e (safari) 2 0 mac-1:2 build-1:label_mismatch build-2:label_mismatch gpu-1:label_mismatch",
 		"lint 3 0 build-1:3 mac-1:label_mismatch build-2:label_mismatch gpu-1:label_mismatch",
@@ -204,7 +221,7 @@ process.exit(0);`)
 		"train 0 2 mac-1:label_mismatch build-1:label_mismatch build-2:label_mismatch gpu-1:org_runner",
 		"bench 0 1 mac-1:label_mismatch build-1:label_mismatch build-2:org_runner gpu-1:label_mismatch",
 		"mac-1 2 match the waiting jobs, both busy",
-		"build-1 1 idle can't take the waiting jobs: they are Linux X64",
+		"build-1 1 idle can't take the waiting jobs: they need the gpu label",
 		"build-2 2 org runners may match the waiting jobs, both busy",
 		"gpu-1 2 org runners may match the waiting jobs, 1 idle",
 		"ci,lab 5 0",
@@ -272,8 +289,8 @@ orgfleet
   Waiting = Jobs waiting = Jobs waiting
   Oldest wait
   Jobs, 24h = Jobs, last 24h = Jobs, last 24h
-  macOS mac-ci | All busy | 2 | 2 | 0 | 3 | T | 30
   Linux gpu | An org runner that matches is idle; group access not verified | 0 +2 not verified | 0 +1 not verified | 0 +1 not verified | 1 | T | 30
+  macOS mac-ci | All busy | 2 | 2 | 0 | 3 | T | 30
   Linux big | Both org runners that match are busy; group access not verified | 0 +2 not verified | 0 +2 not verified | 0 | 1 | T | 30
   Linux X64 size-s | Runner free | 3 | 2 | 1 | 0 | – not available | 92
   Linux bench | Only org runners match; group access not verified | 0 +1 not verified | 0 | 0 +1 not verified | 0 | – not available | 30

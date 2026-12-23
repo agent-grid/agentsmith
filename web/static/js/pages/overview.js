@@ -403,7 +403,7 @@ function capabilityPanel(d, win) {
   const might = (c, part) => under((possibleCells(c) || {})[part]);
   const cols = [
     { label: 'Jobs ask for', cell: labelChips },
-    { label: 'State', cell: c => pill(...capabilityState(c, now)) },
+    { label: 'State', cell: c => pill(...capabilityState(c, d.waiting, now)) },
     // Matching runners of every repo that asks; while jobs wait, how many of
     // them serve those jobs' repos, when that is fewer.
     { label: 'Matching', full: 'Matching runners', num: true, cell: c => [String(c.runners),

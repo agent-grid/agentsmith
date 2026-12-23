@@ -196,6 +196,27 @@ for (const words of [w.tileIdleWords(ov), w.whyLines(g)[1]]) {
 	}
 }
 
+// Review of #500: an idle org runner that matches, its group access not
+// verified, might take the jobs: Details never count it among those that
+// can't, and say nothing when it is the only idle one.
+func TestTileIdleWordsLeavesOutOrgRunners(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const org = { reason: "org_runner", runners: 1, os: "Linux", arch: "X64" };
+const pic = idle => ({ jobs: 1, idle_runners: idle.length, idle_possible: 1, groups: [{ repo: "acme/web", labels: ["self-hosted", "gpu"], jobs: 1, cause: "org_only",
+  eligible: 0, eligible_busy: 0, possible: 2, possible_busy: 1, possible_matching: [{ machine: "gpu-1", runners: 2, busy: 1, pressure: [] }], idle }] });
+console.log(w.tileWords(pic([org])));
+console.log(w.tileIdleWords(pic([org])));
+console.log(w.tileIdleWords(pic([org, { reason: "missing_labels", runners: 2, os: "Linux", arch: "X64", missing: ["gpu"] }])));`)
+	want := strings.Join([]string{
+		"acme/web's 1 waiting need gpu: 2 org runners may match, 1 idle, on gpu-1",
+		"null",
+		"2 idle runners can't take them: 2 Linux without the gpu label",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 // ?mock=orgbusy: the mock server tells the #274 story the same way.
 func TestMockOrgBusy(t *testing.T) {
 	got := runJS(t, mockPrelude+`
