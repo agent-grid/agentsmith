@@ -193,7 +193,8 @@ check_arguments() {
 		done
 	} | diff -u - "$tmp/arguments"
 }
-usual='-gcflags=modernc.org/...=-race=false'
+usual='-gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc=-race=false'
+usual="$usual -gcflags=modernc.org/memory=-race=false -gcflags=modernc.org/mathutil=-race=false"
 check_arguments false "$usual" '' ''
 # CI sets a timings path, which takes the -json branch. The daily run ignores it.
 check_arguments false "$usual" "$tmp/stub-timings.json" '-json '
