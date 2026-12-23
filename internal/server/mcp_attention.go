@@ -45,11 +45,20 @@ const (
 	attnDiskSinceLookbck = 24 * time.Hour
 )
 
+// observedExposedSummary words an observed runner's codes. Unknown alone
+// means the agent couldn't check the files, so it never reads as an exposure.
+func observedExposedSummary(machineID string, codes []string) string {
+	if !slices.ContainsFunc(codes, func(c string) bool { return c != api.ExposedUnknown }) {
+		return fmt.Sprintf("An observed runner on machine %s couldn't be checked (usually no read access).", machineID)
+	}
+	return fmt.Sprintf("An observed runner on machine %s has files a job could change or read, or that could not be checked.", machineID)
+}
+
 func (s *Server) mcpAttentionTool() mcp.Tool {
 	return mcp.Tool{
 		Access: mcp.ReadTool,
 		Name:   "what_needs_attention", Title: "What needs attention", Heavy: true,
-		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync and exposed observed Windows runners. " +
+		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, and observed Windows runners that are exposed or couldn't be checked. " +
 			"Each item has a stable id, a severity, the subject, the numbers and the next tool to call. Poll at most once a minute; ok is true when the list is empty.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
@@ -161,7 +170,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			}
 			add(mcp.AttentionItem{ID: mcp.KindObservedRunnerExposed + ":" + m.ID + ":" + r.RootHash, Kind: mcp.KindObservedRunnerExposed,
 				Severity: mcp.SeverityWarning, Subject: mcp.Subject{Machine: ref, Runner: r.RootHash},
-				Summary:  fmt.Sprintf("An observed runner on machine %s has files a job could change or read, or that could not be checked.", m.ID),
+				Summary:  observedExposedSummary(m.ID, r.Exposed),
 				Evidence: mcp.Evidence{ExposedCodes: r.Exposed, RunnersAffected: 1}, Next: machineNext(m.ID)})
 		}
 
