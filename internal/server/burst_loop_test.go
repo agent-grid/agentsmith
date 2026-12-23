@@ -448,7 +448,7 @@ func TestBurstRestart(t *testing.T) {
 		want   string
 	}{
 		"planned":              {burst.Planned, func(r *burst.Row) { never(r); r.RunnerID = 0 }, nil, "deleting restart"},
-		"creating, not sent":   {burst.Creating, never, &burst.Runner{}, "creating"}, // until its 10 minutes are over
+		"creating, not sent":   {burst.Creating, never, &burst.Runner{}, "deleting restart"},
 		"creating, sent":       {burst.Creating, func(r *burst.Row) { r.AnsweredAt = time.Time{} }, &burst.Runner{}, "booting"},
 		"booting":              {burst.Booting, nil, &burst.Runner{Online: true}, "idle"},
 		"idle":                 {burst.Idle, nil, &burst.Runner{Online: true, Busy: true}, "busy"},

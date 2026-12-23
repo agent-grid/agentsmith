@@ -77,6 +77,10 @@ func TestAuditRows(t *testing.T) {
 			[]string{started, "server burst_vm_start_failed register_refused", "server burst_vm_deleted register_refused (no VM)"}},
 		{"GitHub does not answer", func(w *world) { w.registerErr = errors.New(raw); _, _ = w.start() },
 			[]string{started, "server burst_vm_start_failed register_failed", "server burst_vm_deleted register_failed (no VM)"}},
+		{"GitHub takes too long", func(w *world) {
+			w.onRegister = func() { w.mustPass(10 * minute) }
+			_, _ = w.start()
+		}, []string{started, "server burst_vm_start_failed register_timeout", "server burst_vm_deleted register_timeout (no VM)"}},
 		{"the cloud refuses", func(w *world) { w.createErr = refusal(burst.CloudRefused); _, _ = w.start() },
 			[]string{started, "server burst_vm_start_failed cloud_refused", "server burst_vm_deleted cloud_refused"}},
 		{"the cloud does not answer", func(w *world) { w.createErr = down; _, _ = w.start(); w.mustPass(10 * minute) },
@@ -145,6 +149,7 @@ func TestAuditOfTheReaper(t *testing.T) {
 			w.onGet = func(int64) { delete(w.runners, id) }
 		}, nil},
 		{"past its tag, with a live row", func(w *world) { w.insert(name, "acme", burst.Busy); w.addVM(name, w.clock) }, []string{"server burst_reaper_delete expired"}},
+		{"a runner whose row is deleting", func(w *world) { w.insert(name, "acme", burst.Deleting); w.addRunner("acme", name, false) }, []string{"server burst_reaper_delete row_ended"}},
 		{"a deleting row's own delete", func(w *world) { w.insert(name, "acme", burst.Deleting); w.addVM(name, w.clock); w.stuck = true }, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -192,6 +197,18 @@ func TestAuditAfterAStop(t *testing.T) {
 		w.restart()
 		w.mustPass(minute)
 		w.mustPass(minute)
+		equal(t, "audit rows", w.audit(), started, "server burst_vm_deleted restart (no VM)")
+	})
+	t.Run("before the create was sent", func(t *testing.T) {
+		w := newWorld(t)
+		n := 1 // creating
+		w.e.Ledger = dying{w.st, &n}
+		_, _ = w.start()
+		w.want(burst.Creating, "")
+		w.restart()
+		w.mustPass(minute)
+		w.mustPass(minute)
+		w.clean()
 		equal(t, "audit rows", w.audit(), started, "server burst_vm_deleted restart (no VM)")
 	})
 	t.Run("after the cloud refused", func(t *testing.T) {
@@ -281,12 +298,12 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 		if _, err := w.start(); err == nil {
 			t.Error("the missing row was not reported")
 		}
-		w.want(burst.Planned, "") // not stored without its row
+		w.want(burst.Planned, burst.EndRegisterFailed) // it still counts for its pool
 		_ = w.pass(minute)
 		w.clean() // the runner goes all the same
 		fix()
 		w.mustPass(minute)
-		equal(t, "audit rows", w.audit(), started, "server burst_vm_deleted restart (no VM)")
+		equal(t, "audit rows", w.audit(), started, "server burst_vm_deleted register_failed (no VM)")
 	})
 	t.Run("the reaper", func(t *testing.T) {
 		w := newWorld(t)

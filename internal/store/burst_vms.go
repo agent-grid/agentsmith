@@ -119,10 +119,10 @@ func (s *Store) insertBurstVM(ctx context.Context, r burst.Row, check func(*sql.
 
 // UpdateBurstVM writes what changes during a VM's life, if the row still has
 // r.Rev and is not deleted, and says whether it did. The outcome is not part
-// of it: JudgeBurstVM. A failed start and the end of a VM get an audit row,
-// without which nothing is written, unless the row moves to deleting: then the
-// answer is true with the error. The reason of the later audit row, that the VM
-// is deleted, says the same.
+// of it: JudgeBurstVM. The end of a VM is written only with its audit
+// row. A failed start is written without it too, and the answer is then true
+// with the error: the VM or runner must go, and the failure must count. The
+// later audit row, that the VM is deleted, gives the same reason.
 func (s *Store) UpdateBurstVM(ctx context.Context, r burst.Row) (ok bool, err error) {
 	var auditErr error
 	err = s.burstTx(ctx, func(tx *sql.Tx) error {
@@ -140,9 +140,6 @@ func (s *Store) UpdateBurstVM(ctx context.Context, r burst.Row) (ok bool, err er
 		if r.StartFailed() && r.EndReason != before {
 			pool := r.Pool()
 			auditErr = auditMCPAccess(ctx, tx, s.now(), ActorServer, AuditBurstStartFailed, burstAudit{VM: r.Name, Reason: r.EndReason, Pool: &pool})
-			if auditErr != nil && r.State != burst.Deleting {
-				return auditErr
-			}
 		}
 		if r.State == burst.Deleted {
 			if err := auditMCPAccess(ctx, tx, s.now(), ActorServer, AuditBurstDeleted, burstAudit{VM: r.Name, Reason: r.EndReason, NoVM: r.SentAt.IsZero()}); err != nil {

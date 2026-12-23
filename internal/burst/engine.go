@@ -9,15 +9,14 @@ import (
 
 // Ledger keeps the rows (table burst_vms) and the pause (burst_pause). Each
 // write that the audit log names adds its audit row in the same transaction,
-// and fails with it. The one exception is a row that moves to deleting.
+// and fails with it. The one exception is the end reason of a failed start.
 type Ledger interface {
 	InsertBurstVM(ctx context.Context, r Row) error
 	// LiveBurstVMs is every row that is not deleted, oldest first.
 	LiveBurstVMs(ctx context.Context) ([]Row, error)
 	// UpdateBurstVM writes r if the row still has r.Rev, and says whether it
 	// did. The stored Rev then is r.Rev+1. It can be true beside an error: r
-	// moved to deleting and only the audit row is missing, since that must not
-	// keep a VM.
+	// is written and only the audit row of a failed start is missing.
 	UpdateBurstVM(ctx context.Context, r Row) (bool, error)
 	// BurstOrgs is every organization with a row that is live or was deleted
 	// at since or later.
