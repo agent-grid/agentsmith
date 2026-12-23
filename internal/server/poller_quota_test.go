@@ -159,7 +159,7 @@ func TestCycleRequestsShrinkAsQuotaFalls(t *testing.T) {
 			s.jobs.cycles = 1 // not a runner-list cycle
 			// Another tool's use reached us before this cycle.
 			if err := s.editGitHubBudget(t.Context(), budgetKey(c.token), func(b *githubBudget) error {
-				b.Remaining, b.RateProbedAt = &c.remaining, *now
+				b.Remaining = &c.remaining
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -232,7 +232,7 @@ func TestSlowedSyncIsSaid(t *testing.T) {
 func TestQuotaDelay(t *testing.T) {
 	now := jobTestNow
 	b := func(remaining int) githubBudget {
-		return githubBudget{Remaining: &remaining, Reset: now.Add(time.Hour)}
+		return githubBudget{rateReading: rateReading{Remaining: &remaining, Reset: now.Add(time.Hour)}}
 	}
 	for _, c := range []struct {
 		remaining, floor int
@@ -277,13 +277,13 @@ func TestPauseEndsWithOnePacedCycle(t *testing.T) {
 		return true
 	}
 	delay, status := quotaCycle(t, s)
-	if delay != 20*time.Minute || status.PauseReason != api.GitHubPauseRetry || !status.Stale {
+	if delay != pauseCheckEvery || !status.NextRetryAt.Equal(now.Add(20*time.Minute)) || status.PauseReason != api.GitHubPauseRetry || !status.Stale {
 		t.Fatalf("throttled: next in %s, status %+v", delay, status)
 	}
 	q.fail = nil
 	q.reset()
-	*now = now.Add(10 * time.Minute)
-	if delay, _ = quotaCycle(t, s); len(q.sent) != 0 || delay != 10*time.Minute {
+	*now = now.Add(16 * time.Minute)
+	if delay, _ = quotaCycle(t, s); len(q.sent) != 0 || delay != 4*time.Minute {
 		t.Fatalf("mid pause: sent %v, next in %s", q.sent, delay)
 	}
 	*now = now.Add(delay)
@@ -468,7 +468,7 @@ func TestCurrentUntilEndsEarly(t *testing.T) {
 		*now = now.Add(time.Minute)
 		left := 1000 // another tool's use
 		if err := s.editGitHubBudget(t.Context(), budgetKey(quotaUser), func(b *githubBudget) error {
-			b.Remaining, b.RateProbedAt = &left, *now
+			b.Remaining = &left
 			return nil
 		}); err != nil {
 			t.Fatal(err)
