@@ -20,7 +20,7 @@ A month is 43,800 minutes. A $10/month VPS, a Hetzner box or a Mac mini you alre
 3. Real jobs from a watched repo appear with machine, duration and queue time.
 4. A fresh VM joins with one pasted command, gets a managed runner for a test repo with a unique label, and completes a job dispatched to that label.
 
-Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscaling, VM-per-job isolation, a hosted service, billing.
+Non-goals for v0: executing jobs ourselves (GitHub's runner does that), autoscaling, VM-per-job isolation (both designed since as an option that is off by default, §3.7), a hosted service, billing.
 
 ## 2. Core flows
 
@@ -1704,6 +1704,169 @@ A privileged agent service discovers and reports, but it sends no managed-runner
   26. The smaller lines marked "after v1" in the built areas: the exact `host.kernel` string; in discovery, the full canonical path and the service's root always winning; the installer requiring a release's whole target set, with its Windows test cases; the no-echo prompt.
 - **Order:** PR 1 merges alone. PRs 2 and 3 start together. PRs 6, 7 and 8 can run beside 4 and 5. PR 4a follows PR 4. PRs 8a and 8b land before PR 9. PRs 9 to 17 are a chain.
 
+### 3.7 Burst runners: on-demand cloud VMs (design; not built)
+
+When jobs have waited too long and no runner of ours can take them, the server starts cloud VMs from a prepared image. Each VM is one single-use (ephemeral) GitHub Actions runner for the label set those jobs ask for, and is deleted after its one job, after a short idle time, or at its maximum lifetime. Off by default. Tracked in #504.
+
+**In v1:** one provider (Azure), Linux x64, organization runners in one runner group per pool, one runner per VM, and settings in the dashboard and API. **Out of v1:** other providers (the interface allows them), macOS and Windows VMs, spot VMs, warm standby VMs, repositories without an organization, public repositories, building the image from the dashboard, and machine stats from burst VMs.
+
+#### Where it runs and what it may touch
+
+- **The server decides and provisions.** Only it sees the queue, and only it holds the credentials. No agent, heartbeat or provision order (§3.5) is involved, and a burst VM runs no AgentSmith agent. The VMs sit in their own virtual network with no inbound access and no route to the dashboard or the fleet.
+- **The agent rule is unchanged.** Agents stay observe-only for runners they did not create or adopt. The server deletes only cloud resources and GitHub runners it created itself, proved by its ledger (`burst_vms`) and, for cloud resources, by its tags as well.
+- **Provider interface** (`internal/burst`): `Create(ctx, spec)`, `Delete(ctx, name)` (idempotent, not found is success), `List(ctx)` (every VM with this installation's tag) and `Check(ctx)` (credential, image, size and quota, with no write). A provider holds no policy: caps, waits and state live above it.
+
+#### Settings
+
+`Settings.burst`, on the Settings page as one card, changed with `PATCH /api/ui/settings` `{burst}`, which replaces the object after validating all of it.
+
+| Field | Default | Allowed | Meaning |
+|---|---|---|---|
+| `mode` | `off` | `off`, `dry_run`, `on` | `dry_run` decides and shows, and creates nothing. `on` is refused (409 `burst_unavailable`) until the provider is built and `Check` passes |
+| `max_vms` | 6 | 1–20 | burst VMs at once, counting every one not confirmed deleted |
+| `wait_s` | 600 | 60–21600 | how long a job waits before it counts |
+| `max_lifetime_s` | 10800 | 1800–86400 | a VM is deleted at this age, even while busy; set it above the longest job timeout |
+| `idle_timeout_s` | 600 | 120–3600 | a VM whose runner took no job for this long is deleted |
+| `max_vm_hours_per_day` | 48 | 1–480 | no new VM once the last 24 hours reach it |
+| `pools` | `[]` | at most 10 | `{repos, group, labels}`: which repositories and label sets may burst, and the runner group to register in. Empty: nothing bursts |
+| `azure` | unset | | `{subscription_id, tenant_id, client_id, resource_group, region, subnet_id, image_id, vm_size, os_disk}`. `vm_size` defaults to `Standard_D4ads_v6` and `os_disk` to `ephemeral`. The client secret is not here (below) |
+
+`max_vms` × `max_lifetime_s` bounds what is still running after the daily cap is reached. The card shows the daily cap as money, from the provider's public list price, marked as an estimate.
+
+#### Trigger: when to start VMs
+
+Evaluated after each successful GitHub sync, on the waiting picture of §7 "Waiting jobs" and with its matcher (`internal/routing`), so the decision never disagrees with the Overview.
+
+1. **Fresh data only.** If the last successful sync is older than three poll intervals (at least 5 minutes), or syncing is paused, start nothing (`stale`).
+2. **Which jobs count.** Confirmed by GitHub, not started, not GitHub-hosted, with at least one label, and created more than `wait_s` ago (an *overdue* job). A job without labels never counts.
+3. **Which pool.** The first whose `repos` holds the job's repository and whose `labels` contain every label the job asks for. None: `no_pool`.
+4. **No runner of ours is free.** If an idle runner is known to be able to take the group, start nothing for it (`idle_runner`). A runner that only might take it (unverified group access or unknown labels) does not block a start: the job is already overdue.
+5. **How many.** `wanted` is one VM per overdue job, oldest first across groups, up to `max_vms`. VMs already creating, booting or idle for that pool count toward it first.
+6. **Limits, in order:** the daily VM-hours cap (`hours_cap`), `max_vms` (`max_vms`), and at most 2 new VMs per evaluation (`ramp`), so a short spike does not start all of them at once.
+7. **Backoff.** After a failed create or a VM whose runner never came online, wait 10 minutes, doubling to 1 hour. After 3 failures in a row, burst pauses (`paused`) until the admin presses Resume. A quota or credential error pauses at once. Nothing else in AgentSmith depends on burst.
+
+Scale-down needs no decision: a runner takes one job and its VM goes; an unused one goes after `idle_timeout_s`.
+
+**Dry run.** The server makes the same decision without steps that depend on real VMs (`ramp`, backoff, VMs already running). Each evaluation stores the wanted count beside the queue sample, so the Overview shows what burst would do now, with a reason per label set, and for the last 24 hours the most VMs at once and the VM-hours (an estimate: the wanted count over time). MCP `fleet_summary` carries the same as `burst`.
+
+#### Runner registration
+
+- **Just-in-time config, organization level.** `POST /orgs/{org}/actions/runners/generate-jitconfig` with the pool's runner group and labels. GitHub registers one runner for one job and returns its id and its config; no reusable registration token reaches the VM.
+- **Credential.** A third, separate token (`burst`), a fine-grained PAT with only the organization permission *Self-hosted runners: read and write*. It needs no repository permission, so it is narrower than the provision token's Administration: write. The GitHub App stays read-only, and the poll and provision tokens are never used for burst.
+- **The runner group is the boundary.** Any repository the group admits can use a runner with matching labels. Before every start the server reads the group live and refuses (`group_open`) if it allows public repositories, or admits any repository not in the pool's `repos`. Each pool repository must also be private or internal and must not run fork pull request workflows, the same live check as §3.5. A failed read refuses.
+- **A runner is not tied to the job that caused it.** GitHub hands it to any matching queued job. That is fine: it still shortens the queue.
+
+#### Life of a VM
+
+One row per VM in `burst_vms`, written **before** the first outside call. The VM and runner name is derived from the row's id, so a crash at any point leaves something that can be found again.
+
+| State | Leaves when | Next | If the server stops here |
+|---|---|---|---|
+| `planned` | GitHub returned the runner id | `creating` | On start: a runner with this name is deleted, then `deleting` |
+| `creating` | the cloud accepted the VM | `booting` | On start: found by tag → `booting`; not found → `deleting`. The config is never stored, so a create is never repeated |
+| `creating` | create failed or 10 minutes passed | `deleting` (a failure) | same |
+| `booting` | the runner is online | `idle` | Re-read from GitHub |
+| `booting` | 10 minutes without coming online | `deleting` (a failure) | same |
+| `idle` | the runner is busy | `busy` | Re-read from GitHub |
+| `idle` | `idle_timeout_s` passed | `deleting` | same |
+| `idle`, `busy` | GitHub no longer lists the runner (its job ended) | `deleting` | same |
+| any before `deleting` | `max_lifetime_s` reached, or the VM is gone | `deleting` | same |
+| `deleting` | runner gone **and** VM confirmed gone | `deleted` | Repeated until confirmed; still counts toward `max_vms` |
+
+- **Idle delete is safe against a late job.** The GitHub runner is deleted first. GitHub refuses that while a job runs on it; then the row goes to `busy` and the VM stays. Only the maximum lifetime ends a running job.
+- **A read that fails is not an answer.** An error or a rate limit from GitHub or the cloud changes no state. Only a clear "not found" does. Lifetime is measured by our own clock and needs no read.
+- **Turning burst off** starts nothing more, removes idle VMs and lets busy ones finish. **Delete all burst VMs** on the card removes every one at once, after a confirmation.
+
+#### Reaper
+
+Every 5 minutes, in every mode while a cloud credential exists, and at server start:
+
+- list all VMs with this installation's tag and delete any that has no live row or is past its `expires` tag;
+- repeat every unfinished delete, and raise a `what_needs_attention` item for one unfinished after 30 minutes;
+- delete GitHub runners with our name prefix whose row is deleted.
+
+Every resource is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` and `agentsmith-expires=<time>`. The reaper never touches a resource without both our installation tag and our name prefix, and works only inside the configured resource group. NIC, IP address and disk are created with the VM and set to be deleted with it.
+
+**Known limit:** while the server is down nothing deletes VMs. Each VM powers itself off at its lifetime so it takes no more work, but Azure bills a stopped VM until it is deleted. The server deletes them when it returns. The docs tell the operator to set a budget alert on the resource group as an independent check.
+
+#### Azure
+
+- **Credential:** a service principal used for nothing else, with a custom role on **one resource group** that AgentSmith alone uses: create, read and delete VMs, network interfaces, public IP addresses and disks, join the one subnet, and read the one image. No role on the subscription, no role assignments, no key vault, no storage. A leak can cost money inside that group, up to the subscription's quota, and reach nothing else.
+- **Storage:** the client secret and the GitHub burst token are rows in the `secrets` table (§4: `0600` file, `0700` directory). They are set from stdin on the server (`agentsmith server burst set-credential azure|github`), never through the dashboard, an argument or MCP. No API returns them; Settings shows "configured". `internal/redact` masks both, bearer tokens and just-in-time configs, and provider errors are mapped to fixed codes before they are logged or shown.
+- **Calls:** plain HTTPS to `login.microsoftonline.com` and `management.azure.com` with the standard library, no SDK, no redirects, deadlines and bounded bodies.
+- **Network:** a subnet in its own virtual network, never peered. Its security group denies all inbound. Each VM has its own public address for outbound only, which avoids a NAT gateway's fixed monthly cost.
+- **Disk:** an ephemeral OS disk on the VM's local NVMe. It costs nothing extra, is much faster than a network disk (CI saturates those), and leaves no disk behind.
+- **No managed identity** on the VM, and the runner's account cannot reach the metadata address.
+
+#### Image
+
+- **Contents:** Ubuntu LTS x64, the GitHub runner at a pinned version and checksum, git, Docker, the toolchains the jobs use, Chromium with its system libraries, and warm package caches. No secret, no credential, no repository content.
+- **Who builds it:** the operator, with a script in this repository (`scripts/burst-image/`), into an image gallery. AgentSmith only reads it. Rebuild monthly or when GitHub requires a newer runner; the card shows the image's age and warns after 30 days.
+- **At boot:** a root unit reads the just-in-time config from the VM's custom data, removes it, starts the lifetime timer and starts the runner as an account without sudo.
+- **Target:** 90 seconds from the create call to the first step of a job, at the median, and 3 minutes at p95. Both are measured and shown.
+
+#### Dashboard, audit and limits
+
+- **Overview** shows burst VMs apart from the fleet's machines and runners: how many by state, which label set each serves, its age, VM-hours and estimated cost for today and this month, and why no more start when jobs are overdue. Fleet utilization never includes them.
+- **Audit:** one `audit_log` row (`machine_id` empty) for every settings change, create, delete, failed create, reaper delete, pause and resume, with the VM name, reason, label set, size and lifetime, never a credential or a config.
+- **Enforced in the server**, not the UI: `max_vms`, the daily hours, 2 starts per evaluation, 20 VMs as a hard maximum whatever the settings say, and one evaluation at a time.
+- **Turning it `on`** needs the admin's password. MCP can read burst state and never change it.
+
+#### API
+
+```go
+// Settings.Burst and SettingsPatch.Burst (the whole object).
+type BurstSettings struct {
+	Mode             string      `json:"mode"` // off | dry_run | on
+	MaxVMs           int         `json:"max_vms"`
+	WaitS            int         `json:"wait_s"`
+	MaxLifetimeS     int         `json:"max_lifetime_s"`
+	IdleTimeoutS     int         `json:"idle_timeout_s"`
+	MaxVMHoursPerDay float64     `json:"max_vm_hours_per_day"`
+	Pools            []BurstPool `json:"pools"`
+}
+
+type BurstPool struct {
+	Repos  []string `json:"repos"`  // owner/repo, one owner per pool
+	Group  string   `json:"group"`  // the organization runner group's name
+	Labels []string `json:"labels"` // what its runners carry
+}
+
+// Overview.Burst; absent while the mode is off.
+type BurstState struct {
+	Mode   string       `json:"mode"`
+	AsOf   time.Time    `json:"as_of"`
+	Wanted int          `json:"wanted"`           // VMs that should exist now, within the limits
+	Reason string       `json:"reason,omitempty"` // why Wanted is 0 or capped for the whole fleet: stale | hours_cap | max_vms
+	Groups []BurstGroup `json:"groups"`           // waiting label sets, oldest first
+	Day    BurstUsage   `json:"day"`              // the last 24 hours
+}
+
+type BurstGroup struct {
+	Repo            string    `json:"repo"`
+	Labels          []string  `json:"labels"`
+	Waiting         int       `json:"waiting"`
+	Overdue         int       `json:"overdue"` // waited longer than wait_s
+	OldestCreatedAt time.Time `json:"oldest_created_at"`
+	Wanted          int       `json:"wanted"`
+	Reason          string    `json:"reason,omitempty"` // not_overdue | no_pool | idle_runner | max_vms | hours_cap | stale
+}
+
+type BurstUsage struct {
+	PeakVMs int     `json:"peak_vms"`
+	VMHours float64 `json:"vm_hours"` // dry run: an estimate, the wanted count over time
+}
+```
+
+The `azure` settings and the `burst_vms` views join the contract with the provider.
+
+#### Build order
+
+1. **Settings and dry run:** the contract above, the decision, the Overview, Settings and MCP. `on` is refused. No cloud code.
+2. **Azure provider and the life of a VM,** tested against a fake provider and a fake GitHub for every row of the state table, then against a disposable resource group. `on` stays refused in released builds until step 3.
+3. **Reaper, caps, pause and resume, audit.** Then `on` is allowed.
+4. **Docs:** setup, the image script, the budget alert, costs.
+
 ## 4. Security model
 
 The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). We defend against: other hosts on the network, a leaked join token or agent credential, a CI job on a runner trying to reach AgentSmith's secrets, and secrets leaking through UI, logs or API.
@@ -1739,7 +1902,8 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). Design (§4.2): (c) at `agentsmith up` delivery, when the admin approved the request with a runner spec and the typed code, for exactly that repo. (d) when the admin runs a repo on the fleet (§3.5; applying a routing rule from the dashboard, and MCP `operate`, are designed, not built), one per chosen machine, with a token pasted for that request (or the explicitly remembered provision token, never the poll token), delivered only in that machine's heartbeat response, and only to a machine whose root-owned allowlist names the repo or its owner. The same credential, in the same cases, also mints *removal* tokens for `remove` orders and writes runner labels through GitHub's labels API, only on runners this server's orders created. The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
 - **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window), the drain instruction (§3.4) and provision orders (§3.5), which only a machine that opted in with a root-owned allowlist accepts. `server` is never an instruction. Apart from provision orders, nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens: the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token for enroll and `up` only; the fleet flow and routing rules (§3.5) never use the poll token.
-- **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
+- **Burst runners (§3.7; design, not built).** Off by default. The server holds two more secrets, a cloud credential limited to one resource group and a GitHub token limited to an organization's self-hosted runners, both set from stdin on the server and never returned by an API. They create and delete only VMs and runners in the server's own ledger. Burst VMs hold no AgentSmith credential and cannot reach the dashboard.
+- **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners on the fleet's machines, and the pasted poll PAT stays as a fallback.
 - **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from AgentSmith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs. On Windows they are not one domain: jobs run as a separate runner account under a restricted, Medium-integrity token, and cannot reach the agent's credential, process or token (§3.6; not yet built: #227, PRs 7 and 13. Today no managed job runs on a Windows machine).
 - **Agent state ownership.** `agent run` refuses to start, with a one-line error naming the path, unless the agent home is trusted. A path is trusted when it is walked as the kernel resolves it, one component at a time from `/`, and every directory passed through (including those reached only by following a symlink) and the final file are owned by the agent's effective UID or root, are not group- or world-writable, and carry no ACL entry granting write to another account. Shared sticky directories such as `/tmp` are world-writable, so they do not qualify. Each symlink on the way must itself be owned by the effective UID or root, and the walk continues on its target; the root-owned macOS links `/var`, `/tmp`, `/etc` → `/private/…` pass on that basis. ACLs: on macOS any *allow* entry for someone other than the owner or root granting `write`, `append`, `add_file`, `add_subdirectory`, `delete_child`, `delete`, `writeattr`, `writeextattr`, `writesecurity` or `chown` makes the path untrusted; deny-only entries (the default home's `group:everyone deny delete`) are fine. Without cgo the ACL is read by running `/bin/ls -ldeq` with a fixed environment, and output it cannot parse fails closed. On Linux a `system.posix_acl_access` named user (other than the owner or root) or named group entry with write makes it untrusted. Once every traversed directory is trusted no other account can rename, replace or redirect anything on the path, so opening or executing it by path afterwards reaches what was checked. `agent.json` must also be owned by the effective UID or root with no foreign ACL grant, for every command that reads it. Before creating its lock or starting a managed runner the keeper checks the runner root, and before exec it checks `run.sh` the same way; otherwise the runner is reported `failing` and the refusal is logged once. Observed runners are only read, so their ownership is not checked. On Windows the same rule is §3.6's DACL walk: allowed owners, no foreign write ACE, no reparse point (built for the agent home; for a managed runner's root: not yet built, #227, PR 13).
 - **Root agent is observe-only.** Under effective UID 0 the keeper never starts managed runners: their files belong to the runner account, and running them as root would cross that account boundary. Managed runners are still discovered and reported. The agent logs one warning the first time it skips them. `runner add` and `runner remove` already refuse root. Run the agent as the runner account (`service install agent --user USER`). The agent reports `host.runs_as_root` (effective UID 0) in every enroll and heartbeat; the dashboard stores the last value (`machines.runs_as_root`, migration v5) and shows it on `Machine.host`, so Add machine can say a new machine is observe-only. Agents that predate it omit the field (false). On Windows, "root" reads as *privileged*: SYSTEM, an Administrators member, an elevated token, or a token holding one of the privileges §3.6 lists. `host.runs_as_root` carries that meaning there (not yet built: #227, PR 11; as built it is always false on Windows, and the agent service refuses to start privileged, §3.6).
@@ -4045,7 +4209,7 @@ Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK mac
 
 ## 12. Deferred
 
-Webhooks · whole-org watch and org-scoped runners · adopting or restarting runners we did not create · multi-user, SSO, roles · relay or tunnel access · automatic TLS · ephemeral and just-in-time runners (designed as phase 2 of §3.5, not built), VM-per-job · autoscaling and provisioning · cache and artifact metrics · hosted apt repo and published Homebrew tap · alerts · hardware cost and amortization inputs · job log viewing · rollup tables and long retention · ETag polling · re-runs older than 24 h · MCP resources and subscriptions, `operate` tools and OAuth for MCP (§5.5).
+Webhooks · whole-org watch and org-scoped runners · adopting or restarting runners we did not create · multi-user, SSO, roles · relay or tunnel access · automatic TLS · ephemeral and just-in-time runners on fleet machines (designed as phase 2 of §3.5, not built) · burst runners on cloud VMs (designed in §3.7, not built): other providers, macOS and Windows VMs, spot and standby VMs · cache and artifact metrics · hosted apt repo and published Homebrew tap · alerts · hardware cost and amortization inputs · job log viewing · rollup tables and long retention · ETag polling · re-runs older than 24 h · MCP resources and subscriptions, `operate` tools and OAuth for MCP (§5.5).
 
 ## 13. Build plan
 
