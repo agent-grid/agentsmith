@@ -66,12 +66,13 @@ done
 [ "$fail" = 0 ] || exit 1
 
 # Serve the release as GitHub does and install from it with its own
-# install.sh.
-port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$site/www" >"$site/http.log" 2>&1 &
+# install.sh. The server picks its own port (0) and prints it, so no other
+# process can take the port before it is bound; -u writes that line at once.
+python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$site/www" >"$site/http.log" 2>&1 &
 pid=$!
 i=0
-until curl -fsS -o /dev/null "http://127.0.0.1:$port/checksums.txt" 2>/dev/null; do
+until port=$(sed -n 's/^Serving HTTP on .* port \([0-9][0-9]*\) .*/\1/p' "$site/http.log" 2>/dev/null) && [ -n "$port" ] &&
+	curl -fsS -o /dev/null "http://127.0.0.1:$port/checksums.txt" 2>/dev/null; do
 	i=$((i + 1))
 	[ "$i" -lt 50 ] || { echo "check-release: HTTP server did not start" >&2; exit 1; }
 	sleep 0.1
