@@ -397,7 +397,9 @@ console.log(heads.join(","));
 console.log(minutes.replace(/\S+% ran/, "N% ran"));
 console.log(legends.some(l => l.includes("Your runners without an agent")), legends.some(l => /Other runners|GitHub-hosted|Blacksmith|Depot|yours/.test(l)));
 const live = d.ov.live, running = d.ov.running.filter(j => j.status === "in_progress");
-console.log(live.running_fleet + live.running_own_no_agent === live.running, [...running, ...d.ov.recent].every(j => j.ran_on), cells.includes("not started") && !d.ov.live.waiting, cells.includes("Unknown runner"));
+// Cancelled while it waited: it ran nowhere, and says so.
+const neverStarted = j => j.conclusion === "cancelled" && !j.started_at && !j.runner_name && j.duration_s == null;
+console.log(live.running_fleet + live.running_own_no_agent === live.running, [...running, ...d.ov.recent].every(j => j.ran_on || neverStarted(j)), cells.includes("not started") && !d.ov.live.waiting, cells.includes("Unknown runner"));
 for (const l of [[7, 3, 4], [4, 0, 4], [1, 0, 1], [8, 3, 4], [5, 0, 4], [7, 3, 0], [3, 3, 0]]) {
   Object.assign(d.ov.live, { running: l[0], running_fleet: l[1], running_own_no_agent: l[2] });
   const m = new Node("main");

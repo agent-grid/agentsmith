@@ -98,3 +98,23 @@ func TestClassifyUserRules(t *testing.T) {
 		t.Error("custom providers sort between built-ins and other")
 	}
 }
+
+func TestAsksSelfHosted(t *testing.T) {
+	rules := []api.ProviderRule{{Name: "Your runners without an agent", Prefix: "lab-"}, {Name: "Acme Cloud", Prefix: "acme-"}}
+	for _, c := range []struct {
+		labels []string
+		want   bool
+	}{
+		{nil, false},
+		{[]string{"Self-Hosted", "ubuntu-latest"}, true},
+		{[]string{"release-linux"}, true},
+		{[]string{"ubuntu-latest"}, false},
+		{[]string{"blacksmith-4vcpu"}, false},
+		{[]string{"acme-big"}, false},
+		{[]string{"lab-big"}, true}, // a rule says these are the operator's own
+	} {
+		if got := AsksSelfHosted(c.labels, rules); got != c.want {
+			t.Errorf("%v: %v", c.labels, got)
+		}
+	}
+}

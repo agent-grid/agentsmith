@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -159,4 +160,20 @@ func Classify(ranOn string, labels []string, runnerName, runnerGroup string, rul
 		return api.ProviderOther
 	}
 	return api.ProviderOwnNoAgent
+}
+
+// AsksSelfHosted reports whether a job no runner has taken is for a
+// self-hosted runner. A runner need not have the label self-hosted, so
+// neither need the job: its labels must only not be GitHub's or another
+// provider's. One that names no labels may ask for anything.
+func AsksSelfHosted(labels []string, rules []api.ProviderRule) bool {
+	if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) {
+		return true
+	}
+	if len(labels) == 0 || routing.Hosted(labels) {
+		return false
+	}
+	// Without a runner's name it is other, unless a rule says whose it is.
+	p := Classify(api.RanOnOther, labels, "", "", rules)
+	return p == api.ProviderOther || p == api.ProviderOwnNoAgent
 }

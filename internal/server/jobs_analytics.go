@@ -169,8 +169,10 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	out := analytics.Capacity(in)
 	out.EffectiveWindow = window // callers set Window to the window asked for
 	step(ctx, "cap_model")
-	for _, q := range out.QueueByLabels {
-		out.JobsStarted += q.Jobs
+	for _, j := range jobs {
+		if j.StartedAt != nil && j.QueueS != nil {
+			out.JobsStarted++
+		}
 	}
 	if len(repos) == 0 {
 		return out, nil
