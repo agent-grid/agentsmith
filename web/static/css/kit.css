@@ -71,6 +71,12 @@ a.stat-value:hover { color: var(--as-link); }
 .stat-say .mono { font-size: 13.5px; }
 .stat-say.warn, .stat-say.fail { padding-left: 8px; border-left: 3px solid var(--as-warn); }
 .stat-say.fail { border-left-color: var(--as-fail); }
+/* An outdated value (stale.js): quieter, dashed underneath, and said in
+   words with its time beside a warning shape. */
+.stat.stale .stat-value { color: var(--as-text-muted); text-decoration: underline dashed 1px; text-underline-offset: 6px; }
+.stat-stale { margin: 6px 0 0; }
+.stale-mark { display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; line-height: 1.4; font-weight: 400; color: var(--as-text); }
+.stale-mark svg { flex: none; align-self: center; color: var(--as-warn); }
 .stat-sub {
   margin-top: 6px; color: var(--as-text-muted); font-size: 13px;
   display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center;
@@ -135,6 +141,8 @@ a.stat-value:hover { color: var(--as-link); }
   padding: 6px 8px 6px 12px; margin-bottom: 14px; font-size: 12.5px; min-height: 40px;
 }
 .statusline .spacer { flex: 1; }
+/* Text of more than one line: it wraps beside its icon, not under it */
+.statusline-text { flex: 1 1 220px; min-width: 0; }
 .statusline .btn { padding: 3px 10px; }
 
 /* Charts: keyboard cursor, measure label, "View data" table (charts.js) */

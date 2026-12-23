@@ -77,8 +77,8 @@ func normalizeSettings(in api.Settings) (api.Settings, error) {
 		repos = []string{}
 	}
 	in.WatchedRepos = repos
-	if in.PollIntervalS < 30 || in.PollIntervalS > 3600 {
-		return in, inputErrorf("poll_interval_s must be 30–3600")
+	if err := checkSyncLimits(in.PollIntervalS, in.GitHubRequestsPerHour); err != nil {
+		return in, err
 	}
 	if in.BackfillHours < 1 || in.BackfillHours > 168 {
 		return in, inputErrorf("backfill_hours must be 1–168")
@@ -89,6 +89,34 @@ func normalizeSettings(in api.Settings) (api.Settings, error) {
 	return in, nil
 }
 
+// checkSyncLimits validates the sync interval and the hourly request cap (0 =
+// the default).
+func checkSyncLimits(pollIntervalS, requestsPerHour int) error {
+	if pollIntervalS < 30 || pollIntervalS > 3600 {
+		return inputErrorf("poll_interval_s must be 30–3600")
+	}
+	if requestsPerHour != 0 && (requestsPerHour < 60 || requestsPerHour > 5000) {
+		return inputErrorf("github_requests_per_hour must be 60–5000, or 0 for the default")
+	}
+	return nil
+}
+
+// syncLimits is what the poller works with for the settings st.
+func (s *Server) syncLimits(ctx context.Context, st api.Settings) (*api.GitHubSyncLimits, error) {
+	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := s.hourlyLimit(ctx, cred)
+	if err != nil {
+		return nil, err
+	}
+	return &api.GitHubSyncLimits{
+		UserLogin: cred.userLogin(), PollIntervalS: cred.pollIntervalS(st.PollIntervalS), MinPollIntervalS: cred.pollIntervalS(0),
+		RequestsPerHour: limit, DefaultRequestsPerHour: cred.defaultHourlyLimit(),
+	}, nil
+}
+
 func (s *Server) settings(ctx context.Context) (api.Settings, error) {
 	st, err := s.Store.Settings(ctx)
 	st.PublicURL = s.Cfg.PublicURL
@@ -97,6 +125,10 @@ func (s *Server) settings(ctx context.Context) (api.Settings, error) {
 	}
 	conn, err := s.githubConnection(ctx)
 	st.GitHubApp = &conn
+	if err != nil {
+		return st, err
+	}
+	st.GitHubSync, err = s.syncLimits(ctx, st)
 	return st, err
 }
 
@@ -117,8 +149,9 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if !readObject(w, r, &in, maxJSONBody) {
 		return
 	}
-	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil && in.Burst == nil {
-		badRequest(w, "nothing to change: send merges_per_day_target, watch, provider_rules or burst")
+	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil &&
+		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil && in.Burst == nil {
+		badRequest(w, "nothing to change: send poll_interval_s, github_requests_per_hour, merges_per_day_target, watch, provider_rules or burst")
 		return
 	}
 	ctx := r.Context()
@@ -127,6 +160,17 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	// the target is written last, so a 400 leaves both unchanged.
 	if t := in.MergesPerDayTarget; t != nil && (*t < 0 || math.IsNaN(*t) || math.IsInf(*t, 0)) {
 		badRequest(w, "merges_per_day_target must be ≥ 0")
+		return
+	}
+	interval, hourly := 60, 0 // valid stand-ins for a field not sent
+	if in.PollIntervalS != nil {
+		interval = *in.PollIntervalS
+	}
+	if in.GitHubRequestsPerHour != nil {
+		hourly = *in.GitHubRequestsPerHour
+	}
+	if err := checkSyncLimits(interval, hourly); err != nil {
+		s.writeInputOrInternal(w, r, err)
 		return
 	}
 	var rules []api.ProviderRule
@@ -152,6 +196,18 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if in.Watch != nil {
 		if err := s.applyWatch(ctx, *in.Watch); err != nil {
 			s.writeInputOrInternal(w, r, err)
+			return
+		}
+	}
+	if in.PollIntervalS != nil {
+		if err := s.Store.PutSetting(ctx, store.SettingPollIntervalS, interval); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	if in.GitHubRequestsPerHour != nil {
+		if err := s.Store.PutSetting(ctx, store.SettingGitHubRequestsPerHour, hourly); err != nil {
+			s.internalError(w, r, err)
 			return
 		}
 	}
@@ -253,19 +309,33 @@ func (s *Server) applyWatch(ctx context.Context, c api.WatchChange) error {
 
 // handleSettingsPut: PUT /api/ui/settings. Replaces the editable fields.
 func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
-	var in api.Settings
-	if !readObject(w, r, &in, maxJSONBody) {
-		return
+	// A client that does not send the sync interval or the request cap must not
+	// reset them: these fields take the values from the embedded ones, and nil
+	// is "not sent". Burst is never changed here (PATCH only).
+	var body struct {
+		api.Settings
+		PollIntervalS         *int `json:"poll_interval_s"`
+		GitHubRequestsPerHour *int `json:"github_requests_per_hour"`
 	}
-	in, err := normalizeSettings(in)
-	if err != nil {
-		s.writeInputOrInternal(w, r, err)
+	if !readObject(w, r, &body, maxJSONBody) {
 		return
 	}
 	ctx := r.Context()
 	cur, err := s.Store.Settings(ctx)
 	if err != nil {
 		s.internalError(w, r, err)
+		return
+	}
+	in := body.Settings
+	in.PollIntervalS, in.GitHubRequestsPerHour = cur.PollIntervalS, cur.GitHubRequestsPerHour
+	if body.PollIntervalS != nil {
+		in.PollIntervalS = *body.PollIntervalS
+	}
+	if body.GitHubRequestsPerHour != nil {
+		in.GitHubRequestsPerHour = *body.GitHubRequestsPerHour
+	}
+	if in, err = normalizeSettings(in); err != nil {
+		s.writeInputOrInternal(w, r, err)
 		return
 	}
 	if err := s.checkAppAdditions(ctx, cur.WatchedRepos, in.WatchedRepos); err != nil {

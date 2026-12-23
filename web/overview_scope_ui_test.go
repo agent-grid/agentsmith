@@ -99,7 +99,7 @@ async function page(mode, filter) {
   const out = [];
   walk(main, n => {
     const sc = n.attrs && n.attrs["data-scope"] || "";
-    if (["tile:Busy runners", "waiting-plain", "capability-note"].includes(sc) || /^queue:.*:why$/.test(sc)) out.push(sc.replace(/^queue:.*:why$/, "why") + ": " + txt(n));
+    if (["tile:Busy runners", "waiting-plain", "capability-note", "waiting-stale"].includes(sc) || /tilization/.test(sc) || /^queue:.*:why$/.test(sc)) out.push(sc.replace(/^queue:.*:why$/, "why") + ": " + txt(n));
     if (n.classList && n.classList.contains("capability-panel")) out.push("panel: " + txt(n.kids[0]));
   });
   const all = txt(main);
@@ -110,16 +110,23 @@ async function page(mode, filter) {
 console.log(await page("waiting", "runner_labels=linux"));
 console.log("--");
 console.log(await page("orgfleet", "runner_groups=acme:21"));
+console.log("--");
+console.log(await page("paused", "runner_labels=size-m"));
 process.exit(0);`)
 	parts := strings.Split(got, "\n--\n")
-	if len(parts) != 2 {
+	if len(parts) != 3 {
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, wants := range [][]string{
 		{"2 of 4 online", "6 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can.",
-			"waiting-plain: None of the selected online runners can take them. 2 runners outside the selection can.", "in linux"},
+			"waiting-plain: None of the selected online runners can take them. 2 runners outside the selection can.", "in linux",
+			"Not full on average. The jobs waiting now need other runners."},
 		{"4 of 5 online", "3 jobs waiting need self-hosted, macOS, mac-ci; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 2 other jobs are waiting; none of the selected online runners can take them.",
-			"waiting-plain: Every selected runner that can take them is busy (2 of 2).", "in ci"},
+			"waiting-plain: Every selected runner that can take them is busy (2 of 2).", "in ci",
+			"yet jobs are waiting now: see Busy runners."},
+		// Paused (#507): the selected runners are live, the jobs last known.
+		{"4 of 5 online", "1 selected runner is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since. None of the selected online runners can take 106 of them. Runners outside the selection can.",
+			"waiting-stale: As of ", "yet jobs were waiting at the last GitHub sync: see Busy runners."},
 	} {
 		for _, want := range append(wants, "panel: Runners by what jobs ask for", "says not known here: false", "says no online runner: false", "adds up: true") {
 			if !strings.Contains(parts[i], want) {
@@ -144,7 +151,7 @@ async function page(rs, empty) {
     d.ov.machines = { total: 0, online: 0, busy: 0, offline: 0, draining: 0 };
     d.ov.runners = { total: 0, online: 0, busy: 0, offline: 0, draining: 0 };
     d.ov.timeseries = d.ov.timeseries.map(p => ({ ...p, online_runners: null, busy_runners: null, cpu_pct: null, outside_busy_runners: 0 }));
-    d.ov.running = []; d.ov.recent = []; d.ov.providers = [];
+    d.ov.running = []; d.ov.live = { total: 0, waiting: 0, queued: 0, oldest_created_at: null, running: 0, running_fleet: 0, unconfirmed: 0 }; d.ov.recent = []; d.ov.providers = [];
   }
   ov.view(ctx, d);
   return main.textContent.replace(/\s+/g, " ");

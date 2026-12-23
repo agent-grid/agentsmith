@@ -144,15 +144,15 @@ func (f *orgBusyFixture) listRunner(t *testing.T, id int, name, labels string) {
 	}
 }
 
-// A runner in a project only through its group is as current there as the
-// group's evidence: with a stale one the label filter, the group filter and
-// Routing all say it is not known to serve it.
+// A runner in a project only through its group, with stale evidence: the
+// label and group filters keep the agent's state and count its membership as
+// last known (#507); Routing says it is not known to serve the project.
 func TestProjectFilterStaleGroup(t *testing.T) {
 	f := newReportedRepoFixture(t)
 	f.saveReleaseGroup(t, func(s *store.RunnerGroupSnapshot) { s.Credential = "other" })
 	for q, want := range map[string]api.RunnerLabelCounts{
-		"runner_labels=release-linux&repos=acme/web": {Total: 1, Unknown: 1},
-		"runner_groups=acme:9&repos=acme/web":        {Total: 1, Unknown: 1},
+		"runner_labels=release-linux&repos=acme/web": {Total: 1, Online: 1, Reserved: 1, MembershipLastKnown: 1},
+		"runner_groups=acme:9&repos=acme/web":        {Total: 1, Online: 1, Reserved: 1, MembershipLastKnown: 1},
 		"runner_labels=release-linux":                {Total: 1, Online: 1, Reserved: 1},
 	} {
 		if got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?"+q, nil)).ByMachine[f.build.MachineID]; got != want {

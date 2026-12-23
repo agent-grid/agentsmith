@@ -12,6 +12,7 @@ import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
 import { pill, jobState, unconfirmedCell } from '../status.js';
+import { staleSync, staleLine, asOf } from '../stale.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, WATCH_HREF } from '../ghstate.js';
@@ -104,6 +105,7 @@ export async function load(ctx) {
     reposParam,
     items,
     next: jobs.value.next_cursor || '',
+    stale: staleSync(jobs.value.github),
     // Workflow and job choices come from the filtered projects only.
     repos: (repos.status === 'fulfilled' ? repos.value.items || [] : [])
       .filter(r => !sel.repos.length || sel.repos.includes(String(r.repo).toLowerCase())),
@@ -117,6 +119,7 @@ export async function load(ctx) {
 // ---- cells ---------------------------------------------------------------
 
 const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+const OPEN = new Set([...WAITING, 'in_progress']);
 
 function statusWord(job) {
   if (job.status === 'waiting') return 'Awaiting approval';
@@ -379,7 +382,7 @@ export function view(ctx, d) {
   main.appendChild(ui.pageHead(ctx, 'Jobs', projects.picker(ctx, d.sel), ui.windowPicker(ctx, d.window)));
   const filtered = projects.chip(ctx, d.sel);
   if (filtered) main.appendChild(filtered);
-  const stale = unconfirmedNote(d.items);
+  const stale = d.stale ? staleNote(d.stale, d.items) : unconfirmedNote(d.items);
   if (stale) main.appendChild(stale);
 
   if (!d.items.length && !any) {
@@ -429,7 +432,7 @@ export function view(ctx, d) {
       const scope = d.sel.repos.length ? projects.label(d.sel.repos) : '';
       body.appendChild(kit.emptyState({
         text: onlyProjects ? `No jobs for ${scope} in the last ${d.window}.`
-          : scope ? `No ${scope} jobs match these filters. The project filter stays on.` : 'No matching jobs.',
+          : `${scope ? `No ${scope} jobs match these filters. The project filter stays on.` : 'No matching jobs.'}${d.stale && OPEN.has(f.status) ? ` Open jobs are ${d.stale.asOf ? `last known, ${asOf(d.stale.asOf)}` : 'not known: GitHub has not synced yet'}.` : ''}`,
         action: onlyProjects
           ? { label: 'Show all projects', icon: 'filter-x', onClick: () => projects.setRepos(ctx, []) }
           : { label: 'Clear filters', icon: 'filter-x', onClick: clearAll },
@@ -465,6 +468,17 @@ export function view(ctx, d) {
     }
   };
   paint();
+}
+
+// While no GitHub sync is current every open job here is last known (#507):
+// one line says so with its time, also when the page lists none.
+function staleNote(st, items) {
+  const open = (items || []).filter(j => j.last_known).length;
+  return h('div', { class: 'statusline', role: 'status', 'data-scope': 'jobs-stale' },
+    pill('warn', open ? `${open} open job${open === 1 ? '' : 's'} below last known` : 'Open jobs outdated'),
+    h('span', null, ` ${staleLine(st)}${st.asOf ? ' They may have started or finished since.' : ''}`),
+    h('span', { class: 'spacer' }),
+    kit.action({ label: 'Why? See Overview', href: '#/', small: true }));
 }
 
 // Open jobs GitHub has not confirmed since its last sync (SPEC.md §3.1): one
