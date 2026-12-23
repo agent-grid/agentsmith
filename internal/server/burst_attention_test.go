@@ -345,40 +345,27 @@ func TestBurstAttentionErrorBesideWork(t *testing.T) {
 	}
 }
 
-// The time limit begins anew when what stopped the evaluations is over, also
-// before the loops see that.
-func TestBurstAttentionCountsFromTheEnd(t *testing.T) {
-	for name, tc := range map[string]struct {
-		stop, end func(*loopEnv)
-		during    string
-	}{
-		"a stale sync": {func(e *loopEnv) { e.advance(3 * time.Hour); _, _ = e.srv.burstReady(t.Context()) }, func(e *loopEnv) { e.synced(func(*api.GitHubStatus) {}) }, "github_sync_stale warning"},
-		"a missing credential": {func(e *loopEnv) {
-			e.ok(e.st.PutSecret(t.Context(), store.SecretBurstAzure, ""))
-			e.later(3 * time.Hour)
-		}, func(e *loopEnv) {
-			e.ok(e.st.SetBurstCredential(t.Context(), store.SecretBurstAzure, "fake", store.ActorCLI, e.now()))
-		}, "burst_blind warning"},
-	} {
-		e := newLoopEnv(t, api.BurstOn)
-		_, _ = e.srv.burstReady(t.Context())
-		e.look()
-		want := func(when, want string) {
-			t.Helper()
-			if items, ids := e.burstItems(); ids != want {
-				t.Errorf("%s, %s: %q, want %q: %+v", name, when, ids, want, items)
+// A slowed sync, one in 10 minutes, makes what waits unknown for a while in
+// each round. Evaluations that all fail are said all the same, with their reason.
+func TestBurstAttentionSlowedSync(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	e.look()
+	e.out.fail = func(string) error { return errors.New("no answer") }
+	for round := range 6 {
+		e.later(0) // the sync
+		for minute := range 5 {
+			if minute == 0 {
+				e.evaluate()
+			} else {
+				e.advance(time.Minute)
+				_, _ = e.srv.burstReady(t.Context())
+			}
+			items, ids := e.burstItems()
+			if round >= 2 && (ids != "burst_blind warning" || !strings.Contains(items[0].Summary, "no check got through, and the server's log says why")) {
+				t.Errorf("round %d, minute %d: %q %+v", round, minute, ids, items)
 			}
 		}
-		tc.stop(e)
-		want("during", tc.during)
-		tc.end(e)
-		want("just over", "")
-		e.later(0)
-		want("seen", "")
-		e.later(14 * time.Minute)
-		want("14 minutes", "")
-		e.later(time.Minute)
-		want("15 minutes", "burst_blind warning")
+		e.advance(5 * time.Minute)
 	}
 }
 
@@ -414,6 +401,9 @@ func TestBurstAttentionReplacedCredential(t *testing.T) {
 	want("both replaced", "")
 	e.srv.reapBurst(t.Context()) // the new ones are refused too
 	want("refused again", list+", "+runners)
+	e.store(func(b *api.BurstSettings) { b.Azure.TenantID = otherUUID }) // corrected, with the same secret
+	e.later(time.Minute)
+	want("Azure's account replaced", runners)
 }
 
 // Every VM that counts as a failure is in the log once, with its reason code:
