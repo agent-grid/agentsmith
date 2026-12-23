@@ -1903,7 +1903,7 @@ Every 5 minutes, in every mode while a cloud credential exists, and at server st
 
 It looks at the organizations of the pools and at every one in `burst_vms` with a VM that is not `deleted` or was deleted in the last 7 days, so a removed pool is still cleaned. Leftovers that can't be listed or deleted for 30 minutes raise an item as well, and so does each one still found 30 minutes after it was first found, even if Azure accepted its delete. What can't be read stops only what depends on it. A run takes at most 15 minutes, so a cloud that hangs can't hold back what needs attention; what a run did not reach counts as failed, never as gone.
 
-Each VM and runner it deletes is reported once. One whose delete was sent and not answered is reported when a later complete list lacks it and, for a runner, GitHub answers that its id is not found: a list read in pages can miss one that is still there. A runner that was gone before a delete was sent is not reported. This memory is in the process too: a restart can lose a report or repeat one.
+Each VM and runner it deletes is reported once. One whose delete was sent and not answered is reported when a later complete list lacks it and, for a runner, GitHub answers that its id is not found: a list read in pages can miss one that is still there. A runner that was gone before a delete was sent is not reported, and nor is one that was seen with a job after a delete without an answer: that delete did nothing, and GitHub removes the runner after its job. This memory is in the process too: a restart can lose a report or repeat one.
 
 How long something has failed is kept in memory and starts again with the server, except for a `deleting` row, which has its own time.
 

@@ -75,6 +75,9 @@ type sentDelete struct {
 	Removed
 	id   int64 // a runner's
 	told bool  // it is in a Reaped
+	// outlived: the runner was seen with a job after the delete, which so did
+	// nothing. Its end is not our doing, unless another delete is sent.
+	outlived bool
 }
 
 // Reap runs in every mode, below GitHub's reserve too. orgs are those of the
@@ -238,6 +241,7 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 		case err != nil:
 			errs = append(errs, named("runner "+t.Name+" of "+org, err))
 		case x.Busy:
+			e.outlived(t)
 			continue // it stays until its job is over
 		}
 		if !s.told {
@@ -251,15 +255,22 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 	}
 	for _, x := range list {
 		r, live := rows[x.Name]
-		if _, ok := ParseVMName(e.Install, x.Name); !ok || x.Busy || live && r.State != Deleting {
+		t := Trouble{KindRunnerDelete, org, x.Name}
+		if x.Busy {
+			e.outlived(t)
+			continue
+		}
+		if _, ok := ParseVMName(e.Install, x.Name); !ok || live && r.State != Deleting {
 			continue
 		}
 		reason := ReapNoRow
 		if live {
 			reason = ReapEnded
 		}
-		t := Trouble{KindRunnerDelete, org, x.Name}
 		d, err := e.deleteIdle(ctx, org, x.ID)
+		if d == dropBusy || d == dropKept && err == nil { // GitHub refused: it has a job
+			e.outlived(t)
+		}
 		if d == dropDone || d == dropUnsure {
 			e.send(t, Removed{KindRunner, org, x.Name, reason}, x.ID)
 		}
@@ -286,14 +297,24 @@ func named(what string, err error) error {
 
 // send remembers a delete that was sent, unless it is known already.
 func (e *Engine) send(t Trouble, r Removed, id int64) {
-	if _, ok := e.sent[t]; !ok {
-		e.sent[t] = sentDelete{Removed: r, id: id}
+	s, ok := e.sent[t]
+	if !ok {
+		s = sentDelete{Removed: r, id: id}
+	}
+	s.outlived = false
+	e.sent[t] = s
+}
+
+func (e *Engine) outlived(t Trouble) {
+	if s, ok := e.sent[t]; ok {
+		s.outlived = true
+		e.sent[t] = s
 	}
 }
 
-// tell reports a delete that was sent, once.
+// tell reports a delete that was sent, once, unless the runner outlived it.
 func (e *Engine) tell(t Trouble, out *Reaped) {
-	if s, ok := e.sent[t]; ok && !s.told {
+	if s, ok := e.sent[t]; ok && !s.told && !s.outlived {
 		out.Deleted = append(out.Deleted, s.Removed)
 		s.told = true
 		e.sent[t] = s
