@@ -45,8 +45,8 @@ func TestBurstAuditDetail(t *testing.T) {
 	pool := r.Pool()
 	do(nil, s.PauseBurst(t.Context(), burst.Pause{At: at(8), Reason: burst.PauseFailures, Pool: &pool}))
 	do(nil, s.PauseBurst(t.Context(), burst.Pause{At: at(9), Reason: burst.PauseDeleteAll, By: ActorDashboard}))
-	do(nil, s.ResumeBurst(t.Context(), ActorCLI, at(10)))
-	do(nil, s.ResumeBurst(t.Context(), ActorCLI, at(11)))
+	do(nil, s.ResumeBurst(t.Context(), ActorCLI, "", at(10)))
+	do(nil, s.ResumeBurst(t.Context(), ActorCLI, "", at(11)))
 
 	const ci = `"pool":{"org":"acme","group":"ci","labels":["linux","big"]}`
 	want := []AuditRow{

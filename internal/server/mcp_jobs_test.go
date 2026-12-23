@@ -75,8 +75,8 @@ func TestMCPToolsOnDemo(t *testing.T) {
 	// what_needs_attention) can pass the 10 s production deadline, which
 	// internal/mcp tests on its own (TestToolErrors).
 	s.mcp.srv.Timeout = 2 * time.Minute
-	if got := len(s.mcp.srv.Tools); got != 20 {
-		t.Fatalf("%d tools, want 20", got)
+	if got := len(s.mcp.srv.Tools); got != 21 {
+		t.Fatalf("%d tools, want 21", got)
 	}
 	sum := structured(t, callTool(t, s, "fleet_summary", map[string]any{"window": "7d"}))
 	if sum["attention_count"] == nil {

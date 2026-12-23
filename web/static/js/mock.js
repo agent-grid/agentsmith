@@ -3,7 +3,7 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { BURST_DEFAULT, BURST_DEMO, overviewBurst } from './mock_burst.js';
+import { BURST_DEFAULT, BURST_DEMO, burstStatus, overviewBurst } from './mock_burst.js';
 import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
@@ -2440,6 +2440,14 @@ export async function handle(method, path, body, mode) {
   m = p.match(/^\/api\/ui\/jobs\/(\d+)\/placement$/);
   if (m && method === 'GET') return (await import('./mock_routing.js')).placement(Number(m[1]), mode);
   if (route === 'GET /api/ui/settings') return getSettings();
+  if (route === 'GET /api/ui/burst') return burstStatus(state.cur.burst, state.burstPause, githubStatus(Date.now()).stale);
+  if (route === 'POST /api/ui/burst/resume' || route === 'POST /api/ui/burst/delete-all') {
+    if (!body?.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+    const all = route.endsWith('delete-all');
+    state.burstPause = all ? state.burstPause || { since: new Date().toISOString(), reason: 'delete_all' } : undefined;
+    const status = burstStatus(state.cur.burst, state.burstPause, githubStatus(Date.now()).stale);
+    return all ? { result: 'nothing', status } : status;
+  }
   if (route === 'GET /api/ui/release') return release();
   if (route === 'PUT /api/ui/settings') return putSettings(body);
   if (route === 'PATCH /api/ui/settings') {
