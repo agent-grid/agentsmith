@@ -29,15 +29,22 @@
 //                  for releases, and win-1's runner whose flattened service
 //                  scope did not resolve ("registration unknown").
 //
+//   ?mock=idlematch  #496: an acme/web job has waited 14 minutes for
+//                  [self-hosted, linux, big] while one of big-1's two big
+//                  runners is idle (the problem case). Another asks for gpu,
+//                  which no online runner has, and two name no labels (they
+//                  may ask for a runner group, #495).
+//
 // classify() is the mock server's stand-in for internal/routing.Classify
-// and Explain; the dashboard itself never matches labels.
+// and Explain, capabilities() for internal/routing.Capabilities; the dashboard itself never matches labels.
 import { suggestedSize, releaseLane } from './labels.js';
 
 export const WAITING_MODE = 'waiting';
 export const SATURATED_MODE = 'saturated';
 export const LABELS_MODE = 'labels';
 export const ORG_BUSY_MODE = 'orgbusy';
-export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE];
+export const IDLE_MATCH_MODE = 'idlematch';
+export const WAITING_MODES = [WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -234,6 +241,51 @@ export function classify(runners, jobs) {
   return { waiting: w, reserved: reservedN, perMachine };
 }
 
+// Overview.capability with its two counts, as the server's setCapability:
+// runners and waiting as classify's, demand: [{ repo, labels, n }] the
+// fleet's jobs in the window (n: how many, default 1).
+export function capabilities(runners, waiting, demand) {
+  const sets = new Map();
+  let unlabelled = 0;
+  const add = (repo, labels, n, created) => {
+    if (!labels.length) { unlabelled += n; return; }
+    if (hosted(labels)) return;
+    const key = [...new Set(labels.map(l => l.toLowerCase()))].sort().join('\0');
+    let c = sets.get(key);
+    if (!c) sets.set(key, c = { key, labels, repos: new Map(), waiting: 0, oldest: null, jobs: 0 });
+    const k = repo.toLowerCase(), since = c.repos.get(k) || null;
+    if (created) {
+      c.waiting += n;
+      c.oldest = Math.min(c.oldest || created, created);
+      c.repos.set(k, Math.min(since || created, created));
+    } else {
+      c.jobs += n;
+      c.repos.set(k, since);
+    }
+  };
+  for (const j of waiting) add(j.repo, j.labels || [], 1, j.created);
+  for (const j of demand) add(j.repo, j.labels || [], j.n || 1, null);
+  const rows = [...sets.values()].sort((a, b) => (b.waiting > 0) - (a.waiting > 0) || (a.oldest || 0) - (b.oldest || 0) || b.jobs - a.jobs || (a.key < b.key ? -1 : 1))
+    .map(c => {
+      const out = { labels: c.labels, ask: askOf(c.labels), runners: 0, busy: 0, possible: 0, waiting: c.waiting,
+        oldest_created_at: c.oldest ? iso(c.oldest) : null, idle_can_take: 0, takeable_since: null, jobs: c.jobs };
+      let takeable = null;
+      for (const r of runners) {
+        if (!hasAll(r.labels, c.labels)) continue;
+        const scope = (r.scope || '').toLowerCase();
+        if (c.repos.has(scope)) {
+          out.runners++;
+          const since = c.repos.get(scope);
+          if (r.busy) out.busy++;
+          else if (since) { out.idle_can_take++; takeable = Math.min(takeable || since, since); }
+        } else if ([...c.repos.keys()].some(k => k.split('/')[0] === scope)) out.possible++;
+      }
+      if (takeable) out.takeable_since = iso(takeable);
+      return out;
+    });
+  return { capability: rows.slice(0, 20), capability_more: Math.max(0, rows.length - 20), capability_unlabelled: unlabelled };
+}
+
 // Queue samples for a series of the other mock states: recording began
 // `since`; before it every bucket is null ("No queue data"), never 0.
 // jobs: [{ created, start }] ms; a job waits over [created, start).
@@ -264,6 +316,30 @@ const ARM = ['self-hosted', 'Linux', 'ARM64'];
 const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, cpu_model: cpu, cores, mem_total: mem * GiB, kernel: os === 'darwin' ? 'Darwin 24.6.0' : '6.8.0-49-generic', uptime_s: 3 * 86400, agent_version: 'v0.4.0', runs_as_root: false });
 
 const FIXTURES = {
+  idlematch: () => {
+    const WANT = ['self-hosted', 'linux', 'big'];
+    const GPU = ['self-hosted', 'linux', 'gpu'];
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      MACHINES: [
+        { id: 'm_idle00000000001', display_name: 'big-1', host: host('big-1', 'linux', 'amd64', 'AMD EPYC 9454P', 32, 128) },
+        { id: 'm_idle00000000002', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 7B13', 8, 16) },
+        { id: 'm_idle00000000003', display_name: 'build-2', host: host('build-2', 'linux', 'amd64', 'AMD EPYC 7B13', 8, 16) },
+      ],
+      RUNNERS: [
+        { machine: 0, name: 'big-1-a1', scope: 'acme/web', labels: [...LNX, 'big'], busy: true },
+        { machine: 0, name: 'big-1-b2', scope: 'acme/web', labels: [...LNX, 'big'], busy: false },
+        { machine: 1, name: 'build-1-c1', scope: 'acme/web', labels: [...LNX, 'size-s'], busy: false },
+        { machine: 2, name: 'build-2-d1', scope: 'acme/api', labels: [...LNX], busy: true },
+      ],
+      RUNNING: [[0, 'acme/web', 'CI', 'e2e', WANT, 640, 610], [3, 'acme/api', 'Tests', 'go test', LNX, 300, 295]],
+      // Per waiting job: seconds ago, name and labels.
+      WAITING: [[840, 'build', WANT], [200, 'train', GPU], [150, 'changes', []], [90, 'lint', []]],
+      EPISODES: [[14 * MIN, 0, 4, 1]],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', LNX]]
+        : [['CI', 'build', WANT], ['CI', 'unit', ['self-hosted', 'linux', 'size-s']]]),
+    };
+  },
   orgbusy: () => {
     const WANT = ['self-hosted', 'gpu'];
     const web = (machine, name, labels, busy = false) => ({ machine, name, scope: 'acme/web', labels, busy });
@@ -462,14 +538,15 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : 'waiting';
+  const name = mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
   ({ MACHINES, RUNNERS, EPISODES, WANT } = FX);
   LIVE = [
     ...FX.RUNNING.map(([ri, repo, wf, n, labels, c, st]) => job(repo, wf, n, labels, c, st, RUNNERS[ri])),
-    ...FX.WAITING_AGES_S.map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
+    ...(FX.WAITING || []).map(([age, n, labels]) => job('acme/web', 'CI', n, labels, age, null)),
+    ...(FX.WAITING_AGES_S || []).map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
 }
 
@@ -502,6 +579,12 @@ function picture(now, only = null) {
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
   const pic = classify(runners, jobs, now);
+  // Window demand: each repo's jobs, spread over what its workflows ask for.
+  const demand = Object.keys(JOBS).filter(repo => inFilter(only, repo)).flatMap(repo => {
+    const rows = FX.ROUTING(repo);
+    return rows.map(([, , labels]) => ({ repo, labels, n: Math.round(JOBS[repo].count / rows.length) }));
+  });
+  pic.capability = capabilities(runners, jobs, demand);
   addConsent(pic.waiting, MACHINES.map(m => {
     const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy), scopes: rs.map(r => r.scope || ''),
@@ -609,6 +692,7 @@ export function waitingOverview(win, now, only = null) {
     exposed: [],
     setup: { github: true, machine: true, runners: true, job: true, provision_allowed: true, done: true },
     waiting: pic.waiting,
+    ...pic.capability,
     machine_alerts: FX.ALERTS ? FX.ALERTS(now) : [],
   };
 }

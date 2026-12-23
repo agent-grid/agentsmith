@@ -23,7 +23,8 @@ import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
 import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
-  tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S } from '../waiting.js';
+  tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
+  runnersSentence, unlabelledGroups, longWait, capabilityState, capabilityNotes } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
@@ -318,10 +319,7 @@ function liveRow(d, ls, fw = () => null) {
   const offlineChip = (n, what) => (n > 0 ? pill('offline', `${n} ${what} offline`) : null);
   const drainingChip = n => (n > 0 ? pill('running', `${n} draining`) : null);
   const idle = Math.max(0, r.online - r.busy);
-  const g0 = fleetGroups(w)[0];
   const oldestKind = waitKind(ls.oldest);
-  // A long wait is said in words, never by the edge's colour alone.
-  const longWait = { warn: ': a long wait.', fail: ': far too long.' }[oldestKind] || '.';
   let machinesSay = null;
   if (m.offline > 0) machinesSay = { text: `${m.offline} ${m.offline === 1 ? 'machine is' : 'machines are'} offline.`, tone: 'warn' };
   else if (m.total > 0 && !m.draining) machinesSay = { text: m.total === 1 ? 'Your machine is up.' : 'All machines are up.', tone: 'ok' };
@@ -330,11 +328,9 @@ function liveRow(d, ls, fw = () => null) {
   let runnersSay;
   if (!r.total) runnersSay = null;
   else if (!r.online) runnersSay = { text: 'No runner is online.', tone: 'warn' };
-  // The same severity as the Waiting card and the warning row: a warning
-  // only once the oldest job has waited past the warning mark.
-  else if (g0) runnersSay = { text: `Jobs are waiting. ${plainWhy(g0)}`, tone: g0.cause === 'idle_match' || oldestKind === 'queued' ? null : oldestKind };
-  else if (!idle) runnersSay = 'Every runner is busy.';
-  else runnersSay = { text: `${idle} ${idle === 1 ? 'runner is' : 'runners are'} idle.`, tone: 'ok' };
+  // Idle runners are "idle" and fine only while no job waits; else whether
+  // one of them can take the waiting jobs, with the wait's severity.
+  else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting.length > 0 });
   let runningSay = null;
   // A capped live list holds lower bounds: no sentence states them as exact.
   if (ls.capped) runningSay = null;
@@ -369,7 +365,7 @@ function liveRow(d, ls, fw = () => null) {
         label: 'Waiting for a runner', value: liveCount(ls.waiting.length, ls.capped),
         href: ls.allQueued ? QUEUE_HREF : null,
         say: ls.waiting.length
-          ? { text: ['The oldest has waited ', h('span', { class: 'mono' }, fmtDur(ls.oldest)), longWait], tone: oldestKind === 'queued' ? null : oldestKind }
+          ? { text: ['The oldest has waited ', h('span', { class: 'mono' }, fmtDur(ls.oldest)), longWait(ls.oldest)], tone: oldestKind === 'queued' ? null : oldestKind }
           : ls.capped ? null : { text: 'No job is waiting.', tone: 'ok' },
         info: ['Jobs created in the last 72 h that no runner has started yet.',
           'A job waits until a runner whose labels include all of its labels is idle; other idle runners can\'t take it.'],
@@ -382,6 +378,51 @@ function liveRow(d, ls, fw = () => null) {
       }),
     ],
   });
+}
+
+// Runners by what jobs ask for (SPEC §7, Overview.capability): one row per
+// label set, so spare capacity is read per kind of job. The server matches;
+// a runner filter hides it, like the waiting lines (its runners are the
+// whole fleet's).
+const MAX_CHIPS = 8;
+function labelChips(c) {
+  const a = c.ask || {};
+  const words = [a.os, a.arch, ...(a.labels || [])].filter(Boolean);
+  // Nothing beyond self-hosted: any runner of the repo.
+  const all = words.length ? words : c.labels;
+  return h('span', { class: 'cap-labels', title: c.labels.join(', ') },
+    all.slice(0, MAX_CHIPS).map(l => h('span', { class: 'chip' }, l)),
+    all.length > MAX_CHIPS ? h('span', { class: 'muted small' }, `and ${all.length - MAX_CHIPS} more`) : null);
+}
+function capabilityPanel(d, win) {
+  if (d.runner_scope?.scoped || !Array.isArray(d.capability)) return null;
+  const rows = d.capability, notes = capabilityNotes(d);
+  if (!rows.length && !notes.length) return null;
+  const words = (WINDOW_WORDS[win] || win).toLowerCase();
+  const now = Date.now();
+  const cols = [
+    { label: 'Jobs ask for', cell: labelChips },
+    { label: 'State', cell: c => pill(...capabilityState(c, now)) },
+    { label: 'Runners that can take them', num: true, cell: c => [String(c.runners),
+      c.possible > 0 ? h('span', { class: 'muted small' }, ` +${c.possible} org ${c.possible === 1 ? 'runner' : 'runners'} might`) : null] },
+    { label: 'Busy', num: true, cell: c => String(c.busy) },
+    { label: 'Idle', num: true, cell: c => String(c.runners - c.busy) },
+    { label: 'Jobs waiting', num: true, cell: c => String(c.waiting) },
+    { label: 'Oldest wait', num: true, cell: c => (c.waiting && c.oldest_created_at ? fmtDur(elapsed(c.oldest_created_at)) : kit.dash()) },
+    { label: `Jobs, ${words}`, num: true, opt: true, cell: c => fmtNum(c.jobs) },
+  ];
+  const head = [h('h2', null, 'Runners by what jobs ask for'), kit.infoTip([
+    `One row per set of labels that jobs ask for: the jobs waiting now and the jobs that ran on your runners in the ${words}.`,
+    'A runner can take a job only if it has all of the job\'s labels and is registered to its repo. A runner can be counted in more than one row.',
+    'An org runner that matches might take the job: its group access is unknown, so it is never counted as able.',
+    'GitHub-hosted jobs are left out. Runner groups are not matched yet.',
+  ], { label: 'About runners by what jobs ask for', key: 'capability' })];
+  const panel = panelWith(head, null, [
+    rows.length ? ui.table(cols, rows, { rowKey: c => `capability:${c.labels.join(',').toLowerCase()}` }) : null,
+    notes.map(t => h('div', { class: 'muted small cap-note', 'data-scope': 'capability-note' }, t)),
+  ], true);
+  panel.classList.add('capability-panel');
+  return panel;
 }
 
 // Overview.providers, falling back to hosted/other minutes from an older
@@ -529,9 +570,10 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
   let utilSay;
   if (!isNum(util)) utilSay = 'No runner data in this window.';
   else if (utilHot) utilSay = { text: `Runners are close to full: above ${UTIL_THRESHOLD}%, jobs start to queue.`, tone: 'warn' };
-  // Jobs waiting now for runners that can't take them is not spare
-  // capacity (SPEC §7), whatever the window's average says.
-  else if (fleetGroups(d.waiting).some(g => g.cause !== 'idle_match')) utilSay = 'Not full on average, yet jobs are waiting now: see Busy runners.';
+  // Jobs waiting now for runners that can't take them, or that nobody can
+  // match (no labels), are not spare capacity (SPEC §7), whatever the
+  // window's average says.
+  else if (fleetGroups(d.waiting).some(g => g.cause !== 'idle_match') || unlabelledGroups(d.waiting).length) utilSay = 'Not full on average, yet jobs are waiting now: see Busy runners.';
   else utilSay = { text: 'Runners have spare capacity.', tone: 'ok' };
   if (lowCov && isNum(util)) {
     utilSay = { text: [utilSay.text || utilSay, ' Based on partial data: machines reported ', mono(fmtPct(d.coverage_pct, 0)), ' of the time.'], tone: 'warn' };
@@ -936,6 +978,8 @@ export function view(ctx, data) {
   if (draining) main.appendChild(draining);
 
   main.appendChild(liveRow(d, ls, fw));
+  const capability = capabilityPanel(d, win);
+  if (capability) main.appendChild(capability);
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
   const history = historyNote(d, win);
   if (history) main.appendChild(history);
