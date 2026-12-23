@@ -302,7 +302,9 @@ func (s *Server) burstSample(ctx context.Context, at time.Time) (burst.Sample, e
 	in := burst.Input{Now: openJobsAt(at, gh), Settings: settings.Burst}
 	public := s.publicRepos(ctx, at)
 	for _, j := range queued {
-		if !j.EarlierRead.IsZero() {
+		// Whatever the sync state: a sync that succeeds and then pauses is stale
+		// at once, and no job says EarlierRead then. Reads are stored in seconds.
+		if j.ReadAt.Unix() < out.SyncedAt.Unix() {
 			continue // it may have run since, on the very VM to be judged
 		}
 		if public[strings.ToLower(j.Repo)] {

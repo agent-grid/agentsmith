@@ -163,8 +163,8 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 	for _, j := range jobs {
 		k := routing.GroupKey(j.Repo, j.Labels)
 		created[k] = append(created[k], j.CreatedAt)
-		if !j.EarlierRead.IsZero() {
-			earlier[k] = append(earlier[k], j.EarlierRead)
+		if j.EarlierRead {
+			earlier[k] = append(earlier[k], j.ReadAt)
 		}
 	}
 	// While open jobs are only last known, waits are as they were at the last

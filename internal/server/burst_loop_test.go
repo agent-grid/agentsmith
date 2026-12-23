@@ -914,34 +914,49 @@ func TestBurstAccountDuringReaper(t *testing.T) {
 	}
 }
 
+// waitingHub is a GitHub with one open run in acme/web: one job waits and one
+// runs on runner 1. Only the first listing of recent runs names it: after that
+// it is read by id, in its turn. The poller asks this GitHub, and is told how
+// many requests remain. It returns how often the jobs were read.
+func (e *loopEnv) waitingHub(created time.Time, remaining *int) (*httptest.Server, *atomic.Int32) {
+	runner, reads := int64(1), &atomic.Int32{}
+	run := github.Run{ID: 11, Name: "CI", Event: "push", Branch: "main", Created: created, Updated: created, Status: "in_progress", Attempt: 1}
+	listed := []github.Run{run}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(*remaining))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(e.now().Add(50*time.Minute).Unix(), 10))
+		switch r.URL.Path {
+		case "/repos/acme/web":
+			testJSON(e.t, w, github.Repo{DefaultBranch: "main"})
+		case "/repos/acme/web/actions/runs":
+			testJSON(e.t, w, map[string]any{"workflow_runs": listed})
+			listed = []github.Run{}
+		case "/repos/acme/web/actions/runs/11":
+			testJSON(e.t, w, run)
+		case "/repos/acme/web/actions/runs/11/jobs":
+			reads.Add(1)
+			e.advance(20 * time.Second) // the sync takes a while
+			testJSON(e.t, w, map[string]any{"jobs": []github.Job{
+				{ID: 21, Attempt: 1, Name: "waits", Status: "queued", Created: created, Labels: []string{"self-hosted", "big"}},
+				{ID: 22, Attempt: 1, Name: "ran", Status: "in_progress", Created: created, Started: &created, RunnerID: &runner, Labels: []string{"self-hosted", "big"}}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	e.srv.jobs.githubBase = hub.URL
+	return hub, reads
+}
+
 // The sample says when the sync began, which pools have an overdue job and
 // which runners jobs name, in every mode; the newest one waits for the loop.
 func TestBurstSampleFromSync(t *testing.T) {
 	for _, mode := range []string{api.BurstOff, api.BurstDryRun, api.BurstOn} {
 		e := newLoopEnv(t, mode)
 		began := e.now().UTC()
-		created, runner := began.Add(-time.Hour), int64(1)
+		created := began.Add(-time.Hour)
 		e.row(burst.Deleting, func(r *burst.Row) { r.EndReason = burst.EndIdle; r.StateAt = began.Add(-time.Minute) })
-		run := github.Run{ID: 11, Name: "CI", Event: "push", Branch: "main", Created: created, Updated: created, Status: "in_progress", Attempt: 1}
-		hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-RateLimit-Remaining", "4200")
-			switch r.URL.Path {
-			case "/repos/acme/web":
-				testJSON(t, w, github.Repo{DefaultBranch: "main"})
-			case "/repos/acme/web/actions/runs":
-				testJSON(t, w, map[string]any{"workflow_runs": []github.Run{run}})
-			case "/repos/acme/web/actions/runs/11":
-				testJSON(t, w, run)
-			case "/repos/acme/web/actions/runs/11/jobs":
-				e.advance(20 * time.Second) // the sync takes a while
-				testJSON(t, w, map[string]any{"jobs": []github.Job{
-					{ID: 21, Attempt: 1, Name: "waits", Status: "queued", Created: created, Labels: []string{"self-hosted", "big"}},
-					{ID: 22, Attempt: 1, Name: "ran", Status: "in_progress", Created: created, Started: &created, RunnerID: &runner, Labels: []string{"self-hosted", "big"}}}})
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		e.srv.jobs.githubBase = hub.URL
+		remaining := 4200
+		hub, _ := e.waitingHub(created, &remaining)
 		e.srv.burst.samples <- burst.Sample{} // an older one that nobody took
 		_, err := e.srv.pollCycle(t.Context())
 		hub.Close()
@@ -970,17 +985,51 @@ func TestBurstSampleFromSync(t *testing.T) {
 		}
 		// The next sync does not read the run: its job still waits as far as
 		// anybody knows, but is no evidence against a VM that may have run it.
+		// The same when it pauses right after it succeeded, which makes it stale.
 		e.advance(time.Minute)
-		e.synced(func(g *api.GitHubStatus) { g.RecentSyncs = []time.Time{*g.LastSuccessAt, began} })
-		gh, err := e.st.JobGitHubStatus(t.Context())
-		e.ok(err)
-		_, queued, err := e.srv.waitingJobs(t.Context(), e.now(), gh)
-		e.ok(err)
-		smp, err = e.srv.burstSample(t.Context(), e.now())
-		e.ok(err)
-		if len(queued) != 1 || queued[0].EarlierRead.IsZero() || len(smp.Overdue) != 0 {
-			t.Errorf("%s: read earlier: queued %+v, overdue %+v", mode, queued, smp.Overdue)
+		for _, pause := range []string{"", api.GitHubPauseReserve} {
+			e.synced(func(g *api.GitHubStatus) { g.RecentSyncs, g.PauseReason = []time.Time{*g.LastSuccessAt, began}, pause })
+			gh, err := e.st.JobGitHubStatus(t.Context())
+			e.ok(err)
+			_, queued, err := e.srv.waitingJobs(t.Context(), e.now(), gh)
+			e.ok(err)
+			smp, err = e.srv.burstSample(t.Context(), e.now())
+			e.ok(err)
+			if gh.Stale != (pause != "") || len(queued) != 1 || queued[0].EarlierRead == gh.Stale || !queued[0].ReadAt.Equal(began) || len(smp.Overdue) != 0 {
+				t.Errorf("%s: read earlier, pause %q: stale %v, queued %+v, overdue %+v", mode, pause, gh.Stale, queued, smp.Overdue)
+			}
 		}
+	}
+}
+
+// A sync at GitHub's shared reserve succeeds, reads no open run again and then
+// pauses. The job an earlier sync read is no evidence then either: a VM that
+// ended in between, perhaps after running it, has not failed.
+func TestBurstPausedSyncFailsNoVM(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	remaining := 4200
+	hub, reads := e.waitingHub(e.now().UTC().Add(-time.Hour), &remaining)
+	defer hub.Close()
+	_, err := e.srv.pollCycle(t.Context())
+	e.ok(err)
+	e.advance(time.Minute)
+	vm := e.row(burst.Deleting, func(r *burst.Row) { r.EndReason, r.RunnerID = burst.EndIdle, 2 })
+	e.advance(time.Minute)
+	began := e.now()
+	remaining = 1000
+	_, err = e.srv.pollCycle(t.Context())
+	e.ok(err)
+	gh, err := e.st.JobGitHubStatus(t.Context())
+	e.ok(err)
+	if !gh.Stale || gh.PauseReason != api.GitHubPauseReserve || !gh.LastSuccessAt.Equal(began) || reads.Load() != 1 {
+		t.Fatalf("not a sync that succeeded, paused and read no job: %+v, jobs read %d times", gh, reads.Load())
+	}
+	smp := <-e.srv.burst.samples
+	e.srv.evaluateBurst(t.Context(), smp)
+	rows, err := e.st.BurstVMsSince(t.Context(), time.Unix(0, 0))
+	e.ok(err)
+	if len(rows) != 1 || rows[0].ID != vm.ID || rows[0].Outcome != burst.OutcomeNone || len(smp.Overdue) != 0 {
+		t.Errorf("overdue %+v, judged %+v", smp.Overdue, rows)
 	}
 }
 

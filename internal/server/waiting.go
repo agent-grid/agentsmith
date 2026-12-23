@@ -89,9 +89,9 @@ func (s *Server) waitingJobs(ctx context.Context, now time.Time, gh api.GitHubSt
 		if (j.Unconfirmed && !j.LastKnown) || j.Status == "in_progress" {
 			continue
 		}
-		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt}
-		if j.EarlierRead {
-			job.EarlierRead = *j.ConfirmedAt
+		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt, EarlierRead: j.EarlierRead}
+		if j.ConfirmedAt != nil {
+			job.ReadAt = *j.ConfirmedAt
 		}
 		jobs = append(jobs, job)
 		if j.Status == "queued" {
