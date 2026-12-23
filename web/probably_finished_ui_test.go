@@ -38,3 +38,33 @@ process.exit(0);`)
 		t.Log(got)
 	}
 }
+
+// With every running job probably finished, the Running tile doesn't say that
+// nothing was running, nor that there are "more".
+func TestAllRunningProbablyFinished(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+const all = n => o => { Object.assign(o.live, { total: o.live.waiting + n, running: 0, running_fleet: 0, running_own_no_agent: 0, probably_finished: n }); };
+const current = n => o => { all(n)(o); o.github = { configured: true, last_success_at: new Date().toISOString() }; delete o.waiting.stale; };
+for (const tweak of [all(16), all(1), current(16), current(1)]) console.log(scopeText(await overview("finished", tweak), "tile:Running"));
+process.exit(0);`)
+	lines := strings.Split(strings.TrimSpace(got), "\n")
+	wants := []string{
+		"16 were running then; all have probably finished since.",
+		"1 was running then; it has probably finished since.",
+		"GitHub still shows 16 running; all have probably finished.",
+		"GitHub still shows 1 running; it has probably finished.",
+	}
+	if len(lines) != len(wants) {
+		t.Fatalf("output:\n%s", got)
+	}
+	for i, want := range wants {
+		if !strings.Contains(lines[i], want) || !strings.Contains(lines[i], "outside it. 0 ") {
+			t.Errorf("lacks a 0 and %q in\n%s", want, lines[i])
+		}
+		for _, bad := range []string{"Nothing", " more "} {
+			if strings.Contains(lines[i], bad) {
+				t.Errorf("says %q in\n%s", bad, lines[i])
+			}
+		}
+	}
+}

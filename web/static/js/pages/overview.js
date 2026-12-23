@@ -111,6 +111,13 @@ function liveState(d) {
   return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished };
 }
 
+// None is left running because all n have probably finished: they were running
+// at the last sync, or GitHub still shows them so while the sync is current.
+function allFinishedSentence(n, stale) {
+  const all = n === 1 ? 'it has probably finished' : 'all have probably finished';
+  return stale ? `${n} ${n === 1 ? 'was' : 'were'} running then; ${all} since.` : `GitHub still shows ${n} running; ${all}.`;
+}
+
 // Where the running jobs run, when not all of them are on the fleet.
 // "Elsewhere" is only a runner that isn't known to be the operator's.
 function runningSentence({ running, onFleet, onOwn }) {
@@ -357,6 +364,7 @@ function liveRow(d, ls, fw = () => null) {
   else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting > 0 });
   let runningSay = null;
   if (unknown) runningSay = null;
+  else if (!ls.running && ls.finished) runningSay = allFinishedSentence(ls.finished, st);
   else if (!ls.running && st) runningSay = 'Nothing was running then.';
   else if (!ls.running) runningSay = 'Nothing is running.';
   else if (ls.onFleet === ls.running) runningSay = ls.running === 1 ? 'It runs on your own runners.' : 'All on your own runners.';
@@ -404,7 +412,7 @@ function liveRow(d, ls, fw = () => null) {
       kit.statTile({
         label: 'Running', value: unknown ? null : ls.running,
         stale: st ? staleMark(st) : null,
-        say: runningSay && ls.finished ? `${runningSay} ${ls.finished} more probably finished.` : runningSay,
+        say: runningSay && ls.running && ls.finished ? `${runningSay} ${ls.finished} more probably finished.` : runningSay,
         info: 'Jobs in progress on any runner: the fleet or any provider outside it.',
       }),
     ],
