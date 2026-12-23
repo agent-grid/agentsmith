@@ -39,6 +39,7 @@ type world struct {
 	registerErr error
 	registered  bool // with registerErr: GitHub made the runner all the same
 	githubDown  bool
+	reserve     bool // GitHub's count is down to the reserve; requests still work
 	noAccess    bool // the token lost its access: every read is a 404
 	hideRunners bool // the list lags; Get does not
 	freeDelete  bool // deletes work even while busy, unlike GitHub's
@@ -206,6 +207,13 @@ func (c cloud) Sweep(context.Context, func(context.Context) (map[string]bool, er
 func (c cloud) Check(context.Context) error { return c.down() }
 
 type github struct{ w *world }
+
+func (g github) MayStart(context.Context) error {
+	if g.w.reserve {
+		return burst.ErrGitHubReserve
+	}
+	return nil
+}
 
 func (g github) Register(_ context.Context, spec burst.RunnerSpec) (int64, string, error) {
 	g.w.did("register")
@@ -663,6 +671,66 @@ func TestOutages(t *testing.T) {
 			}
 		}
 	}
+}
+
+// At GitHub's reserve no VM starts, and every clean-up goes on.
+func TestGitHubReserve(t *testing.T) {
+	t.Run("no start", func(t *testing.T) {
+		w := newWorld(t)
+		w.reserve = true
+		_, err := w.start()
+		if !errors.Is(err, burst.ErrGitHubReserve) || !errors.Is(err, burst.ErrNotStarted) {
+			t.Fatalf("error %v", err)
+		}
+		if rows, err := w.st.LiveBurstVMs(t.Context()); err != nil || len(rows) != 0 || len(w.calls) != 0 {
+			t.Fatalf("rows %v, %v, calls %v", rows, err, w.calls)
+		}
+	})
+	t.Run("a start under way is finished", func(t *testing.T) {
+		w := newWorld(t)
+		w.onRegister = func() { w.reserve = true }
+		w.mustStart()
+		w.want(burst.Booting, "")
+	})
+	for _, tc := range []struct {
+		name   string
+		online bool
+		end    func(*world)
+		wait   time.Duration
+		reason string
+	}{
+		{"never online", false, func(*world) {}, 10 * minute, burst.EndBootTimeout},
+		{"idle", true, func(*world) {}, 10 * minute, burst.EndIdle},
+		{"job done", true, func(w *world) { w.runner(true, true); w.mustPass(minute); w.jobDone() }, minute, burst.EndDone},
+		{"turned off", true, func(w *world) { w.ctl.On = false }, minute, burst.EndCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.mustStart()
+			w.runner(tc.online, false)
+			w.mustPass(minute)
+			w.reserve = true
+			tc.end(w)
+			w.mustPass(tc.wait)
+			w.mustPass(minute)
+			w.want(burst.Deleted, tc.reason)
+			w.clean()
+		})
+	}
+	// With nothing left at all, what needs no GitHub answer still works
+	// (TestOutages has the end time).
+	t.Run("used up, Delete all", func(t *testing.T) {
+		w := newWorld(t)
+		w.mustStart()
+		w.runner(true, true)
+		w.mustPass(minute)
+		w.reserve, w.githubDown = true, true
+		if err := w.e.DeleteAll(t.Context()); err != nil || len(w.vms) != 0 {
+			t.Fatalf("%v, VMs %v", err, w.vms)
+		}
+		w.mustPass(minute)
+		w.want(burst.Deleted, burst.EndDeleteAll)
+	})
 }
 
 // A list that lags does not make a runner or a VM "gone".

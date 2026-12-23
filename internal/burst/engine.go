@@ -33,8 +33,9 @@ type Engine struct {
 	starting map[string]bool // rows whose Start is running in this process
 }
 
-// ErrNotStarted: burst was turned off or paused, or the row was ended, while
-// the VM was being started. The next pass clears up what is left.
+// ErrNotStarted: burst is off or paused, GitHub's count is down to the reserve,
+// or the row was ended while the VM was being started. The next pass clears up
+// what is left.
 var ErrNotStarted = errors.New("burst VM not started")
 
 // StartSpec is one VM to start.
@@ -86,6 +87,11 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	}
 	if !c.starts() {
 		return Row{}, ErrNotStarted
+	}
+	// Asked once, before anything exists. A start under way is finished: the
+	// create needs no GitHub request, and stopping would cost one more.
+	if err := e.Runners.MayStart(ctx); err != nil {
+		return Row{}, errors.Join(ErrNotStarted, err)
 	}
 	now := e.Now()
 	id := NewRowID()

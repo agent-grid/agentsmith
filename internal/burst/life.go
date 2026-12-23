@@ -86,6 +86,11 @@ type Runner struct {
 // Runners is the organization's runners on GitHub (SPEC.md §3.8 "Runner
 // registration"), with burst's own token.
 type Runners interface {
+	// MayStart is ErrGitHubReserve when GitHub's remaining count for this
+	// token's user is down to the reserve, and an error when the count is not
+	// known. It gates new VMs only: List, Get and Delete never wait for the
+	// reserve, because a VM that can't be cleaned up goes on costing money.
+	MayStart(ctx context.Context) error
 	// Register makes a runner for one job and returns its id and single-use
 	// config, a secret. ErrRunnerRefused: GitHub said no.
 	Register(ctx context.Context, spec RunnerSpec) (id int64, jitConfig string, err error)
@@ -110,6 +115,7 @@ var (
 	ErrRunnerNotFound = errors.New("runner not found")
 	ErrRunnerBusy     = errors.New("runner is running a job")
 	ErrRunnerRefused  = errors.New("GitHub refused the runner")
+	ErrGitHubReserve  = errors.New("GitHub's request count is down to the reserve")
 )
 
 // seen is what one pass read. The zero value is "could not be read", which
