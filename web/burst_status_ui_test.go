@@ -20,6 +20,7 @@ const pause = (reason, x) => ({ since: at, reason, ...x });
 
 // Every state of the card: its first word and line, and the notes under it.
 func TestBurstStatusWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const { statusWords } = await import("./js/burststatus.js");`+burstStates+`
 const say = x => { const w = statusWords(status(x)); console.log(w ? [w.tag + (w.bad ? "!" : ""), w.line, ...w.notes].join(" | ") : "nothing"); };
 say({});
@@ -81,6 +82,7 @@ say({ mode: "dry_run", blocked: ["sync_stale"], vms: [vm("idle")], last_list: li
 
 // Every result of Delete all, and what the last day cost.
 func TestBurstDeleteAllWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const { deleteAllWords, dayWords } = await import("./js/burststatus.js");`+burstStates+`
 const say = (result, x, unmarked) => console.log(deleteAllWords({ result, unmarked, status: status(x) }).join(": "));
 say("deleting", { vms: [vm("deleting")], last_list: list(1) });
@@ -124,6 +126,7 @@ console.log(dayWords(status({ day: { vm_hours: 0.01 } })));`)
 
 // No code of the server reaches the page as a code.
 func TestBurstStatusKnowsEveryCode(t *testing.T) {
+	t.Parallel()
 	codes, err := json.Marshal(map[string][]string{
 		"blocked": {api.BurstBlockedUnavailable, api.BurstBlockedAzureUnset, api.BurstBlockedAzureSecret, api.BurstBlockedGitHubToken, api.BurstBlockedSyncStale, api.BurstBlockedNoPools, api.BurstBlockedClients},
 		"pause":   {burst.PauseFailures, burst.PauseQuota, burst.PauseCredential, burst.PauseDeleteAll},
@@ -149,6 +152,7 @@ console.log("done");`)
 
 // Each mock state shows its own line, and the page takes each name.
 func TestMockBurstScenes(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map();
 globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
@@ -183,6 +187,7 @@ for (const name of ["burst", "burston", "burstheld", "burstblocked", "burstpause
 // The card: a read that fails is never "none", both buttons send the password
 // in the request that acts, and nothing touches what is typed in the form.
 func TestBurstStatusCard(t *testing.T) {
+	t.Parallel()
 	got := runConnectJS(t, confirmDOM+burstStates+`
 const { burstCard } = await import("./js/burst.js");
 const { ApiError } = await import("./js/api.js");
