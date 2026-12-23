@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -137,5 +138,31 @@ func TestRateLimitBodyReadIsBounded(t *testing.T) {
 	failure, ok := err.(*HTTPError)
 	if !ok || failure.RateLimitedBody {
 		t.Fatal("body beyond the first 4 KiB changed classification")
+	}
+}
+
+// The hooks get the path below the API base, also on a server whose API has a
+// path of its own, and what GitHub calls the counter.
+func TestRateNamesItsRequest(t *testing.T) {
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Resource", "core")
+		_, _ = w.Write([]byte(`{"id":1,"login":"octocat"}`))
+	}))
+	defer fake.Close()
+	for _, base := range []string{fake.URL, fake.URL + "/api/v3"} {
+		client, err := New(base, "asa_TESTTOKEN", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before string
+		var after Rate
+		client.BeforeRequest = func(_ context.Context, path string) error { before = path; return nil }
+		client.AfterResponse = func(_ context.Context, rate Rate, _ *HTTPError) error { after = rate; return nil }
+		if _, err := client.User(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if before != "/user" || after.Path != "/user" || after.Resource != "core" {
+			t.Errorf("%s: before %q, after %+v", base, before, after)
+		}
 	}
 }
