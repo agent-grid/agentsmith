@@ -27,7 +27,7 @@ async function page(edit) {
   ov.view(ctx, d);
   return main;
 }
-const ids = ["Machines online", "Busy runners", "Waiting for a runner", "Running", "Fleet jobs", "Median queue time", "Fleet utilization", "Fleet minutes"];
+const ids = ["Machines online", "Busy runners", "Waiting for a runner", "Running", "Jobs", "Median queue time", "Utilization", "Minutes"];
 const a = await page();
 for (const id of ids) console.log(id + ": " + txt(part(tile(a, id), "stat-say")));
 // The detail is there, closed, and none of it is in the sentence.
@@ -45,7 +45,7 @@ const b = await page(o => { o.utilization_pct = 85; o.coverage_pct = 60; o.jobs.
   o.runners = { total: 10, online: 10, busy: 10, offline: 0, draining: 0 };
   o.machines = { total: 3, online: 1, busy: 1, offline: 2, draining: 0 }; });
 const tone = s => (s.classList.contains("fail") ? "fail" : s.classList.contains("warn") ? "warn" : "plain");
-for (const id of ["Machines online", "Busy runners", "Median queue time", "Fleet utilization", "Fleet minutes"]) {
+for (const id of ["Machines online", "Busy runners", "Median queue time", "Utilization", "Minutes"]) {
   const s = part(tile(b, id), "stat-say");
   console.log(id + ": " + txt(s) + " [" + tone(s) + "]");
 }
@@ -65,7 +65,7 @@ for (const min of [5, 15, 45]) {
   let row = null, head = null;
   walk(main, n => { const sc = n.attrs && n.attrs["data-scope"] || ""; if (/^queue:.*:why$/.test(sc)) row = n; if (sc === "live-scope") head = n; });
   const w = part(tile(main, "Waiting for a runner"), "stat-say"), r = part(tile(main, "Busy runners"), "stat-say");
-  if (min === 5) console.log("utilization while waiting: " + txt(part(tile(main, "Fleet utilization"), "stat-say")) + " | " + txt(part(tile(main, "Fleet minutes"), "stat-say")).replace(/^\S+ of/, "N of"));
+  if (min === 5) console.log("utilization while waiting: " + txt(part(tile(main, "Utilization"), "stat-say")) + " | " + txt(part(tile(main, "Minutes"), "stat-say")).replace(/^\S+ of/, "N of"));
   console.log(min + "m: " + txt(part(row, "att-plain")) + " | " + txt(part(row, "fold-toggle")).replace(/^\S+ /, "") + " " + part(row, "fold-body").hidden
     + " | " + txt(w).replace(/\d+m \d+s/, "T") + " [" + tone(w) + "] | " + txt(r) + " [" + tone(r) + "] | " + txt(head));
 }
@@ -77,10 +77,10 @@ process.exit(0);`)
 Busy runners: 6 runners are idle.
 Waiting for a runner: No job is waiting.
 Running: Nothing is running.
-Fleet jobs: 95.0% succeeded. A typical job takes 2m 23s.
+Jobs: 95.0% succeeded. A typical job takes 2m 23s.
 Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 7m 42s.
-Fleet utilization: Runners have spare capacity.
-Fleet minutes: 97% of CI time ran on your own runners.
+Utilization: Runners have spare capacity.
+Minutes: 97% of CI time ran on your own runners.
 fold: false Details: Median queue time true Queue time: avg 1m 23s · median 3s p5 2s · p10 3s p95 7m 42s · p99 14m 39s
 opened: true false
 after re-render: true false
@@ -88,8 +88,8 @@ no fold without detail: true
 Machines online: 2 machines are offline. [warn]
 Busy runners: Every runner is busy. [plain]
 Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 20m 00s: a long wait. [warn]
-Fleet utilization: Runners are close to full: above 70%, jobs start to queue. Based on partial data: machines reported 60% of the time. [warn]
-Fleet minutes: Most CI time (55%) ran outside your runners, mostly on Blacksmith. [warn]
+Utilization: Runners are close to full: above 70%, jobs start to queue. Based on partial data: machines reported 60% of the time. [warn]
+Minutes: Most CI time (55%) ran outside your runners, mostly on Blacksmith. [warn]
 utilization while waiting: Not full on average, yet jobs are waiting now: see Busy runners. | N of acme/web's CI time ran on your own runners.
 5m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T. [plain] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [plain] | Machines and runners: fleet-wide
 15m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: a long wait. [warn] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [warn] | Machines and runners: fleet-wide

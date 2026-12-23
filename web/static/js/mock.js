@@ -389,6 +389,25 @@ function diurnal(ms) {
     });
     runnerFree.set(runner.name, T0 + 25 * MIN);
   }
+  // The demo always has a finished fleet job in its last hour: the history
+  // alone leaves none at some times of day, and 1h would read 0 minutes. No
+  // rnd() here, so the rest of the fleet's history does not move.
+  if (!JOBS.some(j => j.machine && !j.skipped && j.created >= T0 - 55 * MIN && j.end <= T0)) {
+    for (let ago = 10; ago <= 50; ago++) {
+      const created = T0 - ago * MIN, start = created + 5 * S, end = start + 90 * S;
+      const runner = eligibleRunners('acme/web', 'linux', created)
+        .find(r => JOBS.every(j => j.runner !== r || j.end <= created || j.start >= end));
+      if (!runner) continue;
+      const sha = 'ab'.repeat(20);
+      const run = { id: nextRunID += 17, repo: 'acme/web', workflow: 'CI', event: 'push', branch: 'main', sha, created, attempt: 1 };
+      RUNS.push(run);
+      JOBS.push({
+        id: nextJobID += 11, run_id: run.id, run_attempt: 1, repo: run.repo, workflow: run.workflow, name: 'lint', branch: run.branch,
+        event: run.event, head_sha: sha, created, kind: 'linux', start, end, conclusion: 'success', labels: LNX, runner, machine: runnerMachine(runner),
+      });
+      break;
+    }
+  }
   // Defence in depth: one non-GitHub URL that must not become a link.
   const victim = JOBS.find(j => j.repo === 'acme/api' && j.created < T0 - 4 * DAY && !j.skipped);
   if (victim) victim.badURL = true;
