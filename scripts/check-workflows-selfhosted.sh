@@ -10,7 +10,8 @@
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
 # The dedicated agentsmith-ci group accepts the exact heavy and light job
-# selectors below. The fleet assigns both labels only to Linux registrations.
+# selectors below. The short changes and test jobs name the group alone, so any
+# runner in it can take them. Every registration in the group is Linux.
 # Labels match case-insensitively.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
@@ -69,14 +70,17 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"))
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")) as $heavy
-		| ($file == "ci.yml" and (.key == "changes" or .key == "test" or .key == "policy")) as $light
+		| ($file == "ci.yml" and .key == "policy") as $light
+		| ($file == "ci.yml" and (.key == "changes" or .key == "test")) as $any
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1
 			and (($heavy and $labels[0] == "agentsmith-linux")
 				or ($light and $labels[0] == "agentsmith-light"))) as $dedicated
+		| ($any and ($selector | type) == "!!map" and ($selector | keys | length) == 1
+			and $selector.group == "agentsmith-ci") as $group_only
 		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
-		| select(((.value | has("uses") | not) and ($dedicated or $hosted_release)) | not)
+		| select(((.value | has("uses") | not) and ($dedicated or $group_only or $hosted_release)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
 		bad=1
