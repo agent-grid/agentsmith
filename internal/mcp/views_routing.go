@@ -56,7 +56,7 @@ type RunnerListProblem struct {
 // UnknownReasons are why a runner's labels are not known (SPEC.md §3.5).
 var UnknownReasons = []string{"list_refused", "list_not_read", "repo_not_watched", "not_listed", "groups_not_read", "not_in_groups", "registration_unknown"}
 
-const unknownReasonText = "Why its labels could not be read: list_refused (GitHub refuses the repo's runner list: the credential needs admin access to the repo), list_not_read (not read yet), repo_not_watched, not_listed (the repo's list doesn't have it), groups_not_read (the org's runner groups could not be read), not_in_groups (no group lists it), registration_unknown."
+const unknownReasonText = "Why its labels could not be read: list_refused (GitHub refuses the repo's runner list: the credential needs admin access to the repo), list_not_read (not read yet), repo_not_watched, not_listed (the repo's list doesn't have it), groups_not_read (the org's runner groups could not be read), not_in_groups (no group read gives its labels), registration_unknown."
 
 var labelsUnknownSchema = Arr(Obj(map[string]Schema{
 	"scope":  Untrusted("Where they are registered: owner/repo or an org; empty when unknown."),
