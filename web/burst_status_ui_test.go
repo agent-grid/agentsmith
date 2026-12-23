@@ -39,6 +39,8 @@ say({ mode: "on", last_list: list(2) });
 say({ mode: "on", last_list: list(2, old) });
 say({ last_list: list(2, old) });
 say({ vms: [vm("busy")], last_list: list(2, old) });
+say({ mode: "on", vms: [vm("busy")], last_list: list(1, old) });
+say({ last_list: list(0, old) });
 say({ mode: "on", pause: pause("credential"), vms: [vm("busy")] });
 say({ pause: pause("credential"), last_list: list(2) });
 say({ mode: "on", pause: pause("credential"), last_list: list(0), blocked: ["sync_stale"] });
@@ -59,9 +61,11 @@ say({ mode: "dry_run", blocked: ["sync_stale"], vms: [vm("idle")], last_list: li
 		"On | No cloud VM is known. One may start when a job waits too long. | The cloud was never listed, so one could exist all the same.",
 		"On | No cloud VM is known. One may start when a job waits too long. | The cloud was last listed at 2 Jan, 14:00 PT.",
 		"On | The cloud's list of 2 Jan, 14:00 PT named 2 VMs, but no record of them is left here. A VM without a record is deleted within minutes, also while it runs a job.",
-		"Problem! | The cloud's list of 2 Jan, 13:59 PT named 2 VMs, but no record of them is left here. The cloud was not listed since, so they may not be cleaned up.",
-		"Problem! | The cloud's list of 2 Jan, 13:59 PT named 2 VMs, but no record of them is left here. The cloud was not listed since, so they may not be cleaned up.",
-		"Off | No new VM starts. Still there: 1 cloud VM: 1 busy. | The cloud's list of 2 Jan, 13:59 PT named 2 VMs. The cloud was not listed since, so they may not be cleaned up.",
+		"Problem! | The cloud's list of 2 Jan, 13:59 PT named 2 VMs, which may cost money, and deleting may not work. | The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work.",
+		"Problem! | The cloud's list of 2 Jan, 13:59 PT named 2 VMs, which may cost money, and deleting may not work. | The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work.",
+		"Problem! | 1 cloud VM may cost money, and deleting may not work. | The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work. | The cloud's list of 2 Jan, 13:59 PT named 2 VMs.",
+		"Problem! | 1 cloud VM may cost money, and deleting may not work. | The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work.",
+		"nothing",
 		"Problem! | 1 cloud VM may cost money, and deleting may not work. | Azure or GitHub refused the stored credential. | No new VM starts since 2 Jan, 14:00 PT: Azure or GitHub refused the stored credential. | On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume.",
 		"Problem! | The cloud's list of 2 Jan, 14:00 PT named 2 VMs, which may cost money, and deleting may not work. | Azure or GitHub refused the stored credential. | No new VM starts since 2 Jan, 14:00 PT: Azure or GitHub refused the stored credential. | On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume.",
 		"Paused | No new VM starts since 2 Jan, 14:00 PT: Azure or GitHub refused the stored credential. | On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume. | GitHub was not read recently, so what waits is not known. See the GitHub card above.",
@@ -83,6 +87,7 @@ say("incomplete", { vms: [vm("busy")] }, 1);
 say("unreachable", { vms: [vm("deleting")], blocked: ["azure_secret_missing", "sync_stale"] });
 say("unreachable", { vms: [vm("busy")], blocked: ["clients_failed"] }, 1);
 say("deleting", { vms: [vm("deleting")], pause: pause("credential"), last_list: list(3) });
+say("deleting", { vms: [vm("deleting")], last_list: list(1, old) });
 say("deleting", { vms: [vm("deleting")], last_list: list(3, old) });
 say("leftover", { last_list: list(2) });
 say("leftover", { last_list: list(2), pause: pause("credential") });
@@ -99,10 +104,11 @@ console.log(dayWords(status({ day: { vm_hours: 0.01 } })));`)
 		"err: No VM can be deleted now. The Azure client secret is not stored. On the server, pipe it into agentsmith server burst set-credential azure. What is marked is deleted once that works. New VMs are paused.",
 		"err: No VM can be deleted now. The connection to Azure and GitHub could not be set up. The server's log says why. What is marked is deleted once that works. 1 VM could not be marked: press Delete all again then. New VMs are paused.",
 		"err: 1 cloud VM marked for deletion, but deleting may not work. Azure or GitHub refused the stored credential. The cloud's list of 2 Jan, 14:00 PT named 3 VMs. New VMs are paused.",
-		"ok: Deleting 1 cloud VM. The cloud's list of 2 Jan, 13:59 PT named 3 VMs. The cloud was not listed since, so they may not be cleaned up. New VMs are paused.",
+		"err: 1 cloud VM marked for deletion, but deleting may not work. The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work. New VMs are paused.",
+		"err: 1 cloud VM marked for deletion, but deleting may not work. The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work. The cloud's list of 2 Jan, 13:59 PT named 3 VMs. New VMs are paused.",
 		"ok: The cloud's list of 2 Jan, 14:00 PT named 2 VMs. They are deleted within minutes, if they are still there. New VMs are paused.",
 		"err: The cloud's list of 2 Jan, 14:00 PT named 2 VMs, and deleting may not work. Azure or GitHub refused the stored credential. New VMs are paused.",
-		"err: The cloud's list of 2 Jan, 13:59 PT named 2 VMs, and deleting may not work. The cloud was not listed since, so they may not be cleaned up. New VMs are paused.",
+		"err: The cloud's list of 2 Jan, 13:59 PT named 2 VMs, and deleting may not work. The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work. New VMs are paused.",
 		"err: The server answered \"new_code\", which this page does not know. New VMs are paused.",
 		"ok: No cloud VM is known. The cloud was last listed at 2 Jan, 14:00 PT. New VMs are paused.",
 		"ok: No cloud VM is known. The cloud was never listed, so one could exist all the same. New VMs are paused.",
