@@ -14,6 +14,10 @@ const callTimeout = 2 * time.Minute
 // for it.
 const sweepTimeout = 10 * time.Minute
 
+// reapTimeout is for a whole run of the reaper: when the cloud hangs, its
+// result, and so what needs attention, must not wait for every delete.
+const reapTimeout = 15 * time.Minute
+
 // boundedCloud and boundedRunners give every call the engine makes its own
 // deadline.
 type boundedCloud struct{ c Cloud }
@@ -42,7 +46,7 @@ func (b boundedCloud) List(ctx context.Context) ([]VM, error) {
 	return b.c.List(ctx)
 }
 
-func (b boundedCloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) error {
+func (b boundedCloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, sweepTimeout)
 	defer cancel()
 	return b.c.Sweep(ctx, live)

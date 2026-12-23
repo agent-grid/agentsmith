@@ -32,8 +32,9 @@ type Engine struct {
 
 	pass sync.Mutex // one pass at a time
 
-	reaping sync.Mutex // one run of the reaper at a time
-	failing map[Trouble]failing
+	reaping sync.Mutex            // one run of the reaper at a time
+	failing map[Trouble]time.Time // since when
+	sent    map[Trouble]sentDelete
 
 	mu       sync.Mutex
 	starting map[string]bool // rows whose Start is running in this process
@@ -221,8 +222,9 @@ func (e *Engine) Pass(ctx context.Context) error {
 }
 
 // endExpired ends the rows past their end time and returns the others. It
-// comes before a pass reads anything else, so that slow reads can't delay an
-// end time. A row that could not be written is tried again by the next pass.
+// comes before a pass reads anything else, so that its own slow reads can't
+// delay an end time. A row that could not be written is tried again by the
+// next pass.
 func (e *Engine) endExpired(ctx context.Context, rows []Row) (rest []Row, errs []error) {
 	for _, r := range rows {
 		if r.State == Deleting || e.Now().Before(r.ExpiresAt) {
@@ -384,33 +386,46 @@ func (e *Engine) dropRunner(ctx context.Context, r Row, v view) (bool, error) {
 		}
 		id = x.ID
 	}
-	gone, busy, err := e.deleteIdle(ctx, r.Org, id)
-	if busy && (r.State == Booting || r.State == Idle) {
+	d, err := e.deleteIdle(ctx, r.Org, id)
+	if d == dropBusy && (r.State == Booting || r.State == Idle) {
 		r = r.move(Busy, "", e.Now())
 		_, err = e.write(ctx, &r)
 	}
-	return gone, err
+	return d == dropDone || d == dropGone, err
 }
 
+// dropped is what became of a runner that was to be deleted.
+type dropped int
+
+const (
+	dropKept   dropped = iota // it could not be read, or GitHub refused
+	dropBusy                  // it has a job
+	dropUnsure                // the delete was sent, and failed or was not answered
+	dropGone                  // it was gone already
+	dropDone                  // deleted by this call
+)
+
 // deleteIdle deletes a runner unless it has a job. It reads it just before,
-// and GitHub's refusal is the last word: then neither gone nor busy is set.
-func (e *Engine) deleteIdle(ctx context.Context, org string, id int64) (gone, busy bool, err error) {
+// and GitHub's refusal is the last word.
+func (e *Engine) deleteIdle(ctx context.Context, org string, id int64) (dropped, error) {
 	x, err := e.runners().Get(ctx, org, id)
 	switch {
 	case errors.Is(err, ErrRunnerNotFound):
-		return true, false, nil
+		return dropGone, nil
 	case err != nil:
-		return false, false, err
+		return dropKept, err
 	case x.Busy:
-		return false, true, nil
+		return dropBusy, nil
 	}
 	switch err := e.runners().Delete(ctx, org, id); {
-	case err == nil, errors.Is(err, ErrRunnerNotFound):
-		return true, false, nil
+	case err == nil:
+		return dropDone, nil
+	case errors.Is(err, ErrRunnerNotFound):
+		return dropGone, nil
 	case errors.Is(err, ErrRunnerBusy):
-		return false, false, nil // the next read sees it busy
+		return dropKept, nil // the next read sees it busy
 	default:
-		return false, false, err
+		return dropUnsure, err
 	}
 }
 

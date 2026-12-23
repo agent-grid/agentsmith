@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/burst"
@@ -22,6 +23,11 @@ func (f *fake) parts(nics, addrs, disks string) {
 	f.on("GET", nicsPath, reply(200, nics))
 	f.on("GET", addrsPath, reply(200, addrs))
 	f.on("GET", disksPath, reply(200, disks))
+}
+
+func sweep(t *testing.T, p *Provider, live func(context.Context) (map[string]bool, error)) error {
+	_, err := p.Sweep(t.Context(), live)
+	return err
 }
 
 func (f *fake) deleted() (out []string) {
@@ -52,9 +58,17 @@ func TestSweepDeletesOnlyOurLeftovers(t *testing.T) {
 	for _, path := range want {
 		f.on("DELETE", path, reply(202, ""))
 	}
-	wantErr(t, p.Sweep(t.Context(), func(context.Context) (map[string]bool, error) {
+	left, err := p.Sweep(t.Context(), func(context.Context) (map[string]bool, error) {
 		return map[string]bool{live: true}, nil
-	}), "", false)
+	})
+	wantErr(t, err, "", false)
+	// What is in use is named too, and nothing of a live VM or anyone else's.
+	if want := []string{"networkInterfaces/renamed-by-azure", "networkInterfaces/" + testName + "-used",
+		"networkInterfaces/" + testName + "-nic-1a2b", "networkInterfaces/" + testName + "-nic-2",
+		"publicIPAddresses/" + testName + "-ip", "publicIPAddresses/" + testName + "-ip-used",
+		"disks/" + testName + "-os", "disks/" + testName + "-used"}; !slices.Equal(left, want) {
+		t.Errorf("left %v, want %v", left, want)
+	}
 	if got := f.deleted(); !slices.Equal(got, want) {
 		t.Errorf("deleted %v, want %v", got, want)
 	}
@@ -71,7 +85,7 @@ func TestSweepReadsTheRowsAfterTheLists(t *testing.T) {
 	f, p := newFake(t)
 	f.parts(page("", part(testName+"-nic", testInstall, testRow, "")), page(""), page("", untagged(testName+"-os")))
 	calls := 0
-	wantErr(t, p.Sweep(t.Context(), func(context.Context) (map[string]bool, error) {
+	wantErr(t, sweep(t, p, func(context.Context) (map[string]bool, error) {
 		calls++
 		if n := len(f.sent("GET")); n != 3 {
 			t.Errorf("the rows were read after %d lists, want 3", n)
@@ -89,14 +103,14 @@ func TestSweepDeletesNothingWhenItCannotSeeEverything(t *testing.T) {
 		f, p := newFake(t)
 		f.parts(leftover, leftover, leftover)
 		f.on("GET", path, inTurn(reply(200, page(f.url+path+"?p=2", untagged(testName+"-x"))), failure(403, "AuthorizationFailed")))
-		wantErr(t, p.Sweep(t.Context(), noneLive), burst.CloudCredential, true)
+		wantErr(t, sweep(t, p, noneLive), burst.CloudCredential, true)
 		if got := f.deleted(); len(got) != 0 {
 			t.Errorf("deleted %v", got)
 		}
 	}
 	f, p := newFake(t)
 	f.parts(leftover, leftover, leftover)
-	wantErr(t, p.Sweep(t.Context(), func(context.Context) (map[string]bool, error) {
+	wantErr(t, sweep(t, p, func(context.Context) (map[string]bool, error) {
 		return nil, errors.New("database: " + testSecret)
 	}), burst.CloudUnavailable, false)
 	if got := f.deleted(); len(got) != 0 {
@@ -122,10 +136,33 @@ func TestSweepDeleteAnswers(t *testing.T) {
 			f.parts(page("", untagged(testName+"-nic")), page(""), page("", untagged(testName+"-os")))
 			f.on("DELETE", nicsPath+"/"+testName+"-nic", row.h)
 			f.on("DELETE", disksPath+"/"+testName+"-os", reply(202, ""))
-			wantErr(t, p.Sweep(t.Context(), noneLive), row.code, row.definite)
+			left, err := p.Sweep(t.Context(), noneLive)
+			wantErr(t, err, row.code, row.definite)
+			// All that was found, also what an early end did not reach.
+			if want := []string{"networkInterfaces/" + testName + "-nic", "disks/" + testName + "-os"}; !slices.Equal(left, want) {
+				t.Errorf("left %v, want %v", left, want)
+			}
 			if n := len(f.deleted()); n != row.deletes {
 				t.Errorf("%d deletes, want %d", n, row.deletes)
 			}
 		})
+	}
+}
+
+// A delete that Azure accepts and never does is found again by each sweep,
+// under the same name whatever case Azure writes, until it is gone.
+func TestSweepNamesAPartUntilItIsGone(t *testing.T) {
+	f, p := newFake(t)
+	f.parts("", page(""), page(""))
+	name := testName + "-nic"
+	f.on("GET", nicsPath, inTurn(reply(200, page("", untagged(name))), reply(200, page("", untagged(strings.ToUpper(name)))), reply(200, page(""))))
+	f.on("DELETE", nicsPath+"/"+name, reply(202, ""))
+	f.on("DELETE", nicsPath+"/"+strings.ToUpper(name), reply(202, ""))
+	for _, want := range [][]string{{"networkInterfaces/" + name}, {"networkInterfaces/" + name}, {}} {
+		left, err := p.Sweep(t.Context(), noneLive)
+		wantErr(t, err, "", false)
+		if !slices.Equal(left, want) {
+			t.Errorf("left %v, want %v", left, want)
+		}
 	}
 }

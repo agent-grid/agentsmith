@@ -39,6 +39,10 @@ type world struct {
 	onListVMs  func()            // after the list was made
 	parts      map[string]string // leftover network parts and disks, and the VM each was made for
 	sweepErr   error
+	partErr    error  // with what was found: one part could not be deleted
+	partsStuck bool   // a part's delete is accepted and nothing happens
+	hangDelete bool   // a VM's delete is never answered
+	deleteLost bool   // a VM's delete works and its answer is lost
 	onSweep    func() // after its lists were made
 
 	runners     map[int64]burst.Runner
@@ -46,13 +50,15 @@ type world struct {
 	registerErr error
 	registered  bool // with registerErr: GitHub made the runner all the same
 	githubDown  bool
-	reserve     bool  // GitHub's count is down to the reserve; requests still work
-	getErr      error // only the read of one runner
-	dropErr     error // only the delete of a runner
-	countErr    error // GitHub's count can't be read
-	noAccess    bool  // the token lost its access: every read is a 404
-	hideRunners bool  // the list lags; Get does not
-	freeDelete  bool  // deletes work even while busy, unlike GitHub's
+	reserve     bool           // GitHub's count is down to the reserve; requests still work
+	getErr      error          // only the read of one runner
+	dropErr     error          // only the delete of a runner
+	dropLost    bool           // a runner's delete works and its answer is lost
+	ghosts      []burst.Runner // the list lags: it still names these, by acme
+	countErr    error          // GitHub's count can't be read
+	noAccess    bool           // the token lost its access: every read is a 404
+	hideRunners bool           // the list lags; Get does not
+	freeDelete  bool           // deletes work even while busy, unlike GitHub's
 	onRegister  func()
 	onGet       func(id int64)
 	orgOf       map[int64]string // a runner's organization, when it is not acme
@@ -166,15 +172,18 @@ func (c cloud) down() error {
 
 // bounded: the engine gives every outside call a deadline, well before a row
 // is settled without its answer.
-func (w *world) bounded(ctx context.Context) {
+func (w *world) bounded(ctx context.Context) error {
 	w.t.Helper()
 	if d, ok := ctx.Deadline(); !ok || time.Until(d) > 5*time.Minute {
 		w.t.Error("an outside call has no deadline, or a long one")
 	}
+	return ctx.Err() // no client sends anything after that
 }
 
 func (c cloud) Create(ctx context.Context, vm burst.VMSpec) error {
-	c.w.bounded(ctx)
+	if err := c.w.bounded(ctx); err != nil {
+		return err
+	}
 	c.w.did("create")
 	if got := vm.JITConfig.Reveal(); got != jitSecret {
 		c.w.t.Errorf("the VM got the config %q", got)
@@ -190,7 +199,9 @@ func (c cloud) Create(ctx context.Context, vm burst.VMSpec) error {
 }
 
 func (c cloud) Get(ctx context.Context, name string) (burst.VM, error) {
-	c.w.bounded(ctx)
+	if err := c.w.bounded(ctx); err != nil {
+		return burst.VM{}, err
+	}
 	if c.w.getVMErr != nil {
 		return burst.VM{}, c.w.getVMErr
 	}
@@ -205,19 +216,30 @@ func (c cloud) Get(ctx context.Context, name string) (burst.VM, error) {
 }
 
 func (c cloud) Delete(ctx context.Context, name string) error {
-	c.w.bounded(ctx)
+	if err := c.w.bounded(ctx); err != nil {
+		return err
+	}
 	c.w.did("delete vm")
 	if err := c.down(); err != nil {
 		return err
 	}
+	if c.w.hangDelete {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if c.w.deleteErr == nil && !c.w.stuck {
 		delete(c.w.vms, name)
+	}
+	if c.w.deleteLost {
+		return &burst.CloudError{Code: burst.CloudUnavailable}
 	}
 	return c.w.deleteErr
 }
 
 func (c cloud) List(ctx context.Context) ([]burst.VM, error) {
-	c.w.bounded(ctx)
+	if err := c.w.bounded(ctx); err != nil {
+		return nil, err
+	}
 	if err := c.down(); err != nil {
 		return nil, err
 	}
@@ -234,12 +256,15 @@ func (c cloud) List(ctx context.Context) ([]burst.VM, error) {
 }
 
 // Sweep lists first and asks for the live rows after, as the interface says.
-func (c cloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) error {
+func (c cloud) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if d, ok := ctx.Deadline(); !ok || time.Until(d) < 5*time.Minute || time.Until(d) > time.Hour {
 		c.w.t.Error("a sweep has no deadline, or that of a single call")
 	}
 	if c.w.sweepErr != nil {
-		return c.w.sweepErr
+		return nil, c.w.sweepErr
 	}
 	found := maps.Clone(c.w.parts)
 	if c.w.onSweep != nil {
@@ -247,21 +272,28 @@ func (c cloud) Sweep(ctx context.Context, live func(context.Context) (map[string
 	}
 	alive, err := live(ctx)
 	if err != nil {
-		return &burst.CloudError{Code: burst.CloudUnavailable}
+		return nil, &burst.CloudError{Code: burst.CloudUnavailable}
 	}
+	var left []string
 	for part, vm := range found {
-		if !alive[vm] {
+		if alive[vm] {
+			continue
+		}
+		left = append(left, part)
+		if !c.w.partsStuck {
 			delete(c.w.parts, part)
 		}
 	}
-	return nil
+	return left, c.w.partErr
 }
 func (c cloud) Check(context.Context) error { return c.down() }
 
 type github struct{ w *world }
 
 func (g github) MayStart(ctx context.Context) error {
-	g.w.bounded(ctx)
+	if err := g.w.bounded(ctx); err != nil {
+		return err
+	}
 	if g.w.reserve {
 		return burst.ErrGitHubReserve
 	}
@@ -269,7 +301,9 @@ func (g github) MayStart(ctx context.Context) error {
 }
 
 func (g github) Register(ctx context.Context, spec burst.RunnerSpec) (int64, string, error) {
-	g.w.bounded(ctx)
+	if err := g.w.bounded(ctx); err != nil {
+		return 0, "", err
+	}
 	g.w.did("register")
 	if g.w.onRegister != nil {
 		g.w.onRegister()
@@ -286,7 +320,9 @@ func (g github) Register(ctx context.Context, spec burst.RunnerSpec) (int64, str
 }
 
 func (g github) List(ctx context.Context, org string) ([]burst.Runner, error) {
-	g.w.bounded(ctx)
+	if err := g.w.bounded(ctx); err != nil {
+		return nil, err
+	}
 	if g.w.githubDown || g.w.noAccess || g.w.orgDown == org {
 		return nil, errDown
 	}
@@ -296,6 +332,9 @@ func (g github) List(ctx context.Context, org string) ([]burst.Runner, error) {
 			out = append(out, r)
 		}
 	}
+	if org == "acme" {
+		out = append(out, g.w.ghosts...)
+	}
 	if g.w.onListOrg != nil {
 		g.w.onListOrg(org)
 	}
@@ -303,7 +342,9 @@ func (g github) List(ctx context.Context, org string) ([]burst.Runner, error) {
 }
 
 func (g github) Get(ctx context.Context, _ string, id int64) (burst.Runner, error) {
-	g.w.bounded(ctx)
+	if err := g.w.bounded(ctx); err != nil {
+		return burst.Runner{}, err
+	}
 	if g.w.getErr != nil {
 		return burst.Runner{}, g.w.getErr
 	}
@@ -321,7 +362,9 @@ func (g github) Get(ctx context.Context, _ string, id int64) (burst.Runner, erro
 }
 
 func (g github) Delete(ctx context.Context, _ string, id int64) error {
-	g.w.bounded(ctx)
+	if err := g.w.bounded(ctx); err != nil {
+		return err
+	}
 	if g.w.dropErr != nil {
 		return g.w.dropErr
 	}
@@ -336,6 +379,9 @@ func (g github) Delete(ctx context.Context, _ string, id int64) error {
 		return burst.ErrRunnerBusy
 	}
 	delete(g.w.runners, id)
+	if g.w.dropLost {
+		return errDown
+	}
 	return nil
 }
 
@@ -692,6 +738,9 @@ func TestJobJustBeforeDelete(t *testing.T) {
 		if len(w.vms) != 1 || len(w.runners) != 1 {
 			t.Fatalf("late %v: the job was killed: %v", late, w.calls)
 		}
+		if !late {
+			w.want(burst.Busy, "") // the read that saved it is written down
+		}
 		w.mustPass(minute)
 		w.want(burst.Busy, "")
 	}
@@ -1029,6 +1078,21 @@ func TestEndTimeComesBeforeEveryRead(t *testing.T) {
 	w.e.Control = func(context.Context) (burst.Control, error) { return burst.Control{}, errDown }
 	if err := w.pass(2 * time.Hour); !errors.Is(err, errDown) || len(w.vms) != 0 {
 		t.Fatalf("%v, VMs %v", err, w.vms)
+	}
+}
+
+// An end time that could not be written down deletes nothing yet.
+func TestEndTimeIsWrittenFirst(t *testing.T) {
+	w := newWorld(t)
+	w.e.Ledger = badRow{w.st, w.mustStart().ID}
+	if err := w.pass(4 * time.Hour); !errors.Is(err, errDown) || len(w.vms) != 1 {
+		t.Fatalf("%v, VMs %v", err, w.vms)
+	}
+	w.e.Ledger = w.st
+	w.mustPass(minute)
+	w.want(burst.Deleting, burst.EndExpired)
+	if len(w.vms) != 0 {
+		t.Fatal("the VM is left")
 	}
 }
 

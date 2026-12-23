@@ -3,8 +3,11 @@ package burst_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/burst"
@@ -493,4 +496,203 @@ func TestReapOnceAtATime(t *testing.T) {
 		t.Errorf("skipped %v, listed %d times", out.Skipped, inside)
 	}
 	w.clean()
+}
+
+// A delete whose answer was lost is told when a list lacks the name, and only
+// a list that could be read says that.
+func TestReapTellsALostDeleteLater(t *testing.T) {
+	w := newWorld(t)
+	w.addVM(ours, w.clock.Add(9*time.Hour))
+	w.addRunner("acme", ours, false)
+	w.deleteLost, w.dropLost = true, true
+	out, err := w.reap(0)
+	equal(t, "not answered", removed(out))
+	for _, name := range []string{"VM " + ours + ": ", "runner " + ours + " of acme: "} {
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("the error %q does not name %q", err, name)
+		}
+	}
+	w.clean() // both worked
+	w.cloudDown, w.orgDown = true, "acme"
+	out, _ = w.reap(5 * minute)
+	equal(t, "no list", removed(out))
+	w.cloudDown, w.orgDown = false, ""
+	equal(t, "a list", removed(w.mustReap(5*minute)), "vm "+ours+" "+burst.ReapNoRow, "runner "+ours+" "+burst.ReapNoRow)
+	equal(t, "again", removed(w.mustReap(5*minute)))
+}
+
+// A list that still names what is deleted makes it no news, and no trouble.
+// Once it has caught up, the same name would be news again.
+func TestReapTellsOnceWithAListThatLags(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		w := newWorld(t)
+		id := w.addRunner("acme", ours, false)
+		w.addVM(ours, w.clock.Add(9*time.Hour))
+		w.stuck, w.dropLost = true, lost // the VM stays in its list
+		told := []string{"vm " + ours + " " + burst.ReapNoRow, "runner " + ours + " " + burst.ReapNoRow}
+		out, _ := w.reap(0)
+		w.ghosts = []burst.Runner{{ID: id, Name: ours}}
+		if lost { // the read by id is the answer that was missing
+			equal(t, "first", removed(out), told[:1]...)
+			equal(t, "second", removed(w.mustReap(5*minute)), told[1:]...)
+		} else {
+			equal(t, "first", removed(out), told...)
+		}
+		for range 3 {
+			out = w.mustReap(20 * minute)
+			equal(t, "lagging", removed(out))
+		}
+		equal(t, "attention", troubles(out), "vm_delete  "+ours)
+		w.ghosts, w.stuck, w.dropLost = nil, false, false
+		w.mustReap(minute)
+		equal(t, "caught up", removed(w.mustReap(minute)))
+		w.addRunner("acme", ours, false)
+		w.addVM(ours, w.clock.Add(9*time.Hour))
+		equal(t, "a new one", removed(w.mustReap(minute)), told...)
+	}
+}
+
+// One organization's list says nothing about another's runner.
+func TestReapKeepsOrganizationsApart(t *testing.T) {
+	w := newWorld(t)
+	w.insert("asb-0123456789-bbbbbbbbbbbb", "other", burst.Deleted) // read after acme
+	w.addRunner("acme", ours, false)
+	w.dropErr = errDown
+	_, _ = w.reap(0)
+	out, _ := w.reap(30 * minute)
+	equal(t, "attention", troubles(out), "runner_delete acme "+ours)
+	equal(t, "deleted", removed(out)) // the other's list lacks the name
+}
+
+// A runner that GitHub removed by itself was not deleted by us.
+func TestReapDoesNotClaimWhatWasGone(t *testing.T) {
+	for _, late := range []bool{false, true} { // gone at the read, or only at the delete
+		w := newWorld(t)
+		id := w.addRunner("acme", ours, false)
+		if late {
+			w.dropErr = burst.ErrRunnerNotFound
+		} else {
+			w.onGet = func(int64) { delete(w.runners, id) }
+		}
+		equal(t, "deleted", removed(w.mustReap(0)))
+		w.jobDone()
+		equal(t, "deleted later", removed(w.mustReap(minute)))
+	}
+	// Nor a VM whose delete the cloud refused, and that went later.
+	w := newWorld(t)
+	w.addVM(ours, w.clock.Add(9*time.Hour))
+	w.deleteErr = &burst.CloudError{Code: burst.CloudRefused, Definite: true}
+	_, _ = w.reap(0)
+	clear(w.vms)
+	equal(t, "deleted", removed(w.mustReap(minute)))
+}
+
+// A part whose delete is accepted and never happens costs money unseen.
+func TestReapAttentionForAPart(t *testing.T) {
+	w := newWorld(t)
+	w.parts["nic/1"] = ours
+	equal(t, "a normal delete", troubles(w.mustReap(0)))
+	equal(t, "long after", troubles(w.mustReap(time.Hour)))
+
+	w.parts["nic/1"], w.parts["ip/1"] = ours, ours
+	w.partsStuck = true
+	since := w.clock
+	equal(t, "at first", troubles(w.mustReap(0)))
+	equal(t, "after 29 minutes", troubles(w.mustReap(29*minute)))
+	out := w.mustReap(minute)
+	equal(t, "after 30 minutes", troubles(out), "part_delete  ip/1", "part_delete  nic/1")
+	if !out.Attention[0].Since.Equal(since) {
+		t.Errorf("since %s", out.Attention[0].Since)
+	}
+	// Only a complete sweep can say that one is gone.
+	delete(w.parts, "ip/1")
+	w.partErr = errDown
+	out, _ = w.reap(minute)
+	equal(t, "a partly failed sweep", troubles(out), "part_delete  ip/1", "part_delete  nic/1")
+	w.partErr, w.sweepErr = nil, errDown
+	out, _ = w.reap(minute)
+	equal(t, "a failed sweep", troubles(out), "part_delete  ip/1", "part_delete  nic/1")
+	w.sweepErr = nil
+	equal(t, "one is gone", troubles(w.mustReap(minute)), "part_delete  nic/1")
+	w.partsStuck = false
+	w.mustReap(minute)
+	equal(t, "both are gone", troubles(w.mustReap(minute)))
+}
+
+// Organizations that can't be read keep the trouble of the ones they hide.
+func TestReapKeepsTroubleOfAnOrganizationItCannotSee(t *testing.T) {
+	w := newWorld(t)
+	w.insert("asb-0123456789-bbbbbbbbbbbb", "other", burst.Deleted)
+	w.orgDown = "other"
+	_, _ = w.reap(0)
+	w.e.Ledger = &countLedger{Store: w.st, noOrgs: true}
+	out, _ := w.reap(30 * minute)
+	equal(t, "attention", troubles(out), "runner_list other ")
+}
+
+// A row whose create was never sent has no VM to wait for.
+func TestReapNoTroubleWithoutAVM(t *testing.T) {
+	w := newWorld(t)
+	r := burst.Row{ID: "aaaaaaaaaaaa", Name: ours, Org: "acme", State: burst.Deleting, StateAt: w.clock, CreatedAt: w.clock, ExpiresAt: w.clock.Add(3 * time.Hour)}
+	if err := w.st.InsertBurstVM(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "attention", troubles(w.mustReap(time.Hour)))
+}
+
+// GitHub ignores the case of an organization's name.
+func TestReapOrganizationsIgnoreCase(t *testing.T) {
+	w := newWorld(t)
+	w.insert("asb-0123456789-bbbbbbbbbbbb", "ACME", burst.Deleted)
+	var asked []string
+	w.onListOrg = func(org string) { asked = append(asked, org) }
+	caller := []string{"Acme", "acme"}
+	if _, err := w.e.Reap(t.Context(), caller); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, "asked", asked, "acme")
+	equal(t, "the caller's own", caller, "Acme", "acme")
+}
+
+// When every delete hangs, the run still ends in time and says what needs
+// attention, and what it did not reach is not taken for gone. The bubble's
+// clock moves only while everything waits, so no real time passes.
+func TestReapEndsWhenTheCloudHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		var want []string
+		w.addRunner("acme", ours, false)
+		w.parts["nic/1"] = ours
+		want = append(want, "part_delete  nic/1", "runner_delete acme "+ours)
+		for i := range 20 {
+			name := fmt.Sprintf("asb-0123456789-%012x", i)
+			w.addVM(name, w.clock.Add(9*time.Hour))
+			want = append(want, "vm_delete  "+name)
+		}
+		w.partsStuck, w.dropErr = true, errDown
+		w.deleteErr = &burst.CloudError{Code: burst.CloudRefused, Definite: true}
+		_, _ = w.reap(0)
+
+		w.hangDelete = true
+		w.calls = nil
+		began := time.Now()
+		out, err := w.reap(30 * minute)
+		if took := time.Since(began); took != 15*minute || err == nil {
+			t.Errorf("it took %s, error %v", took, err)
+		}
+		if n := len(w.calls); n != 8 {
+			t.Errorf("%d deletes were sent, want 8 of 20", n)
+		}
+		equal(t, "attention", troubles(out), want...)
+		equal(t, "deleted", removed(out))
+
+		// Of the VMs that then go, only those 8 can have been ours to report.
+		w.hangDelete = false
+		clear(w.vms)
+		out, _ = w.reap(minute)
+		if n := len(out.Deleted); n != 8 {
+			t.Errorf("%d VMs reported, want 8", n)
+		}
+		_ = w.st.Close()
+	})
 }

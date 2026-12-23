@@ -4,7 +4,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -36,7 +39,8 @@ const (
 	KindVMDelete     = "vm_delete"
 	KindRunnerList   = "runner_list"
 	KindRunnerDelete = "runner_delete"
-	KindSweep        = "sweep" // of network parts and disks
+	KindSweep        = "sweep"       // of network parts and disks
+	KindPartDelete   = "part_delete" // one of those, as Sweep names it
 )
 
 // Reaped is what one run did.
@@ -44,8 +48,10 @@ type Reaped struct {
 	// Skipped: another run is going on, and this one knows nothing. The
 	// other fields being empty then does not mean that all is well.
 	Skipped bool
-	// Deleted is what was deleted, each VM and runner once. A delete that
-	// only repeats that of a deleting row is not in it.
+	// Deleted is what was deleted, each VM and runner once. One whose
+	// delete was not answered is in it as soon as a list lacks it. A delete
+	// that only repeats that of a deleting row is not in it. The memory for
+	// this is in the process, so a restart can lose or repeat one.
 	Deleted []Removed
 	// Attention is what has failed for attentionAfter and still does.
 	Attention []Attention
@@ -63,39 +69,47 @@ type Attention struct {
 	Since time.Time
 }
 
-// failing is a trouble's memory. It starts anew with the process.
-type failing struct {
-	since time.Time
-	told  bool // the delete was accepted once, and is in a Reaped
+// sentDelete is a delete that was sent, kept until a list lacks its name.
+type sentDelete struct {
+	Removed
+	told bool // it is in a Reaped
 }
 
 // Reap runs in every mode, below GitHub's reserve too. orgs are those of the
 // pools; the ledger adds the ones it knows. What can't be read or deleted is
-// in the error, and stops only what depends on it.
+// in the error, and stops only what depends on it. A run ends after
+// reapTimeout; what it did not reach counts as failed, never as gone.
 func (e *Engine) Reap(ctx context.Context, orgs []string) (Reaped, error) {
 	if !e.reaping.TryLock() {
 		return Reaped{Skipped: true}, nil
 	}
 	defer e.reaping.Unlock()
 	if e.failing == nil {
-		e.failing = map[Trouble]failing{}
+		e.failing, e.sent = map[Trouble]time.Time{}, map[Trouble]sentDelete{}
 	}
+	ctx, cancel := context.WithTimeout(ctx, reapTimeout)
+	defer cancel()
 	var out Reaped
 	errs := []error{e.reapVMs(ctx, &out)}
 
 	known, err := e.Ledger.BurstOrgs(ctx, e.Now().Add(-orgsFor))
 	errs = append(errs, err)
 	orgs = slices.Concat(orgs, known)
+	for i := range orgs {
+		orgs[i] = strings.ToLower(orgs[i]) // GitHub ignores case
+	}
 	slices.Sort(orgs)
 	orgs = slices.Compact(orgs)
 	for _, org := range orgs {
 		errs = append(errs, e.reapRunners(ctx, org, &out))
 	}
 	if err == nil {
-		e.forget(func(t Trouble) bool { return t.Org != "" && !slices.Contains(orgs, t.Org) })
+		nobodys := func(t Trouble) bool { return t.Org != "" && !slices.Contains(orgs, t.Org) }
+		e.forget(nobodys)
+		maps.DeleteFunc(e.sent, func(t Trouble, _ sentDelete) bool { return nobodys(t) })
 	}
 
-	err = e.cloud().Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
+	left, err := e.cloud().Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
 		rows, err := e.liveByName(ctx)
 		live := map[string]bool{}
 		for name := range rows {
@@ -104,11 +118,20 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (Reaped, error) {
 		return live, err
 	})
 	e.note(Trouble{Kind: KindSweep}, err)
-	errs = append(errs, err)
+	errs = append(errs, named("sweep", err))
+	open := map[Trouble]bool{}
+	for _, name := range left {
+		t := Trouble{Kind: KindPartDelete, Name: name}
+		open[t] = true
+		e.fail(t)
+	}
+	if err == nil {
+		e.forget(func(t Trouble) bool { return t.Kind == KindPartDelete && !open[t] })
+	}
 
-	for t, f := range e.failing {
-		if !e.Now().Before(f.since.Add(attentionAfter)) {
-			out.Attention = append(out.Attention, Attention{t, f.since})
+	for t, since := range e.failing {
+		if !e.Now().Before(since.Add(attentionAfter)) {
+			out.Attention = append(out.Attention, Attention{t, since})
 		}
 	}
 	slices.SortFunc(out.Attention, func(a, b Attention) int {
@@ -120,6 +143,14 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (Reaped, error) {
 func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 	list, listErr := e.cloud().List(ctx)
 	e.note(Trouble{Kind: KindVMList}, listErr)
+	listErr = named("VM list", listErr)
+	if listErr == nil {
+		names := map[string]bool{}
+		for _, vm := range list {
+			names[vm.Name] = true
+		}
+		e.settle(KindVMDelete, "", names, out)
+	}
 	rows, err := e.liveByName(ctx)
 	if err != nil {
 		return errors.Join(listErr, err)
@@ -130,9 +161,7 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 		if r.State == Deleting && !r.SentAt.IsZero() {
 			t := trouble(name)
 			open[t] = true
-			f := e.failing[t]
-			f.since = r.StateAt // known after a restart too
-			e.failing[t] = f
+			e.failing[t] = r.StateAt // known after a restart too
 		}
 	}
 	if listErr != nil {
@@ -156,15 +185,20 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 		}
 		t := trouble(vm.Name)
 		open[t] = true
-		f := e.fail(t)
-		if err := e.cloud().Delete(ctx, vm.Name); err != nil {
-			errs = append(errs, err)
+		e.fail(t)
+		if ctx.Err() != nil {
+			errs = append(errs, named("VM "+vm.Name, ctx.Err())) // out of time: nothing is sent
 			continue
 		}
-		if reason != "" && !f.told {
-			out.Deleted = append(out.Deleted, Removed{Kind: KindVM, Name: vm.Name, Reason: reason})
-			f.told = true
-			e.failing[t] = f
+		err := e.cloud().Delete(ctx, vm.Name)
+		errs = append(errs, named("VM "+vm.Name, err))
+		var ce *CloudError
+		refused := errors.As(err, &ce) && ce.Definite
+		if reason != "" && !refused {
+			e.send(t, Removed{Kind: KindVM, Name: vm.Name, Reason: reason})
+		}
+		if err == nil {
+			e.tell(t, out)
 		}
 	}
 	e.forget(func(t Trouble) bool { return t.Kind == KindVMDelete && !open[t] })
@@ -177,8 +211,13 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 	list, err := e.runners().List(ctx, org)
 	e.note(Trouble{Kind: KindRunnerList, Org: org}, err)
 	if err != nil {
-		return err
+		return named("runners of "+org, err)
 	}
+	names := map[string]bool{}
+	for _, x := range list {
+		names[x.Name] = true
+	}
+	e.settle(KindRunnerDelete, org, names, out)
 	rows, err := e.liveByName(ctx)
 	if err != nil {
 		return err
@@ -190,23 +229,61 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 		if _, ok := ParseVMName(e.Install, x.Name); !ok || x.Busy || live && r.State != Deleting {
 			continue
 		}
-		gone, busy, err := e.deleteIdle(ctx, org, x.ID)
-		switch {
-		case gone:
-			reason := ReapNoRow
-			if live {
-				reason = ReapEnded
-			}
-			out.Deleted = append(out.Deleted, Removed{KindRunner, org, x.Name, reason})
-		case !busy:
-			t := Trouble{KindRunnerDelete, org, x.Name}
+		reason := ReapNoRow
+		if live {
+			reason = ReapEnded
+		}
+		t := Trouble{KindRunnerDelete, org, x.Name}
+		d, err := e.deleteIdle(ctx, org, x.ID)
+		if d == dropDone || d == dropUnsure {
+			e.send(t, Removed{KindRunner, org, x.Name, reason})
+		}
+		if d == dropDone || d == dropGone { // gone is news only if a delete was sent before
+			e.tell(t, out)
+		}
+		if d == dropKept || d == dropUnsure {
 			open[t] = true
 			e.fail(t)
-			errs = append(errs, err)
+			errs = append(errs, named("runner "+x.Name+" of "+org, err))
 		}
 	}
 	e.forget(func(t Trouble) bool { return t.Kind == KindRunnerDelete && t.Org == org && !open[t] })
 	return errors.Join(errs...)
+}
+
+// named says what an error is about.
+func named(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
+// send remembers a delete that was sent, unless it is known already.
+func (e *Engine) send(t Trouble, r Removed) {
+	if _, ok := e.sent[t]; !ok {
+		e.sent[t] = sentDelete{Removed: r}
+	}
+}
+
+// tell reports a delete that was sent, once.
+func (e *Engine) tell(t Trouble, out *Reaped) {
+	if s, ok := e.sent[t]; ok && !s.told {
+		out.Deleted = append(out.Deleted, s.Removed)
+		s.told = true
+		e.sent[t] = s
+	}
+}
+
+// settle takes a complete list: a delete whose name it lacks has worked. Only
+// then is it forgotten, so a list that lags can't make it news again.
+func (e *Engine) settle(kind, org string, names map[string]bool, out *Reaped) {
+	for t := range e.sent {
+		if t.Kind == kind && t.Org == org && !names[t.Name] {
+			e.tell(t, out)
+			delete(e.sent, t)
+		}
+	}
 }
 
 func (e *Engine) liveByName(ctx context.Context) (map[string]Row, error) {
@@ -222,13 +299,10 @@ func (e *Engine) liveByName(ctx context.Context) (map[string]Row, error) {
 }
 
 // fail remembers since when t fails.
-func (e *Engine) fail(t Trouble) failing {
-	f, ok := e.failing[t]
-	if !ok {
-		f.since = e.Now()
-		e.failing[t] = f
+func (e *Engine) fail(t Trouble) {
+	if _, ok := e.failing[t]; !ok {
+		e.failing[t] = e.Now()
 	}
-	return f
 }
 
 // note is fail, or the end of t when err is nil.
@@ -241,9 +315,5 @@ func (e *Engine) note(t Trouble, err error) {
 }
 
 func (e *Engine) forget(over func(Trouble) bool) {
-	for t := range e.failing {
-		if over(t) {
-			delete(e.failing, t)
-		}
-	}
+	maps.DeleteFunc(e.failing, func(t Trouble, _ time.Time) bool { return over(t) })
 }
