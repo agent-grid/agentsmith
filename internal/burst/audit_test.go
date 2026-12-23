@@ -273,6 +273,21 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 			equal(t, "audit rows", w.audit(), append([]string{started}, tc.want...)...)
 		})
 	}
+	t.Run("a registration that failed", func(t *testing.T) {
+		w := newWorld(t)
+		var fix func()
+		w.registerErr, w.registered = errDown, true
+		w.onRegister = func() { fix = w.breakAudit() }
+		if _, err := w.start(); err == nil {
+			t.Error("the missing row was not reported")
+		}
+		w.want(burst.Planned, "") // not stored without its row
+		_ = w.pass(minute)
+		w.clean() // the runner goes all the same
+		fix()
+		w.mustPass(minute)
+		equal(t, "audit rows", w.audit(), started, "server burst_vm_deleted restart (no VM)")
+	})
 	t.Run("the reaper", func(t *testing.T) {
 		w := newWorld(t)
 		name := burst.VMName("0123456789", "0123456789ab")
