@@ -58,7 +58,7 @@ func TestRepoVisibilityFromTheRefresh(t *testing.T) {
 	refresh := func(after time.Duration, repos ...string) string {
 		t.Helper()
 		e.advance(after)
-		e.srv.refreshRunnerGroups(t.Context(), client, pollCredential{Source: api.SourceApp, BudgetKey: "k", GroupKey: "k"}, repos, time.Minute)
+		e.srv.refreshRunnerGroups(t.Context(), client, pollCredential{Source: api.SourcePollToken, BudgetKey: "k", GroupKey: "k"}, repos, time.Minute)
 		var all map[string]repoVisibility
 		if _, err := e.st.GetState(t.Context(), stateRepoVisibility, &all); err != nil {
 			t.Fatal(err)
