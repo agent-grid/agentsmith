@@ -7,9 +7,16 @@ import (
 
 // ?mock=1 serves Overview.runner_minutes like the server: fleet is the
 // fleet jobs' minutes, outside is the provider rows' sum, and total is
-// fleet + outside, in every Overview window (SPEC §3.1.1).
+// fleet + outside, in every Overview window (SPEC §3.1.1). The clock is
+// pinned to a time of day at which the generated history has no finished
+// fleet job in the last hour.
 func TestMockRunnerMinutesAddUp(t *testing.T) {
 	got := runJS(t, `
+const RealDate = Date, NOW = RealDate.parse("2026-12-22T06:40:00Z");
+globalThis.Date = class extends RealDate {
+  constructor(...a) { super(...(a.length ? a : [NOW])); }
+  static now() { return NOW; }
+};
 const store = new Map();
 globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
 globalThis.location = { search: "" };
