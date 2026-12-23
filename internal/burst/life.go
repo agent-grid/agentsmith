@@ -36,7 +36,7 @@ const (
 	EndExpired         = "expired"          // its end time passed
 	EndDeleteAll       = "delete_all"       // the admin deleted every burst VM
 	EndCancelled       = "cancelled"        // burst was turned off or paused
-	EndRestart         = "restart"          // the server restarted while it was planned
+	EndRestart         = "restart"          // its start broke off before a VM was asked for, mostly by a restart
 	EndRegisterRefused = "register_refused" // GitHub refused the runner
 	EndRegisterFailed  = "register_failed"  // GitHub gave no usable answer
 	EndRegisterTimeout = "register_timeout"
@@ -224,6 +224,8 @@ func next(r Row, s seen, c control, starting bool, now time.Time) step {
 			return step{to: Booting}
 		case !c.On || c.paused && r.SentAt.IsZero():
 			return first(EndCancelled)
+		case r.SentAt.IsZero() && (!starting || late):
+			return first(EndRestart) // the cloud was never asked, and won't be
 		case late:
 			return first(EndCreateTimeout)
 		}

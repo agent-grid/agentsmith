@@ -1887,6 +1887,7 @@ One row per VM in `burst_vms`, written **before** the first outside call. The in
 | `creating` | the cloud accepted the VM, or it is found by tag | `booting` |
 | `creating` | the cloud refused it | `deleting` |
 | `creating` | burst was paused before the create was sent | `deleting`, runner first |
+| `creating` | the start broke off before the create was sent: the server restarted, or a setting or the row could not be read or written | `deleting`, runner first |
 | `creating` | 10 minutes passed without either, or burst was turned off | `deleting`, runner first |
 | `booting` | the runner is online and not busy | `idle` |
 | `booting`, `idle` | the runner is busy | `busy` |
@@ -1951,7 +1952,7 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
   | Event | Action | Holds | Written |
   |---|---|---|---|
   | a VM's row is inserted, before anything is asked for | `burst_vm_start` | VM name, `overdue_job`, pool, repository, size, end time | in the transaction that inserts the row |
-  | GitHub or the cloud refused, did not answer in time, or the cloud could not start the VM | `burst_vm_start_failed` | VM name, end reason, pool | in the transaction that stores the end reason |
+  | GitHub or the cloud refused, did not answer in time, or the cloud could not start the VM; not when the VM had ended for another reason first | `burst_vm_start_failed` | VM name, end reason, pool | in the transaction that stores the end reason |
   | the row becomes `deleted`, because the VM was found gone or was never asked for (`no_vm`) | `burst_vm_deleted` | VM name, end reason | in that transaction |
   | the reaper deletes a VM or runner for a reason of its own | `burst_reaper_delete` | name, kind, `no_row`, `expired` or `row_ended`, a runner's organization | just before the delete is sent, once for each VM and each runner, however often it is tried and across restarts |
   | burst pauses | `burst_pause` | cause, and the pool for `failures` | in the transaction that stores the pause; none for a second cause while paused |
@@ -1959,7 +1960,7 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
 
   The actor is `server`, but for Delete all and Resume, where it is who asked. A reaper row says that the delete was ordered, not that it worked: written afterwards, it would be lost when the server stops in between.
 
-  **When an audit row can't be written,** its transaction fails: no VM starts, a pause holds in the running server and is tried again, Resume fails, and a VM that is gone stays `deleting` until its row is written. **A delete never waits for it.** A row that moves to `deleting` is stored without its `burst_vm_start_failed`, the error is reported, and the later `burst_vm_deleted` gives the same reason. The reaper deletes all the same, reports the error and tries the row again on every run, until the server stops.
+  **When an audit row can't be written,** its transaction fails: no VM starts, a pause holds in the running server and is tried again, Resume fails, and a VM that is gone stays `deleting` until its row is written. **A delete goes on without it;** a locked database can hold it back for a few seconds. A failed start is stored without its `burst_vm_start_failed`, so it still counts for its pool, the error is reported, and the later `burst_vm_deleted` gives the same reason. The reaper deletes all the same, reports the error and tries the row again on every run, until the server stops.
 - **Enforced in the server**, not the UI: `max_vms`, the daily hours and spend, 2 starts per evaluation, 50 VMs as a hard maximum whatever the settings say, and one evaluation at a time.
 
 The new settings, the `burst_vms` views, the reasons `ramp`, `backoff`, `paused`, `github_reserve` and `group_open`, Resume and Delete all, a command to clear each credential, and how jobs on burst VMs are classed (`ran_on`) join the contract (§5) with the code that needs them.
