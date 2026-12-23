@@ -17,6 +17,7 @@ const MOCK_KEY = 'agentsmith.mock';
 // nocmd: the release is usable but the server built no upgrade command;
 // createtoken: Settings opens with the Create token form filled in;
 // created: Settings opens on Create token's Created view;
+// burston to burstfail: the states of the on-demand VMs, mock_burst.js;
 // windows: the fleet plus a Windows machine, which has no load average;
 // ownrunners: every job without an agent ran on the operator's own runners;
 // paused: GitHub sync paused at the rate limit with a backlog, #507;
@@ -30,7 +31,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'burst', 'windows', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
@@ -155,6 +156,10 @@ export const api = {
   saveSettings: s => call('PUT', '/api/ui/settings', s),
   // Only the fields given change (SettingsPatch): today the capacity target.
   patchSettings: p => call('PATCH', '/api/ui/settings', p),
+  // The on-demand VMs that exist, and the two actions on them (SPEC.md §3.8).
+  burst: () => call('GET', '/api/ui/burst'),
+  burstResume: password => call('POST', '/api/ui/burst/resume', { password }),
+  burstDeleteAll: password => call('POST', '/api/ui/burst/delete-all', { password }),
   // kind: 'poll' (the poller's read token) or 'provision' (optional, only
   // used to register runners).
   setToken: (token, kind = 'poll') => call('PUT', `/api/ui/settings/github-token${qs({ kind })}`, { token, kind }),
