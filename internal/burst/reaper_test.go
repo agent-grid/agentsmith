@@ -47,6 +47,9 @@ func (w *world) insert(name, org string, state burst.State) {
 	w.t.Helper()
 	id, _ := burst.ParseVMName("0123456789", name)
 	r := burst.Row{ID: id, Name: name, Org: org, State: state, StateAt: w.clock, CreatedAt: w.clock, SentAt: w.clock, ExpiresAt: w.clock.Add(3 * time.Hour)}
+	if state == burst.Deleted {
+		r.DeletedAt = w.clock
+	}
 	if err := w.st.InsertBurstVM(w.t.Context(), r); err != nil {
 		w.t.Fatal(err)
 	}
@@ -255,6 +258,12 @@ func TestReapEveryOrganization(t *testing.T) {
 	w.mustReap(0)
 	equal(t, "asked", asked, "acme", "old-org")
 	w.clean()
+	asked = nil
+	w.mustReap(7 * 24 * time.Hour)
+	equal(t, "asked a week later", asked, "acme", "old-org")
+	asked = nil
+	w.mustReap(minute)
+	equal(t, "asked after that", asked, "acme")
 }
 
 // countLedger fails the reads it is told to.
@@ -272,11 +281,11 @@ func (l *countLedger) LiveBurstVMs(ctx context.Context) ([]burst.Row, error) {
 	return l.Store.LiveBurstVMs(ctx)
 }
 
-func (l *countLedger) BurstOrgs(ctx context.Context) ([]string, error) {
+func (l *countLedger) BurstOrgs(ctx context.Context, since time.Time) ([]string, error) {
 	if l.noOrgs {
 		return nil, errDown
 	}
-	return l.Store.BurstOrgs(ctx)
+	return l.Store.BurstOrgs(ctx, since)
 }
 
 // Whatever can't be read keeps what depends on it, and only that.
@@ -343,6 +352,7 @@ func TestReapAttention(t *testing.T) {
 		{"a VM without a row", func(w *world, v bool) { w.addVM(ours, w.clock.Add(9*time.Hour)); w.stuck = v }, stuckVM},
 		{"a VM whose delete is refused", func(w *world, v bool) { w.addVM(ours, w.clock.Add(9*time.Hour)); w.deleteErr = when(v, errDown) }, stuckVM},
 		{"the VM list", func(w *world, v bool) { w.cloudDown = v }, "vm_list  "},
+		{"the sweep", func(w *world, v bool) { w.sweepErr = when(v, errDown) }, "sweep  "},
 		{"a runner list", func(w *world, v bool) { w.orgDown = map[bool]string{true: "acme"}[v] }, "runner_list acme "},
 		{"a runner's delete", func(w *world, v bool) {
 			if v {

@@ -16,6 +16,11 @@ import (
 // attentionAfter is how long something may fail before it needs attention.
 const attentionAfter = 30 * time.Minute
 
+// orgsFor is how long after its last VM an organization is still looked at.
+// GitHub itself removes a single-use runner that stays offline for a day, and
+// a token that lost its access must not raise attention for ever.
+const orgsFor = 7 * 24 * time.Hour
+
 // Why the reaper deleted something (Removed.Reason).
 const (
 	ReapNoRow   = "no_row"    // it has no row, or a deleted one
@@ -31,6 +36,7 @@ const (
 	KindVMDelete     = "vm_delete"
 	KindRunnerList   = "runner_list"
 	KindRunnerDelete = "runner_delete"
+	KindSweep        = "sweep" // of network parts and disks
 )
 
 // Reaped is what one run did.
@@ -77,7 +83,7 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (Reaped, error) {
 	var out Reaped
 	errs := []error{e.reapVMs(ctx, &out)}
 
-	known, err := e.Ledger.BurstOrgs(ctx)
+	known, err := e.Ledger.BurstOrgs(ctx, e.Now().Add(-orgsFor))
 	errs = append(errs, err)
 	orgs = slices.Concat(orgs, known)
 	slices.Sort(orgs)
@@ -89,14 +95,16 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (Reaped, error) {
 		e.forget(func(t Trouble) bool { return t.Org != "" && !slices.Contains(orgs, t.Org) })
 	}
 
-	errs = append(errs, e.cloud().Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
+	err = e.cloud().Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
 		rows, err := e.liveByName(ctx)
 		live := map[string]bool{}
 		for name := range rows {
 			live[name] = true
 		}
 		return live, err
-	}))
+	})
+	e.note(Trouble{Kind: KindSweep}, err)
+	errs = append(errs, err)
 
 	for t, f := range e.failing {
 		if !e.Now().Before(f.since.Add(attentionAfter)) {

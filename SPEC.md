@@ -1887,7 +1887,7 @@ Every 5 minutes, in every mode while a cloud credential exists, and at server st
 - delete any network interface, public IP address or disk of this installation that has no live row;
 - delete GitHub runners whose name holds this installation's id and that have no live row, or a `deleting` one, unless they are busy. A busy one is tried again each time. A delete that has failed for 30 minutes raises an item too.
 
-It looks at the organizations of the pools and at every one in `burst_vms`, so a removed pool is still cleaned. What can't be read stops only what depends on it. How long something has failed is kept in memory and starts again with the server, except for a `deleting` row, which has its own time.
+It looks at the organizations of the pools and at every one in `burst_vms` with a VM that is not `deleted` or was deleted in the last 7 days, so a removed pool is still cleaned. Leftovers that can't be listed or deleted for 30 minutes raise an item as well. What can't be read stops only what depends on it. How long something has failed is kept in memory and starts again with the server, except for a `deleting` row, which has its own time.
 
 A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` and `agentsmith-expires=<time>`. The network interface and public IP address are created inside the one VM request and set to be deleted with it. The Azure API version is pinned to one that accepts tags on both, and step 2 proves that a leftover of each kind is found; if one can't be tagged, it is found by our name.
 

@@ -15,8 +15,9 @@ type Ledger interface {
 	// UpdateBurstVM writes r if the row still has r.Rev, and says whether it
 	// did. The stored Rev then is r.Rev+1.
 	UpdateBurstVM(ctx context.Context, r Row) (bool, error)
-	// BurstOrgs is every organization of any row, deleted ones included.
-	BurstOrgs(ctx context.Context) ([]string, error)
+	// BurstOrgs is every organization with a row that is live or was deleted
+	// at since or later.
+	BurstOrgs(ctx context.Context, since time.Time) ([]string, error)
 }
 
 // Engine starts VMs and moves them through their life. It decides nothing

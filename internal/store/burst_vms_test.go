@@ -60,13 +60,19 @@ func TestBurstVMs(t *testing.T) {
 		t.Fatalf("a deleted VM came back: %v, %v", ok, err)
 	}
 
-	// Organizations are known from deleted rows too, each once.
+	// Organizations are known from live rows and lately deleted ones, each once.
 	for id, org := range map[string]string{"b": "acme", "c": "other"} {
 		if err := s.InsertBurstVM(t.Context(), burst.Row{ID: id, Name: "asb-" + id, Org: org, State: burst.Planned}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if orgs, err := s.BurstOrgs(t.Context()); err != nil || !reflect.DeepEqual(orgs, []string{"acme", "other"}) {
-		t.Fatalf("organizations %v, %v", orgs, err)
+	old := burst.Row{ID: "d", Name: "asb-d", Org: "old", State: burst.Deleted, DeletedAt: time.Unix(1000, 0)}
+	if err := s.InsertBurstVM(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	for since, want := range map[int64][]string{1000: {"acme", "old", "other"}, 1001: {"acme", "other"}} {
+		if orgs, err := s.BurstOrgs(t.Context(), time.Unix(since, 0)); err != nil || !reflect.DeepEqual(orgs, want) {
+			t.Fatalf("organizations since %d: %v, %v", since, orgs, err)
+		}
 	}
 }
