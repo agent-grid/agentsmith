@@ -265,7 +265,7 @@ console.log(w.machineWaitingTip(b1).join("|"));`)
 // gets a tip line, with its pressure, like a matching one.
 func TestMachineWaitingTipOrgRunner(t *testing.T) {
 	got := runJS(t, `const w = await import("./js/waiting.js");
-console.log(w.machineWaitingTip({ match_runners: 0, match_busy: 0, possible_runners: 1, possible_busy: 1, pressure: ["disk_full"], idle: [] }, 94.2).join("|"));
+console.log(w.machineWaitingTip({ match_runners: 0, match_busy: 0, possible_runners: 1, possible_busy: 1, pressure: ["disk_full"], idle: [] }, { pct: 94.2, mount: "" }).join("|"));
 console.log(w.machineWaitingTip({ match_runners: 2, match_busy: 2, possible_runners: 2, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }] }).join("|"));
 console.log(w.machineWaitingTip(null).length);`)
 	want := strings.Join([]string{

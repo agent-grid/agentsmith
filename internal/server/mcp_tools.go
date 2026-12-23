@@ -570,10 +570,15 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		RunnerStart: min(runnerStart, len(m.runners)),
 		Host: mcp.HostFacts{
 			Hostname: mcp.Clean(h.Hostname), CPUModel: mcp.Clean(h.CPUModel), Cores: h.Cores,
-			MemTotal: h.MemTotal, Kernel: mcp.Clean(h.Kernel), UptimeS: h.UptimeS,
+			MemTotal: h.MemTotal, SwapTotal: h.SwapTotal, Kernel: mcp.Clean(h.Kernel), UptimeS: h.UptimeS,
 		},
 		Series: make([]mcp.SeriesPt, 0, len(series)), Runners: make([]mcp.RunnerView, 0, len(m.runners)),
 		RecentJobs: make([]mcp.JobRow, 0, len(jobs)),
+	}
+	if m.m.Latest != nil {
+		for _, d := range m.m.Latest.Disks {
+			out.Disks = append(out.Disks, mcp.Disk{Mount: mcp.CleanMount(d.Mount), Total: d.Total, Used: d.Used})
+		}
 	}
 	for _, p := range series {
 		out.Series = append(out.Series, mcp.SeriesPt{

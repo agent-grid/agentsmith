@@ -515,7 +515,7 @@ func runnerDownSince(samples []store.UtilSample, now time.Time) (time.Time, bool
 	return store.Time(since), down
 }
 
-// diskFullSince is the first sample of the trailing run at or above the
+// diskFullSince, for the agent home's volume, is the first sample of the trailing run at or above the
 // warning threshold within the samples (24 h).
 func diskFullSince(samples []store.UtilSample) *time.Time {
 	var at *time.Time
@@ -560,7 +560,7 @@ func mcpWaitWhy(g api.WaitingGroup, ev *mcp.Evidence) {
 		for _, m := range ms {
 			out = append(out, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
 				Pressure: nonNil(m.Pressure), LabelsUnknown: m.LabelsUnknown, Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
-				DiskPct: mcp.PctPtr(m.DiskPct), MemPct: mcp.PctPtr(m.MemPct)})
+				DiskPct: mcp.PctPtr(m.DiskPct), DiskMount: mcp.CleanMount(m.DiskMount), MemPct: mcp.PctPtr(m.MemPct)})
 		}
 		return out
 	}
@@ -596,8 +596,8 @@ func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.Attenti
 	it.Next.Hint = a.Hint
 	switch a.Kind {
 	case api.AlertDiskFull:
-		it.Summary = fmt.Sprintf("The agent's disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
-		it.Evidence.DiskPct = mcp.PctPtr(a.DiskPct)
+		it.Summary = fmt.Sprintf("The fullest disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
+		it.Evidence.DiskPct, it.Evidence.DiskMount = mcp.PctPtr(a.DiskPct), mcp.CleanMount(a.DiskMount)
 	case api.AlertMemoryPressure:
 		it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, humanDur(a.LastAt.Sub(*a.Since)))
 		it.Evidence.MemPct = mcp.PctPtr(a.MemPct)

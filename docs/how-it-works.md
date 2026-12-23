@@ -150,12 +150,13 @@ flowchart TB
 | `load1/5/15` | `load.AvgWithContext` | `sysctl vm.loadavg` | `/proc/loadavg`, fallback `sysinfo(2)` |
 | `mem_used` | `mem.VirtualMemoryWithContext` | `host_statistics` (VM stats) + `sysctl` | `/proc/meminfo` |
 | `swap_used` | `mem.SwapMemoryWithContext` | `sysctl vm.swapusage` | `sysinfo(2)` |
+| `disks` | `disk.PartitionsWithContext`, then `disk.UsageWithContext` per data disk (SPEC.md §3.3) | `getfsstat(2)`, `statfs(2)` | `/proc/1/mountinfo`, `statfs(2)` |
 | `disk_total`, `disk_used` | `disk.UsageWithContext(agent home)` | `statfs(2)` on the agent home's volume | `statfs(2)` |
 | `runners_online`, `runners_busy` | from the same tick's `ps` | `Runner.Listener` present / has a `Runner.Worker` | same |
 | host facts (best effort) | `hostFacts()` | hostname, OS, arch, cores, CPU model, kernel, uptime | same |
 
 - CPU % = non-idle share of CPU time between two counter reads, clamped to 0–100.
-- If the CPU, load, memory, swap or disk read fails, that tick adds no sample; the heartbeat still goes out with the queue.
+- If the CPU, load, memory, swap or disk read fails, that tick adds no sample; the heartbeat still goes out with the queue. A failed or slow `disks` read only leaves `disks` out.
 
 **Heartbeat sequence** (simplified)
 
@@ -188,7 +189,7 @@ sequenceDiagram
 | Field | Contents |
 |---|---|
 | `sent_at` | agent clock; a runner snapshot older than the stored one is ignored |
-| `host` | hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version |
+| `host` | hostname, os, arch, cpu_model, cores, mem_total, swap_total, kernel, uptime_s, agent_version |
 | `samples[]` | every sample since the last successful send (1 normally, up to 60) |
 | `runners_ok` | false when `ps` failed, more than 128 runners, or the body would pass 256 KiB |
 | `runners[]` | per runner: `root_hash`, name, scope, `github_runner_id`, listener, busy, managed, failing, version and labels (managed only) |

@@ -9,6 +9,7 @@ import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
+import { fullestDisk } from './pressure.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic randomness
@@ -71,7 +72,7 @@ const UPGRADE_COMMAND = `${fetchScript(PUBLIC_URL)} sh -s -- --upgrade '${PUBLIC
 const MACHINES = [
   {
     id: 'm-7f3a1c20', display_name: 'mini-1', perf: 1.0, idle: 6, disk_total: 494 * GiB, disk_used: 211 * GiB,
-    host: { hostname: 'mini-1', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
+    host: { swap_total: 2 * GiB, hostname: 'mini-1', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
     offlineSince: null,
   },
@@ -82,8 +83,8 @@ const MACHINES = [
     offlineSince: null,
   },
   {
-    id: 'm-c41d8e09', display_name: 'box-1', perf: 0.92, idle: 3, disk_total: 160 * GiB, disk_used: 71 * GiB,
-    host: { hostname: 'box-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: '9f3c2ab' },
+    id: 'm-c41d8e09', display_name: 'box-1', perf: 0.92, idle: 3, disk_total: 160 * GiB, disk_used: 71 * GiB, data_disk: { mount: '/mnt/data', total: 1024 * GiB, used: 942 * GiB },
+    host: { swap_total: 6 * GiB, hostname: 'box-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: '9f3c2ab' },
     agent: { protocol_version: 2 }, // a self-built binary: cannot be ordered
     offlineSince: null,
   },
@@ -98,13 +99,13 @@ const MACHINES = [
   // requested while the machine was down.
   {
     id: 'm-9d4c7b12', display_name: 'mini-3', perf: 1.05, idle: 2, disk_total: 494 * GiB, disk_used: 120 * GiB,
-    host: { hostname: 'mini-3', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
+    host: { swap_total: 2 * GiB, hostname: 'mini-3', os: 'darwin', arch: 'arm64', cpu_model: 'Apple M2 Pro', cores: 10, mem_total: 32 * GiB, kernel: 'Darwin 24.6.0', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
     offlineSince: null,
   },
   {
     id: 'm-3e8a5f60', display_name: 'box-3', perf: 1.1, idle: 4, disk_total: 160 * GiB, disk_used: 52 * GiB,
-    host: { hostname: 'box-3', os: 'linux', arch: 'arm64', cpu_model: 'Ampere Altra', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
+    host: { swap_total: 8 * GiB, hostname: 'box-3', os: 'linux', arch: 'arm64', cpu_model: 'Ampere Altra', cores: 8, mem_total: 16 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
     offlineSince: null,
   },
@@ -1117,6 +1118,8 @@ function machineView(data, m, now) {
       swap_used: m.host.os === 'darwin' ? Math.round(1.2 * GiB) : 0,
       disk_total: m.disk_total,
       disk_used: m.disk_used,
+      // mini-2's older agent reports neither swap_total nor disks.
+      ...('swap_total' in m.host ? { disks: [{ mount: '/', total: m.disk_total, used: m.disk_used }, ...(m.data_disk ? [m.data_disk] : [])] } : {}),
       // null when runner discovery failed at that tick (mini-2's last one did)
       runners_online: m.discoveryFailed ? null : rOnline,
       runners_busy: m.discoveryFailed ? null : rBusy,
@@ -1190,12 +1193,13 @@ function diskAlerts(views) {
   const out = [];
   for (const v of views) {
     const l = v.latest;
-    if (!l || !l.disk_total) continue;
-    const pct = Math.min(100, (l.disk_used / l.disk_total) * 100);
+    const d = fullestDisk(l);
+    if (!d) continue;
+    const pct = d.pct;
     // Only a fresh reading: an offline machine has only its offline row.
     if (v.status === 'offline') continue;
     if (pct >= 90) out.push({ kind: 'disk_full', severity: pct >= 95 ? 'critical' : 'warning', machine_id: v.id, machine: v.display_name, disk_pct: round1(pct),
-      disk_free: l.disk_total - l.disk_used, last_at: l.t, hint: 'Free space or clear runner work dirs.' });
+      disk_free: d.total - d.used, ...(d.mount ? { disk_mount: d.mount } : {}), last_at: l.t, hint: 'Free space or clear runner work dirs.' });
   }
   return out;
 }

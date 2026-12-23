@@ -63,6 +63,9 @@ type Host struct {
 	// RunsAsRoot: the agent runs with effective UID 0, so it only observes
 	// runners and never starts managed ones (§4). Absent from older agents.
 	RunsAsRoot bool `json:"runs_as_root,omitempty"`
+	// SwapTotal: configured swap in bytes; 0 is a machine without swap. Nil
+	// (absent) from an older agent, or when it could not be read.
+	SwapTotal *uint64 `json:"swap_total,omitempty"`
 }
 
 // EnrollRequest is sent by `agentsmith join`.
@@ -119,6 +122,24 @@ type Sample struct {
 	// failed at that tick; such samples are left out of utilization.
 	RunnersOnline *int `json:"runners_online"` // runners alive at this tick
 	RunnersBusy   *int `json:"runners_busy"`   // of those, with a worker
+	// Disks: every mounted data filesystem, one per device, by mount, at most
+	// MaxDisks (SPEC.md §3.3). DiskTotal and DiskUsed stay the agent home's
+	// volume. Absent from an older agent, or when it could not be read.
+	Disks []DiskMount `json:"disks,omitempty"`
+}
+
+// MaxDisks and MaxMountLen bound Sample.Disks, so a full queue of samples
+// still fits one heartbeat.
+const (
+	MaxDisks    = 16
+	MaxMountLen = 128 // bytes; a longer mount is left out
+)
+
+// DiskMount is one mounted filesystem's size and use, in bytes.
+type DiskMount struct {
+	Mount string `json:"mount"`
+	Total uint64 `json:"total"`
+	Used  uint64 `json:"used"`
 }
 
 // RunnerState is one GitHub Actions runner as seen by the agent.
@@ -742,7 +763,8 @@ type WaitingMachine struct {
 	// LabelsUnknown: of Runners in possible_matching, those there for their
 	// unknown labels.
 	LabelsUnknown int      `json:"labels_unknown,omitempty"`
-	DiskPct       *float64 `json:"disk_pct,omitempty"`
+	DiskPct       *float64 `json:"disk_pct,omitempty"`   // the fullest disk
+	DiskMount     string   `json:"disk_mount,omitempty"` // its mount; absent from an older agent
 	MemPct        *float64 `json:"mem_pct,omitempty"`
 	SwapUsed      *uint64  `json:"swap_used,omitempty"` // bytes
 	LoadPct       *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
@@ -827,11 +849,13 @@ type MachineAlert struct {
 	Since     *time.Time `json:"since,omitempty"`
 	// LastAt: the sample the disk or memory alert rests on; a duration is
 	// Since to LastAt, never to now.
-	LastAt   *time.Time `json:"last_at,omitempty"`
-	DiskPct  *float64   `json:"disk_pct,omitempty"`
-	DiskFree *uint64    `json:"disk_free,omitempty"` // bytes
-	MemPct   *float64   `json:"mem_pct,omitempty"`
-	SwapUsed *uint64    `json:"swap_used,omitempty"` // bytes
+	LastAt *time.Time `json:"last_at,omitempty"`
+	// The fullest disk; DiskMount is absent when an older agent named none.
+	DiskPct   *float64 `json:"disk_pct,omitempty"`
+	DiskMount string   `json:"disk_mount,omitempty"`
+	DiskFree  *uint64  `json:"disk_free,omitempty"` // bytes
+	MemPct    *float64 `json:"mem_pct,omitempty"`
+	SwapUsed  *uint64  `json:"swap_used,omitempty"` // bytes
 	// jobs_slow: p50 job duration in the last 6 h and in the 7 days
 	// before, the job counts, and p50 ÷ baseline.
 	P50S         *float64 `json:"p50_s,omitempty"`
