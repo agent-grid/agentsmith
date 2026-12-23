@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,19 +82,18 @@ func (s *Store) Waits(ctx context.Context, created []JobRecord, from, to time.Ti
 	return out, nil
 }
 
-// fleetCarries reports whether one of the fleet's runners has every label the
-// job asked for and is registered to its repo or owner: a third party's label
-// on the operator's own runner, where the job would have counted once started.
+// fleetCarries reports whether a fleet runner registered to the job's repo has
+// every label the job asked for: a third party's label on the operator's own
+// runner, where the job would have counted once started. A job without labels
+// matches none: every runner would do. An organisation's runners are not
+// looked at: their labels are GitHub's runner group data, which is not read
+// here.
 func fleetCarries(fleet []RunnerLabelSnapshot, j *JobRecord) bool {
-	owner, _, _ := strings.Cut(j.Repo, "/")
-	for _, r := range fleet {
-		repo, org := routing.Scope(r.Scope, j.Repo)
-		if !repo && !org && !strings.EqualFold(r.ServiceHint, owner) {
-			continue
-		}
-		if ok, _ := routing.Match(r.Labels, j.Labels); ok {
-			return true
-		}
+	if len(j.Labels) == 0 {
+		return false
 	}
-	return false
+	return slices.ContainsFunc(fleet, func(r RunnerLabelSnapshot) bool {
+		ok, _ := routing.Match(r.Labels, j.Labels)
+		return ok && strings.EqualFold(r.Scope, j.Repo)
+	})
 }

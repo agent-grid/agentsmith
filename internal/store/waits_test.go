@@ -22,7 +22,8 @@ func TestCancelledWaitLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := st.DB.ExecContext(ctx, `INSERT INTO runners(machine_id,root_hash,name,scope,github_runner_id,listener,labels_json,first_seen_at,last_seen_at)
-		VALUES ('build-1','1','runner-1','acme/web',100,1,'["linux","depot-big","ubuntu-latest"]',?,?)`, now.Unix(), now.Unix()); err != nil {
+		VALUES ('build-1','1','runner-1','acme/web',100,1,'["linux","depot-big","ubuntu-latest"]',?,?),
+		('build-1','2','runner-2','acme',101,1,'["depot-org"]',?,?)`, now.Unix(), now.Unix(), now.Unix(), now.Unix()); err != nil {
 		t.Fatal(err)
 	}
 	created, runner := now.Add(-time.Hour), int64(100)
@@ -40,6 +41,9 @@ func TestCancelledWaitLabels(t *testing.T) {
 		{name: "a third party's label no runner has", labels: []string{"blacksmith-4vcpu"}},
 		{name: "and self-hosted", labels: []string{"self-hosted", "blacksmith-4vcpu"}, want: true},
 		{name: "a GitHub image, though a runner carries it", labels: []string{"ubuntu-latest"}},
+		{name: "only on an organisation's runner", labels: []string{"depot-org"}}, // not looked at (SPEC.md §6)
+		{name: "a third party's group, no labels", group: "Depot Runners"},
+		{name: "no group, no labels", want: true},
 		{name: "GitHub's group, no labels", group: "GitHub Actions"},
 		{name: "GitHub's group, a label of its own", group: "GitHub Actions", labels: []string{"linux"}},
 		{name: "another group, no labels", group: "external", want: true},
