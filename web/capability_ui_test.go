@@ -165,10 +165,10 @@ for (const c of [
 ]) console.log(Object.entries(w.possibleCells(c) || { none: "" }).map(e => e.join("=")).join(" | "));`)
 	want := strings.Join([]string{
 		"none=",
-		"match=+3 org runners, group access not verified | busy=+2 not verified | idle=+1 not verified",
-		"match=+3 org runners, group access not verified | busy=+2 not verified | idle=+1 not verified",
-		"match=+3 org runners, group access not verified (1 for the waiting jobs) | busy=+0 not verified | idle=+3 not verified",
-		"match=2 of them might take the waiting jobs, group access not verified",
+		"match=+3 not verified | busy=+2 not verified | idle=+1 not verified",
+		"match=+3 not verified | busy=+2 not verified | idle=+1 not verified",
+		"match=+3 not verified (1 for the waiting jobs) | idle=+3 not verified",
+		"match=2 of them not verified for the waiting jobs",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -229,6 +229,10 @@ async function show(name, mode, tweak = () => {}) {
   ov.view(ctx, d);
   const rows = [], notes = [];
   walk(main, n => {
+    if (name === "orgfleet" && n.classList && n.classList.contains("capability-panel")) walk(n, x => {
+      if (x.tag === "th") rows.push([txt(x), x.attrs["aria-label"], x.attrs.title, x.classList.contains("opt") ? "hidden when narrow" : ""].filter(Boolean).join(" = "));
+      if (x.classList && x.classList.contains("table-wrap")) rows.push("scrolls: " + [x.attrs.tabindex, x.attrs.role, x.attrs["aria-label"]].join(", "));
+    });
     const sc = n.attrs && n.attrs["data-scope"] || "";
     if (sc.startsWith("capability:")) rows.push(n.kids.map(txt).join(" | "));
     if (sc === "capability-note") notes.push(txt(n));
@@ -255,14 +259,25 @@ waiting
   Linux X64 | All busy | 2 | 2 | 0 | 0 | – not available | 62
   macOS ARM64 acme-release | Runner free | 1 | 0 | 1 | 0 | – not available | 50
 orgbusy
-  gpu | The org runner that matches is busy; group access not verified | 0 +1 org runner, group access not verified | 0 +1 not verified | 0 +0 not verified | 2 | T | 212
+  gpu | The org runner that matches is busy; group access not verified | 0 +1 not verified | 0 +1 not verified | 0 | 2 | T | 212
+  Not verified: org runners that match, whose runner group access to the repo is not verified.
   2 more label sets not shown.
 orgfleet
+  scrolls: 0, region, Runners by what jobs ask for, table
+  Jobs ask for
+  State
+  Matching = Matching runners = Matching runners
+  Busy
+  Idle
+  Waiting = Jobs waiting = Jobs waiting
+  Oldest wait
+  Jobs, 24h = Jobs, last 24h = Jobs, last 24h
   macOS mac-ci | All busy | 2 | 2 | 0 | 3 | T | 30
-  Linux gpu | An org runner that matches is idle; group access not verified | 0 +2 org runners, group access not verified | 0 +1 not verified | 0 +1 not verified | 1 | T | 30
-  Linux big | Both org runners that match are busy; group access not verified | 0 +2 org runners, group access not verified | 0 +2 not verified | 0 +0 not verified | 1 | T | 30
+  Linux gpu | An org runner that matches is idle; group access not verified | 0 +2 not verified | 0 +1 not verified | 0 +1 not verified | 1 | T | 30
+  Linux big | Both org runners that match are busy; group access not verified | 0 +2 not verified | 0 +2 not verified | 0 | 1 | T | 30
   Linux X64 size-s | Runner free | 3 | 2 | 1 | 0 | – not available | 92
-  Linux bench | Only org runners match; group access not verified | 0 +1 org runner, group access not verified | 0 +0 not verified | 0 +1 not verified | 0 | – not available | 30
+  Linux bench | Only org runners match; group access not verified | 0 +1 not verified | 0 | 0 +1 not verified | 0 | – not available | 30
+  Not verified: org runners that match, whose runner group access to the repo is not verified.
 only unlabelled
   4 jobs asked for no label (for example a runner group), so they are not in this table.
 nothing asked

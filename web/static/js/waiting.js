@@ -402,16 +402,17 @@ const NOT_VERIFIED = 'group access not verified';
 
 // The org runners of a row whose group access is not verified, for its
 // Matching, Busy and Idle cells: said in words in each, apart from the
-// runners that can take the jobs. Null without any.
+// runners that can take the jobs ("not verified": capabilityNotes explains
+// it once). A cell without any has no entry; null when the row has none.
 export function possibleCells(c) {
   const n = c.possible || 0, waiting = c.waiting > 0 ? c.waiting_possible || 0 : n;
   const jobs = c.waiting === 1 ? 'the waiting job' : 'the waiting jobs';
   // Each is verified for another repo that asks, so it is counted already.
-  if (!n) return waiting ? { match: `${waiting} of them might take ${jobs}, ${NOT_VERIFIED}` } : null;
+  if (!n) return waiting ? { match: `${waiting} of them not verified for ${jobs}` } : null;
   const busy = c.possible_busy || 0;
   return {
-    match: `+${plural(n, 'org runner', 'org runners')}, ${NOT_VERIFIED}${waiting !== n ? ` (${waiting} for ${jobs})` : ''}`,
-    busy: `+${busy} not verified`, idle: `+${n - busy} not verified`,
+    match: `+${n} not verified${waiting !== n ? ` (${waiting} for ${jobs})` : ''}`,
+    ...(busy ? { busy: `+${busy} not verified` } : {}), ...(n > busy ? { idle: `+${n - busy} not verified` } : {}),
   };
 }
 
@@ -420,8 +421,9 @@ export function possibleCells(c) {
 // that serve those jobs' repos (waiting_*), never about matching runners
 // of a repo that only asked for the labels before, and the shape is the
 // longest wait's. With only org runners whose group access is not verified,
-// the words say so and whether one is idle. An idle runner beside a waiting job it can take is the
-// flagged case once that job has waited past the warning mark.
+// the words say so and whether one is idle. An idle runner beside a waiting
+// job it can take is the flagged case once that job has waited past the
+// warning mark.
 export function capabilityState(c, now = Date.now()) {
   const since = t => Math.max(0, (now - Date.parse(t)) / 1000);
   if (!c.waiting) {
@@ -448,10 +450,12 @@ export function capabilityState(c, now = Date.now()) {
   return [kind, words];
 }
 
-// The quiet lines under that table: the rows and the jobs it leaves out.
+// The quiet lines under that table: what "not verified" means, when a row
+// says it, and the rows and the jobs it leaves out.
 export function capabilityNotes(d) {
   const n = d.capability_unlabelled;
   return [
+    (d.capability || []).some(possibleCells) ? 'Not verified: org runners that match, whose runner group access to the repo is not verified.' : null,
     d.capability_more > 0 ? `${plural(d.capability_more, 'more label set', 'more label sets')} not shown.` : null,
     n > 0 ? `${plural(n, 'job', 'jobs')} asked for no label (for example a runner group), so ${n === 1 ? 'it is' : 'they are'} not in this table.` : null,
   ].filter(Boolean);
