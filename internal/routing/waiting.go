@@ -38,6 +38,9 @@ type Job struct {
 	Repo      string
 	Labels    []string
 	CreatedAt time.Time
+	// EarlierRead is when a sync before the last one read it, zero when the
+	// last one did. Matching does not use it.
+	EarlierRead time.Time
 }
 
 // Idle runner classes (Waiting.Class), first that applies.

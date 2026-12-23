@@ -4,11 +4,15 @@ export const BURST_DEFAULT = { mode: 'off', max_vms: 6, wait_s: 600, max_lifetim
 export const BURST_DEMO = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 2, wait_s: 60,
   pools: [{ repos: ['acme/web'], labels: ['self-hosted', 'linux', 'x64', 'large'], group: 'ci' }] };
 
+// ?mock=rotation: enough for its 167 waiting jobs to call for VMs.
+export const BURST_ROTATION = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 20,
+  pools: [{ repos: ['acme/web', 'acme/api'], labels: ['self-hosted', 'linux', 'x64', 'size-s', 'size-m'], group: 'ci' }] };
+
 // overviewBurst stands in for the server's decision, from the waiting groups:
 // it treats a group's jobs as old as its oldest, and counts an idle runner
 // that can serve several groups in each. From an old sync it calls for
-// nothing, and waits are as they were then.
-export function overviewBurst(set, waiting, now) {
+// nothing, and waits are as they were then. earlier: the live totals' note.
+export function overviewBurst(set, waiting, now, earlier) {
   if (set.mode === 'off') return undefined;
   const at = waiting.stale && waiting.as_of ? Date.parse(waiting.as_of) : now;
   let left = set.max_vms, unserved = 0, reason = waiting.stale ? 'stale' : undefined;
@@ -31,6 +35,6 @@ export function overviewBurst(set, waiting, now) {
     return out;
   });
   const wanted = set.max_vms - left;
-  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), groups,
+  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), groups, ...(earlier ? { earlier_read: earlier } : {}),
     day: { peak_vms: Math.max(wanted, 1), peak_unserved: unserved, vm_hours: 9.4, usd: Math.round(940 * set.vm_usd_per_hour) / 100, hours_covered: 18 } };
 }

@@ -614,6 +614,18 @@ type OpenTotals struct {
 	Unconfirmed       int `json:"unconfirmed"` // open rows in none of the others (SPEC.md §3.1)
 	// ProbablyFinished counts the open jobs with Job.ProbablyFinishedAt.
 	ProbablyFinished int `json:"probably_finished"`
+	// Of Waiting and Running, the jobs a sync before the last one read.
+	WaitingEarlierRead *EarlierRead `json:"waiting_earlier_read,omitempty"`
+	RunningEarlierRead *EarlierRead `json:"running_earlier_read,omitempty"`
+}
+
+// EarlierRead says how many jobs of a count were last read by a sync before
+// the last one (SPEC.md §3.1 "Unconfirmed jobs"): open runs are re-read in
+// turns, and these wait for theirs. They are in the count. Absent with none,
+// and while the sync is not current (GitHubStatus.stale).
+type EarlierRead struct {
+	Jobs   int       `json:"jobs"`
+	ReadAt time.Time `json:"read_at"` // the oldest of those reads
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that
@@ -1130,11 +1142,14 @@ type GitHubStatus struct {
 	Configured    bool       `json:"configured"`
 	WatchedRepos  int        `json:"watched_repos"`
 	LastSuccessAt *time.Time `json:"last_success_at,omitempty"`
-	NextRetryAt   *time.Time `json:"next_retry_at,omitempty"`
-	LastError     string     `json:"last_error,omitempty"`
-	RateRemaining *int       `json:"rate_remaining,omitempty"`
-	Source        string     `json:"source,omitempty"`     // app_token | app | poll_token: the credential in use
-	Connection    string     `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
+	// RecentSyncs is when the last successful syncs started, newest first
+	// (LastSuccessAt), at most three: store.ConfirmedFrom counts them.
+	RecentSyncs   []time.Time `json:"recent_syncs,omitempty"`
+	NextRetryAt   *time.Time  `json:"next_retry_at,omitempty"`
+	LastError     string      `json:"last_error,omitempty"`
+	RateRemaining *int        `json:"rate_remaining,omitempty"`
+	Source        string      `json:"source,omitempty"`     // app_token | app | poll_token: the credential in use
+	Connection    string      `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
 	// ConfirmPending: see GitHubConnection.ConfirmPending (Overview only).
 	ConfirmPending bool `json:"confirm_pending,omitempty"`
 	// PauseReason says why polling is paused until NextRetryAt (SPEC.md
@@ -1515,13 +1530,14 @@ type Job struct {
 	Labels      []string   `json:"labels,omitempty"`
 	HTMLURL     string     `json:"html_url,omitempty"`
 	// Unconfirmed marks an open job (not completed) whose state GitHub has
-	// not confirmed since the last successful sync, or while GitHub is not
-	// syncing: it may have finished (SPEC.md §3.1 "Unconfirmed jobs").
+	// not confirmed within the last three syncs (store.ConfirmedFrom), or
+	// while GitHub is not syncing: it may have finished (SPEC.md §3.1
+	// "Unconfirmed jobs").
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
-	// LastKnown marks an unconfirmed job that was open at the last
-	// successful sync while no sync is current (GitHubStatus.stale): it
+	// LastKnown marks an unconfirmed job that counted as open at the last
+	// successful sync, while no sync is current (GitHubStatus.stale): it
 	// counts in the outdated numbers, which are said with their time.
 	LastKnown bool `json:"last_known,omitempty"`
 	// ProbablyFinishedAt is when the job's runner went idle after the job

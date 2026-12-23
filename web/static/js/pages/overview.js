@@ -34,7 +34,7 @@ import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleRunnersSentence, staleCapability, LIVE_NOTE } from '../stale.js';
 import { pctl, PCTL_ABOUT } from '../pctl.js';
-import { clock, stamp, zoneCaption } from '../clock.js';
+import { clock, lastRead, stamp, zoneCaption } from '../clock.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
 
 // The Overview's windows; the server says which it offers now (90d once job
@@ -102,14 +102,15 @@ const QUEUE_HREF = `${OPEN_JOBS_HREF}&status=queued`;
 // with their time. Other unconfirmed rows (SPEC.md §3.1) stay in the table,
 // marked, but are only counted as unconfirmed.
 function liveState(d) {
-  const { total, waiting, queued, oldest_created_at: created, running, running_fleet: onFleet, running_own_no_agent: onOwn = 0, unconfirmed, probably_finished: finished = 0 } = d.live;
+  const { total, waiting, queued, oldest_created_at: created, running, running_fleet: onFleet, running_own_no_agent: onOwn = 0, unconfirmed, probably_finished: finished = 0,
+    waiting_earlier_read: waitingEarlier, running_earlier_read: runningEarlier } = d.live;
   // The Jobs status filter takes one value; link only when it covers all of them.
   const allQueued = waiting > 0 && queued === waiting;
   // Waits are measured to at: now, or the last sync while that is all that is
   // known.
   const stale = staleSync(d.github), at = waitsTo(stale);
   const oldest = created ? Math.max(0, (at - Date.parse(created)) / 1000) : 0;
-  return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished };
+  return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
 // None is left running because all n have probably finished: they were running
@@ -342,6 +343,9 @@ function drainingRows(d, machines) {
     }));
 }
 
+// Why some jobs of a count have an older read than the rest.
+const EARLIER_RULE = 'With many open runs, GitHub is asked about them in turns to save requests. These jobs are counted; one that finished since leaves the count on its turn.';
+
 function liveRow(d, ls, fw = () => null) {
   // Under a runner scope waiting is about the same runners as the tile.
   const m = d.machines, r = d.runners, w = d.waiting;
@@ -370,6 +374,7 @@ function liveRow(d, ls, fw = () => null) {
   else if (!ls.running) runningSay = 'Nothing is running.';
   else if (ls.onFleet === ls.running) runningSay = ls.running === 1 ? 'It runs on your own runners.' : 'All on your own runners.';
   else runningSay = runningSentence(ls);
+  const earlier = (e, what) => (e ? h('span', { class: 'muted small', 'data-scope': `${what}-earlier`, title: EARLIER_RULE }, lastRead(e)) : null);
   let waitingSay;
   if (unknown) waitingSay = null;
   else if (!ls.waiting) waitingSay = st ? 'No job was waiting then.' : { text: 'No job is waiting.', tone: 'ok' };
@@ -407,6 +412,7 @@ function liveRow(d, ls, fw = () => null) {
         href: ls.allQueued ? QUEUE_HREF : null,
         stale: st ? staleMark(st) : null,
         say: waitingSay,
+        sub: earlier(ls.waitingEarlier, 'waiting'),
         info: ['Jobs created in the last 72 h that no runner has started yet.',
           'A job waits until a runner whose labels include all of its labels is idle; other idle runners can\'t take it.'],
       }),
@@ -414,6 +420,7 @@ function liveRow(d, ls, fw = () => null) {
         label: 'Running', value: unknown ? null : ls.running,
         stale: st ? staleMark(st) : null,
         say: runningSay && ls.running && ls.finished ? `${runningSay} ${ls.finished} more probably finished.` : runningSay,
+        sub: earlier(ls.runningEarlier, 'running'),
         info: 'Jobs in progress on any runner: the fleet or any provider outside it.',
       }),
     ],
@@ -1103,9 +1110,10 @@ export function view(ctx, data) {
   // Live work is the primary table; it ignores the window.
   // The counts are of every open job; only the table stops at the newest 200.
   const cut = ls.rows.length > 0 && ls.total > ls.rows.length;
+  const note = e => (e ? ` · ${lastRead(e)}` : '');
   const liveHead = [h('h2', null, 'Live jobs'),
     ls.stale ? staleMark(ls.stale) : null,
-    ls.total ? h('span', { class: 'muted small' }, `${ls.running} running · ${ls.waiting} waiting${ls.finished ? ` · ${ls.finished} probably finished` : ''}${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
+    ls.total ? h('span', { class: 'muted small' }, `${ls.running} running${note(ls.runningEarlier)} · ${ls.waiting} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${ls.finished} probably finished` : ''}${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
     cut ? h('span', { class: 'muted small', 'data-scope': 'live-cut' }, `Showing the first ${ls.rows.length} of ${ls.total}`) : null];
   main.appendChild(panelWith(liveHead, cut ? kit.action({ label: 'View in Jobs', href: OPEN_JOBS_HREF, icon: 'arrow-right', small: true }) : null,
     ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: !ls.stale ? 'Nothing running or waiting.' : ls.stale.asOf ? `Nothing was running or waiting ${asOf(ls.stale.asOf)}.` : 'Running and waiting jobs are not known: GitHub has not synced yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),

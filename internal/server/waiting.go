@@ -90,6 +90,9 @@ func (s *Server) waitingJobs(ctx context.Context, now time.Time, gh api.GitHubSt
 			continue
 		}
 		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt}
+		if j.EarlierRead {
+			job.EarlierRead = *j.ConfirmedAt
+		}
 		jobs = append(jobs, job)
 		if j.Status == "queued" {
 			queued = append(queued, job)

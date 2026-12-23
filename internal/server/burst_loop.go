@@ -301,6 +301,9 @@ func (s *Server) burstSample(ctx context.Context, at time.Time) (burst.Sample, e
 	}
 	in := burst.Input{Now: openJobsAt(at, gh), Settings: settings.Burst}
 	for _, j := range queued {
+		if !j.EarlierRead.IsZero() {
+			continue // it may have run since, on the very VM to be judged
+		}
 		in.Groups = append(in.Groups, burst.Group{Repo: j.Repo, Labels: j.Labels, Jobs: []time.Time{j.CreatedAt}})
 	}
 	for _, g := range burst.Decide(in).Groups {

@@ -159,10 +159,13 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 	out := &api.BurstState{Mode: st.Burst.Mode, AsOf: now, MaxUSDPerDay: st.Burst.MaxUSDPerDay, VMUSDPerHour: st.Burst.VMUSDPerHour, Groups: []api.BurstGroup{},
 		Day: burstUsage(samples, queueSampleSpan(st.PollIntervalS), now)}
 	out.Day.USD = math.Round(out.Day.VMHours*st.Burst.VMUSDPerHour*100) / 100
-	created := map[string][]time.Time{}
+	created, earlier := map[string][]time.Time{}, map[string][]time.Time{}
 	for _, j := range jobs {
 		k := routing.GroupKey(j.Repo, j.Labels)
 		created[k] = append(created[k], j.CreatedAt)
+		if !j.EarlierRead.IsZero() {
+			earlier[k] = append(earlier[k], j.EarlierRead)
+		}
 	}
 	// While open jobs are only last known, waits are as they were at the last
 	// sync, as on the whole page.
@@ -176,6 +179,15 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 	for _, g := range d.Groups {
 		out.Groups = append(out.Groups, api.BurstGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Waiting: g.Waiting, Overdue: g.Overdue,
 			OldestCreatedAt: g.Oldest, Wanted: g.Wanted, Reason: g.Reason})
+		for _, t := range earlier[routing.GroupKey(g.Repo, g.Labels)] {
+			if out.EarlierRead == nil {
+				out.EarlierRead = &api.EarlierRead{ReadAt: t}
+			}
+			out.EarlierRead.Jobs++
+			if t.Before(out.EarlierRead.ReadAt) {
+				out.EarlierRead.ReadAt = t
+			}
+		}
 	}
 	return out, nil
 }

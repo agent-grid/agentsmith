@@ -81,7 +81,9 @@ type BurstState struct {
 	MaxUSDPerDay float64      `json:"max_usd_per_day"`
 	VMUSDPerHour float64      `json:"vm_usd_per_hour"`
 	Groups       []BurstGroup `json:"groups"` // waiting label sets, oldest first
-	Day          BurstUsage   `json:"day"`
+	// EarlierRead: of the jobs in Groups, those a sync before the last read.
+	EarlierRead *EarlierRead `json:"earlier_read,omitempty"`
+	Day         BurstUsage   `json:"day"`
 }
 
 // BurstGroup is the waiting jobs of one repo and label set.

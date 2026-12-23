@@ -957,6 +957,19 @@ func TestBurstSampleFromSync(t *testing.T) {
 		if !slices.Equal(smp.Ran, []burst.RunnerRef{{Org: "acme", ID: 1}}) {
 			t.Errorf("%s: ran %+v", mode, smp.Ran)
 		}
+		// The next sync does not read the run: its job still waits as far as
+		// anybody knows, but is no evidence against a VM that may have run it.
+		e.advance(time.Minute)
+		e.synced(func(g *api.GitHubStatus) { g.RecentSyncs = []time.Time{*g.LastSuccessAt, began} })
+		gh, err := e.st.JobGitHubStatus(t.Context())
+		e.ok(err)
+		_, queued, err := e.srv.waitingJobs(t.Context(), e.now(), gh)
+		e.ok(err)
+		smp, err = e.srv.burstSample(t.Context(), e.now())
+		e.ok(err)
+		if len(queued) != 1 || queued[0].EarlierRead.IsZero() || len(smp.Overdue) != 0 {
+			t.Errorf("%s: read earlier: queued %+v, overdue %+v", mode, queued, smp.Overdue)
+		}
 	}
 }
 

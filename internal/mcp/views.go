@@ -131,6 +131,26 @@ type LiveJobs struct {
 	Unconfirmed       int    `json:"unconfirmed,omitempty"`
 	// ProbablyFinished: see JobRow.ProbablyFinishedAt.
 	ProbablyFinished int `json:"probably_finished,omitempty"`
+	// Of Waiting and Running, see EarlierRead.
+	WaitingEarlierRead *EarlierRead `json:"waiting_earlier_read,omitempty"`
+	RunningEarlierRead *EarlierRead `json:"running_earlier_read,omitempty"`
+}
+
+// EarlierRead: jobs of a count that a sync before the last one read
+// (api.EarlierRead).
+type EarlierRead struct {
+	Jobs   int  `json:"jobs"`
+	ReadAt Time `json:"read_at"`
+}
+
+// earlierReadSchema describes an EarlierRead of the count named of.
+func earlierReadSchema(of string) Schema {
+	s := Obj(map[string]Schema{
+		"jobs":    Int("How many."),
+		"read_at": timeS("The oldest of those reads."),
+	}, "jobs", "read_at")
+	s["description"] = "Of " + of + ", jobs last read from GitHub before the last sync, because many open runs are re-read in turns. They are counted; some may have finished since read_at. Absent when none."
+	return s
 }
 
 var liveJobsSchema = Obj(map[string]Schema{
@@ -139,8 +159,10 @@ var liveJobsSchema = Obj(map[string]Schema{
 	"running":              Int("Jobs running now on any runner, exact. Leaves out probably_finished."),
 	"running_fleet":        Int("Of running, those on machines with an agent."),
 	"running_own_no_agent": Int("Of running, those on your own self-hosted runners without an agent. Not a third party."),
-	"unconfirmed":          Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+	"unconfirmed":          Int("Open jobs GitHub has not confirmed recently, in neither count."),
 	"probably_finished":    Int("Jobs GitHub still shows in progress whose runner has gone idle since, in no other count. Absent when none."),
+	"waiting_earlier_read": earlierReadSchema("waiting"),
+	"running_earlier_read": earlierReadSchema("running"),
 }, "waiting", "running", "running_fleet", "running_own_no_agent")
 
 // SyncState is the GitHub sync state. Error is a fixed code.
@@ -254,6 +276,7 @@ type Burst struct {
 	HoursCovered24h float64      `json:"hours_covered_24h"`
 	USD24h          float64      `json:"usd_24h"`
 	MaxUSDPerDay    float64      `json:"max_usd_per_day"`
+	EarlierRead     *EarlierRead `json:"earlier_read,omitempty"` // of the jobs in Groups
 }
 
 // BurstGroup is one repo and label set whose jobs wait.
@@ -495,8 +518,8 @@ type JobRow struct {
 	// ForkPR marks a job from a fork's pull request: its names and branch
 	// were chosen by someone outside the repo.
 	ForkPR bool `json:"fork_pr,omitempty"`
-	// Unconfirmed: an open job whose state GitHub has not confirmed since
-	// the last successful sync (SPEC.md §3.1 "Unconfirmed jobs").
+	// Unconfirmed: an open job whose state GitHub has not confirmed within
+	// the last three syncs (SPEC.md §3.1 "Unconfirmed jobs").
 	Unconfirmed bool  `json:"unconfirmed,omitempty"`
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
 	// LastKnown: unconfirmed because no sync is current, but open at the last one.
@@ -690,6 +713,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"hours_covered_24h": Num("Hours of the last 24 with a recorded decision; the rest is unknown, not zero."),
 		"usd_24h":           Num("What vm_hours_24h costs in US dollars at the hourly price set in Settings: an estimate, not a bill."),
 		"max_usd_per_day":   Num("The daily spend cap set in Settings."),
+		"earlier_read":      earlierReadSchema("the jobs in groups, which wanted is worked out from"),
 	}, "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
 }, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "live", "waiting", "open_jobs", "sample_window", "capability")
 
@@ -738,7 +762,7 @@ var JobRowSchema = Obj(map[string]Schema{
 	"machine":  machineRefSchema, "runner_name": Untrusted(""),
 	"url":     Str("GitHub job page, built from ids."),
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
-	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +
+	"unconfirmed": Bool("An open job GitHub has not confirmed within the last three syncs (or GitHub is not syncing): " +
 		"its status may be out of date and it may have finished. Never counted as running or queued now."),
 	"last_known": Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
 	"probably_finished_at": timeS("Probably finished, waiting for GitHub to confirm: when the job's runner went idle after the job started, as its agent reported, while status still says in_progress. " +
