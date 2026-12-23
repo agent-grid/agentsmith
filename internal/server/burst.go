@@ -11,12 +11,13 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/burst"
+	"github.com/agent-grid/agentsmith/internal/burst/azure"
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
-// Burst runners (SPEC.md §3.7): the settings and the dry run. Nothing here
-// creates a VM or calls a cloud.
+// Burst runners (SPEC.md §3.7): the rules for each setting and the dry run.
+// Nothing here creates a VM or calls a cloud.
 
 const (
 	burstDay          = 24 * time.Hour
@@ -61,7 +62,34 @@ func cleanBurstSettings(in api.BurstSettings) (api.BurstSettings, error) {
 		pools = append(pools, clean)
 	}
 	in.Pools = pools
+	if in.Azure != nil {
+		a, err := cleanAzureSettings(*in.Azure)
+		if err != nil {
+			return in, err
+		}
+		in.Azure = &a
+	}
 	return in, nil
+}
+
+// cleanAzureSettings trims the fields and holds them to the provider's own
+// rules. An error names the field, never its value.
+func cleanAzureSettings(in api.AzureSettings) (api.AzureSettings, error) {
+	for _, f := range []*string{&in.SubscriptionID, &in.TenantID, &in.ClientID, &in.ResourceGroup, &in.Region, &in.SubnetID, &in.ImageID, &in.VMSize} {
+		*f = strings.TrimSpace(*f)
+	}
+	if in.VMSize == "" {
+		in.VMSize = azure.DefaultVMSize
+	}
+	bad := azure.Config{SubscriptionID: in.SubscriptionID, TenantID: in.TenantID, ClientID: in.ClientID, ResourceGroup: in.ResourceGroup,
+		Region: in.Region, SubnetID: in.SubnetID, ImageID: in.ImageID, VMSize: in.VMSize}.Invalid()
+	switch bad {
+	case "":
+		return in, nil
+	case "subnet_id", "image_id":
+		return in, inputErrorf("burst azure.%s must be the full resource id of one in the resource group", bad)
+	}
+	return in, inputErrorf("burst azure.%s is missing or not valid", bad)
 }
 
 func cleanBurstPool(p api.BurstPool, n int) (api.BurstPool, error) {

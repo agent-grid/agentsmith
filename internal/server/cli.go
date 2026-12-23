@@ -24,6 +24,7 @@ const serverUsage = `Usage:
   agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] [--json] | list [--json] | revoke ID
   agentsmith server mcp-operate on|off [--data-dir DIR]
   agentsmith server github set-token [--provision] [--token-file FILE]   # else the token on stdin
+  agentsmith server burst set-credential|clear-credential azure|github [--data-dir DIR]   # set: the credential on stdin
   agentsmith server watch add|remove|list [owner/repo]
   agentsmith server doctor [--data-dir DIR] [--json]
   agentsmith server drain <machine> --until reboot|undrain [--wait] [--timeout 30m] [--data-dir DIR]
@@ -94,6 +95,8 @@ func (c *cli) main(args []string) error {
 			return cliutil.Usagef("usage: agentsmith server github set-token [--provision] [--token-file FILE] < token | clear-token --poll|--provision")
 		}
 		return c.githubSetToken(args[2:])
+	case "burst":
+		return c.burst(args[1:])
 	case "watch":
 		return c.watch(args[1:])
 	case "doctor":
