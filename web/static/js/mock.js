@@ -265,6 +265,9 @@ let nextRunID = 11873400000;
 let nextJobID = 33150000000;
 const RUNS = [];
 const JOBS = [];
+// Jobs cancelled before a runner took them, by job id: superseded, new_event
+// or no_newer_run (SPEC.md §6 "Jobs that never started").
+const CANCELLED_WAITING = new Map();
 
 function simulateRun(repo, workflow, at, event, branch, sha) {
   const run = { id: nextRunID += Math.floor(between(3, 40)), repo, workflow, event, branch, sha, created: at, attempt: rnd() < 0.04 ? 2 : 1 };
@@ -410,6 +413,25 @@ function diurnal(ms) {
       break;
     }
   }
+  // Jobs cancelled while they waited: replaced by a push, by a second run of
+  // the same commit, and by hand. No rnd(), as above.
+  if (!HEALTHY) {
+    const cancelled = (by, kind, repo, branch, created, end, sha, names) => {
+      const run = { id: nextRunID += 17, repo, workflow: Object.keys(WORKFLOWS[repo])[0], event: 'pull_request', branch, sha, created, attempt: 1 };
+      RUNS.push(run);
+      for (const name of names) {
+        const id = nextJobID += 11;
+        JOBS.push({ id, run_id: run.id, run_attempt: 1, repo, workflow: run.workflow, name, branch, event: run.event, head_sha: sha,
+          created, start: end, end, neverStarted: true, conclusion: 'cancelled', labels: kind });
+        CANCELLED_WAITING.set(id, by);
+      }
+    };
+    const next = branch => RUNS.findLast(r => r.branch === branch && r.created >= T0 - 7 * MIN);
+    const push = next('agent/add-metrics'), again = next('agent/retry-queue');
+    if (push) cancelled('superseded', LNX, push.repo, push.branch, push.created - 390 * S, push.created + S, 'cd'.repeat(20), ['lint', 'unit (linux)']);
+    if (again) cancelled('new_event', LNX, again.repo, again.branch, again.created - 250 * S, again.created + S, again.sha, ['unit (linux)']);
+    cancelled('no_newer_run', MAC, 'acme/api', 'fix/cache-key', T0 - 55 * MIN, T0 - 44 * MIN, 'ef'.repeat(20), ['ios-client']);
+  }
   // Defence in depth: one non-GitHub URL that must not become a link.
   const victim = JOBS.find(j => j.repo === 'acme/api' && j.created < T0 - 4 * DAY && !j.skipped);
   if (victim) victim.badURL = true;
@@ -436,6 +458,12 @@ function jobAt(j, now) {
   if (j.labels) out.labels = j.labels;
   if (j.start > now) {
     out.status = 'queued';
+    return out;
+  }
+  if (j.neverStarted) { // no runner took it: it waited until it was cancelled
+    out.conclusion = j.conclusion;
+    out.completed_at = iso(j.end);
+    out.queue_s = Math.round((j.end - j.created) / S);
     return out;
   }
   out.started_at = iso(j.start);
@@ -546,20 +574,26 @@ function successPct(jobs) {
   return all ? round1((ok / all) * 100) : null;
 }
 
-function summary(jobs) {
+const cancelledWaits = jobs => jobs.filter(j => CANCELLED_WAITING.has(j.id) && j.status === 'completed');
+
+// waits: jobs that never started, in the queue times only (SPEC.md §6).
+function summary(jobs, waits = []) {
   const done = jobs.filter(j => j.status === 'completed');
+  const queues = [...jobs, ...waits].map(j => j.queue_s);
+  const by = kind => waits.filter(j => CANCELLED_WAITING.get(j.id) === kind).length;
   return {
     count: jobs.length,
     success_pct: successPct(jobs),
     minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
-    queue_p5_s: pctl(jobs.map(j => j.queue_s), 5),
-    queue_p10_s: pctl(jobs.map(j => j.queue_s), 10),
-    queue_mean_s: mean(jobs.map(j => j.queue_s)),
+    queue_p5_s: pctl(queues, 5),
+    queue_p10_s: pctl(queues, 10),
+    queue_mean_s: mean(queues),
+    cancelled_waiting: { count: waits.length, superseded: by('superseded'), new_event: by('new_event'), no_newer_run: by('no_newer_run') },
     duration_p5_s: pctl(done.map(j => j.duration_s), 5),
     duration_p10_s: pctl(done.map(j => j.duration_s), 10),
-    queue_p50_s: pctl(jobs.map(j => j.queue_s), 50),
-    queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
-    queue_p99_s: pctl(jobs.map(j => j.queue_s), 99),
+    queue_p50_s: pctl(queues, 50),
+    queue_p95_s: pctl(queues, 95),
+    queue_p99_s: pctl(queues, 99),
     duration_p50_s: pctl(done.map(j => j.duration_s), 50),
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
     duration_p99_s: pctl(done.map(j => j.duration_s), 99),
@@ -693,7 +727,7 @@ function queueTrend(all, from, now, starts = []) {
   const at = t => days[Math.floor((dayOf(t) - first) / DAY)];
   for (const j of all) {
     if (j.conclusion === 'skipped') continue;
-    if (j.ran_on === 'fleet' && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
+    if ((j.ran_on === 'fleet' || CANCELLED_WAITING.has(j.id)) && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
   }
   for (const st of starts) if (st >= from && st <= now && at(st)) at(st).started++;
   return days.map((d, i) => {
@@ -879,7 +913,7 @@ function overview(q, mode) {
       : [],
     machines: mc,
     runners: rc,
-    jobs: summary(fleet),
+    jobs: summary(fleet, cancelledWaits(all)),
     utilization_pct: util,
     coverage_pct: coverage,
     hosted_minutes: minutesOn('hosted'),
@@ -1801,7 +1835,7 @@ function capacityFor(q, mode, only) {
     queue_p95_s: pctl(js.map(j => j.queue_s), 95),
   })).sort((a, b) => b.jobs - a.jobs);
   const hints = [];
-  const qp95 = pctl(all.filter(j => j.ran_on === 'fleet').map(j => j.queue_s), 95);
+  const qp95 = pctl(all.filter(j => j.ran_on === 'fleet' || CANCELLED_WAITING.has(j.id)).map(j => j.queue_s), 95);
   if (fleet.load_pct !== null && fleet.load_pct > 70) hints.push({ level: 'bad', text: `At ${target} merges a day the fleet would be ${fleet.load_pct}% loaded. Above 70% jobs start to queue; add runners.` });
   for (const p of pools) {
     if (p.peak_hour_utilization_pct !== null && p.peak_hour_utilization_pct > 85) hints.push({ level: 'warn', text: `The ${p.name} pool hit ${Math.round(p.peak_hour_utilization_pct)}% utilization in its busiest hour. Jobs wait at peak times.` });
@@ -1822,7 +1856,7 @@ function capacityFor(q, mode, only) {
     pools,
     wall_p95_s: criticalP95,
     queue_by_labels: queueByLabels,
-    jobs_started: queueByLabels.reduce((a, x) => a + x.jobs, 0),
+    jobs_started: queueByLabels.reduce((a, x) => a + x.jobs, 0) - cancelledWaits(all).length,
     hints,
   };
   if (critical) out.wall_workflow = critical;

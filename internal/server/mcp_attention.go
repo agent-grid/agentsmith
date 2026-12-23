@@ -20,7 +20,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
-	"github.com/agent-grid/agentsmith/internal/provider"
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -377,12 +376,18 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	}
 	var last, base []float64
 	for _, r := range records {
-		if r.QueueS == nil || r.StartedAt == nil || (r.RanOn != api.RanOnFleet && !selfHosted(r.Labels)) {
+		// The wait ended when a runner took the job, or when it was
+		// cancelled without one.
+		ended := r.StartedAt
+		if r.NeverStarted() {
+			ended = r.CompletedAt
+		}
+		if r.QueueS == nil || ended == nil || (!r.FleetWait() && !selfHosted(r.Labels)) {
 			continue
 		}
-		if r.StartedAt.After(now.Add(-time.Hour)) {
+		if ended.After(now.Add(-time.Hour)) {
 			last = append(last, *r.QueueS)
-		} else if r.StartedAt.After(now.Add(-25 * time.Hour)) {
+		} else if ended.After(now.Add(-25 * time.Hour)) {
 			base = append(base, *r.QueueS)
 		}
 	}
@@ -421,7 +426,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	for _, q := range queued {
 		// A row the last sync did not read may have started long ago: not a
 		// stalled queue.
-		if (q.Unconfirmed && !q.LastKnown) || !asksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
+		if (q.Unconfirmed && !q.LastKnown) || !routing.AsksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
@@ -475,15 +480,6 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 
 func selfHosted(labels []string) bool {
 	return slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, attnSelfHostedLabel) })
-}
-
-// asksSelfHosted reports whether a waiting job is for a self-hosted runner.
-// A runner need not have the label self-hosted, so neither need the job: its
-// labels must only not be GitHub's or another provider's. One that names no
-// labels may ask for anything.
-func asksSelfHosted(labels []string, rules []api.ProviderRule) bool {
-	return selfHosted(labels) || len(labels) > 0 && !routing.Hosted(labels) &&
-		provider.Classify(api.RanOnOther, labels, "", "", rules) == api.ProviderOther
 }
 
 // shortHash is a stable 12-hex id part for a subject made of outside text,

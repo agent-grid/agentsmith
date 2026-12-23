@@ -292,6 +292,12 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 			out.HostedMinutes += jobMinutes(job)
 		case api.RanOnOther:
 			out.OtherMinutes += jobMinutes(job)
+		default:
+			// It never started, or still waits: only a finished wait for the
+			// fleet counts, in the queue times (SPEC.md §6).
+			if job.FleetWait() {
+				fleet.AddWait(job)
+			}
 		}
 	}
 	out.Jobs = fleet.Summary()

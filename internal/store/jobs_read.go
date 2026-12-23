@@ -9,6 +9,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/provider"
+	"github.com/agent-grid/agentsmith/internal/routing"
 )
 
 type JobQuery struct {
@@ -45,7 +46,28 @@ type JobRecord struct {
 	// ForkPR: the job's run is a pull request from a fork (false when
 	// unknown). Read by the MCP tools only; not in api.Job.
 	ForkPR bool
+	// AsksSelfHosted: a job that never started asked for a self-hosted
+	// runner, so its wait counts as a wait for the fleet.
+	AsksSelfHosted bool
+	// NewerRun: for a job cancelled before a runner took it, whether a later
+	// run took its run's place (newerRun). Zero on every other job.
+	NewerRun NewerRun
 }
+
+// NewerRun is what a later run of the same repo, workflow and branch, created
+// around the last update of a cancelled job's run, says about the cancel.
+type NewerRun int
+
+const (
+	NewerRunNone        NewerRun = iota
+	NewerRunSameCommit           // only of the same commit: a new event
+	NewerRunOtherCommit          // of another commit: the run was superseded
+)
+
+// FleetWait reports whether the job's queue time, if it has one, is a wait
+// for this fleet: it ran on it, or it never started and asked for a
+// self-hosted runner.
+func (r JobRecord) FleetWait() bool { return r.RanOn == api.RanOnFleet || r.AsksSelfHosted }
 
 // QueryJobs lists jobs. A Provider filter other than the fleet is applied
 // after classification, so pages are read until Limit jobs match.
@@ -115,6 +137,13 @@ func notCopied(prefix string) string {
 // which applies it unless IncludeCopies).
 func countedJob(prefix string) string {
 	return prefix + "conclusion<>'skipped' AND " + notCopied(prefix)
+}
+
+// startedJob is api.Job.NeverStarted in SQL, negated: every query that reads
+// started_at as a start needs it, or a job cancelled while it waited counts
+// as started the moment it was created.
+func startedJob(prefix string) string {
+	return "NOT (" + prefix + "status='completed' AND COALESCE(" + prefix + "runner_id,0)=0 AND " + prefix + "runner_name='')"
 }
 
 // isCopy is api.Job.Copied from a job's row: a later attempt that started
@@ -260,7 +289,20 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 const jobCols = `j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url,
-		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at`
+		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + newerRun
+
+// newerRun is JobRecord.NewerRun in SQL. GitHub's job record does not say why
+// a job was cancelled, so the runs around it do: a run of the same repo,
+// workflow and branch, created later than the job's own run and within 240 s
+// of that run's last update, before or after it. A run without a branch or a
+// commit SHA says nothing.
+const newerRun = `CASE WHEN j.status='completed' AND j.conclusion='cancelled' AND COALESCE(j.runner_id,0)=0 AND j.runner_name='' THEN
+		COALESCE((SELECT MAX(CASE WHEN newer.head_sha<>mine.head_sha THEN 2 ELSE 1 END)
+		FROM runs mine CROSS JOIN runs newer INDEXED BY runs_by_repo_created
+		WHERE mine.id=j.run_id AND mine.head_branch<>'' AND mine.head_sha<>'' AND newer.head_sha<>'' AND newer.repo=mine.repo
+		AND newer.created_at BETWEEN mine.updated_at-240 AND mine.updated_at+240
+		AND (newer.created_at,newer.id)>(mine.created_at,mine.id)
+		AND newer.workflow_id=mine.workflow_id AND newer.head_branch=mine.head_branch),0) ELSE 0 END`
 
 // UnconfirmedAfter is how long after the last successful GitHub sync the
 // poller counts as not syncing: three poll intervals, at least 5 minutes.
@@ -333,7 +375,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	var labels string
 	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
 		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
-		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced)
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.NewerRun)
 	if err != nil {
 		return job, err
 	}
@@ -347,6 +389,17 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 		// (rows ingested before v16): no start, no queue time yet.
 		started.Valid = false
 		job.StartedAt = nil
+	}
+	if job.NeverStarted() {
+		// No runner took it: GitHub's started_at is no start here either. It
+		// waited until it completed; one that completed the second it was
+		// created never waited, which is no queue time, not 0.
+		started.Valid = false
+		job.StartedAt = nil
+		if completed.Valid && completed.Int64 > created {
+			queue := float64(completed.Int64 - created)
+			job.QueueS = &queue
+		}
 	}
 	if started.Valid && started.Int64 >= created {
 		queue := float64(started.Int64 - created)
@@ -364,6 +417,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	}
 	err = json.Unmarshal([]byte(labels), &job.Labels)
 	job.Provider = provider.Classify(job.RanOn, job.Labels, job.RunnerName, job.RunnerGroup, rules)
+	job.AsksSelfHosted = job.NeverStarted() && routing.AsksSelfHosted(job.Labels, rules)
 	if job.Status != "completed" {
 		job.ConfirmedAt = NullTime(synced)
 		open := fresh.open(&job.Job)
@@ -564,7 +618,7 @@ func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.D
 	}
 	args = append(args, int(to.Sub(from)/bucket)+1)
 	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/?, COUNT(*) FROM jobs INDEXED BY jobs_by_created
-	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND `+countedJob("")+filter+` GROUP BY 1 LIMIT ?`, args...)
+	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND `+countedJob("")+` AND `+startedJob("")+filter+` GROUP BY 1 LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}

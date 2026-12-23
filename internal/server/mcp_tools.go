@@ -171,7 +171,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 			Count: ov.Jobs.Count, SuccessPct: mcp.PctPtr(ov.Jobs.SuccessPct), Minutes: int64(math.Round(ov.Jobs.Minutes)),
 			QueueP5S: mcp.Seconds(ov.Jobs.QueueP5S), QueueP10S: mcp.Seconds(ov.Jobs.QueueP10S),
 			QueueP50S: mcp.Seconds(ov.Jobs.QueueP50S), QueueP95S: mcp.Seconds(ov.Jobs.QueueP95S), QueueP99S: mcp.Seconds(ov.Jobs.QueueP99S),
-			QueueMeanS:  mcp.Seconds(ov.Jobs.QueueMeanS),
+			QueueMeanS: mcp.Seconds(ov.Jobs.QueueMeanS), CancelledWaiting: mcp.CancelledWaiting(ov.Jobs.CancelledWaiting),
 			DurationP5S: mcp.Seconds(ov.Jobs.DurationP5S), DurationP10S: mcp.Seconds(ov.Jobs.DurationP10S),
 			DurationP50S: mcp.Seconds(ov.Jobs.DurationP50S), DurationP95S: mcp.Seconds(ov.Jobs.DurationP95S),
 			DurationP99S: mcp.Seconds(ov.Jobs.DurationP99S), DurationMeanS: mcp.Seconds(ov.Jobs.DurationMeanS),
@@ -637,7 +637,8 @@ func jobURL(repo string, runID, jobID int64) string {
 }
 
 // jobRow is one job for the MCP tools. queue_s is the queue time
-// (started_at − created_at) once a runner started the job; while it still
+// (started_at − created_at) once a runner started the job, or completed_at −
+// created_at when it ended without ever getting one; while it still
 // waits, the wait so far: up to now, or up to confirmed_at when unconfirmed
 // (SPEC.md §3.1), never an open-ended guess.
 func jobRow(j api.Job, now time.Time) mcp.JobRow {

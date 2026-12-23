@@ -12,7 +12,8 @@ import (
 // its own time:
 //   - N and the percentiles: the fleet jobs created that day, by the
 //     Overview queue tile's rules (Population.Add: skipped jobs and re-run copies left out, a
-//     queue time only once a job has started); records are the window's
+//     queue time once a job has started, or ended without ever getting a
+//     runner: JobRecord.FleetWait); records are the window's
 //     jobs, created in [from, now]. A day with none has null percentiles, a
 //     gap, never 0.
 //   - JobsStarted: the fleet jobs (not skipped, not re-run copies) that started that day inside
@@ -37,7 +38,7 @@ func QueueTrend(records []store.JobRecord, starts map[int]int, from, now time.Ti
 		if !j.Counted() {
 			continue
 		}
-		if j.RanOn != api.RanOnFleet || j.QueueS == nil {
+		if !j.FleetWait() || j.QueueS == nil {
 			continue
 		}
 		if i := at(j.CreatedAt); i >= 0 {

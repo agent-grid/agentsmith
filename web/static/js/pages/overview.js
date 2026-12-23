@@ -653,7 +653,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
         say: queueSay,
         more: queueLines(j),
-        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs.', PCTL_ABOUT],
+        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs. A job that ended without ever getting a runner (cancelled while it waited, for example) counts with the time until it ended.', cancelledWaitingLine(j), PCTL_ABOUT].filter(Boolean),
       }),
       kit.statTile({
         label: 'Utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
@@ -872,6 +872,13 @@ function historyNote(d, win) {
   const span = days ? ` This window holds ${held < 1 ? 'less than a day' : `${Math.round(held)} of its ${days} days`} of jobs.` : '';
   return h('div', { class: 'statusline history-note', role: 'note', 'data-scope': 'history-note' },
     lucide('info', { size: 14 }), h('span', null, h('strong', null, `Job history starts ${date}.`), span));
+}
+
+// Overview.jobs.cancelled_waiting (SPEC §6 "Jobs that never started").
+function cancelledWaitingLine(j) {
+  const c = j.cancelled_waiting;
+  if (!c || !c.count) return null;
+  return `Cancelled while waiting: ${fmtNum(c.count)}. Replaced by a run of a newer commit: ${fmtNum(c.superseded)}. By a new run of the same commit: ${fmtNum(c.new_event)}. No newer run: ${fmtNum(c.no_newer_run)}.`;
 }
 
 // Queue time per day: the main view at 14 days and more (Overview.queue_trend).

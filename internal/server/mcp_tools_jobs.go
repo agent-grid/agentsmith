@@ -473,8 +473,21 @@ func cleanSHA(s string) string {
 
 // ---------------------------------------------------------------------------
 
-func queueStats(qs []float64) mcp.QueueStats {
-	out := mcp.QueueStats{N: len(qs)}
+// waits are the queue times of a set of jobs, and how many of those jobs were
+// cancelled while they waited.
+type waits struct {
+	qs        []float64
+	cancelled api.CancelledWaiting
+}
+
+func (w *waits) add(r store.JobRecord) {
+	w.qs = append(w.qs, *r.QueueS)
+	analytics.CountCancelled(&w.cancelled, r)
+}
+
+func queueStats(w waits) mcp.QueueStats {
+	qs := w.qs
+	out := mcp.QueueStats{N: len(qs), CancelledWaiting: mcp.CancelledWaiting(w.cancelled)}
 	if len(qs) == 0 {
 		return out
 	}
@@ -504,17 +517,17 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
-	var cur, prev []float64
-	groups := map[string][]float64{}
+	var cur, prev waits
+	groups := map[string]*waits{}
 	for _, r := range records {
 		if r.QueueS == nil {
 			continue
 		}
 		if r.CreatedAt.Before(now.Add(-d)) {
-			prev = append(prev, *r.QueueS)
+			prev.add(r)
 			continue
 		}
-		cur = append(cur, *r.QueueS)
+		cur.add(r)
 		var key string
 		switch a.GroupBy {
 		case "labels":
@@ -523,18 +536,24 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 			key = mcp.Clean(r.Repo)
 		case "machine":
 			key = cmp.Or(r.MachineID, r.RanOn, "unknown")
+			if r.NeverStarted() {
+				key = "not_started"
+			}
 		case "hour":
 			key = r.CreatedAt.UTC().Format("15")
 		default:
 			continue
 		}
-		groups[key] = append(groups[key], *r.QueueS)
+		if groups[key] == nil {
+			groups[key] = &waits{}
+		}
+		groups[key].add(r)
 	}
 	out := mcp.QueueTimes{AsOf: mcp.Time(s.mcpNow()), Window: window, GroupBy: a.GroupBy,
 		Overall: queueStats(cur), Previous: queueStats(prev), Groups: []mcp.QueueGroup{}}
-	for k, qs := range groups {
-		st := queueStats(qs)
-		out.Groups = append(out.Groups, mcp.QueueGroup{Key: k, N: st.N, P50S: st.P50S, P95S: st.P95S, P99S: st.P99S, MaxS: st.MaxS})
+	for k, w := range groups {
+		st := queueStats(*w)
+		out.Groups = append(out.Groups, mcp.QueueGroup{Key: k, N: st.N, P50S: st.P50S, P95S: st.P95S, P99S: st.P99S, MaxS: st.MaxS, CancelledWaiting: st.CancelledWaiting})
 	}
 	slices.SortFunc(out.Groups, func(x, y mcp.QueueGroup) int { return cmp.Or(cmp.Compare(y.N, x.N), cmp.Compare(x.Key, y.Key)) })
 	if len(out.Groups) > mcpMaxLimit {

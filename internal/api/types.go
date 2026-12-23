@@ -969,6 +969,9 @@ type JobSummary struct {
 	// DurationMeanS is the mean over the same jobs as the duration
 	// percentiles; null when none has a duration, never 0.
 	DurationMeanS *float64 `json:"duration_mean_s"`
+	// CancelledWaiting counts the jobs among the queue times that were
+	// cancelled before a runner took them. They are not in Count or Minutes.
+	CancelledWaiting CancelledWaiting `json:"cancelled_waiting"`
 }
 
 // OverviewPt is one time bucket (1 min for 1h, 5 min for 24h, 1 h for 7d).
@@ -978,7 +981,8 @@ type JobSummary struct {
 // null, never 0.
 // QueueDay is one UTC day of Overview.queue_trend. Both counts are fleet
 // jobs. N, P50S, P95S and P99S: the queue time of the fleet jobs created
-// that day that have started (the population of the Overview's queue tile);
+// that day that have started or ended without ever getting a runner (the
+// population of the Overview's queue tile);
 // the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
 // fleet jobs that started that day, whenever created. Partial: the day is
 // cut by the window's start or is today.
@@ -1380,8 +1384,8 @@ type Job struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
-	QueueS      *float64   `json:"queue_s"`    // started_at − created_at
-	DurationS   *float64   `json:"duration_s"` // completed_at − started_at
+	QueueS      *float64   `json:"queue_s"`    // started_at − created_at; NeverStarted: completed_at − created_at
+	DurationS   *float64   `json:"duration_s"` // completed_at − started_at; null when NeverStarted
 	RunnerID    *int64     `json:"runner_id"`
 	RunnerName  string     `json:"runner_name,omitempty"`
 	RunnerGroup string     `json:"runner_group,omitempty"`
@@ -1414,6 +1418,27 @@ type Job struct {
 // skipped and not a re-run copy (SPEC.md §6). The store's countedJob is the
 // same rule in SQL.
 func (j Job) Counted() bool { return j.Conclusion != "skipped" && !j.Copied }
+
+// NeverStarted reports whether a finished job never got a runner: completed,
+// whatever its conclusion, with no runner id and no runner name. It did not
+// run, though GitHub sends started_at = created_at for it: it has no start,
+// no duration and no minutes, and its queue time is the whole time until it
+// completed (SPEC.md §6 "Jobs that never started"). The store's startedJob is
+// the opposite in SQL.
+func (j Job) NeverStarted() bool {
+	return j.Status == "completed" && (j.RunnerID == nil || *j.RunnerID == 0) && j.RunnerName == ""
+}
+
+// CancelledWaiting counts jobs cancelled while they waited for a runner. They
+// are in the queue times beside it, with their wait until the cancel. The
+// split looks for a later run of the same repo, workflow and branch, created
+// within 240 s of the last update of the job's run (SPEC.md §6 "Jobs that never started").
+type CancelledWaiting struct {
+	Count      int `json:"count"`        // the sum of the three below
+	Superseded int `json:"superseded"`   // such a run, with another commit
+	NewEvent   int `json:"new_event"`    // such a run, but only with the same commit
+	NoNewerRun int `json:"no_newer_run"` // anything else
+}
 
 type RollupStats struct {
 	Runs       int      `json:"runs"`
@@ -1656,7 +1681,7 @@ type CapacityPool struct {
 
 type LabelQueue struct {
 	Labels    []string `json:"labels"`
-	Jobs      int      `json:"jobs"`
+	Jobs      int      `json:"jobs"` // with a queue time: started, or ended without ever getting a runner
 	QueueP50S *float64 `json:"queue_p50_s"`
 	QueueP95S *float64 `json:"queue_p95_s"`
 }

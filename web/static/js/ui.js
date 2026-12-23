@@ -157,7 +157,7 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey } = {}) {
   return h('div', { class: 'table-wrap' }, h('table', { class: 't' }, thead, tbody));
 }
 
-export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it.';
+export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it, or to its end when no runner ever did.';
 
 export function durCell(job) {
   if (job.unconfirmed && job.status !== 'completed') return unconfirmedCell(job);
