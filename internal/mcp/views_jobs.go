@@ -372,7 +372,7 @@ type Evidence struct {
 	SyncError       string   `json:"sync_error,omitempty"`
 	PauseReason     string   `json:"pause_reason,omitempty"` // github_sync_stale: api.GitHubPause*
 	Exposure        string   `json:"exposure,omitempty"`     // repo_exposed: public | fork_pr | unknown
-	ExposedCodes    []string `json:"exposed,omitempty"`      // observed_runner_exposed: write | credentials_read | unknown
+	ExposedCodes    []string `json:"exposed,omitempty"`      // observed_runner_exposed: write | credentials_read | unknown (alone: couldn't be checked)
 	MemPct          *Pct     `json:"mem_pct,omitempty"`      // memory_pressure, agent-reported
 	SwapUsed        *int64   `json:"swap_used,omitempty"`    // memory_pressure, bytes, agent-reported
 	P50S            *int64   `json:"p50_s,omitempty"`        // jobs_slow: last 6 h
@@ -487,8 +487,9 @@ const (
 	KindMemoryPressure = "memory_pressure"
 	KindJobsSlow       = "jobs_slow"
 	// KindObservedRunnerExposed: an observed Windows runner's files let a
-	// job change what it runs or read its credentials, or could not be
-	// checked (SPEC.md §3.6). Subject: the machine and the root_hash only.
+	// job change what it runs or read its credentials, or (code unknown
+	// alone, worded as such) couldn't be checked (SPEC.md §3.6).
+	// Subject: the machine and the root_hash only.
 	KindObservedRunnerExposed = "observed_runner_exposed"
 
 	SeverityCritical = "critical"
@@ -666,7 +667,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
 			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
-			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes."),
+			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (no read access)."),
 			"affected": Int("Runners, jobs or machines affected."),
 			"cause":    Enum("Waiting item: why its jobs wait.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
