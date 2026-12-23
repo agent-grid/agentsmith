@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -136,6 +137,10 @@ func TestBurstAttention(t *testing.T) {
 		"no evaluation, paused":   {api.BurstOn, func(e *loopEnv) { e.pauseFor(burst.PauseQuota); e.later(wait) }, "burst_paused:quota warning", ""},
 		"the sync is stale": {api.BurstOn, func(e *loopEnv) { e.advance(wait) },
 			"github_sync_stale warning", "No on-demand VM starts meanwhile."},
+		"the sync is stale, no watched repository": {api.BurstOn, func(e *loopEnv) {
+			e.ok(e.st.PutSetting(t.Context(), store.SettingWatchedRepos, []string{}))
+			e.advance(wait)
+		}, "burst_blind warning", "so none starts: GitHub was not read recently."},
 
 		"set up and turned on after days": {api.BurstOff, func(e *loopEnv) {
 			noSecret(e)
@@ -305,6 +310,112 @@ func TestBurstAttentionFailingEvaluations(t *testing.T) {
 	want("one worked", "")
 }
 
+// An evaluation that ends with an error did its work all the same when it
+// started something, or knows why it did not.
+func TestBurstAttentionErrorBesideWork(t *testing.T) {
+	for name, tc := range map[string]struct {
+		call string
+		err  error
+		want string // after 14 more minutes
+	}{
+		"started something":       {"create", &burst.CloudError{Code: burst.CloudUnavailable}, ""},
+		"held for a known reason": {"check", fmt.Errorf("%w: public repositories", burst.ErrGroupOpen), ""},
+		"held, and not known why": {"check", errors.New("no answer"), "burst_blind warning"},
+	} {
+		e := newLoopEnv(t, api.BurstOn)
+		e.look()
+		e.later(10 * time.Minute)
+		e.out.fail = func(call string) error {
+			if call == tc.call {
+				return tc.err
+			}
+			return nil
+		}
+		logs := e.captureLogs()
+		e.evaluate()
+		e.later(10 * time.Minute)
+		e.evaluate() // its beginning counts only if the one before did its work
+		if !strings.Contains(logs.String(), "evaluation") {
+			t.Errorf("%s: no error: %s", name, logs)
+		}
+		e.later(14 * time.Minute)
+		if _, ids := e.burstItems(); ids != tc.want {
+			t.Errorf("%s: %q, want %q", name, ids, tc.want)
+		}
+	}
+}
+
+// The time limit begins anew when what stopped the evaluations is over, also
+// before the loops see that.
+func TestBurstAttentionCountsFromTheEnd(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stop, end func(*loopEnv)
+		during    string
+	}{
+		"a stale sync": {func(e *loopEnv) { e.advance(3 * time.Hour); _, _ = e.srv.burstReady(t.Context()) }, func(e *loopEnv) { e.synced(func(*api.GitHubStatus) {}) }, "github_sync_stale warning"},
+		"a missing credential": {func(e *loopEnv) {
+			e.ok(e.st.PutSecret(t.Context(), store.SecretBurstAzure, ""))
+			e.later(3 * time.Hour)
+		}, func(e *loopEnv) {
+			e.ok(e.st.SetBurstCredential(t.Context(), store.SecretBurstAzure, "fake", store.ActorCLI, e.now()))
+		}, "burst_blind warning"},
+	} {
+		e := newLoopEnv(t, api.BurstOn)
+		_, _ = e.srv.burstReady(t.Context())
+		e.look()
+		want := func(when, want string) {
+			t.Helper()
+			if items, ids := e.burstItems(); ids != want {
+				t.Errorf("%s, %s: %q, want %q: %+v", name, when, ids, want, items)
+			}
+		}
+		tc.stop(e)
+		want("during", tc.during)
+		tc.end(e)
+		want("just over", "")
+		e.later(0)
+		want("seen", "")
+		e.later(14 * time.Minute)
+		want("14 minutes", "")
+		e.later(time.Minute)
+		want("15 minutes", "burst_blind warning")
+	}
+}
+
+// What a replaced credential was refused for is no item any more; what the
+// other one was refused for stays.
+func TestBurstAttentionReplacedCredential(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOff)
+	e.out.err = &burst.CloudError{Code: burst.CloudCredential}
+	e.out.fail = func(call string) error {
+		if call == "runners" {
+			return burst.ErrRunnerCredential
+		}
+		return nil
+	}
+	e.srv.reapBurst(t.Context())
+	e.later(31 * time.Minute)
+	e.srv.reapBurst(t.Context())
+	list, runners := "burst_cleanup:vm_list critical", "burst_cleanup:runner_list:"+shortHash("acme")+" warning"
+	want := func(when, want string) {
+		t.Helper()
+		if _, ids := e.burstItems(); ids != want {
+			t.Errorf("%s: %q, want %q", when, ids, want)
+		}
+	}
+	want("both refused", list+", "+runners)
+	replace := func(key string) {
+		e.ok(e.st.SetBurstCredential(t.Context(), key, "fake-new", store.ActorCLI, e.now()))
+		e.later(time.Minute)
+	}
+	replace(store.SecretBurstAzure)
+	want("Azure's replaced", runners)
+	replace(store.SecretBurstGitHub)
+	want("both replaced", "")
+	e.srv.reapBurst(t.Context()) // the new ones are refused too
+	want("refused again", list+", "+runners)
+}
+
 // Every VM that counts as a failure is in the log once, with its reason code:
 // the item for the pause points there.
 func TestBurstFailedVMIsLogged(t *testing.T) {
@@ -376,6 +487,9 @@ func TestBurstAttentionUnreadable(t *testing.T) {
 			logs := e.captureLogs()
 			items, ids := e.burstItems()
 			want := []string{"burst_unknown critical", "burst_cleanup:vm_delete critical"}
+			if part == "pause" {
+				want[0] = "burst_unknown warning" // whether VMs cost money is known
+			}
 			if part == "last_list" && mode == api.BurstOn {
 				want = append(want, "burst_paused:quota warning")
 			}
@@ -386,8 +500,17 @@ func TestBurstAttentionUnreadable(t *testing.T) {
 				t.Errorf("%s, %s: got %v, want %v; log %s", part, mode, got, want, logs)
 			}
 			for _, it := range items {
-				if it.Kind == mcp.KindBurstUnknown && (!slices.Equal(it.Evidence.BurstUnread, []string{part}) || strings.Contains(it.Summary, "deletes none") != (part == "vms")) {
+				if it.Kind != mcp.KindBurstUnknown {
+					continue
+				}
+				if !slices.Equal(it.Evidence.BurstUnread, []string{part}) {
 					t.Errorf("%s: %+v", part, it)
+				}
+				for says, when := range map[string]bool{"The records of on-demand VMs can't be read": part == "vms", "deletes none": part == "vms", "one without a record": part == "last_list",
+					"are paused can't be read, so none starts": part == "pause", "cost": part != "pause", "Azure resource group": part != "pause"} {
+					if strings.Contains(it.Summary, says) != when {
+						t.Errorf("%s: %q is %v in %q", part, says, !when, it.Summary)
+					}
 				}
 			}
 		}

@@ -31,6 +31,7 @@ const (
 type burstSeen struct {
 	on       time.Time // the mode is on
 	ready    time.Time // on, and nothing is missing for a client
+	known    time.Time // what waits is known (burstQueueKnown)
 	noClient time.Time // no client is in use, also no older one
 	failing  time.Time // the clients can't be made, or what is stored for them not be read
 	failed   time.Time // the last of those tries
@@ -56,7 +57,7 @@ func (n *burstSeen) tried(client bool, err error, now time.Time) {
 	since(&n.failing, err != nil, now)
 	since(&n.failed, false, now)
 	since(&n.failed, err != nil, now)
-	for _, t := range []*time.Time{&n.on, &n.ready, &n.noClient, &n.failing, &n.clock, &n.looked} {
+	for _, t := range []*time.Time{&n.on, &n.ready, &n.known, &n.noClient, &n.failing, &n.clock, &n.looked} {
 		if t.After(now) { // the clock was set back
 			*t = now
 		}
@@ -181,6 +182,9 @@ func (s *Server) burstReady(ctx context.Context) (ready bool, err error) {
 	}
 	on := set.Mode == api.BurstOn
 	since(&b.seen.on, on, now)
+	if known, err := s.burstQueueKnown(ctx); err == nil { // the evaluation reads it again, and logs
+		since(&b.seen.known, known, now)
+	}
 	if set.Azure == nil {
 		since(&b.seen.ready, false, now)
 		b.access = burstAccess{}
@@ -219,8 +223,13 @@ func (s *Server) burstReady(ctx context.Context) (ready bool, err error) {
 	if b.engine.Install == "" { // before its first run; it never changes
 		b.engine.Install = a.install
 	}
-	b.engine.UseClients(c.cloud, c.runners, burst.Changed{Account: !sameAzureAccount(&a.azure, &b.made.azure),
-		CloudCredential: a.azureSecret != b.made.azureSecret, GitHubToken: a.github != b.made.github})
+	changed := burst.Changed{Account: !sameAzureAccount(&a.azure, &b.made.azure), CloudCredential: a.azureSecret != b.made.azureSecret, GitHubToken: a.github != b.made.github}
+	b.engine.UseClients(c.cloud, c.runners, changed)
+	// A list that was refused says nothing about the new credential. The next
+	// run of the reaper does, and still knows since when it fails.
+	b.attention = slices.DeleteFunc(slices.Clone(b.attention), func(t burst.Attention) bool {
+		return t.Refused && (t.Org == "" && changed.CloudCredential || t.Org != "" && changed.GitHubToken)
+	})
 	b.access, b.made, b.checkGroup = a, a, c.checkGroup
 	return true, nil
 }

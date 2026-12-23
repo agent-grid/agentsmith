@@ -101,12 +101,22 @@ func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now 
 	}
 
 	if len(unread) > 0 {
-		what := "so AgentSmith can't say whether any cost money."
+		var says []string
 		if !rowsRead {
-			what = "so AgentSmith can't say whether any cost money, and deletes none meanwhile."
+			says = append(says, "The records of on-demand VMs can't be read, so AgentSmith can't say whether any cost money, and deletes none meanwhile.")
 		}
-		add(item(mcp.KindBurstUnknown, "", mcp.SeverityCritical, "What is stored about on-demand VMs can't be read, "+what+" The server's log says why. Look in the Azure resource group for VMs tagged agentsmith-burst.",
-			nil, mcp.Evidence{BurstUnread: unread}))
+		if !listRead {
+			says = append(says, "Azure's last list of on-demand VMs can't be read, so AgentSmith can't say whether one without a record costs money.")
+		}
+		if !pauseRead {
+			says = append(says, "Whether on-demand VMs are paused can't be read, so none starts.")
+		}
+		says = append(says, "The server's log says why.")
+		sev := mcp.SeverityWarning
+		if !rowsRead || !listRead {
+			sev, says = mcp.SeverityCritical, append(says, "Look in the Azure resource group for VMs tagged agentsmith-burst.")
+		}
+		add(item(mcp.KindBurstUnknown, "", sev, strings.Join(says, " "), nil, mcp.Evidence{BurstUnread: unread}))
 	}
 
 	pauseSaid := pauseRead && pause.Paused() && (on || exist > 0)
@@ -190,7 +200,13 @@ func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now 
 		if !known && err == nil {
 			blocked = []string{api.BurstBlockedSyncStale}
 			blind(burstWhy(blocked))
-		} else {
+			return
+		}
+		if seen.known.After(from) {
+			from = seen.known
+		}
+		// Not before the loops saw that nothing is missing any more.
+		if !seen.ready.IsZero() && !seen.known.IsZero() && now.Sub(from) >= limit {
 			blind("no check got through, and the server's log says why")
 		}
 	}
