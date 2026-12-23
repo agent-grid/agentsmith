@@ -521,6 +521,7 @@ agentsmith server passwd [--password-stdin | --password-file F]
 agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels size-s --runner-count N] [--json]
 agentsmith server api-token create --name NAME [--expires 30d|90d|365d] [--json] | list [--json] | revoke ID
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
+agentsmith server burst set-credential azure|github | clear-credential azure|github   # set: on stdin
 agentsmith server github token-source set (--url URL [--credential-file F] | -- PROGRAM [ARG...]) [--no-check] | check | clear
 agentsmith server github app-token --app-id ID --installation-id ID --key-file F
 agentsmith server watch add|remove|list [owner/repo]
@@ -546,6 +547,7 @@ agentsmith version [--features]
 | `server token create` | Creates a join token, optionally with a runner spec. `--short` makes a short join link. |
 | `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
+| `server burst set-credential\|clear-credential azure\|github` | Stores or removes a credential for on-demand VMs (SPEC.md §3.8). Nothing uses them yet: this version can't create VMs. |
 | `server github token-source set\|check\|clear` | Where the dashboard gets installation tokens of your own GitHub App to poll with ([docs/github-app.md](github-app.md)). Restart the server after `set` or `clear`. |
 | `server github app-token` | Signs with a GitHub App's key file and prints one installation token as JSON. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |

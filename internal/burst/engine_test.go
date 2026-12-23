@@ -90,8 +90,11 @@ func (w *world) restart() {
 
 func (w *world) did(format string, a ...any) { w.calls = append(w.calls, fmt.Sprintf(format, a...)) }
 
+// groupID is the runner group that was checked before a start.
+const groupID = 7
+
 func (w *world) start() (burst.Row, error) {
-	return w.e.Start(w.t.Context(), burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", Labels: []string{"linux", "big"}, Lifetime: 3 * time.Hour, USDPerHour: 0.5})
+	return w.e.Start(w.t.Context(), burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", GroupID: groupID, Labels: []string{"linux", "big"}, Lifetime: 3 * time.Hour, USDPerHour: 0.5})
 }
 
 func (w *world) mustStart() burst.Row {
@@ -308,6 +311,9 @@ func (g github) Register(ctx context.Context, spec burst.RunnerSpec) (int64, str
 		return 0, "", err
 	}
 	g.w.did("register")
+	if spec.GroupID != groupID {
+		g.w.t.Errorf("registered in group %d, not in the one that was checked", spec.GroupID)
+	}
 	if g.w.onRegister != nil {
 		g.w.onRegister()
 	}
@@ -1011,7 +1017,7 @@ func TestStopDuringStart(t *testing.T) {
 	w := newWorld(t)
 	ctx, stop := context.WithCancel(t.Context())
 	w.onCreate = stop
-	r, err := w.e.Start(ctx, burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", Labels: []string{"linux"}, Lifetime: time.Hour})
+	r, err := w.e.Start(ctx, burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", GroupID: groupID, Labels: []string{"linux"}, Lifetime: time.Hour})
 	if err != nil || r.State != burst.Booting {
 		t.Fatalf("%s, %v", r.State, err)
 	}

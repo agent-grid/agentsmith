@@ -206,6 +206,49 @@ type Heartbeat struct {
 	// provisioning with the root-owned allowlist (SPEC.md §3.5); absent, the
 	// server sends it no orders.
 	Provision *ProvisionCapability `json:"provision,omitempty"`
+	// JobUsage is what jobs used on this machine's runners, oldest first, at
+	// most MaxJobUsage: each record until the server acknowledged it (SPEC.md
+	// §3.3 "Usage per job"). Only Linux agents send any.
+	JobUsage []JobUsage `json:"job_usage,omitempty"`
+}
+
+// MaxJobUsage caps Heartbeat.job_usage.
+const MaxJobUsage = 50
+
+// JobUsage is one busy interval of a runner, from its Runner.Worker starting
+// to it exiting, measured from the cgroup of the runner's systemd unit. Times
+// are on the agent's clock. The agent does not know the GitHub job; the
+// server attributes the record.
+type JobUsage struct {
+	Seq            int64     `json:"seq"` // counts up from 1 within one agent process
+	RootHash       string    `json:"root_hash"`
+	Name           string    `json:"name,omitempty"`
+	GitHubRunnerID int64     `json:"github_runner_id,omitempty"`
+	StartedAt      time.Time `json:"started_at"` // the Worker's process start, whole milliseconds; the server's key with root_hash
+	EndedAt        time.Time `json:"ended_at"`   // the first tick without it
+	UsageNumbers
+}
+
+// UsageNumbers is what a job used. Memory includes the page cache charged to
+// the runner's cgroup, also what earlier jobs on the runner left there, so it
+// can be far above what the job needed. A peak is the kernel's own unless marked
+// sampled: then it is the highest 10 s sample and the true one may be higher.
+// Swap and disk are absent when the kernel does not count them for the
+// runner's unit (disk needs the io controller): unknown,
+// never 0.
+type UsageNumbers struct {
+	CPUS             float64 `json:"cpu_s"`      // CPU seconds
+	PeakCores        float64 `json:"peak_cores"` // busiest tick (about 10 s)
+	MemPeak          uint64  `json:"mem_peak"`
+	MemAvg           uint64  `json:"mem_avg"` // mean of the 10 s samples
+	MemPeakSampled   bool    `json:"mem_peak_sampled,omitempty"`
+	SwapPeak         *uint64 `json:"swap_peak,omitempty"`
+	SwapPeakSampled  bool    `json:"swap_peak_sampled,omitempty"`
+	DiskReadBytes    *uint64 `json:"disk_read,omitempty"`
+	DiskWrittenBytes *uint64 `json:"disk_written,omitempty"`
+	// Partial: a counter could not be read during the interval, so the
+	// numbers may be too low. Left out of every aggregate.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // HeartbeatResponse is the server's reply.
@@ -227,6 +270,11 @@ type HeartbeatResponse struct {
 	// is sent until the agent's first report for the order, then only the
 	// id. Never logged or stored by either side.
 	Provision []ProvisionOrder `json:"provision,omitempty"`
+	// JobUsageRecorded is the highest Heartbeat.job_usage seq of the request
+	// the server is done with; the agent forgets the records up to it. Absent
+	// from a server that predates job usage: the agent then drops what it
+	// sent, so the queue never grows for it.
+	JobUsageRecorded int64 `json:"job_usage_recorded,omitempty"`
 }
 
 // ProvisionCapability is Heartbeat.provision (SPEC.md §3.5).
@@ -608,6 +656,47 @@ type LabelCapability struct {
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
 	Jobs          int        `json:"jobs"` // fleet jobs in the window that asked for it
+	// Usage is what those jobs used, absent when none was measured.
+	Usage *UsageDemand `json:"usage,omitempty"`
+}
+
+// UsageDemand sums up the measured jobs of a group (SPEC.md §6 "Job usage").
+type UsageDemand struct {
+	N            int     `json:"n"` // measured jobs; partial ones are left out
+	AvgCoresP50  float64 `json:"avg_cores_p50"`
+	AvgCoresP95  float64 `json:"avg_cores_p95"`
+	PeakCoresP95 float64 `json:"peak_cores_p95"`
+	MemPeakP95   uint64  `json:"mem_peak_p95"`
+	// Over the jobs whose disk writes were counted; absent with none.
+	DiskWrittenP50 *uint64 `json:"disk_written_p50,omitempty"`
+	DiskWrittenP95 *uint64 `json:"disk_written_p95,omitempty"`
+}
+
+// JobUsageReport is GET /api/ui/job-usage: demand per label set and per job
+// name, most jobs first, at most 100 of each (the More counts say how many
+// were left out). Jobs counts finished fleet jobs, measured or not.
+type JobUsageReport struct {
+	Window        string          `json:"window"`
+	LabelSets     []LabelSetUsage `json:"label_sets"`
+	LabelSetsMore int             `json:"label_sets_more"`
+	Jobs          []JobNameUsage  `json:"jobs"`
+	JobsMore      int             `json:"jobs_more"`
+}
+
+// LabelSetUsage is one label set of a JobUsageReport.
+type LabelSetUsage struct {
+	Labels []string     `json:"labels"`
+	Jobs   int          `json:"jobs"`
+	Usage  *UsageDemand `json:"usage,omitempty"` // absent when none was measured
+}
+
+// JobNameUsage is one job (repo, workflow, name) of a JobUsageReport.
+type JobNameUsage struct {
+	Repo     string       `json:"repo"`
+	Workflow string       `json:"workflow"`
+	Name     string       `json:"name"`
+	Jobs     int          `json:"jobs"`
+	Usage    *UsageDemand `json:"usage,omitempty"` // absent when none was measured
 }
 
 // WaitingNow is Overview.waiting: confirmed jobs created in the last 72 h
@@ -1426,6 +1515,18 @@ type Job struct {
 	// again. Copies are listed but left out of every statistic, like skipped
 	// jobs (SPEC.md §6 "Re-run copies").
 	Copied bool `json:"copied,omitempty"`
+	// Usage is what the job used on its runner; absent when not measured
+	// (SPEC.md §3.3 "Usage per job").
+	Usage *JobUsageStats `json:"usage,omitempty"`
+}
+
+// JobUsageStats is Job.usage. The interval is the runner's, on the server's
+// clock: a few seconds around the job's own times.
+type JobUsageStats struct {
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
+	AvgCores  float64   `json:"avg_cores"` // cpu_s ÷ the interval
+	UsageNumbers
 }
 
 // Counted reports whether a job is in the statistics population: not
@@ -1707,6 +1808,10 @@ type Settings struct {
 	GitHubApp          *GitHubConnection  `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 	ProviderRules      []ProviderRule     `json:"provider_rules"`        // user-defined, checked before the maintained mapping
 	Burst              BurstSettings      `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
+	// Whether the two credentials of on-demand VMs are stored (SPEC.md §3.8);
+	// read-only. Only `agentsmith server burst` changes them.
+	BurstAzureSecretSet bool `json:"burst_azure_secret_set"`
+	BurstGitHubTokenSet bool `json:"burst_github_token_set"`
 }
 
 // GitHubSyncLimits is what the poller works with now (SPEC.md §3.1 "Own
@@ -1751,8 +1856,14 @@ type SettingsPatch struct {
 	Watch *WatchChange `json:"watch,omitempty"`
 	// ProviderRules replaces the whole rule list; [] clears it.
 	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
-	// Burst replaces the whole object.
+	// Burst replaces the whole object, but for a missing azure, which keeps
+	// the stored one. With only a mode it changes the mode alone.
 	Burst *BurstSettings `json:"burst,omitempty"`
+	// Password is the admin password, for a burst change that needs it
+	// (SPEC.md §3.8). Never stored or returned.
+	Password string `json:"password,omitempty"`
+	// ConfirmLimits confirms the three limits sent with burst, for turning it on.
+	ConfirmLimits bool `json:"confirm_limits,omitempty"`
 }
 
 // WatchChange is one repo tick: watch (true) or stop watching (false).

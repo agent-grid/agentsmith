@@ -106,10 +106,12 @@ type Runners interface {
 	Delete(ctx context.Context, org string, id int64) error
 }
 
-// RunnerSpec is one runner to register.
+// RunnerSpec is one runner to register. GroupID is the group that was
+// checked: its name may belong to another group by now.
 type RunnerSpec struct {
-	Org, Name, Group string
-	Labels           []string
+	Org, Name string
+	GroupID   int64
+	Labels    []string
 }
 
 var (

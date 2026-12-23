@@ -141,16 +141,6 @@ func (c *Client) RunnerGroupRepos(ctx context.Context, org string, id int64) ([]
 	return names, nil
 }
 
-// RunsForkPRs is ForkPRPolicy for a check that must not take silence for no:
-// nil when GitHub's answer does not say.
-func (c *Client) RunsForkPRs(ctx context.Context, repo string) (*bool, error) {
-	var out struct {
-		Run *bool `json:"run_workflows_from_fork_pull_requests"`
-	}
-	_, err := c.request(ctx, "GET", c.endpoint(repo, "/actions/permissions/fork-pr-workflows-private-repos"), &out)
-	return out.Run, err
-}
-
 // OrgRemaining is how many requests the token has left under /orgs, from the
 // headers of a real answer. GitHub counts those apart from /repos, and
 // GET /rate_limit can't be trusted for either (SPEC.md §3.1). An answer

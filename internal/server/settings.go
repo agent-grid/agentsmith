@@ -161,16 +161,34 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 // handleSettingsPatch: PATCH /api/ui/settings. Changes only the fields
 // present (SettingsPatch); 400 when none is.
 func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
-	var in api.SettingsPatch
-	if !readObject(w, r, &in, maxJSONBody) {
+	var body struct {
+		api.SettingsPatch
+		Burst json.RawMessage `json:"burst"` // which of its fields were sent matters
+	}
+	if !readObject(w, r, &body, maxJSONBody) {
+		return
+	}
+	in := body.SettingsPatch
+	change, err := parseBurstChange(body.Burst, in)
+	if err != nil {
+		badRequest(w, "invalid JSON body")
 		return
 	}
 	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil &&
-		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil && in.GitHubAppRequestsPerHour == nil && in.Burst == nil {
+		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil && in.GitHubAppRequestsPerHour == nil && change == nil {
 		badRequest(w, "nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules or burst")
 		return
 	}
 	ctx := r.Context()
+	if change != nil && in.Watch != nil {
+		// Each can still be refused when it is written, after the other was.
+		badRequest(w, "send watch and burst in two requests")
+		return
+	}
+	if change != nil && change.set.Mode == api.BurstOn && s.Cfg.Demo {
+		writeError(w, http.StatusForbidden, "forbidden", "On-demand VMs can't be turned on in demo mode.")
+		return
+	}
 	// Validate everything before writing anything: the target's value
 	// first, then the watch change (validated and written in one step), and
 	// the target is written last, so a 400 leaves both unchanged.
@@ -200,15 +218,14 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var burstSet api.BurstSettings
-	if in.Burst != nil {
-		var err error
-		if burstSet, err = cleanBurstSettings(*in.Burst); err != nil {
+	// Burst goes first: it can be refused for what is stored, and then
+	// nothing else may be saved.
+	if change != nil {
+		if err := change.clean(); err != nil {
 			s.writeInputOrInternal(w, r, err)
 			return
 		}
-		if burstSet.Mode == api.BurstOn {
-			writeError(w, http.StatusConflict, "burst_unavailable", "This version can only show what it would start (dry run). It can't create cloud VMs yet.")
+		if !s.saveBurst(w, r, change) {
 			return
 		}
 	}
@@ -244,12 +261,6 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.ProviderRules != nil {
 		if err := s.Store.PutSetting(ctx, store.SettingProviderRules, rules); err != nil {
-			s.internalError(w, r, err)
-			return
-		}
-	}
-	if in.Burst != nil {
-		if err := s.Store.PutSetting(ctx, store.SettingBurst, burstSet); err != nil {
 			s.internalError(w, r, err)
 			return
 		}

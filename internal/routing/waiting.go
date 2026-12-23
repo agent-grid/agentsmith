@@ -201,7 +201,9 @@ func Classify(runners []Runner, jobs []Job) Waiting {
 	return out
 }
 
-func labelKey(labels []string) string {
+// LabelKey is the same for equal label sets: case, order and duplicates are
+// ignored.
+func LabelKey(labels []string) string {
 	l := make([]string, len(labels))
 	for i, s := range labels {
 		l[i] = strings.ToLower(s)
