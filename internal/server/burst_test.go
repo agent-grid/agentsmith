@@ -44,6 +44,8 @@ func TestBurstSettings(t *testing.T) {
 		"lifetime":                  func(b *api.BurstSettings) { b.MaxLifetimeS = 60 },
 		"idle":                      func(b *api.BurstSettings) { b.IdleTimeoutS = 3601 },
 		"hours":                     func(b *api.BurstSettings) { b.MaxVMHoursPerDay = 481 },
+		"spend":                     func(b *api.BurstSettings) { b.MaxUSDPerDay = 0 },
+		"price":                     func(b *api.BurstSettings) { b.VMUSDPerHour = 0 },
 		"no repos":                  func(b *api.BurstSettings) { b.Pools[0].Repos = nil },
 		"bad repo":                  func(b *api.BurstSettings) { b.Pools[0].Repos = []string{"../x"} },
 		"two owners":                func(b *api.BurstSettings) { b.Pools[0].Repos = []string{"acme/web", "other/lib"} },
@@ -128,6 +130,21 @@ func TestBurstDryRun(t *testing.T) {
 	if b := overview("").Burst; b.Wanted != 1 || b.Unserved != 1 || b.Reason != api.BurstReasonMaxVMs || b.Day.PeakUnserved != 1 {
 		t.Fatalf("one VM at most: %+v", b)
 	}
+	// 2 VMs in 36 samples of 2 minutes: 2.4 VM-hours, at $5 an hour over a
+	// $10 day.
+	two := 2
+	for m := 190; m > 10; m -= 5 {
+		if err := f.e.st.AddQueueSample(t.Context(), store.QueueSample{T: now.Add(-time.Duration(m) * time.Minute), BurstWanted: &two}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set.VMUSDPerHour = 5
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	if b := overview("").Burst; b.Wanted != 0 || b.Reason != api.BurstReasonSpendCap || b.Day.VMHours != 2.4 || b.Day.USD != 12 || b.MaxUSDPerDay != 10 {
+		t.Fatalf("spend cap: %+v", b)
+	}
+	set.VMUSDPerHour = 0.456
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
 	// A project filter narrows the page, never the decision.
 	ov := overview("&repos=acme/api")
 	if ov.Waiting.Jobs != 0 || ov.Burst == nil || ov.Burst.Wanted != 1 || ov.FleetWide[len(ov.FleetWide)-1] != "burst" {

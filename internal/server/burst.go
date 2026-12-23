@@ -42,6 +42,8 @@ func cleanBurstSettings(in api.BurstSettings) (api.BurstSettings, error) {
 		{"max_lifetime_s", float64(in.MaxLifetimeS), 1800, 86400},
 		{"idle_timeout_s", float64(in.IdleTimeoutS), 120, 3600},
 		{"max_vm_hours_per_day", in.MaxVMHoursPerDay, 1, 480},
+		{"max_usd_per_day", in.MaxUSDPerDay, 1, 1000},
+		{"vm_usd_per_hour", in.VMUSDPerHour, 0.01, 50},
 	} {
 		if !(f.v >= f.lo && f.v <= f.hi) {
 			return in, inputErrorf("burst %s must be %g–%g", f.name, f.lo, f.hi)
@@ -126,14 +128,15 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 	if err != nil {
 		return nil, err
 	}
-	out := &api.BurstState{Mode: st.Burst.Mode, AsOf: now, Groups: []api.BurstGroup{},
+	out := &api.BurstState{Mode: st.Burst.Mode, AsOf: now, MaxUSDPerDay: st.Burst.MaxUSDPerDay, VMUSDPerHour: st.Burst.VMUSDPerHour, Groups: []api.BurstGroup{},
 		Day: burstUsage(samples, queueSampleSpan(st.PollIntervalS), now)}
+	out.Day.USD = math.Round(out.Day.VMHours*st.Burst.VMUSDPerHour*100) / 100
 	created := map[string][]time.Time{}
 	for _, j := range jobs {
 		k := routing.GroupKey(j.Repo, j.Labels)
 		created[k] = append(created[k], j.CreatedAt)
 	}
-	in := burst.Input{Now: now, Settings: st.Burst, Stale: burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours}
+	in := burst.Input{Now: now, Settings: st.Burst, Stale: burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours, USD: out.Day.USD}
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
 			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], IdleEligible: g.Eligible - g.EligibleBusy})

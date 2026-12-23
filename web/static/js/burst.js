@@ -15,12 +15,15 @@ const REASONS = {
   idle_runner: 'One of your runners is free',
   max_vms: 'VM limit reached',
   hours_cap: 'The day\'s VM-hours are used',
+  spend_cap: 'The day\'s spend limit is reached',
   stale: 'GitHub was not read recently',
 };
 export const burstReason = code => (code ? REASONS[code] || code : '');
 
 // Jobs left waiting: "more" only beside jobs that would get a VM.
 const left = (n, served) => (served ? plural(n, 'more job', 'more jobs') : plural(n, 'job', 'jobs'));
+
+const usd = v => `$${Number(v).toFixed(2)}`;
 
 // The panel's two sentences: now, and the last 24 hours.
 export function burstWords(b) {
@@ -30,7 +33,7 @@ export function burstWords(b) {
   const d = b.day;
   if (!d || !d.hours_covered) return [now, 'Nothing recorded yet for the last 24 hours.'];
   const part = d.hours_covered < 23.5 ? `, from the ${fmtNum(d.hours_covered, 1)} h recorded` : '';
-  return [now, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}.${
+  return [now, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}, about ${usd(d.usd)} of the ${usd(b.max_usd_per_day)} a day allowed.${
     d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`];
 }
 
@@ -59,7 +62,7 @@ export function burstPanel(b, fleetWide = null) {
       kit.infoTip([
         'What would start for the jobs waiting now. No VM is created and nothing is spent.',
         'One VM per job that has waited too long and that none of your free runners can take, oldest first, up to your limits.',
-        'VM-hours are an estimate: the number of VMs over time. Jobs on GitHub-hosted labels and jobs that name no label are left out.',
+        'VM-hours and money are estimates: the number of VMs over time, at the hourly price in Settings. Not a bill. Jobs on GitHub-hosted labels and jobs that name no label are left out.',
       ], { label: 'About on-demand runners', key: 'burst' }),
       h('span', { class: 'spacer', style: 'flex:1' }), h('a', { class: 'small', href: '#/settings?burst=1' }, 'Settings')),
     h('div', { class: 'panel-body flush' }, table,
@@ -87,6 +90,8 @@ export function burstCard(store) {
     wait_s: num('wait', 'Wait before starting one, minutes', b.wait_s, 1, 360, 60),
     max_lifetime_s: num('life', 'Longest life of a VM, hours', b.max_lifetime_s, 0.5, 24, 3600, 'A VM is deleted at this age, even during a job.'),
     idle_timeout_s: num('idle', 'Delete an unused VM after, minutes', b.idle_timeout_s, 2, 60, 60),
+    max_usd_per_day: num('usd', 'Spend a day, at most, US$', b.max_usd_per_day, 1, 1000),
+    vm_usd_per_hour: num('price', 'Price of a VM an hour, US$', b.vm_usd_per_hour, 0.01, 50, 1, 'Used for every estimate. Enter your provider\'s price for your VM size and region.'),
     max_vm_hours_per_day: num('hours', 'VM-hours a day, at most', b.max_vm_hours_per_day, 1, 480),
   };
   const list = h('div', { class: 'burst-pools' });
@@ -112,14 +117,14 @@ export function burstCard(store) {
 
   const form = h('form', { novalidate: true },
     h('div', { class: 'field' }, h('label', { for: 'burst-mode' }, 'Mode'), mode),
-    h('div', { class: 'burst-nums' }, f.max_vms.field, f.wait_s.field),
+    h('div', { class: 'burst-nums' }, f.max_vms.field, f.wait_s.field, f.max_usd_per_day.field),
     h('div', { class: 'row' }, h('h3', null, 'Jobs that may use them'), kit.infoTip([
       'Only these repositories and labels. A job matches when all its labels are in the list.',
       'The runner group is the organization\'s group the VMs will join. Jobs that name a group only run on runners in it.',
     ], { label: 'About jobs that may use them', key: 'settings:burst-pools' })),
     list, none, h('div', { class: 'row' }, add),
     kit.fold({ key: 'settings:burst-limits', label: 'More limits',
-      body: h('div', { class: 'burst-nums' }, f.max_lifetime_s.field, f.idle_timeout_s.field, f.max_vm_hours_per_day.field) }),
+      body: h('div', { class: 'burst-nums' }, f.max_lifetime_s.field, f.idle_timeout_s.field, f.max_vm_hours_per_day.field, f.vm_usd_per_hour.field) }),
     h('div', { class: 'row' }, store.button(h('button', { class: 'btn', type: 'submit', id: 'burst-save' }, 'Save')), msg));
   form.addEventListener('submit', async e => {
     e.preventDefault();

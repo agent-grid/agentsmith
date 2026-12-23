@@ -249,7 +249,8 @@ func mcpBurst(b *api.BurstState, now time.Time) *mcp.Burst {
 		return nil
 	}
 	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
-		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered}
+		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered,
+		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay}
 	for _, g := range b.Groups {
 		if len(out.Groups) == mcp.MaxWaitingGroups {
 			out.MoreGroups = len(b.Groups) - len(out.Groups)

@@ -18,7 +18,7 @@ func ages(minutes ...int) []time.Time {
 }
 
 func settings() api.BurstSettings {
-	return api.BurstSettings{Mode: api.BurstDryRun, MaxVMs: 3, WaitS: 600, MaxVMHoursPerDay: 48, Pools: []api.BurstPool{
+	return api.BurstSettings{Mode: api.BurstDryRun, MaxVMs: 3, WaitS: 600, MaxVMHoursPerDay: 48, MaxUSDPerDay: 10, Pools: []api.BurstPool{
 		{Repos: []string{"acme/web"}, Group: "ci", Labels: []string{"self-hosted", "linux", "x64", "big"}},
 	}}
 }
@@ -45,6 +45,7 @@ func TestDecideReasons(t *testing.T) {
 		{name: "more jobs than VMs", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29, 28, 27)}, wanted: 3, overdue: 4, unserved: 1, reason: api.BurstReasonMaxVMs, all: api.BurstReasonMaxVMs},
 		{name: "exactly as many jobs as VMs", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30, 29, 28)}, wanted: 3, overdue: 3},
 		{name: "the day's hours are used", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30)}, edit: func(in *Input) { in.VMHours = 48 }, overdue: 1, unserved: 1, reason: api.BurstReasonHoursCap, all: api.BurstReasonHoursCap},
+		{name: "the day's money is spent", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30)}, edit: func(in *Input) { in.USD = 10 }, overdue: 1, unserved: 1, reason: api.BurstReasonSpendCap, all: api.BurstReasonSpendCap},
 		{name: "old GitHub data", group: Group{Repo: "acme/web", Labels: big, Jobs: ages(30)}, edit: func(in *Input) { in.Stale = true }, overdue: 1, reason: api.BurstReasonStale, all: api.BurstReasonStale},
 	} {
 		in := Input{Now: now, Settings: settings(), Groups: []Group{tc.group}}

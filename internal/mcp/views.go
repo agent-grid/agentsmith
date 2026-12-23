@@ -151,6 +151,8 @@ type Burst struct {
 	PeakUnserved24h int          `json:"peak_unserved_24h"`
 	VMHours24h      float64      `json:"vm_hours_24h"`
 	HoursCovered24h float64      `json:"hours_covered_24h"`
+	USD24h          float64      `json:"usd_24h"`
+	MaxUSDPerDay    float64      `json:"max_usd_per_day"`
 }
 
 // BurstGroup is one repo and label set whose jobs wait.
@@ -533,7 +535,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"mode":     Enum("dry_run: it only shows what it would start; no VM is created.", api.BurstDryRun, api.BurstOn),
 		"wanted":   Int("Cloud VMs the waiting jobs call for now, within the limits."),
 		"unserved": Int("Overdue jobs a VM could take that a limit (reason) leaves waiting."),
-		"reason":   Enum("What holds wanted down for the whole fleet; absent when nothing does.", api.BurstReasonStale, api.BurstReasonHoursCap, api.BurstReasonMaxVMs),
+		"reason":   Enum("What holds wanted down for the whole fleet; absent when nothing does.", api.BurstReasonStale, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonMaxVMs),
 		"groups": Arr(Obj(map[string]Schema{
 			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels the jobs ask for, at most 8."),
 			"more_labels":   Int("Labels left out of labels (and N more)."),
@@ -542,14 +544,16 @@ var FleetSummarySchema = Obj(map[string]Schema{
 			"oldest_wait_s": Int("How long the oldest has waited."),
 			"wanted":        Int("VMs for this label set."),
 			"reason": Enum("Why it gets fewer VMs than overdue jobs. no_pool: no burst pool covers this repo and these labels. idle_runner: a runner of the fleet is free for them.",
-				api.BurstReasonNotOverdue, api.BurstReasonNoPool, api.BurstReasonIdleRunner, api.BurstReasonMaxVMs, api.BurstReasonHoursCap, api.BurstReasonStale),
+				api.BurstReasonNotOverdue, api.BurstReasonNoPool, api.BurstReasonIdleRunner, api.BurstReasonMaxVMs, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonStale),
 		}, "repo", "labels", "waiting", "overdue", "oldest_wait_s", "wanted"), "By repo and label set, oldest first; at most 20. Jobs on GitHub-hosted labels and jobs without labels are left out."),
 		"more_groups":       Int("Groups left out. Absent when 0."),
 		"peak_vms_24h":      Int("Most VMs called for at once in the last 24 hours."),
 		"peak_unserved_24h": Int("Most jobs a limit left waiting at one time in the last 24 hours. Above 0: more VMs at once would have helped."),
 		"vm_hours_24h":      Num("VM-hours in the last 24 hours; in a dry run an estimate, the wanted count over time."),
 		"hours_covered_24h": Num("Hours of the last 24 with a recorded decision; the rest is unknown, not zero."),
-	}, "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h"),
+		"usd_24h":           Num("What vm_hours_24h costs in US dollars at the hourly price set in Settings: an estimate, not a bill."),
+		"max_usd_per_day":   Num("The daily spend cap set in Settings."),
+	}, "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
 }, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "waiting", "sample_window", "capability")
 
 // MachineRowSchema is one list_machines item.

@@ -30,8 +30,8 @@ type Input struct {
 	Groups   []Group
 	// Stale: GitHub has not been read recently, so the queue is not known.
 	Stale bool
-	// VMHours used in the last 24 hours.
-	VMHours float64
+	// VMHours used in the last 24 hours, and what they cost.
+	VMHours, USD float64
 }
 
 // Decision is how many VMs should exist now, and why, per group in the
@@ -40,7 +40,7 @@ type Input struct {
 type Decision struct {
 	Wanted   int
 	Unserved int    // candidates a limit left without a VM
-	Reason   string // what held back the whole decision: stale, hours_cap or max_vms
+	Reason   string // what held back the whole decision: stale, hours_cap, spend_cap or max_vms
 	Groups   []GroupDecision
 }
 
@@ -91,8 +91,11 @@ func Decide(in Input) Decision {
 		out.Groups = append(out.Groups, d)
 	}
 	limit, held := in.Settings.MaxVMs, api.BurstReasonMaxVMs
-	if in.VMHours >= in.Settings.MaxVMHoursPerDay {
+	switch {
+	case in.VMHours >= in.Settings.MaxVMHoursPerDay:
 		limit, held = 0, api.BurstReasonHoursCap
+	case in.USD >= in.Settings.MaxUSDPerDay:
+		limit, held = 0, api.BurstReasonSpendCap
 	}
 	// Oldest job first, whichever group it is in.
 	slices.SortStableFunc(candidates, func(a, b job) int {

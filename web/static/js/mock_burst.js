@@ -1,6 +1,6 @@
 // Mock answers for on-demand runners (SPEC.md §3.7). ?mock=burst is
 // ?mock=labels with the dry run on: four acme/web jobs wait for large runners.
-export const BURST_DEFAULT = { mode: 'off', max_vms: 6, wait_s: 600, max_lifetime_s: 10800, idle_timeout_s: 600, max_vm_hours_per_day: 48, pools: [] };
+export const BURST_DEFAULT = { mode: 'off', max_vms: 6, wait_s: 600, max_lifetime_s: 10800, idle_timeout_s: 600, max_vm_hours_per_day: 48, max_usd_per_day: 10, vm_usd_per_hour: 0.456, pools: [] };
 export const BURST_DEMO = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 2, wait_s: 60,
   pools: [{ repos: ['acme/web'], labels: ['self-hosted', 'linux', 'x64', 'large'], group: 'ci' }] };
 
@@ -26,6 +26,6 @@ export function overviewBurst(set, waiting, now) {
     return out;
   });
   const wanted = set.max_vms - left;
-  return { mode: set.mode, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), groups,
-    day: { peak_vms: Math.max(wanted, 1), peak_unserved: unserved, vm_hours: 9.4, hours_covered: 18 } };
+  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), groups,
+    day: { peak_vms: Math.max(wanted, 1), peak_unserved: unserved, vm_hours: 9.4, usd: Math.round(940 * set.vm_usd_per_hour) / 100, hours_covered: 18 } };
 }

@@ -19,18 +19,23 @@ const (
 	BurstReasonIdleRunner = "idle_runner" // a runner of ours is free for them
 	BurstReasonMaxVMs     = "max_vms"
 	BurstReasonHoursCap   = "hours_cap"
+	BurstReasonSpendCap   = "spend_cap"
 	BurstReasonStale      = "stale" // GitHub was not read recently
 )
 
 // BurstSettings is Settings.burst.
 type BurstSettings struct {
-	Mode             string      `json:"mode"`
-	MaxVMs           int         `json:"max_vms"`              // 1–50
-	WaitS            int         `json:"wait_s"`               // 60–21600
-	MaxLifetimeS     int         `json:"max_lifetime_s"`       // 1800–86400
-	IdleTimeoutS     int         `json:"idle_timeout_s"`       // 120–3600
-	MaxVMHoursPerDay float64     `json:"max_vm_hours_per_day"` // 1–480
-	Pools            []BurstPool `json:"pools"`                // at most 10; none: nothing bursts
+	Mode             string  `json:"mode"`
+	MaxVMs           int     `json:"max_vms"`              // 1–50
+	WaitS            int     `json:"wait_s"`               // 60–21600
+	MaxLifetimeS     int     `json:"max_lifetime_s"`       // 1800–86400
+	IdleTimeoutS     int     `json:"idle_timeout_s"`       // 120–3600
+	MaxVMHoursPerDay float64 `json:"max_vm_hours_per_day"` // 1–480
+	MaxUSDPerDay     float64 `json:"max_usd_per_day"`      // 1–1000, on the estimate below
+	// VMUSDPerHour is what one VM costs an hour, entered by the admin: every
+	// amount of money shown is VM-hours times this, never a bill.
+	VMUSDPerHour float64     `json:"vm_usd_per_hour"` // 0.01–50
+	Pools        []BurstPool `json:"pools"`           // at most 10; none: nothing bursts
 }
 
 // BurstPool is which repos and label sets may burst, and the organization
@@ -43,7 +48,8 @@ type BurstPool struct {
 
 // DefaultBurstSettings is what applies until an admin changes it.
 func DefaultBurstSettings() BurstSettings {
-	return BurstSettings{Mode: BurstOff, MaxVMs: 6, WaitS: 600, MaxLifetimeS: 10800, IdleTimeoutS: 600, MaxVMHoursPerDay: 48, Pools: []BurstPool{}}
+	return BurstSettings{Mode: BurstOff, MaxVMs: 6, WaitS: 600, MaxLifetimeS: 10800, IdleTimeoutS: 600, MaxVMHoursPerDay: 48,
+		MaxUSDPerDay: 10, VMUSDPerHour: 0.456, Pools: []BurstPool{}}
 }
 
 // BurstState is Overview.burst.
@@ -52,10 +58,13 @@ type BurstState struct {
 	AsOf   time.Time `json:"as_of"`
 	Wanted int       `json:"wanted"` // VMs the waiting jobs call for now, within the limits
 	// Unserved: overdue jobs a VM could take that a limit (Reason) leaves waiting.
-	Unserved int          `json:"unserved"`
-	Reason   string       `json:"reason,omitempty"` // what holds Wanted down fleet-wide: stale, hours_cap or max_vms
-	Groups   []BurstGroup `json:"groups"`           // waiting label sets, oldest first
-	Day      BurstUsage   `json:"day"`
+	Unserved int    `json:"unserved"`
+	Reason   string `json:"reason,omitempty"` // what holds Wanted down fleet-wide: stale, hours_cap, spend_cap or max_vms
+	// The settings the money is worked out from.
+	MaxUSDPerDay float64      `json:"max_usd_per_day"`
+	VMUSDPerHour float64      `json:"vm_usd_per_hour"`
+	Groups       []BurstGroup `json:"groups"` // waiting label sets, oldest first
+	Day          BurstUsage   `json:"day"`
 }
 
 // BurstGroup is the waiting jobs of one repo and label set.
@@ -76,6 +85,7 @@ type BurstUsage struct {
 	// PeakUnserved: the most jobs left waiting by a limit at one time.
 	PeakUnserved int     `json:"peak_unserved"`
 	VMHours      float64 `json:"vm_hours"`
+	USD          float64 `json:"usd"` // vm_hours at vm_usd_per_hour
 	// HoursCovered: how much of the 24 hours has a recorded decision. A
 	// time without one adds nothing above; it is unknown, not zero.
 	HoursCovered float64 `json:"hours_covered"`
