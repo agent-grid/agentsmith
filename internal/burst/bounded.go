@@ -54,10 +54,10 @@ func (b boundedCloud) Sweep(ctx context.Context, live func(context.Context) (map
 
 type boundedRunners struct{ r Runners }
 
-func (b boundedRunners) MayStart(ctx context.Context) error {
+func (b boundedRunners) MayStart(ctx context.Context, org string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	return b.r.MayStart(ctx)
+	return b.r.MayStart(ctx, org)
 }
 
 func (b boundedRunners) Register(ctx context.Context, spec RunnerSpec) (int64, string, error) {
