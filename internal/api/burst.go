@@ -82,6 +82,10 @@ type BurstState struct {
 	VMUSDPerHour float64      `json:"vm_usd_per_hour"`
 	Groups       []BurstGroup `json:"groups"` // waiting label sets, oldest first
 	Day          BurstUsage   `json:"day"`
+	// ExistingNoAgent: online runners without an agent that carry a pool's
+	// labels and serve one of its repos. They count as VMs that exist, so
+	// Wanted is at most max_vms less these.
+	ExistingNoAgent int `json:"existing_no_agent,omitempty"`
 }
 
 // BurstGroup is the waiting jobs of one repo and label set.

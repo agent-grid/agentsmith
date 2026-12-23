@@ -66,6 +66,9 @@ type waitPicture struct {
 	pressure pressureFunc
 	// machines is the fleet it was read from (loadFleet).
 	machines []routeMachine
+	// listing: the runners GitHub lists that no agent reports. Empty under a
+	// runner filter, which selects agents' runners.
+	listing fleetListing
 }
 
 type pressureFunc func(routeMachine) (pressureFacts, error)
@@ -120,12 +123,12 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		}
 	}
 	step(ctx, "waiting_jobs")
-	machines, _, err := s.loadFleet(ctx, nil)
+	machines, listing, err := s.loadFleet(ctx, nil)
 	if err != nil {
 		return out, err
 	}
 	step(ctx, "waiting_fleet")
-	out.machines = machines
+	out.machines, out.listing = machines, listing
 	var runners []routing.Runner
 	var online []routeRunner
 	var hosts []routeMachine // per runner, its machine
@@ -226,7 +229,7 @@ func (p *waitPicture) classify() (routing.Waiting, error) {
 			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy,
 			Possible: g.Possible, PossibleBusy: g.PossibleBusy,
 			PossibleLabelsUnknown: g.PossibleUnknown, PossibleLabelsUnknownBusy: g.PossibleUnknownBusy}
-		if err := explainGroup(&ag, g, p.runners, p.hosts, p.pressure); err != nil {
+		if err := explainGroup(&ag, g, p.runners, p.hosts, p.pressure, p.listing); err != nil {
 			return w, err
 		}
 		p.now.Groups = append(p.now.Groups, ag)
@@ -298,17 +301,21 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 		return &t
 	}
 	sets, unlabelled := routing.Capabilities(wait.runners, wait.jobs, window)
+	both := sets // with the runners without an agent: the same sets in the same order
+	if len(wait.listing.noAgent) > 0 {
+		both, _ = routing.Capabilities(wait.listing.withNoAgent(wait.runners), wait.jobs, window)
+	}
 	if wait.now.Scoped {
 		// What the rest of the fleet runs is not about the selected runners:
 		// counted, not listed, unless a job waits for it.
 		n := len(sets)
-		sets = slices.DeleteFunc(sets, func(c routing.Capability) bool { return c.Waiting == 0 && c.Runners == 0 && c.Possible == 0 })
-		out.CapabilityUnmatched = n - len(sets)
+		sets = slices.DeleteFunc(slices.Clone(sets), func(c routing.Capability) bool { return c.Waiting == 0 && c.Runners == 0 && c.Possible == 0 })
+		out.CapabilityUnmatched, both = n-len(sets), sets
 	}
 	out.Capability, out.CapabilityUnlabelled = []api.LabelCapability{}, unlabelled
 	out.CapabilityMore = max(len(sets)-maxCapabilityRows, 0)
 	used := analytics.LabelUsage(records, usage)
-	for _, c := range sets[:min(len(sets), maxCapabilityRows)] {
+	for i, c := range sets[:min(len(sets), maxCapabilityRows)] {
 		ask := routing.AskOf(c.Labels)
 		out.Capability = append(out.Capability, api.LabelCapability{Stale: wait.now.Stale, Labels: c.Labels,
 			Ask:     api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)},
@@ -320,6 +327,7 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 			WaitingLabelsUnknown: c.WaitingUnknown, WaitingLabelsUnknownBusy: c.WaitingUnknownBusy,
 			IdleCanTake: c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs,
 			Usage: used[routing.LabelKey(c.Labels)].Demand()})
+		wait.listing.noAgentCapability(&out.Capability[i], c, both[i], wait.now.Stale)
 	}
 }
 
@@ -373,7 +381,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		b, err := s.burstNow(ctx, p.runners, p.queued, settings, gh, now)
+		b, err := s.burstNow(ctx, p.runners, p.listing.noAgent, p.queued, settings, gh, now)
 		if err != nil {
 			return err
 		}
@@ -530,9 +538,10 @@ func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 }
 
 // explainGroup fills a self-hosted group's ask, matching machines, idle
-// reasons and cause, from routing.Explain per runner.
+// reasons and cause, from routing.Explain per runner, and then the runners
+// without an agent.
 func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runner, hosts []routeMachine,
-	pressureOf pressureFunc) error {
+	pressureOf pressureFunc, listing fleetListing) error {
 	switch {
 	case g.Hosted:
 		ag.Cause = api.WaitingHosted
@@ -595,6 +604,7 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 		addIdle(&ag.Idle, idle, idleOf(why, r, m))
 	}
 	sortIdle(ag.Idle)
+	listing.noAgentGroup(ag, g, ag.Stale)
 	ag.Cause = groupCause(*ag)
 	return nil
 }
@@ -647,14 +657,15 @@ func sortIdle(list []api.WaitingIdle) {
 }
 
 func groupCause(g api.WaitingGroup) string {
+	able, busy := g.Eligible+g.EligibleNoAgent, g.EligibleBusy+g.EligibleBusyNoAgent
 	switch {
-	case g.Eligible == 0 && g.Possible > 0 && g.PossibleLabelsUnknown == g.Possible:
+	case able == 0 && g.Possible > 0 && g.PossibleLabelsUnknown == g.Possible:
 		return api.WaitingRunnerLabels
-	case g.Eligible == 0 && g.Possible > 0:
+	case able == 0 && g.Possible > 0:
 		return api.WaitingOrgOnly
-	case g.Eligible == 0:
+	case able == 0:
 		return api.WaitingNoMatch
-	case g.EligibleBusy < g.Eligible:
+	case busy < able:
 		return api.WaitingIdleMatch
 	}
 	for _, m := range g.Matching {

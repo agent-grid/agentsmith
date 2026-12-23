@@ -31,10 +31,12 @@ export function burstWords(b) {
   const now = `${b.wanted ? `Would run ${plural(b.wanted, 'cloud VM', 'cloud VMs')} now` : 'Would run no cloud VM now'}${
     b.reason ? ` (${burstReason(b.reason).replace(/^(?!GitHub|VM)[A-Z]/, c => c.toLowerCase())})` : ''}.${
     b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}`;
+  const n = b.existing_no_agent || 0;
+  const exist = n ? ` ${plural(n, 'runner', 'runners')} without an agent already ${n === 1 ? 'has' : 'have'} these labels: counted as ${n === 1 ? 'a VM that exists' : 'VMs that exist'}, within your VM limit.` : '';
   const d = b.day;
-  if (!d || !d.hours_covered) return [now, 'Nothing recorded yet for the last 24 hours.'];
+  if (!d || !d.hours_covered) return [now + exist, 'Nothing recorded yet for the last 24 hours.'];
   const part = d.hours_covered < 23.5 ? `, from the ${fmtNum(d.hours_covered, 1)} h recorded` : '';
-  return [now, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}, about ${usd(d.usd)} of the ${usd(b.max_usd_per_day)} a day allowed.${
+  return [now + exist, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}, about ${usd(d.usd)} of the ${usd(b.max_usd_per_day)} a day allowed.${
     d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`];
 }
 
@@ -69,6 +71,7 @@ export function burstPanel(b, fleetWide = null, st = null) {
       kit.infoTip([
         'What would start for the jobs waiting now. No VM is created and nothing is spent.',
         'One VM per job that has waited too long, oldest first, up to your limits. Each of your free runners that can take one of these jobs saves one VM.',
+        'Online runners that GitHub lists and no agent reports count too: an idle one takes a job, and one with the labels of an allowed set counts as a VM that exists.',
         'VM-hours and money are estimates: the number of VMs over time, at the hourly price in Settings. Not a bill. Jobs on GitHub-hosted labels and jobs that name no label are left out.',
       ], { label: 'About on-demand runners', key: 'burst' }),
       h('span', { class: 'spacer', style: 'flex:1' }), h('a', { class: 'small', href: '#/settings?burst=1' }, 'Settings')),

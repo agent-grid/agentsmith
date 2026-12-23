@@ -215,7 +215,10 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		row := mcp.Capability{Stale: c.Stale, Labels: labels, MoreLabels: more, Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
 			PossibleLabelsUnknown: c.PossibleLabelsUnknown, WaitingLabelsUnknown: c.WaitingLabelsUnknown,
 			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible,
-			WaitingPossibleBusy: c.WaitingPossibleBusy, WaitingUnmatched: c.WaitingUnmatched, IdleCanTake: c.IdleCanTake}
+			WaitingPossibleBusy: c.WaitingPossibleBusy, WaitingUnmatched: c.WaitingUnmatched, IdleCanTake: c.IdleCanTake,
+			RunnersNoAgent: c.RunnersNoAgent, BusyNoAgent: c.BusyNoAgent, IdleNoAgent: c.IdleNoAgent,
+			WaitingRunnersNoAgent: c.WaitingRunnersNoAgent, IdleCanTakeNoAgent: c.IdleCanTakeNoAgent,
+			WaitingMatchedNoAgent: c.WaitingMatchedNoAgent, NoAgentRead: mcpNoAgent(c.NoAgentRead)}
 		if c.OldestCreatedAt != nil {
 			row.OldestWaitS = ptr(int64(max(openAt.Sub(*c.OldestCreatedAt), 0) / time.Second))
 		}
@@ -261,7 +264,20 @@ func mcpWaiting(w api.WaitingNow, at time.Time) mcp.Waiting {
 		out.Groups = append(out.Groups, mcp.WaitingGroup{Stale: g.Stale, Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
 			OldestWaitS: int64(max(at.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
 			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy,
-			PossibleLabelsUnknown: g.PossibleLabelsUnknown})
+			PossibleLabelsUnknown: g.PossibleLabelsUnknown,
+			EligibleNoAgent:       g.EligibleNoAgent, EligibleBusyNoAgent: g.EligibleBusyNoAgent, NoAgentRead: mcpNoAgent(g.NoAgentRead)})
+	}
+	return out
+}
+
+func mcpNoAgent(r api.NoAgentRead) mcp.NoAgentRead {
+	out := mcp.NoAgentRead{NoAgentAsOf: mcp.TimePtr(r.NoAgentAsOf), NoAgentStale: r.NoAgentStale}
+	for i, u := range r.NoAgentUnknown {
+		if i == mcp.MaxNoAgentUnknown {
+			out.NoAgentUnknownMore = len(r.NoAgentUnknown) - i
+			break
+		}
+		out.NoAgentUnknown = append(out.NoAgentUnknown, mcp.NoAgentUnknown{Scope: mcp.Clean(u.Scope), Reason: u.Reason})
 	}
 	return out
 }
@@ -273,7 +289,7 @@ func mcpBurst(b *api.BurstState, at time.Time) *mcp.Burst {
 	}
 	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
 		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered,
-		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay}
+		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay, ExistingNoAgent: b.ExistingNoAgent}
 	for _, g := range b.Groups {
 		if len(out.Groups) == mcp.MaxWaitingGroups {
 			out.MoreGroups = len(b.Groups) - len(out.Groups)

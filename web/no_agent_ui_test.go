@@ -1,0 +1,103 @@
+package web
+
+import (
+	"strings"
+	"testing"
+)
+
+// ?mock=noagent (#561): runners GitHub lists that no agent reports are in the
+// Overview's rows, the Why lines, the dry run and Capacity, with the split said.
+func TestMockNoAgent(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+strings.Replace(cardHarness, `const ov = await import`, `globalThis.sessionStorage = { v: { "agentsmith.mock": "noagent" }, getItem(k) { return this.v[k] ?? null; }, setItem(k, v) { this.v[k] = v; }, removeItem(k) { delete this.v[k]; } };
+const ov = await import`, 1)+`
+const { handle } = await import("./js/mock.js");
+const w = await import("./js/waiting.js");
+const { burstWords } = await import("./js/burst.js");
+const cap = await import("./js/pages/capacity.js");
+const txt = n => (n ? n.textContent.replace(/\s+/g, " ").trim() : "none");
+const say = (...a) => console.log(a.join(" ").replace(/\d+m \d+s/g, "T"));
+const main = new Node("main");
+const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
+const d = await ov.load(ctx);
+d.ov = await handle("GET", "/api/ui/overview?window=24h", null, "noagent");
+ov.view(ctx, d);
+walk(main, n => {
+  const sc = n.attrs && n.attrs["data-scope"] || "";
+  if (sc.startsWith("capability:")) say("row:", n.kids.map(txt).join(" | "));
+  if (sc === "capability-note") say("note:", txt(n));
+  if (sc === "burst-note") say("burst:", txt(n));
+});
+for (const g of d.ov.waiting.groups) say("group:", g.repo, w.groupWords(g), "/", w.plainWhy(g), "/", w.whyLines(g).join(" / "));
+say("tile:", w.runnersSentence(d.ov.waiting, { idle: 1, busy: 5, waiting: true }).text, "/", w.tileWords(d.ov.waiting));
+say("runners:", d.ov.runners.online, d.ov.runners.busy);
+const scoped = await handle("GET", "/api/ui/overview?window=24h&runner_labels=size-s", null, "noagent");
+say("filtered:", scoped.capability[0].runners, scoped.capability[0].runners_no_agent || 0);
+const c = await handle("GET", "/api/ui/capacity?window=7d", null, "noagent");
+say("capacity:", c.fleet.runners_no_agent, c.fleet.busy_no_agent, c.pools.map(p => p.name + (p.runners_no_agent || 0)).join(" "));
+process.exit(0);`)
+	for _, want := range []string{
+		"row: Linux X64 size-s | All busy | 7 3 without an agent | 7 3 without an agent | 0 | 5 |",
+		"row: Linux X64 size-m | All busy | 1 maybe more: runner list not readable | 1 | 0 | 1 |",
+		"row: Linux X64 bench | Runner free | 2 1 without an agent | 0 | 2 1 without an agent | 0 |",
+		"note: Without an agent: online runners that GitHub lists and no AgentSmith agent reports.",
+		"note: Runners without an agent may be missing: GitHub refuses AgentSmith the runner list of acme/api:",
+		"group: acme/web 5 waiting · 7 eligible runners, all busy (3 without an agent) / Every runner that can take them is busy (7 of 7, 3 without an agent). / 7 match, all busy, on build-1; 3 of them have no agent / ",
+		"group: acme/api 1 waiting · 1 eligible runner, busy / The one runner that can take it is busy. / 1 matches, busy, on build-2 / Runners without an agent may be missing: ",
+		"burst: Would run 2 cloud VMs now (VM limit reached). 3 more jobs would still wait. 3 runners without an agent already have these labels: counted as VMs that exist, within your VM limit.",
+		"runners: 6 5\n",
+		"filtered: 4 0\n",
+		"capacity: 4 3 darwin0 linux4",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q in\n%s", want, got)
+		}
+	}
+}
+
+func TestNoAgentWords(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const now = Date.parse("2026-01-02T12:00:00Z"), ago = m => new Date(now - m * 60e3).toISOString();
+const row = (runners, busy, bare, bareBusy, more = {}) => ({ labels: ["self-hosted", "big"], runners, busy, possible: 0, waiting: 0, waiting_runners: 0, waiting_unmatched: 0, idle_can_take: 0,
+  runners_no_agent: bare, busy_no_agent: bareBusy, idle_no_agent: bare - bareBusy, ...more });
+const waits = (idle, unmatched = 0) => ({ waiting: 2, oldest_created_at: ago(14), waiting_runners_no_agent: 1, waiting_unmatched: unmatched, waiting_matched_no_agent: unmatched, idle_can_take_no_agent: idle });
+const state = c => console.log(w.capabilityState(c, { groups: [] }, now).join(": "));
+state(row(4, 4, 3, 3));
+state(row(4, 4, 3, 2));
+state(row(0, 0, 1, 1, waits(0, 2)));
+state(row(0, 0, 1, 0, waits(1, 2)));
+const unread = { no_agent_unknown: [{ scope: "acme/web", reason: "list_refused" }] };
+state(row(0, 0, 0, 0, unread));
+state(row(0, 0, 0, 0, { ...unread, waiting: 1, waiting_unmatched: 1, oldest_created_at: ago(14) }));
+console.log(w.plainWhy({ jobs: 1, cause: "no_match", ...unread }));
+const cells = c => console.log(JSON.stringify(w.matchingCells(c)));
+cells(row(4, 4, 3, 2, { no_agent_stale: true }));
+cells(row(4, 4, 0, 0, { no_agent_unknown: [{ scope: "acme/web", reason: "list_not_read" }] }));
+const g = (eligible, busy, bare, bareBusy, cause, more = {}) => ({ repo: "acme/web", labels: ["self-hosted", "big"], jobs: 2, cause, eligible, eligible_busy: busy, eligible_no_agent: bare, eligible_busy_no_agent: bareBusy, possible: 0,
+  oldest_created_at: ago(14), matching: [...(eligible ? [{ machine_id: "m_1", machine: "build-1", runners: eligible, busy, pressure: [] }] : []), { no_agent: true, machine_id: "", machine: "", runners: bare, busy: bareBusy, pressure: [] }], ...more });
+const group = x => console.log(w.groupWords(x) + " / " + w.plainWhy(x) + " / " + w.whyLines(x).join(" / "));
+group(g(0, 0, 1, 1, "busy"));
+group(g(1, 1, 1, 0, "idle_match"));
+group(g(1, 1, 2, 2, "busy", { no_agent_stale: true, no_agent_as_of: ago(5) }));
+const pic = x => ({ jobs: 2, idle_runners: 3, idle_can_take: 0, idle_possible: 0, groups: [x] });
+console.log(w.runnersSentence(pic(g(1, 1, 1, 0, "idle_match")), { idle: 3, busy: 1, waiting: true, now }).text);
+console.log(w.runnersSentence(pic(g(0, 0, 1, 1, "busy")), { idle: 3, busy: 1, waiting: true, now }).text);`)
+	want := strings.Join([]string{
+		"running: All busy",
+		"pass: Runner free",
+		"warn: All busy",
+		"warn: Runner without an agent was idle at the last read",
+		"offline: No known runner can take these",
+		"warn: No known runner can take these",
+		"No online runner is known that can take it: a runner list could not be read.",
+		`{"match":7,"busy":6,"idle":1,"waiting":0,"noAgent":{"match":"3 without an agent, last known","busy":"2 without an agent, last known","idle":"1 without an agent, last known"},"unread":null}`,
+		`{"match":4,"busy":4,"idle":0,"waiting":0,"noAgent":{"match":null,"busy":null,"idle":null},"unread":"maybe more: runner list not read yet"}`,
+		"2 waiting · 1 eligible runner, busy (1 without an agent) / The one runner that can take them is busy (it has no agent). / 1 matches, busy, without an agent",
+		"2 waiting · 2 eligible runners, 1 idle (1 without an agent) / A runner without an agent that can take them is free: GitHub should start one soon. / 2 match, 1 idle, on build-1; 1 of them has no agent; GitHub should start one soon",
+		"2 waiting · 3 eligible runners, all busy (2 without an agent) / Every runner that can take them is busy (3 of 3, 2 without an agent). / 3 match, all busy, on build-1; 2 of them have no agent / The runners without an agent are last known, as GitHub listed them at 2 Jan, 03:55 PT",
+		"Jobs are waiting. A runner without an agent that can take them is idle, yet the oldest has waited 14m 00s: a long wait.",
+		"2 jobs waiting need self-hosted, big; none of the 3 idle runners can take them. The one runner that can take them is busy (it has no agent).",
+	}, "\n")
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}

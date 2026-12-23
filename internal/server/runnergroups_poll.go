@@ -189,6 +189,7 @@ func discoverRunnerGroups(ctx context.Context, client *github.Client, owner stri
 		}
 		group.Members = make(map[int64][]string, len(members))
 		group.Names = make(map[int64]string, len(members))
+		group.States = make(map[int64]store.RunnerState, len(members))
 		for _, member := range members {
 			if memberIDs[member.ID] || len(member.Labels) > maxRunnerLabels {
 				// A runner can only belong to one group. A move during the
@@ -212,6 +213,7 @@ func discoverRunnerGroups(ctx context.Context, client *github.Client, owner stri
 				labels = append(labels, label)
 			}
 			group.Members[member.ID] = labels
+			group.States[member.ID] = store.RunnerState{OS: member.OS, Online: strings.EqualFold(member.Status, "online"), Busy: member.Busy}
 			if member.Name != "" {
 				group.Names[member.ID] = member.Name
 			}

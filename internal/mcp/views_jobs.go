@@ -186,6 +186,8 @@ type Pool struct {
 	HeadroomMergesPerDay         *Dec   `json:"headroom_merges_per_day,omitempty"`
 	UtilizationPct               *Pct   `json:"utilization_pct,omitempty"`
 	PeakHourUtilizationPct       *Pct   `json:"peak_hour_utilization_pct,omitempty"`
+	RunnersNoAgent               int    `json:"runners_no_agent,omitempty"`
+	BusyNoAgent                  int    `json:"busy_no_agent,omitempty"`
 }
 
 // HintCode is one capacity hint as a fixed code.
@@ -228,6 +230,7 @@ type Capacity struct {
 	// runner picked up, sized by runner time. The hour-of-week grid, the
 	// histograms, workflows and days stay in the UI.
 	Demand *CapacityDemand `json:"demand,omitempty"`
+	NoAgentRead
 }
 
 // CapacityDemand is capacity's demand summary. Jobs-per-hour fields are
@@ -406,10 +409,13 @@ type Evidence struct {
 	// access not verified, or labels not known), busy or not.
 	PossibleMatching []WaitMatching `json:"possible_matching,omitempty"`
 	Idle             []WaitIdle     `json:"idle,omitempty"`
+	NoAgentRead
 }
 
 // WaitMatching is one machine whose online runners can take the jobs.
 type WaitMatching struct {
+	// NoAgent: the runners without an agent, as one entry; MachineID is empty.
+	NoAgent   bool     `json:"no_agent,omitempty"`
 	MachineID string   `json:"machine_id"`
 	Runners   int      `json:"runners"`
 	Busy      int      `json:"busy"`
@@ -602,10 +608,12 @@ var poolSchema = Obj(map[string]Schema{
 	"merges_per_day_observed": Num(""), "runner_minutes_per_merge": Num(""),
 	"runner_minutes_per_day_used": Num(""), "runner_minutes_per_day_available": Num(""),
 	"load_pct": Num(""), "headroom_merges_per_day": Num(""), "utilization_pct": Num(""), "peak_hour_utilization_pct": Num(""),
+	"runners_no_agent": Int("Now: online runners GitHub lists that no agent reports, in no other number here. In fleet also those of an OS without a pool. Absent when 0."),
+	"busy_no_agent":    Int("Of those, busy when GitHub's list was read. Absent when 0."),
 }, "name", "machines", "machines_draining", "merges_per_day_observed", "runner_minutes_per_day_used", "runner_minutes_per_day_available")
 
 // CapacitySchema is capacity's outputSchema.
-var CapacitySchema = Obj(map[string]Schema{
+var CapacitySchema = Obj(noAgentSchema(map[string]Schema{
 	"jobs_frozen_since": jobsFrozenSchema,
 	"as_of":             asOfSchema, "window": Str("The window asked for."),
 	"effective_window":      Str("The span every number covers: the window up to 7d, else 7d (the last 7 days; machine samples are kept 7 days)."),
@@ -639,7 +647,7 @@ var CapacitySchema = Obj(map[string]Schema{
 		"duration_p90_s":  Int("90th percentile runner time of completed jobs."),
 		"duration_p99_s":  Int("99th percentile runner time of completed jobs."),
 	}, "jobs", "concurrency_max"),
-}, "as_of", "window", "effective_window", "target_merges_per_day", "fleet", "pools", "hints")
+}), "as_of", "window", "effective_window", "target_merges_per_day", "fleet", "pools", "hints")
 
 // RecentFailuresSchema is recent_failures's outputSchema.
 var RecentFailuresSchema = Obj(map[string]Schema{
@@ -699,7 +707,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		}),
 		"since":   timeS("When the condition began, from the data."),
 		"summary": Str("Fixed text with ids and numbers only; names are in subject."),
-		"evidence": Obj(map[string]Schema{
+		"evidence": Obj(noAgentSchema(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
 			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job has waited; with stale, had waited by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
 			"disk_pct": Num("disk_full: the fullest disk, agent-reported."), "disk_mount": Untrusted("disk_full: its mount, or [path] under a home directory; absent from an older agent."), "agent_version": Str(""),
@@ -714,12 +722,13 @@ var AttentionSchema = Obj(map[string]Schema{
 			"affected": Int("Runners, jobs or machines affected."),
 			"cause":    Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
-				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
+				"no_agent":   Bool("Not a machine: the online runners GitHub lists that no agent reports, as one entry. Nothing is known of their load."),
+				"machine_id": Str("Machine id (m_…); empty with no_agent."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
 				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
 				"disk_pct": Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 				"reserved":        Int("Of runners, those with a reserved (release-only) label: these jobs can run on them."),
 				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
-			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
+			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match, and last the runners without an agent."),
 			"possible_matching": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that only might take them: org runners whose labels match, group access not verified, and runners whose labels are not known."), "busy": Int(""),
 				"labels_unknown": Int("Of runners, those whose labels are not known."),
@@ -737,7 +746,7 @@ var AttentionSchema = Obj(map[string]Schema{
 				"scope": Untrusted("other_repo: the repo or org they are registered to."), "missing": Arr(Untrusted(""), "missing_labels: the labels they lack."),
 				"reserved_label": Untrusted("The label that reserves them: release_only, or labels_unknown when a job they ran proves it."),
 			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason; those with org_runner (group access not verified) or labels_unknown might."),
-		}, "affected"),
+		}), "affected"),
 		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}, "hint": Str("Fixed text: what to do.")}, "tool", "args"),
 	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),
 	"checked": Arr(Obj(map[string]Schema{

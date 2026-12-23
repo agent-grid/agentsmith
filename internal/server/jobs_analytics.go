@@ -169,6 +169,17 @@ func (s *Server) computeCapacity(ctx context.Context, window string, d time.Dura
 	out := analytics.Capacity(in)
 	out.EffectiveWindow = window // callers set Window to the window asked for
 	step(ctx, "cap_model")
+	if demand { // the attention list reads only the pools' load
+		_, listing, err := s.loadFleet(ctx, nil)
+		if err != nil {
+			return api.Capacity{}, err
+		}
+		sync, err := s.Store.JobGitHubStatus(ctx)
+		if err != nil {
+			return api.Capacity{}, err
+		}
+		listing.capacityNoAgent(&out, sync.Stale)
+	}
 	for _, q := range out.QueueByLabels {
 		out.JobsStarted += q.Jobs
 	}
