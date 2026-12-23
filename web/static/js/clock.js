@@ -85,6 +85,10 @@ export function stamp(t, day = '2-digit') {
   return valid(t) ? `${new Date(t).toLocaleString('en-GB', { month: 'short', day, ...HM })} ${zoneName(t)}` : '';
 }
 
+// "92 last read 14:42 PT": of a count, the jobs an earlier sync read
+// (EarlierRead, SPEC.md §3.1), beside it as a note; '' with none.
+export const lastRead = e => (e && e.jobs ? `${e.jobs} last read ${clockOrStamp(e.read_at)}` : '');
+
 // "14:42 PT" today, else "2 Dec, 14:42 PT".
 export function clockOrStamp(t, now = Date.now()) {
   if (!valid(t)) return '';

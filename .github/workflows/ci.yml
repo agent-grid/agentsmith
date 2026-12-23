@@ -3,6 +3,7 @@ name: CI
 # Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
 # Docs-only pull requests use the light jobs. Main and manual runs use all jobs.
+# A daily run on main, at the quietest hour, race-tests SQLite too.
 #
 # - changes: classify the checked-out pull request diff.
 # - race-server-first: Go checks, cross-builds, non-server race tests and the
@@ -25,14 +26,20 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "7 13 * * *"
 
 permissions:
   contents: read
 
-# A new push to a PR cancels its older run. Each main commit gets its own group,
-# so no main run is cancelled or dropped from the queue.
+env:
+  # scripts/test-go-race.sh
+  AGENTSMITH_RACE_SQLITE: ${{ github.event_name == 'schedule' }}
+
+# A new push to a PR cancels its older run. Each main commit gets its own group
+# per event, so no main run is cancelled or dropped from the queue.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.sha, github.event_name) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Sample each Linux job from its runner worker. The anchors keep the sampler
