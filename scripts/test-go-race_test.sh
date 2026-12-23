@@ -161,27 +161,40 @@ if GOFLAGS=-count=1 sh scripts/test-go-race.sh other >other-race-log 2>&1 ||
 	echo "the other race lane did not report a planted data race" >&2
 	exit 1
 fi
-uninstrumented=$(grep -o "'-gcflags=.*'" scripts/test-go-race.sh)
-if [ "$uninstrumented" != "'-gcflags=modernc.org/...=-race=false'" ]; then
-	echo "only modernc.org/... may be left out of race instrumentation, got: $uninstrumented" >&2
-	exit 1
-fi
-
-# The daily run must race-test SQLite as well. Record the arguments with a stub.
+# Check every go test call's exact arguments with a stub, so no other flag can
+# leave our packages out. The daily run must race-test SQLite as well.
 mkdir stub
 cat >stub/go <<'EOF'
 #!/bin/sh
 case "$*" in
+"env GOFLAGS") echo "${GOFLAGS:-}" ;;
 "list -race ./internal/server") echo server ;;
 list*) printf 'server\nstore\n' ;;
-*) echo "$*" ;;
+run*) cat >/dev/null; echo '^(TestX)$' ;;
+*) echo "$*" >>"$STUB_LOG" ;;
 esac
 EOF
 chmod +x stub/go
-PATH="$tmp/stub:$PATH" AGENTSMITH_RACE_SQLITE=true sh scripts/test-go-race.sh other >daily-args
-PATH="$tmp/stub:$PATH" AGENTSMITH_RACE_SQLITE=false sh scripts/test-go-race.sh other >usual-args
-echo 'test -race -count=1 -timeout 25m store' | diff -u - daily-args
-echo 'test -race -gcflags=modernc.org/...=-race=false -timeout 25m store' | diff -u - usual-args
+check_arguments() {
+	: >"$tmp/arguments"
+	for lane in other first rest third; do
+		PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" GOFLAGS='' AGENTSMITH_RACE_SQLITE=$1 \
+			AGENTSMITH_RACE_TIMINGS='' sh scripts/test-go-race.sh "$lane"
+	done
+	{
+		echo "test -race $2 -timeout 25m store"
+		for lane in first rest third; do
+			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
+			echo "test -race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
+		done
+	} | diff -u - "$tmp/arguments"
+}
+check_arguments false '-gcflags=modernc.org/...=-race=false'
+check_arguments true -count=1
+if GOFLAGS='-gcflags=./internal/server=-race=false' sh scripts/test-go-race.sh first >/dev/null 2>&1; then
+	echo "the race lanes accepted gcflags from GOFLAGS" >&2
+	exit 1
+fi
 
 # Abrupt failures may print diagnostics without a terminal test event.
 cat > abrupt-events.json <<'EOF'

@@ -3,33 +3,19 @@
 package store
 
 import (
-	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // The race lanes leave the SQLite packages out of race instrumentation
-// (scripts/test-go-race.sh). TestRaceDetectorCoversOurCode proves with the
-// lane's own build flags that a race in our code, around database calls
-// included, is still reported: it runs the planted race below in a child
-// process and requires it to fail.
-const plantedRaceEnv = "AGENTSMITH_TEST_PLANTED_RACE"
-
-func TestRaceDetectorCoversOurCode(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestPlantedRace$", "-test.count=1")
-	cmd.Env = append(os.Environ(), plantedRaceEnv+"=1")
-	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "WARNING: DATA RACE") {
-		t.Fatalf("the race detector missed a race in this package; is it built without race instrumentation? err=%v\n%s", err, out)
-	}
-}
+// (scripts/test-go-race.sh). A race in our code, around database calls
+// included, must still be reported with the lane's own build flags.
+func TestRaceDetectorCoversOurCode(t *testing.T) { testutil.RequireRaceReported(t) }
 
 func TestPlantedRace(t *testing.T) {
-	if os.Getenv(plantedRaceEnv) == "" {
-		t.Skip("run by TestRaceDetectorCoversOurCode")
-	}
+	testutil.SkipUnlessPlanted(t)
 	s, err := Open(filepath.Join(t.TempDir(), "race.db"))
 	if err != nil {
 		t.Fatal(err)

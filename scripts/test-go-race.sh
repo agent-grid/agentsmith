@@ -9,9 +9,18 @@ set -efu
 # still reported, around database calls included. Every go test call below
 # passes the flag, so the packages are compiled once.
 race_scope='-gcflags=modernc.org/...=-race=false'
-# The daily CI run checks SQLite too, and never reuses a cached result.
+# GOFLAGS could leave out more packages without a trace here.
+case $(go env GOFLAGS) in
+*gcflags*)
+	echo "GOFLAGS must not set gcflags: it could turn off race checking for our own packages" >&2
+	exit 2
+	;;
+esac
+# The daily CI run checks SQLite too, and never reuses a cached result. It
+# writes no timings: they would skew the lane weights.
 if [ "${AGENTSMITH_RACE_SQLITE:-}" = true ]; then
 	race_scope=-count=1
+	unset AGENTSMITH_RACE_TIMINGS
 fi
 
 case ${1:-} in
