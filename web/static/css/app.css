@@ -162,7 +162,7 @@ tr.offline-row .pbar > i { background: var(--as-offline); }
 @media (max-width: 1100px) { .grid-2, .grid-even { grid-template-columns: minmax(0, 1fr); } }
 
 /* Legend */
-.legend { display: inline-flex; gap: 14px; color: var(--as-text-muted); font-size: 12px; }
+.legend { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; color: var(--as-text-muted); font-size: 12px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .swatch.online { background: var(--as-chart-online); border: 1px solid var(--as-border-strong); }
