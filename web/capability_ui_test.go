@@ -138,13 +138,21 @@ say("busy, older job none can", [g(50, GPU, "no_match", 1, { eligible_outside: 2
 say("two sets, older job none can", [g(50, GPU, "no_match"), g(12, BIG, "busy", 1, m(1, 1)), g(5, MAC, "busy", 1, m(1, 1))], 0);
 say("idle match", [g(50, GPU, "no_match"), g(14, BIG, "idle_match", 2, m(2, 1))], 1, { idle_can_take: 1 });
 say("might", [g(5, GPU, "org_only", 1, { possible: 1, eligible_outside: 1 })], 1, { idle_possible: 1 });
+say("might, idle one beside an able one outside, two sets", [g(12, GPU, "org_only", 1, { possible: 1, eligible_outside: 2 }), g(5, BIG, "busy", 1, m(1, 1))], 1, { idle_possible: 1 });
 say("hosted and none", [g(5, ["ubuntu-latest"], "hosted"), g(4, GPU, "no_match")], 0);
 const one = g(5, GPU, "no_match", 1, { eligible_outside: 1, idle: [{ reason: "missing_labels", runners: 2, os: "Linux", arch: "X64", missing: ["gpu"] }] });
 console.log([w.plainWhy(one, true), w.plainWhy(one), ...w.whyLines(one, true)].join(" | "));
 const pic = { scoped: true, groups: [one, g(4, BIG, "busy", 2, { ...m(2, 2), idle: one.idle })] };
 console.log(w.tileWords(pic) + " | " + w.tileIdleWords(pic));
-const cap = more => { const [k, s] = w.capabilityState({ labels: GPU, runners: 0, busy: 0, possible: 0, waiting: 1, waiting_runners: 0, waiting_possible: 0, waiting_unmatched: 1, idle_can_take: 0, oldest_created_at: one.oldest_created_at, ...more }, { scoped: true, groups: [] }, now + 3600e3); return k + ": " + s; };
-console.log([cap({}), cap({ runners: 1 }), cap({ waiting: 0 }), cap({ runners: 1, busy: 1, waiting_runners: 1, waiting_unmatched: 0 })].join(" | "));
+const cap = (more, groups = []) => { const [k, s] = w.capabilityState({ labels: GPU, runners: 0, busy: 0, possible: 0, waiting: 1, waiting_runners: 0, waiting_possible: 0, waiting_unmatched: 1, idle_can_take: 0, oldest_created_at: one.oldest_created_at, ...more }, { scoped: true, groups }, now); return k + ": " + s; };
+console.log([cap({}), cap({ runners: 1 }), cap({ waiting: 0 }), cap({ runners: 1, busy: 1, waiting_runners: 1, waiting_unmatched: 0 }, [g(35, GPU, "busy", 1, m(1, 1))])].join(" | "));
+// Two repos ask for the same labels: acme/api's job, 3 h old, is none of the
+// selected runners' to take, and acme/web's two are a minute old.
+const mixed = (mine, more) => cap({ runners: 2, busy: 2, waiting: 3, waiting_runners: 2, oldest_created_at: new Date(now - 180 * 60e3).toISOString(), ...more },
+  [{ ...g(180, GPU, "no_match"), repo: "acme/api" }, g(mine, GPU, "busy", 2, m(2, 2))]);
+console.log([mixed(1), mixed(12), mixed(1, { busy: 1, idle_can_take: 1, takeable_since: new Date(now - 60e3).toISOString() })].join(" | "));
+console.log(cap({ possible: 1, waiting: 3, waiting_possible: 1, waiting_unmatched: 3, oldest_created_at: new Date(now - 180 * 60e3).toISOString() },
+  [{ ...g(180, GPU, "no_match"), repo: "acme/api" }, g(1, GPU, "org_only", 2, { possible: 1 })]));
 console.log(w.capabilityNotes({ capability: [], capability_unmatched: 1 }).join(" ") + " " + w.capabilityNotes({ capability: [], capability_unmatched: 3 }).join(" "));`)
 	want := strings.Join([]string{
 		"nothing waits: 3 selected runners are idle. [ok]",
@@ -157,11 +165,14 @@ console.log(w.capabilityNotes({ capability: [], capability_unmatched: 1 }).join(
 		"busy, older job none can: 2 jobs waiting need self-hosted, linux, big; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 1 other job is waiting; none of the selected online runners can take it. Runners outside the selection can. [plain]",
 		"two sets, older job none can: Jobs are waiting. The oldest of those has waited 12m 00s: a long wait. The one selected runner that can take it is busy. 1 other job is waiting; none of the selected online runners can take it. [warn]",
 		"idle match: Jobs are waiting. A selected runner that can take them is idle, yet the oldest of those has waited 14m 00s: a long wait. 1 other job is waiting; none of the selected online runners can take it. [warn]",
-		"might: 1 job waiting needs self-hosted, gpu; the one idle selected runner is not sure to take it: 1 org runner might, and it is idle (group access not verified). [plain]",
+		"might: 1 job waiting needs self-hosted, gpu; the one idle selected runner is not sure to take it: 1 org runner might, and it is idle (group access not verified). 1 runner outside the selection can. [plain]",
+		"might, idle one beside an able one outside, two sets: 2 jobs waiting need self-hosted, gpu and 1 more label set; the one idle selected runner is not sure to take them: 1 idle org runner might (group access not verified). The oldest has waited 12m 00s: a long wait. No selected runner is sure to take it: 1 org runner might, and it is idle (group access not verified). 2 runners outside the selection can. [warn]",
 		"hosted and none: Every selected runner is busy. A job is waiting. It asks for GitHub-hosted runners: none of your runners takes it. 1 other job is waiting; none of the selected online runners can take it. [plain]",
 		"None of the selected online runners can take it. 1 runner outside the selection can. | No online runner can take it. | no selected online runner matches | Of the selected runners: 2 idle don't have the gpu label (Linux X64)",
 		"acme/web's 2 waiting need linux, big: 2 selected runners match, both busy, on build-1 (+1 other group) | 2 idle selected runners can't take them: 2 Linux without the gpu label",
 		"queued: No selected online runner can take these | queued: No selected runner can take these: matching ones serve other repos | offline: No selected online runner can take these | fail: All busy",
+		"queued: All busy · no selected runner for 1 of the 3 | warn: All busy · no selected runner for 1 of the 3 | queued: Runner idle: should start soon · no selected runner for 1 of the 3",
+		"queued: A selected org runner that matches is idle; group access not verified · no selected runner for 1 of the 3",
 		"1 label set that no selected runner matches and no job waits for is not shown. 3 label sets that no selected runner matches and no job waits for are not shown.",
 	}, "\n")
 	if got != want {

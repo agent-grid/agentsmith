@@ -310,6 +310,9 @@ export function causeText(g, sel = false) {
   return c ? c[0].toUpperCase() + c.slice(1) : (() => { const m = matchWords(g, sel); return m[0].toUpperCase() + m.slice(1); })();
 }
 
+// " 2 runners outside the selection can.", or '' when none can.
+const outsideWords = g => (g.eligible_outside > 0 ? ` ${plural(g.eligible_outside, 'runner', 'runners')} outside the selection can.` : '');
+
 // One plain sentence for why a group waits, with no runner or label names
 // (those are in whyLines, behind the row's toggle): "Every runner that can
 // take them is busy." With sel it is about the selected runners, and says so
@@ -317,7 +320,6 @@ export function causeText(g, sel = false) {
 export function plainWhy(g, sel = false) {
   if (!g) return null;
   const selected = sel ? 'selected ' : '', which = sel ? ' with the selected runners' : '';
-  const outside = g.eligible_outside > 0 ? ` ${plural(g.eligible_outside, 'runner', 'runners')} outside the selection can.` : '';
   const them = g.jobs === 1 ? 'it' : 'them';
   if (g.cause === 'saturated') {
     const hot = (g.matching || []).filter(m => (m.pressure || []).length);
@@ -335,8 +337,8 @@ export function plainWhy(g, sel = false) {
   const ms = g.matching || [];
   const n = ms.reduce((a, m) => a + m.runners, 0), busy = ms.reduce((a, m) => a + m.busy, 0);
   if (!n) {
-    if (g.possible) return `No ${selected}runner is sure to take ${them}: ${mightWords(g.possible, g.possible_busy || 0, g.possible_labels_unknown)}.${outside}`;
-    return sel ? `None of the selected online runners can take ${them}.${outside}` : `No online runner can take ${them}.`;
+    if (g.possible) return `No ${selected}runner is sure to take ${them}: ${mightWords(g.possible, g.possible_busy || 0, g.possible_labels_unknown)}.${outsideWords(g)}`;
+    return sel ? `None of the selected online runners can take ${them}.${outsideWords(g)}` : `No online runner can take ${them}.`;
   }
   if (busy === n) return n === 1 ? `The one ${selected}runner that can take ${them} is busy.` : `Every ${selected}runner that can take ${them} is busy (${n} of ${n}).`;
   return `${plural(n - busy, `${selected}runner`, `${selected}runners`)} that can take ${them} ${n - busy === 1 ? 'is' : 'are'} free: GitHub should start one soon.`;
@@ -469,7 +471,7 @@ function fleetSentence(w, fleet, busy, now) {
     const unknown = w.idle_possible_labels_unknown || 0;
     const might = one ? mightWords(oldest.possible, oldest.possible_busy || 0, oldest.possible_labels_unknown)
       : `${mightWho(w.idle_possible, unknown, 'idle ')} might (${mightWhy(w.idle_possible, unknown)})`;
-    const rest = !one ? ` ${oldestWords()}` : oldest.eligible > 0 ? ` ${plainWhy(oldest, sel)}` : '';
+    const rest = !one ? ` ${oldestWords()}` : oldest.eligible > 0 ? ` ${plainWhy(oldest, sel)}` : outsideWords(oldest);
     return `${need}; ${idle === 1 ? `the one idle ${selected}runner is not` : `none of the ${idle} idle ${selected}runners is`} sure to take ${them}: ${might}.${rest}`;
   }
   let why = null;
@@ -511,8 +513,8 @@ export function possibleCells(c) {
 // job it can take is the flagged case once that job has waited past the
 // warning mark. w is Overview.waiting: its groups say, per repo, which of the
 // row's jobs such a runner might take, so none is said to maybe take another's.
-// Under a runner filter (w.scoped) the row is about the selected runners, and
-// a wait none of them can end keeps the plain queued shape.
+// Under a runner filter (w.scoped) the row is about the selected runners: its
+// shape is the longest wait's among the jobs one of them can or might take.
 export function capabilityState(c, w, now = Date.now()) {
   const since = t => Math.max(0, (now - Date.parse(t)) / 1000);
   const selected = w && w.scoped ? 'selected ' : '';
@@ -522,10 +524,11 @@ export function capabilityState(c, w, now = Date.now()) {
     if (!c.runners) return ['offline', `No ${selected}online runner can take these`];
     return c.busy >= c.runners ? ['running', 'All busy'] : ['pass', 'Runner free'];
   }
-  const kind = waitKind(since(c.oldest_created_at));
   const might = c.waiting_possible || 0, mightIdle = might - (c.waiting_possible_busy || 0);
   const unk = c.waiting_labels_unknown || 0, unkBusy = c.waiting_labels_unknown_busy || 0;
   const groups = fleetGroups(w).filter(g => labelKey(g.labels) === labelKey(c.labels));
+  const takeable = groups.filter(g => g.eligible || g.possible);
+  const kind = waitKind(!selected ? since(c.oldest_created_at) : Math.max(0, ...takeable.map(g => since(g.oldest_created_at))));
   // The jobs in a repo with no runner that can take them: some runner might
   // take some (unsure), nothing online the others.
   const unsure = jobsOf(groups.filter(g => !g.eligible && g.possible > 0)), none = c.waiting_unmatched - unsure;
@@ -535,7 +538,7 @@ export function capabilityState(c, w, now = Date.now()) {
     if (unk) return [kind, `${might === 1 ? `The one ${selected}runner that might match is` : `${might === 2 ? 'Both' : `All ${might}`} ${selected}runners that might match are`} busy; ${mightWhy(might, unk)}${noRunner}`];
     if (mightIdle > 0) return [kind, `${mightIdle === 1 ? `${selected ? 'A selected' : 'An'} org runner that matches is` : `${mightIdle} ${selected}org runners that match are`} idle; ${NOT_VERIFIED}${noRunner}`];
     if (might) return [kind, `${might === 1 ? `The ${selected}org runner that matches is` : `${might === 2 ? 'Both' : `All ${might}`} ${selected}org runners that match are`} busy; ${NOT_VERIFIED}${noRunner}`];
-    return [selected ? 'queued' : kind, c.runners > 0 ? `No ${selected}runner can take these: matching ones serve other repos` : `No ${selected}online runner can take these`];
+    return [kind, c.runners > 0 ? `No ${selected}runner can take these: matching ones serve other repos` : `No ${selected}online runner can take these`];
   }
   let words;
   if (c.idle_can_take > 0) {
