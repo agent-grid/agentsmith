@@ -211,7 +211,7 @@ console.log(w.machineWaitingTip(b1).join("|"));`)
 		"acme/web's 2 waiting need gpu: 1 org runner may match, busy, on build-1",
 		"8 idle runners can't take them: 5 Linux without the gpu label · 1 macOS without the gpu label · 1 whose registration is unknown · 1 kept for releases",
 		"1 org runner may match the waiting jobs, busy",
-		"1 org runner may take jobs waiting now (group access unknown), 1 busy.",
+		"1 org runner may take jobs waiting now (group access not verified), 1 busy.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -226,8 +226,8 @@ console.log(w.machineWaitingTip({ match_runners: 0, match_busy: 0, possible_runn
 console.log(w.machineWaitingTip({ match_runners: 2, match_busy: 2, possible_runners: 2, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }] }).join("|"));
 console.log(w.machineWaitingTip(null).length);`)
 	want := strings.Join([]string{
-		"1 org runner may take jobs waiting now (group access unknown), 1 busy; it is 94% disk-full (agent-reported).",
-		"2 of its runners can take jobs waiting now, 2 busy.|2 org runners may take jobs waiting now (group access unknown), 0 busy.|1 idle is kept for releases (acme-release): can't take the jobs waiting now.",
+		"1 org runner may take jobs waiting now (group access not verified), 1 busy; it is 94% disk-full (agent-reported).",
+		"2 of its runners can take jobs waiting now, 2 busy.|2 org runners may take jobs waiting now (group access not verified), 0 busy.|1 idle is kept for releases (acme-release): can't take the jobs waiting now.",
 		"0",
 	}, "\n")
 	if got != want {

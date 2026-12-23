@@ -174,6 +174,8 @@ tr.offline-row .pbar > i { background: var(--as-offline); }
 .table-wrap { position: relative; overflow-x: auto; }
 /* Overview: runners by what jobs ask for */
 .cap-labels { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+/* Org runners whose group access is not verified, under a cell's number. */
+.cap-might { display: block; font-family: var(--as-font-sans); }
 .cap-note { padding: 8px 10px; border-top: 1px solid var(--as-border); }
 table.t { width: 100%; border-collapse: collapse; font-size: 12.5px; font-family: var(--as-font-sans); }
 table.t th {

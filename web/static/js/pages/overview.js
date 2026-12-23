@@ -24,7 +24,7 @@ import { providerName, topProviderName, outsideLabel } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
 import { groupWords, reservedWords, RESERVED_RULE, fleetGroups, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
-  runnersSentence, unlabelledGroups, longWait, capabilityState, capabilityNotes } from '../waiting.js';
+  runnersSentence, unlabelledGroups, longWait, capabilityState, capabilityNotes, possibleCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
@@ -397,6 +397,11 @@ function capabilityPanel(d, win) {
   if (!rows.length && !notes.length) return null;
   const words = (WINDOW_WORDS[win] || win).toLowerCase();
   const now = Date.now();
+  // Org runners whose group access is not verified: a second line in words.
+  const might = (c, part) => {
+    const t = (possibleCells(c) || {})[part];
+    return t ? h('span', { class: 'muted small cap-might' }, ` ${t}`) : null;
+  };
   const cols = [
     { label: 'Jobs ask for', cell: labelChips },
     { label: 'State', cell: c => pill(...capabilityState(c, now)) },
@@ -404,19 +409,20 @@ function capabilityPanel(d, win) {
     // them serve those jobs' repos, when that is fewer.
     { label: 'Matching runners', num: true, cell: c => [String(c.runners),
       c.waiting > 0 && c.waiting_runners < c.runners ? h('span', { class: 'muted small' }, ` (${c.waiting_runners} for the waiting ${c.waiting === 1 ? 'job' : 'jobs'})`) : null,
-      c.possible > 0 ? h('span', { class: 'muted small' }, ` +${c.possible} org ${c.possible === 1 ? 'runner' : 'runners'} might`) : null] },
-    { label: 'Busy', num: true, cell: c => String(c.busy) },
-    { label: 'Idle', num: true, cell: c => String(c.runners - c.busy) },
+      might(c, 'match')] },
+    { label: 'Busy', num: true, cell: c => [String(c.busy), might(c, 'busy')] },
+    { label: 'Idle', num: true, cell: c => [String(c.runners - c.busy), might(c, 'idle')] },
     { label: 'Jobs waiting', num: true, cell: c => String(c.waiting) },
     { label: 'Oldest wait', num: true, cell: c => (c.waiting && c.oldest_created_at ? fmtDur(elapsed(c.oldest_created_at)) : kit.dash()) },
     { label: `Jobs, ${words}`, num: true, opt: true, cell: c => fmtNum(c.jobs) },
   ];
   const head = [h('h2', null, 'Runners by what jobs ask for'), kit.infoTip([
     `One row per set of labels that jobs ask for: the jobs waiting now and the jobs that ran on your runners in the ${words}.`,
-    'A runner can take a job only if it has all of the job\'s labels and is registered to its repo. A runner can be counted in more than one row.',
+    'A runner can take a job only if it has all of the job\'s labels and serves its repo: it is registered to the repo, or it is an org runner and GitHub\'s recent list says its runner group may be used by the repo. A runner can be counted in more than one row.',
     'Matching runners serve any repo that asks for the labels. While jobs wait, the state is about the runners that serve those jobs\' repos.',
-    'An org runner that matches might take the job: its group access is unknown, so it is never counted as able.',
-    'GitHub-hosted jobs are left out. Runner groups are not matched yet.',
+    'Group access not verified: an org runner that has the labels, but GitHub\'s runner group list is missing or out of date, the runner is not matched to one group member, or the repo is not on its group\'s list. It might take the job, so it is counted apart, never as able.',
+    'Still unknown: which runner group a job asks for (GitHub gives only its labels, so a job that names only a group is in no row), whether a group is limited to some workflows, and access through groups inherited from an enterprise.',
+    'GitHub-hosted jobs are left out.',
   ], { label: 'About runners by what jobs ask for', key: 'capability' })];
   const panel = panelWith(head, null, [
     rows.length ? ui.table(cols, rows, { rowKey: c => `capability:${c.labels.join(',').toLowerCase()}` }) : null,
