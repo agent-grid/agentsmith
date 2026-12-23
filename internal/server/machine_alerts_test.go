@@ -93,8 +93,8 @@ func TestMachineAlerts(t *testing.T) {
 	id := 900
 	addJob := func(ago time.Duration, dur int) {
 		created := now.Add(-ago)
-		if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, conclusion, created_at, started_at, completed_at, machine_id, ran_on, labels_json)
-			VALUES (?, 1, 'acme/web', 'CI', 'test', 'completed', 'success', ?, ?, ?, ?, 'fleet', '["self-hosted"]')`,
+		if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, conclusion, created_at, started_at, completed_at, machine_id, ran_on, runner_name, labels_json)
+			VALUES (?, 1, 'acme/web', 'CI', 'test', 'completed', 'success', ?, ?, ?, ?, 'fleet', 'runner-1', '["self-hosted"]')`,
 			id, created.Unix(), created.Unix(), created.Add(time.Duration(dur)*time.Second).Unix(), slow.MachineID); err != nil {
 			t.Fatal(err)
 		}

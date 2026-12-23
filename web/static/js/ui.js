@@ -157,10 +157,10 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey } = {}) {
   return h('div', { class: 'table-wrap' }, h('table', { class: 't' }, thead, tbody));
 }
 
-export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it.';
+export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it. A job cancelled while waiting counts its wait up to the cancel. Any other finished job that never got a runner has no queue time.';
 
 export function durCell(job) {
-  if (job.unconfirmed && job.status !== 'completed') return unconfirmedCell(job);
+  if ((job.unconfirmed || job.probably_finished_at) && job.status !== 'completed') return unconfirmedCell(job);
   if (job.status === 'in_progress' && job.started_at) {
     return h('span', { class: 'muted', title: 'elapsed, still running' }, fmtDur(elapsed(job.started_at)) + ' …');
   }

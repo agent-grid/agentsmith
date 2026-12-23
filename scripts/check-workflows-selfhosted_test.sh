@@ -220,8 +220,8 @@ expect ok ci-jobs "jobs:
   race-server-first: {runs-on: $heavy_selector}
   race-server-rest: {runs-on: $heavy_selector}
   race-server-third: {runs-on: $heavy_selector}
-  changes: {runs-on: $any_selector}
-  test: {runs-on: $any_selector}
+  changes: {runs-on: $light_selector}
+  test: {runs-on: $light_selector}
   policy: {runs-on: $light_selector}" ci.yml
 for job in race-server-first race-server-rest race-server-third; do
 	expect ok "general-$job" "jobs: {$job: {runs-on: $heavy_selector}}" ci.yml
@@ -238,30 +238,17 @@ expect fail general-missing-group 'jobs:
   race-server-first:
     runs-on: [agentsmith-linux, linux]' ci.yml
 
-# changes and test name the group alone. Only these two jobs of ci.yml may, and
-# only the agentsmith-ci group.
-for job in changes test; do
-	expect ok "group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" ci.yml
-	expect fail "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
-	expect fail "group-only-other-file-$job" "jobs: {$job: {runs-on: $any_selector}}" ci.yaml
-	expect fail "group-only-release-$job" "jobs: {$job: {runs-on: $any_selector}}" release.yml
-	expect fail "group-only-wrong-group-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci}}}" ci.yml
-	expect fail "group-only-scalar-$job" "jobs: {$job: {runs-on: agentsmith-ci}}" ci.yml
-	expect fail "group-only-expression-$job" "jobs: {$job: {runs-on: {group: \"\${{ inputs.group }}\"}}}" ci.yml
-	expect fail "group-only-empty-labels-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: []}}}" ci.yml
-	expect fail "group-only-pages-$job" "jobs: {$job: {runs-on: $any_selector}}" pages.yml
-	expect fail "group-only-extra-key-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, extra: true}}}" ci.yml
-	expect fail "group-only-reusable-$job" "jobs: {$job: {runs-on: $any_selector, uses: ./.github/workflows/other.yml}}" ci.yml
+# No job may name the group alone: every job with a runner group names a label.
+for job in race-server-first changes test policy build; do
+	expect fail "group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" ci.yml
 done
-expect fail group-only-other-job "jobs: {build: {runs-on: $any_selector}}" ci.yml
 expect fail group-only-benchmark "on: workflow_dispatch
 jobs: {benchmark: {runs-on: $any_selector}}" bench-self-hosted.yml
 
-# The fleet assigns agentsmith-light only to Linux. Only policy may select it,
-# and extra labels, including macOS and POSIX, are rejected in all three jobs.
-expect ok light-policy "jobs: {policy: {runs-on: $light_selector}}" ci.yml
-expect fail group-only-policy "jobs: {policy: {runs-on: $any_selector}}" ci.yml
+# The fleet assigns agentsmith-light only to Linux. Only changes, policy and
+# test may select it, and extra labels, including macOS and POSIX, are rejected.
 for job in changes test policy; do
+	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "reserved-$job" "jobs: {$job: {runs-on: $heavy_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
 	expect fail "old-light-group-$job" "jobs: {$job: {runs-on: {group: self-hosted-ci, labels: [agentsmith-light]}}}" ci.yml

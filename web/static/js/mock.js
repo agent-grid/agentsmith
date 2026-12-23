@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, BURST_DEMO, burstStatus, overviewBurst } from './mock_burst.js';
-import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, BACKLOG_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -274,6 +274,9 @@ let nextRunID = 11873400000;
 let nextJobID = 33150000000;
 const RUNS = [];
 const JOBS = [];
+// Jobs cancelled before a runner took them, by job id: superseded
+// or not_superseded (SPEC.md §6 "Jobs that never started").
+const CANCELLED_WAITING = new Map();
 
 function simulateRun(repo, workflow, at, event, branch, sha) {
   const run = { id: nextRunID += Math.floor(between(3, 40)), repo, workflow, event, branch, sha, created: at, attempt: rnd() < 0.04 ? 2 : 1 };
@@ -421,6 +424,25 @@ function diurnal(ms) {
       break;
     }
   }
+  // Jobs cancelled while they waited: replaced by a push and by a second
+  // run of the same commit, and by hand. No rnd(), as above.
+  if (!HEALTHY) {
+    const cancelled = (by, kind, repo, branch, event, created, end, sha, names) => {
+      const run = { id: nextRunID += 17, repo, workflow: Object.keys(WORKFLOWS[repo])[0], event, branch, sha, created, attempt: 1 };
+      RUNS.push(run);
+      for (const name of names) {
+        const id = nextJobID += 11;
+        JOBS.push({ id, run_id: run.id, run_attempt: 1, repo, workflow: run.workflow, name, branch, event: run.event, head_sha: sha,
+          created, start: end, end, neverStarted: true, conclusion: 'cancelled', labels: kind });
+        CANCELLED_WAITING.set(id, by);
+      }
+    };
+    const next = branch => RUNS.findLast(r => r.branch === branch && r.workflow === Object.keys(WORKFLOWS[r.repo])[0] && r.created >= T0 - 7 * MIN);
+    const push = next('agent/add-metrics'), again = next('agent/retry-queue');
+    if (push) cancelled('superseded', LNX, push.repo, push.branch, push.event, push.created - 390 * S, push.created + S, 'cd'.repeat(20), ['lint', 'unit (linux)']);
+    if (again) cancelled('superseded', LNX, again.repo, again.branch, again.event, again.created - 250 * S, again.created + S, again.sha, ['unit (linux)']);
+    cancelled('not_superseded', MAC, 'acme/api', 'fix/cache-key', 'pull_request', T0 - 55 * MIN, T0 - 44 * MIN, 'ef'.repeat(20), ['ios-client']);
+  }
   // Defence in depth: one non-GitHub URL that must not become a link.
   const victim = JOBS.find(j => j.repo === 'acme/api' && j.created < T0 - 4 * DAY && !j.skipped);
   if (victim) victim.badURL = true;
@@ -447,6 +469,12 @@ function jobAt(j, now) {
   if (j.labels) out.labels = j.labels;
   if (j.start > now) {
     out.status = 'queued';
+    return out;
+  }
+  if (j.neverStarted) { // no runner took it: it waited until it was cancelled
+    out.conclusion = j.conclusion;
+    out.completed_at = iso(j.end);
+    out.queue_s = Math.round((j.end - j.created) / S);
     return out;
   }
   out.started_at = iso(j.start);
@@ -560,24 +588,39 @@ function successPct(jobs) {
   return all ? round1((ok / all) * 100) : null;
 }
 
-function summary(jobs) {
+const cancelledWaits = jobs => jobs.filter(j => CANCELLED_WAITING.has(j.id) && j.status === 'completed');
+
+// Of the queue times, those over 5 minutes, and their share.
+function over5m(queues) {
+  const qs = queues.filter(q => typeof q === 'number'), n = qs.filter(q => q > 300).length;
+  return { n, pct: qs.length ? round1((n / qs.length) * 100) : null, of: qs.length };
+}
+
+// waits: jobs that never started, in the queue times only (SPEC.md §6).
+function summary(jobs, waits = []) {
   const done = jobs.filter(j => j.status === 'completed');
+  const queues = [...jobs, ...waits].map(j => j.queue_s);
+  const over = over5m(queues);
+  const by = kind => waits.filter(j => CANCELLED_WAITING.get(j.id) === kind).length;
   return {
     count: jobs.length,
     success_pct: successPct(jobs),
     minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
-    queue_p5_s: pctl(jobs.map(j => j.queue_s), 5),
-    queue_p10_s: pctl(jobs.map(j => j.queue_s), 10),
-    queue_mean_s: mean(jobs.map(j => j.queue_s)),
+    queue_p5_s: pctl(queues, 5),
+    queue_p10_s: pctl(queues, 10),
+    queue_mean_s: mean(queues),
+    cancelled_waiting: { count: waits.length, superseded: by('superseded'), not_superseded: by('not_superseded') },
     duration_p5_s: pctl(done.map(j => j.duration_s), 5),
     duration_p10_s: pctl(done.map(j => j.duration_s), 10),
-    queue_p50_s: pctl(jobs.map(j => j.queue_s), 50),
-    queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
-    queue_p99_s: pctl(jobs.map(j => j.queue_s), 99),
+    queue_p50_s: pctl(queues, 50),
+    queue_p95_s: pctl(queues, 95),
+    queue_p99_s: pctl(queues, 99),
     duration_p50_s: pctl(done.map(j => j.duration_s), 50),
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
     duration_p99_s: pctl(done.map(j => j.duration_s), 99),
     duration_mean_s: mean(done.map(j => j.duration_s)),
+    duration_max_s: pctl(done.map(j => j.duration_s), 100),
+    queue_jobs: over.of, queue_over_5m: over.n, queue_over_5m_pct: over.pct,
   };
 }
 
@@ -707,12 +750,12 @@ function queueTrend(all, from, now, starts = []) {
   const at = t => days[Math.floor((dayOf(t) - first) / DAY)];
   for (const j of all) {
     if (j.conclusion === 'skipped') continue;
-    if (j.ran_on === 'fleet' && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
+    if ((j.ran_on === 'fleet' || CANCELLED_WAITING.has(j.id)) && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
   }
   for (const st of starts) if (st >= from && st <= now && at(st)) at(st).started++;
   return days.map((d, i) => {
     const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
-      p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99) };
+      p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99), over_5m: over5m(d.q).n, over_5m_pct: over5m(d.q).pct };
     if ((i === 0 && d.t < from) || i === days.length - 1) out.partial = true;
     return out;
   });
@@ -906,7 +949,7 @@ function overview(q, mode) {
       : [],
     machines: mc,
     runners: rc,
-    jobs: summary(fleet),
+    jobs: summary(fleet, cancelledWaits(all)),
     utilization_pct: util,
     coverage_pct: coverage,
     hosted_minutes: minutesOn('hosted'),
@@ -1842,7 +1885,7 @@ function capacityFor(q, mode, only) {
     queue_p95_s: pctl(js.map(j => j.queue_s), 95),
   })).sort((a, b) => b.jobs - a.jobs);
   const hints = [];
-  const qp95 = pctl(all.filter(j => j.ran_on === 'fleet').map(j => j.queue_s), 95);
+  const qp95 = pctl(all.filter(j => j.ran_on === 'fleet' || CANCELLED_WAITING.has(j.id)).map(j => j.queue_s), 95);
   if (fleet.load_pct !== null && fleet.load_pct > 70) hints.push({ level: 'bad', text: `At ${target} merges a day the fleet would be ${fleet.load_pct}% loaded. Above 70% jobs start to queue; add runners.` });
   for (const p of pools) {
     if (p.peak_hour_utilization_pct !== null && p.peak_hour_utilization_pct > 85) hints.push({ level: 'warn', text: `The ${p.name} pool hit ${Math.round(p.peak_hour_utilization_pct)}% utilization in its busiest hour. Jobs wait at peak times.` });
@@ -1864,7 +1907,7 @@ function capacityFor(q, mode, only) {
     pools,
     wall_p95_s: criticalP95,
     queue_by_labels: queueByLabels,
-    jobs_started: queueByLabels.reduce((a, x) => a + x.jobs, 0),
+    jobs_started: queueByLabels.reduce((a, x) => a + x.jobs, 0) - cancelledWaits(all).length,
     hints,
   };
   if (critical) out.wall_workflow = critical;
@@ -2338,7 +2381,7 @@ export async function handle(method, path, body, mode) {
       () => waitingOverview(sampleWindow(w), now).waiting);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
-    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === BACKLOG_MODE)) return waitingJobs(q, repoFilter(q));
+    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {
