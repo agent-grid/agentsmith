@@ -170,8 +170,8 @@ func (w *world) bounded(ctx context.Context) {
 func (c cloud) Create(ctx context.Context, vm burst.VMSpec) error {
 	c.w.bounded(ctx)
 	c.w.did("create")
-	if vm.JITConfig != jitSecret {
-		c.w.t.Errorf("the VM got the config %q", vm.JITConfig)
+	if got := vm.JITConfig.Reveal(); got != jitSecret {
+		c.w.t.Errorf("the VM got the config %q", got)
 	}
 	if c.w.onCreate != nil {
 		c.w.onCreate()
@@ -231,7 +231,10 @@ func (c cloud) Check(context.Context) error { return c.down() }
 
 type github struct{ w *world }
 
-func (g github) MayStart(ctx context.Context) error {
+func (g github) MayStart(ctx context.Context, org string) error {
+	if org != "acme" {
+		g.w.t.Errorf("asked for the count of %q", org)
+	}
 	g.w.bounded(ctx)
 	if g.w.reserve {
 		return burst.ErrGitHubReserve
