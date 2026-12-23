@@ -365,6 +365,7 @@ type Evidence struct {
 	LoadPct         *Pct     `json:"load_pct,omitempty"`
 	PeakHourPct     *Pct     `json:"peak_hour_utilization_pct,omitempty"`
 	DiskPct         *Pct     `json:"disk_pct,omitempty"`
+	DiskMount       string   `json:"disk_mount,omitempty"` // the fullest disk; cleaned agent text
 	AgentVersion    string   `json:"agent_version,omitempty"`
 	ServerVersion   string   `json:"server_version,omitempty"`
 	Rejected        string   `json:"rejected,omitempty"`
@@ -403,6 +404,7 @@ type WaitMatching struct {
 	// ReservedLabels: cleaned; agent or GitHub text.
 	ReservedLabels []string `json:"reserved_labels,omitempty"`
 	DiskPct        *Pct     `json:"disk_pct,omitempty"`
+	DiskMount      string   `json:"disk_mount,omitempty"` // cleaned agent text
 	MemPct         *Pct     `json:"mem_pct,omitempty"`
 }
 
@@ -667,7 +669,7 @@ var AttentionSchema = Obj(map[string]Schema{
 		"evidence": Obj(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
 			"jobs": Int(""), "wait_s": Int(""), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
-			"disk_pct": Num("disk_full: agent-reported."), "agent_version": Str(""),
+			"disk_pct": Num("disk_full: the fullest disk, agent-reported."), "disk_mount": Untrusted("disk_full: its mount, or [path] under a home directory; absent from an older agent."), "agent_version": Str(""),
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
@@ -677,8 +679,8 @@ var AttentionSchema = Obj(map[string]Schema{
 			"cause":    Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
-				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
-				"disk_pct": Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
+				"disk_pct": Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 				"reserved":        Int("Of runners, those with a reserved (release-only) label: these jobs can run on them."),
 				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
@@ -686,7 +688,7 @@ var AttentionSchema = Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that only might take them: org runners whose labels match, group access not verified, and runners whose labels are not known."), "busy": Int(""),
 				"labels_unknown": Int("Of runners, those whose labels are not known."),
 				"pressure":       Arr(Enum("", WaitPressures...), "Agent-reported, as in matching."),
-				"disk_pct":       Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+				"disk_pct":       Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners only might take them."),
 			"reserved_possible": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int(""), "labels": Arr(Untrusted(""), "The reserved labels."),

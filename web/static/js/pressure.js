@@ -1,6 +1,6 @@
 // Machine pressure (SPEC.md §6 "Machine pressure", #188): the words for
 // MachineAlert. The server decides (the same rules as MCP); this words it.
-import { fmtDur, fmtBytes } from './dom.js';
+import { fmtDur, fmtBytes, isNum } from './dom.js';
 
 // Disk thresholds, the same as MCP disk_full (warn ≥ 90%, critical ≥ 95%).
 export const DISK_WARN = 90, DISK_CRIT = 95;
@@ -24,7 +24,7 @@ export function alertWords(a, now = Date.now()) {
   const hint = a.hint || null;
   switch (a.kind) {
     case 'disk_full':
-      return { what: `disk ${Math.round(a.disk_pct)}% full${a.disk_free != null ? ` (${fmtBytes(a.disk_free)} free)` : ''}`,
+      return { what: `disk ${a.disk_mount ? `${a.disk_mount} ` : ''}${Math.round(a.disk_pct)}% full${a.disk_free != null ? ` (${fmtBytes(a.disk_free)} free)` : ''}`,
         meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
     case 'memory_pressure':
       return { what: `memory ${Math.round(a.mem_pct)}% full and swapping${a.swap_used ? ` ${fmtBytes(a.swap_used)}` : ''}`,
@@ -45,4 +45,29 @@ export const alertOf = (m, kind) => (m.alerts || []).find(a => a.kind === kind) 
 export function diskLevel(pct) {
   if (pct == null) return null;
   return pct >= DISK_CRIT ? 'fail' : pct >= DISK_WARN ? 'warn' : null;
+}
+
+// The fullest disk of a sample, as the server picks it (fullestDisk):
+// { mount, pct, used, total, home }, or null. mount is '' when an older agent
+// named none; home: it is the volume disk_total and disk_used describe.
+export function fullestDisk(l) {
+  if (!l) return null;
+  const disks = (l.disks || []).filter(d => d.total > 0);
+  const gap = d => Math.abs(d.used - l.disk_used);
+  const home = disks.filter(d => d.total === l.disk_total).sort((a, b) => gap(a) - gap(b))[0];
+  const all = disks.map(d => ({ ...d, home: d === home }));
+  if (!home && l.disk_total > 0) all.push({ mount: '', total: l.disk_total, used: l.disk_used, home: true });
+  return all.map(d => ({ ...d, pct: Math.min(100, (d.used / d.total) * 100) })).reduce((a, d) => (a && a.pct >= d.pct ? a : d), null);
+}
+
+// Swap as "swap 1.2 / 4.0 GiB" or "swap 0 B / 6.0 GiB", or "no swap". null when the agent does not
+// report the total (older agents): callers then show what they did before.
+export function swapWords(host, l) {
+  const total = host && host.swap_total;
+  if (!isNum(total)) return null;
+  if (total === 0) return 'no swap';
+  if (!l || !isNum(l.swap_used)) return null;
+  const used = fmtBytes(l.swap_used), all = fmtBytes(total);
+  const unit = all.slice(all.indexOf(' '));
+  return `swap ${used.endsWith(unit) ? used.slice(0, -unit.length) : used} / ${all}`;
 }

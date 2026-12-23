@@ -464,4 +464,10 @@ ALTER TABLE join_tokens_v21 RENAME TO join_tokens;
 ALTER TABLE queue_samples ADD COLUMN burst_wanted INTEGER;
 ALTER TABLE queue_samples ADD COLUMN burst_unserved INTEGER;
 `,
+	// v23: configured swap and every data disk (#510, SPEC.md §3.3). NULL
+	// where the agent sent none: older agents, and samples from before.
+	`
+ALTER TABLE machines ADD COLUMN swap_total INTEGER;
+ALTER TABLE samples ADD COLUMN disks_json TEXT;
+`,
 }

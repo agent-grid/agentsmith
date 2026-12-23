@@ -677,3 +677,16 @@ func TestOversizedPageIsCut(t *testing.T) {
 		t.Fatalf("%d bytes", len(raw))
 	}
 }
+
+// A mount point is the one path shown; a user's name or a secret in it is not.
+func TestCleanMount(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "/": "/", "/mnt/data": "/mnt/data", "C:": "C:", `D:\work`: "D:/work",
+		"/home/runner/disk": "[path]", "/Users/runner/x": "[path]", `C:\Users\runner\x`: "[path]", "/media/runner/usb": "[path]",
+		"/home": "/home", "/mnt/10.0.0.1": "/mnt/[ip]", "/mnt/a\u202eb": "/mnt/ab", "/mnt/ask_TESTTOKEN": "/mnt/[redacted]",
+	} {
+		if got := CleanMount(in); got != want {
+			t.Errorf("CleanMount(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
