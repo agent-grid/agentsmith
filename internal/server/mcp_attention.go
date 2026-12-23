@@ -39,7 +39,6 @@ const (
 	attnPeakWarn         = 85.0
 	attnDiskWarn         = 90.0
 	attnDiskCrit         = 95.0
-	attnSyncStale        = store.SyncCurrentMax
 	attnMaxItems         = 100
 	attnSelfHostedLabel  = "self-hosted"
 	attnRunnerLookback   = time.Hour
@@ -218,7 +217,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if err != nil {
 		return out, err
 	}
-	out.OpenJobs = mcpOpenJobs(status)
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
@@ -230,7 +229,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if err != nil {
 		return out, err
 	}
-	if cred.Source != api.SourceNone && len(store.CanonicalJobRepos(settings.WatchedRepos)) > 0 {
+	// A credential removed after a sync leaves the job data frozen; without
+	// any sync yet, GitHub is simply not set up.
+	if (cred.Source != api.SourceNone || status.LastSuccessAt != nil) && len(store.CanonicalJobRepos(settings.WatchedRepos)) > 0 {
 		code := ""
 		if status.LastError != "" {
 			code = syncErrorCode(status.LastError)
@@ -238,13 +239,16 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		if status.PauseReason != "" {
 			code = mcp.SyncErrRateLimited
 		}
-		stale := status.LastSuccessAt == nil || status.Stale && now.Sub(*status.LastSuccessAt) >= attnSyncStale
-		if stale || code == mcp.SyncErrRateLimited || code == mcp.SyncErrPermission || code == mcp.SyncErrAuth {
+		// The rule jobs_frozen_since follows, so a frozen reply has its item.
+		if status.Stale || code == mcp.SyncErrRateLimited || code == mcp.SyncErrPermission || code == mcp.SyncErrAuth {
 			ev := mcp.Evidence{SyncError: code, PauseReason: status.PauseReason}
 			summary := "GitHub has not been polled successfully yet; job numbers are empty or stale."
 			if status.LastSuccessAt != nil {
 				ev.SinceSuccessS = secondsSince(now, *status.LastSuccessAt)
 				summary = fmt.Sprintf("The last successful GitHub poll was %s ago; job numbers may be stale.", humanDur(now.Sub(*status.LastSuccessAt)))
+			}
+			if cred.Source == api.SourceNone {
+				summary += " GitHub is not connected."
 			}
 			if code != "" {
 				summary += " The poller reports " + code + "."

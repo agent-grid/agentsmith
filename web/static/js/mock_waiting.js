@@ -420,7 +420,12 @@ export function openTotals(jobs) {
 
 // A waiting picture says whether its jobs are last known, as the server's does
 // (waitingPicture); a picture made from it says so only when it carries it on.
-export const staleWaiting = (w, g) => (g.stale ? { ...w, stale: true, ...(g.last_success_at ? { as_of: g.last_success_at } : {}) } : w);
+export const staleWaiting = (w, g) => (g.stale ? { ...w, stale: true, ...(g.last_success_at ? { as_of: g.last_success_at } : {}), groups: w.groups.map(staleRow) } : w);
+const staleRow = r => ({ stale: true, ...r });
+
+// jobs_frozen_since, the first field of a reply built from job data; absent
+// while the sync is current (GitHubStatus.JobsFrozenSince).
+export const frozenSince = g => (g.stale ? { jobs_frozen_since: g.last_success_at || 'never_synced' } : {});
 
 // While the mock's GitHub sync is not current, an overview's open jobs are
 // last known, as the server marks them (store.SyncStale). Its waiting picture
@@ -431,7 +436,7 @@ export function markStale(out) {
   const at = g.last_success_at;
   // Never synced: no open job is known to be open, so none is counted.
   const live = at ? out.live : { ...openTotals([]), total: out.live.total, unconfirmed: out.live.total };
-  return { ...out, live, running: out.running.map(j => staleJob(j, at)) };
+  return { ...frozenSince(g), ...out, live, capability: (out.capability || []).map(staleRow), running: out.running.map(j => staleJob(j, at)) };
 }
 export const staleJob = (j, at) => (j.status === 'completed' ? j : { ...j, unconfirmed: true, ...(at ? { last_known: true, confirmed_at: at } : {}) });
 
@@ -447,7 +452,7 @@ export function waitingJobs(q, only) {
   const rows = LIVE.filter(j => inFilter(only, j.repo) && ['status', 'workflow', 'name', 'branch', 'provider', 'conclusion'].every(k => !q.get(k) || (j[k] || '') === q.get(k))
     && (!q.get('machine') || j.machine_id === q.get('machine')))
     .sort((a, b) => b.created_at.localeCompare(a.created_at)).map(j => (g.stale ? staleJob(j, g.last_success_at) : j));
-  return { items: rows.slice(from, from + limit), ...(rows.length > from + limit ? { next_cursor: String(from + limit) } : {}), github: g };
+  return { ...frozenSince(g), items: rows.slice(from, from + limit), ...(rows.length > from + limit ? { next_cursor: String(from + limit) } : {}), github: g };
 }
 
 const FIXTURES = {
@@ -858,7 +863,7 @@ function picture(now, only = null, scope = null) {
   const { stale, as_of } = pic.waiting;
   const waiting = { ...own.waiting, ...(stale ? { stale, as_of } : {}), scoped: true, groups: own.waiting.groups.map((g, i) => {
     const fleet = pic.waiting.groups[i], outside = fleet.eligible - g.eligible;
-    return { ...g, ...(outside ? { eligible_outside: outside } : {}), ...(fleet.consent ? { consent: fleet.consent } : {}) };
+    return { ...(stale ? { stale } : {}), ...g, ...(outside ? { eligible_outside: outside } : {}), ...(fleet.consent ? { consent: fleet.consent } : {}) };
   }) };
   const capability = all.filter(c => c.waiting || c.runners || c.possible), left = all.length - capability.length;
   return { ...own, waiting, capability: { ...pic.capability, capability, ...(left ? { capability_unmatched: left } : {}) } };

@@ -159,7 +159,7 @@ func TestCycleRequestsShrinkAsQuotaFalls(t *testing.T) {
 			s.jobs.cycles = 1 // not a runner-list cycle
 			// Another tool's use reached us before this cycle.
 			if err := s.editGitHubBudget(t.Context(), budgetKey(c.token), func(b *githubBudget) error {
-				b.Remaining, b.RateProbedAt = &c.remaining, *now
+				b.Remaining = &c.remaining
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -209,7 +209,7 @@ func TestSlowedSyncIsSaid(t *testing.T) {
 			t.Fatalf("next in %s, want slowed by %s: %+v", delay, by, st)
 		}
 		note := "Sync slowed to save GitHub requests: next at " + st.NextSyncAt.Format("15:04") + " UTC"
-		if sync := mcpSync(st, *now); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st).Note != sync.Note {
+		if sync := mcpSync(st); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st).Note != sync.Note {
 			t.Fatalf("MCP: %+v", sync)
 		}
 		if got, err := s.githubSync(t.Context()); err != nil || got.SlowedBy != by || got.NextSyncAt == nil {
@@ -232,7 +232,7 @@ func TestSlowedSyncIsSaid(t *testing.T) {
 func TestQuotaDelay(t *testing.T) {
 	now := jobTestNow
 	b := func(remaining int) githubBudget {
-		return githubBudget{Remaining: &remaining, Reset: now.Add(time.Hour)}
+		return githubBudget{rateReading: rateReading{Remaining: &remaining, Reset: now.Add(time.Hour)}}
 	}
 	for _, c := range []struct {
 		remaining, floor int
@@ -277,13 +277,13 @@ func TestPauseEndsWithOnePacedCycle(t *testing.T) {
 		return true
 	}
 	delay, status := quotaCycle(t, s)
-	if delay != 20*time.Minute || status.PauseReason != api.GitHubPauseRetry || !status.Stale {
+	if delay != pauseCheckEvery || !status.NextRetryAt.Equal(now.Add(20*time.Minute)) || status.PauseReason != api.GitHubPauseRetry || !status.Stale {
 		t.Fatalf("throttled: next in %s, status %+v", delay, status)
 	}
 	q.fail = nil
 	q.reset()
-	*now = now.Add(10 * time.Minute)
-	if delay, _ = quotaCycle(t, s); len(q.sent) != 0 || delay != 10*time.Minute {
+	*now = now.Add(16 * time.Minute)
+	if delay, _ = quotaCycle(t, s); len(q.sent) != 0 || delay != 4*time.Minute {
 		t.Fatalf("mid pause: sent %v, next in %s", q.sent, delay)
 	}
 	*now = now.Add(delay)
@@ -402,7 +402,7 @@ func TestSlowedCycleIsCurrentForAtMost15Minutes(t *testing.T) {
 				if set, err := s.githubSync(t.Context()); err != nil || set.Stale != stale {
 					t.Fatalf("%s: Settings stale %v (%v)", after, set.Stale, err)
 				}
-				sync := mcpSync(st, *now)
+				sync := mcpSync(st)
 				if sync.OK == stale || !strings.HasPrefix(sync.Note, "Sync slowed to save GitHub requests: next at "+last.Add(c.next).Format("15:04")) {
 					t.Fatalf("%s: MCP sync %+v", after, sync)
 				}
@@ -468,7 +468,7 @@ func TestCurrentUntilEndsEarly(t *testing.T) {
 		*now = now.Add(time.Minute)
 		left := 1000 // another tool's use
 		if err := s.editGitHubBudget(t.Context(), budgetKey(quotaUser), func(b *githubBudget) error {
-			b.Remaining, b.RateProbedAt = &left, *now
+			b.Remaining = &left
 			return nil
 		}); err != nil {
 			t.Fatal(err)

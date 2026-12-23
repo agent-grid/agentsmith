@@ -85,6 +85,20 @@ var openJobsSchema = Obj(map[string]Schema{
 	"note":          Str("In words, when sync is slowed to save GitHub requests: when the next one comes."),
 }, "stale")
 
+// JobsFrozenField is the first field of every result built from job data
+// (SPEC.md §3.1 "Current or last known"). Absent while the data is current.
+const JobsFrozenField = "jobs_frozen_since"
+
+// FrozenHint ends the description of every tool whose result has it.
+const FrozenHint = " Check jobs_frozen_since first: while it is present, job data is from then, not from as_of."
+
+var (
+	jobsFrozenSchema = Str("Read this first. Present only while job data is frozen because GitHub sync is paused, late or disconnected: jobs are as they were at this time, the last successful sync, and later ones are missing. " +
+		"ISO 8601 UTC, or " + api.NeverSynced + " when no sync has succeeded yet. Absent: job data is current.")
+	asOfSchema = timeS("When this reply was built, not how fresh its data is.")
+	rowStale   = Bool("The waiting jobs in this row are last known, at jobs_frozen_since, not current. Absent when current.")
+)
+
 // LiveJobs counts every open job, as the Overview's Live now cards do.
 type LiveJobs struct {
 	Waiting      int    `json:"waiting"`
@@ -146,21 +160,22 @@ type RunnerMins struct {
 
 // FleetSummary is fleet_summary's result.
 type FleetSummary struct {
-	AsOf           Time        `json:"as_of"`
-	Window         string      `json:"window"`
-	Machines       Counts      `json:"machines"`
-	Runners        Counts      `json:"runners"`
-	Jobs           JobStats    `json:"jobs"`
-	UtilizationPct *Pct        `json:"utilization_pct,omitempty"`
-	CoveragePct    Pct         `json:"coverage_pct"`
-	HostedMinutes  int64       `json:"hosted_minutes"`
-	OtherMinutes   int64       `json:"other_minutes"`
-	RunnerMinutes  RunnerMins  `json:"runner_minutes"`
-	Agents         AgentDrift  `json:"agents"`
-	Draining       []DrainLine `json:"draining"`
-	GitHub         SyncState   `json:"github"`
-	ServerVersion  string      `json:"server_version"`
-	AttentionCount *int        `json:"attention_count,omitempty"`
+	JobsFrozenSince string      `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time        `json:"as_of"`
+	Window          string      `json:"window"`
+	Machines        Counts      `json:"machines"`
+	Runners         Counts      `json:"runners"`
+	Jobs            JobStats    `json:"jobs"`
+	UtilizationPct  *Pct        `json:"utilization_pct,omitempty"`
+	CoveragePct     Pct         `json:"coverage_pct"`
+	HostedMinutes   int64       `json:"hosted_minutes"`
+	OtherMinutes    int64       `json:"other_minutes"`
+	RunnerMinutes   RunnerMins  `json:"runner_minutes"`
+	Agents          AgentDrift  `json:"agents"`
+	Draining        []DrainLine `json:"draining"`
+	GitHub          SyncState   `json:"github"`
+	ServerVersion   string      `json:"server_version"`
+	AttentionCount  *int        `json:"attention_count,omitempty"`
 	// Repos is the project filter applied (SPEC §7.1); FleetWide lists the
 	// fields it doesn't narrow. Both absent without one.
 	Repos     []string `json:"repos,omitempty"`
@@ -222,6 +237,7 @@ type BurstGroup struct {
 // take it. WaitingRunners and IdleCanTake, not Runners and Busy, say whether a
 // runner can take a waiting job: the others serve another repo.
 type Capability struct {
+	Stale      bool     `json:"stale,omitempty"` // its waiting jobs are last known
 	Labels     []string `json:"labels"`
 	MoreLabels int      `json:"more_labels,omitempty"` // labels left out of Labels
 	Runners    int      `json:"runners"`
@@ -302,6 +318,7 @@ type Waiting struct {
 
 // WaitingGroup is the waiting jobs of one repo and label set.
 type WaitingGroup struct {
+	Stale                 bool     `json:"stale,omitempty"` // its jobs are last known
 	Repo                  string   `json:"repo"`
 	Labels                []string `json:"labels"`
 	MoreLabels            int      `json:"more_labels,omitempty"` // labels left out of Labels
@@ -453,14 +470,15 @@ type JobRow struct {
 
 // MachineDetail is get_machine's result.
 type MachineDetail struct {
-	AsOf       Time         `json:"as_of"`
-	Window     string       `json:"window"`
-	Machine    MachineRow   `json:"machine"`
-	Host       HostFacts    `json:"host"`
-	Disks      []Disk       `json:"disks,omitempty"`
-	Series     []SeriesPt   `json:"series"`
-	Runners    []RunnerView `json:"runners"`
-	RecentJobs []JobRow     `json:"recent_jobs"`
+	JobsFrozenSince string       `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time         `json:"as_of"`
+	Window          string       `json:"window"`
+	Machine         MachineRow   `json:"machine"`
+	Host            HostFacts    `json:"host"`
+	Disks           []Disk       `json:"disks,omitempty"`
+	Series          []SeriesPt   `json:"series"`
+	Runners         []RunnerView `json:"runners"`
+	RecentJobs      []JobRow     `json:"recent_jobs"`
 	// RunnersTotal counts every runner; Runners is one page of them, from
 	// the runner offset in cursor. NextCursor continues the runner list.
 	RunnersTotal int    `json:"runners_total"`
@@ -499,10 +517,11 @@ var (
 
 // FleetSummarySchema is fleet_summary's outputSchema.
 var FleetSummarySchema = Obj(map[string]Schema{
-	"as_of":    timeS("Server time."),
-	"window":   Str("The window used."),
-	"machines": countsSchema,
-	"runners":  countsSchema,
+	"jobs_frozen_since": jobsFrozenSchema,
+	"as_of":             asOfSchema,
+	"window":            Str("The window used."),
+	"machines":          countsSchema,
+	"runners":           countsSchema,
 	"jobs": Obj(map[string]Schema{
 		"count": Int("Jobs that ran on the fleet."), "success_pct": Num(""), "minutes": Int(""),
 		"queue_p5_s": Int("Best case: 5% of the jobs with a queue time waited this long or less."), "queue_p10_s": Int(""),
@@ -560,7 +579,8 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"idle_cant_take_labels":        Int("Of those: in scope for the job's repo or org, labels missing."),
 		"idle_cant_take_scope":         Int("Of those: registered to another repo or org."),
 		"groups": Arr(Obj(map[string]Schema{
-			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels requested by the waiting jobs, at most 8."),
+			"stale": rowStale,
+			"repo":  Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels requested by the waiting jobs, at most 8."),
 			"more_labels": Int("Labels left out of labels (and N more)."),
 			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
 			"hosted":                  Bool("GitHub-hosted labels: no fleet runner takes it."),
@@ -582,6 +602,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"partial": Bool("The day is cut by the window's start, or is today."),
 	}, "day", "jobs_started", "n"), "Daily queue time, oldest first; for windows of 14d and more."),
 	"capability": Arr(Obj(map[string]Schema{
+		"stale":                   rowStale,
 		"labels":                  Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
 		"more_labels":             Int("Labels left out of labels (and N more)."),
 		"runners":                 Int("Online runners that can take it: every label, and registered to a repo that asks for it or an org runner whose runner group is verified to allow such a repo."),
@@ -648,7 +669,7 @@ var MachineRowSchema = Obj(map[string]Schema{
 
 // MachineListSchema is list_machines's outputSchema.
 var MachineListSchema = Obj(map[string]Schema{
-	"as_of":       timeS("Server time."),
+	"as_of":       asOfSchema,
 	"items":       Arr(MachineRowSchema, ""),
 	"next_cursor": Str("Pass as cursor for the next page."),
 }, "as_of", "items")
@@ -672,9 +693,10 @@ var JobRowSchema = Obj(map[string]Schema{
 
 // MachineDetailSchema is get_machine's outputSchema.
 var MachineDetailSchema = Obj(map[string]Schema{
-	"as_of":   timeS("Server time."),
-	"window":  Str("The window used."),
-	"machine": MachineRowSchema,
+	"jobs_frozen_since": jobsFrozenSchema,
+	"as_of":             asOfSchema,
+	"window":            Str("The window used."),
+	"machine":           MachineRowSchema,
 	"host": Obj(map[string]Schema{
 		"hostname": Untrusted(""), "cpu_model": Untrusted(""), "cores": Int(""),
 		"mem_total": Int("Bytes."), "swap_total": Int("Bytes; 0 means no swap. Absent when the agent does not report it."), "kernel": Untrusted(""), "uptime_s": Int(""),
