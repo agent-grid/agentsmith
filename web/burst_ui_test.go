@@ -60,6 +60,29 @@ await say("");`)
 	}
 }
 
+// #507: from a paused sync the panel says its jobs are last known, and their
+// waits stop at that sync.
+func TestBurstPanelLastKnown(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+const { burstPanel } = await import("./js/burst.js");
+const { overviewBurst, BURST_DEMO } = await import("./js/mock_burst.js");
+const { staleSync } = await import("./js/stale.js");
+const now = Date.now(), ago = m => new Date(now - m * 60e3).toISOString();
+const groups = [{ repo: "acme/web", labels: ["self-hosted", "large"], jobs: 2, eligible: 0, eligible_busy: 0, oldest_created_at: ago(22) }];
+const b = overviewBurst({ ...BURST_DEMO, wait_s: 600 }, { groups, stale: true, as_of: ago(20) }, now);
+console.log(b.wanted, b.reason, b.groups[0].overdue);
+console.log(squash(burstPanel(b, null, staleSync({ configured: true, stale: true, last_success_at: ago(20), pause_reason: "github_reserve", next_retry_at: ago(-30) }))));
+process.exit(0);`)
+	for _, want := range []string{"0 stale 0\n", "Waiting, last known", "Oldest wait, last known", " 2m 00s ", "Waiting jobs: As of ", "GitHub sync paused until ", "Would run no cloud VM now (GitHub was not read recently)."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q in\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "22m 00s") {
+		t.Errorf("the wait grew:\n%s", got)
+	}
+}
+
 // The Settings card says when a dry run's limits are above the server's
 // defaults, and only then.
 func TestBurstRaisedLimits(t *testing.T) {

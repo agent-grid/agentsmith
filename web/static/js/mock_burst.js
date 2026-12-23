@@ -6,16 +6,19 @@ export const BURST_DEMO = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 2, wait_
 
 // overviewBurst stands in for the server's decision, from the waiting groups:
 // it treats a group's jobs as old as its oldest, and counts an idle runner
-// that can serve several groups in each.
+// that can serve several groups in each. From an old sync it calls for
+// nothing, and waits are as they were then.
 export function overviewBurst(set, waiting, now) {
   if (set.mode === 'off') return undefined;
-  let left = set.max_vms, unserved = 0, reason;
+  const at = waiting.stale && waiting.as_of ? Date.parse(waiting.as_of) : now;
+  let left = set.max_vms, unserved = 0, reason = waiting.stale ? 'stale' : undefined;
   const groups = waiting.groups.filter(g => !g.hosted && g.labels.length).map(g => {
-    const overdue = now - Date.parse(g.oldest_created_at) > set.wait_s * 1000 ? g.jobs : 0;
+    const overdue = at - Date.parse(g.oldest_created_at) > set.wait_s * 1000 ? g.jobs : 0;
     const pool = set.pools.find(p => p.repos.includes(g.repo.toLowerCase())
       && g.labels.every(l => p.labels.some(x => x.toLowerCase() === l.toLowerCase())));
     const out = { repo: g.repo, labels: g.labels, waiting: g.jobs, overdue, oldest_created_at: g.oldest_created_at, wanted: 0 };
-    if (!overdue) out.reason = 'not_overdue';
+    if (waiting.stale) out.reason = 'stale';
+    else if (!overdue) out.reason = 'not_overdue';
     else if (!pool) out.reason = 'no_pool';
     else {
       const need = Math.max(overdue - (g.eligible - g.eligible_busy), 0);

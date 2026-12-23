@@ -1,5 +1,5 @@
 // Status pills: every status has its own shape and a word, never colour alone.
-import { h, s } from './dom.js';
+import { h, s, fmtDur } from './dom.js';
 import { providerName, jobProvider } from './providers.js';
 import { clockOrStamp } from './clock.js';
 
@@ -61,13 +61,22 @@ export function unconfirmedSince(job) {
   return job.confirmed_at ? `not confirmed since ${confirmedWhen(job)}` : 'never confirmed by GitHub';
 }
 
-// "Running? · since 22:18 PT" (a full date when not today): the short cell text
+// "Running? · as of 22:18 PT" (a full date when not today): the short cell text
 // for an unconfirmed job, in place of "Running 17h". It may wrap; the full
 // sentence is the tooltip.
+// A last known job shows the time it had by the last sync, on one line: "Had
+// waited 2m 00s", "Had run 5m 00s". The line above its table says as of when;
+// the cell says it in its tooltip and to screen readers.
 export function unconfirmedCell(job) {
-  const word = job.status === 'in_progress' ? 'Running?' : 'Waiting?';
+  const running = job.status === 'in_progress', since = running ? job.started_at : job.created_at;
+  if (job.last_known && job.confirmed_at && since) {
+    const s = Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(since)) / 1000), when = `as of ${confirmedWhen(job)}`;
+    return h('span', { class: 'muted nowrap', title: `${running ? 'Running' : 'Waiting'} ${when}. GitHub sync is not current, so it may have ${running ? 'finished' : 'started'} since.` },
+      `Had ${running ? 'run' : 'waited'} ${fmtDur(s)}`, h('span', { class: 'vh' }, `, ${when}`));
+  }
+  const word = running ? 'Running?' : 'Waiting?';
   return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job since its last successful sync, so it may have finished.` },
-    `${word} · ${job.confirmed_at ? `since ${confirmedWhen(job)}` : 'never confirmed'}`);
+    `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }
 
 export function jobState(job) {

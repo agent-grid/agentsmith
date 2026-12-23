@@ -147,12 +147,16 @@ func (s *Server) proveFilterLabels(ctx context.Context, now time.Time, fleet []f
 	return nil
 }
 
-// scopedRunner is a fleet runner a runner filter selects: its known labels
-// and whether its live state counts.
+// scopedRunner is a fleet runner a runner filter selects, with its known
+// labels.
 type scopedRunner struct {
 	store.RunnerLabelSnapshot
-	known   []string
-	current bool
+	known []string
+	// lastKnown: it is in scope through a runner group whose evidence is not
+	// fresh, so its membership is the last verified one. Its state is the
+	// agent's either way.
+	lastKnown  bool
+	verifiedAt time.Time // when that membership was verified; zero when not known
 }
 
 // runnersInScope is every fleet runner the filters select, and every label
@@ -164,7 +168,7 @@ func runnersInScope(fleet []filterRunner, repos, labels []string, selected map[s
 	for _, runner := range fleet {
 		member := runner.member
 		known := inventoryLabels(options, runner.Labels)
-		current := runner.Current
+		lastKnown := false
 		viaGroup := slices.ContainsFunc(repos, func(repo string) bool {
 			return slices.Contains(member.repos, repo) && slices.Contains(groups.watched[runner.owner], repo)
 		})
@@ -172,18 +176,17 @@ func runnersInScope(fleet []filterRunner, repos, labels []string, selected map[s
 			if !selected[member.key] || (len(repos) > 0 && !viaGroup) {
 				continue
 			}
-			current = current && member.fresh
+			lastKnown = !member.fresh
 		} else if len(labels) == 0 {
 			continue
 		} else if len(repos) > 0 && !slices.Contains(repos, runner.owner) {
-			// In these projects through its group only, so as current as the
-			// group's evidence is.
+			// In these projects through its group only.
 			if !viaGroup {
 				continue
 			}
-			current = current && member.fresh
+			lastKnown = !member.fresh
 		}
-		sr := scopedRunner{RunnerLabelSnapshot: runner.RunnerLabelSnapshot, known: known, current: current}
+		sr := scopedRunner{RunnerLabelSnapshot: runner.RunnerLabelSnapshot, known: known, lastKnown: lastKnown, verifiedAt: member.verifiedAt}
 		switch fit, _ := routing.Fits(known, runner.unknown, labels); fit {
 		case routing.FitYes:
 			in = append(in, sr)
@@ -206,16 +209,24 @@ func runnerOwner(runner store.RunnerLabelSnapshot) string {
 
 func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected map[string]bool, groups runnerGroupsInventory) api.RunnerLabels {
 	out := api.RunnerLabels{Options: []string{}, GroupOptions: groups.options, GroupsStatus: groups.status, ByMachine: map[string]api.RunnerLabelCounts{}}
+	var asOf []time.Time
 	runners, maybe, options := runnersInScope(fleet, repos, labels, selected, groups)
 	for _, runner := range runners {
 		counts := out.ByMachine[runner.MachineID]
 		counts.Total++
 		out.Matching.Total++
-		if runner.Serving && !runner.current {
+		if runner.lastKnown {
+			counts.MembershipLastKnown++
+			out.Matching.MembershipLastKnown++
+			asOf = append(asOf, runner.verifiedAt)
+		}
+		// The state is the agent's report: unknown only when its machine's
+		// last runner scan failed.
+		if runner.Serving && !runner.Current {
 			counts.Unknown++
 			out.Matching.Unknown++
 		}
-		if runner.Serving && runner.current && runner.Listener {
+		if runner.Serving && runner.Current && runner.Listener {
 			counts.Online++
 			out.Matching.Online++
 			if runner.Busy {
@@ -228,6 +239,12 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 			}
 		}
 		out.ByMachine[runner.MachineID] = counts
+	}
+	// The oldest membership counted; not said when one's time is not known.
+	if len(asOf) > 0 {
+		if t := slices.MinFunc(asOf, time.Time.Compare); !t.IsZero() {
+			out.MembershipAsOf = &t
+		}
 	}
 	for _, runner := range maybe {
 		counts := out.ByMachine[runner.MachineID]

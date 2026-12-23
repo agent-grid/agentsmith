@@ -115,7 +115,7 @@ func TestFullLeafAndIncompletePagination(t *testing.T) {
 	if err != nil || len(page) != 100 || len(listing.Slices) != 0 || !listing.Truncated {
 		t.Fatalf("full leaf stored %d rows, listing %+v, error %v", len(page), listing, err)
 	}
-	if _, err := client.Jobs(t.Context(), "acme/web", 1); err != ErrPagination {
+	if _, err := client.Jobs(t.Context(), "acme/web", 1, true); err != ErrPagination {
 		t.Fatalf("missing jobs page got %v", err)
 	}
 	if _, err := client.Runners(t.Context(), "acme/web"); err != ErrPagination {

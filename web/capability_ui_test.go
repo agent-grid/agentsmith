@@ -131,6 +131,7 @@ say("nothing waits", [], 3);
 say("nothing waits, all busy", [], 0);
 say("none can", [g(50, GPU, "no_match", 2)], 3);
 say("none can, others can", [g(50, GPU, "no_match", 2, { eligible_outside: 1 })], 3);
+say("none can, two others can", [g(50, GPU, "no_match", 2, { eligible_outside: 2 })], 3);
 say("none can, others can some", [g(50, GPU, "no_match", 2, { eligible_outside: 1 }), g(40, MAC, "no_match")], 1);
 say("busy", [g(12, BIG, "busy", 2, m(2, 2))], 0);
 say("busy, others idle", [g(12, BIG, "busy", 2, m(2, 2))], 3);
@@ -158,8 +159,9 @@ console.log(w.capabilityNotes({ capability: [], capability_unmatched: 1 }).join(
 		"nothing waits: 3 selected runners are idle. [ok]",
 		"nothing waits, all busy: Every selected runner is busy. [plain]",
 		"none can: 2 jobs are waiting. None of the selected online runners can take them. [plain]",
-		"none can, others can: 2 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can. [plain]",
-		"none can, others can some: 3 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can take 2 of them. [plain]",
+		"none can, others can: 2 jobs are waiting. None of the selected online runners can take them. A runner outside the selection can. [plain]",
+		"none can, two others can: 2 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can. [plain]",
+		"none can, others can some: 3 jobs are waiting. None of the selected online runners can take them. A runner outside the selection can take 2 of them. [plain]",
 		"busy: Jobs are waiting. Every selected runner that can take them is busy (2 of 2). [warn]",
 		"busy, others idle: 2 jobs waiting need self-hosted, linux, big; none of the 3 idle selected runners can take them. Every selected runner that can take them is busy (2 of 2). [warn]",
 		"busy, older job none can: 2 jobs waiting need self-hosted, linux, big; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 1 other job is waiting; none of the selected online runners can take it. Runners outside the selection can. [plain]",

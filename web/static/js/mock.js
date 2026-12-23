@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, BURST_DEMO, overviewBurst } from './mock_burst.js';
-import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, staleJob, staleWaiting, PAUSED_MODE, BACKLOG_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -489,6 +489,7 @@ const state = {
   settings: {
     watched_repos: ['acme/web', 'acme/api'],
     poll_interval_s: 60,
+    github_requests_per_hour: 0,
     backfill_hours: 72,
     merges_per_day_target: 0,
     provider_rules: [],
@@ -754,14 +755,14 @@ function githubStatus(now) {
   const f = typeof gh !== 'undefined' && gh.flow;
   const confirmPending = !!(f && f.candidate && f.state === 'awaiting_confirmation');
   if (confirmPending && !(state.cur === state.settings && gh.conn === 'connected')) {
-    return { configured: false, confirm_pending: true, watched_repos: state.cur.watched_repos.length };
+    return { configured: false, stale: true, last_success_at: iso(now - 40 * MIN), confirm_pending: true, watched_repos: state.cur.watched_repos.length };
   }
   if (!state.cur.github_token_set && !(state.cur === state.settings && gh.conn === 'connected')) {
-    return { configured: false, watched_repos: state.cur.watched_repos.length };
+    return { configured: false, stale: true, ...(state.cur === state.settings ? { last_success_at: iso(now - 40 * MIN) } : {}), watched_repos: state.cur.watched_repos.length };
   }
   if (gh.pauseUntil > now && gh.conn === 'connected') {
     return {
-      configured: true, watched_repos: state.cur.watched_repos.length,
+      configured: true, stale: true, watched_repos: state.cur.watched_repos.length,
       last_success_at: iso(now - 40 * MIN), next_retry_at: iso(gh.pauseUntil),
       pause_reason: 'github_reserve', rate_remaining: 70, retry_pending: !!gh.retrying,
     };
@@ -771,6 +772,9 @@ function githubStatus(now) {
     watched_repos: state.cur.watched_repos.length,
     last_success_at: iso(now - 23 * S),
     rate_remaining: 4812,
+    ...(SCENARIO === 'slowed' ? { last_success_at: iso(now - 90 * S), rate_remaining: 1810, slowed_by: 'github_reserve', next_sync_at: iso(now + 3.5 * MIN), current_until: iso(now + 5.5 * MIN) } : {}),
+    poll_interval_s: syncLimits().poll_interval_s,
+    requests_per_hour: syncLimits().requests_per_hour,
   };
 }
 
@@ -850,10 +854,11 @@ function overview(q, mode) {
   });
   const { util, coverage } = utilFrom(series, machines);
   const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
-  // Live: active jobs from the last 72 h, independent of the window, capped at 200.
+  // Live: active jobs from the last 72 h, independent of the window; the list stops at 200, the counts don't.
   const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed' && inFilter(only, j.repo));
   live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
-  live.splice(200);
+  const totals = openTotals(live);
+  live.splice(LIVE_CAP);
   const recent = data.jobs
     .filter(j => !j.skipped && j.end <= now && j.end >= now - 30 * DAY && inFilter(only, j.repo))
     .sort((a, b) => b.end - a.end)
@@ -880,7 +885,7 @@ function overview(q, mode) {
     other_minutes: minutesOn('other'),
     providers: providerUsage(all),
     runner_minutes: runnerMinutes(fleet, all),
-    running: live,
+    running: live, live: totals,
     recent,
     timeseries: series.map(p => ({ t: iso(p.bt), jobs_started: p.started, busy_runners: p.busy === null ? null : Math.round(p.busy * 100) / 100, online_runners: p.online === null ? null : round1(p.online), cpu_pct: p.cpu, outside_busy_runners: p.outside, ...p.queue })),
     github: githubStatus(now),
@@ -895,7 +900,7 @@ function overview(q, mode) {
     machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
   };
   if (pic.reserved) out.runners.reserved = pic.reserved;
-  return out;
+  return markStale(out);
 }
 
 // Overview.waiting for the simulated fleet: confirmed jobs not started,
@@ -943,6 +948,7 @@ function waitingPicture(data, now, only = null) {
   const jobs = data.jobs.filter(j => !j.skipped && j.created <= now && j.created >= now - 3 * DAY && j.start > now && (!only || only.has(j.repo)))
     .map(j => ({ repo: j.repo, labels: j.labels || [], created: j.created }));
   const pic = classify(runners, jobs);
+  pic.waiting = staleWaiting(pic.waiting, githubStatus(now));
   addConsent(pic.waiting, consentHosts(data, now));
   return { ...pic, runners, jobs };
 }
@@ -1249,6 +1255,7 @@ function runnerLabels(q, mode, waiting = false) {
       } else if (only && !only.has(scope) && !groups.some(g => g.owner === scope && g.members.includes(r.github_runner_id) && g.repos.some(repo => only.has(repo)))) continue;
       if (!fit) { counts.labels_unknown = (counts.labels_unknown || 0) + 1; continue; }
       counts.total++;
+      if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;
@@ -1260,7 +1267,7 @@ function runnerLabels(q, mode, waiting = false) {
     for (const k of Object.keys(counts)) matching[k] = (matching[k] || 0) + counts[k];
   }
   const group_options = groups.map(({ owner, id, name }) => ({ key: `${owner}:${id}`, owner, id, name }));
-  return { options: [...options].sort(), matching, by_machine, group_options, groups_status: 'available' };
+  return { options: [...options].sort(), matching, by_machine, ...(matching.membership_last_known ? { membership_as_of: waitingGroupsAsOf() } : {}), group_options, groups_status: waiting ? waitingGroupsStatus() : 'available' };
 }
 
 // A machine joins about 8 s after an Add machine command is made, in every
@@ -1473,8 +1480,9 @@ function jobsList(q, mode) {
     rows.push(v);
   }
   rows.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
-  const items = rows.slice(offset, offset + limit);
-  const out = { items };
+  const github = githubStatus(now);
+  const items = rows.slice(offset, offset + limit).map(j => (github.stale ? staleJob(j, github.last_success_at) : j));
+  const out = { items, github };
   if (offset + limit < rows.length) out.next_cursor = encodeCursor(offset + limit);
   return out;
 }
@@ -1836,18 +1844,30 @@ function putSettings(body) {
   if (!Array.isArray(b.watched_repos) || !b.watched_repos.every(r => typeof r === 'string' && REPO_RE.test(r))) {
     throw new ApiError(400, 'bad_request', 'watched_repos must be a list of owner/repo.');
   }
-  if (!(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
+  if (b.poll_interval_s !== undefined && !(b.poll_interval_s >= 30 && b.poll_interval_s <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30 to 3600.');
+  if (b.github_requests_per_hour !== undefined) checkRequests(b.github_requests_per_hour);
   if (!(b.backfill_hours >= 1 && b.backfill_hours <= 168)) throw new ApiError(400, 'bad_request', 'backfill_hours must be 1 to 168.');
   if (!(b.merges_per_day_target >= 0)) throw new ApiError(400, 'bad_request', 'merges_per_day_target must be 0 or more.');
   s.watched_repos = [...new Set(b.watched_repos)];
-  s.poll_interval_s = b.poll_interval_s;
+  if (b.poll_interval_s !== undefined) s.poll_interval_s = b.poll_interval_s;
+  if (b.github_requests_per_hour !== undefined) s.github_requests_per_hour = b.github_requests_per_hour;
   s.backfill_hours = b.backfill_hours;
   s.merges_per_day_target = b.merges_per_day_target;
-  return { ...s };
+  return getSettings();
+}
+
+function checkRequests(n) {
+  if (n !== 0 && !(n >= 60 && n <= 5000)) throw new ApiError(400, 'bad_request', 'github_requests_per_hour must be 60–5000, or 0 for the default');
+}
+
+// What the poller works with: both mock credentials act as a GitHub user.
+function syncLimits() {
+  return { user_login: true, poll_interval_s: Math.max(state.cur.poll_interval_s, 120), min_poll_interval_s: 120,
+    requests_per_hour: state.cur.github_requests_per_hour || 400, default_requests_per_hour: 400 };
 }
 
 function getSettings() {
-  const out = { ...state.cur, watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
+  const out = { ...state.cur, github_sync: syncLimits(), watched_repos: [...state.cur.watched_repos], provider_rules: (state.cur.provider_rules || []).map(r => ({ ...r })), github_app: ghConnection() };
   // ?mock=tailnet: a dashboard on a tailnet name (Add machine shows the hint).
   if (SCENARIO === 'tailnet') out.public_url = TAILNET_URL;
   return out;
@@ -2228,12 +2248,13 @@ export async function handle(method, path, body, mode) {
       // Past 7 days the job tiles follow the trend: the same fleet jobs,
       // minutes in proportion (the fixture's tiles stand for 7 days).
       const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
-      return withBurst({ ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+      return withBurst({ ...markStale(base), jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
         history_start: waitingHistoryStart(now), queue_trend: trend,
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
       () => waitingOverview(sampleWindow(w), now).waiting);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
+    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === BACKLOG_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {
@@ -2284,7 +2305,10 @@ export async function handle(method, path, body, mode) {
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
     const t = b.merges_per_day_target;
-    if (t === undefined && !b.watch && !b.provider_rules && !b.burst) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch, provider_rules or burst');
+    const { poll_interval_s: every, github_requests_per_hour: hourly } = b;
+    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && every === undefined && hourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, merges_per_day_target, watch, provider_rules or burst');
+    if (every !== undefined && !(every >= 30 && every <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30–3600');
+    if (hourly !== undefined) checkRequests(hourly);
     if (b.burst) {
       if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
       const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
@@ -2311,6 +2335,8 @@ export async function handle(method, path, body, mode) {
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
     if (rules) state.cur.provider_rules = rules;
+    if (every !== undefined) state.cur.poll_interval_s = every;
+    if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
     if (b.burst) state.cur.burst = { ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }

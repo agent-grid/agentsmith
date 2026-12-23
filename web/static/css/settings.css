@@ -228,6 +228,13 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 @media (max-width: 560px) {
   .gh-sync-alert .btn { min-height: 44px; }
 }
+/* Sync interval and request cap: two fields side by side, stacked on a phone. */
+.sync-form { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 20px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--as-border); }
+.sync-form .field { margin-bottom: 4px; }
+.sync-form input { max-width: 140px; }
+.sync-form input[aria-invalid="true"] { border-color: var(--as-fail); }
+.sync-form > .row { grid-column: 1 / -1; }
+@media (max-width: 560px) { .sync-form { grid-template-columns: 1fr; } }
 #github .panel-head .menu { position: relative; }
 #github .panel-head .menu-pop { right: 0; left: auto; }
 #own-app form p { margin: 0 0 12px; }
