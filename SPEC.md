@@ -1747,8 +1747,8 @@ Made for each queue sample (§6) and whenever the Overview or `fleet_summary` is
 1. **Fresh data only.** If the last successful sync is older than three poll intervals (at least 5 minutes), or syncing is paused, it calls for nothing (`stale`). This limit is its own: a slowed sync that §3.1 "Current or last known" still counts as current (`current_until`) does not extend it. It also calls for nothing whenever that shared rule says stale; the jobs are then the last known ones, their waits measured at the last successful sync.
 2. **Which jobs count.** Confirmed by GitHub, with status `queued` (a job waiting for an approval or for another run needs no runner yet), not GitHub-hosted, with at least one label, and created more than `wait_s` ago (an *overdue* job; `not_overdue` when a group has none).
 3. **Which pool.** The first whose `repos` holds the job's repository and whose `labels` contain every label the job asks for. None: `no_pool`.
-4. **No runner of ours is free.** If an idle runner is known to be able to take the group, it calls for nothing for it (`idle_runner`). A runner that only might take it (unverified group access or unknown labels) does not count as free: the job is already overdue.
-5. **How many.** One VM per overdue job, oldest first across groups.
+4. **Our idle runners first.** Each idle runner known to be able to take one of these jobs takes one, oldest job first, and counts for one job only, whichever of several label sets it could serve (`idle_runner`). The rest of the group still counts: one free runner can't clear a queue. A runner that only might take it (unverified group access or unknown labels) does not count as free: the job is already overdue.
+5. **How many.** One VM per overdue job left, oldest first across groups.
 6. **Limits, in order:** `max_vm_hours_per_day` (`hours_cap`), `max_usd_per_day` (`spend_cap`), `max_vms` (`max_vms`). An overdue job a limit leaves out counts in `unserved`.
 
 It assumes a VM exists for as long as its job is overdue. It models no start-up time, no job running on a VM and no VM left idle, so VM-hours and money show the order of size, not a forecast.
