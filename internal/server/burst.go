@@ -139,7 +139,7 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 	in := burst.Input{Now: now, Settings: st.Burst, Stale: burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours, USD: out.Day.USD}
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
-			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], IdleEligible: g.Eligible - g.EligibleBusy})
+			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle})
 	}
 	d := burst.Decide(in)
 	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason

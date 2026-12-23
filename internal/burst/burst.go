@@ -19,8 +19,9 @@ type Group struct {
 	Repo   string
 	Labels []string
 	Jobs   []time.Time // when each was created
-	// IdleEligible: idle runners known to be able to take these jobs.
-	IdleEligible int
+	// Idle: the idle runners known to be able to take these jobs, each by
+	// a number that is the same in every group it can serve.
+	Idle []int
 }
 
 // Input is everything one decision depends on.
@@ -55,14 +56,17 @@ type GroupDecision struct {
 	Reason  string // an api.BurstReason* code when Wanted < Overdue, or nothing is overdue
 }
 
+// job is one overdue job a pool may serve.
+type job struct {
+	group   int // in Decision.Groups
+	created time.Time
+}
+
 // Decide applies the trigger rules of SPEC.md §3.7 in order.
 func Decide(in Input) Decision {
 	var out Decision
-	type job struct {
-		group   int
-		created time.Time
-	}
 	var candidates []job
+	var idle [][]int // per group of out.Groups
 	wait := time.Duration(in.Settings.WaitS) * time.Second
 	for _, g := range in.Groups {
 		if len(g.Jobs) == 0 || len(g.Labels) == 0 || routing.Hosted(g.Labels) {
@@ -83,13 +87,17 @@ func Decide(in Input) Decision {
 			d.Reason = api.BurstReasonNotOverdue
 		case PoolFor(in.Settings.Pools, g.Repo, g.Labels) < 0:
 			d.Reason = api.BurstReasonNoPool
-		case g.IdleEligible > 0:
-			d.Reason = api.BurstReasonIdleRunner
 		default:
 			candidates = append(candidates, overdue...)
 		}
 		out.Groups = append(out.Groups, d)
+		idle = append(idle, g.Idle)
 	}
+	// Oldest job first, whichever group it is in.
+	slices.SortStableFunc(candidates, func(a, b job) int {
+		return cmp.Or(a.created.Compare(b.created), cmp.Compare(a.group, b.group))
+	})
+	taken := idleTakes(candidates, idle)
 	limit, held := in.Settings.MaxVMs, api.BurstReasonMaxVMs
 	switch {
 	case in.VMHours >= in.Settings.MaxVMHoursPerDay:
@@ -97,13 +105,13 @@ func Decide(in Input) Decision {
 	case in.USD >= in.Settings.MaxUSDPerDay:
 		limit, held = 0, api.BurstReasonSpendCap
 	}
-	// Oldest job first, whichever group it is in.
-	slices.SortStableFunc(candidates, func(a, b job) int {
-		return cmp.Or(a.created.Compare(b.created), cmp.Compare(a.group, b.group))
-	})
 	for i, j := range candidates {
 		g := &out.Groups[j.group]
-		if i < limit {
+		if taken[i] {
+			g.Reason = cmp.Or(g.Reason, api.BurstReasonIdleRunner) // a limit says more
+			continue
+		}
+		if out.Wanted < limit {
 			g.Wanted++
 			out.Wanted++
 			continue
@@ -115,6 +123,34 @@ func Decide(in Input) Decision {
 		out.Reason = api.BurstReasonStale
 	}
 	return out
+}
+
+// idleTakes says which jobs (oldest first) our idle runners take: one job per
+// runner, as many jobs as possible, an older one before a newer. idle is each
+// group's idle runners.
+func idleTakes(jobs []job, idle [][]int) []bool {
+	taken := make([]bool, len(jobs))
+	has := map[int]int{} // runner → the group of the job it takes
+	// free finds a runner for one more job of group, moving a runner's
+	// present job to another runner where that helps.
+	var free func(group int, tried map[int]bool) bool
+	free = func(group int, tried map[int]bool) bool {
+		for _, r := range idle[group] {
+			if tried[r] {
+				continue
+			}
+			tried[r] = true
+			if other, busy := has[r]; !busy || free(other, tried) {
+				has[r] = group
+				return true
+			}
+		}
+		return false
+	}
+	for i, j := range jobs {
+		taken[i] = free(j.group, map[int]bool{})
+	}
+	return taken
 }
 
 // PoolFor is the index of the first pool that may serve jobs of repo asking
