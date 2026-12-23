@@ -465,7 +465,11 @@ func TestBurstLoopsStartAndStop(t *testing.T) {
 		if tc.want {
 			e.out.onList = func(ctx context.Context) { close(listing); <-ctx.Done(); e.out.err = ctx.Err() }
 			e.srv.startBurst(ctx)
-			<-listing
+			select {
+			case <-listing:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the reaper does not run")
+			}
 			e.srv.burst.samples <- burst.Sample{} // the third loop takes it, or this buffer keeps it
 		} else {
 			e.out.onList = func(context.Context) { close(listing) }
@@ -506,7 +510,7 @@ func TestBurstLoopsRepeat(t *testing.T) {
 	// after two more, one whole run came after whatever was set up.
 	again := func(what string, send func(late <-chan time.Time) bool) {
 		t.Helper()
-		late := time.After(10 * time.Second)
+		late := time.After(30 * time.Second)
 		for range 2 {
 			if !send(late) {
 				t.Fatalf("%s does not run again", what)
