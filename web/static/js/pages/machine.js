@@ -282,10 +282,10 @@ function jobsPanel(m, win) {
   const windowLabel = WIN_WORDS[win] || `last ${win}`;
   const facts = [
     ['Jobs started', fmtNum(stats.started)],
-    ['Mean', isNum(stats.duration_mean_s) ? fmtDur(stats.duration_mean_s) : null],
+    ['Average', isNum(stats.duration_mean_s) ? fmtDur(stats.duration_mean_s) : null],
     ['Median', isNum(stats.duration_p50_s) ? fmtDur(stats.duration_p50_s) : null],
-    ['P95', isNum(stats.duration_p95_s) ? fmtDur(stats.duration_p95_s) : null],
-    ['P99', isNum(stats.duration_p99_s) ? fmtDur(stats.duration_p99_s) : null],
+    ['p95', isNum(stats.duration_p95_s) ? fmtDur(stats.duration_p95_s) : null],
+    ['p99', isNum(stats.duration_p99_s) ? fmtDur(stats.duration_p99_s) : null],
   ];
   const report = h('div', { class: 'panel-body machine-job-report' },
     h('p', { class: 'muted small' }, `Jobs attributed to this machine · ${windowLabel}`),

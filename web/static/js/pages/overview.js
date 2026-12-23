@@ -29,6 +29,7 @@ import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
 import { pauseBanner, pausedUntil, pauseWhy } from '../syncpause.js';
+import { pctl, PCTL_ABOUT } from '../pctl.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
 
 // The Overview's windows; the server says which it offers now (90d once job
@@ -458,29 +459,37 @@ function providersPanel(d, win) {
   return panel;
 }
 
-// The median queue tile's tail: the 95th percentile, then the 99th on its own
-// line below it, over the same jobs. With no queue time at all there is no
-// line; a missing 99th beside a 95th shows the quiet dash, never 0.
-export function queueTailLines(j) {
-  if (!isNum(j.queue_p95_s)) return null;
-  const line = (label, v) => h('span', { class: 'stat-sub-line' }, `${label} `,
-    isNum(v) ? h('span', { class: 'mono' }, fmtDur(v)) : kit.dash());
-  return [line('95th percentile', j.queue_p95_s), line('99th percentile', j.queue_p99_s)];
+// One layout for a time's Details, on both the Fleet jobs and the Median
+// queue time tile: "<Name>: avg X · median Y", then the best cases "p5 X ·
+// p10 Y", then the worst "p95 X · p99 Y", all over the same jobs. A missing
+// number is the quiet dash, never 0.
+function spreadLines(name, scope, v) {
+  const dur = x => (isNum(x) ? h('span', { class: 'mono' }, fmtDur(x)) : kit.dash());
+  const pair = (a, b) => [pctl(a), ' ', dur(v[`p${a}`]), ' · ', pctl(b), ' ', dur(v[`p${b}`])];
+  return [
+    h('span', { class: 'stat-sub-line', 'data-scope': scope }, `${name}: avg `, dur(v.mean), ' · median ', dur(v.p50)),
+    h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-best` }, pair(5, 10)),
+    h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-tail` }, pair(95, 99)),
+  ];
 }
-// The Fleet jobs tile: success %, then the mean job duration with the
-// median beside it, on its own line, and the 95th and 99th percentile on the
-// line below (Overview.jobs, all over the same jobs). With no finished job,
-// each is the quiet dash, never 0.
+const spreadOf = (j, kind) => ({ mean: j[`${kind}_mean_s`], p5: j[`${kind}_p5_s`], p10: j[`${kind}_p10_s`],
+  p50: j[`${kind}_p50_s`], p95: j[`${kind}_p95_s`], p99: j[`${kind}_p99_s`] });
+// The Median queue time tile's Details. With no queue time at all there is
+// no line.
+export function queueLines(j) {
+  if (!j) return null;
+  const v = spreadOf(j, 'queue');
+  if (!Object.values(v).some(isNum)) return null;
+  return spreadLines('Queue time', 'queue-time', v);
+}
+// The Fleet jobs tile's Details: success %, then the job duration in the
+// same three lines (Overview.jobs). With no finished job each is the quiet
+// dash, never 0.
 export function jobsLines(j) {
   if (!j) return null;
   const success = isNum(j.success_pct)
     ? h('span', { class: 'stat-sub-line' }, h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success') : null;
-  const dur = v => (isNum(v) ? h('span', { class: 'mono' }, fmtDur(v)) : kit.dash());
-  const duration = h('span', { class: 'stat-sub-line', 'data-scope': 'job-duration' },
-    'Duration: avg ', dur(j.duration_mean_s), ' · median ', dur(j.duration_p50_s));
-  const tail = h('span', { class: 'stat-sub-line', 'data-scope': 'job-duration-tail' },
-    'p95 ', dur(j.duration_p95_s), ' · p99 ', dur(j.duration_p99_s));
-  return [success, duration, tail];
+  return [success, ...spreadLines('Duration', 'job-duration', spreadOf(j, 'duration'))];
 }
 function windowRow(ctx, d, win, fw = () => null, scope = '') {
   const j = d.jobs;
@@ -552,14 +561,14 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
         info: [
           'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out of the success rate.',
           'Duration: from a runner starting a job to the job finishing; queue time is not included. Over the jobs that finished after starting, whether they succeeded, failed, timed out or were cancelled, since each held a runner that long. Skipped jobs never ran and are left out, as are re-run copies (a finished job GitHub copied into a re-run); running jobs count once they finish.',
-          'Average is the mean; the median is the middle job, less pulled up by a few long ones. p95 and p99 are the tail: 95% and 99% of those jobs finished within that time.',
+          PCTL_ABOUT,
         ],
       }),
       kit.statTile({
         label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
         say: queueSay,
-        more: queueTailLines(j),
-        info: 'Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started. The 95th and 99th percentiles are over the same jobs.',
+        more: queueLines(j),
+        info: ['Queue time: from GitHub creating a job to a runner starting it. Fleet jobs created in this window that have started; every number here is over the same jobs.', PCTL_ABOUT],
       }),
       kit.statTile({
         label: 'Fleet utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
@@ -789,8 +798,8 @@ function queueTrendPanel(d, win) {
   const legendRow = legend([...TREND_SERIES].reverse().map(sr => [`trend-${sr.cls}`, sr.label]).concat([['trend-n', 'Fleet jobs per day']]));
   const head = [h('h2', null, `Queue time per day · ${words}`), kit.infoTip([
     'Queue time: from GitHub creating a job to a runner starting it, for fleet jobs (the same jobs as the queue tile), by the UTC day each was created.',
-    'The slowest day is the whole day (not today) with at least 20 fleet jobs whose 95th percentile was highest.',
-    'Median, 95th and 99th percentile per day, on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs each day had.',
+    'The slowest day is the whole day (not today) with at least 20 fleet jobs whose p95 was highest.',
+    'Median, p95 and p99 per day (95% and 99% of that day\'s jobs waited that long or less), on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs each day had.',
     'A day without jobs is a gap, never zero. The first and last days are partial.',
     before ? 'Shaded: before job history starts, no records.' : 'Job records are kept indefinitely; machine samples 7 days.',
   ], { label: 'About queue time per day', key: 'queue-trend' })];

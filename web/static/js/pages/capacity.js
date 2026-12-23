@@ -291,7 +291,7 @@ function measuredRow(c, win) {
         label: 'Workflow p95', value: isNum(wall) ? fmtDur(wall) : null,
         flag: isNum(wall) && wall > WALL_P95_WARN_S ? ui.flag('warn', 'above 10 minutes') : null,
         sub: c.wall_workflow ? h('span', { class: 'mono cap-trunc', title: c.wall_workflow }, c.wall_workflow) : null,
-        info: '95th percentile wall time of one attempt of the busiest pull-request workflow: first job created to last job done. Not a dependency critical path.',
+        info: 'p95 (95% of attempts were at or below this) wall time of one attempt of the busiest pull-request workflow: first job created to last job done. Not a dependency critical path.',
       }),
     ],
   });
@@ -406,7 +406,7 @@ function queueTable(ctx, c, win, selected) {
     { label: 'Jobs', num: true, cell: x => fmtNum(x.jobs) },
     { label: 'Median', num: true, cell: x => (isNum(x.queue_p50_s) ? fmtDur(x.queue_p50_s) : kit.dash()) },
     {
-      label: '95th percentile', num: true,
+      label: 'p95', num: true,
       cell: x => h('span', null, isNum(x.queue_p95_s) ? fmtDur(x.queue_p95_s) : kit.dash(),
         ui.levelOf(x.queue_p95_s, QUEUE_P95_WARN_S, Infinity) ? ui.flag('warn', 'above 2 minutes') : null),
     },

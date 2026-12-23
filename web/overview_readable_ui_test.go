@@ -83,7 +83,7 @@ Fleet jobs: 95.0% succeeded. A typical job takes 2m 23s.
 Median queue time: Half of the jobs get a runner within 3s. 1 in 20 waits longer than 7m 42s.
 Fleet utilization: Runners have spare capacity.
 Fleet minutes: 97% of CI time ran on your own runners.
-fold: false Details: Median queue time true 95th percentile 7m 42s 99th percentile 14m 39s
+fold: false Details: Median queue time true Queue time: avg 1m 23s · median 3s p5 2s · p10 3s p95 7m 42s · p99 14m 39s
 opened: true false
 after re-render: true false
 no fold without detail: true

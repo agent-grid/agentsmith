@@ -77,8 +77,8 @@ function winQS(ctx) {
 }
 
 const PASS_TIP = ['Passed ÷ (passed + failed + timed out).', 'Cancelled and skipped jobs, and re-run copies, do not count.'];
-const QUEUE_TIP = '95th percentile of the time from GitHub creating a job to a runner starting it.';
-const TIME_TIP = ['Completed jobs only.', 'Median and 95th: one job\'s run time.', 'Runner min: all completed jobs added up.'];
+const QUEUE_TIP = 'p95 (95% of jobs were at or below this) of the time from GitHub creating a job to a runner starting it.';
+const TIME_TIP = ['Completed jobs only.', 'Median and p95: one job\'s run time; 95% of jobs were at or below the p95.', 'Runner min: all completed jobs added up.'];
 
 // Pass rate below 95% warns and below 80% is bad, with the shape next to it.
 function passCell(v) {
@@ -111,9 +111,9 @@ function statCols(get) {
     { label: 'Job executions', num: true, cell: x => num(get(x).jobs) },
     { label: headTip('Pass rate', PASS_TIP, 'About pass rate'), num: true, cell: x => passCell(get(x).success_pct) },
     { group: headTip('Completed job time', TIME_TIP, 'About completed job time'), groupKey: 'time', span: timeSpan, label: 'Median', num: true, cell: x => dur(get(x).p50_s) },
-    { groupKey: 'time', label: '95th', num: true, cell: x => dur(get(x).p95_s) },
+    { groupKey: 'time', label: 'p95', num: true, cell: x => dur(get(x).p95_s) },
     { groupKey: 'time', label: 'Runner min', num: true, cell: x => mins(get(x).minutes) },
-    { label: headTip('Queue time 95th', QUEUE_TIP, 'About queue time'), num: true, cell: x => dur(get(x).queue_p95_s) },
+    { label: headTip('Queue time p95', QUEUE_TIP, 'About queue time'), num: true, cell: x => dur(get(x).queue_p95_s) },
   ];
 }
 
