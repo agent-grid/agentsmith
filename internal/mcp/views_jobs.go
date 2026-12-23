@@ -385,8 +385,8 @@ type Evidence struct {
 	Cause            string         `json:"cause,omitempty"`
 	ReservedPossible []WaitReserved `json:"reserved_possible,omitempty"`
 	Matching         []WaitMatching `json:"matching,omitempty"`
-	// PossibleMatching: machines whose org runners match (possible: group
-	// access not verified), busy or not.
+	// PossibleMatching: machines whose runners only might (org runners, group
+	// access not verified, or labels not known), busy or not.
 	PossibleMatching []WaitMatching `json:"possible_matching,omitempty"`
 	Idle             []WaitIdle     `json:"idle,omitempty"`
 }
@@ -398,6 +398,8 @@ type WaitMatching struct {
 	Busy      int      `json:"busy"`
 	Pressure  []string `json:"pressure"`
 	Reserved  int      `json:"reserved,omitempty"`
+	// LabelsUnknown of Runners, in possible_matching only.
+	LabelsUnknown int `json:"labels_unknown,omitempty"`
 	// ReservedLabels: cleaned; agent or GitHub text.
 	ReservedLabels []string `json:"reserved_labels,omitempty"`
 	DiskPct        *Pct     `json:"disk_pct,omitempty"`
@@ -412,7 +414,7 @@ type WaitReserved struct {
 }
 
 // WaitIdle is idle runners that can't take the jobs, by reason; org_runner
-// ones might (group access not verified).
+// (group access not verified) and labels_unknown ones might.
 type WaitIdle struct {
 	Reason        string   `json:"reason"`
 	Runners       int      `json:"runners"`
@@ -425,8 +427,8 @@ type WaitIdle struct {
 
 // Waiting causes, idle reasons and pressure codes (SPEC.md §7).
 var (
-	WaitCauses    = []string{"hosted", "labels_unknown", "no_match", "org_only", "idle_match", "busy", "saturated"}
-	WaitReasons   = []string{"org_runner", "release_only", "wrong_platform", "missing_labels", "other_repo"}
+	WaitCauses    = []string{"hosted", "labels_unknown", "no_match", "org_only", "runner_labels_unknown", "idle_match", "busy", "saturated"}
+	WaitReasons   = []string{"org_runner", "release_only", "wrong_platform", "missing_labels", "other_repo", "labels_unknown"}
 	WaitPressures = []string{"disk_full", "memory_swap", "load_high"}
 )
 
@@ -670,7 +672,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
 			"affected": Int("Runners, jobs or machines affected."),
-			"cause":    Enum("Waiting item: why its jobs wait.", WaitCauses...),
+			"cause":    Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
 				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
@@ -679,10 +681,11 @@ var AttentionSchema = Obj(map[string]Schema{
 				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
 			"possible_matching": Arr(Obj(map[string]Schema{
-				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online org runners there whose labels match (possible: group access not verified)."), "busy": Int(""),
-				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported, as in matching."),
-				"disk_pct": Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
-			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose org runners match, possible only."),
+				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that only might take them: org runners whose labels match, group access not verified, and runners whose labels are not known."), "busy": Int(""),
+				"labels_unknown": Int("Of runners, those whose labels are not known."),
+				"pressure":       Arr(Enum("", WaitPressures...), "Agent-reported, as in matching."),
+				"disk_pct":       Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners only might take them."),
 			"reserved_possible": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int(""), "labels": Arr(Untrusted(""), "The reserved labels."),
 			}, "machine_id", "runners", "labels"), "Waiting item: matching org runners with a reserved label (possible: group access not verified)."),
@@ -691,8 +694,8 @@ var AttentionSchema = Obj(map[string]Schema{
 				"os":    Enum("GitHub's OS label word; empty when the agent reported another.", "", "macOS", "Linux", "Windows"),
 				"arch":  Enum("GitHub's arch label word; empty when the agent reported another.", "", "X64", "ARM64", "ARM"),
 				"scope": Untrusted("other_repo: the repo or org they are registered to."), "missing": Arr(Untrusted(""), "missing_labels: the labels they lack."),
-				"reserved_label": Untrusted("release_only: the label that reserves them."),
-			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason; those with org_runner might, their group access is not verified."),
+				"reserved_label": Untrusted("The label that reserves them: release_only, or labels_unknown when a job they ran proves it."),
+			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason; those with org_runner (group access not verified) or labels_unknown might."),
 		}, "affected"),
 		"next": Obj(map[string]Schema{"tool": Str(""), "args": Schema{"type": "object"}, "hint": Str("Fixed text: what to do.")}, "tool", "args"),
 	}, "id", "kind", "severity", "subject", "summary", "evidence", "next"), "Most severe first."),

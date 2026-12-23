@@ -40,6 +40,8 @@ type waitPicture struct {
 	// The matcher's input: every serving runner and the waiting jobs.
 	runners []routing.Runner
 	jobs    []routing.Job
+	// machines is the fleet it was read from (loadFleet).
+	machines []routeMachine
 }
 
 // consentSuggestion is one WaitingConsent with its group's repo.
@@ -77,7 +79,9 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		return out, err
 	}
 	step(ctx, "waiting_fleet")
+	out.machines = machines
 	var runners []routing.Runner
+	var online []routeRunner
 	var hosts []routeMachine // per runner, its machine
 	for _, m := range machines {
 		if !m.serving() {
@@ -85,7 +89,8 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		}
 		for _, r := range m.runners {
 			if r.listener {
-				runners = append(runners, routing.Runner{MachineID: m.row.ID, Scope: r.scope, Labels: r.labels, Busy: r.busy, Repos: r.repos})
+				runners = append(runners, r.routing(m.row.ID))
+				online = append(online, r)
 				hosts = append(hosts, m)
 			}
 		}
@@ -110,6 +115,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		inProgress[[2]string{o.MachineID, strings.ToLower(o.Repo)}] = true
 	}
 	out.runners, out.jobs = runners, jobs
+	out.now.LabelsUnknown = unknownLabels(online)
 	w := routing.Classify(runners, jobs)
 	step(ctx, "waiting_routing")
 	out.reserved = w.Reserved
@@ -130,7 +136,8 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	for _, g := range w.Groups {
 		ag := api.WaitingGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
 			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy,
-			Possible: g.Possible, PossibleBusy: g.PossibleBusy}
+			Possible: g.Possible, PossibleBusy: g.PossibleBusy,
+			PossibleLabelsUnknown: g.PossibleUnknown, PossibleLabelsUnknownBusy: g.PossibleUnknownBusy}
 		if err := explainGroup(&ag, g, runners, hosts, pressureOf); err != nil {
 			return out, err
 		}
@@ -169,6 +176,9 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 			out.now.IdleCanTake++
 		case routing.IdlePossible:
 			out.now.IdlePossible++
+		case routing.IdleUnknown:
+			out.now.IdlePossible++
+			out.now.IdlePossibleLabelsUnknown++
 		case routing.IdleReserved:
 			if fleetWaits {
 				out.now.IdleCantTakeReserved++
@@ -217,8 +227,10 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
 			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest),
 			WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingPossibleBusy: c.WaitingPossibleBusy,
-			WaitingUnmatched: c.WaitingUnmatched,
-			IdleCanTake:      c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs})
+			WaitingUnmatched:      c.WaitingUnmatched,
+			PossibleLabelsUnknown: c.PossibleUnknown, PossibleLabelsUnknownBusy: c.PossibleUnknownBusy,
+			WaitingLabelsUnknown: c.WaitingUnknown, WaitingLabelsUnknownBusy: c.WaitingUnknownBusy,
+			IdleCanTake: c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs})
 	}
 }
 
@@ -389,9 +401,9 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 	for i, r := range runners {
 		m := hosts[i]
 		why := routing.Explain(r, g)
-		if why.Reason == routing.WhyCanTake || why.Reason == routing.WhyPossible {
+		if why.Reason == routing.WhyCanTake || why.Reason == routing.WhyPossible || why.Reason == routing.WhyUnknown {
 			list := &ag.Matching
-			if why.Reason == routing.WhyPossible {
+			if why.Reason != routing.WhyCanTake {
 				list = &ag.PossibleMatching
 			}
 			k := slices.IndexFunc(*list, func(x api.WaitingMachine) bool { return x.MachineID == m.row.ID })
@@ -407,6 +419,9 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 			(*list)[k].Runners++
 			if r.Busy {
 				(*list)[k].Busy++
+			}
+			if why.Reason == routing.WhyUnknown {
+				(*list)[k].LabelsUnknown++
 			}
 			if l := routing.ReservedLabel(r.Labels); l != "" && why.Reason == routing.WhyCanTake {
 				(*list)[k].Reserved++
@@ -452,7 +467,9 @@ func idleOf(why routing.Why, r routing.Runner, m routeMachine) api.WaitingIdle {
 		it.Scope = r.Scope
 	case routing.WhyLabels:
 		it.Missing = why.Missing
-	case routing.WhyReserved:
+	case routing.WhyReserved, routing.WhyUnknown:
+		// Of a runner whose labels are not known: a proven reserved label, so
+		// it is never read as spare.
 		it.ReservedLabel = routing.ReservedLabel(r.Labels)
 	}
 	return it
@@ -482,6 +499,8 @@ func sortIdle(list []api.WaitingIdle) {
 
 func groupCause(g api.WaitingGroup) string {
 	switch {
+	case g.Eligible == 0 && g.Possible > 0 && g.PossibleLabelsUnknown == g.Possible:
+		return api.WaitingRunnerLabels
 	case g.Eligible == 0 && g.Possible > 0:
 		return api.WaitingOrgOnly
 	case g.Eligible == 0:
@@ -518,13 +537,15 @@ func machineWaiting(groups []routing.Group, runners []routing.Runner, hosts []ro
 			mw = &api.MachineWaiting{Pressure: []string{}, Idle: []api.WaitingIdle{}}
 			out[m.row.ID], index[m.row.ID] = mw, map[string]int{}
 		}
-		match, possible := false, false
+		match, possible, unknown := false, false, false
 		for _, g := range fleet {
 			switch routing.Explain(r, g).Reason {
 			case routing.WhyCanTake:
 				match = true
 			case routing.WhyPossible:
 				possible = true
+			case routing.WhyUnknown:
+				unknown = true
 			}
 		}
 		if match {
@@ -534,13 +555,16 @@ func machineWaiting(groups []routing.Group, runners []routing.Runner, hosts []ro
 			}
 			continue
 		}
-		if possible {
+		if possible || unknown {
 			mw.PossibleRunners++
 			if r.Busy {
 				mw.PossibleBusy++
 			}
+			if !possible {
+				mw.PossibleLabelsUnknown++
+			}
 		}
-		if r.Busy || possible {
+		if r.Busy || possible || unknown {
 			continue
 		}
 		against := fleet[0]

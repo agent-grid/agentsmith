@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 // RunnerLabelSnapshot is one runner and the status of its machine as seen
@@ -18,6 +20,11 @@ type RunnerLabelSnapshot struct {
 	// org runner its owner; empty otherwise.
 	ServiceHint string
 	Labels      []string
+	// LabelsRead: Labels are GitHub's for this runner, even when empty;
+	// otherwise what the agent reports.
+	LabelsRead bool
+	Managed    bool
+	Host       api.Host // OS and Arch only
 	// Listed: as RunnerRow.Listed.
 	Listed   bool
 	Draining bool
@@ -27,15 +34,21 @@ type RunnerLabelSnapshot struct {
 	Busy     bool
 }
 
+// RunnerLabelSnapshots reads every runner of the fleet with GitHub's labels
+// for it: by runner id, or for one the agent has no id of by the name GitHub
+// lists in its repo, unless another fleet runner reported that id.
 func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]RunnerLabelSnapshot, error) {
 	args := append(windowsEvidenceArgs(now), Unix(now.Add(-OnlineAfter)))
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsFleetScope)+`
 		SELECT r.machine_id, COALESCE(w.repo, r.scope), COALESCE(r.github_runner_id, 0), r.name,
 		CASE r.identity_source WHEN 'service' THEN r.service_scope_hint ELSE '' END, COALESCE(g.labels_json, r.labels_json),
-		(COALESCE(`+CurrentSQL+`, 0) AND m.drain_desired <> 'drain'), m.drain_desired = 'drain', m.runner_snapshot_current, r.listener, r.busy, `+runnerListed+`
+		(COALESCE(`+CurrentSQL+`, 0) AND m.drain_desired <> 'drain'), m.drain_desired = 'drain', m.runner_snapshot_current, r.listener, r.busy, `+runnerListed+`,
+		g.labels_json IS NOT NULL, r.managed, m.os, m.arch
 		FROM runners r JOIN machines m ON m.id = r.machine_id
 		LEFT JOIN resolved w ON w.machine_id = r.machine_id AND w.root_hash = r.root_hash
-		LEFT JOIN gh_runners g ON g.repo = COALESCE(w.repo, LOWER(r.scope)) AND g.id = COALESCE(r.github_runner_id, w.id)
+		LEFT JOIN gh_runners g ON g.repo = COALESCE(w.repo, LOWER(r.scope)) AND g.id = COALESCE(r.github_runner_id, w.id,
+			(SELECT l.id FROM gh_runners l WHERE l.repo = LOWER(r.scope) AND LOWER(l.name) = LOWER(r.name)
+				AND NOT EXISTS (SELECT 1 FROM runners c WHERE c.github_runner_id = l.id AND LOWER(c.scope) = l.repo)))
 		WHERE m.revoked_at IS NULL`, args...)
 	if err != nil {
 		return nil, err
@@ -46,7 +59,8 @@ func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]Runn
 		var runner RunnerLabelSnapshot
 		var labels string
 		if err := rows.Scan(&runner.MachineID, &runner.Scope, &runner.RunnerID, &runner.Name, &runner.ServiceHint, &labels,
-			&runner.Serving, &runner.Draining, &runner.Current, &runner.Listener, &runner.Busy, &runner.Listed); err != nil {
+			&runner.Serving, &runner.Draining, &runner.Current, &runner.Listener, &runner.Busy, &runner.Listed,
+			&runner.LabelsRead, &runner.Managed, &runner.Host.OS, &runner.Host.Arch); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(labels), &runner.Labels)

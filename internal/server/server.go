@@ -52,6 +52,8 @@ type Config struct {
 type Server struct {
 	Cfg   Config
 	Store *store.Store
+	// proof caches the label sets of the jobs machines ran (runnerproof.go).
+	proof labelProof
 	Log   *slog.Logger
 	Now   func() time.Time // injectable clock for tests
 

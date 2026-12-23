@@ -160,6 +160,7 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 			return nil
 		}
 	}
+	// A runner whose labels are not known counts here for its proven ones.
 	for _, m := range machines {
 		for _, r := range m.runners {
 			if ok, _ := routing.Match(r.labels, ag.Labels); ok && routing.Reserved(r.labels) {
@@ -168,7 +169,7 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 		}
 	}
 	switch ag.Cause {
-	case api.WaitingNoMatch, api.WaitingOrgOnly, api.WaitingBusy, api.WaitingSaturated:
+	case api.WaitingNoMatch, api.WaitingOrgOnly, api.WaitingRunnerLabels, api.WaitingBusy, api.WaitingSaturated:
 	default:
 		return nil
 	}

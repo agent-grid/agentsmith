@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,8 +77,11 @@ func TestReportedRepoRunnerIsOrgRunner(t *testing.T) {
 func TestReportedRepoRunnerFilters(t *testing.T) {
 	f := newReportedRepoFixture(t)
 	f.saveReleaseGroup(t, nil)
-	want := api.RunnerLabelCounts{Total: 1, Online: 1, Reserved: 1}
 	for _, q := range []string{"runner_labels=release-linux,signing", "runner_labels=release-linux&repos=acme/web", "runner_groups=acme:9", "runner_groups=acme:9&repos=acme/web"} {
+		want := api.RunnerLabelCounts{Total: 1, Online: 1, Reserved: 1}
+		if !strings.Contains(q, "acme") {
+			want.LabelsUnknown = 2 // win-1's, registered nobody knows where
+		}
 		if got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?"+q, nil)).Matching; got != want {
 			t.Errorf("%s: %+v", q, got)
 		}

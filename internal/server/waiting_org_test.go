@@ -149,20 +149,20 @@ func TestWaitingBusyOrgRunnerLabelsFromGroups(t *testing.T) {
 	}
 }
 
-// Without a group inventory the org runner keeps today's labels (the
-// defaults): no match, as before.
+// Without a group inventory the org runner's labels are not known: possible,
+// never matched against guessed ones (#501).
 func TestWaitingOrgRunnerWithoutInventory(t *testing.T) {
 	f := newOrgBusyFixture(t, false)
 	ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
 	g := ov.Waiting.Groups[0]
-	if g.Cause != api.WaitingNoMatch || g.Possible != 0 || len(g.PossibleMatching) != 0 {
+	if g.Cause != api.WaitingRunnerLabels || g.Eligible != 0 || g.Possible != 1 || g.PossibleLabelsUnknown != 1 || len(g.PossibleMatching) != 1 || g.PossibleMatching[0].LabelsUnknown != 1 {
 		t.Fatalf("group: %+v", g)
 	}
 }
 
 // The name match follows SPEC.md §7.3: a second fleet runner without an id
 // with the same owner and name makes it ambiguous, so neither gets the
-// group's labels.
+// group's labels, and both stay possible.
 func TestWaitingOrgRunnerAmbiguousName(t *testing.T) {
 	f := newOrgBusyFixture(t, true)
 	dup := f.e.mustEnroll()
@@ -173,7 +173,7 @@ func TestWaitingOrgRunnerAmbiguousName(t *testing.T) {
 		t.Fatalf("heartbeat: %d %s", code, out)
 	}
 	ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
-	if g := ov.Waiting.Groups[0]; g.Cause != api.WaitingNoMatch || g.Possible != 0 {
+	if g := ov.Waiting.Groups[0]; g.Cause != api.WaitingRunnerLabels || g.Eligible != 0 || g.Possible != 2 || g.PossibleLabelsUnknown != 2 {
 		t.Fatalf("group: %+v", g)
 	}
 }
@@ -201,7 +201,7 @@ func TestWaitingServiceHintNeedsGitHubConfirmation(t *testing.T) {
 }
 
 // Review of #275: an unreadable GitHub App record makes the group
-// inventory fail; the fleet pages carry on with today's labels.
+// inventory fail; the fleet pages carry on, its org runners' labels unknown.
 func TestWaitingFleetPagesSurviveBrokenAppRecord(t *testing.T) {
 	f := newOrgBusyFixture(t, true)
 	if err := f.e.st.PutSecret(t.Context(), store.SecretGitHubApp, "{not json"); err != nil {
@@ -217,7 +217,7 @@ func TestWaitingFleetPagesSurviveBrokenAppRecord(t *testing.T) {
 	// The Overview's GitHub status reads the credential itself (as on main);
 	// its waiting picture does not fail.
 	pic, err := f.e.srv.waitingPicture(t.Context(), f.e.now())
-	if err != nil || len(pic.now.Groups) != 1 || pic.now.Groups[0].Cause != api.WaitingNoMatch || len(pic.now.Groups[0].Idle) == 0 {
+	if err != nil || len(pic.now.Groups) != 1 || pic.now.Groups[0].Cause != api.WaitingRunnerLabels || len(pic.now.Groups[0].Idle) == 0 {
 		t.Fatalf("waiting explanation: %v %+v", err, pic.now.Groups)
 	}
 }

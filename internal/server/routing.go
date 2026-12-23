@@ -38,6 +38,7 @@ const (
 type routeRunner struct {
 	rootHash string
 	name     string
+	githubID int64  // 0 when the agent could not read it
 	scope    string // where GitHub has it registered, as far as we know
 	// reported: the repo the agent reports instead, when GitHub's record
 	// says scope (registrations); "" when they agree.
@@ -54,7 +55,15 @@ type routeRunner struct {
 	managed  bool
 	listener bool
 	busy     bool
-	labels   []string
+	labels   []string // GitHub's; with unknown set, only the proven ones
+	// unknown: why its labels could not be read (api.Labels*), "" when
+	// they are known. They are never guessed (routing.Fits).
+	unknown string
+}
+
+// routing is the runner as the matcher sees it.
+func (r routeRunner) routing(machineID string) routing.Runner {
+	return routing.Runner{MachineID: machineID, Scope: r.scope, Labels: r.labels, LabelsUnknown: r.unknown != "", Busy: r.busy, Repos: r.repos}
 }
 
 // routeMachine is one machine and its runners.
@@ -75,7 +84,9 @@ type routeFleet struct {
 	unplaced [][]string // labels of GitHub-listed runners no machine reports
 }
 
-// defaultRunnerLabels are the labels GitHub gives every self-hosted runner.
+// defaultRunnerLabels are the labels GitHub gives a self-hosted runner
+// unless it is registered without them. Only for a runner AgentSmith
+// registered, which always has them (SPEC.md §3.2): never a guess for others.
 func defaultRunnerLabels(h api.Host) []string {
 	out := []string{"self-hosted"}
 	for _, l := range []string{runnerOSLabel(h.OS), runnerArchLabel(h.Arch)} {
@@ -90,8 +101,9 @@ func defaultRunnerLabels(h api.Host) []string {
 // labels come from GitHub's runner list for that repo when it lists the
 // runner (read for ghRepos, or for every repo scope when ghRepos is nil);
 // an org runner's from its runner group membership (SPEC.md §7.3's
-// matcher), which GitHub's repo lists never include; otherwise the
-// snapshot's plus the defaults. With fresh evidence the membership also
+// matcher), which GitHub's repo lists never include; one AgentSmith
+// registered has those it was registered with. Any other runner's labels are
+// unknown, with those its past jobs prove (proveLabels). With fresh evidence the membership also
 // gives the repos an org runner is verified to serve. A flattened Windows
 // service scope is resolved by the store (ResolvedWindowsRunners), never
 // kept as a registration. unplaced holds, per repo read, the labels of
@@ -141,21 +153,24 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		}
 	}
 	gh := map[string]map[string]store.GitHubRunnerRow{} // repo → name → row
+	ghID := map[string]map[int64]string{}               // repo → id → lower-case name
 	for _, repo := range ghRepos {
 		rows, err := s.Store.GitHubRunners(ctx, repo)
 		if err != nil {
 			return nil, nil, err
 		}
-		byName := map[string]store.GitHubRunnerRow{}
+		byName, byID := map[string]store.GitHubRunnerRow{}, map[int64]string{}
 		for _, g := range rows {
 			byName[strings.ToLower(g.Name)] = g
+			byID[g.ID] = strings.ToLower(g.Name)
 		}
-		gh[strings.ToLower(repo)] = byName
+		gh[strings.ToLower(repo)], ghID[strings.ToLower(repo)] = byName, byID
 	}
 	byMachine := map[string][]int{} // machine id → indexes in snap
 	for i, r := range snap {
 		byMachine[r.MachineID] = append(byMachine[r.MachineID], i)
 	}
+	why := labelsUnknownReasons{s: s, groups: reg.groups, refused: map[string]string{}}
 	placed := map[string]bool{} // repo + "\x00" + name
 	var out []routeMachine
 	for _, m := range machines {
@@ -167,31 +182,46 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		}
 		for _, i := range byMachine[m.ID] {
 			r := snap[i]
-			labels := append(defaultRunnerLabels(m.Host), r.Labels...)
-			var repos []string
+			var labels, repos []string
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
-			if g, ok := gh[scope][name]; ok {
+			if n, byID := ghID[scope][ids[i].id]; byID { // the agent's name may be an old one
+				name = n
+			}
+			g, ok := gh[scope][name]
+			if ok {
 				placed[scope+"\x00"+name] = true
-				if len(g.Labels) > 0 {
-					labels = g.Labels
-				}
+				labels = g.Labels
 			} else if scope != "" && !strings.Contains(scope, "/") {
-				// An org runner: GitHub's labels for its group membership;
-				// without an inventory, today's labels.
+				// An org runner: GitHub's labels for its group membership.
 				g := match.member(ids[i])
-				if len(g.labels) > 0 {
-					labels = g.labels
-				}
+				labels = g.labels
 				// Access is only ever taken from fresh evidence: stale
 				// membership or repo access leaves the runner possible.
 				if g.fresh {
 					repos = g.repos
 				}
 			}
+			unknown := ""
+			if len(labels) == 0 {
+				labels = slices.Clone(r.Labels) // what the agent reports is true, not all
+				if r.Managed {
+					labels = append(defaultRunnerLabels(m.Host), labels...)
+				} else if unknown, err = why.reason(ctx, scope, len(ids[i].owner) > 0); err != nil {
+					return nil, nil, err
+				}
+			}
 			rm.runners = append(rm.runners, routeRunner{rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, labels: labels, repos: repos, hinted: hinted[i]})
+				listener: r.Listener, busy: r.Busy, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id})
 		}
 		out = append(out, rm)
+	}
+	// Only runners whose repo was read: another repo's list was not, so its
+	// runners are not unknown, and no caller asks about them.
+	if err := s.proveLabels(ctx, now, out, func(scope string) bool {
+		_, read := gh[scope]
+		return read || !strings.Contains(scope, "/")
+	}); err != nil {
+		return nil, nil, err
 	}
 	unplaced := map[string][][]string{}
 	for repo, byName := range gh {
@@ -205,8 +235,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 }
 
 // loadRouteFleet reads machines and their runners for repo: repo-scoped,
-// and org runners of its owner. GitHub's labels win for a runner it lists;
-// otherwise the snapshot's plus the defaults.
+// and org runners of its owner, with loadFleet's labels.
 func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, error) {
 	machines, unplaced, err := s.loadFleet(ctx, []string{repo})
 	if err != nil {
@@ -231,22 +260,25 @@ func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, e
 
 // routeLine is one machine's line for a label set: the first reason that
 // applies (no runner, label mismatch, offline, draining, org runner whose
-// group access is not verified). Such org runners are counted beside
-// eligible ones too, as possible.
+// group access is not verified, labels not known). Such runners are counted
+// beside eligible ones too, as possible.
 func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	line := api.RoutingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName}
-	var match, possible int
+	var match, possible, unknown int // unknown: of possible, for their labels
 	var closest []string
 	closestSet := false
 	for _, r := range m.runners {
-		ok, missing := routing.Match(r.labels, labels)
+		fit, missing := routing.Fits(r.labels, r.unknown != "", labels)
 		switch {
-		case ok && r.possible:
+		case fit == routing.FitUnknown:
 			possible++
-		case ok:
+			unknown++
+		case fit == routing.FitYes && r.possible:
+			possible++
+		case fit == routing.FitYes:
 			match++
 		}
-		if !ok && (!closestSet || len(missing) < len(closest)) {
+		if fit == routing.FitNo && (!closestSet || len(missing) < len(closest)) {
 			closest, closestSet = missing, true
 		}
 	}
@@ -262,9 +294,12 @@ func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	case m.draining:
 		line.Reason = api.RoutingDraining
 	case match > 0:
-		line.EligibleRunners, line.PossibleRunners = match, possible
+		line.EligibleRunners, line.PossibleRunners, line.PossibleLabelsUnknown = match, possible, unknown
 	default:
-		line.Reason, line.PossibleRunners = api.RoutingOrgRunner, possible
+		line.Reason, line.PossibleRunners, line.PossibleLabelsUnknown = api.RoutingOrgRunner, possible, unknown
+		if unknown == possible {
+			line.Reason = api.RoutingLabelsUnknown
+		}
 	}
 	return line
 }
@@ -279,6 +314,14 @@ func (s *Server) routingFor(ctx context.Context, repo, workflow, job string) (ap
 	}
 	fleet, err := s.loadRouteFleet(ctx, repo)
 	if err != nil {
+		return out, err
+	}
+	var runners []routeRunner
+	for _, m := range fleet.machines {
+		runners = append(runners, m.runners...)
+	}
+	out.LabelsUnknown = unknownLabels(runners)
+	if out.RunnerList, err = s.runnerListProblem(ctx, repo); err != nil {
 		return out, err
 	}
 	seen := map[[2]string]bool{}
@@ -310,6 +353,7 @@ func routeJob(fleet routeFleet, workflow, name string, labels []string) api.Rout
 		line := routeLine(m, labels)
 		rj.EligibleRunners += line.EligibleRunners
 		rj.PossibleRunners += line.PossibleRunners
+		rj.PossibleLabelsUnknown += line.PossibleLabelsUnknown
 		rj.Machines = append(rj.Machines, line)
 	}
 	for _, l := range fleet.unplaced {

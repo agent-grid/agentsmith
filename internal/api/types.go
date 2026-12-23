@@ -525,11 +525,14 @@ type LabelCapability struct {
 	Ask     WaitingAsk `json:"ask"`
 	Runners int        `json:"runners"`
 	Busy    int        `json:"busy"`
-	// Possible: the other matching org runners, whose group access is not
-	// verified, so they are never counted in Runners. PossibleBusy of them
-	// are busy, the rest idle.
-	Possible     int `json:"possible"`
-	PossibleBusy int `json:"possible_busy"`
+	// Possible: the runners that only might take it, never counted in
+	// Runners: matching org runners whose group access is not verified, and
+	// runners whose labels are not known (PossibleLabelsUnknown of them,
+	// SPEC.md §3.5). PossibleBusy of them are busy, the rest idle.
+	Possible                  int `json:"possible"`
+	PossibleBusy              int `json:"possible_busy"`
+	PossibleLabelsUnknown     int `json:"possible_labels_unknown,omitempty"`
+	PossibleLabelsUnknownBusy int `json:"possible_labels_unknown_busy,omitempty"`
 	// Waiting jobs ask for the set now; OldestCreatedAt is the oldest's
 	// creation, null with none.
 	Waiting         int        `json:"waiting"`
@@ -537,13 +540,16 @@ type LabelCapability struct {
 	// WaitingRunners: of Runners, those that serve a repo whose jobs wait,
 	// the only ones that can take a waiting job; Runners also counts those of
 	// repos that only asked for the set in the window. WaitingPossible:
-	// matching org runners that might take a waiting job, WaitingPossibleBusy
-	// of them busy; one verified for another repo that asks is in Runners
-	// too. WaitingUnmatched: waiting jobs whose repo has none of Runners.
-	WaitingRunners      int `json:"waiting_runners"`
-	WaitingPossible     int `json:"waiting_possible"`
-	WaitingPossibleBusy int `json:"waiting_possible_busy"`
-	WaitingUnmatched    int `json:"waiting_unmatched"`
+	// possible runners that might take a waiting job, WaitingPossibleBusy
+	// of them busy; an org runner verified for another repo that asks is in
+	// Runners too. WaitingLabelsUnknown of them, WaitingLabelsUnknownBusy
+	// busy, are there for their unknown labels. WaitingUnmatched: waiting jobs whose repo has none of Runners.
+	WaitingRunners           int `json:"waiting_runners"`
+	WaitingPossible          int `json:"waiting_possible"`
+	WaitingPossibleBusy      int `json:"waiting_possible_busy"`
+	WaitingUnmatched         int `json:"waiting_unmatched"`
+	WaitingLabelsUnknown     int `json:"waiting_labels_unknown,omitempty"`
+	WaitingLabelsUnknownBusy int `json:"waiting_labels_unknown_busy,omitempty"`
 	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is when
 	// the oldest waiting job one of them can take was created, null when
 	// IdleCanTake is 0.
@@ -563,9 +569,14 @@ type WaitingNow struct {
 	IdleRunners int `json:"idle_runners"`
 	// IdleCanTake: idle runners that can take a waiting job.
 	IdleCanTake int `json:"idle_can_take"`
-	// IdlePossible: the other idle org runners that match; group access is
-	// not verified, so never counted as free.
-	IdlePossible int `json:"idle_possible"`
+	// IdlePossible: the other idle runners that only might, never counted as
+	// free: org runners that match, their group access not verified, and
+	// IdlePossibleLabelsUnknown whose labels are not known.
+	IdlePossible              int `json:"idle_possible"`
+	IdlePossibleLabelsUnknown int `json:"idle_possible_labels_unknown,omitempty"`
+	// LabelsUnknown: every online runner whose labels could not be read, and
+	// why. Absent when there are none.
+	LabelsUnknown []LabelsUnknown `json:"labels_unknown,omitempty"`
 	// IdleCantTake: idle runners that match no waiting self-hosted job, by
 	// first reason: reserved label, labels missing (registered for the
 	// job's repo or org), or registered elsewhere. 0 when no self-hosted
@@ -588,13 +599,16 @@ type WaitingGroup struct {
 	Jobs            int       `json:"jobs"`
 	OldestCreatedAt time.Time `json:"oldest_created_at"`
 	Hosted          bool      `json:"hosted"` // GitHub-hosted labels: no fleet runner takes it
-	// Online runners that can take it and how many are busy; matching org
-	// runners whose group access is not verified (possible only) and how
-	// many of those are busy.
-	Eligible     int `json:"eligible"`
-	EligibleBusy int `json:"eligible_busy"`
-	Possible     int `json:"possible"`
-	PossibleBusy int `json:"possible_busy"`
+	// Online runners that can take it and how many are busy; those that only
+	// might (matching org runners whose group access is not verified, and
+	// PossibleLabelsUnknown whose labels are not known) and how many of those
+	// are busy.
+	Eligible                  int `json:"eligible"`
+	EligibleBusy              int `json:"eligible_busy"`
+	Possible                  int `json:"possible"`
+	PossibleBusy              int `json:"possible_busy"`
+	PossibleLabelsUnknown     int `json:"possible_labels_unknown,omitempty"`
+	PossibleLabelsUnknownBusy int `json:"possible_labels_unknown_busy,omitempty"`
 	// Why they wait (SPEC.md §7 "Waiting jobs"). Ask: what the labels ask
 	// for. Cause: one Waiting* code. Matching: per machine, the online
 	// runners that can take them and whether that machine is under
@@ -606,8 +620,8 @@ type WaitingGroup struct {
 	ReservedPossible []WaitingReserved `json:"reserved_possible,omitempty"`
 	Cause            string            `json:"cause,omitempty"`
 	Matching         []WaitingMachine  `json:"matching,omitempty"`
-	// PossibleMatching: per machine, the online org runners that match
-	// (possible only: group access not verified) and how many are busy.
+	// PossibleMatching: per machine, the online runners that only might
+	// (Possible) and how many are busy.
 	PossibleMatching []WaitingMachine `json:"possible_matching,omitempty"`
 	Idle             []WaitingIdle    `json:"idle,omitempty"`
 	// Consent: idle online machines that could host runners for this group
@@ -639,13 +653,17 @@ type WaitingConsent struct {
 
 // Waiting causes (WaitingGroup.cause), one per group.
 const (
-	WaitingHosted    = "hosted"         // GitHub-hosted labels: no fleet runner takes it
-	WaitingNoLabels  = "labels_unknown" // it names no labels, so what it asks for is unknown (it may name a runner group, #495)
-	WaitingNoMatch   = "no_match"       // no online runner matches
-	WaitingOrgOnly   = "org_only"       // only org runners match, their group access not verified
-	WaitingIdleMatch = "idle_match"     // a matching runner is idle: GitHub should start one soon
-	WaitingBusy      = "busy"           // every matching runner is busy
-	WaitingSaturated = "saturated"      // every matching runner is busy and a machine of theirs is under pressure
+	WaitingHosted   = "hosted"         // GitHub-hosted labels: no fleet runner takes it
+	WaitingNoLabels = "labels_unknown" // it names no labels, so what it asks for is unknown (it may name a runner group, #495)
+	WaitingNoMatch  = "no_match"       // no online runner matches
+	WaitingOrgOnly  = "org_only"       // only org runners match, their group access not verified (some runners' labels may be unknown too)
+	// WaitingRunnerLabels: no online runner is known to match, and the labels
+	// of some that serve the repo are not known. Not WaitingNoLabels, which is
+	// about the job's own labels.
+	WaitingRunnerLabels = "runner_labels_unknown"
+	WaitingIdleMatch    = "idle_match" // a matching runner is idle: GitHub should start one soon
+	WaitingBusy         = "busy"       // every matching runner is busy
+	WaitingSaturated    = "saturated"  // every matching runner is busy and a machine of theirs is under pressure
 )
 
 // Machine pressure codes (WaitingMachine.pressure, MachineWaiting.pressure).
@@ -678,10 +696,13 @@ type WaitingMachine struct {
 	// cause. ReservedLabels names the labels.
 	Reserved       int      `json:"reserved,omitempty"`
 	ReservedLabels []string `json:"reserved_labels,omitempty"`
-	DiskPct        *float64 `json:"disk_pct,omitempty"`
-	MemPct         *float64 `json:"mem_pct,omitempty"`
-	SwapUsed       *uint64  `json:"swap_used,omitempty"` // bytes
-	LoadPct        *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
+	// LabelsUnknown: of Runners in possible_matching, those there for their
+	// unknown labels.
+	LabelsUnknown int      `json:"labels_unknown,omitempty"`
+	DiskPct       *float64 `json:"disk_pct,omitempty"`
+	MemPct        *float64 `json:"mem_pct,omitempty"`
+	SwapUsed      *uint64  `json:"swap_used,omitempty"` // bytes
+	LoadPct       *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
 }
 
 // WaitingReserved is a machine's matching org runners with a reserved label.
@@ -693,12 +714,14 @@ type WaitingReserved struct {
 }
 
 // WaitingIdle is idle runners that can't take a waiting group, or for
-// org_runner only might (group access not verified), by reason
+// org_runner (group access not verified) and labels_unknown (their labels are
+// not known) only might, by reason
 // (routing Why* codes other than can_take: other_repo, wrong_platform,
-// missing_labels, release_only, org_runner) and what they are: OS and arch
+// missing_labels, release_only, org_runner, labels_unknown) and what they are: OS and arch
 // (a known label word, else ""),
 // with the repo or org they are registered to (other_repo), the labels
-// they lack (missing_labels) or their reserved label (release_only).
+// they lack (missing_labels) or their reserved label (release_only, or a
+// proven one with labels_unknown).
 type WaitingIdle struct {
 	Reason        string   `json:"reason"`
 	Runners       int      `json:"runners"`
@@ -717,12 +740,14 @@ type WaitingIdle struct {
 type MachineWaiting struct {
 	MatchRunners int `json:"match_runners"`
 	MatchBusy    int `json:"match_busy"`
-	// PossibleRunners: org runners that match some group (possible only),
-	// PossibleBusy of them busy. Omitted when 0.
-	PossibleRunners int           `json:"possible_runners,omitempty"`
-	PossibleBusy    int           `json:"possible_busy,omitempty"`
-	Pressure        []string      `json:"pressure"`
-	Idle            []WaitingIdle `json:"idle"`
+	// PossibleRunners: runners that only might take some group's jobs,
+	// PossibleBusy of them busy, PossibleLabelsUnknown for their unknown
+	// labels. Omitted when 0.
+	PossibleRunners       int           `json:"possible_runners,omitempty"`
+	PossibleLabelsUnknown int           `json:"possible_labels_unknown,omitempty"`
+	PossibleBusy          int           `json:"possible_busy,omitempty"`
+	Pressure              []string      `json:"pressure"`
+	Idle                  []WaitingIdle `json:"idle"`
 }
 
 // Machine alert kinds (MachineAlert.kind), the same codes as MCP
@@ -1181,10 +1206,18 @@ type SamplePt struct {
 // Runner is a RunnerState plus what the server knows.
 type Runner struct {
 	RunnerState
-	MachineID    string    `json:"machine_id"`
-	GitHubLabels []string  `json:"github_labels,omitempty"` // from GitHub's runner list, when permitted
-	GitHubStatus string    `json:"github_status,omitempty"` // "online" / "offline" per GitHub
-	LastSeenAt   time.Time `json:"last_seen_at"`
+	MachineID    string   `json:"machine_id"`
+	GitHubLabels []string `json:"github_labels,omitempty"` // from GitHub's runner list or its runner group's membership, when permitted
+	// GitHubScope is where GitHub has the runner registered (an org), set
+	// only when the agent's Scope says otherwise: everything else goes by
+	// GitHubScope (SPEC.md §3.5 "Where a runner is registered").
+	GitHubScope string `json:"github_scope,omitempty"`
+	// LabelsUnknown says why its labels could not be read (Labels*), and
+	// ProvenLabels are those its past jobs prove. Both empty when known.
+	LabelsUnknown string    `json:"labels_unknown,omitempty"`
+	ProvenLabels  []string  `json:"proven_labels,omitempty"`
+	GitHubStatus  string    `json:"github_status,omitempty"` // "online" / "offline" per GitHub
+	LastSeenAt    time.Time `json:"last_seen_at"`
 }
 
 // RanOn values.
