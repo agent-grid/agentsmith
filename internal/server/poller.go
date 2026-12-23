@@ -138,7 +138,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	status.Source, status.Connection = "", ""
 	status.PauseReason = ""
 	status.PollIntervalS, status.RequestsPerHour = interval, limit
-	status.SlowedBy, status.NextSyncAt = "", nil // of the last cycle
+	status.SlowedBy, status.NextSyncAt, status.CurrentUntil = "", nil, nil // of the last cycle
 	if cred.Source != api.SourceNone {
 		status.Source = cred.Source
 	}
@@ -233,7 +233,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	s.jobs.cycles++
 	cycle.run(repos, settings.BackfillHours)
 	if cycle.liveOK {
-		cycle.status.LastSuccessAt, cycle.status.CurrentUntil = &now, nil
+		cycle.status.LastSuccessAt = &now
 	}
 	delay = pacedDelay(delay, cycle.requests, limit)
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
@@ -286,7 +286,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			cycle.status.NextSyncAt = &next
 			if cycle.liveOK {
 				until := next.Add(slowedMargin(interval))
-				cycle.status.CurrentUntil = &until
+				cycle.status.CurrentUntil = store.CapCurrentUntil(&until, cycle.status.LastSuccessAt)
 			}
 			return delay, s.Store.PutState(ctx, "github_status", cycle.status)
 		}

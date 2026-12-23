@@ -62,7 +62,8 @@ func pacedDelay(interval time.Duration, spent, limit int) time.Duration {
 }
 
 // slowedMargin is how long after the due time of a slowed cycle the last one's
-// data stays current: the time the next one has to read GitHub.
+// data stays current, within store.SyncCurrentMax: the time the next one has
+// to read GitHub.
 func slowedMargin(intervalS int) time.Duration {
 	return max(time.Duration(intervalS)*time.Second, 2*time.Minute)
 }

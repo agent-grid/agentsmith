@@ -104,14 +104,14 @@ func TestUnconfirmedJobs(t *testing.T) {
 		now = time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
 	}
 	// A slowed cycle stays current until its successor was due plus the margin,
-	// unless polling pauses or the credential is not usable any more.
+	// at most SyncCurrentMax after it (last + 15 min), whatever is stored, unless polling pauses or the credential is not usable any more.
 	due := at(18)
 	current = &due
 	for _, tc := range []struct {
 		clock          time.Time
 		pause          string
 		unusable, want bool
-	}{{at(5), "", false, false}, {due, "", false, false}, {at(19), "", false, true}, {at(5), api.GitHubPauseReserve, false, true}, {at(5), "", true, true}} {
+	}{{at(5), "", false, false}, {at(14), "", false, false}, {at(15), "", false, true}, {due, "", false, true}, {at(5), api.GitHubPauseReserve, false, true}, {at(5), "", true, true}} {
 		setStatus(true, &last, tc.pause)
 		now, st.GitHubUsable = tc.clock, func(context.Context) bool { return !tc.unusable }
 		if g, err := st.JobGitHubStatus(ctx); err != nil || g.Stale != tc.want {

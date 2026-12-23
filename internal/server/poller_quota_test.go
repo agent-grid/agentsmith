@@ -343,85 +343,170 @@ func TestRequestCapAndIntervalPerCredential(t *testing.T) {
 	}
 }
 
-// #507: with the default cap of a user login (400 an hour, so nine seconds a
-// request) a healthy cycle of 120 requests puts the next one 18 minutes off.
-// What it read stays current until that one was due, plus a margin, for every
-// reader; the status says when the next sync is. Only then is it outdated.
-func TestSlowedCycleStaysCurrentUntilTheNextIsDue(t *testing.T) {
-	s, q, now := quotaServer(t, quotaUser)
-	if _, err := s.Store.DB.Exec(`DELETE FROM runs WHERE id >= 1000`); err != nil {
+// slowedServer has just synced runs open runs, all of them changed, with a
+// request each and one for the listing. At the default cap of a user login (400
+// an hour, nine seconds a request) 119 runs put the next cycle 18 minutes off;
+// with remaining just above the reserve a few put it at GitHub's reset. The
+// jobs were two minutes old at that sync.
+func slowedServer(t *testing.T, runs, remaining int) (s *Server, q *quotaGitHub, now *time.Time, delay time.Duration) {
+	t.Helper()
+	s, q, now = quotaServer(t, quotaUser)
+	if _, err := s.Store.DB.Exec(`DELETE FROM jobs; DELETE FROM runs`); err != nil {
 		t.Fatal(err)
 	}
-	*now = now.Add(6 * time.Minute)
-	q.listed, q.changed = 119, 119
+	*now = now.Add(time.Minute)
+	q.listed, q.changed, q.remaining = runs, runs, remaining
 	s.jobs.cycles = 1 // not a runner-list cycle
 	delay, st := quotaCycle(t, s)
-	last := *now
-	if q.counted != 120 || delay != 18*time.Minute {
-		t.Fatalf("%d counted requests, next in %s; want 120 and 18m", q.counted, delay)
+	if q.counted != runs+1 || st.LastSuccessAt == nil || !st.LastSuccessAt.Equal(*now) || st.PauseReason != "" {
+		t.Fatalf("%d counted requests, want %d: %+v", q.counted, runs+1, st)
 	}
-	if st.CurrentUntil == nil || !st.CurrentUntil.Equal(last.Add(20*time.Minute)) {
-		t.Fatalf("current until %v, want 20 minutes after the sync", st.CurrentUntil)
+	if _, err := s.Store.DB.Exec(`UPDATE jobs SET created_at=?`, now.Add(-2*time.Minute).Unix()); err != nil {
+		t.Fatal(err)
 	}
-	check := func(after time.Duration, stale bool) {
-		t.Helper()
-		*now = last.Add(after)
-		st, err := s.Store.JobGitHubStatus(t.Context())
-		if err != nil || st.Stale != stale {
-			t.Fatalf("%s after the sync: stale %v, want %v (%v)", after, st.Stale, stale, err)
-		}
-		ov, err := s.computeOverview(t.Context(), "1h", time.Hour)
-		if err != nil || ov.GitHub.Stale != stale || ov.Waiting.Stale != stale || ov.Live.Waiting != 119*quotaJobsPerRun {
-			t.Fatalf("%s: overview github %v, waiting %v, live %+v (%v)", after, ov.GitHub.Stale, ov.Waiting.Stale, ov.Live, err)
-		}
-		for _, j := range ov.Running {
-			if j.Unconfirmed != stale {
-				t.Fatalf("%s: job %d unconfirmed %v", after, j.ID, j.Unconfirmed)
+	return s, q, now, delay
+}
+
+// #507: what a healthy but slowed cycle read is current for every reader until
+// the next one was due plus a margin, and never for more than 15 minutes,
+// however far off that is: with 1,010 requests left it is at GitHub's reset.
+// Then it is last known, once, with waits as they were at the sync and the
+// time of the next one, until that one succeeds.
+func TestSlowedCycleIsCurrentForAtMost15Minutes(t *testing.T) {
+	for _, c := range []struct {
+		runs, remaining int
+		next            time.Duration
+	}{{119, 4800, 18 * time.Minute}, {3, 1010, 49 * time.Minute}} {
+		t.Run(fmt.Sprint(c.remaining, " left"), func(t *testing.T) {
+			s, q, now, delay := slowedServer(t, c.runs, c.remaining)
+			last := *now
+			if delay != c.next {
+				t.Fatalf("next in %s, want %s", delay, c.next)
 			}
+			check := func(after time.Duration, stale bool) {
+				t.Helper()
+				*now = last.Add(after)
+				st, err := s.Store.JobGitHubStatus(t.Context())
+				if err != nil || st.Stale != stale || st.CurrentUntil == nil || !st.CurrentUntil.Equal(last.Add(15*time.Minute)) {
+					t.Fatalf("%s after the sync: want stale %v: %+v (%v)", after, stale, st, err)
+				}
+				ov, err := s.computeOverview(t.Context(), "1h", time.Hour)
+				if err != nil || ov.GitHub.Stale != stale || ov.Waiting.Stale != stale || ov.Live.Waiting != c.runs*quotaJobsPerRun {
+					t.Fatalf("%s: overview github %v, waiting %v, live %+v (%v)", after, ov.GitHub.Stale, ov.Waiting.Stale, ov.Live, err)
+				}
+				for _, j := range ov.Running {
+					if j.Unconfirmed != stale {
+						t.Fatalf("%s: job %d unconfirmed %v", after, j.ID, j.Unconfirmed)
+					}
+				}
+				if set, err := s.githubSync(t.Context()); err != nil || set.Stale != stale {
+					t.Fatalf("%s: Settings stale %v (%v)", after, set.Stale, err)
+				}
+				sync := mcpSync(st, *now)
+				if sync.OK == stale || !strings.HasPrefix(sync.Note, "Sync slowed to save GitHub requests: next at "+last.Add(c.next).Format("15:04")) {
+					t.Fatalf("%s: MCP sync %+v", after, sync)
+				}
+				wait := after + 2*time.Minute
+				if stale {
+					wait = 2 * time.Minute
+				}
+				if got := mcpLive(ov.Live, openJobsAt(*now, ov.GitHub)).OldestWaitS; got == nil || *got != int64(wait.Seconds()) {
+					t.Fatalf("%s: oldest wait %v, want %s", after, got, wait)
+				}
+				att, err := s.attention(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				kinds := map[string]bool{}
+				for _, it := range att.Items {
+					kinds[it.Kind] = true
+				}
+				if kinds["github_sync_stale"] != stale || kinds["queue_rising"] != (wait > 10*time.Minute) {
+					t.Fatalf("%s: attention items %v", after, kinds)
+				}
+			}
+			// One change per cycle: current, then last known until the next.
+			for _, m := range []int{1, 7, 15} {
+				check(time.Duration(m)*time.Minute, false)
+			}
+			check(15*time.Minute+time.Second, true)
+			for m := 16 * time.Minute; m <= c.next; m += 11 * time.Minute {
+				check(m, true)
+			}
+			*now, q.remaining = last.Add(c.next), 4800
+			if _, st := quotaCycle(t, s); st.Stale || !st.LastSuccessAt.Equal(*now) {
+				t.Fatalf("the next cycle: %+v", st)
+			}
+		})
+	}
+}
+
+// #507: the time a slowed cycle was good for ends with a failed cycle and with
+// a pause, and one stored by a server since stopped does not outlive the cap.
+func TestCurrentUntilEndsEarly(t *testing.T) {
+	stale := func(t *testing.T, s *Server, want bool) {
+		t.Helper()
+		if st, err := s.Store.JobGitHubStatus(t.Context()); err != nil || st.Stale != want {
+			t.Fatalf("want stale %v: %+v (%v)", want, st, err)
 		}
-		if set, err := s.githubSync(t.Context()); err != nil || set.Stale != stale {
-			t.Fatalf("%s: Settings stale %v (%v)", after, set.Stale, err)
+	}
+	t.Run("failed cycle", func(t *testing.T) {
+		s, q, now, _ := slowedServer(t, 119, 4800)
+		last := *now
+		*now = last.Add(7 * time.Minute)
+		stale(t, s, false)
+		q.fail = func(w http.ResponseWriter) bool {
+			w.WriteHeader(http.StatusBadGateway)
+			return true
 		}
-		sync := mcpSync(st, *now)
-		if sync.OK == stale || !strings.HasPrefix(sync.Note, "Sync slowed to save GitHub requests: next at "+last.Add(18*time.Minute).Format("15:04")) {
-			t.Fatalf("%s: MCP sync %+v", after, sync)
+		if _, st := quotaCycle(t, s); st.LastError == "" || !st.LastSuccessAt.Equal(last) || st.CurrentUntil != nil || !st.Stale {
+			t.Fatalf("after a failed cycle: %+v", st)
 		}
-		att, err := s.attention(t.Context())
+	})
+	t.Run("pause", func(t *testing.T) {
+		s, _, now, _ := slowedServer(t, 3, 1010)
+		*now = now.Add(time.Minute)
+		left := 1000 // another tool's use
+		if err := s.editGitHubBudget(t.Context(), budgetKey(quotaUser), func(b *githubBudget) error {
+			b.Remaining, b.RateProbedAt = &left, *now
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, st := quotaCycle(t, s); st.PauseReason != api.GitHubPauseReserve || st.CurrentUntil != nil || !st.Stale {
+			t.Fatalf("paused: %+v", st)
+		}
+	})
+	t.Run("restart", func(t *testing.T) {
+		s, _, now, _ := slowedServer(t, 119, 4800)
+		st, err := s.Store.JobGitHubStatus(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		item := false
-		for _, it := range att.Items {
-			item = item || it.Kind == "github_sync_stale"
+		until := now.Add(51 * time.Minute)
+		st.CurrentUntil = &until
+		if err := s.Store.PutState(t.Context(), "github_status", st); err != nil {
+			t.Fatal(err)
 		}
-		if item != stale {
-			t.Fatalf("%s: github_sync_stale item %v, want %v", after, item, stale)
+		*now = now.Add(16 * time.Minute)
+		next, err := New(s.Cfg, s.Store, s.Log)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	check(time.Minute, false)
-	check(17*time.Minute, false)
-	check(20*time.Minute, false)
-
-	// A cycle that fails reads nothing new: it does not extend the time.
-	*now = last.Add(19 * time.Minute)
-	q.fail = func(w http.ResponseWriter) bool {
-		w.WriteHeader(http.StatusBadGateway)
-		return true
-	}
-	if _, st = quotaCycle(t, s); st.LastError == "" || !st.LastSuccessAt.Equal(last) || st.CurrentUntil == nil || !st.CurrentUntil.Equal(last.Add(20*time.Minute)) {
-		t.Fatalf("after a failed cycle: %+v", st)
-	}
-	*now = last.Add(20*time.Minute + time.Second)
-	if st, err := s.Store.JobGitHubStatus(t.Context()); err != nil || !st.Stale {
-		t.Fatalf("past the margin: %+v (%v)", st, err)
-	}
-
-	// The next good cycle on time needs no margin.
-	q.fail, q.changed = nil, 0
-	*now = last.Add(2 * time.Hour)
-	quotaCycle(t, s) // the 119 runs change back
-	*now = now.Add(2 * time.Hour)
-	if delay, st = quotaCycle(t, s); delay != 2*time.Minute || st.CurrentUntil != nil || st.Stale {
-		t.Fatalf("back on time, next in %s: %+v", delay, st)
-	}
+		next.Now, next.jobs.githubBase = s.Now, s.jobs.githubBase
+		stale(t, next, true)
+		if _, st := quotaCycle(t, next); st.Stale || !st.LastSuccessAt.Equal(*now) {
+			t.Fatalf("its first cycle: %+v", st)
+		}
+	})
+	t.Run("back on time", func(t *testing.T) {
+		s, q, now, _ := slowedServer(t, 119, 4800)
+		q.changed = 0
+		*now = now.Add(2 * time.Hour)
+		quotaCycle(t, s) // the 119 runs change back
+		*now = now.Add(2 * time.Hour)
+		if delay, st := quotaCycle(t, s); delay != 2*time.Minute || st.CurrentUntil != nil || st.Stale {
+			t.Fatalf("next in %s: %+v", delay, st)
+		}
+	})
 }

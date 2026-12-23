@@ -268,11 +268,29 @@ func UnconfirmedAfter(pollIntervalS int) time.Duration {
 	return max(3*time.Duration(pollIntervalS)*time.Second, 5*time.Minute)
 }
 
+// SyncCurrentMax caps GitHubStatus.CurrentUntil: however far apart cycles are
+// spaced, open jobs are only last known once the last successful sync is this
+// old.
+const SyncCurrentMax = 15 * time.Minute
+
+// CapCurrentUntil is until, at most SyncCurrentMax after the last successful
+// sync; nil without either.
+func CapCurrentUntil(until, lastSuccess *time.Time) *time.Time {
+	if until == nil || lastSuccess == nil {
+		return nil
+	}
+	if limit := lastSuccess.Add(SyncCurrentMax); until.After(limit) {
+		return &limit
+	}
+	return until
+}
+
 // SyncStale is the one rule for whether open jobs are current or only last
 // known (SPEC.md §3.1 "Current or last known"). They are current while GitHub
 // is connected, polling is not paused, and the last successful sync is within
 // UnconfirmedAfter or, when that cycle was spaced out, still before
-// CurrentUntil: the next one is not due yet. A pause ends with the next cycle,
+// CurrentUntil: the next one is not due yet, and SyncCurrentMax is not over
+// (CapCurrentUntil). A pause ends with the next cycle,
 // not at its own time.
 // pollIntervalS is the one in Settings; the poller may be on a longer one.
 func SyncStale(g api.GitHubStatus, now time.Time, pollIntervalS int) bool {

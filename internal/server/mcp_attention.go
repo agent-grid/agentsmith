@@ -39,7 +39,7 @@ const (
 	attnPeakWarn         = 85.0
 	attnDiskWarn         = 90.0
 	attnDiskCrit         = 95.0
-	attnSyncStale        = 15 * time.Minute
+	attnSyncStale        = store.SyncCurrentMax
 	attnMaxItems         = 100
 	attnSelfHostedLabel  = "self-hosted"
 	attnRunnerLookback   = time.Hour

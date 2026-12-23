@@ -25,7 +25,7 @@ const (
 	mcpMaxLimit     = 100
 	mcpRecentJobs   = 5
 	mcpMaxLabels    = 32
-	syncStaleAfter  = 15 * time.Minute
+	syncStaleAfter  = store.SyncCurrentMax
 )
 
 func (s *Server) mcpTools() []mcp.Tool {

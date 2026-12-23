@@ -64,15 +64,17 @@ export function unconfirmedSince(job) {
 // "Running? · as of 22:18 PT" (a full date when not today): the short cell text
 // for an unconfirmed job, in place of "Running 17h". It may wrap; the full
 // sentence is the tooltip.
-// A last known waiting job shows the wait it had by then: "Had waited 2m 00s ·
-// as of 22:18 PT".
+// A last known job shows the time it had by the last sync, on one line: "Had
+// waited 2m 00s", "Had run 5m 00s". The line above its table says as of when;
+// the cell says it in its tooltip and to screen readers.
 export function unconfirmedCell(job) {
-  if (job.last_known && job.confirmed_at && job.status !== 'in_progress') {
-    const s = Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.created_at)) / 1000);
-    return h('span', { class: 'muted unconfirmed', title: `Waiting as last seen, ${unconfirmedSince(job)}: GitHub sync is not current, so it may have started since.` },
-      `Had waited ${fmtDur(s)} · as of ${confirmedWhen(job)}`);
+  const running = job.status === 'in_progress', since = running ? job.started_at : job.created_at;
+  if (job.last_known && job.confirmed_at && since) {
+    const s = Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(since)) / 1000), when = `as of ${confirmedWhen(job)}`;
+    return h('span', { class: 'muted nowrap', title: `${running ? 'Running' : 'Waiting'} ${when}. GitHub sync is not current, so it may have ${running ? 'finished' : 'started'} since.` },
+      `Had ${running ? 'run' : 'waited'} ${fmtDur(s)}`, h('span', { class: 'vh' }, `, ${when}`));
   }
-  const word = job.status === 'in_progress' ? 'Running?' : 'Waiting?';
+  const word = running ? 'Running?' : 'Waiting?';
   return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job since its last successful sync, so it may have finished.` },
     `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }

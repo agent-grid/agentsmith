@@ -372,6 +372,8 @@ func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	if _, err := s.GetSetting(ctx, SettingPollIntervalS, &interval); err != nil {
 		return status, err
 	}
+	// Also for a time stored by a server that did not cap it, since stopped.
+	status.CurrentUntil = CapCurrentUntil(status.CurrentUntil, status.LastSuccessAt)
 	status.Stale = SyncStale(status, s.now(), interval)
 	// A credential removed since the last cycle is not in the status yet.
 	status.Stale = status.Stale || s.GitHubUsable != nil && !s.GitHubUsable(ctx)

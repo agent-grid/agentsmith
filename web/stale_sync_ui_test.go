@@ -38,7 +38,7 @@ console.log(parts(await overview("paused")));
 process.exit(0);`)
 	for _, want := range []string{
 		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "The oldest had waited 57m 00s as of ", ": far too long.",
-		"Had waited 2m 00s · as of ",
+		"Had waited 2m 00s , as of ", "Had run ",
 		"tile:Running: Running", " 16 As of ",
 		"1 runner is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since",
 		"The limit is that user's, shared with every other tool",
@@ -254,5 +254,50 @@ console.log(w.machineWaitingTip(mw).join("|"));`)
 		"1 idle is kept for releases (acme-release): can't take the jobs that were waiting at the last GitHub sync."
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// #507: a slowed sync whose data is over 15 minutes old, the next one due in
+// three: last known, with when the next one comes.
+func TestSlowedPastItsTimeSaysWhenNext(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+console.log(parts(await overview("paused", o => {
+  const last = new Date(Date.now() - 15.1 * 60e3).toISOString();
+  o.github = { configured: true, stale: true, last_success_at: last, slowed_by: "budget", next_sync_at: new Date(Date.now() + 2.5 * 60e3).toISOString() };
+  o.waiting.as_of = last;
+})));
+process.exit(0);`)
+	for _, want := range []string{"133 As of ", "15m ago; sync slowed to save GitHub requests: next in 3 min."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+	for _, bad := range append(currentOnly, "sync paused") {
+		if strings.Contains(got, bad) {
+			t.Errorf("says %q", bad)
+		}
+	}
+	if t.Failed() {
+		t.Log(got)
+	}
+}
+
+// Machine detail has no sync line of its own: with last known jobs in its
+// table, one says as of when, since the rows' cells do not.
+func TestMachineJobsSayAsOfWhen(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
+const { jobsPanel } = await import("./js/pages/machine.js");
+const now = Date.now(), ago = m => new Date(now - m * 60e3).toISOString();
+const job = { id: 1, run_id: 1, name: "test", repo: "acme/web", workflow: "CI", status: "in_progress", created_at: ago(20), started_at: ago(15), queue_s: 300 };
+for (const more of [{}, { unconfirmed: true, last_known: true, confirmed_at: ago(8) }]) console.log(squash(jobsPanel({ recent_jobs: [{ ...job, ...more }] }, "24h")));
+process.exit(0);`)
+	live, old, _ := strings.Cut(got, "\n")
+	if strings.Contains(live, "last known") || !strings.Contains(live, "15m 00s") {
+		t.Errorf("current: %s", live)
+	}
+	for _, want := range []string{"Open jobs are last known, as of ", "8m ago: GitHub sync is not current.", "Had run 7m 00s"} {
+		if !strings.Contains(old, want) {
+			t.Errorf("paused: lacks %q in %s", want, old)
+		}
 	}
 }

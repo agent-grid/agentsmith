@@ -1009,7 +1009,8 @@ type GitHubStatus struct {
 	NextSyncAt *time.Time `json:"next_sync_at,omitempty"`
 	// CurrentUntil: the last successful cycle was slowed, and what it read
 	// stays current until then: when the next one was due, plus a margin for
-	// it to run. A failed cycle does not move it.
+	// it to run, but never more than 15 minutes after LastSuccessAt
+	// (store.SyncCurrentMax). A failed cycle or a pause clears it.
 	CurrentUntil *time.Time `json:"current_until,omitempty"`
 }
 
