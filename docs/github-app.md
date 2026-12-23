@@ -160,5 +160,48 @@ agentsmith server github token-source set -- /usr/local/bin/app-token-kms APP_ID
 
 - Give the dashboard machine's identity `kms:Sign` on that one key and nothing else. Whoever can run code as the server can still ask for signatures, but only while they are on the machine, and the vault logs each one.
 - Keep the script writable by root only.
-- **Azure Key Vault** signs with algorithm `RS256` and **Google Cloud KMS** with an `RSA_SIGN_PKCS1_2048_SHA256` key. Both sign the SHA-256 digest of `head.claims` instead of the text itself; the rest is the same.
+- **Google Cloud KMS** signs with an `RSA_SIGN_PKCS1_2048_SHA256` key. It signs the SHA-256 digest of `head.claims` instead of the text itself; the rest is the same.
+
+### Azure Key Vault
+
+[`examples/app-token-azure.sh`](examples/app-token-azure.sh) is a complete signer for Azure Key Vault. It needs only `sh`, `curl` and `openssl`, and it signs in to Azure with a certificate, so no shared secret exists anywhere: the certificate's private key is made on the dashboard's machine and stays there.
+
+1. **In Azure:** a key vault with role-based access, and a service principal for the dashboard.
+2. **On the dashboard's machine,** as the account the server runs as, make the service principal's certificate. Only `signer.crt`, the public half, goes to Azure (the service principal's **Certificates & secrets**):
+
+   ```sh
+   install -d -m 0700 /etc/agentsmith-app
+   openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=agentsmith-signer" \
+     -keyout /etc/agentsmith-app/signer.key -out /etc/agentsmith-app/signer.crt
+   chmod 0600 /etc/agentsmith-app/signer.key
+   ```
+
+3. **Import the App's key** into the vault, allowed to do nothing but sign, then delete the downloaded file. A key imported this way cannot be read back out:
+
+   ```sh
+   az keyvault key import --vault-name VAULT --name github-app --pem-file app.pem --ops sign
+   ```
+
+4. **Give the service principal the right to sign with that one key** and nothing else: a role with the single data action `Microsoft.KeyVault/vaults/keys/sign/action`, assigned on the key itself. The built-in **Key Vault Crypto User** also works, but allows more than signing.
+5. **Write the config,** mode `0600`. Nothing in it is a secret:
+
+   ```
+   APP_ID=123456
+   INSTALLATION_ID=12345678
+   TENANT_ID=00000000-0000-0000-0000-000000000000
+   CLIENT_ID=11111111-1111-1111-1111-111111111111
+   CERT_FILE=/etc/agentsmith-app/signer.crt
+   CERT_KEY_FILE=/etc/agentsmith-app/signer.key
+   VAULT_URL=https://VAULT.vault.azure.net
+   KEY_NAME=github-app
+   ```
+
+6. **Point the dashboard at it** and restart the server:
+
+   ```sh
+   agentsmith server github token-source set -- \
+     /bin/sh /usr/local/bin/app-token-azure.sh /etc/agentsmith-app/signer.conf
+   ```
+
+The certificate ends after the days you gave it (365 above). Renewal then fails with "the sign-in to Azure failed" and the dashboard falls back to the login, so note the date: make a new certificate, add its public half to the service principal, then remove the old one.
 - The same script can run elsewhere, behind an HTTPS URL that checks a bearer credential.
