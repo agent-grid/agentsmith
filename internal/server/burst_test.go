@@ -159,6 +159,17 @@ func TestBurstDryRun(t *testing.T) {
 		t.Fatalf("MCP: %+v", fs.Burst)
 	}
 
+	// Jobs held for an approval need no runner yet: they still wait on the
+	// Overview, and call for no VM.
+	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET status = 'waiting' WHERE status = 'queued'`); err != nil {
+		t.Fatal(err)
+	}
+	if ov := overview(""); ov.Waiting.Jobs != 3 || ov.Burst.Wanted != 0 || len(ov.Burst.Groups) != 0 {
+		t.Fatalf("held jobs: waiting %d, burst %+v", ov.Waiting.Jobs, ov.Burst)
+	}
+	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET status = 'queued' WHERE status = 'waiting'`); err != nil {
+		t.Fatal(err)
+	}
 	// Syncing is paused: the queue is not known, and the sample says so
 	// instead of storing a 0.
 	status, err := f.e.st.JobGitHubStatus(t.Context())

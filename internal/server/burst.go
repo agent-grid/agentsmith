@@ -118,7 +118,7 @@ func cleanBurstPool(p api.BurstPool, n int) (api.BurstPool, error) {
 }
 
 // burstNow makes the decision at now for the whole fleet: every serving
-// runner and every waiting job, never a project filter's. nil while burst
+// runner and every queued job, never a project filter's. nil while burst
 // is off.
 func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []routing.Job, st api.Settings, gh api.GitHubStatus, now time.Time) (*api.BurstState, error) {
 	if st.Burst.Mode == api.BurstOff {

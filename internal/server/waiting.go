@@ -40,6 +40,7 @@ type waitPicture struct {
 	// The matcher's input: every serving runner and the waiting jobs.
 	runners []routing.Runner
 	jobs    []routing.Job
+	queued  []routing.Job // the jobs with status queued: ready for a runner now
 	// machines is the fleet it was read from (loadFleet).
 	machines []routeMachine
 }
@@ -51,20 +52,24 @@ type consentSuggestion struct {
 }
 
 // waitingJobs is the same set as the Overview's "Waiting for a runner":
-// confirmed by GitHub and not started.
-func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string) ([]routing.Job, error) {
+// confirmed by GitHub and not started. queued leaves out those GitHub holds
+// back (waiting for an approval, pending): no runner could start them yet.
+func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string) (jobs, queued []routing.Job, err error) {
 	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var jobs []routing.Job
 	for _, j := range active {
 		if j.Unconfirmed || j.Status == "in_progress" {
 			continue
 		}
-		jobs = append(jobs, routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt})
+		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt}
+		jobs = append(jobs, job)
+		if j.Status == "queued" {
+			queued = append(queued, job)
+		}
 	}
-	return jobs, nil
+	return jobs, queued, nil
 }
 
 // waitingPicture reads the waiting jobs and the serving runners and
@@ -73,7 +78,7 @@ func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
 	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
-	jobs, err := s.waitingJobs(ctx, now, repos...)
+	jobs, queued, err := s.waitingJobs(ctx, now, repos...)
 	if err != nil {
 		return out, err
 	}
@@ -124,7 +129,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	for _, o := range open {
 		inProgress[[2]string{o.MachineID, strings.ToLower(o.Repo)}] = true
 	}
-	out.runners, out.jobs = runners, jobs
+	out.runners, out.jobs, out.queued = runners, jobs, queued
 	out.now.LabelsUnknown = unknownLabels(online)
 	w := routing.Classify(runners, jobs)
 	step(ctx, "waiting_routing")
@@ -294,7 +299,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		b, err := s.burstNow(ctx, p.runners, p.jobs, settings, gh, now)
+		b, err := s.burstNow(ctx, p.runners, p.queued, settings, gh, now)
 		if err != nil {
 			return err
 		}

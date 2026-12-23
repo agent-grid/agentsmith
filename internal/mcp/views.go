@@ -539,7 +539,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"groups": Arr(Obj(map[string]Schema{
 			"repo": Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels the jobs ask for, at most 8."),
 			"more_labels":   Int("Labels left out of labels (and N more)."),
-			"waiting":       Int("Jobs waiting."),
+			"waiting":       Int("Jobs queued for a runner. A job held for an approval is not counted."),
 			"overdue":       Int("Of those, waiting longer than the wait setting."),
 			"oldest_wait_s": Int("How long the oldest has waited."),
 			"wanted":        Int("VMs for this label set."),

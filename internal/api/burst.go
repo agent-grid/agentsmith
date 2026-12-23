@@ -71,7 +71,7 @@ type BurstState struct {
 type BurstGroup struct {
 	Repo            string    `json:"repo"`
 	Labels          []string  `json:"labels"`
-	Waiting         int       `json:"waiting"`
+	Waiting         int       `json:"waiting"` // status queued; a job held for an approval is not counted
 	Overdue         int       `json:"overdue"` // waited longer than wait_s
 	OldestCreatedAt time.Time `json:"oldest_created_at"`
 	Wanted          int       `json:"wanted"`
