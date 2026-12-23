@@ -88,23 +88,11 @@ func New(cfg Config, clientSecret string) (*Provider, error) {
 	if _, ok := burst.ParseVMName(cfg.InstallID, burst.VMName(cfg.InstallID, burst.NewRowID())); !ok {
 		return nil, errors.New("azure: invalid installation id")
 	}
-	for _, f := range []struct {
-		name string
-		ok   bool
-	}{
-		{"subscription_id", uuidRE.MatchString(cfg.SubscriptionID)},
-		{"tenant_id", uuidRE.MatchString(cfg.TenantID)},
-		{"client_id", uuidRE.MatchString(cfg.ClientID)},
-		{"resource_group", validSegment(cfg.ResourceGroup)},
-		{"region", wordRE.MatchString(cfg.Region)},
-		{"vm_size", wordRE.MatchString(cfg.VMSize)},
-		{"subnet_id", cfg.owns(cfg.SubnetID, subnetRE)},
-		{"image_id", cfg.owns(cfg.ImageID, imageRE)},
-		{"client secret", clientSecret != ""},
-	} {
-		if !f.ok {
-			return nil, errors.New("azure: invalid " + f.name)
-		}
+	if f := cfg.Invalid(); f != "" {
+		return nil, errors.New("azure: invalid " + f)
+	}
+	if clientSecret == "" {
+		return nil, errors.New("azure: invalid client secret")
 	}
 	return &Provider{
 		cfg: cfg, secret: burst.NewSecret(clientSecret), now: time.Now,
@@ -114,6 +102,29 @@ func New(cfg Config, clientSecret string) (*Provider, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil
+}
+
+// Invalid is the name, as in SPEC.md §3.8, of the first setting that can't be
+// used, "" when all can. It leaves out InstallID, which is not a setting.
+func (c Config) Invalid() string {
+	for _, f := range []struct {
+		name string
+		ok   bool
+	}{
+		{"subscription_id", uuidRE.MatchString(c.SubscriptionID)},
+		{"tenant_id", uuidRE.MatchString(c.TenantID)},
+		{"client_id", uuidRE.MatchString(c.ClientID)},
+		{"resource_group", validSegment(c.ResourceGroup)},
+		{"region", wordRE.MatchString(c.Region)},
+		{"vm_size", wordRE.MatchString(c.VMSize)},
+		{"subnet_id", c.owns(c.SubnetID, subnetRE)},
+		{"image_id", c.owns(c.ImageID, imageRE)},
+	} {
+		if !f.ok {
+			return f.name
+		}
+	}
+	return ""
 }
 
 func (c Config) groupPath() string {

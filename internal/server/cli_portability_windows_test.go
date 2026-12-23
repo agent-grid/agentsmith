@@ -23,6 +23,8 @@ func TestWindowsServerRefusesBeforeSideEffects(t *testing.T) {
 		{"api-token", "list"},
 		{"github", "set-token"},
 		{"github", "clear-token", "--poll"},
+		{"burst", "set-credential", "azure"},
+		{"burst", "clear-credential", "azure"},
 		{"watch", "list"},
 		{"doctor"},
 		{"drain", "build-1", "--until", "undrain"},

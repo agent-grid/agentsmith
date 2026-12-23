@@ -24,6 +24,7 @@ const serverUsage = `Usage:
   agentsmith server api-token create --name NAME [--scope read|operate] [--tools TOOL,...] [--expires DAYS] [--json] | list [--json] | revoke ID
   agentsmith server mcp-operate on|off [--data-dir DIR]
   agentsmith server github set-token [--provision] [--token-file FILE]   # else the token on stdin
+  agentsmith server burst set-credential|clear-credential azure|github [--data-dir DIR]   # set: the credential on stdin
   agentsmith server github token-source set (--url URL [--credential-file FILE] | -- PROGRAM [ARG...]) [--no-check] | check | clear
   agentsmith server github app-token --app-id ID --installation-id ID --key-file FILE   # prints a GitHub App's installation token
   agentsmith server watch add|remove|list [owner/repo]
@@ -104,6 +105,8 @@ func (c *cli) main(args []string) error {
 			return cliutil.Usagef("usage: agentsmith server github set-token [--provision] [--token-file FILE] < token | clear-token --poll|--provision | token-source set|check|clear | app-token")
 		}
 		return c.githubSetToken(args[2:])
+	case "burst":
+		return c.burst(args[1:])
 	case "watch":
 		return c.watch(args[1:])
 	case "doctor":
