@@ -111,8 +111,14 @@ func (s *Server) burstStatus(ctx context.Context) (api.BurstStatus, error) {
 	return out, nil
 }
 
-// roundUp gives two decimals and never makes 0 of a VM that ran.
-func roundUp(x float64) float64 { return math.Ceil(x*100-1e-6) / 100 }
+// roundUp gives two decimals and never makes 0 of a VM that ran. Without one it
+// is 0 and not Ceil's -0, which JSON would show.
+func roundUp(x float64) float64 {
+	if !(x > 0) {
+		return 0
+	}
+	return max(0.01, math.Ceil(x*100-1e-6)/100)
+}
 
 // confirmBurst reads the body and checks the admin password under the login
 // limiter. It answers the request itself and returns "" on any failure.
@@ -166,9 +172,9 @@ func (s *Server) handleBurstDeleteAll(w http.ResponseWriter, r *http.Request) {
 	st, statusErr := s.burstStatus(ctx)
 	s.logBurst(ctx, "delete all", errors.Join(err, endErr, readyErr, statusErr))
 	if statusErr != nil {
-		what := "no delete was sent yet"
+		what := "this request sent no delete"
 		if sent {
-			what = "a delete is being sent for each VM that was known"
+			what = "this request is sending deletes"
 		}
 		writeError(w, http.StatusInternalServerError, "burst_state_unknown", "No new on-demand VM starts, and "+what+", but what is left could not be read. Ask again in a minute.")
 		return

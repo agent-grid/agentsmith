@@ -220,9 +220,9 @@ func TestBurstDeleteAll(t *testing.T) {
 		t.Helper()
 		code, body := e.deleteAll()
 		e.srv.Wait()
-		says := "no delete was sent yet"
+		says := "this request sent no delete"
 		if sent {
-			says = "a delete is being sent"
+			says = "this request is sending deletes"
 		}
 		if p, err := e.srv.burst.engine.PauseState(t.Context()); code != http.StatusInternalServerError || !strings.Contains(string(body), "burst_state_unknown") || !strings.Contains(string(body), says) || err != nil || p.Reason != burst.PauseDeleteAll {
 			t.Errorf("%s: %d %s, paused by %q, %v", name, code, body, p.Reason, err)
@@ -277,9 +277,11 @@ func TestBurstDeleteAllAndStop(t *testing.T) {
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	e.srv.startBurst(ctx)
 	deleting, goOn := make(chan struct{}), make(chan struct{})
 	e.out.onDrop = func() { close(deleting); <-goOn }
+	// The loops' first runs wait for the stop, or they could send a delete too.
+	e.srv.burst.ticks = func(time.Duration) (<-chan time.Time, func()) { <-ctx.Done(); return nil, func() {} }
+	e.srv.startBurst(ctx)
 	code, body := e.deleteAll()
 	if got := decode[api.BurstDeleteAll](t, body); code != http.StatusOK || got.Result != "deleting" || got.Status.States["deleting"] != 2 {
 		t.Fatalf("%d %s", code, body)
@@ -314,6 +316,19 @@ func TestBurstDeleteAllAndStop(t *testing.T) {
 	srv.passBurst(t.Context())
 	if len(e.out.vms) != 0 || !slices.Contains(e.out.did, "delete "+late.Name) {
 		t.Errorf("after the restart: %d VMs left", len(e.out.vms))
+	}
+}
+
+// -0 == 0, so only the JSON itself tells them apart.
+func TestBurstDayWithoutVMs(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	if body := e.mustStatus(http.StatusOK, "GET", "/api/ui/burst", nil); !strings.Contains(string(body), `"day":{"vm_hours":0,"usd":0}`) {
+		t.Errorf("no VM ran: %s", body)
+	}
+	for x, want := range map[float64]float64{1e-9: 0.01, 0.01: 0.01, 0.011: 0.02, 2.5: 2.5} {
+		if got := roundUp(x); got != want {
+			t.Errorf("roundUp(%v) = %v, want %v", x, got, want)
+		}
 	}
 }
 

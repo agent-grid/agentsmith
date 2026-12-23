@@ -2025,14 +2025,14 @@ type BurstStatus struct {
 
 - **`blocked`** holds `unavailable` (this version, or a `--demo` or `--dev` server, can't make VMs), `azure_unset`, `azure_secret_missing`, `github_token_missing`, `sync_stale` (GitHub was not read recently, or never, so what waits is not known), `no_pools` and `clients_failed` (the last try to make the clients for Azure and GitHub ended with an error, which is in the server's log). All that apply are listed.
 - **Both POSTs** carry `{password}` and follow the rules of the other browser writes. In order: 403 in the demo, whose password is public; 429 from the login limiter; 401 `wrong_password`; 401 `unauthorized` when the password changed before the write. Neither is on MCP.
-- **Delete all always pauses first,** also without a credential and in a version that can't make VMs: stopping the cost must not depend on a credential that works. Then, still in the request, it moves every live row to `deleting`, so a restart forgets none: every pass sends the delete of such a row until the VM is gone. Only the first round of deletes runs in the background, and it doesn't pause again, so a Resume made meanwhile stays. An audit row or pause that can't be written holds back no delete. Its `result`:
-  - `deleting`: every VM is marked;
+- **Delete all always pauses first,** also without a credential and in a version that can't make VMs: stopping the cost must not depend on a credential that works. Then, still in the request, it moves every live row to `deleting`, so a restart forgets none: every pass sends the delete of such a row until the VM is gone. While the settings can't be read, only the reaper repeats it. Only the first round of deletes runs in the background, and it doesn't pause again, so a Resume made meanwhile stays. An audit row or pause that can't be written holds back no delete. Its `result`:
+  - `deleting`: every VM with a row is marked. `last_list` can count more, which the reaper deletes;
   - `incomplete`: `unmarked` VMs could not be marked. A delete is sent for each that could be read, but nothing repeats it, so ask again;
   - `unreachable`: there are VMs, and `status.blocked` says why no delete can be sent. The marked ones go as soon as one can;
   - `leftover`: no row, but the reaper's last list named VMs, which it deletes in its next runs. The list can be 5 minutes old, so they may be gone already;
-  - `nothing`: neither knows a VM.
+  - `nothing`: neither knows a VM. Without `last_list` the cloud was never listed, so this doesn't say that there are none.
 
-  When the settings or a credential can't be read, the clients made before are used, if any. When the state can't be read afterwards the answer is 500 `burst_state_unknown`, whose text says whether deletes are being sent. In a server that is stopping, the rows are marked and the next start sends the deletes.
+  When the settings or a credential can't be read, the clients made before are used, if any. When the state can't be read afterwards the answer is 500 `burst_state_unknown`, whose text says whether this request sends deletes; those of VMs marked before go on either way. In a server that is stopping, the rows are marked and the next start sends the deletes.
 
 #### Reaper
 

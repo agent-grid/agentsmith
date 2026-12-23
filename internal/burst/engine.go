@@ -576,7 +576,7 @@ func (e *Engine) deleteIdle(ctx context.Context, org string, id int64, before fu
 // EndAll is Delete all but for the cloud's deletes. It pauses burst, or the same
 // jobs would start new VMs, and then marks every live row as ending, busy ones
 // too, without asking GitHub. From then on every pass sends the delete, after a
-// restart too. It returns the VMs for DeleteEnded, with those whose row could
+// restart too; while the settings can't be read, only the reaper does. It returns the VMs for DeleteEnded, with those whose row could
 // not be written: their delete is sent once. A pause that can't be stored holds
 // in this process and stops nothing. by is who asked, for the audit row.
 func (e *Engine) EndAll(ctx context.Context, by string) ([]Row, error) {

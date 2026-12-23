@@ -203,13 +203,14 @@ type BurstConfirm struct {
 // says.
 type BurstDeleteAll struct {
 	// Result:
-	// deleting: every VM is marked, and its delete is repeated until it is gone;
+	// deleting: every VM with a row is marked, and its delete is repeated until it is gone;
 	// incomplete: Unmarked VMs could not be marked, so ask again;
 	// unreachable: there are VMs, and Status.Blocked says why no delete can be
 	// sent; those that are marked go once one can;
 	// leftover: no VM is known by its row, but Status.LastList counted some,
 	// which the reaper deletes;
-	// nothing: no VM is known.
+	// nothing: no VM is known. Without Status.LastList the cloud was never
+	// listed, so there may still be some.
 	Result string `json:"result"`
 	// Unmarked is how many VMs of Status are not marked as ending.
 	Unmarked int         `json:"unmarked,omitempty"`
