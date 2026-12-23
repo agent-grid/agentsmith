@@ -15,6 +15,7 @@ const (
 // Why a label set gets fewer VMs than it has overdue jobs.
 const (
 	BurstReasonNotOverdue = "not_overdue" // none waited longer than wait_s
+	BurstReasonPublicRepo = "public_repo" // the repo is known to be public
 	BurstReasonNoPool     = "no_pool"     // no pool covers the repo and labels
 	BurstReasonIdleRunner = "idle_runner" // idle runners of ours can take them
 	BurstReasonMaxVMs     = "max_vms"

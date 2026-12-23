@@ -3,9 +3,19 @@ name: Release
 # Builds and publishes a GitHub release with GoReleaser when a v* tag is
 # pushed. See packaging/README.md. Tests run in a read-only job; only the
 # publishing job can write, and no job persists a git credential.
-# On GitHub-hosted runners: each job gets a fresh VM, so nothing a PR or branch
-# job left on our persistent self-hosted runners can reach a release.
-# scripts/check-workflows-selfhosted.sh pins this workflow to ubuntu-latest.
+#
+# Both jobs run only on the dedicated agentsmith-release label, which no other
+# workflow may use (scripts/check-workflows-selfhosted.sh). NO RUNNER HAS THE
+# LABEL YET, so releases cannot run until the dedicated release runner exists.
+# Until then a pushed tag fails closed: its test job stays queued, GitHub
+# fails it after 24 hours, and nothing is published. To cancel it sooner, open
+# the run under Actions and choose "Cancel workflow" (or `gh run cancel RUN_ID`).
+#
+# These jobs used to get a fresh GitHub-hosted VM each, and still count on one:
+# nothing from a PR or branch job, or from this workflow's own test job, may
+# reach the publishing job. So the release runner must be Linux, serve only
+# this workflow, and be ephemeral: a new VM per job, registered for one job and
+# then deleted. Never put this label on a runner that takes any other job.
 
 on:
   push:
@@ -18,7 +28,9 @@ jobs:
   test:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-release]
     # internal/server can come close to go test's 10-minute per-package
     # default under -race on a small runner. -timeout 25m gives it room and
     # still stops one hung package before it eats the whole 30 m job.
@@ -44,7 +56,9 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     needs: test
-    runs-on: ubuntu-latest
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-release]
     timeout-minutes: 20
     permissions:
       contents: write

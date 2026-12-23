@@ -588,7 +588,21 @@ function successPct(jobs) {
   return all ? round1((ok / all) * 100) : null;
 }
 
-const cancelledWaits = jobs => jobs.filter(j => CANCELLED_WAITING.has(j.id) && j.status === 'completed');
+// The jobs that count in every wait figure (SPEC.md §6 "Which waits count",
+// the server's store.Waits): started on one of your own runners, or cancelled
+// before a runner took it, by when the wait ended (`ended`).
+function waitsIn(data, from, now, only) {
+  const out = [];
+  for (const j of data.jobs) {
+    const v = jobAt(j, now);
+    if (!v || v.conclusion === 'skipped' || typeof v.queue_s !== 'number' || !inFilter(only, v.repo)) continue;
+    const cancelled = CANCELLED_WAITING.has(v.id);
+    if (!cancelled && v.ran_on !== 'fleet' && v.ran_on !== 'own-no-agent') continue;
+    const ended = Date.parse(cancelled ? v.completed_at : v.started_at);
+    if (ended >= from && ended <= now) out.push({ ...v, ended });
+  }
+  return out;
+}
 
 // Of the queue times, those over 5 minutes, and their share.
 function over5m(queues) {
@@ -596,10 +610,10 @@ function over5m(queues) {
   return { n, pct: qs.length ? round1((n / qs.length) * 100) : null, of: qs.length };
 }
 
-// waits: jobs that never started, in the queue times only (SPEC.md §6).
+// waits: the queue times' own jobs (waitsIn), not in the other numbers.
 function summary(jobs, waits = []) {
   const done = jobs.filter(j => j.status === 'completed');
-  const queues = [...jobs, ...waits].map(j => j.queue_s);
+  const queues = waits.map(j => j.queue_s);
   const over = over5m(queues);
   const by = kind => waits.filter(j => CANCELLED_WAITING.get(j.id) === kind).length;
   return {
@@ -609,7 +623,7 @@ function summary(jobs, waits = []) {
     queue_p5_s: pctl(queues, 5),
     queue_p10_s: pctl(queues, 10),
     queue_mean_s: mean(queues),
-    cancelled_waiting: { count: waits.length, superseded: by('superseded'), not_superseded: by('not_superseded') },
+    cancelled_waiting: { count: waits.filter(j => CANCELLED_WAITING.has(j.id)).length, superseded: by('superseded'), not_superseded: by('not_superseded') },
     duration_p5_s: pctl(done.map(j => j.duration_s), 5),
     duration_p10_s: pctl(done.map(j => j.duration_s), 10),
     queue_p50_s: pctl(queues, 50),
@@ -737,21 +751,16 @@ function scaleJobs(j, count) {
 }
 
 // Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
-// n and the percentiles from the fleet jobs created that day that have
-// started (the queue tile's population); a day with none is a gap (null).
-// starts: fleet jobs (any creation time) that started in [from, now], by
-// start day, as the server's FleetStartsByDay; the percentiles keep the
-// window's jobs by creation day.
-function queueTrend(all, from, now, starts = []) {
+// n and the percentiles from the queue tile's waits, by the day each ended; a
+// day with none is a gap (null). starts: fleet jobs (any creation time) that
+// started in [from, now], by start day, as the server's FleetStartsByDay.
+function queueTrend(waits, from, now, starts = []) {
   const dayOf = t => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
   const first = dayOf(from), last = dayOf(now);
   const days = [];
   for (let t = first; t <= last; t += DAY) days.push({ t, q: [], started: 0 });
   const at = t => days[Math.floor((dayOf(t) - first) / DAY)];
-  for (const j of all) {
-    if (j.conclusion === 'skipped') continue;
-    if ((j.ran_on === 'fleet' || CANCELLED_WAITING.has(j.id)) && typeof j.queue_s === 'number' && at(Date.parse(j.created_at))) at(Date.parse(j.created_at)).q.push(j.queue_s);
-  }
+  for (const w of waits) if (at(w.ended)) at(w.ended).q.push(w.queue_s);
   for (const st of starts) if (st >= from && st <= now && at(st)) at(st).started++;
   return days.map((d, i) => {
     const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
@@ -885,6 +894,7 @@ function overview(q, mode) {
   const all = jobsInWindow(data, jobFrom, now).filter(j => inFilter(only, j.repo));
   const sampled = jobWin === win ? all : all.filter(j => Date.parse(j.created_at) >= from);
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
+  const waits = waitsIn(data, jobFrom, now, only);
   const outsideJobs = sampled.filter(j => j.provider && j.provider !== 'fleet' && j.started_at)
     .map(j => ({ s: Date.parse(j.started_at), e: j.completed_at ? Date.parse(j.completed_at) : now }));
   const size = bucketSize(win);
@@ -944,12 +954,12 @@ function overview(q, mode) {
     sample_window: win,
     history_start: oldest === null ? null : iso(oldest),
     queue_trend: OVERVIEW_WIN[jobWin] >= 14 * 86400
-      ? queueTrend(all, jobFrom, now, jobsInWindow(data, 0, now)
+      ? queueTrend(waits, jobFrom, now, jobsInWindow(data, 0, now)
         .filter(j => inFilter(only, j.repo) && j.ran_on === 'fleet' && j.conclusion !== 'skipped' && j.started_at).map(j => Date.parse(j.started_at)))
       : [],
     machines: mc,
     runners: rc,
-    jobs: summary(fleet, cancelledWaits(all)),
+    jobs: summary(fleet, waits),
     utilization_pct: util,
     coverage_pct: coverage,
     hosted_minutes: minutesOn('hosted'),
@@ -1561,7 +1571,7 @@ function jobsList(q, mode) {
   return out;
 }
 
-function rollupStats(jobs) {
+function rollupStats(jobs, waits) {
   const done = jobs.filter(j => j.status === 'completed');
   return {
     runs: new Set(jobs.map(j => j.run_id)).size,
@@ -1570,7 +1580,7 @@ function rollupStats(jobs) {
     p50_s: pctl(done.map(j => j.duration_s), 50),
     p95_s: pctl(done.map(j => j.duration_s), 95),
     minutes: round1(done.reduce((a, j) => a + (j.duration_s || 0), 0) / 60),
-    queue_p95_s: pctl(jobs.map(j => j.queue_s), 95),
+    queue_p95_s: pctl(waits.map(j => j.queue_s), 95),
   };
 }
 
@@ -1669,15 +1679,16 @@ function repos(q, mode) {
   const only = repoFilter(q);
   const all = jobsInWindow(data, now - WIN[win] * S, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
   const byRepo = groupBy(all, j => j.repo);
+  const waits = waitsIn(data, now - WIN[win] * S, now, only);
   const names = only ? [...only].sort() : [...new Set([...state.cur.watched_repos, ...byRepo.keys()])];
   const items = names.map(repo => {
-    const rj = byRepo.get(repo) || [];
+    const rj = byRepo.get(repo) || [], rw = waits.filter(w => w.repo === repo);
     const workflows = [...groupBy(rj, j => j.workflow)].map(([workflow, wj]) => ({
       workflow,
-      stats: rollupStats(wj),
+      stats: rollupStats(wj, rw.filter(w => w.workflow === workflow)),
       jobs: [...groupBy(wj, j => j.name)].map(([name, jj]) => ({
         name,
-        stats: rollupStats(jj),
+        stats: rollupStats(jj, rw.filter(w => w.workflow === workflow && w.name === name)),
         machines: [...groupBy(jj.filter(j => shareName(j)), j => j.machine_id || shareName(j))].map(([, mj]) => {
           const share = {
             machine_name: shareName(mj[0]),
@@ -1690,7 +1701,7 @@ function repos(q, mode) {
         }).sort((a, b) => b.count - a.count),
       })).sort((a, b) => b.stats.minutes - a.stats.minutes),
     })).sort((a, b) => b.stats.minutes - a.stats.minutes);
-    return { repo, stats: rollupStats(rj), workflows };
+    return { repo, stats: rollupStats(rj, rw), workflows };
   });
   return { items };
 }
@@ -1826,6 +1837,7 @@ function capacityFor(q, mode, only) {
   const effFrom = Math.max(from, DATA_START);
   const days = Math.max(1 / 24, (now - effFrom) / DAY);
   const all = jobsInWindow(data, from, now).filter(j => j.conclusion !== 'skipped' && inFilter(only, j.repo));
+  const waits = waitsIn(data, from, now, only);
   const merges = new Set(data.jobs.filter(j => j.event === 'push' && j.branch === 'main' && j.created >= from && j.created <= now && inFilter(only, j.repo)).map(j => j.head_sha)).size;
   const mergesPerDay = mode === 'empty' ? 0 : round1(merges / days);
   const target = state.cur.merges_per_day_target > 0 ? state.cur.merges_per_day_target : mergesPerDay;
@@ -1878,14 +1890,14 @@ function capacityFor(q, mode, only) {
     });
     criticalP95 = pctl(walls, 95);
   }
-  const queueByLabels = [...groupBy(all.filter(j => j.labels), j => j.labels.join(','))].map(([, js]) => ({
-    labels: js[0].labels,
+  const queueByLabels = [...groupBy(waits, j => (j.labels || []).join(','))].map(([, js]) => ({
+    labels: js[0].labels || [],
     jobs: js.length,
     queue_p50_s: pctl(js.map(j => j.queue_s), 50),
     queue_p95_s: pctl(js.map(j => j.queue_s), 95),
   })).sort((a, b) => b.jobs - a.jobs);
   const hints = [];
-  const qp95 = pctl(all.filter(j => j.ran_on === 'fleet' || CANCELLED_WAITING.has(j.id)).map(j => j.queue_s), 95);
+  const qp95 = pctl(waits.map(j => j.queue_s), 95);
   if (fleet.load_pct !== null && fleet.load_pct > 70) hints.push({ level: 'bad', text: `At ${target} merges a day the fleet would be ${fleet.load_pct}% loaded. Above 70% jobs start to queue; add runners.` });
   for (const p of pools) {
     if (p.peak_hour_utilization_pct !== null && p.peak_hour_utilization_pct > 85) hints.push({ level: 'warn', text: `The ${p.name} pool hit ${Math.round(p.peak_hour_utilization_pct)}% utilization in its busiest hour. Jobs wait at peak times.` });
@@ -1897,7 +1909,7 @@ function capacityFor(q, mode, only) {
   const hostedMin = minsOn('hosted'), otherMin = minsOn('other'), ownMin = minsOn('own-no-agent');
   if (hostedMin > 0) hints.push({ level: 'warn', text: `${Math.round(hostedMin)} job minutes ran on GitHub-hosted runners, outside this fleet.` });
   if (otherMin > 0) hints.push({ level: 'warn', text: `${Math.round(otherMin)} job minutes ran on other runners this dashboard cannot see (unclassified).` });
-  if (ownMin > 0) hints.push({ level: 'warn', text: 'Some jobs ran on your runners without an agent; these numbers leave them out.' });
+  if (ownMin > 0) hints.push({ level: 'warn', text: 'Some jobs ran on your runners without an agent; load and headroom leave them out.' });
   if (!hints.length && mode !== 'empty') hints.push({ level: 'ok', text: 'The fleet has headroom at the current merge rate.' });
   const out = {
     window: asked,
@@ -1907,7 +1919,7 @@ function capacityFor(q, mode, only) {
     pools,
     wall_p95_s: criticalP95,
     queue_by_labels: queueByLabels,
-    jobs_started: queueByLabels.reduce((a, x) => a + x.jobs, 0) - cancelledWaits(all).length,
+    jobs_started: all.filter(j => j.started_at).length,
     hints,
   };
   if (critical) out.wall_workflow = critical;
@@ -2044,6 +2056,7 @@ const GH_REPOS = [
   { id: 103, full_name: 'acme/docs', private: false, installation_id: 7 },
   { id: 104, full_name: 'acme/infra', private: true, installation_id: 7 },
 ];
+const isPublicRepo = repo => GH_REPOS.some(g => !g.private && g.full_name === repo.toLowerCase());
 
 // The GitHub App token source (api.GitHubTokenSource), null without one.
 function tokenSource(now) {
@@ -2337,7 +2350,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function withBurst(d, waiting) {
   const set = state.cur.burst;
   if (set.mode === 'off') return d;
-  return { ...d, burst: overviewBurst(set, waiting(), Date.now()), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
+  return { ...d, burst: overviewBurst(set, waiting(), Date.now(), isPublicRepo), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
 }
 
 export async function handle(method, path, body, mode) {
@@ -2449,6 +2462,10 @@ export async function handle(method, path, body, mode) {
       if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
       const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
       if (bad >= 0) throw new ApiError(400, 'bad_request', `pool ${bad + 1}: name 1–20 repos`);
+      const saved = state.cur.burst.pools.flatMap(p => p.repos);
+      (b.burst.pools || []).forEach((p, i) => p.repos.map(r => r.toLowerCase()).forEach(r => {
+        if (isPublicRepo(r) && !saved.includes(r)) throw new ApiError(409, 'burst_public_repo', `pool ${i + 1}: ${r} is public. Public repositories get no on-demand VMs.`);
+      }));
       if (b.burst.mode === 'on') throw new ApiError(409, 'burst_unavailable', 'This version can only show what it would start (dry run). It can\'t create cloud VMs yet.');
     }
     // Validate rules before writing anything, like the server.

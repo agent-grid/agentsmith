@@ -33,30 +33,31 @@ type Population struct {
 	Cancelled               api.CancelledWaiting
 }
 
-// AddWait adds only the queue time of a job that never started: it ran
-// nowhere, so it is no job, minute or duration of the population.
-func (p *Population) AddWait(job store.JobRecord) {
-	if !job.Counted() || job.QueueS == nil {
-		return
+// AddWaits adds queue times. They are a set of their own (store.Waits, by
+// when the wait ended), beside the jobs Add counts.
+func (p *Population) AddWaits(waits []store.Wait) {
+	for _, w := range waits {
+		p.Queues = append(p.Queues, w.Seconds)
+		CountCancelled(&p.Cancelled, w)
 	}
-	p.Queues = append(p.Queues, *job.QueueS)
-	CountCancelled(&p.Cancelled, job)
 }
 
-// CountCancelled adds job to c when it was cancelled while it waited for a
-// runner. One with no queue time never waited (SPEC.md §6).
-func CountCancelled(c *api.CancelledWaiting, job store.JobRecord) {
-	if job.Conclusion != "cancelled" || !job.NeverStarted() || job.QueueS == nil {
+// CountCancelled adds w to c when its job was cancelled while it waited for a
+// runner.
+func CountCancelled(c *api.CancelledWaiting, w store.Wait) {
+	if !w.Job.NeverStarted() {
 		return
 	}
 	c.Count++
-	if job.Superseded {
+	if w.Job.Superseded {
 		c.Superseded++
 	} else {
 		c.NotSuperseded++
 	}
 }
 
+// Add counts a job, its result, duration and minutes; its queue time is
+// AddWaits'.
 func (p *Population) Add(job api.Job) {
 	if !job.Counted() {
 		return
@@ -68,9 +69,6 @@ func (p *Population) Add(job api.Job) {
 		p.Decided++
 	case "failure", "timed_out":
 		p.Decided++
-	}
-	if job.QueueS != nil {
-		p.Queues = append(p.Queues, *job.QueueS)
 	}
 	if job.DurationS != nil {
 		p.Durations = append(p.Durations, *job.DurationS)

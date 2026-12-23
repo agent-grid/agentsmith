@@ -101,7 +101,7 @@ func TestReposShareProvider(t *testing.T) {
 	items := Repos([]store.JobRecord{
 		rec(api.ProviderBlacksmith, api.RanOnOther, "other"), rec(api.ProviderOther, api.RanOnOther, "other"),
 		rec(api.ProviderGitHub, api.RanOnHosted, "GitHub-hosted"),
-	}, nil)
+	}, nil, nil)
 	shares := items[0].Workflows[0].Jobs[0].Machines
 	got := map[string]string{}
 	for _, s := range shares {

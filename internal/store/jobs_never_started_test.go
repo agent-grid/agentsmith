@@ -49,8 +49,8 @@ func TestNeverStartedJobTimes(t *testing.T) {
 		}
 		j := jobs[0]
 		same := func(a, b *float64) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
-		if j.NeverStarted() != never || (j.StartedAt == nil) != never || j.AsksSelfHosted != fleetWait || !same(j.QueueS, queue) || !same(j.DurationS, duration) {
-			t.Errorf("job %d: never started %v, started_at %v, asks self-hosted %v, queue_s %v, duration_s %v", id, j.NeverStarted(), j.StartedAt, j.AsksSelfHosted, j.QueueS, j.DurationS)
+		if j.NeverStarted() != never || (j.StartedAt == nil) != never || j.AskedOwn != fleetWait || !same(j.QueueS, queue) || !same(j.DurationS, duration) {
+			t.Errorf("job %d: never started %v, started_at %v, asked own %v, queue_s %v, duration_s %v", id, j.NeverStarted(), j.StartedAt, j.AskedOwn, j.QueueS, j.DurationS)
 		}
 	}
 	check(11, true, true, f(600), nil)

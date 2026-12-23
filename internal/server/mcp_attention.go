@@ -387,8 +387,8 @@ func compareSince(a, b *mcp.Time) int {
 	return time.Time(*a).Compare(time.Time(*b))
 }
 
-// attentionQueue adds queue_rising: the last hour's queue p95 on self-hosted
-// runners (the fleet's, or by label) above both 120 s and twice the 24 h before it (at least 10 jobs),
+// attentionQueue adds queue_rising: the queue p95 of the waits that ended in the
+// last hour (Store.Waits) above both 120 s and twice the 24 h before it (at least 10 jobs),
 // and one critical item per repo and label set with a job waiting more than
 // 10 minutes: now, or, while GitHub sync is stale, among the jobs last known
 // to wait, which the item says with their time.
@@ -397,21 +397,16 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	if err != nil {
 		return err
 	}
+	ended, err := s.Store.Waits(ctx, records, now.Add(-25*time.Hour), now, store.JobQuery{})
+	if err != nil {
+		return err
+	}
 	var last, base []float64
-	for _, r := range records {
-		// The wait ended when a runner took the job, or when it was
-		// cancelled without one.
-		ended := r.StartedAt
-		if r.NeverStarted() {
-			ended = r.CompletedAt
-		}
-		if r.QueueS == nil || ended == nil || (!r.FleetWait() && !selfHosted(r.Labels)) {
-			continue
-		}
-		if ended.After(now.Add(-time.Hour)) {
-			last = append(last, *r.QueueS)
-		} else if ended.After(now.Add(-25 * time.Hour)) {
-			base = append(base, *r.QueueS)
+	for _, w := range ended {
+		if w.Ended.After(now.Add(-time.Hour)) {
+			last = append(last, w.Seconds)
+		} else {
+			base = append(base, w.Seconds)
 		}
 	}
 	if len(last) >= attnQueueMinJobs {
@@ -499,10 +494,6 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 			Next:     mcp.Next{Tool: "list_jobs", Args: map[string]string{"repo": w.repo, "status": "queued"}}})
 	}
 	return nil
-}
-
-func selfHosted(labels []string) bool {
-	return slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, attnSelfHostedLabel) })
 }
 
 // shortHash is a stable 12-hex id part for a subject made of outside text,
