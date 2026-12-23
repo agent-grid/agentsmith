@@ -152,10 +152,15 @@ func runnersInScope(fleet []filterRunner, repos, labels []string, selected map[s
 				continue
 			}
 			current = current && member.fresh
-		} else if len(labels) == 0 || (len(repos) > 0 && !slices.Contains(repos, owner) && !slices.ContainsFunc(repos, func(repo string) bool {
-			return slices.Contains(member.repos, repo)
-		})) {
+		} else if len(labels) == 0 {
 			continue
+		} else if len(repos) > 0 && !slices.Contains(repos, owner) {
+			// In these projects through its group only, so as current as the
+			// group's evidence is.
+			if !slices.ContainsFunc(repos, func(repo string) bool { return slices.Contains(member.repos, repo) }) {
+				continue
+			}
+			current = current && member.fresh
 		}
 		// An org runner's labels are its group membership's: no repo list has
 		// it, and agents don't report the labels of runners they only observe.

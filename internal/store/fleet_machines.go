@@ -193,7 +193,7 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 		       g.labels_json, g.status
 		FROM runners r
 		LEFT JOIN resolved w ON w.machine_id=r.machine_id AND w.root_hash=r.root_hash
-		LEFT JOIN gh_runners g ON g.id=COALESCE(r.github_runner_id,w.id) AND g.repo=COALESCE(w.repo,lower(r.scope))
+		LEFT JOIN gh_runners g ON g.id=COALESCE(r.github_runner_id,w.id) AND g.repo=COALESCE(w.repo,lower(r.scope)) AND `+sameRunnerName("g")+`
 		WHERE r.machine_id=? ORDER BY r.name COLLATE NOCASE, r.root_hash`,
 		append(windowsEvidenceArgs(now, machineID), machineID)...)
 	if err != nil {

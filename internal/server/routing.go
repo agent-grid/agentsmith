@@ -184,17 +184,17 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			r := snap[i]
 			var labels, repos []string
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
-			if n, byID := ghID[scope][ids[i].id]; byID { // the agent's name may be an old one
+			if n, byID := ghID[scope][ids[i].id]; byID && sameName(n, name) {
 				name = n
 			}
-			g, ok := gh[scope][name]
-			if ok {
+			g, known := gh[scope][name] // known: GitHub gave its labels, none included
+			if known {
 				placed[scope+"\x00"+name] = true
 				labels = g.Labels
 			} else if scope != "" && !strings.Contains(scope, "/") {
 				// An org runner: GitHub's labels for its group membership.
 				g := match.member(ids[i])
-				labels = g.labels
+				labels, known = g.labels, g.labels != nil
 				// Access is only ever taken from fresh evidence: stale
 				// membership or repo access leaves the runner possible.
 				if g.fresh {
@@ -202,7 +202,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				}
 			}
 			unknown := ""
-			if len(labels) == 0 {
+			if !known {
 				labels = slices.Clone(r.Labels) // what the agent reports is true, not all
 				if r.Managed {
 					labels = append(defaultRunnerLabels(m.Host), labels...)

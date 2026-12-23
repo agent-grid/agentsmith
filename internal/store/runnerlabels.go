@@ -35,8 +35,9 @@ type RunnerLabelSnapshot struct {
 }
 
 // RunnerLabelSnapshots reads every runner of the fleet with GitHub's labels
-// for it: by runner id, or for one the agent has no id of by the name GitHub
-// lists in its repo, unless another fleet runner reported that id.
+// for it: by runner id (sameRunnerName), or for one the agent has no id of by
+// the name GitHub lists in its repo, unless another fleet runner reported that
+// id.
 func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]RunnerLabelSnapshot, error) {
 	args := append(windowsEvidenceArgs(now), Unix(now.Add(-OnlineAfter)))
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsFleetScope)+`
@@ -49,6 +50,7 @@ func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]Runn
 		LEFT JOIN gh_runners g ON g.repo = COALESCE(w.repo, LOWER(r.scope)) AND g.id = COALESCE(r.github_runner_id, w.id,
 			(SELECT l.id FROM gh_runners l WHERE l.repo = LOWER(r.scope) AND LOWER(l.name) = LOWER(r.name)
 				AND NOT EXISTS (SELECT 1 FROM runners c WHERE c.github_runner_id = l.id AND LOWER(c.scope) = l.repo)))
+			AND `+sameRunnerName("g")+`
 		WHERE m.revoked_at IS NULL`, args...)
 	if err != nil {
 		return nil, err

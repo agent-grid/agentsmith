@@ -191,13 +191,20 @@ type RunnerRow struct {
 	// a hint, never a registration. Empty otherwise.
 	ServiceHint string
 	// Listed: the last runner list GitHub gave for the repo in Scope has this
-	// runner, by its id or its name.
+	// runner, by its id (sameRunnerName) or its name.
 	Listed bool
+}
+
+// sameRunnerName goes with every match of a reported runner (r) to a GitHub
+// row by id alone: where both sides have a name it must be the same. A repo's
+// runner ids and its org's are separate numbers and can coincide (#186).
+func sameRunnerName(row string) string {
+	return `(r.name = '' OR ` + row + `.name = '' OR LOWER(` + row + `.name) = LOWER(r.name))`
 }
 
 // runnerListed is whether GitHub's stored runner list for the repo a runner
 // (r) reports has it, by id or by name.
-const runnerListed = `(EXISTS (SELECT 1 FROM gh_runners l WHERE l.repo = LOWER(r.scope) AND l.id = r.github_runner_id)
+var runnerListed = `(EXISTS (SELECT 1 FROM gh_runners l WHERE l.repo = LOWER(r.scope) AND l.id = r.github_runner_id AND ` + sameRunnerName("l") + `)
 	OR (r.name <> '' AND EXISTS (SELECT 1 FROM gh_runners l WHERE l.repo = LOWER(r.scope) AND LOWER(l.name) = LOWER(r.name))))`
 
 // AllRunners returns every runner of every live machine.

@@ -37,6 +37,7 @@ func (f *orgBusyFixture) beatRelease(t *testing.T, more api.RunnerState, others 
 	if more.Scope != "" {
 		r.Scope = more.Scope
 	}
+	r.Busy = more.Busy
 	if code, out := f.e.heartbeat(f.build.AgentToken, api.Heartbeat{SentAt: f.e.now(), Host: h, RunnersOK: true, Runners: append([]api.RunnerState{r}, others...)}); code != http.StatusOK {
 		t.Fatalf("heartbeat: %d %s", code, out)
 	}
@@ -72,6 +73,127 @@ func TestReportedRepoRunnerIsOrgRunner(t *testing.T) {
 	}
 }
 
+// A repo's runner ids and its org's are separate numbers. Another runner with
+// the same id, in the repo's own list or claimed by another fleet runner, is
+// never this one: the org runner keeps its scope and its own labels.
+func TestReportedRepoRunnerIDCollision(t *testing.T) {
+	for name, c := range map[string]struct {
+		setup func(*testing.T, *orgBusyFixture)
+		want  string
+	}{
+		"the repo's own runner": {func(t *testing.T, f *orgBusyFixture) {
+			f.listRunner(t, 101, "web-ci", `["self-hosted","Linux","X64"]`)
+		}, orgAbleIdle},
+		// The other one's own labels are not known, so Routing counts it apart.
+		"another org runner's claim": {func(t *testing.T, f *orgBusyFixture) {
+			f.beatRelease(t, api.RunnerState{}, api.RunnerState{RootHash: "b00000000002", Name: "build-1-other", Scope: "acme", GitHubRunnerID: 101})
+		}, strings.Replace(orgAbleIdle, "routing 1+0", "routing 1+1", 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newReportedRepoFixture(t)
+			f.saveReleaseGroup(t, nil)
+			f.e.advance(time.Second)
+			c.setup(t, f)
+			if got := f.orgAnswers(t); got != c.want {
+				t.Errorf("\n got %s\nwant %s", got, c.want)
+			}
+			if ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil)); ov.Runners.Reserved != 1 {
+				t.Errorf("reserved %d", ov.Runners.Reserved)
+			}
+			for _, r := range decode[api.MachineDetail](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+f.build.MachineID, nil)).RunnerList {
+				if r.Name == "build-1-release" && (r.GitHubScope != "acme" || fmt.Sprint(r.GitHubLabels) != "[release-linux signing]") {
+					t.Errorf("machine page: %q %v", r.GitHubScope, r.GitHubLabels)
+				}
+			}
+			for q, want := range map[string]int{"runner_labels=release-linux": 1, "runner_labels=release-linux&repos=acme/web": 1, "runner_groups=acme:9": 1, "runner_labels=self-hosted,x64&repos=acme/web": 0} {
+				if got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?"+q, nil)).ByMachine[f.build.MachineID]; got.Total != want {
+					t.Errorf("%s: %+v, want total %d", q, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Without the org's record, the other runner's labels are still not this
+// one's: they are not known.
+func TestRunnerIDOfAnotherRunnerInRepoList(t *testing.T) {
+	f := newReportedRepoFixture(t)
+	f.listRunner(t, 101, "web-ci", `["self-hosted","release-linux"]`)
+	if got := f.orgAnswers(t); got != unknownIdle {
+		t.Errorf("\n got %s\nwant %s", got, unknownIdle)
+	}
+}
+
+// An org runner's id is no match for a group member GitHub names differently.
+func TestOrgRunnerIDOfAnotherMember(t *testing.T) {
+	f := newReportedRepoFixture(t)
+	f.beatRelease(t, api.RunnerState{Scope: "acme"})
+	f.saveReleaseGroup(t, func(s *store.RunnerGroupSnapshot) { s.Groups[0].Names[101] = "build-9" })
+	if got := f.orgAnswers(t); got != unknownIdle {
+		t.Errorf("\n got %s\nwant %s", got, unknownIdle)
+	}
+}
+
+// listRunner puts a runner in GitHub's runner list of acme/web.
+func (f *orgBusyFixture) listRunner(t *testing.T, id int, name, labels string) {
+	t.Helper()
+	if _, err := f.e.st.DB.Exec(`INSERT INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at)
+		VALUES ('acme/web', ?, ?, 'linux', 'online', 0, ?, ?)`, id, name, labels, f.e.now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A runner in a project only through its group is as current there as the
+// group's evidence: with a stale one the label filter, the group filter and
+// Routing all say it is not known to serve it.
+func TestProjectFilterStaleGroup(t *testing.T) {
+	f := newReportedRepoFixture(t)
+	f.saveReleaseGroup(t, func(s *store.RunnerGroupSnapshot) { s.Credential = "other" })
+	for q, want := range map[string]api.RunnerLabelCounts{
+		"runner_labels=release-linux&repos=acme/web": {Total: 1, Unknown: 1},
+		"runner_groups=acme:9&repos=acme/web":        {Total: 1, Unknown: 1},
+		"runner_labels=release-linux":                {Total: 1, Online: 1, Reserved: 1},
+	} {
+		if got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?"+q, nil)).ByMachine[f.build.MachineID]; got != want {
+			t.Errorf("%s: %+v, want %+v", q, got, want)
+		}
+	}
+	if got := f.orgAnswers(t); got != orgMayIdle {
+		t.Errorf("\n got %s\nwant %s", got, orgMayIdle)
+	}
+}
+
+// An empty label set GitHub gave is known, in Routing as in the label filter:
+// the runner lacks the label. One GitHub left out is not known.
+func TestConfirmedEmptyLabels(t *testing.T) {
+	for name, c := range map[string]struct {
+		labels   []string
+		reason   string
+		possible int
+	}{
+		"empty":      {[]string{}, "label_mismatch", 0},
+		"unreported": {nil, "labels_unknown", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newReportedRepoFixture(t)
+			f.saveReleaseGroup(t, func(s *store.RunnerGroupSnapshot) { s.Groups[0].Members[101] = c.labels })
+			rt := decode[api.Routing](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/repos/acme/web/routing", nil)).Items[0]
+			if rt.EligibleRunners != 0 || rt.PossibleRunners != c.possible {
+				t.Errorf("routing %d+%d", rt.EligibleRunners, rt.PossibleRunners)
+			}
+			for _, m := range rt.Machines {
+				if m.MachineID == f.build.MachineID && m.Reason != c.reason {
+					t.Errorf("reason %q, want %q", m.Reason, c.reason)
+				}
+			}
+			got := decode[api.RunnerLabels](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_labels=release-linux", nil)).ByMachine[f.build.MachineID]
+			if got.Total != 0 || got.LabelsUnknown != c.possible {
+				t.Errorf("filter %+v", got)
+			}
+		})
+	}
+}
+
 // The Runner labels filter and the runner group filter find it by GitHub's
 // record too, under its repo as well as on its own.
 func TestReportedRepoRunnerFilters(t *testing.T) {
@@ -90,14 +212,8 @@ func TestReportedRepoRunnerFilters(t *testing.T) {
 
 // Only an exact, unambiguous id overrides what the agent reports.
 func TestReportedRepoRunnerNotOverridden(t *testing.T) {
-	listed := func(t *testing.T, f *orgBusyFixture, id int) {
-		if _, err := f.e.st.DB.Exec(`INSERT INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at)
-			VALUES ('acme/web', ?, 'build-1-release', 'linux', 'online', 0, '["other"]', ?)`, id, f.e.now().Unix()); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for name, setup := range map[string]func(*testing.T, *orgBusyFixture){
-		"the repo's list has it": func(t *testing.T, f *orgBusyFixture) { listed(t, f, 101) },
+		"the repo's list has it": func(t *testing.T, f *orgBusyFixture) { f.listRunner(t, 101, "build-1-release", `["other"]`) },
 		"another id in the group": func(t *testing.T, f *orgBusyFixture) {
 			f.saveReleaseGroup(t, func(s *store.RunnerGroupSnapshot) {
 				s.Groups[0].Members = map[int64][]string{102: {"release-linux"}}
@@ -109,7 +225,7 @@ func TestReportedRepoRunnerNotOverridden(t *testing.T) {
 		},
 		"another owner's repo": func(t *testing.T, f *orgBusyFixture) { f.beatRelease(t, api.RunnerState{Scope: "zeta/web"}) },
 		"two runners claim the id": func(t *testing.T, f *orgBusyFixture) {
-			f.beatRelease(t, api.RunnerState{}, api.RunnerState{RootHash: "b00000000002", Name: "build-1-other", Scope: "acme", GitHubRunnerID: 101})
+			f.beatRelease(t, api.RunnerState{}, api.RunnerState{RootHash: "b00000000002", Name: "build-1-release", Scope: "acme/web", GitHubRunnerID: 101, Listener: true})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

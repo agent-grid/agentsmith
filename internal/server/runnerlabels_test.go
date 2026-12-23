@@ -20,9 +20,9 @@ func TestRunnerLabelFilter(t *testing.T) {
 		api.RunnerState{RootHash: "ccccccccccc4", Name: "build-1-d", Scope: "acme", Listener: true, Labels: []string{"fast", "linux"}},
 	)
 	rf.beat(f.build2, "linux", "amd64",
-		api.RunnerState{RootHash: "ddddddddddd1", Name: "renamed-runner", Scope: "acme/web", Labels: []string{"fast", "Linux"}},
+		api.RunnerState{RootHash: "ddddddddddd1", Name: "build-1-a", Scope: "acme/web", Labels: []string{"fast", "Linux"}},
 	)
-	runners := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"renamed-runner","labels":[{"name":"Fast"},{"name":"gpu"}]}]`))
+	runners := decode[[]github.Runner](t, []byte(`[{"id":1,"name":"build-1-a","labels":[{"name":"Fast"},{"name":"gpu"}]}]`))
 	if err := f.e.st.SaveGitHubRunners(t.Context(), "acme/web", runners, f.e.now()); err != nil {
 		t.Fatal(err)
 	}

@@ -55,7 +55,8 @@ type runnerGroupsInventory struct {
 // member is the group membership of a fleet runner: by its GitHub runner id
 // when the agent reported one, else by its name in the owner, the rule
 // runnerMatchesJob uses for jobs. A reported id never falls back to the
-// name, so a name match can't override a conflicting id.
+// name, so a name match can't override a conflicting id, and is no match when
+// GitHub names that member differently.
 func (g runnerGroupsInventory) member(owner string, id int64, name string) runnerGroupMember {
 	if id == 0 && name != "" {
 		id = g.names[owner][name]
@@ -63,8 +64,17 @@ func (g runnerGroupsInventory) member(owner string, id int64, name string) runne
 	if id <= 0 {
 		return runnerGroupMember{}
 	}
-	return g.members[owner][id]
+	m := g.members[owner][id]
+	if !sameName(m.name, name) {
+		return runnerGroupMember{}
+	}
+	return m
 }
+
+// sameName is what a match by runner id needs too: where GitHub and the agent
+// both have a name for it, the same one. A repo's runner ids and its org's
+// are separate numbers and can coincide (#186).
+func sameName(a, b string) bool { return a == "" || b == "" || strings.EqualFold(a, b) }
 
 // runnerIdentity is a fleet runner as group matching sees it: its owner
 // (runnerOwner), reported GitHub runner id (0 when none) and name.
@@ -87,11 +97,7 @@ type runnerIdentity struct {
 func (g runnerGroupsInventory) registrations(fleet []runnerIdentity) []runnerIdentity {
 	claim := func(r runnerIdentity) (owner string, ok bool) {
 		owner, repo, isRepo := strings.Cut(r.owner, "/")
-		m := g.members[owner][r.id]
-		if r.id <= 0 || m.key == "" {
-			return "", false
-		}
-		if isRepo && (repo == "" || r.listed || (m.name != "" && r.name != "" && !strings.EqualFold(m.name, r.name))) {
+		if r.id <= 0 || g.member(owner, r.id, r.name).key == "" || isRepo && (repo == "" || r.listed) {
 			return "", false
 		}
 		return owner, true
