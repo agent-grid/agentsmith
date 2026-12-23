@@ -30,15 +30,17 @@ const (
 
 // Why a wanted VM was not started (Held.Reason).
 const (
-	HeldOff      = "off"     // the mode is not on
-	HeldPaused   = "paused"  // until Resume
-	HeldBackoff  = "backoff" // its pool waits
-	HeldHoursCap = api.BurstReasonHoursCap
-	HeldSpendCap = api.BurstReasonSpendCap
-	HeldMaxVMs   = api.BurstReasonMaxVMs
-	HeldRamp     = "ramp"           // this evaluation started enough
-	HeldReserve  = "github_reserve" // GitHub's count is down to the reserve, or not known
-	HeldUnknown  = "unknown"        // a setting or the rows could not be read or written
+	HeldOff       = "off"     // the mode is not on
+	HeldPaused    = "paused"  // until Resume
+	HeldBackoff   = "backoff" // its pool waits
+	HeldHoursCap  = api.BurstReasonHoursCap
+	HeldSpendCap  = api.BurstReasonSpendCap
+	HeldMaxVMs    = api.BurstReasonMaxVMs
+	HeldRamp      = "ramp"           // this evaluation started enough
+	HeldReserve   = "github_reserve" // GitHub's count is down to the reserve, or not known
+	HeldGroupOpen = "group_open"     // others can use its runner group
+	HeldNoPrice   = "no_price"       // the spend cap would not see it
+	HeldUnknown   = "unknown"        // a setting, the rows or the runner group could not be read or written
 )
 
 // Pool is whose failures count together: one organization, runner group and

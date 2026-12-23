@@ -1922,10 +1922,10 @@ What `on` will do, building on the settings and the matcher of §3.7. When jobs 
 **How many VMs a backlog needs is a separate design (#520), not written yet, and `on` stays refused until it is agreed, built and measured in the dry run.** One VM per overdue job, as the dry run of §3.7 counts, is too many for a backlog our own runners will soon clear. That design must size for the time to clear the queue, and must not count on a runner or VM that is tied up in a long job. This section fixes only what holds whatever it says:
 
 - **At most** one VM for each overdue job that rules 1 to 4 of §3.7 leave, less the pool's VMs that can still take a job (`planned`, `creating`, `booting` and `idle`, unless the runner has gone offline). Each VM counts once, for one label set. A busy one takes no other job, so it does not count.
-- **Limits, in order,** the first that applies being the reason: `paused`; `off`, while the mode is not `on`; `backoff`, while the pool waits or has an ended VM that is not judged yet; `hours_cap`; `spend_cap`; `max_vms`, which is never more than 50; and at most 2 new VMs per evaluation (`ramp`), one that fails at once included. They are checked again before each start, and a limit counts as reached at its exact value. When a setting, the pause or the rows can't be read, nothing starts.
+- **Limits, in order,** the first that applies being the reason: `paused`; `off`, while the mode is not `on`; `backoff`, while the pool waits or has an ended VM that is not judged yet; `hours_cap`; `spend_cap`; `max_vms`, which is never more than 50; and at most 2 new VMs per evaluation (`ramp`), one that fails at once included. They are checked again before each start, and a limit counts as reached at its exact value. When a setting, the pause or the rows can't be read, nothing starts. Then, in this order: a VM without a price is held (`no_price`), since the spend cap would not see it; GitHub's reserve (`github_reserve`); and the runner group (`group_open`, or `unknown` when it can't be read), checked last, right before the VM's row and its registration. So a VM held for any other reason costs none of the group check's requests. A refusal by the reserve holds the other VMs of that organization in the same evaluation, and one by the group those of that pool, without asking again.
 - **One evaluation per queue sample** (§6), one at a time, also across a restart: a sample is skipped when a VM was made since it was taken. If that VM or the last sample is dated in the future, the clock was set back; the evaluation reports it as an error, because nothing starts until the clock has passed that time. Opening the Overview or calling `fleet_summary` shows a decision and never starts a VM.
 
-**What an ended VM says about its pool.** A VM has ended once it has a reason to go, not only when it is deleted. Each is judged once, after a GitHub sync that began later than its end, since a short job can start and finish between two passes. The outcome is stored on its row. The first line that fits:
+**What an ended VM says about its pool.** A VM has ended once it has a reason to go, not only when it is deleted. Each is judged once, after a GitHub sync that began later than its last change of state, since a short job can start and finish between two passes. The outcome is stored on its row. The first line that fits:
 
 | Ended VM | Outcome |
 |---|---|
@@ -1961,6 +1961,7 @@ One row per VM in `burst_vms`, written **before** the first outside call. The in
 | `creating` | the cloud accepted the VM, or it is found by tag | `booting` |
 | `creating` | the cloud refused it | `deleting` |
 | `creating` | burst was paused before the create was sent | `deleting`, runner first |
+| `creating` | the start broke off before the create was sent: the server restarted, or a setting or the row could not be read or written | `deleting`, runner first |
 | `creating` | 10 minutes passed without either, or burst was turned off | `deleting`, runner first |
 | `booting` | the runner is online and not busy | `idle` |
 | `booting`, `idle` | the runner is busy | `busy` |
@@ -1991,7 +1992,7 @@ Every 5 minutes, in every mode while a cloud credential exists, and at server st
 
 It looks at the organizations of the pools and at every one in `burst_vms` with a VM that is not `deleted` or was deleted in the last 7 days, so a removed pool is still cleaned. Leftovers that can't be listed or deleted for 30 minutes raise an item as well, and so does each one still found 30 minutes after it was first found, even if Azure accepted its delete. What can't be read stops only what depends on it. A run takes at most 15 minutes, so a cloud that hangs can't hold back what needs attention; what a run did not reach counts as failed, never as gone.
 
-Each VM and runner it deletes is reported once. One whose delete was sent and not answered is reported when a later complete list lacks it and, for a runner, GitHub answers that its id is not found: a list read in pages can miss one that is still there. A runner that was gone before a delete was sent is not reported, and nor is one that was seen with a job after a delete without an answer: that delete did nothing, and GitHub removes the runner after its job. This memory is in the process too: a restart can lose a report or repeat one.
+Each VM and runner it deletes is reported once. One whose delete was sent and not answered is reported when a later complete list lacks it and, for a runner, GitHub answers that its id is not found: a list read in pages can miss one that is still there. A runner that was gone before a delete was sent is not reported, and nor is one that was seen with a job after a delete without an answer: that delete did nothing, and GitHub removes the runner after its job. A list that shows it busy counts even when the rest of that run fails. This memory is in the process too: a restart can lose a report or repeat one, but not the audit row (below).
 
 How long something has failed is kept in memory and starts again with the server, except for a `deleting` row, which has its own time.
 
@@ -2020,7 +2021,20 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
 #### Dashboard, audit and limits
 
 - **Overview** shows burst VMs apart from the fleet's machines and runners: how many by state, which label set each serves, its age, VM-hours and estimated cost for today and this month, and why no more start when jobs are overdue. It stays while any row is not `deleted`, also when the mode is `off`. Fleet utilization never includes them.
-- **Audit:** one `audit_log` row (`machine_id` empty) for every settings change, create, delete, failed create, reaper delete, pause and resume, with the VM name, reason, label set, size and lifetime, never a credential or a config.
+- **Audit:** one `audit_log` row (`machine_id` empty) for every settings change and every event below. Each names fixed codes only, never a credential, a runner's config or the text of an answer from Azure or GitHub.
+
+  | Event | Action | Holds | Written |
+  |---|---|---|---|
+  | a VM's row is inserted, before anything is asked for | `burst_vm_start` | VM name, `overdue_job`, pool, repository, size, end time | in the transaction that inserts the row |
+  | GitHub or the cloud refused, did not answer in time, or the cloud could not start the VM; not when the VM had ended for another reason first | `burst_vm_start_failed` | VM name, end reason, pool | in the transaction that stores the end reason |
+  | the row becomes `deleted`, because the VM was found gone or was never asked for (`no_vm`) | `burst_vm_deleted` | VM name, end reason | in that transaction |
+  | the reaper deletes a VM or runner for a reason of its own | `burst_reaper_delete` | name, kind, `no_row`, `expired` or `row_ended`, a runner's organization | just before the delete is sent, once for each VM and each runner, however often it is tried and across restarts |
+  | burst pauses | `burst_pause` | cause, and the pool for `failures` | in the transaction that stores the pause; none for a second cause while paused |
+  | Resume | `burst_resume` | | in the transaction that ends the pause |
+
+  The actor is `server`, but for Delete all and Resume, where it is who asked. A reaper row says that the delete was ordered, not that it worked: written afterwards, it would be lost when the server stops in between.
+
+  **When an audit row can't be written,** its transaction fails: no VM starts, a pause holds in the running server and is tried again, Resume fails, and a VM that is gone stays `deleting` until its row is written. **A delete goes on without it;** a locked database can hold it back for a few seconds. A failed start is stored without its `burst_vm_start_failed`, so it still counts for its pool, the error is reported, and the later `burst_vm_deleted` gives the same reason. The reaper deletes all the same, reports the error and tries the row again on every run, until the server stops.
 - **Enforced in the server**, not the UI: `max_vms`, the daily hours and spend, 2 starts per evaluation, 50 VMs as a hard maximum whatever the settings say, and one evaluation at a time.
 
 The `burst_vms` views, the reasons `ramp`, `backoff`, `paused`, `github_reserve` and `group_open`, Resume and Delete all, and how jobs on burst VMs are classed (`ran_on`) join the contract (§5) with the code that needs them.
