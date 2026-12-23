@@ -32,6 +32,8 @@ const (
 	forkPath    = "/repos/acme/web/actions/permissions/fork-pr-workflows-private-repos"
 )
 
+var ErrGroupOpen = burst.ErrGroupOpen
+
 var spec = burst.RunnerSpec{Org: "acme", Name: "asb-1", GroupID: 7, Labels: []string{"linux"}}
 
 // errOther is an answer that is an error and none of the known ones.

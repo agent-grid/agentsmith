@@ -133,7 +133,7 @@ func TestBurstPause(t *testing.T) {
 	}
 	resume := func(m int) {
 		t.Helper()
-		if err := s.ResumeBurst(t.Context(), at(m)); err != nil {
+		if err := s.ResumeBurst(t.Context(), ActorDashboard, at(m)); err != nil {
 			t.Fatal(err)
 		}
 	}

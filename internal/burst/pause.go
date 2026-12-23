@@ -22,6 +22,9 @@ type Pause struct {
 	At     time.Time // zero: not paused
 	Reason string
 	Pool   *Pool // of PauseFailures
+	// By is who paused it, "" for the server itself. It goes into the audit
+	// row only and is never read back.
+	By string
 	// ResumedAt is the last Resume. Failures judged until then don't count.
 	ResumedAt time.Time
 }
@@ -81,20 +84,16 @@ func (e *Engine) PauseState(ctx context.Context) (Pause, error) {
 }
 
 // Resume ends the pause. The failures judged before it no longer count. When
-// burst is not paused it changes nothing.
-func (e *Engine) Resume(ctx context.Context) error {
+// burst is not paused it changes nothing. by is who asked, for the audit row.
+func (e *Engine) Resume(ctx context.Context, by string) error {
 	if err := e.storePause(ctx); err != nil {
 		return err
 	}
-	return e.Ledger.ResumeBurst(ctx, e.Now())
+	return e.Ledger.ResumeBurst(ctx, by, e.Now())
 }
 
-// Saw pauses burst when err, of a call to the cloud or GitHub with burst's
-// credentials, says that one was refused. The engine does it for its own
-// calls; the caller does for the check of the runner group before a start.
-func (e *Engine) Saw(ctx context.Context, err error) { e.saw(ctx, err, true) }
-
-// saw: no access to one organization pauses only on a start. Passes and the
+// saw pauses burst when err, of a call to the cloud or GitHub, says that a
+// credential was refused. No access to one organization pauses only on a start. Passes and the
 // reaper also ask about organizations that are in no pool any more, and those
 // must not stop the others.
 func (e *Engine) saw(ctx context.Context, err error, start bool) {

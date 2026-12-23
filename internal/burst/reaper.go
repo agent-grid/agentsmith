@@ -91,12 +91,16 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	defer e.reaping.Unlock()
 	defer func() { err = errors.Join(err, e.storePause(ctx)) }()
 	if e.failing == nil {
-		e.failing, e.sent = map[Trouble]time.Time{}, map[Trouble]sentDelete{}
+		e.failing, e.sent, e.unlogged = map[Trouble]time.Time{}, map[Trouble]sentDelete{}, map[Removed]time.Time{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, reapTimeout)
 	defer cancel()
 	var out Reaped
-	errs := []error{e.reapVMs(ctx, &out)}
+	var errs []error
+	for r := range e.unlogged {
+		errs = append(errs, e.log(ctx, r))
+	}
+	errs = append(errs, e.reapVMs(ctx, &out))
 
 	known, err := e.Ledger.BurstOrgs(ctx, e.Now().Add(-orgsFor))
 	errs = append(errs, err)
@@ -200,12 +204,16 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 			errs = append(errs, named("VM "+vm.Name, ctx.Err())) // out of time: nothing is sent
 			continue
 		}
+		gone := Removed{Kind: KindVM, Name: vm.Name, Reason: reason}
+		if reason != "" {
+			errs = append(errs, e.log(ctx, gone))
+		}
 		err := e.cloud().Delete(ctx, vm.Name)
 		errs = append(errs, named("VM "+vm.Name, err))
 		var ce *CloudError
 		refused := errors.As(err, &ce) && ce.Definite
 		if reason != "" && !refused {
-			e.send(t, Removed{Kind: KindVM, Name: vm.Name, Reason: reason}, 0)
+			e.send(t, gone, 0)
 		}
 		if err == nil {
 			e.tell(t, out)
@@ -226,6 +234,9 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 	names := map[string]bool{}
 	for _, x := range list {
 		names[x.Name] = true
+		if x.Busy { // before anything that can end this run
+			e.outlived(Trouble{KindRunnerDelete, org, x.Name})
+		}
 	}
 	var errs []error
 	open := map[Trouble]bool{} // deletes that are not finished
@@ -258,7 +269,6 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 		r, live := rows[x.Name]
 		t := Trouble{KindRunnerDelete, org, x.Name}
 		if x.Busy {
-			e.outlived(t)
 			continue
 		}
 		if _, ok := ParseVMName(e.Install, x.Name); !ok || live && r.State != Deleting {
@@ -268,12 +278,13 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 		if live {
 			reason = ReapEnded
 		}
-		d, err := e.deleteIdle(ctx, org, x.ID)
+		gone := Removed{KindRunner, org, x.Name, reason}
+		d, err := e.deleteIdle(ctx, org, x.ID, func() { errs = append(errs, e.log(ctx, gone)) })
 		if d == dropBusy || d == dropKept && err == nil { // GitHub refused: it has a job
 			e.outlived(t)
 		}
 		if d == dropDone || d == dropUnsure {
-			e.send(t, Removed{KindRunner, org, x.Name, reason}, x.ID)
+			e.send(t, gone, x.ID)
 		}
 		if d == dropDone || d == dropGone { // gone is news only if a delete was sent before
 			e.tell(t, out)
@@ -294,6 +305,22 @@ func named(what string, err error) error {
 		return nil
 	}
 	return fmt.Errorf("%s: %w", what, err)
+}
+
+// log writes the audit row of a delete that is about to be sent: afterwards, a
+// server that stops could no longer know of it. When that fails the delete goes
+// on, and every run tries the row again.
+func (e *Engine) log(ctx context.Context, r Removed) error {
+	at, ok := e.unlogged[r]
+	if !ok {
+		at = e.Now()
+	}
+	if err := e.Ledger.AuditBurstReap(ctx, r, at); err != nil {
+		e.unlogged[r] = at
+		return named("audit row of "+r.Kind+" "+r.Name, err)
+	}
+	delete(e.unlogged, r)
+	return nil
 }
 
 // send remembers a delete that was sent, unless it is known already.

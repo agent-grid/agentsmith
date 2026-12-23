@@ -3,6 +3,7 @@ package burst
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -66,6 +67,8 @@ type Row struct {
 	RunnerID  int64 // GitHub's, 0 until registered
 	RanJob    bool  // its runner was seen busy
 	EndReason string
+	// Size goes into the audit row of the start only and is never read back.
+	Size string
 	// USDPerHour is the price when it started, for the estimates.
 	USDPerHour float64
 	// Outcome is what an ended VM says about its pool, "" until it is judged.
@@ -74,6 +77,15 @@ type Row struct {
 	// Rev changes with every write. A write names the one it read, so a
 	// decision made on an old row changes nothing.
 	Rev int64
+}
+
+// StartFailed: GitHub or the cloud did not give what the start asked for.
+func (r Row) StartFailed() bool {
+	switch r.EndReason {
+	case EndRegisterRefused, EndRegisterFailed, EndRegisterTimeout, EndCreateTimeout, EndProvisionFailed:
+		return true
+	}
+	return strings.HasPrefix(r.EndReason, endCloud)
 }
 
 // Live: not deleted.

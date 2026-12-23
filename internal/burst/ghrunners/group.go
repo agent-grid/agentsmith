@@ -6,16 +6,13 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/agent-grid/agentsmith/internal/burst"
 	"github.com/agent-grid/agentsmith/internal/github"
 )
 
-// ErrGroupOpen: the runner group admits more than the pool's repositories, or
-// one of those could run a stranger's code, or GitHub did not say.
-var ErrGroupOpen = errors.New("the runner group is open")
+func open(why string) error { return fmt.Errorf("%w: %s", burst.ErrGroupOpen, why) }
 
-func open(why string) error { return fmt.Errorf("%w: %s", ErrGroupOpen, why) }
-
-// incomplete turns a list that GitHub did not give whole into ErrGroupOpen.
+// incomplete turns a list that GitHub did not give whole into burst.ErrGroupOpen.
 // It may count a repository that it does not show.
 func incomplete(err error) error {
 	if errors.Is(err, github.ErrPagination) {
@@ -25,12 +22,12 @@ func incomplete(err error) error {
 }
 
 // CheckGroup returns the group's id when only the pool's repositories can use
-// it and none of them runs code from outside. It is read live before every
-// start, and the runner is registered with this id: a name can move to another
+// it and none of them runs code from outside: burst.Engine.CheckGroup. It is
+// read live before every start, and the runner is registered with this id: a name can move to another
 // group in between.
 // repos are full names. The burst token can't read repositories, so poll
 // does, with the polling credential; nothing else may use poll meanwhile.
-// Any other error than ErrGroupOpen is a read that failed: no start either.
+// Any other error than burst.ErrGroupOpen is a read that failed: no start either.
 // burst.ErrRunnerCredential and ErrRunnerForbidden are about burst's token
 // only, never poll's.
 func (r *Runners) CheckGroup(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error) {
