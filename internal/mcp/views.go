@@ -608,7 +608,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		}, "repo", "labels", "waiting", "overdue", "oldest_wait_s", "wanted"), "By repo and label set, oldest first; at most 20. Jobs on GitHub-hosted labels and jobs without labels are left out."),
 		"more_groups":       Int("Groups left out. Absent when 0."),
 		"peak_vms_24h":      Int("Most VMs called for at once in the last 24 hours."),
-		"peak_unserved_24h": Int("Most jobs a limit left waiting at one time in the last 24 hours. Above 0: more VMs at once would have helped."),
+		"peak_unserved_24h": Int("Most jobs a limit left waiting at one time in the last 24 hours. The limit can be VMs at once, VM-hours or spend."),
 		"vm_hours_24h":      Num("VM-hours in the last 24 hours; in a dry run an estimate, the wanted count over time."),
 		"hours_covered_24h": Num("Hours of the last 24 with a recorded decision; the rest is unknown, not zero."),
 		"usd_24h":           Num("What vm_hours_24h costs in US dollars at the hourly price set in Settings: an estimate, not a bill."),

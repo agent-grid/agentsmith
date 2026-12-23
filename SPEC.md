@@ -1735,10 +1735,10 @@ When jobs have waited too long and no runner of ours can take them, the server w
 | `max_vm_hours_per_day` | 48 | 1–480 | it calls for none once the last 24 hours' estimate reaches it |
 | `max_usd_per_day` | 10 | 1–1000 | it calls for none once the last 24 hours' estimated cost reaches it |
 | `vm_usd_per_hour` | 0.456 | 0.01–50 | what one VM costs an hour, for the estimates. The default is a US list price for 8 vCPU; the admin enters their own |
-| `pools` | `[]` | at most 10 | `{repos, group, labels}`: which repositories and label sets count, and the runner group VMs would join. Empty: it never calls for one. 1–20 repositories, all of one owner; 1–20 labels. Refused: labels no Linux x64 VM can honour (`macos`, `windows`, `arm`, `arm64`), labels kept for release runners, and GitHub-hosted labels. `group` is stored and shown only; GitHub's job record does not say which group a job asks for |
+| `pools` | `[]` | at most 10 | `{repos, group, labels}`: which repositories and label sets count, and the runner group VMs would join. Empty: it never calls for one. 1–20 repositories, all of one owner; 1–20 labels, each 1–100 characters without spaces or commas; a `group` of 1–100 characters. Refused: labels no Linux x64 VM can honour (`macos`, `windows`, `arm`, `arm64`), labels kept for release runners, and GitHub-hosted labels. `group` is stored and shown only; GitHub's job record does not say which group a job asks for |
 | `max_lifetime_s`, `idle_timeout_s` | 10800, 600 | 1800–86400, 120–3600 | stored for the VMs to come; the dry run does not use them |
 
-Every amount of money shown is an estimate, VM-hours times `vm_usd_per_hour`, never a bill. A changed price restates the whole 24 hours.
+Every amount of money shown is an estimate, VM-hours times `vm_usd_per_hour`, never a bill. A changed price restates the whole 24 hours. While a dry run's limits are above the defaults (raised to measure the real demand), the card says so and names the defaults (#513).
 
 #### The decision
 
@@ -1755,7 +1755,7 @@ It assumes a VM exists for as long as its job is overdue. It models no start-up 
 
 **Recorded.** Each queue sample (§6) stores the wanted count and `unserved` (`queue_samples.burst_wanted` and `burst_unserved`, empty while burst is off). A `stale` decision is not stored. Time without a stored decision is unknown, not zero: `hours_covered` says how much of the last 24 hours was recorded.
 
-**Shown.** The Overview's On-demand runners panel (§7) and MCP `fleet_summary` `burst` (§5.5): what it would run now, with a reason per label set, and for the last 24 hours the most VMs at once, the VM-hours, their cost against `max_usd_per_day`, and the most jobs still left waiting, which says whether `max_vms` is high enough. It is always decided for the whole fleet: a project filter (§7.1) or runner filter (§7.4) leaves it unchanged. Under a project filter `fleet_wide` lists it.
+**Shown.** The Overview's On-demand runners panel (§7) and MCP `fleet_summary` `burst` (§5.5): what it would run now, with a reason per label set, and for the last 24 hours the most VMs at once, the VM-hours, their cost against `max_usd_per_day`, and the most jobs a limit still left waiting. It is always decided for the whole fleet: a project filter (§7.1) or runner filter (§7.4) leaves it unchanged. Under a project filter `fleet_wide` lists it.
 
 #### API
 

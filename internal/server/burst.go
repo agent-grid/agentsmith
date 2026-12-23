@@ -31,7 +31,7 @@ const (
 // cleanBurstSettings validates and normalizes the whole object.
 func cleanBurstSettings(in api.BurstSettings) (api.BurstSettings, error) {
 	if !slices.Contains([]string{api.BurstOff, api.BurstDryRun, api.BurstOn}, in.Mode) {
-		return in, inputErrorf("burst mode must be off, dry_run or on")
+		return in, inputErrorf("burst mode must be off or dry_run")
 	}
 	for _, f := range []struct {
 		name      string
