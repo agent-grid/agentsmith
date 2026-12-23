@@ -45,9 +45,11 @@ type Engine struct {
 // what is left.
 var ErrNotStarted = errors.New("burst VM not started")
 
-// StartSpec is one VM to start.
+// StartSpec is one VM to start. GroupID is the runner group that was checked
+// just before; Group is its name, for the row only.
 type StartSpec struct {
 	Org, Repo, Group string
+	GroupID          int64
 	Labels           []string
 	Lifetime         time.Duration
 	USDPerHour       float64
@@ -100,7 +102,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 	}
 	// Asked once, before anything exists. A start under way is finished: the
 	// create needs no GitHub request, and stopping would cost one more.
-	if err := e.runners().MayStart(ctx); err != nil {
+	if err := e.runners().MayStart(ctx, spec.Org); err != nil {
 		return Row{}, errors.Join(ErrNotStarted, err)
 	}
 	now := e.Now()
@@ -113,7 +115,7 @@ func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
 		return Row{}, err
 	}
 
-	runner, jit, err := e.runners().Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, Group: r.Group, Labels: r.Labels})
+	runner, jit, err := e.runners().Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, GroupID: spec.GroupID, Labels: r.Labels})
 	if err != nil {
 		// It may be registered all the same: the pass looks it up by name.
 		r.EndReason = EndRegisterFailed

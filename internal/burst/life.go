@@ -91,7 +91,7 @@ type Runners interface {
 	// token's user is down to the reserve, and an error when the count is not
 	// known. It gates new VMs only: List, Get and Delete never wait for the
 	// reserve, because a VM that can't be cleaned up goes on costing money.
-	MayStart(ctx context.Context) error
+	MayStart(ctx context.Context, org string) error
 	// Register makes a runner for one job and returns its id and single-use
 	// config, a secret. ErrRunnerRefused: GitHub said no.
 	Register(ctx context.Context, spec RunnerSpec) (id int64, jitConfig string, err error)
@@ -106,10 +106,12 @@ type Runners interface {
 	Delete(ctx context.Context, org string, id int64) error
 }
 
-// RunnerSpec is one runner to register.
+// RunnerSpec is one runner to register. GroupID is the group that was
+// checked: its name may belong to another group by now.
 type RunnerSpec struct {
-	Org, Name, Group string
-	Labels           []string
+	Org, Name string
+	GroupID   int64
+	Labels    []string
 }
 
 var (
