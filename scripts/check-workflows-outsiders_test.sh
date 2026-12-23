@@ -88,6 +88,23 @@ jobs:
     if: \${{ always() || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}" ci.yml
 
 paths_guard="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}"
+ui_guard="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}"
+expect ok ui-guard "on: pull_request
+jobs:
+  ui:
+    if: $ui_guard" ci.yml
+expect fail ui-guard-other-job "on: pull_request
+jobs:
+  race-server-first:
+    if: $ui_guard" ci.yml
+expect fail ui-guard-other-file "on: pull_request
+jobs:
+  ui:
+    if: $ui_guard" w.yml
+expect fail ui-guard-loose "on: pull_request
+jobs:
+  ui:
+    if: \${{ github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false' }}" ci.yml
 for job in race-server-first race-server-rest race-server-third; do
 	fixture="on: pull_request
 jobs:
@@ -136,7 +153,7 @@ done
 # Folded jobs retain the formerly separate checks and use only three heavy
 # slots. A race step can run even after an earlier check in that job failed.
 if ! "$YQ" -e '
-	((.jobs | keys | sort | join(" ")) == "changes policy race-server-first race-server-rest race-server-third test")
+	((.jobs | keys | sort | join(" ")) == "changes policy race-server-first race-server-rest race-server-third test ui")
 	and (.jobs."race-server-first".steps | any_c(.name == "build all targets"))
 	and (.jobs."race-server-first".steps | any_c(.name == "windows build and vet"))
 	and (.jobs."race-server-rest".steps | any_c(.name == "goreleaser snapshot"))
@@ -206,8 +223,8 @@ paths_run=$("$YQ" -r '.jobs.changes.steps[] | select(.id == "paths") | .run' "$c
 	git commit -qm base || exit 1
 	base=$(git rev-parse HEAD) || exit 1
 	check_paths() {
-		want=$1 event=$2 expected_base=$3
-		shift 3
+		want="docs_only=$1 ui=$2" event=$3 expected_base=$4
+		shift 4
 		git reset -q --hard "$base"
 		git clean -qfd
 		for changed do
@@ -216,30 +233,36 @@ paths_run=$("$YQ" -r '.jobs.changes.steps[] | select(.id == "paths") | .run' "$c
 		done
 		git add .
 		git commit -qm fixture --allow-empty || exit 1
-		actual=$(GITHUB_EVENT_NAME="$event" BASE_SHA="$expected_base" GITHUB_OUTPUT=/dev/stdout bash -e -c "$paths_run")
-		if [ "$actual" != "docs_only=$want" ]; then
-			echo "FAIL docs classifier for $event ($*): expected $want, got $actual"
+		actual=$(GITHUB_EVENT_NAME="$event" BASE_SHA="$expected_base" GITHUB_OUTPUT=/dev/stdout bash -e -c "$paths_run" | tr '\n' ' ')
+		if [ "$actual" != "$want " ]; then
+			echo "FAIL path classifier for $event ($*): expected $want, got $actual"
 			exit 1
 		fi
 	}
-	check_paths true pull_request "$base" README.md docs/guide.md site/sidebar.ts brand/launch.svg
-	check_paths false pull_request "$base" README.md internal/notes.md
-	check_paths false pull_request "$base" site/tools.go
-	check_paths false pull_request "$base" docs/go.mod
-	check_paths false pull_request "$base" docs/diagrams/overview.svg
-	check_paths false pull_request "$base" site/.github/workflows/ci.yml
-	check_paths false pull_request "$base" scripts/README.md
-	check_paths false pull_request "$base" web/static/readme.md
-	check_paths false pull_request "$base" .github/ISSUE_TEMPLATE.md
-	check_paths false pull_request "$base"
-	check_paths false pull_request 0000000000000000000000000000000000000000 README.md
-	check_paths false push "$base" docs/guide.md
-	check_paths false workflow_dispatch "$base" docs/guide.md
+	check_paths true false pull_request "$base" README.md docs/guide.md site/sidebar.ts brand/launch.svg
+	check_paths false false pull_request "$base" README.md internal/notes.md
+	check_paths false false pull_request "$base" site/tools.go
+	check_paths false false pull_request "$base" docs/go.mod
+	check_paths false false pull_request "$base" docs/diagrams/overview.svg
+	check_paths false false pull_request "$base" site/.github/workflows/ci.yml
+	check_paths false false pull_request "$base" scripts/README.md
+	check_paths false true pull_request "$base" web/static/readme.md
+	check_paths false false pull_request "$base" .github/ISSUE_TEMPLATE.md
+	check_paths false true pull_request "$base"
+	check_paths false true pull_request 0000000000000000000000000000000000000000 README.md
+	check_paths false true push "$base" docs/guide.md
+	check_paths false true workflow_dispatch "$base" docs/guide.md
+	# The browser check: the pages, the server code behind them, and itself.
+	for path in web/embed.go internal/server/settings.go internal/api/burst.go internal/store/store.go go.sum \
+		scripts/ui-check/run.mjs scripts/ci-tool.sh .github/workflows/ci.yml; do
+		check_paths false true pull_request "$base" README.md "$path"
+	done
+	check_paths false false pull_request "$base" web/burst_ui_test.go internal/server/settings_test.go internal/agent/agent.go .github/workflows/pages.yml
 	git reset -q --hard "$base"
 	git mv code.go docs-code.md
 	git commit -qm rename || exit 1
-	actual=$(GITHUB_EVENT_NAME=pull_request BASE_SHA="$base" GITHUB_OUTPUT=/dev/stdout bash -e -c "$paths_run")
-	if [ "$actual" != "docs_only=false" ]; then
+	actual=$(GITHUB_EVENT_NAME=pull_request BASE_SHA="$base" GITHUB_OUTPUT=/dev/stdout bash -e -c "$paths_run" | tr '\n' ' ')
+	if [ "$actual" != "docs_only=false ui=false " ]; then
 		echo "FAIL docs classifier accepted Go-to-docs rename"
 		exit 1
 	fi

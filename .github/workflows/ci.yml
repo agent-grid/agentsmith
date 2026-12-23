@@ -11,12 +11,14 @@ name: CI
 #   duration-weighted server race lane.
 # - race-server-third: the remaining duration-weighted server race lane.
 # - policy: workflow policy, gitleaks and docs tests.
+# - ui: the dashboard in headless Chromium, when what it shows may have changed.
+#   Not required yet.
 # - test: the required check for classification, policy and the three heavy jobs.
 #
 # Every job names a runner label, so a runner can be drained by its label.
 # Heavy jobs use agentsmith-linux. Keep Go concurrency at three on shared
-# Linux hosts. The classifier, policy and the required gate use
-# agentsmith-light, so they never hold a race job's runner.
+# Linux hosts. The classifier, policy, ui and the required gate
+# use agentsmith-light, so they never hold a race job's runner.
 
 on:
   pull_request:
@@ -44,6 +46,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       docs_only: ${{ steps.paths.outputs.docs_only }}
+      ui: ${{ steps.paths.outputs.ui }}
     steps:
       - &resource_start
         name: Start job resource sampling
@@ -164,13 +167,13 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
           clean: true
-      - name: Detect docs-only changes
+      - name: Classify the changes
         id: paths
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          docs_only=false
+          docs_only=false ui=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
              [[ "$(git rev-parse --verify HEAD^1 2>/dev/null)" == "$BASE_SHA" ]]; then
             paths=$(mktemp)
@@ -179,7 +182,7 @@ jobs:
             # sides of renames and handle unusual filenames without quoting.
             if git diff --no-renames --ignore-submodules=none --name-only -z "$BASE_SHA" HEAD -- >"$paths" &&
                [[ -s "$paths" ]]; then
-              docs_only=true
+              docs_only=true ui=false
               shopt -s nocasematch
               while IFS= read -r -d '' path; do
                 case "$path" in
@@ -195,9 +198,19 @@ jobs:
                     ;;
                 esac
               done <"$paths"
+              # ui: the pages, the server code behind them, and the check itself.
+              while IFS= read -r -d '' path; do
+                case "$path" in
+                  *_test.go) ;;
+                  web/static/*|web/*.go|internal/server/*|internal/api/*|internal/store/*|go.mod|go.sum|scripts/ui-check/*|scripts/ci-tool.sh|.github/workflows/ci.yml)
+                    ui=true
+                    break
+                    ;;
+                esac
+              done <"$paths"
             fi
           fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          printf 'docs_only=%s\nui=%s\n' "$docs_only" "$ui" >> "$GITHUB_OUTPUT"
       - &resource_end
         name: Report job resource samples
         if: always()
@@ -495,3 +508,81 @@ jobs:
       - name: docs tests
         run: go test ./docs
       - *resource_end
+
+  ui:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-light]
+    timeout-minutes: 8
+    env:
+      UI_DIR: ui-${{ github.run_id }}-${{ github.run_attempt }}
+      GOMAXPROCS: "3"
+    steps:
+      - *resource_start
+      # As in pages.yml: an empty workspace and a new home, so that nothing an
+      # earlier job left on this runner is used.
+      - name: empty the workspace and make a new home
+        env: &ui_home
+          HOME: ${{ runner.temp }}/${{ env.UI_DIR }}/home
+        run: |
+          set -eu
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+          dir="$RUNNER_TEMP/$UI_DIR"
+          rm -rf "$dir"
+          mkdir -m 0700 "$dir"
+          mkdir "$dir/home" "$dir/tmp"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *ui_home
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env: *ui_home
+        with:
+          go-version: "1.27.4"
+          cache: false
+      # `run` starts a command with only these variables. The tracking id lets
+      # the runner end what a cancelled job leaves running.
+      - name: fetch Node and the browser, build the server
+        env: *ui_home
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/$UI_DIR"
+          cat > "$dir/run" <<EOF
+          #!/bin/sh
+          exec /usr/bin/env -i CI=true LANG=C.UTF-8 \\
+            HOME="$dir/home" TMPDIR="$dir/tmp" \\
+            PATH="$dir/node:$(dirname "$(command -v go)"):/usr/bin:/bin" \\
+            CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-modcacherw GOMAXPROCS=$GOMAXPROCS \\
+            RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" \\
+            "\$@"
+          EOF
+          chmod 0700 "$dir/run"
+          "$dir/run" sh scripts/ci-tool.sh node "$dir/node"
+          "$dir/run" sh scripts/ci-tool.sh chrome-headless-shell "$dir/browser"
+          "$dir/run" go build -o "$dir/agentsmith" ./cmd/agentsmith
+      - name: check the dashboard in the browser
+        env: *ui_home
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/$UI_DIR"
+          "$dir/run" node --test scripts/ui-check/browser_test.mjs
+          "$dir/run" node scripts/ui-check/run.mjs "$dir/agentsmith" \
+            "$dir/browser/chrome-headless-shell/chrome-headless-shell" "$dir/tmp" "$dir/screenshots"
+      - name: upload the screenshots
+        if: always()
+        env: *ui_home
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ui-screenshots-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.UI_DIR }}/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 5
+      - *resource_end
+      - name: remove everything built and fetched
+        if: always()
+        env: *ui_home
+        run: rm -rf "${RUNNER_TEMP:?}/${UI_DIR:?}"

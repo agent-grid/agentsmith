@@ -31,7 +31,8 @@ GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.hea
 GUARD_WITH_CANCEL="\${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 GUARD_WITH_ALWAYS="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 GUARD_WITH_PATHS="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}"
-export GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS GUARD_WITH_PATHS
+GUARD_WITH_UI="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}"
+export GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS GUARD_WITH_PATHS GUARD_WITH_UI
 
 dir=${1:-.github/workflows}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -83,6 +84,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| select((strenv(WORKFLOW_FILE) == "ci.yml"
 			and (.key == "race-server-first" or .key == "race-server-rest" or .key == "race-server-third")
 			and .value.if == strenv(GUARD_WITH_PATHS)) | not)
+		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "ui"
+			and .value.if == strenv(GUARD_WITH_UI)) | not)
 		| .key' "$f")
 	for j in $jobs; do
 		echo "$f: job $j lacks the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2
