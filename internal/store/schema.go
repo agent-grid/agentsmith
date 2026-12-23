@@ -492,4 +492,18 @@ CREATE TABLE burst_vms (
 );
 CREATE INDEX burst_vms_live ON burst_vms (created_at) WHERE state <> 'deleted';
 `,
+	// v24: what each ended burst VM says about its pool ('' until judged), and
+	// the pause of burst: always one row, paused_at 0 while it is not paused.
+	`
+ALTER TABLE burst_vms ADD COLUMN outcome TEXT NOT NULL DEFAULT '';
+ALTER TABLE burst_vms ADD COLUMN judged_at INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE burst_pause (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  paused_at  INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT NOT NULL DEFAULT '',
+  pool_json  TEXT NOT NULL DEFAULT '',
+  resumed_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO burst_pause (id) VALUES (1);
+`,
 }

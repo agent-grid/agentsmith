@@ -76,7 +76,7 @@ func newWorld(t *testing.T) *world {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	w := &world{t: t, st: st, vms: map[string]burst.VM{}, runners: map[int64]burst.Runner{}, nextID: 100, parts: map[string]string{}, orgOf: map[int64]string{},
-		clock: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC), ctl: burst.Control{On: true, IdleTimeout: 10 * time.Minute}}
+		clock: time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC), ctl: burst.Control{On: true, IdleTimeout: 10 * time.Minute, MaxVMs: 10, MaxVMHoursPerDay: 100, MaxUSDPerDay: 100}}
 	w.restart()
 	return w
 }
@@ -95,6 +95,13 @@ const groupID = 7
 
 func (w *world) start() (burst.Row, error) {
 	return w.e.Start(w.t.Context(), burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", GroupID: groupID, Labels: []string{"linux", "big"}, Lifetime: 3 * time.Hour, USDPerHour: 0.5})
+}
+
+// pause is a pause that something else caused.
+func (w *world) pause() {
+	if err := w.st.PauseBurst(w.t.Context(), burst.Pause{At: w.clock, Reason: burst.PauseQuota}); err != nil {
+		w.t.Error(err)
+	}
 }
 
 func (w *world) mustStart() burst.Row {
@@ -434,11 +441,11 @@ func TestLifeOfOneJob(t *testing.T) {
 
 // No start while burst is off or paused.
 func TestStartNeedsOn(t *testing.T) {
-	for _, ctl := range []burst.Control{{}, {On: true, Paused: true}} {
+	for name, stop := range map[string]func(*world){"off": func(w *world) { w.ctl.On = false }, "paused": (*world).pause} {
 		w := newWorld(t)
-		w.ctl = ctl
+		stop(w)
 		if _, err := w.start(); !errors.Is(err, burst.ErrNotStarted) || len(w.calls) != 0 {
-			t.Errorf("%+v: %v, calls %v", ctl, err, w.calls)
+			t.Errorf("%s: %v, calls %v", name, err, w.calls)
 		}
 	}
 }
@@ -566,9 +573,9 @@ func TestRestart(t *testing.T) {
 func TestChangedDuringStart(t *testing.T) {
 	stop := map[string]func(*world){
 		"off":        func(w *world) { w.ctl.On = false },
-		"paused":     func(w *world) { w.ctl.Paused = true },
+		"paused":     (*world).pause,
 		"off, seen":  func(w *world) { w.ctl.On = false; w.mustPass(0) },
-		"delete all": func(w *world) { w.ctl.Paused = true; _ = w.e.DeleteAll(w.t.Context()) },
+		"delete all": func(w *world) { _ = w.e.DeleteAll(w.t.Context()) },
 	}
 	for name, change := range stop {
 		t.Run("registering, "+name, func(t *testing.T) {
@@ -961,7 +968,6 @@ func TestCreateAnswersTooLate(t *testing.T) {
 	for _, settled := range []bool{false, true} {
 		w := newWorld(t)
 		w.onCreate = func() {
-			w.ctl.Paused = true
 			if err := w.e.DeleteAll(t.Context()); err != nil {
 				t.Error(err)
 			}

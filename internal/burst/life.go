@@ -68,6 +68,9 @@ type Row struct {
 	EndReason string
 	// USDPerHour is the price when it started, for the estimates.
 	USDPerHour float64
+	// Outcome is what an ended VM says about its pool, "" until it is judged.
+	Outcome  Outcome
+	JudgedAt time.Time
 	// Rev changes with every write. A write names the one it read, so a
 	// decision made on an old row changes nothing.
 	Rev int64
@@ -143,13 +146,21 @@ const (
 
 // Control is what the admin has set, read again for every use.
 type Control struct {
-	On     bool // mode is on
-	Paused bool
+	On bool // mode is on
+	// The caps on new VMs. One that is 0 lets none start.
+	MaxVMs                         int
+	MaxVMHoursPerDay, MaxUSDPerDay float64
 	// IdleTimeout: how long an online runner may have no job.
 	IdleTimeout time.Duration
 }
 
-func (c Control) starts() bool { return c.On && !c.Paused }
+// control is Control with the stored pause.
+type control struct {
+	Control
+	paused bool
+}
+
+func (c control) starts() bool { return c.On && !c.paused }
 
 // step is what to do with a row.
 type step struct {
@@ -164,7 +175,7 @@ type step struct {
 
 // next is the state table. starting says that this process is still working
 // on the row's start.
-func next(r Row, s seen, c Control, starting bool, now time.Time) step {
+func next(r Row, s seen, c control, starting bool, now time.Time) step {
 	first := func(reason string) step { return step{to: Deleting, reason: reason, runnerFirst: true} }
 	late := !now.Before(r.StateAt.Add(startTimeout))
 	switch r.State {
@@ -197,7 +208,7 @@ func next(r Row, s seen, c Control, starting bool, now time.Time) step {
 		switch {
 		case s.vm == on || s.vm == off:
 			return step{to: Booting}
-		case !c.On || c.Paused && r.SentAt.IsZero():
+		case !c.On || c.paused && r.SentAt.IsZero():
 			return first(EndCancelled)
 		case late:
 			return first(EndCreateTimeout)
@@ -209,7 +220,7 @@ func next(r Row, s seen, c Control, starting bool, now time.Time) step {
 }
 
 // nextRunning is next for a VM that exists.
-func nextRunning(r Row, s seen, c Control, late bool, now time.Time) step {
+func nextRunning(r Row, s seen, c control, late bool, now time.Time) step {
 	first := func(reason string) step { return step{to: Deleting, reason: reason, runnerFirst: true} }
 	read := s.runner == on || s.runner == off
 	ended := EndRunnerGone

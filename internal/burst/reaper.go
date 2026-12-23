@@ -81,11 +81,12 @@ type sentDelete struct {
 // pools; the ledger adds the ones it knows. What can't be read or deleted is
 // in the error, and stops only what depends on it. A run ends after
 // reapTimeout; what it did not reach counts as failed, never as gone.
-func (e *Engine) Reap(ctx context.Context, orgs []string) (Reaped, error) {
+func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) {
 	if !e.reaping.TryLock() {
 		return Reaped{Skipped: true}, nil
 	}
 	defer e.reaping.Unlock()
+	defer func() { err = errors.Join(err, e.storePause(ctx)) }()
 	if e.failing == nil {
 		e.failing, e.sent = map[Trouble]time.Time{}, map[Trouble]sentDelete{}
 	}

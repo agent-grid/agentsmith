@@ -12,9 +12,9 @@ func TestNext(t *testing.T) {
 		min    = time.Minute
 		normal = 5 * min // in the state for less than any limit
 	)
-	running := Control{On: true, IdleTimeout: 10 * min}
+	running := control{Control: Control{On: true, IdleTimeout: 10 * min}}
 	turnedOff, paused := running, running
-	turnedOff.On, paused.Paused = false, true
+	turnedOff.On, paused.paused = false, true
 	sentAgo := func(d time.Duration) func(*Row) { return func(r *Row) { r.SentAt = now.Add(-d) } }
 	freeFor := func(d time.Duration) func(*Row) { return func(r *Row) { r.FreeSince = now.Add(-d) } }
 	both := func(fs ...func(*Row)) func(*Row) {
@@ -37,7 +37,7 @@ func TestNext(t *testing.T) {
 		age      time.Duration
 		edit     func(*Row)
 		seen     seen
-		ctl      Control
+		ctl      control
 		starting bool
 		want     step
 	}{
