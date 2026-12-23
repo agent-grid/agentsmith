@@ -100,14 +100,24 @@ const QUEUE_HREF = `${OPEN_JOBS_HREF}&status=queued`;
 // with their time. Other unconfirmed rows (SPEC.md §3.1) stay in the table,
 // marked, but are only counted as unconfirmed.
 function liveState(d) {
-  const { total, waiting, queued, oldest_created_at: created, running, running_fleet: onFleet, unconfirmed } = d.live;
+  const { total, waiting, queued, oldest_created_at: created, running, running_fleet: onFleet, running_own_no_agent: onOwn = 0, unconfirmed } = d.live;
   // The Jobs status filter takes one value; link only when it covers all of them.
   const allQueued = waiting > 0 && queued === waiting;
   // Waits are measured to at: now, or the last sync while that is all that is
   // known.
   const stale = staleSync(d.github), at = waitsTo(stale);
   const oldest = created ? Math.max(0, (at - Date.parse(created)) / 1000) : 0;
-  return { rows: d.running || [], stale, at, total, waiting, running, onFleet, oldest, allQueued, unconfirmed };
+  return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed };
+}
+
+// Where the running jobs run, when not all of them are on the fleet.
+// "Elsewhere" is only a runner that isn't known to be the operator's.
+function runningSentence({ running, onFleet, onOwn }) {
+  const rest = running - onFleet - onOwn;
+  if (!onOwn) return `${onFleet} on your own runners, ${rest} elsewhere.`;
+  if (onOwn === running) return running === 1 ? 'It runs on your runner without an agent.' : 'All on your runners without an agent.';
+  return [onFleet ? `${onFleet} on machines with an agent` : null, `${onOwn} on your runners without ${onFleet ? 'one' : 'an agent'}`,
+    rest ? `${rest} elsewhere` : null].filter(Boolean).join(', ') + '.';
 }
 
 // Everything wrong right now, worst first. Each row: a status shape, the
@@ -344,7 +354,7 @@ function liveRow(d, ls, fw = () => null) {
   else if (!ls.running && st) runningSay = 'Nothing was running then.';
   else if (!ls.running) runningSay = 'Nothing is running.';
   else if (ls.onFleet === ls.running) runningSay = ls.running === 1 ? 'It runs on your own runners.' : 'All on your own runners.';
-  else runningSay = `${ls.onFleet} on your own runners, ${ls.running - ls.onFleet} elsewhere.`;
+  else runningSay = runningSentence(ls);
   let waitingSay;
   if (unknown) waitingSay = null;
   else if (!ls.waiting) waitingSay = st ? 'No job was waiting then.' : { text: 'No job is waiting.', tone: 'ok' };

@@ -362,3 +362,69 @@ console.log(d.providers.map(p => p.provider).join(","), own.runners.length, own.
 		t.Errorf("mock=ownrunners: got %q, want %q", got, want)
 	}
 }
+
+// The Overview as ?mock=ownrunners in the address bar gives it: the scenario
+// comes through api.js, and nothing on the page names anyone else's runners.
+func TestOverviewOwnRunnersScenario(t *testing.T) {
+	harness := strings.Replace(cardHarness, `const ov = await import`, `globalThis.sessionStorage.removeItem("agentsmith.mock");
+Object.assign(location, { search: "?mock=ownrunners", hash: "#/overview?window=7d" });
+const ov = await import`, 1)
+	got := runJS(t, harness+`
+const text = n => (n ? n.textContent.replace(/\s+/g, " ").replace(/ ([,.])/g, "$1").trim() : "");
+const main = new Node("main");
+const ctx = { main, query: new URLSearchParams("window=7d"), reload() {} };
+const say = m => { let s = null; walk(m, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Running") walk(n, k => { if (k.classList && k.classList.contains("stat-say")) s = k; }); }); return text(s); };
+const d = await ov.load(ctx);
+ov.view(ctx, d);
+const rows = [], heads = [], legends = [], cells = [];
+let minutes = "";
+walk(card(main), n => { if (n.classList && n.classList.contains("stat-say")) minutes = text(n); });
+walk(main, n => {
+  if (n.attrs && /^provider:/.test(n.attrs["data-scope"] || "")) rows.push(n.attrs["data-scope"]);
+  if (n.tag === "h2" && /^(Your runners|Runners without|Other runners)/.test(text(n))) heads.push(text(n));
+  if (n.classList && n.classList.contains("legend")) legends.push(text(n));
+  if (n.tag === "td") cells.push(text(n));
+});
+console.log(rows.join(","));
+console.log(heads.join(","));
+console.log(minutes.replace(/\S+% ran/, "N% ran"));
+console.log(legends.some(l => l.includes("Your runners without an agent")), legends.some(l => /Other runners|GitHub-hosted|Blacksmith|Depot|yours/.test(l)));
+const live = d.ov.live, running = d.ov.running.filter(j => j.status === "in_progress");
+console.log(live.running_fleet + live.running_own_no_agent === live.running, [...running, ...d.ov.recent].every(j => j.ran_on), cells.includes("not started") && !d.ov.live.waiting, cells.includes("Unknown runner"));
+for (const l of [[7, 3, 4], [4, 0, 4], [1, 0, 1], [8, 3, 4], [5, 0, 4], [7, 3, 0], [3, 3, 0]]) {
+  Object.assign(d.ov.live, { running: l[0], running_fleet: l[1], running_own_no_agent: l[2] });
+  const m = new Node("main");
+  ov.view({ ...ctx, main: m }, d);
+  console.log(say(m));
+}
+process.exit(0);`)
+	want := `provider:own-no-agent
+Your runners without an agent · last 7 days
+All CI time ran on your own runners. N% ran on ones without an agent.
+true false
+true true false false
+3 on machines with an agent, 4 on your runners without one.
+All on your runners without an agent.
+It runs on your runner without an agent.
+3 on machines with an agent, 4 on your runners without one, 1 elsewhere.
+4 on your runners without an agent, 1 elsewhere.
+3 on your own runners, 4 elsewhere.
+All on your own runners.`
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// "not started" is only a job that never started: one that runs or ran
+// without a runner name is on an unknown runner.
+func TestRanOnWithoutRunnerName(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const ui = await import("./js/ui.js");
+const at = "2026-01-02T15:04:05Z";
+for (const j of [{ status: "queued" }, { status: "in_progress", started_at: at }, { status: "completed", conclusion: "success", started_at: at },
+  { status: "completed", conclusion: "cancelled", started_at: at }]) console.log(ui.ranOnCell(j).textContent);
+process.exit(0);`)
+	if want := "not started\nUnknown runner\nUnknown runner\nnot started"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}

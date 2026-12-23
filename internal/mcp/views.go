@@ -101,20 +101,22 @@ var (
 
 // LiveJobs counts every open job, as the Overview's Live now cards do.
 type LiveJobs struct {
-	Waiting      int    `json:"waiting"`
-	OldestWaitS  *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
-	Running      int    `json:"running"`
-	RunningFleet int    `json:"running_fleet"`
-	Unconfirmed  int    `json:"unconfirmed,omitempty"`
+	Waiting           int    `json:"waiting"`
+	OldestWaitS       *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
+	Running           int    `json:"running"`
+	RunningFleet      int    `json:"running_fleet"`
+	RunningOwnNoAgent int    `json:"running_own_no_agent"`
+	Unconfirmed       int    `json:"unconfirmed,omitempty"`
 }
 
 var liveJobsSchema = Obj(map[string]Schema{
-	"waiting":       Int("Jobs waiting for a runner now, exact."),
-	"oldest_wait_s": Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
-	"running":       Int("Jobs running now on any runner, exact."),
-	"running_fleet": Int("Of running, those on the fleet's own runners."),
-	"unconfirmed":   Int("Open jobs the last GitHub sync did not confirm, in neither count."),
-}, "waiting", "running", "running_fleet")
+	"waiting":              Int("Jobs waiting for a runner now, exact."),
+	"oldest_wait_s":        Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
+	"running":              Int("Jobs running now on any runner, exact."),
+	"running_fleet":        Int("Of running, those on machines with an agent."),
+	"running_own_no_agent": Int("Of running, those on your own self-hosted runners without an agent. Not a third party."),
+	"unconfirmed":          Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+}, "waiting", "running", "running_fleet", "running_own_no_agent")
 
 // SyncState is the GitHub sync state. Error is a fixed code.
 type SyncState struct {

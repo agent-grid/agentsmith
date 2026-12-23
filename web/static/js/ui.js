@@ -1,6 +1,6 @@
 // Shared view pieces: page header, window picker, cards, tables, states.
 import { h, na, ago, fmtDur, elapsed, ghLink, shortSHA, fmtAgo, isNum } from './dom.js';
-import { jobPill, ranOnWord, icon, unconfirmedCell } from './status.js';
+import { jobPill, ranOnWord, unknownRunner, icon, unconfirmedCell } from './status.js';
 import { api } from './api.js';
 import { osIcon, osOf } from './icons/platform.js';
 import * as kit from './kit/index.js';
@@ -182,7 +182,7 @@ export function ranOnCell(job) {
   }
   const w = ranOnWord(job);
   if (w) return h('span', { class: 'muted' }, w);
-  return h('span', { class: 'faint nowrap' }, 'not started');
+  return h('span', { class: 'faint nowrap' }, unknownRunner(job) ? 'Unknown runner' : 'not started');
 }
 
 export function jobNameCell(job, compactResult = false) {

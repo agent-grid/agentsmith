@@ -237,13 +237,13 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	if !fresh.lastSuccess.IsZero() {
 		open, args = "COALESCE(j.synced_at>=?,0)", append(args, fresh.lastSuccess.Unix())
 	}
-	query := `SELECT COUNT(*),
+	counts := `SELECT COUNT(*),
 		COUNT(CASE WHEN known AND status<>'in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
 		MIN(CASE WHEN known AND status<>'in_progress' THEN created_at END),
 		COUNT(CASE WHEN known AND status='in_progress' THEN 1 END),
-		COUNT(CASE WHEN known AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END)
-		FROM (SELECT j.status,j.created_at,j.ran_on,` + open + ` AS known FROM jobs j INDEXED BY jobs_by_created
+		COUNT(CASE WHEN known AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END)`
+	query := ` FROM (SELECT j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,` + open + ` AS known FROM jobs j INDEXED BY jobs_by_created
 		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
 	args = append(args, from.Unix(), to.Unix())
 	if len(repos) > 0 {
@@ -253,12 +253,46 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 		}
 	}
 	var oldest sql.NullInt64
-	if err := s.DB.QueryRowContext(ctx, query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet); err != nil {
+	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet); err != nil {
 		return out, err
 	}
 	out.OldestCreatedAt = NullTime(oldest)
 	out.Unconfirmed = out.Total - out.Waiting - out.Running
-	return out, nil
+	own, err := s.runningOwnNoAgent(ctx, query, args)
+	// The two reads are not one snapshot: never more than the first one saw.
+	out.RunningOwnNoAgent = min(own, out.Running-out.RunningFleet)
+	return out, err
+}
+
+// runningOwnNoAgent counts OpenJobTotals' running jobs on the operator's own
+// runners without an agent, which only the classifier can tell from other
+// runners the database holds as "other". from is its FROM clause, still open.
+func (s *Store) runningOwnNoAgent(ctx context.Context, from string, args []any) (int, error) {
+	rules, err := s.ProviderRules(ctx)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT ran_on,labels_json,runner_name,runner_group_name`+from+
+		`) WHERE known AND status='in_progress' AND ran_on IN ('hosted','other')`, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var ranOn, raw, name, group string
+		var labels []string
+		if err := rows.Scan(&ranOn, &raw, &name, &group); err != nil {
+			return 0, err
+		}
+		if err := json.Unmarshal([]byte(raw), &labels); err != nil {
+			return 0, err
+		}
+		if provider.Classify(ranOn, labels, name, group, rules) == api.ProviderOwnNoAgent {
+			n++
+		}
+	}
+	return n, rows.Err()
 }
 
 // jobCols is what scanJob reads, over jobs j LEFT JOIN machines m.

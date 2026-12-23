@@ -11,7 +11,7 @@ import { clock } from '../clock.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as kit from '../kit/index.js';
-import { pill, jobState, unconfirmedCell } from '../status.js';
+import { unknownRunner, pill, jobState, unconfirmedCell } from '../status.js';
 import { staleSync, staleLine, asOf } from '../stale.js';
 import { osIcon, osOf } from '../icons/platform.js';
 import { lucide, withIcon, setLabel } from '../icons/lucide.js';
@@ -147,7 +147,7 @@ export function runnerCell(job) {
       job.runner_name ? h('span', { class: 'mono' }, job.runner_name) : null,
       h('span', { class: 'muted small' }, OWN_NO_AGENT_ONE));
   }
-  return p ? h('span', { class: 'muted nowrap' }, providerName(p)) : kit.dash();
+  return p ? h('span', { class: 'muted nowrap' }, providerName(p)) : unknownRunner(job) ? h('span', { class: 'faint nowrap' }, 'Unknown runner') : kit.dash();
 }
 
 // "Why here?" (SPEC.md §3.5): a disclosure under the runner of a job that

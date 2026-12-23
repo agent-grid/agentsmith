@@ -539,7 +539,10 @@ type OpenTotals struct {
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
 	Running         int        `json:"running"`
 	RunningFleet    int        `json:"running_fleet"` // of Running, on the fleet's runners
-	Unconfirmed     int        `json:"unconfirmed"`   // open rows in neither (SPEC.md §3.1)
+	// RunningOwnNoAgent: of Running, on the operator's own runners without
+	// an agent (ProviderOwnNoAgent).
+	RunningOwnNoAgent int `json:"running_own_no_agent"`
+	Unconfirmed       int `json:"unconfirmed"` // open rows in neither (SPEC.md §3.1)
 }
 
 // LabelCapability is one label set jobs ask for and the online runners that

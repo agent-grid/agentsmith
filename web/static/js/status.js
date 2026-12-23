@@ -125,6 +125,14 @@ export function hintPill(level) {
   return pill('pass', 'ok');
 }
 
+// A job that runs or ran, on a runner GitHub gave no name for (or not yet).
+// A cancelled or skipped job may never have had one: GitHub stamps a start
+// on a job cancelled while queued.
+export function unknownRunner(job) {
+  return !job.ran_on && (job.status === 'in_progress' ||
+    (job.status === 'completed' && !!job.started_at && !['cancelled', 'skipped'].includes(job.conclusion)));
+}
+
 // The fleet machine's name, or the job's provider (SPEC.md §3.1.1).
 export function ranOnWord(job) {
   if (job.ran_on === 'fleet') return job.machine_name || 'fleet';

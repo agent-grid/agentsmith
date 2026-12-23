@@ -312,7 +312,7 @@ function simulateRun(repo, workflow, at, event, branch, sha) {
           machine = runnerMachine(runner);
           perf = machine.perf;
           start = Math.max(start, (runnerFree.get(runner.name) || 0) + between(1, 4) * S);
-        }
+        } else job.kind = 'own'; // no fleet runner is up: one without an agent takes it
       } else if (!own && d.kind === 'hosted') {
         // Two GitHub-hosted images, so Benchmarks has one column for each.
         const arm = job.id % 3 === 0;
