@@ -84,7 +84,8 @@ type Runner struct {
 }
 
 // Runners is the organization's runners on GitHub (SPEC.md §3.8 "Runner
-// registration"), with burst's own token.
+// registration"), with burst's own token. No error of it holds the token or a
+// config: they are logged.
 type Runners interface {
 	// MayStart is ErrGitHubReserve when GitHub's remaining count for this
 	// token's user is down to the reserve, and an error when the count is not

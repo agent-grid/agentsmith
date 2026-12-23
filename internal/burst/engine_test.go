@@ -30,8 +30,9 @@ type world struct {
 	createLost bool // the create works and its answer is lost
 	cloudDown  bool
 	deleteErr  error
-	stuck      bool // a delete is accepted and nothing happens
-	hideVMs    bool // the list lags; Get does not
+	getVMErr   error // only the read of one VM
+	stuck      bool  // a delete is accepted and nothing happens
+	hideVMs    bool  // the list lags; Get does not
 	onCreate   func()
 
 	runners     map[int64]burst.Runner
@@ -39,10 +40,13 @@ type world struct {
 	registerErr error
 	registered  bool // with registerErr: GitHub made the runner all the same
 	githubDown  bool
-	reserve     bool // GitHub's count is down to the reserve; requests still work
-	noAccess    bool // the token lost its access: every read is a 404
-	hideRunners bool // the list lags; Get does not
-	freeDelete  bool // deletes work even while busy, unlike GitHub's
+	reserve     bool  // GitHub's count is down to the reserve; requests still work
+	getErr      error // only the read of one runner
+	dropErr     error // only the delete of a runner
+	countErr    error // GitHub's count can't be read
+	noAccess    bool  // the token lost its access: every read is a 404
+	hideRunners bool  // the list lags; Get does not
+	freeDelete  bool  // deletes work even while busy, unlike GitHub's
 	onRegister  func()
 	onGet       func(id int64)
 
@@ -151,7 +155,17 @@ func (c cloud) down() error {
 	return nil
 }
 
-func (c cloud) Create(_ context.Context, vm burst.VMSpec) error {
+// bounded: the engine gives every outside call a deadline, well before a row
+// is settled without its answer.
+func (w *world) bounded(ctx context.Context) {
+	w.t.Helper()
+	if d, ok := ctx.Deadline(); !ok || time.Until(d) > 5*time.Minute {
+		w.t.Error("an outside call has no deadline, or a long one")
+	}
+}
+
+func (c cloud) Create(ctx context.Context, vm burst.VMSpec) error {
+	c.w.bounded(ctx)
 	c.w.did("create")
 	if vm.JITConfig != jitSecret {
 		c.w.t.Errorf("the VM got the config %q", vm.JITConfig)
@@ -166,7 +180,11 @@ func (c cloud) Create(_ context.Context, vm burst.VMSpec) error {
 	return c.w.createErr
 }
 
-func (c cloud) Get(_ context.Context, name string) (burst.VM, error) {
+func (c cloud) Get(ctx context.Context, name string) (burst.VM, error) {
+	c.w.bounded(ctx)
+	if c.w.getVMErr != nil {
+		return burst.VM{}, c.w.getVMErr
+	}
 	if err := c.down(); err != nil {
 		return burst.VM{}, err
 	}
@@ -177,7 +195,8 @@ func (c cloud) Get(_ context.Context, name string) (burst.VM, error) {
 	return vm, nil
 }
 
-func (c cloud) Delete(_ context.Context, name string) error {
+func (c cloud) Delete(ctx context.Context, name string) error {
+	c.w.bounded(ctx)
 	c.w.did("delete vm")
 	if err := c.down(); err != nil {
 		return err
@@ -188,7 +207,8 @@ func (c cloud) Delete(_ context.Context, name string) error {
 	return c.w.deleteErr
 }
 
-func (c cloud) List(context.Context) ([]burst.VM, error) {
+func (c cloud) List(ctx context.Context) ([]burst.VM, error) {
+	c.w.bounded(ctx)
 	if err := c.down(); err != nil {
 		return nil, err
 	}
@@ -208,14 +228,16 @@ func (c cloud) Check(context.Context) error { return c.down() }
 
 type github struct{ w *world }
 
-func (g github) MayStart(context.Context) error {
+func (g github) MayStart(ctx context.Context) error {
+	g.w.bounded(ctx)
 	if g.w.reserve {
 		return burst.ErrGitHubReserve
 	}
-	return nil
+	return g.w.countErr
 }
 
-func (g github) Register(_ context.Context, spec burst.RunnerSpec) (int64, string, error) {
+func (g github) Register(ctx context.Context, spec burst.RunnerSpec) (int64, string, error) {
+	g.w.bounded(ctx)
 	g.w.did("register")
 	if g.w.onRegister != nil {
 		g.w.onRegister()
@@ -231,7 +253,8 @@ func (g github) Register(_ context.Context, spec burst.RunnerSpec) (int64, strin
 	return g.w.nextID, jitSecret, nil
 }
 
-func (g github) List(context.Context, string) ([]burst.Runner, error) {
+func (g github) List(ctx context.Context, _ string) ([]burst.Runner, error) {
+	g.w.bounded(ctx)
 	if g.w.githubDown || g.w.noAccess {
 		return nil, errDown
 	}
@@ -244,7 +267,11 @@ func (g github) List(context.Context, string) ([]burst.Runner, error) {
 	return out, nil
 }
 
-func (g github) Get(_ context.Context, _ string, id int64) (burst.Runner, error) {
+func (g github) Get(ctx context.Context, _ string, id int64) (burst.Runner, error) {
+	g.w.bounded(ctx)
+	if g.w.getErr != nil {
+		return burst.Runner{}, g.w.getErr
+	}
 	if g.w.onGet != nil {
 		g.w.onGet(id)
 	}
@@ -258,7 +285,11 @@ func (g github) Get(_ context.Context, _ string, id int64) (burst.Runner, error)
 	return r, nil
 }
 
-func (g github) Delete(_ context.Context, _ string, id int64) error {
+func (g github) Delete(ctx context.Context, _ string, id int64) error {
+	g.w.bounded(ctx)
+	if g.w.dropErr != nil {
+		return g.w.dropErr
+	}
 	g.w.did("delete runner")
 	r, ok := g.w.runners[id]
 	switch {
@@ -638,7 +669,8 @@ func (g busyOnDelete) Delete(ctx context.Context, org string, id int64) error {
 	return g.github.Delete(ctx, org, id)
 }
 
-// A read that fails moves nothing but the end time, however long it lasts.
+// While GitHub can't be read, a VM that exists moves only at its end time,
+// however long it lasts.
 func TestOutages(t *testing.T) {
 	for name, set := range map[string]func(*world, bool){
 		"GitHub is down":            func(w *world, v bool) { w.githubDown = v },
@@ -686,6 +718,13 @@ func TestGitHubReserve(t *testing.T) {
 			t.Fatalf("rows %v, %v, calls %v", rows, err, w.calls)
 		}
 	})
+	t.Run("no start when the count is not known", func(t *testing.T) {
+		w := newWorld(t)
+		w.countErr = errDown
+		if _, err := w.start(); !errors.Is(err, burst.ErrNotStarted) || len(w.calls) != 0 {
+			t.Fatalf("error %v, calls %v", err, w.calls)
+		}
+	})
 	t.Run("a start under way is finished", func(t *testing.T) {
 		w := newWorld(t)
 		w.onRegister = func() { w.reserve = true }
@@ -731,6 +770,175 @@ func TestGitHubReserve(t *testing.T) {
 		w.mustPass(minute)
 		w.want(burst.Deleted, burst.EndDeleteAll)
 	})
+}
+
+// While only the cloud can't be read, GitHub still answers: a busy VM stays,
+// the others time out, and their VMs go when the cloud is back.
+func TestCloudOutage(t *testing.T) {
+	for _, tc := range []struct {
+		state        burst.State
+		online, busy bool
+		then         burst.State
+		reason       string
+	}{
+		{burst.Booting, false, false, burst.Deleting, burst.EndBootTimeout},
+		{burst.Idle, true, false, burst.Deleting, burst.EndIdle},
+		{burst.Busy, true, true, burst.Busy, ""},
+	} {
+		w := newWorld(t)
+		w.mustStart()
+		w.runner(tc.online, tc.busy)
+		w.mustPass(minute)
+		w.want(tc.state, "")
+		w.cloudDown = true
+		for range 5 {
+			if w.pass(20*minute) == nil {
+				t.Errorf("%s: the pass says nothing", tc.state)
+			}
+		}
+		w.want(tc.then, tc.reason)
+		if len(w.vms) != 1 {
+			t.Fatalf("%s: VMs %v", tc.state, w.vms)
+		}
+		w.cloudDown = false
+		w.mustPass(minute)
+		w.mustPass(minute)
+		if tc.then == burst.Busy {
+			w.want(burst.Busy, "")
+			continue
+		}
+		w.want(burst.Deleted, tc.reason)
+		w.clean()
+	}
+}
+
+// The list works and one read or delete by itself fails: that is no answer,
+// so the VM and its job stay, and the next pass that gets one goes on.
+func TestOneCallFails(t *testing.T) {
+	down := &burst.CloudError{Code: burst.CloudUnavailable}
+	for _, tc := range []struct {
+		name string
+		busy bool // else idle, and past its idle time
+		set  func(*world, bool)
+	}{
+		{"the read of a VM the list lacks", true, func(w *world, v bool) { w.hideVMs, w.getVMErr = v, when(v, down) }},
+		{"the read of a runner the list lacks", true, func(w *world, v bool) { w.hideRunners, w.getErr = v, when(v, errDown) }},
+		{"the read just before a runner's delete", false, func(w *world, v bool) { w.getErr = when(v, errDown) }},
+		{"the delete of a runner", false, func(w *world, v bool) { w.dropErr = when(v, errDown) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.mustStart()
+			w.runner(true, tc.busy)
+			w.mustPass(minute)
+			state := w.row().State
+			tc.set(w, true)
+			for range 3 {
+				if w.pass(10*minute) == nil {
+					t.Error("the pass says nothing")
+				}
+				w.want(state, "")
+			}
+			if len(w.vms) != 1 || len(w.runners) != 1 {
+				t.Fatalf("deleted without an answer: %v", w.calls)
+			}
+			tc.set(w, false)
+			w.mustPass(minute)
+			if tc.busy {
+				w.want(burst.Busy, "")
+				return
+			}
+			w.mustPass(minute)
+			w.want(burst.Deleted, burst.EndIdle)
+			w.clean()
+		})
+	}
+}
+
+func when(v bool, err error) error {
+	if v {
+		return err
+	}
+	return nil
+}
+
+// A create that is answered after its row ended: the start says so, and the
+// VM goes at once, because a deleted row is in no later pass.
+func TestCreateAnswersTooLate(t *testing.T) {
+	for _, settled := range []bool{false, true} {
+		w := newWorld(t)
+		w.onCreate = func() {
+			w.ctl.Paused = true
+			if err := w.e.DeleteAll(t.Context()); err != nil {
+				t.Error(err)
+			}
+			if settled {
+				w.mustPass(11 * minute)
+				w.want(burst.Deleted, burst.EndDeleteAll)
+			}
+		}
+		r, err := w.start()
+		if !errors.Is(err, burst.ErrNotStarted) || r.State == burst.Booting {
+			t.Errorf("settled %v: %s, %v", settled, r.State, err)
+		}
+		if len(w.vms) != 0 {
+			t.Errorf("settled %v: a VM is left: %v", settled, w.calls)
+		}
+	}
+	// A pass that only saw the VM first is no reason to end it.
+	w := newWorld(t)
+	w.e.Cloud = seenFirst{cloud{w}}
+	if r, err := w.start(); err != nil || r.State != burst.Booting || len(w.vms) != 1 {
+		t.Errorf("%s, %v, VMs %v", r.State, err, w.vms)
+	}
+	w.want(burst.Booting, "")
+}
+
+type seenFirst struct{ cloud }
+
+func (c seenFirst) Create(ctx context.Context, vm burst.VMSpec) error {
+	err := c.cloud.Create(ctx, vm)
+	c.w.mustPass(0)
+	return err
+}
+
+// What the server stops in the middle of is still written down.
+func TestStopDuringStart(t *testing.T) {
+	w := newWorld(t)
+	ctx, stop := context.WithCancel(t.Context())
+	w.onCreate = stop
+	r, err := w.e.Start(ctx, burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", Labels: []string{"linux"}, Lifetime: time.Hour})
+	if err != nil || r.State != burst.Booting {
+		t.Fatalf("%s, %v", r.State, err)
+	}
+	w.want(burst.Booting, "")
+}
+
+// Delete all goes on when one row can't be written.
+func TestDeleteAllWithAWriteError(t *testing.T) {
+	w := newWorld(t)
+	first := w.mustStart()
+	w.clock = w.clock.Add(minute)
+	second := w.mustStart()
+	w.e.Ledger = badRow{w.st, first.ID}
+	if err := w.e.DeleteAll(t.Context()); !errors.Is(err, errDown) {
+		t.Fatalf("error %v", err)
+	}
+	if _, left := w.vms[second.Name]; left || len(w.vms) != 1 {
+		t.Fatalf("VMs %v", w.vms)
+	}
+}
+
+type badRow struct {
+	*store.Store
+	id string
+}
+
+func (l badRow) UpdateBurstVM(ctx context.Context, r burst.Row) (bool, error) {
+	if r.ID == l.id {
+		return false, errDown
+	}
+	return l.Store.UpdateBurstVM(ctx, r)
 }
 
 // A list that lags does not make a runner or a VM "gone".
