@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, BURST_DEMO, overviewBurst } from './mock_burst.js';
-import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, BACKLOG_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -2381,7 +2381,7 @@ export async function handle(method, path, body, mode) {
       () => waitingOverview(sampleWindow(w), now).waiting);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
-    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === BACKLOG_MODE)) return waitingJobs(q, repoFilter(q));
+    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {

@@ -67,7 +67,12 @@ export function unconfirmedSince(job) {
 // A last known job shows the time it had by the last sync, on one line: "Had
 // waited 2m 00s", "Had run 5m 00s". The line above its table says as of when;
 // the cell says it in its tooltip and to screen readers.
+// A probably finished job (SPEC.md §3.1) says when its runner went idle.
 export function unconfirmedCell(job) {
+  if (job.probably_finished_at) {
+    return h('span', { class: 'muted probably-finished', title: 'The agent reported this job\'s runner idle after the job started, so it has probably finished. GitHub still shows it in progress; the next sync brings the result.' },
+      `Runner went idle ${clockOrStamp(job.probably_finished_at)}, waiting for GitHub to confirm`);
+  }
   const running = job.status === 'in_progress', since = running ? job.started_at : job.created_at;
   if (job.last_known && job.confirmed_at && since) {
     const s = Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(since)) / 1000), when = `as of ${confirmedWhen(job)}`;
@@ -81,6 +86,7 @@ export function unconfirmedCell(job) {
 
 export function jobState(job) {
   const st = job.status;
+  if (job.probably_finished_at && st !== 'completed') return ['neutral', 'probably finished'];
   if (job.unconfirmed && st !== 'completed') return ['warn', st === 'in_progress' ? 'running?' : 'waiting?'];
   if (st === 'in_progress') return ['running', 'running'];
   if (st === 'queued' || st === 'waiting' || st === 'pending' || st === 'requested') return ['queued', st === 'queued' ? 'queued' : st];
