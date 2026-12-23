@@ -23,8 +23,8 @@ func burstPoolProps(more map[string]Schema) map[string]Schema {
 var BurstStatusSchema = Obj(map[string]Schema{
 	"as_of": asOfSchema, "truncated": Bool("vms was cut to fit 64 KiB; states counts them all."),
 	"mode": Enum("off, dry_run (it only shows what it would start) or on.", api.BurstOff, api.BurstDryRun, api.BurstOn),
-	"blocked": Arr(Enum("", api.BurstBlockedUnavailable, api.BurstBlockedAzureUnset, api.BurstBlockedAzureSecret, api.BurstBlockedGitHubToken, api.BurstBlockedSyncStale, api.BurstBlockedNoPools),
-		"Every reason why no VM can start for any pool. unavailable: this version or server can't make VMs at all. sync_stale: what waits is not known."),
+	"blocked": Arr(Enum("", api.BurstBlockedUnavailable, api.BurstBlockedAzureUnset, api.BurstBlockedAzureSecret, api.BurstBlockedGitHubToken, api.BurstBlockedSyncStale, api.BurstBlockedNoPools, api.BurstBlockedClients),
+		"Every reason why no VM can start for any pool. unavailable: this version or server can't make VMs at all. sync_stale: what waits is not known. clients_failed: the server's log says why."),
 	"pause": Obj(map[string]Schema{
 		"since": timeS(""), "reason": Enum("failures: three in a row of pool. delete_all: the admin deleted every VM.", "failures", "quota", "credential", "delete_all"),
 		"pool": Obj(burstPoolProps(nil), "org", "group", "labels"),
@@ -40,8 +40,9 @@ var BurstStatusSchema = Obj(map[string]Schema{
 		"reason": Enum("The first limit its next VM would meet; absent when none. backoff: it waits after a failure.",
 			api.BurstReasonPaused, api.BurstReasonOff, api.BurstReasonBackoff, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonMaxVMs),
 	}), "org", "group", "labels"), ""),
+	"last_list": Obj(map[string]Schema{"at": timeS(""), "vms": Int("VMs of this installation that the cloud named, also those that vms lacks; the reaper deletes those.")}, "at", "vms"),
 	"day": Obj(map[string]Schema{
-		"vm_hours": Num("The last 24 hours, as the daily cap counts them."),
+		"vm_hours": Num("The last 24 hours, as the daily cap counts them, rounded up to 0.01."),
 		"usd":      Num("An estimate at each VM's own price, not a bill; absent when a price is not known."),
 	}, "vm_hours"),
 }, "as_of", "mode", "blocked", "states", "vms", "pools", "day")

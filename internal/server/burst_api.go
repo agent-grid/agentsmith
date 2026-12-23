@@ -65,6 +65,18 @@ func (s *Server) burstStatus(ctx context.Context) (api.BurstStatus, error) {
 	if len(set.Pools) == 0 {
 		out.Blocked = append(out.Blocked, api.BurstBlockedNoPools)
 	}
+	s.burst.mu.Lock()
+	failed := s.burst.failed
+	s.burst.mu.Unlock()
+	if failed {
+		out.Blocked = append(out.Blocked, api.BurstBlockedClients)
+	}
+	var last store.BurstVMList
+	if found, err := s.Store.GetState(ctx, store.StateBurstVMs, &last); err != nil {
+		return out, err
+	} else if found {
+		out.LastList = &api.BurstList{At: last.At, VMs: last.VMs}
+	}
 	var pools []burst.Pool
 	for _, p := range set.Pools {
 		pools = append(pools, burst.Pool{Org: poolOrg(p), Group: p.Group, Labels: p.Labels})
@@ -91,13 +103,16 @@ func (s *Server) burstStatus(ctx context.Context) (api.BurstStatus, error) {
 		out.VMs = append(out.VMs, api.BurstVM{BurstPoolRef: ref(v.Pool()), Name: v.Name, State: string(v.State), Repo: v.Repo,
 			StateSince: v.StateAt, CreatedAt: v.CreatedAt, ExpiresAt: v.ExpiresAt, EndReason: v.EndReason})
 	}
-	out.Day.VMHours = math.Round(st.VMHours*10) / 10
+	out.Day.VMHours = roundUp(st.VMHours)
 	if st.USD != nil {
-		usd := math.Round(*st.USD*100) / 100
+		usd := roundUp(*st.USD)
 		out.Day.USD = &usd
 	}
 	return out, nil
 }
+
+// roundUp gives two decimals and never makes 0 of a VM that ran.
+func roundUp(x float64) float64 { return math.Ceil(x*100-1e-6) / 100 }
 
 // confirmBurst reads the body and checks the admin password under the login
 // limiter. It answers the request itself and returns "" on any failure.
@@ -125,8 +140,9 @@ func (s *Server) handleBurstResume(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleBurstDeleteAll pauses first, whatever comes after, and deletes in the
-// background: many VMs take longer than a request may.
+// handleBurstDeleteAll pauses and marks every VM as ending before it answers,
+// so that a restart forgets none. Only the cloud's deletes are left to the
+// background: many of them take longer than a request may.
 func (s *Server) handleBurstDeleteAll(w http.ResponseWriter, r *http.Request) {
 	hash := s.confirmBurst(w, r, "burst delete all")
 	if hash == "" {
@@ -138,31 +154,58 @@ func (s *Server) handleBurstDeleteAll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "The admin password changed; sign in again.")
 		return
 	}
-	// A row that can't be written stops no delete. A pause that can't be
-	// stored holds in this process.
-	s.logBurst(ctx, "delete all", errors.Join(err, s.burst.engine.PauseForDeleteAll(ctx, store.ActorDashboard)))
-	st, statusErr := s.burstStatus(ctx)
-	ready, err := s.burstCanEnd(ctx)
-	s.logBurst(ctx, "delete all", errors.Join(statusErr, err))
-	if ready {
-		s.burst.mu.Lock()
-		ctx := s.burst.base
-		s.burst.mu.Unlock()
-		s.goBackground(func() { s.logBurst(ctx, "delete all", s.burst.engine.DeleteAll(ctx, store.ActorDashboard)) })
+	// A row that can't be written stops no delete.
+	ended, endErr := s.burst.engine.EndAll(ctx, store.ActorDashboard)
+	ready, readyErr := s.burstCanEnd(ctx)
+	sent := false
+	if ready && len(ended) > 0 {
+		if sent = s.deleteBurst(ended); !sent {
+			readyErr = errors.Join(readyErr, errors.New("the server is stopping: the next start sends the deletes"))
+		}
 	}
+	st, statusErr := s.burstStatus(ctx)
+	s.logBurst(ctx, "delete all", errors.Join(err, endErr, readyErr, statusErr))
 	if statusErr != nil {
-		writeError(w, http.StatusInternalServerError, "burst_state_unknown", "No new on-demand VM starts, but which VMs exist could not be read. Look again in a minute.")
+		what := "no delete was sent yet"
+		if sent {
+			what = "a delete is being sent for each VM that was known"
+		}
+		writeError(w, http.StatusInternalServerError, "burst_state_unknown", "No new on-demand VM starts, and "+what+", but what is left could not be read. Ask again in a minute.")
 		return
 	}
-	out := api.BurstDeleteAll{Result: api.BurstDeleteAllNothing, Status: st}
+	out := api.BurstDeleteAll{Status: st}
+	for _, v := range st.VMs {
+		if v.State != string(burst.Deleting) {
+			out.Unmarked++
+		}
+	}
 	switch {
-	case len(st.VMs) == 0:
-	case ready:
-		out.Result = api.BurstDeleteAllDeleting
-	default:
+	case len(st.VMs) == 0 && (st.LastList == nil || st.LastList.VMs == 0):
+		out.Result = api.BurstDeleteAllNothing
+	case !ready:
 		out.Result = api.BurstDeleteAllUnreachable
+	case len(st.VMs) == 0:
+		out.Result = api.BurstDeleteAllLeftover
+	case out.Unmarked > 0:
+		out.Result = api.BurstDeleteAllIncomplete
+	default:
+		out.Result = api.BurstDeleteAllDeleting
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// deleteBurst sends the deletes in the background, false when the server is
+// stopping.
+func (s *Server) deleteBurst(rows []burst.Row) bool {
+	b := s.burst
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stopped {
+		return false
+	}
+	ctx := b.base
+	s.goBackground(func() { s.logBurst(ctx, "delete all", b.engine.DeleteEnded(ctx, rows)) })
+	return true
 }
 
 func (s *Server) mcpBurstTool() mcp.Tool {

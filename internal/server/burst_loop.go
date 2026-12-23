@@ -42,6 +42,10 @@ type burstState struct {
 
 	mu   sync.Mutex
 	base context.Context // ends with the server
+	// stopped: base has ended, and nothing may join what Server.Wait waits for.
+	stopped bool
+	// failed: burstReady's last try ended with an error.
+	failed bool
 	// access is what the engine's clients were made from, zero when they are
 	// not to be used.
 	access burstAccess
@@ -77,6 +81,14 @@ func (s *Server) startBurst(ctx context.Context) {
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return
 	}
+	// While stopped is false this one is waited for, so a Wait that is about to
+	// return can't meet a new one.
+	s.goBackground(func() {
+		<-ctx.Done()
+		s.burst.mu.Lock()
+		s.burst.stopped = true
+		s.burst.mu.Unlock()
+	})
 	every := func(d time.Duration, run func(context.Context)) {
 		s.goBackground(func() {
 			again, stop := s.burst.ticks(d)
@@ -109,13 +121,14 @@ func (s *Server) startBurst(ctx context.Context) {
 // burstReady gives the engine clients for what is stored now and says whether
 // there are any: not without the Azure settings and both credentials, not in a
 // demo or development server, and not while openBurst gives none.
-func (s *Server) burstReady(ctx context.Context) (bool, error) {
+func (s *Server) burstReady(ctx context.Context) (ready bool, err error) {
 	b := s.burst
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return false, nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	defer func() { b.failed = err != nil }()
 	set, err := s.Store.BurstSettings(ctx)
 	if err != nil {
 		return false, err

@@ -71,6 +71,12 @@ type world struct {
 	calls []string // everything that changes something, in order
 }
 
+// deleteAll is both halves of Delete all.
+func (w *world) deleteAll(by string) error {
+	rows, err := w.e.EndAll(w.t.Context(), by)
+	return errors.Join(err, w.e.DeleteEnded(w.t.Context(), rows))
+}
+
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	st, err := store.Open(store.Memory)
@@ -618,7 +624,7 @@ func TestChangedDuringStart(t *testing.T) {
 		"off":        func(w *world) { w.ctl.On = false },
 		"paused":     (*world).pause,
 		"off, seen":  func(w *world) { w.ctl.On = false; w.mustPass(0) },
-		"delete all": func(w *world) { _ = w.e.DeleteAll(w.t.Context(), "dashboard") },
+		"delete all": func(w *world) { _ = w.deleteAll("dashboard") },
 	}
 	for name, change := range stop {
 		t.Run("registering, "+name, func(t *testing.T) {
@@ -708,7 +714,7 @@ func TestOffAndDeleteAll(t *testing.T) {
 		w.mustStart()
 		w.runner(tc.online, tc.busy)
 		w.mustPass(minute)
-		if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
+		if err := w.deleteAll("dashboard"); err != nil {
 			t.Fatal(err)
 		}
 		if removed := len(w.vms) == 0; removed != tc.all {
@@ -724,7 +730,7 @@ func TestDeleteAllDuringAnOutage(t *testing.T) {
 	w.mustStart()
 	w.mustStart()
 	w.cloudDown = true
-	if err := w.e.DeleteAll(t.Context(), "dashboard"); burst.CloudCode(err) != burst.CloudUnavailable {
+	if err := w.deleteAll("dashboard"); burst.CloudCode(err) != burst.CloudUnavailable {
 		t.Fatalf("error %v", err)
 	}
 	rows, err := w.st.LiveBurstVMs(t.Context())
@@ -753,7 +759,7 @@ func TestDeleteAllBehindAPass(t *testing.T) {
 	w.mustPass(minute)
 	w.want(burst.Idle, "")
 	w.e.Ledger = &staleOnce{w.st, old}
-	if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
+	if err := w.deleteAll("dashboard"); err != nil {
 		t.Fatal(err)
 	}
 	w.want(burst.Deleting, burst.EndDeleteAll)
@@ -907,7 +913,7 @@ func TestGitHubReserve(t *testing.T) {
 		w.runner(true, true)
 		w.mustPass(minute)
 		w.reserve, w.githubDown = true, true
-		if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil || len(w.vms) != 0 {
+		if err := w.deleteAll("dashboard"); err != nil || len(w.vms) != 0 {
 			t.Fatalf("%v, VMs %v", err, w.vms)
 		}
 		w.mustPass(minute)
@@ -1011,7 +1017,7 @@ func TestCreateAnswersTooLate(t *testing.T) {
 	for _, settled := range []bool{false, true} {
 		w := newWorld(t)
 		w.onCreate = func() {
-			if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
+			if err := w.deleteAll("dashboard"); err != nil {
 				t.Error(err)
 			}
 			if settled {
@@ -1032,7 +1038,7 @@ func TestCreateAnswersTooLate(t *testing.T) {
 		w := newWorld(t)
 		w.createErr = &burst.CloudError{Code: burst.CloudQuota, Definite: true}
 		w.onCreate = func() {
-			if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
+			if err := w.deleteAll("dashboard"); err != nil {
 				t.Error(err)
 			}
 			if wait > 0 {
@@ -1073,18 +1079,35 @@ func TestStopDuringStart(t *testing.T) {
 	w.want(burst.Booting, "")
 }
 
-// Delete all goes on when one row can't be written.
+// A Resume between the two halves of Delete all stays.
+func TestResumeBeforeTheDeletes(t *testing.T) {
+	w := newWorld(t)
+	w.mustStart()
+	rows, err := w.e.EndAll(t.Context(), "dashboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.wantPaused(burst.PauseDeleteAll)
+	w.resume()
+	if err := w.e.DeleteEnded(t.Context(), rows); err != nil || len(w.vms) != 0 {
+		t.Errorf("%v, %d VMs left", err, len(w.vms))
+	}
+	w.wantPaused("")
+}
+
+// Delete all goes on when one row can't be written, and that VM goes as well.
 func TestDeleteAllWithAWriteError(t *testing.T) {
 	w := newWorld(t)
 	first := w.mustStart()
 	w.clock = w.clock.Add(minute)
-	second := w.mustStart()
+	w.mustStart()
 	w.e.Ledger = badRow{w.st, first.ID}
-	if err := w.e.DeleteAll(t.Context(), "dashboard"); !errors.Is(err, errDown) {
+	if err := w.deleteAll("dashboard"); !errors.Is(err, errDown) {
 		t.Fatalf("error %v", err)
 	}
-	if _, left := w.vms[second.Name]; left || len(w.vms) != 1 {
-		t.Fatalf("VMs %v", w.vms)
+	rows, err := w.st.LiveBurstVMs(t.Context())
+	if err != nil || len(w.vms) != 0 || rows[0].State != burst.Booting || rows[1].State != burst.Deleting {
+		t.Fatalf("VMs %v, rows %v, %v", w.vms, rows, err)
 	}
 }
 

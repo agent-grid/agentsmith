@@ -118,10 +118,11 @@ type BurstStatus struct {
 	Blocked []string    `json:"blocked"`
 	Pause   *BurstPause `json:"pause,omitempty"` // absent: not paused
 	// States counts the VMs by state; a state without any is left out.
-	States map[string]int    `json:"states"`
-	VMs    []BurstVM         `json:"vms"` // not deleted, oldest first
-	Pools  []BurstPoolStatus `json:"pools"`
-	Day    BurstDay          `json:"day"`
+	States   map[string]int    `json:"states"`
+	VMs      []BurstVM         `json:"vms"` // not deleted, oldest first
+	Pools    []BurstPoolStatus `json:"pools"`
+	Day      BurstDay          `json:"day"`
+	LastList *BurstList        `json:"last_list,omitempty"` // absent before the first
 }
 
 // BurstStatus.Blocked.
@@ -132,12 +133,15 @@ const (
 	BurstBlockedGitHubToken   = "github_token_missing" // burst's own token
 	BurstBlockedSyncStale     = "sync_stale"           // what waits is not known: GitHub was not read recently, or never
 	BurstBlockedNoPools       = "no_pools"
-	BurstReasonOff            = "off" // BurstPoolStatus.Reason, beside hours_cap, spend_cap and max_vms
+	BurstBlockedClients       = "clients_failed" // the server could not make its clients; its log says why
+	BurstReasonOff            = "off"            // BurstPoolStatus.Reason, beside hours_cap, spend_cap and max_vms
 	BurstReasonPaused         = "paused"
 	BurstReasonBackoff        = "backoff" // it waits after a failure, or for an ended VM to be judged
 	BurstDeleteAllDeleting    = "deleting"
 	BurstDeleteAllNothing     = "nothing"
 	BurstDeleteAllUnreachable = "unreachable"
+	BurstDeleteAllIncomplete  = "incomplete"
+	BurstDeleteAllLeftover    = "leftover"
 )
 
 // BurstPause is why no new VM starts until Resume.
@@ -174,9 +178,17 @@ type BurstVM struct {
 	EndReason  string    `json:"end_reason,omitempty"` // why it goes
 }
 
+// BurstList is the reaper's last list of the cloud that could be read.
+type BurstList struct {
+	At time.Time `json:"at"`
+	// VMs is how many VMs of this installation it named, also those without a
+	// row, which are in no other field.
+	VMs int `json:"vms"`
+}
+
 // BurstDay is the last 24 hours as the daily caps count them.
 type BurstDay struct {
-	VMHours float64 `json:"vm_hours"`
+	VMHours float64 `json:"vm_hours"` // rounded up to 0.01, as USD is
 	// USD is an estimate at each VM's own price, absent when one has none.
 	USD *float64 `json:"usd,omitempty"`
 }
@@ -190,9 +202,16 @@ type BurstConfirm struct {
 // BurstDeleteAll is the answer of delete-all. Burst is paused, whatever Result
 // says.
 type BurstDeleteAll struct {
-	// Result: deleting (it goes on in the background), nothing (no VM is
-	// known), or unreachable (there are VMs, and Status.Blocked says why they
-	// can't be deleted).
-	Result string      `json:"result"`
-	Status BurstStatus `json:"status"`
+	// Result:
+	// deleting: every VM is marked, and its delete is repeated until it is gone;
+	// incomplete: Unmarked VMs could not be marked, so ask again;
+	// unreachable: there are VMs, and Status.Blocked says why no delete can be
+	// sent; those that are marked go once one can;
+	// leftover: no VM is known by its row, but Status.LastList counted some,
+	// which the reaper deletes;
+	// nothing: no VM is known.
+	Result string `json:"result"`
+	// Unmarked is how many VMs of Status are not marked as ending.
+	Unmarked int         `json:"unmarked,omitempty"`
+	Status   BurstStatus `json:"status"`
 }

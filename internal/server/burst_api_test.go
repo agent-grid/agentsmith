@@ -76,6 +76,7 @@ func TestBurstStatus(t *testing.T) {
 		"no client secret":   {api.BurstOn, unset(store.SecretBurstAzure), want{"azure_secret_missing", "", ""}},
 		"no GitHub token":    {api.BurstOn, unset(store.SecretBurstGitHub), want{"github_token_missing", "", ""}},
 		"sync outdated":      {api.BurstOn, func(e *loopEnv) { e.advance(time.Hour) }, want{"sync_stale", "", ""}},
+		"sync paused":        {api.BurstOn, func(e *loopEnv) { e.synced(func(g *api.GitHubStatus) { g.PauseReason = "rate_limit" }) }, want{"sync_stale", "", ""}},
 		"never synced":       {api.BurstOn, func(e *loopEnv) { e.synced(func(g *api.GitHubStatus) { g.LastSuccessAt = nil }) }, want{"sync_stale", "", ""}},
 		"max_vms":            {api.BurstOn, func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.MaxVMs = 1 }) }, want{"", "max_vms", ""}},
 		"hours cap":          {api.BurstOn, func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.MaxVMHoursPerDay = 1 }) }, want{"", "hours_cap", ""}},
@@ -112,6 +113,13 @@ func TestBurstStatus(t *testing.T) {
 		})
 	}
 
+	// A VM that ran for a minute is not nothing.
+	short := newLoopEnv(t, api.BurstOn)
+	short.row(burst.Busy, func(r *burst.Row) { r.CreatingAt, r.USDPerHour = short.now().Add(-time.Minute), 0.1 })
+	if d := short.status().Day; d.VMHours != 0.02 || d.USD == nil || *d.USD != 0.01 {
+		t.Errorf("a minute: %+v", d)
+	}
+
 	// Unknown is absent, never 0; and what can't be read is an error.
 	e := newLoopEnv(t, api.BurstOn)
 	e.row(burst.Busy, func(r *burst.Row) { r.CreatingAt = e.now().Add(-time.Hour) })
@@ -125,8 +133,8 @@ func TestBurstStatus(t *testing.T) {
 	}
 	e.srv.Cfg.Dev = false
 	e.row(burst.Deleted, func(r *burst.Row) { r.EndReason, r.DeletedAt = burst.EndDone, e.now() }) // not listed any more
-	e.store(func(b *api.BurstSettings) { b.Pools = nil })
-	if got := e.status(); !slices.Equal(got.Blocked, []string{"no_pools"}) || len(got.Pools) != 0 || len(got.VMs) != 1 {
+	e.store(func(b *api.BurstSettings) { b.Pools, b.Azure = nil, nil })
+	if got := e.status(); !slices.Equal(got.Blocked, []string{"azure_unset", "no_pools"}) || len(got.Pools) != 0 || len(got.VMs) != 1 {
 		t.Errorf("no pools: %+v", got)
 	}
 	e.hideVMs()
@@ -208,10 +216,21 @@ func TestBurstDeleteAll(t *testing.T) {
 		t.Errorf("without an audit row: %d %s, %d VMs", code, body, len(e.out.vms))
 	}
 	e.hideVMs()
-	if code, body := e.deleteAll(); code != http.StatusInternalServerError || !strings.Contains(string(body), "burst_state_unknown") {
-		t.Errorf("rows that can't be read: %d %s", code, body)
+	unknown := func(name string, e *loopEnv, sent bool) {
+		t.Helper()
+		code, body := e.deleteAll()
+		e.srv.Wait()
+		says := "no delete was sent yet"
+		if sent {
+			says = "a delete is being sent"
+		}
+		if p, err := e.srv.burst.engine.PauseState(t.Context()); code != http.StatusInternalServerError || !strings.Contains(string(body), "burst_state_unknown") || !strings.Contains(string(body), says) || err != nil || p.Reason != burst.PauseDeleteAll {
+			t.Errorf("%s: %d %s, paused by %q, %v", name, code, body, p.Reason, err)
+		}
 	}
-	e.srv.Wait()
+	_, err = e.st.DB.Exec(`DROP TRIGGER no_audit`)
+	e.ok(err)
+	unknown("rows that can't be read", e, false)
 
 	// While the settings can't be read, the clients made before still delete.
 	e = newLoopEnv(t, api.BurstOn)
@@ -219,10 +238,15 @@ func TestBurstDeleteAll(t *testing.T) {
 	e.row(burst.Busy, nil)
 	_, err = e.st.DB.Exec(`UPDATE settings SET value_json = 'broken' WHERE key = 'burst'`)
 	e.ok(err)
-	code, body = e.deleteAll()
-	e.srv.Wait()
-	if code != http.StatusInternalServerError || !strings.Contains(string(body), "burst_state_unknown") || len(e.out.vms) != 0 {
-		t.Errorf("settings that can't be read: %d %s, %d VMs", code, body, len(e.out.vms))
+	if unknown("settings that can't be read", e, true); len(e.out.vms) != 0 {
+		t.Errorf("settings that can't be read: %d VMs", len(e.out.vms))
+	}
+	e = newLoopEnv(t, api.BurstOn) // after a restart there are no clients
+	e.row(burst.Busy, nil)
+	_, err = e.st.DB.Exec(`UPDATE settings SET value_json = 'broken' WHERE key = 'burst'`)
+	e.ok(err)
+	if unknown("settings, and no clients", e, false); e.states() != "deleting delete_all" {
+		t.Errorf("not marked: %s", e.states())
 	}
 }
 
@@ -242,18 +266,22 @@ func TestBurstDeleteAllInDev(t *testing.T) {
 	}
 }
 
-// The deletes end with the server, and Wait waits for them, so none runs when
-// the store is closed.
+// A server that stops during the first delete has marked every VM, so the next
+// start deletes the others. Wait waits for the delete under way, and none
+// starts after it.
 func TestBurstDeleteAllAndStop(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
-	vm := e.row(burst.Busy, nil)
-	e.out.runners[vm.Name] = burst.Runner{ID: 1, Name: vm.Name, Online: true, Busy: true} // the loops leave it alone
+	for i := range 2 {
+		vm := e.row(burst.Busy, func(r *burst.Row) { r.RunnerID = int64(i + 1) })
+		e.out.runners[vm.Name] = burst.Runner{ID: int64(i + 1), Name: vm.Name, Online: true, Busy: true} // the loops leave it alone
+	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	e.srv.startBurst(ctx)
 	deleting, goOn := make(chan struct{}), make(chan struct{})
 	e.out.onDrop = func() { close(deleting); <-goOn }
-	if code, body := e.deleteAll(); code != http.StatusOK {
+	code, body := e.deleteAll()
+	if got := decode[api.BurstDeleteAll](t, body); code != http.StatusOK || got.Result != "deleting" || got.Status.States["deleting"] != 2 {
 		t.Fatalf("%d %s", code, body)
 	}
 	<-deleting
@@ -267,8 +295,88 @@ func TestBurstDeleteAllAndStop(t *testing.T) {
 	}
 	close(goOn)
 	<-waited
-	if e.out.lastErr == nil {
-		t.Error("a delete goes on after the server stopped")
+	if e.out.lastErr == nil || len(e.out.vms) != 1 {
+		t.Errorf("the deletes go on after the server stopped: %d VMs left", len(e.out.vms))
+	}
+
+	// A request that outlasts the stop marks, and joins nothing.
+	e.out.onDrop = nil
+	late := e.row(burst.Busy, nil)
+	logs := e.captureLogs()
+	code, body = e.deleteAll()
+	if got := decode[api.BurstDeleteAll](t, body); code != http.StatusOK || got.Status.States["deleting"] != 3 || !strings.Contains(logs.String(), "the server is stopping") || len(e.out.vms) != 2 {
+		t.Errorf("after the stop: %d %s, %d VMs, log %s", code, body, len(e.out.vms), logs)
+	}
+
+	srv, err := New(e.srv.Cfg, e.st, nil)
+	e.ok(err)
+	srv.Now, srv.burst.open = e.now, e.out.open
+	srv.passBurst(t.Context())
+	if len(e.out.vms) != 0 || !slices.Contains(e.out.did, "delete "+late.Name) {
+		t.Errorf("after the restart: %d VMs left", len(e.out.vms))
+	}
+}
+
+// A Resume while the deletes are sent stays.
+func TestBurstResumeDuringDeletes(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	e.row(burst.Busy, nil)
+	deleting, goOn := make(chan struct{}), make(chan struct{})
+	e.out.onDrop = func() { close(deleting); <-goOn }
+	e.deleteAll()
+	<-deleting
+	e.mustStatus(http.StatusOK, "POST", "/api/ui/burst/resume", api.BurstConfirm{Password: testPassword})
+	close(goOn)
+	e.srv.Wait()
+	if got := e.status(); got.Pause != nil || e.actions() != "dashboard burst_delete_all, dashboard burst_pause, dashboard burst_resume" || len(e.out.vms) != 0 {
+		t.Errorf("paused again: %+v; %s; %d VMs", got.Pause, e.actions(), len(e.out.vms))
+	}
+}
+
+// What Delete all can't promise, it says.
+func TestBurstDeleteAllSaysWhatIsLeft(t *testing.T) {
+	ask := func(e *loopEnv, result string, unmarked int) api.BurstDeleteAll {
+		t.Helper()
+		code, body := e.deleteAll()
+		e.srv.Wait()
+		got := decode[api.BurstDeleteAll](t, body)
+		if code != http.StatusOK || got.Result != result || got.Unmarked != unmarked || got.Status.Pause == nil {
+			t.Errorf("%d %s, want %s, %d not marked", code, body, result, unmarked)
+		}
+		return got
+	}
+	// One row that can't be written: the others are marked, and every VM goes.
+	e := newLoopEnv(t, api.BurstOn)
+	stuck := e.row(burst.Busy, nil)
+	e.row(burst.Busy, nil)
+	_, err := e.st.DB.Exec(`CREATE TRIGGER stuck BEFORE UPDATE ON burst_vms WHEN OLD.id = '` + stuck.ID + `' BEGIN SELECT RAISE(FAIL, 'full'); END`)
+	e.ok(err)
+	if ask(e, "incomplete", 1); len(e.out.vms) != 0 || !strings.Contains(e.states(), "deleting delete_all") {
+		t.Errorf("%d VMs left; %s", len(e.out.vms), e.states())
+	}
+
+	// Only the reaper's last list knows a VM.
+	e = newLoopEnv(t, api.BurstOn)
+	e.ok(e.st.BurstVMsListed(t.Context(), 1, e.now()))
+	if got := ask(e, "leftover", 0); got.Status.LastList == nil || got.Status.LastList.VMs != 1 || !got.Status.LastList.At.Equal(e.now()) {
+		t.Errorf("last list %+v", got.Status.LastList)
+	}
+	e.ok(e.st.PutSecret(t.Context(), store.SecretBurstAzure, ""))
+	ask(e, "unreachable", 0)
+	e.ok(e.st.BurstVMsListed(t.Context(), 0, e.now()))
+	ask(e, "nothing", 0)
+
+	// No clients for a reason that the state can't know by itself.
+	e = newLoopEnv(t, api.BurstOn)
+	e.row(burst.Busy, nil)
+	_, err = e.st.DB.Exec(`UPDATE state SET value_json = 'broken' WHERE key = ?`, stateBurstInstall)
+	e.ok(err)
+	if got := ask(e, "unreachable", 0); !slices.Equal(got.Status.Blocked, []string{"clients_failed"}) || e.states() != "deleting delete_all" {
+		t.Errorf("blocked %v; %s", got.Status.Blocked, e.states())
+	}
+	e.ok(e.st.PutState(t.Context(), stateBurstInstall, testInstall))
+	if e.srv.passBurst(t.Context()); len(e.status().Blocked) != 0 || len(e.out.vms) != 0 {
+		t.Errorf("blocked %v, %d VMs", e.status().Blocked, len(e.out.vms))
 	}
 }
 
@@ -296,6 +404,9 @@ func TestBurstWritesNeedThePassword(t *testing.T) {
 		}
 		if got := post(testPassword, withoutHeader("Content-Type")); got == "200 " {
 			t.Errorf("%s without a content type: %s", path, got)
+		}
+		if got := post(""); got != "401 wrong_password" {
+			t.Errorf("%s without a password: %s", path, got)
 		}
 		got := ""
 		for range 20 {
@@ -360,10 +471,16 @@ func TestBurstPasswordChangesMeanwhile(t *testing.T) {
 // MCP reads the same and can't change it; a long list is cut and counted.
 func TestBurstStatusMCP(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
-	e.pauseFor(burst.PauseFailures)
+	const bad = "\u202e"
+	dirty := burst.Pool{Org: "ac" + bad + "me", Group: "c" + bad + "i", Labels: []string{"b" + bad + "ig"}}
+	e.ok(e.st.PauseBurst(t.Context(), burst.Pause{At: e.now(), Reason: burst.PauseFailures, Pool: &dirty}))
+	e.ok(e.st.BurstVMsListed(t.Context(), 40, e.now()))
+	e.store(func(b *api.BurstSettings) {
+		b.Pools[0].Repos, b.Pools[0].Group, b.Pools[0].Labels = []string{dirty.Org + "/web"}, dirty.Group, dirty.Labels
+	})
 	for range 40 {
 		e.row(burst.Busy, func(r *burst.Row) {
-			r.Repo = "acme/we\u202eb"
+			r.Repo, r.Org, r.Group, r.Labels = "acme/we"+bad+"b", dirty.Org, dirty.Group, slices.Clone(dirty.Labels)
 			for i := range 20 {
 				r.Labels = append(r.Labels, fmt.Sprintf("%02d-%s", i, strings.Repeat("x", 90)))
 			}
@@ -375,8 +492,16 @@ func TestBurstStatusMCP(t *testing.T) {
 	if got["truncated"] != true || len(vms) == 0 || len(vms) >= 40 || got["states"].(map[string]any)["busy"] != 40.0 {
 		t.Errorf("%d VMs, truncated %v, states %v", len(vms), got["truncated"], got["states"])
 	}
-	if got["pause"].(map[string]any)["reason"] != "failures" || strings.Contains(vms[0].(map[string]any)["repo"].(string), "\u202e") {
-		t.Errorf("%v", got["pause"])
+	if got["pause"].(map[string]any)["reason"] != "failures" || got["last_list"].(map[string]any)["vms"] != 40.0 {
+		t.Errorf("%v, %v", got["pause"], got["last_list"])
+	}
+	for what, v := range map[string]any{"pause": got["pause"].(map[string]any)["pool"], "pools": got["pools"].([]any)[0], "vms": vms[0]} {
+		m := v.(map[string]any)
+		for _, key := range []string{"org", "group", "labels", "repo"} {
+			if text := fmt.Sprint(m[key]); strings.Contains(text, bad) || m[key] == nil && (key != "repo" || what == "vms") {
+				t.Errorf("%s: %s is %q", what, key, text)
+			}
+		}
 	}
 	for _, tool := range e.srv.mcpTools() {
 		if strings.Contains(tool.Name, "burst") && tool.Name != "burst_status" {

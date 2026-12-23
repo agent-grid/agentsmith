@@ -729,7 +729,7 @@ func TestPauseStopsTheEvaluation(t *testing.T) {
 	w = newWorld(t)
 	w.mustStart()
 	w.deleteErr = &burst.CloudError{Code: burst.CloudCredential, Definite: true}
-	if err := w.e.DeleteAll(t.Context(), "dashboard"); burst.CloudCode(err) != burst.CloudCredential {
+	if err := w.deleteAll("dashboard"); burst.CloudCode(err) != burst.CloudCredential {
 		t.Fatal(err)
 	}
 	w.wantPaused(burst.PauseDeleteAll) // the first cause stays
@@ -779,7 +779,7 @@ func TestPauseAndResume(t *testing.T) {
 		w.clock = w.clock.Add(minute)
 		w.e.Runners = listGitHub{github{w}, burst.ErrRunnerCredential}
 		_, _ = w.reap(0)
-		if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil || w.paused() != first {
+		if err := w.deleteAll("dashboard"); err != nil || w.paused() != first {
 			t.Fatalf("%+v, %v", w.paused(), err)
 		}
 	})
@@ -876,7 +876,7 @@ func TestDeleteAllBesideAnEvaluation(t *testing.T) {
 			w := newWorld(t)
 			w.mustStart()
 			hook(w, func() {
-				if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
+				if err := w.deleteAll("dashboard"); err != nil {
 					t.Error(err)
 				}
 			})
@@ -897,7 +897,7 @@ func TestDeleteAllBesideAnEvaluation(t *testing.T) {
 		}
 		w.wantHeld(out, 0, "paused")
 	}}
-	if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
+	if err := w.deleteAll("dashboard"); err != nil {
 		t.Fatal(err)
 	}
 	w.noVMs()
@@ -1040,7 +1040,7 @@ func TestPauseThatCannotBeStored(t *testing.T) {
 		w := newWorld(t)
 		w.mustStart()
 		w.breakLedger("pause")
-		if err := w.e.DeleteAll(t.Context(), "dashboard"); !errors.Is(err, errDown) {
+		if err := w.deleteAll("dashboard"); !errors.Is(err, errDown) {
 			t.Errorf("error %v", err)
 		}
 		w.noVMs()

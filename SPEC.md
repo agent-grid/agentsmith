@@ -2005,26 +2005,34 @@ Three loops run the parts above. They start with the server and stop with it.
 
 | Request | Answer |
 |---|---|
-| `GET /api/ui/burst`, and MCP `burst_status` | `BurstStatus`: the VMs that are not `deleted`, with state, labels and times, and their count by state; the pause and its cause; `blocked`, every reason why no VM can start for any pool; for each pool the first limit its next VM would meet, by the rule the evaluation uses; VM-hours and estimated cost of the last 24 hours. `usd` is absent when a VM has no price. It asks nobody outside |
+| `GET /api/ui/burst`, and MCP `burst_status` | `BurstStatus`: the VMs that are not `deleted`, with state, labels and times, and their count by state; the pause and its cause; `blocked`, every reason why no VM can start for any pool; for each pool the first limit its next VM would meet, by the rule the evaluation uses; VM-hours and estimated cost of the last 24 hours, both rounded up to 0.01, so that a VM that ran for a minute is not shown as 0. `usd` is absent when a VM has no price. `vms` are the VMs with a row; `last_list` counts what the reaper's last list named, also without one. It asks nobody outside |
 | `POST /api/ui/burst/resume` | ends the pause, whatever its cause, and returns `BurstStatus`. Not paused: changes nothing. A missing credential or an old sync does not matter, since a start checks those itself |
-| `POST /api/ui/burst/delete-all` | `BurstDeleteAll`: burst is paused, and `result` is `deleting` (it goes on in the background), `nothing` (no VM is known) or `unreachable` (there are VMs, and `status.blocked` says why they can't be deleted) |
+| `POST /api/ui/burst/delete-all` | `BurstDeleteAll`: burst is paused, and `result` is one of those below |
 
 ```go
 type BurstStatus struct {
-	AsOf    time.Time         `json:"as_of"`
-	Mode    string            `json:"mode"`
-	Blocked []string          `json:"blocked"`         // below
-	Pause   *BurstPause       `json:"pause,omitempty"` // since, reason (failures | quota | credential | delete_all), pool (failures only)
-	States  map[string]int    `json:"states"`          // a state without a VM is left out
-	VMs     []BurstVM         `json:"vms"`             // org, group, labels, name, state, repo, state_since, created_at, expires_at, end_reason; oldest first
-	Pools   []BurstPoolStatus `json:"pools"`           // org, group, labels, reason (paused | off | backoff | hours_cap | spend_cap | max_vms)
-	Day     BurstDay          `json:"day"`             // vm_hours, usd
+	AsOf     time.Time         `json:"as_of"`
+	Mode     string            `json:"mode"`
+	Blocked  []string          `json:"blocked"`             // below
+	Pause    *BurstPause       `json:"pause,omitempty"`     // since, reason (failures | quota | credential | delete_all), pool (failures only)
+	States   map[string]int    `json:"states"`              // a state without a VM is left out
+	VMs      []BurstVM         `json:"vms"`                 // org, group, labels, name, state, repo, state_since, created_at, expires_at, end_reason; oldest first
+	Pools    []BurstPoolStatus `json:"pools"`               // org, group, labels, reason (paused | off | backoff | hours_cap | spend_cap | max_vms)
+	Day      BurstDay          `json:"day"`                 // vm_hours, usd
+	LastList *BurstList        `json:"last_list,omitempty"` // at, vms
 }
 ```
 
-- **`blocked`** holds `unavailable` (this version, or a `--demo` or `--dev` server, can't make VMs), `azure_unset`, `azure_secret_missing`, `github_token_missing`, `sync_stale` (GitHub was not read recently, or never, so what waits is not known) and `no_pools`.
+- **`blocked`** holds `unavailable` (this version, or a `--demo` or `--dev` server, can't make VMs), `azure_unset`, `azure_secret_missing`, `github_token_missing`, `sync_stale` (GitHub was not read recently, or never, so what waits is not known), `no_pools` and `clients_failed` (the last try to make the clients for Azure and GitHub ended with an error, which is in the server's log). All that apply are listed.
 - **Both POSTs** carry `{password}` and follow the rules of the other browser writes. In order: 403 in the demo, whose password is public; 429 from the login limiter; 401 `wrong_password`; 401 `unauthorized` when the password changed before the write. Neither is on MCP.
-- **Delete all always pauses first,** also without a credential and in a version that can't make VMs: stopping the cost must not depend on a credential that works. An audit row or pause that can't be written holds back no delete. When the settings or a credential can't be read, it deletes with the clients made before, if any. When the settings, a credential or the rows can't be read the answer is 500 `burst_state_unknown`, which says that nothing new starts.
+- **Delete all always pauses first,** also without a credential and in a version that can't make VMs: stopping the cost must not depend on a credential that works. Then, still in the request, it moves every live row to `deleting`, so a restart forgets none: every pass sends the delete of such a row until the VM is gone. Only the first round of deletes runs in the background, and it doesn't pause again, so a Resume made meanwhile stays. An audit row or pause that can't be written holds back no delete. Its `result`:
+  - `deleting`: every VM is marked;
+  - `incomplete`: `unmarked` VMs could not be marked. A delete is sent for each that could be read, but nothing repeats it, so ask again;
+  - `unreachable`: there are VMs, and `status.blocked` says why no delete can be sent. The marked ones go as soon as one can;
+  - `leftover`: no row, but the reaper's last list named VMs, which it deletes in its next runs. The list can be 5 minutes old, so they may be gone already;
+  - `nothing`: neither knows a VM.
+
+  When the settings or a credential can't be read, the clients made before are used, if any. When the state can't be read afterwards the answer is 500 `burst_state_unknown`, whose text says whether deletes are being sent. In a server that is stopping, the rows are marked and the next start sends the deletes.
 
 #### Reaper
 
