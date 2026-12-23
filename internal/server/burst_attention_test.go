@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,11 @@ func (e *loopEnv) trouble(kinds ...string) {
 		e.srv.burst.attention = append(e.srv.burst.attention, burst.Attention{Trouble: burst.Trouble{Kind: kind, Org: org, Name: "as-burst-secret-name"},
 			Since: e.now().Add(-time.Duration(40+i) * time.Minute)})
 	}
+}
+
+// look is one queue sample that wants no VM.
+func (e *loopEnv) look() {
+	e.srv.evaluateBurst(e.t.Context(), burst.Sample{At: e.now(), SyncedAt: e.now()})
 }
 
 // later lets time pass with a sync that works, and the loops try their clients.
@@ -75,13 +81,14 @@ func TestBurstAttention(t *testing.T) {
 		"nothing wrong": {api.BurstOn, func(e *loopEnv) { e.row(burst.Busy, nil); e.later(time.Minute) }, "", ""},
 		"off, no VM":    {api.BurstOff, func(e *loopEnv) { noSecret(e); e.later(wait) }, "", ""},
 
-		"paused: failures":            {api.BurstOn, paused(burst.PauseFailures, 0), "burst_paused:failures warning", "paused for 3 minutes: three VMs of one pool failed"},
-		"paused: quota":               {api.BurstOn, paused(burst.PauseQuota, 0), "burst_paused:quota warning", "quota is used up"},
-		"paused: credential":          {api.BurstOn, paused(burst.PauseCredential, 0), "burst_paused:credential critical", "Store a new one"},
-		"paused: delete all":          {api.BurstOn, paused(burst.PauseDeleteAll, 0), "burst_paused:delete_all info", "an admin deleted them all"},
-		"paused, off":                 {api.BurstOff, paused(burst.PauseQuota, 0), "", ""},
-		"paused, off, with a VM":      {api.BurstOff, paused(burst.PauseQuota, 1), "burst_paused:quota warning", ""},
-		"paused, off, a VM is listed": {api.BurstOff, func(e *loopEnv) { e.ok(e.st.BurstVMsListed(e.t.Context(), 1, e.now())); paused(burst.PauseQuota, 0)(e) }, "burst_paused:quota warning", ""},
+		"paused: failures":             {api.BurstOn, paused(burst.PauseFailures, 0), "burst_paused:failures warning", "paused for 3 minutes: three VMs of one pool failed in a row. The reasons are in the server's database agentsmith.db, table audit_log"},
+		"paused: quota":                {api.BurstOn, paused(burst.PauseQuota, 0), "burst_paused:quota warning", "quota is used up"},
+		"paused: credential":           {api.BurstOn, paused(burst.PauseCredential, 0), "burst_paused:credential critical", "Store a new one"},
+		"paused: delete all":           {api.BurstOn, paused(burst.PauseDeleteAll, 0), "burst_paused:delete_all info", "an admin deleted them all"},
+		"paused: delete all, one left": {api.BurstOff, paused(burst.PauseDeleteAll, 1), "burst_paused:delete_all info", "asked to delete them all, and 1 VM may still be there"},
+		"paused, off":                  {api.BurstOff, paused(burst.PauseQuota, 0), "", ""},
+		"paused, off, with a VM":       {api.BurstOff, paused(burst.PauseQuota, 1), "burst_paused:quota warning", ""},
+		"paused, off, a VM is listed":  {api.BurstOff, func(e *loopEnv) { e.ok(e.st.BurstVMsListed(e.t.Context(), 1, e.now())); paused(burst.PauseQuota, 0)(e) }, "burst_paused:quota warning", ""},
 
 		"no client, VMs": {api.BurstOff, func(e *loopEnv) { e.row(burst.Busy, nil); e.row(burst.Idle, nil); noSecret(e); e.later(time.Minute) },
 			"burst_unreachable critical", "2 on-demand VMs may cost money, and AgentSmith can't delete any: the Azure client secret is missing."},
@@ -95,13 +102,14 @@ func TestBurstAttention(t *testing.T) {
 			noSecret(e)
 			e.later(time.Minute)
 		}, "", ""},
-		"this version": {api.BurstOff, func(e *loopEnv) {
+		"this version, no client": {api.BurstOff, func(e *loopEnv) {
 			e.srv.burst.closed, e.srv.burst.open = true, openBurst
 			e.row(burst.Busy, nil)
 			e.later(time.Minute)
 		}, "burst_unreachable critical", "1 on-demand VM may cost money, and this version of AgentSmith can't delete any."},
-		"no client yet": {api.BurstOff, func(e *loopEnv) { e.row(burst.Busy, nil); noSecret(e) }, "", ""},
-		"a bad read, no client": {api.BurstOff, func(e *loopEnv) { e.row(burst.Busy, nil); oneBadRead(e) },
+		"no client yet":         {api.BurstOff, func(e *loopEnv) { e.row(burst.Busy, nil); noSecret(e) }, "", ""},
+		"a bad read, no client": {api.BurstOff, func(e *loopEnv) { e.row(burst.Busy, nil); oneBadRead(e); oneBadRead(e) }, "", ""}, // the pass and the reaper start together
+		"bad reads, no client": {api.BurstOff, func(e *loopEnv) { e.row(burst.Busy, nil); oneBadRead(e); e.advance(time.Minute); oneBadRead(e) },
 			"burst_unreachable critical", "could not be set up, and the server's log says why"},
 		"a bad read, the old client serves": {api.BurstOff, func(e *loopEnv) { e.row(burst.Busy, nil); e.later(0); oneBadRead(e) }, "", ""},
 		"no client explains the clean-up":   {api.BurstOn, func(e *loopEnv) { e.row(burst.Busy, nil); noSecret(e); e.trouble(burst.KindVMDelete); e.later(wait) }, "burst_unreachable critical", ""},
@@ -109,34 +117,76 @@ func TestBurstAttention(t *testing.T) {
 		"clean-up, off": {api.BurstOff, func(e *loopEnv) {
 			e.trouble(burst.KindVMDelete, burst.KindVMDelete, burst.KindRunnerDelete+" acme", burst.KindRunnerList+" other", burst.KindRunnerDelete+" other", burst.KindPartDelete)
 		}, "burst_cleanup:vm_delete critical, burst_cleanup:part_delete warning, burst_cleanup:runner_list:" + shortHash("other") + " warning, burst_cleanup:runner_delete:" + acme + " warning",
-			"2 on-demand VMs could not be deleted for 41 minutes"},
+			"2 on-demand VMs should be gone for 41 minutes"},
 		"the lists fail": {api.BurstOff, func(e *loopEnv) {
 			e.trouble(burst.KindVMDelete, burst.KindVMList, burst.KindSweep, burst.KindPartDelete)
-		}, "burst_cleanup:vm_list critical, burst_cleanup:sweep warning", "could not be read for 41 minutes"},
+		}, "burst_cleanup:vm_list critical", "could not be read for 41 minutes"},
+		"the sweep fails":                          {api.BurstOff, func(e *loopEnv) { e.trouble(burst.KindSweep, burst.KindPartDelete) }, "burst_cleanup:sweep warning", ""},
+		"clean-up, then the credential is removed": {api.BurstOff, func(e *loopEnv) { e.trouble(burst.KindVMList, burst.KindPartDelete); noSecret(e); e.later(time.Minute) }, "", ""},
+		"clean-up, then bad reads, no client": {api.BurstOff, func(e *loopEnv) {
+			e.trouble(burst.KindPartDelete)
+			oneBadRead(e)
+			e.advance(time.Minute)
+			oneBadRead(e)
+		}, "burst_cleanup:part_delete warning", ""},
 
 		"no evaluation":           {api.BurstOn, func(e *loopEnv) { e.store(func(b *api.BurstSettings) { b.Azure = nil }); e.later(wait) }, "burst_blind warning", "for 16 minutes nothing checked whether waiting jobs need one, so none starts: the Azure settings are missing."},
 		"no evaluation, not long": {api.BurstOn, func(e *loopEnv) { noSecret(e); e.later(14 * time.Minute) }, "", ""},
 		"no evaluation, dry run":  {api.BurstDryRun, func(e *loopEnv) { noSecret(e); e.later(wait) }, "", ""},
 		"no evaluation, paused":   {api.BurstOn, func(e *loopEnv) { e.pauseFor(burst.PauseQuota); e.later(wait) }, "burst_paused:quota warning", ""},
-		"one is going on":         {api.BurstOn, func(e *loopEnv) { e.srv.burst.looking = true; e.later(wait) }, "", ""},
 		"the sync is stale": {api.BurstOn, func(e *loopEnv) { e.advance(wait) },
 			"github_sync_stale warning", "No on-demand VM starts meanwhile."},
 
-		"the clock was set back": {api.BurstOn, func(e *loopEnv) { e.evaluate(); e.later(-time.Hour); e.evaluate(); e.later(wait) },
-			"burst_clock warning", "clock was set back"},
-		"the clock is right again": {api.BurstOn, func(e *loopEnv) {
-			e.evaluate()
-			e.later(-time.Hour)
-			e.evaluate()
-			e.later(2 * time.Hour)
-			e.evaluate()
+		"set up and turned on after days": {api.BurstOff, func(e *loopEnv) {
+			noSecret(e)
+			e.later(72 * time.Hour)
+			e.store(func(b *api.BurstSettings) { b.Mode = api.BurstOn })
+			e.ok(e.st.SetBurstCredential(t.Context(), store.SecretBurstAzure, "fake", store.ActorCLI, e.now()))
+			if _, ids := e.burstItems(); ids != "" {
+				t.Errorf("before the loops see it: %s", ids)
+			}
+			e.later(time.Minute)
+			e.later(14 * time.Minute)
 		}, "", ""},
-		"the clock, then no client": {api.BurstOn, func(e *loopEnv) { e.srv.burst.clockBack = e.now(); noSecret(e); e.later(wait) }, "burst_blind warning", "client secret is missing"},
-		"the clock, paused":         {api.BurstOn, func(e *loopEnv) { e.evaluate(); e.later(-time.Hour); e.evaluate(); e.pauseFor(burst.PauseQuota) }, "burst_paused:quota warning", ""},
+		"a missing credential comes back": {api.BurstOn, func(e *loopEnv) {
+			noSecret(e)
+			e.later(time.Hour)
+			e.ok(e.st.SetBurstCredential(t.Context(), store.SecretBurstAzure, "fake", store.ActorCLI, e.now()))
+			e.later(time.Minute)
+		}, "", ""},
+		"a long sync interval": {api.BurstOn, func(e *loopEnv) {
+			e.ok(e.st.PutSetting(t.Context(), store.SettingPollIntervalS, 3600))
+			e.later(179 * time.Minute)
+		}, "", ""},
+		"a long sync interval, three missed": {api.BurstOn, func(e *loopEnv) {
+			e.ok(e.st.PutSetting(t.Context(), store.SettingPollIntervalS, 3600))
+			e.later(3 * time.Hour)
+		},
+			"burst_blind warning", "for 3 hours nothing checked"},
+
+		"the clock was set back": {api.BurstOn, func(e *loopEnv) { e.look(); e.later(-24 * time.Hour); e.look(); e.later(wait) },
+			"burst_clock warning", "clock was set back"},
+		"the clock is right again": {api.BurstOn, func(e *loopEnv) { e.look(); e.later(-time.Hour); e.look(); e.later(2 * time.Hour); e.look() }, "", ""},
+		"the clock, then a credential goes": {api.BurstOn, func(e *loopEnv) {
+			e.look()
+			e.later(-24 * time.Hour)
+			e.look()
+			noSecret(e)
+			e.later(14 * time.Minute)
+			if _, ids := e.burstItems(); ids != "burst_clock warning" {
+				t.Errorf("before the 15 minutes: %s", ids)
+			}
+			e.later(time.Minute)
+		}, "burst_blind warning", "for 15 minutes nothing checked whether waiting jobs need one, so none starts: the Azure client secret is missing"},
+		"the clock, dry run": {api.BurstDryRun, func(e *loopEnv) { e.look(); e.later(-time.Hour); e.look() }, "", ""},
+		"the clock, paused": {api.BurstOn, func(e *loopEnv) { e.look(); e.later(-time.Hour); e.look(); e.pauseFor(burst.PauseQuota) }, "burst_paused:quota warning", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newLoopEnv(t, tc.mode)
-			e.srv.burst.looked = e.now() // as the loops do at the start
+			e.srv.burst.seen.looked = e.now() // as the loops do at the start
+			if !strings.HasSuffix(name, "no client") && name != "no client yet" {
+				_, _ = e.srv.burstReady(t.Context())
+			}
 			tc.set(e)
 			items, ids := e.burstItems()
 			if ids != tc.want || len(items) > 0 && !strings.Contains(items[0].Summary, tc.says) {
@@ -171,7 +221,7 @@ func TestBurstAttentionFields(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("%+v", items)
 	}
-	if ev := items[0].Evidence; !slices.Equal(ev.BurstBlocked, []string{"github_token_missing"}) || ev.RunnersAffected != 2 || ev.ListAgeS == nil || *ev.ListAgeS != 60 {
+	if ev := items[0].Evidence; !slices.Equal(ev.BurstBlocked, []string{"github_token_missing"}) || ev.RunnersAffected != 2 || ev.ListAgeS == nil || *ev.ListAgeS != 60 || items[0].Since == nil {
 		t.Errorf("unreachable: %+v", ev)
 	}
 	if it := items[1]; it.Evidence.BurstPause != "failures" || it.Subject.Org != "acme" || !slices.Equal(it.Subject.Labels, []string{"big"}) || it.Since == nil {
@@ -185,7 +235,7 @@ func TestBurstAttentionFields(t *testing.T) {
 	}
 	schema, err := json.Marshal(mcp.AttentionSchema)
 	e.ok(err)
-	for _, name := range []string{"org", "burst_pause", "burst_blocked", "burst_trouble", "list_age_s"} {
+	for _, name := range []string{"org", "burst_unread", "burst_pause", "burst_blocked", "burst_trouble", "list_age_s"} {
 		if !strings.Contains(string(schema), `"`+name+`":{`) {
 			t.Errorf("the schema lacks %s", name)
 		}
@@ -211,34 +261,128 @@ func TestBurstAttentionFromTheLoops(t *testing.T) {
 	stop()
 	e.srv.startBurst(ctx)
 	e.srv.Wait()
-	if !e.srv.burst.looked.Equal(e.now()) {
+	if !e.srv.burst.seen.looked.Equal(e.now()) {
 		t.Error("the start is not noted")
 	}
 	e.evaluate()
 	began := e.now()
-	if !e.srv.burst.looked.Equal(began) || e.srv.burst.looking {
-		t.Errorf("looked at %v, going on: %v", e.srv.burst.looked, e.srv.burst.looking)
+	if !e.srv.burst.seen.looked.Equal(began) {
+		t.Errorf("looked at %v", e.srv.burst.seen.looked)
 	}
 	e.synced(func(st *api.GitHubStatus) { st.LastSuccessAt = nil })
 	e.evaluate() // it runs and knows nothing of what waits
-	if !e.srv.burst.looked.Equal(began) {
+	if !e.srv.burst.seen.looked.Equal(began) {
 		t.Error("an evaluation without a sync counts")
 	}
 }
 
-// Rows that can't be read cost the other kinds nothing.
-func TestBurstAttentionUnreadable(t *testing.T) {
+// Evaluations with working clients: one that fails is no look at the jobs, also
+// when the next begins at once, and one that takes long after one that worked is.
+func TestBurstAttentionFailingEvaluations(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
-	e.pauseFor(burst.PauseQuota)
-	e.hideVMs()
-	logs := e.captureLogs()
-	out, err := e.srv.attention(t.Context())
-	if e.ok(err); !strings.Contains(logs.String(), "attention") {
-		t.Errorf("not logged: %s", logs)
-	}
-	for _, c := range out.Checked {
-		if strings.HasPrefix(c.Kind, "burst_") && c.DataAt != nil {
-			t.Errorf("%s claims data", c.Kind)
+	want := func(what, want string) {
+		t.Helper()
+		if items, ids := e.burstItems(); ids != want {
+			t.Errorf("%s: got %q, want %q: %+v", what, ids, want, items)
 		}
+	}
+	e.look()
+	e.later(10 * time.Minute)
+	e.out.onCheck = func() { e.later(14 * time.Minute); want("a long one after one that worked", "") }
+	e.out.fail = func(call string) error {
+		if call == "check" {
+			return errors.New("no answer")
+		}
+		return nil
+	}
+	e.evaluate() // 14 minutes, and it fails
+	want("just failed", "")
+	e.out.onCheck = func() { e.later(2 * time.Minute); want("the next failing one goes on", "burst_blind warning") }
+	e.evaluate()
+	want("failed again", "burst_blind warning")
+	e.out.onCheck, e.out.fail = nil, nil
+	e.evaluate()
+	want("one worked", "")
+}
+
+// A refused credential is one item, the pause; a VM that could not be deleted
+// is one of its own.
+func TestBurstAttentionRefusedCredential(t *testing.T) {
+	for _, mode := range []string{api.BurstOn, api.BurstOff} {
+		e := newLoopEnv(t, mode)
+		e.out.err = &burst.CloudError{Code: burst.CloudCredential}
+		e.srv.reapBurst(t.Context())
+		e.later(31 * time.Minute)
+		e.srv.reapBurst(t.Context())
+		want := "burst_paused:credential critical"
+		if mode == api.BurstOff {
+			want = "burst_cleanup:vm_list critical" // no VM is known, so the pause is no item
+		}
+		if _, ids := e.burstItems(); ids != want {
+			t.Errorf("%s: %s", mode, ids)
+		}
+		e.row(burst.Deleting, nil)
+		e.later(31 * time.Minute)
+		e.srv.reapBurst(t.Context())
+		if _, ids := e.burstItems(); ids != "burst_paused:credential critical, burst_cleanup:vm_delete critical" && ids != "burst_cleanup:vm_delete critical, burst_paused:credential critical" {
+			t.Errorf("%s, a stuck VM: %s", mode, ids)
+		}
+	}
+}
+
+// What can't be read is an item of its own, in every mode, and hides nothing
+// that can be.
+func TestBurstAttentionUnreadable(t *testing.T) {
+	for part, hide := range map[string]string{
+		"vms":       `ALTER TABLE burst_vms RENAME TO hidden`,
+		"last_list": `UPDATE state SET value_json = 'broken' WHERE key = '` + store.StateBurstVMs + `'`,
+		"pause":     `ALTER TABLE burst_pause RENAME TO hidden`,
+	} {
+		for _, mode := range []string{api.BurstOff, api.BurstDryRun, api.BurstOn} {
+			e := newLoopEnv(t, mode)
+			e.srv.burst.seen.looked = e.now()
+			e.ok(e.st.BurstVMsListed(t.Context(), 0, e.now()))
+			if part == "last_list" { // or the pause would explain that nothing starts
+				e.pauseFor(burst.PauseQuota)
+			}
+			e.trouble(burst.KindVMDelete)
+			_, err := e.st.DB.Exec(hide)
+			e.ok(err)
+			e.later(0)
+			e.later(16 * time.Minute)
+			logs := e.captureLogs()
+			items, ids := e.burstItems()
+			want := []string{"burst_unknown critical", "burst_cleanup:vm_delete critical"}
+			if part == "last_list" && mode == api.BurstOn {
+				want = append(want, "burst_paused:quota warning")
+			}
+			got := strings.Split(ids, ", ")
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) || !strings.Contains(logs.String(), "attention") {
+				t.Errorf("%s, %s: got %v, want %v; log %s", part, mode, got, want, logs)
+			}
+			for _, it := range items {
+				if it.Kind == mcp.KindBurstUnknown && (!slices.Equal(it.Evidence.BurstUnread, []string{part}) || strings.Contains(it.Summary, "deletes none") != (part == "vms")) {
+					t.Errorf("%s: %+v", part, it)
+				}
+			}
+		}
+	}
+	// A VM with a row and no client is said beside a list that can't be read.
+	e := newLoopEnv(t, api.BurstOff)
+	e.row(burst.Busy, nil)
+	e.ok(e.st.PutState(t.Context(), store.StateBurstVMs, "broken"))
+	e.ok(e.st.PutSecret(t.Context(), store.SecretBurstAzure, ""))
+	e.later(0)
+	if _, ids := e.burstItems(); !strings.Contains(ids, "burst_unknown critical") || !strings.Contains(ids, "burst_unreachable critical") {
+		t.Errorf("no client: %s", ids)
+	}
+	// Nor is what the reaper left given up while the rows can't say that no VM is there.
+	e.trouble(burst.KindPartDelete)
+	e.ok(e.st.BurstVMsListed(t.Context(), 0, e.now()))
+	e.hideVMs()
+	if _, ids := e.burstItems(); ids != "burst_unknown critical, burst_cleanup:part_delete warning" {
+		t.Errorf("no client, no rows: %s", ids)
 	}
 }

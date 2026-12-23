@@ -9,12 +9,14 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/burst"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // The burst kinds of what_needs_attention (SPEC.md §5.5): one item for each
 // problem, and none for what another item says already.
 
-// attnBurstBlind is how long the waiting jobs may go without a look.
+// attnBurstBlind is how long the waiting jobs may go without a look, or three
+// sync intervals when that is longer.
 const attnBurstBlind = 15 * time.Minute
 
 // burstBlockedWords is api.BurstBlocked* in a sentence.
@@ -46,107 +48,183 @@ func countOf(n int, one string) string {
 
 // attentionBurst adds the burst items. syncSaid: github_sync_stale is listed
 // and says that no VM starts. A demo or development server has none: the VMs
-// in its database are not its own. What can't be read here is logged and costs
-// no other kind its items: these kinds then have no data_at.
-func (s *Server) attentionBurst(ctx context.Context, now time.Time, syncSaid bool, fresh func(string, *time.Time), add func(mcp.AttentionItem)) {
+// in its database are not its own. Each part of the state is read by itself, so
+// that one that can't be read hides no other.
+func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now time.Time, syncSaid bool, fresh func(string, *time.Time), add func(mcp.AttentionItem)) {
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return
 	}
-	st, err := s.burstStatus(ctx)
-	s.logBurst(ctx, "attention", err)
-	if err != nil {
-		return
-	}
-	b := s.burst
-	b.mu.Lock()
-	// Without a client only once a loop has tried to make one.
-	noClient := b.tried && b.access == burstAccess{}
-	left, looked, looking, clockBack := b.attention, b.looked, b.looking, b.clockBack
-	b.mu.Unlock()
-
 	item := func(kind, id, severity, summary string, since *time.Time, ev mcp.Evidence) mcp.AttentionItem {
 		return mcp.AttentionItem{ID: kind + id, Kind: kind, Severity: severity, Since: mcp.TimePtr(since), Summary: summary, Evidence: ev,
 			Next: mcp.Next{Tool: "burst_status", Args: map[string]string{}}}
 	}
-	fresh(mcp.KindBurstPaused, &now)
-	fresh(mcp.KindBurstUnreachable, &now)
-	listed := 0
-	if st.LastList != nil {
-		listed = st.LastList.VMs
-		fresh(mcp.KindBurstCleanup, &st.LastList.At)
-	}
-	if !looked.IsZero() {
-		fresh(mcp.KindBurstClock, &looked)
-		fresh(mcp.KindBurstBlind, &looked)
-	}
-	on, exist := st.Mode == api.BurstOn, max(len(st.VMs), listed)
+	b, on := s.burst, settings.Burst.Mode == api.BurstOn
+	b.mu.Lock()
+	left, seen := b.attention, b.seen
+	b.mu.Unlock()
 
-	if p := st.Pause; p != nil && (on || exist > 0) {
+	var unread []string
+	read := func(part string, err error) bool {
+		s.logBurst(ctx, "attention", err)
+		if err != nil {
+			unread = append(unread, part)
+		}
+		return err == nil
+	}
+	rows, err := s.Store.LiveBurstVMs(ctx)
+	rowsRead := read("vms", err)
+	var last store.BurstVMList
+	found, err := s.Store.GetState(ctx, store.StateBurstVMs, &last)
+	listRead := read("last_list", err)
+	pause, err := b.engine.PauseState(ctx)
+	if pause.Reason != "" {
+		s.logBurst(ctx, "attention", err) // it holds, and could not be stored
+		err = nil
+	}
+	pauseRead := read("pause", err)
+	listed := 0
+	if listRead && found {
+		listed = last.VMs
+		fresh(mcp.KindBurstCleanup, &last.At)
+	}
+	exist := max(len(rows), listed)
+	fresh(mcp.KindBurstUnknown, &now)
+	if pauseRead {
+		fresh(mcp.KindBurstPaused, &now)
+	}
+	if rowsRead && listRead {
+		fresh(mcp.KindBurstUnreachable, &now)
+	}
+	if !seen.looked.IsZero() {
+		fresh(mcp.KindBurstClock, &seen.looked)
+		fresh(mcp.KindBurstBlind, &seen.looked)
+	}
+
+	if len(unread) > 0 {
+		what := "so AgentSmith can't say whether any cost money."
+		if !rowsRead {
+			what = "so AgentSmith can't say whether any cost money, and deletes none meanwhile."
+		}
+		add(item(mcp.KindBurstUnknown, "", mcp.SeverityCritical, "What is stored about on-demand VMs can't be read, "+what+" The server's log says why. Look in the Azure resource group for VMs tagged agentsmith-burst.",
+			nil, mcp.Evidence{BurstUnread: unread}))
+	}
+
+	pauseSaid := pauseRead && pause.Paused() && (on || exist > 0)
+	if pauseSaid {
 		sev, why := mcp.SeverityWarning, ""
-		switch p.Reason {
+		switch pause.Reason {
 		case burst.PauseFailures:
-			why = "three VMs of one pool failed in a row. The server's log says why; fix that, then resume."
+			why = "three VMs of one pool failed in a row. The reasons are in the server's database agentsmith.db, table audit_log, actions burst_vm_start_failed and burst_vm_deleted. Fix the cause, then resume."
 		case burst.PauseQuota:
 			why = "Azure's quota is used up. Raise it or choose a smaller VM size, then resume."
 		case burst.PauseCredential:
 			sev, why = mcp.SeverityCritical, "Azure or GitHub refused the stored credential. Store a new one on the server, then resume."
 		case burst.PauseDeleteAll:
 			sev, why = mcp.SeverityInfo, "an admin deleted them all. Resume when new ones may start again."
+			if exist > 0 {
+				why = fmt.Sprintf("an admin asked to delete them all, and %s may still be there. Resume when new ones may start again.", countOf(exist, "VM"))
+			}
 		}
-		it := item(mcp.KindBurstPaused, ":"+p.Reason, sev, fmt.Sprintf("On-demand VMs have been paused for %s: %s", humanDur(max(0, now.Sub(p.Since))), why),
-			&p.Since, mcp.Evidence{BurstPause: p.Reason})
-		if p.Pool != nil {
-			it.Subject = mcp.Subject{Org: mcp.Clean(p.Pool.Org), Labels: cleanLabels(p.Pool.Labels)}
+		it := item(mcp.KindBurstPaused, ":"+pause.Reason, sev, fmt.Sprintf("On-demand VMs have been paused for %s: %s", humanDur(max(0, now.Sub(pause.At))), why),
+			&pause.At, mcp.Evidence{BurstPause: pause.Reason})
+		if pause.Pool != nil {
+			it.Subject = mcp.Subject{Org: mcp.Clean(pause.Pool.Org), Labels: cleanLabels(pause.Pool.Labels)}
 		}
 		add(it)
 	}
 
-	var blocked []string // of what a client needs
-	for _, c := range st.Blocked {
-		if c != api.BurstBlockedSyncStale && c != api.BurstBlockedNoPools {
-			blocked = append(blocked, c)
-		}
-	}
-	// Nothing blocked: the next pass makes the client.
-	unreachable := noClient && len(blocked) > 0 && exist > 0
-	if unreachable {
+	missing, blocked := s.burstMissing(ctx, settings.Burst, seen)
+	unreachable := !seen.noClient.IsZero() && len(blocked) > 0 && exist > 0
+	switch {
+	case unreachable:
 		ev := mcp.Evidence{BurstBlocked: blocked, RunnersAffected: exist}
-		known := countOf(len(st.VMs), "on-demand VM") + " may cost money"
-		if listed > len(st.VMs) {
-			ev.ListAgeS = secondsSince(now, st.LastList.At)
-			known = fmt.Sprintf("%s may cost money, by Azure's list of %s ago", countOf(listed, "on-demand VM"), humanDur(max(0, now.Sub(st.LastList.At))))
+		known := countOf(len(rows), "on-demand VM") + " may cost money"
+		if listed > len(rows) {
+			age := max(0, now.Sub(last.At))
+			ev.ListAgeS = ptr(int64(age.Seconds()))
+			known = fmt.Sprintf("%s may cost money, by Azure's list of %s ago", countOf(listed, "on-demand VM"), humanDur(age))
 		}
-		what := "AgentSmith can't delete any: " + burstWhy(blocked) + ". Put that right, or delete them in Azure yourself."
+		what := "AgentSmith can't delete any: " + burstWhy(blocked) + ". Put that right, or delete the VMs tagged agentsmith-burst in the Azure resource group yourself."
 		if b.closed {
-			what = "this version of AgentSmith can't delete any. Delete them in Azure yourself."
+			what = "this version of AgentSmith can't delete any. Delete the VMs tagged agentsmith-burst in the Azure resource group yourself."
 		}
-		add(item(mcp.KindBurstUnreachable, "", mcp.SeverityCritical, known+", and "+what, nil, ev))
-	} else {
-		s.attentionCleanup(now, left, item, add)
+		add(item(mcp.KindBurstUnreachable, "", mcp.SeverityCritical, known+", and "+what+" This stays listed until AgentSmith can look there again.", &seen.noClient, ev))
+	case !seen.noClient.IsZero() && missing && exist == 0 && rowsRead && listRead:
+		// The credentials were taken away and no VM is known: the reaper does not
+		// run any more, and what it could not finish is given up.
+	default:
+		attentionCleanup(now, left, pauseSaid && pause.Reason == burst.PauseCredential, item, add)
 	}
 
+	// Why no VM starts: the first that holds, which is the table of SPEC.md §5.5.
+	limit := max(attnBurstBlind, 3*time.Duration(settings.PollIntervalS)*time.Second)
+	from := seen.looked
+	for _, t := range []time.Time{seen.on, seen.ready} {
+		if t.After(from) {
+			from = t
+		}
+	}
+	long := !seen.on.IsZero() && !seen.looked.IsZero() && now.Sub(from) >= limit
+	blind := func(why string) {
+		add(item(mcp.KindBurstBlind, "", mcp.SeverityWarning, fmt.Sprintf("On-demand VMs are on, but for %s nothing checked whether waiting jobs need one, so none starts: %s. Put that right, or turn them off.", humanDur(now.Sub(from)), why),
+			&from, mcp.Evidence{BurstBlocked: blocked}))
+	}
 	switch {
-	case !on || st.Pause != nil:
-	case !clockBack.IsZero() && len(blocked) == 0:
-		add(item(mcp.KindBurstClock, "", mcp.SeverityWarning, "The server's clock was set back. No on-demand VM starts until it has passed the time of the last VM or queue sample. Check the clock.",
-			&clockBack, mcp.Evidence{}))
-	case unreachable || syncSaid || looking || looked.IsZero() || now.Sub(looked) < attnBurstBlind:
-	default:
-		why := burstWhy(st.Blocked)
-		if why == "" {
-			why = "every try failed, and the server's log says why"
-		}
+	case !on:
+	case !rowsRead || !pauseRead: // burst_unknown
+	case pause.Paused(): // burst_paused
+	case unreachable: // burst_unreachable
+	case len(blocked) > 0 && long:
 		if b.closed {
-			why = "this version of AgentSmith can't make any"
+			blind("this version of AgentSmith can't make any")
+		} else {
+			blind(burstWhy(blocked))
 		}
-		add(item(mcp.KindBurstBlind, "", mcp.SeverityWarning, fmt.Sprintf("On-demand VMs are on, but for %s nothing checked whether waiting jobs need one, so none starts: %s. Put that right, or turn them off.", humanDur(now.Sub(looked)), why),
-			&looked, mcp.Evidence{BurstBlocked: st.Blocked}))
+	case !seen.clock.IsZero():
+		add(item(mcp.KindBurstClock, "", mcp.SeverityWarning, "The server's clock was set back. No on-demand VM starts until it has passed the time of the last VM or queue sample. Check the clock.",
+			&seen.clock, mcp.Evidence{}))
+	case syncSaid: // github_sync_stale
+	case long:
+		known, err := s.burstQueueKnown(ctx)
+		s.logBurst(ctx, "attention", err)
+		if !known && err == nil {
+			blocked = []string{api.BurstBlockedSyncStale}
+			blind(burstWhy(blocked))
+		} else {
+			blind("no check got through, and the server's log says why")
+		}
 	}
 }
 
+// burstMissing is why no client can be made, as codes of BurstStatus.Blocked;
+// missing: a setting or credential is not stored. One failed try is no reason:
+// clients_failed needs a second, later than the loops that start together.
+func (s *Server) burstMissing(ctx context.Context, set api.BurstSettings, seen burstSeen) (missing bool, blocked []string) {
+	if s.burst.closed {
+		blocked = append(blocked, api.BurstBlockedUnavailable)
+	}
+	lacks := func(code string) { missing, blocked = true, append(blocked, code) }
+	if set.Azure == nil {
+		lacks(api.BurstBlockedAzureUnset)
+	}
+	for _, c := range [][2]string{{store.SecretBurstAzure, api.BurstBlockedAzureSecret}, {store.SecretBurstGitHub, api.BurstBlockedGitHubToken}} {
+		v, _, err := s.Store.GetSecret(ctx, c[0])
+		s.logBurst(ctx, "attention", err) // the loops can't read it either
+		if err == nil && v == "" {
+			lacks(c[1])
+		}
+	}
+	if !seen.failing.IsZero() && seen.failed.Sub(seen.failing) >= burstPassEvery/2 {
+		blocked = append(blocked, api.BurstBlockedClients)
+	}
+	return missing, blocked
+}
+
 // attentionCleanup is one item for each kind of thing, and organization, that
-// the reaper could not finish. A list that fails says it for its deletes too.
-func (s *Server) attentionCleanup(now time.Time, left []burst.Attention, item func(kind, id, severity, summary string, since *time.Time, ev mcp.Evidence) mcp.AttentionItem, add func(mcp.AttentionItem)) {
+// the reaper could not finish. What fails by a refused credential is left to
+// the pause for it, when paused says that there is one. A list that fails says
+// it for what depends on it too.
+func attentionCleanup(now time.Time, left []burst.Attention, paused bool, item func(kind, id, severity, summary string, since *time.Time, ev mcp.Evidence) mcp.AttentionItem, add func(mcp.AttentionItem)) {
 	type key struct{ kind, org string }
 	type group struct {
 		n     int
@@ -154,6 +232,9 @@ func (s *Server) attentionCleanup(now time.Time, left []burst.Attention, item fu
 	}
 	groups := map[key]*group{}
 	for _, a := range left {
+		if a.Refused && paused {
+			continue
+		}
 		k := key{a.Kind, a.Org}
 		if groups[k] == nil {
 			groups[k] = &group{since: a.Since}
@@ -163,7 +244,7 @@ func (s *Server) attentionCleanup(now time.Time, left []burst.Attention, item fu
 			groups[k].since = a.Since
 		}
 	}
-	list := map[string]string{burst.KindVMDelete: burst.KindVMList, burst.KindRunnerDelete: burst.KindRunnerList, burst.KindPartDelete: burst.KindSweep}
+	list := map[string]string{burst.KindVMDelete: burst.KindVMList, burst.KindRunnerDelete: burst.KindRunnerList, burst.KindPartDelete: burst.KindSweep, burst.KindSweep: burst.KindVMList}
 	for k, g := range groups {
 		if of := list[k.kind]; of != "" && groups[key{of, k.org}] != nil {
 			continue
@@ -171,17 +252,17 @@ func (s *Server) attentionCleanup(now time.Time, left []burst.Attention, item fu
 		sev, ago, text := mcp.SeverityWarning, humanDur(max(0, now.Sub(g.since))), ""
 		switch k.kind {
 		case burst.KindVMDelete:
-			sev, text = mcp.SeverityCritical, fmt.Sprintf("%s could not be deleted for %s and may still cost money. AgentSmith keeps trying; if it stays so, delete them in Azure.", countOf(g.n, "on-demand VM"), ago)
+			sev, text = mcp.SeverityCritical, fmt.Sprintf("%s should be gone for %s, but could not be deleted and may cost money. AgentSmith keeps trying. If it stays so, delete in the Azure resource group the VMs tagged agentsmith-burst that burst_status shows as deleting or does not name.", countOf(g.n, "on-demand VM"), ago)
 		case burst.KindVMList:
 			sev, text = mcp.SeverityCritical, fmt.Sprintf("Azure's list of on-demand VMs could not be read for %s, so leftover ones may cost money unseen. Check the stored Azure credential and its role on the resource group.", ago)
 		case burst.KindRunnerList:
 			text = fmt.Sprintf("The runners of a GitHub organization could not be listed for %s, so those of ended VMs stay. Check that the GitHub token for on-demand runners can still manage its runners.", ago)
 		case burst.KindRunnerDelete:
-			text = fmt.Sprintf("%s of ended VMs could not be removed from a GitHub organization for %s. If it stays so, remove them in its runner settings.", countOf(g.n, "runner"), ago)
+			text = fmt.Sprintf("%s of ended VMs could not be removed from a GitHub organization for %s. If it stays so, remove what is left in its runner settings.", countOf(g.n, "runner"), ago)
 		case burst.KindSweep:
 			text = fmt.Sprintf("Leftover disks and network parts of on-demand VMs could not be looked for in Azure for %s. Check the role of the stored Azure credential on the resource group.", ago)
 		case burst.KindPartDelete:
-			text = fmt.Sprintf("%s of on-demand VMs (disks, network interfaces or addresses) could not be deleted for %s and may cost money. If it stays so, delete them in Azure.", countOf(g.n, "leftover part"), ago)
+			text = fmt.Sprintf("%s of on-demand VMs (disks, network interfaces or addresses) could not be deleted for %s and may cost money. If it stays so, delete what is left in Azure.", countOf(g.n, "leftover part"), ago)
 		default:
 			continue
 		}

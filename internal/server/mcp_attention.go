@@ -58,7 +58,7 @@ func (s *Server) mcpAttentionTool() mcp.Tool {
 	return mcp.Tool{
 		Access: mcp.ReadTool,
 		Name:   "what_needs_attention", Title: "What needs attention", Heavy: true,
-		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, observed Windows runners that are exposed or couldn't be checked, and on-demand VMs that are paused, can't be deleted or don't start. " +
+		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, observed Windows runners that are exposed or couldn't be checked, and on-demand VMs that are paused, can't be deleted, don't start or whose state can't be read. " +
 			"Each item has a stable id, a severity, the subject, the numbers and the next tool to call. Poll at most once a minute; ok is true when the list is empty.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
@@ -262,10 +262,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			}
 			if settings.Burst.Mode == api.BurstOn && !s.Cfg.Demo && !s.Cfg.Dev {
 				known, err := s.burstQueueKnown(ctx)
-				if err != nil {
-					return out, err
-				}
-				if burstSaid = !known; burstSaid {
+				s.logBurst(ctx, "attention", err)
+				if burstSaid = !known && err == nil; burstSaid {
 					summary += " No on-demand VM starts meanwhile."
 				}
 			}
@@ -287,7 +285,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		}
 	}
 
-	s.attentionBurst(ctx, now, burstSaid, fresh, add)
+	s.attentionBurst(ctx, settings, now, burstSaid, fresh, add)
 
 	// repo_exposed (SPEC.md §3.5): critical when public or fork-PR, a
 	// warning when unknown. Nothing is stopped automatically.

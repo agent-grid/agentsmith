@@ -409,6 +409,7 @@ type Evidence struct {
 	PossibleMatching []WaitMatching `json:"possible_matching,omitempty"`
 	Idle             []WaitIdle     `json:"idle,omitempty"`
 	// The burst kinds: fixed codes.
+	BurstUnread  []string `json:"burst_unread,omitempty"`
 	BurstPause   string   `json:"burst_pause,omitempty"`
 	BurstBlocked []string `json:"burst_blocked,omitempty"`
 	BurstTrouble string   `json:"burst_trouble,omitempty"`
@@ -529,6 +530,7 @@ const (
 	KindGitHubTokenSource = "github_token_source"
 
 	// On-demand VMs (SPEC.md §3.8).
+	KindBurstUnknown     = "burst_unknown" // their stored state can't be read
 	KindBurstPaused      = "burst_paused"
 	KindBurstUnreachable = "burst_unreachable" // VMs, and no client to delete them with
 	KindBurstCleanup     = "burst_cleanup"     // the reaper could not finish something
@@ -542,7 +544,7 @@ const (
 
 // AttentionKinds lists every kind, in the order Checked reports them.
 var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
-	KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind}
+	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -727,6 +729,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"exposure":      Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"exposed":       Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
 			"affected":      Int("Runners, jobs, machines or on-demand VMs affected."),
+			"burst_unread":  Arr(Enum("", "vms", "last_list", "pause"), "burst_unknown: what can't be read."),
 			"burst_pause":   Enum("burst_paused: why.", "failures", "quota", "credential", "delete_all"),
 			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
 			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),

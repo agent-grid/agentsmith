@@ -2050,7 +2050,7 @@ It looks at the organizations of the pools and at every one in `burst_vms` with 
 
 Each VM and runner it deletes is reported once. One whose delete was sent and not answered is reported when a later complete list lacks it and, for a runner, GitHub answers that its id is not found: a list read in pages can miss one that is still there. A runner that was gone before a delete was sent is not reported, and nor is one that was seen with a job after a delete without an answer: that delete did nothing, and GitHub removes the runner after its job. A list that shows it busy counts even when the rest of that run fails. This memory is in the process too: a restart can lose a report or repeat one, but not the audit row (below).
 
-These items are `burst_cleanup` and, without a client to delete with, `burst_unreachable` (§5.5): one for each kind of thing and organization, not for each VM.
+These items are `burst_cleanup` and, without a client to delete with, `burst_unreachable` (§5.5, which also says when they end): one for each kind of thing and organization, not for each VM.
 
 How long something has failed is kept in memory and starts again with the server, except for a `deleting` row, which has its own time.
 
@@ -3269,17 +3269,32 @@ Results are built from dedicated MCP view types, an allowlist, never by serializ
 | `disk_full` | the fullest disk (§3.3) of the latest sample is 90% or more; `evidence.disk_mount` names it | warning; 95% or more is critical |
 | `memory_pressure` | memory at or above 90% of `host.mem_total` with at least 1 GiB of swap in use, in every sample of a trailing run of at least 3 samples spanning at least 10 minutes (§6 "Machine pressure") | warning; critical once it has lasted an hour |
 | `jobs_slow` | the p50 duration of jobs that ran on the machine in the last 6 h is above twice its p50 over the 7 days before, with at least 10 jobs on each side (§6) | warning |
-| `github_sync_stale` | job data is stale by the shared rule (§3.1 "Current or last known": sync late, paused or disconnected after it had synced), or never synced with GitHub connected, or a throttle or permission error is in place; only with a watched repo | warning. Every number that depends on jobs may then be stale, and while on-demand VMs are `on` the summary says that none starts. While polling is paused, `evidence.pause_reason` and the summary say why and until when |
+| `github_sync_stale` | job data is stale by the shared rule (§3.1 "Current or last known": sync late, paused or disconnected after it had synced), or never synced with GitHub connected, or a throttle or permission error is in place; only with a watched repo | warning. Every number that depends on jobs may then be stale, and while on-demand VMs are `on` and what waits is not known by their own rule (§3.7), the summary says that none starts. While polling is paused, `evidence.pause_reason` and the summary say why and until when |
 | `github_token_source` | the GitHub App token cannot be renewed, the App is on none of the watched repositories, or the source was changed without a restart (§4.1.1), from the first failure until a renewal works. `evidence.token_error` is the fixed code and `evidence.fallback` what polls instead | warning; critical when `fallback` is `none` |
 | `repo_exposed` | a repo where AgentSmith's orders registered runners is public, runs fork pull request workflows, or could not be confirmed otherwise (§3.5 "Limits") | critical; warning when unknown. Its machines should be drained |
 | `observed_runner_exposed` | on a Windows machine, an observed runner's files grant write to broad groups or to AgentSmith's accounts, or read on `.credentials*`, or cannot be checked (§3.6). `unknown` alone reads "couldn't be checked (usually no read access)", never as exposed. Only the machine id, `root_hash` (`subject.runner`) and the codes (`evidence.exposed`), never a path | warning. The machine is ineligible for runner orders until fixed (after v1, §3.6 item 19; enforcement: #286, not yet built) |
-| `burst_paused` | on-demand VMs (§3.8) are paused, and the mode is `on` or VMs exist. `evidence.burst_pause` is the cause; for `failures`, `subject` has the pool's organization and labels | warning; critical for a refused credential; info after Delete all |
-| `burst_unreachable` | VMs exist, by their rows or by the reaper's last list (then with its age, `evidence.list_age_s`), and no client is in use to delete them with; in every mode. A setting that can't be read while the clients made before still serve does not count. `evidence.burst_blocked` says what is missing | critical |
-| `burst_cleanup` | the reaper has not finished something for 30 minutes, in every mode: one item for each kind of thing (`evidence.burst_trouble`) and organization, with the count and the oldest time. A list that fails stands for its deletes too. As of the reaper's last run. Not beside `burst_unreachable` | critical for VMs and their list; else warning |
-| `burst_clock` | the mode is `on`, not paused, and the last evaluation found the clock set back | warning |
-| `burst_blind` | the mode is `on`, not paused, and for 15 minutes no evaluation could do its work. Not when `burst_unreachable`, `burst_clock` or `github_sync_stale` says why | warning |
+| `burst_unknown` | the VM rows, the reaper's last list or the pause can't be read (`evidence.burst_unread`: `vms`, `last_list`, `pause`); in every mode. Whether VMs cost money can't be said then, and while the rows can't be read none is deleted. What can be read still gives its items | critical |
+| `burst_paused` | on-demand VMs (§3.8) are paused, and the mode is `on` or VMs exist. `evidence.burst_pause` is the cause; for `failures`, `subject` has the pool's organization and labels, and the summary names where the reasons are (`audit_log`; no page or command shows it yet) | warning; critical for a refused credential; info after Delete all |
+| `burst_unreachable` | VMs exist, by their rows or by the reaper's last list (then with its age, `evidence.list_age_s`), and no client is in use to delete them with; in every mode. Clients made before that still serve count as in use. `evidence.burst_blocked` says why: something is missing, or the clients could not be made or their settings not read, at two tries at least 30 seconds apart. `since` is when the server first found itself without a client, at the earliest its start. Not before the loops' first try. It stays until a client can look again, also when the VMs were deleted by hand | critical |
+| `burst_cleanup` | the reaper has not finished something for 30 minutes, in every mode: one item for each kind of thing (`evidence.burst_trouble`) and organization, with the count and the oldest time, as of the reaper's last run. A list that fails stands for its deletes too, and the VM list for the sweep. Not beside `burst_unreachable`. A list or sweep that fails by a refused credential is left to the `burst_paused` item for it, when that is listed; VM deletes that are stuck are not. When a setting or credential was removed and no VM is known, the reaper no longer runs and these items end: leftovers other than VMs are then given up | critical for VMs and their list; else warning |
+| `burst_clock` | row 5 below | warning |
+| `burst_blind` | rows 4 and 7 below | warning |
 
-When the stored state of the on-demand VMs can't be read, that is logged, the burst kinds have no `data_at` and the other kinds are listed as usual. `--demo` and `--dev` raise no burst item.
+**Why no on-demand VM starts,** while the mode is `on`: the first row that holds, and no other.
+
+| | Holds when | Item |
+|---|---|---|
+| 1 | the VM rows or the pause can't be read | `burst_unknown` |
+| 2 | paused | `burst_paused` |
+| 3 | VMs exist and no client is in use | `burst_unreachable` |
+| 4 | something is missing for a client, or it can't be made, and the time limit is over | `burst_blind`, with what is missing |
+| 5 | the last evaluation found the clock set back | `burst_clock` |
+| 6 | what waits is not known, and `github_sync_stale` says so | `github_sync_stale` |
+| 7 | the time limit is over | `burst_blind` |
+
+The time limit is the larger of 15 minutes and three sync intervals. It runs from the latest of: the last evaluation that did its work, the start of the server's loops, the moment they first saw the mode `on`, and the moment they first saw it `on` with nothing missing. An evaluation that begins after one that did its work counts from its beginning, because a start takes minutes; one that begins after a failed one does not count until it has worked.
+
+`burst_unknown` is about what is stored on the VMs. Settings or a credential that can't be read end the whole tool with an error, as they did before. `--demo` and `--dev` raise no burst item.
 
 - **One item** holds:
   - `id`: kind plus subject, stable while the condition lasts, so a poller can tell what is new;
