@@ -12,21 +12,22 @@ import (
 // azureCard is the card over a server that answers each save with answer, and
 // keeps what was sent in sent.
 const azureCard = confirmDOM + `
+Node.prototype.querySelector = function (sel) { return find(this, n => n.classList.contains(sel.slice(1))) || null; }; // .class only
 Node.prototype.click = function () { fire(this, "click"); };
 const { burstCard, costWords } = await import("./js/burst.js");
 const { ApiError } = await import("./js/api.js");
 const { BURST_DEMO, burstSettings } = await import("./js/mock_burst.js");
 const AZ = burstSettings("burston").azure;
-let sent = [], blocked = [], reads = 0, answer = async p => ({ burst: { ...BURST_DEMO, azure: AZ, ...p.burst } });
+let sent = [], blocked = [], reads = 0, kept = AZ, answer = async p => { if (p.burst.azure !== undefined) kept = p.burst.azure; return { burst: { ...BURST_DEMO, ...p.burst, azure: kept } }; };
 api.burst = async () => { reads++; return { as_of: "2026-01-02T22:00:00Z", mode: "off", blocked, states: {}, vms: [], pools: [], day: { vm_hours: 0 } }; };
 api.patchSettings = async p => { sent.push(p); return answer(p); };
-const open = async (burst, st = {}) => { const c = burstCard(makeStore({ burst: { ...BURST_DEMO, ...burst }, ...st }), ctx); await tick(20); return c; };
+const open = async (burst, st = {}) => { const c = burstCard(makeStore({ burst: { ...BURST_DEMO, ...burst }, ...st }), ctx); field(c, "mode").value = burst.mode || "dry_run"; await tick(20); return c; }; // the fake select has no value of its own
 const field = (c, id) => find(c, n => n.attrs.id === "burst-" + id);
 const save = async c => { fire(byTag(c, "form"), "submit"); await tick(20); };
 const confirm = async pw => { pwInput().value = pw; fire(byTag(byId("confirm-password"), "form"), "submit"); await tick(20); };
 const said = c => text(find(byTag(c, "form"), n => n.classList.contains("msg")));
 // What was sent, short: azure as its keys.
-const took = () => sent.splice(0).map(p => { const { burst: b, ...top } = p; return JSON.stringify([Object.keys(b).length === 1 ? b : { mode: b.mode, azure: b.azure ? Object.keys(b.azure).length + " " + b.azure.region : b.azure }, top]); }).join(";") || "nothing";
+const took = () => sent.splice(0).map(p => { const { burst: b, ...top } = p; return JSON.stringify([Object.keys(b).length === 1 ? b : { whole: b.mode, azure: b.azure ? Object.keys(b.azure).length + " " + b.azure.region : b.azure }, top]); }).join(";") || "nothing";
 const refuse = (status, code, msg) => { answer = async () => { throw new ApiError(status, code, msg); }; };
 `
 
@@ -56,6 +57,12 @@ console.log(field(c, "azure-region").disabled);
 fire(field(c, "azure-remove"), "click");
 await say("removed", c);
 
+for (const [what, id, v] of [["a limit", "max", "7"], ["a field", "azure-region", "eastus"], ["a pool", "group-1", "other"]]) {
+  c = await open({ azure: AZ });
+  field(c, "mode").value = "off";
+  field(c, id).value = v;
+  await say("the mode and " + what, c);
+}
 c = await open({ mode: "on", azure: AZ });
 field(c, "mode").value = "off";
 await say("off from on", c);
@@ -72,21 +79,24 @@ await confirm("pw2");
 console.log(took());`)
 	want := strings.Join([]string{
 		`the mode alone: [{"mode":"off"},{}]`,
-		`a limit: [{"mode":"off"},{}]`,
+		`a limit: [{"whole":"off"},{}]`,
 		`the mode again: [{"mode":"dry_run"},{}]`,
-		`a field: [{"mode":"dry_run","azure":"8 northeurope"},{}]`,
-		`saved, so not edited: [{"mode":"dry_run"},{}]`,
-		`put back: [{"mode":"dry_run"},{}]`,
-		`no size: [{"mode":"dry_run","azure":"7 northeurope"},{}]`,
+		`a field: [{"whole":"dry_run","azure":"8 northeurope"},{}]`,
+		`saved, so not edited: [{"whole":"dry_run"},{}]`,
+		`put back: [{"whole":"dry_run"},{}]`,
+		`no size: [{"whole":"dry_run","azure":"7 northeurope"},{}]`,
 		"true true nothing",
 		"false",
-		`removed: [{"mode":"dry_run","azure":null},{}]`,
+		`removed: [{"whole":"dry_run","azure":null},{}]`,
+		`the mode and a limit: [{"whole":"off"},{}]`,
+		`the mode and a field: [{"whole":"off","azure":"8 eastus"},{}]`,
+		`the mode and a pool: [{"whole":"off"},{}]`,
 		`off from on: [{"mode":"off"},{}]`,
 		"on, a limit: nothing asks",
-		`[{"mode":"on"},{"password":"pw1"}]`,
+		`[{"whole":"on"},{"password":"pw1"}]`,
 		"turned on: nothing asks",
 		"true true",
-		`[{"mode":"on"},{"password":"pw2","confirm_limits":true}]`,
+		`[{"whole":"on"},{"password":"pw2","confirm_limits":true}]`,
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

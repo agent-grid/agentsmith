@@ -46,11 +46,10 @@ function counts(vms) {
   return [...n].map(([s, k]) => `${k} ${s}`).join(', ');
 }
 
-// The server lists the cloud every 5 minutes. When it did not for this long
-// (burst_cleanup has the same limit), nothing says that it cleans up.
+// In every mode the server lists the cloud every 5 minutes while it can. When
+// it did not for this long, as burst_cleanup counts it, deletes may fail too.
 const LIST_OLD_MS = 30 * 60e3;
 const oldList = s => !!s.last_list && Date.parse(s.as_of) - Date.parse(s.last_list.at) > LIST_OLD_MS;
-const NO_CLEANUP = 'The cloud was not listed since, so they may not be cleaned up.';
 
 const named = s => `The cloud's list of ${clockOrStamp(s.last_list.at)} named ${count(s.last_list.vms)}`;
 const lastLook = s => (s.last_list ? `The cloud was last listed at ${clockOrStamp(s.last_list.at)}.` : 'The cloud was never listed, so one could exist all the same.');
@@ -60,6 +59,7 @@ const lastLook = s => (s.last_list ? `The cloud was last listed at ${clockOrStam
 function troubles(s) {
   const out = blockedWords(s.blocked.filter(c => NO_DELETE.includes(c)));
   if (s.pause && s.pause.reason === 'credential') out.push('Azure or GitHub refused the stored credential.');
+  if (oldList(s)) out.push(`The cloud was last listed at ${clockOrStamp(s.last_list.at)}, so clean-up may not work.`);
   return out;
 }
 
@@ -80,11 +80,10 @@ export function statusWords(s) {
     return say('Problem', `${n ? `${vmsOf(n)} may cost money` : `${named(s)}, which may cost money`}, and deleting may not work.`,
       [...cant, n && listed > n ? `${named(s)}.` : '', pause, then], true);
   }
-  const extra = listed > n ? `${named(s)}${n ? '' : ', but no record of them is left here'}. ${
-    oldList(s) ? NO_CLEANUP : 'A VM without a record is deleted within minutes, also while it runs a job.'}` : '';
+  const extra = listed > n ? `${named(s)}${n ? '' : ', but no record of them is left here'}. A VM without a record is deleted within minutes, also while it runs a job.` : '';
   const have = n ? `${vmsOf(n)}: ${counts(s.vms)}.` : '';
   if (s.pause) return say('Paused', pause, [then, ...blockedWords(s.blocked), have, extra]);
-  const leftover = say(oldList(s) ? 'Problem' : on ? 'On' : 'Cleaning up', extra, [], oldList(s));
+  const leftover = say(on ? 'On' : 'Cleaning up', extra);
   if (!on) {
     if (n) return say(s.mode === 'off' ? 'Off' : 'Dry run', `No new VM starts. Still there: ${have}`, [extra]);
     return extra ? leftover : null;
@@ -105,11 +104,11 @@ export function deleteAllWords({ result, unmarked, status: s }) {
   switch (result) {
     case 'deleting':
       return cant.length ? say('err', `${vmsOf(n)} marked for deletion, but deleting may not work.`, ...cant, rest && `${named(s)}.`)
-        : say('ok', `Deleting ${vmsOf(n)}.`, rest && `${named(s)}${oldList(s) ? `. ${NO_CLEANUP}` : '; the rest are deleted too.'}`);
+        : say('ok', `Deleting ${vmsOf(n)}.`, rest && `${named(s)}; the rest are deleted too.`);
     case 'incomplete': return say('err', `${count(unmarked)} could not be marked for deletion. Press Delete all again.`, ...cant);
     case 'unreachable': return say('err', 'No VM can be deleted now.', ...cant, 'What is marked is deleted once that works.',
       unmarked && `${count(unmarked)} could not be marked: press Delete all again then.`);
-    case 'leftover': return cant.length || oldList(s) ? say('err', `${named(s)}, and deleting may not work.`, ...cant, oldList(s) && NO_CLEANUP) : say('ok', `${named(s)}. They are deleted within minutes, if they are still there.`);
+    case 'leftover': return cant.length ? say('err', `${named(s)}, and deleting may not work.`, ...cant) : say('ok', `${named(s)}. They are deleted within minutes, if they are still there.`);
     case 'nothing': return say('ok', 'No cloud VM is known.', lastLook(s));
     default: return say('err', `The server answered "${result}", which this page does not know.`);
   }
