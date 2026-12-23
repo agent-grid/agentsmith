@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runChartsJS runs a script against static/js/charts.js under Node, and
-// skips where Node is not installed (see runDrainJS).
+// runChartsJS runs a script against static/js/charts.js under Node
+// (see testutil.NodePath for a machine without it).
 func runChartsJS(t *testing.T, body string) string {
 	t.Helper()
 	return runJS(t, `import * as ch from "./js/charts.js";`+"\n"+body)
@@ -18,10 +20,7 @@ func runChartsJS(t *testing.T, body string) string {
 // runJS runs an ES module script beside a copy of static/js under Node.
 func runJS(t *testing.T, src string) string {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)
