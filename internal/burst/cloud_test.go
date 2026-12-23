@@ -1,8 +1,10 @@
 package burst
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -36,6 +38,28 @@ func TestCloudCode(t *testing.T) {
 	} {
 		if got := CloudCode(err); got != want {
 			t.Errorf("CloudCode(%v) = %q, want %q", err, got, want)
+		}
+	}
+}
+
+// Printing or marshalling a VMSpec never shows the runner's config, wherever
+// the spec sits: fmt calls no method on an unexported field.
+func TestVMSpecHidesItsConfig(t *testing.T) {
+	const config = "fake-jit-config"
+	spec := VMSpec{Name: "asb-0123456789-0123456789ab", JITConfig: NewSecret(config)}
+	if spec.JITConfig.Reveal() != config || (Secret{}).Reveal() != "" {
+		t.Fatal("Reveal is not the value")
+	}
+	for _, v := range []any{spec, &spec, []VMSpec{spec}, map[string]VMSpec{"x": spec}, struct{ Spec VMSpec }{spec},
+		struct{ spec VMSpec }{spec}, struct{ spec *VMSpec }{&spec}, struct{ s Secret }{spec.JITConfig}} {
+		out, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{fmt.Sprint(v), fmt.Sprintf("%+v", v), fmt.Sprintf("%#v", v), fmt.Sprintf("%s", v), fmt.Sprintf("%q", v), string(out)} {
+			if strings.Contains(s, config) || strings.Contains(s, fmt.Sprintf("%x", config)) {
+				t.Errorf("%T shows the config: %s", v, s)
+			}
 		}
 	}
 }
