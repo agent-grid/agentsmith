@@ -10,7 +10,8 @@ name: CI
 #   first duration-weighted server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
-# - race-server-third: the remaining duration-weighted server race lane.
+# - race-server-third: the lane script's own tests and the remaining
+#   duration-weighted server race lane.
 # - policy: workflow policy, gitleaks and docs tests.
 # - ui: the dashboard in headless Chromium, when what it shows may have changed.
 #   Not required yet.
@@ -314,8 +315,6 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
         run: go vet ./...
-      - name: race lane routing tests
-        run: sh scripts/test-go-race_test.sh
       - name: race tests outside internal/server
         env:
           CGO_ENABLED: "1"
@@ -450,7 +449,10 @@ jobs:
       - *checkout
       - *setup-go
       - *fetch_node
+      - name: race lane routing tests
+        run: sh scripts/test-go-race_test.sh
       - run: sh scripts/test-go-race.sh third
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
