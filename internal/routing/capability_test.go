@@ -18,6 +18,10 @@ func TestCapabilities(t *testing.T) {
 	run := func(scope, labels string, busy bool) Runner {
 		return Runner{Scope: scope, Labels: set(labels), Busy: busy}
 	}
+	// grp is an org runner whose runner group is verified to allow repos.
+	grp := func(repos, labels string, busy bool) Runner {
+		return Runner{Scope: "Acme", Labels: set(labels), Busy: busy, Repos: set(repos)}
+	}
 	wait := func(repo, labels string, min int) Job {
 		return Job{Repo: repo, Labels: set(labels), CreatedAt: now.Add(-time.Duration(min) * time.Minute)}
 	}
@@ -25,7 +29,8 @@ func TestCapabilities(t *testing.T) {
 	for name, tc := range map[string]struct {
 		runners         []Runner
 		waiting, window []Job
-		// "labels runners/busy/possible w<waiting>@<oldest min>[<runners>/<possible>/<unmatched> for them] idle<can take>@<min> j<jobs>"
+		// "labels runners/busy/possible w<waiting>@<oldest min>[<runners>/<possible>/<unmatched> for them] idle<can take>@<min> j<jobs>",
+		// then " possible busy <n>/<n for them>" when an org runner is possible.
 		want       []string
 		unlabelled int
 	}{
@@ -70,7 +75,7 @@ func TestCapabilities(t *testing.T) {
 			runners: []Runner{run("other", "self-hosted,Linux", false)},
 			waiting: []Job{wait("acme/web", "self-hosted,linux", 5)},
 			window:  []Job{past("other/app", "self-hosted,linux")},
-			want:    []string{"self-hosted,linux 0/0/1 w1@5[0/0/1] idle0 j1"},
+			want:    []string{"self-hosted,linux 0/0/1 w1@5[0/0/1] idle0 j1 possible busy 0/0"},
 		},
 		"the takeable wait is the idle runner's repo's, not the set's oldest": {
 			runners: []Runner{run("acme/api", "self-hosted,Linux", false), run("acme/web", "self-hosted,Linux", true)},
@@ -80,7 +85,34 @@ func TestCapabilities(t *testing.T) {
 		"org runners are possible only, once each": {
 			runners: []Runner{run("acme", "self-hosted,gpu", false), run("other", "self-hosted,gpu", false)},
 			waiting: []Job{wait("acme/web", "self-hosted,gpu", 5), wait("acme/api", "self-hosted,gpu", 6)},
-			want:    []string{"self-hosted,gpu 0/0/1 w2@6[0/1/2] idle0 j0"},
+			want:    []string{"self-hosted,gpu 0/0/1 w2@6[0/1/2] idle0 j0 possible busy 0/0"},
+		},
+		"possible runners, busy and idle, for the waiting jobs and for the others": {
+			runners: []Runner{run("acme", "self-hosted,gpu", true), run("acme", "self-hosted,gpu", true), run("acme", "self-hosted,gpu", false), run("other", "self-hosted,gpu", true)},
+			waiting: []Job{wait("acme/web", "self-hosted,gpu", 5)},
+			window:  []Job{past("other/app", "self-hosted,gpu")},
+			want:    []string{"self-hosted,gpu 0/0/4 w1@5[0/3/1] idle0 j1 possible busy 3/2"},
+		},
+		"org runners verified for the waiting repo are able": {
+			runners: []Runner{grp("acme/web", "self-hosted,gpu", true), grp("acme/api,ACME/Web", "self-hosted,gpu", false), run("acme", "self-hosted,gpu", true)},
+			waiting: []Job{wait("acme/web", "self-hosted,gpu", 12)},
+			want:    []string{"self-hosted,gpu 2/1/1 w1@12[2/1/0] idle1@12 j0 possible busy 1/1"},
+		},
+		"an org runner able to serve two waiting repos counts once, for the oldest": {
+			runners: []Runner{grp("acme/api,acme/web", "self-hosted,gpu", false)},
+			waiting: []Job{wait("acme/web", "self-hosted,gpu", 3), wait("acme/api", "self-hosted,gpu", 9)},
+			want:    []string{"self-hosted,gpu 1/0/0 w2@9[1/0/0] idle1@9 j0"},
+		},
+		"verified for a repo that only asked before, possible for the one that waits": {
+			runners: []Runner{grp("acme/api", "self-hosted,gpu", true)},
+			waiting: []Job{wait("acme/web", "self-hosted,gpu", 3)},
+			window:  []Job{past("acme/api", "self-hosted,gpu")},
+			want:    []string{"self-hosted,gpu 1/1/0 w1@3[0/1/1] idle0 j1 possible busy 0/1"},
+		},
+		"verified for another repo only: still possible, never ruled out": {
+			runners: []Runner{grp("acme/docs", "self-hosted,gpu", false)},
+			waiting: []Job{wait("acme/web", "self-hosted,gpu", 3)},
+			want:    []string{"self-hosted,gpu 0/0/1 w1@3[0/1/1] idle0 j0 possible busy 0/0"},
 		},
 		"hosted sets are left out, unlabelled jobs only counted": {
 			runners:    []Runner{run("acme/web", "self-hosted,Linux", false)},
@@ -100,8 +132,12 @@ func TestCapabilities(t *testing.T) {
 					}
 					return fmt.Sprintf("@%d", int(now.Sub(x).Minutes()))
 				}
+				possible := ""
+				if c.Possible+c.WaitingPossible > 0 {
+					possible = fmt.Sprintf(" possible busy %d/%d", c.PossibleBusy, c.WaitingPossibleBusy)
+				}
 				got = append(got, fmt.Sprintf("%s %d/%d/%d w%d%s[%d/%d/%d] idle%d%s j%d", strings.Join(c.Labels, ","), c.Runners, c.Busy, c.Possible,
-					c.Waiting, at(c.Oldest), c.WaitingRunners, c.WaitingPossible, c.WaitingUnmatched, c.IdleCanTake, at(c.TakeableSince), c.Jobs))
+					c.Waiting, at(c.Oldest), c.WaitingRunners, c.WaitingPossible, c.WaitingUnmatched, c.IdleCanTake, at(c.TakeableSince), c.Jobs)+possible)
 			}
 			if g, w := strings.Join(got, "\n"), strings.Join(tc.want, "\n"); g != w {
 				t.Errorf("got\n%s\nwant\n%s", g, w)

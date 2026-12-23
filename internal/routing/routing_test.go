@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -132,5 +133,23 @@ func TestClassifyReservedCanTakeAndNothingWaiting(t *testing.T) {
 	w = Classify([]Runner{plain}, []Job{{Repo: "acme/web"}})
 	if w.Class[0] != IdleFree {
 		t.Fatalf("unlabelled: %v", w.Class)
+	}
+}
+
+// An org runner whose runner group is verified to allow the job's repo is
+// free or busy like a repo runner; any other matching one is only possible,
+// counted apart with how many are busy.
+func TestClassifyOrgRunners(t *testing.T) {
+	gpu := []string{"self-hosted", "gpu"}
+	org := func(busy bool, repos ...string) Runner {
+		return Runner{Scope: "acme", Labels: gpu, Busy: busy, Repos: repos}
+	}
+	w := Classify([]Runner{org(true, "acme/web"), org(false, "acme/web"), org(true), org(false), org(false, "acme/api")},
+		[]Job{{Repo: "acme/web", Labels: gpu}})
+	if g := w.Groups[0]; g.Eligible != 2 || g.EligibleBusy != 1 || g.Possible != 3 || g.PossibleBusy != 1 {
+		t.Fatalf("group: %+v", g)
+	}
+	if want := []string{"", IdleCanTake, "", IdlePossible, IdlePossible}; !slices.Equal(w.Class, want) {
+		t.Fatalf("classes %q, want %q", w.Class, want)
 	}
 }

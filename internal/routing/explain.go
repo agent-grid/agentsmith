@@ -9,8 +9,8 @@ import (
 // jobs, first that applies. Fixed codes for the API and MCP (SPEC.md §7
 // "Waiting jobs").
 const (
-	WhyCanTake  = "can_take"       // a repo runner whose labels match
-	WhyPossible = "org_runner"     // an org runner that matches: group access unknown
+	WhyCanTake  = "can_take"       // able (Access) and its labels match
+	WhyPossible = "org_runner"     // an org runner that matches: group access not verified
 	WhyReserved = "release_only"   // a reserved label (Reserved) and no match
 	WhyPlatform = "wrong_platform" // registered for the repo or its org, another OS or arch
 	WhyLabels   = "missing_labels" // registered for the repo or its org, other labels missing
@@ -30,22 +30,22 @@ func platformWord(l string) bool {
 }
 
 // Explain says why runner r can or can't take group g's jobs, with the same
-// matcher as Routing (Match, Scope). A reserved runner whose labels match is
+// matcher as Routing (Match, Access). A reserved runner whose labels match is
 // free for the job, as GitHub would give it one.
 func Explain(r Runner, g Group) Why {
-	repoRunner, org := Scope(r.Scope, g.Repo)
+	able, possible := r.access(g.Repo)
 	ok, missing := Match(r.Labels, g.Labels)
 	switch {
-	case ok && repoRunner:
+	case ok && able:
 		return Why{Reason: WhyCanTake}
-	case ok && org:
+	case ok && possible:
 		return Why{Reason: WhyPossible}
 	case Reserved(r.Labels):
 		return Why{Reason: WhyReserved}
-	case (repoRunner || org) && slices.ContainsFunc(missing, platformWord):
+	case (able || possible) && slices.ContainsFunc(missing, platformWord):
 		// Another OS or arch: no label would fix it.
 		return Why{Reason: WhyPlatform}
-	case repoRunner || org:
+	case able || possible:
 		return Why{Reason: WhyLabels, Missing: missing}
 	default:
 		return Why{Reason: WhyScope}

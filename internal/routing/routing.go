@@ -41,11 +41,25 @@ func Hosted(labels []string) bool {
 }
 
 // Scope tells how a runner registered at scope ("owner/repo" or "owner")
-// relates to repo: a repo runner of it, an org runner of its owner (group
-// access unknown: possibly eligible, never counted), or neither.
+// relates to repo: a repo runner of it, an org runner of its owner, or
+// neither. Whether an org runner may take the repo's jobs is Access's.
 func Scope(scope, repo string) (repoRunner, orgRunner bool) {
 	owner, _, _ := strings.Cut(repo, "/")
 	return strings.EqualFold(scope, repo), owner != "" && strings.EqualFold(scope, owner)
+}
+
+// Access tells whether a runner registered at scope is known to serve
+// repo's jobs, labels aside (able), or only might (possible). A repo runner
+// of it is able. So is an org runner of its owner whose runner group is
+// verified to allow the repo: granted lists those repos, and only from fresh
+// evidence. Any other org runner of its owner is possible, never able: no
+// evidence is not evidence of access, or of none.
+func Access(scope string, granted []string, repo string) (able, possible bool) {
+	repoRunner, orgRunner := Scope(scope, repo)
+	if orgRunner && slices.ContainsFunc(granted, func(g string) bool { return strings.EqualFold(g, repo) }) {
+		return true, false
+	}
+	return repoRunner, orgRunner
 }
 
 // Reserved reports whether a runner is kept for one kind of work: one of

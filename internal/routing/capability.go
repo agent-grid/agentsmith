@@ -12,24 +12,28 @@ import (
 // from the jobs alone: no label or class name is special.
 type Capability struct {
 	Labels []string // as the first job asking for them wrote them
-	// Runners are the online repo runners that can take these jobs: they
-	// carry every label and are registered to a repo that asks for them.
-	// Busy of them run a job now. Possible are matching org runners (group
-	// access unknown), never counted as able.
-	Runners, Busy, Possible int
+	// Runners are the online runners that can take these jobs: they carry
+	// every label and are able (Access) to serve a repo that asks for them.
+	// Busy of them run a job now. Possible are the other matching org
+	// runners (group access not verified), never counted as able;
+	// PossibleBusy of them run a job now.
+	Runners, Busy, Possible, PossibleBusy int
 	// Waiting jobs ask for the set now; Oldest is when the oldest of them
 	// was created (zero with none).
 	Waiting int
 	Oldest  time.Time
-	// WaitingRunners are the Runners registered to a repo whose jobs wait:
+	// WaitingRunners are the Runners able to serve a repo whose jobs wait:
 	// the only ones that can take a waiting job, not those of a repo that
-	// only asked for the set before. WaitingPossible is the same of
-	// Possible. WaitingUnmatched are the waiting jobs whose repo has none
-	// of the Runners.
-	WaitingRunners, WaitingPossible, WaitingUnmatched int
+	// only asked for the set before. WaitingUnmatched are the waiting jobs
+	// whose repo has none of the Runners.
+	WaitingRunners, WaitingUnmatched int
+	// WaitingPossible are the matching org runners that might take a waiting
+	// job (WaitingPossibleBusy of them busy). An org runner verified for one
+	// repo and not for another that waits is among them and in Runners.
+	WaitingPossible, WaitingPossibleBusy int
 	// IdleCanTake are the idle runners among WaitingRunners.
-	// TakeableSince is when the oldest waiting
-	// job such a runner can take was created (zero with none).
+	// TakeableSince is when the oldest waiting job such a runner can take
+	// was created (zero with none).
 	IdleCanTake   int
 	TakeableSince time.Time
 	// Jobs is how many of the window's jobs asked for the set.
@@ -40,12 +44,12 @@ type Capability struct {
 // ignored) and counts the runners that can take each: waiting is the jobs
 // waiting now, window the fleet's jobs in the selected window. Hosted label
 // sets are left out: no fleet runner takes them. Jobs that name no label
-// can't be matched (they may ask for a runner group, which is not matched
-// yet, #495); they are only counted, in unlabelled. Sets with waiting jobs
-// come first, oldest first, then by jobs in the window.
+// can't be matched (they may ask for a runner group, and GitHub's job record
+// does not say which, #495); they are only counted, in unlabelled. Sets with
+// waiting jobs come first, oldest first, then by jobs in the window.
 func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, unlabelled int) {
 	// asker is a repo asking for a label set: its waiting jobs, the oldest's
-	// creation, and whether an online repo runner of it has the labels.
+	// creation, and whether an online runner able to serve it has the labels.
 	type asker struct {
 		waiting int
 		oldest  time.Time
@@ -122,37 +126,45 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 			if ok, _ := Match(r.Labels, d.Labels); !ok {
 				continue
 			}
-			var own *asker // the runner's repo
-			possible, possibleWaiting := false, false
+			able, possible, ableWaiting, possibleWaiting := false, false, false, false
+			var takeable time.Time // the oldest waiting job it can take
 			for repo, a := range d.repos {
-				repoRunner, orgRunner := Scope(r.Scope, repo)
-				if repoRunner {
-					own = a
+				can, may := r.access(repo)
+				possible = possible || may
+				possibleWaiting = possibleWaiting || may && a.waiting > 0
+				if !can {
+					continue
 				}
-				possible = possible || orgRunner
-				possibleWaiting = possibleWaiting || orgRunner && a.waiting > 0
+				able, a.matched = true, true
+				if a.waiting > 0 && (!ableWaiting || a.oldest.Before(takeable)) {
+					ableWaiting, takeable = true, a.oldest
+				}
 			}
 			switch {
-			case own != nil:
-				own.matched = true
+			case able:
 				d.Runners++
 				if r.Busy {
 					d.Busy++
 				}
-				if own.waiting == 0 {
-					break
+			case possible:
+				d.Possible++
+				if r.Busy {
+					d.PossibleBusy++
 				}
+			}
+			if ableWaiting {
 				d.WaitingRunners++
 				if !r.Busy {
 					d.IdleCanTake++
-					if d.TakeableSince.IsZero() || own.oldest.Before(d.TakeableSince) {
-						d.TakeableSince = own.oldest
+					if d.TakeableSince.IsZero() || takeable.Before(d.TakeableSince) {
+						d.TakeableSince = takeable
 					}
 				}
-			case possible:
-				d.Possible++
-				if possibleWaiting {
-					d.WaitingPossible++
+			}
+			if possibleWaiting {
+				d.WaitingPossible++
+				if r.Busy {
+					d.WaitingPossibleBusy++
 				}
 			}
 		}

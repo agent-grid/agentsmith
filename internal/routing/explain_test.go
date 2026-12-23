@@ -16,6 +16,10 @@ func TestExplain(t *testing.T) {
 	}{
 		{"match", Runner{Scope: "acme/web", Labels: append(mac, "mac-ci")}, WhyCanTake, nil},
 		{"org match", Runner{Scope: "acme", Labels: append(mac, "MAC-CI")}, WhyPossible, nil},
+		{"org match, group verified for the repo", Runner{Scope: "acme", Labels: append(mac, "mac-ci"), Repos: []string{"acme/api", "Acme/Web"}}, WhyCanTake, nil},
+		{"org match, group verified for another repo only", Runner{Scope: "acme", Labels: append(mac, "mac-ci"), Repos: []string{"acme/api"}}, WhyPossible, nil},
+		{"another org's runner, whatever it lists", Runner{Scope: "other", Labels: append(mac, "mac-ci"), Repos: []string{"acme/web"}}, WhyScope, nil},
+		{"group verified, label missing", Runner{Scope: "acme", Labels: mac, Repos: []string{"acme/web"}}, WhyLabels, []string{"mac-ci"}},
 		{"reserved, no match", Runner{Scope: "acme/web", Labels: append(mac, "mac-release")}, WhyReserved, nil},
 		{"reserved that matches is free", Runner{Scope: "acme/web", Labels: append(mac, "mac-ci", "acme-release")}, WhyCanTake, nil},
 		{"lacks a label", Runner{Scope: "acme/web", Labels: mac}, WhyLabels, []string{"mac-ci"}},
