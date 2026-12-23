@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -41,7 +42,12 @@ type VMSpec struct {
 	Expires time.Time // when it must be gone; also when it powers itself off
 	// JITConfig is the runner's single-use config, a secret: never logged,
 	// never in an error, passed to the VM in a way only its root can read.
-	JITConfig string
+	JITConfig string `json:"-"`
+}
+
+// Format prints a VMSpec without its config, whatever the verb.
+func (s VMSpec) Format(f fmt.State, _ rune) {
+	fmt.Fprintf(f, "{%s until %s}", s.Name, s.Expires.UTC().Format(time.RFC3339))
 }
 
 // VM is one VM as the cloud reports it.

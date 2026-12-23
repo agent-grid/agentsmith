@@ -1,8 +1,10 @@
 package burst
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -36,6 +38,23 @@ func TestCloudCode(t *testing.T) {
 	} {
 		if got := CloudCode(err); got != want {
 			t.Errorf("CloudCode(%v) = %q, want %q", err, got, want)
+		}
+	}
+}
+
+// Printing or marshalling a VMSpec, alone or inside something, never shows
+// the runner's config.
+func TestVMSpecHidesItsConfig(t *testing.T) {
+	spec := VMSpec{Name: "asb-0123456789-0123456789ab", JITConfig: "fake-jit-config"}
+	for _, v := range []any{spec, &spec, []VMSpec{spec}, struct{ Spec VMSpec }{spec}} {
+		out, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{fmt.Sprint(v), fmt.Sprintf("%+v", v), fmt.Sprintf("%#v", v), fmt.Sprintf("%s", v), fmt.Sprintf("%q", v), string(out)} {
+			if strings.Contains(s, spec.JITConfig) || strings.Contains(s, fmt.Sprintf("%x", spec.JITConfig)) {
+				t.Errorf("%T shows the config: %s", v, s)
+			}
 		}
 	}
 }
