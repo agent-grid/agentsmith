@@ -13,7 +13,7 @@ import (
 )
 
 // The poll loop owns the work. A retry stays pending through publication,
-// so two tabs cannot run overlapping cycles or repeatedly probe GitHub.
+// so two tabs cannot run overlapping cycles or repeat the retry's request.
 type syncRetry struct {
 	mu    sync.Mutex
 	key   string // credential group, empty when idle
@@ -107,6 +107,7 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 			return out, err
 		}
 		out.LastSuccessAt = status.LastSuccessAt
+		out.SlowedBy, out.NextSyncAt, out.CurrentUntil = status.SlowedBy, status.NextSyncAt, status.CurrentUntil
 		if !strings.HasSuffix(status.LastError, pausedSuffix(status.NextRetryAt)) {
 			out.LastError = status.LastError
 		}
@@ -116,13 +117,21 @@ func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 		return out, err
 	}
 	now := s.Now().UTC()
-	pause := b.limitPause(now)
-	if pause == nil && out.WatchedRepos > 0 {
-		pause = b.pause(now, s.jobs.requestLimit)
+	if out.RequestsPerHour, err = s.hourlyLimit(ctx, cred); err != nil {
+		return out, err
+	}
+	out.PollIntervalS = cred.pollIntervalS(settings.PollIntervalS)
+	// With nothing watched only discovery reads GitHub, and it leaves the
+	// whole reserve.
+	pause := b.limitPause(now, githubRateReserve)
+	if out.WatchedRepos > 0 {
+		pause = b.pause(now, out.RequestsPerHour, cred.rateFloor())
 	}
 	if pause != nil {
 		out.NextRetryAt, out.PauseReason = &pause.at, pause.kind
+		out.SlowedBy, out.NextSyncAt = "", nil
 	}
 	out.RateRemaining = b.Remaining
+	out.Stale = store.SyncStale(out.GitHubStatus, now, settings.PollIntervalS)
 	return out, nil
 }

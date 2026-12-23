@@ -524,14 +524,27 @@ for kind in gnu busybox; do
 done
 
 # --- HTTP server ----------------------------------------------------------------
-port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+# Prints the ports a server wrote to FILE once it was bound. The servers bind
+# port 0 themselves and keep it: a port picked here and bound again later could
+# be taken by another process in between.
+ports_from() { # file
+	i=0
+	until [ -s "$1" ]; do
+		i=$((i + 1))
+		[ "$i" -lt 100 ] || return 1
+		sleep 0.1
+	done
+	cat "$1"
+}
 # Serves $www; /redir/<path> answers 302 to http://localhost:<port>/<path>,
 # another origin, with a body that must never run either. /noloc/<path>
 # answers 302 without a Location header and the real file as its body, so
-# only the status shows that the download failed.
+# only the status shows that the download failed. It also holds a second port,
+# the local end of an open connection, so connecting to it is refused at once
+# (macOS drops, not refuses, connections to a bound socket that never listens).
 cat >"$work/server.py" <<'EOF'
-import functools, http.server, sys
-port, root = int(sys.argv[1]), sys.argv[2]
+import functools, http.server, os, socket, sys
+ports, root = sys.argv[1], sys.argv[2]
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/redir/"):
@@ -554,13 +567,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
         super().do_GET()
-http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Handler, directory=root)).serve_forever()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=root))
+port = server.server_address[1]
+held = socket.socket()
+held.bind(("127.0.0.1", 0))
+held.listen(1)
+closed = socket.create_connection(held.getsockname())
+with open(ports + ".tmp", "w") as f:
+    f.write("%d %d\n" % (port, closed.getsockname()[1]))
+os.rename(ports + ".tmp", ports)
+server.serve_forever()
 EOF
-python3 -I "$work/server.py" "$port" "$www" >"$work/http.log" 2>&1 &
+python3 -I "$work/server.py" "$work/server.ports" "$www" >"$work/http.log" 2>&1 &
 server_pid=$!
+ports=$(ports_from "$work/server.ports") || {
+	echo "HTTP server did not start" >&2
+	exit 1
+}
+port=${ports% *}
+closed=${ports#* }
 base=http://127.0.0.1:$port
-# A port nothing listens on: connecting is refused at once.
-closed=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 python3 -I -c '
 import sys, time, urllib.request
 for _ in range(100):
@@ -684,10 +710,9 @@ on_tty() { # input-command wrapper-body [VAR=value ...]
 # A recording proxy: logs every request it gets and answers 502. The join
 # link cases point http_proxy, HTTP_PROXY and ALL_PROXY at it; nothing may
 # reach it (SPEC.md §4, rule T1).
-pport=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 cat >"$work/proxy.py" <<'EOF'
-import http.server, sys
-port, logf = int(sys.argv[1]), sys.argv[2]
+import http.server, os, sys
+ports, logf = sys.argv[1], sys.argv[2]
 class Handler(http.server.BaseHTTPRequestHandler):
     def record(self):
         with open(logf, "a") as f:
@@ -698,11 +723,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_HEAD = do_POST = do_CONNECT = record
     def log_message(self, *a):
         pass
-http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+with open(ports + ".tmp", "w") as f:
+    f.write("%d\n" % server.server_address[1])
+os.rename(ports + ".tmp", ports)
+server.serve_forever()
 EOF
 : >"$work/proxy.log"
-python3 -I "$work/proxy.py" "$pport" "$work/proxy.log" >/dev/null 2>&1 &
+python3 -I "$work/proxy.py" "$work/proxy.ports" "$work/proxy.log" >/dev/null 2>&1 &
 proxy_pid=$!
+pport=$(ports_from "$work/proxy.ports") || {
+	echo "recording proxy did not start" >&2
+	exit 1
+}
 proxy=http://127.0.0.1:$pport
 
 # Join link (GET /join/<code>): the server serves install.sh with line 2

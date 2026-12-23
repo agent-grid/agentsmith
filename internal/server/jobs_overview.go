@@ -69,7 +69,12 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	out := api.List[api.Job]{Items: items}
+	status, err := s.githubStatus(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	out := api.JobList{JobsFrozenSince: status.JobsFrozenSince(), List: api.List[api.Job]{Items: items}, GitHub: status}
 	if len(records) > limit {
 		last := records[limit-1]
 		var b [16]byte
@@ -78,6 +83,39 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		out.NextCursor = base64.RawURLEncoding.EncodeToString(b[:])
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// githubUsable is store.Store.GitHubUsable. The demo has no credential; its
+// simulated jobs are kept current. A credential that can't be read is not
+// usable: the poller can't use it either, and the fleet pages go on without.
+func (s *Server) githubUsable(ctx context.Context) bool {
+	if s.Cfg.Demo {
+		return true
+	}
+	cred, err := s.pollingCredential(ctx)
+	return err == nil && cred.usable()
+}
+
+// githubStatus is the GitHub status the dashboard shows beside open jobs.
+func (s *Server) githubStatus(ctx context.Context) (api.GitHubStatus, error) {
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return status, err
+	}
+	// Configured: a usable credential (a poll token or an app connection),
+	// never a half-finished connect.
+	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return status, err
+	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil {
+		return status, err
+	}
+	status.Configured = cred.usable()
+	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
+	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
+	return status, nil
 }
 
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +186,15 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	step(ctx, "recent_jobs")
-	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-72 * time.Hour), To: now, ActiveOnly: true, Limit: 200, Repos: repos})
+	status, err := s.githubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	running, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, status), To: now, ActiveOnly: true, Limit: 200, Repos: repos})
+	if err != nil {
+		return out, err
+	}
+	live, err := s.Store.OpenJobTotals(ctx, openJobsFrom(now, status), now, repos...)
 	if err != nil {
 		return out, err
 	}
@@ -174,19 +220,6 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
-	status, err := s.Store.JobGitHubStatus(ctx)
-	if err != nil {
-		return out, err
-	}
-	// Configured: a usable credential (a poll token or an app connection),
-	// never a half-finished connect.
-	cred, err := s.pollingCredential(ctx)
-	if err != nil {
-		return out, err
-	}
-	status.Configured = cred.Source != api.SourceNone && cred.Problem == nil
-	status.WatchedRepos = len(store.CanonicalJobRepos(settings.WatchedRepos))
-	status.ConfirmPending = !s.Cfg.Demo && s.confirmPending()
 	step(ctx, "settings")
 	machines, runners, err := s.Store.JobFleetCounts(ctx, now)
 	if err != nil {
@@ -197,8 +230,8 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	}
 	step(ctx, "fleet_counts")
 
-	out = api.Overview{Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
-		Recent: jobItems(recent), Running: jobItems(running), QueueTrend: []api.QueueDay{}}
+	out = api.Overview{JobsFrozenSince: status.JobsFrozenSince(), Window: window, SampleWindow: sampleWindow, Machines: machines, Runners: runners, GitHub: status,
+		Recent: jobItems(recent), Running: jobItems(running), Live: live, QueueTrend: []api.QueueDay{}}
 	if len(repos) > 0 {
 		out.Repos, out.FleetWide = repos, overviewFleetWide
 		if scoped {
@@ -311,7 +344,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	// narrows the view, never the decision.
 	if settings.Burst.Mode != api.BurstOff {
 		if len(repos) > 0 {
-			if _, queued, err = s.waitingJobs(ctx, now); err != nil {
+			if _, queued, err = s.waitingJobs(ctx, now, status); err != nil {
 				return out, err
 			}
 			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
@@ -325,7 +358,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
-	queueSeries(out.Timeseries, queue, bucket, queueSampleSpan(settings.PollIntervalS), now)
+	queueSeries(out.Timeseries, queue, bucket, queueSampleSpan(max(settings.PollIntervalS, status.PollIntervalS)), now)
 	if scoped {
 		// Queue samples record idle_cant_take for the whole fleet only:
 		// under a runner scope it is unknown, never another group's runners.

@@ -98,7 +98,11 @@ func (s *Server) toolJobDemand(ctx context.Context, raw json.RawMessage) (any, i
 	if err != nil {
 		return nil, 0, err
 	}
-	out := mcp.JobDemand{AsOf: mcp.Time(s.mcpNow()), Window: window, LabelSets: []mcp.LabelSetDemand{}, Jobs: []mcp.JobNameDemand{},
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := mcp.JobDemand{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window, LabelSets: []mcp.LabelSetDemand{}, Jobs: []mcp.JobNameDemand{},
 		Truncated: rep.LabelSetsMore+rep.JobsMore > 0}
 	for _, l := range rep.LabelSets {
 		labels, more := mcpGroupLabels(l.Labels)

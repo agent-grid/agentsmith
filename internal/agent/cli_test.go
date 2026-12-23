@@ -88,9 +88,7 @@ func TestJoinExitCodes(t *testing.T) {
 	t.Setenv("AGENTSMITH_JOIN_TOKEN", "")
 	ok := fakeServer(t, http.StatusOK, http.StatusOK, nil)
 	refused := fakeServer(t, http.StatusUnauthorized, http.StatusOK, nil)
-	gone := httptest.NewServer(http.NotFoundHandler())
-	goneURL := gone.URL
-	gone.Close()
+	goneURL := "http://" + testutil.RefusedAddr(t)
 
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := cliutil.WriteSecretFile(tokenFile, testJoinToken); err != nil {
@@ -234,10 +232,9 @@ func TestStatusJSONAndExitCodes(t *testing.T) {
 		}
 	})
 	t.Run("unreachable", func(t *testing.T) {
-		gone := httptest.NewServer(http.NotFoundHandler())
-		gone.Close()
+		goneURL := "http://" + testutil.RefusedAddr(t)
 		s := pipedStreams("")
-		err := status(t.Context(), enrolledHome(t, gone.URL), []string{"--json"}, s.streams, newClient(), noProcesses)
+		err := status(t.Context(), enrolledHome(t, goneURL), []string{"--json"}, s.streams, newClient(), noProcesses)
 		if cliutil.Code(err) != cliutil.Unreachable || !cliutil.Reported(err) {
 			t.Fatalf("want exit 4 already reported, got %v", err)
 		}

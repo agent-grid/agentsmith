@@ -63,6 +63,9 @@ type Group struct {
 	// runners whose group access is not verified, and runners whose labels
 	// are not known) and how many of those are busy.
 	Eligible, EligibleBusy, Possible, PossibleBusy int
+	// Idle is which of Eligible are not busy, by index into the runners
+	// given: one that can take several groups is in each.
+	Idle []int
 	// PossibleUnknown of Possible are there for their labels, which are not
 	// known; PossibleUnknownBusy of them are busy.
 	PossibleUnknown, PossibleUnknownBusy int
@@ -163,6 +166,8 @@ func Classify(runners []Runner, jobs []Job) Waiting {
 			g.Eligible++
 			if r.Busy {
 				g.EligibleBusy++
+			} else {
+				g.Idle = append(g.Idle, ri)
 			}
 			canTake = true
 		}

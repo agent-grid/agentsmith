@@ -26,6 +26,23 @@ const (
 	queueSampleSpanMax = 10 * time.Minute
 )
 
+// openJobsFrom is where the live jobs list starts: waitingHorizon ago, or
+// before the last successful sync while that is all that is known (SPEC.md
+// §3.1 "Current or last known"), so last known jobs never age out into a zero.
+func openJobsFrom(now time.Time, g api.GitHubStatus) time.Time {
+	return openJobsAt(now, g).Add(-waitingHorizon)
+}
+
+// openJobsAt is the time waits are measured to: now, or the last successful
+// sync while open jobs are only last known. A wait never grows, and never
+// becomes a warning, while nothing new is known.
+func openJobsAt(now time.Time, g api.GitHubStatus) time.Time {
+	if g.Stale && g.LastSuccessAt != nil && g.LastSuccessAt.Before(now) {
+		return *g.LastSuccessAt
+	}
+	return now
+}
+
 // waitPicture is the live waiting picture with per-machine counts.
 type waitPicture struct {
 	now      api.WaitingNow
@@ -60,15 +77,16 @@ type consentSuggestion struct {
 }
 
 // waitingJobs is the same set as the Overview's "Waiting for a runner":
-// confirmed by GitHub and not started. queued leaves out those GitHub holds
+// confirmed by GitHub and not started, or while gh is stale those last known.
+// queued leaves out those GitHub holds
 // back (waiting for an approval, pending): no runner could start them yet.
-func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string) (jobs, queued []routing.Job, err error) {
-	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-waitingHorizon), To: now, ActiveOnly: true, Repos: repos})
+func (s *Server) waitingJobs(ctx context.Context, now time.Time, gh api.GitHubStatus, repos ...string) (jobs, queued []routing.Job, err error) {
+	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, gh), To: now, ActiveOnly: true, Repos: repos})
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, j := range active {
-		if j.Unconfirmed || j.Status == "in_progress" {
+		if (j.Unconfirmed && !j.LastKnown) || j.Status == "in_progress" {
 			continue
 		}
 		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt}
@@ -86,7 +104,12 @@ func (s *Server) waitingJobs(ctx context.Context, now time.Time, repos ...string
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
 	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
-	jobs, queued, err := s.waitingJobs(ctx, now, repos...)
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.now.Stale, out.now.AsOf = status.Stale, status.LastSuccessAt
+	jobs, queued, err := s.waitingJobs(ctx, now, status, repos...)
 	if err != nil {
 		return out, err
 	}
@@ -172,6 +195,11 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		if out.machWait, err = machineWaiting(w.Groups, runners, hosts, out.pressure); err != nil {
 			return out, err
 		}
+		if status.Stale {
+			for _, mw := range out.machWait {
+				mw.Stale, mw.AsOf = true, status.LastSuccessAt
+			}
+		}
 	}
 	for i, r := range runners {
 		if l := routing.ReservedLabel(r.Labels); l != "" {
@@ -192,9 +220,9 @@ func fleetGroup(g routing.Group) bool { return !g.Hosted && len(g.Labels) > 0 }
 // consent suggestions.
 func (p *waitPicture) classify() (routing.Waiting, error) {
 	w := routing.Classify(p.runners, p.jobs)
-	p.now = api.WaitingNow{Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
+	p.now = api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf, Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
 	for _, g := range w.Groups {
-		ag := api.WaitingGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
+		ag := api.WaitingGroup{Stale: p.now.Stale, Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
 			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy,
 			Possible: g.Possible, PossibleBusy: g.PossibleBusy,
 			PossibleLabelsUnknown: g.PossibleUnknown, PossibleLabelsUnknownBusy: g.PossibleUnknownBusy}
@@ -230,7 +258,7 @@ func (p waitPicture) scoped(sc *overviewScope) (waitPicture, error) {
 	for _, r := range sc.runners {
 		in[[2]string{r.MachineID, r.RootHash}] = true
 	}
-	out := waitPicture{jobs: p.jobs, oldest: p.oldest, pressure: p.pressure, machines: p.machines}
+	out := waitPicture{now: api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf}, jobs: p.jobs, oldest: p.oldest, pressure: p.pressure, machines: p.machines}
 	for i, r := range p.online {
 		if m := p.hosts[i]; in[[2]string{m.row.ID, r.rootHash}] {
 			out.runners, out.online, out.hosts = append(out.runners, p.runners[i]), append(out.online, r), append(out.hosts, m)
@@ -282,7 +310,7 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 	used := analytics.LabelUsage(records, usage)
 	for _, c := range sets[:min(len(sets), maxCapabilityRows)] {
 		ask := routing.AskOf(c.Labels)
-		out.Capability = append(out.Capability, api.LabelCapability{Labels: c.Labels,
+		out.Capability = append(out.Capability, api.LabelCapability{Stale: wait.now.Stale, Labels: c.Labels,
 			Ask:     api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)},
 			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
 			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest),
@@ -421,9 +449,53 @@ type pressureFacts struct {
 	codes           []string
 	disk, mem, load *float64
 	swap            *uint64
+	diskMount       string
 }
 
-// machinePressure reads a machine's latest sample: disk at or above
+// fullDisk is a machine's fullest disk by used ÷ total. mount is "" when only
+// the agent home's volume is known and unnamed (an older agent, or a home on
+// a filesystem the list leaves out). home: the disk holds the agent home, so
+// every sample's DiskUsed is its history.
+type fullDisk struct {
+	mount string
+	pct   float64
+	free  uint64
+	home  bool
+}
+
+// fullestDisk reads the fullest disk from a sample; ok is false when the
+// sample has no disk reading at all.
+func fullestDisk(l *api.Sample) (out fullDisk, ok bool) {
+	if l == nil {
+		return out, false
+	}
+	// The listed disk that is the home's volume: the same size, and of
+	// several, the nearest use (the two readings are moments apart).
+	home := -1
+	gap := func(d api.DiskMount) uint64 { return max(d.Used, l.DiskUsed) - min(d.Used, l.DiskUsed) }
+	for i, d := range l.Disks {
+		if d.Total == l.DiskTotal && (home < 0 || gap(d) < gap(l.Disks[home])) {
+			home = i
+		}
+	}
+	add := func(d api.DiskMount, home bool) {
+		if d.Total == 0 {
+			return
+		}
+		if pct := min(100, float64(d.Used)/float64(d.Total)*100); !ok || pct > out.pct {
+			out, ok = fullDisk{mount: d.Mount, pct: pct, free: d.Total - min(d.Used, d.Total), home: home}, true
+		}
+	}
+	for i, d := range l.Disks {
+		add(d, i == home)
+	}
+	if home < 0 {
+		add(api.DiskMount{Total: l.DiskTotal, Used: l.DiskUsed}, true)
+	}
+	return out, ok
+}
+
+// machinePressure reads a machine's latest sample: its fullest disk at or above
 // attnDiskWarn, memory at or above pressureMemPct with pressureSwapBytes of
 // swap in use, or the 5-minute load above pressureLoadPct % of its cores.
 // A machine without a load average (Windows: null) is never load_high, and
@@ -433,10 +505,9 @@ func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 	if l == nil {
 		return p
 	}
-	if l.DiskTotal > 0 {
-		v := min(100, float64(l.DiskUsed)/float64(l.DiskTotal)*100)
-		p.disk = &v
-		if v >= attnDiskWarn {
+	if d, ok := fullestDisk(l); ok {
+		p.disk, p.diskMount = &d.pct, d.mount
+		if d.pct >= attnDiskWarn {
 			p.codes = append(p.codes, api.PressureDisk)
 		}
 	}
@@ -489,7 +560,7 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 				}
 				k = len(*list)
 				*list = append(*list, api.WaitingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName,
-					Pressure: p.codes, DiskPct: p.disk, MemPct: p.mem, SwapUsed: p.swap, LoadPct: p.load})
+					Pressure: p.codes, DiskPct: p.disk, DiskMount: p.diskMount, MemPct: p.mem, SwapUsed: p.swap, LoadPct: p.load})
 			}
 			(*list)[k].Runners++
 			if r.Busy {

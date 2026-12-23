@@ -1,0 +1,408 @@
+package burst
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+)
+
+// Ledger keeps the rows (table burst_vms).
+type Ledger interface {
+	InsertBurstVM(ctx context.Context, r Row) error
+	// LiveBurstVMs is every row that is not deleted, oldest first.
+	LiveBurstVMs(ctx context.Context) ([]Row, error)
+	// UpdateBurstVM writes r if the row still has r.Rev, and says whether it
+	// did. The stored Rev then is r.Rev+1.
+	UpdateBurstVM(ctx context.Context, r Row) (bool, error)
+}
+
+// Engine starts VMs and moves them through their life. It decides nothing
+// about whether or how many to start.
+type Engine struct {
+	Ledger  Ledger
+	Cloud   Cloud
+	Runners Runners
+	Control func(context.Context) (Control, error)
+	Now     func() time.Time
+	Install string // this installation's id
+
+	pass sync.Mutex // one pass at a time
+
+	mu       sync.Mutex
+	starting map[string]bool // rows whose Start is running in this process
+}
+
+// ErrNotStarted: burst is off or paused, GitHub's count is down to the reserve,
+// or the row was ended while the VM was being started. The next pass clears up
+// what is left.
+var ErrNotStarted = errors.New("burst VM not started")
+
+// StartSpec is one VM to start.
+type StartSpec struct {
+	Org, Repo, Group string
+	Labels           []string
+	Lifetime         time.Duration
+	USDPerHour       float64
+}
+
+func (e *Engine) cloud() boundedCloud     { return boundedCloud{e.Cloud} }
+func (e *Engine) runners() boundedRunners { return boundedRunners{e.Runners} }
+
+func (e *Engine) setStarting(id string, v bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.starting == nil {
+		e.starting = map[string]bool{}
+	}
+	if v {
+		e.starting[id] = true
+	} else {
+		delete(e.starting, id)
+	}
+}
+
+func (e *Engine) isStarting(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.starting[id]
+}
+
+// write stores r and gives it its new revision; false when the row changed
+// since it was read. It finishes even when the server is stopping: losing the
+// answer to a create would cost ten minutes of not knowing.
+func (e *Engine) write(ctx context.Context, r *Row) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	ok, err := e.Ledger.UpdateBurstVM(ctx, *r)
+	if ok {
+		r.Rev++
+	}
+	return ok, err
+}
+
+// Start starts one VM: the row first, then the runner, then the VM. The row
+// tells every later pass what may exist, wherever this stops.
+func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
+	c, err := e.Control(ctx)
+	if err != nil {
+		return Row{}, err
+	}
+	if !c.starts() {
+		return Row{}, ErrNotStarted
+	}
+	// Asked once, before anything exists. A start under way is finished: the
+	// create needs no GitHub request, and stopping would cost one more.
+	if err := e.runners().MayStart(ctx, spec.Org); err != nil {
+		return Row{}, errors.Join(ErrNotStarted, err)
+	}
+	now := e.Now()
+	id := NewRowID()
+	r := Row{ID: id, Name: VMName(e.Install, id), Org: spec.Org, Repo: spec.Repo, Labels: spec.Labels, Group: spec.Group,
+		State: Planned, StateAt: now, CreatedAt: now, ExpiresAt: now.Add(spec.Lifetime), USDPerHour: spec.USDPerHour}
+	e.setStarting(id, true)
+	defer e.setStarting(id, false)
+	if err := e.Ledger.InsertBurstVM(ctx, r); err != nil {
+		return Row{}, err
+	}
+
+	runner, jit, err := e.runners().Register(ctx, RunnerSpec{Org: r.Org, Name: r.Name, Group: r.Group, Labels: r.Labels})
+	if err != nil {
+		// It may be registered all the same: the pass looks it up by name.
+		r.EndReason = EndRegisterFailed
+		if errors.Is(err, ErrRunnerRefused) {
+			r.EndReason = EndRegisterRefused
+		}
+		_, werr := e.write(ctx, &r)
+		return r, errors.Join(err, werr)
+	}
+	r = r.move(Creating, "", e.Now())
+	r.RunnerID = runner
+	if ok, err := e.write(ctx, &r); !ok || err != nil {
+		// The row ended meanwhile, and nobody else knows this runner's id.
+		return r, errors.Join(ErrNotStarted, err, ignoreGone(e.runners().Delete(context.WithoutCancel(ctx), r.Org, runner)))
+	}
+
+	// The admin may have turned burst off while GitHub answered.
+	if c, err = e.Control(ctx); err != nil || !c.starts() {
+		return r, errors.Join(ErrNotStarted, err)
+	}
+	r.SentAt = e.Now()
+	if ok, err := e.write(ctx, &r); !ok || err != nil {
+		return r, errors.Join(ErrNotStarted, err)
+	}
+	err = e.cloud().Create(ctx, VMSpec{Name: r.Name, Expires: r.ExpiresAt, JITConfig: NewSecret(jit)})
+	var refused *CloudError
+	switch {
+	case err == nil:
+		r = r.move(Booting, "", e.Now())
+	case errors.As(err, &refused) && refused.Definite:
+		r.AnsweredAt = e.Now()
+		r = r.move(Deleting, endCloud+refused.Code, r.AnsweredAt)
+	default:
+		return r, err // unknown: every pass looks for the VM by name
+	}
+	ok, werr := e.write(ctx, &r)
+	if ok || werr != nil {
+		return r, errors.Join(err, werr)
+	}
+	// A pass or Delete all was quicker, and what it wrote stands.
+	return e.overtaken(ctx, r, err)
+}
+
+// overtaken is the end of a start whose row was changed meanwhile. If the row
+// has ended, the VM is deleted here: a row that is deleted already is in no
+// later pass.
+func (e *Engine) overtaken(ctx context.Context, r Row, createErr error) (Row, error) {
+	ctx = context.WithoutCancel(ctx)
+	rows, err := e.Ledger.LiveBurstVMs(ctx)
+	if err != nil {
+		return r, errors.Join(createErr, err)
+	}
+	for _, x := range rows {
+		if x.ID == r.ID && x.State != Deleting {
+			return x, createErr
+		}
+		if x.ID == r.ID {
+			r = x
+		}
+	}
+	if r.State != Deleting {
+		r = r.move(Deleted, "", e.Now())
+	}
+	return r, errors.Join(ErrNotStarted, createErr, e.cloud().Delete(ctx, r.Name))
+}
+
+func ignoreGone(err error) error {
+	if errors.Is(err, ErrRunnerNotFound) {
+		return nil
+	}
+	return err
+}
+
+// Pass reads every live VM and its runner and moves the rows. It runs in
+// every mode. Its error joins what could not be read or done; the rows it
+// concerns stay as they are and are tried again by the next pass.
+func (e *Engine) Pass(ctx context.Context) error {
+	if !e.pass.TryLock() {
+		return nil
+	}
+	defer e.pass.Unlock()
+	c, err := e.Control(ctx)
+	if err != nil {
+		return err
+	}
+	rows, err := e.Ledger.LiveBurstVMs(ctx)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	view := e.read(ctx, rows)
+	errs := view.errs
+	for _, r := range rows {
+		if ctx.Err() != nil {
+			return errors.Join(append(errs, ctx.Err())...)
+		}
+		if err := e.advance(ctx, r, view, c); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// view is what a pass read, once for all rows.
+type view struct {
+	runners map[string]map[string]Runner // by organization, then name; an organization that could not be read is absent
+	vms     map[string]VM                // by name; nil when they could not be read
+	errs    []error
+}
+
+func (e *Engine) read(ctx context.Context, rows []Row) view {
+	v := view{runners: map[string]map[string]Runner{}}
+	tried := map[string]bool{}
+	sent := false
+	for _, r := range rows {
+		sent = sent || !r.SentAt.IsZero()
+		if tried[r.Org] || r.State == Deleting {
+			continue
+		}
+		tried[r.Org] = true
+		list, err := e.runners().List(ctx, r.Org)
+		if err != nil {
+			v.errs = append(v.errs, err)
+			continue
+		}
+		byName := map[string]Runner{}
+		for _, x := range list {
+			byName[x.Name] = x
+		}
+		v.runners[r.Org] = byName
+	}
+	if !sent {
+		return v
+	}
+	list, err := e.cloud().List(ctx)
+	if err != nil {
+		v.errs = append(v.errs, err)
+		return v
+	}
+	v.vms = map[string]VM{}
+	for _, x := range list {
+		v.vms[x.Name] = x
+	}
+	return v
+}
+
+// look is what the pass knows about one row. A list may lag, so what it does
+// not name is asked for by itself, and only that answer can say it is gone.
+func (e *Engine) look(ctx context.Context, r Row, v view) (seen, error) {
+	var s seen
+	var errs []error
+	if byName, ok := v.runners[r.Org]; ok && r.State != Deleting {
+		x, listed := byName[r.Name]
+		switch {
+		case listed:
+			s.runner, s.busy = runnerSight(x), x.Busy
+		case r.RunnerID == 0:
+			s.runner = gone // planned: no id to ask for, and no VM was requested
+		default:
+			x, err := e.runners().Get(ctx, r.Org, r.RunnerID)
+			switch {
+			case errors.Is(err, ErrRunnerNotFound):
+				s.runner = gone
+			case err != nil:
+				errs = append(errs, err)
+			default:
+				s.runner, s.busy = runnerSight(x), x.Busy
+			}
+		}
+	}
+	if r.SentAt.IsZero() {
+		return s, errors.Join(errs...)
+	}
+	if v.vms == nil {
+		return s, errors.Join(errs...)
+	}
+	x, listed := v.vms[r.Name]
+	if !listed {
+		var err error
+		if x, err = e.cloud().Get(ctx, r.Name); CloudCode(err) == CloudNotFound {
+			s.vm = gone
+			return s, errors.Join(errs...)
+		} else if err != nil {
+			return s, errors.Join(append(errs, err)...)
+		}
+	}
+	s.vm = on
+	if x.State == VMFailed {
+		s.vm = off
+	}
+	return s, errors.Join(errs...)
+}
+
+func runnerSight(x Runner) sight {
+	if x.Online {
+		return on
+	}
+	return off
+}
+
+func (e *Engine) advance(ctx context.Context, r Row, v view, c Control) error {
+	s, readErr := e.look(ctx, r, v)
+	st := next(r, s, c, e.isStarting(r.ID), e.Now())
+	switch {
+	case st.free != nil:
+		r.FreeSince = *st.free
+		_, err := e.write(ctx, &r)
+		return errors.Join(readErr, err)
+	case st.to == "" && r.State == Deleting:
+		return errors.Join(readErr, e.cloud().Delete(ctx, r.Name))
+	case st.to == "":
+		return readErr
+	}
+	if st.runnerFirst {
+		// Claim the row first. Its start may have gone on since the pass read
+		// it, and then this runner is about to be needed.
+		if ok, err := e.write(ctx, &r); !ok || err != nil {
+			return errors.Join(readErr, err)
+		}
+		if done, err := e.dropRunner(ctx, r, v); !done {
+			return errors.Join(readErr, err)
+		}
+	}
+	r = r.move(st.to, st.reason, e.Now())
+	ok, err := e.write(ctx, &r)
+	if ok && r.State == Deleting && !r.SentAt.IsZero() {
+		err = errors.Join(err, e.cloud().Delete(ctx, r.Name))
+	}
+	return errors.Join(readErr, err)
+}
+
+// dropRunner deletes the row's runner and says whether it is gone. A runner
+// that has a job, or whose state is not known, stays, and so does its VM.
+func (e *Engine) dropRunner(ctx context.Context, r Row, v view) (bool, error) {
+	byName, ok := v.runners[r.Org]
+	if !ok {
+		return false, nil // the failed list is reported already
+	}
+	id := r.RunnerID
+	if id == 0 {
+		x, listed := byName[r.Name]
+		if !listed {
+			return true, nil
+		}
+		id = x.ID
+	}
+	x, err := e.runners().Get(ctx, r.Org, id)
+	switch {
+	case errors.Is(err, ErrRunnerNotFound):
+		return true, nil
+	case err != nil:
+		return false, err
+	case x.Busy:
+		if r.State == Booting || r.State == Idle {
+			r = r.move(Busy, "", e.Now())
+			_, err = e.write(ctx, &r)
+		}
+		return false, err
+	}
+	switch err := e.runners().Delete(ctx, r.Org, id); {
+	case err == nil, errors.Is(err, ErrRunnerNotFound):
+		return true, nil
+	case errors.Is(err, ErrRunnerBusy):
+		return false, nil // the next pass sees it busy
+	default:
+		return false, err
+	}
+}
+
+// DeleteAll ends every live VM at once, busy ones too, without asking GitHub.
+// The caller pauses burst first, or the same jobs would start new ones. A
+// delete the cloud did not take is repeated by every pass.
+func (e *Engine) DeleteAll(ctx context.Context) error {
+	var errs []error
+	for {
+		rows, err := e.Ledger.LiveBurstVMs(ctx)
+		if err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		again := false
+		for _, r := range rows {
+			if r.State == Deleting {
+				continue
+			}
+			r = r.move(Deleting, EndDeleteAll, e.Now())
+			ok, err := e.write(ctx, &r)
+			switch {
+			case err != nil:
+				errs = append(errs, err) // the other VMs still go
+			case !ok:
+				again = true // it moved since it was read: read it again
+			case !r.SentAt.IsZero():
+				errs = append(errs, e.cloud().Delete(ctx, r.Name))
+			}
+		}
+		if !again {
+			return errors.Join(errs...)
+		}
+	}
+}

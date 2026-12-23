@@ -49,11 +49,12 @@ type JobNameDemand struct {
 
 // JobDemand is job_demand's result.
 type JobDemand struct {
-	AsOf      Time             `json:"as_of"`
-	Window    string           `json:"window"`
-	LabelSets []LabelSetDemand `json:"label_sets"`
-	Jobs      []JobNameDemand  `json:"jobs"`
-	Truncated bool             `json:"truncated,omitempty"`
+	JobsFrozenSince string           `json:"jobs_frozen_since,omitempty"` // first: see jobsFrozenSchema
+	AsOf            Time             `json:"as_of"`
+	Window          string           `json:"window"`
+	LabelSets       []LabelSetDemand `json:"label_sets"`
+	Jobs            []JobNameDemand  `json:"jobs"`
+	Truncated       bool             `json:"truncated,omitempty"`
 }
 
 // Cut implements Pager: the rarest job goes first, then the rarest label set.
@@ -82,7 +83,8 @@ var usageDemandSchema = Obj(map[string]Schema{
 
 // JobDemandSchema is job_demand's outputSchema.
 var JobDemandSchema = Obj(map[string]Schema{
-	"as_of": timeS("Server time."), "window": Str(""),
+	"jobs_frozen_since": jobsFrozenSchema,
+	"as_of":             asOfSchema, "window": Str(""),
 	"truncated": Bool("Rows with the fewest jobs were left out: narrow the filters."),
 	"label_sets": Arr(Obj(map[string]Schema{
 		"labels": Arr(Untrusted(""), "At most 8 labels."), "more_labels": Int("Labels left out of labels."),

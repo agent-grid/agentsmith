@@ -316,19 +316,28 @@ Assert ($capturedSettings.Token -ceq 'asc_testtesttesttest') 'captured source pr
 
         # The check gets no answer at all (nothing listens there): the install
         # stops before it creates anything, without saying the code is dead.
-        $closed = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-        $closed.Start()
-        $silent = "http://127.0.0.1:$($closed.LocalEndpoint.Port)"
-        $closed.Stop()
-        $threw = $false
-        try { $null = Get-JoinCodeRefusal $silent 'asc_testtesttesttest' } catch { $threw = $true }
-        Assert $threw 'a check that got no answer was taken for an answer'
-        $answered = $scriptSource
-        $scriptSource = $scriptSource.Replace($public, $silent)
-        $script:enrolled = $null
-        Assert ((Install-Agent) -eq 1 -and -not $enrolled) 'a first install went on although the check of the join code got no answer'
-        Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) 'a check that got no answer left files behind'
-        $scriptSource = $answered
+        # The port is the local end of an open connection, held until the checks
+        # are done: connecting to it is refused, and no other process that asks
+        # for a free port gets it.
+        $closed = $null
+        $held = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        try {
+            $held.Start()
+            $closed = [Net.Sockets.TcpClient]::new('127.0.0.1', $held.LocalEndpoint.Port)
+            $silent = "http://127.0.0.1:$($closed.Client.LocalEndPoint.Port)"
+            $threw = $false
+            try { $null = Get-JoinCodeRefusal $silent 'asc_testtesttesttest' } catch { $threw = $true }
+            Assert $threw 'a check that got no answer was taken for an answer'
+            $answered = $scriptSource
+            $scriptSource = $scriptSource.Replace($public, $silent)
+            $script:enrolled = $null
+            Assert ((Install-Agent) -eq 1 -and -not $enrolled) 'a first install went on although the check of the join code got no answer'
+            Assert (-not (Test-Path -LiteralPath $installed) -and (& $leftovers) -eq 0) 'a check that got no answer left files behind'
+            $scriptSource = $answered
+        } finally {
+            if ($closed) { $closed.Close() }
+            $held.Stop()
+        }
 
         # An uninstall that could not finish (Windows still holds the removed
         # account's profile) keeps its record in the machine directory, and its

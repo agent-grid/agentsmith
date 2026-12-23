@@ -264,6 +264,13 @@ jobs:
         with:
           go-version: "1.27.4"
           cache: false
+      # Tests in web and internal/server run the dashboard's JavaScript under
+      # Node. The planner can put the server ones in any lane.
+      - &fetch_node
+        name: fetch Node for the UI tests
+        run: |
+          sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
+          echo "$RUNNER_TEMP/node-bin" >> "$GITHUB_PATH"
       - name: modules verified
         run: go mod verify
       - name: gofmt
@@ -304,6 +311,10 @@ jobs:
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - &remove_node
+        name: remove Node
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/node-bin"
       - name: Upload first shard timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -332,6 +343,7 @@ jobs:
           persist-credentials: false
           clean: true
       - *setup-go
+      - *fetch_node
       # On a pull request, run only when a release or installer file changed.
       - name: release files changed
         id: changes
@@ -376,6 +388,7 @@ jobs:
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
       - name: Upload rest shard timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -398,10 +411,12 @@ jobs:
       - *resource_start
       - *checkout
       - *setup-go
+      - *fetch_node
       - run: sh scripts/test-go-race.sh third
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
       - name: Upload third shard timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

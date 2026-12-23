@@ -464,7 +464,41 @@ ALTER TABLE join_tokens_v21 RENAME TO join_tokens;
 ALTER TABLE queue_samples ADD COLUMN burst_wanted INTEGER;
 ALTER TABLE queue_samples ADD COLUMN burst_unserved INTEGER;
 `,
-	// v23 (v24 when #510 lands first: keep this entry after its): what jobs used (SPEC.md §3.3 "Usage per job"): one busy interval of
+	// v23: burst VMs (SPEC.md §3.8 "Life of a VM"), one row per VM, written
+	// before the first outside call. Times are unix seconds, 0 for not yet.
+	// Every write names the rev it read.
+	`
+CREATE TABLE burst_vms (
+  id           TEXT PRIMARY KEY,
+  name         TEXT NOT NULL UNIQUE,
+  org          TEXT NOT NULL,
+  repo         TEXT NOT NULL,
+  labels_json  TEXT NOT NULL,
+  runner_group TEXT NOT NULL,
+  state        TEXT NOT NULL,
+  state_at     INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL,
+  expires_at   INTEGER NOT NULL,
+  creating_at  INTEGER NOT NULL DEFAULT 0,
+  sent_at      INTEGER NOT NULL DEFAULT 0,
+  answered_at  INTEGER NOT NULL DEFAULT 0,
+  free_since   INTEGER NOT NULL DEFAULT 0,
+  deleted_at   INTEGER NOT NULL DEFAULT 0,
+  runner_id    INTEGER NOT NULL DEFAULT 0,
+  ran_job      INTEGER NOT NULL DEFAULT 0,
+  end_reason   TEXT NOT NULL DEFAULT '',
+  usd_per_hour REAL NOT NULL DEFAULT 0,
+  rev          INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX burst_vms_live ON burst_vms (created_at) WHERE state <> 'deleted';
+`,
+	// v24: configured swap and every data disk (#510, SPEC.md §3.3). NULL
+	// where the agent sent none: older agents, and samples from before.
+	`
+ALTER TABLE machines ADD COLUMN swap_total INTEGER;
+ALTER TABLE samples ADD COLUMN disks_json TEXT;
+`,
+	// v25: what jobs used (SPEC.md §3.3 "Usage per job"): one busy interval of
 	// a runner, times in Unix ms on the server's clock. job_id is NULL until a
 	// job matches; NULL swap and disk were not counted by the kernel.
 	`

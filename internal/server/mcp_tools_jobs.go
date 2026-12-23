@@ -80,7 +80,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		{
 			Access: mcp.ReadTool,
 			Name:   "queue_times", Title: "Queue times", Heavy: true,
-			Description: "How long jobs waited for a runner: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued right now.",
+			Description: "How long jobs waited for a runner: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued now (or when GitHub was last synced: open_jobs.stale).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg,
 				"group_by": mcp.Enum("Default none.", "none", "labels", "repo", "machine", "hour"),
@@ -247,7 +247,11 @@ func (s *Server) toolListRepos(ctx context.Context, raw json.RawMessage) (any, i
 	if len(repos) > 0 {
 		watched = repos
 	}
-	out := mcp.RepoList{AsOf: mcp.Time(s.mcpNow()), Window: window, Items: []mcp.RepoRow{}}
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := mcp.RepoList{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window, Items: []mcp.RepoRow{}}
 	for _, r := range analytics.Repos(jobs, watched) {
 		row := mcp.RepoRow{
 			Repo: mcp.Clean(r.Repo), Runs: r.Stats.Runs, Jobs: r.Stats.Jobs, SuccessPct: mcp.PctPtr(r.Stats.SuccessPct),
@@ -358,6 +362,11 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		return nil, 0, err
 	}
 	out.Since, out.Until = mcp.Time(q.From), mcp.Time(q.To)
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
 	// Resume[i] continues at Items[i], so a page over 64 KiB can be cut
 	// short with the right next_cursor (JobList.Cut).
 	out.Resume = []string{""}
@@ -393,8 +402,13 @@ func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int,
 	j := records[0]
 	row := jobRow(j.Job, s.mcpNow())
 	row.ForkPR = j.ForkPR
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	out := mcp.JobDetail{
-		AsOf: mcp.Time(s.mcpNow()), Job: row, RunID: j.RunID, RunAttempt: j.RunAttempt,
+		JobsFrozenSince: frozen,
+		AsOf:            mcp.Time(s.mcpNow()), Job: row, RunID: j.RunID, RunAttempt: j.RunAttempt,
 		Event: mcp.Clean(j.Event), HeadSHA: cleanSHA(j.HeadSHA), Labels: cleanLabels(j.Labels), RunnerGroup: mcp.Clean(j.RunnerGroup),
 	}
 	usage, err := s.Store.JobUsage(ctx, []int64{j.ID})
@@ -443,7 +457,11 @@ func (s *Server) toolGetRouting(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
-	out := mcp.Routing{AsOf: mcp.Time(s.mcpNow()), Repo: mcp.Clean(r.Repo), Items: []mcp.RoutingJob{}, LabelsUnknown: mcpLabelsUnknown(r.LabelsUnknown)}
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := mcp.Routing{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Repo: mcp.Clean(r.Repo), Items: []mcp.RoutingJob{}, LabelsUnknown: mcpLabelsUnknown(r.LabelsUnknown)}
 	if p := r.RunnerList; p != nil {
 		out.RunnerList = &mcp.RunnerListProblem{CheckedAt: mcp.Time(p.CheckedAt), HTTPStatus: p.HTTPStatus}
 	}
@@ -545,13 +563,18 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	// Over every queued job, not a page: a busy queue must not hide its
 	// oldest stalled job (Codex review of #139). With repos, only theirs,
 	// as on the dashboard's Jobs and Overview (Codex review of #163).
-	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, now.Add(-72*time.Hour), a.Repo, a.Workflow, repos...)
+	status, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
+	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, openJobsFrom(now, status), a.Repo, a.Workflow, repos...)
 	if err != nil {
 		return nil, 0, err
 	}
 	out.QueuedNow = n
 	if n > 0 {
-		w, id := int64(now.Sub(oldest).Seconds()), oldestID
+		w, id := int64(max(openJobsAt(now, status).Sub(oldest), 0).Seconds()), oldestID
 		out.LongestWaitS, out.LongestJob = &w, &id
 	}
 	return &out, len(out.Groups), nil
@@ -578,7 +601,11 @@ func (s *Server) toolBenchmarks(ctx context.Context, raw json.RawMessage) (any, 
 		}
 		names[m.ID] = mcp.Clean(name)
 	}
-	out := mcp.Benchmarks{AsOf: mcp.Time(s.mcpNow()), Window: window, Repo: mcp.Clean(b.Repo), Workflow: mcp.Clean(b.Workflow), Rows: []mcp.BenchRow{}}
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := mcp.Benchmarks{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window, Repo: mcp.Clean(b.Repo), Workflow: mcp.Clean(b.Workflow), Rows: []mcp.BenchRow{}}
 	for _, r := range b.Rows {
 		row := mcp.BenchRow{Job: mcp.Clean(r.Job), Cells: []mcp.BenchCell{}}
 		for _, m := range b.Machines {
@@ -700,7 +727,11 @@ func (s *Server) toolCapacity(ctx context.Context, raw json.RawMessage) (any, in
 	if err != nil {
 		return nil, 0, err
 	}
-	out := mcp.Capacity{AsOf: mcp.Time(s.mcpNow()), Window: window, EffectiveWindow: c.EffectiveWindow, TargetMergesPerDay: mcp.Dec(c.MergesPerDayTarget),
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := mcp.Capacity{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window, EffectiveWindow: c.EffectiveWindow, TargetMergesPerDay: mcp.Dec(c.MergesPerDayTarget),
 		Fleet: pool(c.Fleet), Pools: []mcp.Pool{}, WallWorkflow: mcp.Clean(c.WallWorkflow), WallP95S: mcp.Seconds(c.WallP95S),
 		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: mcpCapacityFleetWide(c.FleetWide)}
 	if p := c.Project; p != nil {
@@ -761,7 +792,11 @@ func (s *Server) toolRecentFailures(ctx context.Context, raw json.RawMessage) (a
 	slices.SortFunc(failed, func(x, y store.JobRecord) int {
 		return cmp.Or(y.CreatedAt.Compare(x.CreatedAt), cmp.Compare(y.ID, x.ID))
 	})
-	out := mcp.RecentFailures{AsOf: mcp.Time(s.mcpNow()), Window: window}
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := mcp.RecentFailures{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window}
 	if a.Group != nil && !*a.Group {
 		out.Items = []mcp.JobRow{}
 		for _, r := range failed[:min(limit, len(failed))] {
@@ -886,7 +921,11 @@ func (s *Server) toolFlakyJobs(ctx context.Context, raw json.RawMessage) (any, i
 			c.last = r.CreatedAt
 		}
 	}
-	out := mcp.FlakyJobs{AsOf: mcp.Time(s.mcpNow()), Window: window, Items: []mcp.FlakyRow{}}
+	frozen, err := s.jobsFrozenSince(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := mcp.FlakyJobs{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window, Items: []mcp.FlakyRow{}}
 	for k, g := range groups {
 		if len(g.commits) < minCommits {
 			continue

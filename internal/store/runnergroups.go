@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"time"
 )
 
@@ -15,6 +16,10 @@ type RunnerGroup struct {
 	// Names are the members' runner names, for fleet runners whose agent
 	// reports no GitHub runner id. Absent in snapshots saved before #261.
 	Names map[int64]string `json:",omitempty"`
+	// VerifiedAt is when GitHub gave this membership: SaveRunnerGroups sets
+	// it, and a later failed attempt leaves it. Absent in snapshots saved
+	// before #507.
+	VerifiedAt *time.Time `json:",omitempty"`
 }
 
 type RunnerGroupSnapshot struct {
@@ -23,6 +28,7 @@ type RunnerGroupSnapshot struct {
 	Watched    []string
 	LastOK     bool
 	Verified   bool
+	VerifiedAt time.Time // when Groups were read from GitHub; zero when not known
 	Groups     []RunnerGroup
 }
 
@@ -35,7 +41,11 @@ func (s *Store) SaveRunnerGroups(ctx context.Context, owner string, snapshot Run
 	}
 	var groups any
 	if snapshot.LastOK {
-		raw, err := json.Marshal(snapshot.Groups)
+		stamped := slices.Clone(snapshot.Groups)
+		for i := range stamped {
+			stamped[i].VerifiedAt = &snapshot.AttemptAt
+		}
+		raw, err := json.Marshal(stamped)
 		if err != nil {
 			return err
 		}
@@ -79,6 +89,11 @@ func (s *Store) RunnerGroupSnapshots(ctx context.Context, owners []string) (map[
 			if err := json.Unmarshal([]byte(groups.String), &snapshot.Groups); err != nil {
 				return nil, err
 			}
+		}
+		if snapshot.LastOK {
+			snapshot.VerifiedAt = snapshot.AttemptAt
+		} else if len(snapshot.Groups) > 0 && snapshot.Groups[0].VerifiedAt != nil {
+			snapshot.VerifiedAt = *snapshot.Groups[0].VerifiedAt
 		}
 		out[owner] = snapshot
 	}

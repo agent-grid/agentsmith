@@ -50,6 +50,15 @@ export function makeStore(st) {
         st.mcp_operate = enabled;
       });
     },
+    // sync: the sync interval and the hourly request cap, PATCH. The response
+    // also says what is in effect (github_sync).
+    async sync(patch) {
+      return serial(async () => {
+        const out = await api.patchSettings(patch);
+        for (const k of ['poll_interval_s', 'github_requests_per_hour', 'github_sync']) st[k] = out[k];
+        return st;
+      });
+    },
     // burst: the whole on-demand runners object, PATCH {burst}.
     async burst(value) {
       return serial(async () => {

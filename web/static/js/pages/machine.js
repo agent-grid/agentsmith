@@ -1,5 +1,6 @@
 // Machine detail: health tiles and trends first, then runners and recent
 // jobs. Rename, host details and disconnect live in the Manage menu.
+import { asOf } from '../stale.js';
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { stamp, zoneCaption } from '../clock.js';
@@ -13,6 +14,7 @@ import * as ag from '../agent.js';
 import * as dr from '../drain.js';
 import { ordersSentence, ordersHelp, poolLabels, degradedWords } from '../consent.js';
 import { unknownReason } from '../waiting.js';
+import { diskLevel, swapWords } from '../pressure.js';
 import { hasLoad, loadLine, noLoadText, LOAD_INFO, NO_LOAD_INFO } from '../load.js';
 
 export const refreshMs = 30000;
@@ -177,6 +179,7 @@ function tiles(m) {
   const meter = (v, label) => kit.gauge({ value: v, label, tone: tone || (ui.levelOf(v, 75, 90) ? 'warn' : undefined) });
   const cpu = l ? l.cpu_pct : null;
   const mem = l ? pctOf(l.mem_used, host.mem_total) : null;
+  const swap = l ? swapWords(host, l) : null;
   const disk = l ? pctOf(l.disk_used, l.disk_total) : null;
   const known = l && isNum(l.runners_online) && isNum(l.runners_busy);
   const flagOf = v => {
@@ -190,7 +193,7 @@ function tiles(m) {
         info: l && !hasLoad(l) ? NO_LOAD_INFO : LOAD_INFO,
         sub: l ? h('span', { 'data-scope': 'cpu-load' }, `${loadLine(l, host)} · ${host.cores || '?'} cores`) : null, meter: meter(cpu, 'CPU') }),
       kit.statTile({ label: 'Memory', value: isNum(mem) ? fmtNum(mem, 0) : null, unit: '%', flag: flagOf(mem),
-        sub: l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(host.mem_total)}` : null, meter: meter(mem, 'Memory') }),
+        sub: l ? [`${fmtBytes(l.mem_used)} of ${fmtBytes(host.mem_total)}`, swap ? ` · ${swap}` : null] : null, meter: meter(mem, 'Memory') }),
       kit.statTile({ label: 'Disk', value: isNum(disk) ? fmtNum(disk, 0) : null, unit: '%', flag: flagOf(disk),
         sub: l ? `${fmtBytes(l.disk_used)} of ${fmtBytes(l.disk_total)}` : null, meter: meter(disk, 'Disk') }),
       kit.statTile({ label: 'Busy runners', value: known ? l.runners_busy : null, of: known ? `of ${l.runners_online} online` : null,
@@ -201,6 +204,25 @@ function tiles(m) {
   });
   if (offline) row.classList.add('stale');
   return row;
+}
+
+// Every data disk by mount, flagged like disk_full (SPEC.md §6). Older agents
+// report only the Disk tile's volume: no panel.
+function disksPanel(m) {
+  const l = m.latest, disks = (l && l.disks) || [];
+  if (!disks.length) return null;
+  const offline = m.status === 'offline';
+  const panel = ui.panel('Disks', h('ul', { class: 'disk-list' }, disks.map(d => {
+    const pct = pctOf(d.used, d.total), level = offline ? null : diskLevel(pct);
+    return h('li', { 'data-scope': `disk:${d.mount}` },
+      h('span', { class: 'mono disk-mount', title: d.mount }, d.mount),
+      kit.gauge({ value: pct, label: `Disk ${d.mount}`, tone: offline ? 'muted' : level || undefined }),
+      h('span', { class: 'disk-pct' }, fmtPct(pct, 0)),
+      h('span', { class: 'muted small' }, `${fmtBytes(d.used)} of ${fmtBytes(d.total)}`),
+      level ? ui.flag(level, level === 'fail' ? 'at or above 95%' : 'at or above 90%') : null);
+  })), { right: h('span', { class: 'small muted' }, offline ? `Last reported ${fmtAgo(l.t)}` : 'agent-reported') });
+  if (offline) panel.classList.add('stale');
+  return panel;
 }
 
 function charts(ctx, main, m, win) {
@@ -293,7 +315,7 @@ function runnersPanel(m) {
     { flush: true });
 }
 
-function jobsPanel(m, win) {
+export function jobsPanel(m, win) {
   const jobs = m.recent_jobs || [];
   const stats = m.job_stats || {};
   const windowLabel = WIN_WORDS[win] || `last ${win}`;
@@ -311,6 +333,9 @@ function jobsPanel(m, win) {
     stats.started ? h('p', { class: 'muted small' },
       `Execution time from start to finish · ${fmtNum(stats.timed)} of ${fmtNum(stats.started)} jobs timed`,
       stats.started > jobs.length ? ` · Showing the latest ${jobs.length}` : null) : null);
+  // The table's open jobs say what time they had, this line when (#507).
+  const old = jobs.find(j => j.last_known && j.confirmed_at);
+  if (old) report.appendChild(h('p', { class: 'small', 'data-scope': 'machine-jobs-stale' }, `Open jobs are last known, ${asOf(old.confirmed_at)}: GitHub sync is not current.`));
   return ui.panel('Recent jobs', [report, jobs.length ? ui.jobsTable(jobs, { machine: true }) : kit.emptyState({
     text: 'No attributed GitHub jobs with a recorded start in this window. Jobs awaiting attribution may be missing.',
     inline: true,
@@ -332,6 +357,8 @@ export function view(ctx, m) {
   if (drain) main.appendChild(drain);
   main.appendChild(agentPanel(m));
   main.appendChild(tiles(m));
+  const disks = disksPanel(m);
+  if (disks) main.appendChild(disks);
   charts(ctx, main, m, win);
   main.appendChild(runnersPanel(m));
   const orders = ordersPanel(m);

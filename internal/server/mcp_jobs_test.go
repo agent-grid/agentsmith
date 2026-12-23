@@ -193,6 +193,18 @@ func ids(att map[string]any) []string {
 	return out
 }
 
+// connectGitHub stores a poll token when there is none, so a good sync counts
+// as current.
+func connectGitHub(t *testing.T, st *store.Store) {
+	t.Helper()
+	if token, _, err := st.GetSecret(t.Context(), store.SecretGitHubToken); err != nil || token != "" {
+		return
+	}
+	if err := st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTPOLL"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // seedRun stores one run with its jobs.
 func seedRun(t *testing.T, s *Server, repo string, run github.Run, jobs ...github.Job) {
 	t.Helper()
@@ -205,6 +217,7 @@ func seedRun(t *testing.T, s *Server, repo string, run github.Run, jobs ...githu
 	}
 	// As the poller does at the end of a good cycle: the jobs just read are
 	// confirmed (SPEC.md §3.1 "Unconfirmed jobs").
+	connectGitHub(t, s.Store)
 	status, err := s.Store.JobGitHubStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -765,11 +778,15 @@ func TestMCPProjectFilter(t *testing.T) {
 
 // callToolRaw runs one tool in process and returns the raw response body.
 func callToolRaw(s *Server, name string, args map[string]any) string {
+	return callToolRawAs(s, mcp.Principal{TokenID: "tk_test"}, name, args)
+}
+
+func callToolRawAs(s *Server, principal mcp.Principal, name string, args map[string]any) string {
 	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": name, "arguments": args}})
 	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(string(b)))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.mcp.srv.Serve(w, r, mcp.Principal{TokenID: "tk_test"})
+	s.mcp.srv.Serve(w, r, principal)
 	return w.Body.String()
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,11 @@ const liveJobHorizon = time.Hour
 // the starting point rotates each cycle.
 const openRunRefreshesPerRepo = 50
 
+// openRunBase is openRunRefreshesPerRepo for an hourly request cap: a re-read
+// costs up to two requests, and pacing turns them into delay, so a lower cap
+// takes fewer or the next live sync would come too late to stay current.
+func openRunBase(limit int) int { return min(openRunRefreshesPerRepo, max(1, limit/24)) }
+
 // jobsRereadAfter bounds how long an open run GitHub shows unchanged
 // (same updated_at and run_attempt) confirms its stored jobs without its
 // jobs being read again (SPEC.md §3.1 "Open runs are re-read until final").
@@ -30,6 +36,10 @@ const openRunRefreshesPerRepo = 50
 // the poller, and once the last sync was stale every waiting job turned
 // unconfirmed and the queue read 0.
 const jobsRereadAfter = 5 * time.Minute
+
+// jobsRereadAfterLow is the same bound once the shared quota is down to the
+// reserve; in between it grows as optional work shrinks (optionalShare).
+const jobsRereadAfterLow = 15 * time.Minute
 
 // goneAfterNotFound is how many 404s in a row make a run gone, when the
 // repository itself still lists: with the retry delays (1, 5, 15 minutes)
@@ -61,10 +71,36 @@ type pollCycle struct {
 	budgetKey string
 	requests  int
 	liveOK    bool
+	limit     int // the hourly request cap this cycle works with
 	// Per-cycle caps on optional work, lowered as the hourly budget fills
-	// (optionalCap).
+	// (optionalCap) and as GitHub's remaining count falls (optionalShare).
 	openRunCap, backfillCap int
+	share                   float64
+	jobsReread              time.Duration
 }
+
+// shed sets the cycle's room for optional work from the budget as it is now.
+func (p *pollCycle) shed() error {
+	b, err := p.server.readGitHubBudget(p.ctx, p.budgetKey)
+	if err != nil {
+		return err
+	}
+	now := p.server.Now().UTC()
+	if !b.Reset.After(now) {
+		b.Remaining = nil // the count was of an hour that is over
+	}
+	p.share = optionalShare(b.Remaining)
+	used := b.used(now)
+	scaled := func(n int) int { return int(math.Ceil(float64(n) * p.share)) }
+	p.openRunCap = scaled(optionalCap(openRunBase(p.limit), used, p.limit, 1))
+	p.backfillCap = scaled(optionalCap(backfillRequestsPerCycle, used, p.limit, 0))
+	p.jobsReread = jobsRereadAfter + time.Duration((1-p.share)*float64(jobsRereadAfterLow-jobsRereadAfter))
+	return nil
+}
+
+// roomForLists: the lists refreshed on a schedule (runners, runner groups,
+// default branches) wait once half of the optional share is gone.
+func (p *pollCycle) roomForLists() bool { return p.share >= 0.5 }
 
 func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	retry := s.jobs.retry.pending()
@@ -81,8 +117,13 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return time.Minute, err
 	}
-	delay := time.Duration(max(settings.PollIntervalS, 1)) * time.Second
 	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return time.Duration(max(settings.PollIntervalS, 1)) * time.Second, err
+	}
+	interval := cred.pollIntervalS(settings.PollIntervalS)
+	delay := time.Duration(interval) * time.Second
+	limit, err := s.hourlyLimit(ctx, cred)
 	if err != nil {
 		return delay, err
 	}
@@ -90,11 +131,14 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return delay, err
 	}
+	status.Stale = false // computed on every read, never stored
 	now := s.Now().UTC().Truncate(time.Second)
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
 	status.Configured, status.WatchedRepos = cred.Source != api.SourceNone, len(repos)
 	status.Source, status.Connection = "", ""
 	status.PauseReason = ""
+	status.PollIntervalS, status.RequestsPerHour = interval, limit
+	status.SlowedBy, status.NextSyncAt, status.CurrentUntil = "", nil, nil // of the last cycle
 	if cred.Source != api.SourceNone {
 		status.Source = cred.Source
 	}
@@ -137,16 +181,26 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	// An edit, not a read: a budget pause persists its resume time.
 	var budget githubBudget
 	var pause *githubPause
+	pauseOf := func(b *githubBudget) *githubPause {
+		// A manual check before the first watch is for repo discovery, which
+		// leaves the whole reserve.
+		if len(repos) == 0 {
+			if pause := b.limitPause(now, githubRateReserve); pause != nil {
+				return pause
+			}
+		}
+		return b.pause(now, limit, cred.rateFloor())
+	}
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
-		pause, budget = b.pause(now, s.jobs.requestLimit), *b
+		pause, budget = pauseOf(b), *b
 		return nil
 	}); err != nil {
 		return delay, err
 	}
-	if pause != nil && pause.kind == api.GitHubPauseReserve && (manual || !now.Before(budget.RateProbedAt.Add(rateProbeEvery))) {
-		// Ask GitHub for its own count and reset instead of waiting out a
-		// guessed one (#303); the request is not counted by GitHub.
-		if pause, budget, err = s.probeGitHubRate(ctx, cred, key, now); err != nil {
+	if manual && pause != nil && pause.kind == api.GitHubPauseReserve {
+		// The pause ends at the reset GitHub's headers gave. A manual retry may
+		// check that with one real request.
+		if pause, budget, err = s.retryReserve(ctx, cred, repos, limit, pauseOf); err != nil {
 			return delay, err
 		}
 	}
@@ -164,13 +218,13 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 			status.LastError = pause.Error()
 		}
 		status.NextRetryAt, status.RateRemaining, status.PauseReason = &pause.at, budget.Remaining, pause.kind
-		return pause.wake(now, budget.RateProbedAt), s.Store.PutState(ctx, "github_status", status)
+		return pause.wake(now), s.Store.PutState(ctx, "github_status", status)
 	}
 	status.NextRetryAt, status.LastError, status.PauseReason = nil, "", ""
-	used := budget.used(now)
-	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key,
-		openRunCap:  optionalCap(openRunRefreshesPerRepo, used, s.jobs.requestLimit, 1),
-		backfillCap: optionalCap(backfillRequestsPerCycle, used, s.jobs.requestLimit, 0)}
+	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key, limit: limit}
+	if err := cycle.shed(); err != nil {
+		return delay, err
+	}
 	client, err := s.newGitHubClient(cred, func(n int) { cycle.requests += n })
 	if err != nil {
 		return delay, err
@@ -181,9 +235,9 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if cycle.liveOK {
 		cycle.status.LastSuccessAt = &now
 	}
-	delay = pacedDelay(delay, cycle.requests, s.jobs.requestLimit)
+	delay = pacedDelay(delay, cycle.requests, limit)
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
-		pause, budget = b.pause(s.Now().UTC(), s.jobs.requestLimit), *b
+		pause, budget = b.pause(s.Now().UTC(), limit, cred.rateFloor()), *b
 		return nil
 	}); err != nil {
 		return delay, err
@@ -194,7 +248,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		if cycle.status.LastError == "" {
 			cycle.status.LastError = pause.Error()
 		}
-		delay = pause.wake(s.Now().UTC(), budget.RateProbedAt)
+		delay = pause.wake(s.Now().UTC())
 	} else if cycle.status.LastError == "" && budget.SecondaryFailures > 0 {
 		if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error { b.SecondaryFailures = 0; return nil }); err != nil {
 			return delay, err
@@ -212,9 +266,30 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		}
 	}
 	if cycle.status.NextRetryAt == nil {
-		s.refreshRunnerGroups(ctx, client, cred, repos, delay)
+		if cycle.roomForLists() {
+			s.refreshRunnerGroups(ctx, client, cred, repos, delay)
+		}
 		// Runner group reads count in cycle.requests too: pace them.
-		delay = pacedDelay(delay, cycle.requests, s.jobs.requestLimit)
+		if budget, err = s.readGitHubBudget(ctx, key); err != nil {
+			return delay, err
+		}
+		end := s.Now().UTC()
+		paced, quota := pacedDelay(delay, cycle.requests, limit), quotaDelay(cycle.requests, budget, cred.rateFloor(), end)
+		if delay = max(paced, quota); delay > time.Duration(interval)*time.Second {
+			// Later than the interval in effect: say so now, not only once the
+			// numbers have become last known.
+			cycle.status.SlowedBy = api.GitHubPauseBudget
+			if quota > paced {
+				cycle.status.SlowedBy = api.GitHubPauseReserve
+			}
+			next := end.Add(delay)
+			cycle.status.NextSyncAt = &next
+			if cycle.liveOK {
+				until := next.Add(slowedMargin(interval))
+				cycle.status.CurrentUntil = store.CapCurrentUntil(&until, cycle.status.LastSuccessAt)
+			}
+			return delay, s.Store.PutState(ctx, "github_status", cycle.status)
+		}
 	}
 	return delay, nil
 }
@@ -346,6 +421,11 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		}
 	}
 	p.liveOK = p.status.LastError == ""
+	// The live reads brought GitHub's current count: decide on the rest now.
+	if err := p.shed(); err != nil {
+		p.record("", "read request budget", err)
+		return
+	}
 	// Optional work from here on: a budget stop no longer undoes the sync.
 	// Open runs the live listing does not cover are re-read by id, up to
 	// openRunCap per repository, rotating so a backlog is worked through.
@@ -359,7 +439,7 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 	if p.syncQueues(repos, func(r *repoCycle) *[]runPollWork { return &r.refresh }, noLimit) {
 		return
 	}
-	if p.server.jobs.cycles%5 == 1 {
+	if p.server.jobs.cycles%5 == 1 && p.roomForLists() {
 		for _, repo := range repos {
 			if p.refreshRunners(repo.name) {
 				return
@@ -367,8 +447,9 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 		}
 	}
 	// Repos with order-created runners: still private, no fork-PR
-	// workflows (SPEC.md §3.5). Hourly per repo, before the backfill.
-	if p.checkExposure() {
+	// workflows (SPEC.md §3.5). Hourly per repo, before the backfill, and as
+	// long as there is any room for optional work: it is a safety check.
+	if p.share > 0 && p.checkExposure() {
 		return
 	}
 	p.backfill(repos)
@@ -568,7 +649,7 @@ func (p *pollCycle) refreshBranch(repo *repoCycle) bool {
 	if p.record(repo.name, "read branch refresh state", err) {
 		return true
 	}
-	if err != nil || (repo.info.DefaultBranch != "" && p.now.Sub(refreshed) < 24*time.Hour) {
+	if err != nil || (repo.info.DefaultBranch != "" && (p.now.Sub(refreshed) < 24*time.Hour || !p.roomForLists())) {
 		return false
 	}
 	info, err := p.client.Repo(p.ctx, repo.name)
@@ -632,7 +713,7 @@ func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
 		}
 	}
 	if work.failures.Count == 0 {
-		confirmed, err := st.ConfirmUnchangedRunJobs(p.ctx, repo.name, run, p.now.Add(-jobsRereadAfter), p.now)
+		confirmed, err := st.ConfirmUnchangedRunJobs(p.ctx, repo.name, run, p.now.Add(-p.jobsReread), p.now)
 		if err != nil {
 			return p.failRun(repo, work, "confirm workflow jobs", err)
 		}
@@ -641,7 +722,7 @@ func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
 			return false
 		}
 	}
-	jobs, err := p.client.Jobs(p.ctx, repo.name, run.ID)
+	jobs, err := p.client.Jobs(p.ctx, repo.name, run.ID, run.Status != "completed")
 	if err != nil {
 		return p.failRun(repo, work, "list workflow jobs", err)
 	}

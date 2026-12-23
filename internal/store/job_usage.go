@@ -61,13 +61,6 @@ func recordJobUsage(ctx context.Context, tx *sql.Tx, machineID string, now, agen
 	return recorded, stored, nil
 }
 
-func nullU64(p *uint64) any {
-	if p == nil {
-		return nil
-	}
-	return clampU64(*p)
-}
-
 // Scopes of matchJobUsage: what may have become matchable.
 const (
 	usageOfMachine = "u.machine_id=?" // its records arrived, or its jobs were attributed

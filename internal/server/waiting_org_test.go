@@ -78,6 +78,7 @@ func newOrgBusyFixture(t *testing.T, withInventory bool) *orgBusyFixture {
 			t.Fatal(err)
 		}
 	}
+	connectGitHub(t, e.st)
 	status, err := e.st.JobGitHubStatus(t.Context())
 	if err != nil {
 		t.Fatal(err)

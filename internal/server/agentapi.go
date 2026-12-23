@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/provcmd"
@@ -157,7 +158,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "%s", err.Error())
 		return
 	}
-	req.Host.MemTotal, req.Host.UptimeS = min(req.Host.MemTotal, maxBytes), min(req.Host.UptimeS, maxBytes)
+	clampHost(&req.Host)
 	name := strings.TrimSpace(req.DisplayName)
 	if name == "" {
 		name = strings.TrimSpace(req.Host.Hostname)
@@ -299,6 +300,32 @@ func clampLoad(p *float64) *float64 {
 	return &v
 }
 
+func clampHost(h *api.Host) {
+	h.MemTotal, h.UptimeS = min(h.MemTotal, maxBytes), min(h.UptimeS, maxBytes)
+	if h.SwapTotal != nil {
+		h.SwapTotal = new(min(*h.SwapTotal, maxBytes))
+	}
+}
+
+// sanitizeDisks keeps at most api.MaxDisks well-formed entries, one per
+// mount, used ≤ total.
+func sanitizeDisks(in []api.DiskMount) []api.DiskMount {
+	var out []api.DiskMount
+	for _, d := range in {
+		if len(out) == api.MaxDisks {
+			break
+		}
+		if d.Mount == "" || len(d.Mount) > api.MaxMountLen || d.Total == 0 || strings.ContainsFunc(d.Mount, unicode.IsControl) ||
+			slices.ContainsFunc(out, func(o api.DiskMount) bool { return o.Mount == d.Mount }) {
+			continue
+		}
+		d.Total = min(d.Total, maxBytes)
+		d.Used = min(d.Used, d.Total)
+		out = append(out, d)
+	}
+	return out
+}
+
 // sanitizeSample clamps a sample into the contract: cpu 0–100, loads 0–1e6
 // or null, byte counts ≤ 1 EiB, runner counts 0–10000 with busy ≤ online.
 func sanitizeSample(sm api.Sample) api.Sample {
@@ -306,6 +333,7 @@ func sanitizeSample(sm api.Sample) api.Sample {
 	sm.Load1, sm.Load5, sm.Load15 = clampLoad(sm.Load1), clampLoad(sm.Load5), clampLoad(sm.Load15)
 	sm.MemUsed, sm.SwapUsed = min(sm.MemUsed, maxBytes), min(sm.SwapUsed, maxBytes)
 	sm.DiskTotal, sm.DiskUsed = min(sm.DiskTotal, maxBytes), min(sm.DiskUsed, maxBytes)
+	sm.Disks = sanitizeDisks(sm.Disks)
 	sm.RunnersOnline, sm.RunnersBusy = clampCount(sm.RunnersOnline), clampCount(sm.RunnersBusy)
 	if sm.RunnersOnline != nil && sm.RunnersBusy != nil && *sm.RunnersBusy > *sm.RunnersOnline {
 		*sm.RunnersBusy = *sm.RunnersOnline
@@ -332,7 +360,7 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 	if err := checkHost(hb.Host); err != nil {
 		return err
 	}
-	hb.Host.MemTotal, hb.Host.UptimeS = min(hb.Host.MemTotal, maxBytes), min(hb.Host.UptimeS, maxBytes)
+	clampHost(&hb.Host)
 	for i := range hb.Samples {
 		hb.Samples[i] = sanitizeSample(hb.Samples[i])
 	}

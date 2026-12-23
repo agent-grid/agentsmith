@@ -58,12 +58,17 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 	}
 	refreshCtx, cancel := context.WithTimeout(ctx, runnerGroupRefreshTimeout)
 	defer cancel()
+	limit, err := s.hourlyLimit(ctx, cred)
+	if err != nil {
+		s.Log.Warn("could not read the GitHub request limit")
+		return
+	}
 	requests := 0
-	groupClient.BeforeRequest = func(ctx context.Context) error {
+	groupClient.BeforeRequest = func(ctx context.Context, path string) error {
 		if requests >= runnerGroupRequestLimit {
 			return github.ErrPagination
 		}
-		if err := client.BeforeRequest(ctx); err != nil {
+		if err := client.BeforeRequest(ctx, path); err != nil {
 			return err
 		}
 		requests++
@@ -74,6 +79,11 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 			break
 		}
 		now := s.Now()
+		// GitHub's own counter for /orgs is used up: only these reads wait. The
+		// last complete snapshots age out normally.
+		if b, err := s.readGitHubBudget(ctx, cred.BudgetKey); err != nil || b.familyPause(now, "/orgs/"+owner) != nil {
+			break
+		}
 		last := stored[owner]
 		if last.Credential == cred.GroupKey && slices.Equal(last.Watched, watch[owner]) &&
 			now.Before(last.AttemptAt.Add(max(pollInterval, runnerGroupRefreshInterval))) {
@@ -93,7 +103,7 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 		// An edit, so a pause that starts here keeps its resume time.
 		var pause *githubPause
 		err = s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
-			pause = b.pause(s.Now(), s.jobs.requestLimit)
+			pause = b.pause(s.Now(), limit, cred.rateFloor())
 			return nil
 		})
 		if err != nil || pause != nil {
