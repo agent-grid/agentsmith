@@ -41,6 +41,7 @@ say({ last_list: list(2, old) });
 say({ vms: [vm("busy")], last_list: list(2, old) });
 say({ mode: "on", vms: [vm("busy")], last_list: list(1, old) });
 say({ last_list: list(0, old) });
+say({ vms: [{ ...vm("busy"), created_at: old }] });
 say({ mode: "on", pause: pause("credential"), vms: [vm("busy")] });
 say({ pause: pause("credential"), last_list: list(2) });
 say({ mode: "on", pause: pause("credential"), last_list: list(0), blocked: ["sync_stale"] });
@@ -66,8 +67,9 @@ say({ mode: "dry_run", blocked: ["sync_stale"], vms: [vm("idle")], last_list: li
 		"Problem! | 1 cloud VM may cost money, and deleting may not work. | The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work. | The cloud's list of 2 Jan, 13:59 PT named 2 VMs.",
 		"Problem! | 1 cloud VM may cost money, and deleting may not work. | The cloud was last listed at 2 Jan, 13:59 PT, so clean-up may not work.",
 		"nothing",
-		"Problem! | 1 cloud VM may cost money, and deleting may not work. | Azure or GitHub refused the stored credential. | No new VM starts since 2 Jan, 14:00 PT: Azure or GitHub refused the stored credential. | On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume.",
-		"Problem! | The cloud's list of 2 Jan, 14:00 PT named 2 VMs, which may cost money, and deleting may not work. | Azure or GitHub refused the stored credential. | No new VM starts since 2 Jan, 14:00 PT: Azure or GitHub refused the stored credential. | On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume.",
+		"Problem! | 1 cloud VM may cost money, and deleting may not work. | The cloud was never listed, so clean-up may not work.",
+		"Problem! | 1 cloud VM may cost money, and deleting may not work. | No new VM starts since 2 Jan, 14:00 PT: Azure or GitHub refused the stored credential. | On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume.",
+		"Problem! | The cloud's list of 2 Jan, 14:00 PT named 2 VMs, which may cost money, and deleting may not work. | No new VM starts since 2 Jan, 14:00 PT: Azure or GitHub refused the stored credential. | On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume.",
 		"Paused | No new VM starts since 2 Jan, 14:00 PT: Azure or GitHub refused the stored credential. | On the server, pipe a new one into agentsmith server burst set-credential azure, or github. Then resume. | GitHub was not read recently, so what waits is not known. See the GitHub card above.",
 		"Off | No new VM starts. Still there: 2 cloud VMs: 1 busy, 1 idle.",
 		"Dry run | No new VM starts. Still there: 1 cloud VM: 1 idle. | The cloud's list of 2 Jan, 14:00 PT named 2 VMs. A VM without a record is deleted within minutes, also while it runs a job.",
@@ -186,9 +188,11 @@ const { burstCard } = await import("./js/burst.js");
 const { ApiError } = await import("./js/api.js");
 const { BURST_DEMO } = await import("./js/mock_burst.js");
 globalThis.HTMLTableCellElement = class extends Node {};
-// What takes the focus, by its text; an empty element is hidden and can't.
+// What takes the focus, by its text; an empty element is hidden and
+// can't, nor can what is in a closed fold.
 let focused = [];
-Node.prototype.focus = function () { focused.push(text(this) || "NOTHING"); document.activeElement = this; };
+const hidden = n => !!n && (n.hidden || hidden(n.parent));
+Node.prototype.focus = function () { focused.push(hidden(this) ? "HIDDEN" : text(this) || "NOTHING"); document.activeElement = this; };
 const focus = () => focused.splice(0).filter(x => x).join(",");
 const calls = [];
 let next = async () => { throw new ApiError(500, "internal", "internal error"); };
@@ -283,7 +287,7 @@ console.log("focus: " + focus().split(",").pop());
 		"No cloud VM is known. The cloud was never listed, so one could exist all the same. New VMs are paused.",
 		"nothing known > none >  > read",
 		"true 5 true true true",
-		"focus: Check again",
+		"focus: › Cloud VMs",
 		"typing > none >  > read",
 		"focus: ",
 		"no state > Unknown: Can't read whether cloud VMs are running. > Try again,Delete all… > read",

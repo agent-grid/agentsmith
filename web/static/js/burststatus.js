@@ -49,6 +49,7 @@ function counts(vms) {
 // In every mode the server lists the cloud every 5 minutes while it can. When
 // it did not for this long, as burst_cleanup counts it, deletes may fail too.
 const LIST_OLD_MS = 30 * 60e3;
+const REFUSED = 'Azure or GitHub refused the stored credential.';
 const oldList = s => !!s.last_list && Date.parse(s.as_of) - Date.parse(s.last_list.at) > LIST_OLD_MS;
 
 const named = s => `The cloud's list of ${clockOrStamp(s.last_list.at)} named ${count(s.last_list.vms)}`;
@@ -58,8 +59,9 @@ const lastLook = s => (s.last_list ? `The cloud was last listed at ${clockOrStam
 // not say it outright: clients made earlier can still serve.
 function troubles(s) {
   const out = blockedWords(s.blocked.filter(c => NO_DELETE.includes(c)));
-  if (s.pause && s.pause.reason === 'credential') out.push('Azure or GitHub refused the stored credential.');
+  if (s.pause && s.pause.reason === 'credential') out.push(REFUSED);
   if (oldList(s)) out.push(`The cloud was last listed at ${clockOrStamp(s.last_list.at)}, so clean-up may not work.`);
+  if (!s.last_list && s.vms.some(v => Date.parse(s.as_of) - Date.parse(v.created_at) > LIST_OLD_MS)) out.push('The cloud was never listed, so clean-up may not work.');
   return out;
 }
 
@@ -75,10 +77,10 @@ export function statusWords(s) {
     then = advice;
   }
   const say = (tag, line, notes = [], bad = false) => ({ tag, line, bad, notes: notes.filter(Boolean) });
-  const cant = n || listed ? troubles(s) : [];
+  const cant = n || listed ? troubles(s) : []; // of a refusal the pause tells
   if (cant.length) {
     return say('Problem', `${n ? `${vmsOf(n)} may cost money` : `${named(s)}, which may cost money`}, and deleting may not work.`,
-      [...cant, n && listed > n ? `${named(s)}.` : '', pause, then], true);
+      [...cant.filter(t => t !== REFUSED), n && listed > n ? `${named(s)}.` : '', pause, then], true);
   }
   const extra = listed > n ? `${named(s)}${n ? '' : ', but no record of them is left here'}. A VM without a record is deleted within minutes, also while it runs a job.` : '';
   const have = n ? `${vmsOf(n)}: ${counts(s.vms)}.` : '';
@@ -183,10 +185,11 @@ export function burstStatus(ctx, onRead = () => {}) {
   function show(s, said = null, focus = false) {
     turn++; // an older read may still be on its way
     onRead(s);
-    const w = statusWords(s), again = check();
-    const day = h('div', { class: 'row small muted' }, dayWords(s), again);
+    const w = statusWords(s);
+    const day = h('div', { class: 'row small muted' }, dayWords(s), check());
     if (!w) {
-      draw(null, [], [kit.fold({ key: 'settings:burst-none', label: 'Cloud VMs', body: [h('p', { class: 'small' }, `No cloud VM is known. ${lastLook(s)}`), h('div', { class: 'row' }, deleteAll()), day] })], said, focus, again);
+      const fold = kit.fold({ key: 'settings:burst-none', label: 'Cloud VMs', body: [h('p', { class: 'small' }, `No cloud VM is known. ${lastLook(s)}`), h('div', { class: 'row' }, deleteAll()), day] });
+      draw(null, [], [fold], said, focus, fold.firstChild); // its toggle: the rest may be folded
       return;
     }
     draw(w, [h('div', { class: 'row' }, s.pause ? resume() : null, deleteAll()),
