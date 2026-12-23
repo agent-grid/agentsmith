@@ -3,6 +3,7 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
+import { BURST_DEFAULT, BURST_DEMO, overviewBurst } from './mock_burst.js';
 import { WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
@@ -389,6 +390,25 @@ function diurnal(ms) {
     });
     runnerFree.set(runner.name, T0 + 25 * MIN);
   }
+  // The demo always has a finished fleet job in its last hour: the history
+  // alone leaves none at some times of day, and 1h would read 0 minutes. No
+  // rnd() here, so the rest of the fleet's history does not move.
+  if (!JOBS.some(j => j.machine && !j.skipped && j.created >= T0 - 55 * MIN && j.end <= T0)) {
+    for (let ago = 10; ago <= 50; ago++) {
+      const created = T0 - ago * MIN, start = created + 5 * S, end = start + 90 * S;
+      const runner = eligibleRunners('acme/web', 'linux', created)
+        .find(r => JOBS.every(j => j.runner !== r || j.end <= created || j.start >= end));
+      if (!runner) continue;
+      const sha = 'ab'.repeat(20);
+      const run = { id: nextRunID += 17, repo: 'acme/web', workflow: 'CI', event: 'push', branch: 'main', sha, created, attempt: 1 };
+      RUNS.push(run);
+      JOBS.push({
+        id: nextJobID += 11, run_id: run.id, run_attempt: 1, repo: run.repo, workflow: run.workflow, name: 'lint', branch: run.branch,
+        event: run.event, head_sha: sha, created, kind: 'linux', start, end, conclusion: 'success', labels: LNX, runner, machine: runnerMachine(runner),
+      });
+      break;
+    }
+  }
   // Defence in depth: one non-GitHub URL that must not become a link.
   const victim = JOBS.find(j => j.repo === 'acme/api' && j.created < T0 - 4 * DAY && !j.skipped);
   if (victim) victim.badURL = true;
@@ -472,6 +492,7 @@ const state = {
     backfill_hours: 72,
     merges_per_day_target: 0,
     provider_rules: [],
+    burst: SCENARIO === 'burst' ? BURST_DEMO : BURST_DEFAULT,
     github_token_set: true,
     provision_token_set: false,
     mcp_operate: false,
@@ -756,6 +777,8 @@ function githubStatus(now) {
 const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage_pct', 'agents', 'draining', 'exposed', 'setup',
   'timeseries.busy_runners', 'timeseries.online_runners', 'timeseries.cpu_pct', 'timeseries.idle_cant_take',
   'waiting.idle_runners', 'waiting.reserved_labels'];
+// Those a runner filter narrows (the server's overviewRunnerScoped).
+const OVERVIEW_RUNNER_SCOPED = /^(machines|runners|utilization_pct|coverage_pct|timeseries\..*|waiting\..*)$/;
 
 function overview(q, mode) {
   // Jobs over the whole window; samples over the last 7 days at most.
@@ -1195,11 +1218,16 @@ function machinesList(q, mode) {
   return { items };
 }
 
+// A request's runner filter, lower case.
+function runnerFilter(q) {
+  const list = k => (q.get(k) || '').toLowerCase().split(',').filter(Boolean);
+  return { labels: list('runner_labels'), groups: new Set(list('runner_groups')) };
+}
+
 function runnerLabels(q, mode, waiting = false) {
   const now = Date.now();
   const only = repoFilter(q);
-  const selected = (q.get('runner_labels') || '').toLowerCase().split(',').filter(Boolean);
-  const groupKeys = new Set((q.get('runner_groups') || '').toLowerCase().split(',').filter(Boolean));
+  const { labels: selected, groups: groupKeys } = runnerFilter(q);
   const groups = waiting ? waitingRunnerGroups() : mode === 'empty' ? [] : RUNNER_GROUPS;
   const options = new Set();
   const empty = () => ({ total: 0, online: 0, busy: 0, reserved: 0 });
@@ -2157,6 +2185,14 @@ function createAPIToken(b) {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// The Overview with the on-demand decision on it, made for the whole fleet
+// whatever the project or runner filter: waiting() is the unfiltered queue.
+function withBurst(d, waiting) {
+  const set = state.cur.burst;
+  if (set.mode === 'off') return d;
+  return { ...d, burst: overviewBurst(set, waiting(), Date.now()), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
+}
+
 export async function handle(method, path, body, mode) {
   await sleep(90 + Math.random() * 140);
   state.cur = mode === 'empty' ? state.emptySettings : state.settings;
@@ -2187,14 +2223,15 @@ export async function handle(method, path, body, mode) {
       const only = repoFilter(q);
       const w = overviewWindowOf(q);
       const now = Date.now();
-      const base = waitingOverview(sampleWindow(w), now, only);
+      const base = waitingOverview(sampleWindow(w), now, only, runnerFilter(q));
       const trend = waitingTrend(OVERVIEW_WIN[w] * S, now, only);
       // Past 7 days the job tiles follow the trend: the same fleet jobs,
       // minutes in proportion (the fixture's tiles stand for 7 days).
       const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
-      return { ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+      return withBurst({ ...base, jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
         history_start: waitingHistoryStart(now), queue_trend: trend,
-        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE } : {}) };
+        ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
+      () => waitingOverview(sampleWindow(w), now).waiting);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
@@ -2215,7 +2252,14 @@ export async function handle(method, path, body, mode) {
   const fleet = handleFleet(method, p, body, mode, q);
   if (fleet !== undefined) return fleet;
 
-  if (route === 'GET /api/ui/overview') return overview(q, mode);
+  if (route === 'GET /api/ui/overview') {
+    const d = overview(q, mode);
+    return withBurst(d, () => {
+      const all = new URLSearchParams(q);
+      for (const k of ['repos', 'runner_labels', 'runner_groups']) all.delete(k);
+      return overview(all, mode).waiting;
+    });
+  }
   if (route === 'GET /api/ui/machines') return machinesList(q, mode);
   if (route === 'GET /api/ui/runner-labels') return runnerLabels(q, mode);
   let m = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
@@ -2240,7 +2284,13 @@ export async function handle(method, path, body, mode) {
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
     const t = b.merges_per_day_target;
-    if (t === undefined && !b.watch && !b.provider_rules) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch or provider_rules');
+    if (t === undefined && !b.watch && !b.provider_rules && !b.burst) throw new ApiError(400, 'bad_request', 'nothing to change: send merges_per_day_target, watch, provider_rules or burst');
+    if (b.burst) {
+      if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
+      const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
+      if (bad >= 0) throw new ApiError(400, 'bad_request', `pool ${bad + 1}: name 1–20 repos`);
+      if (b.burst.mode === 'on') throw new ApiError(409, 'burst_unavailable', 'This version can only show what it would start (dry run). It can\'t create cloud VMs yet.');
+    }
     // Validate rules before writing anything, like the server.
     const rules = b.provider_rules ? cleanRules(b.provider_rules) : null;
     if (t !== undefined) {
@@ -2261,6 +2311,7 @@ export async function handle(method, path, body, mode) {
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
     if (rules) state.cur.provider_rules = rules;
+    if (b.burst) state.cur.burst = { ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {

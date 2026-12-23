@@ -26,12 +26,13 @@ async function scoped(rs, repos) {
   d.ov.runners = { total: 10, online: 10, busy: 4, offline: 0, draining: 0 };
   d.ov.machines = { total: 3, online: 3, busy: 1, offline: 0, draining: 0 };
   d.ov.runner_scope = rs;
+  if (rs && rs.scoped) d.ov.waiting = { ...d.ov.waiting, scoped: true };
   d.ov.utilization_pct = 14;
   if (repos) { d.sel.repos = repos; d.ov.repos = repos; }
   ov.view(ctx, d);
   let liveHead = "";
   walk(main, n => { if (n.attrs && n.attrs["data-scope"] === "row:Live now") liveHead = n.kids[0].textContent.replace(/\s+/g, " ").trim(); });
-  return ["head: " + liveHead, text(main, "tile:Busy runners"), text(main, "tile:Machines online"), text(main, "tile:Fleet utilization"),
+  return ["head: " + liveHead, text(main, "tile:Busy runners"), text(main, "tile:Machines online"), text(main, "tile:Utilization"),
     text(main, "chart-runner-scope") || text(main, "chart-fleet-wide"), text(main, "runners-summary"),
     "idle why tagged: " + (() => { let why = null; walk(main, n => { if (!why && n.attrs && /^queue:.*:why$/.test(n.attrs["data-scope"] || "")) why = n; });
       return !why ? "no row" : has(why, n => n.classList && n.classList.contains("fleet-wide")) ? "yes" : "no"; })(),
@@ -53,8 +54,9 @@ process.exit(0);`)
 	}
 	ci, stale, unavailable, unscoped := parts[0], parts[1], parts[2], parts[3]
 	for _, want := range []string{"head: Live now Machines and runners: in self-hosted-ci\n", "in self-hosted-ci 14 %", "Runners and CPU: in self-hosted-ci · by current membership · 1 machine also hosts other runners", "peak 10 of 10",
-		// Fleet-wide waiting data stays out of the scoped card and chart.
-		"waiting lines: none", "cant legend: none", "idle why tagged: yes"} {
+		// The scoped card has its waiting lines, about the selected runners;
+		// the chart leaves out the band, which is recorded fleet-wide only.
+		"waiting lines: shown", "cant legend: none", "idle why tagged: no"} {
 		if !strings.Contains(ci, want) {
 			t.Errorf("scoped: lacks %q in\n%s", want, ci)
 		}
@@ -76,6 +78,53 @@ process.exit(0);`)
 	for _, page := range []string{unavailable, unscoped} {
 		if !strings.Contains(page, "waiting lines: shown") || !strings.Contains(page, "cant legend: shown") {
 			t.Errorf("fleet-wide page lost its waiting data:\n%s", page)
+		}
+	}
+}
+
+// #503: the page under a runner filter, from the mock server: the card, the
+// attention rows and the panel are about the selected runners, and agree with
+// the card's own count. No sentence says less than it can.
+func TestOverviewWaitingUnderARunnerFilter(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
+const { handle } = await import("./js/mock.js");
+const txt = n => n.textContent.replace(/\s+/g, " ").trim();
+async function page(mode, filter) {
+  const main = new Node("main");
+  const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
+  const d = await ov.load(ctx);
+  d.ov = await handle("GET", "/api/ui/overview?window=24h&" + filter, null, mode);
+  d.machines = null; d.details = [];
+  ov.view(ctx, d);
+  const out = [];
+  walk(main, n => {
+    const sc = n.attrs && n.attrs["data-scope"] || "";
+    if (["tile:Busy runners", "waiting-plain", "capability-note"].includes(sc) || /^queue:.*:why$/.test(sc)) out.push(sc.replace(/^queue:.*:why$/, "why") + ": " + txt(n));
+    if (n.classList && n.classList.contains("capability-panel")) out.push("panel: " + txt(n.kids[0]));
+  });
+  const all = txt(main);
+  out.push("says not known here: " + all.includes("not known here"), "says no online runner: " + /[Nn]o online runner/.test(all),
+    "adds up: " + (d.ov.waiting.idle_runners === d.ov.runners.online - d.ov.runners.busy));
+  return out.join("\n").replace(/\d+m \d+s/g, "T");
+}
+console.log(await page("waiting", "runner_labels=linux"));
+console.log("--");
+console.log(await page("orgfleet", "runner_groups=acme:21"));
+process.exit(0);`)
+	parts := strings.Split(got, "\n--\n")
+	if len(parts) != 2 {
+		t.Fatalf("output:\n%s", got)
+	}
+	for i, wants := range [][]string{
+		{"2 of 4 online", "6 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can.",
+			"waiting-plain: None of the selected online runners can take them. 2 runners outside the selection can.", "in linux"},
+		{"4 of 5 online", "3 jobs waiting need self-hosted, macOS, mac-ci; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 2 other jobs are waiting; none of the selected online runners can take them.",
+			"waiting-plain: Every selected runner that can take them is busy (2 of 2).", "in ci"},
+	} {
+		for _, want := range append(wants, "panel: Runners by what jobs ask for", "says not known here: false", "says no online runner: false", "adds up: true") {
+			if !strings.Contains(parts[i], want) {
+				t.Errorf("page %d lacks %q in\n%s", i, want, parts[i])
+			}
 		}
 	}
 }

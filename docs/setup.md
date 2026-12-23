@@ -475,7 +475,7 @@ For a runner owned by another OS user whose files the agent cannot read: `agents
 - **Duration**: job start to completion. Skipped jobs and re-run copies are left out; running jobs are shown separately.
 - **Benchmarks** shows how many successful runs had a recorded duration for each job and runner. With at least 3 such runs, you can compare medians and see the p90, median queue time and ratio to the fastest in the details. Choose **Scheduled runs only** to keep just jobs triggered by a GitHub schedule. For example, this separates nightly full Storybook sweeps from pushes that check only changed stories. Choose **All runs** to clear the filter, even if no results match.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge and available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 for your busiest pull request workflow. Merges per day counts distinct commits pushed to each watched repo's default branch, direct pushes included.
-- **Fleet minutes**: job minutes that ran on your fleet, beside the minutes outside it and their share.
+- **Minutes**: job minutes that ran on your fleet, beside the minutes outside it and their share.
 - **Hosted and other minutes**: the minutes outside it. "Hosted" is a heuristic (GitHub's default hosted runner group; larger hosted runners in custom groups can be missed). "Other" is unclassified, such as a runner AgentSmith does not see.
 
 ## 🔒&nbsp;Security model

@@ -94,7 +94,7 @@ a.stat-value:hover { color: var(--as-link); }
 .stat-sub .mono, .stat-sub .num { color: var(--as-text); }
 /* A sub line that stays one line where it is not folded: its end is cut
    with an ellipsis; the title holds the whole sentence. Behind Details
-   (Overview Fleet minutes) it wraps instead. */
+   (Overview Minutes) it wraps instead. */
 .stat-sub .fm-line { flex: 1 1 auto; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Short lines in one sub, each on its own line (Overview queue tile: p95,
    then p99). */

@@ -457,4 +457,11 @@ INSERT INTO join_tokens_v21 (id, hash, created_at, expires_at, uses_left, runner
 DROP TABLE join_tokens;
 ALTER TABLE join_tokens_v21 RENAME TO join_tokens;
 `,
+	// v22: burst runners (SPEC.md §3.7), on the fleet row: how many cloud VMs
+	// the jobs waiting then called for, and how many jobs a limit left without
+	// one. NULL while burst was off.
+	`
+ALTER TABLE queue_samples ADD COLUMN burst_wanted INTEGER;
+ALTER TABLE queue_samples ADD COLUMN burst_unserved INTEGER;
+`,
 }
