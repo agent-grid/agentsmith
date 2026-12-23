@@ -97,6 +97,9 @@ func TestDemandRunStop(t *testing.T) {
 	unconfirmed.Unconfirmed, unconfirmed.ConfirmedAt = true, &confirmed
 	neverConfirmed := demandJob(start, -1)
 	neverConfirmed.Unconfirmed = true
+	idle := start.Add(30 * time.Minute)
+	finished := unconfirmed
+	finished.ProbablyFinishedAt = &idle
 	gone := demandJob(start, -1) // MarkRunGone: completed, conclusion gone, no completed_at
 	gone.Status, gone.Conclusion = "completed", "gone"
 	running := demandJob(start, -1)
@@ -107,6 +110,7 @@ func TestDemandRunStop(t *testing.T) {
 		wantMinutes int // minutes counted as running
 	}{
 		{"unconfirmed runs to confirmed_at", unconfirmed, 20},
+		{"probably finished runs until its runner went idle", finished, 30},
 		{"never confirmed is not running", neverConfirmed, 0},
 		{"gone is not running", gone, 0},
 		{"running runs to the window's end, inclusive", running, 51},

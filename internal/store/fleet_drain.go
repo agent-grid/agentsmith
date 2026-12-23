@@ -958,7 +958,11 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 	if gid == 0 && name == "" {
 		return nil, nil
 	}
-	query := `SELECT ` + jobCols + `
+	fresh, err := s.jobFreshness(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT ` + jobCols(fresh.now) + `
 		FROM jobs j LEFT JOIN machines m ON j.machine_id=m.id WHERE `
 	var args []any
 	if gid != 0 {
@@ -982,10 +986,6 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 	// A re-run copy repeats its original's times: the original is listed.
 	query += ` AND ` + notCopied("j.") + ` ORDER BY j.started_at DESC, j.id DESC LIMIT 10`
 	rules, err := s.ProviderRules(ctx)
-	if err != nil {
-		return nil, err
-	}
-	fresh, err := s.jobFreshness(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -72,6 +72,10 @@
 //                  as last verified. Everything of GitHub's reads as last
 //                  known, never 0; runners and machines are live.
 //
+//   ?mock=finished  #556: the paused fixture, where three of the 16 jobs have
+//                  probably finished: their agents reported the runner idle
+//                  since. Two of those runners are idle now, one runs again.
+//
 //   ?mock=backlog  #507: 218 jobs wait and 30 run, more than the 200 the
 //                  Overview's live list holds: every number is still exact,
 //                  and only the Live jobs table says it is cut.
@@ -93,11 +97,12 @@ export const IDLE_MATCH_MODE = 'idlematch';
 export const ORG_FLEET_MODE = 'orgfleet';
 export const UNKNOWN_LABELS_MODE = 'unknownlabels';
 export const PAUSED_MODE = 'paused';
+export const FINISHED_MODE = 'finished';
 export const BACKLOG_MODE = 'backlog';
 export const NO_AGENT_MODE = 'noagent';
 // The labels fixture with the on-demand dry run on (mock_burst.js).
 export const BURST_MODE = 'burst';
-export const WAITING_MODES = [PAUSED_MODE, BACKLOG_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, BURST_MODE];
+export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -441,11 +446,12 @@ const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, c
 // (the server counts them in its database, store.OpenJobTotals).
 export const LIVE_CAP = 200;
 export function openTotals(jobs) {
-  const running = jobs.filter(j => j.status === 'in_progress'), waiting = jobs.filter(j => j.status !== 'in_progress');
+  const finished = jobs.filter(j => j.probably_finished_at).length;
+  const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress');
   return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length,
     oldest_created_at: waiting.length ? waiting.map(j => j.created_at).sort()[0] : null,
     running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length,
-    running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0 };
+    running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished };
 }
 
 // A waiting picture says whether its jobs are last known, as the server's does
@@ -468,14 +474,14 @@ export function markStale(out) {
   const live = at ? out.live : { ...openTotals([]), total: out.live.total, unconfirmed: out.live.total };
   return { ...frozenSince(g), ...out, live, capability: (out.capability || []).map(staleRow), running: out.running.map(j => staleJob(j, at)) };
 }
-export const staleJob = (j, at) => (j.status === 'completed' ? j : { ...j, unconfirmed: true, ...(at ? { last_known: true, confirmed_at: at } : {}) });
+export const staleJob = (j, at) => (j.status === 'completed' ? j : { ...j, unconfirmed: true, ...(at ? { ...(j.probably_finished_at ? {} : { last_known: true }), confirmed_at: at } : {}) });
 
 const PAUSED_SINCE = T0 - 8 * MIN, PAUSED_UNTIL = T0 + 33 * MIN;
-const fixtureGitHub = now => (current === 'paused'
+const fixtureGitHub = now => (FX.PAUSED
   ? { configured: true, watched_repos: 2, last_success_at: iso(PAUSED_SINCE), next_retry_at: iso(PAUSED_UNTIL), pause_reason: 'github_reserve', rate_remaining: 0, source: 'app', connection: 'connected', stale: true }
   : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected' });
 
-// GET /api/ui/jobs in ?mock=paused and ?mock=backlog: the open jobs, newest first.
+// GET /api/ui/jobs in ?mock=paused, ?mock=finished and ?mock=backlog: the open jobs, newest first.
 export function waitingJobs(q, only) {
   const limit = Math.min(200, Number(q.get('limit')) || 50), from = Number(q.get('cursor')) || 0;
   const g = fixtureGitHub(Date.now());
@@ -486,13 +492,18 @@ export function waitingJobs(q, only) {
 }
 
 const FIXTURES = {
+  finished: () => {
+    const fx = FIXTURES.paused();
+    fx.RUNNERS[2].busy = fx.RUNNERS[7].busy = false;
+    return { ...fx, FINISHED: [[2, 95], [7, 220], [4, 310]] };
+  },
   paused: () => {
     const SMALL = [...LNX, 'size-s'], BIG = [...LNX, 'size-m'];
     const m = (n, cores) => ({ id: `m_paus0000000000${n}`, display_name: `build-${n}`, host: host(`build-${n}`, 'linux', 'amd64', 'AMD EPYC 9454P', cores, cores * 4) });
     const RUNNERS = Array.from({ length: 17 }, (_, i) => ({ machine: i < 6 ? 0 : i < 12 ? 1 : 2, name: `build-${i < 6 ? 1 : i < 12 ? 2 : 3}-${String.fromCharCode(97 + (i % 6))}`,
       scope: 'acme', group: 41, labels: i < 12 ? SMALL : BIG, busy: i !== 16 }));
     return {
-      WANT: SMALL, LANE_REPO: 'acme/web', STALE_GROUPS: true,
+      PAUSED: true, WANT: SMALL, LANE_REPO: 'acme/web', STALE_GROUPS: true,
       GROUPS: [{ owner: 'acme', id: 41, name: 'ci', repos: ['acme/web', 'acme/api'] }],
       MACHINES: [m(1, 32), m(2, 32), m(3, 48)],
       RUNNERS,
@@ -831,7 +842,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === BACKLOG_MODE ? 'backlog' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
@@ -842,6 +853,7 @@ export function useFixture(mode) {
     ...(FX.WAITING || []).map(([age, n, labels, repo = 'acme/web']) => job(repo, 'CI', n, labels, age, null)),
     ...(FX.WAITING_AGES_S || []).map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
+  for (const [i, ago] of FX.FINISHED || []) LIVE[i].probably_finished_at = iso(T0 - ago * S);
 }
 
 const groupOf = r => (FX.GROUPS || []).find(g => g.id === r.group);
@@ -950,7 +962,7 @@ function series(win, now, only = null) {
     const busy = Math.round((3 + Math.sin(x * 0.9) * 0.8 + Math.sin(x * 2.3) * 0.4) * 100) / 100;
     const p = { t: iso(bt), jobs_started: Math.max(0, Math.round(2 + Math.sin(x * 1.7) * 2)), busy_runners: busy, online_runners: RUNNERS.length, cpu_pct: Math.round(busy * 9 + 8), outside_busy_runners: 0 };
     // No queue sample while sync is paused: no data, never 0.
-    if (b1 <= QUEUE_SINCE || (current === 'paused' && bt >= PAUSED_SINCE)) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
+    if (b1 <= QUEUE_SINCE || (FX.PAUSED && bt >= PAUSED_SINCE)) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
     else {
       let n = 0, oldest = 0, cant = 0;
       for (const [s, e, most, idle] of EPISODES) {
@@ -1091,7 +1103,7 @@ function machine(m, now, pic) {
     deny_commands: allow.map(e => `sudo agentsmith agent provision deny ${e.entry}`) }, suggestionFor(pic.waiting, m.id));
   if (pm.cant) out.idle_cant_take = pm.cant;
   if (pm.labels.length) out.reserved_labels = pm.labels;
-  if (pm.waiting) out.waiting = current === 'paused' ? { ...pm.waiting, stale: true, as_of: iso(PAUSED_SINCE) } : pm.waiting;
+  if (pm.waiting) out.waiting = FX.PAUSED ? { ...pm.waiting, stale: true, as_of: iso(PAUSED_SINCE) } : pm.waiting;
   const alerts = (FX.ALERTS ? FX.ALERTS(now) : []).filter(a => a.machine_id === m.id);
   if (alerts.length) out.alerts = alerts;
   return out;

@@ -542,6 +542,14 @@ CREATE TABLE burst_pause (
 );
 INSERT INTO burst_pause (id) VALUES (1);
 `,
+	// v27: when the agent last reported a runner idle, kept while it is busy
+	// again (SPEC.md §3.1 "Probably finished"). Server receipt times: idle_at
+	// of the last idle report, idle_since of the first in that idle spell.
+	// NULL until one arrives.
+	`
+ALTER TABLE runners ADD COLUMN idle_at    INTEGER;
+ALTER TABLE runners ADD COLUMN idle_since INTEGER;
+`,
 	// v28: runners an agent stopped reporting (#561, SPEC.md §3.5 "Runners
 	// without an agent"), kept for SampleRetention: a GitHub runner list read
 	// before dropped_at can still have them. Unknown name '', unknown id 0.

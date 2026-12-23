@@ -3,7 +3,6 @@ package store
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,31 +10,20 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// idleV27 is the migration of #558 ("Probably finished"), which goes before
-// dropped_runners: that is v28 once #558 is in.
-const idleV27 = `ALTER TABLE runners ADD COLUMN idle_at INTEGER; ALTER TABLE runners ADD COLUMN idle_since INTEGER;`
-
-// The table is added to a v27 database, whose runners stay as they are, and
-// from then on what an agent stops reporting is remembered until the
-// Janitor's retention is over.
+// v28 is added to a v27 database (#558's idle times), whose runners stay as
+// they are, and from then on what an agent stops reporting is remembered
+// until the Janitor's retention is over.
 func TestDroppedRunnersAreRemembered(t *testing.T) {
+	const version = 28
+	if len(migrations) < version || !strings.Contains(migrations[version-1], "CREATE TABLE dropped_runners") || !strings.Contains(migrations[version-2], "ADD COLUMN idle_at ") {
+		t.Fatalf("dropped_runners must be migration v%d, right after the idle times, among %d", version, len(migrations))
+	}
 	all := migrations
 	defer func() { migrations = all }()
-	at := slices.IndexFunc(all, func(m string) bool { return strings.Contains(m, "CREATE TABLE dropped_runners") })
-	if at < 0 {
-		t.Fatal("no migration adds dropped_runners")
-	}
-	before := slices.Clone(all[:at])
-	if !slices.ContainsFunc(before, func(m string) bool { return strings.Contains(m, "ADD COLUMN idle_at ") }) {
-		before = append(before, idleV27)
-	}
-	if len(before) != 27 {
-		t.Fatalf("dropped_runners must be v28, after the idle times, not v%d", len(before)+1)
-	}
 	path := filepath.Join(t.TempDir(), "v27.db")
-	migrations = before
+	migrations = all[:version-1]
 	old, err := Open(path)
-	migrations = append(slices.Clone(before), all[at])
+	migrations = all[:version]
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +39,7 @@ func TestDroppedRunnersAreRemembered(t *testing.T) {
 	}
 	defer s.Close()
 	var idleAt, idleSince int64
-	if err := s.DB.QueryRow(`SELECT idle_at, idle_since FROM runners WHERE root_hash = 'a00000000001'`).Scan(&idleAt, &idleSince); err != nil || idleAt != 9 || idleSince != 8 || schemaVersion(t, s) != 28 {
+	if err := s.DB.QueryRow(`SELECT idle_at, idle_since FROM runners WHERE root_hash = 'a00000000001'`).Scan(&idleAt, &idleSince); err != nil || idleAt != 9 || idleSince != 8 || schemaVersion(t, s) != version {
 		t.Fatalf("after v28: idle %d since %d, v%d, %v", idleAt, idleSince, schemaVersion(t, s), err)
 	}
 

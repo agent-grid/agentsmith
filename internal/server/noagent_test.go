@@ -712,3 +712,72 @@ func TestBurstSaysRunnerListNotKnown(t *testing.T) {
 		t.Fatalf("fleet_summary: %v", sum["burst"])
 	}
 }
+
+// Beside "Probably finished" (#556): a runner whose agent reports it idle is
+// one idle fleet runner, though GitHub's list and job still say busy, and it
+// is never one without an agent too. A job on a runner without an agent is
+// never probably finished: no agent says so.
+func TestProbablyFinishedBesideRunnersWithoutAgent(t *testing.T) {
+	f := newNoAgentFixture(t)
+	e := f.e
+	set := burstDryRun()
+	set.Pools[0].Labels = sizeS
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	const onA, onVM, onB = 801, 802, 803
+	started := e.now().Add(-5 * time.Minute).Unix()
+	for _, j := range []struct {
+		id, runner  int64
+		name, ranOn string
+		machine     any
+	}{
+		{onA, 101, "build-1-a", api.RanOnFleet, f.build.MachineID},
+		{onVM, 201, "vm-201", api.RanOnOther, nil},
+		{onB, 102, "build-1-b", api.RanOnFleet, f.build.MachineID},
+	} {
+		if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, started_at, runner_id, runner_name, ran_on, machine_id, labels_json, synced_at)
+			VALUES (?, 2, 'acme/web', 'CI', 'test', 'in_progress', ?, ?, ?, ?, ?, ?, '["self-hosted","linux","size-s"]', ?)`,
+			j.id, started, started, j.runner, j.name, j.ranOn, j.machine, e.now().Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idle := func(n string, busy bool) *api.RunnerState {
+		return &api.RunnerState{RootHash: "a00000000001", Name: "build-1-" + n, GitHubRunnerID: 101, Scope: "acme", Listener: true, Busy: busy}
+	}
+	check := func(when, row, live string, finished ...int64) {
+		t.Helper()
+		ov := f.overview(t, "")
+		c, l := ov.Capability[0], ov.Live
+		if got := fmt.Sprintf("%d+%d busy %d+%d free %d+%d vms %d wanted %d", c.Runners, c.RunnersNoAgent, c.Busy, c.BusyNoAgent, c.IdleCanTake, c.IdleCanTakeNoAgent, ov.Burst.ExistingNoAgent, ov.Burst.Wanted); got != row {
+			t.Errorf("%s: %s, want %s", when, got, row)
+		}
+		if got := fmt.Sprintf("running %d fleet %d own %d finished %d", l.Running, l.RunningFleet, l.RunningOwnNoAgent, l.ProbablyFinished); got != live {
+			t.Errorf("%s: %s, want %s", when, got, live)
+		}
+		var marked []int64
+		for _, j := range decode[api.JobList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/jobs?status=in_progress", nil)).Items {
+			if j.ProbablyFinishedAt != nil {
+				marked = append(marked, j.ID)
+			}
+		}
+		if !slices.Equal(marked, finished) {
+			t.Errorf("%s: probably finished %v, want %v", when, marked, finished)
+		}
+	}
+	f.beat(t, four(nil)...)
+	check("all busy", "4+3 busy 4+3 free 0+0 vms 3 wanted 1", "running 3 fleet 2 own 1 finished 0")
+
+	// a is idle; b was ephemeral and is gone. GitHub's list is from before.
+	e.advance(20 * time.Second)
+	f.beat(t, four(map[string]*api.RunnerState{"a": idle("a", false), "b": nil})...)
+	check("a idle, b gone", "3+3 busy 2+3 free 1+0 vms 3 wanted 0", "running 2 fleet 1 own 1 finished 1", onA)
+
+	// A newer list still says that a is busy and that b is online: a stays the
+	// agent's idle runner, b runs without an agent now, and so does its job.
+	e.advance(5 * time.Second)
+	f.groups(t, e.now())
+	check("newer list", "3+4 busy 2+4 free 1+0 vms 4 wanted 0", "running 2 fleet 1 own 1 finished 1", onA)
+
+	// a took its next job, which no sync has told of.
+	f.beat(t, four(map[string]*api.RunnerState{"a": idle("a", true), "b": nil})...)
+	check("a busy again", "3+4 busy 3+4 free 0+0 vms 4 wanted 1", "running 2 fleet 1 own 1 finished 1", onA)
+}
