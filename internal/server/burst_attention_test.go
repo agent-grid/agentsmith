@@ -179,7 +179,7 @@ func TestBurstAttention(t *testing.T) {
 			e.later(time.Minute)
 		}, "burst_blind warning", "for 15 minutes nothing checked whether waiting jobs need one, so none starts: the Azure client secret is missing"},
 		"the clock, dry run": {api.BurstDryRun, func(e *loopEnv) { e.look(); e.later(-time.Hour); e.look() }, "", ""},
-		"the clock, paused": {api.BurstOn, func(e *loopEnv) { e.look(); e.later(-time.Hour); e.look(); e.pauseFor(burst.PauseQuota) }, "burst_paused:quota warning", ""},
+		"the clock, paused":  {api.BurstOn, func(e *loopEnv) { e.look(); e.later(-time.Hour); e.look(); e.pauseFor(burst.PauseQuota) }, "burst_paused:quota warning", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newLoopEnv(t, tc.mode)
