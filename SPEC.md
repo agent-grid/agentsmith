@@ -2033,9 +2033,9 @@ type BurstStatus struct {
   - `incomplete`: `unmarked` VMs could not be marked. A delete is sent for each that could be read, but nothing repeats it, so ask again;
   - `unreachable`: there are VMs, and `status.blocked` says why no delete can be sent. The marked ones go as soon as one can;
   - `leftover`: no row, but the reaper's last list named VMs, which it deletes in its next runs. The list can be 5 minutes old, so they may be gone already;
-  - `nothing`: neither knows a VM. Without `last_list` the cloud was never listed, so this doesn't say that there are none.
+  - `nothing`: neither knows a VM. That is only as good as `last_list.at`: a VM without a row that is newer than the list, or any when there is no `last_list`, would not be known. A form must show that time, or that the cloud was never listed.
 
-  When the settings or a credential can't be read, the clients made before are used, if any. When the state can't be read afterwards the answer is 500 `burst_state_unknown`, whose text says whether this request sends deletes; those of VMs marked before go on either way. In a server that is stopping, the rows are marked and the next start sends the deletes.
+  When the settings or a credential can't be read, the clients made before are used, if any. When the state can't be read afterwards the answer is 500 `burst_state_unknown`, whose text says whether this request sends deletes; those of VMs marked before go on either way. A server that is stopping sends no deletes, whatever `result` says: the next start sends those of the marked rows, and an unmarked one needs asking again.
 
 #### Reaper
 

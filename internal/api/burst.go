@@ -209,8 +209,8 @@ type BurstDeleteAll struct {
 	// sent; those that are marked go once one can;
 	// leftover: no VM is known by its row, but Status.LastList counted some,
 	// which the reaper deletes;
-	// nothing: no VM is known. Without Status.LastList the cloud was never
-	// listed, so there may still be some.
+	// nothing: no VM is known. That is only as good as Status.LastList.At;
+	// without LastList the cloud was never listed.
 	Result string `json:"result"`
 	// Unmarked is how many VMs of Status are not marked as ending.
 	Unmarked int         `json:"unmarked,omitempty"`
