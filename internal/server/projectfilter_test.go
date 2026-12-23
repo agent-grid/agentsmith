@@ -31,7 +31,7 @@ func TestProjectFilterJobsAndOverview(t *testing.T) {
 		if err := s.Store.UpsertPollRun(ctx, repo, run); err != nil {
 			t.Fatal(err)
 		}
-		job := github.Job{ID: int64(100 + i), Name: "Test", Created: created, Status: "completed", Conclusion: "success", Started: &started, Completed: &done}
+		job := github.Job{ID: int64(100 + i), Name: "Test", RunnerName: "runner-1", Created: created, Status: "completed", Conclusion: "success", Started: &started, Completed: &done}
 		if err := s.Store.SavePollJobs(ctx, repo, run, []github.Job{job}, now); err != nil {
 			t.Fatal(err)
 		}
@@ -308,7 +308,7 @@ func TestProjectFilterCapacityStaysFleetWide(t *testing.T) {
 		if err := e.st.SavePollJobs(ctx, repo, run, []github.Job{job}, now); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.st.DB.Exec(`UPDATE jobs SET machine_id=?, ran_on='fleet' WHERE id=?`, ms[i%2].MachineID, 200+i); err != nil {
+		if _, err := e.st.DB.Exec(`UPDATE jobs SET machine_id=?, ran_on='fleet', runner_name='runner-1' WHERE id=?`, ms[i%2].MachineID, 200+i); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -383,7 +383,7 @@ func TestCapacityDemandCountsJobsRunningAcrossTheWindowStart(t *testing.T) {
 		if err := e.st.SavePollJobs(ctx, "acme/web", run, []github.Job{job}, now); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.st.DB.Exec(`UPDATE jobs SET machine_id=?, ran_on='fleet' WHERE id=?`, ms[0].MachineID, id*10); err != nil {
+		if _, err := e.st.DB.Exec(`UPDATE jobs SET machine_id=?, ran_on='fleet', runner_name='runner-1' WHERE id=?`, ms[0].MachineID, id*10); err != nil {
 			t.Fatal(err)
 		}
 	}

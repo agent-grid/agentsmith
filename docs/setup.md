@@ -473,7 +473,7 @@ For a runner owned by another OS user whose files the agent cannot read: `agents
 ## 📊&nbsp;What the dashboard shows
 
 - **Utilization**: busy runner-seconds over online runner-seconds, fleet and per machine. Machine samples are kept 7 days, so utilization, available runner minutes and peak hour cover at most 7 days.
-- **Queue time**: from GitHub creating a job to a runner picking it up; p50 and p95 overall and per label set, p99 overall. The Overview goes back 14 and 30 days (90 once job history reaches back 60 days), with median, p95 and p99 per day from 14 days. Job records are kept indefinitely.
+- **Queue time**: from GitHub creating a job to a runner picking it up. Jobs cancelled while waiting for a self-hosted runner count too, with their wait running until the cancel; that includes jobs held by a concurrency group or an approval, which GitHub's final record does not tell apart. It shows p50 and p95 overall and per label set, p99 overall. The Overview goes back 14 and 30 days (90 once job history reaches back 60 days), with median, p95 and p99 per day from 14 days. Job records are kept indefinitely.
 - **Duration**: job start to completion. Skipped jobs and re-run copies are left out; running jobs are shown separately.
 - **Benchmarks** shows how many successful runs had a recorded duration for each job and runner. With at least 3 such runs, you can compare medians and see the p90, median queue time and ratio to the fastest in the details. Choose **Scheduled runs only** to keep just jobs triggered by a GitHub schedule. For example, this separates nightly full Storybook sweeps from pushes that check only changed stories. Choose **All runs** to clear the filter, even if no results match.
 - **Capacity (an estimate)**: merges per day, runner minutes per merge and available per day, load at a target merge rate, headroom in merges per day before load reaches 70 %, peak-hour utilization, and workflow wall time p95 for your busiest pull request workflow. Merges per day counts distinct commits pushed to each watched repo's default branch, direct pushes included.
@@ -547,7 +547,7 @@ agentsmith version [--features]
 | `server token create` | Creates a join token, optionally with a runner spec. `--short` makes a short join link. |
 | `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
-| `server burst set-credential\|clear-credential azure\|github` | Stores or removes a credential for on-demand VMs (SPEC.md §3.8). Nothing uses them yet: this version can't create VMs. |
+| `server burst set-credential\|clear-credential azure\|github` | Stores or removes a credential for on-demand VMs (SPEC.md §3.8). No request carries them yet: this version can't create VMs. |
 | `server github token-source set\|check\|clear` | Where the dashboard gets installation tokens of your own GitHub App to poll with ([docs/github-app.md](github-app.md)). Restart the server after `set` or `clear`. |
 | `server github app-token` | Signs with a GitHub App's key file and prints one installation token as JSON. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |

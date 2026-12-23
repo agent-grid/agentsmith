@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 )
 
 func want(labels ...string) burst.StartSpec {
-	return burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", GroupID: groupID, Labels: labels, Lifetime: 3 * time.Hour, USDPerHour: 0.5}
+	return burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", PoolRepos: []string{"acme/web"}, Labels: labels, Lifetime: 3 * time.Hour, USDPerHour: 0.5}
 }
 
 // big and small are two pools.
@@ -99,7 +100,7 @@ func (w *world) fail(spec burst.StartSpec) {
 
 func (w *world) resume() {
 	w.t.Helper()
-	if err := w.e.Resume(w.t.Context()); err != nil {
+	if err := w.e.Resume(w.t.Context(), "dashboard"); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -239,7 +240,7 @@ func TestNoVMWithoutAPrice(t *testing.T) {
 		w := newWorld(t)
 		free := big
 		free.USDPerHour = usd
-		w.wantHeld(w.evaluate(minute, free, small), 1, "unknown")
+		w.wantHeld(w.evaluate(minute, free, small), 1, "no_price")
 	}
 }
 
@@ -307,6 +308,28 @@ func TestEvaluateWithoutOneOfItsReads(t *testing.T) {
 		t.Errorf("error %v", err)
 	}
 	w.want(burst.Idle, "")
+}
+
+// refuseSweep is a run of the reaper whose credential is refused.
+func (w *world) refuseSweep() {
+	w.sweepErr = &burst.CloudError{Code: burst.CloudCredential, Definite: true}
+	_, _ = w.e.Reap(w.t.Context(), nil)
+	w.sweepErr = nil
+}
+
+// slowPause holds the first pause to be stored until goOn.
+type slowPause struct {
+	*store.Store
+	held          atomic.Bool
+	reached, goOn chan struct{}
+}
+
+func (l *slowPause) PauseBurst(ctx context.Context, p burst.Pause) error {
+	if !l.held.Swap(true) {
+		close(l.reached)
+		<-l.goOn
+	}
+	return l.Store.PauseBurst(ctx, p)
 }
 
 // rowsOnce fails the first read of the rows.
@@ -615,10 +638,10 @@ func TestPauseCauses(t *testing.T) {
 		{"credential, runner list", func(w *world) { w.e.Runners = listGitHub{github{w}, token} }, pass, burst.PauseCredential},
 		{"credential, runner read", func(w *world) { w.getErr, w.hideRunners = token, true }, pass, burst.PauseCredential},
 		{"credential, runner delete", func(w *world) { stray(w); w.dropErr = token }, reap, burst.PauseCredential},
-		{"credential, told by the caller", nil, func(w *world) { w.e.Saw(w.t.Context(), token) }, burst.PauseCredential},
+		{"credential, group check", func(w *world) { w.groupErr = token }, evaluate, burst.PauseCredential},
 		{"no access, GitHub's count", func(w *world) { w.countErr = forbidden }, evaluate, burst.PauseCredential},
 		{"no access, registration", func(w *world) { w.registerErr = forbidden }, evaluate, burst.PauseCredential},
-		{"no access, told by the caller", nil, func(w *world) { w.e.Saw(w.t.Context(), forbidden) }, burst.PauseCredential},
+		{"no access, group check", func(w *world) { w.groupErr = forbidden }, evaluate, burst.PauseCredential},
 		{"no access, runner list", func(w *world) { w.e.Runners = listGitHub{github{w}, forbidden} }, pass, ""},
 		{"no access, runner read", func(w *world) { w.getErr, w.hideRunners = forbidden, true }, pass, ""},
 		{"no access, runner delete", func(w *world) { stray(w); w.dropErr = forbidden }, reap, ""},
@@ -706,7 +729,7 @@ func TestPauseStopsTheEvaluation(t *testing.T) {
 	w = newWorld(t)
 	w.mustStart()
 	w.deleteErr = &burst.CloudError{Code: burst.CloudCredential, Definite: true}
-	if err := w.e.DeleteAll(t.Context()); burst.CloudCode(err) != burst.CloudCredential {
+	if err := w.e.DeleteAll(t.Context(), "dashboard"); burst.CloudCode(err) != burst.CloudCredential {
 		t.Fatal(err)
 	}
 	w.wantPaused(burst.PauseDeleteAll) // the first cause stays
@@ -754,8 +777,9 @@ func TestPauseAndResume(t *testing.T) {
 		w.pause()
 		first := w.paused()
 		w.clock = w.clock.Add(minute)
-		w.e.Saw(t.Context(), burst.ErrRunnerCredential)
-		if err := w.e.DeleteAll(t.Context()); err != nil || w.paused() != first {
+		w.e.Runners = listGitHub{github{w}, burst.ErrRunnerCredential}
+		_, _ = w.reap(0)
+		if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil || w.paused() != first {
 			t.Fatalf("%+v, %v", w.paused(), err)
 		}
 	})
@@ -800,6 +824,30 @@ func TestPauseAndResume(t *testing.T) {
 		w.fail(big)
 		w.wantPaused(burst.PauseFailures)
 	})
+	t.Run("Resume while someone stores the pause", func(t *testing.T) {
+		w := newWorld(t)
+		l := w.breakLedger("pause")
+		w.refuseSweep() // not stored yet
+		l.fail["pause"] = false
+		slow := &slowPause{Store: w.st, reached: make(chan struct{}), goOn: make(chan struct{})}
+		w.e.Ledger = slow
+		passed, resumed := make(chan error, 1), make(chan error, 1)
+		go func() { passed <- w.e.Pass(t.Context()) }()
+		<-slow.reached
+		go func() { resumed <- w.e.Resume(t.Context(), "dashboard") }()
+		var err error
+		select {
+		case err = <-resumed: // it did not wait
+			close(slow.goOn)
+		case <-time.After(100 * time.Millisecond):
+			close(slow.goOn)
+			err = <-resumed
+		}
+		if err := errors.Join(err, <-passed); err != nil {
+			t.Error(err)
+		}
+		w.wantPaused("")
+	})
 	t.Run("a pause during a start", func(t *testing.T) {
 		w := newWorld(t)
 		w.onRegister = w.pause // before the create is sent
@@ -828,7 +876,7 @@ func TestDeleteAllBesideAnEvaluation(t *testing.T) {
 			w := newWorld(t)
 			w.mustStart()
 			hook(w, func() {
-				if err := w.e.DeleteAll(t.Context()); err != nil {
+				if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
 					t.Error(err)
 				}
 			})
@@ -849,7 +897,7 @@ func TestDeleteAllBesideAnEvaluation(t *testing.T) {
 		}
 		w.wantHeld(out, 0, "paused")
 	}}
-	if err := w.e.DeleteAll(t.Context()); err != nil {
+	if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
 		t.Fatal(err)
 	}
 	w.noVMs()
@@ -943,7 +991,7 @@ func TestPauseThatCannotBeStored(t *testing.T) {
 		}
 		w.createErr = nil
 		w.wantHeld(w.evaluate(minute, small), 0, "paused")
-		if err := w.e.Resume(t.Context()); !errors.Is(err, errDown) {
+		if err := w.e.Resume(t.Context(), "dashboard"); !errors.Is(err, errDown) {
 			t.Errorf("resumed what is not stored: %v", err)
 		}
 		l.fail["pause"] = false
@@ -992,7 +1040,7 @@ func TestPauseThatCannotBeStored(t *testing.T) {
 		w := newWorld(t)
 		w.mustStart()
 		w.breakLedger("pause")
-		if err := w.e.DeleteAll(t.Context()); !errors.Is(err, errDown) {
+		if err := w.e.DeleteAll(t.Context(), "dashboard"); !errors.Is(err, errDown) {
 			t.Errorf("error %v", err)
 		}
 		w.noVMs()
@@ -1001,7 +1049,7 @@ func TestPauseThatCannotBeStored(t *testing.T) {
 	t.Run("an evaluation that wants nothing stores it", func(t *testing.T) {
 		w := newWorld(t)
 		l := w.breakLedger("pause")
-		w.e.Saw(t.Context(), burst.ErrRunnerCredential)
+		w.refuseSweep()
 		w.wantPaused("")
 		l.fail["pause"] = false
 		if _, err := w.e.Evaluate(t.Context(), w.sample()); err != nil {

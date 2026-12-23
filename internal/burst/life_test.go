@@ -55,6 +55,9 @@ func TestNext(t *testing.T) {
 		{name: "creating, found late", state: Creating, age: 11 * min, edit: sentAgo(11 * min), seen: seen{vm: on}, ctl: running, want: step{to: Booting}},
 		{name: "creating, found failed", state: Creating, age: normal, edit: sentAgo(normal), seen: seen{vm: off}, ctl: running, want: step{to: Booting}},
 		{name: "creating, 10 minutes", state: Creating, age: 10 * min, edit: sentAgo(10 * min), seen: seen{vm: gone}, ctl: running, want: first(EndCreateTimeout)},
+		{name: "creating, about to be sent", state: Creating, age: min, ctl: running, starting: true, want: stay},
+		{name: "creating, broken off before the create", state: Creating, ctl: running, want: first(EndRestart)},
+		{name: "creating, not sent for 10 minutes", state: Creating, age: 10 * min, ctl: running, starting: true, want: first(EndRestart)},
 		{name: "creating, off", state: Creating, edit: sentAgo(min), ctl: turnedOff, want: first(EndCancelled)},
 		{name: "creating, paused before the create", state: Creating, ctl: paused, want: first(EndCancelled)},
 		{name: "creating, paused after the create", state: Creating, edit: sentAgo(min), ctl: paused, want: stay},
@@ -112,6 +115,20 @@ func TestNext(t *testing.T) {
 		sameFree := (got.free == nil) == (tc.want.free == nil) && (got.free == nil || got.free.Equal(*tc.want.free))
 		if got.to != tc.want.to || got.reason != tc.want.reason || got.runnerFirst != tc.want.runnerFirst || !sameFree {
 			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Every end reason: which one says that GitHub or the cloud failed a start.
+func TestStartFailed(t *testing.T) {
+	for reason, want := range map[string]bool{
+		"": false, EndDone: false, EndIdle: false, EndRunnerGone: false, EndVMGone: false, EndExpired: false,
+		EndDeleteAll: false, EndCancelled: false, EndRestart: false, EndBootTimeout: false,
+		EndRegisterRefused: true, EndRegisterFailed: true, EndRegisterTimeout: true, EndCreateTimeout: true, EndProvisionFailed: true,
+		endCloud + CloudRefused: true, endCloud + CloudQuota: true, endCloud + CloudUnavailable: true,
+	} {
+		if got := (Row{EndReason: reason}).StartFailed(); got != want {
+			t.Errorf("%q: %v", reason, got)
 		}
 	}
 }

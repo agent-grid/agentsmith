@@ -177,4 +177,84 @@ func TestProbablyFinished(t *testing.T) {
 	}
 }
 
+// Linux runners found through their systemd unit have a name and an owner but
+// no GitHub id. Their jobs are attributed by name alone and marked one by one;
+// a job that never got a runner is never marked.
+func TestProbablyFinishedByNameAlone(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(Memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	start := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	now := start.Add(-10 * time.Second)
+	st.Clock = func() time.Time { return now }
+	if _, err := st.DB.ExecContext(ctx, `INSERT INTO machines(id,display_name,token_hash,created_at) VALUES ('m_1','build-1','h',0)`); err != nil {
+		t.Fatal(err)
+	}
+	beat := func(at int, busyA, busyB bool) {
+		t.Helper()
+		now = start.Add(time.Duration(at) * time.Second)
+		if _, err := st.ApplyHeartbeat(ctx, "m_1", now, api.Heartbeat{SentAt: now, Host: api.Host{OS: "linux"}, RunnersOK: true, Runners: []api.RunnerState{
+			{RootHash: "aaaaaaaaaaa1", Name: "build-1-a", Scope: "acme", Listener: true, Busy: busyA},
+			{RootHash: "aaaaaaaaaaa2", Name: "build-1-b", Scope: "acme", Listener: true, Busy: busyB},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(-10, false, false)
+	now = start
+	run := github.Run{ID: 1, Name: "CI", Event: "push", Branch: "main", Created: start.Add(-time.Minute), Updated: start, Status: "in_progress", Attempt: 1}
+	newer := run
+	newer.ID, newer.Created = 2, start
+	for _, r := range []github.Run{run, newer} {
+		if err := st.UpsertPollRun(ctx, "acme/web", r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job := func(id, runner int64, name string) github.Job {
+		return github.Job{ID: id, Name: "test", Created: run.Created, Started: &start, Status: "in_progress", RunnerID: &runner, RunnerName: name, RunnerGroup: "Default"}
+	}
+	never := github.Job{ID: 13, Name: "test", Created: run.Created, Started: &run.Created, Completed: &start, Status: "completed", Conclusion: "cancelled"}
+	if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{job(11, 7, "build-1-a"), job(12, 8, "build-1-b"), never}, now); err != nil {
+		t.Fatal(err)
+	}
+	// Even a row that wrongly names a machine.
+	if _, err := st.DB.ExecContext(ctx, `UPDATE jobs SET machine_id='m_1',ran_on='fleet' WHERE id=13`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: true, LastSuccessAt: &start}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string, want map[int64]int) {
+		t.Helper()
+		jobs, err := st.QueryJobs(ctx, JobQuery{})
+		if err != nil || len(jobs) != 3 {
+			t.Fatalf("%s: %d jobs, %v", when, len(jobs), err)
+		}
+		for _, j := range jobs {
+			if j.MachineID != "m_1" || j.RanOn != api.RanOnFleet {
+				t.Errorf("%s: job %d is on %q (%q), want the machine", when, j.ID, j.MachineID, j.RanOn)
+			}
+			got := 0
+			if j.ProbablyFinishedAt != nil {
+				got = int(j.ProbablyFinishedAt.Sub(start) / time.Second)
+			}
+			if got != want[j.ID] {
+				t.Errorf("%s: job %d probably finished at %d, want %d", when, j.ID, got, want[j.ID])
+			}
+			if waited := j.ID == 13; j.NeverStarted() != waited || j.Superseded != waited {
+				t.Errorf("%s: job %d never started %v, superseded %v", when, j.ID, j.NeverStarted(), j.Superseded)
+			}
+		}
+	}
+	beat(60, true, true)
+	check("both busy", nil)
+	beat(70, false, true)
+	check("one idle", map[int64]int{11: 70})
+	beat(80, true, false)
+	check("the other idle", map[int64]int{11: 70, 12: 80})
+}
+
 func id64(n int64) *int64 { return &n }

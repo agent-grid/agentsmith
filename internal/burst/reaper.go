@@ -91,12 +91,15 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	defer e.reaping.Unlock()
 	defer func() { err = errors.Join(err, e.storePause(ctx)) }()
 	if e.failing == nil {
-		e.failing, e.sent = map[Trouble]time.Time{}, map[Trouble]sentDelete{}
+		e.failing, e.sent, e.unlogged = map[Trouble]time.Time{}, map[Trouble]sentDelete{}, map[Removed]time.Time{}
 	}
 	ctx, cancel := context.WithTimeout(ctx, reapTimeout)
 	defer cancel()
 	var out Reaped
-	errs := []error{e.reapVMs(ctx, &out)}
+	var errs []error
+	missing := slices.Collect(maps.Keys(e.unlogged)) // of earlier runs
+	cloud := e.cloud()                               // one for the whole run: see UseClients
+	errs = append(errs, e.reapVMs(ctx, cloud, &out))
 
 	known, err := e.Ledger.BurstOrgs(ctx, e.Now().Add(-orgsFor))
 	errs = append(errs, err)
@@ -115,7 +118,7 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 		maps.DeleteFunc(e.sent, func(t Trouble, _ sentDelete) bool { return nobodys(t) })
 	}
 
-	left, complete, err := e.cloud().Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
+	left, complete, err := cloud.Sweep(ctx, func(ctx context.Context) (map[string]bool, error) {
 		rows, err := e.liveByName(ctx)
 		live := map[string]bool{}
 		for name := range rows {
@@ -135,6 +138,16 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 		e.forget(func(t Trouble) bool { return t.Kind == KindPartDelete && !open[t] })
 	}
 
+	// Last, so that a locked database holds no delete back, and with a time of
+	// their own: the deletes may have used up the run's.
+	logCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer done()
+	for _, r := range missing {
+		if _, still := e.unlogged[r]; still {
+			errs = append(errs, e.log(logCtx, r))
+		}
+	}
+
 	for t, since := range e.failing {
 		if !e.Now().Before(since.Add(attentionAfter)) {
 			out.Attention = append(out.Attention, Attention{t, since})
@@ -146,15 +159,22 @@ func (e *Engine) Reap(ctx context.Context, orgs []string) (_ Reaped, err error) 
 	return out, errors.Join(errs...)
 }
 
-func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
-	list, listErr := e.cloud().List(ctx)
+func (e *Engine) reapVMs(ctx context.Context, cloud boundedCloud, out *Reaped) error {
+	list, listErr := cloud.List(ctx)
 	e.note(Trouble{Kind: KindVMList}, listErr)
 	listErr = named("VM list", listErr)
+	var errs []error
 	if listErr == nil {
-		names := map[string]bool{}
+		names, ours := map[string]bool{}, 0
 		for _, vm := range list {
 			names[vm.Name] = true
+			if _, ok := ParseVMName(e.Install, vm.Name); ok {
+				ours++
+			}
 		}
+		// At once: until it is stored, nothing keeps the credentials and the
+		// account for a VM without a row. When that fails, the deletes go on.
+		errs = append(errs, e.listed(ctx, ours))
 		for t := range e.sent {
 			if t.Kind == KindVMDelete && !names[t.Name] {
 				e.settle(t, out)
@@ -163,7 +183,7 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 	}
 	rows, err := e.liveByName(ctx)
 	if err != nil {
-		return errors.Join(listErr, err)
+		return errors.Join(append(errs, listErr, err)...)
 	}
 	trouble := func(name string) Trouble { return Trouble{Kind: KindVMDelete, Name: name} }
 	open := map[Trouble]bool{} // deletes that are not finished
@@ -177,7 +197,6 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 	if listErr != nil {
 		return listErr
 	}
-	var errs []error
 	for _, vm := range list {
 		if _, ok := ParseVMName(e.Install, vm.Name); !ok {
 			continue
@@ -196,16 +215,20 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 		t := trouble(vm.Name)
 		open[t] = true
 		e.fail(t)
+		gone := Removed{Kind: KindVM, Name: vm.Name, Reason: reason}
+		if reason != "" && ctx.Err() == nil {
+			errs = append(errs, e.log(ctx, gone))
+		}
 		if ctx.Err() != nil {
 			errs = append(errs, named("VM "+vm.Name, ctx.Err())) // out of time: nothing is sent
 			continue
 		}
-		err := e.cloud().Delete(ctx, vm.Name)
+		err := cloud.Delete(ctx, vm.Name)
 		errs = append(errs, named("VM "+vm.Name, err))
 		var ce *CloudError
 		refused := errors.As(err, &ce) && ce.Definite
 		if reason != "" && !refused {
-			e.send(t, Removed{Kind: KindVM, Name: vm.Name, Reason: reason}, 0)
+			e.send(t, gone, 0)
 		}
 		if err == nil {
 			e.tell(t, out)
@@ -213,6 +236,14 @@ func (e *Engine) reapVMs(ctx context.Context, out *Reaped) error {
 	}
 	e.forget(func(t Trouble) bool { return t.Kind == KindVMDelete && !open[t] })
 	return errors.Join(errs...)
+}
+
+// listed stores how many VMs of ours the list named. It finishes even when the
+// server is stopping.
+func (e *Engine) listed(ctx context.Context, n int) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	return named("store the VM list", e.Ledger.BurstVMsListed(ctx, n, e.Now()))
 }
 
 // reapRunners deletes the organization's runners of ended VMs. One that is
@@ -226,6 +257,9 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 	names := map[string]bool{}
 	for _, x := range list {
 		names[x.Name] = true
+		if x.Busy { // before anything that can end this run
+			e.outlived(Trouble{KindRunnerDelete, org, x.Name})
+		}
 	}
 	var errs []error
 	open := map[Trouble]bool{} // deletes that are not finished
@@ -258,7 +292,6 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 		r, live := rows[x.Name]
 		t := Trouble{KindRunnerDelete, org, x.Name}
 		if x.Busy {
-			e.outlived(t)
 			continue
 		}
 		if _, ok := ParseVMName(e.Install, x.Name); !ok || live && r.State != Deleting {
@@ -268,12 +301,13 @@ func (e *Engine) reapRunners(ctx context.Context, org string, out *Reaped) error
 		if live {
 			reason = ReapEnded
 		}
-		d, err := e.deleteIdle(ctx, org, x.ID)
+		gone := Removed{KindRunner, org, x.Name, reason}
+		d, err := e.deleteIdle(ctx, org, x.ID, func() { errs = append(errs, e.log(ctx, gone)) })
 		if d == dropBusy || d == dropKept && err == nil { // GitHub refused: it has a job
 			e.outlived(t)
 		}
 		if d == dropDone || d == dropUnsure {
-			e.send(t, Removed{KindRunner, org, x.Name, reason}, x.ID)
+			e.send(t, gone, x.ID)
 		}
 		if d == dropDone || d == dropGone { // gone is news only if a delete was sent before
 			e.tell(t, out)
@@ -294,6 +328,25 @@ func named(what string, err error) error {
 		return nil
 	}
 	return fmt.Errorf("%s: %w", what, err)
+}
+
+// log writes the audit row of a delete that is about to be sent: afterwards, a
+// server that stops could no longer know of it. When that fails the delete goes
+// on, and every run tries the row again. Not when the run's time is up: then
+// the delete is not sent either.
+func (e *Engine) log(ctx context.Context, r Removed) error {
+	at, ok := e.unlogged[r]
+	if !ok {
+		at = e.Now()
+	}
+	if err := e.Ledger.AuditBurstReap(ctx, r, at); err != nil {
+		if ok || ctx.Err() == nil {
+			e.unlogged[r] = at
+		}
+		return named("audit row of "+r.Kind+" "+r.Name, err)
+	}
+	delete(e.unlogged, r)
+	return nil
 }
 
 // send remembers a delete that was sent, unless it is known already.
