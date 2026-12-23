@@ -52,7 +52,7 @@ const G = 1024 ** 3;
 const f = l => { const d = p.fullestDisk(l); return d ? [d.mount, Math.round(d.pct), d.home].join("|") : "none"; };
 console.log([
   p.swapWords({ swap_total: 4 * G }, { swap_used: 1.5 * G }), p.swapWords({ swap_total: 4 * G }, { swap_used: 0 }),
-  p.swapWords({ swap_total: 0 }, { swap_used: 0 }), String(p.swapWords({}, { swap_used: 2 * G })),
+  p.swapWords({ swap_total: 0 }, { swap_used: 0 }), p.swapWords({}, { swap_used: 2 * G }), String(p.swapWords({}, { swap_used: G - 1 })),
   f(null), f({ disk_total: 100, disk_used: 40 }),
   f({ disk_total: 100, disk_used: 40, disks: [{ mount: "/", total: 100, used: 40 }, { mount: "/mnt/data", total: 100, used: 94 }] }),
   f({ disk_total: 100, disk_used: 97, disks: [{ mount: "/mnt/data", total: 50, used: 10 }] }),
@@ -60,7 +60,7 @@ console.log([
   w.pressureWords({ pressure: ["disk_full", "memory_swap"], disk_pct: 94, disk_mount: "/mnt/data" }),
 ].join("\n"));`)
 	want := strings.Join([]string{
-		"swap 1.5 / 4.0 GiB", "swap 0 B / 4.0 GiB", "no swap", "null",
+		"swap 1.5 / 4.0 GiB", "swap 0 B / 4.0 GiB", "no swap", "swap 2.0 GiB", "null",
 		"none", "|40|true", "/mnt/data|94|false", "|97|true",
 		"disk /mnt/data 94% full",
 		"94% disk-full on /mnt/data and swapping",

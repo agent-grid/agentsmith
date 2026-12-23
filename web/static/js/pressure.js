@@ -60,11 +60,12 @@ export function fullestDisk(l) {
   return all.map(d => ({ ...d, pct: Math.min(100, (d.used / d.total) * 100) })).reduce((a, d) => (a && a.pct >= d.pct ? a : d), null);
 }
 
-// Swap as "swap 1.2 / 4.0 GiB" or "swap 0 B / 6.0 GiB", or "no swap". null when the agent does not
-// report the total (older agents): callers then show what they did before.
+// Swap as "swap 1.2 / 4.0 GiB" or "swap 0 B / 6.0 GiB", or "no swap". An
+// older agent does not report the total: "swap 2.0 GiB" from 1 GiB in use,
+// else null, since its 0 can't be told from no swap.
 export function swapWords(host, l) {
   const total = host && host.swap_total;
-  if (!isNum(total)) return null;
+  if (!isNum(total)) return l && l.swap_used >= 1024 ** 3 ? `swap ${fmtBytes(l.swap_used)}` : null;
   if (total === 0) return 'no swap';
   if (!l || !isNum(l.swap_used)) return null;
   const used = fmtBytes(l.swap_used), all = fmtBytes(total);

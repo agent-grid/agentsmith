@@ -39,29 +39,24 @@ func Clean(s string) string {
 	return clip(scrub(strings.TrimRight(b.String(), " ")), MaxText)
 }
 
-// homeMounts are where a mount's path names a person.
-var homeMounts = []string{"/home", "/users", "/root", "/media", "/run/media"}
-
 // CleanMount is Clean for a disk's mount point, the one path MCP shows: an
-// alert must say which disk is full. Every part of it is cleaned on its own,
-// and a mount under a home directory, which would name its user, is still
-// masked whole.
+// alert must say which disk is full. Every part of it is cleaned on its own.
+// Anything below a directory that holds one entry per person (home, users,
+// root, media), at any depth, is masked whole: the next part names a user.
 func CleanMount(s string) string {
 	parts := strings.Split(strings.ReplaceAll(s, `\`, "/"), "/")
+	personal := false
 	for i, p := range parts {
 		parts[i] = Clean(p)
-	}
-	out := strings.Join(parts, "/")
-	low := strings.ToLower(out)
-	if len(low) > 2 && low[1] == ':' {
-		low = low[2:] // a Windows drive
-	}
-	for _, h := range homeMounts {
-		if strings.HasPrefix(low, h+"/") {
+		if personal && parts[i] != "" {
 			return maskPath
 		}
+		switch strings.ToLower(parts[i]) {
+		case "home", "users", "root", "media":
+			personal = true
+		}
 	}
-	return clip(out, MaxText)
+	return clip(strings.Join(parts, "/"), MaxText)
 }
 
 // Placeholders for what scrub removes.
