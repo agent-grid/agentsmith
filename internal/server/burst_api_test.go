@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -221,6 +223,52 @@ func TestBurstDeleteAll(t *testing.T) {
 	e.srv.Wait()
 	if code != http.StatusInternalServerError || !strings.Contains(string(body), "burst_state_unknown") || len(e.out.vms) != 0 {
 		t.Errorf("settings that can't be read: %d %s, %d VMs", code, body, len(e.out.vms))
+	}
+}
+
+// A development server may run on a copy of a real database: Delete all pauses
+// there and reaches no cloud.
+func TestBurstDeleteAllInDev(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	e.row(burst.Busy, nil)
+	e.srv.Cfg.Dev = true
+	w, r := httptest.NewRecorder(), httptest.NewRequest("POST", "/api/ui/burst/delete-all", strings.NewReader(`{"password":"`+testPassword+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	e.srv.handleBurstDeleteAll(w, r) // the test's session is not one of a development server
+	e.srv.Wait()
+	got := decode[api.BurstDeleteAll](t, w.Body.Bytes())
+	if w.Code != http.StatusOK || got.Result != "unreachable" || got.Status.Pause == nil || len(e.out.opened) != 0 || len(e.out.did) != 0 || len(e.out.vms) != 1 {
+		t.Errorf("%d %s, opened %d, did %v", w.Code, w.Body, len(e.out.opened), e.out.did)
+	}
+}
+
+// The deletes end with the server, and Wait waits for them, so none runs when
+// the store is closed.
+func TestBurstDeleteAllAndStop(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	vm := e.row(burst.Busy, nil)
+	e.out.runners[vm.Name] = burst.Runner{ID: 1, Name: vm.Name, Online: true, Busy: true} // the loops leave it alone
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	e.srv.startBurst(ctx)
+	deleting, goOn := make(chan struct{}), make(chan struct{})
+	e.out.onDrop = func() { close(deleting); <-goOn }
+	if code, body := e.deleteAll(); code != http.StatusOK {
+		t.Fatalf("%d %s", code, body)
+	}
+	<-deleting
+	stop()
+	waited := make(chan struct{})
+	go func() { e.srv.Wait(); close(waited) }()
+	select {
+	case <-waited:
+		t.Error("Wait returned during a delete")
+	case <-time.After(100 * time.Millisecond): // only a wrong Wait returns
+	}
+	close(goOn)
+	<-waited
+	if e.out.lastErr == nil {
+		t.Error("a delete goes on after the server stopped")
 	}
 }
 

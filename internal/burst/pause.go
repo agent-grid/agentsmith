@@ -108,17 +108,22 @@ func (e *Engine) Resume(ctx context.Context, by, passwordHash string) error {
 }
 
 // saw pauses burst when err, of a call to the cloud or GitHub, says that a
-// credential was refused. No access to one organization pauses only on a start. Passes and the
-// reaper also ask about organizations that are in no pool any more, and those
-// must not stop the others.
-func (e *Engine) saw(ctx context.Context, err error, start bool) {
+// credential was refused or a quota is used up. No access to one organization
+// pauses only on a start: passes and the reaper also ask about organizations
+// that are in no pool any more, and those must not stop the others. asked is
+// what the call was made with: a refusal of a credential that was replaced
+// since, or the quota of an account that was, says nothing about what is in
+// use now.
+func (e *Engine) saw(ctx context.Context, err error, start bool, asked replaced) {
+	e.mu.Lock()
+	now := e.replaced
+	e.mu.Unlock()
 	reason := ""
 	switch {
-	case has(err, func(err error) bool {
-		return err == ErrRunnerCredential || start && err == ErrRunnerForbidden || cloudCode(err) == CloudCredential
-	}):
+	case asked.cloudCredential == now.cloudCredential && has(err, func(err error) bool { return cloudCode(err) == CloudCredential }),
+		asked.githubToken == now.githubToken && has(err, func(err error) bool { return err == ErrRunnerCredential || start && err == ErrRunnerForbidden }):
 		reason = PauseCredential
-	case start && has(err, func(err error) bool { return cloudCode(err) == CloudQuota }):
+	case asked.account == now.account && start && has(err, func(err error) bool { return cloudCode(err) == CloudQuota }):
 		reason = PauseQuota
 	default:
 		return

@@ -543,7 +543,7 @@ agentsmith version [--features]
 | `server token create` | Creates a join token, optionally with a runner spec. `--short` makes a short join link. |
 | `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
-| `server burst set-credential\|clear-credential azure\|github` | Stores or removes a credential for on-demand VMs (SPEC.md §3.8). Nothing uses them yet: this version can't create VMs. |
+| `server burst set-credential\|clear-credential azure\|github` | Stores or removes a credential for on-demand VMs (SPEC.md §3.8). No request carries them yet: this version can't create VMs. |
 | `server github token-source set\|check\|clear` | Where the dashboard gets installation tokens of your own GitHub App to poll with ([docs/github-app.md](github-app.md)). Restart the server after `set` or `clear`. |
 | `server github app-token` | Signs with a GitHub App's key file and prints one installation token as JSON. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |
