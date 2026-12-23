@@ -63,6 +63,9 @@ type Host struct {
 	// RunsAsRoot: the agent runs with effective UID 0, so it only observes
 	// runners and never starts managed ones (§4). Absent from older agents.
 	RunsAsRoot bool `json:"runs_as_root,omitempty"`
+	// SwapTotal: configured swap in bytes; 0 is a machine without swap. Nil
+	// (absent) from an older agent, or when it could not be read.
+	SwapTotal *uint64 `json:"swap_total,omitempty"`
 }
 
 // EnrollRequest is sent by `agentsmith join`.
@@ -119,6 +122,24 @@ type Sample struct {
 	// failed at that tick; such samples are left out of utilization.
 	RunnersOnline *int `json:"runners_online"` // runners alive at this tick
 	RunnersBusy   *int `json:"runners_busy"`   // of those, with a worker
+	// Disks: every mounted data filesystem, one per device, by mount, at most
+	// MaxDisks (SPEC.md §3.3). DiskTotal and DiskUsed stay the agent home's
+	// volume. Absent from an older agent, or when it could not be read.
+	Disks []DiskMount `json:"disks,omitempty"`
+}
+
+// MaxDisks and MaxMountLen bound Sample.Disks, so a full queue of samples
+// still fits one heartbeat.
+const (
+	MaxDisks    = 16
+	MaxMountLen = 128 // bytes; a longer mount is left out
+)
+
+// DiskMount is one mounted filesystem's size and use, in bytes.
+type DiskMount struct {
+	Mount string `json:"mount"`
+	Total uint64 `json:"total"`
+	Used  uint64 `json:"used"`
 }
 
 // RunnerState is one GitHub Actions runner as seen by the agent.
@@ -742,7 +763,8 @@ type WaitingMachine struct {
 	// LabelsUnknown: of Runners in possible_matching, those there for their
 	// unknown labels.
 	LabelsUnknown int      `json:"labels_unknown,omitempty"`
-	DiskPct       *float64 `json:"disk_pct,omitempty"`
+	DiskPct       *float64 `json:"disk_pct,omitempty"`   // the fullest disk
+	DiskMount     string   `json:"disk_mount,omitempty"` // its mount; absent from an older agent
 	MemPct        *float64 `json:"mem_pct,omitempty"`
 	SwapUsed      *uint64  `json:"swap_used,omitempty"` // bytes
 	LoadPct       *float64 `json:"load_pct,omitempty"`  // 5-minute load ÷ cores × 100
@@ -827,11 +849,13 @@ type MachineAlert struct {
 	Since     *time.Time `json:"since,omitempty"`
 	// LastAt: the sample the disk or memory alert rests on; a duration is
 	// Since to LastAt, never to now.
-	LastAt   *time.Time `json:"last_at,omitempty"`
-	DiskPct  *float64   `json:"disk_pct,omitempty"`
-	DiskFree *uint64    `json:"disk_free,omitempty"` // bytes
-	MemPct   *float64   `json:"mem_pct,omitempty"`
-	SwapUsed *uint64    `json:"swap_used,omitempty"` // bytes
+	LastAt *time.Time `json:"last_at,omitempty"`
+	// The fullest disk; DiskMount is absent when an older agent named none.
+	DiskPct   *float64 `json:"disk_pct,omitempty"`
+	DiskMount string   `json:"disk_mount,omitempty"`
+	DiskFree  *uint64  `json:"disk_free,omitempty"` // bytes
+	MemPct    *float64 `json:"mem_pct,omitempty"`
+	SwapUsed  *uint64  `json:"swap_used,omitempty"` // bytes
 	// jobs_slow: p50 job duration in the last 6 h and in the 7 days
 	// before, the job counts, and p50 ÷ baseline.
 	P50S         *float64 `json:"p50_s,omitempty"`
@@ -994,7 +1018,7 @@ type GitHubStatus struct {
 	NextRetryAt   *time.Time `json:"next_retry_at,omitempty"`
 	LastError     string     `json:"last_error,omitempty"`
 	RateRemaining *int       `json:"rate_remaining,omitempty"`
-	Source        string     `json:"source,omitempty"`     // app | poll_token
+	Source        string     `json:"source,omitempty"`     // app_token | app | poll_token: the credential in use
 	Connection    string     `json:"connection,omitempty"` // GitHubConnection.State when an app connection exists
 	// ConfirmPending: see GitHubConnection.ConfirmPending (Overview only).
 	ConfirmPending bool `json:"confirm_pending,omitempty"`
@@ -1021,6 +1045,9 @@ type GitHubStatus struct {
 	// it to run, but never more than 15 minutes after LastSuccessAt
 	// (store.SyncCurrentMax). A failed cycle or a pause clears it.
 	CurrentUntil *time.Time `json:"current_until,omitempty"`
+	// TokenSource is set when a GitHub App token source is configured.
+	// Computed on every read.
+	TokenSource *GitHubTokenSource `json:"token_source,omitempty"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.
@@ -1649,17 +1676,22 @@ type Settings struct {
 	// GitHubRequestsPerHour caps the poller's own GitHub requests, 60–5000;
 	// 0 = the default for the polling credential (GitHubSync). A PUT without
 	// the field keeps the stored value.
-	GitHubRequestsPerHour int               `json:"github_requests_per_hour"`
-	GitHubSync            *GitHubSyncLimits `json:"github_sync,omitempty"` // read-only; what is in effect
-	BackfillHours         int               `json:"backfill_hours"`        // 1–168
-	MergesPerDayTarget    float64           `json:"merges_per_day_target"` // 0 = use observed
-	GitHubTokenSet        bool              `json:"github_token_set"`      // read-only
-	ProvisionTokenSet     bool              `json:"provision_token_set"`   // read-only; optional second token used only to register runners
-	MCPOperate            bool              `json:"mcp_operate"`           // read-only in the general Settings API
-	PublicURL             string            `json:"public_url"`            // read-only
-	GitHubApp             *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
-	ProviderRules         []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
-	Burst                 BurstSettings     `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
+	GitHubRequestsPerHour int `json:"github_requests_per_hour"`
+	// GitHubAppRequestsPerHour is the same for the GitHub App token of a token
+	// source (§4.1.1), 60–15000; 0 = the default. It never applies to a login.
+	GitHubAppRequestsPerHour int `json:"github_app_requests_per_hour"`
+	// GitHubTokenSource is set when one is configured; read-only.
+	GitHubTokenSource  *GitHubTokenSource `json:"github_token_source,omitempty"`
+	GitHubSync         *GitHubSyncLimits  `json:"github_sync,omitempty"` // read-only; what is in effect
+	BackfillHours      int                `json:"backfill_hours"`        // 1–168
+	MergesPerDayTarget float64            `json:"merges_per_day_target"` // 0 = use observed
+	GitHubTokenSet     bool               `json:"github_token_set"`      // read-only
+	ProvisionTokenSet  bool               `json:"provision_token_set"`   // read-only; optional second token used only to register runners
+	MCPOperate         bool               `json:"mcp_operate"`           // read-only in the general Settings API
+	PublicURL          string             `json:"public_url"`            // read-only
+	GitHubApp          *GitHubConnection  `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
+	ProviderRules      []ProviderRule     `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+	Burst              BurstSettings      `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
 	// Whether the two credentials of on-demand VMs are stored (SPEC.md §3.8);
 	// read-only. Only `agentsmith server burst` changes them.
 	BurstAzureSecretSet bool `json:"burst_azure_secret_set"`
@@ -1671,11 +1703,17 @@ type Settings struct {
 type GitHubSyncLimits struct {
 	// UserLogin: the credential acts as a GitHub user, whose hourly limit
 	// AgentSmith shares with every other tool that user is signed in to.
-	UserLogin              bool `json:"user_login"`
-	PollIntervalS          int  `json:"poll_interval_s"`
-	MinPollIntervalS       int  `json:"min_poll_interval_s"`
-	RequestsPerHour        int  `json:"requests_per_hour"`
-	DefaultRequestsPerHour int  `json:"default_requests_per_hour"`
+	UserLogin        bool `json:"user_login"`
+	PollIntervalS    int  `json:"poll_interval_s"`
+	MinPollIntervalS int  `json:"min_poll_interval_s"`
+	RequestsPerHour  int  `json:"requests_per_hour"`
+	// DefaultRequestsPerHour is what an unset github_requests_per_hour is: that
+	// of the login, also while an App token is in use.
+	DefaultRequestsPerHour int `json:"default_requests_per_hour"`
+	// AppRequestsPerHour is the cap of the GitHub App token and
+	// DefaultAppRequestsPerHour what an unset one is. Only with a token source.
+	AppRequestsPerHour        int `json:"app_requests_per_hour,omitempty"`
+	DefaultAppRequestsPerHour int `json:"default_app_requests_per_hour,omitempty"`
 }
 
 // ProviderRule is a user-defined runner provider rule (SPEC.md §3.1.1): a
@@ -1693,8 +1731,10 @@ type ProviderRule struct {
 type SettingsPatch struct {
 	PollIntervalS *int `json:"poll_interval_s,omitempty"` // 30–3600
 	// GitHubRequestsPerHour: 60–5000, or 0 for the default.
-	GitHubRequestsPerHour *int     `json:"github_requests_per_hour,omitempty"`
-	MergesPerDayTarget    *float64 `json:"merges_per_day_target,omitempty"`
+	GitHubRequestsPerHour *int `json:"github_requests_per_hour,omitempty"`
+	// GitHubAppRequestsPerHour: 60–15000, or 0 for the default.
+	GitHubAppRequestsPerHour *int     `json:"github_app_requests_per_hour,omitempty"`
+	MergesPerDayTarget       *float64 `json:"merges_per_day_target,omitempty"`
 	// Watch adds or removes one repo, merged into the stored watch list on
 	// the server, so a repo tick never rewrites anything else.
 	Watch *WatchChange `json:"watch,omitempty"`
@@ -1952,6 +1992,9 @@ const (
 const (
 	SourceApp       = "app"
 	SourcePollToken = "poll_token"
+	// SourceAppToken: an installation token of the operator's own GitHub App,
+	// from the token command or URL in server.json (GitHubTokenSource).
+	SourceAppToken  = "app_token"
 	SourceProvision = "provision_token"
 	SourceNone      = "none"
 )
@@ -1982,9 +2025,52 @@ type GitHubAppCandidate struct {
 
 // GitHubSources is the effective credential per operation.
 type GitHubSources struct {
-	Polling      string `json:"polling"`      // app | poll_token | none
-	Runners      string `json:"runners"`      // app | poll_token | none
+	Polling      string `json:"polling"`      // app_token | app | poll_token | none
+	Runners      string `json:"runners"`      // app_token | app | poll_token | none
 	Registration string `json:"registration"` // provision_token | poll_token | none
+}
+
+// Kinds of GitHubTokenSource.
+const (
+	TokenSourceCommand = "command"
+	TokenSourceURL     = "url"
+)
+
+// Why a GitHub App token could not be renewed (GitHubTokenSource.Error).
+const (
+	TokenErrFailed      = "failed"        // the command could not run, exited with an error, the URL did not answer 200, or its credential could not be read
+	TokenErrTimeout     = "timeout"       // no answer in time
+	TokenErrUnreachable = "unreachable"   // no connection to the URL
+	TokenErrAnswer      = "bad_answer"    // not {"token": "ghs_...", "expires_at": "..."}, or too long
+	TokenErrExpired     = "expired"       // the token it gave has expired, or is about to
+	TokenErrRefused     = "refused"       // GitHub did not accept the token
+	TokenErrCredential  = "no_credential" // no credential is stored for this URL
+	// The App works, but none of the watched repositories is in its installation.
+	TokenErrNotInstalled = "not_installed"
+	// server.json names another source than the one this server started with.
+	TokenErrRestart = "restart_needed"
+)
+
+// GitHubTokenSource is the state of the operator's own GitHub App token
+// source (SPEC.md §4.1.1): Settings.github_token_source and
+// GitHubStatus.token_source. It never carries the token, the command, the
+// URL or anything they answered.
+type GitHubTokenSource struct {
+	Kind string `json:"kind"` // command | url
+	// InUse: polling signs in with the App token. False before the first one,
+	// and once the last one has expired while renewing fails.
+	InUse bool `json:"in_use"`
+	// ExpiresAt and RenewsAt are those of the token in use.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	RenewsAt  *time.Time `json:"renews_at,omitempty"`
+	// Error is a TokenErr code while renewing fails, since FailingSince; the
+	// next attempt is at NextAttemptAt.
+	Error         string     `json:"error,omitempty"`
+	FailingSince  *time.Time `json:"failing_since,omitempty"`
+	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+	// Fallback is the login that polls while the App token is not in use: app
+	// | poll_token | none (nothing polls).
+	Fallback string `json:"fallback"`
 }
 
 // GitHubConnection is the sanitized app connection: GET

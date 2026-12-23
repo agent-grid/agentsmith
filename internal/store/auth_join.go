@@ -259,14 +259,22 @@ func (s *Store) EnrollMachine(ctx context.Context, joinHash string, clock func()
 	}
 	h := m.Host
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO machines (id, display_name, token_hash, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, runs_as_root)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO machines (id, display_name, token_hash, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, runs_as_root, swap_total)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.DisplayName, m.TokenHash, h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores,
-		clampU64(h.MemTotal), h.Kernel, clampU64(h.UptimeS), h.AgentVersion, Unix(now), boolInt(h.RunsAsRoot))
+		clampU64(h.MemTotal), h.Kernel, clampU64(h.UptimeS), h.AgentVersion, Unix(now), boolInt(h.RunsAsRoot), nullU64(h.SwapTotal))
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// nullU64 is clampU64, or NULL.
+func nullU64(v *uint64) any {
+	if v == nil {
+		return nil
+	}
+	return clampU64(*v)
 }
 
 // clampU64 converts to the int64 SQLite stores.

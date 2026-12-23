@@ -83,3 +83,22 @@ func (s *Store) LiveBurstVMs(ctx context.Context) ([]burst.Row, error) {
 	}
 	return out, rows.Err()
 }
+
+// BurstOrgs is every organization with a burst VM that is live or was deleted
+// at since or later.
+func (s *Store) BurstOrgs(ctx context.Context, since time.Time) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT org FROM burst_vms WHERE state <> 'deleted' OR deleted_at >= ? ORDER BY org`, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var org string
+		if err := rows.Scan(&org); err != nil {
+			return nil, err
+		}
+		out = append(out, org)
+	}
+	return out, rows.Err()
+}

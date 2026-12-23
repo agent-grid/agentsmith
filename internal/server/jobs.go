@@ -44,6 +44,9 @@ func (s *Server) startJobs(ctx context.Context) {
 		s.Log.Info("GitHub polling is off in --dev")
 		return
 	}
+	if s.tokens != nil {
+		s.goBackground(func() { s.tokenLoop(ctx) })
+	}
 	s.goBackground(func() { s.pollLoop(ctx) })
 }
 

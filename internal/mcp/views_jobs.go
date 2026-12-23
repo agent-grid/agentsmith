@@ -377,12 +377,15 @@ type Evidence struct {
 	LoadPct         *Pct     `json:"load_pct,omitempty"`
 	PeakHourPct     *Pct     `json:"peak_hour_utilization_pct,omitempty"`
 	DiskPct         *Pct     `json:"disk_pct,omitempty"`
+	DiskMount       string   `json:"disk_mount,omitempty"` // the fullest disk; cleaned agent text
 	AgentVersion    string   `json:"agent_version,omitempty"`
 	ServerVersion   string   `json:"server_version,omitempty"`
 	Rejected        string   `json:"rejected,omitempty"`
 	SinceSuccessS   *int64   `json:"since_success_s,omitempty"`
 	SyncError       string   `json:"sync_error,omitempty"`
 	PauseReason     string   `json:"pause_reason,omitempty"` // github_sync_stale: api.GitHubPause*
+	TokenError      string   `json:"token_error,omitempty"`  // github_token_source: api.TokenErr*
+	Fallback        string   `json:"fallback,omitempty"`     // github_token_source: app | poll_token | none
 	Exposure        string   `json:"exposure,omitempty"`     // repo_exposed: public | fork_pr | unknown
 	ExposedCodes    []string `json:"exposed,omitempty"`      // observed_runner_exposed: write | credentials_read | unknown (alone: couldn't be checked)
 	MemPct          *Pct     `json:"mem_pct,omitempty"`      // memory_pressure, agent-reported
@@ -415,6 +418,7 @@ type WaitMatching struct {
 	// ReservedLabels: cleaned; agent or GitHub text.
 	ReservedLabels []string `json:"reserved_labels,omitempty"`
 	DiskPct        *Pct     `json:"disk_pct,omitempty"`
+	DiskMount      string   `json:"disk_mount,omitempty"` // cleaned agent text
 	MemPct         *Pct     `json:"mem_pct,omitempty"`
 }
 
@@ -511,13 +515,17 @@ const (
 	// Subject: the machine and the root_hash only.
 	KindObservedRunnerExposed = "observed_runner_exposed"
 
+	// KindGitHubTokenSource: the GitHub App token cannot be renewed (SPEC.md
+	// §4.1.1); the login polls instead, or nothing does.
+	KindGitHubTokenSource = "github_token_source"
+
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
 	SeverityInfo     = "info"
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -692,18 +700,21 @@ var AttentionSchema = Obj(map[string]Schema{
 		"evidence": Obj(map[string]Schema{
 			"silence_s": Int(""), "runners_online_24h": Int(""), "queue_p95_s": Int(""), "baseline_p95_s": Int(""),
 			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job has waited; with stale, had waited by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
-			"disk_pct": Num("disk_full: agent-reported."), "agent_version": Str(""),
+			"disk_pct": Num("disk_full: the fullest disk, agent-reported."), "disk_mount": Untrusted("disk_full: its mount, or [path] under a home directory; absent from an older agent."), "agent_version": Str(""),
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
-			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
+			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "token_error": Enum("github_token_source: why the GitHub App token is not renewed or not used. no_credential: none is stored for the token URL. not_installed: the App reads no watched repository. restart_needed: the source was changed and the server still runs with the old one.",
+				"failed", "timeout", "unreachable", "bad_answer", "expired", "refused", "no_credential", "not_installed", "restart_needed"),
+			"fallback": Enum("github_token_source: what polls once the current token has expired; none: nothing does.", "app", "poll_token", "none"),
+			"exposure": Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
 			"exposed":  Arr(Enum("", "write", "credentials_read", "unknown"), "observed_runner_exposed: the runner's fixed codes. write or credentials_read is an exposure; unknown alone means it couldn't be checked (usually no read access)."),
 			"affected": Int("Runners, jobs or machines affected."),
 			"cause":    Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
-				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
-				"disk_pct": Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
+				"disk_pct": Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 				"reserved":        Int("Of runners, those with a reserved (release-only) label: these jobs can run on them."),
 				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners match."),
@@ -711,7 +722,7 @@ var AttentionSchema = Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int("Online runners there that only might take them: org runners whose labels match, group access not verified, and runners whose labels are not known."), "busy": Int(""),
 				"labels_unknown": Int("Of runners, those whose labels are not known."),
 				"pressure":       Arr(Enum("", WaitPressures...), "Agent-reported, as in matching."),
-				"disk_pct":       Num("Agent-reported."), "mem_pct": Num("Agent-reported."),
+				"disk_pct":       Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 			}, "machine_id", "runners", "busy", "pressure"), "Waiting item: machines whose runners only might take them."),
 			"reserved_possible": Arr(Obj(map[string]Schema{
 				"machine_id": Str("Machine id (m_…)."), "runners": Int(""), "labels": Arr(Untrusted(""), "The reserved labels."),

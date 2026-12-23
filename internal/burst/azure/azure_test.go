@@ -84,7 +84,7 @@ func TestAPIVersions(t *testing.T) {
 	wantErr(t, getVM(t.Context(), p), "", false)
 	wantErr(t, p.Delete(t.Context(), testName), "", false)
 	wantErr(t, p.Check(t.Context()), "", false)
-	wantErr(t, p.Sweep(t.Context(), noneLive), "", false)
+	wantErr(t, sweep(t, p, noneLive), "", false)
 	n := 0
 	for _, method := range []string{"PUT", "GET", "DELETE"} {
 		for _, r := range f.sent(method) {

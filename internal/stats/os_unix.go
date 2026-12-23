@@ -18,11 +18,15 @@ func loadAvg(ctx context.Context) (l1, l5, l15 *float64, err error) {
 	return &avg.Load1, &avg.Load5, &avg.Load15, nil
 }
 
-// swapUsed returns the swap in use.
-func swapUsed(ctx context.Context) (uint64, error) {
+// swapStats returns the swap in use and the swap configured (0 without any).
+func swapStats(ctx context.Context) (used uint64, total *uint64, err error) {
 	swap, err := mem.SwapMemoryWithContext(ctx)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return swap.Used, nil
+	return swap.Used, &swap.Total, nil
 }
+
+// localDisk: the filesystem type already tells a local disk from a network
+// share here.
+func localDisk(string) bool { return true }

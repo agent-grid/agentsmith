@@ -3,6 +3,8 @@ package azure
 import (
 	"context"
 	"encoding/json"
+	"path"
+	"slices"
 	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/burst"
@@ -34,29 +36,40 @@ func (r partResource) inUse() bool {
 }
 
 // Sweep implements burst.Cloud. It deletes nothing unless it could read all
-// three lists and the live rows.
-func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) error {
-	type leftover struct{ vm, address string }
+// three lists and the live rows. A part in use is left alone and named too:
+// what holds it may never go.
+func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[string]bool, error)) ([]string, bool, error) {
+	type leftover struct {
+		vm, name, address string
+		inUse             bool
+	}
 	var found []leftover
 	for _, kind := range partKinds {
 		parts, err := list[partResource](ctx, p, kind.path, kind.version)
 		if err != nil {
-			return err
+			return nil, false, err
 		}
 		for _, part := range parts {
-			if vm, ok := p.partOf(part); ok && !part.inUse() && validSegment(part.Name) {
-				found = append(found, leftover{vm, p.url(p.cfg.groupPath()+kind.path+"/"+part.Name, kind.version)})
+			if vm, ok := p.partOf(part); ok && validSegment(part.Name) {
+				// Azure ignores case, and may change it.
+				name := path.Base(kind.path) + "/" + strings.ToLower(part.Name)
+				found = append(found, leftover{vm, name, p.url(p.cfg.groupPath()+kind.path+"/"+part.Name, kind.version), part.inUse()})
 			}
 		}
 	}
 	// Only now: a VM started while the lists were read has its row already.
 	alive, err := live(ctx)
 	if err != nil {
-		return unavailable
+		return nil, false, unavailable
+	}
+	found = slices.DeleteFunc(found, func(l leftover) bool { return alive[l.vm] })
+	left := make([]string, len(found))
+	for i, l := range found {
+		left[i] = l.name
 	}
 	var first *burst.CloudError
 	for _, l := range found {
-		if alive[l.vm] {
+		if l.inUse {
 			continue
 		}
 		if err := p.remove(ctx, l.address); err != nil {
@@ -70,9 +83,9 @@ func (p *Provider) Sweep(ctx context.Context, live func(context.Context) (map[st
 		}
 	}
 	if first != nil {
-		return first
+		return left, true, first
 	}
-	return nil
+	return left, true, nil
 }
 
 // partOf returns the name of the VM a part was made for. Its tags decide.

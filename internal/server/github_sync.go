@@ -45,7 +45,8 @@ func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
 		s.internalError(w, req, err)
 		return
 	}
-	if cred.Source == api.SourceNone || cred.Problem != nil {
+	noToken := cred.Source == api.SourceAppToken && cred.Problem != nil
+	if cred.Source == api.SourceNone || cred.Problem != nil && !noToken {
 		writeError(w, http.StatusConflict, "conflict", "Connect GitHub before retrying sync.")
 		return
 	}
@@ -66,6 +67,9 @@ func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
 		return
 	default:
 		r.key, r.after = cred.GroupKey, now.Add(syncRetryInterval)
+		if s.tokens != nil {
+			s.tokens.retryNow()
+		}
 		s.onSettingsChanged(req.Context())
 	}
 	w.WriteHeader(http.StatusAccepted)
@@ -86,8 +90,22 @@ func (s *Server) handleGitHubSync(w http.ResponseWriter, r *http.Request) {
 func (s *Server) githubSync(ctx context.Context) (api.GitHubSync, error) {
 	var out api.GitHubSync
 	cred, err := s.pollingCredential(ctx)
-	if err != nil || cred.Source == api.SourceNone || cred.Problem != nil {
+	if err != nil {
 		return out, err
+	}
+	if out.TokenSource, err = s.tokenSourceView(ctx); err != nil {
+		return out, err
+	}
+	if cred.Source == api.SourceAppToken && cred.Problem != nil {
+		out.RetryPending = s.jobs.retry.pending() == cred.GroupKey
+		status, err := s.Store.JobGitHubStatus(ctx)
+		if err != nil {
+			return out, err
+		}
+		out.LastSuccessAt, out.Stale = status.LastSuccessAt, true
+	}
+	if cred.Source == api.SourceNone || cred.Problem != nil {
+		return out, nil
 	}
 	// Sample pending first. Once it is false the retry's writes are visible.
 	out.RetryPending = s.jobs.retry.pending() == cred.GroupKey
