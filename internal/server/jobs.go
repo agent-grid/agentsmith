@@ -27,6 +27,7 @@ type jobsState struct {
 func (s *Server) initJobs() error {
 	s.jobs = &jobsState{wake: make(chan struct{}, 1), etags: github.NewETagCache(etagCacheBytes)}
 	s.mux.HandleFunc("GET /api/ui/jobs", s.requireSession(s.listJobs))
+	s.mux.HandleFunc("GET /api/ui/job-usage", s.requireSession(s.jobUsage))
 	s.mux.HandleFunc("GET /api/ui/overview", s.requireSession(s.overview))
 	s.mux.HandleFunc("GET /api/ui/repos", s.requireSession(s.repos))
 	s.mux.HandleFunc("GET /api/ui/benchmarks", s.requireSession(s.benchmarks))
