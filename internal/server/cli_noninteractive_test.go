@@ -329,6 +329,10 @@ func TestMisplacedSecretsAreNotEchoed(t *testing.T) {
 		{"passwd", "--data-dir", missing, secret},
 		{"token", "create", "--data-dir", missing, secret},
 		{"github", "set-token", "--data-dir", missing, secret},
+		{"burst", "set-credential", secret, "--data-dir", missing},
+		{"burst", "set-credential", "azure", secret, "--data-dir", missing},
+		{"burst", "set-credential", "azure", "--" + secret, "--data-dir", missing},
+		{"burst", secret, "azure"},
 		{"run", "--data-dir", missing, secret},
 		{"doctor", "--data-dir", missing, secret},
 	}

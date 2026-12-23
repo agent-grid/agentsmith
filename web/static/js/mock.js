@@ -496,6 +496,8 @@ const state = {
     burst: SCENARIO === 'burst' ? BURST_DEMO : BURST_DEFAULT,
     github_token_set: true,
     provision_token_set: false,
+    burst_azure_secret_set: false,
+    burst_github_token_set: false,
     mcp_operate: false,
     public_url: PUBLIC_URL,
   },
@@ -2337,7 +2339,8 @@ export async function handle(method, path, body, mode) {
     if (rules) state.cur.provider_rules = rules;
     if (every !== undefined) state.cur.poll_interval_s = every;
     if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
-    if (b.burst) state.cur.burst = { ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
+    // A missing azure keeps the stored one; null removes it.
+    if (b.burst) state.cur.burst = { azure: state.cur.burst.azure, ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }
   if (p === '/api/ui/settings/github-token' && (method === 'PUT' || method === 'DELETE')) {

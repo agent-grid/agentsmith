@@ -245,6 +245,7 @@ flowchart LR
 | Agent credential `asa_…` | server: `machines.token_hash` (SHA-256)<br/>machine: `agent.json` `agent_token` (plain) | | `agent.json` 0600 in a 0700 dir; the agent refuses to load any other mode |
 | GitHub poll token | `secrets` key `github_token` | plain text | db file 0600 |
 | GitHub provision token | `secrets` key `github_provision_token` | plain text | db file 0600 |
+| Azure client secret and GitHub token for on-demand VMs (optional, not used yet) | `secrets` keys `burst_azure_client_secret`, `burst_github_token` | plain text | db file 0600 |
 | Runner registration token | nowhere: in memory, passed to `config.sh` via `ACTIONS_RUNNER_INPUT_TOKEN` | | output is masked |
 | Runner's own GitHub credentials | `runners/NAME/.credentials*` (written by GitHub's `config.sh`) | | AgentSmith never opens them |
 

@@ -1660,6 +1660,10 @@ type Settings struct {
 	GitHubApp             *GitHubConnection `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 	ProviderRules         []ProviderRule    `json:"provider_rules"`        // user-defined, checked before the maintained mapping
 	Burst                 BurstSettings     `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
+	// Whether the two credentials of on-demand VMs are stored (SPEC.md §3.8);
+	// read-only. Only `agentsmith server burst` changes them.
+	BurstAzureSecretSet bool `json:"burst_azure_secret_set"`
+	BurstGitHubTokenSet bool `json:"burst_github_token_set"`
 }
 
 // GitHubSyncLimits is what the poller works with now (SPEC.md §3.1 "Own
@@ -1696,8 +1700,14 @@ type SettingsPatch struct {
 	Watch *WatchChange `json:"watch,omitempty"`
 	// ProviderRules replaces the whole rule list; [] clears it.
 	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
-	// Burst replaces the whole object.
+	// Burst replaces the whole object, but for a missing azure, which keeps
+	// the stored one. With only a mode it changes the mode alone.
 	Burst *BurstSettings `json:"burst,omitempty"`
+	// Password is the admin password, for a burst change that needs it
+	// (SPEC.md §3.8). Never stored or returned.
+	Password string `json:"password,omitempty"`
+	// ConfirmLimits confirms the three limits sent with burst, for turning it on.
+	ConfirmLimits bool `json:"confirm_limits,omitempty"`
 }
 
 // WatchChange is one repo tick: watch (true) or stop watching (false).
