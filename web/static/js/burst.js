@@ -5,6 +5,7 @@ import { h, fmtDur, fmtNum } from './dom.js';
 import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { withIcon } from './icons/lucide.js';
+import { burstStatus } from './burststatus.js';
 import { clockOrStamp } from './clock.js';
 import { asOfClock, staleLine, waitsTo } from './stale.js';
 import { noAgentUnknownWords, oldListWords } from './waiting.js';
@@ -102,12 +103,13 @@ const MAX_POOLS = 10;
 const split = v => v.split(/[\s,]+/).filter(Boolean);
 
 // burstCard is the Settings card, saved whole with PATCH {burst}.
-export function burstCard(store) {
+export function burstCard(store, ctx) {
+  const status = burstStatus(ctx);
   const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
   const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
   const b = store.st.burst;
   const mode = h('select', { id: 'burst-mode' },
-    [['off', 'Off'], ['dry_run', 'Dry run: show what would start']].map(([v, t]) => h('option', { value: v, selected: v === b.mode }, t)));
+    [['off', 'Off'], ['dry_run', 'Dry run: show what would start'], ...(b.mode === 'on' ? [['on', 'On']] : [])].map(([v, t]) => h('option', { value: v, selected: v === b.mode }, t)));
   // A number field in a friendlier unit than the API's.
   const num = (id, label, value, min, max, per = 1, help) => {
     const input = h('input', { id: `burst-${id}`, type: 'number', value: String(value / per), min: String(min), max: String(max), step: id === 'max' ? '1' : 'any', required: true });
@@ -172,6 +174,7 @@ export function burstCard(store) {
     try {
       await store.burst(out);
       sayRaised(out);
+      status.refresh();
       say('ok', out.mode === 'off' ? 'Saved.' : 'Saved. The Overview shows what would start.');
     } catch (err) {
       say('err', err.message);
@@ -179,7 +182,7 @@ export function burstCard(store) {
   });
   return h('section', { class: 'panel', id: 'burst', 'data-scope': 'panel:On-demand runners' },
     h('div', { class: 'panel-head' }, h('h2', null, 'On-demand runners')),
-    h('div', { class: 'panel-body' },
+    h('div', { class: 'panel-body' }, status.top,
       h('p', { class: 'panel-lead' }, 'See which cloud VMs would start when jobs wait too long for your own runners. This version only shows it: it can\'t create VMs yet.'),
-      form));
+      form, status.foot));
 }
