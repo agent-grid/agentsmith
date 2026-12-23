@@ -2,23 +2,21 @@ package web
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runDrainJS runs a script against static/js/drain.js under Node, and skips
-// where Node is not installed. The UI has no browser test runner; these are
-// the drain rules that decide what "safe to reboot" looks like. The JS tree
-// is copied beside a package.json that declares ES modules, so no Node
-// version has to detect the module syntax (Node 21 does not).
+// runDrainJS runs a script against static/js/drain.js under Node (see
+// testutil.NodePath for a machine without it). The UI has no browser test
+// runner; these are the drain rules that decide what "safe to reboot" looks
+// like. The JS tree is copied beside a package.json that declares ES modules,
+// so no Node version has to detect the module syntax (Node 21 does not).
 func runDrainJS(t *testing.T, body string) string {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)

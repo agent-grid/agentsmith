@@ -6,8 +6,8 @@
 # own checksums file.
 set -eu
 
-tool=${1:?usage: ci-tool.sh gitleaks|goreleaser|yq DESTDIR}
-dest=${2:?usage: ci-tool.sh gitleaks|goreleaser|yq DESTDIR}
+tool=${1:?usage: ci-tool.sh gitleaks|goreleaser|node|yq DESTDIR}
+dest=${2:?usage: ci-tool.sh gitleaks|goreleaser|node|yq DESTDIR}
 
 case "$(uname -s)/$(uname -m)" in
 Linux/aarch64 | Linux/arm64) arch=arm64 ;;
@@ -50,6 +50,21 @@ goreleaser/darwin-arm64)
 	sum=c1423474ab35ab6d7669d87d403dc9ddebf6013a11d3de7309ba840765a19af1
 	bin=goreleaser
 	;;
+node/arm64)
+	url=https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.gz
+	sum=b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8
+	bin=node-v24.24.0-linux-arm64/bin/node
+	;;
+node/amd64)
+	url=https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz
+	sum=dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937
+	bin=node-v24.24.0-linux-x64/bin/node
+	;;
+node/darwin-arm64)
+	url=https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz
+	sum=a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14
+	bin=node-v24.24.0-darwin-arm64/bin/node
+	;;
 yq/arm64)
 	url=https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_arm64
 	sum=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
@@ -82,10 +97,9 @@ else
 fi
 if [ -n "$bin" ]; then
 	tar -xzf "$tmp/dl" -C "$tmp" "$bin"
-	mv "$tmp/$bin" "$dest/$bin"
+	mv "$tmp/$bin" "$dest/$tool"
 else
-	bin=$tool
-	mv "$tmp/dl" "$dest/$bin"
+	mv "$tmp/dl" "$dest/$tool"
 fi
-chmod 0755 "$dest/$bin"
+chmod 0755 "$dest/$tool"
 echo "ci-tool: $tool ($arch) verified into $dest"

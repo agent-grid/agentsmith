@@ -2,20 +2,18 @@ package web
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
-// runOpenJS runs a script against static/js/opengh.js under Node, and skips
-// where Node is not installed.
+// runOpenJS runs a script against static/js/opengh.js under Node (see
+// testutil.NodePath for a machine without it).
 func runOpenJS(t *testing.T, body string) string {
 	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
 		t.Fatal(err)
