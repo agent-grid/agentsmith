@@ -46,7 +46,7 @@ const STATUS_GROUPS = [
 ];
 const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts));
 
-const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it.';
+const QUEUE_TIP = 'Time from GitHub creating the job to a runner starting it. A job cancelled before a runner took it counts with the time until the cancel.';
 
 // More filters: null follows the filters (open when one of them is set);
 // true/false is the user's own choice, kept across the 30 s refresh.
@@ -147,7 +147,9 @@ export function runnerCell(job) {
       job.runner_name ? h('span', { class: 'mono' }, job.runner_name) : null,
       h('span', { class: 'muted small' }, OWN_NO_AGENT_ONE));
   }
-  return p ? h('span', { class: 'muted nowrap' }, providerName(p)) : unknownRunner(job) ? h('span', { class: 'faint nowrap' }, 'Unknown runner') : kit.dash();
+  if (p) return h('span', { class: 'muted nowrap' }, providerName(p));
+  if (job.status === 'completed' && !job.started_at) return h('span', { class: 'faint nowrap' }, 'not started');
+  return unknownRunner(job) ? h('span', { class: 'faint nowrap' }, 'Unknown runner') : kit.dash();
 }
 
 // "Why here?" (SPEC.md §3.5): a disclosure under the runner of a job that
@@ -195,7 +197,7 @@ function queueTimeCell(job) {
 }
 
 function durationCell(job) {
-  if (job.unconfirmed && job.status === 'in_progress') return unconfirmedCell(job);
+  if ((job.unconfirmed || job.probably_finished_at) && job.status === 'in_progress') return unconfirmedCell(job);
   if (job.status === 'in_progress' && job.started_at) {
     const s = elapsed(job.started_at);
     if (isNum(s)) return h('span', { class: 'running-for nowrap', title: 'Still running' }, `Running ${fmtDur(s)}`);
@@ -491,7 +493,7 @@ function staleNote(st, items) {
 // line over the table saying so, with the latest confirmation; the Overview
 // says why GitHub sync stopped (#303).
 function unconfirmedNote(items) {
-  const open = (items || []).filter(j => j.unconfirmed);
+  const open = (items || []).filter(j => j.unconfirmed && !j.probably_finished_at);
   if (!open.length) return null;
   const last = open.reduce((t, j) => (j.confirmed_at && (!t || j.confirmed_at > t) ? j.confirmed_at : t), '');
   const when = clock(last);

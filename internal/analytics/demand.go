@@ -21,7 +21,8 @@ type demandRun struct {
 }
 
 // runStop is where a job stops running (SPEC.md §6 job demand): its
-// completed_at; for an unconfirmed open job, confirmed_at, as far as GitHub
+// completed_at; for a probably finished one, when its runner went idle; for
+// another unconfirmed open job, confirmed_at, as far as GitHub
 // confirmed it (SPEC.md §3.1); nil for a job GitHub no longer has
 // (completed without completed_at) or one never confirmed; else, still
 // running, just after end, so it is running at end.
@@ -31,6 +32,8 @@ func runStop(j store.JobRecord, end time.Time) *time.Time {
 		return j.CompletedAt
 	case j.Status == "completed":
 		return nil
+	case j.ProbablyFinishedAt != nil:
+		return j.ProbablyFinishedAt
 	case j.Unconfirmed:
 		if j.ConfirmedAt == nil || !j.ConfirmedAt.After(*j.StartedAt) {
 			return nil

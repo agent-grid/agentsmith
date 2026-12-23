@@ -15,6 +15,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // Why a label set gets fewer VMs than it has overdue jobs, in words.
 const REASONS = {
   not_overdue: 'Not waiting long enough yet',
+  public_repo: 'Public repositories get no on-demand VMs',
   no_pool: 'Not allowed in Settings',
   idle_runner: 'Left to your free runners',
   max_vms: 'VM limit reached',
@@ -164,7 +165,7 @@ export function burstCard(store, ctx) {
     h('div', { class: 'burst-nums' }, f.max_vms.field, f.wait_s.field, f.max_usd_per_day.field),
     raised,
     h('div', { class: 'row' }, h('h3', null, 'Jobs that may use them'), kit.infoTip([
-      'Only these repositories and labels. A job matches when all its labels are in the list.',
+      'Only these repositories and labels. A job matches when all its labels are in the list. Public repositories get no on-demand VMs.',
       'The runner group is the organization\'s group that VMs would join. The dry run does not use it: GitHub does not say which group a job names.',
     ], { label: 'About jobs that may use them', key: 'settings:burst-pools' })),
     list, none, h('div', { class: 'row' }, add),

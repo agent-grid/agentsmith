@@ -73,15 +73,16 @@ func TestWeightedUtilizationAndCoverage(t *testing.T) {
 func TestJobSummary(t *testing.T) {
 	var p Population
 	for _, job := range []api.Job{
-		{Conclusion: "success", QueueS: metric(10), DurationS: metric(65)},
-		{Conclusion: "failure", QueueS: metric(30), DurationS: metric(55)},
+		{Conclusion: "success", DurationS: metric(65)},
+		{Conclusion: "failure", DurationS: metric(55)},
 		{Conclusion: "timed_out", DurationS: metric(60)},
 		{Conclusion: "cancelled", DurationS: metric(10)},
-		{Conclusion: "skipped", QueueS: metric(800), DurationS: metric(900)},
+		{Conclusion: "skipped", DurationS: metric(900)},
 		{Status: "queued"},
 	} {
 		p.Add(job)
 	}
+	p.AddWaits([]store.Wait{{Job: &store.JobRecord{}, Seconds: 10}, {Job: &store.JobRecord{}, Seconds: 30}})
 	out := p.Summary()
 	if out.Count != 5 || out.Minutes != 190.0/60 {
 		t.Fatalf("job summary = %+v", out)
@@ -147,11 +148,12 @@ func TestCapacityUsesSharedMergesAndHeadroomBeyondTarget(t *testing.T) {
 		Machines: []api.MachineRef{{ID: "a", OS: "darwin"}, {ID: "b", OS: "linux"}},
 		Samples: []store.JobSample{{MachineID: "a", OS: "darwin", T: now, Online: &one, Busy: &one},
 			{MachineID: "b", OS: "linux", T: now, Online: &one, Busy: &one}},
-		Jobs: []store.JobRecord{{OS: "darwin", Job: api.Job{RanOn: "fleet", DurationS: metric(14 * 120 * 60), QueueS: metric(130), Labels: []string{"z", "a"}}},
-			{OS: "linux", Job: api.Job{RanOn: "fleet", DurationS: metric(14 * 60 * 60), QueueS: metric(140), Labels: []string{"a", "z"}}}},
+		Jobs: []store.JobRecord{{OS: "darwin", Job: api.Job{RanOn: "fleet", DurationS: metric(14 * 120 * 60), StartedAt: &now, QueueS: metric(130), Labels: []string{"z", "a"}}},
+			{OS: "linux", Job: api.Job{RanOn: "fleet", DurationS: metric(14 * 60 * 60), StartedAt: &now, QueueS: metric(140), Labels: []string{"a", "z"}}}},
 		Attempts: []store.WorkflowAttempt{{Repo: "acme/web", Workflow: "Checks", Seconds: 680}, {Repo: "acme/web", Workflow: "Checks", Seconds: 700},
 			{Repo: "acme/api", Workflow: "Build", Seconds: 1200}},
 	}
+	in.Waits = waitsOf(in.Jobs)
 	got := Capacity(in)
 	if got.Window != "7d" || got.Fleet.MergesPerDayObserved != 1 || len(got.Pools) != 2 ||
 		got.Pools[0].MergesPerDayObserved != 1 || got.WallWorkflow != "Checks" || len(got.QueueByLabels) != 1 || len(got.Hints) == 0 {
@@ -199,14 +201,16 @@ func TestBenchmarksDefaultUsesEligiblePairs(t *testing.T) {
 }
 
 func TestCapacityQueueHintDoesNotUseHostedJobs(t *testing.T) {
-	out := Capacity(CapacityInput{JobWindow: time.Hour, Jobs: []store.JobRecord{
-		{Job: api.Job{RanOn: api.RanOnHosted, QueueS: metric(900)}},
-		{Job: api.Job{RanOn: api.RanOnFleet, QueueS: metric(10)}},
-	}})
+	now := time.Now()
+	jobs := []store.JobRecord{
+		{Job: api.Job{RanOn: api.RanOnHosted, StartedAt: &now, QueueS: metric(900)}},
+		{Job: api.Job{RanOn: api.RanOnFleet, StartedAt: &now, QueueS: metric(10)}},
+	}
+	out := Capacity(CapacityInput{JobWindow: time.Hour, Jobs: jobs, Waits: waitsOf(jobs)})
 	if len(out.Hints) != 0 {
 		t.Fatalf("hosted queue generated hints: %+v", out.Hints)
 	}
-	if len(out.QueueByLabels) != 1 || out.QueueByLabels[0].Jobs != 2 {
+	if len(out.QueueByLabels) != 1 || out.QueueByLabels[0].Jobs != 1 {
 		t.Fatalf("queue breakdown = %+v", out.QueueByLabels)
 	}
 }

@@ -542,4 +542,12 @@ CREATE TABLE burst_pause (
 );
 INSERT INTO burst_pause (id) VALUES (1);
 `,
+	// v27: when the agent last reported a runner idle, kept while it is busy
+	// again (SPEC.md §3.1 "Probably finished"). Server receipt times: idle_at
+	// of the last idle report, idle_since of the first in that idle spell.
+	// NULL until one arrives.
+	`
+ALTER TABLE runners ADD COLUMN idle_at    INTEGER;
+ALTER TABLE runners ADD COLUMN idle_since INTEGER;
+`,
 }

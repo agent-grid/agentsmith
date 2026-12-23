@@ -337,6 +337,7 @@ func TestBurstPasswordLimit(t *testing.T) {
 func TestBurstOnOrder(t *testing.T) {
 	other := testAzure()
 	other.TenantID = otherUUID
+	public := []api.BurstPool{{Repos: []string{"acme/docs"}, Group: "ci", Labels: []string{"big"}}}
 	on := func(edit map[string]any) map[string]any {
 		out := map[string]any{"mode": "on", "azure": other}
 		maps.Copy(out, edit)
@@ -361,6 +362,9 @@ func TestBurstOnOrder(t *testing.T) {
 		{"no max_usd_per_day", false, on(map[string]any{"max_usd_per_day": nil}), map[string]any{"password": testPassword, "confirm_limits": true}, 409, "burst_limits"},
 		{"null max_vm_hours_per_day", false, on(map[string]any{"max_vm_hours_per_day": json.RawMessage("null")}), map[string]any{"password": testPassword, "confirm_limits": true}, 409, "burst_limits"},
 		{"not confirmed", false, on(nil), map[string]any{"password": testPassword}, 409, "burst_limits"},
+		{"a public repository", false, on(map[string]any{"pools": public}), map[string]any{"password": testPassword, "confirm_limits": true}, 409, "burst_public_repo"},
+		{"public, no limits", false, on(map[string]any{"pools": public, "max_vms": nil}), map[string]any{"password": testPassword, "confirm_limits": true}, 409, "burst_limits"},
+		{"public, no password", false, on(map[string]any{"pools": public}), nil, 401, "wrong_password"},
 		{"a VM of another account", false, on(nil), map[string]any{"password": testPassword, "confirm_limits": true}, 409, "burst_vms_exist"},
 		{"all right", false, map[string]any{"mode": "on"}, map[string]any{"password": testPassword, "confirm_limits": true}, 409, "burst_unavailable"},
 	} {
@@ -368,6 +372,9 @@ func TestBurstOnOrder(t *testing.T) {
 			t.Run(tc.name+"/"+saved, func(t *testing.T) {
 				e := newBurstEnv(t, saved)
 				e.addVM(burst.Busy)
+				if err := e.st.PutState(t.Context(), stateRepoVisibility, map[string]repoVisibility{"acme/docs": {true, e.now()}}); err != nil {
+					t.Fatal(err)
+				}
 				e.srv.Cfg.Demo = tc.demo
 				if status, code := e.patch(e.fields(tc.edit), tc.top); status != tc.status || code != tc.code {
 					t.Errorf("%d %q, want %d %q", status, code, tc.status, tc.code)

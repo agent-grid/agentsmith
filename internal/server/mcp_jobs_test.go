@@ -423,7 +423,7 @@ func TestMCPQueueRisingBoundary(t *testing.T) {
 			done := started.Add(time.Minute)
 			id++
 			run := github.Run{ID: id, Name: "CI", Event: "push", Created: created, Updated: done, Status: "completed", Attempt: 1}
-			seedRun(t, s, "acme/web", run, github.Job{ID: id, Name: "b", Created: created, Started: &started, Completed: &done,
+			seedRun(t, s, "acme/web", run, github.Job{ID: id, Name: "b", RunnerName: "runner-1", Created: created, Started: &started, Completed: &done,
 				Status: "completed", Conclusion: "success", Labels: []string{"self-hosted"}})
 		}
 	}

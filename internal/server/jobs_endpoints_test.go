@@ -195,7 +195,7 @@ func TestBenchmarksScheduledRunsAndCounts(t *testing.T) {
 		t.Helper()
 		for range n {
 			if _, err := s.Store.DB.ExecContext(t.Context(), `INSERT INTO jobs(run_id,repo,workflow_name,event,name,machine_id,
-				ran_on,status,conclusion,created_at,started_at,completed_at) VALUES (1,?,?,?,?,?,'fleet','completed',?,?,?,?)`,
+				ran_on,runner_name,status,conclusion,created_at,started_at,completed_at) VALUES (1,?,?,?,?,?,'fleet','runner-1','completed',?,?,?,?)`,
 				repo, workflow, event, job, machine, conclusion, start-5, start, start+int64(seconds)); err != nil {
 				t.Fatal(err)
 			}

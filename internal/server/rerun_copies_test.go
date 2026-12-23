@@ -91,7 +91,8 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 		}
 	}
 
-	// Overview: fleet jobs Test, E2E and its re-run; Lint outside, once.
+	// Overview: fleet jobs Test, E2E and its re-run; Lint outside, once. All
+	// four waited for one of your own runners: 10, 20, 30 and 40 s.
 	var ov api.Overview
 	decodeEndpoint(t, request("/api/ui/overview?window=1h"), &ov)
 	j := ov.Jobs
@@ -106,8 +107,8 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 	if j.DurationP95S == nil || !near(*j.DurationP95S, 290) || j.DurationP99S == nil || !near(*j.DurationP99S, 298) {
 		t.Errorf("duration p95 %v p99 %v, want 290 and 298", j.DurationP95S, j.DurationP99S)
 	}
-	if j.QueueP50S == nil || *j.QueueP50S != 30 || j.QueueP99S == nil || *j.QueueP99S > 40 {
-		t.Errorf("queue = p50 %v p99 %v, want 30 and at most 40", j.QueueP50S, j.QueueP99S)
+	if j.QueueP50S == nil || *j.QueueP50S != 25 || j.QueueJobs != 4 || j.QueueP99S == nil || *j.QueueP99S > 40 {
+		t.Errorf("queue = p50 %v p99 %v, want 25 and at most 40", j.QueueP50S, j.QueueP99S)
 	}
 	if rm := ov.RunnerMinutes; !near(rm.Fleet, 620.0/60) || !near(rm.Outside, 1) || !near(rm.Total, 680.0/60) {
 		t.Errorf("runner_minutes = %+v, want fleet %v outside 1", rm, 620.0/60)
@@ -139,8 +140,8 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 			t.Errorf("repo stats = %+v, want 4 jobs and %v min", r.Stats, 680.0/60)
 		}
 	}
-	// queue_trend (14 days and more): today's fleet jobs are Test, E2E and
-	// its re-run; the copies neither start nor wait again.
+	// queue_trend (14 days and more): the fleet jobs started are Test, E2E and
+	// its re-run, and Lint waited too; the copies neither start nor wait again.
 	var ov14 api.Overview
 	decodeEndpoint(t, request("/api/ui/overview?window=14d"), &ov14)
 	n, startedDays := 0, 0
@@ -148,8 +149,8 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 		n += d.N
 		startedDays += d.JobsStarted
 	}
-	if n != 3 || startedDays != 3 {
-		t.Errorf("queue_trend n %d, jobs_started %d; want 3 and 3", n, startedDays)
+	if n != 4 || startedDays != 3 {
+		t.Errorf("queue_trend n %d, jobs_started %d; want 4 and 3", n, startedDays)
 	}
 	all := s.mustQuery(t, store.JobQuery{From: now.Add(-time.Hour), To: now, IncludeCopies: true})
 	// Benchmarks, handed the copies: two more passing runs of Test on
@@ -179,15 +180,15 @@ func TestRerunCopiesCountOnce(t *testing.T) {
 		t.Errorf("statistics population = %d jobs, want 4", len(got))
 	}
 	// Even handed the copies, the analytics leave them out (api.Job.Counted).
-	if r := analytics.Repos(all, nil); len(r) != 1 || r[0].Stats.Jobs != 4 || !near(r[0].Stats.Minutes, 680.0/60) {
+	if r := analytics.Repos(all, nil, nil); len(r) != 1 || r[0].Stats.Jobs != 4 || !near(r[0].Stats.Minutes, 680.0/60) {
 		t.Errorf("rollup over every job = %+v, want 4 jobs", r)
 	}
 	var pop analytics.Population
 	for _, j := range all {
 		pop.Add(j.Job)
 	}
-	if pop.Count != 4 || len(pop.Queues) != 4 || len(pop.Durations) != 4 {
-		t.Errorf("population over every job = %d jobs, %d queues, %d durations; want 4 each", pop.Count, len(pop.Queues), len(pop.Durations))
+	if pop.Count != 4 || len(pop.Durations) != 4 {
+		t.Errorf("population over every job = %d jobs, %d durations; want 4 each", pop.Count, len(pop.Durations))
 	}
 
 	// Machine page and the store's own counts.

@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -159,4 +160,43 @@ func Classify(ranOn string, labels []string, runnerName, runnerGroup string, rul
 		return api.ProviderOther
 	}
 	return api.ProviderOwnNoAgent
+}
+
+// AsksSelfHosted reports whether a job no runner has taken is for a
+// self-hosted runner. A runner need not have the label self-hosted, so
+// neither need the job: its labels must only not be GitHub's or another
+// provider's. One that names no labels may ask for anything.
+func AsksSelfHosted(labels []string, rules []api.ProviderRule) bool {
+	if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) {
+		return true
+	}
+	if len(labels) == 0 || routing.Hosted(labels) {
+		return false
+	}
+	// Without a runner's name it is other, unless a rule says whose it is.
+	p := Classify(api.RanOnOther, labels, "", "", rules)
+	return p == api.ProviderOther || p == api.ProviderOwnNoAgent
+}
+
+// NamesGitHub reports whether a job no runner took was for GitHub's runners:
+// by its labels, or by the runner group GitHub lists it under.
+func NamesGitHub(labels []string, runnerGroup string) bool {
+	return routing.Hosted(labels) || runnerGroup == GitHubHostedGroup || strings.EqualFold(runnerGroup, gitHubLargerGroup)
+}
+
+// MayAskOwn reports whether a job cancelled before any runner took it may
+// have waited for one of the operator's own runners: not when it was for
+// GitHub's, nor when Classify reads its labels or group as another provider's
+// and it does not say self-hosted. Unlike AsksSelfHosted it says yes to a job
+// without labels. A third party's label that one of the fleet's runners
+// carries is the store's to know (Store.Waits).
+func MayAskOwn(labels []string, runnerGroup string, rules []api.ProviderRule) bool {
+	if NamesGitHub(labels, runnerGroup) {
+		return false
+	}
+	if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) {
+		return true
+	}
+	p := Classify(api.RanOnOther, labels, "", runnerGroup, rules)
+	return p == api.ProviderOther || p == api.ProviderOwnNoAgent
 }

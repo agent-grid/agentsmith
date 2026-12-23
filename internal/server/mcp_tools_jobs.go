@@ -80,7 +80,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		{
 			Access: mcp.ReadTool,
 			Name:   "queue_times", Title: "Queue times", Heavy: true,
-			Description: "How long jobs waited for a runner: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued now (or when GitHub was last synced: open_jobs.stale).",
+			Description: "How long jobs waited for one of your own runners, with or without an agent (GitHub-hosted and third-party jobs are left out), by when the wait ended: p50, p95, p99 and max overall and per group, the previous window of equal length, and jobs queued now (or when GitHub was last synced: open_jobs.stale).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...), "repo": repoArg, "repos": reposArg, "workflow": workflowArg,
 				"group_by": mcp.Enum("Default none.", "none", "labels", "repo", "machine", "hour"),
@@ -239,6 +239,10 @@ func (s *Server) toolListRepos(ctx context.Context, raw json.RawMessage) (any, i
 	if err != nil {
 		return nil, 0, err
 	}
+	ended, err := s.Store.Waits(ctx, jobs, now.Add(-d), now, store.JobQuery{Repos: repos})
+	if err != nil {
+		return nil, 0, err
+	}
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return nil, 0, err
@@ -252,7 +256,7 @@ func (s *Server) toolListRepos(ctx context.Context, raw json.RawMessage) (any, i
 		return nil, 0, err
 	}
 	out := mcp.RepoList{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window, Items: []mcp.RepoRow{}}
-	for _, r := range analytics.Repos(jobs, watched) {
+	for _, r := range analytics.Repos(jobs, ended, watched) {
 		row := mcp.RepoRow{
 			Repo: mcp.Clean(r.Repo), Runs: r.Stats.Runs, Jobs: r.Stats.Jobs, SuccessPct: mcp.PctPtr(r.Stats.SuccessPct),
 			DurationP50S: mcp.Seconds(r.Stats.P50S), DurationP95S: mcp.Seconds(r.Stats.P95S),
@@ -493,12 +497,17 @@ func cleanSHA(s string) string {
 
 // ---------------------------------------------------------------------------
 
-func queueStats(qs []float64) mcp.QueueStats {
-	out := mcp.QueueStats{N: len(qs)}
+func queueStats(waits []store.Wait) mcp.QueueStats {
+	var p analytics.Population
+	p.AddWaits(waits)
+	qs := p.Queues
+	out := mcp.QueueStats{N: len(qs), CancelledWaiting: mcp.CancelledWaiting(p.Cancelled)}
 	if len(qs) == 0 {
 		return out
 	}
 	out.P50S, out.P95S, out.P99S = mcp.Seconds(analytics.Percentile(qs, .5)), mcp.Seconds(analytics.Percentile(qs, .95)), mcp.Seconds(analytics.Percentile(qs, .99))
+	over, overPct := analytics.Over5m(qs)
+	out.Over5m, out.Over5mPct = over, mcp.PctPtr(overPct)
 	m := slices.Max(qs)
 	out.MaxS = mcp.Seconds(&m)
 	return out
@@ -520,21 +529,24 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	window, d := windowOr(a.Window, "24h")
 	a.GroupBy = cmp.Or(a.GroupBy, "none")
 	now := s.Now().UTC()
-	records, err := s.Store.QueryJobs(ctx, store.JobQuery{From: now.Add(-2 * d), To: now, Repo: a.Repo, Repos: repos, Workflow: a.Workflow})
+	q := store.JobQuery{From: now.Add(-2 * d), To: now, Repo: a.Repo, Repos: repos, Workflow: a.Workflow}
+	records, err := s.Store.QueryJobs(ctx, q)
 	if err != nil {
 		return nil, 0, err
 	}
-	var cur, prev []float64
-	groups := map[string][]float64{}
-	for _, r := range records {
-		if r.QueueS == nil {
+	waits, err := s.Store.Waits(ctx, records, q.From, q.To, q)
+	if err != nil {
+		return nil, 0, err
+	}
+	var cur, prev []store.Wait
+	groups := map[string][]store.Wait{}
+	for _, w := range waits {
+		if w.Ended.Unix() < now.Add(-d).Unix() { // whole seconds, as the Overview's window
+			prev = append(prev, w)
 			continue
 		}
-		if r.CreatedAt.Before(now.Add(-d)) {
-			prev = append(prev, *r.QueueS)
-			continue
-		}
-		cur = append(cur, *r.QueueS)
+		cur = append(cur, w)
+		r := w.Job
 		var key string
 		switch a.GroupBy {
 		case "labels":
@@ -543,18 +555,21 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 			key = mcp.Clean(r.Repo)
 		case "machine":
 			key = cmp.Or(r.MachineID, r.RanOn, "unknown")
+			if r.NeverStarted() {
+				key = "not_started"
+			}
 		case "hour":
-			key = r.CreatedAt.UTC().Format("15")
+			key = w.Ended.UTC().Format("15")
 		default:
 			continue
 		}
-		groups[key] = append(groups[key], *r.QueueS)
+		groups[key] = append(groups[key], w)
 	}
 	out := mcp.QueueTimes{AsOf: mcp.Time(s.mcpNow()), Window: window, GroupBy: a.GroupBy,
 		Overall: queueStats(cur), Previous: queueStats(prev), Groups: []mcp.QueueGroup{}}
-	for k, qs := range groups {
-		st := queueStats(qs)
-		out.Groups = append(out.Groups, mcp.QueueGroup{Key: k, N: st.N, P50S: st.P50S, P95S: st.P95S, P99S: st.P99S, MaxS: st.MaxS})
+	for k, w := range groups {
+		st := queueStats(w)
+		out.Groups = append(out.Groups, mcp.QueueGroup{Key: k, N: st.N, P50S: st.P50S, P95S: st.P95S, P99S: st.P99S, MaxS: st.MaxS, Over5m: st.Over5m, Over5mPct: st.Over5mPct, CancelledWaiting: st.CancelledWaiting})
 	}
 	slices.SortFunc(out.Groups, func(x, y mcp.QueueGroup) int { return cmp.Or(cmp.Compare(y.N, x.N), cmp.Compare(x.Key, y.Key)) })
 	if len(out.Groups) > mcpMaxLimit {

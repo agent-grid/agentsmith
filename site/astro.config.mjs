@@ -25,6 +25,10 @@ export default defineConfig({
   // never sent to github.io. src/routeData.ts drops .html from canonical URLs.
   trailingSlash: 'never',
   build: { format: 'preserve' },
+  // We use no PostCSS plugins. Saying so stops Vite from searching the folders
+  // above the checkout for a PostCSS config, which on a shared CI runner
+  // another job could have left there.
+  vite: { css: { postcss: {} } },
   integrations: [
     // Sitemap URLs match the canonical ones: <base>, not <base>/.
     sitemap({ serialize: (item) => ({ ...item, url: item.url.replace(/\/$/, '') }) }),
