@@ -177,3 +177,26 @@ func AsksSelfHosted(labels []string, rules []api.ProviderRule) bool {
 	p := Classify(api.RanOnOther, labels, "", "", rules)
 	return p == api.ProviderOther || p == api.ProviderOwnNoAgent
 }
+
+// NamesGitHub reports whether a job no runner took was for GitHub's runners:
+// by its labels, or by the runner group GitHub lists it under.
+func NamesGitHub(labels []string, runnerGroup string) bool {
+	return routing.Hosted(labels) || runnerGroup == GitHubHostedGroup || strings.EqualFold(runnerGroup, gitHubLargerGroup)
+}
+
+// MayAskOwn reports whether a job cancelled before any runner took it may
+// have waited for one of the operator's own runners: not when it was for
+// GitHub's, nor when Classify reads its labels or group as another provider's
+// and it does not say self-hosted. Unlike AsksSelfHosted it says yes to a job
+// without labels. A third party's label that one of the fleet's runners
+// carries is the store's to know (Store.Waits).
+func MayAskOwn(labels []string, runnerGroup string, rules []api.ProviderRule) bool {
+	if NamesGitHub(labels, runnerGroup) {
+		return false
+	}
+	if slices.ContainsFunc(labels, func(l string) bool { return strings.EqualFold(l, "self-hosted") }) {
+		return true
+	}
+	p := Classify(api.RanOnOther, labels, "", runnerGroup, rules)
+	return p == api.ProviderOther || p == api.ProviderOwnNoAgent
+}

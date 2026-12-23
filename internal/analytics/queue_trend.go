@@ -10,16 +10,13 @@ import (
 // QueueTrend is Overview.queue_trend (SPEC.md §5.2): one entry per UTC day
 // from from's day to now's, oldest first. Two populations, each keyed by
 // its own time:
-//   - N and the percentiles: the fleet jobs created that day, by the
-//     Overview queue tile's rules (Population.Add: skipped jobs and re-run copies left out, a
-//     queue time once a job has started, or was cancelled before a
-//     runner took it: JobRecord.FleetWait); records are the window's
-//     jobs, created in [from, now]. A day with none has null percentiles, a
-//     gap, never 0.
+//   - N and the percentiles: the waits that ended that day, waits being the
+//     Overview queue tile's own set (Store.Waits over [from, now]). A day
+//     with none has null percentiles, a gap, never 0.
 //   - JobsStarted: the fleet jobs (not skipped, not re-run copies) that started that day inside
 //     [from, now], whenever created, from starts (Store.FleetStartsByDay
-//     with origin TrendOrigin(from)). Both are fleet jobs, like the chart.
-func QueueTrend(records []store.JobRecord, starts map[int]int, from, now time.Time) []api.QueueDay {
+//     with origin TrendOrigin(from)): fleet jobs only, like the chart.
+func QueueTrend(waits []store.Wait, starts map[int]int, from, now time.Time) []api.QueueDay {
 	from, now = from.UTC(), now.UTC()
 	first := dayStart(from)
 	n := int(dayStart(now).Sub(first)/(24*time.Hour)) + 1
@@ -34,15 +31,9 @@ func QueueTrend(records []store.JobRecord, starts map[int]int, from, now time.Ti
 		}
 		return i
 	}
-	for _, j := range records {
-		if !j.Counted() {
-			continue
-		}
-		if !j.FleetWait() || j.QueueS == nil {
-			continue
-		}
-		if i := at(j.CreatedAt); i >= 0 {
-			queues[i] = append(queues[i], *j.QueueS)
+	for _, w := range waits {
+		if i := at(w.Ended); i >= 0 {
+			queues[i] = append(queues[i], w.Seconds)
 		}
 	}
 	out := make([]api.QueueDay, n)
