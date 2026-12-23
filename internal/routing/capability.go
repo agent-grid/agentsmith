@@ -14,10 +14,14 @@ type Capability struct {
 	Labels []string // as the first job asking for them wrote them
 	// Runners are the online runners that can take these jobs: they carry
 	// every label and are able (Access) to serve a repo that asks for them.
-	// Busy of them run a job now. Possible are the other matching org
-	// runners (group access not verified), never counted as able;
-	// PossibleBusy of them run a job now.
+	// Busy of them run a job now. Possible are the runners that only might:
+	// other matching org runners (group access not verified) and runners
+	// whose labels are not known (Fits), never counted as able; PossibleBusy
+	// of them run a job now.
 	Runners, Busy, Possible, PossibleBusy int
+	// PossibleUnknown of Possible, and PossibleUnknownBusy of PossibleBusy,
+	// are there for their unknown labels. They are never in Runners.
+	PossibleUnknown, PossibleUnknownBusy int
 	// Waiting jobs ask for the set now; Oldest is when the oldest of them
 	// was created (zero with none).
 	Waiting int
@@ -27,10 +31,13 @@ type Capability struct {
 	// only asked for the set before. WaitingUnmatched are the waiting jobs
 	// whose repo has none of the Runners.
 	WaitingRunners, WaitingUnmatched int
-	// WaitingPossible are the matching org runners that might take a waiting
+	// WaitingPossible are the possible runners that might take a waiting
 	// job (WaitingPossibleBusy of them busy). An org runner verified for one
 	// repo and not for another that waits is among them and in Runners.
 	WaitingPossible, WaitingPossibleBusy int
+	// WaitingUnknown of WaitingPossible, WaitingUnknownBusy of them busy, are
+	// there for their unknown labels.
+	WaitingUnknown, WaitingUnknownBusy int
 	// IdleCanTake are the idle runners among WaitingRunners.
 	// TakeableSince is when the oldest waiting job such a runner can take
 	// was created (zero with none).
@@ -123,13 +130,15 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 	}
 	for _, d := range all {
 		for _, r := range runners {
-			if ok, _ := Match(r.Labels, d.Labels); !ok {
+			fit, _ := Fits(r.Labels, r.LabelsUnknown, d.Labels)
+			if fit == FitNo {
 				continue
 			}
+			unknown := fit == FitUnknown
 			able, possible, ableWaiting, possibleWaiting := false, false, false, false
 			var takeable time.Time // the oldest waiting job it can take
 			for repo, a := range d.repos {
-				can, may := r.access(repo)
+				can, may := r.may(repo, fit)
 				possible = possible || may
 				possibleWaiting = possibleWaiting || may && a.waiting > 0
 				if !can {
@@ -151,6 +160,12 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 				if r.Busy {
 					d.PossibleBusy++
 				}
+				if unknown {
+					d.PossibleUnknown++
+					if r.Busy {
+						d.PossibleUnknownBusy++
+					}
+				}
 			}
 			if ableWaiting {
 				d.WaitingRunners++
@@ -165,6 +180,12 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 				d.WaitingPossible++
 				if r.Busy {
 					d.WaitingPossibleBusy++
+				}
+				if unknown {
+					d.WaitingUnknown++
+					if r.Busy {
+						d.WaitingUnknownBusy++
+					}
 				}
 			}
 		}

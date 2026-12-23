@@ -11,6 +11,7 @@ import (
 const (
 	WhyCanTake  = "can_take"       // able (Access) and its labels match
 	WhyPossible = "org_runner"     // an org runner that matches: group access not verified
+	WhyUnknown  = "labels_unknown" // registered for the repo or its org, its labels not known: it might
 	WhyReserved = "release_only"   // a reserved label (Reserved) and no match
 	WhyPlatform = "wrong_platform" // registered for the repo or its org, another OS or arch
 	WhyLabels   = "missing_labels" // registered for the repo or its org, other labels missing
@@ -34,8 +35,11 @@ func platformWord(l string) bool {
 // free for the job, as GitHub would give it one.
 func Explain(r Runner, g Group) Why {
 	able, possible := r.access(g.Repo)
-	ok, missing := Match(r.Labels, g.Labels)
+	fit, missing := Fits(r.Labels, r.LabelsUnknown, g.Labels)
+	ok := fit == FitYes
 	switch {
+	case fit == FitUnknown && (able || possible):
+		return Why{Reason: WhyUnknown}
 	case ok && able:
 		return Why{Reason: WhyCanTake}
 	case ok && possible:

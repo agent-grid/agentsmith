@@ -23,6 +23,35 @@ func Match(have, want []string) (bool, []string) {
 	return len(missing) == 0, missing
 }
 
+// Fit is how a runner's labels stand to a job's.
+type Fit int
+
+const (
+	FitNo      Fit = iota // its known labels lack one
+	FitUnknown            // its labels are not known, and not all of these are proven
+	FitYes                // it carries them all
+)
+
+// Fits is the one rule for labels, known or not. A runner's labels are known
+// when GitHub gave them (its runner list or its runner group's membership) or
+// AgentSmith registered it with them: then Match decides. Otherwise have is
+// only what is proven, by the jobs it ran (a job that ran on it with a label
+// proves it carried that label), and absence proves nothing: it fits a job
+// whose labels are all proven, and for any other the answer is unknown, never
+// no (SPEC.md §3.5 "Unknown labels"). missing is what FitNo lacks, or what
+// FitUnknown has no proof of. No label is special, self-hosted included: a
+// runner can be registered without GitHub's defaults.
+func Fits(have []string, unknown bool, want []string) (fit Fit, missing []string) {
+	ok, missing := Match(have, want)
+	switch {
+	case ok:
+		return FitYes, nil
+	case unknown:
+		return FitUnknown, missing
+	}
+	return FitNo, missing
+}
+
 // Hosted reports whether a label set names a GitHub-hosted image and not
 // self-hosted.
 func Hosted(labels []string) bool {

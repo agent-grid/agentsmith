@@ -12,14 +12,26 @@ import (
 type Runner struct {
 	MachineID string
 	Scope     string   // "owner/repo" or "owner"
-	Labels    []string // as GitHub matches them
+	Labels    []string // as GitHub matches them; with LabelsUnknown, only the proven ones
 	Busy      bool     // running a job now
 	// Repos: for an org runner, the repos its runner group is verified to
 	// allow, from fresh evidence only (Access); nil when nothing is verified.
 	Repos []string
+	// LabelsUnknown: its labels could not be read (Fits).
+	LabelsUnknown bool
 }
 
 func (r Runner) access(repo string) (able, possible bool) { return Access(r.Scope, r.Repos, repo) }
+
+// may is access for a runner whose labels fit (FitYes or FitUnknown): able
+// only with labels that are all known or proven.
+func (r Runner) may(repo string, fit Fit) (able, possible bool) {
+	able, possible = r.access(repo)
+	if fit == FitUnknown {
+		return false, able || possible
+	}
+	return able, possible
+}
 
 // Job is one job no runner has started yet.
 type Job struct {
@@ -32,6 +44,7 @@ type Job struct {
 const (
 	IdleCanTake  = "can_take" // able (Access) and its labels match a waiting job
 	IdlePossible = "possible" // an org runner that matches: group access not verified
+	IdleUnknown  = "unknown"  // may serve a waiting job's repo, its labels not known
 	IdleReserved = "reserved" // carries a reserved label (Reserved) and matches none
 	IdleLabels   = "labels"   // in scope for a waiting job's repo, labels missing
 	IdleScope    = "scope"    // registered to another repo or org
@@ -46,9 +59,13 @@ type Group struct {
 	Oldest time.Time // creation of the oldest
 	Hosted bool      // names a GitHub-hosted image: no fleet runner takes it
 	// Online runners that can take it (able by Access, labels match) and how
-	// many of them are busy; matching org runners whose group access is not
-	// verified (possible only) and how many of those are busy.
+	// many of them are busy; the runners that only might (matching org
+	// runners whose group access is not verified, and runners whose labels
+	// are not known) and how many of those are busy.
 	Eligible, EligibleBusy, Possible, PossibleBusy int
+	// PossibleUnknown of Possible are there for their labels, which are not
+	// known; PossibleUnknownBusy of them are busy.
+	PossibleUnknown, PossibleUnknownBusy int
 }
 
 // Waiting is the live picture: waiting jobs by group and why each idle
@@ -110,7 +127,7 @@ func Classify(runners []Runner, jobs []Job) Waiting {
 		if reserved {
 			out.Reserved++
 		}
-		canTake, possible, inScope := false, false, false
+		canTake, possible, unknown, inScope := false, false, false, false
 		for gi := range out.Groups {
 			g := &out.Groups[gi]
 			if g.Hosted || len(g.Labels) == 0 {
@@ -121,7 +138,18 @@ func Classify(runners []Runner, jobs []Job) Waiting {
 				continue
 			}
 			inScope = true
-			if ok, _ := Match(r.Labels, g.Labels); !ok {
+			fit, _ := Fits(r.Labels, r.LabelsUnknown, g.Labels)
+			if fit == FitNo {
+				continue
+			}
+			if fit == FitUnknown {
+				g.Possible++
+				g.PossibleUnknown++
+				if r.Busy {
+					g.PossibleBusy++
+					g.PossibleUnknownBusy++
+				}
+				unknown = true
 				continue
 			}
 			if may {
@@ -145,6 +173,8 @@ func Classify(runners []Runner, jobs []Job) Waiting {
 			out.Class[ri] = IdleCanTake
 		case possible:
 			out.Class[ri] = IdlePossible
+		case unknown:
+			out.Class[ri] = IdleUnknown
 		case reserved:
 			out.Class[ri] = IdleReserved
 		case !fleetWaits:
