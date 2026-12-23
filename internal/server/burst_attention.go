@@ -200,13 +200,7 @@ func (s *Server) attentionBurst(ctx context.Context, settings api.Settings, now 
 		if !known && err == nil {
 			blocked = []string{api.BurstBlockedSyncStale}
 			blind(burstWhy(blocked))
-			return
-		}
-		if seen.known.After(from) {
-			from = seen.known
-		}
-		// Not before the loops saw that nothing is missing any more.
-		if !seen.ready.IsZero() && !seen.known.IsZero() && now.Sub(from) >= limit {
+		} else {
 			blind("no check got through, and the server's log says why")
 		}
 	}
