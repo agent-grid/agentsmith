@@ -40,7 +40,9 @@ type burstState struct {
 	mu sync.Mutex
 	// access is what the engine's clients were made from, zero when they are
 	// not to be used.
-	access     burstAccess
+	access burstAccess
+	// made is what they were made from, also when they are not to be used.
+	made       burstAccess
 	checkGroup func(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error)
 	// attention is what the last run of the reaper could not finish.
 	attention []burst.Attention
@@ -142,8 +144,9 @@ func (s *Server) burstReady(ctx context.Context) (bool, error) {
 	if b.engine.Install == "" { // before its first run; it never changes
 		b.engine.Install = a.install
 	}
-	b.engine.UseClients(c.cloud, c.runners)
-	b.access, b.checkGroup = a, c.checkGroup
+	b.engine.UseClients(c.cloud, c.runners, burst.Changed{Account: !sameAzureAccount(&a.azure, &b.made.azure),
+		CloudCredential: a.azureSecret != b.made.azureSecret, GitHubToken: a.github != b.made.github})
+	b.access, b.made, b.checkGroup = a, a, c.checkGroup
 	return true, nil
 }
 

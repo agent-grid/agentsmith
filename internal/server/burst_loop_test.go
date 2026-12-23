@@ -38,6 +38,15 @@ type outside struct {
 	onCheck func()          // while the runner group is checked
 	onList  func(ctx context.Context)
 	onDrop  func() // before a VM is deleted
+	// fail runs first in some calls, and what it returns is their error.
+	fail func(call string) error
+}
+
+func (o *outside) failed(call string) error {
+	if o.fail == nil {
+		return nil
+	}
+	return o.fail(call)
 }
 
 func (o *outside) open(_ string, a burstAccess) (*burstClients, error) {
@@ -51,6 +60,9 @@ func (o *outside) open(_ string, a burstAccess) (*burstClients, error) {
 		if o.onCheck != nil {
 			o.onCheck()
 		}
+		if err := o.failed("check"); err != nil {
+			return 0, err
+		}
 		return 7, nil
 	}}, nil
 }
@@ -58,6 +70,9 @@ func (o *outside) open(_ string, a burstAccess) (*burstClients, error) {
 type outsideCloud struct{ *outside }
 
 func (c outsideCloud) Create(_ context.Context, vm burst.VMSpec) error {
+	if err := c.failed("create"); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.did = append(c.did, "create")
@@ -77,6 +92,9 @@ func (c outsideCloud) Get(_ context.Context, name string) (burst.VM, error) {
 func (c outsideCloud) Delete(_ context.Context, name string) error {
 	if c.onDrop != nil {
 		c.onDrop()
+	}
+	if err := c.failed("delete"); err != nil {
+		return err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -117,6 +135,9 @@ func (r outsideRunners) Register(_ context.Context, spec burst.RunnerSpec) (int6
 }
 
 func (r outsideRunners) List(_ context.Context, org string) ([]burst.Runner, error) {
+	if err := r.failed("runners"); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.orgs[org] = true
@@ -446,6 +467,100 @@ func TestBurstClientsFollowSettings(t *testing.T) {
 	// The installation id is made once and kept.
 	if o[0].install == "" || o[0].install != o[2].install || o[0].install != e.srv.burst.engine.Install {
 		t.Errorf("installation ids %q %q %q", o[0].install, o[2].install, e.srv.burst.engine.Install)
+	}
+}
+
+// An answer to a call from before the clients were replaced still pauses, unless
+// the credential or the account that it is about was replaced.
+func TestBurstLateAnswers(t *testing.T) {
+	quota := &burst.CloudError{Code: burst.CloudQuota, Definite: true}
+	refused := &burst.CloudError{Code: burst.CloudCredential, Definite: true}
+	secret := func(key, value string) func(*loopEnv) {
+		return func(e *loopEnv) { e.ok(e.st.PutSecret(e.t.Context(), key, value)) }
+	}
+	azure := func(edit func(*api.AzureSettings)) func(*loopEnv) {
+		return func(e *loopEnv) { e.store(func(b *api.BurstSettings) { edit(b.Azure) }) }
+	}
+	newSecret, newToken := secret(store.SecretBurstAzure, "fake-new"), secret(store.SecretBurstGitHub, "fake-new")
+	size := azure(func(a *api.AzureSettings) { a.VMSize = "Standard_D4ads_v6" })
+	account := azure(func(a *api.AzureSettings) { a.ClientID = otherUUID })
+	for name, tc := range map[string]struct {
+		call   string
+		err    error
+		change func(*loopEnv)
+		want   string
+	}{
+		"quota, new GitHub token":         {"create", quota, newToken, burst.PauseQuota},
+		"quota, new size":                 {"create", quota, size, burst.PauseQuota},
+		"quota, new Azure secret":         {"create", quota, newSecret, burst.PauseQuota},
+		"quota, new account":              {"create", quota, account, ""},
+		"Azure refuses, new GitHub token": {"delete", refused, newToken, burst.PauseCredential},
+		"Azure refuses, new size":         {"delete", refused, size, burst.PauseCredential},
+		"Azure refuses, new Azure secret": {"delete", refused, newSecret, ""},
+		"Azure refuses, new account":      {"delete", refused, account, ""},
+		"Azure refuses, same secret again": {"delete", refused, func(e *loopEnv) {
+			secret(store.SecretBurstAzure, "")(e)
+			e.srv.passBurst(t.Context())
+			secret(store.SecretBurstAzure, "fake-"+store.SecretBurstAzure)(e)
+		}, burst.PauseCredential},
+		"GitHub refuses, new Azure secret": {"runners", burst.ErrRunnerCredential, newSecret, burst.PauseCredential},
+		"GitHub refuses, new GitHub token": {"runners", burst.ErrRunnerCredential, newToken, ""},
+		"group check, new Azure secret":    {"check", burst.ErrRunnerCredential, newSecret, burst.PauseCredential},
+		"group check, new GitHub token":    {"check", burst.ErrRunnerCredential, newToken, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newLoopEnv(t, api.BurstOn)
+			orphan := burst.VMName(testInstall, burst.NewRowID())
+			e.out.vms[orphan] = burst.VM{Name: orphan}
+			asked := 0
+			e.out.fail = func(call string) error {
+				if call != tc.call || asked > 0 {
+					return nil
+				}
+				asked++
+				before := len(e.out.opened)
+				tc.change(e)
+				if ready, err := e.srv.burstReady(t.Context()); !ready || err != nil || len(e.out.opened) != before+1 {
+					t.Errorf("no new clients: %v %v", ready, err)
+				}
+				return tc.err
+			}
+			if tc.call == "create" || tc.call == "check" {
+				e.evaluate()
+			} else {
+				e.srv.reapBurst(t.Context())
+			}
+			if p, err := e.srv.burst.engine.PauseState(t.Context()); err != nil || asked != 1 || p.Reason != tc.want {
+				t.Errorf("asked %d times, paused by %q, want %q; %v", asked, p.Reason, tc.want, err)
+			}
+			if tc.want != "" {
+				return
+			}
+			// The clients in use now still pause.
+			e.out.fail = func(call string) error {
+				if call == tc.call {
+					return tc.err
+				}
+				return nil
+			}
+			e.out.vms[orphan] = burst.VM{Name: orphan}
+			for range 2 { // the first judges the start that failed, and its pool waits
+				e.advance(time.Hour)
+				e.synced(func(*api.GitHubStatus) {})
+				if tc.call == "create" || tc.call == "check" {
+					e.evaluate()
+				} else {
+					e.srv.reapBurst(t.Context())
+				}
+			}
+			now := burst.PauseCredential
+			if tc.err == quota {
+				now = burst.PauseQuota
+			}
+			if p, err := e.srv.burst.engine.PauseState(t.Context()); err != nil || p.Reason != now {
+				t.Errorf("the new clients: paused by %q, want %q; %v", p.Reason, now, err)
+			}
+		})
 	}
 }
 

@@ -462,7 +462,7 @@ func TestClientsReplacedMeanwhile(t *testing.T) {
 	w, other := newWorld(t), newWorld(t)
 	w.addVM(burst.VMName("0123456789", "0123456789ab"), w.clock)
 	w.deleteErr = refused
-	w.onListVMs = func() { w.e.UseClients(cloud{other}, github{w}) }
+	w.onListVMs = func() { w.e.UseClients(cloud{other}, github{w}, burst.Changed{Account: true}) }
 	if _, err := w.reap(minute); err == nil || !slices.Contains(w.calls, "delete vm") || len(other.calls) != 0 {
 		t.Errorf("%v, calls %v, in the new account %v", err, w.calls, other.calls)
 	}
@@ -482,7 +482,7 @@ func TestClientsReplacedMeanwhile(t *testing.T) {
 		if ok, err := w.st.UpdateBurstVM(t.Context(), r); !ok || err != nil {
 			t.Error(ok, err)
 		}
-		w.e.UseClients(cloud{other}, github{w})
+		w.e.UseClients(cloud{other}, github{w}, burst.Changed{Account: true})
 	}
 	if _, err := w.start(); !errors.Is(err, burst.ErrNotStarted) || len(w.vms) != 0 || len(other.calls) != 0 {
 		t.Errorf("%v, %d VMs left, in the new account %v", err, len(w.vms), other.calls)

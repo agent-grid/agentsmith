@@ -74,7 +74,7 @@ type Engine struct {
 
 	mu       sync.Mutex
 	starting map[string]bool // rows whose Start is running in this process
-	replaced int             // how often UseClients was called
+	replaced replaced        // how often each part was
 	unstored *Pause          // a pause that could not be stored yet
 
 	storing sync.Mutex // held while unstored is stored, and while Resume ends a pause
@@ -116,32 +116,49 @@ type StartSpec struct {
 // going on uses the new ones from its next call on, but a run of the reaper
 // and a start keep their cloud client: the new one may reach another account
 // once no row is live. The caller sees to it that it reaches the same VMs
-// while one is.
-func (e *Engine) UseClients(c Cloud, r Runners) {
+// while one is. changed is what an answer that is still to come can no longer
+// speak for: see saw.
+func (e *Engine) UseClients(c Cloud, r Runners, changed Changed) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.Cloud, e.Runners = c, r
-	e.replaced++
+	if changed.Account {
+		e.replaced.account++
+	}
+	if changed.Account || changed.CloudCredential {
+		e.replaced.cloudCredential++
+	}
+	if changed.GitHubToken {
+		e.replaced.githubToken++
+	}
 }
+
+// Changed is what new clients have that those before did not. Other settings,
+// such as the size of a VM, are not in it.
+type Changed struct {
+	Account         bool // the cloud's, so its quota and its credential too
+	CloudCredential bool
+	GitHubToken     bool
+}
+
+type replaced struct{ account, cloudCredential, githubToken int }
 
 func (e *Engine) cloud() boundedCloud {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	made := e.replaced
-	return boundedCloud{e.Cloud, func(ctx context.Context, err error, start bool) {
-		e.mu.Lock()
-		old := e.replaced != made
-		e.mu.Unlock()
-		if !old { // what an old credential may do says nothing about the new one
-			e.saw(ctx, err, start)
-		}
-	}}
+	return boundedCloud{e.Cloud, e.sawNow()}
 }
 
 func (e *Engine) runners() boundedRunners {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return boundedRunners{e.Runners, e.saw}
+	return boundedRunners{e.Runners, e.sawNow()}
+}
+
+// sawNow is saw for a call with the clients of now. Hold e.mu.
+func (e *Engine) sawNow() sawFunc {
+	asked := e.replaced
+	return func(ctx context.Context, err error, start bool) { e.saw(ctx, err, start, asked) }
 }
 
 // control reads the settings and the pause. With an error nothing may start.
