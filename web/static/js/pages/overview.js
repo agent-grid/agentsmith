@@ -31,6 +31,7 @@ import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
 import { pauseBanner, pausedUntil, pauseWhy } from '../syncpause.js';
 import { pctl, PCTL_ABOUT } from '../pctl.js';
+import { clock, stamp, zoneCaption } from '../clock.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
 
 // The Overview's windows; the server says which it offers now (90d once job
@@ -250,10 +251,6 @@ function attentionItems(d, machines, details, ls) {
   return items;
 }
 
-function clock(t) {
-  return new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
-}
-
 // GitHub sync status for the page header: one compact item, counters in the
 // InfoTip. Null when GitHub is not connected (the banner covers that).
 function syncStatus(g) {
@@ -289,7 +286,7 @@ function githubBanner() {
 }
 
 // Draining (SPEC §7): one row per machine with a drain, its one-line state,
-// "last known HH:MM" as its own label when stale; the line never repeats it.
+// "last known HH:MM PST" as its own label when stale; the line never repeats it.
 function drainingRows(d, machines) {
   const list = d.draining || [];
   if (!list.length) return null;
@@ -734,7 +731,6 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const stepS = bucketSeconds(pts, win);
   const bucket = durWords(stepS);
   const box = h('div');
-  const fmtT = t => new Date(t).toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   const rs = d.runner_scope;
   let filterNote = null;
   if (rs) {
@@ -765,7 +761,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
   const total = d.runners.total || 0;
   const state = p => (!isNum(p.busy_runners) ? 'No data' : p.busy_runners > 0 ? 'Busy' : 'Idle');
   const data = dataToggle(pts, [
-    { label: 'Bucket start', cell: p => fmtT(p.t) },
+    { label: 'Bucket start', cell: p => stamp(p.t) },
     { label: 'State', cell: state },
     { label: 'Online (avg)', num: true, cell: p => (isNum(p.online_runners) ? fmtNum(p.online_runners, 1) : kit.dash()) },
     { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : kit.dash()) },
@@ -809,7 +805,8 @@ function runnersChart(ctx, d, win, fw = () => null) {
   // Under a runner scope idle_cant_take is null (fleet-wide data only).
   const cant = d.runner_scope?.scoped ? [] : [['cant', 'Idle, can\'t take waiting jobs']];
   const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ...cant, ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ['nodata', 'No data']]);
-  const panel = panelWith(head, [legendRow, data.button], [keptNote, runnersSummary(sum, total, stepS, ws), box, data.box]);
+  const panel = panelWith(head, [legendRow, data.button], [keptNote, runnersSummary(sum, total, stepS, ws), box,
+    h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(pts[0].t, pts[pts.length - 1].t)), data.box]);
   panel.draw = draw;
   return panel;
 }

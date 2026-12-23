@@ -234,6 +234,7 @@ table.t .pbar { width: 44px; }
 .chart .dot { fill: var(--as-chart-line); }
 .spark { display: block; }
 .spark .line { fill: none; stroke: var(--as-text-muted); stroke-width: 1.2; }
+.chart-zone { color: var(--as-text-muted); font-size: 11px; text-align: right; }
 .chart-tip { color: var(--as-text-muted); font-family: var(--as-font-mono); font-size: 11px; min-height: 16px; margin-top: 4px; }
 
 /* Runners chart (Overview): no data (hatched, never zero) · idle (baseline) · busy */

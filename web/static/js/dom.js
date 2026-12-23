@@ -4,6 +4,8 @@
 // (/docs/diagrams/NN-name.light|dark.svg) and the fixed help pages in
 // HELP_LINKS. Never use innerHTML with data.
 
+import { stamp } from './clock.js';
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export function isGitHubURL(u) {
@@ -173,9 +175,7 @@ export function fmtAgo(t, now = Date.now()) {
 }
 
 export function fmtTime(t) {
-  const d = parseTime(t);
-  if (!d) return NA;
-  return d.toLocaleString('en-GB', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  return stamp(t) || NA;
 }
 
 export function fmtISO(t) {
