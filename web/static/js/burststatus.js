@@ -12,12 +12,11 @@ const vmsOf = n => `${n} cloud ${n === 1 ? 'VM' : 'VMs'}`;
 const count = n => `${n} ${n === 1 ? 'VM' : 'VMs'}`;
 
 // BurstStatus.blocked, with what to do. A delete needs all but the last two.
-// set-credential refuses a terminal, which would show the secret.
 const BLOCKED = {
   unavailable: 'This server can\'t create or delete cloud VMs: this version can\'t yet, or it is a demo or development server.',
-  azure_unset: 'The Azure settings are missing. For now only the API can set them.',
-  azure_secret_missing: 'The Azure client secret is not stored. On the server, pipe it into agentsmith server burst set-credential azure.',
-  github_token_missing: 'The GitHub token for on-demand runners is not stored. On the server, pipe it into agentsmith server burst set-credential github.',
+  azure_unset: 'The Azure settings are missing. Set them under Azure below.',
+  azure_secret_missing: 'The Azure client secret is not stored. The command for it is under Azure below.',
+  github_token_missing: 'The GitHub token for on-demand runners is not stored. The command for it is under Azure below.',
   clients_failed: 'The connection to Azure and GitHub could not be set up. The server\'s log says why.',
   sync_stale: 'GitHub was not read recently, so what waits is not known. See the GitHub card above.',
   no_pools: 'No jobs may use them yet. Add some below.',
@@ -139,8 +138,9 @@ const WHY = 'Asked again so a signed-in browser alone cannot start or delete clo
 const usable = s => !!s && !!s.day && [s.vms, s.blocked, s.pools].every(Array.isArray);
 
 // burstStatus is { top, foot, refresh }: top goes first in the card, foot
-// last. With nothing to say, top is empty and foot folds what is left.
-export function burstStatus(ctx) {
+// last. With nothing to say, top is empty and foot folds what is left. onRead
+// gets each state that could be read.
+export function burstStatus(ctx, onRead = () => {}) {
   // One message element for good: a screen reader announces a change in it.
   const head = h('div'), msg = h('div', { class: 'msg', role: 'status', tabindex: '-1' }), rest = h('div');
   const top = h('div', { class: 'burst-state', 'data-scope': 'burst-state' }, head, msg, rest), foot = h('div');
@@ -183,6 +183,7 @@ export function burstStatus(ctx) {
 
   function show(s, said = null, focus = false) {
     turn++; // an older read may still be on its way
+    onRead(s);
     const w = statusWords(s), again = check();
     const day = h('div', { class: 'row small muted' }, dayWords(s), again);
     if (!w) {

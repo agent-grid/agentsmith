@@ -59,10 +59,11 @@ export function makeStore(st) {
         return st;
       });
     },
-    // burst: the whole on-demand runners object, PATCH {burst}.
-    async burst(value) {
+    // burst: the on-demand runners object, or only its mode, PATCH {burst}.
+    // extra goes beside it: password, confirm_limits.
+    async burst(value, extra = {}) {
       return serial(async () => {
-        const out = await api.patchSettings({ burst: value });
+        const out = await api.patchSettings({ burst: value, ...extra });
         st.burst = out.burst;
         return st;
       });
