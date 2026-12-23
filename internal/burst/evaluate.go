@@ -59,7 +59,7 @@ func (e *Engine) Evaluate(ctx context.Context, s Sample) (out Evaluation, err er
 	}
 	defer e.evaluating.Unlock()
 	if !s.At.After(e.evaluated) {
-		return Evaluation{Skipped: true}, nil
+		return Evaluation{Skipped: true}, e.notAhead(e.evaluated)
 	}
 	e.evaluated = s.At
 	defer func() { err = errors.Join(err, e.storePause(ctx)) }()
@@ -70,8 +70,10 @@ func (e *Engine) Evaluate(ctx context.Context, s Sample) (out Evaluation, err er
 	}
 	// The memory of samples ends with the process. A VM made since this one
 	// says the same, and the sample does not know of it.
-	if slices.ContainsFunc(rows, func(r Row) bool { return !r.CreatedAt.Before(s.At.Truncate(time.Second)) }) {
-		return Evaluation{Skipped: true}, nil
+	for _, r := range rows {
+		if !r.CreatedAt.Before(s.At.Truncate(time.Second)) {
+			return Evaluation{Skipped: true}, e.notAhead(r.CreatedAt)
+		}
 	}
 
 	errs := []error{e.judge(ctx, s)}
@@ -100,13 +102,25 @@ func (e *Engine) Evaluate(ctx context.Context, s Sample) (out Evaluation, err er
 			reason = HeldUnknown
 			if errors.As(err, new(noReserve)) {
 				noCount[org], reason = true, HeldReserve
-			} else if now, _ := e.held(ctx, spec, len(out.Started)); now != "" {
+			}
+			if now, _ := e.held(ctx, spec, len(out.Started)); now != "" {
 				reason = now // paused or turned off just then
 			}
 		}
 		out.Held = append(out.Held, Held{spec, reason})
 	}
 	return out, errors.Join(errs...)
+}
+
+// ErrClock: the last VM or sample is dated in the future, so the clock was set
+// back. Until it is past that time no sample is evaluated.
+var ErrClock = errors.New("the clock was set back: nothing is evaluated until it passes the last VM or sample")
+
+func (e *Engine) notAhead(t time.Time) error {
+	if t.After(e.Now()) {
+		return ErrClock
+	}
+	return nil
 }
 
 func holdAll(specs []StartSpec, reason string) []Held {

@@ -19,13 +19,14 @@ const sweepTimeout = 10 * time.Minute
 const reapTimeout = 15 * time.Minute
 
 // boundedCloud and boundedRunners give every call the engine makes its own
-// deadline, and show every error to saw, which pauses burst for some.
+// deadline, and show every error to saw, which pauses burst for some. start
+// says that the call is part of a start, so it is about a pool of now.
 type boundedCloud struct {
 	c   Cloud
 	saw sawFunc
 }
 
-type sawFunc func(ctx context.Context, err error, create bool)
+type sawFunc func(ctx context.Context, err error, start bool)
 
 func (b boundedCloud) Create(ctx context.Context, vm VMSpec) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
@@ -76,7 +77,7 @@ func (b boundedRunners) MayStart(ctx context.Context, org string) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	err := b.r.MayStart(ctx, org)
-	b.saw(ctx, err, false)
+	b.saw(ctx, err, true)
 	return err
 }
 
@@ -84,7 +85,7 @@ func (b boundedRunners) Register(ctx context.Context, spec RunnerSpec) (int64, s
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	id, jit, err := b.r.Register(ctx, spec)
-	b.saw(ctx, err, false)
+	b.saw(ctx, err, true)
 	return id, jit, err
 }
 

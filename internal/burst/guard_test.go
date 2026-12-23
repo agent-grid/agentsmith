@@ -52,6 +52,8 @@ func TestGuard(t *testing.T) {
 
 		{"dollars at the cap, each at its price", func(s *standing) { s.rows = []Row{vm(2*time.Hour, 0, 1), vm(3*time.Hour, time.Hour, 1.5)} }, HeldSpendCap},
 		{"dollars below", func(s *standing) { s.rows = []Row{vm(2*time.Hour, 0, 1), vm(3*time.Hour, time.Hour, 1.49)} }, ""},
+		{"dollars not a number", func(s *standing) { s.control.MaxUSDPerDay = math.NaN() }, HeldSpendCap},
+		{"a negative cap", func(s *standing) { s.control.MaxUSDPerDay = -1 }, HeldSpendCap},
 		{"no dollars allowed", func(s *standing) { s.control.MaxUSDPerDay = 0 }, HeldSpendCap},
 
 		{"one below max_vms", func(s *standing) { s.rows = rows(3, Row{State: Booting}) }, ""},

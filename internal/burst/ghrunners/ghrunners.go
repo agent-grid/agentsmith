@@ -72,17 +72,20 @@ func (r *Runners) Register(ctx context.Context, spec burst.RunnerSpec) (int64, s
 	return id, config, nil
 }
 
-// credential marks an answer that refuses the token itself: it is wrong, has
-// expired or lacks a permission. A rate limit is not one, and neither is a 404,
-// which can be about the thing that was asked for.
+// credential marks an answer that refuses the token itself (401: it is wrong
+// or has expired) or its access to this organization (403). A rate limit is
+// neither, and nor is a 404, which can be about the thing that was asked for.
 func credential(err error) error {
 	var failure *github.HTTPError
 	if !errors.As(err, &failure) {
 		return err
 	}
 	_, limited := failure.RetryAt(time.Time{})
-	if failure.Status == http.StatusUnauthorized || failure.Status == http.StatusForbidden && !limited {
+	switch {
+	case failure.Status == http.StatusUnauthorized:
 		return fmt.Errorf("%w: %w", burst.ErrRunnerCredential, err)
+	case failure.Status == http.StatusForbidden && !limited:
+		return fmt.Errorf("%w: %w", burst.ErrRunnerForbidden, err)
 	}
 	return err
 }

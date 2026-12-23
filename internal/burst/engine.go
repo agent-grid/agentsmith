@@ -127,6 +127,9 @@ func (e *Engine) write(ctx context.Context, r *Row) (bool, error) {
 // tells every later pass what may exist, wherever this stops. It asks for the
 // mode, the pause and GitHub's reserve only; Evaluate applies the rest.
 func (e *Engine) Start(ctx context.Context, spec StartSpec) (Row, error) {
+	if !(spec.USDPerHour > 0) { // the spend cap would not see it
+		return Row{}, errors.Join(ErrNotStarted, errors.New("the VM has no price"))
+	}
 	c, err := e.control(ctx)
 	if err != nil {
 		return Row{}, err

@@ -31,7 +31,8 @@ func incomplete(err error) error {
 // repos are full names. The burst token can't read repositories, so poll
 // does, with the polling credential; nothing else may use poll meanwhile.
 // Any other error than ErrGroupOpen is a read that failed: no start either.
-// burst.ErrRunnerCredential is about burst's token only, never poll's.
+// burst.ErrRunnerCredential and ErrRunnerForbidden are about burst's token
+// only, never poll's.
 func (r *Runners) CheckGroup(ctx context.Context, poll *github.Client, org, name string, repos []string) (int64, error) {
 	if len(repos) == 0 {
 		return 0, open("the pool has no repositories")

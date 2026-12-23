@@ -91,15 +91,20 @@ func (e *Engine) Resume(ctx context.Context) error {
 
 // Saw pauses burst when err, of a call to the cloud or GitHub with burst's
 // credentials, says that one was refused. The engine does it for its own
-// calls; the caller does for the check of the runner group.
-func (e *Engine) Saw(ctx context.Context, err error) { e.saw(ctx, err, false) }
+// calls; the caller does for the check of the runner group before a start.
+func (e *Engine) Saw(ctx context.Context, err error) { e.saw(ctx, err, true) }
 
-func (e *Engine) saw(ctx context.Context, err error, create bool) {
+// saw: no access to one organization pauses only on a start. Passes and the
+// reaper also ask about organizations that are in no pool any more, and those
+// must not stop the others.
+func (e *Engine) saw(ctx context.Context, err error, start bool) {
 	reason := ""
 	switch {
-	case has(err, func(err error) bool { return err == ErrRunnerCredential || cloudCode(err) == CloudCredential }):
+	case has(err, func(err error) bool {
+		return err == ErrRunnerCredential || start && err == ErrRunnerForbidden || cloudCode(err) == CloudCredential
+	}):
 		reason = PauseCredential
-	case create && has(err, func(err error) bool { return cloudCode(err) == CloudQuota }):
+	case start && has(err, func(err error) bool { return cloudCode(err) == CloudQuota }):
 		reason = PauseQuota
 	default:
 		return

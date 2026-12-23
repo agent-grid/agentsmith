@@ -1023,7 +1023,7 @@ func TestStopDuringStart(t *testing.T) {
 	w := newWorld(t)
 	ctx, stop := context.WithCancel(t.Context())
 	w.onCreate = stop
-	r, err := w.e.Start(ctx, burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", GroupID: groupID, Labels: []string{"linux"}, Lifetime: time.Hour})
+	r, err := w.e.Start(ctx, burst.StartSpec{Org: "acme", Repo: "acme/web", Group: "ci", GroupID: groupID, Labels: []string{"linux"}, Lifetime: time.Hour, USDPerHour: 0.5})
 	if err != nil || r.State != burst.Booting {
 		t.Fatalf("%s, %v", r.State, err)
 	}

@@ -3,6 +3,7 @@ package burst_test
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -214,6 +215,45 @@ func TestEvaluateHolds(t *testing.T) {
 	w.e.Runners = counting{github{w}, &n}
 	if out := w.evaluate(minute, big, small); n != 1 || out.Held[0].Spec.Labels[1] != "big" || out.Held[1].Spec.Labels[1] != "small" {
 		t.Errorf("asked %d times, held %+v", n, out.Held)
+	}
+}
+
+// One organization at the reserve holds its own VMs only.
+func TestReserveOfOneOrganization(t *testing.T) {
+	w := newWorld(t)
+	w.reserve = true
+	w.e.Runners = oldOrg{github{w}}
+	old := small
+	old.Org = "old"
+	out := w.evaluate(minute, big, old)
+	w.wantHeld(out, 1, "github_reserve")
+	if out.Started[0].Org != "old" {
+		t.Errorf("started %+v", out.Started)
+	}
+}
+
+// Without a price the spend cap would not see the VM.
+func TestNoVMWithoutAPrice(t *testing.T) {
+	for _, usd := range []float64{0, -1, math.NaN()} {
+		w := newWorld(t)
+		free := big
+		free.USDPerHour = usd
+		w.wantHeld(w.evaluate(minute, free, small), 1, "unknown")
+	}
+}
+
+// A clock that was ahead and is set back stops the evaluation, and says so.
+func TestEvaluateAfterTheClockWasAhead(t *testing.T) {
+	for name, restart := range map[string]bool{"same process": false, "after a restart": true} {
+		w := newWorld(t)
+		w.wantHeld(w.evaluate(minute, big), 1)
+		if restart {
+			w.restart()
+		}
+		w.clock = w.clock.Add(-time.Hour)
+		if out, err := w.e.Evaluate(t.Context(), w.sample(small)); !errors.Is(err, burst.ErrClock) || !out.Skipped {
+			t.Errorf("%s: %+v, %v", name, out, err)
+		}
 	}
 }
 
@@ -547,6 +587,7 @@ func TestPauseCauses(t *testing.T) {
 	credential := &burst.CloudError{Code: burst.CloudCredential, Definite: true}
 	quota := &burst.CloudError{Code: burst.CloudQuota, Definite: true}
 	token := errors.Join(burst.ErrRunnerRefused, burst.ErrRunnerCredential)
+	forbidden := errors.Join(burst.ErrRunnerRefused, burst.ErrRunnerForbidden)
 	evaluate := func(w *world) { w.evaluate(minute, big) }
 	pass := func(w *world) { _ = w.pass(minute) }
 	reap := func(w *world) { _, _ = w.e.Reap(w.t.Context(), []string{"acme"}) }
@@ -574,6 +615,12 @@ func TestPauseCauses(t *testing.T) {
 		{"credential, runner read", func(w *world) { w.getErr, w.hideRunners = token, true }, pass, burst.PauseCredential},
 		{"credential, runner delete", func(w *world) { stray(w); w.dropErr = token }, reap, burst.PauseCredential},
 		{"credential, told by the caller", nil, func(w *world) { w.e.Saw(w.t.Context(), token) }, burst.PauseCredential},
+		{"no access, GitHub's count", func(w *world) { w.countErr = forbidden }, evaluate, burst.PauseCredential},
+		{"no access, registration", func(w *world) { w.registerErr = forbidden }, evaluate, burst.PauseCredential},
+		{"no access, told by the caller", nil, func(w *world) { w.e.Saw(w.t.Context(), forbidden) }, burst.PauseCredential},
+		{"no access, runner list", func(w *world) { w.e.Runners = listGitHub{github{w}, forbidden} }, pass, ""},
+		{"no access, runner read", func(w *world) { w.getErr, w.hideRunners = forbidden, true }, pass, ""},
+		{"no access, runner delete", func(w *world) { stray(w); w.dropErr = forbidden }, reap, ""},
 		{"credential, second of two joined", func(w *world) {
 			w.sweepErr = errors.Join(&burst.CloudError{Code: burst.CloudUnavailable}, credential)
 		}, reap, burst.PauseCredential},
@@ -604,12 +651,56 @@ func TestPauseCauses(t *testing.T) {
 	}
 }
 
+// oldOrg refuses the token in the organization old, and knows acme only.
+type oldOrg struct{ github }
+
+func (o oldOrg) MayStart(ctx context.Context, org string) error {
+	if org == "old" {
+		return nil // it still had access then
+	}
+	return o.github.MayStart(ctx, org)
+}
+
+func (o oldOrg) List(ctx context.Context, org string) ([]burst.Runner, error) {
+	if org == "old" {
+		return nil, burst.ErrRunnerForbidden
+	}
+	return o.github.List(ctx, org)
+}
+
+// An organization that is in no pool any more, and that the token can't reach
+// any more, is still asked about for its old VMs. It must not pause the others.
+func TestOldOrganizationDoesNotPause(t *testing.T) {
+	w := newWorld(t)
+	w.e.Runners = oldOrg{github{w}}
+	old := big
+	old.Org = "old"
+	if _, err := w.e.Start(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		w.clock = w.clock.Add(minute)
+		if _, err := w.e.Reap(t.Context(), []string{"acme"}); !errors.Is(err, burst.ErrRunnerForbidden) {
+			t.Fatalf("the reaper said %v", err)
+		}
+		if err := w.e.Pass(t.Context()); !errors.Is(err, burst.ErrRunnerForbidden) {
+			t.Fatalf("the pass said %v", err)
+		}
+		w.wantPaused("")
+	}
+	w.wantHeld(w.evaluate(minute, big), 1)
+}
+
 // Paused at once: the evaluation that met the cause starts nothing more, and
 // deletes with a refused credential are still tried.
 func TestPauseStopsTheEvaluation(t *testing.T) {
 	w := newWorld(t)
 	w.createErr = &burst.CloudError{Code: burst.CloudQuota, Definite: true}
 	w.wantHeld(w.evaluate(minute, big, small), 1, "paused")
+
+	w = newWorld(t)
+	w.countErr = burst.ErrRunnerCredential
+	w.wantHeld(w.evaluate(minute, big, small), 0, "paused", "paused")
 
 	w = newWorld(t)
 	w.mustStart()
