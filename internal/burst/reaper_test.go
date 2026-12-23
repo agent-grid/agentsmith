@@ -601,6 +601,60 @@ func TestReapBusyAfterALostDeleteIsNoTrouble(t *testing.T) {
 	}
 }
 
+// A runner that took a job after a lost delete outlived it. GitHub removes it
+// after the job, and that is not reported as ours, however the job was seen.
+func TestReapDoesNotClaimARunnerThatOutlivedItsDelete(t *testing.T) {
+	setBusy := func(w *world, id int64, busy bool) {
+		r := w.runners[id]
+		r.Busy = busy
+		w.runners[id] = r
+	}
+	for name, see := range map[string]func(w *world, id int64){
+		"in the list": func(w *world, id int64) { setBusy(w, id, true) },
+		"missed by the list": func(w *world, id int64) {
+			setBusy(w, id, true)
+			w.hideRunners = true
+		},
+		"just before the next delete": func(w *world, id int64) {
+			w.onGet = func(int64) { w.onGet = nil; setBusy(w, id, true) }
+		},
+		"by GitHub's refusal": func(w *world, _ int64) { w.dropErr = burst.ErrRunnerBusy },
+	} {
+		for _, again := range []bool{false, true} {
+			w := newWorld(t)
+			id := w.addRunner("acme", ours, false)
+			w.dropErr = errDown
+			_, _ = w.reap(0)
+			see(w, id)
+			_, _ = w.reap(minute)
+			w.hideRunners, w.dropErr = false, nil
+			if again { // the job ended and the runner stayed: this delete is ours
+				setBusy(w, id, false)
+				w.dropLost = true
+				_, _ = w.reap(minute)
+			}
+			w.jobDone()
+			var want []string
+			if again {
+				want = []string{"runner " + ours + " " + burst.ReapNoRow}
+			}
+			equal(t, name, removed(w.mustReap(minute)), want...)
+			equal(t, name+", later", removed(w.mustReap(minute)))
+		}
+		// Gone between the list and the read.
+		w := newWorld(t)
+		id := w.addRunner("acme", ours, false)
+		w.dropErr = errDown
+		_, _ = w.reap(0)
+		see(w, id)
+		_, _ = w.reap(minute)
+		w.hideRunners, w.dropErr = false, nil
+		setBusy(w, id, false)
+		w.onGet = func(int64) { delete(w.runners, id) }
+		equal(t, name+", gone at the read", removed(w.mustReap(minute)))
+	}
+}
+
 // GitHub said that it is deleted. That a later read of it fails changes
 // nothing.
 func TestReapDoneIsNoTroubleWhenTheNextReadFails(t *testing.T) {
