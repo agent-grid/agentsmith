@@ -315,6 +315,76 @@ func TestLateAnswerFromTheHourBefore(t *testing.T) {
 	}
 }
 
+// A stored reset that is only a guess does not make an answer late.
+func TestLowAnswerCountsAgainstAGuessedReset(t *testing.T) {
+	now := jobTestNow
+	var b githubBudget
+	for _, remaining := range []int{4000, 900} {
+		b.observe(now, github.Rate{Path: "/repos/acme/web", Remaining: &remaining, Reset: now.Add(-time.Second)}, nil)
+	}
+	if p := b.limitPause(now, githubRateReserve); p == nil || *b.Remaining != 900 || !p.at.Equal(now.Add(time.Minute)) {
+		t.Fatalf("%+v, pause %+v", b.rateReading, p)
+	}
+}
+
+// If GitHub renames the main counter, the reserve goes on working: a name not
+// known here drives it as long as nothing better is known.
+func TestRenamedCounterDrivesTheReserve(t *testing.T) {
+	now := jobTestNow
+	const repo = "/repos/acme/web"
+	var b githubBudget
+	step := func(path, resource string, remaining int, reset time.Duration, want int, until time.Duration) {
+		t.Helper()
+		b.observe(now, github.Rate{Path: path, Resource: resource, Remaining: &remaining, Reset: now.Add(reset)}, nil)
+		p := b.limitPause(now, githubRateReserve)
+		if b.Remaining == nil || *b.Remaining != want || !b.Reset.Equal(now.Add(until)) || (p != nil) != (want <= githubRateReserve) {
+			t.Fatalf("%d left on %s as %q: %+v, pause %+v", remaining, path, resource, b.rateReading, p)
+		}
+	}
+	for _, left := range []int{900, 500, 1} {
+		step(repo, "repo_core", left, 10*time.Minute, left, 10*time.Minute)
+		if optionalShare(b.Remaining) != 0 {
+			t.Errorf("optional work goes on at %d left", left)
+		}
+	}
+	// Never by a registration or /orgs, nor by another unknown name with more.
+	step(repo+"/actions/runners/registration-token", "repo_core", 9999, time.Hour, 1, 10*time.Minute)
+	step(repo, registrationResource, 9999, time.Hour, 1, 10*time.Minute)
+	step("/orgs/acme/actions/runner-groups", "repo_core", 4835, 50*time.Minute, 1, 10*time.Minute)
+	step("/user", "user_core", 4900, 50*time.Minute, 1, 10*time.Minute)
+
+	// The next answer of the main counter replaces a provisional reading,
+	// whatever the resets; from then on the unknown name is apart.
+	for _, main := range []string{"core", ""} {
+		b = githubBudget{}
+		step(repo, "repo_core", 4900, time.Hour, 4900, time.Hour)
+		step(repo, main, 900, 10*time.Minute, 900, 10*time.Minute)
+		step(repo, "repo_core", 4900, time.Hour, 900, 10*time.Minute)
+		step(repo, "repo_core", 1, time.Hour, 900, 10*time.Minute)
+		// Its hour over, nothing better is known again.
+		now = now.Add(11 * time.Minute)
+		step(repo, "repo_core", 700, 40*time.Minute, 700, 40*time.Minute)
+	}
+	// Of two unknown names the one with less left drives.
+	b = githubBudget{}
+	step("/user", "user_core", 4900, 50*time.Minute, 4900, 50*time.Minute)
+	step(repo, "repo_core", 900, 10*time.Minute, 900, 10*time.Minute)
+	step("/user", "user_core", 4899, 50*time.Minute, 900, 10*time.Minute)
+
+	// An answer without a count replaces nothing, and a registration alone
+	// drives nothing.
+	b.observe(now, github.Rate{Path: repo}, nil)
+	if *b.Remaining != 900 || b.Provisional != "repo_core" {
+		t.Errorf("after an answer without headers: %+v", b)
+	}
+	b = githubBudget{}
+	left := 1
+	b.observe(now, github.Rate{Path: repo + "/actions/runners/registration-token", Resource: registrationResource, Remaining: &left, Reset: now.Add(time.Hour)}, nil)
+	if b.Remaining != nil || b.limitPause(now, githubRateReserve) != nil {
+		t.Errorf("a registration drives the reserve: %+v", b)
+	}
+}
+
 // A server clock hours behind makes the reset look that far off. Once it is
 // put right the next check, minutes later, ends the pause.
 func TestPauseIsCheckedAgainWithinMinutes(t *testing.T) {

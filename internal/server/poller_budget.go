@@ -151,6 +151,9 @@ func (s *Server) hourlyLimit(ctx context.Context, cred pollCredential) (int, err
 // alone drives the reserve, the pause and every number shown.
 type githubBudget struct {
 	rateReading
+	// Provisional is the name GitHub gave the counter of that reading when it is
+	// not the main one's (answered); "" when it is.
+	Provisional string
 	// Others are the readings of other families (pathFamily, answered). One
 	// pauses only its own requests, once it is used up.
 	Others  map[string]*rateReading
@@ -210,15 +213,32 @@ func (b *githubBudget) other(family string) *rateReading {
 	return b.Others[family]
 }
 
-// answered is the reading an answer is about, nil for that of /repos. When
-// GitHub names the counter, only the main one is that of /repos. Other
-// families stay apart whatever the name: GitHub calls that of /orgs the same.
-func (b *githubBudget) answered(rate github.Rate) *rateReading {
-	family := pathFamily(rate.Path)
-	if family == "" && rate.Resource != "" && rate.Resource != mainResource {
-		family = rate.Resource
+// answered is the reading an answer is about, nil for that of /repos. Other
+// families stay apart whatever GitHub names the counter: it calls that of
+// /orgs the same. A /repos or /user answer under a name not known here is
+// apart only while there is a live reading of the main counter. Without one
+// (GitHub renamed it) it drives the reserve, provisionally: the next answer of
+// the main counter replaces it, whatever the resets.
+func (b *githubBudget) answered(now time.Time, rate github.Rate) *rateReading {
+	family, name := pathFamily(rate.Path), rate.Resource
+	if name == mainResource {
+		name = ""
 	}
-	return b.other(family)
+	switch {
+	case family != "":
+		return b.other(family)
+	case name == registrationResource:
+		return b.other(name)
+	case rate.Remaining == nil || name == b.Provisional:
+		return nil
+	case name != "" && b.Remaining != nil && b.Reset.After(now) &&
+		(b.Provisional == "" || *rate.Remaining >= *b.Remaining):
+		// Of two unknown names, the one with less left drives.
+		return b.other(name)
+	}
+	b.Provisional = name
+	b.Remaining, b.Reset, b.HeaderReset = nil, time.Time{}, false
+	return nil
 }
 
 // familyPause is a pause of the requests to path's family alone: its own
@@ -381,7 +401,7 @@ func (b *githubBudget) observe(now time.Time, rate github.Rate, failure *github.
 	if rate.NotModified {
 		b.refund(now, rate.Path)
 	}
-	other := b.answered(rate)
+	other := b.answered(now, rate)
 	if other == nil {
 		b.observeRate(now, rate)
 	} else {
@@ -423,7 +443,7 @@ func (b *rateReading) observeRate(now time.Time, rate github.Rate) {
 	if rate.Remaining == nil {
 		return
 	}
-	if !rate.Reset.IsZero() && !rate.Reset.After(now) && b.Reset.After(now) {
+	if b.HeaderReset && !rate.Reset.IsZero() && !rate.Reset.After(now) && b.Reset.After(now) {
 		return // a late answer about the hour before the stored one
 	}
 	if rate.Reset.After(now) {
@@ -578,7 +598,7 @@ func (s *Server) retryReserve(ctx context.Context, cred pollCredential, repos []
 	client.AfterResponse = func(ctx context.Context, rate github.Rate, failure *github.HTTPError) error {
 		return s.editGitHubBudget(ctx, cred.BudgetKey, func(b *githubBudget) error {
 			now := s.Now().UTC()
-			if rate.Remaining != nil && rate.Reset.After(now) && b.answered(rate) == nil {
+			if rate.Remaining != nil && rate.Reset.After(now) && b.answered(now, rate) == nil {
 				b.Remaining, b.Reset, b.HeaderReset = nil, time.Time{}, false
 			}
 			b.observe(now, rate, failure)
