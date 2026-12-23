@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -204,6 +205,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 	}
 
 	seen := map[string]bool{}
+	unplaced := slices.ContainsFunc(runners, func(r api.RunnerState) bool { return r.Busy && r.Name == "" && r.GitHubRunnerID == 0 })
 	for _, r := range runners {
 		seen[r.RootHash] = true
 		if evidence := windowsServiceEvidence(r, windows); evidence.Hint != "" {
@@ -224,8 +226,8 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		if r.GitHubRunnerID != 0 {
 			gid = r.GitHubRunnerID
 		}
-		var idle any // listening with no job; a runner with no listener says nothing
-		if r.Listener && !r.Busy {
+		var idle any
+		if !unplaced && provesIdle(r) {
 			idle = Unix(now)
 		}
 		_, err := tx.ExecContext(ctx,
@@ -241,7 +243,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint,
 			   exposed = excluded.exposed,
 			   idle_since = CASE WHEN excluded.idle_at IS NULL THEN runners.idle_since
-			     WHEN runners.busy = 0 AND runners.idle_since IS NOT NULL AND runners.last_seen_at >= ? THEN runners.idle_since
+			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? THEN runners.idle_since
 			     ELSE excluded.idle_since END,
 			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
@@ -260,6 +262,17 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		}
 	}
 	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)
+}
+
+// provesIdle reports whether r shows a runner without a job (SPEC.md §3.1
+// "Probably finished"): its listener is up, it has no worker, and the agent
+// could see it. Where Windows denies the agent a runner's service, the agent
+// reports the service by name, with a listener and never a worker, flagged
+// unknown, and the real listener and worker as another runner with neither
+// name nor id. While one such runner is busy, its job may be any runner's, so
+// replaceRunners takes no idle report of that heartbeat as proof.
+func provesIdle(r api.RunnerState) bool {
+	return r.Listener && !r.Busy && !slices.Contains(r.Exposed, api.ExposedUnknown)
 }
 
 // exposedColumn stores an observed runner's exposure codes comma-joined;
