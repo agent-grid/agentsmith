@@ -208,8 +208,8 @@ function unknownLabels(runners) {
 
 // The server's fleetListing: runners without an agent ({ scope, labels, busy,
 // repos }), and the scopes whose runner list was not read, with the reason.
-const NO_LISTING = { runners: [], unread: {} };
-const noAgentRead = (listing, n, repos) => {
+export const NO_LISTING = { runners: [], unread: {} };
+export const noAgentRead = (listing, n, repos) => {
   const scopes = [...new Set(repos.flatMap(r => [r.toLowerCase(), r.toLowerCase().split('/')[0]]))].sort().filter(s => listing.unread[s]);
   return { ...(n ? { no_agent_as_of: listing.as_of } : {}), ...(scopes.length ? { no_agent_unknown: scopes.map(scope => ({ scope, reason: listing.unread[scope] })) } : {}) };
 };
@@ -888,8 +888,10 @@ function selectedRunners(filter, only) {
   });
 }
 
-// The fixture's runners without an agent, for the mock's dry run and Capacity.
-export const waitingNoAgent = () => (FX && FX.NO_AGENT ? FX.NO_AGENT.runners : []);
+// The fixture's runners without an agent, for Capacity and the mock's dry run.
+const listingAt = now => (FX && FX.NO_AGENT ? { ...FX.NO_AGENT, as_of: iso(now - 3 * MIN) } : undefined);
+export const waitingNoAgent = () => (listingAt(Date.now()) || NO_LISTING).runners;
+export const waitingListing = listingAt;
 
 // scope: a runner filter's runners, or null. The same jobs are then matched
 // against those only (the server's waitPicture.scoped).
@@ -900,7 +902,7 @@ function picture(now, only = null, scope = null) {
       pressure: machinePressure(m.host, latestOf(m, r.busy)) };
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
-  const listing = FX.NO_AGENT ? { ...FX.NO_AGENT, as_of: iso(now - 3 * MIN) } : undefined;
+  const listing = listingAt(now);
   const runners = view(RUNNERS), pic = classify(runners, jobs, now, listing);
   pic.waiting = staleWaiting(pic.waiting, fixtureGitHub(now));
   // Window demand: each repo's jobs, spread over what its workflows ask for.

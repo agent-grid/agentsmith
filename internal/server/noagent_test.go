@@ -169,9 +169,7 @@ func TestRunnersWithoutAgentAreCounted(t *testing.T) {
 	// The machine reports nothing that matches: the job is not "no match".
 	f.beat(t)
 	f.vms = map[int64]store.RunnerState{201: {OS: "Linux", Online: true, Busy: true}}
-	if _, err := f.e.st.DB.Exec(`DELETE FROM runners`); err != nil {
-		t.Fatal(err)
-	}
+	f.e.advance(time.Second)
 	f.groups(t, f.e.now())
 	// build-1's own four are now without an agent too: nothing reports them.
 	f.check(t, "no agent at all", "row 0+5 busy 0+5 idle +0 waiting 0+5 idle 0+0 unmatched 1-1 possible 0; group busy 0+5 busy 0+5 in 1")
@@ -277,7 +275,7 @@ func TestRunnersWithoutAgentListNotRead(t *testing.T) {
 	if _, err := f.e.st.DB.Exec(`UPDATE github_runner_groups SET groups_json = json_remove(groups_json, '$[0].States')`); err != nil {
 		t.Fatal(err)
 	}
-	unknown("no states", "acme groups_not_read, acme/web list_refused")
+	unknown("no states", "acme list_not_read, acme/web list_refused")
 	f.check(t, "not counted", "row 4+0 busy 4+0 idle +0 waiting 4+0 idle 0+0 unmatched 0-0 possible 0; group busy 4+0 busy 4+0 in 1")
 	if _, err := f.e.st.DB.Exec(`DELETE FROM github_runner_groups; DELETE FROM state WHERE key LIKE 'github_runners_status/%'`); err != nil {
 		t.Fatal(err)
@@ -354,7 +352,7 @@ func TestBurstCountsRunnersWithoutAgent(t *testing.T) {
 	set.Pools[0].Labels = sizeS
 	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
 	f.groups(t, now.Add(-time.Hour))
-	if b := f.overview(t, "").Burst; b.Wanted != 5 || b.ExistingNoAgent != 0 {
+	if b := f.overview(t, "").Burst; b.Wanted != 5 || b.ExistingNoAgent != 0 || !b.NoAgentStale || b.NoAgentAsOf != nil {
 		t.Errorf("old list: %+v", b)
 	}
 	// The recorded sample is the same decision.
@@ -457,5 +455,197 @@ func TestPollStoresRunnersWithoutAgent(t *testing.T) {
 	}
 	if paths["/repos/acme/web/actions/runners"] != 1 || paths["/orgs/acme/actions/runner-groups/1/runners"] != 1 {
 		t.Fatalf("requests: %v", paths)
+	}
+}
+
+// four is build-1's runners a to d, as the fixture's lists have them, with
+// some left out or others put in their place.
+func four(change map[string]*api.RunnerState) []api.RunnerState {
+	var out []api.RunnerState
+	for i, n := range []string{"a", "b", "c", "d"} {
+		r := api.RunnerState{RootHash: fmt.Sprintf("a0000000000%d", i+1), Name: "build-1-" + n, GitHubRunnerID: int64(101 + i), Scope: "acme", Listener: true, Busy: true}
+		if to, ok := change[n]; !ok {
+			out = append(out, r)
+		} else if to != nil {
+			out = append(out, *to)
+		}
+	}
+	return out
+}
+
+// counts is the label set's row: the agents' runners + those without an agent
+// (possible ones), as Overview shows it.
+func (f *noAgentFixture) counts(t *testing.T, name, want string) {
+	t.Helper()
+	c := f.overview(t, "").Capability[0]
+	if got := fmt.Sprintf("%d+%d (%d)", c.Runners, c.RunnersNoAgent, c.Possible); got != want {
+		t.Errorf("%s: %s, want %s", name, got, want)
+	}
+}
+
+// A runner its agent has stopped reporting is still on the list GitHub gave
+// before: one slot is never counted twice, and a runner that is gone is no
+// VM that exists.
+func TestDroppedRunnerIsNotWithoutAgent(t *testing.T) {
+	z := func(root string) *api.RunnerState {
+		return &api.RunnerState{RootHash: root, Name: "build-1-z", GitHubRunnerID: 150, Scope: "acme", Listener: true, Busy: true}
+	}
+	start := func(t *testing.T) *noAgentFixture {
+		f := newNoAgentFixture(t)
+		f.vms = nil
+		f.groups(t, f.e.now())
+		f.beat(t, four(nil)...)
+		f.counts(t, "as listed", "4+0 (0)")
+		f.e.advance(20 * time.Second)
+		return f
+	}
+	t.Run("one of four replaced", func(t *testing.T) {
+		for name, root := range map[string]string{"in its directory": "a00000000001", "in a new one": "a00000000009"} {
+			f := start(t)
+			f.beat(t, four(map[string]*api.RunnerState{"a": z(root)})...)
+			// z's labels are not known until the next list: 3 and 1 possible.
+			f.counts(t, name, "3+0 (1)")
+			f.e.advance(20 * time.Second)
+			f.beat(t, four(map[string]*api.RunnerState{"a": z(root)})...)
+			f.counts(t, name+", a beat later", "3+0 (1)")
+		}
+	})
+	t.Run("three removed", func(t *testing.T) {
+		f := start(t)
+		set := burstDryRun()
+		set.Pools[0].Labels, set.MaxVMs = sizeS, 3
+		f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+		f.beat(t, four(map[string]*api.RunnerState{"a": nil, "c": nil, "d": nil})...)
+		f.counts(t, "three removed", "1+0 (0)")
+		if b := f.overview(t, "").Burst; b.Wanted != 1 || b.ExistingNoAgent != 0 || b.Reason != "" {
+			t.Errorf("dry run: %+v", b)
+		}
+		// The next list still has them: they run, without an agent.
+		f.e.advance(20 * time.Second)
+		f.groups(t, f.e.now())
+		f.counts(t, "still on a newer list", "1+3 (0)")
+		// Reported again: the agent's.
+		f.beat(t, four(nil)...)
+		f.counts(t, "reported again", "4+0 (0)")
+	})
+	t.Run("machine removed", func(t *testing.T) {
+		f := start(t)
+		f.e.mustStatus(http.StatusNoContent, "POST", "/api/ui/machines/"+f.build.MachineID+"/revoke", api.MachineRevoke{Force: true})
+		f.counts(t, "machine removed", "0+0 (0)")
+		f.e.advance(20 * time.Second)
+		f.groups(t, f.e.now())
+		f.counts(t, "still on a newer list", "0+4 (0)")
+	})
+	t.Run("server restart", func(t *testing.T) {
+		f := start(t)
+		f.beat(t, four(map[string]*api.RunnerState{"a": nil})...)
+		again, err := New(f.e.srv.Cfg, f.e.st, f.e.srv.Log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again.Now = f.e.now
+		read := func(want int) {
+			t.Helper()
+			if _, l, err := again.loadFleet(t.Context(), nil); err != nil || len(l.noAgent) != want {
+				t.Errorf("after the restart: %+v, %v, want %d", l.noAgent, err, want)
+			}
+		}
+		read(0)
+		// Dropped while the server was down: the first heartbeat says so.
+		f.e.advance(time.Minute)
+		f.beat(t, four(map[string]*api.RunnerState{"a": nil, "b": nil})...)
+		read(0)
+		f.e.advance(20 * time.Second)
+		f.groups(t, f.e.now())
+		read(2)
+	})
+	t.Run("same name elsewhere", func(t *testing.T) {
+		f := start(t)
+		// Another repo's runner of that name was dropped: not this one.
+		f.beat(t, append(four(nil), api.RunnerState{RootHash: "a00000000007", Name: "vm-9", Scope: "acme/api", Listener: true})...)
+		f.beat(t, four(nil)...)
+		f.listRepo(t, f.e.now().Add(-10*time.Second), "304 vm-9 busy "+strings.Join(sizeS, ","))
+		f.counts(t, "another repo's name", "4+1 (0)")
+	})
+	t.Run("a list older than what is remembered", func(t *testing.T) {
+		f := start(t)
+		f.beat(t, four(map[string]*api.RunnerState{"a": nil})...)
+		f.e.advance(store.SampleRetention + time.Minute)
+		if res, err := f.e.st.Janitor(t.Context(), f.e.now()); err != nil || res.DroppedRunners == 0 {
+			t.Fatalf("janitor: %+v, %v", res, err)
+		}
+		_, l, err := f.e.srv.loadFleet(t.Context(), nil)
+		if err != nil || len(l.noAgent) != 0 || l.unread["acme"] != api.LabelsListNotRead {
+			t.Fatalf("%+v, %v, %v", l.noAgent, l.unread, err)
+		}
+	})
+}
+
+// Ephemeral runners: every job brings a new name, and GitHub's list, read
+// every fifth sync, nearly always has names that are gone.
+func TestEphemeralRunnersAreCountedOnce(t *testing.T) {
+	f := newNoAgentFixture(t)
+	l := strings.Join(sizeS, ",")
+	f.vms = nil
+	job := 0
+	runners := func() []api.RunnerState {
+		var out []api.RunnerState
+		for i := range 4 {
+			n := job + i
+			out = append(out, api.RunnerState{RootHash: fmt.Sprintf("b%011d", n), Name: fmt.Sprintf("eph-%d", n), GitHubRunnerID: int64(1000 + n), Scope: "acme/web", Listener: true, Busy: true})
+		}
+		return out
+	}
+	list := func() {
+		var on []string
+		for _, r := range runners() {
+			on = append(on, fmt.Sprintf("%d %s busy %s", r.GitHubRunnerID, r.Name, l))
+		}
+		// vm-9 has no agent: it stays counted all the time.
+		f.listRepo(t, f.e.now(), append(on, "304 vm-9 busy "+l)...)
+	}
+	f.beat(t, runners()...)
+	// Only the repo's list is of interest here.
+	if _, err := f.e.st.DB.Exec(`UPDATE github_runner_groups SET groups_json = '[]'`); err != nil {
+		t.Fatal(err)
+	}
+	for sync := range 15 {
+		f.e.advance(time.Minute)
+		if sync%5 == 0 {
+			list()
+		}
+		f.e.advance(20 * time.Second)
+		job++ // one slot's job ended, and its next runner has a new name
+		f.beat(t, runners()...)
+		c := f.overview(t, "").Capability[0]
+		if c.RunnersNoAgent != 1 || c.Runners+c.Possible != 4 {
+			t.Fatalf("sync %d: %d runners, %d possible, %d without an agent", sync, c.Runners, c.Possible, c.RunnersNoAgent)
+		}
+	}
+}
+
+// The dry run says when a list behind its pools is not known: it may then ask
+// for too many VMs.
+func TestBurstSaysRunnerListNotKnown(t *testing.T) {
+	f := newNoAgentFixture(t)
+	set := burstDryRun()
+	set.Pools[0].Labels = sizeS
+	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	if b := f.overview(t, "").Burst; b.NoAgentUnknown != nil || b.NoAgentStale || b.NoAgentAsOf == nil || b.ExistingNoAgent != 3 {
+		t.Fatalf("all read: %+v", b)
+	}
+	if err := f.e.st.PutState(t.Context(), runnerPollStatusKey+"acme/web", runnerPollStatus{CheckedAt: f.e.now(), Error: "GitHub HTTP 403", Status: 403}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.e.st.DB.Exec(`DELETE FROM github_runner_groups`); err != nil {
+		t.Fatal(err)
+	}
+	want := []api.NoAgentUnknown{{Scope: "acme", Reason: api.LabelsGroupsUnread}, {Scope: "acme/web", Reason: api.LabelsListRefused}}
+	if b := f.overview(t, "").Burst; !slices.Equal(b.NoAgentUnknown, want) || b.ExistingNoAgent != 0 || b.NoAgentAsOf != nil {
+		t.Fatalf("not known: %+v", b)
+	}
+	sum := structured(t, callTool(t, f.e.srv, "fleet_summary", map[string]any{"window": "24h"}))
+	if u, _ := sum["burst"].(map[string]any)["no_agent_unknown"].([]any); len(u) != 2 || u[1].(map[string]any)["reason"] != "list_refused" {
+		t.Fatalf("fleet_summary: %v", sum["burst"])
 	}
 }

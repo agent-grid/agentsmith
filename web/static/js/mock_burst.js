@@ -1,21 +1,24 @@
+import { NO_LISTING, noAgentRead } from './mock_waiting.js';
+
 // Mock answers for on-demand runners (SPEC.md §3.7). ?mock=burst is
 // ?mock=labels with the dry run on: four acme/web jobs wait for large runners.
 export const BURST_DEFAULT = { mode: 'off', max_vms: 6, wait_s: 600, max_lifetime_s: 10800, idle_timeout_s: 600, max_vm_hours_per_day: 48, max_usd_per_day: 10, vm_usd_per_hour: 0.456, pools: [] };
 export const BURST_DEMO = { ...BURST_DEFAULT, mode: 'dry_run', max_vms: 2, wait_s: 60,
   pools: [{ repos: ['acme/web'], labels: ['self-hosted', 'linux', 'x64', 'large'], group: 'ci' }] };
-// ?mock=noagent: three VMs of this pool exist already, without an agent.
-export const BURST_NO_AGENT = { ...BURST_DEMO, max_vms: 5, pools: [{ repos: ['acme/web'], labels: ['self-hosted', 'linux', 'x64', 'size-s'], group: 'ci' }] };
+// ?mock=noagent: three VMs of this pool exist already, without an agent, and
+// GitHub refuses the runner list of its other repo.
+export const BURST_NO_AGENT = { ...BURST_DEMO, max_vms: 5, pools: [{ repos: ['acme/web', 'acme/api'], labels: ['self-hosted', 'linux', 'x64', 'size-s'], group: 'ci' }] };
 
 // overviewBurst stands in for the server's decision, from the waiting groups:
 // it treats a group's jobs as old as its oldest, and counts an idle runner
 // that can serve several groups in each. From an old sync it calls for
 // nothing, and waits are as they were then.
-// noAgent: the runners without an agent; those with a pool's labels exist.
-export function overviewBurst(set, waiting, now, noAgent = []) {
+// listing: the runners without an agent; those with a pool's labels exist.
+export function overviewBurst(set, waiting, now, listing = NO_LISTING) {
   if (set.mode === 'off') return undefined;
   const at = waiting.stale && waiting.as_of ? Date.parse(waiting.as_of) : now;
   const has = (labels, want) => want.every(l => labels.some(x => x.toLowerCase() === l.toLowerCase()));
-  const existing = noAgent.filter(r => set.pools.some(p => has(r.labels, p.labels) && p.repos.some(x => (r.repos || [r.scope]).includes(x)))).length;
+  const existing = listing.runners.filter(r => set.pools.some(p => has(r.labels, p.labels) && p.repos.some(x => (r.repos || [r.scope]).includes(x)))).length;
   const room = Math.max(set.max_vms - existing, 0);
   let left = room, unserved = 0, reason = waiting.stale ? 'stale' : undefined;
   const groups = waiting.groups.filter(g => !g.hosted && g.labels.length).map(g => {
@@ -37,6 +40,8 @@ export function overviewBurst(set, waiting, now, noAgent = []) {
     return out;
   });
   const wanted = room - left;
-  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), ...(existing ? { existing_no_agent: existing } : {}), groups,
+  const repos = set.pools.flatMap(p => p.repos);
+  const serving = listing.runners.filter(r => (r.repos || [r.scope]).some(x => repos.includes(x))).length;
+  return { mode: set.mode, max_usd_per_day: set.max_usd_per_day, vm_usd_per_hour: set.vm_usd_per_hour, as_of: new Date(now).toISOString(), wanted, unserved, ...(reason ? { reason } : {}), ...(existing ? { existing_no_agent: existing } : {}), ...noAgentRead(listing, serving, repos), groups,
     day: { peak_vms: Math.max(wanted, 1), peak_unserved: unserved, vm_hours: 9.4, usd: Math.round(940 * set.vm_usd_per_hour) / 100, hours_covered: 18 } };
 }

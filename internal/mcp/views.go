@@ -222,6 +222,7 @@ type Burst struct {
 	USD24h          float64      `json:"usd_24h"`
 	MaxUSDPerDay    float64      `json:"max_usd_per_day"`
 	ExistingNoAgent int          `json:"existing_no_agent,omitempty"`
+	NoAgentRead
 }
 
 // BurstGroup is one repo and label set whose jobs wait.
@@ -663,7 +664,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	}), "labels", "runners", "busy", "waiting", "waiting_runners", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
 	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
 	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group; GitHub's job record does not say which): in no item, and whether a runner can take them is unknown. Absent when 0."),
-	"burst": Obj(map[string]Schema{
+	"burst": Obj(burstNoAgentSchema(map[string]Schema{
 		"mode":     Enum("dry_run: it only shows what it would start; no VM is created.", api.BurstDryRun),
 		"wanted":   Int("Cloud VMs the waiting jobs call for now, within the limits."),
 		"unserved": Int("Overdue jobs a VM could take that a limit (reason) leaves waiting."),
@@ -686,7 +687,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"usd_24h":           Num("What vm_hours_24h costs in US dollars at the hourly price set in Settings: an estimate, not a bill."),
 		"max_usd_per_day":   Num("The daily spend cap set in Settings."),
 		"existing_no_agent": Int("Online runners without an agent that carry a burst pool's labels and serve one of its repos: counted as VMs that exist, so wanted is at most the VM limit less these. Absent when 0."),
-	}, "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
+	}), "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
 }, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "live", "waiting", "open_jobs", "sample_window", "capability")
 
 // noAgentSchema adds NoAgentRead's fields to an object's properties.
@@ -695,10 +696,19 @@ func noAgentSchema(props map[string]Schema) map[string]Schema {
 	props["no_agent_stale"] = Bool("That is not current: read it as last known.")
 	props["no_agent_unknown"] = Arr(Obj(map[string]Schema{
 		"scope": Untrusted("The repo or org."),
-		"reason": Enum("list_refused: GitHub refuses the repo's runner list. list_not_read: not read yet. repo_not_watched: never read. groups_not_read: the org's runner groups could not be read.",
+		"reason": Enum("list_refused: GitHub refuses the repo's runner list. list_not_read: not read yet, or not in the last 7 days. repo_not_watched: never read. groups_not_read: the org's runner groups could not be read.",
 			api.LabelsListRefused, api.LabelsListNotRead, api.LabelsNotWatched, api.LabelsGroupsUnread),
 	}, "scope", "reason"), "Runner lists that could not be read, at most 3: runners without an agent there are not known, so a missing count is not zero.")
 	props["no_agent_unknown_more"] = Int("Lists left out of no_agent_unknown. Absent when 0.")
+	return props
+}
+
+// burstNoAgentSchema is noAgentSchema in burst's words.
+func burstNoAgentSchema(props map[string]Schema) map[string]Schema {
+	props = noAgentSchema(props)
+	props["no_agent_stale"] = Bool("Runners without an agent were left out because their list is old: wanted may be too high.")
+	unknown := props["no_agent_unknown"]
+	unknown["description"] = "Runner lists of the burst pools' repos that are not known, at most 3: runners without an agent there count neither as idle nor as VMs that exist, so wanted may be too high."
 	return props
 }
 

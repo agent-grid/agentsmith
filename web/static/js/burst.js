@@ -6,6 +6,7 @@ import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { withIcon } from './icons/lucide.js';
 import { asOfClock, staleLine, waitsTo } from './stale.js';
+import { noAgentUnknownWords } from './waiting.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -26,18 +27,21 @@ const left = (n, served) => (served ? plural(n, 'more job', 'more jobs') : plura
 
 const usd = v => `$${Number(v).toFixed(2)}`;
 
-// The panel's two sentences: now, and the last 24 hours.
+// The panel's notes: now, the last 24 hours, and what the count can't see.
 export function burstWords(b) {
   const now = `${b.wanted ? `Would run ${plural(b.wanted, 'cloud VM', 'cloud VMs')} now` : 'Would run no cloud VM now'}${
     b.reason ? ` (${burstReason(b.reason).replace(/^(?!GitHub|VM)[A-Z]/, c => c.toLowerCase())})` : ''}.${
     b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}`;
   const n = b.existing_no_agent || 0;
   const exist = n ? ` ${plural(n, 'runner', 'runners')} without an agent already ${n === 1 ? 'has' : 'have'} these labels: counted as ${n === 1 ? 'a VM that exists' : 'VMs that exist'}, within your VM limit.` : '';
+  const unread = noAgentUnknownWords(b.no_agent_unknown);
+  const unseen = [unread ? `${unread}. So this may ask for more VMs than you need.` : null,
+    b.no_agent_stale ? 'Some runners without an agent are left out, because GitHub\'s list of them is old. So this may ask for more VMs than you need.' : null].filter(Boolean);
   const d = b.day;
-  if (!d || !d.hours_covered) return [now + exist, 'Nothing recorded yet for the last 24 hours.'];
+  if (!d || !d.hours_covered) return [now + exist, 'Nothing recorded yet for the last 24 hours.', ...unseen];
   const part = d.hours_covered < 23.5 ? `, from the ${fmtNum(d.hours_covered, 1)} h recorded` : '';
   return [now + exist, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}, about ${usd(d.usd)} of the ${usd(b.max_usd_per_day)} a day allowed.${
-    d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`];
+    d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`, ...unseen];
 }
 
 // burstPanel is the Overview's panel; null while burst is off. fleetWide is

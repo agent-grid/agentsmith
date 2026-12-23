@@ -381,7 +381,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		b, err := s.burstNow(ctx, p.runners, p.listing.noAgent, p.queued, settings, gh, now)
+		b, err := s.burstNow(ctx, p.runners, p.listing, p.queued, settings, gh, now)
 		if err != nil {
 			return err
 		}

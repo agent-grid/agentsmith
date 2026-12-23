@@ -146,11 +146,11 @@ func cleanBurstPool(p api.BurstPool, n int) (api.BurstPool, error) {
 }
 
 // burstNow makes the decision at now for the whole fleet: every serving
-// runner and every queued job, never a project filter's. listed are the
+// runner and every queued job, never a project filter's. listed has the
 // runners without an agent: an idle one takes a job like the fleet's own, and
 // one that carries a pool's labels is a VM that exists, so it leaves one less
 // under max_vms. nil while burst is off.
-func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed []listedRunner, jobs []routing.Job, st api.Settings, gh api.GitHubStatus, now time.Time) (*api.BurstState, error) {
+func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed fleetListing, jobs []routing.Job, st api.Settings, gh api.GitHubStatus, now time.Time) (*api.BurstState, error) {
 	if st.Burst.Mode == api.BurstOff {
 		return nil, nil
 	}
@@ -166,7 +166,8 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 		k := routing.GroupKey(j.Repo, j.Labels)
 		created[k] = append(created[k], j.CreatedAt)
 	}
-	idle, existing := burstNoAgent(listed, st.Burst.Pools)
+	idle, existing, read := listed.burstNoAgent(st.Burst.Pools)
+	out.NoAgentRead = read
 	st.Burst.MaxVMs = max(st.Burst.MaxVMs-existing, 0)
 	out.ExistingNoAgent, runners = existing, append(slices.Clone(runners), idle...)
 	// While open jobs are only last known, waits are as they were at the last

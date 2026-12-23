@@ -671,7 +671,7 @@ type LabelCapability struct {
 // NoAgentRead is said beside every count of runners without an agent (SPEC.md
 // §3.5): online runners GitHub lists that no agent reports. AsOf is when the
 // counted ones were read, the oldest; Stale, that this is not current. Unknown
-// lists what could not be read: the count is then a minimum, never a zero.
+// lists what is not known: the count is then a minimum, never a zero.
 type NoAgentRead struct {
 	NoAgentAsOf    *time.Time       `json:"no_agent_as_of,omitempty"`
 	NoAgentStale   bool             `json:"no_agent_stale,omitempty"`

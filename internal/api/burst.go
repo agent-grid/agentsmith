@@ -86,6 +86,10 @@ type BurstState struct {
 	// labels and serve one of its repos. They count as VMs that exist, so
 	// Wanted is at most max_vms less these.
 	ExistingNoAgent int `json:"existing_no_agent,omitempty"`
+	// Of the runner lists of the pools' repos. Unknown: runners without an
+	// agent there are in no number here, so Wanted may be too high. Stale: the
+	// same, for runners left out because their list is old.
+	NoAgentRead
 }
 
 // BurstGroup is the waiting jobs of one repo and label set.

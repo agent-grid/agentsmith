@@ -30,6 +30,7 @@ type fleetListing struct {
 type listedRunner struct {
 	scope  string // "owner/repo" or "owner"
 	id     int64
+	name   string
 	os     string // GitHub's word
 	labels []string
 	busy   bool
@@ -68,20 +69,27 @@ func (a agentRunner) is(scope string, id int64, name string) bool {
 	if a.placed != 0 {
 		return a.scope == scope && a.placed == id
 	}
-	owner, _, repo := strings.Cut(scope, "/")
-	aOwner, _, aRepo := strings.Cut(a.scope, "/")
-	related := a.scope == "" || a.scope == scope || owner == aOwner && repo != aRepo ||
+	owner, _, isRepo := strings.Cut(scope, "/")
+	aOwner, _, aIsRepo := strings.Cut(a.scope, "/")
+	related := a.scope == "" || a.scope == scope || owner == aOwner && isRepo != aIsRepo ||
 		a.scope == strings.ReplaceAll(scope, "/", "-") // a service's flattened owner-repo
 	return related && (a.id != 0 && a.id == id && sameName(a.name, name) || name != "" && a.name == strings.ToLower(name))
 }
 
 // listNoAgent fills l's noAgent and unread from the watched repos' stored
-// lists (gh) and the runner groups' members.
+// lists (gh) and the runner groups' members. A runner an agent has dropped
+// since its list was read is none of these: the list is from before, so only
+// a newer one can say that it still runs, now without an agent.
 func (s *Server) listNoAgent(ctx context.Context, now time.Time, l *fleetListing, agents []agentRunner, watched []string,
 	gh map[string]map[string]store.GitHubRunnerRow, groups runnerGroupsInventory) error {
 	l.watched, l.unread = watched, map[string]string{}
-	add := func(r listedRunner, name string) {
-		if !slices.ContainsFunc(agents, func(a agentRunner) bool { return a.is(r.scope, r.id, name) }) {
+	// Which runners were dropped is remembered this long, and no list older
+	// than that is counted from.
+	oldest := now.Add(-store.SampleRetention)
+	add := func(r listedRunner) {
+		if r.readAt.Before(oldest) {
+			l.unread[r.scope] = api.LabelsListNotRead
+		} else if !slices.ContainsFunc(agents, func(a agentRunner) bool { return a.is(r.scope, r.id, r.name) }) {
 			l.noAgent = append(l.noAgent, r)
 		}
 	}
@@ -98,8 +106,8 @@ func (s *Server) listNoAgent(ctx context.Context, now time.Time, l *fleetListing
 		}
 		for _, g := range gh[repo] {
 			if strings.EqualFold(g.Status, "online") {
-				add(listedRunner{scope: repo, id: g.ID, os: g.OS, labels: g.Labels, busy: g.Busy, readAt: g.SeenAt,
-					fresh: now.Before(groups.expires(g.SeenAt, maxAge))}, g.Name)
+				add(listedRunner{scope: repo, id: g.ID, name: g.Name, os: g.OS, labels: g.Labels, busy: g.Busy, readAt: g.SeenAt,
+					fresh: now.Before(groups.expires(g.SeenAt, maxAge))})
 			}
 		}
 	}
@@ -113,15 +121,43 @@ func (s *Server) listNoAgent(ctx context.Context, now time.Time, l *fleetListing
 		for id, m := range members {
 			switch {
 			case m.state == nil: // saved by an older version: read again within minutes
-				l.unread[owner] = api.LabelsGroupsUnread
+				l.unread[owner] = api.LabelsListNotRead
 			case m.state.Online && m.labels != nil:
-				add(listedRunner{scope: owner, id: id, os: m.state.OS, labels: m.labels, busy: m.state.Busy, repos: m.repos,
-					readAt: m.verifiedAt, fresh: m.fresh}, m.name)
+				add(listedRunner{scope: owner, id: id, name: m.name, os: m.state.OS, labels: m.labels, busy: m.state.Busy, repos: m.repos,
+					readAt: m.verifiedAt, fresh: m.fresh})
 			}
 		}
 	}
+	if err := s.leaveOutDropped(ctx, l); err != nil {
+		return err
+	}
 	slices.SortFunc(l.noAgent, func(a, b listedRunner) int {
 		return cmp.Or(strings.Compare(a.scope, b.scope), cmp.Compare(a.id, b.id))
+	})
+	return nil
+}
+
+// leaveOutDropped takes out of l.noAgent each runner that an agent stopped
+// reporting at or after the time its list was read. Times are compared in
+// whole seconds, as stored.
+func (s *Server) leaveOutDropped(ctx context.Context, l *fleetListing) error {
+	if len(l.noAgent) == 0 {
+		return nil
+	}
+	var names []string
+	var ids []int64
+	for _, r := range l.noAgent {
+		names, ids = append(names, r.name), append(ids, r.id)
+	}
+	dropped, err := s.Store.DroppedRunners(ctx, names, ids)
+	if err != nil {
+		return err
+	}
+	l.noAgent = slices.DeleteFunc(l.noAgent, func(r listedRunner) bool {
+		return slices.ContainsFunc(dropped, func(d store.DroppedRunner) bool {
+			a := agentRunner{scope: strings.ToLower(d.Scope), name: strings.ToLower(d.Name), id: d.ID}
+			return d.At.Unix() >= r.readAt.Unix() && a.is(r.scope, r.id, r.name)
+		})
 	})
 	return nil
 }
@@ -214,11 +250,24 @@ func (l fleetListing) withNoAgent(runners []routing.Runner) []routing.Runner {
 
 // burstNoAgent is what the dry run takes from the runners without an agent:
 // the current idle ones are runners like the fleet's own, and the current
-// ones a pool's VMs would look like count as VMs that exist.
-func burstNoAgent(listed []listedRunner, pools []api.BurstPool) (idle []routing.Runner, existing int) {
-	for _, r := range listed {
+// ones a pool's VMs would look like count as VMs that exist. read speaks of
+// the lists behind the pools' repos: stale here means that runners were left
+// out because their list is old.
+func (l fleetListing) burstNoAgent(pools []api.BurstPool) (idle []routing.Runner, existing int, read api.NoAgentRead) {
+	var repos []string
+	for _, p := range pools {
+		repos = append(repos, p.Repos...)
+	}
+	var counted []listedRunner
+	old := false
+	for _, r := range l.noAgent {
+		serves := slices.ContainsFunc(repos, func(repo string) bool { able, _ := routing.Access(r.scope, r.repos, repo); return able })
 		if !r.fresh {
+			old = old || serves
 			continue // it may be gone: never held against a waiting job
+		}
+		if serves {
+			counted = append(counted, r)
 		}
 		if !r.busy {
 			idle = append(idle, r.routing())
@@ -227,7 +276,9 @@ func burstNoAgent(listed []listedRunner, pools []api.BurstPool) (idle []routing.
 			existing++
 		}
 	}
-	return idle, existing
+	read = l.read(counted, repos, false)
+	read.NoAgentStale = old
+	return idle, existing, read
 }
 
 // capacityNoAgent counts them per OS pool of Capacity, now.

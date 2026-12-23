@@ -542,4 +542,16 @@ CREATE TABLE burst_pause (
 );
 INSERT INTO burst_pause (id) VALUES (1);
 `,
+	// v27: runners an agent stopped reporting (#561, SPEC.md §3.5 "Runners
+	// without an agent"), kept for SampleRetention: a GitHub runner list read
+	// before dropped_at can still have them. Unknown name '', unknown id 0.
+	`
+CREATE TABLE dropped_runners (
+  name             TEXT NOT NULL COLLATE NOCASE,
+  scope            TEXT NOT NULL,
+  github_runner_id INTEGER NOT NULL,
+  dropped_at       INTEGER NOT NULL,
+  PRIMARY KEY (name, scope, github_runner_id)
+) WITHOUT ROWID;
+`,
 }

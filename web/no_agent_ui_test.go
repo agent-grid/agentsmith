@@ -44,6 +44,7 @@ process.exit(0);`)
 		"group: acme/web 5 waiting · 7 eligible runners, all busy (3 without an agent) / Every runner that can take them is busy (7 of 7, 3 without an agent). / 7 match, all busy, on build-1; 3 of them have no agent / ",
 		"group: acme/api 1 waiting · 1 eligible runner, busy / The one runner that can take it is busy. / 1 matches, busy, on build-2 / Runners without an agent may be missing: ",
 		"burst: Would run 2 cloud VMs now (VM limit reached). 3 more jobs would still wait. 3 runners without an agent already have these labels: counted as VMs that exist, within your VM limit.",
+		"burst: Runners without an agent may be missing: GitHub refuses AgentSmith the runner list of acme/api: its credential needs admin access to the repo (for a GitHub App, Administration: read). So this may ask for more VMs than you need.",
 		"runners: 6 5\n",
 		"filtered: 4 0\n",
 		"capacity: 4 3 darwin0 linux4",
@@ -80,7 +81,11 @@ group(g(1, 1, 1, 0, "idle_match"));
 group(g(1, 1, 2, 2, "busy", { no_agent_stale: true, no_agent_as_of: ago(5) }));
 const pic = x => ({ jobs: 2, idle_runners: 3, idle_can_take: 0, idle_possible: 0, groups: [x] });
 console.log(w.runnersSentence(pic(g(1, 1, 1, 0, "idle_match")), { idle: 3, busy: 1, waiting: true, now }).text);
-console.log(w.runnersSentence(pic(g(0, 0, 1, 1, "busy")), { idle: 3, busy: 1, waiting: true, now }).text);`)
+console.log(w.runnersSentence(pic(g(0, 0, 1, 1, "busy")), { idle: 3, busy: 1, waiting: true, now }).text);
+const { burstWords } = await import("./js/burst.js");
+const dry = more => burstWords({ wanted: 1, unserved: 0, max_usd_per_day: 10, ...more }).join(" / ");
+console.log(dry({}));
+console.log(dry({ no_agent_stale: true, no_agent_unknown: [{ scope: "acme", reason: "list_not_read" }] }));`)
 	want := strings.Join([]string{
 		"running: All busy",
 		"pass: Runner free",
@@ -96,6 +101,8 @@ console.log(w.runnersSentence(pic(g(0, 0, 1, 1, "busy")), { idle: 3, busy: 1, wa
 		"2 waiting · 3 eligible runners, all busy (2 without an agent) / Every runner that can take them is busy (3 of 3, 2 without an agent). / 3 match, all busy, on build-1; 2 of them have no agent / The runners without an agent are last known, as GitHub listed them at 2 Jan, 03:55 PT",
 		"Jobs are waiting. A runner without an agent that can take them is idle, yet the oldest has waited 14m 00s: a long wait.",
 		"2 jobs waiting need self-hosted, big; none of the 3 idle runners can take them. The one runner that can take them is busy (it has no agent).",
+		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours.",
+		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours. / Runners without an agent may be missing: the runner list of acme has not been read yet: AgentSmith reads it at its next sync with GitHub. So this may ask for more VMs than you need. / Some runners without an agent are left out, because GitHub's list of them is old. So this may ask for more VMs than you need.",
 	}, "\n")
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
