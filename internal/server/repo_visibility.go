@@ -40,7 +40,11 @@ func publicRepo(r github.Repo) (public, known bool) {
 // it could not read keeps its last reading; one no longer watched loses it.
 func (s *Server) saveVisibility(ctx context.Context, watched []string, read map[string]bool) error {
 	old, next, now := map[string]repoVisibility{}, map[string]repoVisibility{}, s.Now().UTC()
-	if _, err := s.Store.GetState(ctx, stateRepoVisibility, &old); err != nil {
+	found, err := s.Store.GetState(ctx, stateRepoVisibility, &old)
+	broken := found && err != nil // the value is there and does not decode: write it anew
+	if broken {
+		old = nil
+	} else if err != nil {
 		return err
 	}
 	for _, repo := range store.CanonicalJobRepos(watched) {
@@ -53,17 +57,19 @@ func (s *Server) saveVisibility(ctx context.Context, watched []string, read map[
 			next[repo] = v
 		}
 	}
-	if maps.Equal(old, next) {
+	if !broken && maps.Equal(old, next) {
 		return nil
 	}
 	return s.Store.PutState(ctx, stateRepoVisibility, next)
 }
 
-// publicRepos is the repositories known to be public, by lower-case name.
-func (s *Server) publicRepos(ctx context.Context, now time.Time) (map[string]bool, error) {
+// publicRepos is the repositories known to be public, by lower-case name. When
+// that can't be read none is known: a hint must not fail what asks for it.
+func (s *Server) publicRepos(ctx context.Context, now time.Time) map[string]bool {
 	var all map[string]repoVisibility
 	if _, err := s.Store.GetState(ctx, stateRepoVisibility, &all); err != nil {
-		return nil, err
+		s.Log.Warn("could not read which repositories are public; taken as not known", "err", err)
+		return nil
 	}
 	out := map[string]bool{}
 	for repo, v := range all {
@@ -71,5 +77,5 @@ func (s *Server) publicRepos(ctx context.Context, now time.Time) (map[string]boo
 			out[repo] = true
 		}
 	}
-	return out, nil
+	return out
 }

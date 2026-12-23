@@ -88,6 +88,92 @@ func TestRepoVisibilityFromTheRefresh(t *testing.T) {
 	check("one changed, the next failed", refresh(10*time.Minute, watched...), "api true 0m, docs true 20m, web true 20m")
 	check("old enough", refresh(6*time.Hour, "acme/api", "acme/web"), "api true 0m, web true 0m")
 	check("none watched", refresh(10*time.Minute), "")
+	for _, bad := range brokenVisibility {
+		breakVisibility(t, e, bad)
+		check("written anew after "+bad, refresh(10*time.Minute, "acme/api", "acme/web"), "api true 0m, web true 0m")
+		breakVisibility(t, e, bad)
+		check("none watched after "+bad, refresh(10*time.Minute), "")
+	}
+	delete(visibility, "acme/web")
+	breakVisibility(t, e, brokenVisibility[2])
+	check("not even what did decode", refresh(10*time.Minute, "acme/api", "acme/web"), "api true 0m")
+}
+
+// The last one decodes in part before it fails.
+var brokenVisibility = []string{`{`, `[]`, `{"acme/web":{"public":true,"read_at":"2999-01-01T00:00:00Z"},"acme/zoo":{"public":"yes"}}`}
+
+func breakVisibility(t *testing.T, e *testEnv, value string) {
+	t.Helper()
+	if err := e.st.PutState(t.Context(), stateRepoVisibility, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB.Exec(`UPDATE state SET value_json = ? WHERE key = ?`, value, stateRepoVisibility); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stored value that can't be read is taken as not known by all who read it.
+func TestBrokenRepoVisibility(t *testing.T) {
+	f := newWaitingFixture(t)
+	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET labels_json = '["self-hosted","linux","big"]' WHERE status = 'queued'`); err != nil {
+		t.Fatal(err)
+	}
+	logs := f.e.captureLogs()
+	for i, bad := range brokenVisibility {
+		breakVisibility(t, f.e, bad)
+		set := burstDryRun()
+		f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+		b := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil)).Burst
+		if b == nil || b.Wanted != 1 || b.Groups[0].Reason != "" {
+			t.Errorf("%s: overview %+v", bad, b)
+		}
+		structured(t, callTool(t, f.e.srv, "fleet_summary", map[string]any{"window": "24h"})) // fails on an error
+		at := f.e.now().Add(time.Duration(i) * time.Second)
+		if err := f.e.srv.recordQueueSample(t.Context(), at); err != nil {
+			t.Errorf("%s: sample: %v", bad, err)
+		}
+		if got, err := f.e.st.BurstSamples(t.Context(), at, at); err != nil || len(got) != 1 || got[0].BurstWanted == nil || *got[0].BurstWanted != 1 {
+			t.Errorf("%s: samples %+v, %v", bad, got, err)
+		}
+		f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", map[string]any{"burst": map[string]any{"mode": "off"}})
+	}
+	if !strings.Contains(logs.String(), "could not read which repositories are public") {
+		t.Errorf("log: %s", logs)
+	}
+}
+
+// One that turned public after its pool was saved blocks no other change; a
+// second one is still refused.
+func TestTurnedPublicBlocksNothingElse(t *testing.T) {
+	e := newBurstEnv(t, api.BurstDryRun)
+	pool := func(label, group string, repos ...string) api.BurstPool {
+		return api.BurstPool{Repos: repos, Group: group, Labels: []string{label}}
+	}
+	first := []api.BurstPool{pool("big", "ci", "acme/web", "acme/api"), pool("gpu", "gpu", "acme/app")}
+	for _, tc := range []struct {
+		name  string
+		pools []api.BurstPool
+		code  string
+	}{
+		{"labels and group", []api.BurstPool{pool("huge", "other", "acme/web", "acme/api"), first[1]}, ""},
+		{"moved to another pool", []api.BurstPool{pool("big", "ci", "acme/api"), pool("gpu", "gpu", "acme/app", "acme/web")}, ""},
+		{"in a pool of its own", append([]api.BurstPool{pool("new", "new", "acme/web")}, first...), ""},
+		{"a second public one", []api.BurstPool{pool("big", "ci", "acme/web", "acme/docs"), first[1]}, "burst_public_repo"},
+	} {
+		if err := e.st.PutState(t.Context(), stateRepoVisibility, map[string]repoVisibility{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, code := e.patch(e.fields(map[string]any{"pools": first}), nil); code != "" {
+			t.Fatalf("%s: before: %s", tc.name, code)
+		}
+		now := e.now()
+		if err := e.st.PutState(t.Context(), stateRepoVisibility, map[string]repoVisibility{"acme/web": {true, now}, "acme/docs": {true, now}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, code := e.patch(e.fields(map[string]any{"pools": tc.pools}), nil); code != tc.code {
+			t.Errorf("%s: %q, want %q", tc.name, code, tc.code)
+		}
+	}
 }
 
 // The dry run and Settings: public, private and unknown, and a repository that

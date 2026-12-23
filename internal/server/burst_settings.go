@@ -156,18 +156,14 @@ func sameAzureAccount(a, b *api.AzureSettings) bool {
 // transaction asks for it: the password is then checked outside and the change
 // tried once more.
 func (s *Server) saveBurst(w http.ResponseWriter, r *http.Request, c *burstChange) bool {
-	var err error
-	if c.public, err = s.publicRepos(r.Context(), s.Now()); err != nil {
-		s.internalError(w, r, err)
-		return false
-	}
+	c.public = s.publicRepos(r.Context(), s.Now())
 	save := func(hash string) error {
 		return s.Store.UpdateBurstSettings(r.Context(), hash, store.ActorDashboard, s.Now(),
 			func(cur api.BurstSettings, live func() (bool, error)) (api.BurstSettings, error) {
 				return c.apply(cur, hash != "", live)
 			})
 	}
-	err = save("")
+	err := save("")
 	if errors.Is(err, errBurstPassword) {
 		hash := s.confirmedPasswordHash(w, r, nil, func() string { return c.password }, "burst settings")
 		if hash == "" {
