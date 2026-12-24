@@ -554,7 +554,7 @@ Otherwise:
   - the intent is `drain` with `until: reboot`;
   - the agent reported this `rev`, so it had applied the drain;
   - the report's `boot` is present and differs from the baseline;
-  - the server itself saw 30 s or more without a heartbeat from the machine, and that silence ended after the request and after the last change of `until` to `reboot`.
+  - the server itself saw 30 s or more without a heartbeat from the machine, and that silence ended after the request and after the last change of `until` to `reboot`. A heartbeat whose time was in the future, because the server's clock was set back (§9.1), begins none that counts: a reboot right then asks for an undrain.
 - **In one transaction:** the intent becomes `serve` with a new `rev`, the `drains` row ends with reason `reboot`, and one audit row is written. A repeated report finds the intent already `serve`, so a lost reply changes nothing.
 - **On the machine:** after a boot the agent still holds `drain`, starts nothing, and waits for the answer. The keeper starts the runners on the tick after it.
 - **Changed mind:** the operator can switch `until` while the machine is down. The agent asks before it serves, so the latest choice wins.
@@ -4481,7 +4481,7 @@ Kept apart from the drain fields of #78: the two sets share no key and neither r
 | Dashboard | Offline at once (rule below) with `agent.rejected` set; the row reads "Upgrade required", not "Offline". |
 | Recovery | The first accepted heartbeat clears the refusal. An agent that kept running (the server moved) delivers its queued samples, the last 10 minutes at most. An agent that was upgraded restarted and lost its queue, so the whole refusal stays a gap. |
 
-**One rule for "current".** A machine is current when its last accepted heartbeat is at most 30 s old, not over 5 s in the future (the server's clock was set back; the next heartbeat replaces it, and the next fast queue read makes it one of 31 s ago, so that it is not current again later), **and** no refusal was recorded at or after it. `Machine.status`, the machine counts and the runner counts use this one rule on Machines, machine detail and Overview. So a machine refused one second after a busy heartbeat is offline with no online or busy runners at once.
+**One rule for "current".** A machine is current when its last accepted heartbeat is at most 30 s old, not over 5 s in the future (the server's clock was set back; the next heartbeat replaces it, and the next fast queue read makes it one of 31 s ago, so that it is not current again later; that is no silence that ends an `until: reboot` drain, §3.4), **and** no refusal was recorded at or after it. `Machine.status`, the machine counts and the runner counts use this one rule on Machines, machine detail and Overview. So a machine refused one second after a busy heartbeat is offline with no online or busy runners at once.
 
 - **History is separate.** Samples already stored keep counting for their own time. From the refusal on the machine is unobserved: it lowers `coverage_pct` and adds no capacity.
 - **Competing receipts.** Each heartbeat is applied in one transaction, and only while the credential is live.

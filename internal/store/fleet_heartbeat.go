@@ -51,9 +51,10 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// last_seen_at before this heartbeat: the end of a silence (§3.4).
+	// last_seen_at before this heartbeat: the end of a silence (§3.4). Not one
+	// that ForgetReadsAhead wrote: the server saw no silence then.
 	var prevSeen sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT last_seen_at FROM machines WHERE id = ?`, machineID).Scan(&prevSeen); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN heartbeat_received_ns IS NOT NULL THEN last_seen_at END FROM machines WHERE id = ?`, machineID).Scan(&prevSeen); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
 	// Liveness and host facts come from the newest receipt: a heartbeat that

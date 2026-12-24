@@ -29,16 +29,27 @@ var currentSpanS = strconv.Itoa(int((OnlineAfter + ClockSlack) / time.Second))
 // again, for QueueStaleAfter, once the clock gets to its time. A heartbeat from
 // the future becomes one that is just no longer current, for the same reason: a
 // machine that is off is then known to be off, and one that reports is current
-// at its next heartbeat.
+// at its next heartbeat. Its heartbeat_received_ns is then NULL: nobody saw the
+// machine silent for that long (ApplyHeartbeatWith).
 func (s *Store) ForgetReadsAhead(ctx context.Context) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Only now, with the write lock: what was stored while this waited for it is
+	// not from the future.
 	now := s.now()
-	limit, silent := now.Add(ClockSlack).Unix(), now.Add(-OnlineAfter-time.Second)
-	if _, err := s.DB.ExecContext(ctx, `UPDATE runs SET jobs_read_at=NULL,jobs_synced_updated_at=NULL
+	limit := now.Add(ClockSlack).Unix()
+	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_read_at=NULL,jobs_synced_updated_at=NULL
 		WHERE status IN ('queued','in_progress') AND jobs_read_at>?`, limit); err != nil {
 		return err
 	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE machines SET last_seen_at=?,heartbeat_received_ns=? WHERE last_seen_at>?`,
-		Unix(silent), silent.UnixNano(), limit); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE machines SET last_seen_at=?,heartbeat_received_ns=NULL WHERE last_seen_at>?`,
+		Unix(now.Add(-OnlineAfter-time.Second)), limit); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	var l queueLists
