@@ -1,11 +1,12 @@
 package server
 
 // Machine pressure (SPEC.md §6 "Machine pressure", #188): a machine whose
-// disk is full, whose memory is full and swapping for a while, or whose
+// disk is full, which has been short of memory for a while, or whose
 // jobs got slow is a problem in its own right, not only a reason jobs
 // wait. One computation feeds the Overview's attention rows, the Machines
-// rows and MCP what_needs_attention, so they always agree. Disk and memory
-// reuse #195's thresholds (attnDiskWarn, pressureMemPct, pressureSwapBytes).
+// rows and MCP what_needs_attention, so they always agree. Disk reuses
+// #195's threshold (attnDiskWarn), and so does memory where the agent reports
+// neither stalls nor a pressure level (pressureMemPct, pressureSwapBytes).
 
 import (
 	"cmp"
@@ -19,13 +20,15 @@ import (
 )
 
 const (
-	// memory_pressure is sustained: every sample of a trailing run at or
-	// above pressureMemPct with pressureSwapBytes of swap, at least this
-	// many samples spanning at least memPressureSustain. Critical once it
-	// has lasted memPressureCrit.
+	// memory_pressure is sustained: every sample of a trailing run is short of
+	// memory (memEvidence), at least this many samples spanning at least
+	// memPressureSustain. Critical once it has lasted memPressureCrit.
 	memPressureSustain    = 10 * time.Minute
 	memPressureMinSamples = 3
 	memPressureCrit       = time.Hour
+	// Tasks waited for memory in this share of the last memStallWindow.
+	memStallPct    = 10.0
+	memStallWindow = time.Minute
 
 	// jobs_slow: p50 duration of the jobs that ran on the machine in the
 	// last slowWindow, against the slowBaseline before it, both with at
@@ -36,8 +39,38 @@ const (
 	slowMinJobs  = 10
 )
 
-// memUnderPressure is #195's memory_swap test on one reading.
-func memUnderPressure(memTotal, memUsed, swap uint64) bool {
+// memEvidence is what says that a sample is short of memory: the stalls of the
+// minute up to it (Linux) or the pressure level (macOS). Without either, as
+// from an older agent and Windows, memory full with swap in use must do. Swap in
+// use alone is history: it stays after the shortage is over.
+type memEvidence struct {
+	stallPct *float64
+	level    *int
+}
+
+// memEvidenceAt reads samples[i]. One sample's stalls jump about, so a single
+// quiet one within a minute neither ends nor starts a run.
+func memEvidenceAt(samples []store.UtilSample, i int) memEvidence {
+	s := samples[i]
+	if s.MemStallPct == nil {
+		return memEvidence{level: s.MemLevel}
+	}
+	sum, n := 0.0, 0
+	for ; i >= 0 && s.T-samples[i].T < int64(memStallWindow/time.Second); i-- {
+		if v := samples[i].MemStallPct; v != nil {
+			sum, n = sum+*v, n+1
+		}
+	}
+	return memEvidence{stallPct: new(sum / float64(n))}
+}
+
+func (e memEvidence) underPressure(memTotal, memUsed, swap uint64) bool {
+	switch {
+	case e.stallPct != nil:
+		return *e.stallPct >= memStallPct
+	case e.level != nil:
+		return *e.level >= api.MemLevelWarn
+	}
 	return memTotal > 0 && float64(memUsed)/float64(memTotal)*100 >= pressureMemPct && swap >= pressureSwapBytes
 }
 
@@ -46,7 +79,7 @@ func memUnderPressure(memTotal, memUsed, swap uint64) bool {
 func memPressureRun(memTotal uint64, samples []store.UtilSample) (since time.Time, n int, sustained bool) {
 	for i := len(samples) - 1; i >= 0; i-- {
 		s := samples[i]
-		if !memUnderPressure(memTotal, s.MemUsed, s.SwapUsed) {
+		if !memEvidenceAt(samples, i).underPressure(memTotal, s.MemUsed, s.SwapUsed) {
 			break
 		}
 		since, n = store.Time(s.T), n+1
@@ -141,12 +174,17 @@ func (s *Server) computeMachineAlerts(ctx context.Context, now time.Time) (alert
 			}
 			alerts = append(alerts, a)
 		}
-		// memory_pressure: memory full and swapping, sustained.
+		// memory_pressure: short of memory, sustained.
 		if since, _, ok := memPressureRun(m.Host.MemTotal, samples); ok && fresh {
-			mem := min(100, float64(latest.MemUsed)/float64(m.Host.MemTotal)*100)
+			var mem *float64
+			if m.Host.MemTotal > 0 {
+				mem = new(min(100, float64(latest.MemUsed)/float64(m.Host.MemTotal)*100))
+			}
 			swap := latest.SwapUsed
 			a := base
-			a.Kind, a.Severity, a.Since, a.LastAt, a.MemPct, a.SwapUsed, a.Hint = api.AlertMemoryPressure, "warning", &since, lastAt, &mem, &swap, api.HintMemoryPressure
+			e := memEvidenceAt(samples, len(samples)-1)
+			a.MemStallPct, a.MemLevel = e.stallPct, e.level
+			a.Kind, a.Severity, a.Since, a.LastAt, a.MemPct, a.SwapUsed, a.Hint = api.AlertMemoryPressure, "warning", &since, lastAt, mem, &swap, api.HintMemoryPressure
 			if latest.T.Sub(since) >= memPressureCrit {
 				a.Severity = "critical"
 			}

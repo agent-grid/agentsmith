@@ -70,9 +70,9 @@ function chartPanel(grid, label, points, opts) {
   const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
   const zone = points.length ? h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(points[0].t, points[points.length - 1].t)) : null;
   const last = lastNum(points);
-  let latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
+  let latest = last && opts.latest ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
     h('span', { class: 'muted' }, `last ${opts.bucket} avg `), opts.latest(last.v)) : null;
-  let legend = null;
+  let legend = opts.legend || null;
   if (opts.peak && last) {
     const peaks = points.map(p => p.max).filter(isNum), sat = weighted(points, 'sat');
     latest = h('span', { class: 'chart-latest', 'data-scope': 'chart-window' },
@@ -88,9 +88,10 @@ function chartPanel(grid, label, points, opts) {
   }
   const data = dataToggle(points, [
     { label: 'Time', cell: pt => stamp(pt.t) },
-    { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
+    { label: opts.column || label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
     ...(opts.peak ? [{ label: 'Max', num: true, cell: pt => (isNum(pt.max) ? opts.cell(pt.max) : kit.dash()) }] : []),
     ...(points.some(pt => isNum(pt.sat)) ? [{ label: 'Saturated', num: true, cell: pt => (isNum(pt.sat) ? opts.cell(pt.sat) : kit.dash()) }] : []),
+    ...(opts.columns || []),
   ], { name: label, key: `machine-chart:${label}` });
   grid.appendChild(ui.panel(label, [legend, box, zone, tip, data.box], { right: [latest, data.button] }));
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
@@ -287,6 +288,45 @@ function coresPanel(m) {
   return panel;
 }
 
+const PRESSURE_INFO = 'Share of the time in which some work waited for a CPU, for memory or for the disk.';
+const MEM_LEVEL = { 1: 'normal', 2: 'high', 4: 'critical' };
+const THERMAL = ['none', 'moderate', 'heavy', 'trapping', 'sleeping'];
+
+// Pressure (SPEC.md §3.3): on Linux a chart of the three stall shares, with
+// the swap rate in View data. macOS has no such shares: its levels and swap
+// rate now, and over time in View data. Without either no panel, as for an older agent.
+function pressurePanel(grid, m, series, span) {
+  const has = key => series.some(p => isNum(p[key]));
+  const rate = v => `${fmtBytes(v)}/s`, share = v => `${fmtNum(v, 1)}%`;
+  const column = (label, key, fmt) => (has(key) ? [{ label, num: true, cell: p => (isNum(p[key]) ? fmt(p[key]) : kit.dash()) }] : []);
+  const others = [...column('Swap in', 'swap_in_bps', rate), ...column('Swap out', 'swap_out_bps', rate),
+    ...column('Memory pressure', 'mem_level', v => MEM_LEVEL[v] || kit.dash()), ...column('Thermal pressure', 'thermal', v => THERMAL[v] || kit.dash())];
+  const shares = [['CPU', 'psi_cpu_pct', 'line'], ['memory', 'psi_mem_pct', 'line-mem'], ['disk', 'psi_io_pct', 'line-io']].filter(([, key]) => has(key));
+  if (shares.length) {
+    const top = Math.max(...series.flatMap(p => shares.map(([, key]) => p[key])).filter(isNum));
+    chartPanel(grid, 'Pressure %', series.map(p => ({ ...p, v: p.psi_cpu_pct })), {
+      ...span, max: [20, 40, 100].find(n => top <= n) || 100, area: false, cell: share, column: 'CPU',
+      more: [{ key: 'psi_mem_pct', cls: 'line-mem' }, { key: 'psi_io_pct', cls: 'line-io' }],
+      columns: [...column('Memory', 'psi_mem_pct', share), ...column('Disk', 'psi_io_pct', share), ...others],
+      tip: p => shares.map(([word, key]) => `${word.toLowerCase()} ${isNum(p[key]) ? share(p[key]) : '–'}`).join('  '),
+      legend: h('div', { class: 'chart-key' },
+        h('span', { class: 'legend' }, shares.map(([word, , cls]) => h('span', null, h('i', { class: `swatch ${cls}` }), word))),
+        kit.infoTip(PRESSURE_INFO, { label: 'About pressure', key: 'machine-chart:Pressure %' })),
+    });
+    return;
+  }
+  if (!others.length) return;
+  const now = (m.latest && m.latest.pressure) || {}, offline = m.status === 'offline';
+  const facts = [['Memory pressure', MEM_LEVEL[now.mem_level]], ['Thermal pressure', THERMAL[now.thermal]],
+    ['Swap in', isNum(now.swap_in_bps) ? rate(now.swap_in_bps) : null], ['Swap out', isNum(now.swap_out_bps) ? rate(now.swap_out_bps) : null]];
+  const data = dataToggle(series, [{ label: 'Time', cell: p => stamp(p.t) }, ...others], { name: 'Pressure', key: 'machine-chart:Pressure' });
+  const panel = ui.panel('Pressure', [
+    h('dl', { class: 'kv', 'data-scope': 'pressure-now' }, facts.map(([k, v]) => [h('dt', null, k), h('dd', null, v || kit.dash())])), data.box,
+  ], { right: [h('span', { class: 'small muted' }, offline ? `Last reported ${fmtAgo(m.latest.t)}` : 'now'), data.button] });
+  if (offline) panel.classList.add('stale');
+  grid.appendChild(panel);
+}
+
 function charts(ctx, main, m, win) {
   const series = m.series || [];
   const host = m.host || {};
@@ -309,6 +349,7 @@ function charts(ctx, main, m, win) {
     from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}${isNum(p.sat) ? `  saturated ${fmtPct(p.sat, 0)}` : ''}`,
     peak: true, info: maxInfo(series),
   });
+  pressurePanel(grid, m, series, { from, to });
   chartPanel(grid, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
     from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `memory ${fmtPct(p.v, 0)}`,
   });

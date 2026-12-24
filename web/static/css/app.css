@@ -176,6 +176,8 @@ tr.offline-row .pbar > i { background: var(--as-offline); }
 .swatch.online { background: var(--as-chart-online); border: 1px solid var(--as-border-strong); }
 .swatch.busy { background: var(--as-chart-busy); }
 .swatch.line { background: var(--as-chart-line); height: 2px; }
+.swatch.line-mem { background: var(--as-chart-busy); height: 2px; }
+.swatch.line-io { height: 0; border-radius: 0; border-top: 2px dotted var(--as-text-muted); }
 .swatch.peak { background: color-mix(in srgb, var(--as-chart-busy) 35%, transparent); border-top: 2px solid var(--as-chart-busy); border-radius: 0; }
 .chart-key { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .swatch.outside { height: 0; border-radius: 0; border-top: 2px dashed var(--as-chart-line); }
@@ -261,6 +263,10 @@ table.t .pbar { width: 44px; }
 .chart .outside { fill: none; stroke: var(--as-chart-line); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .chart .line { fill: none; stroke: var(--as-chart-line); stroke-width: 1.5; }
 .chart .line2 { fill: none; stroke: var(--as-text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.chart .line-mem { fill: none; stroke: var(--as-chart-busy); stroke-width: 1.75; }
+.chart .line-io { fill: none; stroke: var(--as-text-muted); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.chart .line-mem.lone { fill: var(--as-chart-busy); }
+.chart .line-io.lone { fill: var(--as-text-muted); }
 .chart .area { fill: var(--as-chart-line); opacity: 0.08; }
 .chart .dot { fill: var(--as-chart-line); }
 .chart .peak-band { fill: var(--as-chart-busy); opacity: 0.35; }

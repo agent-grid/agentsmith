@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +33,96 @@ func TestMemPressureRun(t *testing.T) {
 	for _, c := range cases {
 		if _, _, got := memPressureRun(total, c.s); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Stalls and the pressure level win over swap in use, which stays after a
+// shortage; samples without either keep the old rule, also within one run.
+func TestMemPressureEvidence(t *testing.T) {
+	const total = 16 << 30
+	run := func(step, n int, of func(i int) store.UtilSample) (out []store.UtilSample) {
+		for i := range n {
+			s := of(i)
+			s.T = int64(1_800_000_000 + i*step)
+			out = append(out, s)
+		}
+		return out
+	}
+	swapped := store.UtilSample{MemUsed: 15 << 30, SwapUsed: 35 << 30}
+	stall := func(v float64) store.UtilSample { s := swapped; s.MemStallPct = &v; return s }
+	level := func(v int) store.UtilSample { s := swapped; s.MemLevel = &v; return s }
+	for name, c := range map[string]struct {
+		s    []store.UtilSample
+		want bool
+	}{
+		"old swap, no stalls":     {run(10, 90, func(int) store.UtilSample { return stall(0) }), false},
+		"old swap, normal level":  {run(10, 90, func(int) store.UtilSample { return level(1) }), false},
+		"stalls":                  {run(10, 90, func(int) store.UtilSample { return stall(12) }), true},
+		"stalls, no swap in use":  {run(10, 90, func(int) store.UtilSample { return store.UtilSample{MemStallPct: new(12.0)} }), true},
+		"stalls with quiet ticks": {run(10, 90, func(i int) store.UtilSample { return stall(float64(i%3) * 15) }), true},
+		"stalls below 10%":        {run(10, 90, func(int) store.UtilSample { return stall(9.9) }), false},
+		"one minute of stalls": {run(10, 90, func(i int) store.UtilSample {
+			if i >= 84 {
+				return stall(80)
+			}
+			return stall(0)
+		}), false},
+		"high level":     {run(10, 90, func(int) store.UtilSample { return level(2) }), true},
+		"critical level": {run(10, 90, func(int) store.UtilSample { return level(4) }), true},
+		"updated agent, still short": {run(10, 90, func(i int) store.UtilSample {
+			if i < 45 {
+				return swapped
+			}
+			return level(2)
+		}), true},
+		"updated agent, never short": {run(10, 90, func(i int) store.UtilSample {
+			if i < 85 {
+				return swapped
+			}
+			return level(1)
+		}), false},
+	} {
+		if _, _, got := memPressureRun(total, c.s); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// The alert says what it rests on, on the Overview and in MCP, and needs no
+// memory total for it.
+func TestMemPressureAlertEvidence(t *testing.T) {
+	for name, c := range map[string]struct {
+		p    *api.Pressure
+		want string
+	}{
+		"linux": {&api.Pressure{MemSomePct: new(23.0)}, "tasks waited for it 23% of the last minute"},
+		"macos": {&api.Pressure{MemLevel: new(4)}, "macOS reports critical memory pressure"},
+	} {
+		e := newTestEnv(t)
+		e.freeze()
+		m := e.mustEnroll()
+		e.login()
+		now := e.now()
+		h := testHost("build-1")
+		h.MemTotal = 0
+		var samples []api.Sample
+		for i := range 4 {
+			samples = append(samples, api.Sample{T: now.Add(-time.Duration(3-i) * 5 * time.Minute), DiskTotal: 100, DiskUsed: 1, Pressure: c.p})
+		}
+		if code, out := e.heartbeat(m.AgentToken, api.Heartbeat{SentAt: now, Host: h, RunnersOK: true, Samples: samples}); code != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", code, out)
+		}
+		ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+		if len(ov.MachineAlerts) != 1 {
+			t.Fatalf("%s: %+v", name, ov.MachineAlerts)
+		}
+		a := ov.MachineAlerts[0]
+		if a.Kind != api.AlertMemoryPressure || a.MemPct != nil || (a.MemStallPct == nil) != (c.p.MemSomePct == nil) || (a.MemLevel == nil) != (c.p.MemLevel == nil) {
+			t.Errorf("%s: %+v", name, a)
+		}
+		if it := mcpMachineAlert(a, 0, now); !strings.Contains(it.Summary, c.want) {
+			t.Errorf("%s: %q", name, it.Summary)
 		}
 	}
 }

@@ -224,6 +224,10 @@ a.stat-value:hover, a.stat-value:focus-visible, .stat-sub a.stat-fig:hover .mono
   .legend .swatch.busy { background: Highlight; }
   .chart .line, .chart .outside { stroke: CanvasText; }
   .legend .swatch.outside { border-top-color: CanvasText; }
+  .chart .line-mem { stroke: Highlight; }
+  .chart .line-io { stroke: GrayText; }
+  .legend .swatch.line-mem { background: Highlight; }
+  .legend .swatch.line-io { border-top-color: GrayText; }
   .chart .area { fill: Highlight; }
   .chart .peak-band { fill: Highlight; opacity: 0.4; }
   .chart .peak-line { stroke: CanvasText; stroke-dasharray: 3 2; }

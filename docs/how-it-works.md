@@ -148,6 +148,7 @@ flowchart TB
 |---|---|---|---|
 | `cpu_pct` | `cpu.TimesWithContext` (all cores) | `host_statistics(HOST_CPU_LOAD_INFO)` via libSystem (purego, no cgo); fallback `/usr/bin/top -l 1 -n 0` | `/proc/stat`; no fallback |
 | `cpu` (read every second) | `newCPUReader()` | `host_processor_info` via libSystem (purego, no cgo) | `/proc/stat` |
+| `pressure` | `readPressure()` | `sysctl kern.memorystatus_vm_pressure_level`, `host_statistics64`, thermal notification (purego, no cgo) | `/proc/pressure/{cpu,memory,io}`, `/proc/vmstat` |
 | `load1/5/15` | `load.AvgWithContext` | `sysctl vm.loadavg` | `/proc/loadavg`, fallback `sysinfo(2)` |
 | `mem_used` | `mem.VirtualMemoryWithContext` | `host_statistics` (VM stats) + `sysctl` | `/proc/meminfo` |
 | `swap_used` | `mem.SwapMemoryWithContext` | `sysctl vm.swapusage` | `sysinfo(2)` |

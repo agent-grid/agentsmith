@@ -103,7 +103,7 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	if len(hb.Samples) > 0 {
 		stmt, err := tx.PrepareContext(ctx,
 			`INSERT OR IGNORE INTO samples (machine_id, t, cpu_pct, load1, load5, load15, mem_used, swap_used,
-			   disk_total, disk_used, runners_online, runners_busy, disks_json, `+cpuColumns+`) VALUES (?`+strings.Repeat(", ?", 20)+`)`)
+			   disk_total, disk_used, runners_online, runners_busy, disks_json, `+cpuColumns+`, `+pressureColumns+`) VALUES (?`+strings.Repeat(", ?", 29)+`)`)
 		if err != nil {
 			return out, err
 		}
@@ -119,7 +119,7 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			}
 			r, err := stmt.ExecContext(ctx, append([]any{machineID, Unix(sm.T), sm.CPUPct, sm.Load1, sm.Load5, sm.Load15,
 				clampU64(sm.MemUsed), clampU64(sm.SwapUsed), clampU64(sm.DiskTotal), clampU64(sm.DiskUsed),
-				nullInt(sm.RunnersOnline), nullInt(sm.RunnersBusy), disks}, cpuArgs(sm.CPU)...)...)
+				nullInt(sm.RunnersOnline), nullInt(sm.RunnersBusy), disks}, append(cpuArgs(sm.CPU), pressureArgs(sm.Pressure)...)...)...)
 			if err != nil {
 				return out, err
 			}

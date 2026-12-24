@@ -521,6 +521,14 @@ type SeriesPt struct {
 	DiskPct         *Pct `json:"disk_pct,omitempty"`
 	Load1           *Pct `json:"load1,omitempty"` // one decimal, like a percentage; absent without a load average (Windows)
 	BusyRunners     *Pct `json:"busy_runners,omitempty"`
+	// Pressure (api.SamplePt), each absent where the agent or its OS has none.
+	PSICPUPct  *Pct   `json:"psi_cpu_pct,omitempty"`
+	PSIMemPct  *Pct   `json:"psi_mem_pct,omitempty"`
+	PSIIOPct   *Pct   `json:"psi_io_pct,omitempty"`
+	SwapInBps  *int64 `json:"swap_in_bps,omitempty"`
+	SwapOutBps *int64 `json:"swap_out_bps,omitempty"`
+	MemLevel   *int   `json:"mem_level,omitempty"`
+	Thermal    *int   `json:"thermal,omitempty"`
 }
 
 // RunnerView is one runner on a machine. Its root path never appears: only
@@ -868,6 +876,9 @@ var MachineDetailSchema = Obj(map[string]Schema{
 	}, "mount", "total", "used"), "Every data filesystem at the latest sample, agent-reported. Absent when the agent does not report them."),
 	"series": Arr(Obj(map[string]Schema{
 		"t": timeS("Bucket start."), "cpu_pct": Num(""), "cpu_max_pct": Num("CPU in the busiest second of the bucket; from an older agent, the highest 10 s average."), "cpu_saturated_pct": Num("Share of seconds the CPU was at least 95% busy. Absent from an older agent."), "mem_pct": Num(""), "disk_pct": Num(""),
+		"psi_cpu_pct": Num("Linux: share of the time some task waited for a CPU."), "psi_mem_pct": Num("Linux: the same for memory."), "psi_io_pct": Num("Linux: the same for disk IO."),
+		"swap_in_bps": Int("Bytes a second read from swap. Not on Windows."), "swap_out_bps": Int("Bytes a second written to swap. Not on Windows."),
+		"mem_level": Int("macOS: highest memory pressure level: 1 normal, 2 high, 4 critical."), "thermal": Int("macOS: highest thermal pressure level, 0 none to 4."),
 		"load1": Num("1-minute load average; absent on Windows, which has none."), "busy_runners": Num(""),
 	}, "t", "cpu_pct", "cpu_max_pct"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
 	"runners": Arr(Obj(map[string]Schema{

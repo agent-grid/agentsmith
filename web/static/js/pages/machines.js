@@ -104,7 +104,7 @@ function cpuCell(m) {
   return trendCell(m, 'CPU', l ? l.cpu_pct : null, 'cpu_spark', l ? `${loadLine(l, m.host)} · ${m.host.cores || '?'} cores` : null);
 }
 
-// RAM: flagged only for memory pressure (≥ 90% with swap, sustained), like
+// RAM: flagged only for memory pressure (sustained, SPEC.md §6), like
 // MCP memory_pressure; swap shows under it, used / total or "no swap". An
 // older agent sends no total: only 1 GiB or more in use shows. Agent-reported.
 function ramCell(m) {
@@ -112,7 +112,7 @@ function ramCell(m) {
   const words = l ? swapWords(m.host, l) : null;
   return trendCell(m, 'RAM', l ? pctOf(l.mem_used, m.host.mem_total) : null, 'mem_spark',
     l ? `${fmtBytes(l.mem_used)} of ${fmtBytes(m.host.mem_total)}${words ? `, ${words}` : l.swap_used ? `, ${fmtBytes(l.swap_used)} swap` : ''} (agent-reported)` : null,
-    { level: a ? alertKind(a) : null, why: a ? 'memory full and swapping' : null, sub: words });
+    { level: a ? alertKind(a) : null, why: !a ? null : isNum(a.mem_stall_pct) || isNum(a.mem_level) ? 'short of memory' : 'memory full and swapping', sub: words });
 }
 
 // Disk: the agent home's volume. The flag is the fullest disk's, at 90%

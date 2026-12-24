@@ -1226,7 +1226,7 @@ function machineView(data, m, now) {
       disk_used: m.disk_used,
       // mini-2's older agent reports neither swap_total nor disks.
       ...('swap_total' in m.host ? { disks: [{ mount: '/', total: m.disk_total, used: m.disk_used }, ...(m.data_disk ? [m.data_disk] : [])] } : {}),
-      ...('swap_total' in m.host ? { cpu: cpuStats(m, cpu) } : {}),
+      ...('swap_total' in m.host ? { cpu: cpuStats(m, cpu), pressure: pressureOf(m, cpu) } : {}),
       // null when runner discovery failed at that tick (mini-2's last one did)
       runners_online: m.discoveryFailed ? null : rOnline,
       runners_busy: m.discoveryFailed ? null : rBusy,
@@ -1263,6 +1263,17 @@ function cpuStats(m, cpu) {
     cores_avg: avg, cores_max: max,
   };
 }
+// Sample.pressure: stall shares on Linux, levels on macOS.
+function pressureOf(m, cpu) {
+  if (m.host.os === 'windows') return undefined;
+  const swap = m.host.os === 'linux' ? { swap_in_bps: 0, swap_out_bps: 0 } : { swap_in_bps: Math.round(cpu * 4096), swap_out_bps: Math.round(cpu * 1024) };
+  if (m.host.os !== 'linux') return { ...swap, mem_level: 1, thermal: cpu > 80 ? 1 : 0 };
+  return { ...swap, cpu_some_pct: round1((cpu * cpu) / 250), mem_some_pct: round1(cpu / 90), mem_full_pct: round1(cpu / 200), io_some_pct: round1(2 + cpu / 12), io_full_pct: round1(1 + cpu / 25) };
+}
+const pressurePoint = (p = {}) => ({
+  psi_cpu_pct: p.cpu_some_pct ?? null, psi_mem_pct: p.mem_some_pct ?? null, psi_io_pct: p.io_some_pct ?? null,
+  swap_in_bps: p.swap_in_bps ?? null, swap_out_bps: p.swap_out_bps ?? null, mem_level: p.mem_level ?? null, thermal: p.thermal ?? null,
+});
 const saturated = cpu => round1(Math.max(0, Math.min(100, (cpu - 55) * 2)));
 
 // internal/version.Compare, for the mock's strings.
@@ -1468,6 +1479,7 @@ function machineDetail(id, q, mode) {
       mem_pct: round1(38 + (on ? busy / on : 0) * 30 + wobble(b0 / 900000) * 5),
       load1: loadOf(m, (cpu / 100) * m.host.cores * 1.1),
       busy_runners: round1(busy),
+      ...pressurePoint('swap_total' in m.host ? pressureOf(m, cpu) : undefined),
     });
   }
   const lastSeen = lastCheckIn(m, now);

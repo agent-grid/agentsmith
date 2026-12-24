@@ -400,14 +400,16 @@ type Evidence struct {
 	Rejected        string   `json:"rejected,omitempty"`
 	SinceSuccessS   *int64   `json:"since_success_s,omitempty"`
 	SyncError       string   `json:"sync_error,omitempty"`
-	PauseReason     string   `json:"pause_reason,omitempty"` // github_sync_stale: api.GitHubPause*
-	TokenError      string   `json:"token_error,omitempty"`  // github_token_source: api.TokenErr*
-	Fallback        string   `json:"fallback,omitempty"`     // github_token_source: app | poll_token | none
-	Exposure        string   `json:"exposure,omitempty"`     // repo_exposed: public | fork_pr | unknown
-	ExposedCodes    []string `json:"exposed,omitempty"`      // observed_runner_exposed: write | credentials_read | unknown (alone: couldn't be checked)
-	MemPct          *Pct     `json:"mem_pct,omitempty"`      // memory_pressure, agent-reported
-	SwapUsed        *int64   `json:"swap_used,omitempty"`    // memory_pressure, bytes, agent-reported
-	P50S            *int64   `json:"p50_s,omitempty"`        // jobs_slow: last 6 h
+	PauseReason     string   `json:"pause_reason,omitempty"`  // github_sync_stale: api.GitHubPause*
+	TokenError      string   `json:"token_error,omitempty"`   // github_token_source: api.TokenErr*
+	Fallback        string   `json:"fallback,omitempty"`      // github_token_source: app | poll_token | none
+	Exposure        string   `json:"exposure,omitempty"`      // repo_exposed: public | fork_pr | unknown
+	ExposedCodes    []string `json:"exposed,omitempty"`       // observed_runner_exposed: write | credentials_read | unknown (alone: couldn't be checked)
+	MemPct          *Pct     `json:"mem_pct,omitempty"`       // memory_pressure, agent-reported
+	SwapUsed        *int64   `json:"swap_used,omitempty"`     // memory_pressure, bytes, agent-reported
+	MemStallPct     *Pct     `json:"mem_stall_pct,omitempty"` // memory_pressure on Linux
+	MemLevel        *int     `json:"mem_level,omitempty"`     // memory_pressure on macOS
+	P50S            *int64   `json:"p50_s,omitempty"`         // jobs_slow: last 6 h
 	BaselineP50S    *int64   `json:"baseline_p50_s,omitempty"`
 	Factor          *Pct     `json:"factor,omitempty"` // jobs_slow: p50 ÷ baseline
 	RunnersAffected int      `json:"affected"`
@@ -749,6 +751,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"jobs": Int(""), "wait_s": Int("How long the oldest waiting job has waited; with stale, had waited by as_of."), "stale": Bool("queue_rising: the waiting jobs are last known, at as_of; they may have started since."), "as_of": timeS("queue_rising with stale: the last successful GitHub sync."), "load_pct": Num(""), "peak_hour_utilization_pct": Num(""),
 			"disk_pct": Num("disk_full: the fullest disk, agent-reported."), "disk_mount": Untrusted("disk_full: its mount, or [path] under a home directory; absent from an older agent."), "agent_version": Str(""),
 			"mem_pct": Num("memory_pressure: agent-reported."), "swap_used": Int("memory_pressure: bytes, agent-reported."),
+			"mem_stall_pct": Num("memory_pressure on Linux: share of the last minute in which tasks waited for memory."), "mem_level": Int("memory_pressure on macOS: 2 high, 4 critical."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
 			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "token_error": Enum("github_token_source: why the GitHub App token is not renewed or not used. no_credential: none is stored for the token URL. not_installed: the App reads no watched repository. restart_needed: the source was changed and the server still runs with the old one.",

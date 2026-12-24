@@ -21,6 +21,9 @@ type SeriesPoint struct {
 	DiskPct         *float64 // nil when no sample in the bucket has a disk total
 	Load1           *float64 // nil when no sample in the bucket has a load (Windows)
 	BusyRunners     *float64 // nil when runner discovery failed throughout
+	// Pressure as api.SamplePt has it, nil without a value in the bucket.
+	PSICPUPct, PSIMemPct, PSIIOPct, SwapInBps, SwapOutBps *float64
+	MemLevel, Thermal                                     *int
 }
 
 // MachineSeries averages a machine's samples since `since` per bucket,
@@ -29,7 +32,7 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 	b := max(int64(bucket/time.Second), 1)
 	rows, err := s.DB.QueryContext(ctx,
 		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), `+cpuBucketSQL+`, AVG(mem_used), AVG(load1), AVG(runners_busy),
-		        AVG(CASE WHEN disk_total > 0 THEN MIN(100.0, disk_used * 100.0 / disk_total) END)
+		        AVG(CASE WHEN disk_total > 0 THEN MIN(100.0, disk_used * 100.0 / disk_total) END), `+pressureBucketSQL+`
 		 FROM samples WHERE machine_id = ? AND t >= ? GROUP BY bt ORDER BY bt`,
 		b, b, machineID, Unix(since))
 	if err != nil {
@@ -42,7 +45,8 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 		var bt int64
 		var mem float64
 		var busy, disk sql.NullFloat64
-		if err := rows.Scan(&bt, &p.CPUPct, &p.CPUMaxPct, &p.CPUSaturatedPct, &mem, &p.Load1, &busy, &disk); err != nil {
+		if err := rows.Scan(&bt, &p.CPUPct, &p.CPUMaxPct, &p.CPUSaturatedPct, &mem, &p.Load1, &busy, &disk,
+			&p.PSICPUPct, &p.PSIMemPct, &p.PSIIOPct, &p.SwapInBps, &p.SwapOutBps, &p.MemLevel, &p.Thermal); err != nil {
 			return nil, err
 		}
 		p.T = Time(bt)

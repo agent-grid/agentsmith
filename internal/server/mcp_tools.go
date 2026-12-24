@@ -621,6 +621,8 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		out.Series = append(out.Series, mcp.SeriesPt{
 			T: mcp.Time(p.T), CPUPct: mcp.Pct(p.CPUPct), CPUMaxPct: mcp.Pct(p.CPUMaxPct), CPUSaturatedPct: mcp.PctPtr(p.CPUSaturatedPct), MemPct: mcp.PctPtr(p.MemPct), DiskPct: mcp.PctPtr(p.DiskPct),
 			Load1: mcp.PctPtr(p.Load1), BusyRunners: mcp.PctPtr(p.BusyRunners),
+			PSICPUPct: mcp.PctPtr(p.PSICPUPct), PSIMemPct: mcp.PctPtr(p.PSIMemPct), PSIIOPct: mcp.PctPtr(p.PSIIOPct),
+			SwapInBps: wholePtr(p.SwapInBps), SwapOutBps: wholePtr(p.SwapOutBps), MemLevel: p.MemLevel, Thermal: p.Thermal,
 		})
 	}
 	fleet, _, err := s.loadFleet(ctx, nil)
@@ -728,4 +730,11 @@ func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
 		out.MostlyNotOwn = (os-ns)*2 > t
 	}
 	return out
+}
+
+func wholePtr(v *float64) *int64 {
+	if v == nil {
+		return nil
+	}
+	return ptr(int64(*v))
 }
