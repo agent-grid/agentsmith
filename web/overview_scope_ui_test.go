@@ -105,7 +105,7 @@ async function page(mode, filter) {
     if (n.classList && n.classList.contains("capability-panel")) out.push("panel: " + txt(n.kids[0]));
   });
   const all = txt(main);
-  out.push("says not known here: " + all.includes("not known here"), "says no online runner: " + /[Nn]o online runner/.test(all),
+  out.push("says not known here: " + all.includes("not known here"), "says no online runner: " + /[Nn]o online runner(?! in this filter)/.test(all),
     "adds up: " + (d.ov.waiting.idle_runners === d.ov.runners.online - d.ov.runners.busy));
   return out.join("\n").replace(/\d+m \d+s/g, "T");
 }
@@ -120,14 +120,14 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, wants := range [][]string{
-		{"2 of 4 online", "6 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can.",
-			"waiting-plain: None of the selected online runners can take them. 2 runners outside the selection can.", "in linux",
+		{"2 of 4 online", "6 jobs are waiting for a runner. None of the online runners in this filter can take them, but runners outside the filter can.",
+			"waiting-plain: None of the online runners in this filter can take them, but 2 runners outside the filter can.", "in linux",
 			"Not full on average. The jobs waiting now need other runners."},
-		{"4 of 5 online", "3 jobs waiting need self-hosted, macOS, mac-ci; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 2 other jobs are waiting; none of the selected online runners can take them.",
-			"waiting-plain: Every selected runner that can take them is busy (2 of 2).", "in ci",
+		{"4 of 5 online", "5 jobs are waiting for a runner, 3 of them for runners in this filter. 1 runner in this filter is idle, but it can't take those 3. The oldest of those 3 has waited T: a long wait. The 2 runners in this filter that can take them are both busy, on mac-1. 2 other jobs are waiting, and none of the online runners in this filter can take them.",
+			"waiting-plain: Both runners in this filter that can take them are busy.", "in ci",
 			"yet jobs are waiting now: see Busy runners."},
 		// Paused (#507): the selected runners are live, the jobs last known.
-		{"4 of 5 online", "1 selected runner is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since. None of the selected online runners can take 106 of them. Runners outside the selection can.",
+		{"4 of 5 online", "1 runner in this filter is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since. None of the online runners in this filter can take 106 of them, but runners outside the filter can.",
 			"waiting-stale: As of ", "yet jobs were waiting at the last GitHub sync: see Busy runners."},
 	} {
 		for _, want := range append(wants, "panel: Runners by what jobs ask for", "says not known here: false", "says no online runner: false", "adds up: true") {

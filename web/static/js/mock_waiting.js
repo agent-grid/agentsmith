@@ -83,6 +83,12 @@
 //   ?mock=rotation  #588: 167 jobs wait and 30 run in more open runs than one
 //                  sync re-reads: 92 of the waiting and 8 of the running were
 //                  last read 12 minutes ago. All count, and the dry run says so.
+//   ?mock=labelsets  #602: 75 jobs wait in three label sets, all with chromium,
+//                  which none of the 9 idle runners has. The largest set (54)
+//                  is not the oldest: that one asks for macOS, and its three
+//                  runners are busy on mac-1, which is overloaded.
+//                  #/overview?runner_groups=acme:31 is the same picture
+//                  under a runner filter (group lab's runner is left out).
 // Each answers the runner filters too (#503): ?mock=orgfleet#/overview?
 // runner_groups=acme:21 scopes the Overview to group ci, whose mac-ci runners
 // are busy while its free size-s runner can take none of the waiting jobs, and
@@ -107,7 +113,8 @@ export const ROTATION_MODE = 'rotation';
 export const NO_AGENT_MODE = 'noagent';
 // The labels fixture with the on-demand dry run on (mock_burst.js).
 export const BURST_MODE = 'burst';
-export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, BURST_MODE];
+export const LABEL_SETS_MODE = 'labelsets';
+export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, LABEL_SETS_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -572,6 +579,39 @@ const FIXTURES = {
         : [['CI', 'test', LNX], ['Release', 'publish', RELEASE], ['Release', 'sign', SIGN]]),
     };
   },
+  labelsets: () => {
+    const WANT = ['self-hosted', 'general-ci', 'chromium'];
+    const STORY = ['self-hosted', 'chromium', 'macOS', 'pr-storybook'], E2E = ['self-hosted', 'chromium', 'e2e'];
+    const GENERAL = [...LNX, 'general-ci'], BENCH = [...LNX, 'bench'];
+    const org = (machine, name, labels, busy = false, group = 31) => ({ machine, name, scope: 'acme', group, labels, busy });
+    const build = n => ({ id: `m_sets0000000000${n + 1}`, display_name: `build-${n}`, host: host(`build-${n}`, 'linux', 'amd64', 'AMD EPYC 9454P', 32, 128) });
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      GROUPS: [
+        { owner: 'acme', id: 31, name: 'ci', repos: ['acme/web', 'acme/api'] },
+        { owner: 'acme', id: 32, name: 'lab', repos: ['acme/web'] },
+      ],
+      MACHINES: [
+        { id: 'm_sets00000000001', display_name: 'mac-1', host: host('mac-1', 'darwin', 'arm64', 'Apple M2 Pro', 10, 32), latest: { load1: 34.1, load5: 32.7, cpu_pct: 98 } },
+        build(1), build(2), build(3),
+      ],
+      RUNNERS: [
+        ...['a1', 'b2', 'c3'].map(x => org(0, `mac-1-${x}`, [...MAC, 'chromium', 'pr-storybook'], true)),
+        ...Array.from({ length: 9 }, (_, i) => org(i < 5 ? 1 : 2, `build-${i < 5 ? 1 : 2}-d${i + 1}`, GENERAL)),
+        ...['e1', 'e2', 'e3'].map(x => org(3, `build-3-${x}`, [...GENERAL, 'chromium', 'e2e'], true)),
+        org(3, 'build-3-f1', BENCH, true, 32),
+      ],
+      RUNNING: [...[0, 1, 2].map(i => [i, 'acme/web', 'Storybook', `pr-storybook (${i + 1})`, STORY, 7200 + i * 60, 2400 + i * 90]),
+        ...[12, 13].map(i => [i, 'acme/web', 'CI', `browser (${i - 11})`, WANT, 1900 + i * 30, 500 + i * 20]),
+        [14, 'acme/web', 'CI', 'e2e', E2E, 2100, 640], [15, 'acme/web', 'Nightly', 'bench', BENCH, 900, 890]],
+      WAITING: [...Array.from({ length: 7 }, (_, i) => [6300 - i * 420, `pr-storybook (${i + 1})`, STORY]),
+        ...Array.from({ length: 14 }, (_, i) => [1980 - i * 90, `e2e (${i + 1})`, E2E]),
+        ...Array.from({ length: 54 }, (_, i) => [3120 - i * 50, `browser (${(i % 18) + 1})`, WANT])],
+      EPISODES: [[105 * MIN, 0, 75, 9]],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', GENERAL]]
+        : [['CI', 'browser (1)', WANT], ['CI', 'e2e', E2E], ['Storybook', 'pr-storybook (1)', STORY], ['Nightly', 'bench', BENCH]]),
+    };
+  },
   orgfleet: () => {
     const WANT = ['self-hosted', 'macOS', 'mac-ci'];
     const SMALL = ['self-hosted', 'linux', 'x64', 'size-s'], GPU = ['self-hosted', 'linux', 'gpu'];
@@ -857,7 +897,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : mode === LABEL_SETS_MODE ? 'labelsets' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
