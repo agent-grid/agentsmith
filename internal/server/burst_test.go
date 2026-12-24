@@ -101,14 +101,31 @@ func TestBurstDryRun(t *testing.T) {
 		t.Fatalf("off: %+v", ov.Burst)
 	}
 	now := f.e.now()
+	// A sample rests on a sync that was no later than it.
+	synced := func(from, to time.Time) {
+		t.Helper()
+		if _, err := f.e.st.DB.Exec(`UPDATE jobs SET synced_at = ? WHERE synced_at = ?`, to.Unix(), from.Unix()); err != nil {
+			t.Fatal(err)
+		}
+		st, err := f.e.st.JobGitHubStatus(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.LastSuccessAt = &to
+		if err := f.e.st.PutState(t.Context(), "github_status", st); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := f.e.srv.recordQueueSample(t.Context(), now.Add(-3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	set := burstDryRun()
 	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
+	synced(now, now.Add(-time.Minute))
 	if err := f.e.srv.recordQueueSample(t.Context(), now.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
+	synced(now.Add(-time.Minute), now)
 	b := overview("").Burst
 	if b == nil || b.Mode != api.BurstDryRun || b.Wanted != 1 || b.Reason != "" || len(b.Groups) != 1 {
 		t.Fatalf("dry run: %+v", b)

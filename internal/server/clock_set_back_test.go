@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -97,5 +98,116 @@ func TestARunnerListInTheFutureIsNotRecent(t *testing.T) {
 		if got := recent(now, now.Add(tc.at)); got != tc.want {
 			t.Errorf("a list read at now%+v: recent %v, want %v", tc.at, got, tc.want)
 		}
+	}
+}
+
+// While the reads after the clock was set back fail, the old ones are
+// forgotten: they are not fresh again once the clock gets to their time (#656).
+func TestReadsInTheFutureDoNotComeBack(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.hub.add("acme/web", 5, e.t0.Add(19*time.Minute), "queued", selfHosted, "queued")
+	e.read(20 * time.Minute)
+	e.hub.edit(func() { e.hub.fail = func(string) bool { return true } })
+	e.read(10 * time.Minute)
+	if q := e.status().Queue; !q.Failed || q.ReadAt.After(e.t0) || e.holds() == "" {
+		t.Fatalf("after a failed read: %+v, stops held: %q; want no read but the full sync's", q, e.holds())
+	}
+	e.setBack(20*time.Minute + 10*time.Second) // a read that gets to no list and no run
+	if q := e.status().Queue; q.RunsUnread != 1 || !q.ListCapped {
+		t.Fatalf("the clock got to the time of the old reads: %+v; want the run and the list not read", q)
+	}
+}
+
+// A full sync after the clock was set back is the last read, too (#656).
+func TestAFullSyncReplacesAReadInTheFuture(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.read(20 * time.Minute)
+	e.now = e.t0.Add(10 * time.Minute)
+	e.full()
+	q, err := e.s.Store.QueueRead(e.Context())
+	if err != nil || q.ReadAt == nil || !q.ReadAt.Equal(e.now) || q.Stale {
+		t.Fatalf("after a full sync: %+v, %v; want it read at %v", q, err, e.now)
+	}
+}
+
+// No machine is stopped on reads from the future. A second is no fault.
+func TestScalerStopsNothingOnReadsInTheFuture(t *testing.T) {
+	// How many minutes with a decision each come before the first stop.
+	before := 0
+	for f := newScalerFixture(t); len(f.rows()) == 0; before++ {
+		if f.minute(); before > 60 {
+			t.Fatal("nothing is ever stopped")
+		}
+	}
+	for back, want := range map[time.Duration][]string{80 * time.Second: {"stop 2 jobs_stale", "stop 1 jobs_stale"}, time.Second: {"stop 2", "stop 1"}} {
+		f := newScalerFixture(t)
+		for range before - 1 {
+			f.minute()
+		}
+		f.wantRows()
+		for range 15 { // long due by now, also after the clock was set back
+			f.e.advance(20 * time.Second)
+			f.beat()
+		}
+		f.sync()
+		f.e.advance(-back)
+		f.ahead = -back
+		f.beat() // so only the reads are from the future
+		f.e.srv.decideNow(t.Context())
+		if got := f.rows(); !slices.Equal(got, want) {
+			t.Errorf("clock set back %v: rows %q, want %q", back, got, want)
+		}
+	}
+}
+
+// A heartbeat from the future says nothing of now, and the next one replaces
+// it. The runners of a report that is older than the last stay as they were, so
+// they are not known to be idle.
+func TestAHeartbeatInTheFutureIsNotCurrent(t *testing.T) {
+	f := newScalerFixture(t)
+	check := func(when string, online, idle int) {
+		t.Helper()
+		now := f.e.now()
+		m, err := f.e.st.GetMachine(t.Context(), f.id[0])
+		if err != nil || m.Current(now) != (online > 0) {
+			t.Errorf("%s: current %v, %v", when, m.Current(now), err)
+		}
+		if c, _, err := f.e.st.JobFleetCounts(t.Context(), now); err != nil || c.Online != online {
+			t.Errorf("%s: %d online, want %d, %v", when, c.Online, online, err)
+		}
+		if got, err := f.e.st.RunnerIdleSince(t.Context()); err != nil || len(got) != idle {
+			t.Errorf("%s: %d idle, want %d, %v", when, len(got), idle, err)
+		}
+	}
+	n := len(f.id)
+	check("at first", n, n)
+	f.e.advance(-time.Second)
+	check("one second back", n, n)
+	f.e.advance(-4 * time.Minute)
+	check("four minutes back", 0, n)
+	f.beat() // the agents' clocks went back too
+	check("a report with an older time", n, 0)
+	f.ahead = -4*time.Minute - 10*time.Second // the agents' clocks are as before
+	f.beat()
+	check("a report with a newer time", n, n)
+	// So far back that the server takes no such time from an agent.
+	f.e.advance(-10 * time.Minute)
+	f.ahead -= 10 * time.Minute
+	f.beat()
+	check("ten more minutes back", n, n)
+}
+
+// A list stored before the clock was set back does not hide one read since.
+func TestAFreshRunnerListReplacesOneInTheFuture(t *testing.T) {
+	f := newScalerFixture(t)
+	now := f.e.now()
+	done := make(chan struct{})
+	close(done)
+	f.e.srv.scaler.lists["acme"] = &sharedList{at: now, done: done}
+	var p waitPicture
+	p.listing.lists = map[string]listRead{"acme": {at: now.Add(10 * time.Minute), fresh: true}}
+	f.e.srv.newestLists(now, &p, true)
+	if l := p.listing.lists["acme"]; !l.at.Equal(now) || l.old {
+		t.Fatalf("list %+v, want the one read at %v", l, now)
 	}
 }

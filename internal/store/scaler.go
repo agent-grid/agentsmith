@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -235,7 +236,7 @@ func scalerActions(ctx context.Context, db queryer, q string, args ...any) ([]ap
 // agent's clock is behind the time of its last list.
 func (s *Store) RunnerIdleSince(ctx context.Context) (map[[2]string]time.Time, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.root_hash, r.quiet_since FROM runners r JOIN machines m ON m.id = r.machine_id
-		WHERE r.listener = 1 AND r.busy = 0 AND r.quiet_since IS NOT NULL AND r.idle_at = r.last_seen_at AND m.runner_snapshot_current = 1`)
+		WHERE r.listener = 1 AND r.busy = 0 AND r.quiet_since IS NOT NULL AND r.idle_at = r.last_seen_at AND ABS(m.last_seen_at - r.last_seen_at) <= `+strconv.Itoa(int(ClockSlack/time.Second)))
 	if err != nil {
 		return nil, err
 	}

@@ -146,7 +146,10 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			Scan(&storedSent, &storedSubsec); err != nil {
 			return out, err
 		}
-		if !storedSent.Valid || !hb.SentAt.Before(time.Unix(storedSent.Int64, storedSubsec)) {
+		// One further ahead than a sent_at may be was stored before the server's
+		// clock was set back: it orders nothing.
+		stored := time.Unix(storedSent.Int64, storedSubsec)
+		if !storedSent.Valid || !hb.SentAt.Before(stored) || stored.After(now.Add(SampleMaxFuture)) {
 			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners, h.OS == "windows", h.UptimeS)
 			if err != nil {
 				return out, err
