@@ -2390,7 +2390,7 @@ Every machine past its own idle limit is decided in the same pass, the most expe
 | idle for the limit, and what jobs asked for in the last 30 days stays covered by the others | stop |
 | a waiting job needs it, confirmed by this sync or not (below) | none |
 | what jobs asked for can't be read | `history_unknown` |
-| open runs or a list of them are not read, or were read more than 90 seconds ago (§3.1 "Queue read"); asked again with the time of the last check right before the stop | `queue_not_read`, `detail` says which |
+| open runs or a list of them are not read, or were read more than 90 seconds ago (§3.1 "Queue read"), or the fast read is paused, since the full syncs that go on do not list a re-run of a run created over 24 hours ago; asked again with the time of the last check right before the stop | `queue_not_read`, `detail` says which |
 | fewer than the set minimum would stay on for a label set | `min_on` |
 | the last one on for such a label set, and it or another can be started again (start switched on, no hold, price known, limits not reached) | stop |
 | the same, and none can | `last_on` |

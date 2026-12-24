@@ -66,7 +66,7 @@ type waitPicture struct {
 	// queueAt is the time waits are measured to (openJobsAt).
 	queueAt time.Time
 	queue   queueNow // what jobs and queued come from
-	// read is what the store says of that read, for store.QueueHoldsStops.
+	// read is what the store says of that read, for stopsHeld.
 	read *api.QueueRead
 	// Per runner: as loadFleet read it, and its machine.
 	online []routeRunner

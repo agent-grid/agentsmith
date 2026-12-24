@@ -988,6 +988,54 @@ func TestScalerQueueNotRead(t *testing.T) {
 	}
 }
 
+// While the fast read is paused no machine is stopped, however new the full
+// sync is, also when the pause comes between the decision and the call. Starts
+// go on.
+func TestScalerStopsNothingWhileTheQueueReadIsPaused(t *testing.T) {
+	const why = "the queue read is paused"
+	pause := func(l *liveFixture) {
+		at := l.e.now()
+		l.queueState(api.QueueRead{ReadAt: &at, PauseReason: api.GitHubPauseReserve})
+	}
+	paused := func(l *liveFixture) {
+		l.quiet(time.Minute + time.Second)
+		l.sync()
+		pause(l)
+		l.decideNow()
+	}
+	l := idling(t)
+	for range 4 {
+		paused(l)
+	}
+	l.wantSent()
+	if a, n := l.refusedRow("queue_not_read"); n != 1 || a.Action != "stop" || a.MachineID != l.id[0] || a.Detail != why {
+		t.Errorf("%d rows, %+v", n, a)
+	}
+	l.minute() // it reads again
+	l.wantSent("deallocate 1")
+
+	l = idling(t)
+	var came atomic.Bool
+	l.az.set(func() { // the last check reads Azure first
+		l.az.during = func(string) {
+			if came.CompareAndSwap(false, true) {
+				pause(l)
+			}
+		}
+	})
+	for i := 0; i < 5 && !came.Load(); i++ {
+		l.minute()
+	}
+	l.wantSent()
+	if got := l.refusedWhy(); !slices.Equal(got, []string{"queue_not_read"}) {
+		t.Errorf("refused %q", got)
+	}
+
+	l = waiting(t)
+	paused(l)
+	l.wantSent("start 1", "start 2")
+}
+
 // Without a request left, nothing starts. After 5 minutes a person is told, and
 // it is over with the first start.
 func TestScalerStartsHeldAlert(t *testing.T) {
