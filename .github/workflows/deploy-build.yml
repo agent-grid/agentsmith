@@ -4,7 +4,8 @@ name: Deploy build
 # every push to main. Nothing here deploys or decides that a build is good: the
 # deploy does, outside the runners. It downloads both copies and stops unless
 #   - they are identical, and match the checksums in both jobs' own logs;
-#   - GitHub's API says the run is this file, a push to main, that commit; and
+#   - GitHub's API says the run is this file, a push to main, that commit, and
+#     that the main branch contains the commit; and
 #   - the two jobs ran on different machines.
 #
 # Why two machines: these are persistent runners, which also take PR and branch
@@ -62,25 +63,29 @@ jobs:
           persist-credentials: false
           clean: true
       # `run` starts a command with only these variables, so no Go or Git
-      # setting from the runner reaches the build. Go comes from ci-tool.sh with
-      # its SHA-256 checked, not from the runner's shared tool cache.
+      # setting from the runner reaches the build. GOWORK=off: Go would
+      # otherwise use a go.work file that a job left in a folder above the
+      # workspace. Go comes from ci-tool.sh with its SHA-256 checked, not from
+      # the runner's shared tool cache, and must be the version in go.mod.
       - name: fetch Go
         env: *private_home
         run: |
           set -eu
           dir="$RUNNER_TEMP/$BUILD_DIR"
-          sh scripts/ci-tool.sh go "$dir"
           cat > "$dir/run" <<EOF
           #!/bin/sh
           exec /usr/bin/env -i LANG=C.UTF-8 \\
             HOME="$dir/home" TMPDIR="$dir/tmp" PATH="$dir/go/bin:/usr/bin:/bin" \\
-            GIT_CONFIG_NOSYSTEM=1 GOENV=off GOTOOLCHAIN=local GOMAXPROCS=3 \\
+            GIT_CONFIG_NOSYSTEM=1 GOENV=off GOWORK=off \\
+            GOTOOLCHAIN=local GOMAXPROCS=3 \\
             GOCACHE="$dir/gocache" GOMODCACHE="$dir/gomodcache" \\
             GOFLAGS="-mod=readonly -modcacherw" \\
             "\$@"
           EOF
           chmod 0700 "$dir/run"
+          "$dir/run" sh scripts/ci-tool.sh go "$dir"
           "$dir/run" go version
+          test "$("$dir/run" go env GOVERSION)" = "$(sed -n 's/^toolchain //p' go.mod)"
       # Go checks each module against go.sum as it downloads it.
       - name: fetch the modules
         env: *private_home
@@ -108,8 +113,8 @@ jobs:
             grep -q 'vcs.modified=false$' "$RUNNER_TEMP/$BUILD_DIR/info"
           done
           cd dist
-          sha256sum -c checksums.txt
-          sha256sum -- * | sed 's/^/deploy-build sha256 /'
+          "$run" sha256sum -c checksums.txt
+          "$run" sha256sum -- * | sed 's/^/deploy-build sha256 /'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         env: *private_home
         with:

@@ -2,8 +2,9 @@
 # ci-tool.sh TOOL DESTDIR: download a pinned CI tool for this runner,
 # check it against a SHA-256 pinned here, and unpack its binary into DESTDIR.
 # chrome-headless-shell is a directory: it becomes DESTDIR/chrome-headless-shell/.
-# go is a directory too, DESTDIR/go/, for scripts/ci-warm-cache.sh. Jobs use
-# setup-go. Keep its version equal to the toolchain line in go.mod.
+# go is a directory too, DESTDIR/go/, for scripts/ci-warm-cache.sh and
+# deploy-build.yml; the other jobs use setup-go. Keep its version equal to the
+# toolchain line in go.mod.
 # Used by self-hosted CI, Pages, releases and the manual benchmark workflow.
 # node-npm is the same Node download as node, with the npm it ships: it
 # unpacks DESTDIR/bin/{node,npm} and npm's own files under DESTDIR/lib.
