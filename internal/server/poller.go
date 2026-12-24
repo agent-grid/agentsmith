@@ -356,7 +356,9 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		// The next fast read stays due when it was: a run confirmed without a
 		// request is only as new as its last read, and holds every stop once
 		// that is over store.QueueStaleAfter old.
-		if err := s.Store.SaveQueueLists(ctx, now, true, repos, nil); err != nil {
+		// Nor did it read the lists of open runs: it lists the runs of the last
+		// 24 hours, and an older one may have been started again.
+		if err := s.Store.SaveQueueLists(ctx, now, true, nil, nil); err != nil {
 			return delay, err
 		}
 		s.queueWasRead(ctx, now, nil)

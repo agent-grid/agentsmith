@@ -38,7 +38,8 @@ func queueReadTime(interval time.Duration) time.Duration {
 }
 
 // queueDue is when the next fast read starts: its interval after the START of
-// the fast read before it, since that start is the read's time. Already past when the read ran longer: the next starts at once.
+// the fast read before it, since that start is the read's time. Already past
+// when that read ran longer: the next starts at once.
 func queueDue(start time.Time, interval time.Duration) time.Time { return start.Add(interval) }
 
 // queueInterval is the fast read's interval in effect; a minute when the

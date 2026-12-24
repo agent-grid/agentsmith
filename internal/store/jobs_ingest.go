@@ -496,8 +496,8 @@ type queueLists struct {
 	NeverSynced bool `json:"never_synced,omitempty"`
 	// ReadAt is, per watched repository, when the last list of its open runs
 	// that was read in full began, in Unix seconds; 0 when the one after it
-	// was cut. nil: none recorded yet.
-	ReadAt map[string]int64 `json:"read_at,omitempty"`
+	// was cut. nil: by a server that did not record them.
+	ReadAt map[string]int64 `json:"read_at"`
 }
 
 // QueueNewCredential notes that polling goes on with another credential:
@@ -507,8 +507,10 @@ func (s *Store) QueueNewCredential(ctx context.Context) error {
 }
 
 // SaveQueueLists notes which lists of open runs a read that began at readAt
-// got: read in full, and cut. full: the read is a full sync that succeeded,
-// which reads every list. Only the poll loop writes them.
+// got: read in full, and cut. full: a full sync succeeded, so never_synced is
+// over. It reads none of these lists: it lists new runs only, and an old one
+// that was started again is in the fast read's lists alone. Only the poll loop
+// writes them.
 func (s *Store) SaveQueueLists(ctx context.Context, readAt time.Time, full bool, read, cut []string) error {
 	var l queueLists
 	if _, err := s.GetState(ctx, stateQueueLists, &l); err != nil {
@@ -565,7 +567,6 @@ func (s *Store) queueRead(ctx context.Context, lastSuccess *time.Time) (api.Queu
 		return q, err
 	}
 	if l.ReadAt != nil && q.ReadAt != nil {
-		// A full sync reads every list, so just after it none is missing.
 		q.ListCapped = slices.ContainsFunc(watched, func(r string) bool {
 			at, ok := l.ReadAt[r]
 			return !ok || q.ReadAt.Unix()-at > int64(QueueStaleAfter/time.Second)
