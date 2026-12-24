@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,23 +48,53 @@ func TestParseLaunchdDisabled(t *testing.T) {
 	}
 }
 
-func TestParseSystemdShow(t *testing.T) {
-	for out, want := range map[string]string{
-		"UnitFileState=disabled\nActiveState=inactive\n":        api.ServiceDisabled,
-		"ActiveState=inactive\nUnitFileState=masked\n":          api.ServiceDisabled, // any order
-		"UnitFileState=masked-runtime\nActiveState=inactive\n":  api.ServiceDisabled,
-		"UnitFileState=disabled\nActiveState=failed\n":          "", // went down by itself
-		"UnitFileState=masked\nActiveState=failed\n":            "",
-		"UnitFileState=disabled\nActiveState=active\n":          "", // its listener is being restarted
-		"UnitFileState=disabled\n":                              "",
-		"UnitFileState=enabled\nActiveState=failed\n":           api.ServiceEnabled,
-		"UnitFileState=enabled-runtime\nActiveState=inactive\n": api.ServiceEnabled,
-		"UnitFileState=static\nActiveState=inactive\n":          "",
-		"UnitFileState=\nActiveState=inactive\n":                "", // no such unit
-		"":                                                      "",
+func show(id, file, active string) string {
+	return "Id=" + id + "\nUnitFileState=" + file + "\nActiveState=" + active + "\n"
+}
+
+func TestSystemdUnitState(t *testing.T) {
+	for in, want := range map[[2]string]string{
+		{"disabled", "inactive"}:        api.ServiceDisabled,
+		{"masked", "inactive"}:          "", // .service could name any masked unit
+		{"masked-runtime", "inactive"}:  "",
+		{"disabled", "failed"}:          "", // went down by itself
+		{"disabled", "active"}:          "", // its listener is being restarted
+		{"disabled", ""}:                "",
+		{"enabled", "failed"}:           api.ServiceEnabled,
+		{"enabled-runtime", "inactive"}: api.ServiceEnabled,
+		{"static", "inactive"}:          "",
+		{"", "inactive"}:                "", // no such unit
 	} {
-		if got := parseSystemdShow(out); got != want {
-			t.Errorf("%q: %q, want %q", out, got, want)
+		if got := systemdUnitState(in[0], in[1]); got != want {
+			t.Errorf("%v: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Two units on one folder: the old one, disabled and left there, must not
+// speak for the new one, whichever comes first.
+func TestParseSystemdShowUnits(t *testing.T) {
+	const a, b = "actions.runner.acme-web.build-1.service", "actions.runner.acme-web.build-2.service"
+	off := show(a, "disabled", "inactive")
+	for _, tc := range []struct{ name, out, want string }{
+		{"other enabled, crashed", off + "\n" + show(b, "enabled", "failed"), api.ServiceEnabled},
+		{"other enabled, inactive", off + "\n" + show(b, "enabled", "inactive"), api.ServiceEnabled},
+		{"other disabled, failed", off + "\n" + show(b, "disabled", "failed"), ""},
+		{"other disabled, active", off + "\n" + show(b, "disabled", "active"), ""},
+		{"other missing", off + "\n" + show(b, "", "inactive"), ""},
+		{"other not answered", off, ""},
+		{"answer for another unit", off + "\n" + show("sshd.service", "disabled", "inactive"), ""},
+		{"both disabled", off + "\n" + show(b, "disabled", "inactive"), api.ServiceDisabled},
+		{"nothing", "", ""},
+	} {
+		blocks := strings.SplitN(tc.out, "\n\n", 2)
+		slices.Reverse(blocks)
+		for _, out := range []string{tc.out, strings.Join(blocks, "\n\n")} {
+			for _, units := range [][]string{{a, b}, {b, a}} {
+				if got := parseSystemdShow(out, units); got != tc.want {
+					t.Errorf("%s, %v: %q, want %q", tc.name, units, got, tc.want)
+				}
+			}
 		}
 	}
 }
@@ -101,18 +132,22 @@ func TestServiceStatesFill(t *testing.T) {
 	var asked []string
 	reply := map[string]string{}
 	fail := false
-	units := map[string]string{}
+	units := map[string][]string{}
 	s := &ServiceStates{goos: "linux",
-		units: func([]Local) map[string]string { return units },
+		units: func([]Local) map[string][]string { return units },
 		run: func(ctx context.Context, name string, args ...string) (string, error) {
 			if d, ok := ctx.Deadline(); !ok || time.Until(d) > serviceStateBudget {
 				t.Error("no time limit on the command")
 			}
 			asked = append(asked, name+" "+strings.Join(args, " "))
 			if fail {
-				return "UnitFileState=disabled\nActiveState=inactive\n", errors.New("failed")
+				return show(args[len(args)-1], "disabled", "inactive"), errors.New("failed")
 			}
-			return reply[args[len(args)-1]], nil
+			var blocks []string
+			for _, unit := range args[7:] {
+				blocks = append(blocks, reply[unit])
+			}
+			return strings.Join(blocks, "\n"), nil
 		},
 		service: func(root string) (string, int, bool) {
 			return "actions.runner.acme-web." + filepath.Base(root) + ".service", 501, filepath.Base(root) != "none"
@@ -134,8 +169,8 @@ func TestServiceStatesFill(t *testing.T) {
 			t.Fatalf("%q, want %q", got, want)
 		}
 	}
-	reply["actions.runner.acme-web.a.service"] = "UnitFileState=disabled\nActiveState=inactive\n"
-	reply["actions.runner.acme-web.b.service"] = "UnitFileState=enabled\nActiveState=inactive\n"
+	reply["actions.runner.acme-web.a.service"] = show("actions.runner.acme-web.a.service", "disabled", "inactive")
+	reply["actions.runner.acme-web.b.service"] = show("actions.runner.acme-web.b.service", "enabled", "inactive")
 
 	// Listening and managed runners, and ones without a .service, cost nothing.
 	up, managed := down("/srv/a"), down("/srv/a")
@@ -144,10 +179,10 @@ func TestServiceStatesFill(t *testing.T) {
 	same(asked)
 
 	same(fill(0, down("/srv/a"), down("/srv/b")), "disabled", "enabled")
-	same(asked, "/usr/bin/systemctl show -p UnitFileState -p ActiveState actions.runner.acme-web.a.service", "/usr/bin/systemctl show -p UnitFileState -p ActiveState actions.runner.acme-web.b.service")
+	same(asked, "/usr/bin/systemctl show -p Id -p UnitFileState -p ActiveState actions.runner.acme-web.a.service", "/usr/bin/systemctl show -p Id -p UnitFileState -p ActiveState actions.runner.acme-web.b.service")
 
 	// An answer is used for a minute, then asked again.
-	reply["actions.runner.acme-web.a.service"] = "UnitFileState=enabled\nActiveState=inactive\n"
+	reply["actions.runner.acme-web.a.service"] = show("actions.runner.acme-web.a.service", "enabled", "inactive")
 	same(fill(50*time.Second, down("/srv/a")), "disabled")
 	same(asked)
 	same(fill(time.Minute, down("/srv/a")), "enabled")
@@ -160,15 +195,15 @@ func TestServiceStatesFill(t *testing.T) {
 	same(fill(3*time.Minute+10*time.Second, down("/srv/a")), "")
 	same(asked)
 
-	// The unit systemd runs from the root wins over what .service says.
+	// A disabled unit in .service can't outweigh the one that runs from the root.
 	fail = false
-	reply["actions.runner.acme-web.real.service"] = "UnitFileState=enabled\nActiveState=inactive\n"
-	reply["actions.runner.acme-web.a.service"] = "UnitFileState=disabled\nActiveState=inactive\n"
-	units["aaaaaaaaaaaa"] = "actions.runner.acme-web.real.service"
+	reply["actions.runner.acme-web.real.service"] = show("actions.runner.acme-web.real.service", "enabled", "inactive")
+	reply["actions.runner.acme-web.a.service"] = show("actions.runner.acme-web.a.service", "disabled", "inactive")
+	units["aaaaaaaaaaaa"] = []string{"actions.runner.acme-web.real.service"}
 	a := down("/srv/a")
 	a.RootHash = "aaaaaaaaaaaa"
 	same(fill(10*time.Minute, a), "enabled")
-	same(asked, "/usr/bin/systemctl show -p UnitFileState -p ActiveState actions.runner.acme-web.real.service")
+	same(asked, "/usr/bin/systemctl show -p Id -p UnitFileState -p ActiveState actions.runner.acme-web.real.service actions.runner.acme-web.a.service")
 	none := down("/srv/none") // no .service at all
 	none.RootHash = "aaaaaaaaaaaa"
 	same(fill(20*time.Minute, none), "enabled")
@@ -176,9 +211,35 @@ func TestServiceStatesFill(t *testing.T) {
 	// Without a unit of its own, .service must not name another runner's.
 	thief := down("/srv/a")
 	thief.RootHash = "bbbbbbbbbbbb"
-	units["aaaaaaaaaaaa"] = "actions.runner.acme-web.a.service"
+	units["aaaaaaaaaaaa"] = []string{"actions.runner.acme-web.a.service"}
 	same(fill(30*time.Minute, thief), "")
 	same(asked)
+
+	// Every unit of the folder is asked about, in one command.
+	reply["actions.runner.acme-web.old.service"] = show("actions.runner.acme-web.old.service", "disabled", "inactive")
+	two := down("/srv/none")
+	two.RootHash = "cccccccccccc"
+	for i, tc := range []struct{ state, active, want string }{
+		{"enabled", "failed", "enabled"}, {"disabled", "failed", ""}, {"disabled", "inactive", "disabled"},
+	} {
+		reply["actions.runner.acme-web.new.service"] = show("actions.runner.acme-web.new.service", tc.state, tc.active)
+		for j, order := range [][]string{{"old", "new"}, {"new", "old"}} {
+			units["cccccccccccc"] = []string{"actions.runner.acme-web." + order[0] + ".service", "actions.runner.acme-web." + order[1] + ".service"}
+			same(fill(time.Hour+time.Duration(2*i+j)*10*time.Minute, two), tc.want)
+			if len(asked) != 1 {
+				t.Fatalf("asked %q", asked)
+			}
+		}
+	}
+	// One that can't be asked about, or too many: not known, no command.
+	for i, names := range [][]string{
+		{"actions.runner.acme-web.old.service", ""},
+		slices.Repeat([]string{"actions.runner.acme-web.old.service"}, maxRunnerUnits+1),
+	} {
+		units["cccccccccccc"] = names
+		same(fill(time.Duration(3+i)*time.Hour, two), "")
+		same(asked)
+	}
 
 	// macOS: one list serves every runner of that user.
 	s = &ServiceStates{goos: "darwin", run: func(_ context.Context, name string, args ...string) (string, error) {

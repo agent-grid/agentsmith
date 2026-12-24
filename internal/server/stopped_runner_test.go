@@ -83,6 +83,14 @@ func TestStoppedOnPurpose(t *testing.T) {
 			if s := d.RunnerList[1].ServiceState; s != api.KnownServiceState(tc.state) {
 				t.Errorf("service_state %q reached the UI", s)
 			}
+			status := map[bool]string{true: "online", false: "offline"}[tc.listener]
+			if tc.want.Stopped == 1 {
+				status = "stopped"
+			}
+			page := e.repoRunners().Runners
+			if i := slices.IndexFunc(page, func(r api.RepoRunner) bool { return r.Name == "build-1-b" }); i < 0 || page[i].Status != status {
+				t.Errorf("repo page %+v, want build-1-b %s", page, status)
+			}
 			found := false
 			for _, it := range items(structured(t, callTool(t, e.srv, "what_needs_attention", nil)), "items") {
 				found = found || strings.HasPrefix(it.(map[string]any)["id"].(string), mcp.KindRunnerFailing)

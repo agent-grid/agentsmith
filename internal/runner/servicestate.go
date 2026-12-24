@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"maps"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -25,6 +24,8 @@ const (
 	serviceStateFor = time.Minute
 	// serviceStateBudget bounds all commands of one pass together.
 	serviceStateBudget = 2 * time.Second
+	// maxRunnerUnits caps the units asked about for one runner.
+	maxRunnerUnits = 8
 )
 
 // ServiceStates reads whether the service of an observed runner without a
@@ -33,7 +34,7 @@ const (
 type ServiceStates struct {
 	goos    string
 	run     func(ctx context.Context, name string, args ...string) (string, error)
-	units   func([]Local) map[string]string // SystemdUnits: RootHash to unit
+	units   func([]Local) map[string][]string // runnerUnits
 	service func(root string) (name string, owner int, ok bool)
 	answers map[string]serviceAnswer
 	warned  bool
@@ -45,7 +46,7 @@ type serviceAnswer struct {
 }
 
 func NewServiceStates() *ServiceStates {
-	return &ServiceStates{goos: runtime.GOOS, run: serviceQuery, units: SystemdUnits, service: runnerServiceFile}
+	return &ServiceStates{goos: runtime.GOOS, run: serviceQuery, units: runnerUnits, service: runnerServiceFile}
 }
 
 // Fill sets ServiceState on the observed runners in local that have no
@@ -59,7 +60,7 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 	ctx, cancel := context.WithTimeout(ctx, serviceStateBudget)
 	defer cancel()
 	used := map[string]serviceAnswer{}
-	var units map[string]string
+	var units map[string][]string
 	looked := false
 	for i := range local {
 		r := &local[i]
@@ -70,20 +71,16 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 			if !looked {
 				units, looked = s.units(local), true
 			}
-			// The unit whose own file runs from this root comes first: only
-			// root writes unit files, while a job can write .service. That
-			// file is the fallback, for a unit the lookup can't read (a
-			// masked one is a link to /dev/null), and never names a unit
-			// that runs from another runner's root.
-			unit := units[r.RootHash]
-			if unit == "" {
-				if name, _, ok := s.service(r.Root); ok && !slices.Contains(slices.Collect(maps.Values(units)), name) {
-					unit = name
-				}
+			// The units whose own file runs from this root: only root writes
+			// those, while a job can write .service.
+			names := slices.Clone(units[r.RootHash])
+			// The unit .service names is asked too: alone when the lookup has
+			// nothing (as for a unit file it can't read), else it can only
+			// keep the runner offline. Never one of another runner's root.
+			if name, _, ok := s.service(r.Root); ok && !slices.Contains(names, name) && !unitListed(units, name) {
+				names = append(names, name)
 			}
-			if unit = systemdRunnerUnit(unit); unit != "" {
-				r.ServiceState = parseSystemdShow(s.ask(ctx, now, used, "/usr/bin/systemctl", "show", "-p", "UnitFileState", "-p", "ActiveState", unit))
-			}
+			r.ServiceState = s.systemdState(ctx, now, used, names)
 			continue
 		}
 		// macOS has only .service, which names the plist.
@@ -98,6 +95,26 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 	// Answers nobody used this time are dropped, so a runner that ran since
 	// is asked about afresh.
 	s.answers = used
+}
+
+// systemdState asks about all units of one runner in one command. The runner
+// is disabled only when every one of them is; one that can't be asked about,
+// or gives no clear answer, leaves it not known.
+func (s *ServiceStates) systemdState(ctx context.Context, now time.Time, used map[string]serviceAnswer, units []string) string {
+	if len(units) == 0 || len(units) > maxRunnerUnits || slices.ContainsFunc(units, func(u string) bool { return systemdRunnerUnit(u) == "" }) {
+		return ""
+	}
+	args := append([]string{"show", "-p", "Id", "-p", "UnitFileState", "-p", "ActiveState"}, units...)
+	return parseSystemdShow(s.ask(ctx, now, used, "/usr/bin/systemctl", args...), units)
+}
+
+func unitListed(units map[string][]string, name string) bool {
+	for _, names := range units {
+		if slices.Contains(names, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *ServiceStates) ask(ctx context.Context, now time.Time, used map[string]serviceAnswer, name string, args ...string) string {
@@ -191,22 +208,43 @@ func launchdRunnerJob(plist string, owner int) (domain, label string) {
 	return "", ""
 }
 
-// parseSystemdShow reads `systemctl show -p UnitFileState -p ActiveState
-// <unit>`. A disabled unit counts only while it is inactive: one that failed
-// went down by itself, and one still active is being restarted or updated.
-// Any other state (static, linked, none for a missing unit …) is not known.
-func parseSystemdShow(out string) string {
-	var file, active string
-	for line := range strings.Lines(out) {
-		switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
-		case "UnitFileState":
-			file = value
-		case "ActiveState":
-			active = value
+// parseSystemdShow reads `systemctl show -p Id -p UnitFileState -p
+// ActiveState <units>`, one block per unit, and merges the units' states. A
+// unit without a block of its own is not known.
+func parseSystemdShow(out string, units []string) string {
+	states := map[string]string{}
+	for block := range strings.SplitSeq(out, "\n\n") {
+		var id, file, active string
+		for line := range strings.Lines(block) {
+			switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
+			case "Id":
+				id = value
+			case "UnitFileState":
+				file = value
+			case "ActiveState":
+				active = value
+			}
+		}
+		states[id] = systemdUnitState(file, active)
+	}
+	merged := ""
+	for i, unit := range units {
+		if i == 0 {
+			merged = states[unit]
+		} else {
+			merged = mergeServiceState(merged, states[unit])
 		}
 	}
+	return merged
+}
+
+// systemdUnitState: a disabled unit counts only while it is inactive. One that
+// failed went down by itself, and one still active is being restarted or
+// updated. Any other state (masked, static, none for a missing unit …) is not
+// known.
+func systemdUnitState(file, active string) string {
 	switch file {
-	case "disabled", "masked", "masked-runtime":
+	case "disabled":
 		if active == "inactive" {
 			return api.ServiceDisabled
 		}
@@ -245,7 +283,7 @@ func parseLaunchdDisabled(out, label string) string {
 }
 
 // mergeServiceState is the state of a runner with two services: disabled only
-// when both are, so a second, enabled one never hides a fault.
+// when both are, so an old, disabled one never hides a fault of the other.
 func mergeServiceState(a, b string) string {
 	if a == b {
 		return a
