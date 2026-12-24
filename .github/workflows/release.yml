@@ -1,29 +1,34 @@
 name: Release
 
-# Builds and publishes a GitHub release with GoReleaser. By hand only, on main:
-# give an annotated v* tag and its full commit SHA. The commit must be on main
-# or on release/v0.1 (scripts/release-ref.sh). See packaging/README.md.
+# Builds a release with GoReleaser and publishes it, or tries that out. By hand
+# only, on main. See packaging/README.md.
+#
+#   a release  an annotated tag, its full commit SHA, and publish. A v0.1.* tag
+#              must be on release/v0.1, any other on main (release-ref.sh).
+#   a trial    without publish: the tests and a snapshot, of a commit on one of
+#              those branches, with or without a tag. Leave both empty for this
+#              main commit. The built files are kept as an artifact for a day.
 #
 # Each job runs on a new VM made for that one job and deleted after it
 # (scripts/release-vm). The runner group admits only this file on main. The
-# test job can only read; only the release job can write. With publish off, the
-# test job checks a snapshot instead and nothing is published.
+# test job can only read; only the release job can write.
 #
-# Two trees: this file, release-ref.sh and ci-tool.sh come from main. The
-# tests, .goreleaser.yaml and check-release.sh come from the tagged commit,
-# which can be older. A step that needs a script from main runs before "switch
-# to the release commit".
+# Two trees. This file, release-ref.sh, ci-tool.sh, release-proof.py and
+# release-draft.py come from main: they run, or are set aside, before "switch to
+# the release commit". The tests, .goreleaser.yaml, the scripts that it calls,
+# check-release.sh and the Go version come from the release commit, which can be
+# older than those files.
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Annotated v* tag (leave empty to validate this main commit)
+        description: Annotated version tag (leave empty for a trial without one)
         type: string
       release_commit:
-        description: Expected full commit SHA for the tag
+        description: Full commit SHA (leave empty for a trial of this main commit)
         type: string
       publish:
-        description: Publish a verified tag
+        description: Publish the tag (off for a trial)
         type: boolean
         default: false
 
@@ -31,7 +36,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.release_tag || github.sha }}
+  group: release-${{ inputs.release_tag || inputs.release_commit || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -58,11 +63,15 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: sh scripts/release-ref.sh
       # Pinned, so the UI tests don't depend on the Node in the runner image.
-      - name: fetch Node and GoReleaser
+      - name: fetch Node
         run: |
           sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
           echo "$RUNNER_TEMP/node-bin" >> "$GITHUB_PATH"
+      - &tools
+        name: fetch GoReleaser and set main's scripts aside
+        run: |
           sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+          cp scripts/release-proof.py scripts/release-draft.py "$RUNNER_TEMP/bin/"
       - &switch
         name: switch to the release commit
         if: ${{ inputs.release_commit != '' }}
@@ -72,18 +81,34 @@ jobs:
       - &setup_go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          # The toolchain line, so an older line keeps its own version.
+          go-version-file: go.mod
           cache: false
+      - &govulncheck
+        name: fetch govulncheck
+        run: GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
       - name: test
         env:
           # Also run the cases that ordinary CI leaves to its daily run.
           AGENTSMITH_RACE_SQLITE: "true"
         run: go test -race -timeout 40m ./...
-      - name: check a snapshot of the release
+      - name: build a snapshot of the release
         if: ${{ !inputs.publish }}
         run: |
           "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
           sh scripts/check-release.sh dist
+      - name: prove what was built
+        if: ${{ !inputs.publish }}
+        run: python3 -I "$RUNNER_TEMP/bin/release-proof.py" dist "$RUNNER_TEMP/files" --govulncheck "$RUNNER_TEMP/bin/govulncheck"
+      # For a test of the upgrade. The names and bytes a release would have.
+      - name: keep the files for a day
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-trial-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/files
+          if-no-files-found: error
+          retention-days: 1
       - name: clean the workspace
         if: always()
         run: rm -rf dist
@@ -100,15 +125,33 @@ jobs:
     steps:
       - *checkout
       - *verify_ref
-      - name: fetch GoReleaser
-        run: sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+      - *tools
       - *switch
       - *setup_go
+      - *govulncheck
+      - name: check that the tag has no release yet
+        env: &github
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" unused
+      # To a draft, which nobody without write access sees.
       - name: goreleaser release
+        id: upload
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ inputs.release_tag }}
-        run: '"$RUNNER_TEMP/bin/goreleaser" release --clean'
+        run: '"$RUNNER_TEMP/bin/goreleaser" release --clean --draft'
+      - name: prove what was built
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: python3 -I "$RUNNER_TEMP/bin/release-proof.py" dist "$RUNNER_TEMP/files" --tag "$RELEASE_TAG" --govulncheck "$RUNNER_TEMP/bin/govulncheck"
+      - name: publish the draft
+        env: *github
+        run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" publish "$RUNNER_TEMP/files"
+      - name: delete the draft of a failed release
+        if: (failure() || cancelled()) && steps.upload.outcome != 'skipped'
+        env: *github
+        run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" delete
       - name: clean the workspace
         if: always()
         run: rm -rf dist

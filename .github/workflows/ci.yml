@@ -523,6 +523,11 @@ jobs:
         run: |
           sh scripts/check-workflows-outsiders_test.sh
           sh scripts/check-workflows-outsiders.sh
+      - name: release scripts
+        run: |
+          sh scripts/release-ref_test.sh
+          python3 scripts/release-files_test.py
+          python3 scripts/release-vm/release_vm_test.py
       - name: gitleaks
         run: |
           sh scripts/ci-tool.sh gitleaks "$RUNNER_TEMP/bin"

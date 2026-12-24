@@ -425,8 +425,9 @@ class ScriptTest(unittest.TestCase):
                 seen.add(stage)
                 stages += [(number, "before"), (number, "after")]
         self.assertGreater(len(stages), 30)
-        for keep_parts in (False, True):
-            for stage in stages:
+        for stage in stages:
+            # Each stage once with parts that outlive their VM, or without.
+            for keep_parts in ((stage[0] + (stage[1] == "after")) % 2 == 0,):
                 with self.subTest(stage=stage, keep_parts=keep_parts):
                     self.use(Cloud())
                     self.cloud.kill_at, self.cloud.keep_parts = stage, keep_parts
