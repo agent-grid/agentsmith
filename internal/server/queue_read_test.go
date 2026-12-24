@@ -646,7 +646,7 @@ func TestCutReadInAFullSyncConfirmsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, err := e.s.scalerInput(t.Context(), e.now, p, settings)
+	in, err := e.s.scalerInput(t.Context(), e.now, p, settings, scalerLast{})
 	if err != nil || len(in.Demand) != 1 || !in.Demand[0].StopOnly {
 		t.Fatalf("scaler demand %+v: %v", in.Demand, err)
 	}
