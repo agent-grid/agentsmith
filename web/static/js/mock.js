@@ -910,11 +910,11 @@ function overview(q, mode) {
   const only = repoFilter(q);
   const machines = data.machines;
   const status = m => machineStatus(data, m, now);
-  // Machines with a drain and their runners count as draining only (SPEC §6).
+  // Machines with a drain that holds and their runners count as draining only (SPEC §6).
   const mc = { total: machines.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const m of machines) {
     const st = status(m);
-    if (hasDrain(m)) mc.draining++;
+    if (drainHeld(m)) mc.draining++;
     else if (st === 'offline' && STOP_MARKS.has(m.id)) mc.stopped = (mc.stopped || 0) + 1;
     else if (st === 'offline') mc.offline++;
     else { mc.online++; if (st === 'busy') mc.busy++; }
@@ -922,7 +922,7 @@ function overview(q, mode) {
   const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const r of data.runners) {
     // Held on purpose, each runner once: draining, machine stopped, service stopped.
-    if (hasDrain(runnerMachine(r))) rc.draining++;
+    if (drainHeld(runnerMachine(r))) rc.draining++;
     else if (status(runnerMachine(r)) === 'offline' && STOP_MARKS.has(runnerMachine(r).id)) rc.machine_stopped = (rc.machine_stopped || 0) + 1;
     else if (r.disabled) rc.stopped = (rc.stopped || 0) + 1;
     else if (runnerListening(r, now)) {
@@ -1190,6 +1190,8 @@ function drainSummary(m, d) {
 }
 
 const hasDrain = m => DRAINS.has(m.id);
+// The counts' rule, as the server's: a drain undone on the machine holds nothing.
+const drainHeld = m => hasDrain(m) && DRAINS.get(m.id).kind !== 'overridden';
 
 // Stop marks set in this tab (POST and DELETE …/stop-mark).
 const STOP_MARKS = new Map(HELD[SCENARIO]?.marked ? [['m-1c5e9a37', { at: iso(T0 - 2 * HOUR), by: 'user' }]] : []);
@@ -1964,8 +1966,8 @@ function capacityFor(q, mode, only) {
     const headroom = perMerge ? (0.7 * available) / perMerge - target : null;
     return {
       name,
-      machines: machines.filter(m => !hasDrain(m)).length,
-      machines_draining: machines.filter(hasDrain).length,
+      machines: machines.filter(m => !drainHeld(m)).length,
+      machines_draining: machines.filter(drainHeld).length,
       runners_online_avg: round1(onAvg),
       merges_per_day_observed: mergesPerDay,
       runner_minutes_per_merge: round1(perMerge),

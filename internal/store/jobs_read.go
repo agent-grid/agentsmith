@@ -678,13 +678,14 @@ func (s *Store) JobSamples(ctx context.Context, from, to time.Time) ([]JobSample
 }
 
 // JobFleetCounts counts machines and runners for the Overview. A machine
-// whose intent is drain (any state, overridden included) and its runners
-// count as Draining and nowhere else, so Total = Online + Offline + Draining +
-// Stopped (SPEC.md §6). Revoked machines are left out.
+// with a drain that holds (drainHoldsSQL) and its runners count as Draining and
+// nowhere else, so Total = Online + Offline + Draining + Stopped (SPEC.md §6).
+// A drain undone on the machine itself holds nothing: that machine and its
+// runners count as what they are. Revoked machines are left out.
 func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, api.Counts, error) {
 	cutoff := now.Add(-OnlineAfter).Unix()
 	var machines, runners api.Counts
-	const serving = `m.drain_desired <> 'drain'`
+	const serving = `NOT ` + drainHoldsSQL
 	// A machine with a stop mark that applies: its runners are held, whatever
 	// their services say.
 	const marked = `(NOT COALESCE(` + CurrentSQL + `, 0) AND ` + stoppedSQL + `)`
@@ -708,10 +709,10 @@ func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, 
 	return machines, runners, err
 }
 
-// JobDrainingMachines returns the machines whose intent is drain, revoked
+// JobDrainingMachines returns the machines with a drain that holds, revoked
 // ones left out.
 func (s *Store) JobDrainingMachines(ctx context.Context) (map[string]bool, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM machines WHERE revoked_at IS NULL AND drain_desired = 'drain'`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT m.id FROM machines m WHERE m.revoked_at IS NULL AND `+drainHoldsSQL)
 	if err != nil {
 		return nil, err
 	}
