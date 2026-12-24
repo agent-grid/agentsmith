@@ -676,6 +676,9 @@ func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, 
 	cutoff := now.Add(-OnlineAfter).Unix()
 	var machines, runners api.Counts
 	const serving = `m.drain_desired <> 'drain'`
+	// A machine with a stop mark that applies: its runners are held, whatever
+	// their services say.
+	const marked = `(NOT COALESCE(` + CurrentSQL + `, 0) AND ` + stoppedSQL + `)`
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` THEN 1 END),
 		COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=m.id AND r.listener=1 AND r.busy=1) THEN 1 END),
 		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END),
@@ -687,11 +690,12 @@ func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, 
 	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND r.listener=1 THEN 1 END),
 		COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND r.listener=1 AND r.busy=1 THEN 1 END),
 		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END),
-		COUNT(CASE WHEN `+serving+` AND `+runnerStoppedSQL+` THEN 1 END)
-		FROM runners r JOIN machines m ON m.id=r.machine_id WHERE m.revoked_at IS NULL`, cutoff, cutoff).
-		Scan(&runners.Total, &runners.Online, &runners.Busy, &runners.Draining, &runners.Stopped)
+		COUNT(CASE WHEN `+serving+` AND NOT (`+marked+`) AND `+runnerStoppedSQL+` THEN 1 END),
+		COUNT(CASE WHEN `+serving+` AND `+marked+` THEN 1 END)
+		FROM runners r JOIN machines m ON m.id=r.machine_id WHERE m.revoked_at IS NULL`, cutoff, cutoff, cutoff, cutoff).
+		Scan(&runners.Total, &runners.Online, &runners.Busy, &runners.Draining, &runners.Stopped, &runners.MachineStopped)
 	machines.Offline = machines.Total - machines.Online - machines.Draining - machines.Stopped
-	runners.Offline = runners.Total - runners.Online - runners.Draining - runners.Stopped
+	runners.Offline = runners.Total - runners.Online - runners.Draining - runners.Stopped - runners.MachineStopped
 	return machines, runners, err
 }
 

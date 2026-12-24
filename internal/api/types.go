@@ -563,8 +563,10 @@ const (
 
 // Counts: Online includes Busy (busy is a subset of online). In the
 // Overview, machines with a drain and their runners count as Draining and
-// nowhere else, so Total = Online + Offline + Draining + Stopped (under a
-// runner scope too, SPEC.md §7.4). Elsewhere Draining is 0.
+// nowhere else, so Total = Online + Offline + Draining + Stopped +
+// MachineStopped (under a runner scope too, SPEC.md §7.4). Elsewhere Draining
+// is 0. A runner is in one of them only: Draining before MachineStopped before
+// Stopped.
 type Counts struct {
 	Total    int `json:"total"`
 	Online   int `json:"online"`
@@ -575,6 +577,11 @@ type Counts struct {
 	// disabled (RunnerState.StoppedOnPurpose), or a machine with a stop mark
 	// (Machine.Stopped).
 	Stopped int `json:"stopped,omitempty"`
+	// MachineStopped (runners only): runners of a machine with a stop mark
+	// (Machine.Stopped), whatever their service's state. Held on purpose:
+	// not in Offline, nor in Stopped. A machine that is offline without a
+	// mark has its runners in Offline.
+	MachineStopped int `json:"machine_stopped,omitempty"`
 	// Reserved (runners only): online runners with a reserved label, such
 	// as a release-only runner (SPEC.md §7 "Waiting jobs"). They are part
 	// of Online and Busy, but never free capacity for other jobs.

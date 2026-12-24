@@ -8,7 +8,6 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
-	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 func TestRunnerLabelFilter(t *testing.T) {
@@ -133,16 +132,71 @@ func TestRunnerLabelFilterOutOfOrderSameSecond(t *testing.T) {
 	}
 }
 
-// A runner that is down on a machine with a drain is counted as draining, not
-// left to read as offline; one whose service is stopped stays stopped.
-func TestRunnerLabelCountsDraining(t *testing.T) {
-	r := func(name string, draining, listener, stopped bool) filterRunner {
-		return filterRunner{RunnerLabelSnapshot: store.RunnerLabelSnapshot{MachineID: "m_1", Name: name, Scope: "acme/web", Labels: []string{"linux"}, LabelsRead: true,
-			Serving: true, Current: true, Draining: draining, Listener: listener, Stopped: stopped}}
+// Held on purpose is counted by the server, each runner once, the same in
+// the runner filter's counts, the Overview (with the filter and without) and
+// the machine's row: a drain holds every runner of the machine, also while it
+// is offline; a stop mark holds every runner of an offline machine; a service
+// stopped on purpose holds its runner. A failed scan is unknown, never held,
+// and an offline machine with neither drain nor mark has its runners offline.
+func TestHeldRunnerCounts(t *testing.T) {
+	f := newWaitingFixture(t)
+	e := f.e
+	beat := func(ok bool) {
+		t.Helper()
+		labels := []string{"held"}
+		if code, out := e.heartbeat(f.build1.AgentToken, api.Heartbeat{SentAt: e.now(), Host: testHost("build-1"), RunnersOK: ok, Runners: []api.RunnerState{
+			{RootHash: "ccccccccccc1", Name: "build-1-a", Scope: "acme/web", Listener: true, Labels: labels},
+			{RootHash: "ccccccccccc2", Name: "build-1-b", Scope: "acme/web", ServiceState: api.ServiceDisabled, Labels: labels},
+			{RootHash: "ccccccccccc3", Name: "build-1-c", Scope: "acme/web", Labels: labels},
+		}}); code != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", code, out)
+		}
 	}
-	fleet := []filterRunner{r("a", true, true, false), r("b", true, false, false), r("c", true, false, true), r("d", false, false, false)}
-	got := runnerLabelInventory(fleet, nil, []string{"linux"}, nil, runnerGroupsInventory{}).Matching
-	if want := (api.RunnerLabelCounts{Total: 4, Online: 1, Stopped: 1, Draining: 1}); got != want {
-		t.Fatalf("got %+v, want %+v", got, want)
+	machine := "/api/ui/machines/" + f.build1.MachineID
+	before := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil)).Runners
+	check := func(when string, want api.RunnerLabelCounts) {
+		t.Helper()
+		got := decode[api.RunnerLabels](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_labels=held", nil))
+		if got.Matching != want || got.ByMachine[f.build1.MachineID] != want {
+			t.Errorf("%s: runner filter counts %+v, by machine %+v, want %+v", when, got.Matching, got.ByMachine[f.build1.MachineID], want)
+		}
+		// The Overview has no unknown: a draining machine's runners are draining there.
+		offline := want.Total - want.Online - want.Stopped - want.Draining - want.MachineStopped - want.Unknown
+		held := api.Counts{Total: 3, Online: want.Online, Offline: offline, Draining: want.Draining + want.Unknown, Stopped: want.Stopped, MachineStopped: want.MachineStopped}
+		scoped := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h&runner_labels=held", nil)).Runners
+		if scoped != held {
+			t.Errorf("%s: Overview under the filter %+v, want %+v", when, scoped, held)
+		}
+		// Without a filter the other machines' runners are counted too: only
+		// what this machine's three add is compared, so it is read while the
+		// others are in the state they were in before.
+		all := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil)).Runners
+		if all.Total != all.Online+all.Offline+all.Draining+all.Stopped+all.MachineStopped || all.Stopped != held.Stopped || all.MachineStopped != held.MachineStopped || all.Draining != held.Draining {
+			t.Errorf("%s: Overview %+v (before: %+v), want this machine's %+v in it", when, all, before, held)
+		}
+		for _, m := range decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil)).Items {
+			if r := m.Runners; m.ID == f.build1.MachineID && (r.MachineStopped != want.MachineStopped || r.Total != r.Online+r.Offline+r.Stopped+r.MachineStopped || (m.Stopped != nil) != (want.MachineStopped > 0)) {
+				t.Errorf("%s: the machine's row %+v, mark %v", when, r, m.Stopped)
+			}
+		}
+		runners := toolResult(t, e, "fleet_summary")["runners"].(map[string]any)
+		if n, _ := runners["machine_stopped"].(float64); int(n) != want.MachineStopped {
+			t.Errorf("%s: fleet_summary runners %v", when, runners)
+		}
 	}
+	beat(true)
+	check("serving", api.RunnerLabelCounts{Total: 3, Online: 1, Stopped: 1})
+	e.mustStatus(http.StatusOK, "PUT", machine+"/drain", api.DrainRequest{Until: api.UntilUndrain})
+	check("draining", api.RunnerLabelCounts{Total: 3, Draining: 3})
+	beat(false)
+	check("draining, the scan failed", api.RunnerLabelCounts{Total: 3, Unknown: 3})
+	beat(true)
+	e.advance(3 * time.Minute)
+	check("draining and offline", api.RunnerLabelCounts{Total: 3, Draining: 3})
+	e.mustStatus(http.StatusOK, "DELETE", machine+"/drain", nil)
+	check("offline, neither drain nor mark", api.RunnerLabelCounts{Total: 3, Stopped: 1})
+	e.mustStatus(http.StatusOK, "POST", machine+"/stop-mark", map[string]any{})
+	check("marked stopped", api.RunnerLabelCounts{Total: 3, MachineStopped: 3})
+	beat(true)
+	check("back", api.RunnerLabelCounts{Total: 3, Online: 1, Stopped: 1})
 }

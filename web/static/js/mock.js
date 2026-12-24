@@ -46,7 +46,9 @@ const T0 = Date.now();
 // ?mock=stopped is healthy plus build-1, one of whose runners is stopped on purpose.
 // ?mock=stopped, heldall, heldmixed: build-1 and its five observed runners. on:
 // the runners whose service is disabled; off: those that are down without it.
-const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], off: [] }, heldmixed: { on: [1, 2], off: [3] } };
+// ?mock=helddown: none online, two stopped on purpose and three down.
+// ?mock=heldmachine: build-1 is offline and marked as stopped on purpose.
+const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], off: [] }, heldmixed: { on: [1, 2], off: [3] }, helddown: { on: [1, 2], off: [3, 4, 5] }, heldmachine: { on: [], off: [], marked: true } };
 const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
@@ -137,7 +139,7 @@ const MACHINES = [
     id: 'm-1c5e9a37', display_name: 'build-1', perf: 1.0, idle: 4, disk_total: 476 * GiB, disk_used: 190 * GiB,
     host: { swap_total: 8 * GiB, hostname: 'build-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 16, mem_total: 64 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
-    offlineSince: null,
+    offlineSince: HELD[SCENARIO].marked ? T0 - 2 * HOUR : null,
   }] : []),
 ].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
 
@@ -907,7 +909,9 @@ function overview(q, mode) {
   }
   const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const r of data.runners) {
+    // Held on purpose, each runner once: draining, machine stopped, service stopped.
     if (hasDrain(runnerMachine(r))) rc.draining++;
+    else if (status(runnerMachine(r)) === 'offline' && STOP_MARKS.has(runnerMachine(r).id)) rc.machine_stopped = (rc.machine_stopped || 0) + 1;
     else if (r.disabled) rc.stopped = (rc.stopped || 0) + 1;
     else if (runnerListening(r, now)) {
       rc.online++;
@@ -1176,7 +1180,7 @@ function drainSummary(m, d) {
 const hasDrain = m => DRAINS.has(m.id);
 
 // Stop marks set in this tab (POST and DELETE …/stop-mark).
-const STOP_MARKS = new Map();
+const STOP_MARKS = new Map(HELD[SCENARIO]?.marked ? [['m-1c5e9a37', { at: iso(T0 - 2 * HOUR), by: 'user' }]] : []);
 
 function machineView(data, m, now) {
   const online = machineOnline(m, now);
@@ -1187,8 +1191,10 @@ function machineView(data, m, now) {
   const rOnline = rs.filter(r => runnerListening(r, at)).length;
   const rBusy = rs.filter(r => runnerListening(r, at) && runnerBusy(data, r, at)).length;
   const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
+  // A marked machine holds all its runners; otherwise the disabled ones are held.
   const stopped = rs.filter(r => r.disabled).length;
-  if (stopped) { counts.stopped = stopped; counts.offline -= stopped; }
+  if (!online && STOP_MARKS.has(m.id)) Object.assign(counts, { machine_stopped: rs.length, offline: 0 });
+  else if (stopped) { counts.stopped = stopped; counts.offline -= stopped; }
   // last 24 h, hourly: one entry per clock hour with samples (spark_t is
   // the hour's start), so all three series stay aligned and null-free.
   const hours = buckets('24h', now, HOUR);
@@ -1388,8 +1394,10 @@ function runnerLabels(q, mode, waiting = false) {
       if (!fit) { counts.labels_unknown = (counts.labels_unknown || 0) + 1; continue; }
       counts.total++;
       if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
-      if (r.service_state === 'disabled') counts.stopped = (counts.stopped || 0) + 1;
-      else if (m.drain && !r.listener) counts.draining = (counts.draining || 0) + 1;
+      // As the server: draining, then machine stopped, then service stopped.
+      if (m.drain) counts.draining = (counts.draining || 0) + 1;
+      else if (m.stopped) counts.machine_stopped = (counts.machine_stopped || 0) + 1;
+      else if (r.service_state === 'disabled') counts.stopped = (counts.stopped || 0) + 1;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;

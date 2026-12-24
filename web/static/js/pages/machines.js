@@ -148,6 +148,14 @@ function statusCell(m) {
 // Busy of online, now. An offline machine has no current count. Reserved
 // runners and idle ones that can't take the jobs waiting now get a second
 // line (SPEC.md §7 "Waiting jobs"): "2 of 3" is not 1 free slot for them.
+// A machine's part in the jobs waiting now (#187), in the cell's short
+// words: runners that match them, or why its idle runners can't take them.
+// Its runners are live; the waiting jobs may be last known only (#507).
+function waitingNote(m) {
+  const words = machineWaitingWords(m.waiting), old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
+  return (words ? words + (old ? ` (jobs ${old})` : '') : '') || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : '');
+}
+
 function runnersCell(m) {
   // Nothing of it is meant to run: the count and why, never "0 of 0" (#649).
   const all = m.runners.total, runners = `${all} ${all === 1 ? 'runner' : 'runners'}`;
@@ -156,23 +164,27 @@ function runnersCell(m) {
   if (m.status === 'offline') return h('span', { title: `${m.runners.total} runners, none online` }, kit.dash());
   // Up, with runners that are all down and not known to be stopped on purpose:
   // said as it is, not as a machine without runners.
-  if (all > 0 && !m.runners.online && !m.drain) return h('span', { class: 'nowrap', 'data-scope': `runners-down:${m.id}`, title: `Not stopped on purpose as far as the agent can tell: a runner counts as that only when its service is disabled. ${STOPPED_RULE}` }, `${runners}, none online`);
+  // Draining with nothing left running: held with the machine, never "0 of 0".
+  if (all > 0 && !m.runners.online && m.drain) return h('span', { class: 'runners-held', 'data-scope': `runners-held:${m.id}`, title: 'The machine is draining: its runners take no new jobs until it serves again.' }, `${runners}, held: machine draining`);
+  if (all > 0 && !m.runners.online) {
+    // Some stopped on purpose, the rest down: both numbers, each with its word.
+    const held = m.runners.stopped || 0, down = all - held;
+    return h('span', { class: 'nowrap', 'data-scope': `runners-down:${m.id}`, title: `${held ? `${held} stopped on purpose. The other ${down}: not` : 'Not'} stopped on purpose as far as the agent can tell: a runner counts as that only when its service is disabled. ${STOPPED_RULE}` },
+      held ? `${runners}: ${held} stopped on purpose · ${down} offline` : `${runners}, none online`);
+  }
   const count = h('span', { class: 'nowrap', title: `${m.runners.total} runners in total` },
     String(m.runners.busy), h('span', { class: 'muted' }, ` of ${m.runners.online}`));
   // Short in the cell so the table fits at 1280 px; the tip says it in full.
   // Its part in the jobs waiting now (#187): runners that match them (and
   // this machine's pressure), or why its idle runners can't take them.
-  let waiting = machineWaitingWords(m.waiting);
-  // Its runners are live; the waiting jobs may be last known only (#507).
-  const old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
-  if (waiting && old) waiting += ` (jobs ${old})`;
+  const waiting = waitingNote(m), old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
   const stopped = m.runners.stopped || 0;
   // The rest that is down: a fault, unless the machine is draining.
   const off = m.drain ? 0 : Math.max(0, m.runners.total - m.runners.online - stopped);
   const notes = [
     stopped > 0 ? `${m.runners.online} online · ${stopped} stopped on purpose${off ? ` · ${off} offline` : ''}` : null,
     m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
-    waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : null),
+    waiting,
   ].filter(Boolean);
   if (!notes.length) return count;
   const mw = m.waiting;
@@ -298,15 +310,21 @@ export function view(ctx, data) {
       // Under a runner filter the cell is about those runners only: the
       // machine's own numbers would stand beside them as a second count of
       // the same things. All of them add up to the first line.
-      const n = counts?.total || 0, off = n ? Math.max(0, n - counts.online - (counts.stopped || 0) - (counts.draining || 0) - (counts.unknown || 0)) : 0;
-      // All of them held: one sentence, not "0 busy of 0 online".
-      const allStopped = n > 0 && counts.stopped === n;
-      return h('div', { 'data-scope': `runners-filtered:${m.id}`, title: `${m.runners.total} runners on this machine in total` }, h('span', { class: 'nowrap' }, `${n} ${n === 1 ? 'runner' : 'runners'} ${labels.scopeWords(labelSel)}${allStopped ? `, ${n === 1 ? '' : 'all '}stopped on purpose` : ''}`), h('div', { class: 'machine-label-match muted small' },
-        n && !allStopped ? h('div', null, `${counts.busy} busy of ${counts.online} online`) : null,
-        counts?.stopped && !allStopped ? h('div', null, `${counts.stopped} stopped on purpose`) : null,
-        counts?.draining ? h('div', null, `${counts.draining} held: machine draining`) : null,
-        off ? h('div', null, `${off} offline`) : null,
-        counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
+      const n = counts?.total || 0, one = n === 1, held = n ? labels.notOnline(counts) : { held: 0, offline: 0 };
+      // All of them held for one reason: one sentence, not "0 busy of 0 online".
+      const allHeld = !n ? '' : counts.machine_stopped === n ? 'machine stopped on purpose' : counts.draining === n ? 'held: machine draining'
+        : counts.stopped === n ? `${one ? '' : 'all '}stopped on purpose` : '';
+      // The machine's own note is about all its runners, not only these.
+      const whole = m.stopped || !n ? '' : waitingNote(m);
+      return h('div', { 'data-scope': `runners-filtered:${m.id}`, title: `${m.runners.total} ${m.runners.total === 1 ? 'runner' : 'runners'} on this machine in total` },
+        h('span', { class: allHeld ? 'runners-held' : 'nowrap' }, `${n} ${one ? 'runner' : 'runners'} ${labels.scopeWords(labelSel)}${allHeld ? `, ${allHeld}` : ''}`), h('div', { class: 'machine-label-match muted small' },
+        n && !allHeld ? h('div', null, counts.online ? `${counts.busy} busy of ${counts.online} online` : 'none online') : null,
+        counts?.stopped && !allHeld ? h('div', null, `${counts.stopped} stopped on purpose`) : null,
+        counts?.draining && !allHeld ? h('div', null, `${counts.draining} held: machine draining`) : null,
+        counts?.machine_stopped && !allHeld ? h('div', null, `${counts.machine_stopped} held: machine stopped on purpose`) : null,
+        held.offline ? h('div', null, `${held.offline} offline`) : null,
+        counts?.reserved ? h('div', { title: RESERVED_RULE }, `${counts.reserved} reserved for releases`) : null,
+        whole ? h('div', { 'data-scope': `machine-note:${m.id}`, title: 'About all runners of this machine, not only those the filter picks.' }, `Whole machine: ${whole}`) : null,
         labels.membershipWords(labelSel, counts) ? h('div', { 'data-scope': 'membership-as-of' }, labels.membershipWords(labelSel, counts)) : null,
         counts?.unknown ? h('div', { title: 'The agent\'s last runner scan failed.' }, `${counts.unknown} status unknown`) : null,
         counts?.labels_unknown ? h('div', null, `${counts.labels_unknown} might: labels not known`) : null));
@@ -320,7 +338,7 @@ export function view(ctx, data) {
   ];
   const serving = items.filter(m => m.serves_filter === true).length;
   const matched = items.filter(m => match(m)?.total).length;
-  const scope = byMachine && (complete || matched) ? ` · ${matched} with runners ${labels.scopeWords(labelSel)}`
+  const scope = byMachine && (complete || matched) ? ` · ${matched} ${matched === 1 ? 'has' : 'have'} runners ${labels.scopeWords(labelSel)}`
     : filterOn && !groupOn ? ` · ${serving} serving ${projects.label(sel.repos)}` : '';
   const title = `${items.length} machines · ${online} online${scope}`;
   const shown = status.key === 'all' ? items : matching.filter(status.has);

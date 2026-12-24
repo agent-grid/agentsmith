@@ -238,7 +238,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 }
 
 func mcpCounts(c api.Counts) mcp.Counts {
-	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Stopped: c.Stopped, Reserved: c.Reserved}
+	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Stopped: c.Stopped, MachineStopped: c.MachineStopped, Reserved: c.Reserved}
 }
 
 // mcpLive is fleet_summary.live.
@@ -438,7 +438,7 @@ func machineRow(m api.Machine, runners []api.Runner) mcp.MachineRow {
 	row := mcp.MachineRow{
 		ID: m.ID, Name: mcp.Clean(m.DisplayName), OS: mcp.Clean(m.Host.OS), Arch: mcp.Clean(m.Host.Arch),
 		Status: m.Status, LastSeenAt: mcp.TimePtr(m.LastSeenAt),
-		Runners:           mcp.RunnerTally{Online: m.Runners.Online, Busy: m.Runners.Busy, Total: m.Runners.Total, Stopped: m.Runners.Stopped},
+		Runners:           mcp.RunnerTally{Online: m.Runners.Online, Busy: m.Runners.Busy, Total: m.Runners.Total, Stopped: m.Runners.Stopped, MachineStopped: m.Runners.MachineStopped},
 		Utilization24hPct: mcp.PctPtr(m.UtilizationPct),
 		Agent:             mcp.AgentState{Version: mcp.Clean(m.Agent.Version), Drift: m.Agent.Drift},
 	}

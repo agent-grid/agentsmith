@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -109,4 +110,93 @@ func TestProbablyFinishedDuringAPause(t *testing.T) {
 	check("busy again", &idle)
 	e.advance(31 * time.Second)
 	check("agent silent", nil)
+}
+
+// #649: the lists behind Running and Likely done hold the jobs their figures
+// count, whatever window, page size, project or provider is asked for: never
+// a job older than the counts' 72 h, never a re-run copy.
+func TestOpenJobListsMatchCounts(t *testing.T) {
+	f := newWaitingFixture(t)
+	e := f.e
+	rf := &routingFixture{e: e}
+	started, old := e.now().Add(-20*time.Minute), e.now().Add(-80*time.Hour)
+	cols := `run_id,repo,workflow_name,name,status,created_at,started_at,runner_id,runner_name,ran_on,machine_id,labels_json,synced_at,run_attempt`
+	copyOf := func(id, from int, repo string, created, start time.Time, attempt int) {
+		t.Helper()
+		if _, err := e.st.DB.Exec(`INSERT INTO jobs (id,`+cols+`)
+			SELECT ?,run_id,?,workflow_name,name,status,?,?,runner_id,runner_name,ran_on,machine_id,labels_json,synced_at,? FROM jobs WHERE id=?`,
+			id, repo, created.Unix(), start.Unix(), attempt, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 204 runs on the fleet's mac-1-a, 206 on a runner without an agent.
+	for _, q := range []string{
+		`UPDATE jobs SET started_at=?,runner_id=71,runner_name='mac-1-a',ran_on='fleet',machine_id=? WHERE id=204`,
+		`INSERT INTO jobs (id,run_id,repo,workflow_name,name,status,created_at,started_at,runner_name,ran_on,labels_json,synced_at)
+			SELECT 206,2,repo,workflow_name,name,status,created_at,?,'elsewhere-1','other',labels_json,synced_at FROM jobs WHERE id=204 AND ?<>''`,
+	} {
+		if _, err := e.st.DB.Exec(q, started.Unix(), f.mac.MachineID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created := e.now().Add(-30 * time.Minute)
+	copyOf(207, 206, "acme/web", old, old, 1)                             // older than the counts' window
+	copyOf(208, 206, "acme/web", e.now().Add(-5*time.Minute), started, 2) // a re-run copy: started before it was created
+	copyOf(209, 206, "acme/api", created, started, 1)                     // another project's
+	copyOf(210, 204, "acme/web", old, old, 1)                             // on the fleet runner, older than the window
+	copyOf(211, 204, "acme/web", e.now().Add(-5*time.Minute), started, 2) // on the fleet runner, a re-run copy
+	beat := func(busy bool) {
+		rf.beat(f.mac, "darwin", "arm64",
+			api.RunnerState{RootHash: "aaaaaaaaaaa1", Name: "mac-1-a", GitHubRunnerID: 71, Scope: "acme/web", Managed: true, Listener: true, Busy: busy, Labels: []string{"mac-ci"}})
+	}
+	beat(true)
+	pauseSync(t, e)
+	e.advance(10 * time.Second)
+	beat(false)
+
+	ids := func(query string) []int64 {
+		t.Helper()
+		var out []int64
+		for cursor, pages := "", 0; ; pages++ {
+			page := decode[api.JobList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/jobs?"+query+cursor, nil))
+			for _, j := range page.Items {
+				out = append(out, j.ID)
+			}
+			if page.NextCursor == "" {
+				break
+			}
+			if pages > 10 {
+				t.Fatalf("%s: paging does not end", query)
+			}
+			cursor = "&cursor=" + page.NextCursor
+		}
+		slices.Sort(out)
+		return out
+	}
+	live := func(query string) api.OpenTotals {
+		t.Helper()
+		return decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h"+query, nil)).Live
+	}
+	all, api1 := live(""), live("&repos=acme/api")
+	for _, tc := range []struct {
+		query string
+		count int
+		want  []int64
+	}{
+		{"window=30d&status=running", all.Running, []int64{206, 209}},
+		{"window=7d&status=running", all.Running, []int64{206, 209}},
+		{"window=1h&status=running", all.Running, []int64{206, 209}},
+		{"window=30d&status=running&limit=1", all.Running, []int64{206, 209}},
+		{"window=30d&status=running&repos=acme/api", api1.Running, []int64{209}},
+		{"window=30d&status=running&provider=" + api.ProviderFleet, all.RunningFleet, nil},
+		{"window=30d&status=running&provider=" + api.ProviderOwnNoAgent, all.RunningOwnNoAgent, []int64{206, 209}},
+		{"window=30d&status=likely_done", all.ProbablyFinished, []int64{204}},
+		{"window=30d&status=likely_done&limit=1", all.ProbablyFinished, []int64{204}},
+		{"window=30d&status=likely_done&repos=acme/api", api1.ProbablyFinished, nil},
+		{"window=30d&status=likely_done&provider=" + api.ProviderFleet, all.ProbablyFinished, []int64{204}},
+	} {
+		if got := ids(tc.query); !slices.Equal(got, tc.want) || len(got) != tc.count {
+			t.Errorf("%s: lists jobs %v, want %v; the Overview counts %d (live %+v, acme/api %+v)", tc.query, got, tc.want, tc.count, all, api1)
+		}
+	}
 }

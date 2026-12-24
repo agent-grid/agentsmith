@@ -134,8 +134,9 @@ function runnersTile(d, ls, kinds, known, queueHref) {
   // Jobs counted at another moment than the groups were matched: not in any.
   const missing = known ? Math.max(0, ls.waiting - sum(kinds, k => k.jobs)) : 0, unknown = missing + jobsWith(kinds, 'unknown', 'unsure', 'unlisted', 'outside_unsure');
   const old = !!ls.stale;
-  // Held on purpose: stopped services and draining machines, never a fault.
-  const held = (r.stopped || 0) + (r.draining || 0);
+  // Held on purpose: stopped services, and machines that drain or are marked
+  // stopped; never a fault. The server counts each runner once (Counts).
+  const held = (r.stopped || 0) + (r.draining || 0) + (r.machine_stopped || 0);
   return kit.statTile({
     label: 'Busy runners', value: r.busy, of: `of ${r.online}`, href: MACHINES, hrefNote: BY_MACHINE,
     bar: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
@@ -146,6 +147,7 @@ function runnersTile(d, ls, kinds, known, queueHref) {
       ...(kinds.length && w ? IDLE.map(([k, what]) => (w[k] ? row(k, what, mono(fmtNum(w[k]))) : null)) : []),
       r.stopped ? row('stopped', 'Stopped on purpose', mono(fmtNum(r.stopped))) : null,
       r.draining ? row('draining', 'Draining', mono(fmtNum(r.draining))) : null,
+      r.machine_stopped ? row('machine-stopped', 'Machine stopped on purpose', mono(fmtNum(r.machine_stopped))) : null,
       r.reserved ? row('reserved', ['Only for release jobs ', chips((w && w.reserved_labels) || [])], mono(fmtNum(r.reserved))) : null,
       unknown ? row('fit-unknown', 'Jobs, fit unknown', mono(fmtNum(unknown))) : null,
       ...(kinds.length ? pressureRows(w) : []),

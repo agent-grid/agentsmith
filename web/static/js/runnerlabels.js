@@ -256,24 +256,23 @@ export function scopeWords(sel) {
   return [g ? (g === 1 ? 'in this group' : 'in these groups') : null, l ? (l === 1 ? 'with this label' : 'with these labels') : null].filter(Boolean).join(' ') || 'in this filter';
 }
 
-// The runners of counts that are not online, in two kinds (SPEC §7 "Held on
-// purpose"). Held: service stopped on purpose, or on a machine that is
-// draining or was stopped on purpose (stoppedMachines: counts of those
-// machines, whose runners that are down are held). Offline: the rest, the
-// only ones that are a fault.
-export function notOnline(counts, stoppedMachines = []) {
-  const down = c => Math.max(0, c.total - c.online - (c.stopped || 0) - (c.draining || 0) - (c.unknown || 0));
-  const machine = stoppedMachines.reduce((a, c) => a + down(c), 0);
-  const why = [[counts.stopped || 0, 'service stopped'], [counts.draining || 0, 'machine draining'], [machine, 'machine stopped']].filter(([n]) => n > 0);
+// The runners that are not online, in two kinds. Held on purpose: the
+// runner's service was stopped on purpose, or its machine is draining or
+// marked stopped (the server counts each runner in one of them). Offline: the
+// rest, the only ones that are a fault. Works on RunnerLabelCounts and on
+// Counts alike (Counts has no unknown, and its offline is the same rest).
+export function notOnline(counts) {
+  const why = [[counts.stopped || 0, 'service stopped'], [counts.draining || 0, 'machine draining'], [counts.machine_stopped || 0, 'machine stopped']].filter(([n]) => n > 0);
   const held = why.reduce((a, [n]) => a + n, 0);
-  return { held, offline: down(counts) - machine, why: why.length === 1 ? why[0][1] : why.map(([n, w]) => `${fmtNum(n)} ${w}`).join(', ') };
+  return { held, offline: Math.max(0, counts.total - counts.online - held - (counts.unknown || 0)),
+    why: why.length === 1 ? why[0][1] : why.map(([n, w]) => `${fmtNum(n)} ${w}`).join(', ') };
 }
 
 // The line of counts: "65 runners in this group · 60 online · 47 busy · 3
 // held on purpose (service stopped) · 2 offline". Held is neutral; only
 // offline has the warning colour, a shape and its word.
-function countsLine(sel, counts, stoppedMachines) {
-  const { held, offline, why } = notOnline(counts, stoppedMachines);
+function countsLine(sel, counts) {
+  const { held, offline, why } = notOnline(counts);
   const parts = [`${fmtNum(counts.total)} ${counts.total === 1 ? 'runner' : 'runners'} ${scopeWords(sel)}`, `${fmtNum(counts.online)} online`, `${fmtNum(counts.busy)} busy`,
     counts.reserved ? `${fmtNum(counts.reserved)} reserved` : null,
     held ? h('span', { class: 'runners-held', 'data-scope': 'runners-held' }, `${fmtNum(held)} held on purpose `, h('span', { class: 'muted' }, `(${why})`)) : null,
@@ -283,16 +282,14 @@ function countsLine(sel, counts, stoppedMachines) {
 }
 
 // note: what the page's other figures cover (Overview: its runner scope).
-// machines: the page's machine list when it has one, for those stopped on
-// purpose (Machine.stopped).
-export function summary(sel, waiting, note = 'Other figures keep their project or fleet scope.', machines = []) {
+export function summary(sel, waiting, note = 'Other figures keep their project or fleet scope.') {
   if (!active(sel)) return null;
   const counts = matchInventory(sel);
   const groups = (waiting && waiting.groups || []).filter(g => requested(g.labels, sel.selected));
   const jobs = groups.reduce((sum, g) => sum + g.jobs, 0);
   let result = sel.pending && !sel.loaded ? 'Loading runners…' : 'Runner counts unavailable.';
   if (counts?.total) {
-    result = countsLine(sel, counts, (Array.isArray(machines) ? machines : []).filter(m => m.stopped && Object.hasOwn(sel.byMachine || {}, m.id)).map(m => sel.byMachine[m.id]));
+    result = countsLine(sel, counts);
   } else if (counts && complete(sel)) {
     result = sel.groups.length ? 'No runners match the selected filters.' : 'No runners match all selected labels and projects.';
   }
