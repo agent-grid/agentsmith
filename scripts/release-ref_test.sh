@@ -123,7 +123,8 @@ expect fail trial-longer-branch '' "$on_longer" false
 expect fail trial-prefixed-branch '' "$on_prefixed" false
 expect fail trial-branch-named-origin-main '' "$on_disguised" false
 expect fail trial-short-commit '' "$(printf %.12s "$on_main")" false
-expect fail trial-unknown-commit '' "$(printf %.39s "$on_main")0" false
+case "$on_main" in *0) last=1 ;; *) last=0 ;; esac # never the real one
+expect fail trial-unknown-commit '' "$(printf %.39s "$on_main")$last" false
 expect fail trial-tag-object '' "$(git rev-parse refs/tags/v0.2.0)" false
 expect fail publish-without-tag '' "$on_main" true
 expect fail publish-nothing '' '' true

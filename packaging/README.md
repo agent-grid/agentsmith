@@ -123,7 +123,7 @@ goreleaser release --snapshot --clean    # output in dist/
 
 | Command | What it does |
 |---|---|
-| `run build --run ID`, `run publish --run ID` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. |
+| `run build --run ID`, `run publish --run ID` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. Don't leave the terminal paused with Ctrl-S: that can hold up the deletion. |
 | `run --upgrade --run ID --checksums SHA256` | The upgrade test. No runner, no secret on the VM. |
 | `run --probe` | Sends a harmless marker the way the registration is sent, and reports where the VM can still find it. Run it after every change to the script or the Azure setup, and look for the marker in the activity log and the deployment history yourself. |
 | `sweep` | Deletes what is past its end time, for when `run` was killed. `--all` takes running VMs too, `--registrations` also removes runners without a VM from GitHub. |

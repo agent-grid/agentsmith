@@ -234,6 +234,11 @@ class DraftTest(unittest.TestCase):
         self.releases.append(self.draft())
         self.assertEqual(self.run_draft("publish", self.files), (True, [("PATCH", "/repos/acme/web/releases/2", {"draft": False, "make_latest": "true"})]))
 
+    def test_publish_below_the_highest_version(self):
+        self.releases += [{"id": 9, "tag_name": "v0.2.0", "draft": False, "assets": []}, self.draft()]
+        want = [("PATCH", "/repos/acme/web/releases/2", {"draft": False, "make_latest": "false"})]
+        self.assertEqual(self.run_draft("publish", self.files), (True, want))
+
     def test_tag_changed_on_github(self):
         self.releases.append(self.draft())
         again = "2" * 40
