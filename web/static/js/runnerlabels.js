@@ -292,7 +292,7 @@ export function summary(sel, waiting, note = 'Other figures keep their project o
   const jobs = groups.reduce((sum, g) => sum + g.jobs, 0);
   let result = sel.pending && !sel.loaded ? 'Loading runners…' : 'Runner counts unavailable.';
   if (counts?.total) {
-    result = countsLine(sel, counts, (machines || []).filter(m => m.stopped && Object.hasOwn(sel.byMachine || {}, m.id)).map(m => sel.byMachine[m.id]));
+    result = countsLine(sel, counts, (Array.isArray(machines) ? machines : []).filter(m => m.stopped && Object.hasOwn(sel.byMachine || {}, m.id)).map(m => sel.byMachine[m.id]));
   } else if (counts && complete(sel)) {
     result = sel.groups.length ? 'No runners match the selected filters.' : 'No runners match all selected labels and projects.';
   }

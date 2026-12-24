@@ -52,14 +52,16 @@ machine stopped: 5 runners in this group · 1 online · 0 busy · 3 held on purp
 // filter no cell says "matching".
 func TestMachinesHeldRunners(t *testing.T) {
 	t.Parallel()
-	for scenario, want := range map[string]string{
-		"heldall":   "5 runners, all stopped on purpose",
-		"heldmixed": "0 of 2 2 online · 2 stopped on purpose · 1 offline",
-		"stopped":   "of 4 4 online · 1 stopped on purpose",
+	for scenario, want := range map[string][2]string{
+		"heldall":   {"5 runners, all stopped on purpose", "5 runners with this label 0 busy of 0 online 5 stopped on purpose"},
+		"heldmixed": {"N of 2 2 online · 2 stopped on purpose · 1 offline", "5 runners with this label N busy of 2 online 2 stopped on purpose 1 offline"},
+		"stopped":   {"N of 4 4 online · 1 stopped on purpose", "5 runners with this label N busy of 4 online 1 stopped on purpose"},
 	} {
 		got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario(scenario)+`const ov = await import`, 1)+`
 const page = await import("./js/pages/machines.js");
-const text = n => n.textContent.replace(/\s+/g, " ").trim();
+// How many runners are busy moves with the mock's clock: the test reads the
+// words and the other numbers, and writes N for that one.
+const text = n => n.textContent.replace(/\s+/g, " ").trim().replace(/\b\d+ (of|busy of) (?=[1-9])/g, "N $1 ");
 for (const filter of ["", "runner_labels=linux"]) {
   const main = new Node("main"), ctx = { main, query: new URLSearchParams(filter), params: {}, reload() {}, repaint() {}, setQuery() {} };
   // The runner filter's counts come in the background: render once they are in.
@@ -72,8 +74,10 @@ for (const filter of ["", "runner_labels=linux"]) {
 }
 process.exit(0);`)
 		all, filtered, _ := strings.Cut(got, "\n")
-		if !strings.Contains(all, want) || strings.Contains(got, "0 of 0") || strings.Contains(got, "MATCHING") || !strings.Contains(filtered, "with this label") {
-			t.Errorf("?mock=%s: want %q in the first line, and no \"0 of 0\" or \"matching\":\n%s", scenario, want, got)
+		// Under the filter the cell says each thing once.
+		if !strings.Contains(all, want[0]) || strings.Contains(got, "0 of 0") || strings.Contains(got, "MATCHING") || !strings.Contains(filtered, want[1]) ||
+			strings.Count(filtered, "stopped on purpose") > 1 || strings.Count(filtered, " online") != 1 {
+			t.Errorf("?mock=%s: want %q, and filtered %q once each, and no \"0 of 0\" or \"matching\":\n%s", scenario, want[0], want[1], got)
 		}
 	}
 }

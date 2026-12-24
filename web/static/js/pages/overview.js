@@ -726,7 +726,7 @@ export function view(ctx, data) {
   const labelStatus = labels.status(ctx, labelSel, { groupNotice: false });
   if (labelStatus) main.appendChild(labelStatus);
   const matching = labels.summary(labelSel, d.waiting, d.runner_scope?.scoped
-    ? 'The machine, runner and utilization figures and the runners chart cover these runners, and waiting jobs are matched with these only; job figures keep their project or fleet scope.' : undefined, d.machines);
+    ? 'The machine, runner and utilization figures and the runners chart cover these runners, and waiting jobs are matched with these only; job figures keep their project or fleet scope.' : undefined, machines);
   if (matching) main.appendChild(matching);
 
   // First run: nothing to show yet, so one line and the next step.

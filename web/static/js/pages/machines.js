@@ -295,11 +295,15 @@ export function view(ctx, data) {
     { label: colHead('Busy runners', 'of online'), num: true, cell: m => {
       const counts = match(m);
       if (!counts && !(byMachine && complete)) return runnersCell(m);
-      return h('div', null, runnersCell(m), h('div', { class: 'machine-label-match muted small' },
-        `${counts?.total || 0} ${labels.scopeWords(labelSel)}`,
-        counts?.total ? h('div', null, `${counts.busy} busy · ${counts.online} online`) : null,
+      // Under a runner filter the cell is about those runners only: the
+      // machine's own numbers would stand beside them as a second count of
+      // the same things. All of them add up to the first line.
+      const n = counts?.total || 0, off = n ? Math.max(0, n - counts.online - (counts.stopped || 0) - (counts.draining || 0) - (counts.unknown || 0)) : 0;
+      return h('div', { 'data-scope': `runners-filtered:${m.id}`, title: `${m.runners.total} runners on this machine in total` }, h('span', { class: 'nowrap' }, `${n} ${n === 1 ? 'runner' : 'runners'} ${labels.scopeWords(labelSel)}`), h('div', { class: 'machine-label-match muted small' },
+        n ? h('div', null, `${counts.busy} busy of ${counts.online} online`) : null,
         counts?.stopped ? h('div', null, `${counts.stopped} stopped on purpose`) : null,
         counts?.draining ? h('div', null, `${counts.draining} held: machine draining`) : null,
+        off ? h('div', null, `${off} offline`) : null,
         counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
         labels.membershipWords(labelSel, counts) ? h('div', { 'data-scope': 'membership-as-of' }, labels.membershipWords(labelSel, counts)) : null,
         counts?.unknown ? h('div', { title: 'The agent\'s last runner scan failed.' }, `${counts.unknown} status unknown`) : null,

@@ -194,7 +194,7 @@ process.exit(0);`)
 	if len(lines) != 4 {
 		t.Fatalf("output:\n%s", got)
 	}
-	for _, want := range []string{"6 in this group 6 busy · 6 online group membership as of ", "5 in this group 4 busy · 5 online group membership as of "} {
+	for _, want := range []string{"6 busy of 6 online group membership as of ", "4 busy of 5 online group membership as of "} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("lacks %q in %q", want, lines[0])
 		}

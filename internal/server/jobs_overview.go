@@ -40,6 +40,16 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	// The Overview's Running and likely done: its counts' own rules.
 	if q.Status == api.JobsRunning || q.Status == api.JobsLikelyDone {
 		q.Status, q.Open = "in_progress", q.Status
+		// And their window: the open jobs those numbers count, when that is
+		// shorter than the one asked for. A list and its number then agree.
+		status, err := s.githubStatus(r.Context())
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		if from := openJobsFrom(s.Now().UTC(), status); from.After(q.From) {
+			q.From = from
+		}
 	}
 	limit := 50
 	if raw := params.Get("limit"); raw != "" {
