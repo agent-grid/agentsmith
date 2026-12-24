@@ -596,9 +596,12 @@ jobs:
           node=$!
           "$dir/run" sh scripts/ci-tool.sh chrome-headless-shell "$dir/browser" &
           browser=$!
-          "$dir/run" go build -o "$dir/agentsmith" ./cmd/agentsmith
-          wait "$node"
-          wait "$browser"
+          # Each is waited for, also when another failed: none runs on.
+          bad=0
+          "$dir/run" go build -o "$dir/agentsmith" ./cmd/agentsmith || bad=1
+          wait "$node" || bad=1
+          wait "$browser" || bad=1
+          exit "$bad"
       - name: check the dashboard in the browser
         env: *ui_home
         run: |

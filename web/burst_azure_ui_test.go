@@ -140,10 +140,11 @@ field(c, "azure-tenant_id").value = "x";
 refuse(400, "bad_request", "burst azure.tenant_id is missing or not valid");
 await say("a field");
 const bad = () => ["tenant_id", "region"].map(k => { const a = field(c, "azure-" + k).attrs; return a["aria-invalid"] + (a["aria-describedby"] ? " by " + (find(c, n => n.attrs.id === a["aria-describedby"]) === find(byTag(c, "form"), n => n.classList.contains("msg"))) : ""); }).join();
-console.log(toggle.attrs["aria-expanded"], bad());
+const box = () => text(field(c, "azure-tenant_id").parent);
+console.log(toggle.attrs["aria-expanded"], bad(), box());
 refuse(400, "bad_request", "pool 1: name 1–20 repos");
 await say("no field");
-console.log(bad());
+console.log(bad(), box());
 
 const before = reads;
 refuse(409, "burst_vms_exist", "On-demand VMs still exist.");
@@ -192,9 +193,9 @@ for (const mode of ["on", "dry_run"]) {
 		"no answer: Could not reach the server. The change may have been saved. Reload to see what is stored. | 1 sent, 4",
 		"public: pool 1: acme/web is public. Public repositories get no on-demand VMs. | 1 sent, 4",
 		"a field: Tenant ID is missing or not valid. | 1 sent, 4",
-		"true true by true,false",
+		"true true by true,false Tenant ID Tenant ID is missing or not valid.",
 		"no field: pool 1: name 1–20 repos | 1 sent, 4",
-		"false,false",
+		"false,false Tenant ID",
 		"VMs exist: On-demand VMs still exist. Nothing was saved, also not your other changes. Undo Azure changes | 1 sent, 4",
 		"1 x",
 		`true "" 4`,
@@ -251,7 +252,7 @@ console.log(["burst", "burston", "burstblocked"].map(n => Object.values(burstCre
 // The credential lines follow each read and each save, both ways.
 func TestBurstAzureCredentials(t *testing.T) {
 	got := runConnectJS(t, azureCard+`
-const lines = c => console.log(["Client secret: stored", "Client secret: not stored", "GitHub token: stored", "GitHub token: not stored"].filter(x => text(c).includes(x)).join(", "));
+const lines = c => console.log(["Client secret: stored", "Client secret: not stored", "GitHub token: stored", "GitHub token: not stored"].filter(x => text(c).includes(x)).join(", ") + " | " + text(find(c, n => n.classList.contains("fold-toggle") && text(n).includes("Azure"))));
 const again = async () => { fire(button(c, "Check again"), "click"); await tick(20); lines(c); };
 blocked = ["azure_secret_missing", "github_token_missing"];
 let c = await open({ azure: AZ });
@@ -271,11 +272,11 @@ field(c, "mode").value = "off";
 await save(c);
 lines(c);`)
 	want := strings.Join([]string{
-		"Client secret: not stored, GitHub token: not stored",
-		"Client secret: stored, GitHub token: not stored",
-		"Client secret: not stored, GitHub token: stored",
-		"Client secret: stored, GitHub token: not stored",
-		"Client secret: not stored, GitHub token: stored",
+		"Client secret: not stored, GitHub token: not stored | › Azure: set, credentials not stored",
+		"Client secret: stored, GitHub token: not stored | › Azure: set, GitHub token not stored",
+		"Client secret: not stored, GitHub token: stored | › Azure: set, client secret not stored",
+		"Client secret: stored, GitHub token: not stored | › Azure: set, GitHub token not stored",
+		"Client secret: not stored, GitHub token: stored | › Azure: set, client secret not stored",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
