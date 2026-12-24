@@ -29,15 +29,11 @@ type VMDisk struct {
 	USDPerMonth *float64 `json:"usd_per_month"` // required
 }
 
-// VMLimit is a daily limit on compute cost, for the machines Names match.
-// There is none while USDPerDay is 0 (nobody set it) or without names.
+// VMLimit is a daily limit on the compute cost of the machines in
+// Settings.scaler.
 type VMLimit struct {
-	USDPerDay float64  `json:"usd_per_day"`
-	Names     []string `json:"names"`
+	USDPerDay float64 `json:"usd_per_day"` // 0: none is set, and the scaler starts nothing
 }
-
-// DefaultVMLimit is the limit before one is saved: none.
-func DefaultVMLimit() VMLimit { return VMLimit{Names: []string{}} }
 
 // VMCosts is GET /api/ui/costs: estimates at the prices in Settings, not a
 // bill. Days and months are UTC.
@@ -56,7 +52,7 @@ type VMCosts struct {
 	// NoAgent are the exact names in the price list that no machine has. Their
 	// cost is in no figure here.
 	NoAgent []VMCostRow  `json:"no_agent"`
-	Limit   *VMLimitUsed `json:"limit,omitempty"` // absent without a limit, or when it covers no machine
+	Limit   *VMLimitUsed `json:"limit,omitempty"` // absent when none is set or it covers no machine
 	// RunsToday are the CI runs with a job created today that ran on these
 	// machines.
 	RunsToday int `json:"runs_today"`

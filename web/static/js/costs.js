@@ -183,7 +183,7 @@ export function costCard(store, bill) {
   const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite', id: 'costs-said' });
   const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
   const list = h('div', { class: 'cost-rows' }), body = h('div', { class: 'panel-body' });
-  let rows = [], limit, covers;
+  let rows = [], limit;
   const add = (label, p) => {
     const b = h('button', { class: 'btn small', type: 'button' }, withIcon('plus', label));
     b.addEventListener('click', () => addRow(p, true).first.focus());
@@ -202,18 +202,18 @@ export function costCard(store, bill) {
     rows = [];
     clear(list);
     (store.st.vm_prices || []).forEach(p => addRow(p, false));
-    const l = store.st.vm_limit || { usd_per_day: 0, names: [] };
+    const l = store.st.vm_limit || { usd_per_day: 0 }, listed = ((store.st.scaler || {}).machines || []).length;
     limit = field('Daily limit, US$', l.usd_per_day || '', { number: true, placeholder: 'none' });
-    covers = field('For machines', (l.names || []).join(', '), { cls: 'mono', placeholder: 'ci-*' });
     clear(limits);
-    limits.append(limit.el, covers.el);
+    limits.append(limit.el);
+    if (l.usd_per_day && !listed) limits.append(h('div', { class: 'muted small', id: 'cost-limit-note' }, 'No machine is listed for automatic start and stop yet, so the limit counts nothing.'));
   };
   fill();
   const form = h('form', { novalidate: true }, list, h('div', { class: 'row' }, addPrice, addLoose), limits, h('div', { class: 'row' }, save, msg));
   form.addEventListener('submit', async e => {
     e.preventDefault();
     try {
-      await store.costs({ vm_prices: rows.map(r => r.get()), vm_limit: { usd_per_day: limit.get() || 0, names: names(covers.get()) } });
+      await store.costs({ vm_prices: rows.map(r => r.get()), vm_limit: { usd_per_day: limit.get() || 0 } });
       fill();
       say('ok', 'Saved.');
     } catch (err) {
@@ -224,6 +224,6 @@ export function costCard(store, bill) {
   return h('section', { class: 'panel', id: 'costs' }, h('div', { class: 'panel-head' }, h('h2', null, 'Machine costs'), kit.infoTip([
     'Used for every cost on Overview and Capacity. Take the prices from your cloud\'s price list.',
     'Machines: names as shown on Machines, separated by commas. * is any text. An exact name beats a pattern.',
-    'The limit counts today\'s compute of the machines it names. It stops nothing.',
+    'The limit counts today\'s compute of the machines listed for automatic start and stop. It stops nothing.',
   ], { label: 'About machine costs', key: 'settings:costs' })), body);
 }

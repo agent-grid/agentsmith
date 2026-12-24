@@ -14,7 +14,8 @@ const { costs, COST_SETTINGS } = await import("./js/mock_costs.js");
 const { costTile, costPanels, costWarning, usd } = await import("./js/costs.js");
 const now = Date.UTC(2026, 4, 10, 12), machine = (display_name, status = "online") => ({ id: "m-" + display_name, display_name, status });
 const fleet = [machine("box-1"), machine("box-2", "offline"), machine("build-1"), machine("new-1")];
-const c = costs(COST_SETTINGS, fleet, now);
+const scaler = { machines: ["m-box-1", "m-box-2", "m-build-1"].map(machine_id => ({ machine_id })) };
+const c = costs({ ...COST_SETTINGS, scaler }, fleet, now);
 const tile = t => { const main = new Node("main"); main.appendChild(t); return show(read(main, "Cost")); };
 console.log("card: " + tile(costTile(c)));
 c.limit.usd = 25; c.limit.reached = true;
@@ -24,7 +25,7 @@ console.log("a run: " + text(costTile(c)).includes("$0.30 a CI run today"));
 const w = costWarning(c);
 console.log("warning: " + [w.what, w.meta, w.sig, costWarning(null), costWarning({})].join(" | "));
 console.log("not read: " + tile(costTile(null)));
-const none = costs({ vm_prices: [], vm_limit: { usd_per_day: 100, names: [] } }, fleet, now);
+const none = costs({ vm_prices: [], vm_limit: { usd_per_day: 100 }, scaler: { machines: [] } }, fleet, now);
 console.log("no prices: " + costTile(none) + " " + costPanels(none).length);
 for (const p of costPanels(c)) {
   console.log(p.attrs["data-scope"]);

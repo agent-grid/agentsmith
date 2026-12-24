@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -56,6 +57,10 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 		return nil, err
 	}
 	limit, err := s.Store.VMLimit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	covered, err := s.Store.ScalerSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +134,7 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 			}
 		}
 	}
-	out.Limit, _ = limitUsed(limit, today, prices)
+	out.Limit, _ = limitUsed(limit, covered.Machines, today, prices)
 	out.RunsToday, err = s.Store.FleetRuns(ctx, day)
 	return out, err
 }
@@ -147,13 +152,14 @@ func shownPrice(p api.VMPrice) api.VMCostPrice {
 }
 
 // limitUsed is what counts against the daily limit, nil when none is set or it
-// covers no machine, and the same by machine id.
-func limitUsed(limit api.VMLimit, today []store.MachineOn, prices vmcost.Prices) (*api.VMLimitUsed, vmcost.Spend) {
+// covers no machine, and the same by machine id. It covers the machines the
+// scaler may start and stop.
+func limitUsed(limit api.VMLimit, covered []api.ScalerMachine, today []store.MachineOn, prices vmcost.Prices) (*api.VMLimitUsed, vmcost.Spend) {
 	var ids []string
 	names := map[string]string{}
 	for _, m := range today {
 		if m.RevokedAt == 0 || m.OnS > 0 {
-			if vmcost.Matches(limit.Names, m.Name) {
+			if slices.ContainsFunc(covered, func(c api.ScalerMachine) bool { return c.MachineID == m.ID }) {
 				ids, names[m.ID] = append(ids, m.ID), m.Name
 			}
 		}
@@ -179,6 +185,10 @@ func (s *Server) attentionCost(ctx context.Context, now time.Time, add func(mcp.
 	if err != nil || limit.USDPerDay == 0 {
 		return nil, err
 	}
+	covered, err := s.Store.ScalerSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
 	prices, err := s.Store.VMPrices(ctx)
 	if err != nil {
 		return nil, err
@@ -188,7 +198,7 @@ func (s *Server) attentionCost(ctx context.Context, now time.Time, add func(mcp.
 	if err != nil {
 		return nil, err
 	}
-	used, spend := limitUsed(limit, today, prices)
+	used, spend := limitUsed(limit, covered.Machines, today, prices)
 	if used != nil && used.Reached {
 		add(mcp.AttentionItem{ID: mcp.KindCostLimit, Kind: mcp.KindCostLimit, Severity: mcp.SeverityWarning,
 			Summary:  fmt.Sprintf("The machines under the daily cost limit cost an estimated $%.2f in compute today (UTC); the limit is $%.2f. Nothing is stopped by it.", used.USD, used.USDPerDay),
@@ -258,11 +268,7 @@ func cleanCostSettings(in api.SettingsPatch) (map[string]any, error) {
 		if l.USDPerDay != 0 && !(l.USDPerDay >= 1 && l.USDPerDay <= 100000) {
 			return nil, inputErrorf("vm_limit: usd_per_day must be 1–100000, or 0 for none")
 		}
-		names, err := cleanVMNames(l.Names, map[string]bool{})
-		if err != nil {
-			return nil, inputErrorf("vm_limit: %s", err)
-		}
-		out[store.SettingVMLimit] = api.VMLimit{USDPerDay: l.USDPerDay, Names: names}
+		out[store.SettingVMLimit] = *l
 	}
 	return out, nil
 }

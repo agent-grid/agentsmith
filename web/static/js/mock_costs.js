@@ -8,13 +8,14 @@ export const COST_SETTINGS = {
     { names: ['old build disk'], unattached: true, disks: [{ size_gb: 256, tier: 'Premium P15', usd_per_month: 38 }] },
     { names: ['spare-1'], compute_usd_per_hour: 0.2 },
   ],
-  vm_limit: { usd_per_day: 25, names: ['box-*', 'build-1'] },
+  vm_limit: { usd_per_day: 25 },
+  scaler: { mode: 'off', machines: [{ machine_id: 'm-c41d8e09' }, { machine_id: 'm-1c5e9a37' }] },
 };
 
 const matches = (n, name) => (n.endsWith('*') ? name.startsWith(n.slice(0, -1)) : n === name);
 const NONE = { compute_usd: 0, idle_usd: 0, disk_usd: 0, address_usd: 0, owned_usd: 0, total_usd: 0, on_hours: 0, idle_hours: 0, unpriced: 0 };
 
-export function costs({ vm_prices: prices = [], vm_limit: limit }, machines, now) {
+export function costs({ vm_prices: prices = [], vm_limit: limit, scaler }, machines, now) {
   const day = Math.floor(now / 864e5) * 864e5, d = new Date(now), month = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
   const since = Math.max(month, day - 6 * 864e5);
   const disk = p => (p.disks || []).reduce((a, x) => a + x.usd_per_month, 0);
@@ -43,7 +44,7 @@ export function costs({ vm_prices: prices = [], vm_limit: limit }, machines, now
     if (p.unattached) { out.unattached.push({ name, price: shown(p) }); count(p, period(p, day, 0), period(p, since, 0)); }
     else if (!name.includes('*') && !machines.some(m => m.display_name === name)) out.no_agent.push({ name, price: shown(p) });
   }
-  const covered = out.machines.filter(m => limit.names.some(n => matches(n, m.name)));
+  const covered = out.machines.filter(m => scaler.machines.some(x => x.machine_id === m.id));
   const spent = covered.reduce((a, m) => a + m.today.compute_usd, 0);
   if (covered.length && limit.usd_per_day) out.limit = { usd_per_day: limit.usd_per_day, usd: spent, machines: covered.length, reached: spent >= limit.usd_per_day };
   return out;
