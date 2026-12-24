@@ -491,6 +491,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	if now.Sub(p.queue.ReadAt) > store.QueueStaleAfter { // it was not a moment ago
 		return false, readAt, scaler.Refusal{Reason: scaler.Stale}, nil
 	}
+	if held := p.stopsHeld(now); held != "" && row.Action == "stop" { // nor was this
+		return false, readAt, scaler.Refusal{Reason: scaler.QueueNotRead, Detail: held}, nil
+	}
 	if s.scaler.checking != nil {
 		s.scaler.checking(true)
 	}

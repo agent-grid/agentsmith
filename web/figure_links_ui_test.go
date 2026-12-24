@@ -42,11 +42,11 @@ Busy runners: 18 idle -> #/machines
 Busy runners: 15 offline -> #/machines
 Busy runners: 3 jobs no runner -> #/jobs?window=7d&status=queued
 Waiting for a runner: 3 -> #/jobs?window=7d&status=queued
-Running: 9 -> #/jobs?window=7d&status=in_progress
-Running: 5 with agent -> #/jobs?window=7d&status=in_progress&provider=fleet
-Running: 2 without -> #/jobs?window=7d&status=in_progress&provider=own-no-agent
+Running: 9 -> #/jobs?window=7d&status=running
+Running: 5 with agent -> #/jobs?window=7d&status=running&provider=fleet
+Running: 2 without -> #/jobs?window=7d&status=running&provider=own-no-agent
 Running: 2 elsewhere -> none
-Running: 1 likely done -> #/jobs?window=7d&status=in_progress`
+Running: 1 likely done -> #/jobs?window=7d&status=likely_done`
 	live, _, _ := strings.Cut(got, "\nJobs")
 	if live != want {
 		t.Errorf("Live now:\n%s\nwant:\n%s", live, want)

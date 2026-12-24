@@ -835,6 +835,7 @@ func TestScalerReserve(t *testing.T) {
 			hub.add("acme/web", int64(1000+i), l.e.now(), "queued", selfHosted, "queued")
 		}
 		l.e.advance(time.Minute)
+		l.e.srv.renewAppToken(t.Context()) // asks for the repository once, which is no part of a read
 		before, _, _ := hub.counts()
 		l.fastRead()
 		if after, _, _ := hub.counts(); after-before != c.want {
@@ -847,7 +848,7 @@ func TestScalerReserve(t *testing.T) {
 	}
 }
 
-// An hour with 300 runs of 5 jobs, with starts on: every read sees every run and
+// An hour with 200 runs of 5 jobs, twice the busiest one measured, with starts on: every read sees every run and
 // every waiting job, so none is too old to start a machine and no stop is held,
 // and decisions may still ask for a job at the end.
 func TestScalerReserveInABusyHour(t *testing.T) {
@@ -858,8 +859,8 @@ func TestScalerReserveInABusyHour(t *testing.T) {
 		do func()
 	}
 	var events []event
-	for i := range 300 {
-		created := time.Duration(i) * 12 * time.Second
+	for i := range 200 {
+		created := time.Duration(i) * 18 * time.Second
 		var hr *hubRun
 		events = append(events, event{created, func() {
 			hr = hub.add("acme/web", int64(1000+i), t0.Add(created), "queued", selfHosted, slices.Repeat([]string{"queued"}, 5)...)
@@ -890,7 +891,7 @@ func TestScalerReserveInABusyHour(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if q := gh.Queue; q == nil || q.PauseReason != "" || q.Stale || q.ReadAt.Unix() != now.Unix() || store.QueueHoldsStops(q) != "" {
+		if q := gh.Queue; q == nil || q.PauseReason != "" || q.Stale || q.ReadAt.Unix() != now.Unix() || store.QueueHoldsStops(q, now) != "" {
 			t.Fatalf("read %d: %+v", m+1, q)
 		}
 		var old int
@@ -972,14 +973,13 @@ func TestScalerQueueNotRead(t *testing.T) {
 		if err := l.e.st.QueueNewCredential(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		for range 4 {
-			l.minute()
+		for range 4 { // fast reads alone
+			l.pass(true)
 		}
 		l.wantSent()
 		if _, n := l.refusedRow("jobs_stale"); n == 0 {
 			t.Error("no refusal")
 		}
-		l.exec(`DELETE FROM state WHERE key = 'github_queue_lists'`)
 		for i := 0; i < 3 && len(l.az.calls()) == 0; i++ {
 			l.minute()
 		}
@@ -987,6 +987,54 @@ func TestScalerQueueNotRead(t *testing.T) {
 			t.Error("nothing sent after the first full sync")
 		}
 	}
+}
+
+// While the fast read is paused no machine is stopped, however new the full
+// sync is, also when the pause comes between the decision and the call. Starts
+// go on.
+func TestScalerStopsNothingWhileTheQueueReadIsPaused(t *testing.T) {
+	const why = "the queue read is paused"
+	pause := func(l *liveFixture) {
+		at := l.e.now()
+		l.queueState(api.QueueRead{ReadAt: &at, PauseReason: api.GitHubPauseReserve})
+	}
+	paused := func(l *liveFixture) {
+		l.quiet(time.Minute + time.Second)
+		l.sync()
+		pause(l)
+		l.decideNow()
+	}
+	l := idling(t)
+	for range 4 {
+		paused(l)
+	}
+	l.wantSent()
+	if a, n := l.refusedRow("queue_not_read"); n != 1 || a.Action != "stop" || a.MachineID != l.id[0] || a.Detail != why {
+		t.Errorf("%d rows, %+v", n, a)
+	}
+	l.minute() // it reads again
+	l.wantSent("deallocate 1")
+
+	l = idling(t)
+	var came atomic.Bool
+	l.az.set(func() { // the last check reads Azure first
+		l.az.during = func(string) {
+			if came.CompareAndSwap(false, true) {
+				pause(l)
+			}
+		}
+	})
+	for i := 0; i < 5 && !came.Load(); i++ {
+		l.minute()
+	}
+	l.wantSent()
+	if got := l.refusedWhy(); !slices.Equal(got, []string{"queue_not_read"}) {
+		t.Errorf("refused %q", got)
+	}
+
+	l = waiting(t)
+	paused(l)
+	l.wantSent("start 1", "start 2")
 }
 
 // Without a request left, nothing starts. After 5 minutes a person is told, and
@@ -1045,6 +1093,7 @@ func TestScalerHourlyJobReads(t *testing.T) {
 		{false, 0, 11, time.Hour, 0}, {false, 0, 12, time.Hour, 1}, {false, 0, 2, time.Minute, 1}, {false, 0, 1, time.Minute, 0},
 	} {
 		l.e.advance(2 * time.Hour)
+		srv.renewAppToken(t.Context()) // the last one is over
 		l.live(true, c.starts)
 		l.spent(c.used, c.left, c.reset)
 		if n := ask(1); n != c.want {

@@ -62,8 +62,8 @@ console.log(JSON.stringify([w.capabilityNotes({ capability_more: 0, capability_u
 		"busy, an idle org runner might for many repos = warn: All busy · 1 idle org runner might take jobs of acme/repo-0, acme/repo-1 and 38 more",
 		"org only for one job, nothing for the other = warn: An org runner that matches is idle; group access not verified · no runner for 1 of the 2",
 		"busy, idle elsewhere = warn: Busy: the idle ones serve other repos",
-		"busy for other repos only = fail: No runner can take these: matching ones serve other repos",
-		"idle for other repos only = queued: No runner can take these: matching ones serve other repos",
+		"busy for other repos only = fail: No runner can take these: those with these labels serve other repos",
+		"idle for other repos only = queued: No runner can take these: those with these labels serve other repos",
 		"no runner = fail: No online runner can take these",
 		"org only = queued: 2 org runners that match are idle; group access not verified",
 		"org only, one idle = warn: An org runner that matches is idle; group access not verified",
@@ -187,7 +187,7 @@ await show("older server", "waiting", o => { delete o.capability; });
 process.exit(0);`)
 	want := `idlematch
   Linux big | Runner idle, job still waiting | 2 | 1 | 1 | 1 | T | 75
-  Linux size-s | No runner can take these: matching ones serve other repos | 1 (0 for the waiting job) | 0 | 1 | 1 | T | 75
+  Linux size-s | No runner can take these: those with these labels serve other repos | 1 (0 for the waiting job) | 0 | 1 | 1 | T | 75
   Linux gpu | No online runner can take these | 0 | 0 | 0 | 1 | T | 0
   Linux X64 | All busy | 1 | 1 | 0 | 0 | – not available | 62
   2 jobs asked for no label (for example a runner group), so they are not in this table.
@@ -203,7 +203,7 @@ orgfleet
   scrolls: 0, region, Runners by what jobs ask for, table
   Jobs ask for
   State
-  Matching = Matching runners = Matching runners
+  Runners = Runners with these labels = Runners with these labels
   Busy
   Idle
   Waiting = Jobs waiting = Jobs waiting

@@ -66,8 +66,8 @@ type waitPicture struct {
 	// queueAt is the time waits are measured to (openJobsAt).
 	queueAt time.Time
 	queue   queueNow // what jobs and queued come from
-	// stopsHeld is why no machine may be stopped on it (store.QueueHoldsStops).
-	stopsHeld string
+	// read is what the store says of that read, for stopsHeld.
+	read *api.QueueRead
 	// Per runner: as loadFleet read it, and its machine.
 	online []routeRunner
 	hosts  []routeMachine
@@ -104,8 +104,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		return out, err
 	}
 	jobs, queued := q.Waiting, q.Ready
-	out.now.PendingJobs, out.queueAt, out.queue = q.Pending, openJobsAt(now, status), q
-	out.stopsHeld = store.QueueHoldsStops(status.Queue)
+	out.now.PendingJobs, out.queueAt, out.queue, out.read = q.Pending, openJobsAt(now, status), q, status.Queue
 	step(ctx, "waiting_jobs")
 	machines, listing, err := s.loadFleet(ctx, nil)
 	if err != nil {

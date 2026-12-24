@@ -27,7 +27,8 @@ type jobsState struct {
 	queueNext    string
 	queueFailed  map[int64]bool
 	budgetMu     sync.Mutex
-	requestLimit int // tests only: overrides hourlyLimit when set
+	groupsTried  map[string]time.Time // by owner: a read of its runner groups that brought no answer (poll loop only)
+	requestLimit int                  // tests only: overrides hourlyLimit when set
 	// etags caches conditional GitHub reads across cycles (SPEC.md §3.1).
 	etags *github.ETagCache
 }

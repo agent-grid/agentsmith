@@ -34,6 +34,8 @@ const MOCK_KEY = 'agentsmith.mock';
 // mixedidle: 15 jobs wait beside idle runners that all lack the macOS label,
 // each kind of them kept from the jobs for its own reason, #607;
 // newversion: the bar that says the server runs a newer build, #620;
+// heldall, heldmixed: like stopped, with all five of build-1's runners stopped
+// on purpose, or two stopped on purpose and one offline, #649;
 // syncing, syncrefused, synclow: Overview's Sync now while a sync runs, refused
 // for 24 seconds, and refused for a low GitHub allowance, #641),
 // ?mock=0 turns it off. The choice persists for the tab.
@@ -43,7 +45,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'queuestale', 'queuepending', 'queueunread', 'newversion', 'syncing', 'syncrefused', 'synclow', 'costs', 'scaleroff', 'scalerdry', 'scaleron', 'scalerboth', 'scalergate', 'scalerlimit', 'scalerstale', 'scalerfail'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'queuestale', 'queuepending', 'queueunread', 'newversion', 'syncing', 'syncrefused', 'synclow', 'heldall', 'heldmixed', 'helddown', 'heldmachine', 'costs', 'scaleroff', 'scalerdry', 'scaleron', 'scalerboth', 'scalergate', 'scalerlimit', 'scalerstale', 'scalerfail'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {

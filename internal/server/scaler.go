@@ -338,12 +338,23 @@ func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, er
 	return append(slices.Clone(c.asked), recent...), err
 }
 
+// stopsHeld is why no machine may be stopped at now on the queue read, in words.
+// While the fast read is paused only full syncs read the queue. They note every
+// list as read, but list only the runs of the last 24 hours: a re-run of an
+// older one is not seen.
+func (p waitPicture) stopsHeld(now time.Time) string {
+	if p.read != nil && p.read.PauseReason != "" {
+		return "the queue read is paused"
+	}
+	return store.QueueHoldsStops(p.read, now)
+}
+
 // scalerInput is the demand and the capacity now. Demand is only what the last
 // read of the queue saw (Server.queue), and what askJob found out since.
 func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, err error) {
 	set := settings.Scaler
 	second := func(n int) time.Duration { return time.Duration(n) * time.Second }
-	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld, Settings: scaler.Settings{
+	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld(now), Settings: scaler.Settings{
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
 	needs := map[string]need{}

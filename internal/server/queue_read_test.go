@@ -30,6 +30,7 @@ type queueHub struct {
 	ok, same  int      // answers with a body, and 304s
 	paths     []string // every request, path and query
 	fail      func(path string) bool
+	missing   func(path string) bool // answers 404
 	remaining int
 	reset     time.Time         // zero: no header
 	tick      func(path string) // on every request, before its answer
@@ -57,7 +58,7 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
-	if !strings.HasPrefix(r.URL.Path, "/repos/") || len(parts) < 2 {
+	if !strings.HasPrefix(r.URL.Path, "/repos/") || len(parts) < 2 || h.missing != nil && h.missing(r.URL.Path) {
 		http.NotFound(w, r)
 		return
 	}
@@ -708,8 +709,9 @@ func TestFailedReadInAFullSyncHidesNoJob(t *testing.T) {
 			later++
 		}
 	}
-	if later == 0 {
-		t.Errorf("no job keeps the time of the fast read: %+v", q.Waiting)
+	// The one the fast read read, and the two the sync read after it.
+	if later != 3 {
+		t.Errorf("%d jobs have the time of the fast read, want 3: %+v", later, q.Waiting)
 	}
 }
 
