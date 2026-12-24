@@ -35,6 +35,7 @@ type queueHub struct {
 	reset     time.Time         // zero: no header
 	tick      func(path string) // on every request, before its answer
 	morePages bool              // a list by status always has a next page
+	byCreated bool              // a list with created=from..to leaves out the runs outside it, as GitHub does
 }
 
 type hubRun struct {
@@ -72,9 +73,17 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case rest == "actions/runs":
 		list := []github.Run{}
 		for _, hr := range slices.Backward(h.runs[repo]) {
-			if status := r.URL.Query().Get("status"); status == "" || hr.run.Status == status {
-				list = append(list, hr.run)
+			if status := r.URL.Query().Get("status"); status != "" && hr.run.Status != status {
+				continue
 			}
+			if from, to, ok := strings.Cut(r.URL.Query().Get("created"), ".."); ok && h.byCreated {
+				f, _ := time.Parse(time.RFC3339, from)
+				t, _ := time.Parse(time.RFC3339, to)
+				if hr.run.Created.Before(f) || hr.run.Created.After(t) {
+					continue
+				}
+			}
+			list = append(list, hr.run)
 		}
 		body = map[string]any{"workflow_runs": list, "total_count": len(list)}
 		if q := r.URL.Query(); h.morePages && q.Get("status") != "" {
