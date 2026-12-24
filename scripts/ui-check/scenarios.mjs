@@ -156,6 +156,27 @@ export const SCENARIOS = [
     await page.see(DRY_RUN, 'would start now');
   } },
 
+  // The five cards of the picked window: figures, no sentences, and the cards
+  // that stand side by side are equally tall, with Details closed and open.
+  { name: 'overview-window-cards', views: VIEWS, async run(page, env) {
+    const CARD = '.stat-grid.five > .stat';
+    const level = () => page.run(s => {
+      const rows = Object.values(Object.groupBy([...document.querySelectorAll(s)].map(e => e.getBoundingClientRect()), r => Math.round(r.top)));
+      return [rows.map(r => r.length).join('+'), rows.every(r => Math.max(...r.map(x => x.height)) - Math.min(...r.map(x => x.height)) < 1)];
+    }, CARD);
+    const want = innerWidth => [innerWidth > 600 ? '3+2' : '1+1+1+1+1', true];
+    await page.goto('/?mock=waiting#/overview');
+    await page.see('[data-scope="tile:Job length"] .stat-ladder', 'p99');
+    await page.check();
+    same(await level(), want(await page.run(() => innerWidth)));
+    same(await page.run(s => document.querySelectorAll(`${s} .stat-say`).length, CARD), 0);
+    await env.shot('closed');
+    await page.run(s => { for (const b of document.querySelectorAll(`${s} .fold-toggle`)) b.click(); }, CARD);
+    await page.see(`${CARD} .stat-fact`, 'Failed');
+    same(await level(), want(await page.run(() => innerWidth)));
+    await env.shot('details');
+  } },
+
   // The dry run on the Overview is one line at its end, which leads to the panel.
   { name: 'overview-dry-run', views: VIEWS, async run(page, env) {
     await page.goto('/?mock=burst#/overview');

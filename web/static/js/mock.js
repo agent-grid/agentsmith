@@ -642,7 +642,8 @@ function summary(jobs, waits = []) {
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
     duration_p99_s: pctl(done.map(j => j.duration_s), 99),
     duration_mean_s: mean(done.map(j => j.duration_s)),
-    duration_max_s: pctl(done.map(j => j.duration_s), 100),
+    duration_max_s: pctl(done.map(j => j.duration_s), 100), duration_jobs: done.filter(j => typeof j.duration_s === 'number').length,
+    failed: done.filter(j => j.conclusion === 'failure' || j.conclusion === 'timed_out').length, cancelled: done.filter(j => j.conclusion === 'cancelled').length,
     queue_jobs: over.of, queue_over_5m: over.n, queue_over_5m_pct: over.pct,
   };
 }

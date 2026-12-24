@@ -98,16 +98,40 @@ a.stat-value:hover { color: var(--as-link); }
 .fold-body[hidden] { display: none; }
 .fold-body .stat-note { flex: 0 0 100%; }
 .stat-sub .mono, .stat-sub .num { color: var(--as-text); }
-/* A sub line that stays one line where it is not folded: its end is cut
-   with an ellipsis; the title holds the whole sentence. Behind Details
-   (Overview Minutes) it wraps instead. */
-.stat-sub .fm-line { flex: 1 1 auto; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Short lines in one sub, each on its own line (Overview queue tile: p95,
    then p99). */
 .stat-sub:has(> .stat-sub-line) { row-gap: 0; }
 .stat-sub .stat-sub-line { flex: 0 0 100%; line-height: 1.5; }
-.fold-body .fm-line { white-space: normal; }
 .stat-meter { margin-top: auto; padding-top: 10px; }
+/* Figures in place of a sentence (Overview, the picked window): values over
+   their labels, a short line, and rows behind Details. */
+.stat-bar { margin-top: 10px; }
+.stat-sub .stat-ladder { flex: 0 0 100%; display: flex; justify-content: space-between; gap: 4px 10px; margin-top: 4px; }
+.stat-fig { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; white-space: nowrap; font-size: 12px; }
+.stat-fig .mono { font-size: 13px; }
+.stat-fig .pctl { text-decoration: none; cursor: help; }
+.stat-sub .stat-fig.low .mono, .stat-sub .stat-ok { color: var(--as-pass); }
+.stat-sub .stat-fig.high .mono { color: var(--as-warn); }
+.stat-line { flex: 0 0 100%; display: block; }
+.stat-ladder + .stat-line { margin-top: 4px; }
+.stat-line.warn svg { color: var(--as-warn); margin-right: 5px; vertical-align: -1px; }
+.stat-line.warn { color: var(--as-text); }
+.stat-main .flag.warn { font-size: 12px; white-space: nowrap; gap: 4px; }
+.stat-unit .pctl { text-decoration: none; cursor: help; }
+.stat-facts { flex: 0 0 100%; margin: 0; display: grid; gap: 2px; }
+.stat-fact { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+.stat-fact dt, .stat-fact dd { margin: 0; }
+.stat-fact dd { margin-left: auto; text-align: right; }
+.stack-seg.pass { background: var(--as-pass); }
+.stack-seg.fail { background: var(--as-fail); }
+.stat-grid.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.stat-grid.five > .stat > .fold { margin-top: auto; padding-top: 6px; }
+@media (max-width: 1339px) {
+  .stat-grid.five { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .stat-grid.five > .stat { grid-column: span 2; }
+  .stat-grid.five > .stat:nth-child(n + 4) { grid-column: span 3; }
+}
+@media (max-width: 600px) { .stat-grid.five { grid-template-columns: minmax(0, 1fr); } .stat-grid.five > .stat:nth-child(n) { grid-column: auto; } }
 
 /* Gauge with a threshold marker */
 .gauge-track { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--as-surface-3); }
@@ -163,6 +187,8 @@ a.stat-value:hover { color: var(--as-link); }
   .stack-seg.busy, .stack-seg.strong { background: Highlight; }
   .stack-seg.mid { background: CanvasText; }
   .stack-seg.weak { background: GrayText; }
+  .stack-seg.pass { background: Highlight; }
+  .stack-seg.fail { background: CanvasText; }
   .infotip-pop { border-color: CanvasText; }
   .infotip-btn:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
   .chart .cursor { forced-color-adjust: none; fill: Highlight; opacity: 0.25; }
