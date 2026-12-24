@@ -65,6 +65,21 @@ func TestCPUStatsStored(t *testing.T) {
 	beat(670, 60, mac)
 	beat(680, 90, nil)
 	beat(720, 20, nil)
+	// Late samples and an older agent's leave the latest cores alone, and no
+	// other sample keeps any.
+	beat(730, 20, linux)
+	at := time.Unix(740, 0).UTC()
+	late := *linux
+	late.CoresAvg = []int{9, 9, 9}
+	if _, err := s.ApplyHeartbeat(ctx, "m_1", at, api.Heartbeat{SentAt: at, Samples: []api.Sample{{T: time.Unix(725, 0), CPUPct: 20, CPU: &late}}}); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := s.LatestSample(ctx, "m_1"); err != nil || !reflect.DeepEqual(l.CPU, linux) {
+		t.Fatalf("after a late sample %+v %v", l.CPU, err)
+	}
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM samples WHERE t > 720`); err != nil {
+		t.Fatal(err)
+	}
 
 	pts, err := s.SeriesBuckets(ctx, "m_1", time.Unix(0, 0), time.Minute, 0)
 	if err != nil || len(pts) != 3 {

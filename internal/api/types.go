@@ -151,6 +151,7 @@ type CPUStats struct {
 	IOWaitPct    *float64 `json:"iowait_pct,omitempty"`
 	StealPct     *float64 `json:"steal_pct,omitempty"`
 	// Whole percentages by core, of equal length; both absent when unknown.
+	// Sent and kept for the newest sample only.
 	CoresAvg []int `json:"cores_avg,omitempty"`
 	CoresMax []int `json:"cores_max,omitempty"`
 	// RunQueueMax: the most tasks running or ready to run at one reading,

@@ -17,10 +17,12 @@ func (s *Store) LatestSample(ctx context.Context, machineID string) (*api.Sample
 	var on, busy sql.NullInt64
 	var disks sql.NullString
 	var cpu cpuRow
+	var cores []byte
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy, disks_json, `+cpuColumns+`
+		`SELECT t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy, disks_json, `+cpuColumns+`,
+		   (SELECT cpu_cores FROM machines WHERE id = machine_id AND cpu_cores_t = t)
 		 FROM samples WHERE machine_id = ? ORDER BY t DESC LIMIT 1`, machineID).
-		Scan(append([]any{&t, &sm.CPUPct, &sm.Load1, &sm.Load5, &sm.Load15, &mem, &swap, &dt, &du, &on, &busy, &disks}, cpu.dest()...)...)
+		Scan(append([]any{&t, &sm.CPUPct, &sm.Load1, &sm.Load5, &sm.Load15, &mem, &swap, &dt, &du, &on, &busy, &disks}, append(cpu.dest(), &cores)...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -30,7 +32,7 @@ func (s *Store) LatestSample(ctx context.Context, machineID string) (*api.Sample
 	sm.T = Time(t)
 	sm.MemUsed, sm.SwapUsed, sm.DiskTotal, sm.DiskUsed = uint64(max(mem, 0)), uint64(max(swap, 0)), uint64(max(dt, 0)), uint64(max(du, 0))
 	sm.RunnersOnline, sm.RunnersBusy = intPtr(on), intPtr(busy)
-	sm.CPU = cpu.stats()
+	sm.CPU = cpu.stats(cores)
 	if disks.Valid {
 		if err := json.Unmarshal([]byte(disks.String), &sm.Disks); err != nil {
 			return nil, err

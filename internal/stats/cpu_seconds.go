@@ -3,6 +3,7 @@ package stats
 import (
 	"context"
 	"math"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,11 +26,16 @@ func (t *cpuTicks) add(o cpuTicks) {
 	t.idle += o.idle
 }
 
-// since is what was counted after p. Linux's iowait and idle can go back a
-// little: that is 0.
-func (t cpuTicks) since(p cpuTicks) cpuTicks {
-	return cpuTicks{max(0, t.user-p.user), max(0, t.system-p.system), max(0, t.steal-p.steal),
-		max(0, t.iowait-p.iowait), max(0, t.idle-p.idle)}
+// since is what was counted after p, and false when a counter went back
+// (reset, wrap): the rest would then read as a false share. Linux moves time
+// between idle and iowait when a waiting task wakes up, so only their sum
+// must not go back.
+func (t cpuTicks) since(p cpuTicks) (cpuTicks, bool) {
+	d := cpuTicks{t.user - p.user, t.system - p.system, t.steal - p.steal, t.iowait - p.iowait, t.idle - p.idle}
+	unused := d.idle + d.iowait
+	d.iowait = min(max(0, d.iowait), unused)
+	d.idle = unused - d.iowait
+	return d, min(d.user, d.system, d.steal, unused) >= 0 && d.total() > 0
 }
 
 func (t cpuTicks) total() float64 { return t.user + t.system + t.steal + t.iowait + t.idle }
@@ -105,8 +111,13 @@ func (m *cpuMeter) step(now time.Time) {
 	if prevAt.IsZero() || took < 0 || took > 10*cpuReadEvery || slept.Abs() > cpuReadEvery {
 		return
 	}
-	d := next.total.since(prev.total)
-	if d.total() <= 0 {
+	if len(next.cores) != len(prev.cores) {
+		// Cores came or went, and with them their counters in the total.
+		m.cores, m.coresMax = nil, nil
+		return
+	}
+	d, ok := next.total.since(prev.total)
+	if !ok {
 		return
 	}
 	if m.seconds == 0 {
@@ -121,17 +132,14 @@ func (m *cpuMeter) step(now time.Time) {
 	m.total.add(d)
 	m.waits = next.waits
 	m.runnable = max(m.runnable, next.runnable)
-	if len(next.cores) != len(prev.cores) {
-		m.cores, m.coresMax = m.cores[:0], m.coresMax[:0]
-		return // cores came or went: the lists start again
-	}
 	if len(m.cores) != len(next.cores) {
 		m.cores, m.coresMax = make([]cpuTicks, len(next.cores)), make([]float64, len(next.cores))
 	}
 	for i := range next.cores {
-		c := next.cores[i].since(prev.cores[i])
-		m.cores[i].add(c)
-		m.coresMax[i] = max(m.coresMax[i], c.busyPct())
+		if c, ok := next.cores[i].since(prev.cores[i]); ok {
+			m.cores[i].add(c)
+			m.coresMax[i] = max(m.coresMax[i], c.busyPct())
+		}
 	}
 }
 
@@ -153,7 +161,8 @@ func (m *cpuMeter) take() *api.CPUStats {
 	if m.runnable >= 0 {
 		out.RunQueueMax = new(m.runnable)
 	}
-	if n := len(m.cores); n > 0 && n <= api.MaxCores {
+	unread := func(c cpuTicks) bool { return c.total() <= 0 }
+	if n := len(m.cores); n > 0 && n <= api.MaxCores && !slices.ContainsFunc(m.cores, unread) {
 		out.CoresAvg, out.CoresMax = make([]int, n), make([]int, n)
 		for i, c := range m.cores {
 			out.CoresAvg[i], out.CoresMax[i] = int(math.Round(c.busyPct())), int(math.Round(m.coresMax[i]))

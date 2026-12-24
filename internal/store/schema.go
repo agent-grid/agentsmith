@@ -569,7 +569,8 @@ CREATE TABLE dropped_runners (
 ALTER TABLE runners ADD COLUMN service_state TEXT NOT NULL DEFAULT '';
 `,
 	// v30: the CPU each second (SPEC.md §3.3). NULL where the agent sent none:
-	// older agents, and samples from before. cpu_cores is one byte per core
+	// older agents, and samples from before. The cores are kept for a
+	// machine's latest sample only, the one at cpu_cores_t: one byte per core
 	// with its average, then one per core with its max.
 	`
 ALTER TABLE samples ADD COLUMN cpu_seconds       REAL;
@@ -580,6 +581,7 @@ ALTER TABLE samples ADD COLUMN cpu_system_pct    REAL;
 ALTER TABLE samples ADD COLUMN cpu_iowait_pct    REAL;
 ALTER TABLE samples ADD COLUMN cpu_steal_pct     REAL;
 ALTER TABLE samples ADD COLUMN run_queue_max     INTEGER;
-ALTER TABLE samples ADD COLUMN cpu_cores         BLOB;
+ALTER TABLE machines ADD COLUMN cpu_cores   BLOB;
+ALTER TABLE machines ADD COLUMN cpu_cores_t INTEGER;
 `,
 }

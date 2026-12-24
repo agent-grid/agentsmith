@@ -82,6 +82,11 @@ func TestCPUMeterDiscards(t *testing.T) {
 			f.r.total, f.r.cores[0] = cpuTicks{}, cpuTicks{}
 			f.after(time.Second, 5)
 		},
+		"a core appears": func(f *feed) {
+			f.r.cores = append(f.r.cores, cpuTicks{user: 5000})
+			f.r.total.user += 5000
+			f.after(time.Second, 5, 10, 10)
+		},
 		"a failed read": func(f *feed) {
 			read := f.m.read
 			f.m.read = func(*cpuReading) error { return errors.New("no counters") }
@@ -101,6 +106,61 @@ func TestCPUMeterDiscards(t *testing.T) {
 		if got := f.m.take(); got == nil || got.MaxPct > 100 {
 			t.Errorf("%s: no reading after it (%+v)", name, got)
 		}
+	}
+}
+
+// Only one counter going back would leave a false share of the others.
+func TestCPUTicksGoingBack(t *testing.T) {
+	was := cpuTicks{user: 1000, system: 1000, steal: 1000, iowait: 1000, idle: 1000}
+	for name, tc := range map[string]struct {
+		change cpuTicks
+		ok     bool
+		busy   float64
+	}{
+		"idle back, user on":     {cpuTicks{user: 1, idle: -1}, false, 0},
+		"idle wrapped":           {cpuTicks{user: 40, idle: -1000}, false, 0},
+		"user back":              {cpuTicks{user: -1, idle: 100}, false, 0},
+		"system back":            {cpuTicks{system: -5, user: 100}, false, 0},
+		"steal back":             {cpuTicks{steal: -5, user: 100}, false, 0},
+		"nothing moved":          {cpuTicks{}, false, 0},
+		"iowait became idle":     {cpuTicks{user: 25, iowait: -100, idle: 175}, true, 25},
+		"idle became iowait":     {cpuTicks{user: 25, iowait: 175, idle: -100}, true, 25},
+		"more iowait back":       {cpuTicks{user: 25, iowait: -100, idle: 50}, false, 0},
+		"a full second, no idle": {cpuTicks{user: 100}, true, 100},
+	} {
+		now := was
+		now.add(tc.change)
+		d, ok := now.since(was)
+		if ok != tc.ok || ok && (d.busyPct() != tc.busy || d.iowait < 0 || d.idle < 0) {
+			t.Errorf("%s: %+v %v", name, d, ok)
+		}
+	}
+}
+
+// The meter leaves such a reading out: no false max, no saturated time.
+func TestCPUMeterSkipsCounterGoingBack(t *testing.T) {
+	f := newFeed(2)
+	f.after(time.Second, -1, 20, 20)
+	f.r.total.idle -= 500 // and the cores with it
+	f.r.cores[0].idle -= 500
+	f.after(time.Second, -1, 20, 20)
+	f.after(time.Second, -1, 20, 20)
+	got := f.m.take()
+	if got.Seconds != 2 || got.MaxPct != 20 || got.SaturatedPct != 0 || !reflect.DeepEqual(got.CoresMax, []int{20, 20}) {
+		t.Fatalf("total: %+v", got)
+	}
+	// One core alone: only that core skips the reading.
+	f.after(time.Second, -1, 20, 40)
+	f.r.cores[0].idle -= 500
+	f.after(time.Second, -1, 20, 40)
+	if got = f.m.take(); got.Seconds != 2 || got.MaxPct != 30 || !reflect.DeepEqual(got.CoresMax, []int{20, 40}) {
+		t.Fatalf("one core: %+v", got)
+	}
+	// A core without any reading is unknown, not 0.
+	f.r.cores[0].idle -= 500
+	f.after(time.Second, -1, 20, 40)
+	if got = f.m.take(); got.CoresAvg != nil || got.MaxPct != 30 {
+		t.Fatalf("no reading of a core: %+v", got)
 	}
 }
 
@@ -131,7 +191,7 @@ func TestCPUReader(t *testing.T) {
 	if err := read(&b); err != nil {
 		t.Fatal(err)
 	}
-	if d := b.total.since(a.total); d.total() <= 0 {
+	if d, ok := b.total.since(a.total); !ok {
 		t.Fatalf("counters did not advance: %+v", d)
 	}
 	if len(b.cores) == 0 || b.waits != (runtime.GOOS == "linux") || (b.runnable >= 0) != (runtime.GOOS == "linux") {

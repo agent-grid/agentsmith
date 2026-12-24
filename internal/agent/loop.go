@@ -168,7 +168,6 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 			sample.RunnersOnline, sample.RunnersBusy = &online, &busy
 		}
 		a.enqueue(sample)
-		trimCores(a.queued)
 	} else {
 		log.Printf("stats sample failed: %v", err)
 	}
@@ -545,30 +544,17 @@ func (a *agentLoop) writeState() {
 	}
 }
 
+// enqueue keeps the core lists of the newest sample only: the server stores no
+// others, and a full queue of them would not fit one heartbeat.
 func (a *agentLoop) enqueue(sample api.Sample) {
+	if n := len(a.queued); n > 0 && a.queued[n-1].CPU != nil {
+		a.queued[n-1].CPU.CoresAvg, a.queued[n-1].CPU.CoresMax = nil, nil
+	}
 	if len(a.queued) == 60 {
 		copy(a.queued, a.queued[1:])
 		a.queued = a.queued[:59]
 	}
 	a.queued = append(a.queued, sample)
-}
-
-// maxCoreValues bounds the per-core numbers of a queue of samples, so that a
-// machine with many cores still fits its queue in one heartbeat (256 KiB).
-const maxCoreValues = 16 << 10
-
-// trimCores drops the core lists of the oldest samples over maxCoreValues.
-func trimCores(queued []api.Sample) {
-	left := maxCoreValues
-	for i := len(queued) - 1; i >= 0; i-- {
-		c := queued[i].CPU
-		if c == nil {
-			continue
-		}
-		if left -= len(c.CoresAvg) + len(c.CoresMax); left < 0 {
-			c.CoresAvg, c.CoresMax = nil, nil
-		}
-	}
 }
 
 func hostForWire(host api.Host) api.Host {

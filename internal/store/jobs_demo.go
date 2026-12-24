@@ -74,7 +74,7 @@ func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
 }
 
 const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy,disks_json,` + cpuColumns + `)
-	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
 
 // demoOutage is a fleet-wide sample gap 10 h ago (45 min, a network
 // outage), so the Overview runner chart shows its "no data" state.
@@ -111,6 +111,9 @@ func seedDemoFleet(ctx context.Context, tx *sql.Tx, start, now time.Time, busy d
 				jobLabels([]string{"self-hosted", m.os, m.arch}), start.Unix(), last.Unix()); err != nil {
 				return err
 			}
+		}
+		if err := storeCores(ctx, tx, m.name, last.Unix(), demoCPUStats(i, demoCPU(i, last, busyNow))); err != nil {
+			return err
 		}
 		for at := last; !at.Before(start); at = at.Add(-30 * time.Second) {
 			if demoOutage(now, at) {
@@ -465,7 +468,11 @@ func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM runners WHERE machine_id=? AND busy`, m.name).Scan(&busy); err != nil {
 			return err
 		}
-		if err := writeDemoSample(ctx, stmt, i, now, min(busy, m.runners)); err != nil {
+		busy = min(busy, m.runners)
+		if err := writeDemoSample(ctx, stmt, i, now, busy); err != nil {
+			return err
+		}
+		if err := storeCores(ctx, tx, m.name, now.Unix(), demoCPUStats(i, demoCPU(i, now, busy))); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE runners SET last_seen_at=? WHERE machine_id=?`, now.Unix(), m.name); err != nil {
