@@ -173,7 +173,8 @@ type RepoExposure struct {
 	Machines  []ExposureMachine `json:"machines"` // where its order-created runners are; drain these
 }
 
-// ExposureMachine is a machine to offer to drain.
+// ExposureMachine is a machine to offer to drain, unless it is Draining: with a
+// drain that holds, so not one undone on the machine (DrainOverridden).
 type ExposureMachine struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
