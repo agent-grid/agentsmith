@@ -11,6 +11,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // one lets a decision start one machine at a time.
@@ -520,6 +521,83 @@ func TestScalerSettingsUnderAnAction(t *testing.T) {
 	l.wantSent()
 	if a := l.auto(); n == 0 || len(a) != 0 {
 		t.Errorf("%d checks, rows %+v", n, a)
+	}
+}
+
+// Turning off, or taking off the list, is never refused, whatever became of a
+// start or stop that is under way, in the dashboard and on the command line.
+func TestScalerOffUnderEveryAction(t *testing.T) {
+	sent := func(start bool, power azurePowerState) func(*testing.T) *liveFixture {
+		return func(t *testing.T) *liveFixture {
+			l := map[bool]func(*testing.T) *liveFixture{true: waiting, false: idling}[start](t)
+			l.one()
+			l.az.set(func() { l.az.quiet = true })
+			l.untilSent(map[bool]string{true: "start 1", false: "deallocate 1"}[start])
+			if power != "" {
+				l.az.power(0, power)
+				l.look()
+			}
+			return l
+		}
+	}
+	broken := func(l *liveFixture) {
+		l.az.set(func() { l.az.fail["read"] = &azureError{Code: "credential", Definite: true} })
+		l.look()
+	}
+	// The id is changed as a repair, and then Azure answers again.
+	repaired := func(power azurePowerState) func(*liveFixture) {
+		return func(l *liveFixture) {
+			broken(l)
+			l.e.mustStatus(200, "PATCH", "/api/ui/settings", map[string]any{"password": testPassword, "scaler": map[string]any{
+				"mode": "dry_run", "machines": []map[string]string{{"machine_id": l.id[0], "azure_id": testVM(7)}, {"machine_id": l.id[1], "azure_id": testVM(1)}}}})
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines[0].AzureID = testVM(7) })
+			l.az.set(func() { clear(l.az.fail) })
+			l.az.power(0, power)
+			l.look()
+		}
+	}
+	for name, c := range map[string]struct {
+		start func(*testing.T) *liveFixture
+		then  func(*liveFixture)
+		stage string
+		error string
+	}{
+		"start sent":              {sent(true, ""), nil, "sent", ""},
+		"stop sent":               {sent(false, ""), nil, "sent", ""},
+		"starting":                {sent(true, vmStarting), nil, "starting", ""},
+		"stopping":                {sent(false, vmStopping), nil, "stopping", ""},
+		"on, no runner":           {sent(true, vmRunning), nil, "confirmed", ""},
+		"start unreadable":        {sent(true, ""), broken, "sent", "credential"},
+		"stop unreadable":         {sent(false, ""), broken, "sent", "credential"},
+		"slow start":              {sent(true, vmStarting), func(l *liveFixture) { l.e.advance(time.Hour); l.look() }, "starting", ""},
+		"slow stop":               {sent(false, vmStopping), func(l *liveFixture) { l.e.advance(time.Hour); l.look() }, "stopping", ""},
+		"other id, then starting": {sent(true, ""), repaired(vmStarting), "starting", ""},
+		"other id, then stopping": {sent(false, ""), repaired(vmStopping), "stopping", ""},
+		"off the list": {sent(false, vmStopping), func(l *liveFixture) {
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines = s.Machines[1:] })
+		}, "stopping", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := c.start(t)
+			if c.then != nil {
+				c.then(l)
+			}
+			if a := l.auto()[0]; a.EndedAt != nil || a.Stage != c.stage || a.Error != c.error {
+				t.Fatalf("row %+v", a)
+			}
+			was, err := l.e.st.ScalerSettings(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, body := range []string{`{"mode":"off"}`, `{"mode":"dry_run"}`, `{"stop_enabled":false}`, `{"start_enabled":false}`, `{"max_on":1}`, `{"machines":[]}`} {
+				l.set(func(s *api.ScalerSettings) { *s = was })
+				l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":`+body+`}`)
+				l.set(func(s *api.ScalerSettings) { *s = was })
+				if _, err := changeScaler(t.Context(), l.e.st, "", store.ActorCLI, l.e.now(), []byte(body), nil); err != nil {
+					t.Errorf("%s on the command line: %v", body, err)
+				}
+			}
+		})
 	}
 }
 

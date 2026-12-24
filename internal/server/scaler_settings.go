@@ -76,13 +76,15 @@ func scalerWidens(cur, next api.ScalerSettings) bool {
 		return true
 	}
 	return scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || next.MaxOn > cur.MaxOn ||
-		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
-			i := slices.IndexFunc(cur.Machines, func(c api.ScalerMachine) bool { return c.MachineID == m.MachineID })
-			return i < 0 || cur.Machines[i].AzureID != m.AzureID
-		}) ||
+		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return otherVM(cur, m) }) ||
 		slices.ContainsFunc(cur.HoldLabels, func(l string) bool {
 			return !slices.ContainsFunc(next.HoldLabels, func(n string) bool { return strings.EqualFold(n, l) })
 		}))
+}
+
+// otherVM: m is not on cur's list, or with another azure_id.
+func otherVM(cur api.ScalerSettings, m api.ScalerMachine) bool {
+	return !slices.ContainsFunc(cur.Machines, func(c api.ScalerMachine) bool { return c.MachineID == m.MachineID && c.AzureID == m.AzureID })
 }
 
 func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
@@ -225,12 +227,15 @@ func changeScaler(ctx context.Context, st *store.Store, passwordHash, actor stri
 		// A start or stop that was sent is looked up until it is over, by the id
 		// it was sent with, also when its machine left the list. What it needs
 		// can change only once it takes too long or Azure can't be read: then the
-		// change may be the repair.
+		// change may be the repair. Only what this change alters counts, against
+		// what is stored: so one that turns off or tightens is never refused here.
 		for _, a := range open {
 			if a.Kind != api.ScalerAuto || a.Error != "" || slowAction(a, now) {
 				continue
 			}
-			if next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID && m.AzureID != a.AzureID }) {
+			if next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
+				return m.MachineID == a.MachineID && m.AzureID != a.AzureID && otherVM(cur, m)
+			}) {
 				return cur, &conflictError{"scaler_action_open", "A machine is being started or stopped. Turn starts and stops off, and change this when it is over."}
 			}
 		}
