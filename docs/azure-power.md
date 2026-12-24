@@ -92,7 +92,7 @@ az role assignment create --assignee <client-id> --role "AgentSmith VM power" \
   --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/build-1
 ```
 
-`instanceView/read` may not be needed: the dashboard reads the power state with a `GET` on the VM itself (`$expand=instanceView`), and Microsoft's pages don't say whether that asks for more than `virtualMachines/read`. It is a read-only right, and Microsoft's own start and stop roles carry it, so it stays in the role until a real read has shown it can go.
+Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate have not been tried against Azure yet.
 
 Don't use `Virtual Machine Contributor`: it can also delete and reconfigure. A machine without the assignment can be listed in the settings, but the dashboard can't read it and so never stops or starts it.
 
