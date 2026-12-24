@@ -54,11 +54,13 @@ export function burstWords(b) {
 
 // dryRunLine is the last line of the Overview, for somebody who does not know
 // the feature; null while there is no dry run. st: staleSync. filtered: a
-// project or runner filter is on, which never narrows the decision.
+// project or runner filter is on, which never narrows the decision. The number
+// is a most when burstWords says that it may be too high.
 export function dryRunLine(b, st = null, filtered = false) {
   if (!b || b.mode !== 'dry_run') return null;
+  const most = noAgentUnknownWords(b.no_agent_unknown) || oldListWords(b) ? (b.wanted === 1 ? 'at most ' : 'up to ') : '';
   const now = st || b.reason === 'stale' ? 'How many cloud VMs would start now is not known: the list of waiting jobs is not up to date.'
-    : `If cloud VMs were turned on, ${b.wanted ? `${b.wanted} would start now for ${b.wanted === 1 ? 'a job that has' : 'jobs that have'} waited too long` : 'none would start now'}.`;
+    : `If cloud VMs were turned on, ${b.wanted ? `${most}${b.wanted} would start now for ${b.wanted === 1 ? 'a job that has' : 'jobs that have'} waited too long` : 'none would start now'}.`;
   return h('p', { class: 'small muted', 'data-scope': 'on-demand-line' }, `${now}${filtered ? ' This is for the whole fleet, whatever the filter.' : ''} Dry run: nothing is started. `,
     h('a', { href: '#/settings?burst=dry_run' }, 'Details'));
 }
@@ -119,7 +121,7 @@ export function dryRunPanel(store, leave = () => {}) {
   async function read() {
     const mine = ++turn;
     // As high as before, so that nothing on the page moves meanwhile; at first
-    // about as high as two or three rows and the sentences.
+    // about as high as two or three rows and the notes.
     body.style.minHeight = `${body.offsetHeight || 200}px`;
     show([kit.emptyState({ text: 'Reading what would start…', inline: true })]);
     let kids = null;

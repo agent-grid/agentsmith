@@ -179,6 +179,10 @@ say({ wanted: 0, reason: "stale" });
 say({ wanted: 2 }, { asOf: "", why: "" });
 say({ wanted: 38 }, null, true);
 say({ wanted: 0, reason: "stale" }, null, true);
+const unread = { no_agent_unknown: [{ scope: "acme/web", reason: "list_refused" }] }, old = { no_agent_stale: true, no_agent_as_of: new Date().toISOString() };
+for (const x of [unread, old]) for (const wanted of [38, 1, 0]) say({ wanted, ...x });
+say({ wanted: 38, existing_no_agent: 3, no_agent_as_of: old.no_agent_as_of, no_agent_unknown: [] });
+say({ wanted: 0, reason: "stale", ...unread });
 
 console.log("--");
 const page = async (mode, tweak) => {
@@ -208,6 +212,16 @@ process.exit(0);`)
 		unknown + end,
 		"If cloud VMs were turned on, 38 would start now for jobs that have waited too long." + all + end,
 		unknown + all + end,
+		// a runner list that can't be read, then an old one
+		"If cloud VMs were turned on, up to 38 would start now for jobs that have waited too long." + end,
+		"If cloud VMs were turned on, at most 1 would start now for a job that has waited too long." + end,
+		"If cloud VMs were turned on, none would start now." + end,
+		"If cloud VMs were turned on, up to 38 would start now for jobs that have waited too long." + end,
+		"If cloud VMs were turned on, at most 1 would start now for a job that has waited too long." + end,
+		"If cloud VMs were turned on, none would start now." + end,
+		// every list is current
+		"If cloud VMs were turned on, 38 would start now for jobs that have waited too long." + end,
+		unknown + end,
 		"--",
 		"If cloud VMs were turned on, 2 would start now for jobs that have waited too long." + end + " #/settings?burst=dry_run 1 false",
 		"If cloud VMs were turned on, 2 would start now for jobs that have waited too long." + all + end + " #/settings?burst=dry_run 1 false",
