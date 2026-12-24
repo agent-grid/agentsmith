@@ -103,6 +103,12 @@ export function observedJobsLine(n) {
 // agent only watches is mid-job (#122).
 export const safeToReboot = d => !!d && d.state === 'drained' && !d.stale && !(d.observed_jobs > 0);
 
+// Whether a drain holds the machine's runners. One undone on the machine
+// itself ("Undrained locally") holds nothing: they serve, and are down with
+// the machine. The one rule of Machines and Overview, as the server's
+// drainHolds.
+export const drainHolds = m => !!m.drain && m.drain.state !== 'overridden';
+
 // The drain chip for a machine, or null while it serves. Returning shows
 // until the agent reports the undrain.
 export function drainChip(m) {

@@ -76,9 +76,9 @@ export async function load(ctx) {
     api.machines().then(r => r.items || [], () => null),
     api.costs().catch(() => null),
   ]);
-  // A machine with a drain has its own Draining row: its stopped runners
+  // A machine that drains has its own Draining row: its stopped runners
   // are expected, not a problem to name here.
-  const suspects = (machines || []).filter(m => !m.drain && m.status !== 'offline' && m.runners.offline > 0).slice(0, MAX_DETAIL_FETCHES);
+  const suspects = (machines || []).filter(m => !dr.drainHolds(m) && m.status !== 'offline' && m.runners.offline > 0).slice(0, MAX_DETAIL_FETCHES);
   const details = await Promise.all(suspects.map(m => api.machine(m.id, '1h').catch(() => null)));
   return { ov, machines, costs, details: details.filter(Boolean), sel, labelSel };
 }
@@ -125,18 +125,23 @@ const SCALER_WORDS = {
   starts_held: 'No GitHub request left for a start: jobs wait',
 };
 
+// Offline and a fault, so with an offline row of its own.
+function offlineFault(m) {
+  // Stopped on purpose is no warning (SPEC §3.2).
+  if (m.status !== 'offline' || m.stopped) return false;
+  // Listed under Draining instead (SPEC §7).
+  if (dr.drainHolds(m)) return false;
+  // A refused machine is offline by the one "current" rule; the agent
+  // line counts it, so it is not listed twice.
+  return !(m.agent && m.agent.rejected);
+}
+
 // Everything wrong right now, worst first. Each row: a status shape, the
 // target, a muted meta value and one action. Empty for a healthy fleet.
 function attentionItems(d, machines, details, ls) {
   const items = [];
   for (const m of machines || []) {
-    // Stopped on purpose is no warning (SPEC §3.2).
-    if (m.status !== 'offline' || m.stopped) continue;
-    // Listed under Draining instead (SPEC §7).
-    if (m.drain) continue;
-    // A refused machine is offline by the one "current" rule; the agent
-    // line below counts it, so it is not listed twice.
-    if (m.agent && m.agent.rejected) continue;
+    if (!offlineFault(m)) continue;
     items.push({
       key: `machine:${m.id}`,
       kind: 'offline', what: [osIcon(m.host && m.host.os), h('strong', null, m.display_name), ' offline'],
@@ -328,16 +333,24 @@ function githubBanner() {
     kit.action({ label: 'Connect GitHub', href: CONNECT_HREF, icon: 'plug', small: true }));
 }
 
-// Draining (SPEC §7): one row per machine with a drain, its one-line state,
+// Draining (SPEC §7): one row per machine with a drain, but not one listed as
+// offline above; its one-line state,
 // "last known HH:MM PT" as its own label when stale; the line never repeats it.
 function drainingRows(d, machines) {
-  const list = d.draining || [];
-  if (!list.length) return null;
   // Machines only adds the OS glyph; state, words and shape come from
   // Overview's own summary.
   const byId = new Map((machines || []).map(m => [m.id, m]));
-  return h('section', { class: 'attention draining', 'aria-label': 'Draining', 'data-scope': 'draining' },
-    h('h2', { class: 'draining-head' }, `Draining · ${list.length}`),
+  // Undrained on the machine and now offline: listed as offline above, and
+  // only there. Without such a row it stays here, never in neither.
+  const listed = sum => sum.state === 'overridden' && byId.has(sum.machine_id) && offlineFault(byId.get(sum.machine_id));
+  const list = (d.draining || []).filter(sum => !listed(sum));
+  if (!list.length) return null;
+  // Two numbers, a zero left out: the first is the machines card's "N
+  // draining", which leaves out a drain undone on the machine.
+  const undone = list.filter(sum => sum.state === 'overridden').length, drains = list.length - undone;
+  const head = [drains ? `Draining · ${drains}` : '', undone ? `Undrained locally · ${undone}` : ''].filter(Boolean).join(' · ');
+  return h('section', { class: 'attention draining', 'aria-label': drains ? 'Draining' : 'Undrained locally', 'data-scope': 'draining' },
+    h('h2', { class: 'draining-head' }, head),
     list.map(sum => {
       const m = byId.get(sum.machine_id);
       return h('div', { class: 'attention-item', 'data-scope': `drain:${sum.machine_id}` },

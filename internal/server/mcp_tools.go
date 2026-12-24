@@ -514,7 +514,7 @@ func (s *Server) toolListMachines(ctx context.Context, raw json.RawMessage) (any
 		switch {
 		case a.OS != "" && m.m.Host.OS != a.OS:
 			continue
-		case a.Status == "draining" && m.m.Drain == nil:
+		case a.Status == "draining" && !drainHolds(m.m.Drain):
 			continue
 		case a.Status != "" && a.Status != "draining" && m.m.Status != a.Status:
 			continue

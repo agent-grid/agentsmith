@@ -23,8 +23,8 @@ type CapacityInput struct {
 	Target    float64
 	// End is the window's end (now); the sample window is [End − JobWindow,
 	// End]. Drains are the drain intervals overlapping it, left out of the
-	// sample-based numbers; an open one runs to End. Draining is the present
-	// intent per machine id: those machines leave the pool machine counts.
+	// sample-based numbers; an open one runs to End. Draining is the
+	// machines with a drain that holds now: they leave the pool machine counts.
 	End      time.Time
 	Drains   []store.DrainInterval
 	Draining map[string]bool
