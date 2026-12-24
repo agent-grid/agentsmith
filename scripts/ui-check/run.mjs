@@ -23,6 +23,7 @@ const fail = text => { failed++; console.log(`FAIL ${text}`); };
 const start = (cmd, args, env = {}) => {
   const c = spawn(cmd, args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });
   c.stdout.resume();
+  c.stdin.on('error', () => {}); // it ended before it read all: its exit code says so
   c.on('error', e => fail(`${cmd}: ${e.message}`));
   children.push(c);
   return c;
@@ -30,7 +31,7 @@ const start = (cmd, args, env = {}) => {
 const stop = () => { for (const c of children) try { process.kill(-c.pid, 'SIGKILL'); } catch { /* gone already */ } };
 process.on('exit', stop);
 for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => process.exit(1));
-const reports = new Set(); // each prints what is wrong with one page that is open
+const reports = new Set(); // each names one page that is open, and what is wrong with it
 setTimeout(() => { for (const r of reports) r(); console.log('FAIL the check took longer than 3 minutes'); process.exit(1); }, 180_000).unref();
 
 // listen is a listener on a free loopback port.
@@ -70,9 +71,11 @@ async function serve(password) {
 // github, as an admin does: with the command on the server.
 async function credential(name, value) {
   const c = start(bin, ['server', 'burst', 'set-credential', name, '--data-dir', data]);
+  let said = '';
+  c.stderr.on('data', d => { said = (said + d).slice(-4000); });
   c.stdin.end(value);
-  const [code] = await once(c, 'exit');
-  if (code) throw new Error(`set-credential ${name} ended with ${code}`);
+  const [code, signal] = await once(c, 'close'); // after its last words
+  if (code !== 0) throw new Error(`set-credential ${name} ended with ${code ?? signal}: ${said.replaceAll(value, '***')}`);
 }
 
 // check goes through one scenario in one view, in a page of its own. It never
@@ -82,7 +85,8 @@ async function check(browser, s, view, env) {
   let page = { problems: [] }, bad = 0;
   const report = () => { for (const p of page.problems.splice(0)) { bad++; fail(`${name}: ${p.replaceAll(env.password, '***')}`); } };
   const shot = (what, checked) => page.shot(join(shots, `${s.name}-${what}-${view.name}.png`), checked);
-  reports.add(report);
+  const late = () => { page.problems.push('still running at the time limit'); report(); };
+  reports.add(late);
   try {
     page = await browser.open(view);
     await s.run(page, { ...env, shot });
@@ -96,7 +100,7 @@ async function check(browser, s, view, env) {
   if (!bad) console.log(`ok   ${name} (${Date.now() - began} ms)`);
   if (page.close && !browser.dead) await page.close().catch(e => page.problems.push(`not closed: ${e.message}`));
   report();
-  reports.delete(report);
+  reports.delete(late);
 }
 
 async function main() {
