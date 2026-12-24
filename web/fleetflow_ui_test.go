@@ -263,7 +263,7 @@ const pwBox = () => { const c = inBody("confirm-password"); return c && (functio
 const confirmSubmit = () => { const c = inBody("confirm-password"); const f = (function p(n) { return n.tag === "form" ? n : (n.kids || []).map(p).find(Boolean); })(c); for (const l of f.listeners.submit || []) l({ preventDefault() {} }); };
 submitForm();
 const out = ["OPEN:" + !!inBody("confirm-password")];
-pwBox().value = "wrong"; confirmSubmit(); await sleep(400); await until(() => pwBox() && pwBox().value === "");
+pwBox().value = "wrong"; confirmSubmit(); await sleep(400); await until(() => { const c = inBody("confirm-password"); return c && text(c).includes("Wrong admin password"); });
 out.push("WRONG:" + !!inBody("confirm-password") + ":" + JSON.stringify(pwBox().value) + ":" + token.value);
 const c = inBody("confirm-password");
 const cancel = (function p(n) { return n.tag === "button" && text(n).trim() === "Cancel" ? n : (n.kids || []).map(p).find(Boolean); })(c);
