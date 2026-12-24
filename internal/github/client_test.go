@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -145,7 +146,9 @@ func TestRateLimitBodyReadIsBounded(t *testing.T) {
 // The hooks get the path below the API base, also on a server whose API has a
 // path of its own, and what GitHub calls the counter.
 func TestRateNamesItsRequest(t *testing.T) {
-	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Not testutil.NewServer: one base has no path. This fake neither counts nor
+	// judges what it is asked.
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Resource", "core")
 		_, _ = w.Write([]byte(`{"id":1,"login":"octocat"}`))
 	}))

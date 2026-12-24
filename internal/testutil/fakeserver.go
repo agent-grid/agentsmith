@@ -20,7 +20,8 @@ import (
 // handler later use SetHandler, not Config.Handler, which would let every
 // request in. A link or redirect to this server starts with FakeURL: a client
 // that follows one without the random part would only get the 404, and a test
-// that must catch it following would pass. Such an answer fails the test.
+// that must catch it following would pass. Such a Location or
+// Link header fails the test; links in a body are not checked.
 func NewServer(t testing.TB, h http.Handler) *httptest.Server {
 	t.Helper()
 	f := &fake{t: t, prefix: "/fake-" + rand.Text(), h: h}

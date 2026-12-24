@@ -308,7 +308,7 @@ func TestAppTokenLifecycle(t *testing.T) {
 
 	answers := string(e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)) + string(e.mustStatus(http.StatusOK, "GET", "/api/ui/overview", nil)) +
 		string(e.mustStatus(http.StatusOK, "GET", "/api/ui/github/sync", nil)) + fmt.Sprint(callTool(t, e.srv, "what_needs_attention", nil), callTool(t, e.srv, "fleet_summary", nil))
-	for _, secret := range []string{"TESTINSTALLATION", testSignerCredential, "TESTSIGNERBODY", f.signer.URL} {
+	for _, secret := range []string{"TESTINSTALLATION", testSignerCredential, "TESTSIGNERBODY", f.signer.Listener.Addr().String()} {
 		if strings.Contains(logs.String(), secret) || strings.Contains(answers, secret) {
 			t.Fatalf("%q in the logs or an answer", secret)
 		}
