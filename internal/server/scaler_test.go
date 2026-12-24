@@ -148,6 +148,11 @@ func (f *scalerFixture) sync() {
 	f.t.Helper()
 	now := f.e.now()
 	f.status(func(g *api.GitHubStatus) { *g = api.GitHubStatus{Configured: true, LastSuccessAt: &now} })
+	// What a full sync notes of the queue: every list, and the runs it read.
+	if err := f.e.st.SaveQueueLists(f.t.Context(), now, true, []string{"acme/web"}, nil); err != nil {
+		f.t.Fatal(err)
+	}
+	f.exec(`UPDATE runs SET jobs_read_at = ? WHERE jobs_synced_updated_at = updated_at`, now.Unix())
 	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET synced_at = ? WHERE status <> 'completed'`, now.Unix()); err != nil {
 		f.t.Fatal(err)
 	}
@@ -170,6 +175,14 @@ func (f *scalerFixture) queueState(q api.QueueRead) {
 	if err := f.e.st.SaveQueueRead(f.t.Context(), q); err != nil {
 		f.t.Fatal(err)
 	}
+	if q.ReadAt == nil {
+		return
+	}
+	// It got to every list and to every run that is read.
+	if err := f.e.st.SaveQueueLists(f.t.Context(), *q.ReadAt, false, []string{"acme/web"}, nil); err != nil {
+		f.t.Fatal(err)
+	}
+	f.exec(`UPDATE runs SET jobs_read_at = MAX(COALESCE(jobs_read_at, 0), ?) WHERE jobs_synced_updated_at = updated_at`, q.ReadAt.Unix())
 }
 
 func (f *scalerFixture) groups(at time.Time) {

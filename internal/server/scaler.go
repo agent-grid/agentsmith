@@ -343,7 +343,7 @@ func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, er
 func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, err error) {
 	set := settings.Scaler
 	second := func(n int) time.Duration { return time.Duration(n) * time.Second }
-	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld, Settings: scaler.Settings{
+	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: store.QueueHoldsStops(p.read, now), Settings: scaler.Settings{
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
 	needs := map[string]need{}

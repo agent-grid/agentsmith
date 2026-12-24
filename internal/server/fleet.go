@@ -224,9 +224,14 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 			out.Status = api.MachineBusy
 		}
 	}
-	out.Runners.Stopped = rc.Stopped
-	out.Stopped = m.StopMark(now)
-	out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped
+	// A machine marked stopped holds all its runners; otherwise those whose
+	// own service is stopped on purpose are held, and the rest are offline.
+	if out.Stopped = m.StopMark(now); out.Stopped != nil {
+		out.Runners.MachineStopped = rc.Total
+	} else {
+		out.Runners.Stopped = rc.Stopped
+	}
+	out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped - out.Runners.MachineStopped
 	latest, err := s.Store.LatestSample(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -250,6 +255,12 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 	out.UtilizationPct = analytics.MachineUtilizationIn(samples, mine, now.Add(-utilWindow), now)
 	if out.Drain, out.Returning, err = drainView(ctx, s.Store, m.ID, on, now); err != nil {
 		return out, err
+	}
+	// A drain comes before a stop mark, as in the Overview and the runner
+	// filter's counts (api.Counts): one reason per runner on every page.
+	if out.Drain != nil && out.Runners.MachineStopped > 0 {
+		out.Runners.MachineStopped, out.Runners.Stopped = 0, rc.Stopped
+		out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped
 	}
 	sp := hourlySparks(samples, m.Host.MemTotal)
 	out.SparkT, out.CPUSpark, out.MemSpark, out.DiskSpark = sp.T, sp.CPU, sp.Mem, sp.Disk

@@ -553,10 +553,20 @@ type OverviewRunnerScope struct {
 	SharedMachines int `json:"shared_machines"`
 }
 
+// Two values of GET /api/ui/jobs?status= beside GitHub's own statuses: the jobs
+// that OpenTotals counts as Running and as ProbablyFinished, so that each of
+// those numbers has a list of exactly its jobs.
+const (
+	JobsRunning    = "running"     // in progress and confirmed, not probably finished
+	JobsLikelyDone = "likely_done" // Job.ProbablyFinishedAt is set
+)
+
 // Counts: Online includes Busy (busy is a subset of online). In the
 // Overview, machines with a drain and their runners count as Draining and
-// nowhere else, so Total = Online + Offline + Draining + Stopped (under a
-// runner scope too, SPEC.md §7.4). Elsewhere Draining is 0.
+// nowhere else, so Total = Online + Offline + Draining + Stopped +
+// MachineStopped (under a runner scope too, SPEC.md §7.4). Elsewhere Draining
+// is 0. A runner is in one of them only: Draining before MachineStopped before
+// Stopped.
 type Counts struct {
 	Total    int `json:"total"`
 	Online   int `json:"online"`
@@ -567,6 +577,11 @@ type Counts struct {
 	// disabled (RunnerState.StoppedOnPurpose), or a machine with a stop mark
 	// (Machine.Stopped).
 	Stopped int `json:"stopped,omitempty"`
+	// MachineStopped (runners only): runners of a machine with a stop mark
+	// (Machine.Stopped), whatever their service's state. Held on purpose:
+	// not in Offline, nor in Stopped. A machine that is offline without a
+	// mark has its runners in Offline.
+	MachineStopped int `json:"machine_stopped,omitempty"`
 	// Reserved (runners only): online runners with a reserved label, such
 	// as a release-only runner (SPEC.md §7 "Waiting jobs"). They are part
 	// of Online and Busy, but never free capacity for other jobs.
@@ -1383,7 +1398,8 @@ type QueueRead struct {
 	// this one. Computed on every read.
 	DisplayStale bool `json:"display_stale,omitempty"`
 	// RunsUnread: open runs whose jobs were not read at the run's current
-	// state, so jobs may wait that nobody knows of. As of now, not of ReadAt:
+	// state, or over 90 seconds before ReadAt, so jobs may wait that nobody
+	// knows of. As of now, not of ReadAt:
 	// any read of those runs, fast or full, lowers it.
 	RunsUnread int `json:"runs_unread,omitempty"`
 	// ListCapped: a watched repository's list of open runs is not known in
@@ -1393,6 +1409,10 @@ type QueueRead struct {
 	// NeverSynced: no full sync has succeeded yet with this credential. The
 	// queue is then Stale however new ReadAt is, and RunsUnread says nothing.
 	NeverSynced bool `json:"never_synced,omitempty"`
+	// Oldest is the oldest read the queue rests on now: of a watched repository's
+	// list, or of an open run's jobs. Only the server's own decisions use it
+	// (store.QueueHoldsStops); nil: not known.
+	Oldest *time.Time `json:"-"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.

@@ -510,6 +510,38 @@ func TestScalerJobsStaleAtTheLock(t *testing.T) {
 	}
 }
 
+// The queue read is new, but the list of a repository or the jobs of an open run
+// that it left out get over 90 seconds old while the stop waits for its turn.
+func TestScalerOldPartOfTheReadAtTheLock(t *testing.T) {
+	for name, change := range map[string]func(l *liveFixture, at int64){
+		"list": func(l *liveFixture, at int64) {
+			l.exec(`UPDATE state SET value_json = json_set(value_json, '$.read_at."acme/web"', ?) WHERE key = 'github_queue_lists'`, at)
+		},
+		"run": func(l *liveFixture, at int64) {
+			l.exec(`INSERT INTO runs (id, repo, workflow_name, status, run_attempt, created_at, updated_at, jobs_synced_updated_at, jobs_synced_attempt, jobs_read_at)
+				VALUES (901, 'acme/web', 'CI', 'in_progress', 1, ?1, ?1, ?1, 1, ?1)`, at)
+		},
+	} {
+		for wait, want := range map[time.Duration]string{0: "", 2 * time.Second: "queue_not_read"} {
+			l, rows := lastTwo(t)
+			change(l, l.e.now().Add(-store.QueueStaleAfter+time.Second).Unix())
+			l.e.srv.scaler.checking = func(inside bool) {
+				if !inside {
+					l.e.advance(wait)
+				}
+			}
+			l.e.srv.act(rows[:1])
+			l.e.srv.Wait()
+			why := l.refusedWhy()
+			if want == "" {
+				l.wantSent("deallocate 1")
+			} else if l.wantSent(); !slices.Equal(why, []string{want}) {
+				t.Errorf("%s: refused %q", name, why)
+			}
+		}
+	}
+}
+
 // A runner list is used for 90 seconds and read again after that, once.
 func TestScalerListAge(t *testing.T) {
 	for age, want := range map[time.Duration]int{scalerListAge - time.Second: 0, scalerListAge + time.Second: 1} {
