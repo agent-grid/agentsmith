@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -276,6 +277,19 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	}
 	if status.Queue != nil {
 		fresh(mcp.KindQueueReadStale, status.Queue.ReadAt)
+		fresh(mcp.KindRunUnread, status.Queue.ReadAt)
+		// While the read is stale that item says it, and every run is unread.
+		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && !store.QueueStale(status.Queue, now) {
+			unread, err := s.Store.UnreadRuns(ctx)
+			if err != nil {
+				return out, err
+			}
+			for _, r := range unread[:min(len(unread), attnRunsUnread)] {
+				if now.Sub(r.Since) >= attnRunUnreadAfter {
+					add(runUnread(r, now))
+				}
+			}
+		}
 	}
 
 	// github_token_source
@@ -695,6 +709,25 @@ func pauseSentence(source, reason string, until time.Time, remaining *int) strin
 	return "Polling is paused until " + at + "."
 }
 
+// A run is named once its jobs were not read for attnRunUnreadAfter, the
+// attnRunsUnread longest unread ones at most.
+const (
+	attnRunUnreadAfter = 15 * time.Minute
+	attnRunsUnread     = 5
+)
+
+// runUnread is the run_unread item. No machine is stopped until the run is
+// read or leaves GitHub's lists, which costs money and is said nowhere else.
+func runUnread(r store.UnreadRun, now time.Time) mcp.AttentionItem {
+	id := strconv.FormatInt(r.ID, 10)
+	return mcp.AttentionItem{ID: mcp.KindRunUnread + ":" + id, Kind: mcp.KindRunUnread, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(&r.Since),
+		Subject: mcp.Subject{Repo: mcp.Clean(r.Repo)},
+		Summary: fmt.Sprintf("The jobs of open run %s in %s could not be read from GitHub for %s. Jobs may wait in it that are not known, so no machine is stopped until it is read, ends or is cancelled.",
+			id, mcp.Clean(r.Repo), humanDur(now.Sub(r.Since))),
+		Evidence: mcp.Evidence{},
+		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+}
+
 // queueReadStale is the queue_read_stale item: the waiting and running jobs
 // were read longer ago than anything may act on (store.QueueStale) while the
 // sync itself is not stale. nil while the read is current. A warning when the
@@ -712,7 +745,11 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
 	it.Summary = fmt.Sprintf("The waiting and running jobs were last read from GitHub %s ago, more than the %s anything may act on: no machine is started or stopped until the next read.",
 		humanDur(age), humanDur(store.QueueStaleAfter))
+	if q.NeverSynced {
+		it.Summary = "No full GitHub sync has succeeded yet with this credential, so the waiting jobs are not known: no machine is started or stopped until one does."
+	}
 	switch {
+	case q.NeverSynced:
 	case q.PauseReason != "":
 		it.Summary += " The fast read between syncs is paused (" + q.PauseReason + ")."
 	case q.Failed:

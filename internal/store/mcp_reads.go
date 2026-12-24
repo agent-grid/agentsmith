@@ -63,16 +63,13 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 
 // QueuedNow is QueuedSummary's answer.
 type QueuedNow struct {
-	Jobs     int
-	Oldest   time.Time // when the longest-waiting one was created
-	OldestID int64
+	Jobs int
 	// EarlierRead: those of Jobs a sync before the last one read.
 	EarlierRead *api.EarlierRead
 }
 
-// QueuedSummary counts the jobs queued now (created since from) and finds
-// the one waiting longest, over every queued job, not a page of them. repo
-// and workflow filter when set.
+// QueuedSummary counts the jobs queued now (created since from), every one,
+// not a page of them. repo and workflow filter when set.
 // repos, when set, is the project filter (canonical names): only their
 // queued jobs count, like the rows (SPEC §7.1).
 func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflow string, repos ...string) (out QueuedNow, err error) {
@@ -105,8 +102,5 @@ func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflo
 		return out, err
 	}
 	out.EarlierRead = earlierRead(earlier, readAt)
-	var created int64
-	err = s.DB.QueryRowContext(ctx, `SELECT id, created_at FROM jobs WHERE `+where+` ORDER BY created_at, id LIMIT 1`, args...).Scan(&out.OldestID, &created)
-	out.Oldest = Time(created)
-	return out, err
+	return out, nil
 }

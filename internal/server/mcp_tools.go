@@ -209,8 +209,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	} else if ctx.Err() != nil {
 		return nil, 0, err
 	}
-	openAt := openJobsAt(now, ov.GitHub) // waits are measured to it
-	out.Live, out.Waiting = mcpLive(ov.Live, openAt), mcpWaiting(ov.Waiting, openAt)
+	out.Live, out.Waiting = mcpLive(ov.Live), mcpWaiting(ov.Waiting)
 	out.Capability = []mcp.Capability{}
 	out.CapabilityMore, out.CapabilityUnlabelled = ov.CapabilityMore, ov.CapabilityUnlabelled
 	for _, c := range ov.Capability {
@@ -222,12 +221,10 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 			RunnersNoAgent: c.RunnersNoAgent, BusyNoAgent: c.BusyNoAgent, IdleNoAgent: c.IdleNoAgent,
 			WaitingRunnersNoAgent: c.WaitingRunnersNoAgent, IdleCanTakeNoAgent: c.IdleCanTakeNoAgent,
 			WaitingMatchedNoAgent: c.WaitingMatchedNoAgent, NoAgentRead: mcpNoAgent(c.NoAgentRead)}
-		if c.OldestCreatedAt != nil {
-			row.OldestWaitS = ptr(int64(max(openAt.Sub(*c.OldestCreatedAt), 0) / time.Second))
-		}
+		row.OldestWaitS = c.LongestWaitS
 		out.Capability = append(out.Capability, row)
 	}
-	out.Burst = mcpBurst(ov.Burst, openAt)
+	out.Burst = mcpBurst(ov.Burst)
 	for _, dr := range ov.Draining {
 		out.Draining = append(out.Draining, mcp.DrainLine{
 			Machine: mcp.MachineRef{ID: dr.MachineID, Name: mcp.Clean(dr.MachineName)},
@@ -242,12 +239,9 @@ func mcpCounts(c api.Counts) mcp.Counts {
 }
 
 // mcpLive is fleet_summary.live.
-func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
+func mcpLive(l api.OpenTotals) mcp.LiveJobs {
 	out := mcp.LiveJobs{Waiting: l.Waiting, Pending: l.Pending, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished,
-		WaitingEarlierRead: mcpEarlierRead(l.WaitingEarlierRead), RunningEarlierRead: mcpEarlierRead(l.RunningEarlierRead)}
-	if l.OldestCreatedAt != nil {
-		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
-	}
+		WaitingEarlierRead: mcpEarlierRead(l.WaitingEarlierRead), RunningEarlierRead: mcpEarlierRead(l.RunningEarlierRead), OldestWaitS: l.LongestWaitS}
 	return out
 }
 
@@ -261,7 +255,7 @@ func mcpEarlierRead(e *api.EarlierRead) *mcp.EarlierRead {
 
 // mcpWaiting is fleet_summary.waiting: counts, and names only in the groups'
 // cleaned fields.
-func mcpWaiting(w api.WaitingNow, at time.Time) mcp.Waiting {
+func mcpWaiting(w api.WaitingNow) mcp.Waiting {
 	out := mcp.Waiting{Jobs: w.Jobs, IdleRunners: w.IdleRunners, IdleCanTake: w.IdleCanTake, IdlePossible: w.IdlePossible,
 		IdlePossibleLabelsUnknown: w.IdlePossibleLabelsUnknown, LabelsUnknown: mcpLabelsUnknown(w.LabelsUnknown),
 		IdleCantTake: w.IdleCantTake, IdleCantTakeReserved: w.IdleCantTakeReserved, IdleCantTakeLabels: w.IdleCantTakeLabels,
@@ -274,7 +268,7 @@ func mcpWaiting(w api.WaitingNow, at time.Time) mcp.Waiting {
 		labels, more := mcpGroupLabels(g.Labels)
 		out.Truncated = out.Truncated || more > 0
 		out.Groups = append(out.Groups, mcp.WaitingGroup{Stale: g.Stale, Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
-			OldestWaitS: int64(max(at.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
+			OldestWaitS: g.LongestWaitS, Hosted: g.Hosted,
 			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy,
 			PossibleLabelsUnknown: g.PossibleLabelsUnknown,
 			EligibleNoAgent:       g.EligibleNoAgent, EligibleBusyNoAgent: g.EligibleBusyNoAgent, NoAgentRead: mcpNoAgent(g.NoAgentRead)})
@@ -295,7 +289,7 @@ func mcpNoAgent(r api.NoAgentRead) mcp.NoAgentRead {
 }
 
 // mcpBurst is fleet_summary.burst; nil while burst is off.
-func mcpBurst(b *api.BurstState, at time.Time) *mcp.Burst {
+func mcpBurst(b *api.BurstState) *mcp.Burst {
 	if b == nil {
 		return nil
 	}
@@ -310,7 +304,7 @@ func mcpBurst(b *api.BurstState, at time.Time) *mcp.Burst {
 		}
 		labels, more := mcpGroupLabels(g.Labels)
 		out.Groups = append(out.Groups, mcp.BurstGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Waiting: g.Waiting, Overdue: g.Overdue,
-			OldestWaitS: int64(max(at.Sub(g.OldestCreatedAt), 0) / time.Second), Wanted: g.Wanted, Reason: g.Reason})
+			OldestWaitS: g.LongestWaitS, Wanted: g.Wanted, Reason: g.Reason})
 	}
 	return out
 }
@@ -343,6 +337,9 @@ func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
 		ReadStale: store.QueueStale(g.Queue, now)}
 	if g.Queue != nil && g.Queue.ReadAt != nil {
 		out.ReadAt, out.AgeS = mcp.TimePtr(g.Queue.ReadAt), secondsSince(now, *g.Queue.ReadAt)
+	}
+	if q := g.Queue; q != nil {
+		out.RunsUnread, out.ListCapped, out.NeverSynced = q.RunsUnread, q.ListCapped, q.NeverSynced
 	}
 	return out
 }

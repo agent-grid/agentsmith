@@ -409,7 +409,7 @@ func TestSlowedCycleIsCurrentForAtMost15Minutes(t *testing.T) {
 				// #648: a wait is as old as the read that saw it, while that
 				// read is current and when it is last known.
 				wait := 2 * time.Minute
-				if got := mcpLive(ov.Live, openJobsAt(*now, ov.GitHub)).OldestWaitS; got == nil || *got != int64(wait.Seconds()) {
+				if got := mcpLive(ov.Live).OldestWaitS; got == nil || *got != int64(wait.Seconds()) {
 					t.Fatalf("%s: oldest wait %v, want %s", after, got, wait)
 				}
 				att, err := s.attention(t.Context())

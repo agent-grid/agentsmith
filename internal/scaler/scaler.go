@@ -38,6 +38,7 @@ const (
 	SpendUnknown   = "spend_unknown"   // what the day cost so far has no upper bound; Detail names the machines
 	MinOn          = "min_on"          // the set minimum for a requirement
 	HistoryUnknown = "history_unknown" // what work asked for lately could not be read
+	QueueNotRead   = "queue_not_read"  // jobs may wait that are not known of; Detail says why
 	LastOn         = "last_on"         // the last one on for a requirement, and none could be started again
 )
 
@@ -153,9 +154,12 @@ type Input struct {
 	Demand   []Demand
 	// HistoryUnknown: Covers may be short, so no machine is stopped.
 	HistoryUnknown bool
-	Machines       []Machine
-	Open           []Open
-	Spend          Spend
+	// StopsHeld is why no machine is stopped although the queue is current
+	// (store.QueueHoldsStops): jobs may wait that Demand lacks. "" for none.
+	StopsHeld string
+	Machines  []Machine
+	Open      []Open
+	Spend     Spend
 	// DryRunUSD is what the starts of the dry run would have cost today, an
 	// estimate. It counts against the limit, or a dry run would never reach it.
 	DryRunUSD float64
@@ -567,6 +571,10 @@ func (d *decider) stop() {
 			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Detail: m.BusyWhy})
 		}
 		if !due || slices.ContainsFunc(d.in.Demand, func(w Demand) bool { return m.serves(w.Requires) }) {
+			continue
+		}
+		if d.in.StopsHeld != "" {
+			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: QueueNotRead, Detail: d.in.StopsHeld})
 			continue
 		}
 		if d.in.HistoryUnknown {

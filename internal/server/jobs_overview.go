@@ -385,7 +385,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 			return out, err
 		}
 	}
-	out.Waiting = wait.now
+	out.Waiting, out.Live.LongestWaitS = wait.now, longestWait(wait.jobs, wait.queueAt)
 	if !scoped {
 		out.Runners.Reserved = wait.reserved
 	}

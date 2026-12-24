@@ -87,6 +87,8 @@
 //                  one before is over 4 minutes old, while the full sync is current.
 //   ?mock=queuepending  #648: the backlog's 12 oldest jobs wait their turn in
 //                  a concurrency group: in no waiting count.
+//   ?mock=queueunread  #648: the backlog, and 3 open runs whose jobs the queue
+//                  read did not get to: more may wait.
 //   ?mock=labelsets  #602: 75 jobs wait in three label sets, all with chromium,
 //                  which none of the 9 idle runners has. The largest set (54)
 //                  is not the oldest: that one asks for macOS, and its three
@@ -122,12 +124,13 @@ export const BACKLOG_MODE = 'backlog';
 export const ROTATION_MODE = 'rotation';
 export const QUEUE_STALE_MODE = 'queuestale';
 export const QUEUE_PENDING_MODE = 'queuepending';
+export const QUEUE_UNREAD_MODE = 'queueunread';
 export const NO_AGENT_MODE = 'noagent';
 // The labels fixture with the on-demand dry run on (mock_burst.js).
 export const BURST_MODE = 'burst';
 export const LABEL_SETS_MODE = 'labelsets';
 export const MIXED_IDLE_MODE = 'mixedidle';
-export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, LABEL_SETS_MODE, MIXED_IDLE_MODE, BURST_MODE];
+export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, QUEUE_UNREAD_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, LABEL_SETS_MODE, MIXED_IDLE_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -574,6 +577,7 @@ const FIXTURES = {
   },
   queuestale: () => ({ ...FIXTURES.backlog(), QUEUE: now => ({ interval_s: 60, read_at: iso(now - 250 * S), failed: true, last_error: 'GitHub answered 502', stale: true, display_stale: true }) }),
   queuepending: () => ({ ...FIXTURES.backlog(), PENDING: 12, QUEUE: now => ({ interval_s: 60, read_at: iso(now - 45 * S) }) }),
+  queueunread: () => ({ ...FIXTURES.backlog(), QUEUE: now => ({ interval_s: 60, read_at: iso(now - 45 * S), runs_unread: 3 }) }),
   rotation: () => {
     const fx = FIXTURES.backlog();
     return { ...fx, WAITING: fx.WAITING.slice(0, 167), EPISODES: [[30 * MIN, 0, 167, 0]], EARLIER: { running: 8, waiting: 92, ago: 12 * MIN } };
@@ -957,7 +961,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === QUEUE_STALE_MODE ? 'queuestale' : mode === QUEUE_PENDING_MODE ? 'queuepending' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : mode === LABEL_SETS_MODE ? 'labelsets' : mode === MIXED_IDLE_MODE ? 'mixedidle' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === QUEUE_STALE_MODE ? 'queuestale' : mode === QUEUE_PENDING_MODE ? 'queuepending' : mode === QUEUE_UNREAD_MODE ? 'queueunread' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : mode === LABEL_SETS_MODE ? 'labelsets' : mode === MIXED_IDLE_MODE ? 'mixedidle' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();

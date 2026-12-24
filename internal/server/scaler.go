@@ -219,7 +219,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		return in, err
 	}
 	second := func(n int) time.Duration { return time.Duration(n) * time.Second }
-	in = scaler.Input{Now: now, Stale: store.QueueStale(gh.Queue, now), Settings: scaler.Settings{
+	in = scaler.Input{Now: now, Stale: store.QueueStale(gh.Queue, now), StopsHeld: store.QueueHoldsStops(gh.Queue), Settings: scaler.Settings{
 		DryRun: true, StartEnabled: set.StartEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
 	needs := map[string]need{}

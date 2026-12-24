@@ -20,7 +20,12 @@ type jobsState struct {
 	cycles     int
 	// queueStart is when the last read of the queue began, fast or a full
 	// sync's. Zero: none yet, or no poll loop. Only pollLoop's goroutine uses it.
-	queueStart   time.Time
+	queueStart time.Time
+	// queueNext is the repository whose list the next fast read asks for
+	// first, and queueFailed the runs whose jobs GitHub failed to give in the
+	// last one: they go last. Only pollLoop's goroutine uses them.
+	queueNext    string
+	queueFailed  map[int64]bool
 	budgetMu     sync.Mutex
 	requestLimit int // tests only: overrides hourlyLimit when set
 	// etags caches conditional GitHub reads across cycles (SPEC.md §3.1).

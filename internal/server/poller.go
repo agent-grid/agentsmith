@@ -60,7 +60,7 @@ func (s *Server) pollLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		start := time.Now()
 		switch {
-		case woken && s.jobs.retry.pending() != "" && !s.jobs.retry.wantsFull(), !woken && start.Before(nextFull):
+		case s.fastTurn(woken, start, nextFull):
 			s.jobs.queueStart = start
 			delay, err := s.queueCycle(ctx)
 			if err != nil && ctx.Err() == nil {
@@ -76,6 +76,10 @@ func (s *Server) pollLoop(ctx context.Context) {
 			// One that did not leaves the fast read due when it was.
 			nextFull, nextQueue = time.Now().Add(delay), queueDue(s.jobs.queueStart, s.queueInterval(ctx))
 		}
+		if s.jobs.retry.wantsFull() {
+			woken = true // asked for while that read ran
+			continue
+		}
 		timer := time.NewTimer(max(0, time.Until(minTime(nextFull, nextQueue))))
 		select {
 		case <-ctx.Done():
@@ -86,6 +90,16 @@ func (s *Server) pollLoop(ctx context.Context) {
 		}
 		timer.Stop()
 	}
+}
+
+// fastTurn: the poll loop's turn at start is a fast queue read, not a full
+// sync. A full sync that was asked for comes first whatever ended the wait: the
+// timer can win against the request's wake.
+func (s *Server) fastTurn(woken bool, start, nextFull time.Time) bool {
+	if s.jobs.retry.wantsFull() {
+		return false
+	}
+	return woken && s.jobs.retry.pending() != "" || !woken && start.Before(nextFull)
 }
 
 func minTime(a, b time.Time) time.Time {
@@ -153,8 +167,11 @@ func (p *pollCycle) queueTurn() {
 	s.jobs.queueStart = time.Now()
 	// Also when it fails: the jobs it reached are stored with this time, and
 	// what the sync asks for from here on is no older.
-	p.readAt = maxTime(p.readAt, s.Now().UTC().Truncate(time.Second))
-	if _, err := s.fastRead(p.ctx); err != nil && p.ctx.Err() == nil {
+	// One clock reading for both: a second later the read would be newer than
+	// the jobs the sync stores after it.
+	now := s.Now().UTC().Truncate(time.Second)
+	p.readAt = maxTime(p.readAt, now)
+	if _, err := s.fastRead(p.ctx, now); err != nil && p.ctx.Err() == nil {
 		s.Log.Warn("could not run GitHub queue read")
 	}
 }
@@ -229,6 +246,11 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if previous != key {
 		s.jobs.etags.Clear()
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
+		// What the queue is known from was another credential's (SPEC.md §3.1
+		// "Queue read").
+		if err := s.Store.QueueNewCredential(ctx); err != nil {
+			return delay, err
+		}
 		// The replaced credential's budget row goes with the key change (#44),
 		// unless a stored token still uses it (retiredBudgetKey).
 		retired, err := s.retiredBudgetKey(ctx, previous)
@@ -332,6 +354,9 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	// (#170 review: sampling before the status was saved stored a false 0).
 	if cycle.liveOK {
 		// It read every open run it lists: a queue read as well.
+		if err := s.Store.SaveQueueLists(ctx, now, true, repos, nil); err != nil {
+			return delay, err
+		}
 		s.queueWasRead(ctx, now, nil)
 		if !s.jobs.queueStart.IsZero() {
 			s.jobs.queueStart = maxTime(s.jobs.queueStart, began)

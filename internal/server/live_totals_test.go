@@ -92,7 +92,10 @@ func TestLiveTotalsPastTheListCap(t *testing.T) {
 			if got.OldestCreatedAt == nil || !got.OldestCreatedAt.Equal(now.Add(-c.oldest).Truncate(time.Second)) {
 				t.Errorf("%s %q: oldest %v", when, c.repo, got.OldestCreatedAt)
 			}
-			got.OldestCreatedAt = nil
+			if got.LongestWaitS == nil {
+				t.Errorf("%s %q: no longest wait", when, c.repo)
+			}
+			got.OldestCreatedAt, got.LongestWaitS = nil, nil
 			if got != c.want || len(ov.Running) != c.listed {
 				t.Errorf("%s %q: live %+v, %d listed; want %+v, %d", when, c.repo, got, len(ov.Running), c.want, c.listed)
 			}

@@ -32,6 +32,7 @@ export function staleSync(g) {
 const QUEUE_PAUSE = { github_reserve: 'few GitHub requests are left', budget: 'its hourly GitHub requests are used', github_retry: 'GitHub asked AgentSmith to wait' };
 function whyQueue(q) {
   if (q.pause_reason) return `queue reads paused${q.paused_until ? ` until ${clockOrStamp(q.paused_until)}` : ''}${QUEUE_PAUSE[q.pause_reason] ? `: ${QUEUE_PAUSE[q.pause_reason]}` : ''}`;
+  if (q.never_synced) return 'no full sync has succeeded yet with this GitHub connection';
   return q.failed ? 'the last queue read failed' : 'the queue read is late';
 }
 
@@ -41,6 +42,14 @@ function whyQueue(q) {
 export function staleQueue(g) {
   const q = g && !g.stale && g.queue;
   return q && q.display_stale ? { asOf: q.read_at || g.last_success_at || '', why: whyQueue(q) } : null;
+}
+
+// "3 runs not read yet": open runs whose jobs the queue read does not know, so
+// more may wait, and no machine is stopped meanwhile. '' for none.
+export function unreadRuns(g) {
+  const q = (g && g.queue) || {}, n = q.runs_unread || 0;
+  if (!n) return q.list_capped ? 'not all runs read yet' : '';
+  return `${n}${q.list_capped ? '+' : ''} ${n === 1 && !q.list_capped ? 'run' : 'runs'} not read yet`;
 }
 
 // "as of 23:21 PT, 8m ago"

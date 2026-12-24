@@ -33,6 +33,7 @@ type queueHub struct {
 	remaining int
 	reset     time.Time         // zero: no header
 	tick      func(path string) // on every request, before its answer
+	morePages bool              // a list by status always has a next page
 }
 
 type hubRun struct {
@@ -75,6 +76,11 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		body = map[string]any{"workflow_runs": list, "total_count": len(list)}
+		if q := r.URL.Query(); h.morePages && q.Get("status") != "" {
+			page, _ := strconv.Atoi(q.Get("page"))
+			q.Set("page", strconv.Itoa(page+1))
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, testutil.FakeURL(r), r.URL.Path, q.Encode()))
+		}
 	case strings.HasPrefix(rest, "actions/runs/"):
 		id, tail, _ := strings.Cut(strings.TrimPrefix(rest, "actions/runs/"), "/")
 		i := slices.IndexFunc(h.runs[repo], func(hr *hubRun) bool { return strconv.FormatInt(hr.run.ID, 10) == id })
@@ -159,6 +165,14 @@ type queueEnv struct {
 // login (120 s between fast reads), after its first full sync at t0.
 func queueTest(t *testing.T, repos ...string) *queueEnv {
 	t.Helper()
+	e := newQueueEnv(t, repos...)
+	e.full()
+	return e
+}
+
+// newQueueEnv is queueTest before that sync.
+func newQueueEnv(t *testing.T, repos ...string) *queueEnv {
+	t.Helper()
 	e := &queueEnv{T: t, s: jobTestServer(t, false), hub: &queueHub{runs: map[string][]*hubRun{}, remaining: 4200}, now: jobTestNow, t0: jobTestNow}
 	e.s.Now = func() time.Time { return e.now }
 	fake := testutil.NewServer(t, e.hub)
@@ -170,7 +184,6 @@ func queueTest(t *testing.T, repos ...string) *queueEnv {
 	if err := e.s.Store.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTTOKEN"); err != nil {
 		t.Fatal(err)
 	}
-	e.full()
 	return e
 }
 
@@ -562,7 +575,7 @@ func TestFastReadDuringAFullSync(t *testing.T) {
 	e.hub.edit(func() {
 		e.hub.paths = nil
 		e.hub.tick = func(path string) {
-			e.now = e.now.Add(10 * time.Second)
+			e.now = e.now.Add(2 * time.Second)
 			if !due && strings.Contains(path, "created=") {
 				due, e.s.jobs.queueStart = true, time.Now().Add(-time.Hour)
 			}
@@ -579,7 +592,7 @@ func TestFastReadDuringAFullSync(t *testing.T) {
 	if fast != 4 || !gh.LastSuccessAt.Equal(start) || gh.LastError != "" {
 		t.Fatalf("%d status listings, want one read of 2 repositories; %+v", fast, gh)
 	}
-	if want := start.Add(10 * time.Second); !gh.Queue.ReadAt.Equal(want) || gh.Queue.Failed {
+	if want := start.Add(2 * time.Second); !gh.Queue.ReadAt.Equal(want) || gh.Queue.Failed {
 		t.Fatalf("queue %+v, want read at %s", gh.Queue, want)
 	}
 	if q := e.queue(); len(q.Waiting) != 2 || q.Waiting[0].EarlierRead || q.Waiting[1].EarlierRead {
@@ -662,26 +675,29 @@ func TestCutReadInAFullSyncConfirmsNothing(t *testing.T) {
 // them (known: read since, and not in it).
 func TestFailedReadInAFullSyncHidesNoJob(t *testing.T) {
 	e := queueTest(t, "acme/web")
-	e.hub.add("acme/web", 1, e.t0.Add(-time.Minute), "queued", selfHosted, "queued")
-	e.hub.add("acme/web", 2, e.t0.Add(-time.Minute), "queued", selfHosted, "queued")
+	for id := range int64(4) {
+		e.hub.add("acme/web", id+1, e.t0.Add(-time.Minute), "queued", selfHosted, "queued")
+	}
 	e.full()
-	start, reached := e.t0.Add(20*time.Second), 0
+	start, reached, failed := e.t0.Add(20*time.Second), 0, false
 	e.hub.edit(func() {
-		e.hub.fail = func(path string) bool { // the second job list of the fast read
-			if strings.HasSuffix(path, "/jobs") {
-				reached++
+		e.hub.fail = func(path string) bool { // all job lists of the fast read but the first
+			if !strings.HasSuffix(path, "/jobs") {
+				return false
 			}
-			return reached == 2 && strings.HasSuffix(path, "/jobs")
+			reached++
+			failed = failed || reached == 1+queueFailedRuns
+			return reached > 1 && reached <= 1+queueFailedRuns
 		}
 	})
 	e.slowFull(start, func(string) {})
 	gh := e.status()
-	if reached != 2 || !gh.Queue.ReadAt.Equal(start) || !gh.LastSuccessAt.Equal(start) {
+	if !failed || !gh.Queue.ReadAt.Equal(start) || !gh.LastSuccessAt.Equal(start) {
 		t.Fatalf("%d job lists asked for; %+v", reached, gh.Queue)
 	}
 	q := e.queue()
-	if len(q.Waiting) != 2 {
-		t.Fatalf("%d jobs wait, want 2: %+v", len(q.Waiting), q)
+	if len(q.Waiting) != 4 {
+		t.Fatalf("%d jobs wait, want 4: %+v", len(q.Waiting), q)
 	}
 	later := 0
 	for _, j := range q.Waiting {
@@ -692,8 +708,8 @@ func TestFailedReadInAFullSyncHidesNoJob(t *testing.T) {
 			later++
 		}
 	}
-	if later != 1 {
-		t.Errorf("%d jobs keep the time of the fast read, want 1: %+v", later, q.Waiting)
+	if later == 0 {
+		t.Errorf("no job keeps the time of the fast read: %+v", q.Waiting)
 	}
 }
 
