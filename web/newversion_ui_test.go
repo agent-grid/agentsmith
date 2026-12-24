@@ -33,9 +33,13 @@ const events = [];
 globalThis.dispatchEvent = e => events.push(e.type);
 const field = (tagName, type, value = "") => Object.assign(new Node(tagName), { tagName, type, value });
 const { watchBuild, buildLabel } = await import("./js/newversion.js");
-let { check } = watchBuild();
+let check;
+// tab starts a page, with its bar where says() reads it.
+const tab = opts => { const b = watchBuild(opts); document.body.kids = []; document.body.appendChild(b.bar); check = b.check; };
+tab();
 const at = ms => { clock += ms; return check(); };
-const says = () => document.body.textContent.replace(/\s+/g, " ").trim();
+const flat = n => n.textContent.replace(/\s+/g, " ").trim();
+const says = () => flat(document.body);
 const eq = (what, got, want) => { if (got !== want) { console.log(what + ": got " + JSON.stringify(got) + ", want " + JSON.stringify(want)); process.exit(1); } };
 const BAR = "New version: reload Reload";
 `
@@ -163,8 +167,7 @@ func TestNewVersionPausedPageAndGoneField(t *testing.T) {
 	t.Parallel()
 	runNewVersionJS(t, `
 let paused = true;
-document.body.kids = [];
-({ check } = watchBuild({ paused: () => paused }));
+tab({ paused: () => paused });
 await serve("build-2");
 document.hidden = true;
 await at(0);
@@ -212,8 +215,7 @@ document.hidden = true;
 await at(0);
 eq("first: reloads", reloads, 1);
 // The tab is back, and is still served by build-1.
-document.body.kids = [];
-({ check } = watchBuild());
+tab();
 await at(600_000);
 eq("after: reloads", reloads, 1);
 eq("after: bar", says(), BAR);
@@ -284,6 +286,7 @@ func TestNewVersionReloadsOnPageChange(t *testing.T) {
 	t.Parallel()
 	runNewVersionJS(t, `
 Node.prototype.removeChild = function (n) { n.remove(); };
+Object.defineProperty(Node.prototype, "parentNode", { get() { return this.parent; } });
 const app = new Node("div");
 document.getElementById = () => app;
 document.querySelectorAll = () => [];
@@ -314,13 +317,15 @@ metas["dialog[open]"] = new Node("dialog");
 go("#/none-4");
 eq("dialog: reloads", reloads, 0);
 delete metas["dialog[open]"];
-const before = app.kids[0];
+const [, col] = app.kids[0].kids, [bar, before] = col.kids;
+eq("bar above the page", flat(bar), BAR);
 go("#/none-5");
 eq("page change: reloads", reloads, 1);
-eq("the old build drew the next page", app.kids[0] === before, true);
+eq("the old build drew the next page", col.kids[1] === before, true);
 go("#/none-6");
 eq("once per build: reloads", reloads, 1);
-eq("the page is drawn", app.kids[0] === before, false);`)
+eq("the page is drawn", col.kids[1] === before, false);
+eq("the bar stayed", app.kids[0].kids[1].kids[0] === bar, true);`)
 }
 
 func TestNewVersionBuildLabel(t *testing.T) {
@@ -346,11 +351,12 @@ globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
 globalThis.localStorage = sessionStorage;
 await import("./js/app.js");
 const flat = n => n.textContent.replace(/\s+/g, " ").trim();
-console.log(flat(document.body));
-console.log(flat(app));
+const [side, col] = app.kids[0].kids;
+console.log(flat(col.kids[0]));
+console.log(flat(side));
 process.exit(0);`)
-	bar, page, _ := strings.Cut(out, "\n")
-	if bar != "New version: reload Reload" || !strings.Contains(page, "Build v0.4.0") {
-		t.Fatalf("bar %q, page %q", bar, page)
+	bar, side, _ := strings.Cut(out, "\n")
+	if bar != "New version: reload Reload" || !strings.Contains(side, "Build v0.4.0") {
+		t.Fatalf("bar %q, sidebar %q", bar, side)
 	}
 }

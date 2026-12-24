@@ -27,15 +27,14 @@ export function buildLabel(version) {
   return m ? m[1] + (m[2] || '') : version;
 }
 
-// The bar lives in <body>, outside the shell that every route rebuilds. Its
-// status line is there, empty, from the start: a screen reader announces text
+// The bar goes in the main column, above the page, and stays there through
+// every route. Its status line is there, empty, from the start: a screen reader announces text
 // that is put into a live region, and not again while it stays the same.
 function makeBar() {
   const said = h('span', { role: 'status' });
   const bar = h('div', { class: 'newver', 'data-scope': 'new-version' }, said);
-  document.body.appendChild(bar);
   let button = null;
-  return on => {
+  const show = on => {
     if (on === !!button) return;
     bar.classList.toggle('banner', on);
     if (!on) {
@@ -48,6 +47,7 @@ function makeBar() {
     button = kit.action({ label: 'Reload', icon: 'refresh-cw', primary: true, small: true, onClick: () => location.reload() });
     bar.appendChild(button);
   };
+  return { bar, show };
 }
 
 // firstTry notes that this tab reloads itself for a build, and says whether it
@@ -104,21 +104,21 @@ function trackInput() {
   return () => Date.now() - last;
 }
 
-const OFF = { check: async () => {}, pageLeft: () => false };
-
 // watchBuild starts the checks. paused says that the page holds its refresh
 // back for something the user has open. Returns
+//   bar         the bar's element, empty until there is something to say
 //   check()     one check, as the timer runs it
 //   pageLeft()  for the router, on a page change and before it draws the next
 //               page: true when the tab reloads instead, onto that page
 export function watchBuild({ paused = () => false } = {}) {
-  const show = makeBar();
+  const { bar, show } = makeBar();
+  const off = { bar, check: async () => {}, pageLeft: () => false };
   if (api.mode) { // ?mock=newversion shows the bar; the mock has no other build
     show(api.mode === 'newversion');
-    return OFF;
+    return off;
   }
   const loaded = loadedBuild();
-  if (!loaded) return OFF;
+  if (!loaded) return off;
 
   const edits = trackEdits(), idleFor = trackInput();
   const unsaved = () => !!document.querySelector('dialog[open]') || edits();
@@ -160,5 +160,5 @@ export function watchBuild({ paused = () => false } = {}) {
   // be a new file beside this tab's old shared code. The old page is still
   // there, so what was typed on it still counts.
   const pageLeft = () => !!newer && !unsaved() && reload(newer);
-  return { check, pageLeft };
+  return { bar, check, pageLeft };
 }

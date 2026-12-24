@@ -86,6 +86,10 @@ function resolve({ parts }) {
   }
 }
 
+// The frame stays from route to route, and with it the new-version bar: a route
+// replaces the sidebar and the page.
+let frame = null;
+
 function shell(navKey) {
   const main = h('main', { class: 'main', id: 'main' });
   const outMsg = h('div', { class: 'msg err small', role: 'alert' });
@@ -118,7 +122,16 @@ function shell(navKey) {
       href: `#/${k}`, class: k === navKey ? 'active' : null, 'aria-current': k === navKey ? 'page' : null,
     }, lucide(ico), h('span', null, label)))),
     foot);
-  clear(root).appendChild(h('div', { class: 'shell' }, side, main));
+  if (frame) {
+    const col = build.bar.parentNode;
+    frame.removeChild(frame.firstChild);
+    frame.insertBefore(side, col);
+    col.removeChild(build.bar.nextSibling);
+    col.appendChild(main);
+  } else {
+    frame = h('div', { class: 'shell' }, side, h('div', { class: 'main-col' }, build.bar, main));
+  }
+  if (root.firstChild !== frame) clear(root).appendChild(frame);
   return main;
 }
 

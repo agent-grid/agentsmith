@@ -78,6 +78,7 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+.main-col { min-width: 0; }
 .main { padding: 20px 28px 48px; min-width: 0; max-width: 1680px; }
 
 /* Page header */
@@ -298,9 +299,8 @@ table.t .pbar { width: 44px; }
 .banner { border: 1px solid var(--as-border-strong); background: var(--as-surface-2); border-radius: var(--as-radius); padding: 10px 14px; margin-bottom: 14px; display: flex; gap: 10px; align-items: center; }
 .banner.warn { border-color: var(--as-warn); }
 .banner.bad { border-color: var(--as-fail); }
-/* New version (js/newversion.js): over the page, which gets room below for it */
-.newver.banner { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 45; margin: 0; white-space: nowrap; border-color: var(--as-text-muted); }
-body:has(> .newver.banner) { padding-bottom: 64px; }
+/* New version (js/newversion.js): a bar above the page, which it pushes down */
+.newver.banner { position: sticky; top: 0; z-index: 20; margin: 0; padding: 8px 28px; border-width: 0 0 1px; border-radius: 0; }
 
 /* Forms */
 input, select, textarea, button { font: inherit; color: inherit; }
@@ -628,7 +628,7 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
   .nav a { min-height: 44px; padding: 6px 8px; gap: 6px; border-left: 0; border-bottom: 2px solid transparent; }
   .nav a.active { border-bottom-color: var(--as-text); }
   .side-foot { flex-flow: row wrap; align-items: center; gap: 4px 16px; padding: 4px 12px; margin: 0; }
-  .newver.banner { left: 12px; right: 12px; transform: none; justify-content: space-between; }
+  .newver.banner { padding: 4px 12px; justify-content: space-between; }
   .newver .btn { min-height: 44px; }
   .main { padding: 14px 12px 28px; }
   .main .stat-label, .main .stat-value { white-space: normal; }
