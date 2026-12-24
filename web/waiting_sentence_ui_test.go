@@ -66,7 +66,7 @@ const show = async (name, groups, live, more = {}) => {
   const jobs = Array.from({ length: live }, (_, i) => ({ id: i + 1, repo: "acme/web", name: "unit", workflow: "CI", status: "queued", created_at: at(60) }));
   const c = await busyCard("waiting", "", o => { o.running = jobs; o.live = openTotals(jobs); o.runners = { total: 5, online: 5, busy: 2, offline: 0, draining: 0 };
     o.waiting = { jobs: live, idle_runners: 3, idle_can_take: 0, idle_possible: 0, groups, ...more }; if (more.scoped) o.runner_scope = { labels: ["linux"], groups: [], scoped: true, shared_machines: 0 }; });
-  console.log(name + ": " + c.waiting + " | " + c.say + (c.more ? " / " + c.more : ""));
+  console.log((name + ": " + c.waiting + " | " + c.say + (c.more ? " / " + c.more : "")).replace(/\d+m \d+s/g, "T"));
 };
 await show("hosted beside", [gpu, hosted], 32);
 await show("one of three", [{ ...gpu, jobs: 1 }, g(2, [], { cause: "labels_unknown" })], 3);
@@ -74,6 +74,13 @@ await show("filter", [gpu, hosted, g(4, ["self-hosted", "macOS"], { cause: "no_m
 await show("filter, only others", [hosted, g(4, ["self-hosted", "macOS"], { cause: "no_match" })], 34, { scoped: true });
 await show("read at another moment", [gpu, hosted], 33);
 await show("none left", [gpu], 0);
+await show("another moment, one own", [{ ...gpu, jobs: 1 }], 2);
+await show("another moment, one hosted", [{ ...hosted, jobs: 1 }], 2);
+await show("another moment, one unlabelled", [g(1, [], { cause: "labels_unknown" })], 2);
+await show("another moment, one out of reach", [g(1, ["self-hosted", "macOS"], { cause: "no_match" })], 2, { scoped: true });
+const long = { jobs: 1, oldest_created_at: at(720) };
+await show("one own, long", [{ ...gpu, ...long }, hosted], 31);
+await show("one own, long, none idle", [{ ...gpu, ...long, idle: [] }, hosted], 31, { idle_runners: 0 });
 process.exit(0);`)
 	want := strings.Join([]string{
 		"hosted beside: 32 | 32 jobs are waiting for a runner, 2 of them for your own runners. 3 runners are idle, but none of them has the gpu label. / Those 2 ask for gpu. The 2 runners that can take them are both busy, on build-1. 30 other jobs ask for GitHub-hosted runners.",
@@ -82,6 +89,33 @@ process.exit(0);`)
 		"filter, only others: 34 | 34 jobs are waiting for a runner. 30 ask for GitHub-hosted runners. / 4 other jobs are waiting, and none of the online runners in this filter can take them.",
 		"read at another moment: 33 | Jobs are waiting for a runner, 2 of them for your own runners. 3 runners are idle, but none of them has the gpu label. / Those 2 ask for gpu. The 2 runners that can take them are both busy, on build-1. 30 other jobs ask for GitHub-hosted runners.",
 		"none left: 0 | 3 runners are idle.",
+		"another moment, one own: 2 | Jobs are waiting for a runner, 1 of them for your own runners. 3 runners are idle, but none of them has the gpu label. / That one asks for gpu. The 2 runners that can take it are both busy, on build-1.",
+		"another moment, one hosted: 2 | Jobs are waiting for a runner. 1 asks for GitHub-hosted runners.",
+		"another moment, one unlabelled: 2 | Jobs are waiting for a runner. 1 names no labels, so what it asks for is not known: it may ask for a runner group.",
+		"another moment, one out of reach: 2 | Jobs are waiting for a runner. None of the online runners in this filter can take 1 of them.",
+		"one own, long: 31 | 31 jobs are waiting for a runner, 1 of them for your own runners. 3 runners are idle, but none of them has the gpu label. / That one asks for gpu and has waited T: a long wait. The 2 runners that can take it are both busy, on build-1. 30 other jobs ask for GitHub-hosted runners.",
+		"one own, long, none idle: 31 | 31 jobs are waiting for a runner, 1 of them for your own runners. The 2 runners that can take that one are both busy, on build-1. / That job has waited T: a long wait. 30 other jobs ask for GitHub-hosted runners.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The panel's row under a filter: each claim about runners names it, also
+// beside the clause for the jobs that have none.
+func TestCapabilityRowNamesTheFilter(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const now = Date.parse("2026-01-02T12:00:00Z"), labels = ["self-hosted", "gpu"], at = new Date(now - 60e3).toISOString();
+const row = more => ({ labels, runners: 0, busy: 0, possible: 2, waiting: 3, waiting_runners: 0, waiting_possible: 2, waiting_possible_busy: 2, waiting_unmatched: 3, idle_can_take: 0, oldest_created_at: at, ...more });
+const groups = [{ repo: "acme/web", labels, jobs: 2, eligible: 0, possible: 2, oldest_created_at: at }, { repo: "acme/api", labels, jobs: 1, eligible: 0, possible: 0, oldest_created_at: at }];
+for (const more of [{}, { waiting_possible_busy: 1 }, { waiting_labels_unknown: 2, waiting_labels_unknown_busy: 2 }]) for (const scoped of [true, false]) console.log(w.capabilityState(row(more), { scoped, groups }, now)[1]);`)
+	want := strings.Join([]string{
+		"Both org runners in this filter that match are busy; group access not verified · no runner in this filter for 1 of the 3",
+		"Both org runners that match are busy; group access not verified · no runner for 1 of the 3",
+		"An org runner in this filter that matches is idle; group access not verified · no runner in this filter for 1 of the 3",
+		"An org runner that matches is idle; group access not verified · no runner for 1 of the 3",
+		"Both runners in this filter that might match are busy; labels not known · no runner in this filter for 1 of the 3",
+		"Both runners that might match are busy; labels not known · no runner for 1 of the 3",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -105,7 +139,7 @@ const s = w.runnersSentence({ idle_runners: 1, idle_can_take: 0, idle_possible: 
 console.log(s.text + " / " + s.more);`)
 	want := strings.Join([]string{
 		"2 jobs are waiting for a runner. 1 runner in this filter is idle, but it does not have the gpu label. / The jobs ask for gpu. The 2 runners in this filter with that label are both busy, on build-1.",
-		"4 jobs are waiting for a runner. 1 runner in this filter is idle, but it can't take these jobs. / 2 of the jobs ask for gpu; 2 more are in 1 other label set. The oldest job asks for gpu, and the 2 runners in this filter with that label are both busy, on build-1.",
+		"4 jobs are waiting for a runner. 1 runner in this filter is idle, but it can't take these jobs. / 2 of the jobs ask for gpu; 2 more ask for big. The oldest job asks for gpu, and the 2 runners in this filter with that label are both busy, on build-1.",
 		"4 jobs are waiting for a runner. No runner in this filter that can take them is idle. / The 2 runners in this filter that can take the oldest job are both busy, on build-1.",
 		"2 jobs are waiting for a runner. 1 runner is idle, but it can't take these jobs. / The jobs ask for gpu. The 2 runners that can take them are both busy, on build-1.",
 	}, "\n")
@@ -189,6 +223,9 @@ say("two labels lacking", [g(5, ["gpu", "big"], 2, [lacks(5, "gpu", "big"), lack
 say("not every reason is a label", [g(5, ["gpu"], 2, [lacks(8, "gpu"), { reason: "other_repo", runners: 1 }])]);
 say("not every job asks for it", [g(5, ["gpu"], 2, [lacks(9, "gpu")]), g(4, ["big"], 1, [lacks(9, "big")])]);
 say("not every idle runner is explained", [g(5, ["gpu"], 2, [lacks(8, "gpu")])]);
+say("one other set", [g(5, ["chromium", "macOS", "pr-storybook"], 14, []), g(4, ["general-ci", "chromium", "macOS"], 1, [])]);
+say("two in one other set", [g(5, ["gpu"], 3, []), g(4, ["big"], 2, [])]);
+say("two other sets", [g(5, ["gpu"], 3, []), g(4, ["big"], 1, []), g(4, ["bench"], 1, [])]);
 say("no runner has it", [g(5, ["gpu"], 2, [lacks(9, "gpu")], { cause: "no_match", eligible: 0, matching: [] })]);
 const on = (pressure, ...machines) => ({ cause: "saturated", matching: machines.map((machine, i) => ({ machine, runners: 1, busy: 1, pressure: i ? [] : pressure, disk_pct: 94, load_pct: 327 })) });
 say("overloaded", [g(5, ["gpu"], 2, [], on(["load_high"], "mac-1"))], 0);
@@ -209,8 +246,11 @@ say("no labelled job", [bare, { ...bare, repo: "acme/api", oldest_created_at: ho
 		"different labels lacking: 2 jobs are waiting for a runner. 9 runners are idle, but none of them can take these jobs. / The jobs ask for gpu and big. The 2 runners with those labels are both busy, on build-1.",
 		"two labels lacking: 2 jobs are waiting for a runner. 9 runners are idle, but none of them has the gpu or big label. / The jobs ask for gpu and big. The 2 runners with those labels are both busy, on build-1.",
 		"not every reason is a label: 2 jobs are waiting for a runner. 9 runners are idle, but none of them can take these jobs. / The jobs ask for gpu. The 2 runners that can take them are both busy, on build-1.",
-		"not every job asks for it: 3 jobs are waiting for a runner. 9 runners are idle, but none of them can take these jobs. / 2 of the jobs ask for gpu; 1 more is in 1 other label set. The oldest job asks for gpu, and the 2 runners with that label are both busy, on build-1.",
+		"not every job asks for it: 3 jobs are waiting for a runner. 9 runners are idle, but none of them can take these jobs. / 2 of the jobs ask for gpu; 1 more asks for big. The oldest job asks for gpu, and the 2 runners with that label are both busy, on build-1.",
 		"not every idle runner is explained: 2 jobs are waiting for a runner. 9 runners are idle, but none of them can take these jobs. / The jobs ask for gpu. The 2 runners with that label are both busy, on build-1.",
+		"one other set: 15 jobs are waiting for a runner. 9 runners are idle, but none of them can take these jobs. / 14 of the jobs ask for chromium, macOS and pr-storybook; 1 more asks for general-ci, chromium and macOS. The oldest job asks for chromium, macOS and pr-storybook, and the 2 runners with those labels are both busy, on build-1.",
+		"two in one other set: 5 jobs are waiting for a runner. 9 runners are idle, but none of them can take these jobs. / 3 of the jobs ask for gpu; 2 more ask for big. The oldest job asks for gpu, and the 2 runners with that label are both busy, on build-1.",
+		"two other sets: 5 jobs are waiting for a runner. 9 runners are idle, but none of them can take these jobs. / 3 of the jobs ask for gpu; 2 more are in 2 other label sets. The oldest job asks for gpu, and the 2 runners with that label are both busy, on build-1.",
 		"no runner has it: 2 jobs are waiting for a runner. 9 runners are idle, but none of them has the gpu label, and no busy runner can take these jobs either. / The jobs ask for gpu.",
 		"overloaded: 2 jobs are waiting for a runner. The one runner that can take them is busy, on mac-1, which is overloaded.",
 		"disk, swap and load: 2 jobs are waiting for a runner. The one runner that can take them is busy, on mac-1, which is 94% disk-full, swapping and overloaded.",
