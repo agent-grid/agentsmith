@@ -23,7 +23,7 @@ const (
 	scalerListAge  = 90 * time.Second // an older runner list says nothing
 	scalerAsks     = 5                // jobs asked about in scalerAskAge, by however many decisions
 	scalerAskAge   = time.Minute      // so long an answer serves decisions, never the last check
-	scalerAskPart  = 5                // askShare
+	scalerAskPart  = 10               // scalerReserve
 	requestsPerAsk = 2                // the job and its run
 	scalerReadTime = 20 * time.Second // for all reads of one decision
 )
@@ -128,7 +128,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	d.Ended = ended
 	if in.Stale { // what it would do, for the record only
 		would := in
-		would.Stale = false
+		would.Stale, would.StopsHeld = false, ""
 		for _, a := range scaler.Decide(would).Actions {
 			not = append(not, notDone{a, scaler.Stale})
 		}
@@ -435,8 +435,8 @@ func (s *Server) jobSaidReady(id string) bool {
 
 // mayAsk counts one more job that a decision asks for, unless scalerAsks were
 // asked for in the last scalerAskAge, or the hour has no room for it. The
-// allowance is shared with the read of the queue (queueLimit), which needs it
-// most when many jobs wait. The last check before a start asks in any case.
+// allowance is shared with the read of the queue (queueLimit). The last check
+// before a start asks in any case.
 func (s *Server) mayAsk(ctx context.Context) bool {
 	share, err := s.askShare(ctx)
 	if err != nil {
@@ -462,10 +462,21 @@ func (s *Server) mayAsk(ctx context.Context) bool {
 	return true
 }
 
+// scalerReserve is what the queue read leaves of limit, its hourly cap, for
+// decisions: 300 of 3,000, enough for 20 starts whose jobs are asked for and
+// checked again, and for 100 jobs in vain. Only a real start needs it: while
+// none can be made, nothing is taken from the queue read.
+func scalerReserve(cred pollCredential, set api.ScalerSettings, limit int) int {
+	if set.Mode == api.ScalerOff || !set.StartEnabled || cred.Source != api.SourceAppToken {
+		return 0
+	}
+	return limit / scalerAskPart
+}
+
 // askShare is how many requests an hour decisions may make for jobs: one part in
 // scalerAskPart of what the queue read and the scaler have together, and none
-// while no more than that is left of it, by our own count or by GitHub's until
-// its reset. That rest is for the queue read and the last checks.
+// when that, or GitHub's own allowance, is used up. While nothing is reserved for
+// them (scalerReserve) they leave that part to the queue read.
 func (s *Server) askShare(ctx context.Context) (int, error) {
 	cred, err := s.pollingCredential(ctx)
 	if err != nil {
@@ -479,18 +490,23 @@ func (s *Server) askShare(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	set, err := s.Store.ScalerSettings(ctx)
+	if err != nil {
+		return 0, err
+	}
 	limit, now, used := cred.queueLimit(limit), s.Now(), 0
 	share := limit / scalerAskPart
+	spare := share - scalerReserve(cred, set, limit)
 	for minute, n := range b.FastMinutes {
 		if time.Unix(minute, 0).Add(budgetWindow).After(now) {
 			used += n
 		}
 	}
-	if used+requestsPerAsk > limit-share {
+	if used+requestsPerAsk > limit-spare {
 		return 0, nil
 	}
 	if left := b.Reset.Sub(now); b.Remaining != nil && left > 0 &&
-		*b.Remaining-requestsPerAsk < cred.queueFloor()+int(float64(share)*min(left, budgetWindow).Hours()) {
+		*b.Remaining-requestsPerAsk < cred.queueFloor()+int(float64(spare)*min(left, budgetWindow).Hours()) {
 		return 0, nil
 	}
 	return share, nil

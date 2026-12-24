@@ -190,7 +190,7 @@ function runnerWhyCell(job) {
 export function queueTimeCell(job) {
   if (job.unconfirmed && WAITING.has(job.status)) return unconfirmedCell(job);
   if (WAITING.has(job.status)) {
-    const s = elapsed(job.created_at);
+    const s = ui.waitedSoFar(job);
     if (isNum(s)) return h('span', { class: 'muted nowrap', title: 'Still waiting' }, `Waiting ${fmtDur(s)}`);
   }
   return isNum(job.queue_s) ? fmtDur(job.queue_s) : kit.dash();

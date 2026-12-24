@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -764,8 +765,251 @@ func TestScalerOldBusyEndsNoStart(t *testing.T) {
 	}
 }
 
-// However often it is decided, an hour's reads of jobs leave the read of the
-// queue its share: by our count, and by what GitHub says is left.
+// spent makes n the requests that the queue read and the scaler made just now.
+// left is what GitHub says it has above the floor, until reset; below 0: unknown.
+func (l *liveFixture) spent(n, left int, reset time.Duration) {
+	l.t.Helper()
+	cred, ok, err := l.e.srv.scalerCredential(l.t.Context())
+	if err != nil || !ok {
+		l.t.Fatalf("no App token: %v", err)
+	}
+	if err := l.e.srv.editGitHubBudget(l.t.Context(), cred.BudgetKey, func(b *githubBudget) error {
+		b.FastMinutes = map[int64]int{l.e.now().Truncate(time.Minute).Unix(): n}
+		b.Remaining, b.Reset = nil, l.e.now().Add(reset)
+		if left >= 0 {
+			left += cred.queueFloor()
+			b.Remaining = &left
+		}
+		return nil
+	}); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// The queue read spends what a busy hour takes (TestQueueReadRequestsPerHour),
+// or most of a lower cap: a machine is started all the same.
+func TestScalerStartsInABusyHour(t *testing.T) {
+	for _, c := range []struct{ limit, spent int }{{0, 2659}, {1000, 900}} {
+		l := waiting(t)
+		if err := l.e.st.PutSetting(t.Context(), store.SettingGitHubAppRequestsPerHour, c.limit); err != nil {
+			t.Fatal(err)
+		}
+		l.spent(c.spent, -1, time.Hour)
+		l.pass(true)
+		l.wantSent("start 1", "start 2")
+	}
+}
+
+// polled makes the queue read read acme/web from a GitHub of its own.
+func (l *liveFixture) polled() *queueHub {
+	l.t.Helper()
+	hub := &queueHub{runs: map[string][]*hubRun{}, remaining: 1 << 20}
+	l.hub(func() { l.runs = hub })
+	cred, ok, err := l.e.srv.scalerCredential(l.t.Context())
+	if err != nil || !ok {
+		l.t.Fatalf("no App token: %v", err)
+	}
+	if err := l.e.st.PutState(l.t.Context(), "github_poll_budget_key", cred.BudgetKey); err != nil {
+		l.t.Fatal(err)
+	}
+	return hub
+}
+
+func (l *liveFixture) fastRead() {
+	l.t.Helper()
+	if _, err := l.e.srv.queueCycle(l.t.Context()); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// The queue read leaves requests for starts only while a start can be real.
+func TestScalerReserve(t *testing.T) {
+	for _, c := range []struct {
+		starts bool
+		want   int
+	}{{true, 45}, {false, 50}} {
+		l := newLiveFixture(t)
+		l.live(true, c.starts)
+		hub := l.polled()
+		for i := range 80 {
+			hub.add("acme/web", int64(1000+i), l.e.now(), "queued", selfHosted, "queued")
+		}
+		l.e.advance(time.Minute)
+		before, _, _ := hub.counts()
+		l.fastRead()
+		if after, _, _ := hub.counts(); after-before != c.want {
+			t.Errorf("starts %v: the read made %d requests, want %d", c.starts, after-before, c.want)
+		}
+	}
+	login := pollCredential{Source: api.SourcePollToken}
+	if n := scalerReserve(login, api.ScalerSettings{Mode: api.ScalerDryRun, StartEnabled: true}, 1400); n != 0 {
+		t.Errorf("%d of a login's requests are kept free", n)
+	}
+}
+
+// An hour with 300 runs of 5 jobs, with starts on: every read sees every run and
+// every waiting job, so none is too old to start a machine and no stop is held,
+// and decisions may still ask for a job at the end.
+func TestScalerReserveInABusyHour(t *testing.T) {
+	l := newLiveFixture(t)
+	hub, t0 := l.polled(), l.e.now()
+	type event struct {
+		at time.Duration
+		do func()
+	}
+	var events []event
+	for i := range 300 {
+		created := time.Duration(i) * 12 * time.Second
+		var hr *hubRun
+		events = append(events, event{created, func() {
+			hr = hub.add("acme/web", int64(1000+i), t0.Add(created), "queued", selfHosted, slices.Repeat([]string{"queued"}, 5)...)
+		}})
+		for k := range 5 {
+			start := created + 20*time.Second + time.Duration(k)*40*time.Second
+			end := start + 4*time.Minute
+			events = append(events, event{start, func() { hub.start(hr, k, t0.Add(start)) }}, event{end, func() {
+				hub.edit(func() {
+					at := t0.Add(end)
+					hr.jobs[k].Status, hr.jobs[k].Conclusion, hr.jobs[k].Completed, hr.run.Updated = "completed", "success", &at, at
+					if k == 4 { // the last to end
+						hr.run.Status, hr.run.Conclusion = "completed", "success"
+					}
+				})
+			}})
+		}
+	}
+	slices.SortStableFunc(events, func(a, b event) int { return int(a.at - b.at) })
+	for m := range 60 {
+		l.e.advance(time.Minute)
+		for at := time.Duration(m+1) * time.Minute; len(events) > 0 && events[0].at <= at; events = events[1:] {
+			events[0].do()
+		}
+		now := l.e.now()
+		l.fastRead()
+		gh, err := l.e.st.JobGitHubStatus(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q := gh.Queue; q == nil || q.PauseReason != "" || q.Stale || q.ReadAt.Unix() != now.Unix() || store.QueueHoldsStops(q) != "" {
+			t.Fatalf("read %d: %+v", m+1, q)
+		}
+		var old int
+		if err := l.e.st.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE status = 'queued' AND synced_at < ?`, now.Unix()).Scan(&old); err != nil || old != 0 {
+			t.Fatalf("read %d did not see %d waiting jobs: %v", m+1, old, err)
+		}
+	}
+	if !l.e.srv.mayAsk(t.Context()) {
+		t.Error("no request is left to ask for a job")
+	}
+}
+
+// An open run is not read yet: a machine that is due is not stopped before it
+// is, whether that is known at the decision or only right before the call. A
+// start for a job that was read goes on. Before the first full sync neither
+// does.
+func TestScalerQueueNotRead(t *testing.T) {
+	const why = "the jobs of some open runs are not read yet"
+	unread := func(l *liveFixture) {
+		at := l.e.now().Unix()
+		if _, err := l.e.st.DB.Exec(`INSERT INTO runs (id, repo, workflow_name, status, run_attempt, created_at, updated_at) VALUES (901, 'acme/web', 'CI', 'queued', 1, ?, ?)`, at, at); err != nil {
+			t.Error(err)
+		}
+	}
+	read := func(l *liveFixture) {
+		l.exec(`UPDATE runs SET jobs_synced_updated_at = updated_at, jobs_synced_attempt = run_attempt`)
+	}
+	l := idling(t)
+	unread(l)
+	for i := range 14 {
+		l.minute()
+		l.wantSent()
+		if i == 5 {
+			l.wantAlerts()
+			if r := l.read().Refusals; !slices.ContainsFunc(r, func(r api.ScalerRefusal) bool {
+				return r.MachineID == l.id[0] && r.Action == "stop" && r.Reason == "queue_not_read" && r.Detail == why
+			}) {
+				t.Errorf("refusals %+v", r)
+			}
+		}
+	}
+	l.wantAlerts("queue_not_read")
+	if _, n := l.refusedRow("queue_not_read"); n != 1 {
+		t.Errorf("%d rows", n)
+	}
+	read(l)
+	l.minute()
+	l.wantSent("deallocate 1")
+	l.wantAlerts()
+
+	// It comes between the decision and the call.
+	l = idling(t)
+	var came atomic.Bool
+	l.az.set(func() { // the last check reads Azure first
+		l.az.during = func(string) {
+			if came.CompareAndSwap(false, true) {
+				unread(l)
+			}
+		}
+	})
+	for i := 0; i < 5 && !came.Load(); i++ {
+		l.minute()
+	}
+	l.wantSent()
+	if got := l.refusedWhy(); !slices.Equal(got, []string{"queue_not_read"}) {
+		t.Errorf("refused %q", got)
+	}
+	read(l)
+	l.minute()
+	l.wantSent("deallocate 1")
+
+	l = waiting(t)
+	unread(l)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+
+	for _, start := range []func(*testing.T) *liveFixture{waiting, idling} {
+		l := start(t)
+		if err := l.e.st.QueueNewCredential(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for range 4 {
+			l.minute()
+		}
+		l.wantSent()
+		if _, n := l.refusedRow("jobs_stale"); n == 0 {
+			t.Error("no refusal")
+		}
+		l.exec(`DELETE FROM state WHERE key = 'github_queue_lists'`)
+		for i := 0; i < 3 && len(l.az.calls()) == 0; i++ {
+			l.minute()
+		}
+		if len(l.az.calls()) == 0 {
+			t.Error("nothing sent after the first full sync")
+		}
+	}
+}
+
+// Without a request left, nothing starts. After 5 minutes a person is told, and
+// it is over with the first start.
+func TestScalerStartsHeldAlert(t *testing.T) {
+	l := waiting(t)
+	l.spent(queueRequestsOwn, -1, time.Hour)
+	for range 5 { // 4 minutes and 4 seconds after the first
+		l.minute()
+	}
+	l.wantAlerts()
+	l.minute()
+	l.wantSent()
+	l.wantAlerts("starts_held")
+	l.spent(0, -1, time.Hour)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	l.wantAlerts()
+}
+
+// However often it is decided, decisions ask for no more than their share of an
+// hour's requests, and for none past the cap or what GitHub has left. In a dry
+// run the queue read comes first.
 func TestScalerHourlyJobReads(t *testing.T) {
 	l := waiting(t)
 	srv := l.e.srv
@@ -785,31 +1029,24 @@ func TestScalerHourlyJobReads(t *testing.T) {
 			n += ask(5)
 			l.e.advance(every)
 		}
-		if n != 10 { // a fifth of the 100, two requests each
-			t.Errorf("a decision every %s: %d jobs in an hour, want 10", every, n)
+		if n != 5 { // a tenth of the 100, two requests each
+			t.Errorf("a decision every %s: %d jobs in an hour, want 5", every, n)
 		}
 	}
-	cred, _, err := srv.scalerCredential(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, c := range []struct {
+		starts     bool
 		used, left int
 		reset      time.Duration
 		want       int
 	}{
-		{78, 5000, time.Hour, 1}, {79, 5000, time.Hour, 0}, // the last fifth is the queue's
-		{0, 21, time.Hour, 0}, {0, 22, time.Hour, 1}, {0, 2, time.Minute, 1}, {0, 1, time.Minute, 0},
+		{true, 79, 5000, time.Hour, 1}, {true, 98, 5000, time.Hour, 1}, {true, 99, 5000, time.Hour, 0},
+		{true, 0, 2, time.Hour, 1}, {true, 0, 1, time.Hour, 0},
+		{false, 88, 5000, time.Hour, 1}, {false, 89, 5000, time.Hour, 0}, // the last tenth is the queue's
+		{false, 0, 11, time.Hour, 0}, {false, 0, 12, time.Hour, 1}, {false, 0, 2, time.Minute, 1}, {false, 0, 1, time.Minute, 0},
 	} {
 		l.e.advance(2 * time.Hour)
-		if err := srv.editGitHubBudget(t.Context(), cred.BudgetKey, func(b *githubBudget) error {
-			left := cred.queueFloor() + c.left
-			b.FastMinutes = map[int64]int{l.e.now().Truncate(time.Minute).Unix(): c.used}
-			b.Remaining, b.Reset = &left, l.e.now().Add(c.reset)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		l.live(true, c.starts)
+		l.spent(c.used, c.left, c.reset)
 		if n := ask(1); n != c.want {
 			t.Errorf("%+v: %d", c, n)
 		}
@@ -819,7 +1056,7 @@ func TestScalerHourlyJobReads(t *testing.T) {
 // The room runs out: nothing is started, and it says why.
 func TestScalerNoRoomToAsk(t *testing.T) {
 	l := waiting(t)
-	l.e.srv.jobs.requestLimit = 9 // a fifth is less than one job
+	l.e.srv.jobs.requestLimit = 9 // a tenth is less than one job
 	l.minute()
 	l.wantSent()
 	if a, n := l.refusedRow("job_not_checked"); n == 0 || a.Action != "start" {

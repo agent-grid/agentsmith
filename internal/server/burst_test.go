@@ -161,7 +161,7 @@ func TestBurstDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs := out.(*mcp.FleetSummary)
-	if fs.Burst == nil || fs.Burst.Mode != api.BurstDryRun || fs.Burst.Wanted != 1 || len(fs.Burst.Groups) != 1 || fs.Burst.Groups[0].OldestWaitS < 720 {
+	if fs.Burst == nil || fs.Burst.Mode != api.BurstDryRun || fs.Burst.Wanted != 1 || len(fs.Burst.Groups) != 1 || fs.Burst.Groups[0].OldestWaitS == nil || *fs.Burst.Groups[0].OldestWaitS < 720 {
 		t.Fatalf("MCP: %+v", fs.Burst)
 	}
 

@@ -104,6 +104,7 @@ type BurstGroup struct {
 	Waiting         int       `json:"waiting"` // status queued; a job held for an approval is not counted
 	Overdue         int       `json:"overdue"` // waited longer than wait_s
 	OldestCreatedAt time.Time `json:"oldest_created_at"`
+	LongestWaitS    *int64    `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
 	Wanted          int       `json:"wanted"`
 	Reason          string    `json:"reason,omitempty"` // a BurstReason* code
 }

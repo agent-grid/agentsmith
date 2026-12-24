@@ -56,7 +56,7 @@ const refusedTurnedOff = "turned_off"
 
 // refusedOnce are not about the machine or can be over at once: the next
 // decision tries again.
-var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, scaler.Stale, scaler.NotIdle, scaler.WorkWaits}
+var refusedOnce = []string{refusedJobGone, refusedGitHub, refusedInternal, scaler.Stale, scaler.QueueNotRead, scaler.NotIdle, scaler.WorkWaits}
 
 func (s *Server) startScaler(ctx context.Context) {
 	s.scaler.actMu.Lock()

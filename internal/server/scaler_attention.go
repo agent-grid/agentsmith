@@ -24,6 +24,7 @@ const (
 	scalerOdd       = 10 * time.Minute // a machine can't be read for so long
 	scalerUnsent    = 3 * time.Minute  // a stop that is due and not sent
 	scalerBlind     = 10 * time.Minute // what waits is not known for so long
+	scalerHeld      = 5 * time.Minute  // starts wait for a request for so long
 	scalerCertEnds  = 14 * 24 * time.Hour
 	scalerAlertRows = 500
 )
@@ -115,7 +116,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			}
 			add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "The %s of %s had no effect%s. It is left alone for an hour.", a.Action, name(a.MachineID), why)
 		case ended && a.Ended == scaler.EndGone:
-			add("vm_gone", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure has no VM for %s any more: the %s was given up, and it costs nothing. Take it off the list, or correct its Azure id.", name(a.MachineID), a.Action)
+			add("vm_gone", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure has no VM under the id of %s: the %s was given up, and it counts as off. Take it off the list, or correct its Azure id.", name(a.MachineID), a.Action)
 		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // closeStarts ends it
 		case a.EndedAt == nil && slowAction(a, now): // it stays open, and is looked at until Azure says how it ended
 			took, code, why := humanDur(now.Sub(*a.SentAt)), "start_slow", ""
@@ -146,13 +147,15 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	if _, err := s.Store.ScalerState(ctx, &last); err != nil {
 		return nil, err
 	}
-	money, waits, unread := false, map[string]bool{}, map[string]bool{}
+	money, waits, unread, unasked := false, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, r := range last.Refusals {
 		switch real := r.Action == "stop" && set.StopEnabled || r.Action == "start" && set.StartEnabled; {
 		case real && r.Reason == scaler.Stale:
 			waits[r.MachineID] = true
 		case real && r.Reason == refusedLists:
 			unread[r.MachineID] = true
+		case real && r.Reason == refusedNotAsked:
+			unasked[r.MachineID] = true
 		}
 		signIn = signIn || r.Reason == refusedAzure && r.Detail == azureCredential
 		if r.Reason == scaler.MaxUSD && !money && set.StartEnabled {
@@ -170,6 +173,9 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		if q.ReadAt != nil {
 			age = "were read " + humanDur(now.Sub(*q.ReadAt)) + " ago"
 		}
+		if q.NeverSynced {
+			age = "are not known before the first full GitHub sync with this credential"
+		}
 		held := ""
 		if n := len(waits); n > 0 {
 			held = fmt.Sprintf(" It holds back %s.", machineCount(n))
@@ -179,6 +185,18 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			held += " GitHub could not be read for " + repo + "."
 		}
 		add("jobs_stale", mcp.SeverityWarning, "", last.StaleSince, "The waiting jobs %s, so no machine is started or stopped.%s", age, held)
+	}
+	if since := last.UnreadSince; since != nil && !q.Stale && now.Sub(*since) >= scalerBlind {
+		n, why := 0, ""
+		for _, r := range last.Refusals {
+			if r.Action == "stop" && r.Reason == scaler.QueueNotRead {
+				n, why = n+1, r.Detail
+			}
+		}
+		add(scaler.QueueNotRead, mcp.SeverityWarning, "", since, "Not every waiting job is known, so no machine is stopped: %s. It holds back %s.", why, machineCount(n))
+	}
+	if n := len(unasked); n > 0 && last.HeldSince != nil && now.Sub(*last.HeldSince) >= scalerHeld {
+		add("starts_held", mcp.SeverityWarning, "", last.HeldSince, "Jobs wait over the limit, and AgentSmith's limit on GitHub requests has held back the start of %s for %s: none was left to ask whether the jobs still wait. It goes on by itself once there is room.", machineCount(n), humanDur(now.Sub(*last.HeldSince)))
 	}
 	if ids := slices.Sorted(maps.Keys(unread)); len(ids) == 1 {
 		add(refusedLists, mcp.SeverityWarning, ids[0], nil, "GitHub's runner list for %s is too old and could not be read again, so it is left as it is.", name(ids[0]))

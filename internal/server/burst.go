@@ -186,10 +186,11 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Unseen: unseen[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle, Public: public[strings.ToLower(g.Repo)]})
 	}
 	d := burst.Decide(in)
+	waits := longestWaits(jobs, in.Now, jobGroup)
 	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason
 	for _, g := range d.Groups {
 		out.Groups = append(out.Groups, api.BurstGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Waiting: g.Waiting, Overdue: g.Overdue,
-			OldestCreatedAt: g.Oldest, Wanted: g.Wanted, Reason: g.Reason})
+			OldestCreatedAt: g.Oldest, LongestWaitS: waits[routing.GroupKey(g.Repo, g.Labels)], Wanted: g.Wanted, Reason: g.Reason})
 		for _, t := range earlier[routing.GroupKey(g.Repo, g.Labels)] {
 			if out.EarlierRead == nil {
 				out.EarlierRead = &api.EarlierRead{ReadAt: t}

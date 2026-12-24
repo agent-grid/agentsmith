@@ -19,14 +19,20 @@ function whyStale(g) {
 
 // null while a sync is current, else { asOf, why }; asOf is '' when GitHub
 // never synced, and then nothing is known of open jobs.
+// While only the full sync is held back (slowed), the queue read goes on: open
+// jobs are then as of that read.
 export function staleSync(g) {
-  return g && g.stale ? { asOf: g.last_success_at || '', why: whyStale(g) } : null;
+  if (!g || !g.stale) return null;
+  const last = g.last_success_at || '', read = g.queue && g.queue.read_at;
+  const later = read && last && !g.last_error && slowedWords(g) && Date.parse(read) > Date.parse(last);
+  return { asOf: later ? read : last, why: whyStale(g) };
 }
 
 // Why the queue read is behind (GitHubStatus.queue, SPEC.md §3.1 "Queue read").
 const QUEUE_PAUSE = { github_reserve: 'few GitHub requests are left', budget: 'its hourly GitHub requests are used', github_retry: 'GitHub asked AgentSmith to wait' };
 function whyQueue(q) {
   if (q.pause_reason) return `queue reads paused${q.paused_until ? ` until ${clockOrStamp(q.paused_until)}` : ''}${QUEUE_PAUSE[q.pause_reason] ? `: ${QUEUE_PAUSE[q.pause_reason]}` : ''}`;
+  if (q.never_synced) return 'no full sync has succeeded yet with this GitHub connection';
   return q.failed ? 'the last queue read failed' : 'the queue read is late';
 }
 
@@ -36,6 +42,14 @@ function whyQueue(q) {
 export function staleQueue(g) {
   const q = g && !g.stale && g.queue;
   return q && q.display_stale ? { asOf: q.read_at || g.last_success_at || '', why: whyQueue(q) } : null;
+}
+
+// "3 runs not read yet": open runs whose jobs the queue read does not know, so
+// more may wait, and no machine is stopped meanwhile. '' for none.
+export function unreadRuns(g) {
+  const q = (g && g.queue) || {}, n = q.runs_unread || 0;
+  if (!n) return q.list_capped ? 'not all runs read yet' : '';
+  return `${n}${q.list_capped ? '+' : ''} ${n === 1 && !q.list_capped ? 'run' : 'runs'} not read yet`;
 }
 
 // "as of 23:21 PT, 8m ago"

@@ -86,6 +86,12 @@ type scalerLast struct {
 	Unsent map[string]time.Time `json:"unsent"`
 	// StaleSince is since when the jobs were read too long ago.
 	StaleSince *time.Time `json:"stale_since,omitempty"`
+	// UnreadSince is since when, without a break, scaler.QueueNotRead holds a real
+	// stop back.
+	UnreadSince *time.Time `json:"unread_since,omitempty"`
+	// HeldSince is since when real starts are held back because no request is left
+	// to ask for their jobs (refusedNotAsked).
+	HeldSince *time.Time `json:"held_since,omitempty"`
 }
 
 // readySince is since when each queued job is ready for a runner: from when it
@@ -210,6 +216,11 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		refuse(api.ScalerRefusal{MachineID: n.Machine, Action: action[n.Stop], Reason: n.why, Requires: n.Requires}, newRow(n.Action))
 	}
 	next.Unsent = s.unsentStops(last, now, act)
+	if in.Settings.Stops && slices.ContainsFunc(d.Refusals, func(r scaler.Refusal) bool { return r.Stop && r.Reason == scaler.QueueNotRead }) {
+		if next.UnreadSince = last.UnreadSince; next.UnreadSince == nil || next.UnreadSince.After(now) {
+			next.UnreadSince = &next.At
+		}
+	}
 	if d.Stale { // nothing was decided: what was in force stays, and is not new next time
 		for _, r := range last.Refusals {
 			if r.Reason != scaler.Stale && r.Reason != refusedLists {
@@ -218,6 +229,11 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 		if next.StaleSince = last.StaleSince; next.StaleSince == nil || next.StaleSince.After(now) {
 			next.StaleSince = &next.At
+		}
+		next.HeldSince = last.HeldSince
+	} else if in.Settings.Starts && slices.ContainsFunc(not, func(n notDone) bool { return !n.Stop && n.why == refusedNotAsked }) {
+		if next.HeldSince = last.HeldSince; next.HeldSince == nil || next.HeldSince.After(now) {
+			next.HeldSince = &next.At
 		}
 	}
 	ended := map[int64]string{}
@@ -327,7 +343,7 @@ func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, er
 func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, err error) {
 	set := settings.Scaler
 	second := func(n int) time.Duration { return time.Duration(n) * time.Second }
-	in = scaler.Input{Now: now, Stale: p.queue.Stale, Settings: scaler.Settings{
+	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld, Settings: scaler.Settings{
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
 	needs := map[string]need{}
