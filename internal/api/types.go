@@ -1368,9 +1368,14 @@ type QueueRead struct {
 	// its own pause (GitHubStatus.PauseReason) and still refreshes ReadAt.
 	PauseReason string     `json:"pause_reason,omitempty"`
 	PausedUntil *time.Time `json:"paused_until,omitempty"`
-	// Stale: the last attempt failed, or ReadAt is older than 3 minutes
-	// (store.QueueStaleAfter). Computed on every read.
+	// Stale: there is no read, or ReadAt is older than 90 seconds
+	// (store.QueueStaleAfter). Nothing acts on the waiting and running jobs
+	// then: no machine is started or stopped. Computed on every read.
 	Stale bool `json:"stale,omitempty"`
+	// DisplayStale: the last attempt failed, or ReadAt is older than 3 minutes
+	// (store.QueueDisplayStaleAfter). The page marks the waiting figures by
+	// this one. Computed on every read.
+	DisplayStale bool `json:"display_stale,omitempty"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.
@@ -2159,14 +2164,16 @@ type SettingsPatch struct {
 	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
 	// VMPrices replaces the whole price list; [] clears it.
 	VMPrices *[]VMPrice `json:"vm_prices,omitempty"`
-	VMLimit  *VMLimit   `json:"vm_limit,omitempty"`
+	// VMLimit: raising it while machines are really started or stopped needs the
+	// password.
+	VMLimit *VMLimit `json:"vm_limit,omitempty"`
 	// Burst replaces the whole object, but for a missing azure, which keeps
 	// the stored one. With only a mode it changes the mode alone.
 	Burst *BurstSettings `json:"burst,omitempty"`
 	// Scaler changes the fields that were sent. It is sent on its own.
 	Scaler *ScalerSettings `json:"scaler,omitempty"`
-	// Password is the admin password, for a burst or scaler change that needs it
-	// (SPEC.md §3.8). Never stored or returned.
+	// Password is the admin password, for a burst, scaler or vm_limit change that
+	// needs it (SPEC.md §3.8, §3.10). Never stored or returned.
 	Password string `json:"password,omitempty"`
 	// ConfirmLimits confirms the three limits sent with burst, for turning it on.
 	ConfirmLimits bool `json:"confirm_limits,omitempty"`

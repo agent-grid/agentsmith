@@ -514,7 +514,7 @@ func TestScalerOffDuringAnAction(t *testing.T) {
 		l.az.set(func() { l.az.quiet = true })
 		l.untilSent("deallocate 1")
 		l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":`+off+`}`)
-		l.e.mustStatus(409, "PATCH", "/api/ui/settings", `{"scaler":{"machines":[]}}`) // it is needed to look it up
+		l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"machines":[]}}`) // it is followed to its end all the same
 		l.az.power(0, vmDeallocated)
 		l.look()
 		if a := l.auto()[0]; a.Ended != "off" || !slices.Equal(l.powers(), []string{"off 1"}) {
@@ -672,8 +672,8 @@ func TestScalerUnclearAnswer(t *testing.T) {
 	}
 }
 
-// Azure can't be read after a stop was sent: it is late after 10 minutes, and
-// nothing was sent again.
+// Azure can't be read after a stop was sent: however long that lasts, the row
+// stays open, nothing is sent again, and what Azure says in the end is recorded.
 func TestScalerStopNotConfirmed(t *testing.T) {
 	l := idling(t)
 	l.az.set(func() { l.az.quiet = true })
@@ -682,10 +682,29 @@ func TestScalerStopNotConfirmed(t *testing.T) {
 	for range 16 {
 		l.minute()
 	}
-	l.wantSent("deallocate 1")
-	if a := l.auto()[0]; a.Ended != "failed" || a.Error != "unavailable" {
-		t.Errorf("row %+v", a)
+	l.wantAlerts("stop_slow 1")
+	open := func(stage, code string) {
+		t.Helper()
+		if a := l.auto()[0]; a.EndedAt != nil || a.Stage != stage || a.Error != code || len(l.powers()) != 0 {
+			t.Errorf("row %+v, power %q", a, l.powers())
+		}
 	}
+	open("sent", "unavailable")
+	l.az.set(func() { clear(l.az.fail) })
+	l.az.power(0, vmStopping)
+	l.look()
+	open("stopping", "")
+	l.az.set(func() { l.az.fail["read"] = &azureError{Code: "unavailable", Definite: true} })
+	l.minute()
+	open("stopping", "unavailable")
+	l.az.set(func() { clear(l.az.fail) })
+	l.off(0)
+	l.look()
+	l.wantSent("deallocate 1")
+	if a := l.auto()[0]; a.Ended != "off" || !slices.Equal(l.powers(), []string{"off 1"}) || l.mark(0) != api.StoppedByScaler {
+		t.Errorf("row %+v, power %q, mark %q", a, l.powers(), l.mark(0))
+	}
+	l.wantAlerts()
 }
 
 // A job that GitHub gives the machine between the last look and the stop is

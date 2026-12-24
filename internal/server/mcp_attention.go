@@ -218,7 +218,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		return out, err
 	}
 	burstSaid := false // github_sync_stale says that no on-demand VM starts
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, now)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
@@ -270,7 +270,12 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			add(mcp.AttentionItem{ID: mcp.KindGitHubSyncStale, Kind: mcp.KindGitHubSyncStale, Severity: mcp.SeverityWarning,
 				Since: mcp.TimePtr(status.LastSuccessAt), Summary: summary, Evidence: ev,
 				Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}})
+		} else if it := queueReadStale(status, now); it != nil && !s.Cfg.Demo {
+			add(*it)
 		}
+	}
+	if status.Queue != nil {
+		fresh(mcp.KindQueueReadStale, status.Queue.ReadAt)
 	}
 
 	// github_token_source
@@ -460,7 +465,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		}
 		// A wait over the limit counts only when the read it is measured to
 		// saw the job waiting (SPEC.md §3.1 "Queue read").
-		if status.Queue != nil && status.Queue.ReadAt != nil && (q.ConfirmedAt == nil || q.ConfirmedAt.Unix() < status.Queue.ReadAt.Unix()) {
+		if status.Queue != nil && status.Queue.ReadAt != nil && !seenByQueueRead(q, *status.Queue.ReadAt) {
 			continue
 		}
 		labels := cleanLabels(q.Labels)
@@ -691,4 +696,33 @@ func pauseSentence(source, reason string, until time.Time, remaining *int) strin
 		return "Polling is paused until " + at + ": GitHub asked AgentSmith to wait (rate limited)."
 	}
 	return "Polling is paused until " + at + "."
+}
+
+// queueReadStale is the queue_read_stale item: the waiting and running jobs
+// were read longer ago than anything may act on (store.QueueStale) while the
+// sync itself is not stale. nil while the read is current. A warning when the
+// read is overdue, failed or paused; info when the fast read's interval is
+// simply longer than that limit, as on a personal login.
+func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
+	q := status.Queue
+	if q == nil || q.ReadAt == nil || !store.QueueStale(q, now) {
+		return nil
+	}
+	age := now.Sub(*q.ReadAt)
+	interval := time.Duration(q.IntervalS) * time.Second
+	it := mcp.AttentionItem{ID: mcp.KindQueueReadStale, Kind: mcp.KindQueueReadStale, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(q.ReadAt),
+		Evidence: mcp.Evidence{QueueAgeS: secondsSince(now, *q.ReadAt), PauseReason: q.PauseReason},
+		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+	it.Summary = fmt.Sprintf("The waiting and running jobs were last read from GitHub %s ago, more than the %s anything may act on: no machine is started or stopped until the next read.",
+		humanDur(age), humanDur(store.QueueStaleAfter))
+	switch {
+	case q.PauseReason != "":
+		it.Summary += " The fast read between syncs is paused (" + q.PauseReason + ")."
+	case q.Failed:
+		it.Summary += " The last fast read failed."
+	case interval > 0 && age <= interval+queueReadTimeMin:
+		it.Severity = mcp.SeverityInfo
+		it.Summary += fmt.Sprintf(" The fast read runs every %s here, so this happens in every cycle.", humanDur(interval))
+	}
+	return &it
 }

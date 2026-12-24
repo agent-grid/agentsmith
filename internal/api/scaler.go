@@ -65,10 +65,15 @@ func DefaultScalerSettings() ScalerSettings {
 type ScalerStatus struct {
 	Mode string     `json:"mode"`
 	AsOf *time.Time `json:"as_of,omitempty"` // of the last decision; absent before the first
-	// Stale: GitHub was not read recently enough then, so nothing was decided.
-	Stale bool `json:"stale"`
-	On    int  `json:"on"` // machines on, or not known to be off, and those being started
-	MaxOn int  `json:"max_on"`
+	// Stale: the waiting jobs were read from GitHub more than 90 seconds
+	// before the last decision, so nothing was decided, or more than 90
+	// seconds ago now (GitHubStatus.queue.stale). QueueReadAt is that read and
+	// QueueAgeS its age now; absent before the first.
+	Stale       bool       `json:"stale"`
+	QueueReadAt *time.Time `json:"queue_read_at,omitempty"`
+	QueueAgeS   *int64     `json:"queue_age_s,omitempty"`
+	On          int        `json:"on"` // machines on, or not known to be off, and those being started
+	MaxOn       int        `json:"max_on"`
 	// USDToday is the compute of the machines since 00:00 UTC, an estimate, and
 	// USDLimit the limit for it; 0: not set. NoPrice were on today without a
 	// price and are not in it. Of NotRecorded hours are missing: it may be too low.
@@ -79,8 +84,6 @@ type ScalerStatus struct {
 	DryRunUSD float64 `json:"dry_run_usd_today"`
 	// ClockBackAt is the last decision made after the server's clock was set back.
 	ClockBackAt *time.Time `json:"clock_set_back_at,omitempty"`
-	// GitHubAsOf is when the waiting jobs behind that decision were read.
-	GitHubAsOf  *time.Time `json:"github_as_of,omitempty"`
 	NoPrice     []string   `json:"no_price"`
 	NotRecorded []string   `json:"not_recorded"`
 	// TagChecked: the tag is read before each start and stop. False in a dry run.
@@ -96,7 +99,7 @@ type ScalerStatus struct {
 }
 
 // ScalerAlert is something that needs a person. Code is job_lost, no_effect,
-// stop_slow, stop_late, limit_reached, azure_sign_in, certificate,
+// start_slow, stop_slow, stop_late, limit_reached, azure_sign_in, certificate,
 // cant_read, jobs_stale or runners_stale.
 type ScalerAlert struct {
 	Code      string     `json:"code"`
@@ -158,16 +161,17 @@ type ScalerAction struct {
 	// over. At is when it was decided.
 	IdleSince *time.Time `json:"idle_since,omitempty"`
 	DueAt     *time.Time `json:"due_at,omitempty"`
-	// Of kind auto. Stage: sent, stopping while Azure says so, or confirmed once
-	// Azure says that it is so.
+	// Of kind auto. Stage: sent, starting or stopping while Azure says so, or
+	// confirmed once Azure says running or deallocated.
 	Stage       string     `json:"stage,omitempty"`
 	SentAt      *time.Time `json:"sent_at,omitempty"`  // the first time
 	TriedAt     *time.Time `json:"tried_at,omitempty"` // the last time
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
 	Tries       int        `json:"tries,omitempty"` // at most 3
-	Error       string     `json:"error,omitempty"` // the last one: Azure's code, or no_effect
+	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect or fell_back
 	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
 	LostJob string `json:"lost_job,omitempty"`
+	AzureID string `json:"-"` // what Azure was asked about
 }
 
 // ScalerEstimate is what starting so many machines at a time would come to for

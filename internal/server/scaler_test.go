@@ -156,9 +156,18 @@ func (f *scalerFixture) sync() {
 }
 
 // queueRead is a read of the queue that began at at.
-func (f *scalerFixture) queueRead(at time.Time) {
+func (f *scalerFixture) queueRead(at time.Time) { f.queueState(api.QueueRead{ReadAt: &at}) }
+
+// queueState stores q as the last read of the queue: the full sync, which reads
+// it too, was no later.
+func (f *scalerFixture) queueState(q api.QueueRead) {
 	f.t.Helper()
-	if err := f.e.st.SaveQueueRead(f.t.Context(), api.QueueRead{ReadAt: &at}); err != nil {
+	f.status(func(g *api.GitHubStatus) {
+		if q.ReadAt == nil || g.LastSuccessAt != nil && g.LastSuccessAt.After(*q.ReadAt) {
+			g.LastSuccessAt = q.ReadAt
+		}
+	})
+	if err := f.e.st.SaveQueueRead(f.t.Context(), q); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -304,22 +313,27 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 	f.off(1)
 	f.minute()
 	f.job("queued", "", time.Hour)
-	for name, change := range map[string]func(*api.QueueRead){
-		"last read an hour ago": func(q *api.QueueRead) { at := f.e.now().Add(-time.Hour); q.ReadAt = &at },
-		"never read":            func(q *api.QueueRead) { q.ReadAt = nil },
-		"failed":                func(q *api.QueueRead) { q.Failed = true },
+	for name, c := range map[string]struct {
+		age    time.Duration // 0: never read
+		failed bool
+	}{
+		"last read an hour ago": {age: time.Hour},
+		"never read":            {},
+		"last read 91 s ago":    {age: 91 * time.Second},
+		"failed since":          {2 * time.Minute, true},
 	} {
 		f.e.advance(time.Minute)
 		f.sync()
-		now := f.e.now()
-		q := api.QueueRead{ReadAt: &now}
-		change(&q)
-		if err := f.e.st.SaveQueueRead(t.Context(), q); err != nil {
-			t.Fatal(err)
+		q := api.QueueRead{Failed: c.failed}
+		if at := f.e.now().Add(-c.age); c.age > 0 {
+			q.ReadAt = &at
 		}
+		f.queueState(q)
 		f.sample()
 		if st := f.read(); !st.Stale || st.On != 0 || st.DryRunUSD != 0 {
 			t.Errorf("%s: %+v", name, st)
+		} else if (st.QueueReadAt == nil) != (name == "never read") || (st.QueueAgeS == nil) != (st.QueueReadAt == nil) {
+			t.Errorf("%s: read at %v, age %v", name, st.QueueReadAt, st.QueueAgeS)
 		}
 		f.wantRows("start 1 jobs_stale", "start 2 jobs_stale") // once
 	}

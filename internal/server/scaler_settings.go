@@ -67,12 +67,22 @@ func scalerChange(cur api.ScalerSettings, raw []byte) (api.ScalerSettings, error
 // scalerLive: machines are really started or stopped.
 func scalerLive(s api.ScalerSettings) bool { return s.StopEnabled || s.StartEnabled }
 
-// scalerWidens: next acts where cur does not, or on something else. That needs
-// the password and every gate; anything else, and turning off above all, does
-// not.
+// scalerWidens: next acts where cur does not, on something else, or on more.
+// That needs the password and every gate. Anything else does not, so that it
+// works while Azure and GitHub are down: turning off, taking a machine off the
+// list, lowering a number, one more hold label.
 func scalerWidens(cur, next api.ScalerSettings) bool {
-	return next.StopEnabled && !cur.StopEnabled || next.StartEnabled && !cur.StartEnabled ||
-		scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || !slices.Equal(next.Machines, cur.Machines))
+	if next.StopEnabled && !cur.StopEnabled || next.StartEnabled && !cur.StartEnabled {
+		return true
+	}
+	return scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || next.MaxOn > cur.MaxOn ||
+		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
+			i := slices.IndexFunc(cur.Machines, func(c api.ScalerMachine) bool { return c.MachineID == m.MachineID })
+			return i < 0 || cur.Machines[i].AzureID != m.AzureID
+		}) ||
+		slices.ContainsFunc(cur.HoldLabels, func(l string) bool {
+			return !slices.ContainsFunc(next.HoldLabels, func(n string) bool { return strings.EqualFold(n, l) })
+		}))
 }
 
 func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
@@ -200,11 +210,7 @@ func changeScaler(ctx context.Context, st *store.Store, passwordHash, actor stri
 	if err != nil {
 		return out, err
 	}
-	open, err := st.OpenScalerActions(ctx, now)
-	if err != nil {
-		return out, err
-	}
-	err = st.UpdateScalerSettings(ctx, passwordHash, actor, now, func(cur api.ScalerSettings) (api.ScalerSettings, error) {
+	err = st.UpdateScalerSettings(ctx, passwordHash, actor, now, func(cur api.ScalerSettings, open []api.ScalerAction) (api.ScalerSettings, error) {
 		next, err := scalerChange(cur, raw)
 		if err != nil {
 			return cur, err
@@ -216,15 +222,15 @@ func changeScaler(ctx context.Context, st *store.Store, passwordHash, actor stri
 				return cur, inputErrorf("scaler machine %d: no machine has this id", i+1)
 			}
 		}
-		// A start or stop that was sent is looked up until it is over.
+		// A start or stop that was sent is looked up until it is over, by the id
+		// it was sent with, also when its machine left the list. What it needs
+		// can change only once it takes too long or Azure can't be read: then the
+		// change may be the repair.
 		for _, a := range open {
-			same := func(s api.ScalerSettings) (m api.ScalerMachine) {
-				if i := slices.IndexFunc(s.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID }); i >= 0 {
-					m = s.Machines[i]
-				}
-				return m
+			if a.Kind != api.ScalerAuto || a.Error != "" || slowAction(a, now) {
+				continue
 			}
-			if a.Kind == api.ScalerAuto && a.EndedAt == nil && a.Stage != store.ScalerConfirmed && (next.Azure != cur.Azure || same(next).AzureID != same(cur).AzureID) {
+			if next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID && m.AzureID != a.AzureID }) {
 				return cur, &conflictError{"scaler_action_open", "A machine is being started or stopped. Turn starts and stops off, and change this when it is over."}
 			}
 		}
@@ -307,7 +313,7 @@ func (c *cli) scaler(args []string) error {
 	defer st.Close()
 	set, err := changeScaler(context.Background(), st, "", store.ActorCLI, time.Now(), []byte(raw), nil)
 	if errors.Is(err, errScalerConfirm) {
-		return errors.New("only the dashboard can turn starts or stops on, or change Azure, the tag or the machines while they are on; turn them off first")
+		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on, remove a hold label or change Azure or the tag; turn them off first")
 	}
 	if err != nil {
 		return err

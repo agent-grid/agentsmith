@@ -184,8 +184,8 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		RunnerMinutes: runnerMins(ov.RunnerMinutes),
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
-		GitHub:        mcpSync(ov.GitHub),
-		OpenJobs:      mcpOpenJobs(ov.GitHub),
+		GitHub:        mcpSync(ov.GitHub, s.Now()),
+		OpenJobs:      mcpOpenJobs(ov.GitHub, s.Now()),
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
@@ -199,7 +199,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
 	if cred, err := s.pollingCredential(ctx); err == nil {
 		ov.GitHub.Configured = cred.usable()
-		out.GitHub = mcpSync(ov.GitHub)
+		out.GitHub = mcpSync(ov.GitHub, s.Now())
 		if cred.usable() {
 			out.GitHub.Credential = cred.Source
 		}
@@ -337,8 +337,14 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 }
 
 // mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
-func mcpOpenJobs(g api.GitHubStatus) mcp.OpenJobs {
-	return mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g)}
+// now is the time the read's age is counted to.
+func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
+	out := mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g),
+		ReadStale: store.QueueStale(g.Queue, now)}
+	if g.Queue != nil && g.Queue.ReadAt != nil {
+		out.ReadAt, out.AgeS = mcp.TimePtr(g.Queue.ReadAt), secondsSince(now, *g.Queue.ReadAt)
+	}
+	return out
 }
 
 // slowedNote says in words that the next sync comes later than the interval,
@@ -359,7 +365,7 @@ func slowedNote(g api.GitHubStatus) string {
 
 // mcpSync reduces the GitHub status to the sync state: never the free-text
 // error, the login or any app id.
-func mcpSync(g api.GitHubStatus) mcp.SyncState {
+func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt),
 		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour,
 		SlowedBy: g.SlowedBy, NextSyncAt: mcp.TimePtr(g.NextSyncAt), Note: slowedNote(g)}
@@ -372,7 +378,10 @@ func mcpSync(g api.GitHubStatus) mcp.SyncState {
 	}
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && !g.Stale
 	if q := g.Queue; q != nil {
-		out.QueueReadAt, out.QueueStale, out.QueuePauseReason = mcp.TimePtr(q.ReadAt), q.Stale, q.PauseReason
+		out.QueueReadAt, out.QueueStale, out.QueuePauseReason = mcp.TimePtr(q.ReadAt), store.QueueStale(q, now), q.PauseReason
+		if q.ReadAt != nil {
+			out.QueueAgeS = secondsSince(now, *q.ReadAt)
+		}
 	}
 	return out
 }

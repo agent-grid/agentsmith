@@ -25,9 +25,9 @@ const stateScaler = "scaler"
 var ErrScalerMoved = errors.New("another scaler decision was recorded meanwhile")
 
 // UpdateScalerSettings changes the settings in one transaction, with one audit
-// row. An error from fn writes nothing. With a passwordHash that must still be
-// the admin password's.
-func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor string, now time.Time, fn func(cur api.ScalerSettings) (api.ScalerSettings, error)) error {
+// row. fn also gets the starts and stops under way then; an error from it writes
+// nothing. With a passwordHash that must still be the admin password's.
+func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor string, now time.Time, fn func(cur api.ScalerSettings, open []api.ScalerAction) (api.ScalerSettings, error)) error {
 	tx, err := s.DB.BeginTx(ctx, nil) // immediate: no other writer until it ends
 	if err != nil {
 		return err
@@ -42,7 +42,11 @@ func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor st
 	if err != nil {
 		return err
 	}
-	next, err := fn(cur)
+	open, err := scalerActions(ctx, tx, `SELECT `+scalerColumns+` FROM scaler_actions WHERE ended_at = 0 ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	next, err := fn(cur, open)
 	if err != nil || reflect.DeepEqual(cur, next) {
 		return err
 	}
@@ -154,9 +158,9 @@ func addScalerRow(ctx context.Context, tx *sql.Tx, a api.ScalerAction) (id int64
 		}
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO scaler_actions (at, machine_id, action, kind, refused, detail, requires,
-		demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, tries, idle_since, due_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, tries, idle_since, due_at, azure_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		Unix(a.At), a.MachineID, a.Action, a.Kind, a.Refused, a.Detail, a.Requires, js[0], js[1], a.WaitedS, a.IdleS, a.USDPerHour, js[2],
-		nullZero(a.EndedAt), a.Ended, a.Stage, nullZero(a.SentAt), nullZero(a.TriedAt), a.Tries, nullZero(a.IdleSince), nullZero(a.DueAt))
+		nullZero(a.EndedAt), a.Ended, a.Stage, nullZero(a.SentAt), nullZero(a.TriedAt), a.Tries, nullZero(a.IdleSince), nullZero(a.DueAt), a.AzureID)
 	if err != nil {
 		return 0, err
 	}
@@ -170,22 +174,22 @@ func nullZero(t *time.Time) int64 {
 	return Unix(*t)
 }
 
-const scalerColumns = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job`
+const scalerColumns = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id`
 
 // OpenScalerActions are the starts and stops that are not over, and the starts
 // that failed after failedSince, oldest first.
 func (s *Store) OpenScalerActions(ctx context.Context, failedSince time.Time) ([]api.ScalerAction, error) {
-	return s.scalerActions(ctx, `SELECT `+scalerColumns+` FROM scaler_actions WHERE ended_at = 0
+	return scalerActions(ctx, s.DB, `SELECT `+scalerColumns+` FROM scaler_actions WHERE ended_at = 0
 		OR (at >= ? AND ended = 'failed') ORDER BY id`, Unix(failedSince))
 }
 
 // ScalerActions are the newest rows, newest first.
 func (s *Store) ScalerActions(ctx context.Context, limit int) ([]api.ScalerAction, error) {
-	return s.scalerActions(ctx, `SELECT `+scalerColumns+` FROM scaler_actions ORDER BY id DESC LIMIT ?`, limit)
+	return scalerActions(ctx, s.DB, `SELECT `+scalerColumns+` FROM scaler_actions ORDER BY id DESC LIMIT ?`, limit)
 }
 
-func (s *Store) scalerActions(ctx context.Context, q string, args ...any) ([]api.ScalerAction, error) {
-	rows, err := s.DB.QueryContext(ctx, q, args...)
+func scalerActions(ctx context.Context, db queryer, q string, args ...any) ([]api.ScalerAction, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +202,7 @@ func (s *Store) scalerActions(ctx context.Context, q string, args ...any) ([]api
 		var demand, takes, steps string
 		if err := rows.Scan(&a.ID, &at, &a.MachineID, &a.Action, &a.Kind, &a.Refused, &a.Detail, &a.Requires, &demand, &takes,
 			&a.WaitedS, &a.IdleS, &a.USDPerHour, &steps, &ended, &a.Ended,
-			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob); err != nil {
+			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob, &a.AzureID); err != nil {
 			return nil, err
 		}
 		a.At = Time(at)

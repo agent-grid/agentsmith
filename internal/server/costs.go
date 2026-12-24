@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -254,7 +255,7 @@ func laterOf(a, b time.Time) time.Time {
 }
 
 // cleanCostSettings validates the price list and the limit of a settings
-// change and returns what to store, by setting key.
+// change and returns what to store, by setting key; the limit is saveVMLimit's.
 func cleanCostSettings(in api.SettingsPatch) (map[string]any, error) {
 	out := map[string]any{}
 	if in.VMPrices != nil {
@@ -268,9 +269,37 @@ func cleanCostSettings(in api.SettingsPatch) (map[string]any, error) {
 		if l.USDPerDay != 0 && !(l.USDPerDay >= 1 && l.USDPerDay <= 100000) {
 			return nil, inputErrorf("vm_limit: usd_per_day must be 1–100000, or 0 for none")
 		}
-		out[store.SettingVMLimit] = *l
 	}
 	return out, nil
+}
+
+// errLimitConfirm: raising the daily limit while machines are really started or
+// stopped needs the admin password. 0 is no limit, and then none is started.
+var errLimitConfirm = errors.New("raising the daily limit needs the admin password")
+
+// saveVMLimit stores the limit; confirmed: the password was checked for it.
+func (s *Server) saveVMLimit(ctx context.Context, l api.VMLimit, confirmed bool) error {
+	return s.Store.UpdateVMLimit(ctx, l, func(cur api.VMLimit, set api.ScalerSettings) error {
+		if !confirmed && scalerLive(set) && l.USDPerDay > cur.USDPerDay {
+			return errLimitConfirm
+		}
+		return nil
+	})
+}
+
+// patchVMLimit saves the limit of a settings change; false when it answered.
+func (s *Server) patchVMLimit(w http.ResponseWriter, r *http.Request, l api.VMLimit, password string) bool {
+	err := s.saveVMLimit(r.Context(), l, false)
+	if errors.Is(err, errLimitConfirm) {
+		if s.confirmedPasswordHash(w, r, nil, func() string { return password }, "daily limit") == "" {
+			return false
+		}
+		err = s.saveVMLimit(r.Context(), l, true)
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+	}
+	return err == nil
 }
 
 func cleanVMPrices(in []api.VMPrice) ([]api.VMPrice, error) {

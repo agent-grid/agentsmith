@@ -22,6 +22,9 @@ const (
 	WrongPoolStarts = true
 	// FailedHold keeps a machine that did not come on from being chosen again.
 	FailedHold = time.Hour
+	// LateOffline is how long GitHub may still show a runner online after its
+	// machine went off.
+	LateOffline = 5 * time.Minute
 	// JustReady is how long work that became ready holds back every machine that
 	// fits it: it may be handed out right now.
 	JustReady = time.Minute
@@ -105,6 +108,7 @@ type Slot struct {
 	Kind   string          // slots of one kind offer the same
 	Online bool            // work would reach it now
 	Free   bool            // as far as known it could take work now
+	ListAt time.Time       // when the list that says so was read
 }
 
 // Machine is the capacity of one machine. Machines that are not Listed only
@@ -117,9 +121,15 @@ type Machine struct {
 	BusyWhy  string    // for BusyNotKnown
 	IdleFrom time.Time // for Idle
 	OnFrom   time.Time // since when it is seen on
-	Draining bool
-	Hold     string // what holds it, "" for nothing
-	Reserved bool
+	// AgentAt is the last call of its agent, and OnlineAt the newest list that
+	// has a runner of it online: what speaks for it being on (Input.Known).
+	AgentAt, OnlineAt time.Time
+	// AgentIdle is since when its agent alone shows it idle, whatever a list
+	// says; zero when it does not.
+	AgentIdle time.Time
+	Draining  bool
+	Hold      string // what holds it, "" for nothing
+	Reserved  bool
 	// CantStart and CantStop: why the last try was refused, until it is tried
 	// again.
 	CantStart, CantStop string
@@ -128,6 +138,51 @@ type Machine struct {
 	Slots         []Slot
 	Covers        []string // what work asked for lately and this machine serves: it must stay possible
 	USDPerHour    *float64 // nil: not known
+}
+
+// Known is what the cloud last said, or was asked, of a machine's power: Off
+// when it said that it is off, Started when it was last asked to start it.
+type Known struct{ Off, Started time.Time }
+
+// After is m with what is known of its power. Nothing from before the last
+// change counts: a machine that went off stays off, and one that was started is
+// no capacity, until its agent or a later list says otherwise. pending: neither
+// did yet. For LateOffline a list alone is not believed, but then the machine is
+// not known to be off either.
+func (m Machine) After(k Known) (out Machine, pending bool) {
+	at, off := k.Off, true
+	if k.Started.After(k.Off) {
+		at, off = k.Started, false
+	}
+	if at.IsZero() {
+		return m, false
+	}
+	m.Slots = slices.Clone(m.Slots)
+	if m.AgentAt.After(at) {
+		for i := range m.Slots {
+			m.Slots[i].Online = m.Slots[i].Online && m.Slots[i].ListAt.After(at)
+		}
+		return m, false
+	}
+	believed := func(list time.Time) bool {
+		return list.After(at) && (k.Off.IsZero() || list.Sub(k.Off) > LateOffline)
+	}
+	for i := range m.Slots {
+		if !believed(m.Slots[i].ListAt) {
+			m.Slots[i].Online, m.Slots[i].Free = false, false
+		}
+	}
+	if believed(m.OnlineAt) {
+		return m, false
+	}
+	switch {
+	case off && !m.OnlineAt.After(at):
+		m.Power = Off
+	case m.Power == On:
+		m.Power = PowerNotKnown
+	}
+	m.Busy, m.BusyWhy, m.IdleFrom, m.AgentIdle = BusyNotKnown, "", time.Time{}, time.Time{}
+	return m, true
 }
 
 func (m Machine) serves(req string) bool {
@@ -149,6 +204,23 @@ type Open struct {
 	Demand  []string // what caused the start
 	Takes   []string // what the machine would have done of it
 	Failed  bool     // it had no effect; kept for FailedHold
+	// Confirmed is when the cloud said that a real start worked. Until then
+	// nothing here says that it failed.
+	Confirmed time.Time
+}
+
+// Late: a real start takes longer than it may. It is not over: the machine still
+// counts as on, but no longer as capacity to come.
+func (o Open) Late(now time.Time) bool {
+	return !o.Stop && !o.DryRun && !now.Before(o.due())
+}
+
+// due is when a real start is late.
+func (o Open) due() time.Time {
+	if o.Confirmed.After(o.At) {
+		return o.Confirmed.Add(StartTimeout)
+	}
+	return o.At.Add(StartTimeout)
 }
 
 // How a start or stop ended.
@@ -177,6 +249,7 @@ type Input struct {
 	HistoryUnknown bool
 	Machines       []Machine
 	Open           []Open
+	Known          map[string]Known // by machine id
 	Spend          Spend
 	// DryRunUSD is what the starts of the dry run would have cost today, an
 	// estimate. It counts against the limit, or a dry run would never reach it.
@@ -265,6 +338,10 @@ func Decide(in Input) Decision {
 
 func newDecider(in Input) *decider {
 	d := &decider{in: in, started: map[string]Open{}, stopped: map[string]bool{}, failed: map[string]bool{}, stopFailed: map[string]bool{}, stopping: map[string]bool{}}
+	d.in.Machines = slices.Clone(in.Machines)
+	for i, m := range d.in.Machines {
+		d.in.Machines[i], _ = m.After(in.Known[m.ID])
+	}
 	d.settle()
 	d.spend()
 	d.hold()
@@ -366,6 +443,20 @@ func (d *decider) settle() {
 		case o.Stop && !o.DryRun:
 			// Whoever stops it says when it is over.
 			d.stopped[o.Machine], d.stopping[o.Machine] = true, true
+		case !o.Stop && !o.DryRun:
+			// Only what says that the machine is on ends it here: its agent, or a
+			// list from after it. That it failed is the cloud's to say, unless the
+			// cloud has it on, its agent too, and lists read once it was late still
+			// have no work reach it.
+			switch {
+			case !listed && !o.Confirmed.IsZero():
+				how = EndDone
+			case !listed || m.Power != On:
+			case m.Busy == Working || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online }):
+				how = EndOn
+			case !o.Confirmed.IsZero() && o.Late(d.in.Now) && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
+				how, d.failed[o.Machine] = EndFailed, true
+			}
 		case o.Stop && listed && m.Power == Off:
 			how = EndOff
 		case o.Stop && listed && (m.Busy == Working || m.Busy == Idle && m.IdleFrom.After(o.At)):
@@ -376,25 +467,17 @@ func (d *decider) settle() {
 			d.stopped[o.Machine] = true
 		case m.Power == On:
 			// On is not enough: until work reaches it, or it is late, the start
-			// still covers its demand. A start of a dry run can be long ago when
-			// someone turns the machine on: the time counts from then. A real one
-			// counts from its own time, or one that keeps rebooting never fails.
+			// still covers its demand. It can be long ago when someone turns the
+			// machine on: the time counts from then.
 			since := o.At
-			if o.DryRun && m.OnFrom.After(since) {
+			if m.OnFrom.After(since) {
 				since = m.OnFrom
 			}
-			switch late := d.in.Now.Sub(since) >= StartTimeout; {
-			case m.Busy == Working || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online }) || late && o.DryRun:
+			if m.Busy == Working || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online }) || d.in.Now.Sub(since) >= StartTimeout {
 				how = EndOn
-			case late:
-				how, d.failed[o.Machine] = EndFailed, true
 			}
-		case o.DryRun:
-			if !d.in.Stale && age >= d.window()+d.in.Settings.Idle && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }) {
-				how = EndDone
-			}
-		case age >= StartTimeout:
-			how, d.failed[o.Machine] = EndFailed, true
+		case !d.in.Stale && age >= d.window()+d.in.Settings.Idle && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }):
+			how = EndDone
 		}
 		if how != "" {
 			d.out.Ended = append(d.out.Ended, End{o.ID, how})
@@ -448,6 +531,9 @@ func (d *decider) start() {
 	var free []*spare
 	for _, m := range d.in.Machines {
 		if o, ok := d.started[m.ID]; ok && m.Listed {
+			if o.Late(d.in.Now) {
+				continue
+			}
 			for _, id := range o.Takes {
 				covered[id] = true
 			}
@@ -610,8 +696,11 @@ func (d *decider) candidates(req string) []Machine {
 		if !m.Listed || !m.serves(req) && !m.OffersUnknown {
 			continue
 		}
-		if d.started[m.ID].Machine != "" {
-			starting = true
+		if o := d.started[m.ID]; o.Machine != "" {
+			if starting = starting || !o.Late(d.in.Now); o.Late(d.in.Now) {
+				refused = true
+				d.refuse(Refusal{Machine: m.ID, Reason: StartFailed, Requires: req})
+			}
 			continue
 		}
 		if m.Power == On && !d.stopping[m.ID] {
@@ -831,7 +920,7 @@ func (d *decider) keep(m Machine) (why, req string) {
 func (d *decider) needed(m Machine) (why, req string) {
 	on := func(req string) (n int) {
 		for _, o := range d.in.Machines {
-			if !(o.Listed && (o.ID == m.ID || d.stopped[o.ID])) && o.serving(req) {
+			if o.ID != m.ID && !d.stopped[o.ID] && o.serving(req) {
 				n++
 			}
 		}

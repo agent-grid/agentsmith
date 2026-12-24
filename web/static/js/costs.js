@@ -6,6 +6,7 @@ import { icon } from './status.js';
 import { withIcon } from './icons/lucide.js';
 import * as kit from './kit/index.js';
 import * as ui from './ui.js';
+import { confirmPassword } from './confirmpw.js';
 import { mono, line, fig, figures, row, facts } from './cardparts.js';
 
 export const usd = v => `${v < 0 ? '-' : ''}$${fmtNum(Math.abs(v), Math.abs(v) >= 1000 ? 0 : 2)}`;
@@ -179,7 +180,7 @@ function priceEditor(p, gone, open) {
 }
 
 // The Machine costs card. bill: the import of the cloud's bill, below the prices.
-export function costCard(store, bill) {
+export function costCard(ctx, store, bill) {
   const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite', id: 'costs-said' });
   const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
   const list = h('div', { class: 'cost-rows' }), body = h('div', { class: 'panel-body' });
@@ -213,7 +214,14 @@ export function costCard(store, bill) {
   form.addEventListener('submit', async e => {
     e.preventDefault();
     try {
-      await store.costs({ vm_prices: rows.map(r => r.get()), vm_limit: { usd_per_day: limit.get() || 0 } });
+      const patch = { vm_prices: rows.map(r => r.get()), vm_limit: { usd_per_day: limit.get() || 0 } };
+      const live = store.st.scaler || {}, was = (store.st.vm_limit || {}).usd_per_day || 0;
+      if ((live.stop_enabled || live.start_enabled) && patch.vm_limit.usd_per_day > was) {
+        const done = await confirmPassword({ ctx, opener: save, confirmLabel: 'Save', detail: `The daily limit goes from ${was ? usd(was) : 'none'} to ${usd(patch.vm_limit.usd_per_day)}.`,
+          why: 'Machines are started automatically. Asked again so a signed-in browser alone cannot raise what they may cost.',
+          action: password => store.costs({ ...patch, password }) });
+        if (!done) return;
+      } else await store.costs(patch);
       fill();
       say('ok', 'Saved.');
     } catch (err) {

@@ -663,8 +663,10 @@ ALTER TABLE jobs ADD COLUMN first_waiting_at      INTEGER;
 ALTER TABLE jobs ADD COLUMN first_started_seen_at INTEGER;
 `,
 	// v36: what the scaler really does (SPEC.md §3.10). stage: '' for a dry run,
-	// sent before Azure is asked, stopping while Azure
-	// says so, confirmed once it is done. at is when it was decided.
+	// sent before Azure is asked, starting or stopping while Azure
+	// says so, confirmed once it is done. at is when it was decided. off_at is
+	// when Azure last said, at the end of the row, that the machine is off.
+	// azure_id is what was asked: the machine may leave the settings meanwhile.
 	// runners.quiet_since is idle_since over gaps between heartbeats.
 	`
 ALTER TABLE runners ADD COLUMN quiet_since INTEGER;
@@ -678,5 +680,7 @@ ALTER TABLE scaler_actions ADD COLUMN due_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE scaler_actions ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE scaler_actions ADD COLUMN error TEXT NOT NULL DEFAULT '';
 ALTER TABLE scaler_actions ADD COLUMN lost_job TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN off_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN azure_id TEXT NOT NULL DEFAULT '';
 `,
 }

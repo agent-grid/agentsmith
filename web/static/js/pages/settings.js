@@ -70,7 +70,7 @@ export function view(ctx, st) {
     dryRun = dryRunPanel(store, () => card.querySelector('#burst-mode').focus());
     col.appendChild(dryRun.el);
   }
-  const costs = col.appendChild(costCard(store, billImport()));
+  const costs = col.appendChild(costCard(ctx, store, billImport()));
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
 
   // ?connect=1 when already connected means "add repos": the picker.

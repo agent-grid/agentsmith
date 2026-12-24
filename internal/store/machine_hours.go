@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -279,6 +280,42 @@ func (s *Store) VMPrices(ctx context.Context) (vmcost.Prices, error) {
 	p := vmcost.Prices{}
 	_, err := s.GetSetting(ctx, SettingVMPrices, &p)
 	return p, err
+}
+
+// UpdateVMLimit stores the daily compute limit, unless check refuses it for what
+// is stored in the same transaction.
+func (s *Store) UpdateVMLimit(ctx context.Context, l api.VMLimit, check func(cur api.VMLimit, set api.ScalerSettings) error) error {
+	raw, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var cur api.VMLimit
+	var was string
+	switch err := tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = ?`, SettingVMLimit).Scan(&was); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return err
+	default:
+		if err := json.Unmarshal([]byte(was), &cur); err != nil {
+			return err
+		}
+	}
+	set, err := scalerSettings(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := check(cur, set); err != nil {
+		return err
+	}
+	if err := putSettingTx(ctx, tx, SettingVMLimit, raw); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // VMLimit is the daily compute limit of Settings, 0 when unset.

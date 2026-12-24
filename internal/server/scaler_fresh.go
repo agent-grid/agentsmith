@@ -36,7 +36,7 @@ const (
 func (s *Server) decideLoop(ctx context.Context) {
 	for {
 		s.decideNow(ctx)
-		timer := time.NewTimer(scalerEvery)
+		timer := time.NewTimer(s.scaler.every)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -80,11 +80,13 @@ type notDone struct {
 	why string
 }
 
-// decide is one decision, with what it has to read. An old runner list only
-// says which machines may be due: with nothing due nothing is read.
+// decide is one decision, with what it has to read. An old runner list proves
+// nothing, neither that something is due nor that nothing is: when anything
+// could be due if it were wrong (couldBeDue), it is read again and the decision
+// is made on that. Otherwise nothing is read.
 func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, d scaler.Decision, not []notDone, detail string, err error) {
 	failed := map[string]bool{} // jobs GitHub could not say anything about
-	again := func() error {
+	again := func(p waitPicture) error {
 		if in, err = s.scalerInput(ctx, now, p, settings, last); err != nil {
 			return err
 		}
@@ -106,10 +108,18 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		d = scaler.Decide(in)
 		return nil
 	}
-	s.newestLists(now, &p, false)
-	if err = again(); err != nil {
+	loose := p
+	s.newestLists(now, &loose, false)
+	s.newestLists(now, &p, true)
+	if err = again(p); err != nil {
 		return
 	}
+	// What is over is said by recent lists only.
+	sure, ended := in, d.Ended
+	if err = again(loose); err != nil {
+		return
+	}
+	d.Ended = ended
 	if in.Stale { // what it would do, for the record only
 		would := in
 		would.Stale = false
@@ -118,19 +128,20 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		}
 		return
 	}
-	if len(d.Actions)+len(d.Holding) == 0 {
+	may, any := couldBeDue(sure)
+	if len(d.Actions)+len(d.Holding) == 0 && !any {
 		return
 	}
 
 	first := d.Actions
 	client, login := s.scalerClient(ctx)
-	readCtx, cancel := context.WithTimeout(ctx, scalerReadTime)
+	readCtx, cancel := context.WithTimeout(ctx, s.scaler.readTime)
 	defer cancel()
 	if client != nil {
 		s.readOldLists(readCtx, client, now, p, settings.Scaler)
 	}
 	s.newestLists(now, &p, true)
-	if err = again(); err != nil {
+	if err = again(p); err != nil {
 		return
 	}
 	proven, lost := map[string]bool{}, map[string]scaler.Action{}
@@ -175,7 +186,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 			ask(id)
 		}
 		if changed {
-			if err = again(); err != nil {
+			if err = again(p); err != nil {
 				return
 			}
 		} else if n == asked {
@@ -209,12 +220,39 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		not = append(not, notDone{a, why})
 	}
 	d.Refusals = slices.DeleteFunc(d.Refusals, func(r scaler.Refusal) bool {
-		return slices.ContainsFunc(not, func(n notDone) bool { return n.Machine == r.Machine && n.Stop == r.Stop })
+		// Of a machine that is not due an old list needs no word.
+		return r.Stop && r.Detail == scalerListOld && !may[r.Machine] ||
+			slices.ContainsFunc(not, func(n notDone) bool { return n.Machine == r.Machine && n.Stop == r.Stop })
 	})
 	if client == nil {
 		detail = notCheckedAgain
 	}
 	return
+}
+
+// couldBeDue: whether anything could be decided now if every runner list that is
+// not recent were wrong, and which machines could be stopped. in is made on
+// recent lists only. A job over the wait limit may start a machine whatever a
+// list says; a machine that its own agent shows idle for long enough may be
+// stopped; and a start whose machine is on is over once a list shows its runner.
+// A hold label or one for releases counts as last read.
+func couldBeDue(in scaler.Input) (stops map[string]bool, any bool) {
+	stops = map[string]bool{}
+	any = slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool { return !w.StopOnly && in.Now.Sub(w.Since) > in.Settings.Wait })
+	open := map[string]bool{}
+	for _, o := range in.Open {
+		if o.Failed {
+			continue
+		}
+		open[o.Machine] = true
+		any = any || !o.Stop && !o.DryRun && slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.Listed && m.ID == o.Machine && m.Power == scaler.On })
+	}
+	for _, m := range in.Machines {
+		if m.Listed && !open[m.ID] && !m.Draining && m.Hold == "" && !m.Reserved && !m.AgentIdle.IsZero() && in.Now.Sub(m.AgentIdle) >= in.Settings.Idle {
+			stops[m.ID], any = true, true
+		}
+	}
+	return stops, any
 }
 
 // scalerClient reads GitHub for the scaler, from the allowance of the queue
@@ -268,7 +306,9 @@ func (s *Server) newestLists(now time.Time, p *waitPicture, strict bool) {
 
 // useList replaces what p says of the runners in scope.
 func (p *waitPicture) useList(scope string, list []runnerNow, at time.Time) {
-	read := listRead{at: at, fresh: true}
+	was := p.listing.lists[scope]
+	// The list has no groups: whom they allow is as the full sync last read it.
+	read := listRead{at: at, fresh: true, noAccess: !strings.Contains(scope, "/") && (was.noAccess || !was.fresh)}
 	if p.listing.lists == nil {
 		p.listing.lists = map[string]listRead{}
 	}
@@ -309,7 +349,8 @@ func oldLists(p waitPicture, id string) bool {
 }
 
 // readOldLists reads GitHub's lists of the listed machines' runners that are
-// too old, at the same time. One that can't be read stays old.
+// too old, at the same time, each at most once in scalerListAge, also when that
+// failed. One that can't be read stays old.
 func (s *Server) readOldLists(ctx context.Context, client *github.Client, now time.Time, p waitPicture, set api.ScalerSettings) {
 	reads := map[string]*sharedList{}
 	for _, m := range p.machines {
@@ -318,7 +359,7 @@ func (s *Server) readOldLists(ctx context.Context, client *github.Client, now ti
 		}
 		for _, r := range m.runners {
 			scope := strings.ToLower(r.scope)
-			if scope != "" && reads[scope] == nil && !recent(now, p.listing.lists[scope].at) {
+			if scope != "" && reads[scope] == nil && !recent(now, p.listing.lists[scope].at) && !s.triedList(scope, now) {
 				reads[scope] = s.sharedList(client, scope, now)
 			}
 		}
@@ -332,6 +373,22 @@ func (s *Server) readOldLists(ctx context.Context, client *github.Client, now ti
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+// triedList: a read of scope that is over failed not long ago.
+func (s *Server) triedList(scope string, now time.Time) bool {
+	s.scaler.listsMu.Lock()
+	defer s.scaler.listsMu.Unlock()
+	l := s.scaler.lists[scope]
+	if l == nil {
+		return false
+	}
+	select {
+	case <-l.done:
+		return l.err != nil && recent(now, l.at)
+	default:
+		return false
 	}
 }
 
