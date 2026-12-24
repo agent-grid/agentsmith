@@ -54,7 +54,7 @@ function runPanel(j) {
 
 // Why a job has no runner yet. Only a queued one waits for a runner.
 function waitsFor(j) {
-  if (j.unconfirmed) return 'It had no runner when GitHub last confirmed it.';
+  if (j.unconfirmed) return j.confirmed_at ? 'It had no runner when GitHub last confirmed it.' : 'Not known';
   if (j.status === 'waiting') return 'No runner yet: it waits for an approval on GitHub.';
   if (j.status !== 'queued') return 'No runner yet.';
   return ['No runner yet: it waits for one with its labels. ', h('a', { href: `#/repos/${j.repo.split('/').map(encodeURIComponent).join('/')}?tab=routing` }, 'See where it can run')];
@@ -81,7 +81,7 @@ function timesPanel(j) {
   return ui.panel('Times', [
     facts([
       j.copied ? null : ['Queued', time(j.created_at)],
-      ['Started', never ? 'Never started' : waits ? (j.unconfirmed ? 'Not started when last confirmed' : 'Not started yet') : time(j.started_at)],
+      ['Started', never ? 'Never started' : waits ? (!j.unconfirmed ? 'Not started yet' : j.confirmed_at ? 'Not started when last confirmed' : 'Not known') : time(j.started_at)],
       done ? ['Finished', time(j.completed_at)] : null,
       j.copied ? null : ['Queue time', queueTimeCell(j)],
       waits || never ? null : ['Duration', durationCell(j)],

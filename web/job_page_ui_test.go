@@ -62,7 +62,7 @@ process.exit(0);`)
 		11: {[]string{"| Timed out |", "First started by: alice, by a pull request", "attempt 2", "> Who started the re-run is not known here.", "Where: staging-runner-1", "Duration: 7m 00s"}, []string{"\nStarted by", "Name:"}},
 		12: {[]string{"Started by: Not known (merge_group)", "Where: Unknown runner", "Name: – not available", "Duration: Running 2m 00s"}, []string{"undefined"}},
 		13: {[]string{"Started: Never started", "Queue time: – not available"}, []string{"Duration", "0s"}},
-		14: {[]string{"! Not confirmed GitHub has never confirmed this job; GitHub is not connected. It may have started or finished since.", "Queue time: Waiting? · never confirmed"}, []string{"Waiting 3h", "yet"}},
+		14: {[]string{"! Not confirmed GitHub has never confirmed this job; GitHub is not connected. It may have started or finished since.", "Where: Not known\n", "Started: Not known\n", "Queue time: Waiting? · never confirmed"}, []string{"Waiting 3h", "yet", "last confirmed"}},
 	} {
 		s := states[id]
 		for _, w := range c.want {
@@ -129,7 +129,7 @@ machine.view(c, await machine.load(c));
 lead("machine", c.main);
 
 const tr = rows(ui.jobsTable([{ id: 7, name: "lint", repo: "acme/web", html_url: "javascript:alert(1)" }]))[0];
-console.log("bad url", hrefs(tr).join(" "));
+console.log("bad url", hrefs(tr).join(" "), all(tr, has("job-gh")).length);
 const click = (what, e, selected) => {
   location.hash = "#/jobs?status=queued";
   globalThis.getSelection = () => ({ isCollapsed: !selected });
@@ -141,7 +141,7 @@ for (const k of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) click(k, { [k]: tr
 click("selected", {}, true);
 for (const tag of ["a", "button", "details", ".infotip"]) click(tag, { target: { closest: s => s.split(",").includes(tag) ? {} : null } });
 process.exit(0);`)
-	want := []string{"jobs true true", "overview true true", "machine true true", "bad url #/jobs/7", "plain #/jobs/7"}
+	want := []string{"jobs true true", "overview true true", "machine true true", "bad url #/jobs/7 0", "plain #/jobs/7"}
 	for _, k := range []string{"metaKey", "ctrlKey", "shiftKey", "altKey", "selected", "a", "button", "details", ".infotip"} {
 		want = append(want, k+" #/jobs?status=queued")
 	}
