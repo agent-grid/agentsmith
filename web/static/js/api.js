@@ -25,7 +25,9 @@ const MOCK_KEY = 'agentsmith.mock';
 // rotation: more open runs than one sync re-reads, so some counts say which
 // jobs were last read earlier;
 // labelsets: 75 jobs wait in three label sets beside idle runners that all
-// lack one of their labels, #602),
+// lack one of their labels, #602;
+// mixedidle: 15 jobs wait beside idle runners that all lack the macOS label,
+// each kind of them kept from the jobs for its own reason, #607),
 // ?mock=0 turns it off. The choice persists for the tab.
 export function mockMode() {
   try {
@@ -33,7 +35,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
