@@ -73,8 +73,8 @@ func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
 	return tx.Commit()
 }
 
-const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy,disks_json)
-	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
+const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy,disks_json,` + cpuColumns + `)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
 
 // demoOutage is a fleet-wide sample gap 10 h ago (45 min, a network
 // outage), so the Overview runner chart shows its "no data" state.
@@ -401,9 +401,24 @@ func writeDemoSample(ctx context.Context, stmt *sql.Stmt, i int, t time.Time, bu
 	if err != nil {
 		return err
 	}
-	_, err = stmt.ExecContext(ctx, demoMachines[i].name, t.Unix(), cpu, cpu/15, cpu/19, cpu/22,
-		(5+uint64(i))*1<<30, swap, home.Total, home.Used, demoMachines[i].runners, busy, disks)
+	_, err = stmt.ExecContext(ctx, append([]any{demoMachines[i].name, t.Unix(), cpu, cpu / 15, cpu / 19, cpu / 22,
+		(5 + uint64(i)) * 1 << 30, swap, home.Total, home.Used, demoMachines[i].runners, busy, disks}, cpuArgs(demoCPUStats(i, cpu))...)...)
 	return err
+}
+
+// demoCPUStats spreads a demo sample's CPU over its cores: the first ones
+// work hardest, and the busiest seconds are well above the average.
+func demoCPUStats(i int, cpu float64) *api.CPUStats {
+	c := &api.CPUStats{Seconds: 10, MaxPct: min(100, cpu*1.4+5), SaturatedPct: max(0, min(100, (cpu-55)*2)), UserPct: cpu * 0.8, SystemPct: cpu * 0.2}
+	if demoMachines[i].os == "linux" {
+		c.IOWaitPct, c.StealPct, c.RunQueueMax = new((100-cpu)*0.04), new(0.0), new(int(cpu/6))
+	}
+	cores := 8 + i*4
+	for n := range cores {
+		v := min(100, cpu*1.6*(1-float64(n)/float64(cores)*0.75))
+		c.CoresAvg, c.CoresMax = append(c.CoresAvg, int(v)), append(c.CoresMax, int(min(100, v*1.4+5)))
+	}
+	return c
 }
 
 func (s *Store) RefreshJobDemo(ctx context.Context, now time.Time) error {
