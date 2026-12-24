@@ -2,9 +2,10 @@ module github.com/agent-grid/agentsmith
 
 go 1.26.0
 
-// Patched toolchain (GO-2026-6859). CI and release set the same version
-// explicitly; scripts/check-go-toolchain.sh fails a release built with older.
-toolchain go1.27.4
+// Patched toolchain (GO-2026-6859; 1.27.5 for the six fixes of #667). CI and
+// release set the same version explicitly; scripts/check-go-toolchain.sh
+// fails a release built with older.
+toolchain go1.27.5
 
 require (
 	github.com/ebitengine/purego v0.11.2
