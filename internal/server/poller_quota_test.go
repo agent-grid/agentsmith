@@ -153,6 +153,7 @@ func TestCycleRequestsShrinkAsQuotaFalls(t *testing.T) {
 		{quotaOwn, 200, 0, 0, 0},
 	} {
 		t.Run(fmt.Sprintf("%s %d", c.token[:3], c.remaining), func(t *testing.T) {
+			t.Parallel()
 			s, q, now := quotaServer(t, c.token)
 			*now = now.Add(6 * time.Minute)
 			q.changed, q.remaining = 5, c.remaining
@@ -378,6 +379,7 @@ func TestSlowedCycleIsCurrentForAtMost15Minutes(t *testing.T) {
 		next            time.Duration
 	}{{119, 4800, 18 * time.Minute}, {3, 1010, 49 * time.Minute}} {
 		t.Run(fmt.Sprint(c.remaining, " left"), func(t *testing.T) {
+			t.Parallel()
 			s, q, now, delay := slowedServer(t, c.runs, c.remaining)
 			last := *now
 			if delay != c.next {
@@ -450,6 +452,7 @@ func TestCurrentUntilEndsEarly(t *testing.T) {
 		}
 	}
 	t.Run("failed cycle", func(t *testing.T) {
+		t.Parallel()
 		s, q, now, _ := slowedServer(t, 119, 4800)
 		last := *now
 		*now = last.Add(7 * time.Minute)
@@ -463,6 +466,7 @@ func TestCurrentUntilEndsEarly(t *testing.T) {
 		}
 	})
 	t.Run("pause", func(t *testing.T) {
+		t.Parallel()
 		s, _, now, _ := slowedServer(t, 3, 1010)
 		*now = now.Add(time.Minute)
 		left := 1000 // another tool's use
@@ -477,6 +481,7 @@ func TestCurrentUntilEndsEarly(t *testing.T) {
 		}
 	})
 	t.Run("restart", func(t *testing.T) {
+		t.Parallel()
 		s, _, now, _ := slowedServer(t, 119, 4800)
 		st, err := s.Store.JobGitHubStatus(t.Context())
 		if err != nil {
@@ -499,6 +504,7 @@ func TestCurrentUntilEndsEarly(t *testing.T) {
 		}
 	})
 	t.Run("back on time", func(t *testing.T) {
+		t.Parallel()
 		s, q, now, _ := slowedServer(t, 119, 4800)
 		q.changed = 0
 		*now = now.Add(2 * time.Hour)

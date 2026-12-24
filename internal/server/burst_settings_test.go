@@ -191,6 +191,7 @@ func TestBurstAzureChangesWhileVMsExist(t *testing.T) {
 	} {
 		for _, vms := range []string{"none", "deleted", "unreadable", "planned", "creating", "booting", "idle", "busy", "deleting"} {
 			t.Run(tc.name+"/"+vms, func(t *testing.T) {
+				t.Parallel()
 				e := newBurstEnv(t, api.BurstDryRun)
 				want, code := http.StatusOK, ""
 				switch vms {

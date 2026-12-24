@@ -456,6 +456,7 @@ func TestScalerTwoStopsAtOnce(t *testing.T) {
 		"work_waits": func(l *liveFixture) { l.job("queued", "", time.Hour) },
 	} {
 		t.Run(want, func(t *testing.T) {
+			t.Parallel()
 			l, rows := lastTwo(t)
 			change(l)
 			twoAtOnce(l, rows, want)
