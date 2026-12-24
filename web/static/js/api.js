@@ -17,6 +17,7 @@ const MOCK_KEY = 'agentsmith.mock';
 // nocmd: the release is usable but the server built no upgrade command;
 // createtoken: Settings opens with the Create token form filled in;
 // created: Settings opens on Create token's Created view;
+// costs: made-up prices, mock_costs.js;
 // burston to burstfail: the states of the on-demand VMs, mock_burst.js;
 // windows: the fleet plus a Windows machine, which has no load average;
 // ownrunners: every job without an agent ran on the operator's own runners;
@@ -40,7 +41,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'newversion', 'syncing', 'syncrefused', 'synclow', 'heldall', 'heldmixed'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'newversion', 'syncing', 'syncrefused', 'synclow', 'heldall', 'heldmixed', 'costs'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
@@ -178,6 +179,10 @@ export const api = {
   // What this server can hand to agents: version, dist, targets, upgrade
   // command (SPEC.md §9.1).
   release: () => call('GET', '/api/ui/release'),
+  costs: () => call('GET', '/api/ui/costs'),
+  // What the cloud billed; saving replaces the days in rows.
+  cloudCosts: () => call('GET', '/api/ui/cloud-costs'),
+  saveCloudCosts: rows => call('PUT', '/api/ui/cloud-costs', { rows }),
   settings: () => call('GET', '/api/ui/settings'),
   saveSettings: s => call('PUT', '/api/ui/settings', s),
   // Only the fields given change (SettingsPatch): today the capacity target.

@@ -6,6 +6,7 @@ import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
 import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
+import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -551,6 +552,8 @@ const state = {
     provider_rules: [],
     vm_prices: [],
     vm_limit: { usd_per_day: 0 },
+    scaler: { mode: 'off', machines: [] },
+    ...(SCENARIO === 'costs' ? COST_SETTINGS : {}),
     burst: burstSettings(SCENARIO),
     github_token_set: true,
     provision_token_set: false,
@@ -559,6 +562,7 @@ const state = {
     public_url: PUBLIC_URL,
   },
 };
+if (SCENARIO === 'costs') seedBill(Date.now());
 // The empty scenario has its own settings, so setup can leave the empty state.
 state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false };
 
@@ -2519,6 +2523,15 @@ export async function handle(method, path, body, mode) {
   if (m && method === 'GET') return (await import('./mock_routing.js')).routing(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`, mode);
   m = p.match(/^\/api\/ui\/jobs\/(\d+)\/placement$/);
   if (m && method === 'GET') return (await import('./mock_routing.js')).placement(await jobDetail(m[1], mode));
+  if (route === 'GET /api/ui/costs') {
+    const c = costs(state.cur, (await handle('GET', '/api/ui/machines', null, mode)).items, Date.now());
+    if (SCENARIO !== 'costs') return c;
+    // Over the limit at any time of the day.
+    const limit = c.limit && { ...c.limit, usd: Math.max(c.limit.usd, 27.4), reached: true };
+    return { ...c, runs_today: 86, ...(limit ? { limit } : {}) };
+  }
+  if (route === 'PUT /api/ui/cloud-costs') putBill(body.rows);
+  if (route === 'PUT /api/ui/cloud-costs' || route === 'GET /api/ui/cloud-costs') return cloudCosts(SCENARIO === 'costs' ? 12.8 : null);
   if (route === 'GET /api/ui/settings') return getSettings();
   if (p.startsWith('/api/ui/burst')) state.burst ||= burstScene(SCENARIO, Date.now());
   if (route === 'GET /api/ui/burst') {
@@ -2536,7 +2549,7 @@ export async function handle(method, path, body, mode) {
     const b = body || {};
     const t = b.merges_per_day_target;
     const { poll_interval_s: every, github_requests_per_hour: hourly, github_app_requests_per_hour: appHourly } = b;
-    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules or burst');
+    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && !b.vm_prices && !b.vm_limit && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules, vm_prices, vm_limit or burst');
     if (every !== undefined && !(every >= 30 && every <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30–3600');
     if (hourly !== undefined) checkRequests(hourly);
     if (appHourly !== undefined) checkAppRequests(appHourly);
@@ -2571,7 +2584,11 @@ export async function handle(method, path, body, mode) {
       }
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
+    const row = (b.vm_prices || []).findIndex(x => !x.names.length);
+    if (row >= 0) throw new ApiError(400, 'bad_request', `price row ${row + 1}: name at least one machine`);
     if (rules) state.cur.provider_rules = rules;
+    if (b.vm_prices) state.cur.vm_prices = b.vm_prices;
+    if (b.vm_limit) state.cur.vm_limit = b.vm_limit;
     if (every !== undefined) state.cur.poll_interval_s = every;
     if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
     if (appHourly !== undefined) state.cur.github_app_requests_per_hour = appHourly;

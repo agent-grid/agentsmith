@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/vmcost"
 )
@@ -75,7 +77,7 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 	if err != nil {
 		return nil, err
 	}
-	out := &api.VMCosts{AsOf: now, DayStart: day, MonthStart: month, Machines: []api.VMCostMachine{}, NoAgent: []api.VMCostNoAgent{}}
+	out := &api.VMCosts{AsOf: now, DayStart: day, MonthStart: month, Machines: []api.VMCostMachine{}, Unattached: []api.VMCostRow{}, NoAgent: []api.VMCostRow{}}
 	if since.IsZero() {
 		since = now
 	} else {
@@ -93,7 +95,7 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 			continue
 		}
 		p, found := prices.For(m.Name)
-		row := api.VMCostMachine{ID: m.ID, Name: m.Name, On: m.OnNow, Behind: m.Missing,
+		row := api.VMCostMachine{ID: m.ID, Name: m.Name, On: m.OnNow, Removed: gone, Behind: m.Missing,
 			Today: periodCost(byID[m.ID], p, laterOf(day, since), now), Month: periodCost(m, p, laterOf(month, since), now)}
 		if found {
 			shown := shownPrice(p)
@@ -120,13 +122,21 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 	}
 	for _, p := range prices {
 		for _, n := range p.Names {
-			if !strings.Contains(n, "*") && !names[strings.ToLower(n)] {
-				out.NoAgent = append(out.NoAgent, api.VMCostNoAgent{Name: n, Price: shownPrice(p)})
+			row := api.VMCostRow{Name: n, Price: shownPrice(p)}
+			switch {
+			case p.Unattached:
+				out.Unattached = append(out.Unattached, row)
+				out.Now.FixedUSDPerHour += vmcost.DiskUSDPerMonth(p) / vmcost.HoursPerMonth
+				addTotals(&out.Today, periodCost(store.MachineOn{}, p, laterOf(day, since), now))
+				addTotals(&out.Month, periodCost(store.MachineOn{}, p, laterOf(month, since), now))
+			case !strings.Contains(n, "*") && !names[strings.ToLower(n)]:
+				out.NoAgent = append(out.NoAgent, row)
 			}
 		}
 	}
-	out.Limit = limitUsed(limit, covered.Machines, today, prices)
-	return out, nil
+	out.Limit, _ = limitUsed(limit, covered.Machines, today, prices)
+	out.RunsToday, err = s.Store.FleetRuns(ctx, day)
+	return out, err
 }
 
 func shownPrice(p api.VMPrice) api.VMCostPrice {
@@ -142,8 +152,9 @@ func shownPrice(p api.VMPrice) api.VMCostPrice {
 }
 
 // limitUsed is what counts against the daily limit, nil when none is set or it
-// covers no machine. It covers the machines the scaler may start and stop.
-func limitUsed(limit api.VMLimit, covered []api.ScalerMachine, today []store.MachineOn, prices vmcost.Prices) *api.VMLimitUsed {
+// covers no machine, and the same by machine id. It covers the machines the
+// scaler may start and stop.
+func limitUsed(limit api.VMLimit, covered []api.ScalerMachine, today []store.MachineOn, prices vmcost.Prices) (*api.VMLimitUsed, vmcost.Spend) {
 	var ids []string
 	names := map[string]string{}
 	for _, m := range today {
@@ -154,7 +165,7 @@ func limitUsed(limit api.VMLimit, covered []api.ScalerMachine, today []store.Mac
 		}
 	}
 	if len(ids) == 0 || limit.USDPerDay == 0 {
-		return nil
+		return nil, vmcost.Spend{}
 	}
 	spend := store.SpendOf(today, prices, ids)
 	out := &api.VMLimitUsed{USDPerDay: limit.USDPerDay, USD: spend.USD, Machines: len(ids), Reached: spend.USD >= limit.USDPerDay}
@@ -164,7 +175,37 @@ func limitUsed(limit api.VMLimit, covered []api.ScalerMachine, today []store.Mac
 	for _, id := range spend.NotRecorded {
 		out.NotRecorded = append(out.NotRecorded, names[id])
 	}
-	return out
+	return out, spend
+}
+
+// attentionCost adds cost_limit: the daily limit is reached. It returns the ids
+// of covered machines whose hours are not up to date.
+func (s *Server) attentionCost(ctx context.Context, now time.Time, add func(mcp.AttentionItem)) ([]string, error) {
+	limit, err := s.Store.VMLimit(ctx)
+	if err != nil || limit.USDPerDay == 0 {
+		return nil, err
+	}
+	covered, err := s.Store.ScalerSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	prices, err := s.Store.VMPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	day := vmcost.DayStart(now)
+	today, err := s.Store.MachinesOn(ctx, day, now)
+	if err != nil {
+		return nil, err
+	}
+	used, spend := limitUsed(limit, covered.Machines, today, prices)
+	if used != nil && used.Reached {
+		add(mcp.AttentionItem{ID: mcp.KindCostLimit, Kind: mcp.KindCostLimit, Severity: mcp.SeverityWarning,
+			Summary:  fmt.Sprintf("The machines under the daily cost limit cost an estimated $%.2f in compute today (UTC); the limit is $%.2f. Nothing is stopped by it.", used.USD, used.USDPerDay),
+			Evidence: mcp.Evidence{CostUSD: &used.USD, LimitUSD: &used.USDPerDay, RunnersAffected: used.Machines},
+			Next:     mcp.Next{Tool: "list_machines", Args: map[string]string{}}})
+	}
+	return spend.NotRecorded, nil
 }
 
 // periodCost is a machine's cost from from until now. Disks, addresses and
@@ -269,6 +310,8 @@ func cleanVMPrices(in []api.VMPrice) ([]api.VMPrice, error) {
 			}
 		}
 		switch {
+		case p.Unattached && (len(p.Disks) == 0 || p.ComputeUSDPerHour != nil || p.AddressUSDPerMonth != nil || p.PurchaseUSD != nil || strings.Contains(strings.Join(names, ""), "*")):
+			return nil, inputErrorf("price row %d: storage attached to nothing has disks, no other price and no * in its name", n)
 		case !known:
 			return nil, inputErrorf("price row %d: enter at least one price", n)
 		case (p.PurchaseUSD != nil) != (p.LifetimeMonths != 0), p.LifetimeMonths < 0 || p.LifetimeMonths > 240:
@@ -317,6 +360,8 @@ func cleanVMNames(in []string, seen map[string]bool) ([]string, error) {
 		switch {
 		case n == "" || utf8.RuneCountInString(n) > maxVMNameLength:
 			return nil, inputErrorf("a name must be 1–%d characters", maxVMNameLength)
+		case strings.Contains(n, ","):
+			return nil, inputErrorf("a name must not contain a comma")
 		case !printable(n):
 			return nil, inputErrorf("a name must not contain control characters")
 		case seen[strings.ToLower(n)]:

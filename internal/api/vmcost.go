@@ -15,6 +15,9 @@ type VMPrice struct {
 	// PurchaseUSD, for owned hardware, is spread over LifetimeMonths.
 	PurchaseUSD    *float64 `json:"purchase_usd,omitempty"`
 	LifetimeMonths int      `json:"lifetime_months,omitempty"`
+	// Unattached: Names are not machines but storage attached to nothing. Only
+	// Disks may be set, and they count in every total.
+	Unattached bool `json:"unattached,omitempty"`
 }
 
 // VMDisk is one disk as its cloud bills it. The agent sees only mounted
@@ -44,15 +47,19 @@ type VMCosts struct {
 	Today      VMCostTotals    `json:"today"`
 	Month      VMCostTotals    `json:"month"`
 	Machines   []VMCostMachine `json:"machines"` // by name
-	// NoAgent are the exact names in the price list that no machine has: a
-	// machine without an agent, or storage of no machine. Their cost is in no
-	// figure here.
-	NoAgent []VMCostNoAgent `json:"no_agent"`
-	Limit   *VMLimitUsed    `json:"limit,omitempty"` // absent when none is set or it covers no machine
+	// Unattached is the storage attached to nothing. It is in every total.
+	Unattached []VMCostRow `json:"unattached"`
+	// NoAgent are the exact names in the price list that no machine has. Their
+	// cost is in no figure here.
+	NoAgent []VMCostRow  `json:"no_agent"`
+	Limit   *VMLimitUsed `json:"limit,omitempty"` // absent when none is set or it covers no machine
+	// RunsToday are the CI runs with a job created today that ran on these
+	// machines.
+	RunsToday int `json:"runs_today"`
 }
 
-// VMCostNoAgent is a price row's name without a machine.
-type VMCostNoAgent struct {
+// VMCostRow is one name of a price row, without a machine.
+type VMCostRow struct {
 	Name  string      `json:"name"`
 	Price VMCostPrice `json:"price"`
 }
@@ -94,6 +101,8 @@ type VMCostMachine struct {
 	Name  string       `json:"name"`
 	On    bool         `json:"on"`
 	Price *VMCostPrice `json:"price,omitempty"` // absent when no row matches
+	// Removed this month: only its costs until then count.
+	Removed bool `json:"removed,omitempty"`
 	// Behind: it is on, but its hours are not up to date.
 	Behind bool         `json:"behind,omitempty"`
 	Today  VMCostTotals `json:"today"`
@@ -109,4 +118,53 @@ type VMLimitUsed struct {
 	// Names of covered machines that USD leaves out or may count too low.
 	NoPrice     []string `json:"no_price,omitempty"`
 	NotRecorded []string `json:"not_recorded,omitempty"`
+}
+
+// CloudCostRow is what a cloud billed for one UTC day, service and region.
+// Nothing finer is accepted: no subscription, resource group or resource.
+type CloudCostRow struct {
+	Day     string  `json:"day"` // 2026-05-10
+	Service string  `json:"service"`
+	Region  string  `json:"region"`
+	USD     float64 `json:"usd"` // negative for a credit
+}
+
+// CloudCostsPut is the body of PUT /api/ui/cloud-costs: Rows replace all that
+// was stored for the days they name.
+type CloudCostsPut struct {
+	Rows []CloudCostRow `json:"rows"`
+}
+
+// CloudCosts is GET /api/ui/cloud-costs: what was billed in the last month
+// with imported costs, beside the estimate.
+type CloudCosts struct {
+	ImportedAt *time.Time      `json:"imported_at,omitempty"` // absent before the first import
+	Month      string          `json:"month"`                 // 2026-05, "" before the first import
+	MonthUSD   float64         `json:"month_usd"`
+	YearUSD    float64         `json:"year_usd"` // the same year, all imported days
+	Days       []CloudCostDay  `json:"days"`     // newest first
+	Services   []CloudCostPart `json:"services"` // of the month, highest first
+	Regions    []CloudCostPart `json:"regions"`
+}
+
+// CloudCostDay is one billed day.
+type CloudCostDay struct {
+	Day string  `json:"day"`
+	USD float64 `json:"usd"`
+	// Provisional: imported on that day or the next, when the cloud had not
+	// reported all of it yet.
+	Provisional bool `json:"provisional,omitempty"`
+	// EstimateUSD is the estimate for the whole day, without owned hardware.
+	// Absent for today, for a day before the first recorded hour, and when none
+	// of the machines that were on has a compute price.
+	EstimateUSD *float64 `json:"estimate_usd,omitempty"`
+	// Unpriced machines were on that day without a compute price: their compute
+	// is not in EstimateUSD.
+	Unpriced int `json:"unpriced,omitempty"`
+}
+
+// CloudCostPart is one service's or region's part.
+type CloudCostPart struct {
+	Name string  `json:"name"`
+	USD  float64 `json:"usd"`
 }
