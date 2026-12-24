@@ -23,7 +23,7 @@ var laneNames = []string{"first", "rest", "third"}
 // sharedPerfServer builds its database once per test process. Keep its users
 // together and budget one cold initialization, rather than splitting that cost
 // across shards or counting the initializer's historical timing twice.
-const sharedPerfSetupMS = 4_000
+const sharedPerfSetupMS = 12_000
 
 var sharedPerfUsers = []string{
 	"TestSharedSamplesSameResults",

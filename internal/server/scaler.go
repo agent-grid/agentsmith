@@ -87,7 +87,7 @@ type scalerLast struct {
 	// StaleSince is since when the jobs were read too long ago.
 	StaleSince *time.Time `json:"stale_since,omitempty"`
 	// UnreadSince is since when, without a break, scaler.QueueNotRead holds a real
-	// stop back.
+	// stop back. A read that fails holds it back for that reason while Stale too.
 	UnreadSince *time.Time `json:"unread_since,omitempty"`
 	// HeldSince is since when real starts are held back because no request is left
 	// to ask for their jobs (refusedNotAsked).
@@ -223,7 +223,8 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 	if d.Stale { // nothing was decided: what was in force stays, and is not new next time
 		for _, r := range last.Refusals {
-			if r.Reason != scaler.Stale && r.Reason != refusedLists {
+			// Of a read that fails, decide has said again what it holds back.
+			if r.Reason != scaler.Stale && r.Reason != refusedLists && !(r.Reason == scaler.QueueNotRead && p.readFails()) {
 				next.Refusals = append(next.Refusals, r)
 			}
 		}
@@ -342,13 +343,17 @@ func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, er
 // While the fast read is paused only full syncs read the queue, and they list
 // only the runs of the last 24 hours: a re-run of an older one is not seen. So
 // a pause holds at once, in words of its own. When the fast read fails instead,
-// QueueHoldsStops holds once its last lists are over 90 s old.
+// QueueHoldsStops holds once its last lists are over 90 s old, and says that it
+// failed.
 func (p waitPicture) stopsHeld(now time.Time) string {
 	if p.read != nil && p.read.PauseReason != "" {
 		return "the queue read is paused"
 	}
 	return store.QueueHoldsStops(p.read, now)
 }
+
+// readFails: the last fast read of the queue failed.
+func (p waitPicture) readFails() bool { return p.read != nil && p.read.Failed }
 
 // scalerInput is the demand and the capacity now. Demand is only what the last
 // read of the queue saw (Server.queue), and what askJob found out since.

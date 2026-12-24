@@ -45,10 +45,11 @@ export function staleQueue(g) {
 }
 
 // "3 runs not read yet": open runs whose jobs the queue read does not know, so
-// more may wait, and no machine is stopped meanwhile. '' for none.
+// more may wait, and no machine is stopped meanwhile. '' for none. Lists that
+// are old because the queue read fails are not named: staleQueue says that.
 export function unreadRuns(g) {
   const q = (g && g.queue) || {}, n = q.runs_unread || 0;
-  if (!n) return q.list_capped ? 'not all runs read yet' : '';
+  if (!n) return q.list_capped && !q.failed ? 'not all runs read yet' : '';
   return `${n}${q.list_capped ? '+' : ''} ${n === 1 && !q.list_capped ? 'run' : 'runs'} not read yet`;
 }
 

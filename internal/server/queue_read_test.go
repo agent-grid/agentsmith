@@ -900,6 +900,70 @@ func TestQueueReadStaleIsSaid(t *testing.T) {
 	}
 }
 
+// The fast read fails for 15 minutes, with a full sync every 4 (#662). The
+// page's mark, the attention item and the reason that holds stops stay as they
+// are after each sync, and all go with the first read that succeeds.
+func TestAFailingQueueReadIsSaidSteadily(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.appPace()
+	e.read(10 * time.Second)
+	item := func() (found *mcp.AttentionItem) {
+		out, err := e.s.attention(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range out.Items {
+			if it.Kind == mcp.KindQueueReadStale {
+				found = &it
+			}
+		}
+		return found
+	}
+	fresh := 0
+	said := func(at time.Duration) {
+		t.Helper()
+		ov, err := e.s.computeOverview(t.Context(), "1h", time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := ov.GitHub.Queue
+		if !q.Failed || !q.DisplayStale || !strings.HasPrefix(q.LastError, "acme/web: ") || q.FailedSince == nil || !q.FailedSince.Equal(e.t0.Add(time.Minute)) {
+			t.Fatalf("%s: the page gets %+v", at, q)
+		}
+		if at < 2*time.Minute { // the read before it still counts
+			return
+		}
+		if !q.Stale {
+			fresh++
+		}
+		if why := e.holds(); why != "the last queue read failed" {
+			t.Fatalf("%s: stops held: %q", at, why)
+		}
+		if it := item(); it == nil || it.Severity != mcp.SeverityWarning || *it.Since != *mcp.TimePtr(q.FailedSince) || !strings.HasPrefix(it.Summary, "The last fast read of the waiting and running jobs failed") || strings.Contains(it.Summary, "none is started") != q.Stale {
+			t.Fatalf("%s: item %+v", at, it)
+		}
+	}
+	for m := 1; m <= 16; m++ {
+		at := time.Duration(m) * time.Minute
+		e.hub.edit(func() { e.hub.fail = func(path string) bool { return strings.HasSuffix(path, "/actions/runs") } })
+		e.read(at)
+		e.hub.edit(func() { e.hub.fail = nil })
+		said(at)
+		if m%4 == 0 {
+			e.now = e.now.Add(30 * time.Second)
+			e.full()
+			said(at + 30*time.Second)
+		}
+	}
+	if fresh < 6 {
+		t.Fatalf("%d looks right after a full sync", fresh)
+	}
+	e.read(17 * time.Minute)
+	if q := e.status().Queue; q.Failed || q.DisplayStale || q.LastError != "" || q.FailedSince != nil || e.holds() != "" || item() != nil {
+		t.Fatalf("after a read that succeeds: %+v, %q, %+v", q, e.holds(), item())
+	}
+}
+
 // Case 6: under the floor of a sync on request the fast read pauses and says
 // so. The full sync, which has a lower floor, goes on and refreshes the queue.
 func TestQueueReadPausesUnderTheFloor(t *testing.T) {
@@ -1047,6 +1111,7 @@ func TestQueueReadRequestsPerHour(t *testing.T) {
 		{"busy hour, 60 s", 300, 1500, 60, 3000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // each case has its own server, GitHub and clock
 			e := queueTest(t, "acme/web", "acme/api")
 			// No cap, and an allowance that never gets low.
 			e.s.jobs.requestLimit = 1 << 20
