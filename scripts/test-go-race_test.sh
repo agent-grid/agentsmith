@@ -197,9 +197,12 @@ check_arguments() {
 usual='-gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc=-race=false'
 usual="$usual -gcflags=modernc.org/memory=-race=false -gcflags=modernc.org/mathutil=-race=false"
 check_arguments false "$usual" '' ''
-# CI sets a timings path, which takes the -json branch. The daily run ignores it.
+# CI sets a timings path, which takes the -json branch. The daily run keeps no
+# timings there.
 check_arguments false "$usual" "$tmp/stub-timings.json" '-json '
-check_arguments true -count=1 "$tmp/stub-timings.json" ''
+check_arguments true -count=1 '' ''
+check_arguments true -count=1 "$tmp/stub-timings.json" '-json '
+test ! -e "$tmp/stub-timings.json"
 if GOFLAGS='-gcflags=./internal/server=-race=false' sh scripts/test-go-race.sh first >/dev/null 2>&1; then
 	echo "the race lanes accepted gcflags from GOFLAGS" >&2
 	exit 1
@@ -252,5 +255,21 @@ go run "$here/race-test-timings.go" "$tmp/parallel.json" 0 >parallel-log <<'EOF'
 EOF
 grep -A2 '"test": "TestCases"' "$tmp/parallel.json" | grep -q '"seconds": 7.5$'
 grep -A2 '"test": "TestWaits"' "$tmp/parallel.json" | grep -q '"seconds": 1$'
+if grep -q 'Skipped tests' parallel-log; then
+	echo "the log lists skipped tests where none was skipped" >&2
+	exit 1
+fi
+# The log names each skipped case and its reason. The daily run's report goes to
+# /dev/null.
+go run "$here/race-test-timings.go" /dev/null 0 >skipped-log <<'EOF'
+{"Action":"run","Package":"example.com/server","Test":"TestCases"}
+{"Action":"output","Package":"example.com/server","Test":"TestCases/b","Output":"=== RUN   TestCases/b\n"}
+{"Action":"output","Package":"example.com/server","Test":"TestCases/b","Output":"    cases_test.go:3: measured only: runs daily\n"}
+{"Action":"output","Package":"example.com/server","Test":"TestCases/b","Output":"--- SKIP: TestCases/b (0.00s)\n"}
+{"Action":"skip","Package":"example.com/server","Test":"TestCases/b","Elapsed":0}
+{"Action":"pass","Package":"example.com/server","Test":"TestCases","Elapsed":1}
+{"Action":"pass","Package":"example.com/server","Elapsed":1}
+EOF
+grep -qx '  TestCases/b: cases_test.go:3: measured only: runs daily' skipped-log
 
 echo "race lane routing and timings: ok"

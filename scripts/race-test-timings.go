@@ -54,6 +54,8 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 	result := report{Tests: []timing{}}
 	failedTests := make(map[string]bool)
 	started, paused := make(map[string]time.Time), make(map[string]bool)
+	last := make(map[string]string) // each test's latest log line
+	var skipped []string
 	for {
 		var e event
 		if err := decoder.Decode(&e); errors.Is(err, io.EOF) {
@@ -80,7 +82,14 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 			}
 			continue
 		}
-		if e.Action == "pause" {
+		switch e.Action {
+		case "output":
+			if line := strings.TrimSpace(e.Output); line != "" && !strings.HasPrefix(line, "=== ") && !strings.HasPrefix(line, "--- ") {
+				last[e.Test] = line
+			}
+		case "skip":
+			skipped = append(skipped, e.Test+": "+last[e.Test])
+		case "pause":
 			paused[e.Test] = true
 			if parent, _, sub := strings.Cut(e.Test, "/"); sub {
 				paused[parent+"/"] = true
@@ -125,6 +134,13 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 		fmt.Println("Slowest top-level tests (including subtests)")
 		for _, test := range result.Tests[:min(20, len(result.Tests))] {
 			fmt.Printf("%8.3fs  %s (%s)\n", test.Seconds, test.Test, test.Outcome)
+		}
+	}
+	// Nothing is left out silently: name each skipped test and case, and why.
+	if len(skipped) != 0 {
+		fmt.Println("Skipped tests")
+		for _, test := range skipped {
+			fmt.Printf("  %s\n", test)
 		}
 	}
 	data, err := json.MarshalIndent(result, "", "  ")

@@ -25,10 +25,11 @@ case $(go env GOFLAGS) in
 	;;
 esac
 # The daily CI run checks SQLite too, and never reuses a cached result. It
-# writes no timings: they would skew the lane weights.
+# prints its slowest and skipped tests but keeps no timings: they would skew the
+# lane weights.
 if [ "${AGENTSMITH_RACE_SQLITE:-}" = true ]; then
 	race_scope=-count=1
-	unset AGENTSMITH_RACE_TIMINGS
+	AGENTSMITH_RACE_TIMINGS=${AGENTSMITH_RACE_TIMINGS:+/dev/null}
 fi
 
 case ${1:-} in
