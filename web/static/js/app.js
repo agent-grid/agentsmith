@@ -10,6 +10,7 @@ import * as kit from './kit/index.js';
 import { forgetWatched } from './projects.js';
 import { announce, renderAround } from './filterpicker.js';
 import { isCurrent, nextNavigation } from './navstate.js';
+import { buildLabel, loadedBuild, watchBuild } from './newversion.js';
 
 const NAV = [
   ['overview', 'Overview', 'layout-dashboard'],
@@ -46,9 +47,12 @@ const NOT_FOUND = {
 };
 
 const root = document.getElementById('app');
+const BUILD = loadedBuild() || (api.mode ? 'v0.4.0' : ''); // the mock server's version
 
 let current = null; // { key, page, ctx }
 let seq = 0;
+let shownPath = null; // the hash without its query, of the last route
+const build = watchBuild({ paused: () => !!current?.ctx.paused });
 
 // Parse "#/repos/acme/web?window=7d" → { parts: ['repos','acme','web'], query }
 function parseHash() {
@@ -106,6 +110,7 @@ function shell(navKey) {
     api.mode ? h('span', { class: 'badge', title: 'Data is generated in the browser. Open with ?mock=0 to use the server.' }, 'mock data') : null,
     themeSwitch(),
     logout,
+    BUILD ? h('span', { class: 'build', title: `AgentSmith ${BUILD}` }, `Build ${buildLabel(BUILD)}`) : null,
     outMsg);
   const side = h('aside', { class: 'side' },
     h('a', { class: 'brand', href: '#/overview', 'aria-label': 'AgentSmith, overview' }, wordmark()),
@@ -193,6 +198,10 @@ window.addEventListener('popstate', () => {
 });
 
 async function route() {
+  // With a newer build on the server, the next page comes with a full reload.
+  const path = location.hash.split('?')[0], moved = shownPath !== null && path !== shownPath;
+  shownPath = path;
+  if (moved && build.pageLeft()) return;
   current?.ctx.openFilter?.close(false);
   announce('');
   const my = ++seq;
