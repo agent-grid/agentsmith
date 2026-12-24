@@ -1,6 +1,6 @@
 // run.mjs AGENTSMITH CHROME TMPDIR SHOTSDIR: start our server on loopback with a
 // new data dir and a password made here, open the dashboard in headless
-// Chromium, and go through scenarios.mjs. Screenshots go to SHOTSDIR, also of
+// Chromium, and go through scenarios.mjs, several at a time. Screenshots go to SHOTSDIR, also of
 // what failed. The browser's only way out is a proxy that does not exist; a
 // server that calls another machine through a proxy fails the check.
 import { spawn } from 'node:child_process';
@@ -9,12 +9,14 @@ import { once } from 'node:events';
 import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import { launch, until } from './browser.mjs';
+import { lanes, launch, until } from './browser.mjs';
 import { SCENARIOS } from './scenarios.mjs';
 
 const [bin, chrome, tmp, shots] = process.argv.slice(2).map(p => resolve(p));
+const data = join(tmp, 'data');
 const children = [];
-let failed = 0;
+const AT_ONCE = 3; // pages
+let failed = 0; // problems of the whole run
 const fail = text => { failed++; console.log(`FAIL ${text}`); };
 
 // Each child leads its own process group, so that its helpers stop with it.
@@ -28,8 +30,8 @@ const start = (cmd, args, env = {}) => {
 const stop = () => { for (const c of children) try { process.kill(-c.pid, 'SIGKILL'); } catch { /* gone already */ } };
 process.on('exit', stop);
 for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => process.exit(1));
-let report = () => {}; // prints what is wrong with the page that is open
-setTimeout(() => { report(); console.log('FAIL the check took longer than 3 minutes'); process.exit(1); }, 180_000).unref();
+const reports = new Set(); // each prints what is wrong with one page that is open
+setTimeout(() => { for (const r of reports) r(); console.log('FAIL the check took longer than 3 minutes'); process.exit(1); }, 180_000).unref();
 
 // listen is a listener on a free loopback port.
 const listen = async onConnection => {
@@ -45,7 +47,7 @@ async function serve(password) {
   const free = await listen();
   const address = `127.0.0.1:${free.address().port}`;
   await new Promise(done => { free.close(done); });
-  const proxy = `http://127.0.0.1:${trap.address().port}`, data = join(tmp, 'data');
+  const proxy = `http://127.0.0.1:${trap.address().port}`;
 
   const init = start(bin, ['server', 'init', '--data-dir', data, '--listen', address, '--password-stdin']);
   let said = '';
@@ -64,32 +66,52 @@ async function serve(password) {
   return `http://${address}`;
 }
 
+// credential stores a made-up credential of on-demand VMs, name azure or
+// github, as an admin does: with the command on the server.
+async function credential(name, value) {
+  const c = start(bin, ['server', 'burst', 'set-credential', name, '--data-dir', data]);
+  c.stdin.end(value);
+  const [code] = await once(c, 'exit');
+  if (code) throw new Error(`set-credential ${name} ended with ${code}`);
+}
+
+// check goes through one scenario in one view, in a page of its own. It never
+// rejects: what is wrong is reported under its own name, and the others go on.
+async function check(browser, s, view, env) {
+  const name = `${s.name} ${view.name}`, began = Date.now();
+  let page = { problems: [] }, bad = 0;
+  const report = () => { for (const p of page.problems.splice(0)) { bad++; fail(`${name}: ${p.replaceAll(env.password, '***')}`); } };
+  const shot = (what, checked) => page.shot(join(shots, `${s.name}-${what}-${view.name}.png`), checked);
+  reports.add(report);
+  try {
+    page = await browser.open(view);
+    await s.run(page, { ...env, shot });
+    await page.check(); // also what came after the last step
+  } catch (e) {
+    page.problems.unshift(e.message);
+    report(); // first: the picture may never come
+    if (page.shot && !browser.dead) await shot('failed', false).catch(e2 => page.problems.push(`no screenshot: ${e2.message}`));
+  }
+  report();
+  if (!bad) console.log(`ok   ${name} (${Date.now() - began} ms)`);
+  if (page.close && !browser.dead) await page.close().catch(e => page.problems.push(`not closed: ${e.message}`));
+  report();
+  reports.delete(report);
+}
+
 async function main() {
   await mkdir(shots, { recursive: true });
   const password = randomBytes(24).toString('base64url');
   const origin = await serve(password);
   const browser = await launch(chrome, join(tmp, 'profile'), origin, start);
-  for (const s of SCENARIOS) {
-    for (const view of s.views) {
-      const name = `${s.name} ${view.name}`, began = Date.now();
-      const page = await browser.open(view);
-      const shot = (what, checked) => page.shot(join(shots, `${s.name}-${what}-${view.name}.png`), checked);
-      report = () => { for (const p of page.problems.splice(0)) fail(`${name}: ${p.replaceAll(password, '***')}`); };
-      const before = failed;
-      try {
-        await s.run(page, { password, shot });
-        await page.check(); // also what came after the last step
-      } catch (e) {
-        page.problems.unshift(e.message);
-        report(); // first: the picture may never come
-        if (browser.dead) return;
-        await shot('failed', false).catch(e2 => page.problems.push(`no screenshot: ${e2.message}`));
-      }
-      report();
-      if (failed === before) console.log(`ok   ${name} (${Date.now() - began} ms)`);
-      await page.close();
-    }
-  }
+  const all = SCENARIOS.flatMap(s => s.views.map(view => [s, view]));
+  let waiting = all.length;
+  const run = async ([s, view]) => { waiting--; await check(browser, s, view, { password, credential }); };
+  const alive = () => !browser.dead;
+  // Those on the real server share its state: one after another, in one lane.
+  const server = all.filter(([s]) => s.server), mock = all.filter(([s]) => !s.server);
+  await lanes(AT_ONCE, [() => lanes(1, server.map(x => () => run(x)), alive), ...mock.map(x => () => run(x))], alive);
+  if (waiting) fail(`the browser is gone, ${waiting} runs were not started`);
 }
 
 await main().catch(e => fail(e.message));

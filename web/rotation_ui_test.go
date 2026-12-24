@@ -9,6 +9,7 @@ import (
 // waiting and running job, and only a note says how many were read earlier
 // and when. Nothing is marked outdated or unconfirmed.
 func TestRotationNote(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const say = main => console.log(["tile:Waiting for a runner", "waiting-earlier", "tile:Running", "running-earlier", "stale"].map(k => k + ": " + scopeText(main, k)).join("\n") + "\n" + livePanel(main).slice(0, 160));
 say(await overview("rotation"));
@@ -37,6 +38,7 @@ Live jobs 30 running · 218 waiting Showing`)
 // The mock's dry run works from all waiting jobs and says which it read
 // earlier, for the whole fleet under a project filter too.
 func TestMockRotationDryRun(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map([["agentsmith.mock", "rotation"], ["agentsmith.mock.authed", "1"]]);
 globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };

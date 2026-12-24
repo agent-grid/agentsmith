@@ -7,6 +7,7 @@ import "testing"
 // sits behind a Details toggle that starts closed and stays open once the
 // reader opened it, across a re-render.
 func TestOverviewCardsSayItPlainly(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const { openTotals } = await import("./js/mock_waiting.js");
 const tile = (main, id) => { let f = null; walk(main, n => { if (!f && n.attrs && n.attrs["data-scope"] === "tile:" + id) f = n; }); return f; };
@@ -114,6 +115,7 @@ utilization while waiting: Not full on average, yet jobs are waiting now: see Bu
 // A waiting group's one plain sentence names no runner, machine or label;
 // those stay in the lines behind the row's Why toggle.
 func TestWaitingPlainWhy(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const m = (runners, busy, pressure) => ({ machine: "mac-1", runners, busy, pressure: pressure || [], disk_pct: 94 });
 for (const g of [
@@ -148,6 +150,7 @@ What they ask for is not known from their labels: they name none, and may ask fo
 // Benchmarks cells show the median duration and how it compares; queue time
 // is not on the cell (it stays in the cell's details).
 func TestBenchmarksCellsHideQueueTime(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const bm = await import("./js/pages/benchmarks.js");
 const main = new Node("main");

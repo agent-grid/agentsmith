@@ -11,6 +11,7 @@ import (
 // never labelled a bare "preview". The runner-invitation refusal says Windows
 // is watch-only and never tells the user to add the runner afterwards (#350).
 func TestWindowsTabWatchOnlyNote(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {

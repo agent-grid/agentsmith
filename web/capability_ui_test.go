@@ -9,6 +9,7 @@ import (
 // that can take it idles, and never "N runners are idle." in the ok tone
 // while any job waits.
 func TestRunnersSentence(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const now = Date.parse("2026-01-02T12:00:00Z");
 const g = (min, labels, cause, jobs = 1, more = {}) => ({ repo: "acme/web", labels, jobs, cause, hosted: cause === "hosted",
@@ -116,6 +117,7 @@ say("no waiting picture", null, 1);`)
 // Jobs none of them can take are counted apart, set no tone, and never read
 // as jobs no runner of the fleet can take.
 func TestRunnersSentenceScoped(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const now = Date.parse("2026-01-02T12:00:00Z");
 const g = (min, labels, cause, jobs = 1, more = {}) => ({ repo: "acme/web", labels, jobs, cause, hosted: cause === "hosted",
@@ -184,6 +186,7 @@ console.log(w.capabilityNotes({ capability: [], capability_unmatched: 1 }).join(
 
 // Each row's state in words, with a shape that follows the wait.
 func TestCapabilityState(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const now = Date.parse("2026-01-02T12:00:00Z");
 const ago = min => new Date(now - min * 60e3).toISOString();
@@ -261,6 +264,7 @@ console.log(JSON.stringify([w.capabilityNotes({ capability_more: 0, capability_u
 // A row's org runners whose group access is not verified are said in words
 // in every cell, never by a colour alone.
 func TestPossibleCells(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 for (const c of [
   { possible: 0, waiting: 1, waiting_possible: 0 },
@@ -292,6 +296,7 @@ for (const c of [
 // groups, the rows, the Busy runners sentence, Routing and Machines agree on
 // which are able (group verified) and which only might.
 func TestMockOrgFleet(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const w = await import("./js/waiting.js");
 const get = p => handle("GET", p, null, "orgfleet");
@@ -333,6 +338,7 @@ process.exit(0);`)
 
 // The panel on the page, from the mock states; hidden for a server without Overview.capability.
 func TestCapabilityPanel(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
 const { handle } = await import("./js/mock.js");
 const txt = n => (n ? n.textContent.replace(/\s+/g, " ").trim() : "none");

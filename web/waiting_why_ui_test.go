@@ -7,6 +7,7 @@ import (
 
 // #187: each waiting group in plain words, from the server's fixed codes.
 func TestWaitingWhyWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const g = { repo: "acme/web", labels: ["self-hosted", "macOS", "mac-ci"], jobs: 7, eligible: 2, eligible_busy: 2, possible: 0, cause: "saturated",
   ask: { os: "macOS", arch: "", labels: ["mac-ci"] },
@@ -73,6 +74,7 @@ console.log([
 // ?mock=saturated reproduces #187: seven waiting on mac-1's busy, disk-full,
 // swapping runners, beside eight idle runners that can't take them.
 func TestMockSaturated(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const ov = await handle("GET", "/api/ui/overview?window=24h", null, "saturated");
 const g = ov.waiting.groups[0];
@@ -97,6 +99,7 @@ console.log([w.waiting.jobs, w.runners.online, w.waiting.groups[0].cause].join("
 // mixes an old hosted job with young self-hosted jobs gets the hosted
 // counting row and no self-hosted row, and the reverse.
 func TestQueueRowsPlanMixed(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const now = Date.parse("2026-11-30T12:00:00Z");
 const at = m => new Date(now - m * 60000).toISOString();
@@ -124,6 +127,7 @@ console.log(w.causeText({ ...old, cause: "saturated", matching: [{ machine: "mac
 // on a dangling "registered to", "for" or comma (#197 review). Every reason
 // with every field empty, then the cases with real data.
 func TestIdleWordsNeverEndMidSentence(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const reasons = ["other_repo", "wrong_platform", "missing_labels", "release_only", "org_runner", "something_new"];
 const bad = [];
@@ -159,6 +163,7 @@ process.exit(0);`)
 // on its machine, never "no online runner matches"; idle reasons never
 // repeat in the same words; an unresolved flattened scope reads as unknown.
 func TestWaitingOrgBusyWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const g = { repo: "acme/web", labels: ["self-hosted", "gpu"], jobs: 2, eligible: 0, eligible_busy: 0, possible: 1, cause: "org_only",
   ask: { os: "", arch: "", labels: ["gpu"] },
@@ -202,6 +207,7 @@ for (const words of [w.tileIdleWords(ov), w.whyLines(g)[1]]) {
 // verified, might take the jobs: Details never count it among those that
 // can't, and say nothing when it is the only idle one.
 func TestTileIdleWordsLeavesOutOrgRunners(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const org = { reason: "org_runner", runners: 1, os: "Linux", arch: "X64" };
 const pic = idle => ({ jobs: 1, idle_runners: idle.length, idle_possible: 1, groups: [{ repo: "acme/web", labels: ["self-hosted", "gpu"], jobs: 1, cause: "org_only",
@@ -242,6 +248,7 @@ console.log(said.text + " / " + said.more);`)
 
 // ?mock=orgbusy: the mock server tells the #274 story the same way.
 func TestMockOrgBusy(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const w = await import("./js/waiting.js");
 const ov = await handle("GET", "/api/ui/overview?window=24h", null, "orgbusy");
@@ -265,6 +272,7 @@ console.log(w.machineWaitingTip(b1).join("|"));`)
 // Review of #275: a machine whose only part in the wait is an org runner
 // gets a tip line, with its pressure, like a matching one.
 func TestMachineWaitingTipOrgRunner(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 console.log(w.machineWaitingTip({ match_runners: 0, match_busy: 0, possible_runners: 1, possible_busy: 1, pressure: ["disk_full"], idle: [] }, { pct: 94.2, mount: "" }).join("|"));
 console.log(w.machineWaitingTip({ match_runners: 2, match_busy: 2, possible_runners: 2, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }] }).join("|"));

@@ -215,6 +215,12 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			changed = true
 			if ok {
 				reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
+				// Registered again in the same directory: what it was is gone.
+				if old.name != r.Name || old.scope != r.Scope || old.gid != r.GitHubRunnerID {
+					if err := dropRunners(ctx, tx, machineID, r.RootHash, now); err != nil {
+						return false, err
+					}
+				}
 			}
 		}
 		labels := r.Labels
@@ -256,6 +262,9 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 	for root, old := range existing {
 		if !seen[root] {
 			reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
+			if err := dropRunners(ctx, tx, machineID, root, now); err != nil {
+				return false, err
+			}
 			if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE machine_id = ? AND root_hash = ?`, machineID, root); err != nil {
 				return false, err
 			}

@@ -3,6 +3,7 @@ package web
 import "testing"
 
 func TestBenchmarksScheduledPickerAndSampleSizes(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const bm = await import("./js/pages/benchmarks.js");
 async function renderBench(qs, override = {}) {
@@ -44,6 +45,7 @@ process.exit(0);`)
 // job: one column per GitHub-hosted image and per self-hosted
 // runner without an agent, after the fleet with a divider (#357).
 func TestBenchmarksExternalColumns(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const bm = await import("./js/pages/benchmarks.js");
 const run = async (qs) => {

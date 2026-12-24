@@ -11,6 +11,7 @@ import (
 // pinned to a time of day at which the generated history has no finished
 // fleet job in the last hour.
 func TestMockRunnerMinutesAddUp(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const RealDate = Date, NOW = RealDate.parse("2026-12-22T06:40:00Z");
 globalThis.Date = class extends RealDate {
@@ -87,6 +88,7 @@ async function render(providers, rm, repos) {
 `
 
 func TestOverviewFleetMinutesCard(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 // Fractions: three providers at 10.4 min round to 10 each, 30 outside
 // (rounding the 31.2 sum would say 31).
@@ -129,6 +131,7 @@ process.exit(0); // the page starts refresh timers`)
 // the warning come from the unrounded minutes; the line's figure is the
 // rounded exact outside total (62 s → 1 min).
 func TestOverviewFleetMinutesShareUnrounded(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const r = await render([
   { provider: "github", name: "GitHub-hosted", jobs: 1, minutes: 31 / 60 },
@@ -150,6 +153,7 @@ process.exit(0);`)
 // provider under 30 s keeps its bar segment and reads "<1 min" (#169, slot 1
 // at 2c1a185: never hide outside use).
 func TestOverviewFleetMinutesScopeAndZeroProviders(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const providers = [
   { provider: "github", name: "GitHub-hosted", jobs: 3, minutes: 6.6 },
@@ -188,6 +192,7 @@ process.exit(0);`)
 // every provider keeps a bar segment (a tiny one at least a sliver), and a
 // provider under 30 s reads "<1 min". With 20 s outside the line says "<1".
 func TestOverviewFleetMinutesSmallOutside(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const s = x => x / 60;
 console.log(JSON.stringify(await render([
@@ -229,6 +234,7 @@ process.exit(0);`)
 // segWidths: a nonzero segment below minPct is drawn at minPct, the room
 // comes from the larger ones, and the widths still sum to 100.
 func TestSegWidthsMinSliver(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const { segWidths } = await import("./js/kit/gauge.js");
 const w = segWidths([1800, 29, 29, 29, 0], 2);
@@ -246,6 +252,7 @@ console.log(segWidths([3, 1], 0).join(","));`)
 // jobs (six 5 s jobs are 0.49999999999999994 min; three 23 s jobs against
 // 69 s on the fleet is a 50.000000000000014% float share).
 func TestOverviewFleetMinutesBoundaries(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const sumOf = (n, s) => { let m = 0; for (let i = 0; i < n; i++) m += s / 60; return m; };
 const one = (minutes, fleet) => render([{ provider: "github", name: "GitHub-hosted", jobs: 1, minutes }], { fleet, outside: minutes, total: fleet + minutes });
@@ -277,6 +284,7 @@ process.exit(0);`)
 // or more keeps its own segment. The table shows "<1%" for a share above 0
 // that rounds to 0.
 func TestOverviewFleetMinutesTinyProviders(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const providers = [{ provider: "github", name: "GitHub-hosted", jobs: 4, minutes: 2 }];
 for (let i = 1; i <= 10; i++) providers.push({ provider: "custom:p" + i, name: "p" + i, jobs: 1, minutes: 5 / 60 });
@@ -302,6 +310,7 @@ process.exit(0);`)
 // so no warning, no "other runners" line and no third-party wording; the row
 // names the runners and links to Add machine. Beside others, each is apart.
 func TestOverviewOwnRunnersWithoutAgent(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const own = { provider: "own-no-agent", name: "Your runners without an agent", jobs: 9, minutes: 30, runners: ["ci-a", "ci-b"], runners_more: 3 };
 async function page(providers, rm) {
@@ -352,6 +361,7 @@ process.exit(0);`)
 // The mocks: ?mock=1 has all four kinds, ?mock=ownrunners only own runners
 // without an agent.
 func TestMockOwnRunnersWithoutAgent(t *testing.T) {
+	t.Parallel()
 	const script = `
 globalThis.sessionStorage = { getItem: k => (k === "agentsmith.mock" ? MODE : null), setItem() {} };
 globalThis.location = { search: "" };
@@ -373,6 +383,7 @@ console.log(d.providers.map(p => p.provider).join(","), own.runners.length, own.
 // The Overview as ?mock=ownrunners in the address bar gives it: the scenario
 // comes through api.js, and nothing on the page names anyone else's runners.
 func TestOverviewOwnRunnersScenario(t *testing.T) {
+	t.Parallel()
 	harness := strings.Replace(cardHarness, `const ov = await import`, `globalThis.sessionStorage.removeItem("agentsmith.mock");
 Object.assign(location, { search: "?mock=ownrunners", hash: "#/overview?window=7d" });
 const ov = await import`, 1)
@@ -427,6 +438,7 @@ All on your own runners.`
 // "not started" is only a job that never started: one that runs or ran
 // without a runner name is on an unknown runner.
 func TestRanOnWithoutRunnerName(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const ui = await import("./js/ui.js");
 const at = "2026-01-02T15:04:05Z";

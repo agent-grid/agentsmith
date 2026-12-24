@@ -854,6 +854,9 @@ func (s *Store) Revoke(ctx context.Context, id string, now time.Time, opts Revok
 	if err := oneRow(res, err); err != nil {
 		return err
 	}
+	if err := dropRunners(ctx, tx, id, "", now); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE machine_id = ?`, id); err != nil {
 		return err
 	}

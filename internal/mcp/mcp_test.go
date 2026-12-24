@@ -536,8 +536,7 @@ func checkSchemaType(t *testing.T, path string, s Schema, typ reflect.Type) {
 		}
 		props, _ := s["properties"].(map[string]any)
 		fields := map[string]reflect.StructField{}
-		for i := range typ.NumField() {
-			f := typ.Field(i)
+		for _, f := range reflect.VisibleFields(typ) { // an embedded struct's too
 			tag := strings.Split(f.Tag.Get("json"), ",")[0]
 			if tag == "" || tag == "-" {
 				continue

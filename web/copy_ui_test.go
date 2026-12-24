@@ -36,6 +36,7 @@ func runCopyJS(t *testing.T, body string) string {
 // in a secure context), then a hidden textarea and execCommand inside the
 // open dialog, else false so the caller selects the text.
 func TestCopyFallbackOrder(t *testing.T) {
+	t.Parallel()
 	out := runCopyJS(t, `
 const log = [];
 function env({ secure = true, clipboard = "ok", exec = true } = {}) {
