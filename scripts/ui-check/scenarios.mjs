@@ -42,9 +42,9 @@ const SCALER_STATES = [
   ['scalerdry', 'Dry run · nothing is started or stopped · 3 machines on, at most 3', [OFF, ...TURN_ON], ...VIEWS.map(v => v.name)],
   ['scaleron', 'On · stops only · 3 machines on, at most 3', [OFF, 'Turn off stops', TURN_ON[1]], 'phone-dark'],
   ['scalerboth', 'On · starts and stops · 3 machines on, at most 3', [OFF, 'Turn off stops', 'Turn off starts'], ...VIEWS.map(v => v.name)],
-  ['scalerlimit', 'The daily limit is reached: no machine is started until 00:00 UTC.', [OFF, 'Turn off stops', 'Turn off starts'], 'phone-light'],
+  ['scalerlimit', 'Jobs wait and no machine is started: the daily limit is reached.', [OFF, 'Turn off stops', 'Turn off starts'], 'phone-light'],
   ['scalerstale', 'GitHub\'s list is too old, nothing is started or stopped.', [OFF, 'Turn off stops', TURN_ON[1]], 'desktop-dark'],
-  ['scalerfail', 'Can\'t read the state now.', ['Try again', OFF, 'Turn off stops', 'Turn off starts'], 'phone-dark'],
+  ['scalerfail', 'Not known now', ['Try again', OFF, 'Turn off stops', 'Turn off starts'], 'phone-dark'],
 ];
 
 // Each state of ?mock=, with the words that its first line must have. burst has
@@ -411,7 +411,7 @@ export const SCENARIOS = [
     same(await page.run(s => document.querySelectorAll(`${s} [data-scope=scaler-gates]`).length, SCALER), 0); // the reason is said once
     await page.see(SCALER_STATE, 'Dry run');
     await page.check();
-    await page.focus('Cancel');
+    same(await page.focus('Cancel'), 'button#scaler-stops-on'); // back on the button that opened the dialog
     await env.shot('settings');
   } },
 

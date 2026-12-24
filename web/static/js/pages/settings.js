@@ -19,7 +19,7 @@ import { cardState } from '../ghstate.js';
 import { githubCard } from './github.js';
 import { connectCard } from './connect.js';
 import { burstCard, dryRunPanel } from '../burst.js';
-import { scalerCard } from '../scaler.js';
+import { scalerCard, scalerOffPanel } from '../scaler.js';
 import { costCard } from '../costs.js';
 import { billImport } from '../cloudbill.js';
 import { makeStore } from '../settingsstore.js';
@@ -33,6 +33,11 @@ export async function load() {
 }
 
 export { makeStore };
+
+// The settings can't be loaded, so no card can be shown. Switching the start
+// and stop of machines off must not depend on that. Not for a session that
+// is gone: the login page comes then.
+export const loadFailed = (ctx, err) => (err && err.status === 401 ? null : scalerOffPanel());
 
 let mockCreateShown = false;
 

@@ -33,30 +33,37 @@ export const scalerLimit = name => ({ usd_per_day: SCENES[name] ? 100 : 0 });
 
 const ago = (now, min) => new Date(now - min * 60e3).toISOString();
 
-// scalerStatus is GET /api/ui/scaler for the stored settings.
+// scalerStatus is GET /api/ui/scaler for the stored settings, as scalerStatus
+// in internal/server/scaler.go answers. With the mode off that is the mode,
+// the switches, max_on and the recorded actions, and nothing of the last
+// decision: no as_of, no machines, and zeros for the machines on, the cost
+// and the limit.
 export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
   if (name === 'scalerfail' && fail) fail(500, 'internal', 'internal error');
   const live = set.stop_enabled || set.start_enabled, off = set.mode === 'off', reached = name === 'scalerlimit';
-  const kind = live ? 'auto' : 'dry_run';
-  const states = off ? ['idle', 'busy', 'off', 'off'] : live ? ['busy', 'idle', 'stopping', 'off'] : ['busy', 'would_stop', 'idle', 'off'];
-  const machines = set.machines.map((m, i) => ({ machine_id: m.machine_id, name: NAMES[i] || m.machine_id, region: m.region, os: m.os,
+  // The rows are from before a switch-off too: what the scene began with.
+  const began = SCENES[name] || set, real = began.stop_enabled || began.start_enabled, kind = real ? 'auto' : 'dry_run';
+  const states = live ? ['busy', 'idle', 'stopping', 'off'] : ['busy', 'would_stop', 'idle', 'off'];
+  const machines = off ? [] : set.machines.map((m, i) => ({ machine_id: m.machine_id, name: NAMES[i] || m.machine_id, region: m.region, os: m.os,
     state: states[i % states.length], ...(states[i % states.length] === 'idle' ? { idle_s: 260 } : {}), usd_per_hour: 0.456 }));
   const stop = (id, min, x) => ({ id, at: ago(now, min), machine_id: machineID('build-3'), action: 'stop', kind, demand: [], takes: [], steps: [], idle_s: 600,
     usd_per_hour: 0.456, idle_since: ago(now, min + 10), due_at: ago(now, min), ...x });
-  const actions = off || !machines.length ? [] : [
-    stop(41, 2, live ? { stage: 'stopping', sent_at: ago(now, 2), tried_at: ago(now, 2), tries: 1 } : {}),
-    { id: 40, at: ago(now, 55), machine_id: machineID('build-1'), action: 'start', kind: set.start_enabled ? 'auto' : 'dry_run', demand: ['acme/web#812'], takes: ['acme/web#812'], steps: [], waited_s: 131,
-      usd_per_hour: 0.456, ...(set.start_enabled ? { stage: 'confirmed', sent_at: ago(now, 55), tried_at: ago(now, 55), confirmed_at: ago(now, 53), tries: 1, ended_at: ago(now, 53), ended: 'on' } : {}) },
-    stop(39, 190, live ? { stage: 'confirmed', sent_at: ago(now, 190), tried_at: ago(now, 190), confirmed_at: ago(now, 188), tries: 1, ended_at: ago(now, 188), ended: 'off' } : {}),
+  const actions = began.mode === 'off' || !began.machines.length ? [] : [
+    stop(41, 2, real ? { stage: 'stopping', sent_at: ago(now, 2), tried_at: ago(now, 2), tries: 1 } : {}),
+    { id: 40, at: ago(now, 55), machine_id: machineID('build-1'), action: 'start', kind: began.start_enabled ? 'auto' : 'dry_run', demand: ['acme/web#812'], takes: ['acme/web#812'], steps: [], waited_s: 131,
+      usd_per_hour: 0.456, ...(began.start_enabled ? { stage: 'confirmed', sent_at: ago(now, 55), tried_at: ago(now, 55), confirmed_at: ago(now, 53), tries: 1, ended_at: ago(now, 53), ended: 'on' } : {}) },
+    // Its first answer was unclear, and then Azure confirmed it: the error stays on the row.
+    stop(39, 190, real ? { stage: 'confirmed', sent_at: ago(now, 190), tried_at: ago(now, 189), confirmed_at: ago(now, 188), tries: 2, error: 'unavailable', ended_at: ago(now, 188), ended: 'off' } : {}),
     { id: 38, at: ago(now, 300), machine_id: machineID('build-4'), action: 'start', kind, refused: 'max_usd', demand: ['acme/api#77'], takes: [], steps: [], waited_s: 200 },
   ];
-  return {
-    mode: set.mode, ...(off ? {} : { as_of: ago(now, 0.5), queue_read_at: ago(now, name === 'scalerstale' ? 4 : 0.7), queue_age_s: name === 'scalerstale' ? 210 : 12 }), stale: name === 'scalerstale',
-    on: machines.filter(m => m.state !== 'off').length, max_on: set.max_on,
-    usd_today: reached ? 100.4 : 41.2, usd_limit: limit.usd_per_day, dry_run_usd_today: live ? 0 : 3.1,
-    no_price: [], not_recorded: [], tag_checked: live, stop_enabled: set.stop_enabled, start_enabled: set.start_enabled,
-    wrong_pool: [], machines, actions,
-    alerts: reached ? [{ code: 'limit_reached', severity: 'warning', since: ago(now, 40), text: 'The daily limit is reached: no machine is started until 00:00 UTC. 2 jobs wait.' }] : [],
+  const none = { mode: set.mode, stale: false, on: 0, max_on: set.max_on, usd_today: 0, usd_limit: 0, dry_run_usd_today: 0, no_price: [], not_recorded: [], tag_checked: live,
+    stop_enabled: set.stop_enabled, start_enabled: set.start_enabled, wrong_pool: [], alerts: [], machines: [], refusals: [], actions };
+  if (off) return none;
+  return { ...none,
+    as_of: ago(now, 0.5), queue_read_at: ago(now, name === 'scalerstale' ? 4 : 0.7), queue_age_s: name === 'scalerstale' ? 210 : 12, stale: name === 'scalerstale',
+    on: machines.filter(m => m.state !== 'off').length,
+    usd_today: reached ? 100.4 : 41.2, usd_limit: limit.usd_per_day, dry_run_usd_today: live ? 0 : 3.1, machines,
+    alerts: reached && set.start_enabled ? [{ code: 'limit_reached', severity: 'warning', text: 'Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.' }] : [],
     refusals: reached ? [{ action: 'start', reason: 'max_usd', requires: 'acme/web: self-hosted, linux' }] : [],
   };
 }
