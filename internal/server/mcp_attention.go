@@ -142,8 +142,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		online := m.Status != api.MachineOffline
 		since, down := runnerDownSince(samples, now)
 		for _, r := range mm.runners {
-			if !r.Managed || r.StoppedOnPurpose() {
-				continue // observe-only: not ours to judge; or stopped on purpose
+			if !r.Managed {
+				continue // observe-only: not ours to judge
 			}
 			var sev, summary string
 			var at *time.Time

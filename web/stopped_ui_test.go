@@ -45,7 +45,7 @@ const pills = () => all(main).filter(n => n.classList && n.classList.contains("p
 console.log("page", pills().filter(x => x === "Stopped on purpose").length, pills().filter(x => x === "offline").length);
 
 const { runnerPill } = await import("./js/status.js");
-console.log("pill", [{ listener: false }, { listener: false, service_state: "enabled" }, { listener: false, service_state: "disabled" }, { listener: true, service_state: "disabled" }].map(r => text(runnerPill(r))).join("|"));
+console.log("pill", [{ listener: false }, { listener: false, service_state: "enabled" }, { listener: false, service_state: "disabled" }, { listener: true, service_state: "disabled" }, { listener: false, managed: true, service_state: "disabled" }].map(r => text(runnerPill(r))).join("|"));
 
 const overview = await import("./js/pages/overview.js");
 main = new Node("main"); ctx = mk(main);
@@ -62,7 +62,7 @@ process.exit(0);`)
 	want := `counts 5 4 0 1
 row 4 online · 1 stopped on purpose
 page 1 0
-pill offline|offline|Stopped on purpose|idle
+pill offline|offline|Stopped on purpose|idle|offline
 overview 1 0 true false
 repo 2 runners on 1 machine · 1 online · 1 stopped on purpose
 routing its runners are stopped on purpose`

@@ -167,7 +167,7 @@ type RunnerCounts struct {
 }
 
 // runnerStoppedSQL is api.RunnerState.StoppedOnPurpose of runners row r.
-const runnerStoppedSQL = `(r.listener = 0 AND r.service_state = '` + api.ServiceDisabled + `')`
+const runnerStoppedSQL = `(r.managed = 0 AND r.listener = 0 AND r.service_state = '` + api.ServiceDisabled + `')`
 
 // RunnerCountsByMachine returns runner counts keyed by machine id.
 func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCounts, error) {

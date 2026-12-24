@@ -159,7 +159,7 @@ function attentionItems(d, machines, details, ls) {
     for (const r of md.runner_list || []) {
       const name = h('span', { class: 'mono' }, r.name || 'unnamed runner');
       const on = [' on ', osIcon(md.host && md.host.os), md.display_name];
-      if (r.failing && !stoppedOnPurpose(r)) {
+      if (r.failing) {
         items.push({
           kind: 'fail', what: [name, ' failing', ...on], meta: 'Restarts stopped',
           key: `runner:${md.id}:${r.root_hash}`,

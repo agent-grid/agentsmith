@@ -606,7 +606,7 @@ func timeS(desc string) Schema { return Str(strings.TrimSpace(desc + " ISO 8601 
 var (
 	countsSchema = Obj(map[string]Schema{
 		"total": Int(""), "online": Int(""), "busy": Int(""), "offline": Int(""), "draining": Int(""),
-		"stopped":  Int("Runners only: stopped on purpose (someone disabled the runner's service). Not in offline and not a fault. Absent when 0."),
+		"stopped":  Int("Runners only: stopped on purpose: not running, and their service is disabled on the machine. Not in offline. Absent when 0."),
 		"reserved": Int("Runners only: online runners with a reserved label (a release-only runner); never free capacity."),
 	}, "total", "online", "busy", "offline", "draining")
 	machineRefSchema = Obj(map[string]Schema{
@@ -798,7 +798,7 @@ var MachineRowSchema = Obj(map[string]Schema{
 	"last_seen_at":     timeS(""),
 	"runners": Obj(map[string]Schema{
 		"online": Int(""), "busy": Int(""), "total": Int(""), "failing": Int(""),
-		"stopped": Int("Stopped on purpose: someone disabled the runner's service. Not a fault. Absent when 0."),
+		"stopped": Int("Stopped on purpose: not running, and their service is disabled on the machine. Absent when 0."),
 	}, "online", "busy", "total", "failing"),
 	"cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
 	"utilization_24h_pct": Num(""),
@@ -862,7 +862,7 @@ var MachineDetailSchema = Obj(map[string]Schema{
 	"runners": Arr(Obj(map[string]Schema{
 		"name": Untrusted(""), "root_hash": Str(""), "managed": Bool(""), "listener": Bool(""),
 		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), "From the agent and GitHub; not all of them when labels_unknown is set."), "github_status": Str(""),
-		"stopped_on_purpose": Bool("No listener because someone disabled the runner's service. Not a fault. Absent when false."),
+		"stopped_on_purpose": Bool("Not running, and its service is disabled on the machine. Absent when false."),
 		"scope":              Untrusted("Where the agent says it is registered: owner/repo or an org."),
 		"github_scope":       Untrusted("The org GitHub has it registered to, set only when that is not scope: it is matched as an org runner."),
 		"labels_unknown":     Enum(unknownReasonText+" Absent when they are known.", UnknownReasons...),

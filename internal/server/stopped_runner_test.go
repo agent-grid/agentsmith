@@ -19,7 +19,7 @@ func TestStoppedOnPurpose(t *testing.T) {
 	e.freeze()
 	e.login()
 	er := e.mustEnroll()
-	beat := func(state string, listener bool) {
+	beat := func(state string, managed, listener bool) {
 		t.Helper()
 		e.advance(10 * time.Second)
 		now := e.now()
@@ -34,7 +34,7 @@ func TestStoppedOnPurpose(t *testing.T) {
 		}
 		hb := api.Heartbeat{SentAt: now, Host: testHost("build-1"), RunnersOK: true, Samples: samples, Runners: []api.RunnerState{
 			{RootHash: "00000000000a", Name: "build-1-a", Scope: "acme/web", Managed: true, Listener: true, Labels: []string{"ci"}},
-			{RootHash: "00000000000b", Name: "build-1-b", Scope: "acme/web", Managed: true, Listener: listener, ServiceState: state, Labels: []string{"gpu"}},
+			{RootHash: "00000000000b", Name: "build-1-b", Scope: "acme/web", Managed: managed, Listener: listener, ServiceState: state, Labels: []string{"gpu"}},
 		}}
 		if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
 			t.Fatalf("heartbeat: %d %s", code, out)
@@ -42,22 +42,24 @@ func TestStoppedOnPurpose(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, state string
+		managed     bool
 		listener    bool
 		want        api.Counts
 		attention   bool
 	}{
-		{"disabled", api.ServiceDisabled, false, api.Counts{Total: 2, Online: 1, Stopped: 1}, false},
-		{"enabled", api.ServiceEnabled, false, api.Counts{Total: 2, Online: 1, Offline: 1}, true},
-		{"old agent", "", false, api.Counts{Total: 2, Online: 1, Offline: 1}, true},
-		{"a later agent's state", "paused", false, api.Counts{Total: 2, Online: 1, Offline: 1}, true},
-		{"disabled but listening", api.ServiceDisabled, true, api.Counts{Total: 2, Online: 2}, false},
+		{"disabled", api.ServiceDisabled, false, false, api.Counts{Total: 2, Online: 1, Stopped: 1}, false},
+		{"enabled", api.ServiceEnabled, false, false, api.Counts{Total: 2, Online: 1, Offline: 1}, false},
+		{"old agent", "", false, false, api.Counts{Total: 2, Online: 1, Offline: 1}, false},
+		{"a later agent's state", "paused\x1b[31m", false, false, api.Counts{Total: 2, Online: 1, Offline: 1}, false},
+		{"managed", api.ServiceDisabled, true, false, api.Counts{Total: 2, Online: 1, Offline: 1}, true},
+		{"disabled but listening", api.ServiceDisabled, false, true, api.Counts{Total: 2, Online: 2}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A fresh history: the samples of the case before are not this one's.
 			if _, err := e.st.DB.Exec(`DELETE FROM samples`); err != nil {
 				t.Fatal(err)
 			}
-			beat(tc.state, tc.listener)
+			beat(tc.state, tc.managed, tc.listener)
 			m := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil)).Items[0]
 			if m.Runners != tc.want {
 				t.Errorf("machine %+v, want %+v", m.Runners, tc.want)
@@ -78,6 +80,9 @@ func TestStoppedOnPurpose(t *testing.T) {
 			if got := d.RunnerList[1].StoppedOnPurpose(); got != (tc.want.Stopped == 1) {
 				t.Errorf("runner row stopped on purpose: %v", got)
 			}
+			if s := d.RunnerList[1].ServiceState; s != api.KnownServiceState(tc.state) {
+				t.Errorf("service_state %q reached the UI", s)
+			}
 			found := false
 			for _, it := range items(structured(t, callTool(t, e.srv, "what_needs_attention", nil)), "items") {
 				found = found || strings.HasPrefix(it.(map[string]any)["id"].(string), mcp.KindRunnerFailing)
@@ -87,8 +92,18 @@ func TestStoppedOnPurpose(t *testing.T) {
 			}
 		})
 	}
+	// After a failed scan its state is not known: counted once, as unknown.
+	beat(api.ServiceDisabled, false, false)
+	e.advance(time.Second)
+	if code, out := e.heartbeat(er.AgentToken, api.Heartbeat{SentAt: e.now(), Host: testHost("build-1")}); code != http.StatusOK {
+		t.Fatalf("failed scan: %d %s", code, out)
+	}
+	match := decode[api.RunnerLabels](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/runner-labels?runner_labels=gpu", nil)).Matching
+	if want := (api.RunnerLabelCounts{Total: 1, Unknown: 1}); match != want {
+		t.Errorf("after a failed scan %+v, want %+v", match, want)
+	}
 	// Offline machine: the disabled service stays what it was.
-	beat(api.ServiceDisabled, false)
+	beat(api.ServiceDisabled, false, false)
 	e.advance(time.Minute)
 	m := decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil)).Items[0]
 	if want := (api.Counts{Total: 2, Offline: 1, Stopped: 1}); m.Runners != want {
