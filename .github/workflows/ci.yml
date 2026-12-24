@@ -10,10 +10,10 @@ on:
   workflow_dispatch:
     inputs:
       label:
-        description: Runner label
+        description: agentsmith-trial is the trial machine, agentsmith-linux the usual runners
         type: choice
-        options: [agentsmith-linux, agentsmith-trial]
-        default: agentsmith-linux
+        options: [agentsmith-trial, agentsmith-linux]
+        default: agentsmith-trial
       sets:
         description: Sets of the three jobs
         type: choice
