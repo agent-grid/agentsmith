@@ -280,9 +280,9 @@ func (s *Store) VMPrices(ctx context.Context) (vmcost.Prices, error) {
 	return p, err
 }
 
-// VMLimit is the daily compute limit of Settings.
+// VMLimit is the daily compute limit of Settings, 0 when unset.
 func (s *Store) VMLimit(ctx context.Context) (api.VMLimit, error) {
-	l := api.DefaultVMLimit()
+	var l api.VMLimit
 	_, err := s.GetSetting(ctx, SettingVMLimit, &l)
 	return l, err
 }

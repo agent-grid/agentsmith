@@ -35,6 +35,7 @@ func (r Runner) may(repo string, fit Fit) (able, possible bool) {
 
 // Job is one job no runner has started yet.
 type Job struct {
+	ID        int64 // GitHub's; matching does not use it
 	Repo      string
 	Labels    []string
 	CreatedAt time.Time
