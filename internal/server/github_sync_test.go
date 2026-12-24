@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const syncPath = "/api/ui/github/sync"
@@ -48,11 +48,11 @@ func TestGitHubSyncStatus(t *testing.T) {
 	e.connect(f)
 	e.freeze()
 	var calls atomic.Int32
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Retry-After", "75")
 		w.WriteHeader(http.StatusTooManyRequests)
-	})
+	}))
 	e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil)
 	st := e.syncStatus()
 	if !st.Configured || st.Source != api.SourceApp || st.PauseReason != api.GitHubPauseRetry ||
@@ -79,7 +79,7 @@ func TestGitHubSyncRetry(t *testing.T) {
 	var listings atomic.Int32
 	started := make(chan int32, 4)
 	release := make(chan struct{})
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":
 			started <- listings.Add(1)
@@ -144,7 +144,7 @@ func TestGitHubSyncBlocked(t *testing.T) {
 	e := newTestEnv(t)
 	e.login()
 	e.freeze()
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("blocked request to %s", r.URL.Path)
 	}))
 	defer fake.Close()
@@ -186,7 +186,7 @@ func TestGitHubSyncRetryWakesSleepingLoop(t *testing.T) {
 	e.login()
 	e.freeze()
 	listed := make(chan struct{}, 4)
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/repos/acme/web/actions/runs" {
 			listed <- struct{}{}
 		}
@@ -243,7 +243,7 @@ func TestGitHubSyncIdentityChange(t *testing.T) {
 	e.freeze()
 	now := e.now()
 	var requests atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		fmt.Fprint(w, `{"default_branch":"main","workflow_runs":[],"total_count":0,"runners":[]}`)
 	}))
@@ -333,7 +333,7 @@ func TestGitHubSyncRetryNoWatchedRepos(t *testing.T) {
 			e := newTestEnv(t)
 			e.login()
 			e.freeze()
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				t.Errorf("request to %s", r.URL.Path)
 			}))
 			defer fake.Close()

@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // The join and the upgrade command share the fetch prefix and the quoting.
@@ -91,7 +93,7 @@ func scriptServer(t *testing.T, tls bool, h http.HandlerFunc) *httptest.Server {
 	if tls {
 		s = httptest.NewTLSServer(h)
 	} else {
-		s = httptest.NewServer(h)
+		s = testutil.NewServer(t, h)
 	}
 	t.Cleanup(s.Close)
 	return s
@@ -137,7 +139,7 @@ func TestBootstrapFirstHopHTTP(t *testing.T) {
 	// A same-origin redirect is refused too: the command follows none.
 	self := scriptServer(t, false, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/install.sh" {
-			http.Redirect(w, r, "/elsewhere/install.sh", http.StatusMovedPermanently)
+			http.Redirect(w, r, testutil.FakeURL(r)+"/elsewhere/install.sh", http.StatusMovedPermanently)
 			return
 		}
 		_, _ = w.Write([]byte(markerScript))

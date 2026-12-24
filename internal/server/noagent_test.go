@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // noAgentFixture (#561): one acme/web job has waited 20 minutes for
@@ -417,7 +417,7 @@ func TestPollStoresRunnersWithoutAgent(t *testing.T) {
 	e := newTestEnv(t)
 	e.freeze()
 	paths := map[string]int{}
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths[r.URL.Path]++
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":

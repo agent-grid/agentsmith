@@ -13,6 +13,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/server"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // realDashboard runs the actual dashboard handler on loopback with one
@@ -111,7 +112,7 @@ func TestBridgeDropsUnmatchedAnswers(t *testing.T) {
 		"other id":       `{"jsonrpc":"2.0","id":2,"result":{}}`,
 		"no result":      `{"jsonrpc":"2.0","id":1}`,
 	} {
-		srv := httptest.NewServer(httpHandler(body))
+		srv := testutil.NewServer(t, httpHandler(body))
 		res := runBridge(t, srv.URL, testToken, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 		srv.Close()
 		if len(res) != 1 || string(res[0].ID) != "1" || res[0].Error == nil || res[0].Result != nil {

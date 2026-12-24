@@ -31,14 +31,14 @@ type fakeDashboard struct {
 
 func newDashboard(t *testing.T) *fakeDashboard {
 	d := &fakeDashboard{}
-	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	d.srv = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		d.mu.Lock()
 		d.reqs = append(d.reqs, r.Clone(r.Context()))
 		d.body = append(d.body, string(b))
 		d.mu.Unlock()
 		if r.URL.Path == "/elsewhere/mcp" {
-			http.Redirect(w, r, "/mcp", http.StatusFound)
+			http.Redirect(w, r, testutil.FakeURL(r)+"/mcp", http.StatusFound)
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer "+testToken {

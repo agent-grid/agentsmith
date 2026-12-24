@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // newBuiltInEnv is newGHEnv with nothing in server.json: the built-in app.
@@ -72,14 +73,14 @@ func TestBuiltInSlugFromInstallations(t *testing.T) {
 	if c := e.ghConn(); c.AppSlug != "agent-smith-ci" {
 		t.Fatalf("fallback slug %q", c.AppSlug)
 	}
-	inner := f.ts.Config.Handler
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := testutil.Handler(f.ts)
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user/installations" {
 			fmt.Fprint(w, `{"total_count":1,"installations":[{"id":1,"app_slug":"agent-smith-renamed","account":{"login":"acme","type":"Organization"}}]}`)
 			return
 		}
 		inner.ServeHTTP(w, r)
-	})
+	}))
 	list := decode[api.GitHubRepoList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil))
 	if list.InstallURL != "https://github.com/apps/agent-smith-renamed/installations/new" {
 		t.Fatalf("install url %q", list.InstallURL)

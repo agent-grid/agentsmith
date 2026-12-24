@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Round 1 review of #267: one test per finding.
@@ -38,7 +38,7 @@ func TestBackfillCapHoldsAfter304Listing(t *testing.T) {
 		}
 	}
 	var jobReads atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/repos/acme/web/actions/runs":
 			if r.Header.Get("If-None-Match") == `"l1"` {
@@ -82,7 +82,7 @@ func TestPacingCountsRunnerGroupRequests(t *testing.T) {
 	s := jobTestServer(t, false)
 	s.jobs.requestLimit = 60 // one request a minute
 	var sent atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent.Add(1)
 		switch {
 		case r.URL.Path == "/repos/acme/web/actions/runs":
@@ -125,7 +125,7 @@ func TestBudgetPauseSavedFromBeforeRequest(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("a request was sent during the pause")
 	}))
 	defer fake.Close()
@@ -152,15 +152,15 @@ func TestBudgetPauseSavedFromBeforeRequest(t *testing.T) {
 func TestETagCacheClearedWithCredential(t *testing.T) {
 	e, f, _ := newGHEnv(t)
 	e.connect(f)
-	inner := f.ts.Config.Handler
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := testutil.Handler(f.ts)
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/repos/acme/web/actions/runs/7" {
 			w.Header().Set("ETag", `"r7"`)
 			testJSON(t, w, github.Run{ID: 7})
 			return
 		}
 		inner.ServeHTTP(w, r)
-	})
+	}))
 	fill := func() {
 		t.Helper()
 		cred, _ := e.srv.pollingCredential(t.Context())
@@ -189,15 +189,15 @@ func TestETagCacheClearedWithCredential(t *testing.T) {
 }
 
 func rateLimitInstallations(f *fakeGitHub) {
-	inner := f.ts.Config.Handler
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := testutil.Handler(f.ts)
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user/installations" {
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		inner.ServeHTTP(w, r)
-	})
+	}))
 }
 
 // #5: a stored listing is served only to its own connection, and a
@@ -232,9 +232,9 @@ func TestDiscoveryRateLimitedSeedsAdditions(t *testing.T) {
 	e.connect(f)
 	ctx := t.Context()
 	c, _, _ := e.srv.loadAppCredential(ctx)
-	inner := f.ts.Config.Handler
+	inner := testutil.Handler(f.ts)
 	var mode atomic.Int32 // 0 normal, 1 rate limited, 2 no installations
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user/installations" {
 			switch mode.Load() {
 			case 1:
@@ -247,7 +247,7 @@ func TestDiscoveryRateLimitedSeedsAdditions(t *testing.T) {
 			}
 		}
 		inner.ServeHTTP(w, r)
-	})
+	}))
 	forget := func() {
 		e.srv.gh.mu.Lock()
 		e.srv.gh.discovered = map[string]map[string]bool{}
@@ -306,7 +306,7 @@ func TestDiscoveryRateLimitedSeedsAdditions(t *testing.T) {
 func TestMintIgnoresPollBudget(t *testing.T) {
 	s := jobTestServer(t, false)
 	var sent atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent.Add(1)
 		testJSON(t, w, github.Registration{Token: "asa_TESTREGISTRATION", Expires: s.Now().Add(time.Hour)})
 	}))

@@ -4,8 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestRunnerGroupPaginationRejectsIncompleteAccess(t *testing.T) {
@@ -15,17 +16,17 @@ func TestRunnerGroupPaginationRejectsIncompleteAccess(t *testing.T) {
 		{"missing list", "", `{"total_count":0}`},
 		{"missing count", "", `{"runner_groups":[]}`},
 		{"truncated list", "", `{"total_count":1,"runner_groups":[]}`},
-		{"changed repository", `</orgs/acme/actions/runner-groups?visible_to_repository=other&page=2>; rel="next"`, `{"total_count":1,"runner_groups":[]}`},
-		{"changed endpoint", `</orgs/other/actions/runner-groups?visible_to_repository=web&page=2>; rel="next"`, `{"total_count":1,"runner_groups":[]}`},
+		{"changed repository", `/orgs/acme/actions/runner-groups?visible_to_repository=other&page=2>; rel="next"`, `{"total_count":1,"runner_groups":[]}`},
+		{"changed endpoint", `/orgs/other/actions/runner-groups?visible_to_repository=web&page=2>; rel="next"`, `{"total_count":1,"runner_groups":[]}`},
 		{"bound", "", `{"total_count":10001,"runner_groups":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Query().Get("page") != "" {
 					t.Error("client followed a link outside the requested listing")
 				}
 				if tc.link != "" {
-					w.Header().Set("Link", tc.link)
+					w.Header().Set("Link", "<"+testutil.FakeURL(r)+tc.link)
 				}
 				fmt.Fprint(w, tc.body)
 			}))

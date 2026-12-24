@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/jobusage"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // usageAgent is an agent whose one runner has a unit in a fake cgroup tree,
@@ -32,7 +32,7 @@ type usageAgent struct {
 func newUsageAgent(t *testing.T) *usageAgent {
 	t.Helper()
 	u := &usageAgent{now: time.Date(2026, 1, 2, 15, 0, 0, 0, time.UTC), status: http.StatusOK}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var beat api.Heartbeat
 		_ = json.NewDecoder(r.Body).Decode(&beat)
 		u.sent = append(u.sent, beat.JobUsage)

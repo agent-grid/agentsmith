@@ -275,7 +275,7 @@ func TestPowerShellCommandRuns(t *testing.T) {
 				_, _ = w.Write([]byte(psMarkerScript))
 				return
 			}
-			http.Redirect(w, r, "/elsewhere"+r.URL.Path, http.StatusMovedPermanently)
+			http.Redirect(w, r, testutil.FakeURL(r)+"/elsewhere"+r.URL.Path, http.StatusMovedPermanently)
 		}},
 		{"a body cut before Content-Length", both(""), func(w http.ResponseWriter, r *http.Request) {
 			hj, ok := w.(http.Hijacker)

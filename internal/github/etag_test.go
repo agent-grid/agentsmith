@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestETagCacheBoundedLRU(t *testing.T) {
@@ -28,7 +30,7 @@ func TestETagCacheBoundedLRU(t *testing.T) {
 func TestRunPage304KeepsPagination(t *testing.T) {
 	var ts *httptest.Server
 	statuses := []int{}
-	ts = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("If-None-Match") == `"p1"` {
 			statuses = append(statuses, 304)
 			w.WriteHeader(http.StatusNotModified)
@@ -62,7 +64,7 @@ func TestRunPage304KeepsPagination(t *testing.T) {
 func TestETagEntryDroppedWithoutETagOrOnGone(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusNotFound, http.StatusGone} {
 		var plain atomic.Bool
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !plain.Load() {
 				w.Header().Set("ETag", `"r1"`)
 				fmt.Fprint(w, `{"id":1}`)

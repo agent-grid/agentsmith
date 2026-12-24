@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // quotaGitHub is GitHub with an ETag on every answer, a remaining count the
@@ -103,7 +103,7 @@ func quotaServer(t *testing.T, token string) (*Server, *quotaGitHub, *time.Time)
 	now := jobTestNow
 	s.Now = func() time.Time { return now }
 	q := &quotaGitHub{now: &now, remaining: 4800, listed: quotaRuns, sent: map[string]int{}}
-	fake := httptest.NewServer(q)
+	fake := testutil.NewServer(t, q)
 	t.Cleanup(fake.Close)
 	configurePollTest(t, s, fake.URL, token, []string{"acme/web"})
 	quotaCycle(t, s)

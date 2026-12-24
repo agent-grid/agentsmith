@@ -55,7 +55,7 @@ func newFakeServer(t *testing.T, ver string, body []byte) *fakeServer {
 	name := "agentsmith-" + runtime.GOOS + "-" + runtime.GOARCH
 	fs.manifest = api.Manifest{Version: ver, ProtocolVersion: 2, ProtocolMin: 1, Dist: api.DistCurrent, Installer: api.InstallerOK,
 		Files: []api.ManifestFile{{Name: name, SHA256: sum(body), Size: int64(len(body))}}}
-	fs.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fs.Server = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fs.mu.Lock()
 		defer fs.mu.Unlock()
 		if r.Header.Get("Authorization") != "" {
