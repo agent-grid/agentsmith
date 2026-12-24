@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,7 @@ type queueHub struct {
 	paths     []string // every request, path and query
 	fail      func(path string) bool
 	remaining int
+	tick      func(path string) // on every request, before its answer
 }
 
 type hubRun struct {
@@ -41,6 +43,9 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.paths = append(h.paths, r.URL.Path+"?"+r.URL.RawQuery)
+	if h.tick != nil {
+		h.tick(h.paths[len(h.paths)-1])
+	}
 	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(h.remaining))
 	if h.fail != nil && h.fail(r.URL.Path) {
 		http.Error(w, "down", http.StatusInternalServerError)
@@ -452,6 +457,173 @@ func TestQueueReadUnchangedCostsNothing(t *testing.T) {
 	}
 }
 
+// Every read that succeeds moves read_at, also one that brought nothing new:
+// all its answers were 304.
+func TestQueueReadAllNotModifiedMovesReadAt(t *testing.T) {
+	e := queueTest(t, "acme/web", "acme/api")
+	e.hub.add("acme/web", 1, e.t0.Add(5*time.Second), "queued", selfHosted, "queued")
+	e.read(10 * time.Second)
+	for i := range 3 {
+		ok, same, _ := e.hub.counts()
+		e.now = e.now.Add(100 * time.Second)
+		if q := e.status().Queue; !q.Stale || q.DisplayStale {
+			t.Fatalf("100 s after a read: %+v", q)
+		}
+		e.read(e.now.Sub(e.t0))
+		if ok2, same2, _ := e.hub.counts(); ok2 != ok || same2 == same {
+			t.Fatalf("read %d: %d answers with a body, %d not modified", i, ok2-ok, same2-same)
+		}
+		if q := e.status().Queue; q.Stale || q.DisplayStale || q.Failed || q.ReadAt == nil || !q.ReadAt.Equal(e.now) {
+			t.Fatalf("read %d, all 304: %+v", i, q)
+		}
+	}
+}
+
+// Reads that would take 40 seconds, a minute apart from start to start: each
+// is cut in time, so the one before it is never stale when it is stored, and
+// what it did not reach comes first in the next.
+func TestSlowQueueReadsAreNeverStale(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	if err := e.s.Store.PutSetting(t.Context(), store.SettingQueueIntervalS, 60); err != nil {
+		t.Fatal(err)
+	}
+	e.s.jobs.requestLimit = 1 << 20
+	const runs = 8 // with the two lists, 40 s at 4 s a request
+	for id := range int64(runs) {
+		e.hub.add("acme/web", id+1, e.t0.Add(time.Second), "queued", selfHosted, "queued")
+	}
+	e.hub.edit(func() { e.hub.paths, e.hub.tick = nil, func(string) { e.now = e.now.Add(4 * time.Second) } })
+	start, longest := e.t0.Add(time.Minute), time.Duration(0)
+	for i := range 6 {
+		before := *e.status().Queue
+		e.now = start
+		delay, err := e.s.queueCycle(t.Context())
+		if err != nil || delay != time.Minute {
+			t.Fatalf("read %d: next in %s, %v", i, delay, err)
+		}
+		q := e.status().Queue
+		if store.QueueStale(&before, e.now) || q.Stale || q.Failed || !q.ReadAt.Equal(start) {
+			t.Fatalf("read %d ended %s after its start: before %+v, now %+v", i, e.now.Sub(start), before, q)
+		}
+		longest = max(longest, e.now.Sub(start))
+		if i == 1 {
+			read := map[string]bool{}
+			for _, p := range e.hub.paths {
+				if strings.Contains(p, "/jobs?") {
+					read[p] = true
+				}
+			}
+			if len(read) != runs {
+				t.Fatalf("%d of %d runs had their jobs read in two reads", len(read), runs)
+			}
+		}
+		if start = queueDue(start, delay); e.now.After(start) {
+			start = e.now
+		}
+	}
+	if longest < queueReadTimeMin || longest > store.QueueStaleAfter-time.Minute {
+		t.Fatalf("the longest read took %s", longest)
+	}
+	t.Logf("reads cut after %s at the longest, at 4 s a request", longest)
+}
+
+// A request that hangs is cut at the deadline of its read (wall clock): in a
+// job list it ends the read, which counts; in a listing the read failed.
+func TestQueueReadCutsARequestThatHangs(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	c := queueCycle{server: e.s, ctx: t.Context()}
+	done, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	c.req = done
+	if !c.cut() || c.more() || c.fail("acme/web", "list queued runs", context.DeadlineExceeded) || !strings.Contains(c.err, "took too long") {
+		t.Fatalf("after the deadline: %+v", c.err)
+	}
+	for interval, want := range map[time.Duration]time.Duration{30 * time.Second: 55 * time.Second, time.Minute: 25 * time.Second, 2 * time.Minute: 25 * time.Second} {
+		if got := queueReadTime(interval); got != want {
+			t.Errorf("a read at %s has %s, want %s", interval, got, want)
+		}
+	}
+}
+
+// A full sync takes longer than the queue may go unread: the fast read that
+// comes due runs between its requests, and what the sync stores after it does
+// not make those jobs older again.
+func TestFastReadDuringAFullSync(t *testing.T) {
+	e := queueTest(t, "acme/web", "acme/api")
+	e.hub.add("acme/web", 1, e.t0.Add(time.Second), "queued", selfHosted, "queued")
+	e.hub.add("acme/api", 2, e.t0.Add(time.Second), "queued", selfHosted, "queued")
+	start := e.t0.Add(6 * time.Minute)
+	e.now = start
+	due := false
+	e.hub.edit(func() {
+		e.hub.paths = nil
+		e.hub.tick = func(path string) {
+			e.now = e.now.Add(10 * time.Second)
+			if !due && strings.Contains(path, "created=") {
+				due, e.s.jobs.queueStart = true, time.Now().Add(-time.Hour)
+			}
+		}
+	})
+	e.full()
+	fast := 0
+	for _, p := range e.hub.paths {
+		if strings.Contains(p, "status=") {
+			fast++
+		}
+	}
+	gh := e.status()
+	if fast != 4 || !gh.LastSuccessAt.Equal(start) || gh.LastError != "" {
+		t.Fatalf("%d status listings, want one read of 2 repositories; %+v", fast, gh)
+	}
+	if want := start.Add(10 * time.Second); !gh.Queue.ReadAt.Equal(want) || gh.Queue.Failed {
+		t.Fatalf("queue %+v, want read at %s", gh.Queue, want)
+	}
+	if q := e.queue(); len(q.Waiting) != 2 || q.Waiting[0].EarlierRead || q.Waiting[1].EarlierRead {
+		t.Fatalf("after the sync: %+v", q)
+	}
+	if time.Since(e.s.jobs.queueStart) > time.Minute {
+		t.Fatal("the next fast read is not counted from the one in the sync")
+	}
+}
+
+// Agents are told how old the read is: past 90 seconds the replies say not to
+// act on it and there is an attention item, info while only the interval of a
+// login does it, a warning once a read is missing.
+func TestQueueReadStaleIsSaid(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.read(10 * time.Second)
+	said := func(at time.Duration) (mcp.OpenJobs, *mcp.AttentionItem) {
+		t.Helper()
+		e.now = e.t0.Add(10*time.Second + at)
+		out, err := e.s.attention(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range out.Items {
+			if it.Kind == mcp.KindQueueReadStale {
+				return out.OpenJobs, &it
+			}
+		}
+		return out.OpenJobs, nil
+	}
+	if o, it := said(90 * time.Second); it != nil || o.ReadStale || o.ReadAt == nil || o.AgeS == nil || *o.AgeS != 90 {
+		t.Fatalf("at 90 s: %+v, item %+v", o, it)
+	}
+	if o, it := said(100 * time.Second); it == nil || it.Severity != mcp.SeverityInfo || *it.Evidence.QueueAgeS != 100 || !o.ReadStale || o.Stale || *o.AgeS != 100 {
+		t.Fatalf("at 100 s: %+v, item %+v", o, it)
+	}
+	if _, it := said(200 * time.Second); it == nil || it.Severity != mcp.SeverityWarning {
+		t.Fatalf("at 200 s: item %+v", it)
+	}
+	gh := e.status()
+	if s := mcpSync(gh, e.now); !s.QueueStale || s.QueueAgeS == nil || *s.QueueAgeS != 200 || !s.OK {
+		t.Fatalf("the sync state: %+v", s)
+	}
+	if !burstStale(gh, 60, e.now) || burstStale(gh, 60, gh.Queue.ReadAt.Add(90*time.Second)) {
+		t.Fatal("on-demand VMs go by another limit")
+	}
+}
+
 // Case 6: under the floor of a sync on request the fast read pauses and says
 // so. The full sync, which has a lower floor, goes on and refreshes the queue.
 func TestQueueReadPausesUnderTheFloor(t *testing.T) {
@@ -643,15 +815,20 @@ func TestQueueReadRequestsPerHour(t *testing.T) {
 			}
 			slices.SortStableFunc(events, func(a, b event) int { return int(a.at - b.at) })
 			base, _, _ := e.hub.counts()
-			hour, lists := 0, 0
+			hour, lists, most, longest := 0, 0, 0, time.Duration(0)
+			// Each request takes 300 ms on the server's clock.
+			e.hub.edit(func() { e.hub.tick = func(string) { e.now = e.now.Add(300 * time.Millisecond) } })
 			step := time.Duration(tc.intervalS) * time.Second
 			for at := step; at <= time.Hour+15*time.Minute; at += step {
 				for len(events) > 0 && events[0].at <= at {
 					events[0].do()
 					events = events[1:]
 				}
+				_, _, sent := e.hub.counts()
 				e.read(at)
-				if q := e.status().Queue; q.Failed || q.PauseReason != "" || !q.ReadAt.Equal(e.now) {
+				_, _, now := e.hub.counts()
+				most, longest = max(most, now-sent), max(longest, e.now.Sub(e.t0.Add(at)))
+				if q := e.status().Queue; q.Failed || q.PauseReason != "" || !q.ReadAt.Equal(e.t0.Add(at)) {
 					t.Fatalf("read at %s: %+v", at, q)
 				}
 				if at == time.Hour {
@@ -671,6 +848,10 @@ func TestQueueReadRequestsPerHour(t *testing.T) {
 				t.Fatalf("jobs still open after the last read: %+v, %d events left: %v", totals, len(events), err)
 			}
 			t.Logf("%s: %d requests counted in the hour (%d runs, %d jobs; %d list requests sent in 75 minutes, 304s included)", tc.name, hour, tc.runs, tc.jobs, lists)
+			t.Logf("%s: the longest read took %.1f s at 0.3 s a request (%d requests, 304s included; a read has %s)", tc.name, longest.Seconds(), most, queueReadTime(step))
+			if longest > queueReadTime(step)+time.Second { // the request under way may end
+				t.Errorf("a read took %s", longest)
+			}
 			if hour > tc.atMost {
 				t.Errorf("%d requests in the hour, more than %d", hour, tc.atMost)
 			}
