@@ -244,6 +244,7 @@ jobs:
           import json
           import os
           from pathlib import Path
+          import subprocess
 
           metrics = dict(rss_peak_bytes=None, swap_peak_bytes=None, held_peak_bytes=None,
                          disk_high_water_bytes=None,
@@ -261,6 +262,25 @@ jobs:
           except Exception:
               pass
 
+          # The home can be on a small disk of its own, which the dashboard may
+          # not show. Print sizes only, never the path.
+          metrics.update(home_disk_total_bytes=None, home_disk_free_bytes=None, go_cache_bytes=None)
+          try:
+              fs = os.statvfs(Path.home())
+              metrics.update(home_disk_total_bytes=fs.f_blocks * fs.f_frsize,
+                             home_disk_free_bytes=fs.f_bavail * fs.f_frsize)
+              cache = os.environ.get("GOCACHE") or str(
+                  Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "go-build")
+              # A cache too big to measure in time stays null. -D follows a cache
+              # that is a link. du also fails when a file goes away under it, but
+              # still prints the total.
+              du = subprocess.run(["du", "-s", "-D", "-B1", "--", cache], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+              if du.stdout:
+                  metrics["go_cache_bytes"] = int(du.stdout.split(b"\t", 1)[0])
+          except Exception:
+              pass
+
           line = "agentsmith-ci-resources-v1 " + json.dumps(metrics, separators=(",", ":"))
           print(line)
           try:
@@ -269,7 +289,9 @@ jobs:
                   summary.write("RSS and swap sum the job worker and its processes. Held is memory the job's "
                                 "control group cannot give back, without page cache. Disk is allocated space "
                                 "in the workspace and runner temp, including existing files. "
-                                "Samples can miss short peaks. Persistent home caches are excluded.\n\n")
+                                "Samples can miss short peaks. Persistent home caches are excluded there. "
+                                "Home disk is the one with the runner's home, at the end of the job; "
+                                "go_cache_bytes is null without a cache or when measuring it takes over 3 seconds.\n\n")
                   summary.write(f"    {line}\n")
           except OSError:
               pass
