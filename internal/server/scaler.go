@@ -205,7 +205,9 @@ func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, er
 }
 
 // scalerReadLimit is how old the read of the queue may be that a decision is
-// made on. An older one decides nothing: no start, no stop.
+// made on (store.QueueStale). An older one decides nothing: no start, no
+// stop. It is the read's own age: that the next sync is not overdue
+// (GitHubStatus.Stale) says nothing about it.
 const scalerReadLimit = store.QueueStaleAfter
 
 // scalerInput is the demand and the capacity now. Demand is only what the last
@@ -217,15 +219,11 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		return in, err
 	}
 	second := func(n int) time.Duration { return time.Duration(n) * time.Second }
-	in = scaler.Input{Now: now, Stale: gh.Stale || burstStale(gh, settings.PollIntervalS, now), Settings: scaler.Settings{
+	in = scaler.Input{Now: now, Stale: store.QueueStale(gh.Queue, now), Settings: scaler.Settings{
 		DryRun: true, StartEnabled: set.StartEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
 	needs := map[string]need{}
 	add := func(n need) string { needs[n.String()] = n; return n.String() }
-	// Never on a read of the queue older than scalerReadLimit.
-	if q := gh.Queue; q != nil && q.ReadAt != nil && now.Sub(*q.ReadAt) > scalerReadLimit {
-		in.Stale = true
-	}
 	// A wait is as long as it was at that read: it is not counted on to now.
 	since := max(now.Sub(p.queueAt), 0)
 	if p.queueAt.IsZero() {
@@ -482,8 +480,21 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 	}
 	var last scalerLast
 	prev, err := s.Store.ScalerState(ctx, &last)
-	if err != nil || prev == "" || set.Mode == api.ScalerOff {
+	if err != nil || set.Mode == api.ScalerOff {
 		return out, err
+	}
+	// The queue as it is read now: a decision made on a read since grown old
+	// no longer stands.
+	gh, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	now := s.Now()
+	if out.Stale = store.QueueStale(gh.Queue, now); gh.Queue != nil && gh.Queue.ReadAt != nil {
+		out.QueueReadAt, out.QueueAgeS = gh.Queue.ReadAt, secondsSince(now, *gh.Queue.ReadAt)
+	}
+	if prev == "" {
+		return out, nil
 	}
 	rows, err := s.Store.ListMachines(ctx)
 	if err != nil {
@@ -493,7 +504,7 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 	for _, r := range rows {
 		names[r.ID] = r.DisplayName
 	}
-	out.AsOf, out.Stale, out.On, out.USDToday, out.Refusals = &last.At, last.Stale, last.On, last.USDToday, last.Refusals
+	out.AsOf, out.Stale, out.On, out.USDToday, out.Refusals = &last.At, out.Stale || last.Stale, last.On, last.USDToday, last.Refusals
 	out.DryRunUSD, out.ClockBackAt = last.DryRunUSD, last.ClockBackAt
 	out.USDLimit, out.NoPrice, out.NotRecorded = last.USDLimit, last.NoPrice, last.NotRecorded
 	prices, err := s.Store.VMPrices(ctx)

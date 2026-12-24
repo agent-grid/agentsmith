@@ -97,6 +97,11 @@ type OpenJobs struct {
 	NextRetryAt *Time  `json:"next_retry_at,omitempty"`
 	PauseReason string `json:"pause_reason,omitempty"`
 	Note        string `json:"note,omitempty"`
+	// The read of the waiting and running jobs (api.QueueRead): when, how
+	// long ago, and whether that is too long to act on.
+	ReadAt    *Time  `json:"read_at,omitempty"`
+	AgeS      *int64 `json:"age_s,omitempty"`
+	ReadStale bool   `json:"read_stale"`
 }
 
 var openJobsSchema = Obj(map[string]Schema{
@@ -106,7 +111,11 @@ var openJobsSchema = Obj(map[string]Schema{
 	"next_retry_at": timeS("When a paused sync resumes."),
 	"pause_reason":  Enum("Why it is paused.", "github_reserve", "budget", "github_retry"),
 	"note":          Str("In words, when sync is slowed to save GitHub requests: when the next one comes."),
-}, "stale")
+	"read_at":       timeS("When the waiting and running jobs were last read from GitHub, by a sync or by the fast read between syncs. Waits are measured to this time. Absent when they never were."),
+	"age_s":         Int("How long ago read_at was, in seconds."),
+	"read_stale": Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs (start, stop or drain anything) until a newer read. " +
+		"stale can be false meanwhile: it only says that the next sync is not overdue."),
+}, "stale", "read_stale")
 
 // JobsFrozenField is the first field of every result built from job data
 // (SPEC.md §3.1 "Current or last known"). Absent while the data is current.
@@ -192,6 +201,7 @@ type SyncState struct {
 	// The queue read (api.QueueRead): when waiting and running jobs were last
 	// read, whether that is too old to act on, and why the fast read waits.
 	QueueReadAt      *Time  `json:"queue_read_at,omitempty"`
+	QueueAgeS        *int64 `json:"queue_age_s,omitempty"`
 	QueueStale       bool   `json:"queue_stale,omitempty"`
 	QueuePauseReason string `json:"queue_pause_reason,omitempty"`
 }
@@ -678,7 +688,8 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"note":              Str("The slowed state in words."),
 		"requests_per_hour": Int("Cap on AgentSmith's own GitHub requests in effect."),
 		"queue_read_at":     timeS("When waiting and running jobs were last read from GitHub, by the fast read between syncs or by a sync. Waits are measured to this time."),
-		"queue_stale":       Bool("That read failed or is more than 3 minutes old: the waiting figures are not being refreshed. Absent otherwise."),
+		"queue_age_s":       Int("How long ago queue_read_at was, in seconds."),
+		"queue_stale":       Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs. Absent otherwise."),
 		"queue_pause_reason": Enum("Why the fast read between syncs is not running: github_reserve (GitHub's remaining count is low), budget (its own hourly cap), github_retry (GitHub asked to wait). Syncs go on.",
 			"github_reserve", "budget", "github_retry"),
 	}, "configured", "ok"),

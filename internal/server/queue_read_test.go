@@ -120,6 +120,18 @@ func (h *queueHub) start(hr *hubRun, i int, at time.Time) {
 	})
 }
 
+// jobReads counts the requests for job lists since paths was cleared.
+func (h *queueHub) jobReads() (n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, p := range h.paths {
+		if path, _, _ := strings.Cut(p, "?"); strings.HasSuffix(path, "/jobs") {
+			n++
+		}
+	}
+	return n
+}
+
 func (h *queueHub) counts() (ok, same, requests int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -254,7 +266,7 @@ func TestQueueReadFailing(t *testing.T) {
 	e.hub.edit(func() { e.hub.fail = func(string) bool { return true } })
 	for _, at := range []time.Duration{70, 130, 200} {
 		e.read(at * time.Second)
-		if q := e.status().Queue; !q.Failed || !q.Stale || q.LastError == "" || q.ReadAt == nil || !q.ReadAt.Equal(readAt) || q.PauseReason != "" {
+		if q := e.status().Queue; !q.Failed || !q.DisplayStale || q.Stale != (at > 100) || q.LastError == "" || q.ReadAt == nil || !q.ReadAt.Equal(readAt) || q.PauseReason != "" {
 			t.Fatalf("after a failed read at %ds: %+v", at, q)
 		}
 	}
@@ -276,7 +288,7 @@ func TestQueueReadFailing(t *testing.T) {
 	// It reads again: fresh, and the job really is over the limit now.
 	e.hub.edit(func() { e.hub.fail = nil })
 	e.read(260 * time.Second)
-	if q := e.status().Queue; q.Failed || q.Stale || q.LastError != "" || !q.ReadAt.Equal(e.now) {
+	if q := e.status().Queue; q.Failed || q.Stale || q.DisplayStale || q.LastError != "" || !q.ReadAt.Equal(e.now) {
 		t.Fatalf("after a good read: %+v", q)
 	}
 	if got := e.warned(); len(got) != 1 {
@@ -353,38 +365,29 @@ func TestLongWaitIsConfirmedByOneRead(t *testing.T) {
 }
 
 // Case 3, in the full sync: it confirms an unchanged run without reading its
-// jobs again, but not one with a wait over 5 minutes whose jobs were last
-// read more than 3 minutes ago. That one costs one conditional read.
-func TestFullSyncReadsALongWaitItself(t *testing.T) {
+// jobs again, but a wait is not carried on from jobs last read more than 3
+// minutes ago: they are an earlier read until the next fast read has seen them.
+func TestFullSyncCarriesNoWaitOn(t *testing.T) {
 	e := queueTest(t, "acme/web")
 	e.hub.add("acme/web", 1, e.t0.Add(-12*time.Minute), "queued", selfHosted, "queued")
-	e.hub.add("acme/web", 2, e.t0.Add(-time.Minute), "queued", selfHosted, "queued")
 	e.full()
-	jobReads := func() map[string]int {
-		reads := map[string]int{}
-		for _, p := range e.hub.paths {
-			if path, _, _ := strings.Cut(p, "?"); strings.HasSuffix(path, "/jobs") {
-				reads[path[strings.Index(path, "/runs/"):]]++
-			}
+	for _, tc := range []struct {
+		at      time.Duration
+		earlier bool
+	}{{2 * time.Minute, false}, {4 * time.Minute, true}} {
+		e.hub.edit(func() { e.hub.paths = nil })
+		e.now = e.t0.Add(tc.at)
+		e.full()
+		if n := e.hub.jobReads(); n != 0 {
+			t.Fatalf("%s after the last read of the jobs: %d job reads", tc.at, n)
 		}
-		return reads
+		if q := e.queue(); len(q.Waiting) != 1 || q.Waiting[0].EarlierRead != tc.earlier || !q.ReadAt.Equal(e.now) || (len(e.warned()) == 0) != tc.earlier {
+			t.Fatalf("%s after the last read of the jobs: %+v, warnings %q", tc.at, q, e.warned())
+		}
 	}
-	// Two minutes on both runs are unchanged and were read recently enough.
-	e.hub.edit(func() { e.hub.paths = nil })
-	e.now = e.t0.Add(2 * time.Minute)
-	e.full()
-	if got := jobReads(); len(got) != 0 {
-		t.Fatalf("job reads two minutes after the last: %v", got)
-	}
-	// Four minutes on, the long wait is read again; the short one is not.
-	e.hub.edit(func() { e.hub.paths = nil })
-	e.now = e.t0.Add(4 * time.Minute)
-	e.full()
-	if got := jobReads(); len(got) != 1 || got["/runs/1/jobs"] != 1 {
-		t.Fatalf("job reads four minutes after the last: %v", got)
-	}
-	if q := e.queue(); len(q.Waiting) != 2 || q.Waiting[0].EarlierRead || q.Waiting[1].EarlierRead || !q.ReadAt.Equal(e.now) {
-		t.Fatalf("after the full sync: %+v", q)
+	e.read(5 * time.Minute)
+	if q := e.queue(); len(q.Waiting) != 1 || q.Waiting[0].EarlierRead || len(e.warned()) != 1 {
+		t.Fatalf("after a fast read: %+v, warnings %q", q, e.warned())
 	}
 }
 

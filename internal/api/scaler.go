@@ -51,10 +51,15 @@ func DefaultScalerSettings() ScalerSettings {
 type ScalerStatus struct {
 	Mode string     `json:"mode"`
 	AsOf *time.Time `json:"as_of,omitempty"` // of the last decision; absent before the first
-	// Stale: GitHub was not read recently enough then, so nothing was decided.
-	Stale bool `json:"stale"`
-	On    int  `json:"on"` // machines on, or not known to be off, and those being started
-	MaxOn int  `json:"max_on"`
+	// Stale: the waiting jobs were read from GitHub more than 90 seconds
+	// before the last decision, so nothing was decided, or more than 90
+	// seconds ago now (GitHubStatus.queue.stale). QueueReadAt is that read and
+	// QueueAgeS its age now; absent before the first.
+	Stale       bool       `json:"stale"`
+	QueueReadAt *time.Time `json:"queue_read_at,omitempty"`
+	QueueAgeS   *int64     `json:"queue_age_s,omitempty"`
+	On          int        `json:"on"` // machines on, or not known to be off, and those being started
+	MaxOn       int        `json:"max_on"`
 	// USDToday is the compute of the machines since 00:00 UTC, an estimate, and
 	// USDLimit the limit for it; 0: not set. NoPrice were on today without a
 	// price and are not in it. Of NotRecorded hours are missing: it may be too low.

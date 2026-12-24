@@ -64,6 +64,10 @@ type JobRecord struct {
 	// EarlierRead: an open job that counts as confirmed, but was last read by
 	// a sync before the last one: its run waits its turn (freshness).
 	EarlierRead bool
+	// JobsReadAt, on an open job: when GitHub was last asked for it. Earlier
+	// than ConfirmedAt when its unchanged run confirmed it without a request
+	// (ConfirmUnchangedRunJobs). nil: never read.
+	JobsReadAt *time.Time
 }
 
 // QueryJobs lists jobs. A Provider filter other than the fleet, and a RanOn
@@ -379,7 +383,8 @@ func jobCols(fresh freshness) string {
 	return `j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url,
-		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + supersededJob + `,` + probablyFinishedAt(fresh.now) + `,` + fresh.known("j") + `,` + fresh.earlier("j")
+		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + supersededJob + `,` + probablyFinishedAt(fresh.now) + `,` + fresh.known("j") + `,` + fresh.earlier("j") + `,
+		(SELECT r.jobs_read_at FROM runs r WHERE r.id=j.run_id)`
 }
 
 // supersededJob is JobRecord.Superseded in SQL. GitHub's job record does not
@@ -529,12 +534,12 @@ func earlierRead(n int, at sql.NullInt64) *api.EarlierRead {
 func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobRecord, error) {
 	var job JobRecord
 	var created int64
-	var started, completed, id, synced, finished sql.NullInt64
+	var started, completed, id, synced, finished, jobsRead sql.NullInt64
 	var labels string
 	var open bool
 	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
 		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
-		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded, &finished, &open, &job.EarlierRead)
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded, &finished, &open, &job.EarlierRead, &jobsRead)
 	if err != nil {
 		return job, err
 	}
@@ -584,6 +589,9 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	}
 	if job.Status != "completed" {
 		job.ConfirmedAt = NullTime(synced)
+		if job.JobsReadAt = job.ConfirmedAt; jobsRead.Valid && synced.Valid && jobsRead.Int64 < synced.Int64 {
+			job.JobsReadAt = NullTime(jobsRead)
+		}
 		job.ProbablyFinishedAt = NullTime(finished)
 		job.Unconfirmed, job.LastKnown = fresh.stale || !open, fresh.stale && open && !finished.Valid
 	}

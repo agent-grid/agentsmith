@@ -202,10 +202,12 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 // burstStale: syncing is paused, or GitHub was not read recently enough to
 // know what waits. Its age limit is burst's own and stricter than the shared
 // rule's (GitHubStatus.Stale), which spaced-out cycles extend: both must hold
-// before burst calls for a VM.
+// before burst calls for a VM. And the waiting jobs themselves were read no
+// longer ago than every reader that acts allows (store.QueueStale).
 func burstStale(gh api.GitHubStatus, pollIntervalS int, now time.Time) bool {
 	return gh.PauseReason != "" || gh.LastSuccessAt == nil ||
-		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin)
+		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin) ||
+		store.QueueStale(gh.Queue, now)
 }
 
 // burstUsage adds up the recorded decisions of the last 24 hours. As in the

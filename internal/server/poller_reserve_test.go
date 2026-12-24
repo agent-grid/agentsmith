@@ -66,7 +66,7 @@ func TestReservePauseEndsAtTheHeadersReset(t *testing.T) {
 				if got, err := s.githubSync(t.Context()); err != nil || got.PauseReason != st.PauseReason || !got.NextRetryAt.Equal(until) || *got.RateRemaining != left {
 					t.Fatalf("at +%s: Settings %+v (%v)", now.Sub(start), got, err)
 				}
-				if m := mcpSync(st); m.OK || m.PauseReason != st.PauseReason || m.Error != "rate_limited" || m.NextRetryAt == nil {
+				if m := mcpSync(st, now); m.OK || m.PauseReason != st.PauseReason || m.Error != "rate_limited" || m.NextRetryAt == nil {
 					t.Fatalf("at +%s: MCP %+v", now.Sub(start), m)
 				}
 			}
@@ -87,7 +87,7 @@ func TestReservePauseEndsAtTheHeadersReset(t *testing.T) {
 				t.Fatalf("after the reset: %d requests, %+v", requests, st)
 			}
 			// Synced again: the MCP sync state is ok and names no pause.
-			if m := mcpSync(st); !m.OK || m.PauseReason != "" || m.Error != "" {
+			if m := mcpSync(st, now); !m.OK || m.PauseReason != "" || m.Error != "" {
 				t.Fatalf("after the reset: MCP %+v", m)
 			}
 		})
