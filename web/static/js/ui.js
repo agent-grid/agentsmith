@@ -133,11 +133,19 @@ export function panel(title, body, { right, flush } = {}) {
     h('div', { class: ['panel-body', flush ? 'flush' : null] }, body));
 }
 
+// A click on the row goes to href, but not one on a control, with a modifier
+// key or that ends a text selection. The keyboard has the link in the row.
+export function rowClick(tr, href) {
+  tr.addEventListener('click', e => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.target.closest('a,button,details,.infotip')) return;
+    if (getSelection()?.isCollapsed === false) return;
+    location.hash = href;
+  });
+}
+
 // Generic table. cols: [{label, num, cell: row => node|string}]. rowKey(row)
 // gives each row a stable scope (e.g. job:<id>) so focus on a link in it
-// survives a refresh (kit/preserve.js). rowHref(row): a click on the row goes
-// there, but not one on a control, with a modifier key or that ends a text
-// selection; the keyboard has the link in the row.
+// survives a refresh (kit/preserve.js). rowHref(row): see rowClick.
 export function table(cols, rows, { onRow, rowHref, rowClass, rowKey, cls } = {}) {
   // cls: a class of the table, whose cells then name their column for CSS.
   // c.opt: a less important column, hidden on narrow screens (app.css .opt).
@@ -150,13 +158,7 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey, cls } = {}
         if (v instanceof HTMLTableCellElement) return v;
         return h('td', { class: [c.num ? 'num' : null, c.cls || null, c.opt ? 'opt' : null], 'data-label': cls ? c.label : null }, v === null || v === undefined || v === '' ? na() : v);
       }));
-    if (rowHref) {
-      tr.addEventListener('click', e => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.target.closest('a,button,details,.infotip')) return;
-        if (getSelection()?.isCollapsed === false) return;
-        location.hash = rowHref(r);
-      });
-    }
+    if (rowHref) rowClick(tr, rowHref(r));
     return tr;
   }));
   return h('div', { class: 'table-wrap' }, h('table', { class: ['t', cls || null] }, thead, tbody));

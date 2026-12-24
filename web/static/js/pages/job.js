@@ -55,16 +55,23 @@ function runPanel(j) {
 // Why a job has no runner yet. Only a queued one waits for a runner.
 function waitsFor(j) {
   if (j.unconfirmed) return j.confirmed_at ? 'It had no runner when GitHub last confirmed it.' : 'Not known';
-  if (j.status === 'waiting') return 'No runner yet: it waits for an approval on GitHub.';
+  if (j.status === 'waiting') return 'No runner yet: it waits for an approval or another rule on GitHub.';
   if (j.status !== 'queued') return 'No runner yet.';
+  if (!(j.labels || []).length) return 'No runner yet. The job names no labels, so what it asks for is not known: maybe a runner group.';
   return ['No runner yet: it waits for one with its labels. ', h('a', { href: `#/repos/${j.repo.split('/').map(encodeURIComponent).join('/')}?tab=routing` }, 'See where it can run')];
+}
+
+// Why a finished job has no runner.
+function noRunner(j) {
+  if (j.conclusion === 'skipped') return 'No runner: the job was skipped.';
+  return isCheck(j) ? 'No runner: GitHub lists a check made by an app here.' : 'No runner took it.';
 }
 
 function runnerPanel(j) {
   const waits = WAITING.has(j.status), none = waits || neverStarted(j);
   return ui.panel('Runner', [
     facts([
-      ['Where', waits ? waitsFor(j) : none ? 'No runner took it.' : runnerCell(j)],
+      ['Where', waits ? waitsFor(j) : none ? noRunner(j) : runnerCell(j)],
       none || j.provider === OWN_NO_AGENT ? null : ['Name', mono(j.runner_name)], // runnerCell names those
       none ? null : ['Group', j.runner_group],
       ['Labels asked for', mono((j.labels || []).join(', '))],
@@ -75,35 +82,40 @@ function runnerPanel(j) {
 
 // The server sends no start for a finished job that never had a runner.
 const neverStarted = j => j.status === 'completed' && !j.started_at;
+// Only a check made through GitHub's Checks API passes without a runner.
+const isCheck = j => neverStarted(j) && ['success', 'neutral'].includes(j.conclusion);
 
 function timesPanel(j) {
   const waits = WAITING.has(j.status), done = j.status === 'completed', never = neverStarted(j);
+  const queued = !j.copied && !isCheck(j) && j.conclusion !== 'skipped'; // else it never waited, or not at these times
   return ui.panel('Times', [
     facts([
-      j.copied ? null : ['Queued', time(j.created_at)],
-      ['Started', never ? 'Never started' : waits ? (!j.unconfirmed ? 'Not started yet' : j.confirmed_at ? 'Not started when last confirmed' : 'Not known') : time(j.started_at)],
+      j.copied ? null : [queued ? 'Queued' : 'Created', time(j.created_at)],
+      isCheck(j) ? null : ['Started', never ? 'Never started' : waits ? (!j.unconfirmed ? 'Not started yet' : j.confirmed_at ? 'Not started when last confirmed' : 'Not known') : time(j.started_at)],
       done ? ['Finished', time(j.completed_at)] : null,
-      j.copied ? null : ['Queue time', queueTimeCell(j)],
+      queued ? ['Queue time', queueTimeCell(j)] : null,
       waits || never ? null : ['Duration', durationCell(j)],
       j.copied ? ['Copied', time(j.created_at)] : null,
     ]),
-    j.copied ? h('p', { class: 'muted small' }, 'It ran in an earlier attempt, at these times, and did not run again.') : null,
+    j.copied ? h('p', { class: 'muted small' }, never ? 'GitHub copied it from an earlier attempt.' : 'It ran in an earlier attempt, at these times, and did not run again.') : null,
   ]);
 }
 
-// What a measured job used (Job.usage). A sampled peak may have been higher.
+// What a measured job used (Job.usage, SPEC.md §3.3). A sampled peak is only the
+// highest reading; the true one may be higher.
 function usagePanel(j) {
   const u = j.usage;
   if (!u) return null;
-  const peak = (n, sampled) => (isNum(n) ? `${sampled ? 'at least ' : ''}${fmtBytes(n)}` : null);
+  const peak = (n, sampled) => (sampled ? `${fmtBytes(n)} in the highest reading` : `${fmtBytes(n)} at its peak`);
   return ui.panel('What it used', [
     facts([
-      ['CPU', `${fmtNum(u.avg_cores, 1)} cores on average, ${fmtNum(u.peak_cores, 1)} at most`],
+      ['CPU', `${fmtNum(u.avg_cores, 1)} cores on average, ${fmtNum(u.peak_cores, 1)} in the busiest 10 seconds`],
       ['CPU time', fmtDur(u.cpu_s)],
-      ['Memory', `${fmtBytes(u.mem_avg)} on average, ${peak(u.mem_peak, u.mem_peak_sampled)} at its peak`],
-      isNum(u.swap_peak) ? ['Swap', `${peak(u.swap_peak, u.swap_peak_sampled)} at its peak`] : null,
+      ['Memory', `${fmtBytes(u.mem_avg)} on average, ${peak(u.mem_peak, u.mem_peak_sampled)}`],
+      isNum(u.swap_peak) ? ['Swap', peak(u.swap_peak, u.swap_peak_sampled)] : null,
       isNum(u.disk_read) || isNum(u.disk_written) ? ['Disk', `${fmtBytes(u.disk_read)} read, ${fmtBytes(u.disk_written)} written`] : null,
     ]),
+    h('p', { class: 'muted small' }, 'Memory includes file cache, also what earlier jobs on this runner left, so the job may have needed much less.'),
     u.partial ? h('p', { class: 'muted small' }, 'Part of the job could not be measured: the numbers may be too low.') : null,
   ]);
 }

@@ -2459,7 +2459,7 @@ export async function handle(method, path, body, mode) {
   m = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/routing$/);
   if (m && method === 'GET') return (await import('./mock_routing.js')).routing(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`, mode);
   m = p.match(/^\/api\/ui\/jobs\/(\d+)\/placement$/);
-  if (m && method === 'GET') return (await import('./mock_routing.js')).placement(Number(m[1]), mode);
+  if (m && method === 'GET') return (await import('./mock_routing.js')).placement(await jobDetail(m[1], mode));
   if (route === 'GET /api/ui/settings') return getSettings();
   if (p.startsWith('/api/ui/burst')) state.burst ||= burstScene(SCENARIO, Date.now());
   if (route === 'GET /api/ui/burst') {

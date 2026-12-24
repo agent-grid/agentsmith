@@ -1,5 +1,5 @@
 // GET /api/ui/jobs/{id} in the mock: any job of the lists, and at #/jobs/1 to
-// #/jobs/14 one job in each state its page tells apart (pages/job.js).
+// #/jobs/17 one job in each state its page tells apart (pages/job.js).
 import { staleJob } from './mock_waiting.js';
 
 const MIN = 60e3, S = 1e3, GiB = 1024 ** 3;
@@ -38,6 +38,9 @@ export function jobStates(now) {
     job(12, [3, 2, null], { started_by: undefined, event: 'merge_group' }),
     job(13, [30, null, 30], { conclusion: 'cancelled' }),
     job(14, [200, null, null], { unconfirmed: true, github: { configured: false, stale: true } }),
+    job(15, [6, null, null], { labels: [] }),
+    job(16, [6, null, 6], { conclusion: 'skipped' }),
+    job(17, [6, null, 5], { name: 'coverage', labels: [] }),
   ];
 }
 

@@ -34,25 +34,25 @@ const words = main => {
 const page = async id => show(await handle("GET", "/api/ui/jobs/" + id, null, "1"));
 `
 
-// Every state of the page, by the mock's jobs 1 to 14: what it must say, and
+// Every state of the page, by the mock's jobs 1 to 17: what it must say, and
 // what it must not. A missing time is never 0, and no job without a runner has one.
 func TestJobPageStates(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, jobPage+`
-for (let id = 1; id <= 14; id++) console.log("== " + id + "\n" + words(await page(id)));
+for (let id = 1; id <= 17; id++) console.log("== " + id + "\n" + words(await page(id)));
 process.exit(0);`)
 	states := strings.Split(got, "== ")
-	if len(states) != 15 {
+	if len(states) != 18 {
 		t.Fatalf("%d states:\n%s", len(states)-1, got)
 	}
 	wait := []string{"Started: Not started yet", "No runner yet"}
 	for id, c := range map[int]struct{ want, not []string }{
 		1: {[]string{"unit (linux) | Passed | Open on GitHub", "Started by: dependabot[bot], by a pull request\n", "Commit: a1b2c3d", "Where: box-1", "Name: box-1-a1b2", "Labels asked for: self-hosted, Linux, X64",
 			"> Why here?", "Queued: 14:22 PT, 20m ago", "Started: 14:24 PT, 18m ago", "Finished: 14:30 PT, 12m ago", "Queue time: 2m 00s", "Duration: 6m 00s",
-			"# What it used", "CPU: 2.4 cores on average, 7.8 at most", "Memory: 3.1 GiB on average, at least 6.2 GiB at its peak"}, []string{"attempt", "!", "Swap"}},
+			"# What it used", "CPU: 2.4 cores on average, 7.8 in the busiest 10 seconds", "Memory: 3.1 GiB on average, 6.2 GiB in the highest reading", "> Memory includes file cache, also what earlier jobs on this runner left, so the job may have needed much less."}, []string{"attempt", "!", "Swap", "at least", "at most", "at its peak"}},
 		2:  {[]string{"| Failed |", "alice, by a push", "Where: GitHub-hosted", "Name: GitHub Actions 12", "Duration: 6m 00s"}, []string{"What it used"}},
 		3:  {append(wait, "| Queued |", "by a pull request from a fork", "it waits for one with its labels. See where it can run", "Queue time: Waiting 6m 00s"), []string{"Finished", "Duration", "Name:", "Why here"}},
-		4:  {append(wait, "| Awaiting approval |", "alice, by a manual start", "it waits for an approval on GitHub.", "Queue time: Waiting 1h 30m"), []string{"Finished", "Duration", "its labels"}},
+		4:  {append(wait, "| Awaiting approval |", "alice, by a manual start", "it waits for an approval or another rule on GitHub.", "Queue time: Waiting 1h 30m"), []string{"Finished", "Duration", "its labels"}},
 		5:  {[]string{"| Running |", "Started by: The schedule (GitHub names alice for it)", "Where: box-1", "Duration: Running 5m 00s", "Queue time: 1m 00s"}, []string{"Finished", "alice, by"}},
 		6:  {[]string{"| Cancelled |", "Where: No runner took it.", "Started: Never started", "Finished: 14:23 PT, 19m ago", "Queue time: 11m 00s"}, []string{"Duration", "Name:", "Why here"}},
 		7:  {[]string{"| Passed | Open on GitHub | Re-run copy", "attempt 2", "First started by: alice", "Started: 14:02 PT", "Finished: 14:06 PT", "Duration: 4m 00s", "Copied: 14:32 PT", "did not run again"}, []string{"Queued", "Queue time"}},
@@ -63,6 +63,9 @@ process.exit(0);`)
 		12: {[]string{"Started by: Not known (merge_group)", "Where: Unknown runner", "Name: – not available", "Duration: Running 2m 00s"}, []string{"undefined"}},
 		13: {[]string{"Started: Never started", "Queue time: – not available"}, []string{"Duration", "0s"}},
 		14: {[]string{"! Not confirmed GitHub has never confirmed this job; GitHub is not connected. It may have started or finished since.", "Where: Not known\n", "Started: Not known\n", "Queue time: Waiting? · never confirmed"}, []string{"Waiting 3h", "yet", "last confirmed"}},
+		15: {[]string{"No runner yet. The job names no labels, so what it asks for is not known: maybe a runner group.", "Labels asked for: – not available", "Queue time: Waiting 6m 00s"}, []string{"with its labels", "See where"}},
+		16: {[]string{"| Skipped |", "Where: No runner: the job was skipped.", "Created: 14:36 PT", "Started: Never started"}, []string{"Queue", "Duration", "Name:", "Why here"}},
+		17: {[]string{"| Passed |", "Where: No runner: GitHub lists a check made by an app here.", "Created: 14:36 PT", "Finished: 14:37 PT"}, []string{"Started:", "Never", "Queue", "Duration", "took"}},
 	} {
 		s := states[id]
 		for _, w := range c.want {
@@ -90,11 +93,17 @@ const x = "<img src=x onerror=alert(1)>";
 const j = await handle("GET", "/api/ui/jobs/1", null, "1");
 const main = show({ ...j, name: x, started_by: x, event: x, branch: x, workflow: x, runner_name: x, runner_group: x, labels: [x], html_url: "javascript:alert(1)", machine_id: "a/b" });
 console.log(all(main, n => n.tag === "img").length, words(main).split(x).length - 1, hrefs(main).join(" "));
+const used = squash(show({ ...j, usage: { ...j.usage, mem_peak_sampled: false, swap_peak: 2 ** 30, swap_peak_sampled: true } }));
+console.log(/on average, 6.2 GiB at its peak/.test(used), /Swap 1.0 GiB in the highest reading/.test(used));
+for (const [id, want] of [[1, "waited_busy box-1"], [2, "hosted undefined"], [11, "unknown undefined"]]) {
+  const p = await handle("GET", "/api/ui/jobs/" + id + "/placement", null, "1");
+  if (p.reason + " " + p.machine !== want) console.log("placement", id, p.reason, p.machine);
+}
 const real = hrefs(await page(1)).filter(h => h.startsWith("https:"));
 console.log(real.join(" "));
 for (const id of ["99", "abc", "1.5x"]) await handle("GET", "/api/ui/jobs/" + id, null, "1").then(() => console.log("found"), e => console.log(e.status));
 process.exit(0);`)
-	want := "0 8 #/jobs #/machines/a%2Fb\nhttps://github.com/acme/web/actions/runs/11873500001/job/1\n404\n404\n404"
+	want := "0 8 #/jobs #/machines/a%2Fb\ntrue true\nhttps://github.com/acme/web/actions/runs/11873500001/job/1\n404\n404\n404"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
@@ -129,6 +138,8 @@ machine.view(c, await machine.load(c));
 lead("machine", c.main);
 
 const tr = rows(ui.jobsTable([{ id: 7, name: "lint", repo: "acme/web", html_url: "javascript:alert(1)" }]))[0];
+const copy = { ...await handle("GET", "/api/ui/jobs/6", null, "1"), copied: true, queue_s: null };
+console.log("copy of one never started", /Never started.*copied it from an earlier attempt/.test(squash(show(copy))), /It ran|Queue/.test(squash(show(copy))));
 console.log("bad url", hrefs(tr).join(" "), all(tr, has("job-gh")).length);
 const click = (what, e, selected) => {
   location.hash = "#/jobs?status=queued";
@@ -141,11 +152,36 @@ for (const k of ["metaKey", "ctrlKey", "shiftKey", "altKey"]) click(k, { [k]: tr
 click("selected", {}, true);
 for (const tag of ["a", "button", "details", ".infotip"]) click(tag, { target: { closest: s => s.split(",").includes(tag) ? {} : null } });
 process.exit(0);`)
-	want := []string{"jobs true true", "overview true true", "machine true true", "bad url #/jobs/7 0", "plain #/jobs/7"}
+	want := []string{"jobs true true", "overview true true", "machine true true", "copy of one never started true false", "bad url #/jobs/7 0", "plain #/jobs/7"}
 	for _, k := range []string{"metaKey", "ctrlKey", "shiftKey", "altKey", "selected", "a", "button", "details", ".infotip"} {
 		want = append(want, k+" #/jobs?status=queued")
 	}
 	if got != strings.Join(want, "\n") {
 		t.Fatalf("got\n%s\nwant\n%s", got, strings.Join(want, "\n"))
 	}
+}
+
+// A refresh that finds the page's subject gone says so; any other failure, or
+// one while the user is busy, keeps what the page shows.
+func TestRefreshOfARemovedItem(t *testing.T) {
+	t.Parallel()
+	runFilterJS(t, `
+const { ApiError } = await import("./js/api.js");
+const fail = async (status, paused) => {
+  hold = () => Promise.reject(new ApiError(status, "x", "x"));
+  pageCtx.paused = paused;
+  await pageCtx.reload({ quiet: true });
+  return $("#main").textContent;
+};
+globalThis.hold = null;
+assert.match(await fail(500, false), /Refresh failed/);
+assert.match(await fail(404, true), /Refresh failed/);
+assert.equal(data(), "all all all");
+const gone = await fail(404, false);
+assert.match(gone, /Page not found/);
+assert.doesNotMatch(gone, /Refresh failed/);
+assert.equal(data(), undefined);
+hold = null;
+await pageCtx.reload({ quiet: true });
+assert.equal(data(), "all all all");`)
 }

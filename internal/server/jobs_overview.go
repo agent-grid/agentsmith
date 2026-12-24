@@ -86,14 +86,15 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// pathJob is the stored job {id} names. Without one it has answered 404.
+// pathJob is the stored job {id} names, also a skipped one. Without one it has
+// answered 404.
 func (s *Server) pathJob(w http.ResponseWriter, r *http.Request) (store.JobRecord, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		notFound(w)
 		return store.JobRecord{}, false
 	}
-	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{ID: id, Limit: 1, IncludeCopies: true})
+	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{ID: id, Limit: 1, IncludeCopies: true, IncludeSkipped: true})
 	if err != nil {
 		s.internalError(w, r, err)
 		return store.JobRecord{}, false

@@ -306,6 +306,9 @@ async function route() {
           settled();
           ctx.data = null; // of the filter before: never shown as this one's
         }
+        // What the page shows was removed: it says so, unless the user is busy.
+        const gone = kit.isNotFound(e) && !(pressed || ctx.paused || isTyping(main));
+        if (quiet && ctx.data && gone) ctx.data = null;
         if (quiet && ctx.data) {
           ui.flashStale(main, e);
           return;

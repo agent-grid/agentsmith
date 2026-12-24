@@ -210,6 +210,14 @@ export const SCENARIOS = [
       await page.see('#main', words);
       await env.shot(`job-${id}`);
     }
+    // Removed while its page is open: the next refresh says so.
+    await page.run(() => { location.hash = '#/jobs/3'; });
+    await page.see(FACTS, 'from a fork');
+    await page.run(() => import('/js/api.js').then(({ api, ApiError }) => {
+      api.job = () => Promise.reject(new ApiError(404, 'not_found', 'not found'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    }));
+    await page.see('#main', 'Job not found.');
   } },
 
   // The real server: a save that asks for the password, and "on" refused. The

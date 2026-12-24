@@ -42,7 +42,8 @@ func TestJobDetail(t *testing.T) {
 	job(12, 2, 1, "in_progress", "", at(time.Minute), nil)
 	job(13, 1, 2, "completed", "success", at(-time.Hour), at(-50*time.Minute)) // copied into the re-run
 	job(14, 9, 1, "completed", "failure", at(time.Minute), at(2*time.Minute))  // its run is not stored
-	job(15, 1, 1, "completed", "skipped", at(0), at(0))                        // in no list
+	job(15, 1, 1, "completed", "skipped", at(0), at(0))                        // in no list, and it has a page
+	exec(`UPDATE jobs SET runner_id=0, runner_name='', ran_on='' WHERE id=15`)
 
 	e.mustStatus(http.StatusUnauthorized, "GET", "/api/ui/jobs/11", nil)
 	e.login()
@@ -73,7 +74,13 @@ func TestJobDetail(t *testing.T) {
 	if j := get("14"); j.StartedBy != "" || j.Fork {
 		t.Errorf("no run: %+v", j)
 	}
-	for _, id := range []string{"99", "15", "0", "-1", "abc", "11x", "99999999999999999999"} {
+	// Skipped while its page was open. Placement still knows no such job.
+	if j := get("15"); j.Conclusion != "skipped" || j.StartedAt != nil || j.QueueS != nil || j.DurationS != nil {
+		t.Errorf("skipped: %+v", j)
+	}
+	e.mustStatus(http.StatusNotFound, "GET", "/api/ui/jobs/15/placement", nil)
+	e.mustStatus(http.StatusOK, "GET", "/api/ui/jobs/11/placement", nil)
+	for _, id := range []string{"99", "0", "-1", "abc", "11x", "99999999999999999999"} {
 		e.mustStatus(http.StatusNotFound, "GET", "/api/ui/jobs/"+id, nil)
 	}
 

@@ -474,6 +474,10 @@ func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if job.Conclusion == "skipped" { // it never asked for a runner
+		notFound(w)
+		return
+	}
 	p, err := s.placementFor(r.Context(), job)
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
