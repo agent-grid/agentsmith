@@ -135,7 +135,8 @@ export function panel(title, body, { right, flush } = {}) {
 // Generic table. cols: [{label, num, cell: row => node|string}]. rowKey(row)
 // gives each row a stable scope (e.g. job:<id>) so focus on a link in it
 // survives a refresh (kit/preserve.js).
-export function table(cols, rows, { onRow, rowHref, rowClass, rowKey } = {}) {
+export function table(cols, rows, { onRow, rowHref, rowClass, rowKey, cls } = {}) {
+  // cls: a class of the table, whose cells then name their column for CSS.
   // c.opt: a less important column, hidden on narrow screens (app.css .opt).
   // c.full: a shortened header's full wording (title and accessible name).
   const thead = h('thead', null, h('tr', null, cols.map(c => h('th', { class: [c.num ? 'num' : null, c.opt ? 'opt' : null], title: c.title || c.full || null, 'aria-label': c.full || null }, c.label))));
@@ -144,7 +145,7 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey } = {}) {
       cols.map(c => {
         const v = c.cell(r);
         if (v instanceof HTMLTableCellElement) return v;
-        return h('td', { class: [c.num ? 'num' : null, c.cls || null, c.opt ? 'opt' : null] }, v === null || v === undefined || v === '' ? na() : v);
+        return h('td', { class: [c.num ? 'num' : null, c.cls || null, c.opt ? 'opt' : null], 'data-label': cls ? c.label : null }, v === null || v === undefined || v === '' ? na() : v);
       }));
     if (rowHref) {
       tr.addEventListener('click', e => {
@@ -154,7 +155,7 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey } = {}) {
     }
     return tr;
   }));
-  return h('div', { class: 'table-wrap' }, h('table', { class: 't' }, thead, tbody));
+  return h('div', { class: 'table-wrap' }, h('table', { class: ['t', cls || null] }, thead, tbody));
 }
 
 export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it. A job cancelled while waiting counts its wait up to the cancel. Any other finished job that never got a runner has no queue time.';

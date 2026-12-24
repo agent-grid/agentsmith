@@ -130,7 +130,7 @@ function vmTable(s) {
     { label: 'Started for', cell: v => h('span', { class: 'mono' }, v.repo) },
     { label: 'Age', num: true, cell: v => fmtDur((now - Date.parse(v.created_at)) / 1000) },
     { label: 'Should end by', num: true, cell: v => clockOrStamp(v.expires_at) },
-  ], s.vms, { rowKey: v => `burst-vm:${v.name}` });
+  ], s.vms, { rowKey: v => `burst-vm:${v.name}`, cls: 'burst-vms' });
 }
 
 const WHY = 'Asked again so a signed-in browser alone cannot start or delete cloud VMs.';
@@ -140,12 +140,13 @@ const usable = s => !!s && !!s.day && [s.vms, s.blocked, s.pools].every(Array.is
 
 // burstStatus is { top, foot, refresh }: top goes first in the card, foot
 // last. With nothing to say, top is empty and foot folds what is left. onRead
-// gets each state that could be read.
-export function burstStatus(ctx, onRead = () => {}) {
+// gets each state that could be read. on: it was on when the page was loaded,
+// so there will be something to say on top.
+export function burstStatus(ctx, on, onRead = () => {}) {
   // One message element for good: a screen reader announces a change in it.
   const head = h('div'), msg = h('div', { class: 'msg', role: 'status', tabindex: '-1' }), rest = h('div');
   const top = h('div', { class: 'burst-state', 'data-scope': 'burst-state' }, head, msg, rest), foot = h('div');
-  let turn = 0;
+  let turn = 0, main = null; // main: takes the focus when a button is gone
 
   const button = (label, cls, onClick) => {
     const b = h('button', { class: `btn small ${cls}`, type: 'button' }, label);
@@ -161,6 +162,7 @@ export function burstStatus(ctx, onRead = () => {}) {
     const out = await confirmPassword({ ctx, opener, why: WHY, ...spec, action: pw => { tried = true; return call(pw); } });
     const s = out && out.value && (out.value.status || out.value);
     if (out && usable(s)) show(s, words(out.value), true);
+    else if (!tried && !opener.isConnected) main.focus(); // cancelled, but a read replaced it
     else if (tried) await refresh(out ? ['err', 'The answer could not be read. This is the state now.'] : null, true);
   }
   const deleteAll = () => button('Delete all…', 'danger', b => act(b, { danger: true, confirmLabel: 'Delete all',
@@ -179,7 +181,15 @@ export function burstStatus(ctx, onRead = () => {}) {
     msg.textContent = said ? said[1] : '';
     rest.replaceChildren(...body);
     foot.replaceChildren(...last);
-    if (inside || focus && (!a || a === document.body)) (said ? msg : line || at).focus();
+    main = line || at;
+    if (inside || focus && (!a || a === document.body)) (said ? msg : main).focus();
+  }
+
+  // none is the fold for when there is nothing to say on top. Delete all comes
+  // first in it, so that it stays where it is when the answer adds the rest.
+  function none(label, body, said, focus) {
+    const fold = kit.fold({ key: 'settings:burst-none', label, body: [h('div', { class: 'row' }, deleteAll()), ...body] });
+    draw(null, [], [fold], said, focus, fold.firstChild); // its toggle: the rest may be folded
   }
 
   function show(s, said = null, focus = false) {
@@ -188,12 +198,11 @@ export function burstStatus(ctx, onRead = () => {}) {
     const w = statusWords(s);
     const day = h('div', { class: 'row small muted' }, dayWords(s), check());
     if (!w) {
-      const fold = kit.fold({ key: 'settings:burst-none', label: 'Cloud VMs', body: [h('p', { class: 'small' }, `No cloud VM is known. ${lastLook(s)}`), h('div', { class: 'row' }, deleteAll()), day] });
-      draw(null, [], [fold], said, focus, fold.firstChild); // its toggle: the rest may be folded
+      none('Cloud VMs', [h('p', { class: 'small' }, `No cloud VM is known. ${lastLook(s)}`), day], said, focus);
       return;
     }
     draw(w, [h('div', { class: 'row' }, s.pause ? resume() : null, deleteAll()),
-      ...(s.vms.length ? [kit.fold({ key: 'settings:burst-vms', label: `Show ${count(s.vms.length)}`, body: vmTable(s) })] : []), day], [], said, focus);
+      ...(s.vms.length ? [kit.fold({ key: 'settings:burst-vms', label: count(s.vms.length), body: vmTable(s) })] : []), day], [], said, focus);
   }
 
   async function refresh(said = null, focus = false) {
@@ -206,7 +215,10 @@ export function burstStatus(ctx, onRead = () => {}) {
         [h('div', { class: 'row' }, button('Try again', '', () => refresh(null, true)), deleteAll(), kit.errorTip(err))], [], said, focus);
     }
   }
-  draw({ line: 'Reading whether cloud VMs are running…' }, [h('div', { class: 'row' }, deleteAll())], []);
+  // Where the usual answer goes, so that nothing moves when it comes.
+  const reading = 'Reading whether cloud VMs are running…';
+  if (on) draw({ line: reading }, [h('div', { class: 'row' }, deleteAll())], []);
+  else none(reading, []);
   refresh();
   return { top, foot, refresh };
 }

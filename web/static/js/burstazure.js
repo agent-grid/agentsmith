@@ -24,14 +24,15 @@ function credential(what, stored, name, file) {
 // azureFold is { el, value, saved, undo, mark, credentials }. value() is what
 // a save sends: undefined when nothing was edited, null to remove, else every
 // field. The inputs stay for good: one can have the focus, or be typed in
-// while a save runs. msgId is the element that says what was refused.
-export function azureFold(st, msgId) {
+// while a save runs. mark(name, why) shows which field was refused.
+export function azureFold(st) {
   let stored = null, sent = null, removing = false;
-  const inputs = {};
+  const inputs = {}, boxes = {}, shown = new Map(); // shown: whether each credential is stored
   const fields = FIELDS.map(([name, label, example]) => {
     const input = inputs[name] = h('input', { id: `burst-azure-${name}`, class: 'mono', type: 'text', value: '', placeholder: example, autocomplete: 'off', spellcheck: 'false' });
-    return h('div', { class: 'field' }, h('label', { for: `burst-azure-${name}` }, label), input);
+    return boxes[name] = h('div', { class: 'field' }, h('label', { for: `burst-azure-${name}` }, label), input);
   });
+  const reason = h('div', { class: 'msg err', id: 'burst-azure-why' }); // in the refused field's box
   const note = h('span', { class: 'small', role: 'status' });
   const remove = h('button', { class: 'btn small', type: 'button', id: 'burst-azure-remove' }, 'Remove');
   const row = h('div', { class: 'row' }, remove, note);
@@ -51,11 +52,18 @@ export function azureFold(st, msgId) {
   }
   remove.addEventListener('click', () => setRemoving(!removing));
 
+  // entitle says on the fold what is missing. Whether something is stored it
+  // does not say, only that the page knows it is not.
+  function entitle() {
+    const missing = [[secret, 'client secret'], [token, 'GitHub token']].filter(([box]) => shown.get(box) === false).map(([, what]) => what);
+    label.textContent = !stored ? 'Azure: not set' : `Azure: set${missing.length ? `, ${missing.length > 1 ? 'credentials' : missing[0]} not stored` : ''}`;
+  }
+
   // fill shows what is stored in each field that which() picks.
   function fill(now, which) {
     stored = now || null;
     for (const [name] of FIELDS) if (which(name)) inputs[name].value = stored ? stored[name] : '';
-    label.textContent = stored ? 'Azure: set' : 'Azure: not set';
+    entitle();
     if (!stored) leave(row);
     row.classList.toggle('hidden', !stored);
   }
@@ -74,7 +82,6 @@ export function azureFold(st, msgId) {
   }
 
   // credentials shows whether each is stored.
-  const shown = new Map();
   function credentials(azure, github) {
     for (const [box, is, ...words] of [[secret, azure, 'Client secret', 'azure', 'azure-secret.txt'], [token, github, 'GitHub token', 'github', 'github-token.txt']]) {
       if (shown.get(box) === is) continue;
@@ -82,9 +89,11 @@ export function azureFold(st, msgId) {
       leave(box);
       box.replaceChildren(...credential(words[0], is, words[1], words[2]));
     }
+    entitle();
   }
 
   function unmark() {
+    reason.remove();
     for (const i of Object.values(inputs)) {
       i.setAttribute('aria-invalid', 'false');
       i.removeAttribute('aria-describedby');
@@ -101,13 +110,15 @@ export function azureFold(st, msgId) {
     return vm_size ? now : rest; // without: the server's default
   }
 
-  // mark opens the fold, and shows which field was refused.
-  function mark(name) {
+  // mark opens the fold, and shows which field was refused and why.
+  function mark(name, why) {
     if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
     unmark();
     if (!inputs[name]) return;
     inputs[name].setAttribute('aria-invalid', 'true');
-    inputs[name].setAttribute('aria-describedby', msgId);
+    reason.textContent = why;
+    boxes[name].append(reason);
+    inputs[name].setAttribute('aria-describedby', 'burst-azure-why');
     inputs[name].focus();
   }
 

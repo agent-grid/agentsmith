@@ -2108,7 +2108,7 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
 
   | State | The line begins | Buttons |
   |---|---|---|
-  | nothing was answered yet | Reading whether cloud VMs are running… | Delete all |
+  | nothing was answered yet | Reading whether cloud VMs are running…; unless it is on, as the label of the fold at the end of the card, where the usual answer goes, so that nothing in the form moves | Delete all, in that fold |
   | the state can't be read, or the answer is no state | Unknown; never "none" | Try again, Delete all |
   | VMs exist, by rows or by the last list, and something a delete needs is missing or failed, or the pause is `credential`, or the last list is more than 30 minutes older than `as_of`, or there never was one and a VM's row is that old | Problem. Clients made earlier may still serve, or only GitHub refused, so it says "may not work" | Delete all; Resume when paused |
   | paused | Paused, with since when, the cause and what to do, and every `blocked` reason | Resume, Delete all |
@@ -2121,13 +2121,13 @@ A VM is tagged `agentsmith-burst=<installation id>`, `agentsmith-vm=<row id>` an
   | nothing of these | no line; Delete all is folded at the end of the card | |
 
   The page promises a delete only outside of Problem. The reaper lists every 5 minutes in every mode while it has clients, and a run ends after 15, so an old list means that it fails; `burst_cleanup` has the same 30 minutes. Right after a start, or after a missing or refused credential was replaced, the list can be old until the reaper's next run. Both actions open **Confirm it's you** (§5.5). The answer of Delete all stays under the line until the next read; for `nothing` it gives the time of the last list, or says that the cloud was never listed. The fold for "nothing" says the same.
-- **Settings, the fold "Azure"** of the same card has the eight fields, Remove, which waits for Save, and whether each credential is stored, with the command for one that is not; each read of the state and each save brings that up to date. It has no input for a credential. One Save for the card:
+- **Settings, the fold "Azure"** of the same card has the eight fields, Remove, which waits for Save, and whether each credential is stored, with the command for one that is not, which the fold's label names too; each read of the state and each save brings that up to date. It has no input for a credential. One Save for the card:
   - nothing edited: nothing is sent, and the card says so;
   - after a save without a clear answer (none, a 5xx, an unreadable one), or one that shows that the mode was changed elsewhere, what is stored is not known until a reload: `off` or `dry_run` still goes out, always as `{mode}` alone. Beside other edits it goes out only when a different mode may be stored, as far as this page knows: the last one known to be stored, or one that it sent without a clear answer. So a mode that was in the form all along does not overwrite an `on` from elsewhere, and Save pressed again after an `off` that got no answer sends it again. Nothing else is sent, and the card says that it is not known what is stored;
   - only the mode changed, to `off` or `dry_run`: `{mode}` alone. Any other edit: the whole object, with `azure` only when a field was edited, and `null` for Remove;
   - the saved or the new mode is `on`: **Confirm it's you** first, but for the mode alone. Every save of `on` shows the three limits as sent and, at the price sent, what VMs that still run at the daily cap can add. Turning it on also sends `confirm_limits`. `On` is in the list only when it is saved or `blocked` lacks `unavailable`;
   - a 401 `wrong_password` or 429 to a request without a password means that it was turned on elsewhere. The page says so and does not send that object again, as it would turn it off and replace the other admin's limits; from then on the rule above holds, so a picked `off` or `dry_run` still goes out. A 409 `burst_limits` to a request without `confirm_limits` means that it was turned off elsewhere, and the page says that;
-  - a refusal keeps all that was typed. A bad Azure field is named by its label, and `burst_vms_exist` offers to put the stored Azure values back;
+  - a refusal keeps all that was typed. A bad Azure field is named by its label, with the reason at the field and beside Save, and `burst_vms_exist` offers to put the stored Azure values back;
   - a save puts the new values into the existing fields, and leaves what was typed while it ran.
 - **Audit:** one `audit_log` row (`machine_id` empty) for every settings change and every event below. Each names fixed codes only, never a credential, a runner's config or the text of an answer from Azure or GitHub.
 
