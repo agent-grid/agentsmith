@@ -5,7 +5,9 @@ import { h, fmtDur, fmtNum } from './dom.js';
 import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { withIcon } from './icons/lucide.js';
+import { azureFold, azureLabel } from './burstazure.js';
 import { burstStatus } from './burststatus.js';
+import { confirmPassword } from './confirmpw.js';
 import { clockOrStamp } from './clock.js';
 import { asOfClock, staleLine, waitsTo } from './stale.js';
 import { noAgentUnknownWords, oldListWords } from './waiting.js';
@@ -102,14 +104,30 @@ export function raisedLimits(b) {
 const MAX_POOLS = 10;
 const split = v => v.split(/[\s,]+/).filter(Boolean);
 
-// burstCard is the Settings card, saved whole with PATCH {burst}.
+// costWords is what "on" allows: the limits as sent, never rounded, and what a
+// VM that still runs when the day's cap is reached can add.
+export function costWords(b) {
+  const exact = v => (/\.\d{3}/.test(String(v)) ? `$${v}` : usd(v));
+  return `At most ${plural(b.max_vms, 'VM', 'VMs')} at once, ${exact(b.max_usd_per_day)} and ${plural(b.max_vm_hours_per_day, 'VM-hour', 'VM-hours')} a day. VMs still running when that is reached can add, at your price of ${
+    exact(b.vm_usd_per_hour)} an hour, up to ${usd(b.max_vms * b.max_lifetime_s / 3600 * b.vm_usd_per_hour)}.`;
+}
+
+const UNKNOWN = 'It is not known what is stored. Reload to see it.';
+const elsewhere = to => `On-demand VMs were turned ${to} elsewhere, so nothing was saved. Reload to see the current settings.`;
+
+// burstCard is the Settings card, saved with PATCH {burst}.
 export function burstCard(store, ctx) {
-  const status = burstStatus(ctx);
-  const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite' });
+  const msg = h('div', { class: 'msg', id: 'burst-said', role: 'status', 'aria-live': 'polite' });
   const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
   const b = store.st.burst;
   const mode = h('select', { id: 'burst-mode' },
     [['off', 'Off'], ['dry_run', 'Dry run: show what would start'], ...(b.mode === 'on' ? [['on', 'On']] : [])].map(([v, t]) => h('option', { value: v, selected: v === b.mode }, t)));
+  const azure = azureFold(store.st, 'burst-said');
+  // On is offered once this server can make VMs; until then it refuses it.
+  const status = burstStatus(ctx, s => {
+    azure.credentials(!s.blocked.includes('azure_secret_missing'), !s.blocked.includes('github_token_missing'));
+    if (!s.blocked.includes('unavailable') && ![...mode.children].some(o => o.value === 'on')) mode.append(h('option', { value: 'on' }, 'On'));
+  });
   // A number field in a friendlier unit than the API's.
   const num = (id, label, value, min, max, per = 1, help) => {
     const input = h('input', { id: `burst-${id}`, type: 'number', value: String(value / per), min: String(min), max: String(max), step: id === 'max' ? '1' : 'any', required: true });
@@ -150,6 +168,7 @@ export function burstCard(store, ctx) {
   const sayRaised = x => { raised.textContent = raisedLimits(x); raised.hidden = !raised.textContent; };
   sayRaised(b);
 
+  const save = store.button(h('button', { class: 'btn', type: 'submit', id: 'burst-save' }, 'Save'));
   const form = h('form', { novalidate: true },
     h('div', { class: 'field' }, h('label', { for: 'burst-mode' }, 'Mode'), mode),
     h('div', { class: 'burst-nums' }, f.max_vms.field, f.wait_s.field, f.max_usd_per_day.field),
@@ -161,24 +180,122 @@ export function burstCard(store, ctx) {
     list, none, h('div', { class: 'row' }, add),
     kit.fold({ key: 'settings:burst-limits', label: 'More limits',
       body: h('div', { class: 'burst-nums' }, f.max_lifetime_s.field, f.idle_timeout_s.field, f.max_vm_hours_per_day.field, f.vm_usd_per_hour.field) }),
-    h('div', { class: 'row' }, store.button(h('button', { class: 'btn', type: 'submit', id: 'burst-save' }, 'Save')), msg));
-  form.addEventListener('submit', async e => {
-    e.preventDefault();
+    azure.el,
+    h('div', { class: 'row' }, save, msg));
+  // base is what the form was filled from: what differs from it was edited here.
+  let base = b;
+  // unsure: the modes that may be stored, once a save had no clear answer or the
+  // mode was changed elsewhere. base may then be wrong until a reload.
+  let unsure = null;
+  const flat = pools => JSON.stringify((pools || []).map(p => [p.repos, p.labels, p.group]));
+
+  // read is the request of a save, a sentence that says why not, or null
+  // when nothing was edited.
+  function read() {
     const value = c => el => el.querySelector(`.pool-${c}`).value.trim();
     const out = { mode: mode.value, pools: [...list.children].map(el => ({ repos: split(value('repos')(el)), labels: split(value('labels')(el)), group: value('group')(el) })) };
     for (const [k, x] of Object.entries(f)) out[k] = x.get();
-    if (!Number.isInteger(out.max_vms)) {
-      say('err', 'VMs at once must be a whole number.');
+    const az = azure.value();
+    const rest = az !== undefined || flat(out.pools) !== flat(base.pools) || Object.keys(f).some(k => out[k] !== base[k]);
+    // Off or dry run always gets out, alone. But beside other edits only when it
+    // was picked: it may be here from before somebody else turned it on.
+    if (unsure) return out.mode !== 'on' && (!rest || unsure.some(m => m !== out.mode)) ? { mode: out.mode } : UNKNOWN;
+    if (!Number.isInteger(out.max_vms)) return 'VMs at once must be a whole number.';
+    // Nothing, or the mode alone, to stop: no password, and nothing that another
+    // admin changed since is written over.
+    if (!rest) {
+      if (out.mode === base.mode) return null;
+      if (out.mode !== 'on') return { mode: out.mode };
+    }
+    return az === undefined ? out : { ...out, azure: az };
+  }
+
+  async function send(out, extra = {}) {
+    const pressed = document.activeElement === save, sent = !store.busy;
+    try {
+      await store.burst(out, extra);
+    } catch (err) {
+      err.lost = sent && !(err.status >= 400 && err.status < 500);
+      if (err.lost) unsure = [...(unsure || [base.mode]), out.mode];
+      const [, name, rest] = /^burst azure\.(\w+) (.*?)\.?$/.exec(err.message) || [];
+      if (err.status === 400 && azureLabel(name)) Object.assign(err, { message: `${azureLabel(name)} ${rest}.`, field: name });
+      // This page thought it was on, so it sent no agreement to the limits.
+      if (err.code === 'burst_limits' && !extra.confirm_limits) {
+        err.message = elsewhere('off');
+        unsure ||= [base.mode];
+      }
+      throw err;
+    } finally {
+      // Save was disabled meanwhile, and a disabled button loses the focus.
+      if (pressed && document.activeElement === document.body) save.focus();
+    }
+  }
+
+  // failed says it beside Save. All that was typed stays.
+  function failed(err, asked) {
+    if (!asked && (err.status === 401 && err.code === 'wrong_password' || err.status === 429)) {
+      // The server wants a password that this page did not know of. Sending
+      // again with one would write this page's old settings over the new.
+      say('err', elsewhere('on'));
+      unsure ||= [base.mode];
       return;
     }
-    try {
-      await store.burst(out);
-      sayRaised(out);
-      status.refresh();
-      say('ok', out.mode === 'off' ? 'Saved.' : 'Saved. The Overview shows what would start.');
-    } catch (err) {
-      say('err', err.message);
+    say('err', err.lost ? `${err.message.replace(/\.?$/, '.')} The change may have been saved. Reload to see what is stored.` : err.message);
+    if (err.lost) status.refresh(); // it says whether it is on
+    if (err.field) azure.mark(err.field);
+    if (err.code !== 'burst_vms_exist') return;
+    azure.mark();
+    const undo = h('button', { class: 'btn small', type: 'button' }, 'Undo Azure changes');
+    undo.addEventListener('click', () => { say('', ''); azure.undo(); });
+    msg.append(' Nothing was saved, also not your other changes. ', undo);
+    status.refresh();
+  }
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const out = read();
+    if (typeof out === 'string') {
+      say('err', out);
+      return;
     }
+    if (!out) {
+      say('', 'Nothing was changed.');
+      return;
+    }
+    say('', '');
+    const whole = 'pools' in out, turnOn = out.mode === 'on' && base.mode !== 'on', ask = whole && (out.mode === 'on' || base.mode === 'on');
+    try {
+      if (ask) {
+        let last = null;
+        const done = await confirmPassword({ ctx, opener: save, confirmLabel: turnOn ? 'Turn on' : 'Save', detail: out.mode === 'on' ? costWords(out) : '',
+          why: 'Asked again so a signed-in browser alone cannot change what on-demand VMs may cost.',
+          action: async password => {
+            last = null;
+            try { await send(out, { password, ...(turnOn ? { confirm_limits: true } : {}) }); } catch (err) { last = err; throw err; }
+          } });
+        if (!done) {
+          if (last && last.code !== 'wrong_password' && last.status !== 429) failed(last, true);
+          else if (unsure) say('err', UNKNOWN);
+          return;
+        }
+      } else await send(out);
+    } catch (err) {
+      failed(err, false);
+      return;
+    }
+    if (whole) {
+      base = { ...store.st.burst, pools: out.pools }; // as typed: the server tidies them
+      azure.saved(base.azure);
+      unsure = null;
+    } else {
+      base = { ...base, mode: out.mode };
+      if (unsure) unsure = [out.mode];
+    }
+    azure.credentials(!!store.st.burst_azure_secret_set, !!store.st.burst_github_token_set);
+    sayRaised({ ...base, mode: out.mode });
+    status.refresh();
+    if (unsure) say('ok', 'Only the mode was saved. Reload to see the other settings.');
+    else say('ok', out.mode === 'dry_run' ? 'Saved. The Overview shows what would start.' : 'Saved.');
   });
   return h('section', { class: 'panel', id: 'burst', 'data-scope': 'panel:On-demand runners' },
     h('div', { class: 'panel-head' }, h('h2', null, 'On-demand runners')),

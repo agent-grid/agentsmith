@@ -305,6 +305,7 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .burst-state:has(.burst-line) { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--as-border); }
 .burst-raised[hidden] { display: none; }
 .burst-nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 16px; }
+.burst-nums input[aria-invalid="true"] { border-color: var(--as-fail); }
 .burst-pools { display: grid; gap: 10px; margin: 8px 0; }
 .burst-pool { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px 12px; align-items: end; padding: 10px; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); }
 .burst-pool .field { margin: 0; min-width: 0; }
