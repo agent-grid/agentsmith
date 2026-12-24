@@ -56,7 +56,10 @@ const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], of
   // and is up; one of its five runners is down, or all are.
   // ?mock=undraineddown: the same machine, then itself offline.
   undrainedsome: { on: [], off: [3], undrained: true }, undrainedall: { on: [], off: [1, 2, 3, 4, 5], undrained: true },
-  undraineddown: { on: [], off: [], undrained: true, down: true }, heldmachine: { on: [], off: [], marked: true } };
+  undraineddown: { on: [], off: [], undrained: true, down: true },
+  // ?mock=undrainedexposed: build-1, undrained the same way and up, has runners
+  // for a repo that turned public.
+  undrainedexposed: { on: [], off: [], undrained: true, exposed: true }, heldmachine: { on: [], off: [], marked: true } };
 const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
@@ -910,11 +913,11 @@ function overview(q, mode) {
   const only = repoFilter(q);
   const machines = data.machines;
   const status = m => machineStatus(data, m, now);
-  // Machines with a drain and their runners count as draining only (SPEC §6).
+  // Machines with a drain that holds and their runners count as draining only (SPEC §6).
   const mc = { total: machines.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const m of machines) {
     const st = status(m);
-    if (hasDrain(m)) mc.draining++;
+    if (drainHeld(m)) mc.draining++;
     else if (st === 'offline' && STOP_MARKS.has(m.id)) mc.stopped = (mc.stopped || 0) + 1;
     else if (st === 'offline') mc.offline++;
     else { mc.online++; if (st === 'busy') mc.busy++; }
@@ -922,7 +925,7 @@ function overview(q, mode) {
   const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const r of data.runners) {
     // Held on purpose, each runner once: draining, machine stopped, service stopped.
-    if (hasDrain(runnerMachine(r))) rc.draining++;
+    if (drainHeld(runnerMachine(r))) rc.draining++;
     else if (status(runnerMachine(r)) === 'offline' && STOP_MARKS.has(runnerMachine(r).id)) rc.machine_stopped = (rc.machine_stopped || 0) + 1;
     else if (r.disabled) rc.stopped = (rc.stopped || 0) + 1;
     else if (runnerListening(r, now)) {
@@ -1014,7 +1017,8 @@ function overview(q, mode) {
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
       .sort((a, b) => a.machine_name.localeCompare(b.machine_name)),
     setup: setupFor(mode),
-    exposed: exposedFor(mode),
+    exposed: HELD[SCENARIO]?.exposed ? machines.filter(m => m.id === 'm-1c5e9a37').map(m => ({ repo: 'acme/web', state: 'public', checked_at: iso(now - 20 * MIN),
+      machines: [{ id: m.id, name: m.display_name, draining: drainHeld(m) }] })) : exposedFor(mode),
     waiting: pic.waiting,
     ...capabilities(pic.runners, pic.jobs, all.filter(j => j.ran_on === 'fleet')),
     machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
@@ -1190,6 +1194,8 @@ function drainSummary(m, d) {
 }
 
 const hasDrain = m => DRAINS.has(m.id);
+// The counts' rule, as the server's: a drain undone on the machine holds nothing.
+const drainHeld = m => hasDrain(m) && DRAINS.get(m.id).kind !== 'overridden';
 
 // Stop marks set in this tab (POST and DELETE …/stop-mark).
 const STOP_MARKS = new Map(HELD[SCENARIO]?.marked ? [['m-1c5e9a37', { at: iso(T0 - 2 * HOUR), by: 'user' }]] : []);
@@ -1964,8 +1970,8 @@ function capacityFor(q, mode, only) {
     const headroom = perMerge ? (0.7 * available) / perMerge - target : null;
     return {
       name,
-      machines: machines.filter(m => !hasDrain(m)).length,
-      machines_draining: machines.filter(hasDrain).length,
+      machines: machines.filter(m => !drainHeld(m)).length,
+      machines_draining: machines.filter(drainHeld).length,
       runners_online_avg: round1(onAvg),
       merges_per_day_observed: mergesPerDay,
       runner_minutes_per_merge: round1(perMerge),
