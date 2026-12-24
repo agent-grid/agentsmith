@@ -35,16 +35,27 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
 ## Cut a release
 
-1. Make sure the release branch (`release/v0.1`) is green in CI.
-2. Tag and push. The push alone starts nothing:
+1. Make sure the commit you are about to tag passed CI. A push to `release/v0.1` starts no CI: the green run is the one of the pull request into `release/v0.1`. A squash merge makes a new commit, so compare the trees. The two ids must be the same:
 
    ```sh
-   git tag -a v0.1.0 -m "v0.1.0"
-   git push origin v0.1.0
+   git fetch origin
+   git rev-parse 'origin/release/v0.1^{tree}'   # the branch head
+   git rev-parse '<commit CI ran on>^{tree}'    # the pull request's last tested commit
+   ```
+
+   If they differ, or the pull request was behind the branch when CI ran, start **CI** (`ci.yml`) by hand from the Actions tab on `release/v0.1` and wait for `test` and `policy`.
+2. Tag that commit by its SHA, not by whatever is checked out, and push the tag. The push alone starts nothing:
+
+   ```sh
+   git fetch origin
+   sha=$(git rev-parse origin/release/v0.1)
+   echo "$sha"                                   # the commit whose CI was green
+   git tag -a v0.1.3 -m "v0.1.3" "$sha"
+   git push origin v0.1.3
    ```
 
    `releases/latest` (the README's one-line install) skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`.
-3. Start the Release workflow of `main` for the tag. It runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
+3. Run **Release** from the Actions tab. Select `main`, enter the tag as `release_tag` and the full SHA printed above as `release_commit` (the same as `git rev-parse 'v0.1.3^{commit}'`), and select `publish`. Leave `publish` off for a read-only test and a GoReleaser snapshot without a release. The workflow checks that the tag is annotated and resolves to that commit, runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
 4. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
 
    ```sh
