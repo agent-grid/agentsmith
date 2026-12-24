@@ -89,6 +89,58 @@ func TestLocallyUndrainedMachineInWaitingPicture(t *testing.T) {
 	check("drained again", 0)
 }
 
+// A machine undrained locally is never suggested for runner orders itself, but
+// its free runner ends the suggestions for a group that it fits, as the free
+// runner of a machine that serves does.
+func TestLocallyUndrainedMachineAndConsent(t *testing.T) {
+	f := newWaitingFixtureWithRole(t, "size-m") // acme/web waits for [self-hosted, macos, size-m]
+	e := f.e
+	spare, undrained := e.mustEnroll(), e.mustEnroll()
+	// check beats both machines, undrained with one runner, and compares the
+	// machines that are suggested.
+	check := func(when string, rep *api.DrainReport, label string, busy bool, cause string, want ...string) {
+		t.Helper()
+		e.advance(5 * time.Second)
+		e.consentBeat(spare, "mini-spare", "darwin", "arm64", calmSample, nil, nil)
+		h := testHost("mini-undrained")
+		h.OS, h.Arch = "darwin", "arm64"
+		sample := calmSample
+		sample.T = e.now().Add(-time.Second)
+		if code, out := e.heartbeat(undrained.AgentToken, api.Heartbeat{SentAt: e.now(), Host: h, RunnersOK: true, Drain: rep, Samples: []api.Sample{sample},
+			Runners: []api.RunnerState{{RootHash: "e00000000001", Name: "u1", Scope: "acme/web", Managed: true, Listener: true, Busy: busy, Labels: []string{label}}}}); code != http.StatusOK {
+			t.Fatalf("heartbeat: %d %s", code, out)
+		}
+		slices.Sort(want)
+		for _, path := range []string{"/api/ui/overview?window=1h", "/api/ui/overview?window=1h&runner_labels=" + label} {
+			ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", path, nil))
+			if len(ov.Waiting.Groups) != 1 {
+				t.Fatalf("%s: %s: groups %+v", when, path, ov.Waiting.Groups)
+			}
+			g, got := ov.Waiting.Groups[0], []string(nil)
+			for _, c := range g.Consent {
+				got = append(got, c.MachineID)
+			}
+			slices.Sort(got)
+			if g.Cause != cause && !strings.Contains(path, "runner_labels") || !slices.Equal(got, want) {
+				t.Errorf("%s: %s: cause %q, suggested %v, want %q, %v", when, path, g.Cause, got, cause, want)
+			}
+		}
+		m := decode[api.MachineDetail](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines/"+spare.MachineID, nil)).Machine
+		if o := m.RunnerOrders; o == nil || (o.Role == "size-m") != slices.Contains(want, spare.MachineID) {
+			t.Errorf("%s: the spare machine's runner orders %+v", when, o)
+		}
+	}
+	check("serving, does not fit", nil, "other", false, api.WaitingBusy, spare.MachineID, undrained.MachineID)
+	check("serving, free", nil, "size-m", false, api.WaitingIdleMatch)
+	m := decode[api.Machine](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/machines/"+undrained.MachineID+"/drain", api.DrainRequest{Until: api.UntilUndrain}))
+	rev := m.Drain.Rev
+	check("draining", &api.DrainReport{Rev: &rev, State: api.ReportDraining}, "size-m", false, api.WaitingBusy, spare.MachineID)
+	undone := &api.DrainReport{Rev: &rev, State: api.ReportServing, Override: true}
+	check("undrained locally, does not fit", undone, "other", false, api.WaitingBusy, spare.MachineID)
+	check("undrained locally, busy", undone, "size-m", true, api.WaitingBusy, spare.MachineID)
+	check("undrained locally, free", undone, "size-m", false, api.WaitingIdleMatch)
+}
+
 // undrainedFleet: build-1 was undrained on the machine itself, build-2 is off,
 // and a job has waited long enough for the scaler and burst to act, on a fleet
 // that has decided every minute for 14 minutes.

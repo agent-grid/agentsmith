@@ -188,7 +188,9 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 	}
 	for _, m := range machines {
 		// serving, not counted: a machine undrained locally gets no order while the
-		// intent stands, so allowing one there would not help (#682).
+		// intent stands, so it is never suggested itself. A free runner of it that
+		// fits ends the group's suggestions above, as any free runner does: the
+		// cause is then idle_match (#682).
 		if !m.serving() || m.drained || matching[m.row.ID] || m.row.Host.RunsAsRoot {
 			continue
 		}
