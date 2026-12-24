@@ -35,30 +35,43 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
 ## Cut a release
 
-1. Make sure the commit you are about to tag passed CI. A push to `release/v0.1` starts no CI: the green run is the one of the pull request into `release/v0.1`. A squash merge makes a new commit, so compare the trees. The two ids must be the same:
+In the commands below `<version>` is the version being released, such as `v0.1.3`, and `<sha>` is the full commit SHA that step 1 prints. Replace both everywhere. The tag command in step 3 fails, and pushes nothing, if a placeholder is left in.
+
+1. Choose the commit once, and make sure it passed CI. A push to `release/v0.1` starts no CI: the green run is the one of the pull request into `release/v0.1`. Fetch, and note the SHA of the branch head. This is `<sha>` from here on; don't fetch again later.
 
    ```sh
    git fetch origin
-   git rev-parse 'origin/release/v0.1^{tree}'   # the branch head
+   git rev-parse origin/release/v0.1            # <sha>: the commit to tag
+   ```
+
+   A squash merge makes a new commit, so compare its tree with the tree CI ran on. The two ids must be the same:
+
+   ```sh
+   git rev-parse '<sha>^{tree}'
    git rev-parse '<commit CI ran on>^{tree}'    # the pull request's last tested commit
    ```
 
-   If they differ, or the pull request was behind the branch when CI ran, start **CI** (`ci.yml`) by hand from the Actions tab on `release/v0.1` and wait for `test` and `policy`.
-2. Tag that commit by its SHA, not by whatever is checked out, and push the tag. The push alone starts nothing:
+   If the tested commit is missing locally (the branch was deleted after the merge), `git fetch origin pull/<number>/head` gets it. If the trees differ, or the pull request was behind the branch when CI ran, start **CI** (`ci.yml`) by hand from the Actions tab on `release/v0.1`, check that the run is for `<sha>`, and wait for `test`, `policy` and `release-snapshot`.
+2. Check that the version does not exist yet, locally or on origin. This prints "free" only then:
 
    ```sh
-   git fetch origin
-   sha=$(git rev-parse origin/release/v0.1)
-   echo "$sha"                                   # the commit whose CI was green
-   git tag -a v0.1.3 -m "v0.1.3" "$sha"
-   git push origin v0.1.3
+   test -z "$(git tag -l '<version>')$(git ls-remote --tags origin '<version>')" && echo free
    ```
 
-   `releases/latest` (the README's one-line install) skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`.
-3. Run **Release** from the Actions tab. Select `main`, enter the tag as `release_tag` and the full SHA printed above as `release_commit` (the same as `git rev-parse 'v0.1.3^{commit}'`), and select `publish`. Leave `publish` off for a read-only test and a GoReleaser snapshot without a release. The workflow checks that the tag is annotated and resolves to that commit, runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
-4. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
+   If only a local tag is left from an earlier try, delete it with `git tag -d '<version>'` and check again. Never move a tag that is on origin.
+3. Tag `<sha>`, not whatever is checked out, and push the tag. One line, so that a failed tag pushes nothing. The push alone starts nothing:
 
    ```sh
+   git tag -a '<version>' -m '<version>' '<sha>' && git push origin '<version>'
+   ```
+
+   `releases/latest` (the README's one-line install) skips pre-releases, so a version with a suffix such as `-rc.1` never becomes the one it installs.
+4. Run **Release** from the Actions tab. Select `main`, enter `<version>` as `release_tag` and `<sha>` as `release_commit`, and select `publish`. Leave `publish` off for a read-only test and a GoReleaser snapshot without a release. The workflow checks that the tag is annotated and resolves to that commit, runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
+5. Check the version you just released, not "latest" (which skips pre-releases). Download it, verify it, and install from it on a scratch machine through a local server:
+
+   ```sh
+   gh release download '<version>' --repo agent-grid/agentsmith --dir dist \
+     --pattern 'agentsmith-*' --pattern checksums.txt --pattern install.sh --pattern install.ps1
    (cd dist && sha256sum -c --ignore-missing checksums.txt)   # shasum -a 256 on macOS
    python3 -m http.server 8000 --bind localhost --directory dist &
    AGENTSMITH_BASE_URL=http://localhost:8000 AGENTSMITH_INSTALL_DIR="$(mktemp -d)" sh dist/install.sh
@@ -68,10 +81,10 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
    ```sh
    curl --proto '=https' -fsSL \
-     https://github.com/agent-grid/agentsmith/releases/download/v0.1.0/install.sh | AGENTSMITH_VERSION=v0.1.0 sh
+     'https://github.com/agent-grid/agentsmith/releases/download/<version>/install.sh' | AGENTSMITH_VERSION='<version>' sh
    ```
 
-CI's `release-snapshot` job builds a snapshot the same way, on every push to `main` and on pull requests that touch the release or installer files, and runs `sh scripts/check-release.sh dist` on it: the six raw binaries, the installers, their checksums, and an install through a local HTTP server.
+CI's `release-snapshot` job builds a snapshot the same way, on this line for pull requests that touch the release or installer files and for runs started by hand, and runs `sh scripts/check-release.sh dist` on it: the six raw binaries, the installers, their checksums, and an install through a local HTTP server.
 
 To build the same artifacts locally without publishing:
 
