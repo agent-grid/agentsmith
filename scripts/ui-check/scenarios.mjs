@@ -30,6 +30,7 @@ async function signIn(page, password) {
 // The card of on-demand VMs: the state on top, the form with its Azure fold,
 // and at the end the fold that is there while no VM is known.
 const STATE = '#burst [data-scope=burst-state]', SAID = `${STATE} .msg`, RESUME = `${STATE} .row button:first-child`, DELETE = `${STATE} button.danger`;
+const LINE = '[data-scope=on-demand-line]', DRY_RUN = '#burst-dry-run';
 const AZURE = '#burst [data-scope=burst-azure]', FORM_SAID = '#burst-said', NONE = '#burst .panel-body > div:last-child';
 
 // Each state of ?mock=, with the words that its first line must have. burst has
@@ -135,6 +136,7 @@ export const SCENARIOS = [
   { name: 'on-demand-off', views: VIEWS, async run(page, env) {
     await settings(page, '1');
     same(await page.run(() => document.querySelector('#burst-mode').value), 'off');
+    ok(!await page.run(s => document.querySelector(s).checkVisibility(), DRY_RUN), 'nothing says what would start');
     await env.shot('settings');
   } },
 
@@ -150,7 +152,24 @@ export const SCENARIOS = [
     await page.see(FORM_SAID, 'Nothing was changed.');
     await fill(page, 'max', '3');
     await page.click('#burst-save');
-    await page.see(FORM_SAID, 'Saved. The Overview shows what would start.');
+    await page.see(FORM_SAID, 'Saved. See below what would start.');
+    await page.see(DRY_RUN, 'Would run ');
+  } },
+
+  // The dry run on the Overview is one line at its end, which leads to the panel.
+  { name: 'overview-dry-run', views: VIEWS, async run(page, env) {
+    await page.goto('/?mock=burst#/overview');
+    await page.see(LINE, 'Dry run: nothing is started.');
+    await page.check();
+    same(await page.run(s => { const e = document.querySelector(s); return [e.parentElement.id, e.nextElementSibling, [...document.querySelectorAll('h2')].filter(x => /on-demand|would start/i.test(x.textContent)).length]; }, LINE), ['main', null, 0]);
+    await env.shot('overview');
+    await page.click(`${LINE} a`);
+    await page.see(`${DRY_RUN} table`, 'Why not more');
+    await page.see('.ca-tokens tbody tr');
+    await page.check();
+    same(await page.focus('Details'), 'section#burst-dry-run');
+    ok(await page.run(s => { const y = document.querySelector(s).getBoundingClientRect().top; return y >= 0 && y < innerHeight / 2; }, DRY_RUN), 'the panel is in view');
+    await env.shot('settings');
   } },
 
   // The real server: a save that asks for the password, and "on" refused. The

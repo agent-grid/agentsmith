@@ -1,15 +1,17 @@
-// On-demand cloud runners (SPEC.md §3.7): the Settings card and the Overview
-// panel. The server decides and matches; this only puts it in words. This
-// version has the dry run only: nothing here can start a VM.
+// On-demand cloud runners (SPEC.md §3.7): the Settings card, the panel below
+// it with what a dry run would do, and the Overview's line about that. The
+// server decides and matches; this only puts it in words. This version has the
+// dry run only: nothing here can start a VM.
 import { h, fmtDur, fmtNum } from './dom.js';
 import * as kit from './kit/index.js';
 import * as ui from './ui.js';
+import { api } from './api.js';
 import { withIcon } from './icons/lucide.js';
 import { azureFold, azureLabel } from './burstazure.js';
 import { burstStatus } from './burststatus.js';
 import { confirmPassword } from './confirmpw.js';
 import { clockOrStamp } from './clock.js';
-import { asOfClock, staleLine, waitsTo } from './stale.js';
+import { asOfClock, staleLine, staleSync, waitsTo } from './stale.js';
 import { noAgentUnknownWords, oldListWords } from './waiting.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -32,7 +34,7 @@ const left = (n, served) => (served ? plural(n, 'more job', 'more jobs') : plura
 
 const usd = v => `$${Number(v).toFixed(2)}`;
 
-// The panel's notes: now, the last 24 hours, and what the count can't see.
+// The dry run's notes: now, the last 24 hours, and what the count can't see.
 export function burstWords(b) {
   const now = `${b.wanted ? `Would run ${plural(b.wanted, 'cloud VM', 'cloud VMs')} now` : 'Would run no cloud VM now'}${
     b.reason ? ` (${burstReason(b.reason).replace(/^(?!GitHub|VM)[A-Z]/, c => c.toLowerCase())})` : ''}.${
@@ -50,12 +52,23 @@ export function burstWords(b) {
     d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`, ...unseen];
 }
 
-// burstPanel is the Overview's panel; null while burst is off. fleetWide is
-// the page's "fleet-wide" tag under a project or runner filter, which never
-// narrows it. st: staleSync, while the waiting jobs are only last known; waits
-// are then as they were at the last sync.
-export function burstPanel(b, fleetWide = null, st = null) {
-  if (!b) return null;
+// dryRunLine is the last line of the Overview, for somebody who does not know
+// the feature; null while there is no dry run. st: staleSync. filtered: a
+// project or runner filter is on, which never narrows the decision. The number
+// is a most when burstWords says that it may be too high.
+export function dryRunLine(b, st = null, filtered = false) {
+  if (!b || b.mode !== 'dry_run') return null;
+  const most = noAgentUnknownWords(b.no_agent_unknown) || oldListWords(b) ? (b.wanted === 1 ? 'at most ' : 'up to ') : '';
+  const now = st || b.reason === 'stale' ? 'How many cloud VMs would start now is not known: the list of waiting jobs is not up to date.'
+    : `If cloud VMs were turned on, ${b.wanted ? `${most}${b.wanted} would start now for ${b.wanted === 1 ? 'a job that has' : 'jobs that have'} waited too long` : 'none would start now'}.`;
+  return h('p', { class: 'small muted', 'data-scope': 'on-demand-line' }, `${now}${filtered ? ' This is for the whole fleet, whatever the filter.' : ''} Dry run: nothing is started. `,
+    h('a', { href: '#/settings?burst=dry_run' }, 'Details'));
+}
+
+// burstDetail is what the dry run would do: the table and the notes.
+// st: staleSync, while the waiting jobs are only last known; waits are then as
+// they were at the last sync.
+export function burstDetail(b, st = null) {
   const at = waitsTo(st);
   const chips = labels => h('span', { class: 'cap-labels', title: labels.join(', ') }, labels.slice(0, 8).map(l => h('span', { class: 'chip' }, l)),
     labels.length > 8 ? h('span', { class: 'muted small' }, `and ${labels.length - 8} more`) : null);
@@ -74,20 +87,66 @@ export function burstPanel(b, fleetWide = null, st = null) {
   let table = null;
   if (b.groups.length) {
     table = ui.table(cols, b.groups, { rowKey: g => `burst:${g.repo}:${g.labels.join(',')}`.toLowerCase() });
-    for (const [k, v] of [['tabindex', '0'], ['role', 'region'], ['aria-label', 'On-demand runners, table']]) table.setAttribute(k, v);
+    for (const [k, v] of [['tabindex', '0'], ['role', 'region'], ['aria-label', 'What would start, table']]) table.setAttribute(k, v);
   }
-  return h('section', { class: 'panel capability-panel', 'data-scope': 'panel:On-demand runners' },
-    h('div', { class: 'panel-head' }, h('h2', null, 'On-demand runners'), h('span', { class: 'tag' }, 'Dry run'), fleetWide,
+  return [table, st ? h('div', { class: 'small cap-note', 'data-scope': 'burst-stale' }, `Waiting jobs: ${staleLine(st)}`) : null,
+    ...burstWords(b).map(t => h('div', { class: 'small cap-note', 'data-scope': 'burst-note' }, t))].filter(Boolean);
+}
+
+// dryRunPanel is the Settings panel below the card, hidden unless the saved
+// mode is the dry run. It reads the Overview, again after each save of the card
+// that changed something. leave() takes the focus when the panel goes away. It
+// is { el, first }; first resolves once the first read is done, or none is due.
+export function dryRunPanel(store, leave = () => {}) {
+  const body = h('div', { class: 'panel-body flush' });
+  const el = h('section', { class: 'panel capability-panel', id: 'burst-dry-run', tabindex: '-1', 'data-scope': 'panel:What would start' },
+    h('div', { class: 'panel-head' }, h('h2', null, 'What would start'), h('span', { class: 'tag' }, 'Dry run'),
       kit.infoTip([
         'What would start for the jobs waiting now. No VM is created and nothing is spent.',
         'One VM per job that has waited too long, oldest first, up to your limits. Each of your free runners that can take one of these jobs saves one VM.',
         'Online runners that GitHub lists and no agent reports count too: an idle one takes a job, and one with the labels of an allowed set counts as a VM that exists.',
         'VM-hours and money are estimates: the number of VMs over time, at the hourly price in Settings. Not a bill. Jobs on GitHub-hosted labels and jobs that name no label are left out.',
-      ], { label: 'About on-demand runners', key: 'burst' }),
-      h('span', { class: 'spacer', style: 'flex:1' }), h('a', { class: 'small', href: '#/settings?burst=1' }, 'Settings')),
-    h('div', { class: 'panel-body flush' }, table,
-      st ? h('div', { class: 'small cap-note', 'data-scope': 'burst-stale' }, `Waiting jobs: ${staleLine(st)}`) : null,
-      burstWords(b).map(t => h('div', { class: 'small cap-note', 'data-scope': 'burst-note' }, t))));
+      ], { label: 'About on-demand runners', key: 'burst' })),
+    body);
+  let turn = 0, saved = '';
+  const hide = on => {
+    if (on && el.contains(document.activeElement)) leave();
+    el.hidden = on;
+  };
+  const show = kids => {
+    if (body.contains(document.activeElement)) el.focus(); // it goes away
+    body.replaceChildren(...kids);
+  };
+
+  async function read() {
+    const mine = ++turn;
+    // As high as before, so that nothing on the page moves meanwhile; at first
+    // about as high as two or three rows and the notes.
+    body.style.minHeight = `${body.offsetHeight || 200}px`;
+    show([kit.emptyState({ text: 'Reading what would start…', inline: true })]);
+    let kids = null;
+    try {
+      const { burst, github } = await api.overview('1h'); // the decision is the same for each window
+      if (burst && burst.mode === 'dry_run') kids = burstDetail(burst, staleSync(github)); // else: changed elsewhere
+    } catch (err) {
+      kids = [kit.errorState({ what: 'what would start', err, retry: read, inline: true })];
+    }
+    if (mine !== turn) return; // read again since, or turned off
+    body.style.minHeight = '';
+    hide(!kids);
+    show(kids || []);
+  }
+
+  async function follow() {
+    const now = JSON.stringify(store.st.burst);
+    if (now === saved) return;
+    saved = now;
+    turn++;
+    hide(store.st.burst.mode !== 'dry_run');
+    if (!el.hidden) await read();
+  }
+  store.onChange(follow);
+  return { el, first: follow() };
 }
 
 // The server's default limits (api.DefaultBurstSettings).
@@ -295,7 +354,7 @@ export function burstCard(store, ctx) {
     sayRaised({ ...base, mode: out.mode });
     status.refresh();
     if (unsure) say('ok', 'Only the mode was saved. Reload to see the other settings.');
-    else say('ok', out.mode === 'dry_run' ? 'Saved. The Overview shows what would start.' : 'Saved.');
+    else say('ok', out.mode === 'dry_run' ? 'Saved. See below what would start.' : 'Saved.');
   });
   return h('section', { class: 'panel', id: 'burst', 'data-scope': 'panel:On-demand runners' },
     h('div', { class: 'panel-head' }, h('h2', null, 'On-demand runners')),

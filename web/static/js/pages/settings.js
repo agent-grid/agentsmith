@@ -1,5 +1,6 @@
-// Settings is three cards (SPEC §7): GitHub, On-demand runners (SPEC §3.7)
-// and Connect an agent (MCP tokens, SPEC §5.5). Nothing else: your own GitHub App is in the GitHub
+// Settings is three cards (SPEC §7): GitHub, On-demand runners (SPEC §3.7),
+// with what its dry run would start in a panel below it, and Connect an agent
+// (MCP tokens, SPEC §5.5). Nothing else: your own GitHub App is in the GitHub
 // card's ⋯ menu, the runner token is asked for in Add machine, provider rules
 // are on Jobs (Manage providers), the poll token is CLI-only, and the
 // server's facts are in `agentsmith server doctor`.
@@ -7,8 +8,9 @@
 //
 // Query: ?connect=1 focuses the Connect GitHub button (empty states link
 // here); ?watch=1 focuses the way to add a repo; ?agent=1 focuses Connect an
-// agent; ?burst=1 goes to On-demand runners; ?add=1 is an old link and
-// goes to Machines. In mock mode, ?mock=createtoken opens the Create token
+// agent; ?burst=1 goes to On-demand runners, ?burst=dry_run to
+// what would start, if there is a dry run; ?add=1 is an old link and goes to
+// Machines. In mock mode, ?mock=createtoken opens the Create token
 // form, filled in, and ?mock=created its Created view.
 import { h } from '../dom.js';
 import { api } from '../api.js';
@@ -16,7 +18,7 @@ import * as ui from '../ui.js';
 import { cardState } from '../ghstate.js';
 import { githubCard } from './github.js';
 import { connectCard } from './connect.js';
-import { burstCard } from '../burst.js';
+import { burstCard, dryRunPanel } from '../burst.js';
 import { makeStore } from '../settingsstore.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
@@ -57,19 +59,35 @@ export function view(ctx, st) {
   // ?mock=created: the Created view of a mock token, once per page load.
   const created = api.mode === 'created' && !mockCreateShown ? mockCreated() : null;
   if (created) mockCreateShown = true;
-  if (st.burst) col.appendChild(burstCard(store, ctx));
+  let dryRun = null;
+  if (st.burst) {
+    const card = col.appendChild(burstCard(store, ctx));
+    dryRun = dryRunPanel(store, () => card.querySelector('#burst-mode').focus());
+    col.appendChild(dryRun.el);
+  }
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
 
   // ?connect=1 when already connected means "add repos": the picker.
   if (ctx.query.get('connect') === '1') requestAnimationFrame(() => (cardState(st) === 'connected' ? focusWatch(main, st, adv) : focusCard(main)));
   if (ctx.query.get('watch') === '1') requestAnimationFrame(() => focusWatch(main, st, adv));
-  if (ctx.query.get('burst') === '1') requestAnimationFrame(() => {
+  const burst = ctx.query.get('burst');
+  if (burst === '1' || burst === 'dry_run') requestAnimationFrame(() => {
+    const panel = burst === 'dry_run' && main.querySelector('#burst-dry-run:not([hidden])');
+    if (panel) { panel.scrollIntoView({ block: 'start' }); panel.focus({ preventScroll: true }); return; }
     const card = main.querySelector('#burst');
     if (card) { card.scrollIntoView({ block: 'start' }); card.querySelector('select').focus(); }
   });
-  if (ctx.query.get('agent') === '1') requestAnimationFrame(() => {
+  if (ctx.query.get('agent') === '1') requestAnimationFrame(async () => {
     const card = main.querySelector('#connect-agent');
-    if (card) { card.scrollIntoView({ block: 'start' }); const b = card.querySelector('#ca-create'); if (b) b.focus(); }
+    if (!card) return;
+    card.scrollIntoView({ block: 'start' });
+    const b = card.querySelector('#ca-create');
+    if (b) b.focus();
+    // The panel above it grows with its first answer: go there again, unless
+    // the reader went elsewhere meanwhile.
+    const y = window.scrollY, at = document.activeElement;
+    await dryRun?.first;
+    if (window.scrollY === y && document.activeElement === at) card.scrollIntoView({ block: 'start' });
   });
 }
 
