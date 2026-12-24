@@ -132,6 +132,9 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 	}
 	if cred.Source == api.SourceNone || cred.Problem != nil || len(repos) == 0 || key != cred.BudgetKey {
 		// Nothing to read, or a credential the full sync has not taken up yet.
+		// The failure of the last read is not this credential's: said on, it
+		// would name the wrong cause (#673). Stops stay held by the read's age.
+		q.Failed, q.LastError, q.FailedSince = false, "", nil
 		return delay, s.Store.SaveQueueRead(ctx, q)
 	}
 	limit, err := s.hourlyLimit(ctx, cred)

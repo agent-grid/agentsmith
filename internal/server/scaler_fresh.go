@@ -129,9 +129,9 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	if in.Stale { // what it would do, for the record only
 		would := in
 		would.Stale = false
-		// A failing fast read holds stops between full syncs and right after one
-		// for the same reason, so it is said in the same words.
-		if !p.readFails() {
+		// A fast read that fails or is paused holds stops between full syncs and
+		// right after one for the same reason, so it is said in the same words.
+		if !p.readDown() {
 			would.StopsHeld = ""
 		}
 		wd := scaler.Decide(would)

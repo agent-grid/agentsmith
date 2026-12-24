@@ -223,8 +223,8 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 	if d.Stale { // nothing was decided: what was in force stays, and is not new next time
 		for _, r := range last.Refusals {
-			// Of a read that fails, decide has said again what it holds back.
-			if r.Reason != scaler.Stale && r.Reason != refusedLists && !(r.Reason == scaler.QueueNotRead && p.readFails()) {
+			// Of a read that fails or is paused, decide has said again what it holds back.
+			if r.Reason != scaler.Stale && r.Reason != refusedLists && !(r.Reason == scaler.QueueNotRead && p.readDown()) {
 				next.Refusals = append(next.Refusals, r)
 			}
 		}
@@ -354,6 +354,13 @@ func (p waitPicture) stopsHeld(now time.Time) string {
 
 // readFails: the last fast read of the queue failed.
 func (p waitPicture) readFails() bool { return p.read != nil && p.read.Failed }
+
+// readDown: no fast read reads the queue, because the last one failed or
+// because it is paused. Full syncs then make the queue new for a moment now
+// and then; what holds the stops is the same before and after each (#673).
+func (p waitPicture) readDown() bool {
+	return p.readFails() || p.read != nil && p.read.PauseReason != ""
+}
 
 // scalerInput is the demand and the capacity now. Demand is only what the last
 // read of the queue saw (Server.queue), and what askJob found out since.
