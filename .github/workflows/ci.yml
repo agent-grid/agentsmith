@@ -42,8 +42,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     defaults:
       run:
@@ -57,7 +57,7 @@ jobs:
       - &setup-go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - name: modules verified
         run: go mod verify
@@ -96,8 +96,8 @@ jobs:
   race-server-first:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     steps:
       - *checkout
@@ -109,8 +109,8 @@ jobs:
   race-server-rest:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     steps:
       - *checkout
@@ -124,8 +124,8 @@ jobs:
     needs: [go-checks, race-server-first, race-server-rest]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-light]
     timeout-minutes: 2
     steps:
       - name: require every lane to succeed
@@ -143,8 +143,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, posix, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,7 +167,7 @@ jobs:
           "$RUNNER_TEMP/bin/gitleaks" git --redact --verbose --log-opts="HEAD" .
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - name: docs tests
         run: go test ./docs
@@ -176,8 +176,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, posix, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -217,7 +217,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.changes.outputs.run == 'true'
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       - name: goreleaser snapshot
         if: steps.changes.outputs.run == 'true'
