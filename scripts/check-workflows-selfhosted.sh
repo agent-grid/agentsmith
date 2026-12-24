@@ -1,11 +1,9 @@
 #!/bin/sh
 # check-workflows-selfhosted.sh [DIR]: enforce the runner allowlist. Ordinary
-# CI uses self-hosted runners. Release, Pages and manual benchmarks have fixed
-# selectors. release.yml (that exact file name) runs every job on the literal
-# `ubuntu-latest`, so a release never runs on a persistent runner that PR and
-# branch jobs share. pages.yml (that exact file name) does the same, so the
-# job that deploys the public docs site with a Pages token never runs on a
-# persistent runner either.
+# CI uses self-hosted runners. Manual benchmarks have fixed selectors. The
+# v0.1 line has no release.yml and no pages.yml: releases and the docs site
+# are built from main. A workflow of either name is refused here, whatever
+# runner it names, so neither can come back on a GitHub-hosted runner.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
@@ -19,12 +17,12 @@
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
-# The benchmark workflows have a separate allowlist, each that exact file and
-# its one runner only: bench-github-hosted.yml on ubuntu-latest,
-# bench-blacksmith-2vcpu.yml and bench-blacksmith-4vcpu.yml on their
-# Blacksmith label, bench-self-hosted.yml on general-ci, posix, linux, and
-# bench-self-hosted-macos.yml on self-hosted-ci with general-ci, macos, arm64. They run
-# on workflow_dispatch only (docs/benchmarks.md, "Controlled benchmark").
+# The two benchmark workflows left on this line have their own selectors,
+# each that exact file and its one runner only: bench-self-hosted.yml on
+# general-ci, posix, linux, and bench-self-hosted-macos.yml on general-ci,
+# macos, arm64, both in self-hosted-ci. They run on workflow_dispatch only
+# (docs/benchmarks.md, "Controlled benchmark"). No file may name a
+# GitHub-hosted or third-party runner.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -50,6 +48,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	workflow=${f##*/}
 	benchmark=false
 	case "$workflow" in
+		# The three deleted hosted benchmark files stay named here: a file of
+		# one of these names is a benchmark, and no selector is accepted for it.
 		bench-github-hosted.yml | bench-blacksmith-2vcpu.yml | bench-blacksmith-4vcpu.yml | bench-self-hosted.yml | bench-self-hosted-macos.yml)
 			benchmark=true
 			# shellcheck disable=SC2016  # Variables belong to yq.
@@ -117,12 +117,12 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 					and $selector.group == "agentsmith-ci" and ($ci_go or $ci_posix) and $count == 1
 					and ($labels[0] == "agentsmith-linux" or (.key == "test" and $labels[0] == "agentsmith-light"))))
 		) as $valid_list
-		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
-		| (($selector | type) == "!!str" and (
-			(strenv(WORKFLOW_FILE) == "bench-github-hosted.yml" and ($selector | downcase) == "ubuntu-latest")
-			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-2vcpu.yml" and ($selector | downcase) == "blacksmith-2vcpu-ubuntu-2404")
-			or (strenv(WORKFLOW_FILE) == "bench-blacksmith-4vcpu.yml" and ($selector | downcase) == "blacksmith-4vcpu-ubuntu-2404")
-		)) as $bench_hosted
+		# This line has no release.yml or pages.yml: both run from main. A
+		# file of either name is refused, on a hosted runner and on ours.
+		| false as $hosted_release
+		# No hosted or third-party runner is accepted on this line: the
+		# benchmark workflows that named them are gone.
+		| false as $bench_hosted
 		| select(((.value | has("uses") | not) and ($valid_list or $hosted_release or $bench_hosted)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
@@ -140,7 +140,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no ordinary GitHub-hosted minutes); only release.yml, pages.yml and manual hosted benchmarks are exempt." >&2
+	echo "check-workflows-selfhosted: every job must run on our self-hosted runners (no ordinary GitHub-hosted minutes); no workflow is exempt on this line: it has no release.yml, no pages.yml and no hosted benchmark." >&2
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"

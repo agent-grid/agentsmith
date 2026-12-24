@@ -68,11 +68,11 @@ expect fail mixed-second-job 'jobs:
     runs-on: [self-hosted, agentsmith-ci]
   b:
     runs-on: ubuntu-latest'
-# The release exception matches exactly release.yml on ubuntu-latest.
-expect ok release-hosted 'jobs:
+# This line has no release.yml: no runner is accepted for it, hosted or ours.
+expect fail release-hosted 'jobs:
   a:
     runs-on: ubuntu-latest' release.yml
-expect ok release-hosted-case 'jobs:
+expect fail release-hosted-case 'jobs:
   a:
     runs-on: Ubuntu-Latest' release.yml
 expect fail release-hosted-list 'jobs:
@@ -87,8 +87,8 @@ expect fail release-hosted-macos 'jobs:
 expect fail release-hosted-expression 'jobs:
   a:
     runs-on: ${{ inputs.os }}' release.yml
-# The Pages exception matches exactly pages.yml on ubuntu-latest.
-expect ok pages-hosted 'jobs:
+# Nor a pages.yml: the docs site is built from main.
+expect fail pages-hosted 'jobs:
   build:
     runs-on: ubuntu-latest
   deploy:
@@ -364,8 +364,8 @@ for file in selfhosted-canary.yml w.yml; do
 	expect_selector fail "dispatch-label-in-$file" "$targeted_selector" "$file"
 done
 
-# Benchmark workflows: each file allows its own runner only.
-expect ok bench-hosted 'on: workflow_dispatch
+# Benchmark workflows: no hosted or third-party runner, under any file name.
+expect fail bench-hosted 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest}}' bench-github-hosted.yml
 expect fail bench-hosted-blacksmith 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-github-hosted.yml
@@ -373,13 +373,13 @@ expect fail bench-hosted-list 'on: workflow_dispatch
 jobs: {a: {runs-on: [ubuntu-latest]}}' bench-github-hosted.yml
 expect fail bench-hosted-uses 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest, uses: ./x.yml}}' bench-github-hosted.yml
-expect ok bench-blacksmith-2 'on: workflow_dispatch
+expect fail bench-blacksmith-2 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-2vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
 expect fail bench-blacksmith-2-wrong-size 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-2vcpu.yml
 expect fail bench-blacksmith-2-ubuntu 'on: workflow_dispatch
 jobs: {a: {runs-on: ubuntu-latest}}' bench-blacksmith-2vcpu.yml
-expect ok bench-blacksmith-4 'on: workflow_dispatch
+expect fail bench-blacksmith-4 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' bench-blacksmith-4vcpu.yml
 expect fail bench-blacksmith-elsewhere 'on: workflow_dispatch
 jobs: {a: {runs-on: blacksmith-4vcpu-ubuntu-2404}}' ci.yml
