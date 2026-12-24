@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
-import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -1825,6 +1825,13 @@ function capacity(q, mode) {
   };
 }
 
+// The server's fleetListing.capacityNoAgent: the fixture's are Linux.
+function capacityNoAgent(c, listed) {
+  const add = p => ({ ...p, runners_no_agent: listed.length, busy_no_agent: listed.filter(r => r.busy).length });
+  return { ...c, fleet: add(c.fleet), pools: c.pools.map(p => (p.name === 'linux' ? add(p) : p)),
+    no_agent_as_of: new Date(Date.now() - 3 * MIN).toISOString(), no_agent_unknown: [{ scope: 'acme/api', reason: 'list_refused' }] };
+}
+
 function capacityFor(q, mode, only) {
   // Built from machine samples, kept 7 days: 14d and 30d are answered for
   // the last 7 days, and effective_window says so (as on the server).
@@ -2350,7 +2357,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function withBurst(d, waiting, earlier = () => undefined) {
   const set = state.cur.burst;
   if (set.mode === 'off') return d;
-  return { ...d, burst: overviewBurst(set, waiting(), Date.now(), isPublicRepo, earlier()), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
+  return { ...d, burst: overviewBurst(set, waiting(), Date.now(), isPublicRepo, earlier(), waitingListing(Date.now())), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
 }
 
 export async function handle(method, path, body, mode) {
@@ -2394,6 +2401,7 @@ export async function handle(method, path, body, mode) {
       () => waitingOverview(sampleWindow(w), now).waiting, () => waitingOverview(sampleWindow(w), now).live.waiting_earlier_read);
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
+    if (route === 'GET /api/ui/capacity' && mode === NO_AGENT_MODE) return capacityNoAgent(capacity(q, mode), waitingNoAgent());
     if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE || mode === ROTATION_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;

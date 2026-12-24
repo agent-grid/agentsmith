@@ -11,6 +11,7 @@ import (
 // can't be dismissed, and is never called a failure; no banner without a
 // pause.
 func TestSyncPauseBanner(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
@@ -46,6 +47,7 @@ process.exit(0);`)
 // While cycles come later than the interval the status line says so and when
 // the next one is, before the numbers become last known (#507).
 func TestSlowedSyncWords(t *testing.T) {
+	t.Parallel()
 	out := runCardScript(t, "connected", `const sp = await import("./js/syncpause.js");
 const { staleSync } = await import("./js/stale.js");
 const { syncWords } = await import("./js/pages/github.js");

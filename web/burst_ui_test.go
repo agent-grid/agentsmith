@@ -13,6 +13,7 @@ import (
 // run now, what holds it down, and the last 24 hours with how much of them
 // was recorded.
 func TestBurstWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const b = await import("./js/burst.js");
 const day = (peak_vms, vm_hours, hours_covered, peak_unserved = 0) => ({ peak_vms, vm_hours, usd: vm_hours / 2, hours_covered, peak_unserved });
 const say = x => console.log(b.burstWords({ max_usd_per_day: 10, ...x }).join(" "));
@@ -42,6 +43,7 @@ console.log(["not_overdue", "public_repo", "no_pool", "idle_runner", "max_vms", 
 // The mock serves the dry run's data under ?mock=burst, for the whole fleet
 // under a project or runner filter too, and nothing while the setting is off.
 func TestMockBurstOverview(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map([["agentsmith.mock", "burst"], ["agentsmith.mock.authed", "1"]]);
 globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -68,6 +70,7 @@ console.log((await save({ azure: { region: "westeurope" } })).region, (await sav
 
 // The mock's Delete all pauses, Resume ends it, and both want the password.
 func TestMockBurstStatus(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map([["agentsmith.mock", "burst"], ["agentsmith.mock.authed", "1"]]);
 globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -90,6 +93,7 @@ say(await call("POST", "/resume", { password: "demo" }));`)
 // #507: from a paused sync the panel says its jobs are last known, and their
 // waits stop at that sync.
 func TestBurstDetailLastKnown(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const { burstDetail } = await import("./js/burst.js");
 const { overviewBurst, BURST_DEMO } = await import("./js/mock_burst.js");
@@ -113,6 +117,7 @@ process.exit(0);`)
 // The Settings card says when a dry run's limits are above the server's
 // defaults, and only then.
 func TestBurstRaisedLimits(t *testing.T) {
+	t.Parallel()
 	def, err := json.Marshal(api.DefaultBurstSettings())
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +141,7 @@ for (const k of ["max_vms", "max_usd_per_day", "max_vm_hours_per_day"]) console.
 // #576: a public repository has its own reason before no_pool, and a new pool
 // can't name one.
 func TestMockBurstPublicRepo(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map([["agentsmith.mock", "burst"], ["agentsmith.mock.authed", "1"]]);
 globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -159,6 +165,7 @@ console.log(await save());`)
 // last element, in words for somebody who does not know the feature. None
 // while there is no dry run, or nothing on the page yet.
 func TestOverviewDryRunLine(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const { dryRunLine } = await import("./js/burst.js");
 const say = (x, ...rest) => { const p = dryRunLine(x && { mode: "dry_run", ...x }, ...rest); console.log(p ? squash(p) : "none"); };
@@ -217,6 +224,7 @@ process.exit(0);`)
 // changed something, a late answer never replaces a newer one, and the focus
 // stays on the page.
 func TestDryRunPanel(t *testing.T) {
+	t.Parallel()
 	got := runConnectJS(t, confirmDOM+`
 globalThis.HTMLTableCellElement = class extends Node {};
 const { dryRunPanel } = await import("./js/burst.js");
@@ -319,6 +327,7 @@ console.log("focus left alone: " + (document.activeElement === null));
 // there is no dry run. ?agent=1 goes to its card, and there again once the panel
 // above it has its first answer, unless the reader went elsewhere.
 func TestSettingsDryRunLinks(t *testing.T) {
+	t.Parallel()
 	got := runConnectJS(t, confirmDOM+`
 globalThis.HTMLTableCellElement = class extends Node {};
 const { view } = await import("./js/pages/settings.js");

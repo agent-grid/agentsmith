@@ -670,9 +670,42 @@ type LabelCapability struct {
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
 	Jobs          int        `json:"jobs"` // fleet jobs in the window that asked for it
+	// Runners without an agent that can take it, counted apart: Runners, Busy
+	// and every count above are the agents' alone. WaitingRunnersNoAgent of
+	// them serve a repo whose jobs wait, IdleCanTakeNoAgent of those idle;
+	// WaitingMatchedNoAgent of WaitingUnmatched have one of them.
+	RunnersNoAgent        int `json:"runners_no_agent,omitempty"`
+	BusyNoAgent           int `json:"busy_no_agent,omitempty"`
+	IdleNoAgent           int `json:"idle_no_agent,omitempty"`
+	WaitingRunnersNoAgent int `json:"waiting_runners_no_agent,omitempty"`
+	IdleCanTakeNoAgent    int `json:"idle_can_take_no_agent,omitempty"`
+	WaitingMatchedNoAgent int `json:"waiting_matched_no_agent,omitempty"`
+	NoAgentRead
 	// Usage is what those jobs used, absent when none was measured.
 	Usage *UsageDemand `json:"usage,omitempty"`
 }
+
+// NoAgentRead is said beside every count of runners without an agent (SPEC.md
+// §3.5): online runners GitHub lists that no agent reports. AsOf is when the
+// oldest runner list behind it was read, whatever is on it; Stale, that one is
+// not current, so runners that started since are missing. Unknown lists what
+// is not known: the count is then a minimum, never a zero.
+type NoAgentRead struct {
+	NoAgentAsOf    *time.Time       `json:"no_agent_as_of,omitempty"`
+	NoAgentStale   bool             `json:"no_agent_stale,omitempty"`
+	NoAgentUnknown []NoAgentUnknown `json:"no_agent_unknown,omitempty"`
+}
+
+// NoAgentUnknown is one runner list that is not known: a repo's or an org's.
+type NoAgentUnknown struct {
+	Scope  string `json:"scope"`  // "owner/repo" or "owner"
+	Reason string `json:"reason"` // list_refused, list_not_read, list_too_old, repo_not_watched or groups_not_read
+	// ReadAt is when a list_too_old one was last read.
+	ReadAt *time.Time `json:"read_at,omitempty"`
+}
+
+// NoAgentListTooOld: the list was last read too long ago to be used (7 days).
+const NoAgentListTooOld = "list_too_old"
 
 // UsageDemand sums up the measured jobs of a group (SPEC.md §6 "Job usage").
 type UsageDemand struct {
@@ -779,6 +812,11 @@ type WaitingGroup struct {
 	// EligibleOutside (WaitingNow.scoped only): online runners the runner
 	// filter leaves out that can take it.
 	EligibleOutside int `json:"eligible_outside,omitempty"`
+	// EligibleNoAgent: runners without an agent that can take it, not in
+	// Eligible; EligibleBusyNoAgent of them are busy. Cause counts both.
+	EligibleNoAgent     int `json:"eligible_no_agent,omitempty"`
+	EligibleBusyNoAgent int `json:"eligible_busy_no_agent,omitempty"`
+	NoAgentRead
 	// Why they wait (SPEC.md §7 "Waiting jobs"). Ask: what the labels ask
 	// for. Cause: one Waiting* code. Matching: per machine, the online
 	// runners that can take them and whether that machine is under
@@ -856,6 +894,9 @@ type WaitingAsk struct {
 // WaitingMachine is one machine with online runners that match a waiting
 // group, and its latest pressure.
 type WaitingMachine struct {
+	// NoAgent: not a machine but the runners without an agent, as one entry;
+	// MachineID and Machine are empty and nothing is known of their load.
+	NoAgent   bool     `json:"no_agent,omitempty"`
 	MachineID string   `json:"machine_id"`
 	Machine   string   `json:"machine"`
 	Runners   int      `json:"runners"`
@@ -1706,6 +1747,8 @@ type Capacity struct {
 	// started in or ran during it, so jobs can be 0 (SPEC.md §6 "Job
 	// demand").
 	Demand *JobDemand `json:"demand,omitempty"`
+	// For the pools' runners_no_agent.
+	NoAgentRead
 }
 
 // JobDemand is Capacity.demand. Its population is fleet jobs (ran_on =
@@ -1828,6 +1871,9 @@ type CapacityPool struct {
 	HeadroomMergesPerDay   *float64 `json:"headroom_merges_per_day"` // merges/day beyond the target before load reaches 70%; negative when already past it
 	UtilizationPct         *float64 `json:"utilization_pct"`
 	PeakHourUtilizationPct *float64 `json:"peak_hour_utilization_pct"`
+	// Runners without an agent now, by GitHub's OS; in no other number here.
+	RunnersNoAgent int `json:"runners_no_agent,omitempty"`
+	BusyNoAgent    int `json:"busy_no_agent,omitempty"`
 }
 
 type LabelQueue struct {

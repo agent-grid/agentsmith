@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -45,6 +46,8 @@ type Capability struct {
 	TakeableSince time.Time
 	// Jobs is how many of the window's jobs asked for the set.
 	Jobs int
+	// Repos are those that ask for the set, lower-case and sorted.
+	Repos []string
 }
 
 // Capabilities groups demand by label set (case, order and duplicates
@@ -210,7 +213,7 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 	})
 	sets = make([]Capability, 0, len(all))
 	for _, d := range all {
-		d.Labels = slices.Clone(d.Labels)
+		d.Labels, d.Repos = slices.Clone(d.Labels), slices.Sorted(maps.Keys(d.repos))
 		sets = append(sets, d.Capability)
 	}
 	return sets, unlabelled

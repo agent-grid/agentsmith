@@ -25,7 +25,7 @@ import { providerName, topProviderName, outsideLabel, outsideTitle, OWN_NO_AGENT
 import { setupChecklist, exposureItems } from '../fleetflow.js';
 import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, LABELS_RULE, fleetGroups, outOfReach, askWords, whyLines, waitKind,
   tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
-  runnersSentence, runnersTone, unlabelledGroups, longWait, capabilityState, capabilityNotes, possibleCells } from '../waiting.js';
+  runnersSentence, runnersTone, unlabelledGroups, longWait, capabilityState, capabilityNotes, possibleCells, matchingCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
@@ -455,11 +455,14 @@ function capabilityPanel(d, win, st) {
     { label: 'State', cell: c => pill(...(st ? staleCapability(c, capabilityState(c, d.waiting, at)) : capabilityState(c, d.waiting, at))) },
     // Matching runners of every repo that asks; while jobs wait, how many of
     // them serve those jobs' repos, when that is fewer.
-    { label: 'Matching', full: 'Matching runners', num: true, cell: c => [String(c.runners),
-      c.waiting > 0 && c.waiting_runners < c.runners ? under(`(${c.waiting_runners} for the waiting ${c.waiting === 1 ? 'job' : 'jobs'})`) : null,
-      might(c, 'match')] },
-    { label: 'Busy', num: true, cell: c => [String(c.busy), might(c, 'busy')] },
-    { label: 'Idle', num: true, cell: c => [String(c.runners - c.busy), might(c, 'idle')] },
+    { label: 'Matching', full: 'Matching runners', num: true, cell: c => {
+      const n = matchingCells(c);
+      return [String(n.match), under(n.noAgent.match),
+        c.waiting > 0 && n.waiting < n.match ? under(`(${n.waiting} for the waiting ${c.waiting === 1 ? 'job' : 'jobs'})`) : null,
+        might(c, 'match'), under(n.unread)];
+    } },
+    { label: 'Busy', num: true, cell: c => [String(matchingCells(c).busy), under(matchingCells(c).noAgent.busy), might(c, 'busy')] },
+    { label: 'Idle', num: true, cell: c => [String(matchingCells(c).idle), under(matchingCells(c).noAgent.idle), might(c, 'idle')] },
     { label: st ? 'Waiting, last known' : 'Waiting', full: 'Jobs waiting', num: true, cell: c => String(c.waiting) },
     { label: st ? 'Oldest wait, last known' : 'Oldest wait', num: true, cell: c => {
       if (!c.waiting || !c.oldest_created_at) return kit.dash();

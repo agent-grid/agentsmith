@@ -56,6 +56,15 @@
 //                  registered to acme/api, but GitHub lists it as an org
 //                  runner of acme, with the labels of its runner group.
 //
+//   ?mock=noagent  #561: three VMs registered runners in group ci and have no
+//                  agent. build-1's four size-s runners are busy and so are
+//                  the VMs': "7 runners, 3 without an agent", all busy, while
+//                  five acme/web jobs wait. Nothing waits for bench: one runner
+//                  of build-2 and one without an agent are idle. GitHub refuses
+//                  the runner list of acme/api, so its size-m row says that
+//                  there may be more. The on-demand dry run is on and counts
+//                  the three VMs under its limit of 5.
+//
 //   ?mock=paused  #507: GitHub sync has been paused for 8 minutes (the shared
 //                  hourly limit is down to the reserve) and resumes in 33.
 //                  The last sync had 133 jobs waiting and 16 running on 17
@@ -95,9 +104,10 @@ export const PAUSED_MODE = 'paused';
 export const FINISHED_MODE = 'finished';
 export const BACKLOG_MODE = 'backlog';
 export const ROTATION_MODE = 'rotation';
+export const NO_AGENT_MODE = 'noagent';
 // The labels fixture with the on-demand dry run on (mock_burst.js).
 export const BURST_MODE = 'burst';
-export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, BURST_MODE];
+export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -189,7 +199,8 @@ function addIdle(list, it) {
   if (hit) hit.runners++; else list.push(it);
 }
 const sortIdle = list => list.sort((a, b) => b.runners - a.runners || a.reason.localeCompare(b.reason));
-function causeOf(g) {
+function causeOf(group) {
+  const g = { ...group, eligible: group.eligible + (group.eligible_no_agent || 0), eligible_busy: group.eligible_busy + (group.eligible_busy_no_agent || 0) };
   if (!g.eligible) return !g.possible ? 'no_match' : g.possible_labels_unknown === g.possible ? 'runner_labels_unknown' : 'org_only';
   if (g.eligible_busy < g.eligible) return 'idle_match';
   return g.matching.some(m => m.pressure.length) ? 'saturated' : 'busy';
@@ -205,11 +216,20 @@ function unknownLabels(runners) {
   return out.length ? { labels_unknown: out.sort((a, b) => b.runners - a.runners) } : {};
 }
 
+// The server's fleetListing: runners without an agent ({ scope, labels, busy,
+// repos }), and the scopes whose runner list was not read, with the reason.
+export const NO_LISTING = { runners: [], unread: {} };
+export const noAgentRead = (listing, repos) => {
+  const scopes = [...new Set(repos.flatMap(r => [r.toLowerCase(), r.toLowerCase().split('/')[0]]))].sort().filter(s => listing.unread[s]);
+  return { ...(listing.as_of ? { no_agent_as_of: listing.as_of } : {}), ...(scopes.length ? { no_agent_unknown: scopes.map(scope => ({ scope, reason: listing.unread[scope] })) } : {}) };
+};
+const count = (key, n) => (n ? { [key]: n } : {});
+
 // runners: [{ machine_id, machine, os, arch, scope, labels, busy, unknown?, repos?, pressure? }]
 // online and serving (os/arch in label words; repos: for an org runner, the
 // repos its runner group is verified for; pressure: machinePressure).
 // jobs: [{ repo, labels, created }] waiting. → { waiting, reserved, perMachine }
-export function classify(runners, jobs) {
+export function classify(runners, jobs, now, listing = NO_LISTING) {
   const groups = new Map();
   for (const j of jobs) {
     const labels = j.labels || [];
@@ -298,6 +318,9 @@ export function classify(runners, jobs) {
       }
     }
     sortIdle(out.idle);
+    const bare = listing.runners.filter(r => access(r, g.repo) === 'able' && hasAll(r.labels, g.labels)), bareBusy = bare.filter(r => r.busy).length;
+    Object.assign(out, count('eligible_no_agent', bare.length), count('eligible_busy_no_agent', bareBusy), noAgentRead(listing, [g.repo]));
+    if (bare.length) out.matching.push({ no_agent: true, machine_id: '', machine: '', runners: bare.length, busy: bareBusy, pressure: [] });
     out.cause = causeOf(out);
     if (!out.matching.length) delete out.matching;
     if (!out.idle.length) delete out.idle;
@@ -333,7 +356,7 @@ export function classify(runners, jobs) {
 // Overview.capability with its two counts, as the server's setCapability:
 // runners and waiting as classify's, demand: [{ repo, labels, n }] the
 // fleet's jobs in the window (n: how many, default 1).
-export function capabilities(runners, waiting, demand) {
+export function capabilities(runners, waiting, demand, listing = NO_LISTING) {
   const sets = new Map();
   let unlabelled = 0;
   const add = (repo, labels, n, created) => {
@@ -384,7 +407,13 @@ export function capabilities(runners, waiting, demand) {
       }
       for (const a of c.repos.values()) if (!a.matched) out.waiting_unmatched += a.waiting;
       if (takeable) out.takeable_since = iso(takeable);
-      return out;
+      const repos = [...c.repos.keys()];
+      const bare = listing.runners.filter(r => hasAll(r.labels, c.labels) && repos.some(k => access(r, k) === 'able'));
+      const serves = r => repos.some(k => c.repos.get(k).waiting && access(r, k) === 'able');
+      return { ...out, ...count('runners_no_agent', bare.length), ...count('busy_no_agent', bare.filter(r => r.busy).length), ...count('idle_no_agent', bare.filter(r => !r.busy).length),
+        ...count('waiting_runners_no_agent', bare.filter(serves).length), ...count('idle_can_take_no_agent', bare.filter(r => serves(r) && !r.busy).length),
+        ...count('waiting_matched_no_agent', [...c.repos].filter(([k, a]) => !a.matched && bare.some(r => access(r, k) === 'able')).reduce((n, [, a]) => n + a.waiting, 0)),
+        ...noAgentRead(listing, repos) };
     });
   return { capability: rows.slice(0, 20), capability_more: Math.max(0, rows.length - 20), capability_unlabelled: unlabelled };
 }
@@ -581,6 +610,29 @@ const FIXTURES = {
       EPISODES: [[5 * HOUR, 4 * HOUR + 40 * MIN, 2, 1], [15 * MIN, 0, 5, 2]],
       ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', SMALL]]
         : [['CI', 'e2e (safari)', WANT], ['CI', 'lint', SMALL], ['CI', 'build', BIG], ['CI', 'train', GPU], ['Nightly', 'bench', BENCH]]),
+    };
+  },
+  noagent: () => {
+    const SMALL = [...LNX, 'size-s'], MEDIUM = [...LNX, 'size-m'], BENCH = [...LNX, 'bench'];
+    const vm = (labels, busy) => ({ scope: 'acme', repos: ['acme/web'], labels, busy });
+    return {
+      WANT: SMALL, LANE_REPO: 'acme/web',
+      GROUPS: [{ owner: 'acme', id: 21, name: 'ci', repos: ['acme/web'] }],
+      MACHINES: [
+        { id: 'm_noag00000000001', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 9454P', 32, 128) },
+        { id: 'm_noag00000000002', display_name: 'build-2', host: host('build-2', 'linux', 'amd64', 'AMD EPYC 7B13', 16, 64) },
+      ],
+      RUNNERS: [
+        ...['a', 'b', 'c', 'd'].map(x => ({ machine: 0, name: `build-1-${x}`, scope: 'acme', group: 21, labels: SMALL, busy: true })),
+        { machine: 1, name: 'build-2-a', scope: 'acme/api', labels: MEDIUM, busy: true },
+        { machine: 1, name: 'build-2-b', scope: 'acme', group: 21, labels: BENCH, busy: false },
+      ],
+      NO_AGENT: { runners: [vm(SMALL, true), vm(SMALL, true), vm(SMALL, true), vm(BENCH, false)], unread: { 'acme/api': 'list_refused' } },
+      RUNNING: [[0, 'acme/web', 'CI', 'test (1)', SMALL, 1500, 900], [1, 'acme/web', 'CI', 'test (2)', SMALL, 1480, 890], [2, 'acme/web', 'CI', 'lint', SMALL, 1300, 700],
+        [3, 'acme/web', 'CI', 'build', SMALL, 1200, 660], [4, 'acme/api', 'Tests', 'go test', MEDIUM, 800, 780]],
+      WAITING: [[1260, 'test (3)', SMALL], [1100, 'test (4)', SMALL], [900, 'test (5)', SMALL], [760, 'lint', SMALL], [700, 'build', SMALL], [400, 'race', MEDIUM, 'acme/api']],
+      EPISODES: [[21 * MIN, 0, 6, 0]],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', MEDIUM]] : [['CI', 'test (1)', SMALL], ['Nightly', 'bench', BENCH]]),
     };
   },
   idlematch: () => {
@@ -805,7 +857,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
@@ -868,6 +920,11 @@ function selectedRunners(filter, only) {
   });
 }
 
+// The fixture's runners without an agent, for Capacity and the mock's dry run.
+const listingAt = now => (FX && FX.NO_AGENT ? { ...FX.NO_AGENT, as_of: iso(now - 3 * MIN) } : undefined);
+export const waitingNoAgent = () => (listingAt(Date.now()) || NO_LISTING).runners;
+export const waitingListing = listingAt;
+
 // scope: a runner filter's runners, or null. The same jobs are then matched
 // against those only (the server's waitPicture.scoped).
 function picture(now, only = null, scope = null) {
@@ -877,14 +934,16 @@ function picture(now, only = null, scope = null) {
       pressure: machinePressure(m.host, latestOf(m, r.busy)) };
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
-  const runners = view(RUNNERS), pic = classify(runners, jobs, now);
+  const listing = listingAt(now);
+  const runners = view(RUNNERS), pic = classify(runners, jobs, now, listing);
   pic.waiting = staleWaiting(pic.waiting, fixtureGitHub(now));
   // Window demand: each repo's jobs, spread over what its workflows ask for.
   const demand = Object.keys(JOBS).filter(repo => inFilter(only, repo)).flatMap(repo => {
     const rows = FX.ROUTING(repo);
     return rows.map(([, , labels]) => ({ repo, labels, n: Math.round(JOBS[repo].count / rows.length) }));
   });
-  pic.capability = capabilities(scope ? view(scope) : runners, jobs, demand);
+  // Under a runner filter they are not among the selected runners.
+  pic.capability = capabilities(scope ? view(scope) : runners, jobs, demand, scope ? undefined : listing);
   addConsent(pic.waiting, MACHINES.map(m => {
     const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy), scopes: rs.map(r => r.scope || ''),

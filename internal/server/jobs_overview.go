@@ -331,7 +331,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
-	fleetRunners, queued := wait.runners, wait.queued // before a runner filter narrows them
+	fleetRunners, listing, queued := wait.runners, wait.listing, wait.queued // before a runner filter narrows them
 	if scoped {
 		if wait, err = wait.scoped(scope); err != nil {
 			return out, err
@@ -362,7 +362,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 			}
 			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
 		}
-		if out.Burst, err = s.burstNow(ctx, fleetRunners, queued, settings, status, now); err != nil {
+		if out.Burst, err = s.burstNow(ctx, fleetRunners, listing, queued, settings, status, now); err != nil {
 			return out, err
 		}
 		step(ctx, "burst")

@@ -10,6 +10,7 @@ import (
 // runner list of a repo says the same: a runner counts for the labels its jobs
 // prove, only might match any other job, and is never a mismatch.
 func TestMockUnknownLabels(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const w = await import("./js/waiting.js");
 const r = await import("./js/routing.js");
@@ -59,6 +60,7 @@ process.exit(0);`)
 
 // Each reason says what would make the labels known.
 func TestUnknownReasonRemedies(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 for (const reason of ["list_refused", "list_not_read", "repo_not_watched", "not_listed", "groups_not_read", "not_in_groups", "registration_unknown"])
   console.log(w.unknownReason({ reason, scope: reason.includes("groups") ? "acme" : "acme/web" }));
@@ -81,6 +83,7 @@ process.exit(0);`)
 // otherwise, and what is known of labels it could not read; Routing says that
 // GitHub refused the runner list and what would fix it.
 func TestUnknownLabelsPages(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
 const { handle } = await import("./js/mock.js");
 const { routingPanel } = await import("./js/routing.js");

@@ -214,6 +214,7 @@ process.exit(0);`,
 // #555: each of the three filters applies a tick at once, and its menu stays
 // open, mounted, focused and scrolled where it was while the page reloads.
 func TestFilterAppliesAtOnce(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 for (const [key, param, first, second, all, both, name] of [
   ["projects", "repos", "acme/web", "acme/api", "Show all projects", "acme/api,acme/web", "2 projects"],
@@ -275,6 +276,7 @@ for (const [key, param, first, second, all, both, name] of [
 // button, also when the page was drawn again meanwhile; a click on something
 // that takes the focus itself keeps it there, and Tab past the end closes.
 func TestFilterMenuCloses(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 const menu = () => $("#filter-projects");
 click(button("projects"));
@@ -311,6 +313,7 @@ assert.equal(said(), "Showing all projects.");
 // The keyboard: arrows walk the search box, the options and Show all, and go
 // round; an option that cannot be ticked is passed over.
 func TestFilterKeyboard(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 const key = "projects";
 button(key).focus();
@@ -329,6 +332,7 @@ assert.ok(!press(" ").defaultPrevented && !press("Tab").defaultPrevented && !pre
 // Slow loads: every tick counts, the last selection wins whatever order the
 // answers come in, and old data is not drawn as if it were the new filter's.
 func TestFilterSlowReloads(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 const answers = [];
 globalThis.hold = asked => new Promise(done => answers.push({ asked, done }));
@@ -365,6 +369,7 @@ assert.equal($$(".page-head").length, 1);
 
 // Data that lands while a control is pressed waits for its click.
 func TestFilterWaitsForPressedControl(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 let go; globalThis.hold = () => new Promise(r => { go = r; });
 click(button("projects"));
@@ -384,6 +389,7 @@ assert.equal(data(), "acme/web all all");
 // Back returns to the filter from before the menu was opened, Forward to the
 // last one picked in it; a remembered filter still fills a fresh visit.
 func TestFilterHistory(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 click(button("projects"));
 tick(box("projects", "acme/web")); await settle();
@@ -408,6 +414,7 @@ assert.equal(location.hash, "#/overview?window=7d&repos=acme/api,acme/web");
 // Many options: a search box that narrows them without losing ticks, and at
 // most 20 picked. New choices come into an open menu without rebuilding it.
 func TestFilterSearchAndLimit(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 const key = "runner-labels", labels = Array.from({ length: 24 }, (_, i) => "pool-" + String(i + 1).padStart(2, "0"));
 reported = labels;
@@ -437,6 +444,7 @@ assert.ok(box(key, "pool-19") === kept && document.activeElement === kept && !bo
 // Clicks that do not focus what they hit, as in WebKit: the focus stays in the
 // menu, so the arrows and Escape go on working (#557).
 func TestFilterMouseKeepsKeys(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 for (const [key, first, second] of [["projects", "acme/api", "acme/docs"], ["runner-labels", "arm64", "linux"], ["runner-groups", "acme:11", "acme:12"]]) {
   const menu = () => $("#filter-" + key), all = () => $('[data-key="' + key + ':all"]');
@@ -481,6 +489,7 @@ for (const [key, first, second] of [["projects", "acme/api", "acme/docs"], ["run
 // A visit to the menu that ends where it began leaves no Back step that seems
 // to do nothing, and what the live message said goes with its page.
 func TestFilterUnchangedVisit(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 location.hash = "#/overview?window=7d"; await settle();
 const back = async () => { history.back(); await settle(); return location.hash; };
@@ -507,6 +516,7 @@ assert.equal(await back(), "#/overview");
 // A tick made while an earlier tick's data waited for the pointer: once its
 // own data is drawn, a repaint waits for a busy user again.
 func TestFilterDueIsCleared(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 const answers = [];
 globalThis.hold = () => new Promise(r => answers.push(r));
@@ -533,6 +543,7 @@ assert.notEqual($("#data"), drawn);
 // A long list that arrives in an open menu brings its search box; the focus
 // stays where it was.
 func TestFilterLateSearchBox(t *testing.T) {
+	t.Parallel()
 	runFilterJS(t, `
 const key = "runner-labels", find = () => $("#filter-" + key + " .proj-search");
 click(button(key));

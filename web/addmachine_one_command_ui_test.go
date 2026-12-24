@@ -10,6 +10,7 @@ import (
 // link for a short invitation, the full command for a long token and for the
 // installer fallback. Nothing is folded behind a disclosure.
 func TestAddMachineShowsOneCommand(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {

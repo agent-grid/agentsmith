@@ -50,6 +50,7 @@ func nodeCommand(node, script string) *exec.Cmd {
 
 // The y axis is in whole runners and tops out at the fleet's runner count.
 func TestRunnersChartWholeTicks(t *testing.T) {
+	t.Parallel()
 	got := runChartsJS(t, `for (const m of [0, 1, 2.5, 3, 6, 7, 9, 10, 13, 24]) console.log(String(m) + " " + ch.wholeTicks(m).join(","));`)
 	want := strings.Join([]string{
 		"0 0,1", "1 0,1", "2.5 0,1,2,3", "3 0,1,2,3", "6 0,1,2,3,4,5,6",
@@ -63,6 +64,7 @@ func TestRunnersChartWholeTicks(t *testing.T) {
 // Busy % counts only buckets with data; null buckets are no data, never
 // idle. Peak is the highest busy average rounded up.
 func TestRunnersChartSummary(t *testing.T) {
+	t.Parallel()
 	got := runChartsJS(t, `
 const p = (on, busy) => ({ t: "2026-01-01T00:00:00Z", online_runners: on, busy_runners: busy });
 const cases = {
@@ -97,6 +99,7 @@ for (const [k, pts] of Object.entries(cases)) {
 // eligible runner samples, so those buckets are null, while CPU (host
 // telemetry, which drains do not clip) stays.
 func TestMockDrainedFleetRunnerSeriesIsNull(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map();
 globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -122,6 +125,7 @@ console.log([sampledBefore, nulls, cpu].join(" "));`)
 // Drained, then undrained: the past drained buckets stay null. Undrain
 // closes the interval; it does not rewrite history.
 func TestMockUndrainKeepsPastDrainNull(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map();
 globalThis.sessionStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
@@ -150,6 +154,7 @@ console.log([nulls(drained), past, recent].join(" "));`)
 // The Runners chart draws when jobs ran outside the fleet even without any
 // fleet telemetry: a dashboard with only provider jobs still sees them.
 func TestRunnersChartHasDataOutsideOnly(t *testing.T) {
+	t.Parallel()
 	got := runChartsJS(t, `
 const empty = [{ t: "x", busy_runners: null, online_runners: null, cpu_pct: null, outside_busy_runners: 0 }];
 const outside = [{ t: "x", busy_runners: null, online_runners: null, cpu_pct: null, outside_busy_runners: 1 }];
@@ -163,6 +168,7 @@ console.log([ch.runnerChartHasData(empty), ch.runnerChartHasData(outside), ch.ru
 // Overview names the biggest providers outside the fleet: the stat card's
 // "mostly Blacksmith" and the Runners chart legend.
 func TestOutsideProviderNames(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const p = await import("./js/providers.js");
 const u = [{ provider: "github", name: "GitHub-hosted", minutes: 40 }, { provider: "blacksmith", name: "Blacksmith", minutes: 120 },
   { provider: "depot", name: "Depot", minutes: 40 }, { provider: "other", name: "Other", minutes: 0 }];

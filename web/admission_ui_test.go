@@ -8,6 +8,7 @@ import (
 )
 
 func TestAdmissionFixedWords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0600); err != nil {

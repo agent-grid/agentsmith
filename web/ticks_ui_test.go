@@ -34,6 +34,7 @@ func runTicksJS(t *testing.T, body string) string {
 // when it starts, only the newest completion paints the row, and the box
 // always ends at what the server saved.
 func TestRepoRowRapidTicks(t *testing.T) {
+	t.Parallel()
 	out := runTicksJS(t, `
 async function scenario(name, clicks, fails) {
   let saved = false, n = 0;
@@ -79,6 +80,7 @@ await scenario("on fails, then on again", [true, "wait", true], [0]);`)
 // updates only its own repo in the cache, so an older response never erases
 // a newer save (add A, add B; B's [A,B] lands first, A's older [A] last).
 func TestWatchCacheIgnoresOtherRowsInResponses(t *testing.T) {
+	t.Parallel()
 	out := runTicksJS(t, `
 let cache = [];
 cache = mergeWatch(cache, "acme/b", ["acme/a", "acme/b"]); // B's response first
