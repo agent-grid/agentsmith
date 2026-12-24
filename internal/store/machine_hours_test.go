@@ -80,6 +80,9 @@ func TestMachineHours(t *testing.T) {
 	for at := int64(0); at <= 300; at += 60 {
 		e.beat("build-1", at, 0, -50)
 	}
+	e.want("before the first count", e.on(310)["build-1"], 0, 0, true, true)
+	e.exec(`UPDATE machines SET created_at = ?`, costH0)
+	e.want("just enrolled", e.on(310)["build-1"], 310, 0, true, false)
 	e.roll()
 	e.roll() // counts nothing twice
 	e.want("idle", e.on(310)["build-1"], 310, 310, true, false)
@@ -105,6 +108,31 @@ func TestMachineHours(t *testing.T) {
 	e.want("samples pruned", e.on(7500)["build-1"], 4000, 300, true, false)
 	if since, err := e.MachineHoursSince(t.Context()); err != nil || since.Unix() != costH0 {
 		t.Errorf("since %v (%v)", since, err)
+	}
+}
+
+// An agent's clock behind the server's: its first sample after a boot must not
+// seem older than that boot, or the night before it would count as on.
+func TestMachineHoursAgentClockBehind(t *testing.T) {
+	for _, behind := range []int64{0, 90, 180} {
+		e := newHoursEnv(t, "build-1")
+		beat := func(at, bootedAt int64) {
+			t.Helper()
+			busy, sent := 1, Time(costH0+at-behind)
+			if _, err := e.ApplyHeartbeat(t.Context(), "m_build-1", Time(costH0+at), api.Heartbeat{SentAt: sent, Host: api.Host{Hostname: "build-1", UptimeS: uint64(at - bootedAt)},
+				Samples: []api.Sample{{T: sent, RunnersBusy: &busy}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		beat(1000, -50)
+		beat(1300, -50)
+		beat(37000, 36970)
+		beat(37060, 36970)
+		e.roll()
+		var on int64
+		if err := e.DB.QueryRow(`SELECT SUM(on_s) FROM machine_hours`).Scan(&on); err != nil || on != 390 {
+			t.Errorf("%d s behind: on for %d s, want 390 (%v)", behind, on, err)
+		}
 	}
 }
 

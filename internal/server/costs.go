@@ -97,10 +97,10 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 		addTotals(&out.Today, row.Today)
 		addTotals(&out.Month, row.Month)
 		out.Machines = append(out.Machines, row)
+		names[strings.ToLower(m.Name)] = true
 		if gone {
 			continue
 		}
-		names[strings.ToLower(m.Name)] = true
 		out.Now.FixedUSDPerHour += (vmcost.DiskUSDPerMonth(p) + value(p.AddressUSDPerMonth) + vmcost.OwnedUSDPerMonth(p)) / vmcost.HoursPerMonth
 		switch {
 		case !m.OnNow:
@@ -168,7 +168,7 @@ func periodCost(m store.MachineOn, p api.VMPrice, from, now time.Time) api.VMCos
 	t := api.VMCostTotals{OnHours: float64(m.OnS) / 3600, IdleHours: float64(m.IdleS) / 3600}
 	if p.ComputeUSDPerHour != nil {
 		t.ComputeUSD, t.IdleUSD = t.OnHours**p.ComputeUSDPerHour, t.IdleHours**p.ComputeUSDPerHour
-	} else if m.OnS > 0 {
+	} else if m.OnS > 0 || m.OnNow {
 		t.Unpriced = 1
 	}
 	end := now.Unix()

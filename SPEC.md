@@ -2192,19 +2192,19 @@ An exact name beats every pattern, then the pattern with the most characters bes
 
 `machine_hours` holds, per machine and UTC hour, the seconds it was on and how many of those it was idle (no runner busy; unknown runner counts are not idle). The server adds to it every 30 s from the samples, each once, so the hours stay after the samples are pruned (7 days). The first start after the upgrade counts the samples still there. Between two samples:
 
-1. A recorded start or stop (`Store.RecordMachinePower`, for whatever starts and stops machines) wins.
-2. Otherwise a silence of at most 10 minutes counts as on.
+1. A recorded start or stop (`Store.RecordMachinePower`, for whatever starts and stops machines, once its cloud confirms it) wins: off before a start, on before a stop.
+2. Otherwise a silence of at most 10 minutes counts as on, but not after a recorded stop.
 3. After a longer silence the boot time decides, from the uptime in each heartbeat: a new boot counts as on from that boot; the same boot means it was on all along and only its reports were missing.
 4. With neither, the silence counts as off.
 
 A machine that is silent now counts as off after 2 minutes, until its next report settles the gap.
 
-Limits: a VM shut down from inside but not released at its cloud still bills and shows as off here; a machine without an agent is in no figure, and only its price row's exact name is listed (`no_agent`).
+Limits: a machine that slept or hibernated keeps its boot, so that time counts as on; a VM shut down from inside but not released at its cloud still bills and shows as off here; a machine without an agent is in no figure, and only its price row's exact name is listed (`no_agent`).
 
 #### The figures
 
 - **Compute:** hours on × price; its idle part is shown apart.
-- **Disks, addresses, owned hardware:** every hour from the machine's enrollment until now or its removal, on or off.
+- **Disks, addresses, owned hardware:** every hour from the machine's enrollment until now or its removal, on or off. There is no purchase date, so owned hardware does not stop costing at the end of its lifetime.
 - **A period** starts at 00:00 UTC of the day or month, or at the first recorded hour when that is later (`since`).
 - **The limit** counts today's compute of the machines it names (`Store.VMComputeToday`). `no_price` and `not_recorded` name those it leaves out or may count too low.
 

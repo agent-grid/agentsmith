@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
@@ -135,6 +136,13 @@ func TestCostSettingsValidation(t *testing.T) {
 	if p := st.VMPrices[0]; p.Names[0] != "a" || p.Disks[0].Tier != "P10" {
 		t.Errorf("trimmed: %+v", p)
 	}
+	// A full list fits, and does not stop a PUT that sends it back.
+	full := make([]api.VMPrice, maxVMPrices)
+	for i := range full {
+		full[i] = api.VMPrice{Names: []string{fmt.Sprintf("build-%d", i)}, Disks: slices.Repeat([]api.VMDisk{{SizeGB: 128, Tier: "Premium P10", USDPerMonth: usd(20)}}, 8)}
+	}
+	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{VMPrices: &full}))
+	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
 	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"vm_prices":[]}`))
 	if len(st.VMPrices) != 0 {
 		t.Errorf("cleared: %+v", st.VMPrices)
