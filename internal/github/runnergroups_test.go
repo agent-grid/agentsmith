@@ -4,8 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestRunnerGroupPaginationRejectsIncompleteAccess(t *testing.T) {
@@ -20,7 +21,7 @@ func TestRunnerGroupPaginationRejectsIncompleteAccess(t *testing.T) {
 		{"bound", "", `{"total_count":10001,"runner_groups":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Query().Get("page") != "" {
 					t.Error("client followed a link outside the requested listing")
 				}

@@ -3,8 +3,9 @@ package github
 import (
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Silence is nil, never no, and a 304 repeats what was said: a cached answer
@@ -23,7 +24,7 @@ func TestRunsForkPRs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var statuses []int
 			down := false
-			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ts := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/repos/acme/web/actions/permissions/fork-pr-workflows-private-repos" {
 					t.Errorf("read %s", r.URL.Path)
 				}

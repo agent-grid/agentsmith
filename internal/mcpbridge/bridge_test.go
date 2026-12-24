@@ -31,7 +31,7 @@ type fakeDashboard struct {
 
 func newDashboard(t *testing.T) *fakeDashboard {
 	d := &fakeDashboard{}
-	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	d.srv = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		d.mu.Lock()
 		d.reqs = append(d.reqs, r.Clone(r.Context()))

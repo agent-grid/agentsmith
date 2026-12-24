@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestRunsSplitsFullTenthPage(t *testing.T) {
@@ -18,7 +19,7 @@ func TestRunsSplitsFullTenthPage(t *testing.T) {
 	end := start.Add(24 * time.Hour)
 	full := start.Format(time.RFC3339) + ".." + end.Format(time.RFC3339)
 	var splits atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		created := q.Get("created")
 		var runs []Run
@@ -27,7 +28,7 @@ func TestRunsSplitsFullTenthPage(t *testing.T) {
 			page = max(1, page)
 			if page < 10 {
 				q.Set("page", strconv.Itoa(page+1))
-				w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, r.URL.Path, q.Encode()))
+				w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, testutil.FakeURL(r), r.URL.Path, q.Encode()))
 			}
 			runs = make([]Run, 100)
 		} else {
@@ -92,7 +93,7 @@ func TestRetryAt(t *testing.T) {
 
 func TestFullLeafAndIncompletePagination(t *testing.T) {
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var response any
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/jobs"):
@@ -125,7 +126,7 @@ func TestFullLeafAndIncompletePagination(t *testing.T) {
 }
 
 func TestRateLimitBodyReadIsBounded(t *testing.T) {
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(strings.Repeat("x", 4096) + " rate limit"))
 	}))
@@ -144,7 +145,7 @@ func TestRateLimitBodyReadIsBounded(t *testing.T) {
 // The hooks get the path below the API base, also on a server whose API has a
 // path of its own, and what GitHub calls the counter.
 func TestRateNamesItsRequest(t *testing.T) {
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Resource", "core")
 		_, _ = w.Write([]byte(`{"id":1,"login":"octocat"}`))
 	}))

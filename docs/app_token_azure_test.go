@@ -24,6 +24,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // The Azure Key Vault signer of github-app.md, run against a fake Azure
@@ -93,7 +95,7 @@ func newAzureFakes(t *testing.T) *azureFakes {
 	mux.HandleFunc("POST /keys/app-key/sign", f.vaultSign)
 	mux.HandleFunc("POST /keys/app-key/0123abcd/sign", f.vaultSign)
 	mux.HandleFunc("POST /app/installations/42/access_tokens", f.github)
-	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.seen = append(f.seen, r.Method+" "+r.URL.Path)
 		f.mu.Unlock()
@@ -502,7 +504,7 @@ func TestAzureSignerRefusesAnotherAppsKey(t *testing.T) {
 	mux.HandleFunc("POST /app/installations/42/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"message":"A JSON web token could not be decoded"}`, http.StatusUnauthorized)
 	})
-	f.srv.Config.Handler = mux
+	testutil.SetHandler(f.srv, mux)
 	out, stderr, err := f.run(f.config(nil))
 	if err == nil || out != "" {
 		t.Fatalf("err = %v, stdout = %q: want a failure and no output", err, out)

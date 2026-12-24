@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestSharedBudgetPersistsPagesAcrossReposAndCycles(t *testing.T) {
@@ -23,7 +23,7 @@ func TestSharedBudgetPersistsPagesAcrossReposAndCycles(t *testing.T) {
 	s.jobs.requestLimit = 2
 	var mu sync.Mutex
 	var paths []string
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		mu.Lock()
 		paths = append(paths, r.URL.Path+"?page="+q.Get("page"))
@@ -39,7 +39,7 @@ func TestSharedBudgetPersistsPagesAcrossReposAndCycles(t *testing.T) {
 		}
 		if q.Get("page") == "" {
 			q.Set("page", "2")
-			w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, r.URL.Path, q.Encode()))
+			w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, testutil.FakeURL(r), r.URL.Path, q.Encode()))
 		} else {
 			base++
 		}
@@ -97,7 +97,7 @@ func TestRateReserveSecondaryBackoffAndTokenRotation(t *testing.T) {
 	s.Now = func() time.Time { return now }
 	var mu sync.Mutex
 	requests := make(map[string]int)
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := r.Header.Get("Authorization")
 		mu.Lock()
 		requests[token]++
@@ -175,7 +175,7 @@ func TestHistoryResumesAnchoredPageAfterFailure(t *testing.T) {
 	wantRange := start.Add(-72*time.Hour).Format(time.RFC3339) + ".." + start.Add(-24*time.Hour-time.Second).Format(time.RFC3339)
 	var mu sync.Mutex
 	historyRequests := 0
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":
@@ -194,7 +194,7 @@ func TestHistoryResumesAnchoredPageAfterFailure(t *testing.T) {
 			created := start.Add(-72 * time.Hour)
 			if q.Get("page") == "" {
 				q.Set("page", "2")
-				w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, r.URL.Path, q.Encode()))
+				w.Header().Set("Link", fmt.Sprintf(`<%s%s?%s>; rel="next"`, testutil.FakeURL(r), r.URL.Path, q.Encode()))
 			} else if request == 2 {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
@@ -259,7 +259,7 @@ func TestOldCompletedRunRecoversAfterRepeatedGitHubAndSQLiteFailures(t *testing.
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":
 			testJSON(t, w, map[string]any{"workflow_runs": []github.Run{}})
@@ -332,7 +332,7 @@ func TestRunNotFoundPreservesOpenJobsAndRecoversAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":
 			testJSON(t, w, map[string]any{"workflow_runs": []github.Run{}})
@@ -401,7 +401,7 @@ func TestNewJobsAcrossReposPrecedeDueRetriesAndColdJobs(t *testing.T) {
 	now := s.Now()
 	var mu sync.Mutex
 	var jobs []string
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
 			id, at := int64(10), now.Add(-10*time.Minute)

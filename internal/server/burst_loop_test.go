@@ -23,6 +23,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/burst"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // outside is a simulated cloud and GitHub.
@@ -266,7 +267,7 @@ func (e *loopEnv) states() string {
 func TestBurstOneWayOut(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
 	var asked atomic.Int32
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); http.NotFound(w, nil) }))
+	hub := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); http.NotFound(w, nil) }))
 	defer hub.Close()
 	e.srv.jobs.githubBase = hub.URL
 	srv, err := New(e.srv.Cfg, e.st, nil) // what a build runs, not what the other tests do
@@ -611,7 +612,7 @@ func TestBurstLoopsStartAndStop(t *testing.T) {
 // reaper every five, the evaluation for each sample.
 func TestBurstLoopsRepeat(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOff)
-	hub := httptest.NewServer(http.NotFoundHandler())
+	hub := testutil.NewServer(t, http.NotFoundHandler())
 	defer hub.Close()
 	e.srv.jobs.githubBase = hub.URL
 	e.ok(e.st.PutSecret(t.Context(), store.SecretGitHubToken, "")) // the poller has nothing to do
@@ -700,7 +701,7 @@ func TestBurstNoSampleWithoutSync(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newLoopEnv(t, api.BurstOn)
-			hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hub := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				for k, v := range tc.header {
 					w.Header().Set(k, v)
 				}
@@ -925,7 +926,7 @@ func (e *loopEnv) waitingHub(created time.Time, remaining *int) (*httptest.Serve
 	runner, reads := int64(1), &atomic.Int32{}
 	run := github.Run{ID: 11, Name: "CI", Event: "push", Branch: "main", Created: created, Updated: created, Status: "in_progress", Attempt: 1}
 	listed := []github.Run{run}
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	hub := testutil.NewServer(e.t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(*remaining))
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(e.now().Add(50*time.Minute).Unix(), 10))
 		switch r.URL.Path {
@@ -1040,7 +1041,7 @@ func TestBurstPausedSyncFailsNoVM(t *testing.T) {
 func TestBurstGroupCheckKeepsBudget(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
 	var asked atomic.Int32
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); testJSON(t, w, github.Repo{}) }))
+	hub := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); testJSON(t, w, github.Repo{}) }))
 	defer hub.Close()
 	e.srv.jobs.githubBase, e.srv.jobs.requestLimit = hub.URL, 1
 	if _, err := e.srv.burstReady(t.Context()); err != nil {

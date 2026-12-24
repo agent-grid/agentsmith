@@ -36,7 +36,7 @@ type drainServer struct {
 
 func newDrainServer(t *testing.T) *drainServer {
 	d := &drainServer{}
-	d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	d.srv = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var hb api.Heartbeat
 		_ = json.NewDecoder(r.Body).Decode(&hb)
 		d.mu.Lock()

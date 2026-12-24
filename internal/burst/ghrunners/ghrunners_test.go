@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/burst"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Every value here is made up.
@@ -50,7 +50,7 @@ type fake struct {
 func newFake(t *testing.T) (*fake, *Runners) {
 	t.Helper()
 	f := &fake{t: t, handlers: map[string]http.HandlerFunc{}, calls: map[string]int{}}
-	srv := httptest.NewServer(f)
+	srv := testutil.NewServer(t, f)
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	r, err := New(srv.URL, burstToken, "test")

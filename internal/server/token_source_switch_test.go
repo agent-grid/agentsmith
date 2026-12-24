@@ -16,6 +16,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // These tests change the token source with the CLI while a server runs, and
@@ -30,7 +31,7 @@ type recordingSigner struct {
 
 func newRecordingSigner(t *testing.T, now func() time.Time) *recordingSigner {
 	s := &recordingSigner{}
-	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s.Server = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.got = append(s.got, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
@@ -63,7 +64,7 @@ func newSwitchEnv(t *testing.T) *switchEnv {
 	e := &switchEnv{}
 	now := func() time.Time { return e.now() }
 	e.a, e.b = newRecordingSigner(t, now), newRecordingSigner(t, now)
-	e.github = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	e.github = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/installation/repositories":
 			fmt.Fprint(w, `{"total_count":1,"repositories":[]}`)

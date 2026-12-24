@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/provision"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // The agent advertises provision only while the root-owned allowlist names
@@ -34,7 +34,7 @@ func TestProvisionOrdersThroughHeartbeats(t *testing.T) {
 	var mu sync.Mutex
 	var beats []api.Heartbeat
 	listed := true
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var beat api.Heartbeat
 		if r.URL.Path != "/api/agent/v1/heartbeat" || json.NewDecoder(r.Body).Decode(&beat) != nil {
 			w.WriteHeader(http.StatusBadRequest)

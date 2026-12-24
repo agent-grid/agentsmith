@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -15,6 +14,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // jobTestNow is jobTestServer's fixed clock.
@@ -54,7 +54,7 @@ func TestPollerRetriesCompletedRerunAndThrottles(t *testing.T) {
 	s.Now = func() time.Time { return now }
 	var phase atomic.Int32
 	var requests, secondPages atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.Header.Get("Authorization") != "Bearer asa_TESTTOKEN" || r.Header.Get("Accept") != "application/vnd.github+json" ||
 			r.Header.Get("X-GitHub-Api-Version") != "2022-11-28" || r.Header.Get("User-Agent") != "agentsmith/"+api.Version {
@@ -103,7 +103,7 @@ func TestPollerRetriesCompletedRerunAndThrottles(t *testing.T) {
 					}
 					jobs = []github.Job{{ID: 123, Attempt: 2, Name: "Queue", Status: "queued", Created: created}}
 				} else {
-					w.Header().Set("Link", `</repositories/10/actions/runs/11/jobs?filter=all&per_page=100&page=2>; rel="next"`)
+					w.Header().Set("Link", "<"+testutil.FakeURL(r)+`/repositories/10/actions/runs/11/jobs?filter=all&per_page=100&page=2>; rel="next"`)
 					for id := int64(23); id < 123; id++ {
 						now := created.Add(12 * time.Second)
 						jobs = append(jobs, github.Job{ID: id, Attempt: 2, Name: "Matrix", Status: "completed", Conclusion: "success",
@@ -195,7 +195,7 @@ func TestPollerRetriesCompletedRerunAndThrottles(t *testing.T) {
 func TestRegistrationUsesProvisionToken(t *testing.T) {
 	s := jobTestServer(t, false)
 	ctx := t.Context()
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/web/actions/runners/registration-token" {
 			t.Error("wrong registration request")
 		}

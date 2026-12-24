@@ -27,6 +27,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const (
@@ -53,8 +54,8 @@ type appFake struct {
 
 func newAppFake(t *testing.T, now func() time.Time) *appFake {
 	f := &appFake{t: t, now: now, valid: map[string]bool{testLoginToken: true}, used: map[string]int{}, hidden: map[string]bool{}, left: 4500, path: "/token-" + rand.Text()}
-	f.signer = httptest.NewServer(http.HandlerFunc(f.sign))
-	f.github = httptest.NewServer(http.HandlerFunc(f.api))
+	f.signer = testutil.NewServer(t, http.HandlerFunc(f.sign))
+	f.github = testutil.NewServer(t, http.HandlerFunc(f.api))
 	t.Cleanup(f.signer.Close)
 	t.Cleanup(f.github.Close)
 	return f
@@ -420,7 +421,7 @@ func TestTokenURLAnswers(t *testing.T) {
 	now := jobTestNow
 	in := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
 	redirected := false
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected = true }))
+	target := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected = true }))
 	defer target.Close()
 	for name, tc := range map[string]struct {
 		status     int
@@ -441,7 +442,7 @@ func TestTokenURLAnswers(t *testing.T) {
 		"expired":            {200, `{"token":"ghs_TESTTOKEN","expires_at":"` + in(-time.Minute) + `"}`, "asa_TEST", api.TokenErrExpired},
 		"no credential":      {200, `{}`, "", api.TokenErrCredential},
 	} {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tc.status == 302 {
 				w.Header().Set("Location", target.URL)
 			}
@@ -455,9 +456,7 @@ func TestTokenURLAnswers(t *testing.T) {
 	if redirected {
 		t.Error("followed a redirect")
 	}
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
-	tok, err := tokenSourceConfig{URL: gone.URL}.fetchToken(t.Context(), "asa_TEST", nil, time.Now)
+	tok, err := tokenSourceConfig{URL: "http://" + testutil.RefusedAddr(t)}.fetchToken(t.Context(), "asa_TEST", nil, time.Now)
 	checkTokenResult(t, "nobody there", tok, err, api.TokenErrUnreachable)
 }
 

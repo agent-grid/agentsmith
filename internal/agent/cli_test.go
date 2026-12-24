@@ -43,7 +43,7 @@ func pipedStreams(stdin string) testStreams {
 // reply code.
 func fakeServer(t *testing.T, enrollStatus, beatStatus int, beats *[]api.Heartbeat) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/healthz":

@@ -17,6 +17,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Sentinels: obviously fake values that must never show up in a response
@@ -54,7 +55,7 @@ type fakeGitHub struct {
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
 	f := &fakeGitHub{t: t, refreshOK: true, validTokens: map[string]bool{sentinelAccess: true}, user: github.User{ID: 4242, Login: "octo-admin"}}
-	f.ts = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.ts = testutil.NewServer(t, http.HandlerFunc(f.serve))
 	t.Cleanup(f.ts.Close)
 	return f
 }
@@ -625,14 +626,14 @@ func TestRepoDiscoveryPaginatedWithFailedPage(t *testing.T) {
 func TestRepoDiscoveryNoInstallations(t *testing.T) {
 	e, f, _ := newGHEnv(t)
 	e.connect(f)
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user/installations" {
 			fmt.Fprint(w, `{"total_count":0,"installations":[]}`)
 			return
 		}
 		w.WriteHeader(http.StatusForbidden)
 		w.Header().Set("X-GitHub-SSO", "required")
-	})
+	}))
 	list := decode[api.GitHubRepoList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil))
 	if list.Error != "no_installations" || len(list.Items) != 0 || list.Incomplete {
 		t.Fatalf("no installations: %+v", list)
@@ -672,13 +673,13 @@ func TestPollerUsesAppConnection(t *testing.T) {
 	e, f, _ := newGHEnv(t)
 	e.connect(f)
 	var sawApp atomic.Bool
-	inner := f.ts.Config.Handler
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := testutil.Handler(f.ts)
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/repos/") && r.Header.Get("Authorization") == "Bearer "+sentinelAccess {
 			sawApp.Store(true)
 		}
 		inner.ServeHTTP(w, r)
-	})
+	}))
 	if err := e.st.PutSetting(t.Context(), store.SettingWatchedRepos, []string{"acme/web"}); err != nil {
 		t.Fatal(err)
 	}
@@ -937,15 +938,15 @@ func TestDiscoveryCacheReplacedOnCompleteListing(t *testing.T) {
 		t.Fatalf("failed listing dropped the cached set: %v", err)
 	}
 	// GitHub no longer lists installation 2: a complete listing drops other/lib.
-	inner := f.ts.Config.Handler
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := testutil.Handler(f.ts)
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user/installations" {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"total_count":1,"installations":[{"id":1}]}`)
 			return
 		}
 		inner.ServeHTTP(w, r)
-	})
+	}))
 	if out := e.srv.discoverRepos(ctx); out.Incomplete || out.Error != "" || len(out.Items) != 2 {
 		t.Fatalf("complete listing: %+v", out)
 	}
