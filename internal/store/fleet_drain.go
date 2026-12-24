@@ -299,7 +299,8 @@ func validReportState(s string) bool {
 // one undone on the machine itself (api.DrainOverridden, as drainView decides
 // it: the agent's report for the current rev says serving by a local undrain).
 // Every count of machines and runners goes by this, never by the intent alone
-// (#678). What the scaler, routing and the drain limits read is the intent.
+// (#678), and so does the waiting picture the pages show (#682). What the scaler,
+// burst, routing, runner orders and the drain limits read is the intent.
 const drainHoldsSQL = `(m.drain_desired = 'drain' AND NOT (COALESCE(m.drain_reported_rev = m.drain_rev, 0) AND COALESCE(m.drain_reported_state, '') = '` + api.ReportServing + `' AND m.drain_reported_flags & 1 <> 0))`
 
 // reportFits: the report's state fits the instruction (SPEC.md §5.1).

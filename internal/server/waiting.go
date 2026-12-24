@@ -55,12 +55,17 @@ type waitPicture struct {
 	machine  map[string]int // machine id → idle runners that can't take (reserved left out)
 	machRes  map[string]int // machine id → online runners with a reserved label
 	machLbl  map[string][]string
-	machWait map[string]*api.MachineWaiting // serving machines, while self-hosted jobs wait
+	machWait map[string]*api.MachineWaiting // counted machines, while self-hosted jobs wait
 	// consent: machine id → the consent suggestion of the oldest waiting
 	// group naming it, the one source for Machine.runner_orders' command.
 	consent map[string]consentSuggestion
-	// The matcher's input: every serving runner and the waiting jobs.
+	// The matcher's input: every counted runner (routeMachine.counted) and the
+	// waiting jobs. For what is shown, never for a decision.
 	runners []routing.Runner
+	// serving are the runners burst decides on, by the drain's intent
+	// (routeMachine.serving): those of a machine undrained locally are in
+	// runners only (#682). Not narrowed by a runner filter: left out there.
+	serving []routing.Runner
 	jobs    []routing.Job
 	queued  []routing.Job // the jobs with status queued: ready for a runner now
 	// queueAt is the time waits are measured to (openJobsAt).
@@ -88,9 +93,9 @@ type consentSuggestion struct {
 	repo string
 }
 
-// waitingPicture reads the waiting jobs and the serving runners and
+// waitingPicture reads the waiting jobs and the runners that count and
 // classifies them (internal/routing). With a project filter (SPEC §7.1)
-// only the repos' jobs wait, like the Live jobs list; every serving runner
+// only the repos' jobs wait, like the Live jobs list; every counted runner
 // is still classified against them, and reserved runners stay fleet-wide.
 func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...string) (waitPicture, error) {
 	out := waitPicture{machine: map[string]int{}, machRes: map[string]int{}, machLbl: map[string][]string{}, consent: map[string]consentSuggestion{}}
@@ -116,12 +121,15 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 	var online []routeRunner
 	var hosts []routeMachine // per runner, its machine
 	for _, m := range machines {
-		if !m.serving() {
+		if !m.counted() {
 			continue
 		}
 		for _, r := range m.runners {
 			if r.listener {
 				runners = append(runners, r.routing(m.row.ID))
+				if m.serving() {
+					out.serving = append(out.serving, r.routing(m.row.ID))
+				}
 				online = append(online, r)
 				hosts = append(hosts, m)
 			}
@@ -361,7 +369,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		b, err := s.burstNow(ctx, p.runners, p.listing, p.queued, settings, gh, now)
+		b, err := s.burstNow(ctx, p.serving, p.listing, p.queued, settings, gh, now)
 		if err != nil {
 			return err
 		}

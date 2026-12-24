@@ -126,7 +126,9 @@ for (const filter of ["", "runner_labels=linux"]) {
   walk(main, n => { if (n.tag === "tr" && text(n).startsWith("`+want[0]+`")) row = n; });
   const cell = row.kids.filter(k => k && k.tag === "td")[3];
   walk(cell, n => { if (n.classList && n.classList.contains("warn") && n.classList.contains("flag")) warn.push(text(n)); });
-  console.log(text(cell) + " | warn: " + (warn.join(",") || "none"));
+  // Its part in the jobs waiting now, last in the cell, hangs on the simulated
+  // jobs (TestOverviewLocallyUndrainedWaiting has that).
+  console.log(text(cell).replace(/ (Whole machine: )?\d+ idle can't take the waiting jobs.*$/, "") + " | warn: " + (warn.join(",") || "none"));
 }
 process.exit(0);`)
 		if got != want[1]+"\n"+want[2] {

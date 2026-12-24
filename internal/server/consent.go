@@ -187,6 +187,8 @@ func consentFor(ag *api.WaitingGroup, machines []routeMachine, facts map[string]
 		matching[mm.MachineID] = true
 	}
 	for _, m := range machines {
+		// serving, not counted: a machine undrained locally gets no order while the
+		// intent stands, so allowing one there would not help (#682).
 		if !m.serving() || m.drained || matching[m.row.ID] || m.row.Host.RunsAsRoot {
 			continue
 		}

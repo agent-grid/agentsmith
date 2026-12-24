@@ -56,6 +56,9 @@ const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], of
   // and is up; one of its five runners is down, or all are.
   // ?mock=undraineddown: the same machine, then itself offline.
   undrainedsome: { on: [], off: [3], undrained: true }, undrainedall: { on: [], off: [1, 2, 3, 4, 5], undrained: true },
+  // ?mock=undrainedwaiting: the same machine, up; two jobs wait for size-l, which
+  // only its runners have: four run such a job and one is idle.
+  undrainedwaiting: { on: [], off: [], undrained: true, jobs: 'size-l' },
   undraineddown: { on: [], off: [], undrained: true, down: true }, heldmachine: { on: [], off: [], marked: true } };
 const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
@@ -200,7 +203,7 @@ const RUNNERS = [
   { machine: 'box-4', root_hash: '2a3b4c5d6e7f', name: 'box-4-2a3b', scope: 'acme', github_runner_id: 109, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
   // ?mock=stopped: five observed runners, the last one's service disabled.
   ...(HELD[SCENARIO] ? [1, 2, 3, 4, 5].map(n => ({ machine: 'build-1', root_hash: `b1d0c0de000${n}`, name: `build-1-${n}`,
-    scope: 'acme/web', github_runner_id: 200 + n, managed: false, github_labels: [...LNX], ...(HELD[SCENARIO].on.includes(n) ? { stoppedAt: DATA_START, disabled: true } : HELD[SCENARIO].off.includes(n) ? { stoppedAt: DATA_START } : {}) })) : []),
+    scope: 'acme/web', github_runner_id: 200 + n, managed: false, github_labels: [...LNX, ...(HELD[SCENARIO].jobs ? [HELD[SCENARIO].jobs] : [])], ...(HELD[SCENARIO].on.includes(n) ? { stoppedAt: DATA_START, disabled: true } : HELD[SCENARIO].off.includes(n) ? { stoppedAt: DATA_START } : {}) })) : []),
 ];
 
 const RUNNER_GROUPS = [
@@ -285,6 +288,7 @@ const OWN_RUNNERS = OWN_ONLY ? 8 : 2;
 function eligibleRunners(repo, kind, at) {
   return RUNNERS.filter(r => {
     if (!r.name || r.scope !== repo) return false;
+    if (r.machine === 'build-1' && HELD[SCENARIO].jobs) return false; // only the jobs added for it
     const m = runnerMachine(r);
     if (m.offlineSince && at >= m.offlineSince - 10 * MIN) return false;
     if (r.failingSince && at >= r.failingSince) return false;
@@ -432,6 +436,18 @@ function diurnal(ms) {
       event: run.event, head_sha: sha, created, kind: 'mac', start, end: T0 + 25 * MIN, conclusion: 'success', labels: MAC, runner, machine: runnerMachine(runner),
     });
     runnerFree.set(runner.name, T0 + 25 * MIN);
+  }
+  if (HELD[SCENARIO]?.jobs) {
+    const created = T0 - 12 * MIN, sha = 'cd'.repeat(20);
+    const run = { id: nextRunID += 17, repo: 'acme/web', workflow: 'CI', event: 'pull_request', branch: 'feat/dark-mode', sha, created, attempt: 1 };
+    RUNS.push(run);
+    for (let n = 1; n <= 6; n++) {
+      // 1 to 4 run on build-1's first four runners; 5 and 6 wait.
+      const waits = n > 4, runner = RUNNERS.find(r => r.name === `build-1-${waits ? 5 : n}`), at = waits ? T0 - 2 * MIN : created;
+      JOBS.push({ id: nextJobID += 11, run_id: run.id, run_attempt: 1, repo: run.repo, workflow: run.workflow, name: `build (${n})`, branch: run.branch,
+        event: run.event, head_sha: sha, created: at, kind: 'linux', start: waits ? T0 + DAY : at + 5 * S, end: T0 + 2 * DAY, conclusion: 'success',
+        labels: [...LNX, HELD[SCENARIO].jobs], runner, machine: runnerMachine(runner) });
+    }
   }
   // The demo always has a finished fleet job in its last hour: the history
   // alone leaves none at some times of day, and 1h would read 0 minutes. No
@@ -1047,7 +1063,9 @@ function runnerOrdersOf(data, m, now) {
   return withSuggestion(o, suggestionFor(waitingPicture(data, now).waiting, m.id));
 }
 
-// Consent suggestions for each waiting group (WaitingGroup.consent).
+// Consent suggestions for each waiting group (WaitingGroup.consent). hasDrain,
+// not drainHeld: a machine undrained locally gets no order while the intent
+// stands.
 function consentHosts(data, now) {
   return data.machines.filter(m => machineOnline(m, now) && !hasDrain(m)).map(m => {
     const rs = data.runners.filter(r => runnerMachine(r) === m);
@@ -1059,7 +1077,7 @@ function consentHosts(data, now) {
 
 function waitingPicture(data, now, only = null) {
   const runners = data.runners
-    .filter(r => !hasDrain(runnerMachine(r)) && machineOnline(runnerMachine(r), now) && runnerListening(r, now))
+    .filter(r => !drainHeld(runnerMachine(r)) && machineOnline(runnerMachine(r), now) && runnerListening(r, now))
     .map(r => {
       const m = runnerMachine(r);
       return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope || '',

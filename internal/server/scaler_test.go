@@ -31,6 +31,7 @@ type scalerFixture struct {
 	jobs   int64
 	uptime time.Duration // as the agents say; 0: they do not
 	cred   string        // what the runner lists were read with
+	drain  map[int]*api.DrainReport
 }
 
 func newScalerFixture(t *testing.T) *scalerFixture {
@@ -138,7 +139,7 @@ func (f *scalerFixture) beat() {
 		h.OS, h.Arch = "linux", "amd64"
 		h.UptimeS = uint64(f.uptime / time.Second)
 		r := api.RunnerState{RootHash: strings.Repeat("abcdef0123456789"[i:i+1], 12), Name: buildN(i) + "-a", GitHubRunnerID: int64(101 + i), Scope: "acme", Listener: !f.down[i], Busy: f.agent[i]}
-		if code, out := f.e.heartbeat(f.token[i], api.Heartbeat{SentAt: f.e.now().Add(-f.ahead), Host: h, RunnersOK: true, Runners: []api.RunnerState{r}}); code != http.StatusOK {
+		if code, out := f.e.heartbeat(f.token[i], api.Heartbeat{SentAt: f.e.now().Add(-f.ahead), Host: h, RunnersOK: true, Runners: []api.RunnerState{r}, Drain: f.drain[i]}); code != http.StatusOK {
 			f.t.Fatalf("heartbeat: %d %s", code, out)
 		}
 	}
