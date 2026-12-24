@@ -46,8 +46,9 @@ type ServiceStates struct {
 }
 
 type jobAnswer struct {
-	jobs []folderJob // nil when they could not all be read
-	at   time.Time
+	jobs     []folderJob
+	complete bool // false: a file could not be read, jobs are the others
+	at       time.Time
 }
 
 type serviceAnswer struct {
@@ -111,7 +112,7 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 			// Every other unit that names the root, whatever its name. Alone
 			// they are the runner's service; beside a unit of the usual name
 			// they can only keep the runner offline.
-			found, ok, _ := folderJobsOf(i)
+			found, ok, searched := folderJobsOf(i)
 			if !ok {
 				continue
 			}
@@ -130,6 +131,9 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 				names = append(names, name)
 			}
 			r.ServiceState = notStray(s.systemdState(ctx, now, used, names, own))
+			if !searched && len(names) == len(own) && r.ServiceState == api.ServiceDisabled {
+				r.ServiceState = "" // an incomplete search alone never says disabled
+			}
 			continue
 		}
 		// macOS: .service names the plist. Without one that can be read,
@@ -149,12 +153,11 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 				continue
 			}
 		}
+		// After an incomplete search the jobs that were read still count
+		// beside .service: they can only turn its answer away from disabled.
+		// Alone they say nothing.
 		found, ok, searched := folderJobsOf(i)
-		if !searched {
-			r.ServiceState = state // as .service says, or not known
-			continue
-		}
-		if !ok {
+		if !ok || !searched && !usual {
 			continue
 		}
 		for n, job := range found {
@@ -209,33 +212,33 @@ func (s *ServiceStates) strayStarter(ctx context.Context, now time.Time, used ma
 }
 
 // allJobs is every service definition, read once a minute at most. When one
-// can't be read there are none (searched is false): it could be one more job
-// of any folder. The log says how many, never which: a path names an account.
+// can't be read, searched is false and jobs are the others: the missing one
+// could be one more job of any folder. The log says how many, never which: a
+// path names an account.
 func (s *ServiceStates) allJobs(ctx context.Context, now time.Time) (jobs []folderJob, searched bool) {
 	if s.jobs == nil {
 		return nil, false
 	}
 	if s.jobList != nil {
 		if age := now.Sub(s.jobList.at); age >= 0 && age < serviceStateFor {
-			return s.jobList.jobs, s.jobList.jobs != nil
+			return s.jobList.jobs, s.jobList.complete
 		}
 	}
 	jobs, err := s.jobs(ctx)
 	if err != nil {
-		jobs = nil
+		why := "the search stopped at a limit (time, number or size of the files)"
+		var unread unreadJobs
+		if errors.As(err, &unread) {
+			why = unread.Error()
+		} else {
+			jobs = nil
+		}
 		if !s.noJobs {
 			s.noJobs = true
-			why := "the search stopped at a limit (time, number or size of the files)"
-			var unread unreadJobs
-			if errors.As(err, &unread) {
-				why = unread.Error()
-			}
-			log.Print(redact.String("looking for runner services by folder: " + why + ", so none is used"))
+			log.Print(redact.String("looking for runner services by folder: " + why + ", so no runner is called disabled by it"))
 		}
-	} else if jobs == nil {
-		jobs = []folderJob{}
 	}
-	s.jobList = &jobAnswer{jobs: jobs, at: now}
+	s.jobList = &jobAnswer{jobs: jobs, complete: err == nil, at: now}
 	return jobs, err == nil
 }
 

@@ -83,8 +83,9 @@ func runnerJobs(ctx context.Context) ([]folderJob, error) {
 	return s.read(ctx)
 }
 
-// read returns every job, or an error when one could not be read: it could be
-// one more job of the folder asked about. On Linux a unit's drop-in files
+// read returns every job. With an unreadJobs error the jobs are only those it
+// could read: a file it could not may be one more job of the folder asked
+// about, so they can show that a runner is not disabled, never that it is. On Linux a unit's drop-in files
 // (<unit>.d/*.conf) are read into its job. No link is followed. One that points
 // at a file of a searched directory is an alias, and one to /dev/null a masked
 // unit; any other counts as not read. Only what finish keeps of a file stays
@@ -183,9 +184,6 @@ func (s jobSearch) read(ctx context.Context) ([]folderJob, error) {
 		jobs[n].paths = append(jobs[n].paths, d.job.paths...)
 		jobs[n].texts = append(jobs[n].texts, d.job.texts...)
 	}
-	if unread > 0 {
-		return nil, unreadJobs(unread)
-	}
 	kept := maxJobsKept
 	for i := range jobs {
 		job := &jobs[i]
@@ -203,6 +201,9 @@ func (s jobSearch) read(ctx context.Context) ([]folderJob, error) {
 		if kept -= job.size(); kept < 0 {
 			return nil, errJobLimit
 		}
+	}
+	if unread > 0 {
+		return jobs, unreadJobs(unread)
 	}
 	return jobs, nil
 }

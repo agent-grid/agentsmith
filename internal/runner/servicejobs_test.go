@@ -449,7 +449,7 @@ func TestJobSearchRead(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
-		} else if jobs != nil || !errors.As(err, &unread) || unread != 1 || strings.Contains(err.Error(), "x.plist") || strings.Contains(err.Error(), "/") {
+		} else if len(jobs) != 3 || !errors.As(err, &unread) || unread != 1 || strings.Contains(err.Error(), "x.plist") || strings.Contains(err.Error(), "/") {
 			t.Errorf("%s: %d jobs, %v", name, len(jobs), err)
 		}
 		if err := os.Remove(path); err != nil {
@@ -586,6 +586,14 @@ func TestFolderJobSpelledAnotherWay(t *testing.T) {
 	none := func(string) (string, int, bool) { return "", 0, false }
 	known := Local{Root: stranger, RunnerState: api.RunnerState{Listener: true}}
 	list := "disabled services = {\n\t\"com.example.off\" => disabled\n\t\"com.example.off-2\" => disabled\n\t\"com.example.on\" => enabled\n}\n"
+	// Whether a script is there is asked of the file system, whatever the OS.
+	// Where it takes either case (macOS by default), RUNSVC.SH is the
+	// stranger's runsvc.sh: a stray starter. Where it does not (Linux), no
+	// such file exists, so that job starts nothing.
+	upperCase := "disabled"
+	if _, err := os.Stat(filepath.Join(stranger, "RUNSVC.SH")); err == nil {
+		upperCase = ""
+	}
 	for name, tc := range map[string]struct {
 		workDir string
 		args    []string
@@ -605,12 +613,12 @@ func TestFolderJobSpelledAnotherWay(t *testing.T) {
 		"path after a variable":           {args: []string{"/bin/sh", "-c", "exec \"${RUNNER_HOME}\"/bin/runsvc.sh"}},
 		"runner that is not known":        {args: []string{"/bin/bash", stranger + "/runsvc.sh"}},
 		"run.sh of one that is not known": {args: []string{stranger + "/run.sh"}},
-		"its script in upper case":        {args: []string{"/bin/bash", stranger + "/RUNSVC.SH"}},
 		"~ in a shell line":               {args: []string{"/bin/sh", "-c", "cd ~/runner-1 && ./run.sh"}},
 		"path from ~ in a shell line":     {args: []string{"/bin/sh", "-c", "exec ~/runner-1/bin/runsvc.sh"}},
 		"relative path in a shell line":   {args: []string{"/bin/sh", "-c", "cd runner-1 && ./run.sh"}},
 		"parent folder, shell line":       {workDir: base, args: []string{"/bin/sh", "-c", "cd runner-1 && exec ./run.sh"}},
 		// Not one, or one that can start nothing.
+		"its script in upper case":   {args: []string{"/bin/bash", stranger + "/RUNSVC.SH"}, want: upperCase},
 		"that runner is known":       {args: []string{"/bin/bash", stranger + "/runsvc.sh"}, local: []Local{known}, want: "disabled"},
 		"that job is disabled too":   {args: []string{"/bin/bash", stranger + "/runsvc.sh"}, label: "com.example.off-2", want: "disabled"},
 		"run.sh of something else":   {args: []string{tool + "/run.sh"}, want: "disabled"},
@@ -850,6 +858,49 @@ func TestOtherJobsBesideTheUsualService(t *testing.T) {
 		s := &ServiceStates{goos: "darwin",
 			service: func(string) (string, int, bool) { return "/Library/LaunchDaemons/" + usual + ".plist", 501, true },
 			jobs:    func(context.Context) ([]folderJob, error) { return tc.jobs, tc.err },
+			run:     func(context.Context, string, ...string) (string, error) { return list, nil }}
+		local := []Local{down(jobRoot)}
+		s.Fill(t.Context(), time.Now(), local)
+		if local[0].ServiceState != tc.want {
+			t.Errorf("%s: %q, want %q", name, local[0].ServiceState, tc.want)
+		}
+	}
+}
+
+// One service file can't be read: the search is incomplete. The files that
+// were read still count beside the plist of .service, and only against
+// disabled; alone they never say a runner is disabled.
+func TestIncompleteSearchBesideTheUsualService(t *testing.T) {
+	const usual = "actions.runner.acme-web.build-1"
+	list := "disabled services = {\n\t\"" + usual + "\" => disabled\n\t\"com.example.off\" => disabled\n\t\"com.example.on\" => enabled\n}\n"
+	for name, tc := range map[string]struct {
+		label   string // of the job written by hand
+		args    []string
+		service bool // .service names the usual plist
+		want    string
+	}{
+		"an enabled job of the folder": {"com.example.on", []string{"/bin/bash", jobRoot + "/bin/runsvc.sh"}, true, "enabled"},
+		"an enabled stray starter":     {"com.example.on", []string{"/bin/sh", "-c", "cd ~/runner && ./run.sh"}, true, ""},
+		"a disabled job of the folder": {"com.example.off", []string{"/bin/bash", jobRoot + "/bin/runsvc.sh"}, true, "disabled"},
+		"that one without .service":    {"com.example.off", []string{"/bin/bash", jobRoot + "/bin/runsvc.sh"}, false, ""},
+	} {
+		daemons := t.TempDir()
+		for file, body := range map[string]string{
+			usual + ".plist":           xmlPlist(usual, jobRoot, jobRoot+"/runsvc.sh"),
+			"by-hand.plist":            xmlPlist(tc.label, "", tc.args...),
+			"com.example.locked.plist": "<plist>", // mode 0; not understood where root reads it anyway
+		} {
+			mode := os.FileMode(0o644)
+			if body == "<plist>" {
+				mode = 0
+			}
+			if err := os.WriteFile(filepath.Join(daemons, file), []byte(body), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		search := jobSearch{ext: ".plist", parse: parseLaunchdJob, fold: true, dirs: []jobDir{{daemons, "system"}}}
+		s := &ServiceStates{goos: "darwin", jobs: search.read,
+			service: func(string) (string, int, bool) { return "/Library/LaunchDaemons/" + usual + ".plist", 501, tc.service },
 			run:     func(context.Context, string, ...string) (string, error) { return list, nil }}
 		local := []Local{down(jobRoot)}
 		s.Fill(t.Context(), time.Now(), local)
