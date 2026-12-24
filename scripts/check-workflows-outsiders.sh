@@ -10,7 +10,7 @@
 # workflow, whatever its runs-on (a label list, a runner group map, an
 # expression) and reusable workflow calls included, must carry exactly the
 # job-level guard below. Only the required ci.yml test job may use always()
-# with the same fork check. The three race jobs may add the docs-only condition,
+# with the same fork check. The four race jobs may add the docs-only condition,
 # and the ui job the one for what it shows.
 # GUARD lets push, workflow_dispatch and
 # schedule through, and a pull request only when its head branch is in this
@@ -83,7 +83,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test"
 			and .value.if == strenv(GUARD_WITH_ALWAYS)) | not)
 		| select((strenv(WORKFLOW_FILE) == "ci.yml"
-			and (.key == "race-server-first" or .key == "race-server-rest" or .key == "race-server-third")
+			and (.key == "race-server-first" or .key == "race-server-rest"
+				or .key == "race-server-third" or .key == "race-server-fourth")
 			and .value.if == strenv(GUARD_WITH_PATHS)) | not)
 		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "ui"
 			and .value.if == strenv(GUARD_WITH_UI)) | not)

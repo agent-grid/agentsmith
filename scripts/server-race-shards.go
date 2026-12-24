@@ -18,7 +18,7 @@ import (
 	"strings"
 )
 
-var laneNames = []string{"first", "rest", "third"}
+var laneNames = []string{"first", "rest", "third", "fourth"}
 
 // sharedPerfServer builds its database once per test process. Keep its users
 // together and budget one cold initialization, rather than splitting that cost
@@ -41,7 +41,7 @@ type weightedTests struct {
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: server-race-shards WEIGHTS first|rest|third")
+		fmt.Fprintln(os.Stderr, "usage: server-race-shards WEIGHTS first|rest|third|fourth")
 		os.Exit(2)
 	}
 	if err := printPattern(os.Stdin, os.Args[1], os.Args[2]); err != nil {
@@ -135,11 +135,11 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 		return known[i].names[0] < known[j].names[0]
 	})
 	// Reserve measured incremental work before assigning server tests.
-	// The first lane also has the Go checks and the other packages' race tests,
-	// the second the release snapshot, the third this planner's own tests. The
+	// The first lane also has the Go checks, the second the release snapshot, the
+	// third this planner's own tests, the fourth the other packages' race tests. The
 	// allowances estimate what each job takes besides its server shard with
 	// nothing cached, from the CI runs for #599. Values are milliseconds.
-	shards := []weightedTests{{weight: 170_000}, {weight: 40_000}, {weight: 55_000}}
+	shards := []weightedTests{{weight: 95_000}, {weight: 40_000}, {weight: 55_000}, {weight: 195_000}}
 	for _, tests := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {

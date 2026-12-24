@@ -6,16 +6,18 @@ name: CI
 # A daily run on main, at the quietest hour, race-tests SQLite too.
 #
 # - changes: classify the checked-out pull request diff.
-# - race-server-first: Go checks, cross-builds, non-server race tests and the
-#   first duration-weighted server race lane.
+# - race-server-first: Go checks, cross-builds and the first duration-weighted
+#   server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
-# - race-server-third: the lane script's own tests and the remaining
+# - race-server-third: the lane script's own tests and another
+#   duration-weighted server race lane.
+# - race-server-fourth: the race tests of every other package and the remaining
 #   duration-weighted server race lane.
 # - policy: workflow policy, gitleaks and docs tests.
 # - ui: the dashboard in headless Chromium, when what it shows may have changed.
 #   Not required yet.
-# - test: the required check for classification, policy and the three heavy jobs.
+# - test: the required check for classification, policy and the four heavy jobs.
 #
 # Every job names a runner label, so a runner can be drained by its label.
 # Heavy jobs use agentsmith-linux. Keep Go concurrency at three on shared
@@ -315,13 +317,6 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
         run: go vet ./...
-      - name: race tests outside internal/server
-        env:
-          CGO_ENABLED: "1"
-          # Many of these tests wait on child processes and timers, so two
-          # packages at a time still average fewer than GOMAXPROCS cores.
-          GOFLAGS: "-p=2"
-        run: sh scripts/test-go-race.sh other
       - name: build all targets
         run: |
           build_dir=$(mktemp -d)
@@ -468,9 +463,45 @@ jobs:
           if-no-files-found: ignore
       - *resource_end
 
+  race-server-fourth:
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
+    env:
+      GOMAXPROCS: "3"
+    timeout-minutes: 30
+    steps:
+      - *resource_start
+      - *checkout
+      - *setup-go
+      - *fetch_node
+      - name: race tests outside internal/server
+        env:
+          CGO_ENABLED: "1"
+          # Many of these tests wait on child processes and timers, so two
+          # packages at a time still average fewer than GOMAXPROCS cores.
+          GOFLAGS: "-p=2"
+        run: sh scripts/test-go-race.sh other
+      - run: sh scripts/test-go-race.sh fourth
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
+        env:
+          CGO_ENABLED: "1"
+          AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-fourth-${{ github.run_id }}-${{ github.run_attempt }}.json
+      - *remove_node
+      - name: Upload fourth shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: server-race-fourth-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/server-race-fourth-${{ github.run_id }}-${{ github.run_attempt }}.json
+          if-no-files-found: ignore
+      - *resource_end
+
   # Keep the required check running even if a dependency failed or was skipped.
   test:
-    needs: [changes, race-server-first, race-server-rest, race-server-third, policy]
+    needs: [changes, race-server-first, race-server-rest, race-server-third, race-server-fourth, policy]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
       group: agentsmith-ci
@@ -487,6 +518,7 @@ jobs:
           FIRST: ${{ needs.race-server-first.result }}
           REST: ${{ needs.race-server-rest.result }}
           THIRD: ${{ needs.race-server-third.result }}
+          FOURTH: ${{ needs.race-server-fourth.result }}
           POLICY: ${{ needs.policy.result }}
         run: |
           set -eu
@@ -500,7 +532,8 @@ jobs:
           fi
           test "$FIRST" = "$expected" &&
           test "$REST" = "$expected" &&
-          test "$THIRD" = "$expected"
+          test "$THIRD" = "$expected" &&
+          test "$FOURTH" = "$expected"
       - *resource_end
 
   policy:

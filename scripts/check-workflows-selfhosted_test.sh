@@ -204,10 +204,11 @@ expect ok ci-jobs "jobs:
   race-server-first: {runs-on: $heavy_selector}
   race-server-rest: {runs-on: $heavy_selector}
   race-server-third: {runs-on: $heavy_selector}
+  race-server-fourth: {runs-on: $heavy_selector}
   changes: {runs-on: $light_selector}
   test: {runs-on: $light_selector}
   policy: {runs-on: $light_selector}" ci.yml
-for job in race-server-first race-server-rest race-server-third; do
+for job in race-server-first race-server-rest race-server-third race-server-fourth; do
 	expect ok "general-$job" "jobs: {$job: {runs-on: $heavy_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $heavy_selector}}" ci.yaml
 	expect fail "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
@@ -315,7 +316,7 @@ jobs: {${target#*:}: {runs-on: $release_selector}}" "${target%:*}"
 done
 
 # The ordinary jobs cannot fall back to the shared or legacy pools.
-for job in race-server-first race-server-rest race-server-third changes test policy; do
+for job in race-server-first race-server-rest race-server-third race-server-fourth changes test policy; do
 	expect fail "old-general-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, linux]}}}" ci.yml
 	expect fail "old-posix-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [general-ci, posix, linux]}}}" ci.yml
 	expect fail "legacy-$job" "jobs: {$job: {runs-on: [self-hosted, agentsmith-ci]}}" ci.yml
