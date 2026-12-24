@@ -80,7 +80,13 @@ await live("hosted", (o, jobs) => jobs(1, [group(["ubuntu-latest"], 3, 1, { host
 await live("fit unknown", (o, jobs) => jobs(45, [group([], 1, 45), group(gpu, 2, 4, { possible: 2, possible_busy: 1 }), group(mac, 3, 6, { no_agent_unknown: [{ scope: "acme", reason: "list_not_read" }] })], { idle_possible: 1 }), B, W);
 await live("not matched yet", (o, jobs) => { jobs(2, [group(mac, 1, 2, { eligible: 1, eligible_busy: 1 })]); o.live.waiting = 3; }, B);
 await live("no picture", o => { Object.assign(o.live, { total: 2, waiting: 2, queued: 2, oldest_created_at: ago(2) }); }, B);
-await live("filter", (o, jobs) => jobs(5, [group(gpu, 2, 5, { eligible_outside: 1 }), group(mac, 1, 2)], { scoped: true }), B, W);
+await live("filter", (o, jobs) => jobs(5, [group(gpu, 2, 5, { eligible_outside: 1 }), group(mac, 1, 2, { outside: { eligible_no_agent: 0, possible: 0, list_unknown: false } })], { scoped: true }), B, W);
+const scoped = more => (o, jobs) => jobs(5, [group(gpu, 1, 5, more)], { scoped: true }), none = { eligible_no_agent: 0, possible: 0, list_unknown: false };
+await live("filter, no-agent outside", scoped({ outside: { ...none, eligible_no_agent: 1 } }), B, W);
+await live("filter, maybe outside", scoped({ outside: { ...none, possible: 2 } }), B, W);
+await live("filter, lists unknown", scoped({ outside: { ...none, list_unknown: true } }), B, W);
+await live("filter, truly none", scoped({ outside: none }), B, W);
+await live("filter, older server", scoped({}), B, W);
 await live("free", (o, jobs) => jobs(1, [group(mac, 1, 1, { eligible: 2, eligible_busy: 1, matching: [{ machine: "mac-1", runners: 2, busy: 1, pressure: ["disk_full", "load_high"], disk_pct: 96 }] })], { idle_can_take: 1, idle_cant_take_scope: 17 }), B, W);
 await live("without agent", (o, jobs) => jobs(2, [group(gpu, 1, 2, { eligible_no_agent: 1 }), group(mac, 1, 2, { eligible: 1, eligible_busy: 1, eligible_no_agent: 1, eligible_busy_no_agent: 1 })]), B, W);
 await live("six kinds", (o, jobs) => jobs(9, [1, 2, 3, 4, 5, 6].map(i => group(["l" + i], i, i + 3, { eligible: 1, eligible_busy: 1 }))), W);
@@ -123,6 +129,16 @@ not matched yet, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runne
 no picture, Busy runners: 32 of 50 | 18 idle | 15 offline | – not available jobs no runner … Jobs, fit unknown = 2
 filter, Busy runners: 32 of 50 | 18 idle | 15 offline | 1 job no runner [high]
 filter, Waiting for a runner: 3 | Oldest 5m … gpu = 2 jobs · oldest · fits outside this filter / macOS = 1 job · 2m · no runner fits
+filter, no-agent outside, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
+filter, no-agent outside, Waiting for a runner: 1 | Oldest 5m … gpu = fits outside this filter
+filter, maybe outside, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Jobs, fit unknown = 1
+filter, maybe outside, Waiting for a runner: 1 | Oldest 5m … gpu = may fit outside this filter
+filter, lists unknown, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Jobs, fit unknown = 1
+filter, lists unknown, Waiting for a runner: 1 | Oldest 5m … gpu = no known runner fits
+filter, truly none, Busy runners: 32 of 50 | 18 idle | 15 offline | 1 job no runner [high]
+filter, truly none, Waiting for a runner: 1 | Oldest 5m … gpu = no runner fits
+filter, older server, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Jobs, fit unknown = 1
+filter, older server, Waiting for a runner: 1 | Oldest 5m … gpu = fit unknown
 free, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Idle, fits a waiting job = 1 / Idle, other repo = 17 / mac-1 = disk 96% · overloaded
 free, Waiting for a runner: 1 | Oldest 1m … macOS = 1 free
 without agent, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
@@ -172,8 +188,10 @@ for (const mode of modes(WAITING_MODES)) {
       if (c.bad.length || /undefined|null|NaN|\bis\b|\bare\b|\bwas\b|\bcan't\b/.test(said)) bad.add(at + id + ": " + said);
     }
     const none = +(/(\d+) jobs? (had )?no runner/.exec(show(read(main, "Busy runners"))) || [])[1];
-    const fits = g => g.hosted || !(g.labels || []).length || g.eligible || g.eligible_no_agent || g.possible || g.eligible_outside;
-    const most = ((o.waiting && o.waiting.groups) || []).filter(g => !fits(g)).reduce((a, g) => a + g.jobs, 0);
+    const fits = g => g.hosted || !(g.labels || []).length || g.eligible || g.eligible_no_agent || g.possible || g.eligible_outside || (g.no_agent_unknown || []).length || (g.no_agent_stale && g.no_agent_as_of);
+    // The same jobs without the filter: what fits there is not "no runner" here.
+    const fleet = (got[0].waiting && got[0].waiting.groups) || [];
+    const most = ((o.waiting && o.waiting.groups) || []).filter((g, k) => !fits(g) && !(o.waiting.scoped && fits(fleet[k]))).reduce((a, g) => a + g.jobs, 0);
     if (!(none <= most)) bad.add(at + none + " jobs no runner of " + most);
   }
 }

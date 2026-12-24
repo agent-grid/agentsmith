@@ -235,7 +235,8 @@ export const SCENARIOS = [
     await page.run(() => history.back());
     await page.see(`${ROW} .job-name`);
     same(await hash(), '#/jobs?status=queued&window=7d');
-    await job('#/jobs?conclusion=success&provider=fleet&window=7d', ['Started by', 'Finished', 'Duration']);
+    // 'Started by', or 'First started by' when the newest mock job is a re-run: the mock follows the clock.
+    await job('#/jobs?conclusion=success&provider=fleet&window=7d', ['tarted by', 'Finished', 'Duration']);
     await page.click('.why-here summary');
     await page.see('.why-body', '.');
     await page.run(() => { // what the 30 s refresh does, at once

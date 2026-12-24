@@ -15,20 +15,25 @@ const FITS = 'Fits: has all of the job\'s labels and serves its repo.';
 
 // One waiting group as a kind of job. fit, the first that applies:
 //   hosted   asks for GitHub-hosted runners
-//   unknown  names no labels, so nothing says what fits
+//   unknown  nothing says what fits: it names no labels, or see scoped below
 //   free     a runner that can take it is free
 //   read     only one without an agent is, as of GitHub's last read
 //   unsure   a free runner might (group access or labels not known)
 //   busy     every runner that fits, or might, is busy
 //   unlisted no known runner fits, but a runner list is not read, or old
 //   outside  only runners outside the runner filter fit
-//   none     no online runner fits
-export function jobKind(g, at) {
+//   outside_unsure  one outside it might
+//   none     no online runner fits, in the runner filter or outside it
+// scoped: under a runner filter. A server that does not say what else the
+// filter leaves out (g.outside) leaves the fit unknown.
+export function jobKind(g, at, scoped = false) {
   const n = k => g[k] || 0;
   const free = n('eligible') - n('eligible_busy'), read = n('eligible_no_agent') - n('eligible_busy_no_agent');
+  const out = g.outside || {}, unlisted = (g.no_agent_unknown || []).length > 0 || oldList(g) || !!out.list_unknown;
   const fits = n('eligible') + n('eligible_no_agent'), maybe = n('possible'), maybeFree = maybe - n('possible_busy');
   const fit = g.hosted ? 'hosted' : !(g.labels && g.labels.length) ? 'unknown' : free > 0 ? 'free' : read > 0 ? 'read'
-    : maybeFree > 0 ? 'unsure' : fits || maybe ? 'busy' : n('eligible_outside') ? 'outside' : (g.no_agent_unknown || []).length || oldList(g) ? 'unlisted' : 'none';
+    : maybeFree > 0 ? 'unsure' : fits || maybe ? 'busy' : n('eligible_outside') || out.eligible_no_agent ? 'outside'
+      : out.possible ? 'outside_unsure' : unlisted ? 'unlisted' : scoped && !g.outside ? 'unknown' : 'none';
   return { repo: g.repo, labels: g.labels || [], ask: g.ask || null, jobs: g.jobs, waitS: Math.max(0, (at - Date.parse(g.oldest_created_at)) / 1000), fit, free, fits, maybe, maybeFree };
 }
 const jobsWith = (kinds, ...fit) => sum(kinds.filter(k => fit.includes(k.fit)), k => k.jobs);
@@ -46,6 +51,7 @@ export function kindText(k) {
     case 'busy': return fits || `${k.maybe} may fit, ${busyWords(k.maybe)}`;
     case 'unlisted': return 'no known runner fits';
     case 'outside': return 'fits outside this filter';
+    case 'outside_unsure': return 'may fit outside this filter';
     default: return 'no runner fits';
   }
 }
@@ -118,7 +124,7 @@ function machinesTile(d, { machines, inScope }) {
 function runnersTile(d, ls, kinds, known) {
   const r = d.runners, w = d.waiting, none = jobsWith(kinds, 'none');
   // Jobs counted at another moment than the groups were matched: not in any.
-  const missing = known ? Math.max(0, ls.waiting - sum(kinds, k => k.jobs)) : 0, unknown = missing + jobsWith(kinds, 'unknown', 'unsure', 'unlisted');
+  const missing = known ? Math.max(0, ls.waiting - sum(kinds, k => k.jobs)) : 0, unknown = missing + jobsWith(kinds, 'unknown', 'unsure', 'unlisted', 'outside_unsure');
   const old = !!ls.stale;
   return kit.statTile({
     label: 'Busy runners', value: r.busy, of: `of ${r.online}`,
@@ -166,6 +172,6 @@ function runningTile(ls, known) {
 // The four cards. ls: the page's liveState. queueHref: the list of queued jobs.
 export function liveTiles(d, ls, { machines = null, inScope = () => true, queueHref } = {}) {
   const known = !ls.stale || !!ls.stale.asOf;
-  const kinds = known && ls.waiting ? ((d.waiting && d.waiting.groups) || []).map(g => jobKind(g, ls.at)) : [];
+  const kinds = known && ls.waiting ? ((d.waiting && d.waiting.groups) || []).map(g => jobKind(g, ls.at, !!d.waiting.scoped)) : [];
   return [machinesTile(d, { machines, inScope }), runnersTile(d, ls, kinds, known), waitingTile(ls, kinds, known, queueHref), runningTile(ls, known)];
 }

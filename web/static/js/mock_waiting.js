@@ -1059,7 +1059,8 @@ function picture(now, only = null, scope = null) {
   const { stale, as_of } = pic.waiting;
   const waiting = { ...own.waiting, ...(stale ? { stale, as_of } : {}), scoped: true, groups: own.waiting.groups.map((g, i) => {
     const fleet = pic.waiting.groups[i], outside = fleet.eligible - g.eligible;
-    return { ...(stale ? { stale } : {}), ...g, ...(outside ? { eligible_outside: outside } : {}), ...(fleet.consent ? { consent: fleet.consent } : {}) };
+    return { ...(stale ? { stale } : {}), ...g, ...(outside ? { eligible_outside: outside } : {}),
+      outside: { eligible_no_agent: fleet.eligible_no_agent || 0, possible: fleet.possible - g.possible, list_unknown: !!((fleet.no_agent_unknown || []).length || (fleet.no_agent_stale && fleet.no_agent_as_of)) }, ...(fleet.consent ? { consent: fleet.consent } : {}) };
   }) };
   const capability = all.filter(c => c.waiting || c.runners || c.possible), left = all.length - capability.length;
   return { ...own, waiting, capability: { ...pic.capability, capability, ...(left ? { capability_unmatched: left } : {}) } };

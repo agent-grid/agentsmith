@@ -846,6 +846,20 @@ type WaitingNow struct {
 	ReservedLabels []string `json:"reserved_labels"`
 }
 
+// WaitingOutside is what a runner filter leaves out of a WaitingGroup, beside
+// EligibleOutside. No online runner fits the group's jobs only when all of
+// these are 0 or false too. The group's own counts, cause and matching stay
+// the selected runners'.
+type WaitingOutside struct {
+	// EligibleNoAgent: runners without an agent that can take it.
+	EligibleNoAgent int `json:"eligible_no_agent"`
+	// Possible: runners that only might (WaitingGroup.Possible).
+	Possible int `json:"possible"`
+	// ListUnknown: a runner list of GitHub's that could show another one is not
+	// read, or not current (NoAgentRead).
+	ListUnknown bool `json:"list_unknown"`
+}
+
 // WaitingGroup is the waiting jobs of one repo and label set.
 type WaitingGroup struct {
 	// Stale: as WaitingNow.Stale, for this row read alone.
@@ -868,6 +882,9 @@ type WaitingGroup struct {
 	// EligibleOutside (WaitingNow.scoped only): online runners the runner
 	// filter leaves out that can take it.
 	EligibleOutside int `json:"eligible_outside,omitempty"`
+	// Outside (WaitingNow.scoped only, then on every group): what else the runner
+	// filter leaves out. Absent from an older server: not known, never none.
+	Outside *WaitingOutside `json:"outside,omitempty"`
 	// EligibleNoAgent: runners without an agent that can take it, not in
 	// Eligible; EligibleBusyNoAgent of them are busy. Cause counts both.
 	EligibleNoAgent     int `json:"eligible_no_agent,omitempty"`

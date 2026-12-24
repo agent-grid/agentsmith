@@ -123,7 +123,7 @@ process.exit(0);`)
 		{"2 of 4 ", "0 jobs no runner",
 			"waiting-plain: None of the online runners in this filter can take them, but 2 runners outside the filter can.", "in linux",
 			"Waiting jobs need other runners"},
-		{"4 of 5 ", "Idle, other labels 1", "2 jobs no runner",
+		{"4 of 5 ", "Idle, other labels 1", "Jobs, fit unknown 2", "0 jobs no runner",
 			"waiting-plain: Both runners in this filter that can take them are busy.", "in ci",
 			"Jobs are waiting now"},
 		// Paused (#507): the selected runners are live, the jobs last known.
