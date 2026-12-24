@@ -694,7 +694,11 @@ function fleetSentences(w, fleet, all, busy, now, waitingWords, apart) {
     return { list: [count, `${but} is ${idle === 1 ? 'not ' : ''}sure to take ${these}: ${might}.`, ...asked, end], minor: [...spare, end] };
   }
   const missing = sharedMissing(w, fleet, big.labels);
-  const lack = missing.length ? `${idle === 1 ? 'does not have' : 'has'} the ${listWords(missing)} label${missing.length > 1 ? 's' : ''}` : `${idle === 1 ? "can't" : 'can'} take ${these}`;
+  // Jobs that ask for none of the named labels wait for another reason: the
+  // claim itself says how many it is about, as a later sentence may be left out.
+  const about = jobsOf(fleet.filter(g => g.labels.some(l => missing.some(m => m.toLowerCase() === l.toLowerCase()))));
+  const whose = about < total ? ` that ${about} of ${more ? those : 'the jobs'} ${about === 1 ? 'asks' : 'ask'} for` : '';
+  const lack = missing.length ? `${idle === 1 ? 'does not have' : 'has'} the ${listWords(missing, 'or')} label${whose}` : `${idle === 1 ? "can't" : 'can'} take ${these}`;
   if (fleet.every(g => g.cause === 'no_match')) {
     const jobs = missing.length ? these : one ? 'it' : 'them';
     const others = fleet.some(unlisted) ? `, and no other runner is known that can take ${jobs}` : busy > 0 ? `, and no busy runner can take ${jobs} either` : '';
