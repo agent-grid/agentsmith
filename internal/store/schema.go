@@ -684,4 +684,17 @@ ALTER TABLE scaler_actions ADD COLUMN off_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE scaler_actions ADD COLUMN azure_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX scaler_actions_ended ON scaler_actions(ended_at);
 `,
+	// v37: pressure (SPEC.md §3.3). NULL where the agent sent none: older
+	// agents, samples from before, and what the OS does not have.
+	`
+ALTER TABLE samples ADD COLUMN psi_cpu_some  REAL;
+ALTER TABLE samples ADD COLUMN psi_mem_some  REAL;
+ALTER TABLE samples ADD COLUMN psi_mem_full  REAL;
+ALTER TABLE samples ADD COLUMN psi_io_some   REAL;
+ALTER TABLE samples ADD COLUMN psi_io_full   REAL;
+ALTER TABLE samples ADD COLUMN swap_in_bps   INTEGER;
+ALTER TABLE samples ADD COLUMN swap_out_bps  INTEGER;
+ALTER TABLE samples ADD COLUMN mem_level     INTEGER;
+ALTER TABLE samples ADD COLUMN thermal_level INTEGER;
+`,
 }

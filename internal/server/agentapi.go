@@ -351,6 +351,31 @@ func sanitizeCPU(c *api.CPUStats) *api.CPUStats {
 	return c
 }
 
+// sanitizePressure clamps shares to 0–100 and rates to 1 EiB/s, and drops a
+// level it does not know.
+func sanitizePressure(p *api.Pressure) *api.Pressure {
+	if p == nil {
+		return nil
+	}
+	for _, v := range []*float64{p.CPUSomePct, p.MemSomePct, p.MemFullPct, p.IOSomePct, p.IOFullPct} {
+		if v != nil {
+			*v = clampF(*v, 0, 100)
+		}
+	}
+	for _, v := range []*uint64{p.SwapInBps, p.SwapOutBps} {
+		if v != nil {
+			*v = min(*v, maxBytes)
+		}
+	}
+	if v := p.MemLevel; v != nil && *v != api.MemLevelNormal && *v != api.MemLevelWarn && *v != api.MemLevelCritical {
+		p.MemLevel = nil
+	}
+	if v := p.Thermal; v != nil && (*v < 0 || *v > api.MaxThermal) {
+		p.Thermal = nil
+	}
+	return p
+}
+
 // sanitizeSample clamps a sample into the contract: cpu 0–100, loads 0–1e6
 // or null, byte counts ≤ 1 EiB, runner counts 0–10000 with busy ≤ online.
 func sanitizeSample(sm api.Sample) api.Sample {
@@ -360,6 +385,7 @@ func sanitizeSample(sm api.Sample) api.Sample {
 	sm.DiskTotal, sm.DiskUsed = min(sm.DiskTotal, maxBytes), min(sm.DiskUsed, maxBytes)
 	sm.Disks = sanitizeDisks(sm.Disks)
 	sm.CPU = sanitizeCPU(sm.CPU)
+	sm.Pressure = sanitizePressure(sm.Pressure)
 	sm.RunnersOnline, sm.RunnersBusy = clampCount(sm.RunnersOnline), clampCount(sm.RunnersBusy)
 	if sm.RunnersOnline != nil && sm.RunnersBusy != nil && *sm.RunnersBusy > *sm.RunnersOnline {
 		*sm.RunnersBusy = *sm.RunnersOnline

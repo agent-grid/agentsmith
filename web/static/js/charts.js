@@ -339,13 +339,15 @@ function waitingLane(svg, points, { xAt, bw, left, right, width, laneTop, laneH,
 // peak: true also draws each point's max above v: a max line, and the gap
 // between the two shaded (instead of the area under v). Where max equals v
 // the line covers it and nothing else shows.
-export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label, integer = false, peak = false } = {}) {
+// more: further series as plain lines on the same scale, [{key, cls}]: the
+// point's field and the line's class. Each breaks at its own missing values.
+export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label, integer = false, peak = false, more = [] } = {}) {
   const width = Math.max(260, container.clientWidth || 400);
   const left = 34, right = 6, top = 8, bottom = 20;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const svg = frame(width, height);
-  const vals = points.flatMap(p => (peak ? [p.v, p.max] : [p.v])).filter(isNum);
+  const vals = points.flatMap(p => (peak ? [p.v, p.max] : [p.v, ...more.map(m => p[m.key])])).filter(isNum);
   let maxV = isNum(max) ? Math.max(max, ...vals) : niceMax(Math.max(0.001, ...vals));
   let yTicks = 4;
   if (integer) {
@@ -365,14 +367,19 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
   for (let i = 1; i < n; i++) steps.push(ts[i] - ts[i - 1]);
   steps.sort((a, b) => a - b);
   const step = steps.length ? steps[Math.floor(steps.length / 2)] : span;
-  const segs = [];
-  let cur = [];
-  points.forEach((p, i) => {
-    const gap = i > 0 && ts[i] - ts[i - 1] > step * 2.5;
-    if (!isNum(p.v) || gap) { if (cur.length) segs.push(cur); cur = []; }
-    if (isNum(p.v)) cur.push([xAt(ts[i]), yAt(p.v), peak && isNum(p.max) ? yAt(Math.max(p.v, p.max)) : yAt(p.v)]);
-  });
-  if (cur.length) segs.push(cur);
+  // The runs of points that have the field, without a gap in time.
+  const runs = key => {
+    const segs = [];
+    let cur = [];
+    points.forEach((p, i) => {
+      const v = p[key], gap = i > 0 && ts[i] - ts[i - 1] > step * 2.5;
+      if (!isNum(v) || gap) { if (cur.length) segs.push(cur); cur = []; }
+      if (isNum(v)) cur.push([xAt(ts[i]), yAt(v), peak && isNum(p.max) ? yAt(Math.max(v, p.max)) : yAt(v)]);
+    });
+    if (cur.length) segs.push(cur);
+    return segs;
+  };
+  const segs = runs('v');
   const base = top + plotH;
   const path = (a, k) => a.map((pt, i) => `${i ? 'L' : 'M'}${pt[0].toFixed(1)} ${pt[k].toFixed(1)}`).join(' ');
   for (const a of segs) {
@@ -392,6 +399,13 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
       svg.appendChild(s('circle', { class: 'dot', cx: a[0][0].toFixed(1), cy: a[0][1].toFixed(1), r: 1.5 }));
     } else {
       svg.appendChild(s('path', { class: 'line', d: a.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ') }));
+    }
+  }
+  for (const m of more) {
+    for (const a of runs(m.key)) {
+      svg.appendChild(a.length === 1
+        ? s('circle', { class: `${m.cls} lone`, cx: a[0][0].toFixed(1), cy: a[0][1].toFixed(1), r: 1.5 })
+        : s('path', { class: m.cls, d: path(a, 1) }));
     }
   }
   if (onHover) {

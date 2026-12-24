@@ -73,8 +73,8 @@ func (s *Store) SeedJobDemo(ctx context.Context, now time.Time) error {
 	return tx.Commit()
 }
 
-const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy,disks_json,` + cpuColumns + `)
-	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
+const demoSampleSQL = `INSERT INTO samples(machine_id,t,cpu_pct,load1,load5,load15,mem_used,swap_used,disk_total,disk_used,runners_online,runners_busy,disks_json,` + cpuColumns + `,` + pressureColumns + `)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(machine_id,t) DO NOTHING`
 
 // demoOutage is a fleet-wide sample gap 10 h ago (45 min, a network
 // outage), so the Overview runner chart shows its "no data" state.
@@ -405,8 +405,17 @@ func writeDemoSample(ctx context.Context, stmt *sql.Stmt, i int, t time.Time, bu
 		return err
 	}
 	_, err = stmt.ExecContext(ctx, append([]any{demoMachines[i].name, t.Unix(), cpu, cpu / 15, cpu / 19, cpu / 22,
-		(5 + uint64(i)) * 1 << 30, swap, home.Total, home.Used, demoMachines[i].runners, busy, disks}, cpuArgs(demoCPUStats(i, cpu))...)...)
+		(5 + uint64(i)) * 1 << 30, swap, home.Total, home.Used, demoMachines[i].runners, busy, disks}, append(cpuArgs(demoCPUStats(i, cpu)), pressureArgs(demoPressure(i, cpu))...)...)...)
 	return err
+}
+
+// demoPressure follows a demo sample's CPU: stalls on Linux, levels on macOS.
+func demoPressure(i int, cpu float64) *api.Pressure {
+	if demoMachines[i].os == "darwin" {
+		return &api.Pressure{SwapInBps: new(uint64(cpu * 4096)), SwapOutBps: new(uint64(cpu * 1024)), MemLevel: new(api.MemLevelNormal), Thermal: new(int(cpu / 80))}
+	}
+	return &api.Pressure{CPUSomePct: new(cpu * cpu / 250), MemSomePct: new(cpu / 90), MemFullPct: new(cpu / 200),
+		IOSomePct: new(2 + cpu/12), IOFullPct: new(1 + cpu/25), SwapInBps: new(uint64(0)), SwapOutBps: new(uint64(0))}
 }
 
 // demoCPUStats spreads a demo sample's CPU over its cores: the first ones

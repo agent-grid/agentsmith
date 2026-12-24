@@ -27,6 +27,8 @@ export function alertWords(a, now = Date.now()) {
       return { what: `disk ${a.disk_mount ? `${a.disk_mount} ` : ''}${Math.round(a.disk_pct)}% full${a.disk_free != null ? ` (${fmtBytes(a.disk_free)} free)` : ''}`,
         meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
     case 'memory_pressure':
+      if (isNum(a.mem_stall_pct)) return { what: `short of memory: tasks waited for it ${Math.round(a.mem_stall_pct)}% of the last minute`, meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
+      if (isNum(a.mem_level)) return { what: `short of memory: macOS reports ${a.mem_level >= 4 ? 'critical' : 'high'} pressure`, meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
       return { what: `memory ${Math.round(a.mem_pct)}% full and swapping${a.swap_used ? ` ${fmtBytes(a.swap_used)}` : ''}`,
         meta: since ? `for ${since}` : null, tip: AGENT_REPORTED, hint };
     case 'jobs_slow':

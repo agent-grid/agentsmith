@@ -129,7 +129,37 @@ type Sample struct {
 	// CPU: what CPUPct, the mean of the interval, hides (SPEC.md §3.3 "CPU
 	// each second"). Absent from an older agent, or without a reading.
 	CPU *CPUStats `json:"cpu,omitempty"`
+	// Pressure: work held up for lack of CPU, memory or IO (SPEC.md §3.3).
+	// Absent from an older agent, and where the OS says nothing (Windows).
+	Pressure *Pressure `json:"pressure,omitempty"`
 }
+
+// Pressure is what the OS says about shortage since the previous sample. Each
+// field is null where the OS does not have it or it could not be read.
+type Pressure struct {
+	// Linux pressure stall information: the share of the time in which at
+	// least one task (some) or every task (full) waited for the resource.
+	CPUSomePct *float64 `json:"cpu_some_pct,omitempty"`
+	MemSomePct *float64 `json:"mem_some_pct,omitempty"`
+	MemFullPct *float64 `json:"mem_full_pct,omitempty"`
+	IOSomePct  *float64 `json:"io_some_pct,omitempty"`
+	IOFullPct  *float64 `json:"io_full_pct,omitempty"`
+	// Bytes a second read from and written to swap: Linux and macOS.
+	SwapInBps  *uint64 `json:"swap_in_bps,omitempty"`
+	SwapOutBps *uint64 `json:"swap_out_bps,omitempty"`
+	// macOS: a MemLevel*, and a thermal level from 0 (none) to MaxThermal.
+	MemLevel *int `json:"mem_level,omitempty"`
+	Thermal  *int `json:"thermal,omitempty"`
+}
+
+// macOS memory pressure levels (Pressure.MemLevel), and the highest thermal
+// level: 0 nominal, 1 moderate, 2 heavy, 3 trapping, 4 sleeping.
+const (
+	MemLevelNormal   = 1
+	MemLevelWarn     = 2
+	MemLevelCritical = 4
+	MaxThermal       = 4
+)
 
 // CPUSaturatedPct is how busy the CPU is, over one reading, to count as
 // saturated. MaxCores bounds CPUStats' core lists.
@@ -1110,7 +1140,7 @@ type MachineWaiting struct {
 // what_needs_attention.
 const (
 	AlertDiskFull       = "disk_full"       // agent-reported disk ≥ 90% (critical ≥ 95%)
-	AlertMemoryPressure = "memory_pressure" // agent-reported memory ≥ 90% with ≥ 1 GiB swap, sustained
+	AlertMemoryPressure = "memory_pressure" // agent-reported memory stalls or pressure level (without either: ≥ 90% with ≥ 1 GiB swap), sustained
 	AlertJobsSlow       = "jobs_slow"       // job p50 on this machine over 2× its 7-day baseline (GitHub job data)
 )
 
@@ -1141,6 +1171,11 @@ type MachineAlert struct {
 	DiskFree  *uint64  `json:"disk_free,omitempty"` // bytes
 	MemPct    *float64 `json:"mem_pct,omitempty"`
 	SwapUsed  *uint64  `json:"swap_used,omitempty"` // bytes
+	// What memory_pressure rests on: the share of the last minute in which
+	// tasks waited for memory (Linux), or a MemLevel* (macOS). Neither: memory
+	// full with swap in use.
+	MemStallPct *float64 `json:"mem_stall_pct,omitempty"`
+	MemLevel    *int     `json:"mem_level,omitempty"`
 	// jobs_slow: p50 job duration in the last 6 h and in the 7 days
 	// before, the job counts, and p50 ÷ baseline.
 	P50S         *float64 `json:"p50_s,omitempty"`
@@ -1725,6 +1760,15 @@ type SamplePt struct {
 	MemPct          float64  `json:"mem_pct"`
 	Load1           *float64 `json:"load1"` // null when no sample in the bucket has a load (Windows)
 	BusyRunners     float64  `json:"busy_runners"`
+	// Pressure, null when no sample in the bucket has the value: averages of
+	// the stall shares and swap rates, the highest of the two levels.
+	PSICPUPct  *float64 `json:"psi_cpu_pct"`
+	PSIMemPct  *float64 `json:"psi_mem_pct"`
+	PSIIOPct   *float64 `json:"psi_io_pct"`
+	SwapInBps  *float64 `json:"swap_in_bps"`
+	SwapOutBps *float64 `json:"swap_out_bps"`
+	MemLevel   *int     `json:"mem_level"`
+	Thermal    *int     `json:"thermal"`
 }
 
 // Runner is a RunnerState plus what the server knows.

@@ -629,6 +629,13 @@ func status0(ctx context.Context, s *Server) *time.Time {
 	return st.LastSuccessAt
 }
 
+func memLevelWord(level int) string {
+	if level >= api.MemLevelCritical {
+		return "critical"
+	}
+	return "high"
+}
+
 // mcpMachineAlert is one machine alert as an attention item: the summary
 // a fixed template with the machine id and numbers only.
 func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.AttentionItem {
@@ -645,8 +652,16 @@ func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.Attenti
 		it.Summary = fmt.Sprintf("The fullest disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
 		it.Evidence.DiskPct, it.Evidence.DiskMount = mcp.PctPtr(a.DiskPct), mcp.CleanMount(a.DiskMount)
 	case api.AlertMemoryPressure:
-		it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, humanDur(a.LastAt.Sub(*a.Since)))
-		it.Evidence.MemPct = mcp.PctPtr(a.MemPct)
+		lasted := humanDur(a.LastAt.Sub(*a.Since))
+		switch {
+		case a.MemStallPct != nil:
+			it.Summary = fmt.Sprintf("Machine %s has been short of memory for %s: tasks waited for it %.0f%% of the last minute.", a.MachineID, lasted, *a.MemStallPct)
+		case a.MemLevel != nil:
+			it.Summary = fmt.Sprintf("Machine %s has been short of memory for %s: macOS reports %s memory pressure.", a.MachineID, lasted, memLevelWord(*a.MemLevel))
+		default:
+			it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, lasted)
+		}
+		it.Evidence.MemPct, it.Evidence.MemStallPct, it.Evidence.MemLevel = mcp.PctPtr(a.MemPct), mcp.PctPtr(a.MemStallPct), a.MemLevel
 		if a.SwapUsed != nil {
 			it.Evidence.SwapUsed = ptr(int64(min(*a.SwapUsed, 1<<62)))
 		}
