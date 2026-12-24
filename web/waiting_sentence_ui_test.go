@@ -164,11 +164,11 @@ process.exit(0);`)
 		"All 7 runners that can take them are busy; 3 of these runners have no agent.",
 		"7 match, all busy, on build-1; 3 of them have no agent",
 		"6 jobs are waiting for a runner. 1 runner is idle, but it can't take these jobs.",
-		"5 of the jobs ask for Linux, X64 and size-s; 1 more is in 1 other label set. The oldest job has waited T: a long wait. It asks for Linux, X64 and size-s, and the 7 runners with those labels are all busy, on build-1; 3 of these runners have no agent.",
+		"5 of the jobs ask for Linux, X64 and size-s; 1 more asks for Linux, X64 and size-m. The oldest job has waited T: a long wait. It asks for Linux, X64 and size-s, and the 7 runners with those labels are all busy, on build-1; 3 of these runners have no agent.",
 		"All 4 runners in this filter that can take them are busy.",
 		"4 runners in this filter match, all busy, on build-1",
 		"6 jobs are waiting for a runner. 1 runner in this filter is idle, but it can't take these jobs.",
-		"5 of the jobs ask for Linux, X64 and size-s; 1 more is in 1 other label set. The oldest job has waited T: a long wait. It asks for Linux, X64 and size-s, and the 4 runners in this filter with those labels are all busy, on build-1.",
+		"5 of the jobs ask for Linux, X64 and size-s; 1 more asks for Linux, X64 and size-m. The oldest job has waited T: a long wait. It asks for Linux, X64 and size-s, and the 4 runners in this filter with those labels are all busy, on build-1.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
