@@ -53,18 +53,18 @@ gitleaks/darwin-arm64)
 	bin=gitleaks
 	;;
 go/arm64)
-	url=https://go.dev/dl/go1.27.4.linux-arm64.tar.gz
-	sum=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
+	url=https://go.dev/dl/go1.27.5.linux-arm64.tar.gz
+	sum=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
 	bin=go
 	;;
 go/amd64)
-	url=https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
-	sum=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+	url=https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+	sum=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 	bin=go
 	;;
 go/darwin-arm64)
-	url=https://go.dev/dl/go1.27.4.darwin-arm64.tar.gz
-	sum=91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4
+	url=https://go.dev/dl/go1.27.5.darwin-arm64.tar.gz
+	sum=fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0
 	bin=go
 	;;
 goreleaser/arm64)
