@@ -1,6 +1,6 @@
 # Packaging and releases
 
-Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml` and published by `.github/workflows/release.yml` when a `v*` tag is pushed. Both jobs run on GitHub-hosted `ubuntu-latest`, a fresh VM each time; the docs website and selected manual benchmark workflows also use hosted runners. The workflow runs the tests in a read-only job; only the publishing job can write to the repository, it publishes only a tag whose commit is on `main`, and no job keeps a git credential on disk. Its actions are pinned to commit SHAs.
+Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml`. This release line (v0.1) has no release workflow of its own: pushing a `v*` tag on it starts nothing. A maintainer starts the Release workflow of `main` (`.github/workflows/release.yml` there) for the tag; it builds this tree and publishes the release, and it never runs on a GitHub-hosted runner. See `packaging/README.md` on `main` for how that workflow runs.
 
 ## What a release contains
 
@@ -35,8 +35,8 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
 ## Cut a release
 
-1. Make sure `main` is green in CI.
-2. Tag and push:
+1. Make sure the release branch (`release/v0.1`) is green in CI.
+2. Tag and push. The push alone starts nothing:
 
    ```sh
    git tag -a v0.1.0 -m "v0.1.0"
@@ -44,7 +44,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
    ```
 
    `releases/latest` (the README's one-line install) skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`.
-3. The Release workflow runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
+3. Start the Release workflow of `main` for the tag. It runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
 4. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
 
    ```sh
@@ -86,7 +86,7 @@ Then:
    token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
    ```
 
-4. In `.github/workflows/release.yml`, pass the secret to the GoReleaser step of the release job:
+4. In `.github/workflows/release.yml` on `main`, pass the secret to the GoReleaser step of the release job:
 
    ```yaml
    env:
