@@ -3,7 +3,7 @@ package web
 import "testing"
 
 // The Live now cards read at a glance: each has one plain sentence under its
-// number. A card's detail sits behind a Details toggle that starts closed and
+// number. Its detail sits behind a Details toggle that starts closed and
 // stays open once the reader opened it, across a re-render. The cards of the
 // picked window are in window_cards_ui_test.go.
 func TestOverviewCardsSayItPlainly(t *testing.T) {
@@ -19,7 +19,7 @@ async function page(edit) {
   const d = await ov.load(ctx);
   d.ov.waiting = null; d.ov.running = []; d.ov.live = openTotals([]);
   d.ov.machines = { total: 3, online: 3, busy: 1, offline: 0, draining: 0 };
-  d.ov.runners = { total: 10, online: 10, busy: 4, offline: 0, draining: 0, reserved: 0 };
+  d.ov.runners = { total: 10, online: 10, busy: 4, offline: 0, draining: 0, reserved: 1 };
   d.ov.jobs = { ...d.ov.jobs, count: 120, success_pct: 95, duration_p50_s: 143, queue_mean_s: 83, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 3, queue_p95_s: 462, queue_p99_s: 879,
     queue_jobs: 120, queue_over_5m: 12, queue_over_5m_pct: 10 };
   d.ov.utilization_pct = 30; d.ov.coverage_pct = 100;
@@ -33,12 +33,12 @@ const ids = ["Machines online", "Busy runners", "Waiting for a runner", "Running
 const a = await page();
 for (const id of ids) console.log(id + ": " + txt(part(tile(a, id), "stat-say")));
 // The detail is there, closed, and none of it is in the sentence.
-const q = tile(a, "Queue time");
+const q = tile(a, "Busy runners");
 const btn = part(q, "fold-toggle"), body = part(q, "fold-body");
 console.log("fold:", btn.attrs["aria-expanded"], btn.attrs["aria-label"], body.hidden);
 btn.listeners.click[0]();
 console.log("opened:", btn.attrs["aria-expanded"], body.hidden);
-const again = tile(await page(), "Queue time");
+const again = tile(await page(), "Busy runners");
 console.log("after re-render:", part(again, "fold-toggle").attrs["aria-expanded"], part(again, "fold-body").hidden);
 console.log("no fold without detail:", part(tile(a, "Machines online"), "fold-toggle") === null);
 // Problems are said in the sentence, with a tone.
@@ -74,7 +74,7 @@ process.exit(0);`)
 Busy runners: 6 runners are idle.
 Waiting for a runner: No job is waiting.
 Running: Nothing is running.
-fold: false Details: Queue time true
+fold: false Details: Busy runners true
 opened: true false
 after re-render: true false
 no fold without detail: true

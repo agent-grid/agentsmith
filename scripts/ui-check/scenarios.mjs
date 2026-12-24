@@ -157,7 +157,7 @@ export const SCENARIOS = [
   } },
 
   // The five cards of the picked window: figures, no sentences, and the cards
-  // that stand side by side are equally tall, with Details closed and open.
+  // that stand side by side are equally tall. The other figures open from the info button.
   { name: 'overview-window-cards', views: VIEWS, async run(page, env) {
     const CARD = '.stat-grid.five > .stat';
     const level = () => page.run(s => {
@@ -170,11 +170,10 @@ export const SCENARIOS = [
     await page.check();
     same(await level(), want(await page.run(() => innerWidth)));
     same(await page.run(s => document.querySelectorAll(`${s} .stat-say`).length, CARD), 0);
-    await env.shot('closed');
-    await page.run(s => { for (const b of document.querySelectorAll(`${s} .fold-toggle`)) b.click(); }, CARD);
-    await page.see(`${CARD} .stat-fact`, 'Failed');
-    same(await level(), want(await page.run(() => innerWidth)));
-    await env.shot('details');
+    same(await page.run(s => document.querySelectorAll(`${s} .fold`).length, CARD), 0);
+    await env.shot('cards');
+    await page.run(s => document.querySelector(`${s}[data-scope="tile:Queue time"] .infotip-btn`).click(), CARD);
+    await page.see(`${CARD}[data-scope="tile:Queue time"] .infotip-pop:not([hidden]) .stat-fact`, 'Average');
   } },
 
   // The dry run on the Overview is one line at its end, which leads to the panel.
