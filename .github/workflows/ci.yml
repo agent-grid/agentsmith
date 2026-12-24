@@ -592,10 +592,12 @@ jobs:
             "\$@"
           EOF
           chmod 0700 "$dir/run"
-          "$dir/run" sh scripts/ci-tool.sh node "$dir/node"
+          "$dir/run" sh scripts/ci-tool.sh node "$dir/node" &
+          node=$!
           "$dir/run" sh scripts/ci-tool.sh chrome-headless-shell "$dir/browser" &
           browser=$!
           "$dir/run" go build -o "$dir/agentsmith" ./cmd/agentsmith
+          wait "$node"
           wait "$browser"
       - name: check the dashboard in the browser
         env: *ui_home
