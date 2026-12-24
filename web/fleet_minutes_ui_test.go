@@ -37,8 +37,8 @@ for (const w of ["1h", "24h", "7d"]) {
 }
 
 // The Overview row's last card is the split: Minutes, then the
-// minutes outside the fleet and what their share is of; a majority outside
-// the fleet is flagged (#169 review).
+// parts without an agent and on other runners, each with its share of the
+// large number; a majority on other runners is flagged (#169 review).
 // cardHarness renders the Overview under Node with a fake DOM and defines
 // render(providers, runner_minutes) → the Minutes card's line, title,
 // flag and bar (hover minutes per segment).
@@ -70,19 +70,20 @@ async function render(providers, rm, repos) {
   const c = card(main);
   const tableRows = [];
   walk(main, n => { if (n.attrs && /^provider:/.test(n.attrs["data-scope"] || "")) tableRows.push(n.textContent.replace(/\s+/g, " ").trim()); });
-  let line = null, flag = false, segs = [];
+  let line = null, total = "", flag = false, segs = [];
   walk(c, n => {
-    if (n.classList && n.classList.contains("fm-line")) line = n;
+    if (n.attrs && n.attrs["data-scope"] === "minutes-others") line = n;
+    if (n.classList && n.classList.contains("stat-value")) total = n.textContent.replace(/\s+/g, " ").trim();
     if (n.classList && n.classList.contains("flag")) flag = true;
     if (n.classList && n.classList.contains("stack-seg")) segs.push({ title: n.attrs.title || "", width: parseFloat((n.style && n.style.width) || "0") });
   });
   const mins = s => Number((s.match(/([0-9,]+) min/) || [0, "0"])[1].replace(/,/g, ""));
-  const outsideSegs = segs.filter(s => !s.title.startsWith("Fleet:")).reduce((a, s) => a + mins(s.title), 0);
-  const fleetSegment = segs.find(s => s.title.startsWith("Fleet:")) || { title: "", width: 0 };
-  return { line: line.textContent.replace(/\s+/g, " ").replace(/ ,/g, ",").trim(), title: line.attrs.title, flag,
+  const outsideSegs = segs.filter(s => !s.title.startsWith("With agent:")).reduce((a, s) => a + mins(s.title), 0);
+  const fleetSegment = segs.find(s => s.title.startsWith("With agent:")) || { title: "", width: 0 };
+  return { line: line.textContent.replace(/\s+/g, " ").replace(/ ,/g, ",").trim(), title: line.attrs.title, total, flag,
     segLabels: segs.map(x => x.title.split(":")[0]).join("|"), segTitles: segs.map(x => x.title).join("|"),
-    outsideWidth: Math.round(segs.filter(s => !s.title.startsWith("Fleet:")).reduce((a, s) => a + s.width, 0) * 100) / 100,
-    minOutsideWidth: Math.min(...segs.filter(s => !s.title.startsWith("Fleet:")).map(s => s.width), 100),
+    outsideWidth: Math.round(segs.filter(s => !s.title.startsWith("With agent:")).reduce((a, s) => a + s.width, 0) * 100) / 100,
+    minOutsideWidth: Math.min(...segs.filter(s => !s.title.startsWith("With agent:")).map(s => s.width), 100),
     outsideSegs, fleetSeg: mins(fleetSegment.title), fleetWidth: fleetSegment.width, tableRows: tableRows.join("|") };
 }
 `
@@ -110,15 +111,15 @@ process.exit(0); // the page starts refresh timers`)
 	// The line is the rounded exact outside total (31.2 → 31); each hover is
 	// its provider's own rounded minutes (10.4 → 10), so they need not sum to
 	// the line (the info tip says so).
-	for _, want := range []string{`"line":"31 min on other runners · 26% of all, mostly GitHub-hosted"`, `"flag":false`, `"outsideSegs":30`, `"fleetSeg":90`,
-		`"title":"31 min on other runners: 26% of all runner minutes, mostly GitHub-hosted"`} {
+	for _, want := range []string{`"line":"31 GitHub-hosted +2 · 26%"`, `"total":"121 min"`, `"flag":false`, `"outsideSegs":30`, `"fleetSeg":90`,
+		`"title":"31 of 121 min: 26% of all runner minutes"`} {
 		if !strings.Contains(a, want) {
 			t.Errorf("mostly fleet: lacks %s in %s", want, a)
 		}
 	}
 	// Mostly outside (55%): flagged.
 	b := lines[1]
-	for _, want := range []string{`"line":"12 min on other runners · 55% of all, mostly Blacksmith"`, `"flag":true`, `"outsideSegs":12`} {
+	for _, want := range []string{`"line":"12 Blacksmith · 55%"`, `"total":"22 min"`, `"flag":true`, `"outsideSegs":12`} {
 		if !strings.Contains(b, want) {
 			t.Errorf("mostly outside: lacks %s in %s", want, b)
 		}
@@ -139,7 +140,7 @@ const r = await render([
 ], { fleet: 84 / 60, outside: 62 / 60, total: 146 / 60 });
 console.log(JSON.stringify(r));
 process.exit(0);`)
-	for _, want := range []string{`"line":"1 min on other runners · 42% of all,`, `"flag":false`, `"fleetSeg":1`, `GitHub-hosted: 1 min`, `Blacksmith: 1 min`} {
+	for _, want := range []string{`"line":"1 GitHub-hosted +1 · 42%"`, `"total":"2 min"`, `"flag":false`, `"fleetSeg":1`, `GitHub-hosted: 1 min`, `Blacksmith: 1 min`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %s in %s", want, got)
 		}
@@ -169,19 +170,19 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	// One repo: named. 6.8 of 26.8 is 25.4%; Blacksmith (12 s) reads "<1 min".
-	for _, want := range []string{`of acme/web's runner minutes`, `"line":"7 min on other runners · 25% of all, mostly GitHub-hosted"`, `GitHub-hosted: 7 min`, `Blacksmith: <1 min`, `"fleetSeg":20`} {
+	for _, want := range []string{`of acme/web's runner minutes`, `"line":"7 GitHub-hosted +1 · 25%"`, `"total":"27 min"`, `GitHub-hosted: 7 min`, `Blacksmith: <1 min`, `"fleetSeg":20`} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("one repo: lacks %s in %s", want, lines[0])
 		}
 	}
-	if !strings.Contains(lines[0], `"segLabels":"Fleet|GitHub-hosted|Blacksmith"`) {
+	if !strings.Contains(lines[0], `"segLabels":"With agent|GitHub-hosted|Blacksmith"`) {
 		t.Errorf("a 0 min provider is drawn: %s", lines[0])
 	}
 	if !strings.Contains(lines[1], "of the selected projects' runner minutes") {
 		t.Errorf("several repos: %s", lines[1])
 	}
 	// Everything outside under 30 s: "<1", and still a segment.
-	if !strings.Contains(lines[2], `"line":"<1 min on other runners · 3% of all, mostly Other"`) || !strings.Contains(lines[2], `Other: <1 min`) {
+	if !strings.Contains(lines[2], `"line":"<1 Other · 3%"`) || !strings.Contains(lines[2], `Other: <1 min`) {
 		t.Errorf("all below a minute: %s", lines[2])
 	}
 }
@@ -210,8 +211,8 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, want := range [][]string{
-		{`"line":"1 min on other runners · 5% of all,`, `"segLabels":"Fleet|3 providers, <1 min each"`, `3 providers, <1 min each`, `"fleetSeg":30`},
-		{`"line":"<1 min on other runners · 1% of all,`, `"segLabels":"Fleet|2 providers, <1 min each"`, `2 providers, <1 min each`},
+		{`"line":"1 GitHub-hosted +2 · 5%"`, `"total":"31 min"`, `"segLabels":"With agent|3 providers, <1 min each"`, `3 providers, <1 min each`, `"fleetSeg":30`},
+		{`"line":"<1 GitHub-hosted +1 · 1%"`, `"segLabels":"With agent|2 providers, <1 min each"`, `2 providers, <1 min each`},
 	} {
 		for _, w := range want {
 			if !strings.Contains(lines[i], w) {
@@ -266,9 +267,9 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, want := range [][]string{
-		{`"line":"1 min on other runners`, `GitHub-hosted: 1 min`},
-		{`"line":"<1 min on other runners`, `GitHub-hosted: <1 min`},
-		{`"flag":false`, `50% of all`},
+		{`"line":"1 GitHub-hosted · 2%"`, `GitHub-hosted: 1 min`},
+		{`"line":"<1 GitHub-hosted · 2%"`, `GitHub-hosted: <1 min`},
+		{`"flag":false`, `· 50%"`},
 		{`"flag":true`},
 	} {
 		for _, w := range want {
@@ -291,7 +292,7 @@ for (let i = 1; i <= 10; i++) providers.push({ provider: "custom:p" + i, name: "
 const outside = providers.reduce((a, p) => a + p.minutes, 0);
 console.log(JSON.stringify(await render(providers, { fleet: 100, outside, total: 100 + outside })));
 process.exit(0);`)
-	for _, want := range []string{`"segLabels":"Fleet|GitHub-hosted|10 providers, <1 min each"`, `10 providers, <1 min each`, `GitHub-hosted: 2 min`} {
+	for _, want := range []string{`"segLabels":"With agent|GitHub-hosted|10 providers, <1 min each"`, `10 providers, <1 min each`, `GitHub-hosted: 2 min`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %s in %s", want, got)
 		}
@@ -345,9 +346,9 @@ process.exit(0);`)
 		t.Errorf("tips that name the rules = %s", lines[2])
 	}
 	for i, want := range [][]string{
-		{`All CI time ran on your own runners. 75% ran on ones without an agent.`, `30 min on your runners without an agent · 75% of all`, `"flag":false`, `"third":false`,
+		{`40 min`, `30 without agent · 75%`, `"flag":false`, `"third":false`,
 			`"addLink":true`, `ci-a, ci-b and 3 more`, `AgentSmith can't see a machine for`, `"head":"Your runners without an agent · `},
-		{`80% of CI time ran on your own runners. 60% ran on ones without an agent.`, `10 min on other runners · 20% of all, mostly Blacksmith`, `"flag":false`,
+		{`50 min`, `30 without agent · 60%`, `10 Blacksmith · 20%`, `"flag":false`,
 			`"head":"Runners without an agent · `},
 	} {
 		for _, w := range want {
@@ -396,7 +397,7 @@ const d = await ov.load(ctx);
 ov.view(ctx, d);
 const rows = [], heads = [], legends = [], cells = [];
 let minutes = "";
-walk(card(main), n => { if (n.classList && n.classList.contains("stat-say")) minutes = text(n); });
+walk(card(main), n => { if (n.classList && n.classList.contains("stat-line")) minutes = text(n); });
 walk(main, n => {
   if (n.attrs && /^provider:/.test(n.attrs["data-scope"] || "")) rows.push(n.attrs["data-scope"]);
   if (n.tag === "h2" && /^(Your runners|Runners without|Other runners)/.test(text(n))) heads.push(text(n));
@@ -405,7 +406,7 @@ walk(main, n => {
 });
 console.log(rows.join(","));
 console.log(heads.join(","));
-console.log(minutes.replace(/\S+% ran/, "N% ran"));
+console.log(minutes.replace(/[\d,]+/g, "N"));
 console.log(legends.some(l => l.includes("Your runners without an agent")), legends.some(l => /Other runners|GitHub-hosted|Blacksmith|Depot|yours/.test(l)));
 const live = d.ov.live, running = d.ov.running.filter(j => j.status === "in_progress");
 // Cancelled while it waited: it ran nowhere, and says so.
@@ -420,7 +421,7 @@ for (const l of [[7, 3, 4], [4, 0, 4], [1, 0, 1], [8, 3, 4], [5, 0, 4], [7, 3, 0
 process.exit(0);`)
 	want := `provider:own-no-agent
 Your runners without an agent · last 7 days
-All CI time ran on your own runners. N% ran on ones without an agent.
+N without agent · N%
 true false
 true true false false
 3 on machines with an agent, 4 on your runners without one.

@@ -21,11 +21,9 @@ import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
-import { providerName, topProviderName, outsideLabel, outsideTitle, OWN_NO_AGENT, OWN_NO_AGENT_HELP, OWN_NO_AGENT_LIMITS, OTHER_HELP } from '../providers.js';
+import { providerName, outsideLabel, outsideTitle, OWN_NO_AGENT, OWN_NO_AGENT_HELP, OWN_NO_AGENT_LIMITS, OTHER_HELP } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, LABELS_RULE, fleetGroups, outOfReach, askWords, whyLines, waitKind,
-  tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, WAIT_WARN_S,
-  runnersSentence, runnersTone, unlabelledGroups, longWait, capabilityState, capabilityNotes, possibleCells, matchingCells } from '../waiting.js';
+import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, LABELS_RULE, askWords, whyLines, waitKind, tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, runnersSentence, runnersTone, longWait, capabilityState, capabilityNotes, possibleCells, matchingCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
@@ -33,7 +31,7 @@ import * as warnings from '../warnings.js';
 import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleRunnersSentence, staleCapability, LIVE_NOTE } from '../stale.js';
-import { pctl, PCTL_ABOUT } from '../pctl.js';
+import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
 import { clock, lastRead, stamp, zoneCaption } from '../clock.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
 
@@ -60,13 +58,6 @@ export const title = () => 'Overview';
 const WAIT_ALERT_S = 60;
 // At most this many waiting groups get their own attention row.
 const MAX_GROUP_ROWS = 3;
-// Utilization above this is where jobs start to queue (SPEC §6).
-const UTIL_THRESHOLD = 70;
-// "1 in 20 waited longer than X" (the 95th percentile) needs this many jobs
-// with a queue time (jobs.queue_jobs, not count: some never ran).
-const TAIL_MIN_JOBS = 20;
-// Telemetry coverage below this gets a "low" flag.
-const LOW_COVERAGE = 80;
 
 const WINDOW_WORDS = { '1h': 'Last hour', '24h': 'Last 24h', '7d': 'Last 7 days', '14d': 'Last 14 days', '30d': 'Last 30 days', '90d': 'Last 90 days' };
 
@@ -502,66 +493,6 @@ function capabilityPanel(d, win, st) {
   return panel;
 }
 
-// Overview.providers, falling back to hosted/other minutes from an older
-// server (no job counts then).
-function outsideProviders(d) {
-  if (Array.isArray(d.providers)) return d.providers;
-  return [['github', d.hosted_minutes], ['other', d.other_minutes]]
-    .filter(([, m]) => m > 0).map(([provider, minutes]) => ({ provider, name: providerName(provider), minutes, jobs: null }));
-}
-
-// minutesSplit is the window's runner minutes (SPEC §3.1.1), as whole
-// seconds. Job durations are whole seconds, so minutes × 60 rounds back to
-// them exactly; from there everything is integer math, the same rule as
-// fleet_summary's runner_minutes (mcp_tools.go runnerMins):
-//   - shown minutes round half up: (s + 30) / 60, so 30 s is 1 min, and
-//     "<1 min" only under 30 s. The line's figure is the exact total; each provider's (hover, table) its own, so the rounded parts
-//     may not add up exactly (the info tip says so);
-//   - ownS, the operator's runners without an agent, counts as theirs: the
-//     majority warning is (outside − own) × 2 > total, never a float share;
-//   - shares and the bar's widths are exact; a share above 0 that rounds to
-//     0 reads "<1%".
-const secs = m => Math.round((m || 0) * 60);
-const minText = s => (s > 0 && s < 30 ? '<1' : fmtNum(Math.floor((s + 30) / 60), 0));
-const shareText = (s, totalS) => {
-  if (!(totalS > 0)) return null;
-  const p = (s / totalS) * 100;
-  return s > 0 && p < 0.5 ? '<1%' : fmtPct(p, 0);
-};
-function minutesSplit(d) {
-  const providers = outsideProviders(d).map(p => ({ ...p, secs: secs(p.minutes) }));
-  const rm = d.runner_minutes || {};
-  const fleetS = secs(isNum(rm.fleet) ? rm.fleet : d.jobs && d.jobs.minutes);
-  const outsideS = providers.reduce((a, p) => a + p.secs, 0);
-  const ownS = providers.reduce((a, p) => a + (p.provider === OWN_NO_AGENT ? p.secs : 0), 0);
-  const othersS = outsideS - ownS;
-  const totalS = fleetS + outsideS;
-  return { fleetS, providers, ownS, othersS, totalS, mostlyOthers: othersS * 2 > totalS };
-}
-
-// barSegments: the fleet, each provider with 30 s or more, and every
-// provider under 30 s merged into one sliver, so many tiny providers don't
-// each take the bar's minimum width.
-function barSegments(fleetS, providers) {
-  const segs = [{ label: 'Fleet', value: fleetS, tone: 'busy' }];
-  const tiny = providers.filter(p => p.secs > 0 && p.secs < 30);
-  providers.filter(p => p.secs >= 30).forEach((p, i) => segs.push({ label: p.name || providerName(p.provider), value: p.secs, tone: i % 2 ? 'weak' : 'mid' }));
-  if (tiny.length === 1) segs.push({ label: tiny[0].name || providerName(tiny[0].provider), value: tiny[0].secs, tone: 'weak' });
-  if (tiny.length > 1) {
-    segs.push({ label: `${tiny.length} providers`, value: tiny.reduce((a, p) => a + p.secs, 0), tone: 'weak', title: `${tiny.length} providers, <1 min each` });
-  }
-  return segs;
-}
-
-// shareOf names what the share is of: all runner minutes, or under a
-// project filter the selected projects' (the server echoes repos).
-function shareOf(d) {
-  const repos = Array.isArray(d.repos) ? d.repos : [];
-  if (repos.length === 1) return `${repos[0]}'s runner minutes`;
-  if (repos.length > 1) return 'the selected projects\' runner minutes';
-  return 'all runner minutes';
-}
-
 // ownRunnersCell: the operator's runners without an agent, what that means,
 // which runners they are, and how to see them.
 function ownRunnersCell(p, link) {
@@ -594,179 +525,15 @@ function providersPanel(d, win) {
   return panel;
 }
 
-// One layout for a time's Details, on both the Jobs and the Median
-// queue time tile: "<Name>: avg X · median Y", then the best cases "p5 X ·
-// p10 Y", then the worst "p95 X · p99 Y", all over the same jobs. A missing
-// number is the quiet dash, never 0.
-function spreadLines(name, scope, v) {
-  const dur = x => (isNum(x) ? h('span', { class: 'mono' }, fmtDur(x)) : kit.dash());
-  const longest = name === 'Duration' ? [' · longest ', dur(v.max)] : null;
-  const pair = (a, b) => [pctl(a), ' ', dur(v[`p${a}`]), ' · ', pctl(b), ' ', dur(v[`p${b}`])];
-  return [
-    h('span', { class: 'stat-sub-line', 'data-scope': scope }, `${name}: avg `, dur(v.mean), ' · median ', dur(v.p50)),
-    h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-best` }, pair(5, 10)),
-    h('span', { class: 'stat-sub-line', 'data-scope': `${scope}-tail` }, pair(95, 99), longest),
-  ];
-}
-const spreadOf = (j, kind) => ({ mean: j[`${kind}_mean_s`], p5: j[`${kind}_p5_s`], p10: j[`${kind}_p10_s`],
-  p50: j[`${kind}_p50_s`], p95: j[`${kind}_p95_s`], p99: j[`${kind}_p99_s`], max: j[`${kind}_max_s`] });
-// The Median queue time tile's Details. With no queue time at all there is
-// no line.
-export function queueLines(j) {
-  if (!j) return null;
-  const v = spreadOf(j, 'queue');
-  if (!Object.values(v).some(isNum)) return null;
-  return [...spreadLines('Queue time', 'queue-time', v), isNum(j.queue_over_5m_pct)
-    ? h('span', { class: 'stat-sub-line', 'data-scope': 'queue-over-5m' }, 'over 5 minutes ', h('span', { class: 'mono' }, fmtPct(j.queue_over_5m_pct, 1)),
-      ` · ${fmtNum(j.queue_over_5m)} of ${fmtNum(j.queue_jobs)} jobs`) : null];
-}
-// The Jobs tile's Details: success %, then the job duration in the
-// same three lines (Overview.jobs). With no finished job each is the quiet
-// dash, never 0.
-export function jobsLines(j) {
-  if (!j) return null;
-  const success = isNum(j.success_pct)
-    ? h('span', { class: 'stat-sub-line' }, h('span', { class: 'mono' }, fmtPct(j.success_pct, 1)), ' success') : null;
-  return [success, ...spreadLines('Duration', 'job-duration', spreadOf(j, 'duration'))];
-}
 function windowRow(ctx, d, win, fw = () => null, scope = '') {
-  const j = d.jobs;
-  const util = d.utilization_pct;
-  const utilHot = isNum(util) && util > UTIL_THRESHOLD;
-  const lowCov = isNum(d.coverage_pct) && d.coverage_pct < LOW_COVERAGE;
-  const { fleetS, providers, ownS, othersS, totalS, mostlyOthers } = minutesSplit(d);
-  const share = shareText(othersS, totalS);
-  const top = othersS > 0 ? topProviderName(providers) : '';
-  // Most runner minutes on runners not the operator's: flagged beside the value, like
-  // utilization above its mark, so the line below stays one line.
-  const short = shortSamples(d, win);
-  // One plain sentence per tile; percentiles, coverage and the outside
-  // split sit behind each tile's Details.
-  const mono = t => h('span', { class: 'mono' }, t);
-  let jobsSay;
-  if (!isNum(j.count) || !j.count) jobsSay = 'No job ran on your runners in this window.';
-  else {
-    jobsSay = [isNum(j.success_pct) ? [mono(fmtPct(j.success_pct, 1)), ' succeeded. '] : null,
-      isNum(j.duration_p50_s) ? ['A typical job takes ', mono(fmtDur(j.duration_p50_s)), '.'] : null];
-  }
-  let queueSay;
-  if (!isNum(j.queue_p50_s)) queueSay = 'No job has started on your runners in this window yet.';
-  else {
-    // "1 in 20" is the 95th percentile in plain words: only said with at
-    // least 20 jobs with a queue time, or it is not true. Those include jobs
-    // cancelled before a runner took them, so no sentence says "got a runner". The slow tail is said in words,
-    // never by the edge's colour alone.
-    const tail = isNum(j.queue_p95_s) && j.queue_jobs >= TAIL_MIN_JOBS;
-    const slowTail = tail && j.queue_p95_s > WAIT_WARN_S;
-    queueSay = {
-      text: ['Half of the jobs waited ', mono(fmtDur(j.queue_p50_s)), ' or less.',
-        tail ? [' 1\u00a0in\u00a020 waited longer than ', mono(fmtDur(j.queue_p95_s)), slowTail ? ': a long wait.' : '.'] : null,
-        isNum(j.queue_over_5m_pct) ? [' ', mono(fmtPct(j.queue_over_5m_pct, 1)), ' waited over 5\u00a0minutes.'] : null],
-      tone: slowTail ? 'warn' : null,
-    };
-  }
-  let utilSay;
-  if (!isNum(util)) utilSay = 'No runner data in this window.';
-  else if (utilHot) utilSay = { text: `Runners are close to full: above ${UTIL_THRESHOLD}%, jobs start to queue.`, tone: 'warn' };
-  // Jobs waiting now for runners that can't take them, or that nobody can
-  // match (no labels), are not spare capacity (SPEC §7), whatever the
-  // window's average says.
-  // Under a runner filter, jobs that none of the selected runners can take say
-  // nothing about those runners' room.
-  else if (outOfReach(d.waiting).length && outOfReach(d.waiting).length === fleetGroups(d.waiting).length && !unlabelledGroups(d.waiting).length) {
-    utilSay = d.github.stale ? 'Not full on average. The jobs waiting at the last GitHub sync need other runners.' : 'Not full on average. The jobs waiting now need other runners.';
-  } else if (fleetGroups(d.waiting).some(g => g.cause !== 'idle_match') || unlabelledGroups(d.waiting).length) utilSay = d.github.stale ? 'Not full on average, yet jobs were waiting at the last GitHub sync: see Busy runners.' : 'Not full on average, yet jobs are waiting now: see Busy runners.';
-  else utilSay = { text: 'Runners have spare capacity.', tone: 'ok' };
-  if (lowCov && isNum(util)) {
-    utilSay = { text: [utilSay.text || utilSay, ' Based on partial data: machines reported ', mono(fmtPct(d.coverage_pct, 0)), ' of the time.'], tone: 'warn' };
-  }
-  let minutesSay = null;
-  if (totalS > 0) {
-    const ownPct = ((fleetS + ownS) / totalS) * 100;
-    // Under a project filter the sentence says whose CI time it is.
-    const repos = Array.isArray(d.repos) ? d.repos : [];
-    const whose = repos.length === 1 ? `${repos[0]}'s CI time` : repos.length > 1 ? 'the selected projects\' CI time' : 'CI time';
-    const Whose = whose === 'CI time' ? 'CI time' : `of ${whose}`;
-    const noAgent = ownS > 0 ? [' ', mono(shareText(ownS, totalS)), ' ran on ones without an agent.'] : null;
-    if (!othersS) minutesSay = { text: [`All ${Whose} ran on your own runners.`, noAgent], tone: 'ok' };
-    else if (mostlyOthers) minutesSay = { text: [`Most ${Whose} (`, mono(share), ') ran outside your runners', top ? `, mostly on ${top}` : '', '.'], tone: 'warn' };
-    else if (ownPct >= 99.5) minutesSay = { text: [`Nearly all ${Whose} ran on your own runners.`, noAgent], tone: 'ok' };
-    else minutesSay = { text: [mono(fmtPct(ownPct, 0)), ` of ${whose} ran on your own runners.`, noAgent], tone: 'ok' };
-  }
   return kit.statRow({
-    title: WINDOW_WORDS[win] || win,
+    title: WINDOW_WORDS[win] || win, five: true,
     right: ui.windowPicker(ctx, win, d.windows && d.windows.length ? d.windows : OVERVIEW_WINDOWS.slice(0, 5)),
-    tiles: [
-      kit.statTile({
-        // Under a filter the title names it, like the chip.
-        label: scope ? `Jobs · ${scope}` : 'Jobs', value: isNum(j.count) ? fmtNum(j.count) : null,
-        href: `#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=fleet`, hrefNote: jobsLink(win).note,
-        say: jobsSay,
-        more: jobsLines(j),
-        info: [
-          'Jobs that ran on this fleet. Success: success ÷ (success + failure + timed out); cancelled is left out of the success rate.',
-          'Duration: from a runner starting a job to the job finishing; queue time is not included. Over the jobs that finished after starting, whether they succeeded, failed, timed out or were cancelled, since each held a runner that long. Skipped jobs never ran and are left out, as are re-run copies (a finished job GitHub copied into a re-run); running jobs count once they finish.',
-          PCTL_ABOUT,
-        ],
-      }),
-      kit.statTile({
-        label: 'Median queue time', value: isNum(j.queue_p50_s) ? fmtDur(j.queue_p50_s) : null,
-        say: queueSay,
-        more: queueLines(j),
-        info: ['Queue time: from GitHub creating a job to a runner starting it. Jobs that started in this window on your own runners, with or without an agent; every number here is over the same jobs. Jobs cancelled while waiting for a self-hosted runner count too, with their wait running until the cancel. GitHub-hosted and third-party jobs are left out, and so are jobs still waiting: the Waiting for a runner card counts those. Some of the cancelled ones were held by a concurrency group or an approval, not waiting for a runner: GitHub\'s final record looks the same, and more runners would not shorten those.', cancelledWaitingLine(j), PCTL_ABOUT].filter(Boolean),
-      }),
-      kit.statTile({
-        label: 'Utilization', tag: [fw(), short ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and coverage cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null],
-        value: isNum(util) ? fmtNum(util, 0) : null, unit: '%',
-        flag: utilHot ? ui.flag('warn', `above ${UTIL_THRESHOLD}%`) : null,
-        say: utilSay,
-        more: [short ? h('span', { class: 'samples-kept' }, 'Samples kept 7 days · ') : null,
-          short ? 'coverage ' : 'Telemetry coverage ', h('span', { class: 'mono' }, isNum(d.coverage_pct) ? fmtPct(d.coverage_pct, 0) : kit.dash()),
-          lowCov ? pill('warn', 'low') : null],
-        meter: kit.gauge({ value: util, threshold: UTIL_THRESHOLD, label: 'Utilization' }),
-        info: [
-          'Busy runner time ÷ online runner time, from machine samples.',
-          `The mark is ${UTIL_THRESHOLD}%: above it, jobs start to queue.`,
-          'Telemetry coverage: share of time with samples, across machines that checked in or sent samples in this window. A machine silent for the whole window is not counted.',
-          'Machine samples are kept 7 days: for a longer window, utilization and coverage cover its last 7 days, never zeros for the rest.',
-        ],
-      }),
-      // One split card: the fleet's minutes, then a line for the operator's
-      // runners without an agent and one for everyone else's, each with its
-      // share of all runner minutes; the bar draws them all.
-      kit.statTile({
-        label: 'Minutes', value: minText(fleetS), unit: 'min',
-        flag: mostlyOthers ? ui.flag('warn', `Most runner minutes (${share}) ran outside your runners`) : null,
-        say: minutesSay,
-        // The share says what it is a share of; the whole sentence is the title.
-        more: totalS > 0 ? [
-          ownS > 0 ? h('span', {
-            class: 'stat-sub-line fm-own',
-            title: `${minText(ownS)} min on your runners without an agent: ${shareText(ownS, totalS)} of ${shareOf(d)}`,
-          }, mono(minText(ownS)), ' min on your runners without an agent · ', mono(shareText(ownS, totalS)), ' of all') : null,
-          othersS > 0 || !ownS ? h('span', {
-            class: 'stat-sub-line fm-line',
-            title: `${minText(othersS)} min on other runners: ${share} of ${shareOf(d)}${top ? `, mostly ${top}` : ''}`,
-          }, mono(minText(othersS)), ' min on other runners · ', mono(share), ' of all', top ? `, mostly ${top}` : '') : null,
-        ] : null,
-        meter: kit.stackBar({
-          label: 'Runner minutes',
-          format: v => `${minText(v)} min`,
-          minPct: 2, // a provider with any minutes stays a visible sliver
-          legend: false,
-          segments: barSegments(fleetS, providers),
-        }),
-        info: [
-          'Minutes: job minutes (completed − started) on this fleet\'s runners, for jobs created in this window.',
-          `Your runners without an agent: ${OWN_NO_AGENT_HELP} They count as your own.`,
-          'Other runners: GitHub-hosted, third-party services and runners that can\'t be identified. Shares are of all runner minutes.',
-          'Shares and minutes use exact seconds; shown minutes are rounded (under 30 s shows as <1 min), so the rounded parts may not add up exactly.',
-          'Providers are named from each job\'s runner labels, runner name and runner group.',
-          OWN_NO_AGENT_LIMITS,
-          OTHER_HELP,
-        ],
-      }),
-    ],
+    tiles: windowTiles(d, {
+      // Under a filter the title names it, like the chip.
+      jobs: { label: scope ? `Jobs · ${scope}` : 'Jobs', href: `#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=fleet`, hrefNote: jobsLink(win).note },
+      utilization: { tag: [fw(), shortSamples(d, win) ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and telemetry cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null] },
+    }),
   });
 }
 
@@ -940,13 +707,6 @@ function historyNote(d, win) {
   const span = days ? ` This window holds ${held < 1 ? 'less than a day' : `${Math.round(held)} of its ${days} days`} of jobs.` : '';
   return h('div', { class: 'statusline history-note', role: 'note', 'data-scope': 'history-note' },
     lucide('info', { size: 14 }), h('span', null, h('strong', null, `Job history starts ${date}.`), span));
-}
-
-// Overview.jobs.cancelled_waiting (SPEC §6 "Jobs that never started").
-function cancelledWaitingLine(j) {
-  const c = j.cancelled_waiting;
-  if (!c || !c.count) return null;
-  return `Cancelled while waiting: ${fmtNum(c.count)}. Replaced by a newer run of the same branch, workflow and event: ${fmtNum(c.superseded)}. Not replaced: ${fmtNum(c.not_superseded)}.`;
 }
 
 // Queue time per day: the main view at 14 days and more (Overview.queue_trend).

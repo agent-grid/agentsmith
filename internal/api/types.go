@@ -1195,6 +1195,14 @@ type JobSummary struct {
 	QueueOver5mPct *float64 `json:"queue_over_5m_pct"`
 	// DurationMaxS is the longest of the jobs with a duration; null with none.
 	DurationMaxS *float64 `json:"duration_max_s"`
+	// DurationJobs is how many jobs of Count have a duration: the set behind
+	// every duration number here.
+	DurationJobs int `json:"duration_jobs"`
+	// Of Count: Failed ended as a failure or timed out (what SuccessPct counts
+	// against success), Cancelled was cancelled on its runner. Jobs cancelled
+	// before one took them are in neither: CancelledWaiting.
+	Failed    int `json:"failed"`
+	Cancelled int `json:"cancelled"`
 }
 
 // OverviewPt is one time bucket (1 min for 1h, 5 min for 24h, 1 h for 7d).

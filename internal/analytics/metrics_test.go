@@ -88,6 +88,11 @@ func TestJobSummary(t *testing.T) {
 		t.Fatalf("job summary = %+v", out)
 	}
 	nearMetric(t, out.SuccessPct, 100.0/3)
+	// Failed is failures and timeouts, never the cancelled job, and the
+	// durations say how many jobs they are over.
+	if out.Failed != 2 || out.Cancelled != 1 || out.DurationJobs != 4 {
+		t.Fatalf("failed %d, cancelled %d, with a duration %d; want 2, 1 and 4", out.Failed, out.Cancelled, out.DurationJobs)
+	}
 	// The best cases sit at the low end, interpolated like the tail.
 	nearMetric(t, out.QueueP5S, 11)
 	nearMetric(t, out.QueueP10S, 12)

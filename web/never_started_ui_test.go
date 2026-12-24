@@ -22,8 +22,8 @@ const j = o.jobs;
 console.log(j.queue_jobs >= j.count - 20, j.queue_over_5m >= 3, Math.abs(j.queue_over_5m_pct - 100 * j.queue_over_5m / j.queue_jobs) < 0.06);
 const main = new Node("main"), ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
 ov.view(ctx, await ov.load(ctx));
-console.log(/Cancelled while waiting: 4\. Replaced by a newer run of the same branch, workflow and event: 3\. Not replaced: 1\./.test(main.textContent),
-  /Jobs cancelled while waiting for a self-hosted runner count too/.test(main.textContent), /\d%\s+waited over 5\s+minutes\./.test(main.textContent));
+const said = main.textContent.replace(/\s+/g, " ");
+console.log(/Cancelled while waiting ?4 ?of them, for a newer run ?3/.test(said), /Cancelled while waiting counts up to the cancel/.test(said), /\d+ jobs over 5m/.test(said));
 process.exit(0);`)
 	want := "4 true\nnot started 251 391 391 660\n4 3 1\ntrue true true\ntrue true true"
 	if got != want {

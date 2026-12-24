@@ -22,6 +22,7 @@
 //               percentiles, names. Same shape as sub.
 //     info      definition for an InfoTip next to the label.
 //     infoLabel the InfoTip's accessible name (default 'About <label>').
+//     bar       a gauge() or stackBar() right under the value.
 //     meter     a gauge() or stackBar() pinned to the tile's bottom edge.
 //     tag       a small word after the label, e.g. 'fleet-wide' (a Node).
 //     href      makes the whole value a link to a filtered view; its
@@ -41,6 +42,8 @@
 //     ('Live now', 'Last 24h'). right holds the row's own control (e.g. the
 //     window picker). Tiles keep the same label/value/sub/meter positions at
 //     every desktop width; the grid is four columns, two below 900 px.
+//     five: a row of five instead: three and two on a narrower screen, one
+//     below the other on a phone, never one tile alone in a line.
 import { h, isNum } from '../dom.js';
 import { infoTip } from './infotip.js';
 import { dash } from './states.js';
@@ -75,7 +78,7 @@ export function fold({ key, label = 'Details', about, body, cls } = {}) {
   return h('div', { class: 'fold' }, btn, box);
 }
 
-export function statTile({ id, label, value, unit, of, delta, flag, say, sub, more, info, infoLabel, meter, href, hrefNote, title, tag, stale } = {}) {
+export function statTile({ id, label, value, unit, of, delta, flag, say, sub, more, info, infoLabel, bar, meter, href, hrefNote, title, tag, stale } = {}) {
   const none = missing(value);
   const valueKids = none ? [dash()] : [
     isNum(value) ? String(value) : value,
@@ -104,6 +107,7 @@ export function statTile({ id, label, value, unit, of, delta, flag, say, sub, mo
     h('div', { class: 'stat-main' }, big,
       delta ? h('span', { class: ['stat-delta', delta.tone || 'neutral'] }, delta.text) : null,
       flag || null),
+    bar ? h('div', { class: 'stat-bar' }, bar) : null,
     stale ? h('p', { class: 'stat-stale' }, stale) : null,
     hasContent(say) ? h('p', { class: ['stat-say', sayTone || null] }, sayText) : null,
     h('div', { class: 'stat-sub' }, sub === undefined || sub === null ? null : sub),
@@ -111,7 +115,7 @@ export function statTile({ id, label, value, unit, of, delta, flag, say, sub, mo
     meter ? h('div', { class: 'stat-meter' }, meter) : null);
 }
 
-export function statRow({ title, info, note, right, tiles, label } = {}) {
+export function statRow({ title, info, note, right, tiles, label, five = false } = {}) {
   return h('section', { class: 'stat-row', 'aria-label': label || title || null, 'data-scope': `row:${title || label || ''}` },
     title || right ? h('div', { class: 'stat-row-head' },
       title ? h('h2', null, title) : null,
@@ -119,5 +123,5 @@ export function statRow({ title, info, note, right, tiles, label } = {}) {
       note || null,
       h('span', { class: 'spacer' }),
       right || null) : null,
-    h('div', { class: 'stat-grid' }, tiles));
+    h('div', { class: ['stat-grid', five ? 'five' : null] }, tiles));
 }

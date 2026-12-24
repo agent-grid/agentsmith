@@ -28,6 +28,7 @@ func SortedPercentile(values []float64, quantile float64) *float64 {
 
 type Population struct {
 	Count, Success, Decided int
+	CancelledJobs           int // of Count, cancelled on their runner
 	Seconds                 float64
 	Queues, Durations       []float64
 	Cancelled               api.CancelledWaiting
@@ -69,6 +70,8 @@ func (p *Population) Add(job api.Job) {
 		p.Decided++
 	case "failure", "timed_out":
 		p.Decided++
+	case "cancelled":
+		p.CancelledJobs++
 	}
 	if job.DurationS != nil {
 		p.Durations = append(p.Durations, *job.DurationS)
@@ -98,6 +101,7 @@ func (p Population) Summary() api.JobSummary {
 	over, overPct := Over5m(queues)
 	return api.JobSummary{
 		QueueJobs: len(queues), QueueOver5m: over, QueueOver5mPct: overPct, DurationMaxS: SortedPercentile(durations, 1),
+		DurationJobs: len(durations), Failed: p.Decided - p.Success, Cancelled: p.CancelledJobs,
 		Count: p.Count, SuccessPct: Percent(float64(p.Success), float64(p.Decided)), Minutes: p.Seconds / 60,
 		QueueP5S: SortedPercentile(queues, .05), QueueP10S: SortedPercentile(queues, .10),
 		QueueP50S: SortedPercentile(queues, .50), QueueP95S: SortedPercentile(queues, .95),

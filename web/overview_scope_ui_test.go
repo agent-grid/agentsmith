@@ -122,13 +122,13 @@ process.exit(0);`)
 	for i, wants := range [][]string{
 		{"2 of 4 online", "6 jobs are waiting for a runner. None of the online runners in this filter can take them, but runners outside the filter can.",
 			"waiting-plain: None of the online runners in this filter can take them, but 2 runners outside the filter can.", "in linux",
-			"Not full on average. The jobs waiting now need other runners."},
+			"Waiting jobs need other runners"},
 		{"4 of 5 online", "5 jobs are waiting for a runner, 3 of them for runners in this filter. 1 runner in this filter is idle, but it does not have the macOS or mac-ci label. The oldest of those 3 has waited T: a long wait. The 2 runners in this filter that can take them are both busy, on mac-1. 2 other jobs are waiting, and none of the online runners in this filter can take them.",
 			"waiting-plain: Both runners in this filter that can take them are busy.", "in ci",
-			"yet jobs are waiting now: see Busy runners."},
+			"Jobs are waiting now"},
 		// Paused (#507): the selected runners are live, the jobs last known.
 		{"4 of 5 online", "1 runner in this filter is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since. None of the online runners in this filter can take 106 of them, but runners outside the filter can.",
-			"waiting-stale: As of ", "yet jobs were waiting at the last GitHub sync: see Busy runners."},
+			"waiting-stale: As of ", "Jobs waited at the last sync"},
 	} {
 		for _, want := range append(wants, "panel: Runners by what jobs ask for", "says not known here: false", "says no online runner: false", "adds up: true") {
 			if !strings.Contains(parts[i], want) {
