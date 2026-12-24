@@ -261,7 +261,7 @@ export function view(ctx, data) {
   // All lists and counts every machine; Online and Offline leave out the ones
   // the other filters dim.
   const matching = items.filter(m => !dim(m));
-  main.appendChild(ui.pageHead(ctx, 'Machines', items.length ? statusFilter(ctx, items, matching, status) : null, projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
+  main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? statusFilter(ctx, items, matching, status) : null, items.length ? addButton(ctx, false) : null));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
   const labelStatus = labels.status(ctx, labelSel);
