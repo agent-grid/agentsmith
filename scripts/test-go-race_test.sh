@@ -181,7 +181,7 @@ chmod +x stub/go
 # check_arguments DAILY SCOPE TIMINGS JSON: JSON is what a server lane adds.
 check_arguments() {
 	: >"$tmp/arguments"
-	for lane in other first rest third; do
+	for lane in other first rest third compile; do
 		PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" GOFLAGS='' AGENTSMITH_RACE_SQLITE=$1 \
 			AGENTSMITH_RACE_TIMINGS=$3 sh scripts/test-go-race.sh "$lane"
 	done
@@ -191,6 +191,7 @@ check_arguments() {
 			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
 			echo "test $4-race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
 		done
+		echo "test -race $2 -count=1 -exec true ./..."
 	} | diff -u - "$tmp/arguments"
 }
 usual='-gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc=-race=false'

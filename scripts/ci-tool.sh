@@ -2,6 +2,8 @@
 # ci-tool.sh TOOL DESTDIR: download a pinned CI tool for this runner,
 # check it against a SHA-256 pinned here, and unpack its binary into DESTDIR.
 # chrome-headless-shell is a directory: it becomes DESTDIR/chrome-headless-shell/.
+# go is a directory too, DESTDIR/go/, for scripts/ci-warm-cache.sh. Jobs use
+# setup-go. Keep its version equal to the toolchain line in go.mod.
 # Used by self-hosted CI, Pages, releases and the manual benchmark workflow.
 # node-npm is the same Node download as node, with the npm it ships: it
 # unpacks DESTDIR/bin/{node,npm} and npm's own files under DESTDIR/lib.
@@ -10,8 +12,8 @@
 # two are of the files as first downloaded from its official address.
 set -eu
 
-tool=${1:?usage: ci-tool.sh chrome-headless-shell|gitleaks|goreleaser|node|node-npm|yq DESTDIR}
-dest=${2:?usage: ci-tool.sh chrome-headless-shell|gitleaks|goreleaser|node|node-npm|yq DESTDIR}
+tool=${1:?usage: ci-tool.sh chrome-headless-shell|gitleaks|go|goreleaser|node|node-npm|yq DESTDIR}
+dest=${2:?usage: ci-tool.sh chrome-headless-shell|gitleaks|go|goreleaser|node|node-npm|yq DESTDIR}
 
 case "$(uname -s)/$(uname -m)" in
 Linux/aarch64 | Linux/arm64) arch=arm64 ;;
@@ -48,6 +50,21 @@ gitleaks/darwin-arm64)
 	url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_darwin_arm64.tar.gz
 	sum=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
 	bin=gitleaks
+	;;
+go/arm64)
+	url=https://go.dev/dl/go1.27.4.linux-arm64.tar.gz
+	sum=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
+	bin=go
+	;;
+go/amd64)
+	url=https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+	sum=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+	bin=go
+	;;
+go/darwin-arm64)
+	url=https://go.dev/dl/go1.27.4.darwin-arm64.tar.gz
+	sum=91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4
+	bin=go
 	;;
 goreleaser/arm64)
 	url=https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Linux_arm64.tar.gz
@@ -115,6 +132,12 @@ if [ "$tool" = chrome-headless-shell ]; then
 	chmod 0755 "$tmp/unpacked/$bin/$tool"
 	rm -rf "${dest:?}/$tool"
 	mv "$tmp/unpacked/$bin" "$dest/$tool"
+	echo "ci-tool: $tool ($arch) verified into $dest"
+	exit 0
+fi
+if [ "$tool" = go ]; then
+	rm -rf "${dest:?}/go"
+	tar -xzf "$tmp/dl" -C "$dest" go
 	echo "ci-tool: $tool ($arch) verified into $dest"
 	exit 0
 fi

@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,12 +46,13 @@ type appFake struct {
 	used   map[string]int  // requests to the repo API by token
 	hidden map[string]bool // repos the App is not installed on
 	left   int             // what GitHub says remains of the hour
+	path   string          // where the signer answers
 	signer *httptest.Server
 	github *httptest.Server
 }
 
 func newAppFake(t *testing.T, now func() time.Time) *appFake {
-	f := &appFake{t: t, now: now, valid: map[string]bool{testLoginToken: true}, used: map[string]int{}, hidden: map[string]bool{}, left: 4500}
+	f := &appFake{t: t, now: now, valid: map[string]bool{testLoginToken: true}, used: map[string]int{}, hidden: map[string]bool{}, left: 4500, path: "/token-" + rand.Text()}
 	f.signer = httptest.NewServer(http.HandlerFunc(f.sign))
 	f.github = httptest.NewServer(http.HandlerFunc(f.api))
 	t.Cleanup(f.signer.Close)
@@ -61,6 +63,13 @@ func newAppFake(t *testing.T, now func() time.Time) *appFake {
 func testAppToken(n int) string { return fmt.Sprintf("ghs_TESTINSTALLATION%d.TESTPART", n) }
 
 func (f *appFake) sign(w http.ResponseWriter, r *http.Request) {
+	// Jobs share a machine: a request meant for a server that had this port
+	// before can arrive here. Only this test knows the path.
+	if r.URL.Path != f.path {
+		f.t.Logf("the signer ignored a stray %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+testSignerCredential {
@@ -152,7 +161,7 @@ func appEnv(t *testing.T, login bool) (*testEnv, *appFake, *syncBuffer) {
 	t.Helper()
 	var e *testEnv
 	f := newAppFake(t, func() time.Time { return e.now() })
-	e = newTestEnvWith(t, func(c *Config) { c.GitHubTokenURL = f.signer.URL + "/token" })
+	e = newTestEnvWith(t, func(c *Config) { c.GitHubTokenURL = f.signer.URL + f.path })
 	e.freeze()
 	logs := e.captureLogs()
 	e.srv.jobs.githubBase = f.github.URL
