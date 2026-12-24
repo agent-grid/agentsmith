@@ -522,10 +522,18 @@ const fixtureGitHub = now => (FX.PAUSED
   : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected', ...(FX.QUEUE ? { queue: FX.QUEUE(now) } : {}) });
 
 // GET /api/ui/jobs in ?mock=paused, ?mock=finished, ?mock=backlog and ?mock=rotation: the open jobs, newest first.
+// GET /api/ui/jobs?status=: GitHub's own status, or one of the Overview's two
+// counts (api.JobsRunning, api.JobsLikelyDone).
+export function statusFits(j, want) {
+  if (want === 'running') return j.status === 'in_progress' && !j.probably_finished_at && !j.unconfirmed;
+  if (want === 'likely_done') return !!j.probably_finished_at;
+  return j.status === want;
+}
+
 export function waitingJobs(q, only) {
   const limit = Math.min(200, Number(q.get('limit')) || 50), from = Number(q.get('cursor')) || 0;
   const g = fixtureGitHub(Date.now());
-  const rows = LIVE.filter(j => inFilter(only, j.repo) && ['status', 'workflow', 'name', 'branch', 'provider', 'conclusion'].every(k => !q.get(k) || (j[k] || '') === q.get(k))
+  const rows = LIVE.filter(j => inFilter(only, j.repo) && ['workflow', 'name', 'branch', 'provider', 'conclusion'].every(k => !q.get(k) || (j[k] || '') === q.get(k)) && (!q.get('status') || statusFits(j, q.get('status')))
     && (!q.get('machine') || j.machine_id === q.get('machine')))
     .sort((a, b) => b.created_at.localeCompare(a.created_at)).map(j => (g.stale ? staleJob(j, g.last_success_at) : j));
   return { ...frozenSince(g), items: rows.slice(from, from + limit), ...(rows.length > from + limit ? { next_cursor: String(from + limit) } : {}), github: g };

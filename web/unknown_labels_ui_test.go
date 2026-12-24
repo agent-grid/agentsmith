@@ -105,7 +105,7 @@ process.exit(0);`)
 		"runner-labels-unknown: Labels not known. GitHub refuses AgentSmith the runner list of acme/web: its credential needs admin access to the repo (for a GitHub App, Administration: read).",
 		"runner-registration: The agent reports this runner as registered to acme/api; GitHub lists it as an org runner of acme. Shown as GitHub lists it.",
 		"routing-unknown: GitHub refused AgentSmith the runner list of acme/web (HTTP 403) at CLOCK. To let it read the labels of the repo's runners, give its GitHub credential admin access to the repo (for a GitHub App, Administration: read). Labels not known: GitHub did not give AgentSmith the runner's labels. It then counts as able only for a job whose labels are all on jobs it ran in the last 30 days, and as possible for any other.",
-		"Matching runners now No runner is known to match the selected filters. 2 might match: their labels are not known.",
+		"Runners with this label now No runner is known to match the selected filters. 2 might match: their labels are not known.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

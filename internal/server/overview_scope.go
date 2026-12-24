@@ -126,11 +126,13 @@ func (sc *overviewScope) counts(stopped map[string]bool) (machines, runners api.
 			if routing.Reserved(r.known) {
 				runners.Reserved++
 			}
+		case r.MachineStopped:
+			runners.MachineStopped++
 		case r.Stopped:
 			runners.Stopped++
 		}
 	}
-	runners.Offline = runners.Total - runners.Online - runners.Draining - runners.Stopped
+	runners.Offline = runners.Total - runners.Online - runners.Draining - runners.Stopped - runners.MachineStopped
 	for id, m := range seen {
 		machines.Total++
 		switch {

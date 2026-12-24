@@ -514,7 +514,7 @@ export function capabilityState(row, w, now = Date.now()) {
     if (unk) return [kind, `${might === 1 ? `The one runner${inFilter} that might match is` : `${might === 2 ? 'Both' : `All ${might}`} runners${inFilter} that might match are`} busy; ${mightWhy(might, unk)}${noRunner}`];
     if (mightIdle > 0) return [kind, `${mightIdle === 1 ? `An org runner${inFilter} that matches is` : `${mightIdle} org runners${inFilter} that match are`} idle; ${NOT_VERIFIED}${noRunner}`];
     if (might) return [kind, `${might === 1 ? `The org runner${inFilter} that matches is` : `${might === 2 ? 'Both' : `All ${might}`} org runners${inFilter} that match are`} busy; ${NOT_VERIFIED}${noRunner}`];
-    return [kind, c.runners > 0 ? `No runner${inFilter} can take these: matching ones serve other repos` : noneOnline];
+    return [kind, c.runners > 0 ? `No runner${inFilter} can take these: those with these labels serve other repos` : noneOnline];
   }
   let words;
   if (c.idle_can_take > 0) {
