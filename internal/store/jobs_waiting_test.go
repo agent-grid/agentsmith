@@ -123,6 +123,13 @@ func TestConfirmUnchangedRunJobs(t *testing.T) {
 	if synced(11) != later.Unix() {
 		t.Fatalf("second confirm: %d", synced(11))
 	}
+	// A sync that began before the last read never dates the job back; a read
+	// from hours ahead is a clock set back, and the jobs are read again.
+	confirm("began before the read", run, read.Add(-5*time.Minute), read.Add(-time.Second), true)
+	if synced(11) != later.Unix() {
+		t.Fatalf("confirmed back to %d", synced(11))
+	}
+	confirm("the clock was set back", run, read.Add(-3*time.Hour), read.Add(-2*time.Hour), false)
 	changed := run
 	changed.Updated = t0.Add(30 * time.Second)
 	confirm("changed updated_at", changed, later.Add(-5*time.Minute), later, false)

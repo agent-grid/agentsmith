@@ -103,12 +103,13 @@ type Demand struct {
 
 // Slot does one piece of work at a time.
 type Slot struct {
-	Serves map[string]bool // the requirements it meets for certain
-	Near   map[string]bool // those it would meet but for its labels
-	Kind   string          // slots of one kind offer the same
-	Online bool            // work would reach it now
-	Free   bool            // as far as known it could take work now
-	ListAt time.Time       // when the list that says so was read
+	Serves  map[string]bool // the requirements it meets for certain
+	Near    map[string]bool // those it would meet but for its labels
+	Kind    string          // slots of one kind offer the same
+	Online  bool            // work would reach it now
+	Free    bool            // as far as known it could take work now
+	Working bool            // the list at ListAt says so
+	ListAt  time.Time       // when the list that says so was read
 }
 
 // Machine is the capacity of one machine. Machines that are not Listed only
@@ -127,6 +128,7 @@ type Machine struct {
 	// AgentIdle is since when its agent alone shows it idle, whatever a list
 	// says; zero when it does not.
 	AgentIdle time.Time
+	AgentBusy bool // its agent alone shows it at work
 	Draining  bool
 	Hold      string // what holds it, "" for nothing
 	Reserved  bool
@@ -160,7 +162,8 @@ func (m Machine) After(k Known) (out Machine, pending bool) {
 	m.Slots = slices.Clone(m.Slots)
 	if m.AgentAt.After(at) {
 		for i := range m.Slots {
-			m.Slots[i].Online = m.Slots[i].Online && m.Slots[i].ListAt.After(at)
+			after := m.Slots[i].ListAt.After(at)
+			m.Slots[i].Online, m.Slots[i].Working = m.Slots[i].Online && after, m.Slots[i].Working && after
 		}
 		return m, false
 	}
@@ -169,7 +172,7 @@ func (m Machine) After(k Known) (out Machine, pending bool) {
 	}
 	for i := range m.Slots {
 		if !believed(m.Slots[i].ListAt) {
-			m.Slots[i].Online, m.Slots[i].Free = false, false
+			m.Slots[i].Online, m.Slots[i].Free, m.Slots[i].Working = false, false, false
 		}
 	}
 	if believed(m.OnlineAt) {
@@ -201,9 +204,10 @@ type Open struct {
 	Stop    bool
 	DryRun  bool
 	At      time.Time
-	Demand  []string // what caused the start
-	Takes   []string // what the machine would have done of it
-	Failed  bool     // it had no effect; kept for FailedHold
+	Demand  []string  // what caused the start
+	Takes   []string  // what the machine would have done of it
+	Failed  bool      // it had no effect; kept for FailedHold
+	Ended   time.Time // of a failed one: At can be hours before
 	// Confirmed is when the cloud said that a real start worked. Until then
 	// nothing here says that it failed.
 	Confirmed time.Time
@@ -230,6 +234,7 @@ const (
 	EndFailed = "failed" // the machine did not come on
 	EndOff    = "off"    // the machine went off
 	EndWork   = "work"   // the machine worked again
+	EndGone   = "gone"   // the cloud has no such machine any more
 )
 
 // End closes an Open.
@@ -318,9 +323,6 @@ type Decision struct {
 	Mismatch []Mismatch
 	States   []State
 	On       int // listed machines on, or not known to be off
-	// Holding is the demand over the limit that alone keeps machines on which
-	// are due to be stopped.
-	Holding []string
 }
 
 // Decide is the whole decision.
@@ -404,12 +406,11 @@ type decider struct {
 	stopped    map[string]bool // machines that are being stopped, or would be off by now
 	failed     map[string]bool
 	stopFailed map[string]bool
-	stopping   map[string]bool     // of stopped, those really being stopped: on until that is confirmed
-	hourly     float64             // what the machines on and being started cost an hour
-	spent      float64             // an upper bound of what the day cost so far
-	held       map[string]bool     // machines kept for work that waits
-	heldFor    map[string][]string // of held, by which demand over the limit
-	noStart    Refusal             // why nothing at all is started; Reason "" when that is not so
+	stopping   map[string]bool // of stopped, those really being stopped: on until that is confirmed
+	hourly     float64         // what the machines on and being started cost an hour
+	spent      float64         // an upper bound of what the day cost so far
+	held       map[string]bool // machines kept for work that waits
+	noStart    Refusal         // why nothing at all is started; Reason "" when that is not so
 }
 
 func (d *decider) machine(id string) (Machine, bool) {
@@ -429,14 +430,14 @@ func (d *decider) settle() {
 	}
 	for _, o := range d.in.Open {
 		m, listed := d.machine(o.Machine)
-		age, how := d.in.Now.Sub(o.At), ""
+		how := ""
 		switch {
 		case o.Failed:
 			failed := d.failed
 			if o.Stop {
 				failed = d.stopFailed
 			}
-			failed[o.Machine] = failed[o.Machine] || age < FailedHold
+			failed[o.Machine] = failed[o.Machine] || d.in.Now.Sub(o.Ended) < FailedHold
 			continue
 		case o.DryRun && (o.Stop && d.in.Settings.Stops || !o.Stop && d.in.Settings.Starts):
 			how = EndDone // decided before the real thing was switched on
@@ -444,15 +445,15 @@ func (d *decider) settle() {
 			// Whoever stops it says when it is over.
 			d.stopped[o.Machine], d.stopping[o.Machine] = true, true
 		case !o.Stop && !o.DryRun:
-			// Only what says that the machine is on ends it here: its agent, or a
-			// list from after it. That it failed is the cloud's to say, unless the
+			// Only what says that the machine is on ends it here: work that its
+			// agent reports, or a list from after it. That it failed is the cloud's to say, unless the
 			// cloud has it on, its agent too, and lists read once it was late still
 			// have no work reach it.
 			switch {
 			case !listed && !o.Confirmed.IsZero():
 				how = EndDone
 			case !listed || m.Power != On:
-			case m.Busy == Working || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online }):
+			case m.AgentBusy || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online || s.Working }):
 				how = EndOn
 			case !o.Confirmed.IsZero() && o.Late(d.in.Now) && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
 				how, d.failed[o.Machine] = EndFailed, true
@@ -476,7 +477,7 @@ func (d *decider) settle() {
 			if m.Busy == Working || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online }) || d.in.Now.Sub(since) >= StartTimeout {
 				how = EndOn
 			}
-		case !d.in.Stale && age >= d.window()+d.in.Settings.Idle && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }):
+		case !d.in.Stale && d.in.Now.Sub(o.At) >= d.window()+d.in.Settings.Idle && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }):
 			how = EndDone
 		}
 		if how != "" {
@@ -799,7 +800,6 @@ func (d *decider) stop() {
 		}
 		why, req := d.keep(m)
 		if why == WorkWaits {
-			d.out.Holding = append(d.out.Holding, d.heldFor[m.ID]...)
 			continue
 		}
 		if why = cmp.Or(why, m.CantStop); why != "" {
@@ -836,7 +836,7 @@ func (d *decider) stopOrder() []Machine {
 // on; those machines stay on, and no more of them than the work needs. Machines
 // that would not be stopped now anyway come first, then those stopped last.
 func (d *decider) hold() {
-	d.held, d.heldFor = map[string]bool{}, map[string][]string{}
+	d.held = map[string]bool{}
 	type place struct {
 		Slot
 		machine string
@@ -896,9 +896,6 @@ func (d *decider) hold() {
 	for _, p := range places {
 		if p.work >= 0 {
 			d.held[p.machine] = true
-			if w := d.in.Demand[p.work]; !w.StopOnly && d.in.Now.Sub(w.Since) > d.in.Settings.Wait {
-				d.heldFor[p.machine] = append(d.heldFor[p.machine], w.ID)
-			}
 		}
 	}
 }

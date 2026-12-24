@@ -127,11 +127,23 @@ func (s *Store) MachineIDByTokenHash(ctx context.Context, hash string) (string, 
 // no row, like the drain no-ops. A revoked or missing machine is
 // ErrNotFound and writes nothing. The caller bounds name's length.
 func (s *Store) RenameMachine(ctx context.Context, id, name string, by DrainActor) error {
+	return s.RenameMachineIf(ctx, id, name, "", by, nil)
+}
+
+// RenameMachineIf is RenameMachine unless check, in the same transaction,
+// refuses it for what the machines cost, or passwordHash, "" for none, is no
+// longer the admin password's.
+func (s *Store) RenameMachineIf(ctx context.Context, id, name, passwordHash string, by DrainActor, check func(cur VMCostChange) error) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if passwordHash != "" {
+		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+			return err
+		}
+	}
 	var old string
 	err = tx.QueryRowContext(ctx, `SELECT display_name FROM machines WHERE id = ? AND revoked_at IS NULL`, id).Scan(&old)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -142,6 +154,15 @@ func (s *Store) RenameMachine(ctx context.Context, id, name string, by DrainActo
 	}
 	if old == name {
 		return nil
+	}
+	if check != nil {
+		cur, err := vmCosts(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := check(cur); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE machines SET display_name = ? WHERE id = ? AND revoked_at IS NULL`, name, id); err != nil {
 		return err

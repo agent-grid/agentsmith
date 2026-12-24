@@ -198,8 +198,8 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "send watch and burst in two requests")
 		return
 	}
-	if change != nil && in.VMLimit != nil {
-		badRequest(w, "send vm_limit and burst in two requests")
+	if change != nil && (in.VMLimit != nil || in.VMPrices != nil) {
+		badRequest(w, "send vm_prices, vm_limit and burst in two requests")
 		return
 	}
 	if change != nil && change.set.Mode == api.BurstOn && s.Cfg.Demo {
@@ -239,13 +239,13 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	costs, err := cleanCostSettings(in)
+	prices, err := cleanCostSettings(in)
 	if err != nil {
 		s.writeInputOrInternal(w, r, err)
 		return
 	}
-	// So can the limit, without the password it may need.
-	if in.VMLimit != nil && !s.patchVMLimit(w, r, *in.VMLimit, in.Password) {
+	// So can the costs, without the password they may need.
+	if (prices != nil || in.VMLimit != nil) && !s.patchVMCosts(w, r, prices, in.VMLimit, in.Password) {
 		return
 	}
 	// Burst goes first: it can be refused for what is stored, and then
@@ -297,12 +297,6 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.ProviderRules != nil {
 		if err := s.Store.PutSetting(ctx, store.SettingProviderRules, rules); err != nil {
-			s.internalError(w, r, err)
-			return
-		}
-	}
-	for key, v := range costs {
-		if err := s.Store.PutSetting(ctx, key, v); err != nil {
 			s.internalError(w, r, err)
 			return
 		}

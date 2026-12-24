@@ -26,6 +26,8 @@ const MOCK_KEY = 'agentsmith.mock';
 // slowed: GitHub sync goes on, later than its interval;
 // rotation: more open runs than one sync re-reads, so some counts say which
 // jobs were last read earlier;
+// queuestale: the last queue read failed while the full sync is current;
+// queuepending: 12 jobs wait their turn in a concurrency group, #648;
 // labelsets: 75 jobs wait in three label sets beside idle runners that all
 // lack one of their labels, #602;
 // mixedidle: 15 jobs wait beside idle runners that all lack the macOS label,
@@ -40,7 +42,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'newversion', 'syncing', 'syncrefused', 'synclow', 'costs', 'scaleroff', 'scalerdry', 'scaleron', 'scalerboth', 'scalergate', 'scalerlimit', 'scalerstale', 'scalerfail'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'queuestale', 'queuepending', 'newversion', 'syncing', 'syncrefused', 'synclow', 'costs', 'scaleroff', 'scalerdry', 'scaleron', 'scalerboth', 'scalergate', 'scalerlimit', 'scalerstale', 'scalerfail'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
@@ -155,7 +157,7 @@ export const api = {
     repos: repos.join(','), ...(noAgent ? { no_agent: '1', runner_labels: noAgent.labels.join(','), runner_groups: noAgent.groups.join(',') } : {}),
   })}`).then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
-  renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),
+  renameMachine: (id, displayName, password) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName, ...(password ? { password } : {}) }),
   // force revokes a machine that is not drained (SPEC.md §3.4); 409 otherwise.
   revokeMachine: (id, force = false) => call('POST', `/api/ui/machines/${enc(id)}/revoke`, force ? { force: true } : {}),
   // Drain (SPEC.md §3.4): until is 'reboot' or 'undrain'. PUT starts a drain,
@@ -213,7 +215,8 @@ export const api = {
   githubSync: () => call('GET', '/api/ui/github/sync'),
   // Starts a sync now. The server reads no body yet; a later {full: true} asks
   // for the full sync once a faster read is the default.
-  retryGitHubSync: () => call('POST', '/api/ui/github/sync', {}),
+  // full: the full sync; else the fast read of the queue, unless the full one failed or is paused.
+  retryGitHubSync: (full = false) => call('POST', '/api/ui/github/sync', full ? { full: true } : {}),
   githubConnection: () => call('GET', '/api/ui/github/connection'),
   githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
   // body: { client_id } or { app_url } (SPEC §4.1, Set up GitHub)

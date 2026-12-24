@@ -34,26 +34,30 @@ type scalerState struct {
 	power    machinePower // for powerFor; nil before the first use
 	powerFor api.ScalerAzure
 
-	actMu    sync.Mutex
-	base     context.Context // of the server's life, for actions
-	acting   map[string]bool // machines that a goroutine works on
-	refused  map[refusedKey]refusedTry
-	checking func(locked bool) // for tests: before sendMu is taken, and right before the row is written
-	written  func()            // for tests: the row is written, and Azure is asked next
-	sendMu   sync.Mutex        // from the last check to the row, one at a time
-	listsMu  sync.Mutex
-	lists    map[string]*sharedList // the last fresh read, by scope
-	listMax  time.Duration          // scalerSendAge, but for tests
-	stops    chan struct{}          // scalerStops at once
-	every    time.Duration          // scalerEvery, but for tests
-	readTime time.Duration          // scalerReadTime, but for tests
-	said     map[int64]jobSaid      // under actMu, by job id
-	wake     chan struct{}          // the queue was read
+	actMu     sync.Mutex
+	base      context.Context // of the server's life, for actions
+	acting    map[string]bool // machines that a goroutine works on
+	refused   map[refusedKey]refusedTry
+	missing   map[int64]missingVM // by row: Azure says that it has no such VM
+	checking  func(locked bool)   // for tests: before sendMu is taken, and right before the row is written
+	written   func()              // for tests: the row is written, and Azure is asked next
+	confirmed func()              // for tests: the password for a change of the costs was right
+	sendMu    sync.Mutex          // from the last check to the row, one at a time
+	listsMu   sync.Mutex
+	lists     map[string]*sharedList // the last fresh read, by scope
+	listMax   time.Duration          // scalerSendAge, but for tests
+	stops     chan struct{}          // scalerStops at once
+	every     time.Duration          // scalerEvery, but for tests
+	readTime  time.Duration          // scalerReadTime, but for tests
+	said      map[int64]jobSaid      // under actMu, by job id
+	asks      []time.Time            // under actMu: when decisions asked for a job (mayAsk)
+	wake      chan struct{}          // the queue was read
 }
 
 func (s *Server) initScaler() {
 	s.scaler.newPower, s.scaler.base = newMachinePower, context.Background()
 	s.scaler.acting, s.scaler.refused = map[string]bool{}, map[refusedKey]refusedTry{}
+	s.scaler.missing = map[int64]missingVM{}
 	s.scaler.lists, s.scaler.stops = map[string]*sharedList{}, make(chan struct{}, scalerStops)
 	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime
 	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
@@ -332,8 +336,8 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	said := s.jobsSaid()
 	for _, j := range p.queued {
 		a, asked := said[j.ID]
-		asked = asked && !j.ReadAt.After(a.at)
-		if routing.Hosted(j.Labels) || asked && !a.held {
+		asked = asked && a.state != jobReady && !j.ReadAt.After(a.at)
+		if routing.Hosted(j.Labels) || asked && a.state != jobHeld {
 			continue
 		}
 		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
@@ -477,10 +481,16 @@ func (s *Server) scalerOpen(ctx context.Context, now time.Time) (out []scaler.Op
 		return nil, nil, err
 	}
 	for _, a := range open {
+		if a.EndedAt != nil && a.Ended != scaler.EndFailed {
+			continue
+		}
 		o := scaler.Open{ID: a.ID, Machine: a.MachineID, Stop: a.Action == "stop", DryRun: a.Kind == api.ScalerDryRun,
 			At: a.At, Demand: a.Demand, Takes: a.Takes, Failed: a.EndedAt != nil}
 		if a.ConfirmedAt != nil {
 			o.Confirmed = *a.ConfirmedAt
+		}
+		if a.EndedAt != nil {
+			o.Ended = *a.EndedAt
 		}
 		out = append(out, o)
 	}
@@ -547,7 +557,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		idleSince, idle := f.idle[[2]string{rm.row.ID, r.rootHash}]
 		// A list read before the runner was up says nothing about it now.
 		notYet := idle && !list.at.After(idleSince)
-		slot := scaler.Slot{Online: current && r.ghOnline && up,
+		slot := scaler.Slot{Online: current && r.ghOnline && up, Working: current && r.ghBusy,
 			Free: up && !r.busy && !(current && (r.ghBusy || !r.ghOnline && !notYet))}
 		if current {
 			slot.ListAt = list.at.Truncate(time.Second)
@@ -610,7 +620,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 	case !rm.current && !online:
 		return m // PowerNotKnown
 	}
-	m.Power = scaler.On
+	m.Power, m.AgentBusy = scaler.On, rm.current && working
 	switch {
 	case !rm.current:
 		m.BusyWhy = scalerSilent

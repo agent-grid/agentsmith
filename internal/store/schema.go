@@ -682,5 +682,6 @@ ALTER TABLE scaler_actions ADD COLUMN error TEXT NOT NULL DEFAULT '';
 ALTER TABLE scaler_actions ADD COLUMN lost_job TEXT NOT NULL DEFAULT '';
 ALTER TABLE scaler_actions ADD COLUMN off_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE scaler_actions ADD COLUMN azure_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX scaler_actions_ended ON scaler_actions(ended_at);
 `,
 }

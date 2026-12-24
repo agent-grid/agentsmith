@@ -174,7 +174,7 @@ type JanitorResult struct {
 
 // Janitor deletes machine and queue samples and dropped runners older than SampleRetention, job
 // usage no job matched within JobUsageUnmatchedRetention,
-// scaler rows older than ScalerRetention, expired sessions and join tokens that expired or have no uses left.
+// scaler rows decided and over for ScalerRetention, expired sessions and join tokens that expired or have no uses left.
 func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, error) {
 	var out JanitorResult
 	steps := []struct {
@@ -186,7 +186,7 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 		{`DELETE FROM queue_samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.QueueSamples},
 		{`DELETE FROM dropped_runners WHERE dropped_at < ?`, Unix(now.Add(-SampleRetention)), &out.DroppedRunners},
 		{`DELETE FROM job_usage WHERE job_id IS NULL AND ended_ms < ?*1000`, Unix(now.Add(-JobUsageUnmatchedRetention)), &out.JobUsage},
-		{`DELETE FROM scaler_actions WHERE at < ?`, Unix(now.Add(-ScalerRetention)), &out.ScalerActions},
+		{`DELETE FROM scaler_actions WHERE at < ?1 AND ended_at < ?1 AND NOT (kind = 'auto' AND ended_at = 0)`, Unix(now.Add(-ScalerRetention)), &out.ScalerActions},
 		{`DELETE FROM sessions WHERE expires_at <= ?`, Unix(now), &out.Sessions},
 		// Short codes stay a day past expiry so the dashboard can still say
 		// who used one; long tokens go as soon as they are dead.

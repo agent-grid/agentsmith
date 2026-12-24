@@ -1006,7 +1006,7 @@ func TestBurstSampleFromSync(t *testing.T) {
 			queued := q.Ready
 			smp, err = e.srv.burstSample(t.Context(), e.now())
 			e.ok(err)
-			if gh.Stale != (pause != "") || len(queued) != 1 || queued[0].EarlierRead == gh.Stale || !queued[0].ReadAt.Equal(began) || len(smp.Overdue) != 0 {
+			if gh.Stale != (pause != "") || len(queued) != 1 || !queued[0].EarlierRead || !queued[0].ReadAt.Equal(began) || len(smp.Overdue) != 0 {
 				t.Errorf("%s: read earlier, pause %q: stale %v, queued %+v, overdue %+v", mode, pause, gh.Stale, queued, smp.Overdue)
 			}
 		}

@@ -30,6 +30,8 @@ const (
 	scalerJobReads = 5                // jobs asked about per start
 	refusedPause   = 2 * time.Minute  // before a machine that was refused is tried again
 	refusedKept    = 5 * time.Minute  // how long a refusal stands when it is not tried again
+	goneAnswers    = 3                // so often in a row, for goneFor, Azure says that it has no such VM
+	goneFor        = 5 * time.Minute
 )
 
 // Why the last check refused a start or stop, besides the codes of
@@ -46,8 +48,11 @@ const (
 )
 
 // refusedFellBack is the error of a start after which Azure turned the machine
-// off again: it had no room for it.
+// off again before it was on, as without room for it.
 const refusedFellBack = "fell_back"
+
+// refusedTurnedOff: it was on by then, so a person may have done it.
+const refusedTurnedOff = "turned_off"
 
 // refusedOnce are not about the machine or can be over at once: the next
 // decision tries again.
@@ -129,11 +134,95 @@ func (s *Server) followActions(ctx context.Context) {
 		}
 		return
 	}
+	over, err := s.closeStarts(ctx, open)
+	if err != nil && ctx.Err() == nil {
+		s.Log.Warn("could not close the confirmed starts while the scaler is off", "err", err)
+	}
 	for _, row := range open {
-		if row.Kind == api.ScalerAuto && row.EndedAt == nil {
+		if row.Kind == api.ScalerAuto && row.EndedAt == nil && !over[row.ID] {
 			s.onMachine(row.MachineID, func(ctx context.Context) { s.followAction(ctx, row) })
 		}
 	}
+}
+
+// closeStarts ends the confirmed starts while the mode is off: no decision is
+// made then that would. The rule is the same, on lists of any age from after the
+// start, and nothing is read for it. What nobody can say when a start is late
+// ends it too: its machine's agent calls (done), or it does not (failed).
+func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over map[int64]bool, err error) {
+	confirmed := slices.DeleteFunc(slices.Clone(open), func(a api.ScalerAction) bool {
+		return a.Kind != api.ScalerAuto || a.Action != "start" || a.EndedAt != nil || a.Stage != store.ScalerConfirmed
+	})
+	if len(confirmed) == 0 {
+		return nil, nil
+	}
+	settings, err := s.Store.Settings(ctx)
+	if err != nil || settings.Scaler.Mode != api.ScalerOff {
+		return nil, err
+	}
+	now := s.Now()
+	p, err := s.waitingPicture(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	s.newestLists(now, &p, false)
+	var last scalerLast
+	if _, err = s.Store.ScalerState(ctx, &last); err != nil {
+		return nil, err
+	}
+	in, err := s.scalerInput(ctx, now, p, settings, last)
+	if err != nil {
+		return nil, err
+	}
+	in.Stale = true // only what is over is asked
+	ended := map[int64]string{}
+	for _, e := range scaler.Decide(in).Ended {
+		ended[e.ID] = e.How
+	}
+	over = map[int64]bool{}
+	for _, a := range confirmed {
+		how := ended[a.ID]
+		if how == "" && slowAction(a, now) {
+			how = scaler.EndFailed
+			if slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == a.MachineID && m.Power == scaler.On }) {
+				how = scaler.EndDone
+			}
+		}
+		if how == "" {
+			continue
+		}
+		if err := s.Store.EndScalerAction(ctx, a.ID, now, how, "", false); err != nil {
+			return over, err
+		}
+		over[a.ID] = true
+		s.Log.Info("scaler", "row", a.ID, "action", a.Action, "machine_id", a.MachineID, "ended", how, "mode", api.ScalerOff)
+	}
+	return over, nil
+}
+
+// vmGone counts one more look at row's VM: missing is that Azure has no such VM.
+// True when it said so goneAnswers times in a row, for goneFor. A restart begins
+// again.
+func (s *Server) vmGone(id int64, missing bool) bool {
+	s.scaler.actMu.Lock()
+	defer s.scaler.actMu.Unlock()
+	if !missing {
+		delete(s.scaler.missing, id)
+		return false
+	}
+	now := s.Now()
+	m, ok := s.scaler.missing[id]
+	if !ok || m.since.After(now) {
+		m = missingVM{since: now}
+	}
+	m.n++
+	s.scaler.missing[id] = m
+	return m.n >= goneAnswers && now.Sub(m.since) >= goneFor
+}
+
+type missingVM struct {
+	since time.Time // the first of the answers
+	n     int
 }
 
 // slowAction: row takes longer than a start or stop should. That is said, and
@@ -150,8 +239,8 @@ func slowAction(row api.ScalerAction, now time.Time) bool {
 	return now.Sub(from) >= limit
 }
 
-// followAction asks Azure whether row had its effect. Only a power state that
-// Azure reports ends it, never a failed read or its age: while Azure can't be
+// followAction asks Azure whether row had its effect. Only what Azure says of
+// the machine ends it, its power or that it is gone, never a failed read or its age: while Azure can't be
 // read or says that the machine is on its way, it is asked again. Only when
 // Azure says that nothing happened is it sent again, after every check.
 func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
@@ -167,6 +256,16 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	if ctx.Err() != nil {
 		return
 	}
+	missing := err != nil && powerCode(err) == azureNotFound
+	if s.vmGone(row.ID, missing) {
+		if err := s.Store.EndScalerAction(ctx, row.ID, s.Now(), scaler.EndGone, azureNotFound, true); err != nil {
+			s.Log.Warn("could not end a start or stop", "row", row.ID, "err", err)
+			return
+		}
+		s.vmGone(row.ID, false)
+		s.Log.Warn("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "ended", scaler.EndGone)
+		return
+	}
 	if err != nil {
 		if err := s.Store.SetScalerActionError(ctx, row.ID, powerCode(err)); err != nil {
 			s.Log.Warn("could not store why a start or stop is not confirmed", "err", err)
@@ -179,6 +278,14 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	done, none, way, stage := vm.Power == vmRunning, vm.Power == vmDeallocated || vm.Power == vmStopped, vm.Power == vmStarting, store.ScalerStarting
 	if stop {
 		done, none, way, stage = vm.Power == vmDeallocated, vm.Power == vmRunning, vm.Power == vmStopping, store.ScalerStopping
+	}
+	// Azure can be read, so an old error is over; but while nothing happened, why
+	// the call failed is still the reason.
+	if row.Error != "" && (!none || row.Error == azureCredential) {
+		if err := s.Store.SetScalerActionError(ctx, row.ID, ""); err != nil {
+			s.Log.Warn("could not clear the error of a start or stop", "row", row.ID, "err", err)
+		}
+		row.Error = ""
 	}
 	waited := row.TriedAt == nil || now.Sub(*row.TriedAt) >= scalerResend
 	switch {
@@ -203,8 +310,10 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 			}
 		}
 	case !none:
-	case !stop && row.Stage != store.ScalerSent: // it began to start, or was on: Azure had no room, or someone turned it off
+	case !stop && row.Stage == store.ScalerStarting: // it never was on: Azure had no room
 		end(scaler.EndFailed, refusedFellBack)
+	case !stop && row.Stage == store.ScalerConfirmed:
+		end(scaler.EndFailed, refusedTurnedOff)
 	case !waited:
 	case row.Tries >= scalerTries || slowAction(row, now):
 		end(scaler.EndFailed, cmp.Or(row.Error, "no_effect"))
@@ -508,11 +617,14 @@ func (s *Server) sharedList(client *github.Client, scope string, decided time.Ti
 	c.actMu.Lock()
 	base := c.base // no one machine's: others wait for it too
 	c.actMu.Unlock()
+	// A client makes one request at a time, and the caller goes on with its own:
+	// it reads several lists at once, or gives up on a slow one.
+	own := *client
 	s.goBackground(func() {
 		defer close(l.done)
 		ctx, cancel := context.WithTimeout(base, c.listMax) // a later answer is too old
 		defer cancel()
-		if l.runners, l.err = listRunners(ctx, client, scope); l.err != nil && ctx.Err() != nil {
+		if l.runners, l.err = listRunners(ctx, &own, scope); l.err != nil && ctx.Err() != nil {
 			l.err = ctx.Err()
 		}
 	})

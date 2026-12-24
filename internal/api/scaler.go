@@ -99,8 +99,8 @@ type ScalerStatus struct {
 }
 
 // ScalerAlert is something that needs a person. Code is job_lost, no_effect,
-// start_slow, stop_slow, stop_late, limit_reached, azure_sign_in, certificate,
-// cant_read, jobs_stale or runners_stale.
+// vm_gone, start_slow, stop_slow, stop_late, limit_reached, azure_sign_in,
+// certificate, cant_read, jobs_stale or runners_stale.
 type ScalerAlert struct {
 	Code      string     `json:"code"`
 	Severity  string     `json:"severity"` // critical or warning
@@ -156,7 +156,7 @@ type ScalerAction struct {
 	USDPerHour *float64         `json:"usd_per_hour,omitempty"`
 	Steps      []ScalerEstimate `json:"steps"` // start: one and two machines at a time
 	EndedAt    *time.Time       `json:"ended_at,omitempty"`
-	Ended      string           `json:"ended,omitempty"` // on, done, failed, off, work or dropped (not sent again)
+	Ended      string           `json:"ended,omitempty"` // on, done, failed, off, work, gone (Azure has no such VM) or dropped (not sent again)
 	// Of a stop: since when the machine is idle, and when the idle limit was
 	// over. At is when it was decided.
 	IdleSince *time.Time `json:"idle_since,omitempty"`
@@ -168,7 +168,7 @@ type ScalerAction struct {
 	TriedAt     *time.Time `json:"tried_at,omitempty"` // the last time
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
 	Tries       int        `json:"tries,omitempty"` // at most 3
-	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect or fell_back
+	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, fell_back or turned_off
 	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
 	LostJob string `json:"lost_job,omitempty"`
 	AzureID string `json:"-"` // what Azure was asked about

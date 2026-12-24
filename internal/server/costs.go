@@ -255,51 +255,94 @@ func laterOf(a, b time.Time) time.Time {
 }
 
 // cleanCostSettings validates the price list and the limit of a settings
-// change and returns what to store, by setting key; the limit is saveVMLimit's.
-func cleanCostSettings(in api.SettingsPatch) (map[string]any, error) {
-	out := map[string]any{}
+// change, and returns the prices to store, nil when none were sent.
+func cleanCostSettings(in api.SettingsPatch) (prices *[]api.VMPrice, err error) {
 	if in.VMPrices != nil {
 		rows, err := cleanVMPrices(*in.VMPrices)
 		if err != nil {
 			return nil, err
 		}
-		out[store.SettingVMPrices] = rows
+		prices = &rows
 	}
-	if l := in.VMLimit; l != nil {
-		if l.USDPerDay != 0 && !(l.USDPerDay >= 1 && l.USDPerDay <= 100000) {
-			return nil, inputErrorf("vm_limit: usd_per_day must be 1–100000, or 0 for none")
-		}
+	if l := in.VMLimit; l != nil && l.USDPerDay != 0 && !(l.USDPerDay >= 1 && l.USDPerDay <= 100000) {
+		return nil, inputErrorf("vm_limit: usd_per_day must be 1–100000, or 0 for none")
 	}
-	return out, nil
+	return prices, nil
 }
 
-// errLimitConfirm: raising the daily limit while machines are really started or
-// stopped needs the admin password. 0 is no limit, and then none is started.
-var errLimitConfirm = errors.New("raising the daily limit needs the admin password")
+// errCostsConfirm: while machines are really started or stopped, what lets them
+// cost more needs the admin password.
+var errCostsConfirm = errors.New("this change needs the admin password")
 
-// saveVMLimit stores the limit; confirmed: the password was checked for it.
-func (s *Server) saveVMLimit(ctx context.Context, l api.VMLimit, confirmed bool) error {
-	return s.Store.UpdateVMLimit(ctx, l, func(cur api.VMLimit, set api.ScalerSettings) error {
-		if !confirmed && scalerLive(set) && l.USDPerDay > cur.USDPerDay {
-			return errLimitConfirm
-		}
-		return nil
+// costsWiden: more could be spent after the change: the limit is higher, or a
+// listed machine counts for less, or has a price where it had none and was not
+// started. A limit of 0 is none.
+func costsWiden(cur store.VMCostChange, prices *[]api.VMPrice, limit *api.VMLimit) bool {
+	if !scalerLive(cur.Scaler) {
+		return false
+	}
+	return limit != nil && limit.USDPerDay > cur.Limit.USDPerDay ||
+		prices != nil && slices.ContainsFunc(cur.Scaler.Machines, func(m api.ScalerMachine) bool {
+			name := cur.Names[m.MachineID]
+			return cheaper(cur.Prices, name, *prices, name)
+		})
+}
+
+// renameWidens is costsWiden for a new name of machine id: its price goes by it.
+func renameWidens(cur store.VMCostChange, id, name string) bool {
+	return scalerLive(cur.Scaler) && slices.ContainsFunc(cur.Scaler.Machines, func(m api.ScalerMachine) bool { return m.MachineID == id }) &&
+		cheaper(cur.Prices, cur.Names[id], cur.Prices, name)
+}
+
+// cheaper: name in next has a price, and in cur wasName had none or a higher one.
+func cheaper(cur vmcost.Prices, wasName string, next vmcost.Prices, name string) bool {
+	was, had := cur.ComputeUSDPerHour(wasName)
+	is, has := next.ComputeUSDPerHour(name)
+	return has && (!had || is < was)
+}
+
+// patchVMCosts saves the prices and the limit of a settings change, both or
+// neither; false when it answered.
+func (s *Server) patchVMCosts(w http.ResponseWriter, r *http.Request, prices *[]api.VMPrice, limit *api.VMLimit, password string) bool {
+	answered, err := s.confirmCosts(w, r, password, func(passwordHash string) error {
+		return s.Store.UpdateVMCosts(r.Context(), passwordHash, prices, limit, func(cur store.VMCostChange) error {
+			if passwordHash == "" && costsWiden(cur, prices, limit) {
+				return errCostsConfirm
+			}
+			return nil
+		})
 	})
-}
-
-// patchVMLimit saves the limit of a settings change; false when it answered.
-func (s *Server) patchVMLimit(w http.ResponseWriter, r *http.Request, l api.VMLimit, password string) bool {
-	err := s.saveVMLimit(r.Context(), l, false)
-	if errors.Is(err, errLimitConfirm) {
-		if s.confirmedPasswordHash(w, r, nil, func() string { return password }, "daily limit") == "" {
-			return false
-		}
-		err = s.saveVMLimit(r.Context(), l, true)
+	if answered {
+		return false
 	}
 	if err != nil {
 		s.internalError(w, r, err)
 	}
 	return err == nil
+}
+
+// confirmCosts runs save, and when that says errCostsConfirm once more with the
+// hash that password was checked against. answered: it wrote why not.
+func (s *Server) confirmCosts(w http.ResponseWriter, r *http.Request, password string, save func(passwordHash string) error) (answered bool, err error) {
+	if err = save(""); !errors.Is(err, errCostsConfirm) {
+		return false, err
+	}
+	if password == "" { // the form learns from this that it has to ask: no wrong try
+		writeError(w, http.StatusUnauthorized, "wrong_password", "While machines are started or stopped automatically, a higher limit, a lower price or a first price needs the admin password.")
+		return true, nil
+	}
+	hash := s.confirmedPasswordHash(w, r, nil, func() string { return password }, "machine costs")
+	if hash == "" {
+		return true, nil
+	}
+	if s.scaler.confirmed != nil {
+		s.scaler.confirmed()
+	}
+	if err = save(hash); errors.Is(err, store.ErrPasswordChanged) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "The admin password changed; sign in again.")
+		return true, nil
+	}
+	return false, err
 }
 
 func cleanVMPrices(in []api.VMPrice) ([]api.VMPrice, error) {

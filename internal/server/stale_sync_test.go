@@ -268,8 +268,9 @@ func TestPausedBurstKeepsLastKnownWaits(t *testing.T) {
 	}
 }
 
-// Burst keeps its own, stricter age limit: with syncs slowed, data 8 minutes
-// old is still current for the dashboard, and burst calls for no VM on it.
+// Burst keeps its own, stricter age limit: with syncs slowed, data 7 minutes
+// old is still current for the dashboard, and burst calls for no VM on a queue
+// read more than 90 seconds ago (#648).
 func TestSlowedSyncDoesNotExtendBurst(t *testing.T) {
 	f := newWaitingFixture(t)
 	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET labels_json = '["self-hosted","linux","big"]' WHERE status = 'queued'`); err != nil {
@@ -290,7 +291,7 @@ func TestSlowedSyncDoesNotExtendBurst(t *testing.T) {
 		by     time.Duration // since the last step
 		wanted int
 		reason string
-	}{{4 * time.Minute, 1, ""}, {4 * time.Minute, 0, api.BurstReasonStale}} {
+	}{{80 * time.Second, 1, ""}, {20 * time.Second, 0, api.BurstReasonStale}, {5 * time.Minute, 0, api.BurstReasonStale}} {
 		f.e.advance(c.by)
 		ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
 		if ov.GitHub.Stale || ov.Waiting.Stale || ov.Waiting.Jobs != 3 {

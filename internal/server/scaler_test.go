@@ -308,31 +308,42 @@ func TestScalerStartsOnceForAWaitingJob(t *testing.T) {
 
 // Without a current read of GitHub nothing is decided, whatever the agents say.
 func TestScalerNeedsAFreshRead(t *testing.T) {
-	f := newScalerFixture(t)
-	f.off(0)
-	f.off(1)
-	f.minute()
-	f.job("queued", "", time.Hour)
+	begin := func() *scalerFixture {
+		f := newScalerFixture(t)
+		f.off(0)
+		f.off(1)
+		f.minute()
+		f.job("queued", "", time.Hour)
+		return f
+	}
+	// Never read at all: no job is known, so there is nothing to say of one. It
+	// can't be so again after a read, so this has a server of its own.
+	f := begin()
+	f.e.advance(time.Minute)
+	f.queueState(api.QueueRead{})
+	f.sample()
+	if st := f.read(); !st.Stale || st.On != 0 || st.DryRunUSD != 0 || st.QueueReadAt != nil || st.QueueAgeS != nil {
+		t.Errorf("never read: %+v", st)
+	}
+	f.wantRows()
+
+	f = begin()
 	for name, c := range map[string]struct {
-		age    time.Duration // 0: never read
+		age    time.Duration
 		failed bool
 	}{
 		"last read an hour ago": {age: time.Hour},
-		"never read":            {},
 		"last read 91 s ago":    {age: 91 * time.Second},
 		"failed since":          {2 * time.Minute, true},
 	} {
 		f.e.advance(time.Minute)
 		f.sync()
-		q := api.QueueRead{Failed: c.failed}
-		if at := f.e.now().Add(-c.age); c.age > 0 {
-			q.ReadAt = &at
-		}
-		f.queueState(q)
+		at := f.e.now().Add(-c.age)
+		f.queueState(api.QueueRead{Failed: c.failed, ReadAt: &at})
 		f.sample()
 		if st := f.read(); !st.Stale || st.On != 0 || st.DryRunUSD != 0 {
 			t.Errorf("%s: %+v", name, st)
-		} else if (st.QueueReadAt == nil) != (name == "never read") || (st.QueueAgeS == nil) != (st.QueueReadAt == nil) {
+		} else if st.QueueReadAt == nil || st.QueueAgeS == nil {
 			t.Errorf("%s: read at %v, age %v", name, st.QueueReadAt, st.QueueAgeS)
 		}
 		f.wantRows("start 1 jobs_stale", "start 2 jobs_stale") // once

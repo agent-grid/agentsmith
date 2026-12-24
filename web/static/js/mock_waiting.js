@@ -83,6 +83,10 @@
 //   ?mock=rotation  #588: 167 jobs wait and 30 run in more open runs than one
 //                  sync re-reads: 92 of the waiting and 8 of the running were
 //                  last read 12 minutes ago. All count, and the dry run says so.
+//   ?mock=queuestale  #648: the backlog, and the last queue read failed, the
+//                  one before is over 4 minutes old, while the full sync is current.
+//   ?mock=queuepending  #648: the backlog's 12 oldest jobs wait their turn in
+//                  a concurrency group: in no waiting count.
 //   ?mock=labelsets  #602: 75 jobs wait in three label sets, all with chromium,
 //                  which none of the 9 idle runners has. The largest set (54)
 //                  is not the oldest: that one asks for macOS, and its three
@@ -116,12 +120,14 @@ export const PAUSED_MODE = 'paused';
 export const FINISHED_MODE = 'finished';
 export const BACKLOG_MODE = 'backlog';
 export const ROTATION_MODE = 'rotation';
+export const QUEUE_STALE_MODE = 'queuestale';
+export const QUEUE_PENDING_MODE = 'queuepending';
 export const NO_AGENT_MODE = 'noagent';
 // The labels fixture with the on-demand dry run on (mock_burst.js).
 export const BURST_MODE = 'burst';
 export const LABEL_SETS_MODE = 'labelsets';
 export const MIXED_IDLE_MODE = 'mixedidle';
-export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, LABEL_SETS_MODE, MIXED_IDLE_MODE, BURST_MODE];
+export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, LABEL_SETS_MODE, MIXED_IDLE_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -477,8 +483,8 @@ const earlierRead = (name, jobs) => {
 };
 export function openTotals(jobs) {
   const finished = jobs.filter(j => j.probably_finished_at).length;
-  const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress');
-  return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length,
+  const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress' && j.status !== 'pending');
+  return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length, pending: jobs.filter(j => j.status === 'pending').length,
     oldest_created_at: waiting.length ? waiting.map(j => j.created_at).sort()[0] : null,
     running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length,
     running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished,
@@ -510,7 +516,7 @@ export const staleJob = (j, at) => (j.status === 'completed' ? j : { ...j, uncon
 const PAUSED_SINCE = T0 - 8 * MIN, PAUSED_UNTIL = T0 + 33 * MIN;
 const fixtureGitHub = now => (FX.PAUSED
   ? { configured: true, watched_repos: 2, last_success_at: iso(PAUSED_SINCE), next_retry_at: iso(PAUSED_UNTIL), pause_reason: 'github_reserve', rate_remaining: 0, source: 'app', connection: 'connected', stale: true }
-  : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected' });
+  : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected', ...(FX.QUEUE ? { queue: FX.QUEUE(now) } : {}) });
 
 // GET /api/ui/jobs in ?mock=paused, ?mock=finished, ?mock=backlog and ?mock=rotation: the open jobs, newest first.
 export function waitingJobs(q, only) {
@@ -566,6 +572,8 @@ const FIXTURES = {
       ROUTING: () => [['CI', 'test (1)', SMALL], ['CI', 'build', BIG]],
     };
   },
+  queuestale: () => ({ ...FIXTURES.backlog(), QUEUE: now => ({ interval_s: 60, read_at: iso(now - 250 * S), failed: true, last_error: 'GitHub answered 502', stale: true, display_stale: true }) }),
+  queuepending: () => ({ ...FIXTURES.backlog(), PENDING: 12, QUEUE: now => ({ interval_s: 60, read_at: iso(now - 45 * S) }) }),
   rotation: () => {
     const fx = FIXTURES.backlog();
     return { ...fx, WAITING: fx.WAITING.slice(0, 167), EPISODES: [[30 * MIN, 0, 167, 0]], EARLIER: { running: 8, waiting: 92, ago: 12 * MIN } };
@@ -949,7 +957,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : mode === LABEL_SETS_MODE ? 'labelsets' : mode === MIXED_IDLE_MODE ? 'mixedidle' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === QUEUE_STALE_MODE ? 'queuestale' : mode === QUEUE_PENDING_MODE ? 'queuepending' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : mode === LABEL_SETS_MODE ? 'labelsets' : mode === MIXED_IDLE_MODE ? 'mixedidle' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
@@ -961,6 +969,7 @@ export function useFixture(mode) {
     ...(FX.WAITING_AGES_S || []).map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
   for (const [i, ago] of FX.FINISHED || []) LIVE[i].probably_finished_at = iso(T0 - ago * S);
+  if (FX.PENDING) for (const j of LIVE.slice(-FX.PENDING)) j.status = 'pending';
   if (FX.EARLIER) {
     const early = [...LIVE.slice(0, FX.RUNNING.length).slice(-FX.EARLIER.running), ...LIVE.slice(-FX.EARLIER.waiting)];
     for (const j of early) j.confirmed_at = iso(T0 - FX.EARLIER.ago);

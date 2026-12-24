@@ -31,7 +31,7 @@ import * as warnings from '../warnings.js';
 import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { syncNow } from '../syncnow.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
-import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
+import { staleSync, staleQueue, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
 import { liveTiles } from '../livecards.js';
 import { costTile, costWarning } from '../costs.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
@@ -97,20 +97,21 @@ const QUEUE_HREF = `${OPEN_JOBS_HREF}&status=queued`;
 // with their time. Other unconfirmed rows (SPEC.md §3.1) stay in the table,
 // marked, but are only counted as unconfirmed.
 export function liveState(d) {
-  const { total, waiting, queued, oldest_created_at: created, running, running_fleet: onFleet, running_own_no_agent: onOwn = 0, unconfirmed, probably_finished: finished = 0,
+  const { total, waiting, queued, pending = 0, oldest_created_at: created, running, running_fleet: onFleet, running_own_no_agent: onOwn = 0, unconfirmed, probably_finished: finished = 0,
     waiting_earlier_read: waitingEarlier, running_earlier_read: runningEarlier } = d.live;
   // The Jobs status filter takes one value; link only when it covers all of them.
   const allQueued = waiting > 0 && queued === waiting;
-  // Waits are measured to at: now, or the last sync while that is all that is
-  // known.
-  const stale = staleSync(d.github), at = waitsTo(stale);
+  // Waits are measured to at: the last queue read, or the last sync while that
+  // is all that is known.
+  const stale = staleSync(d.github), staleWaits = staleQueue(d.github), at = waitsTo(stale, d.github);
   const oldest = created ? Math.max(0, (at - Date.parse(created)) / 1000) : 0;
-  return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
+  return { rows: d.running || [], stale, staleWaits, at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
 const SCALER_WORDS = {
   job_lost: 'lost a job at a stop',
   no_effect: 'start or stop had no effect',
+  vm_gone: 'has no VM in Azure any more',
   start_slow: 'was started, no runner online yet',
   stop_slow: 'is stopping for long',
   stop_late: 'is not stopped, though due',
@@ -290,9 +291,10 @@ function attentionItems(d, machines, details, ls) {
 // InfoTip. Null when GitHub is not connected (the banner covers that).
 function syncStatus(ctx, g) {
   if (!g.configured) return null;
-  const slowed = slowedWords(g);
+  const slowed = slowedWords(g), queue = g.queue || {};
   const facts = kit.tipFacts([
     ['Last sync', g.last_success_at ? ago(g.last_success_at) : kit.dash()],
+    queue.failed && queue.last_error ? ['Queue read error', queue.last_error] : null,
     CREDENTIAL_WORD[g.source] ? ['Signs in with', CREDENTIAL_WORD[g.source]] : null,
     ['Watched repos', String(g.watched_repos)],
     ['API requests left', isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : kit.dash()],
@@ -306,7 +308,7 @@ function syncStatus(ctx, g) {
   else if (g.last_success_at && g.stale) state = pill('warn', `GitHub synced ${fmtAgo(g.last_success_at)}: outdated`);
   else if (g.last_success_at) state = h('span', { class: 'pill pass' }, icon('pass'), h('span', { class: 'word' }, 'GitHub synced ', ago(g.last_success_at)));
   else state = pill('queued', 'GitHub not synced yet');
-  return h('span', { class: 'sync' }, state, slowed ? h('span', { class: 'sync-slowed', 'data-scope': 'sync-slowed' }, icon('warn'), slowed) : null, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }), syncNow(ctx, g));
+  return h('span', { class: 'sync' }, state, queue.read_at ? h('span', { class: 'muted', 'data-scope': 'queue-read' }, 'queue read ', ago(queue.read_at)) : null, slowed ? h('span', { class: 'sync-slowed', 'data-scope': 'sync-slowed' }, icon('warn'), slowed) : null, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }), syncNow(ctx, g));
 }
 
 // GitHub approved, and Settings waits for a confirm: never "connected".
@@ -381,7 +383,7 @@ function capabilityPanel(d, win, st) {
   const rows = d.capability, notes = capabilityNotes(d);
   if (!rows.length && !notes.length) return null;
   const words = (WINDOW_WORDS[win] || win).toLowerCase();
-  const at = waitsTo(st);
+  const at = waitsTo(st, d.github);
   // A second line under a cell's number.
   const under = t => (t ? h('span', { class: 'muted small cap-under' }, ` ${t}`) : null);
   // Runners that only might (group access not verified, labels not known), in words.
