@@ -212,7 +212,7 @@ console.log(all(el, n => n.tag === "th").map(text).join(","));
 console.log(all(el, n => n.tag === "tr" && n.attrs && /^scaler-machine:/.test(n.attrs["data-key"] || n.attrs["data-scope"] || "")).length + " machine rows, fold: " + text(find(el, n => n.classList && n.classList.contains("fold-label"))));
 console.log(["build-1", "build-3", "Stopping", "keep-on", "Confirmed", "$0.46"].map(w => whole.includes(w)).join(","));
 console.log("ids: " + ["00000000", "subscriptions", "resourceGroups", "example-rg", ".pem", "/home", "tenant", "client", "m-scaler"].filter(w => whole.includes(w)).join(",") + ".");
-console.log([{ refused: "max_usd" }, { refused: "runners_stale" }, { refused: "offers_unknown" }, { refused: "new_code" }, { lost_job: "acme/web#812" }, { error: "conflict" }, { error: "fell_back" }, { kind: "auto", stage: "starting" }, { refused: "job_gone" }, { ended: "off" }, { kind: "dry_run" }, { kind: "auto", stage: "sent" }, { kind: "auto" }].map(actionResult).join(" | "));
+console.log([{ refused: "max_usd" }, { refused: "runners_stale" }, { refused: "offers_unknown" }, { refused: "new_code" }, { lost_job: "acme/web#812" }, { refused: "jobs_unread" }, { kind: "auto", ended: "failed", error: "conflict" }, { kind: "auto", ended: "failed", error: "fell_back" }, { kind: "auto", ended: "failed", error: "new_code" }, { kind: "auto", ended: "off", stage: "confirmed", error: "unavailable" }, { kind: "auto", stage: "stopping", error: "unavailable" }, { kind: "auto", ended: "dropped", error: "switched_off" }, { kind: "auto", ended: "work", error: "not_idle" }, { kind: "auto", ended: "gone" }, { kind: "auto", stage: "starting" }, { refused: "job_gone" }, { ended: "off" }, { kind: "dry_run" }, { kind: "auto", stage: "sent" }, { kind: "auto" }].map(actionResult).join(" | "));
 console.log(text(find(el, k => k.attrs && k.attrs["data-scope"] === "scaler-read")).replace(/\d[^·]*/g, "TIME ").trim());
 const { listAge } = await import("./js/scaler.js");
 const readLine = c => { const n = find(c, k => k.attrs && k.attrs["data-scope"] === "scaler-read"); return n ? text(n).replace(/\d[^·]*/g, "TIME ").trim() : ""; };
@@ -231,7 +231,7 @@ console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { mac
 		"4 machine rows, fold: Numbers, machines and last actions",
 		"true,true,true,true,true,true",
 		"ids: .",
-		"Not done: daily limit reached | Not done: GitHub's list of runners is too old | Not done: can't read what it offers, so it is left alone | Not done: new_code | Job lost: acme/web#812 | Failed: conflict | Failed: Azure turned it off again | Starting | Not done: the job no longer waits | Went off | Dry run | Sent | Decided",
+		"Not done: daily limit reached | Not done: GitHub's list of runners is too old | Not done: can't read what it offers, so it is left alone | Not done: new_code | Job lost: acme/web#812 | Not done: some new jobs are not read yet | Failed: Azure is doing something else with the VM | Failed: Azure turned it off again | Failed: new_code | Went off | Stopping | Not sent: switched off | Not stopped: working, or not idle long enough | The VM no longer exists | Starting | Not done: the job no longer waits | Went off | Dry run | Sent | Decided",
 		"Last decision TIME · GitHub's list read TIME",
 		"12s old | no list age: Last decision TIME | off: ",
 		"Start: daily limit reached",

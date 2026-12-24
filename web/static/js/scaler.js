@@ -79,6 +79,7 @@ const MACHINE_STATE = {
 // and the server's own codes. A code without words is shown as it is.
 const REASON = {
   jobs_stale: 'GitHub\'s list of waiting jobs is too old',
+  jobs_unread: 'some new jobs are not read yet',
   runners_stale: 'GitHub\'s list of runners is too old',
   offers_unknown: 'can\'t read what it offers, so it is left alone',
   held: 'held by a label',
@@ -102,7 +103,7 @@ const REASON = {
   history_unknown: 'can\'t read what jobs asked for',
   last_on: 'the last one on for its jobs',
   // The server's last check before it sends (internal/server/scaler_act.go).
-  switched_off: 'switched off meanwhile',
+  switched_off: 'switched off',
   azure_unreadable: 'Azure can\'t be read',
   tag_missing: 'the machine lacks the tag in Azure',
   power_changed: 'its power state changed meanwhile',
@@ -113,16 +114,28 @@ const REASON = {
 };
 export const reasonWords = code => REASON[code] || code;
 
-const ENDED = { on: 'Came on', done: 'Done', failed: 'Failed', off: 'Went off', work: 'Worked again', dropped: 'Not sent again' };
+// How a row ended, when that says it all.
+const ENDED = { on: 'Came on', done: 'Done', off: 'Went off', gone: 'The VM no longer exists' };
 const STAGE = { sent: 'Sent', starting: 'Starting', stopping: 'Stopping', confirmed: 'Confirmed' };
-// The two errors of the server's own; any other is Azure's code, shown as it is.
-const ERROR = { no_effect: 'it had no effect', fell_back: 'Azure turned it off again' };
+// ERROR is the last error of a row in words: the server's own two, and
+// Azure's as internal/azurepower names them. Another is shown as it is.
+const ERROR = {
+  no_effect: 'it had no effect', fell_back: 'Azure turned it off again',
+  credential: 'Azure refuses the sign-in', forbidden: 'Azure does not allow it', not_found: 'Azure does not know the VM',
+  rate_limited: 'Azure asks to wait', conflict: 'Azure is doing something else with the VM', unavailable: 'Azure gave no clear answer', invalid: 'Azure refuses the request',
+};
+const why = code => ERROR[code] || reasonWords(code);
 
-// actionResult is how a recorded decision went, in a word or two.
+// actionResult is how a recorded decision went, in a word or two. How it
+// ended comes first: the server keeps the last error also on a row that
+// worked in the end or is still open, so an error alone says nothing.
 export function actionResult(a) {
   if (a.refused) return `Not done: ${reasonWords(a.refused)}`;
   if (a.lost_job) return `Job lost: ${a.lost_job}`;
-  if (a.error) return `Failed: ${ERROR[a.error] || a.error}`;
+  if (a.ended === 'failed') return `Failed: ${a.error ? why(a.error) : 'no reason recorded'}`;
+  // Not sent again, and a stop given up because the machine got work: the reason is in error.
+  if (a.ended === 'dropped') return a.error ? `Not sent: ${why(a.error)}` : 'Not sent again';
+  if (a.ended === 'work') return a.error ? `Not stopped: ${why(a.error)}` : 'Not stopped: it worked again';
   if (a.ended) return ENDED[a.ended] || a.ended;
   if (a.kind === 'dry_run') return 'Dry run';
   return STAGE[a.stage] || a.stage || 'Decided';
