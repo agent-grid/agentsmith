@@ -69,6 +69,14 @@ export function makeStore(st) {
         return st;
       });
     },
+    // costs: vm_prices, the whole price list, and vm_limit, PATCH.
+    async costs(patch) {
+      return serial(async () => {
+        const out = await api.patchSettings(patch);
+        for (const k of ['vm_prices', 'vm_limit']) st[k] = out[k];
+        return st;
+      });
+    },
     // rules: the whole provider rule list, PATCH {provider_rules}. Held by
     // the same one-at-a-time guard as write() for the whole request, so an
     // older list can never land after a newer one, and only the rules are

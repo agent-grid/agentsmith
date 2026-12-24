@@ -644,4 +644,15 @@ ALTER TABLE machines ADD COLUMN cpu_cores_t INTEGER;
 ALTER TABLE machines ADD COLUMN stopped_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE machines ADD COLUMN stopped_by TEXT NOT NULL DEFAULT '';
 `,
+	// v34: what a cloud billed per UTC day, service and region (SPEC.md §3.9).
+	`
+CREATE TABLE cloud_costs (
+  day         TEXT NOT NULL,              -- 2026-05-10
+  service     TEXT NOT NULL,
+  region      TEXT NOT NULL,
+  usd         REAL NOT NULL,
+  imported_at INTEGER NOT NULL,
+  PRIMARY KEY (day, service, region)
+) WITHOUT ROWID;
+`,
 }

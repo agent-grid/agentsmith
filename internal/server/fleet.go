@@ -69,6 +69,8 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("POST /api/ui/machines/{id}/stop-mark", s.requireSession(s.handleStopMark))
 	m.HandleFunc("DELETE /api/ui/machines/{id}/stop-mark", s.requireSession(s.handleStopMark))
 	m.HandleFunc("GET /api/ui/costs", s.requireSession(s.handleCosts))
+	m.HandleFunc("GET /api/ui/cloud-costs", s.requireSession(s.handleCloudCosts))
+	m.HandleFunc("PUT /api/ui/cloud-costs", s.requireSession(s.handleCloudCostsPut))
 	m.HandleFunc("GET /api/ui/settings", s.requireSession(s.handleSettingsGet))
 	m.HandleFunc("PUT /api/ui/settings", s.requireSession(s.handleSettingsPut))
 	m.HandleFunc("PATCH /api/ui/settings", s.requireSession(s.handleSettingsPatch))
