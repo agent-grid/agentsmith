@@ -11,6 +11,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // When the scaler decides, and how old what it decides on may be (SPEC.md §3.10

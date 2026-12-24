@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -579,7 +580,7 @@ func (s *Store) queueRead(ctx context.Context, lastSuccess *time.Time) (api.Queu
 	if l.ReadAt != nil && q.ReadAt != nil {
 		q.ListCapped = slices.ContainsFunc(watched, func(r string) bool {
 			at, ok := l.ReadAt[r]
-			return !ok || q.ReadAt.Unix()-at > int64(QueueStaleAfter/time.Second) || Ahead(Time(at), s.now())
+			return !ok || q.ReadAt.Unix()-at > int64(QueueStaleAfter/time.Second)
 		})
 	}
 	if l.ReadAt != nil && len(watched) > 0 {
@@ -602,13 +603,13 @@ func (s *Store) queueRead(ctx context.Context, lastSuccess *time.Time) (api.Queu
 // oldestJobsRead is when the jobs of the watched repositories' open runs were
 // read, the longest ago: 0 when one never was, math.MaxInt64 with none open.
 func (s *Store) oldestJobsRead(ctx context.Context, watched []string) (int64, error) {
-	args := []any{s.now().Add(-QueueHorizon).Unix()}
+	var args []any
 	for _, r := range watched {
 		args = append(args, r)
 	}
 	var oldest sql.NullInt64
 	err := s.DB.QueryRowContext(ctx, `SELECT MIN(COALESCE(jobs_read_at,0)) FROM runs
-		WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=?
+		WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(s.now())+`
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`)`, args...).Scan(&oldest)
 	if !oldest.Valid {
 		return math.MaxInt64, err
@@ -623,15 +624,41 @@ func (s *Store) SaveQueueRead(ctx context.Context, q api.QueueRead) error {
 	return s.PutState(ctx, stateQueueRead, q)
 }
 
-// QueueHorizon is how long ago a run may have been created to be read with the
-// queue.
+// QueueHorizon is how long ago a run may have been created, started again or
+// changed to be read with the queue; one in progress is read for longer
+// (runInQueue).
 const QueueHorizon = 72 * time.Hour
+
+// runOpenedAt is when a run's current attempt began: GitHub keeps created_at
+// when a run is started again and moves run_started_at (#653). A run that
+// GitHub lists as queued for good has neither within QueueHorizon, so it is
+// not read again and again.
+const runOpenedAt = `MAX(created_at,COALESCE(run_started_at,0))`
+
+// RunLimit is how long GitHub lets a workflow run go on: 35 days.
+const RunLimit = 35 * 24 * time.Hour
+
+// runInQueue is the SQL condition for the open runs that are read with the
+// queue at now: a run can get a waiting job long after it began (#686).
+//   - Its current attempt began within QueueHorizon.
+//   - GitHub changed it within QueueHorizon (updated_at, which moves when one
+//     of its jobs starts).
+//   - It is in progress and began within RunLimit: when the job that runs
+//     ends, the next one waits, and updated_at does not move for that.
+//
+// A run that GitHub lists as queued for good is none of these.
+func runInQueue(now time.Time) string {
+	from := now.Add(-QueueHorizon).Unix()
+	return fmt.Sprintf(`(%s>=%d OR updated_at>=%d OR (status='in_progress' AND %s>=%d))`,
+		runOpenedAt, from, from, runOpenedAt, now.Add(-RunLimit).Unix())
+}
 
 // UnreadRun is an open run whose jobs are not known as of the queue read.
 type UnreadRun struct {
 	ID             int64
 	Repo, Workflow string
-	// Since is when its jobs were last read, or its creation if never.
+	// Since is when its jobs were last read, or when its current attempt
+	// began if that is later or they never were.
 	Since time.Time
 }
 
@@ -655,12 +682,12 @@ func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
 	if q.ReadAt != nil {
 		readSince = q.ReadAt.Add(-QueueStaleAfter).Unix()
 	}
-	args := []any{s.now().Add(-QueueHorizon).Unix(), readSince, s.now().Add(ClockSlack).Unix()}
+	args := []any{readSince, s.now().Add(ClockSlack).Unix()}
 	for _, r := range watched {
 		args = append(args, r)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,CASE WHEN jobs_read_at>0 THEN jobs_read_at ELSE created_at END AS since
-		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=? AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<? OR jobs_read_at>?)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,MAX(COALESCE(jobs_read_at,0),`+runOpenedAt+`) AS since
+		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(s.now())+` AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<? OR jobs_read_at>?)
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`) ORDER BY since,id`, args...)
 	if err != nil {
 		return nil, err
@@ -696,14 +723,14 @@ type QueueRun struct {
 	JobsReadAt time.Time
 }
 
-// QueueRuns lists repo's stored runs that are queued or in progress and were
-// created since from, newest first.
-func (s *Store) QueueRuns(ctx context.Context, repo string, from time.Time) ([]QueueRun, error) {
+// QueueRuns lists repo's stored runs that are queued or in progress and are
+// read with the queue at now (runInQueue), newest first.
+func (s *Store) QueueRuns(ctx context.Context, repo string, now time.Time) ([]QueueRun, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,updated_at,
 		EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status IN ('queued','waiting','pending','requested')),
-		`+runUnread+`,COALESCE(jobs_read_at,0)
-		FROM runs WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=?
-		ORDER BY created_at DESC,id DESC`, strings.ToLower(repo), from.Unix())
+		`+runUnread+`,COALESCE(jobs_read_at,0),COALESCE(run_started_at,0)
+		FROM runs WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(now)+`
+		ORDER BY +created_at DESC,id DESC`, strings.ToLower(repo))
 	if err != nil {
 		return nil, err
 	}
@@ -711,10 +738,14 @@ func (s *Store) QueueRuns(ctx context.Context, repo string, from time.Time) ([]Q
 	var out []QueueRun
 	for rows.Next() {
 		var q QueueRun
-		var created, updated, read int64
+		var created, updated, read, started int64
 		if err := rows.Scan(&q.Run.ID, &q.Run.Name, &q.Run.Event, &q.Run.Branch, &q.Run.SHA, &q.Run.Status, &q.Run.Conclusion,
-			&q.Run.Attempt, &created, &updated, &q.Waiting, &q.Unread, &read); err != nil {
+			&q.Run.Attempt, &created, &updated, &q.Waiting, &q.Unread, &read, &started); err != nil {
 			return nil, err
+		}
+		if started > 0 {
+			at := Time(started)
+			q.Run.Started = &at
 		}
 		if q.Run.Created, q.Run.Updated = Time(created), Time(updated); read > 0 {
 			q.JobsReadAt = Time(read)
