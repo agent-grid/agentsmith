@@ -38,8 +38,9 @@ notices:
 # umask 022: install.sh --server --from-dist refuses group-writable files
 # (Ubuntu's default umask is 002).
 # Every binary is checked against go.mod's toolchain as soon as it is built
-# (with GOTOOLCHAIN=local an older Go builds without a warning). A failure
-# removes dist/, so that no half-built directory is installed from.
+# (with GOTOOLCHAIN=local an older Go builds without a warning). A build or a
+# check that fails removes dist/, so that no half-built directory is installed
+# from.
 # tests: sh scripts/make-dist-go_test.sh
 dist:
 	rm -rf dist
@@ -49,7 +50,7 @@ dist:
 		name=agentsmith-$$os-$$arch; if [ "$$os" = windows ]; then name=$$name.exe; fi; \
 		echo "build dist/$$name"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath \
-			-ldflags "$(LDFLAGS)" -o dist/$$name ./cmd/agentsmith; \
+			-ldflags "$(LDFLAGS)" -o dist/$$name ./cmd/agentsmith || { rm -rf dist; exit 1; }; \
 		GO="$(GO)" sh scripts/check-go-toolchain.sh dist/$$name || { rm -rf dist; exit 1; }; \
 	done
 	umask 022 && cp scripts/install.sh scripts/install.ps1 dist/
