@@ -282,38 +282,66 @@ func (s *Store) VMPrices(ctx context.Context) (vmcost.Prices, error) {
 	return p, err
 }
 
-// UpdateVMLimit stores the daily compute limit, unless check refuses it for what
-// is stored in the same transaction.
-func (s *Store) UpdateVMLimit(ctx context.Context, l api.VMLimit, check func(cur api.VMLimit, set api.ScalerSettings) error) error {
-	raw, err := json.Marshal(l)
-	if err != nil {
-		return err
-	}
+// VMCostChange is what a change of the price list or the daily limit is judged
+// by, as stored in its transaction.
+type VMCostChange struct {
+	Prices vmcost.Prices
+	Limit  api.VMLimit
+	Scaler api.ScalerSettings
+	Names  map[string]string // display name by machine id
+}
+
+// UpdateVMCosts stores prices and limit, nil for no change, unless check
+// refuses them.
+func (s *Store) UpdateVMCosts(ctx context.Context, prices *[]api.VMPrice, limit *api.VMLimit, check func(cur VMCostChange) error) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var cur api.VMLimit
-	var was string
-	switch err := tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = ?`, SettingVMLimit).Scan(&was); {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return err
-	default:
-		if err := json.Unmarshal([]byte(was), &cur); err != nil {
+	cur := VMCostChange{Names: map[string]string{}}
+	for key, dst := range map[string]any{SettingVMPrices: &cur.Prices, SettingVMLimit: &cur.Limit} {
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = ?`, key).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(raw), dst)
+		}
+		if err != nil {
 			return err
 		}
 	}
-	set, err := scalerSettings(ctx, tx)
-	if err != nil {
+	if cur.Scaler, err = scalerSettings(ctx, tx); err != nil {
 		return err
 	}
-	if err := check(cur, set); err != nil {
+	for _, m := range cur.Scaler.Machines {
+		var name string
+		if err := tx.QueryRowContext(ctx, `SELECT display_name FROM machines WHERE id = ?`, m.MachineID).Scan(&name); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		cur.Names[m.MachineID] = name
+	}
+	if err := check(cur); err != nil {
 		return err
 	}
-	if err := putSettingTx(ctx, tx, SettingVMLimit, raw); err != nil {
-		return err
+	put := func(key string, v any) error {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		return putSettingTx(ctx, tx, key, raw)
+	}
+	if prices != nil {
+		if err := put(SettingVMPrices, *prices); err != nil {
+			return err
+		}
+	}
+	if limit != nil {
+		if err := put(SettingVMLimit, *limit); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

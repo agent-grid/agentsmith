@@ -215,13 +215,16 @@ export function costCard(ctx, store, bill) {
     e.preventDefault();
     try {
       const patch = { vm_prices: rows.map(r => r.get()), vm_limit: { usd_per_day: limit.get() || 0 } };
-      const live = store.st.scaler || {}, was = (store.st.vm_limit || {}).usd_per_day || 0;
-      if ((live.stop_enabled || live.start_enabled) && patch.vm_limit.usd_per_day > was) {
-        const done = await confirmPassword({ ctx, opener: save, confirmLabel: 'Save', detail: `The daily limit goes from ${was ? usd(was) : 'none'} to ${usd(patch.vm_limit.usd_per_day)}.`,
-          why: 'Machines are started automatically. Asked again so a signed-in browser alone cannot raise what they may cost.',
+      try {
+        await store.costs(patch);
+      } catch (err) {
+        // Machines are started automatically, and this could let them cost more.
+        if (err.code !== 'wrong_password') throw err;
+        const done = await confirmPassword({ ctx, opener: save, confirmLabel: 'Save', detail: 'The daily limit goes up, or a machine counts for less.',
+          why: 'Asked again so a signed-in browser alone cannot raise what automatically started machines may cost.',
           action: password => store.costs({ ...patch, password }) });
         if (!done) return;
-      } else await store.costs(patch);
+      }
       fill();
       say('ok', 'Saved.');
     } catch (err) {

@@ -605,3 +605,52 @@ func TestScalerAsksWhatAStartNeeds(t *testing.T) {
 	}
 	l.wantSent("start 1")
 }
+
+// While live, a lower price of a listed machine lets more be spent, so it needs
+// the password, by a pattern too. A higher, a new or a removed one does not,
+// and the day a machine cost money without a price nothing is started.
+func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
+	l := waiting(t)
+	patch := func(want int, password string, rows ...string) {
+		t.Helper()
+		l.prices(0.01, 0.02)
+		body := `{"vm_prices":[` + strings.Join(rows, ",") + `],"vm_limit":{"usd_per_day":100},"password":"` + password + `"}`
+		if got := string(l.e.mustStatus(want, "PATCH", "/api/ui/settings", body)); want == 401 && !strings.Contains(got, "wrong_password") {
+			t.Errorf("%s: %s", body, got)
+		}
+		st, err := l.e.st.Settings(t.Context())
+		if err != nil || want == 401 && (len(st.VMPrices) != 2 || *st.VMPrices[0].ComputeUSDPerHour != 0.01) {
+			t.Errorf("%s: stored %+v, %v", body, st.VMPrices, err)
+		}
+	}
+	row := func(name, usd string) string { return `{"names":["` + name + `"],"compute_usd_per_hour":` + usd + `}` }
+	one, two := row("build-1", "0.01"), row("build-2", "0.02")
+	lower := row("build-1", "0.005")
+	for range 7 { // to be told to ask is no wrong password
+		patch(401, "", lower, two)
+	}
+	patch(401, "nope", lower, two)
+	patch(401, "", row("build-*", "0.01"))
+	patch(200, testPassword, lower, two)
+	patch(200, "", row("build-1", "0.03"), two)
+	patch(200, "", one, two, row("other-1", "0.001"))
+	l.live(false, false)
+	patch(200, "", lower, two)
+
+	l = idling(t) // both were on today
+	l.off(0)
+	l.live(false, false)
+	l.minute()
+	l.minute()
+	l.live(true, true)
+	l.hub(func() { l.agent[1], l.runner[1].Busy = true, true })
+	l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"vm_prices":[`+two+`]}`)
+	l.job("queued", "", time.Hour)
+	l.minute()
+	l.minute()
+	l.wantSent()
+	st := l.read()
+	if !slices.Contains(st.NoPrice, l.id[0]) || !slices.ContainsFunc(st.Refusals, func(r api.ScalerRefusal) bool { return r.Action == "start" && r.Reason == "price_unknown" }) {
+		t.Errorf("no price %q, refusals %+v", st.NoPrice, st.Refusals)
+	}
+}
