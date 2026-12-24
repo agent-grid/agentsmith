@@ -166,12 +166,16 @@ function heldCell(scope, runners, reason, title) {
   return h('span', { class: ['status-stack', 'end'], 'data-scope': scope, title }, h('span', { class: 'nowrap runners-held' }, runners), h('span', { class: 'muted small runners-note' }, reason));
 }
 
+// A drain holds the machine's runners, unless it was undone on the machine
+// itself ("Undrained locally"): then they serve, and are down with the machine.
+const holds = m => !!m.drain && m.drain.state !== 'overridden';
+
 function runnersCell(m) {
   // Nothing of it is meant to run: the count and why, never "0 of 0" (#649).
   const all = m.runners.total, runners = `${all} ${all === 1 ? 'runner' : 'runners'}`;
   // Draining with nothing left running: held with the machine, never "0 of
   // 0". A drain comes before a stop mark, as in the server's counts.
-  if (all > 0 && !m.runners.online && m.drain) return heldCell(`runners-held:${m.id}`, runners, 'held: machine draining', 'The machine is draining: its runners take no new jobs until it serves again.');
+  if (all > 0 && !m.runners.online && holds(m)) return heldCell(`runners-held:${m.id}`, runners, 'held: machine draining', 'The machine is draining: its runners take no new jobs until it serves again.');
   if (all > 0 && m.stopped) return heldCell(`runners-held:${m.id}`, runners, 'machine stopped on purpose', 'The machine was stopped on purpose. Its runners take no jobs until it is started again.');
   if (all > 0 && m.runners.stopped === all) return heldCell(`runners-held:${m.id}`, runners, all === 1 ? 'stopped on purpose' : 'all stopped on purpose', STOPPED_RULE);
   if (m.status === 'offline') return h('span', { title: `${m.runners.total} runners, none online` }, kit.dash());
@@ -182,7 +186,7 @@ function runnersCell(m) {
     const held = m.runners.stopped || 0, down = all - held;
     const title = `${held ? `${held} stopped on purpose. The other ${down}: not` : 'Not'} stopped on purpose as far as the agent can tell: a runner counts as that only when its service is disabled. ${STOPPED_RULE}`;
     return held ? heldCell(`runners-down:${m.id}`, runners, [h('div', null, `${held} stopped on purpose`), h('div', null, offlineFlag(down))], title)
-      : h('span', { class: 'nowrap', 'data-scope': `runners-down:${m.id}`, title }, `${runners}, none online`);
+      : heldCell(`runners-down:${m.id}`, runners, h('span', { class: 'flag warn', 'data-scope': 'runners-offline' }, icon('warn'), ' none online'), title);
   }
   const count = h('span', { class: 'nowrap', title: `${m.runners.total} runners in total` },
     String(m.runners.busy), h('span', { class: 'muted' }, ` of ${m.runners.online}`));
@@ -192,9 +196,11 @@ function runnersCell(m) {
   const waiting = waitingNote(m), old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
   const stopped = m.runners.stopped || 0;
   // The rest that is down: a fault, unless the machine is draining.
-  const off = m.drain ? 0 : Math.max(0, m.runners.total - m.runners.online - stopped);
+  const off = holds(m) ? 0 : Math.max(0, m.runners.total - m.runners.online - stopped);
   const notes = [
     stopped > 0 ? [`${m.runners.online} online · ${stopped} stopped on purpose`, off ? [' · ', offlineFlag(off)] : null] : null,
+    // Some down and none stopped on purpose: a fault, said in its colour.
+    !stopped && off ? offlineFlag(off) : null,
     m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
     waiting,
   ].filter(Boolean);
@@ -202,6 +208,7 @@ function runnersCell(m) {
   const mw = m.waiting;
   const tip = [
     stopped > 0 ? `${m.runners.total} runners in total. ${STOPPED_RULE}` : null,
+    !stopped && off ? `${m.runners.total} runners in total, ${off} not running. Not stopped on purpose as far as the agent can tell: a runner counts as that only when its service is disabled.` : null,
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
     old ? `The waiting jobs are last known, ${old}: GitHub sync is not current. The runners are live, from the agent.` : null,
     ...machineWaitingTip(mw, fullestDisk(m.latest)),

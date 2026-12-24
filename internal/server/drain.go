@@ -109,6 +109,13 @@ func drainView(ctx context.Context, st *store.Store, id string, online bool, now
 	return md, false, nil
 }
 
+// drainHolds: the drain keeps the machine's runners from serving on purpose.
+// One undone on the machine itself (api.DrainOverridden) holds nothing, also
+// once the machine is offline: it was serving, so that is an outage (#655).
+func drainHolds(d *api.MachineDrain) bool {
+	return d != nil && d.State != api.DrainOverridden
+}
+
 // drainReady is the one rule, through the store.
 func drainReady(ctx context.Context, st *store.Store, id string, d store.DrainRow, now time.Time) (bool, error) {
 	if !d.Draining() {

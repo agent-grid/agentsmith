@@ -49,7 +49,14 @@ const T0 = Date.now();
 // the runners whose service is disabled; off: those that are down without it.
 // ?mock=helddown: none online, two stopped on purpose and three down.
 // ?mock=heldmachine: build-1 is offline and marked as stopped on purpose.
-const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], off: [] }, heldmixed: { on: [1, 2], off: [3] }, helddown: { on: [1, 2], off: [3, 4, 5] }, heldmachine: { on: [], off: [], marked: true } };
+const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], off: [] }, heldmixed: { on: [1, 2], off: [3] }, helddown: { on: [1, 2], off: [3, 4, 5] },
+  // ?mock=downsome, downall: none stopped on purpose; one of the five is down, or all are.
+  downsome: { on: [], off: [3] }, downall: { on: [], off: [1, 2, 3, 4, 5] },
+  // ?mock=undrainedsome, undrainedall: build-1 was undrained on the machine itself
+  // and is up; one of its five runners is down, or all are.
+  // ?mock=undraineddown: the same machine, then itself offline.
+  undrainedsome: { on: [], off: [3], undrained: true }, undrainedall: { on: [], off: [1, 2, 3, 4, 5], undrained: true },
+  undraineddown: { on: [], off: [], undrained: true, down: true }, heldmachine: { on: [], off: [], marked: true } };
 const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
@@ -140,7 +147,7 @@ const MACHINES = [
     id: 'm-1c5e9a37', display_name: 'build-1', perf: 1.0, idle: 4, disk_total: 476 * GiB, disk_used: 190 * GiB,
     host: { swap_total: 8 * GiB, hostname: 'build-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 16, mem_total: 64 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
-    offlineSince: HELD[SCENARIO].marked ? T0 - 2 * HOUR : null,
+    offlineSince: HELD[SCENARIO].marked || HELD[SCENARIO].down ? T0 - 2 * HOUR : null,
   }] : []),
 ].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
 
@@ -150,7 +157,9 @@ const loadOf = (m, v) => (m.host.os === 'windows' ? null : round1(v));
 // Drains by machine id (SPEC.md §3.4). from: the request; kind picks the
 // scenario drainView renders. ?mock=healthy has none. Mutated by PUT and
 // DELETE /drain.
-const DRAINS = new Map(HEALTHY || SCENARIO === 'offline' ? [] : [
+const DRAINS = new Map(HELD[SCENARIO]?.undrained ? [
+  ['m-1c5e9a37', { kind: 'overridden', from: T0 - 4 * HOUR, until: 'undrain', by: 'dashboard', overriddenAt: T0 - 3 * HOUR }],
+] : HEALTHY || SCENARIO === 'offline' ? [] : [
   ['m-7f3a1c20', { kind: 'draining', from: T0 - 18 * MIN, until: 'reboot', by: 'dashboard' }],
   ['m-c41d8e09', { kind: 'idle', from: T0 - 25 * MIN, until: 'undrain', by: 'cli' }],
   ['m-5e0f6a3b', { kind: 'drained', from: T0 - 4 * HOUR, until: 'undrain', by: 'dashboard', drainedAt: T0 - 3 * HOUR - 40 * MIN }],
@@ -1409,10 +1418,11 @@ function runnerLabels(q, mode, waiting = false) {
       counts.total++;
       if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
       // As the server: draining, then machine stopped, then service stopped.
-      if (m.drain) counts.draining = (counts.draining || 0) + 1;
+      // A drain undone on the machine holds nothing, also once it is offline.
+      if (m.drain && m.drain.state !== 'overridden') counts.draining = (counts.draining || 0) + 1;
       else if (m.stopped) counts.machine_stopped = (counts.machine_stopped || 0) + 1;
       else if (r.service_state === 'disabled') counts.stopped = (counts.stopped || 0) + 1;
-      if (m.status !== 'offline' && !m.drain && r.listener) {
+      if (m.status !== 'offline' && (!m.drain || m.drain.state === 'overridden') && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;
         if (known.some(label => /(?:^|[-_.:/])releases?(?:$|[-_.:/])/.test(label))) counts.reserved++;
