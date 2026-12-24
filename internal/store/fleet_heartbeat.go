@@ -82,6 +82,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	} else if latest != nil {
 		return out, latest
 	}
+	if latest == nil {
+		if err := recordBoot(ctx, tx, machineID, hc.AgentSentAt, now, h.UptimeS); err != nil {
+			return out, err
+		}
+	}
 	// An accepted heartbeat clears a refusal only when it was received later
 	// than the last refusal; in the same second the refusal wins.
 	if _, err := tx.ExecContext(ctx,
@@ -249,12 +254,12 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint,
 			   exposed = excluded.exposed, service_state = excluded.service_state,
 			   idle_since = CASE WHEN excluded.idle_at IS NULL THEN runners.idle_since
-			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? THEN runners.idle_since
+			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.idle_since <= ? THEN runners.idle_since
 			     ELSE excluded.idle_since END,
 			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
 			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
-			exposedColumn(r), r.ServiceState, idle, idle, Unix(now.Add(-OnlineAfter)))
+			exposedColumn(r), r.ServiceState, idle, idle, Unix(now.Add(-OnlineAfter)), Unix(now)) // idle since a time to come: the clock was set back
 		if err != nil {
 			return false, err
 		}

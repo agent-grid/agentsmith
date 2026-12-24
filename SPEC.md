@@ -187,12 +187,19 @@ The set of roots = roots seen in `ps` ∪ managed roots ∪ `observe` entries in
 Only `root_hash` (first 12 hex of SHA-256 of the absolute root) leaves the machine, never the path.
 
 **Stopped on purpose (#603).** A runner that is not running and whose service is turned off on its machine reads "Stopped on purpose", not offline. That is all that is known: on macOS and Windows one whose service was disabled while it ran and that crashed later reads the same (Linux tells a failed unit apart). For an observed runner without a listener the agent reads, and never changes, whether its service is disabled, and sends it as `RunnerState.service_state`: `disabled` or `enabled`, absent when not known.
-- **Which service, Linux:** every `actions.runner.….service` system unit whose `WorkingDirectory` is the root, since only root writes unit files, and also the unit that `<root>/.service` names (the runner's `svc.sh` writes it). A folder set up twice has two units: the runner is disabled only when every one of them is, so an old, disabled unit never speaks for the new one. A user unit there, or more than 8 units, makes it not known. A job can rewrite `.service`. Beside units of the root it can then only keep the runner offline, and it never counts when it names a unit that runs from another known runner's root. Only for a runner with no unit of its own that the agent can read could it name the disabled unit of a runner the agent doesn't know, and read "Stopped on purpose".
-- **Which service, macOS:** the plist whose path is in `<root>/.service`: the one `svc.sh` installed last. An older plist for the same folder is not looked at. A job runs as the service's own user, so it can name another runner's plist or really disable its own service, and its runner then reads "Stopped on purpose"; this can't be closed.
+- **Which service, Linux:** every `actions.runner.….service` system unit whose `WorkingDirectory` is the root, since only root writes unit files, and also the unit that `<root>/.service` names (the runner's `svc.sh` writes it). A folder set up twice has two units: the runner is disabled only when every one of them is, so an old, disabled unit never speaks for the new one. A user unit there, or more than 8 units, makes it not known. Every other unit that names the folder is asked as well (found by folder, below), so an old, disabled unit of the usual name never speaks for an enabled one written by hand. A job can rewrite `.service`. Beside units of the root it can then only keep the runner offline, and it never counts when it names a unit that runs from another known runner's root. Only for a runner with no unit of its own that the agent can read could it name the disabled unit of a runner the agent doesn't know, and read "Stopped on purpose".
+- **Which service, macOS:** the plist whose path is in `<root>/.service`: the one `svc.sh` installed last. When that plist reads disabled, every other job that names the folder is asked as well (found by folder, below), so an old, disabled plist never speaks for an enabled job written by hand. Without a `.service` the agent can read (a daemon written by hand, or a folder it may not enter), those jobs alone are the runner's service. A job runs as the service's own user, so it can name another runner's plist or really disable its own service, and its runner then reads "Stopped on purpose"; this can't be closed.
+- **Found by folder (#625):** every launchd job or system unit, whatever its name, that names the root. Alone they are the runner's service on macOS without a readable `.service` and on Linux without a unit in the first list above; beside a service of the usual name they are asked as well. A job names the root with a program argument inside it, its working directory at or in it, or the root inside a shell line. A relative argument counts from the working directory. Every path is also compared with its symbolic links resolved, as far as the agent may follow them, and on macOS without regard to letter case. Paths are compared by whole parts, so `runner-1` is not `runner-10`. Alone, at least one of the jobs must have its program or its working directory in the root, outside `_work` and `_diag`: a cleanup job is no service. The root itself is known from the runner's `observe` entry, so its folder need not be readable. The rule is the one above: the runner is disabled only when every one of these jobs is. A folder set up under three names has three jobs: all three disabled reads "Stopped on purpose"; the current one enabled, or never disabled and so not in launchd's list, does not. Read are the files named `*.plist` in `/Library/LaunchDaemons`, `/Library/LaunchAgents` and the agent account's own `~/Library/LaunchAgents` (XML or binary property lists, parsed by the agent), or the `*.service` files of the systemd unit directories and of the account's user units, each with its drop-in files (`<unit>.d/*.conf`). launchd and systemd load no other name, so a backup copy such as `x.plist.old` is not looked at, whatever its mode. The name asked about is the plist's `Label`, or the unit's file name. The runner stays offline (not known) when:
+  - more than 8 jobs name the folder;
+  - one of them names another known runner's root too, or shares its label with a file that doesn't name the folder;
+  - one of them can't be asked about: a job in `/Library/LaunchAgents`, a systemd user unit, a template or instance unit (`name@.service`), a drop-in for every unit (`service.d`);
+  - there is a stray starter: any job on the machine that starts a runner script (`run.sh`, `runsvc.sh`, `run-helper.sh`, `Runner.Listener`, `RunnerService.js`), names no known runner's folder and is not disabled itself. Its folder may be this runner's, spelled in a way the agent can't follow: a link inside a folder it may not enter, `~`, a variable, an instance name, a relative path in a shell line. No runner on the machine then reads "Stopped on purpose", however its service was found. Not a stray starter: a script named with its full path where nothing is, and a `run.sh` whose folder holds no `bin/Runner.Listener`. A runner the agent doesn't know is one: after `agentsmith runner observe` its job has a folder;
+  - any `*.plist`, `*.service` or drop-in file there can't be read: no permission, over 64 KiB, not understood, a link to another place, or over a limit (4000 entries and 8 MiB in all, 64 KiB of text from one binary list, 512 paths in one job, 4 MiB kept in all). It could be one more job of the folder. The agent logs once how many files, never which: a path names an account and a job. The files that were read are still used beside a service of the usual name, and only against disabled: another job of the folder that is enabled, or a stray starter, turns its answer away. Alone they never make a runner disabled. Links are never followed: one to a file in the same directories is an alias, one to `/dev/null` a masked unit or drop-in, and both are passed over.
+- **What this shows, and what it can't see:** that every service file the agent can read and that names the folder is disabled, and that no stray starter is left enabled. It does not show that nothing on the machine can start the runner. Not seen: a wrapper script outside the folder that starts the runner, when the job names neither the folder nor a runner script; a job that gets the folder only from an environment variable, the same; a Linux template unit that takes the folder from its instance name, the same; a job in another account's `~/Library/LaunchAgents`; a cron entry or a login script. If one of those starts the runner, and the runner is down while every job the agent sees for its folder is disabled, it reads "Stopped on purpose".
 - **Linux:** one `systemctl show -p Id -p UnitFileState -p ActiveState <units>`: a unit is disabled when it is `disabled` and `inactive`, enabled when it is `enabled`, else not known (`masked` too). So a disabled unit that `failed` stays offline, also when it failed first and was disabled on purpose afterwards, until someone runs `systemctl reset-failed <unit>`.
 - **macOS:** `launchctl print-disabled system` for a plist in `/Library/LaunchDaemons`, `user/<uid>` for one in a user's `Library/LaunchAgents`, the uid being the owner of `.service` (that domain holds the same list as `gui/<uid>`). A label not in the list is enabled. Another user's list needs root, so there it is not known.
 - **Windows:** the start type from the service manager's answer that discovery already has (§3.6), no command.
-- **Cost:** a runner with a listener is never asked about, so a healthy machine runs no command. An answer, or a failure, is used for a minute; all commands of a tick share 2 s.
+- **Cost:** a runner with a listener is never asked about, so a healthy machine runs no command. An answer, or a failure, is used for a minute, and so is what the service files say; all commands of a tick, and reading those files, share 2 s.
 - **Not known** (no service found, a failed command, an older agent): the runner stays offline, as before. A managed runner never has a state: the keeper starts it, so one that is down is a fault.
 
 The server's one rule (`RunnerState.StoppedOnPurpose`): not managed, no listener and `disabled`. `agentsmith doctor` says "stopped on purpose (service disabled)" by the same rule. Such a runner counts as `stopped`, not `offline` (§5.2), is never eligible for a job, and is in no warning, alert or `what_needs_attention` item about being down. `observed_runner_exposed` stays: its folder is still on disk, and that is a security finding, not an outage. Stored in `runners.service_state` (migration v29).
@@ -2168,6 +2175,166 @@ The reasons `ramp`, `github_reserve`, `group_open` and `no_price`, which only an
 4. **How many VMs:** its own design, then the dry run changes to it and is measured. Then `on` is allowed, with #513 in the same change.
 5. **Docs:** setup (organization runner groups may need a paid GitHub plan), the image script, the budget alert, costs, restoring a backup.
 
+### 3.9 What the machines cost
+
+An estimate of what the fleet's machines cost, from prices the admin enters and the time each machine was on. No cloud is asked, no price is built in, and it is never a bill. Days and months are UTC.
+
+#### Prices and the daily limit
+
+`vm_prices` in Settings is a list of rows, at most 200, changed only with PATCH, which replaces the whole list:
+
+| Field | Range | What it is |
+|---|---|---|
+| `names` | 1–200 | machine display names, or patterns in which `*` is any text (`build-*`); upper and lower case are the same. A name can be in one row only |
+| `compute_usd_per_hour` | 0–1000 | while the machine is on. 0 is a known price, as for hardware you own |
+| `disks` | at most 32 | what each of these machines has: `size_gb`, `tier` (the cloud's own name for it), `usd_per_month` (0–100000) and an optional `name`. The agent sees mounted filesystems, not tiers, so all of it is entered |
+| `address_usd_per_month` | 0–100000 | a reserved public address |
+| `purchase_usd`, `lifetime_months` | 0–1000000, 1–240 | owned hardware: the purchase price spread over its lifetime. Both or neither |
+
+An exact name beats every pattern, then the pattern with the most characters besides `*` wins, then the first row. One row applies, rows are never combined. A machine that was on without a compute price is counted as not priced, never as $0. A changed price restates the past. A month is 730 hours.
+
+`vm_limit` is `{usd_per_day}` (1–100000, or 0 for none, as before somebody sets it): a daily limit on the compute of the machines in `Settings.scaler` (§3.10). While that list is empty, or no limit is set, there is none. It is a number to compare with, and the scaler starts nothing without it or past it; nothing is stopped by it.
+
+#### When a machine was on
+
+`machine_hours` holds, per machine and UTC hour, the seconds it was on and how many of those it was idle (no runner busy; unknown runner counts are not idle). The server adds to it every 30 s from the samples, each once, so the hours stay after the samples are pruned (7 days). The first start after the upgrade counts the samples still there. Between two samples:
+
+1. A recorded start or stop (`Store.RecordMachinePower`, for whatever starts and stops machines, once its cloud confirms it) wins: off before a start, on before a stop.
+2. Otherwise a silence of at most 10 minutes counts as on, but not after a recorded stop.
+3. After a longer silence the boot time decides, from the uptime in each heartbeat: a new boot counts as on from that boot; the same boot means it was on all along and only its reports were missing.
+4. With neither, the silence counts as off.
+
+A machine that is silent now counts as off after 2 minutes, until its next report settles the gap.
+
+Limits: a machine that slept or hibernated keeps its boot, so that time counts as on; a VM shut down from inside but not released at its cloud still bills and shows as off here; a machine without an agent is in no figure, and only its price row's exact name is listed (`no_agent`).
+
+#### The figures
+
+- **Compute:** hours on × price; its idle part is shown apart.
+- **Disks, addresses, owned hardware:** every hour from the machine's enrollment until now or its removal, on or off. There is no purchase date, so owned hardware does not stop costing at the end of its lifetime.
+- **A period** starts at 00:00 UTC of the day or month, or at the first recorded hour when that is later (`since`).
+- **The limit** counts today's compute of the machines in `Settings.scaler` (`Store.VMComputeToday`). `no_price` and `not_recorded` name those it leaves out or may count too low.
+
+#### Next (design; not built)
+
+- **Dashboard:** a Cost card on the Overview, cost per machine and per disk on Capacity, prices and the limit in Settings, with the limits above in words, and a warning when the limit is reached.
+- **Real costs:** the cloud's own cost per day, service and region, stored next to the estimate. Imported from a cost export on a signed-in page: only the date, service, region and amount are read, and subscription, resource group and resource names are never stored or logged.
+- **Reading them daily:** the server asks Azure once a day with an identity that may only read costs ("Cost Management Reader") on one resource group. The group's scope is a server setting, never in this repository. Before it is switched on, two checks: the daily read works, and the same identity is refused the costs of the whole subscription.
+
+### 3.10 Start and stop of existing machines: settings and dry run
+
+The other half of on-demand capacity (#637, related to #504): a fixed list of machines that exist already, started when jobs wait and stopped when idle. It never creates and never deletes a machine. **This version decides, records and shows, and does nothing else:** it makes no request to a cloud and holds no credential for one. `mode` is `off` (the default) or `dry_run`; mode `on`, `stop_enabled` and `start_enabled` are always refused (409 `scaler_unavailable`), whatever else is sent.
+
+`internal/scaler` is the decision, a pure function. It knows demand (what waits, since when, what it requires) and capacity (a machine: on or off, busy or idle or not known, idle since when, what it offers), and neither GitHub nor runners. `internal/server/scaler.go` makes the one from the other, with the matching of `internal/routing`.
+
+#### Settings
+
+`Settings.scaler`, changed with `PATCH /api/ui/settings` `{scaler}`, which changes only the fields sent (a list is replaced as a whole) and takes nothing else in the same request, or on the server with `agentsmith server scaler set < settings.json`, the same object on stdin. An unknown field is a 400. Every change is an audit row (`scaler_settings`). `PUT /api/ui/settings` ignores it.
+
+| Field | Default | Allowed | Meaning |
+|---|---|---|---|
+| `mode` | `off` | `off`, `dry_run` | |
+| `stop_enabled`, `start_enabled` | false | false | for the real thing, each on its own. Turning one on will ask for the admin password, turning it off will not; neither may be on while GitHub is read with a person's login |
+| `machines` | `[]` | at most 200 | `{machine_id, region, os}`: exact ids of machines of this fleet, never a pattern. No other is ever started or stopped |
+| `tag` | "" | | what a machine must carry in its cloud. Stored only: this version can't read it, and says so (`tag_checked: false`) |
+| `wait_s` | 120 | 30–21600 | a job counts once it waited longer |
+| `idle_s` | 600 | 120–86400 | a machine idle for this long may be stopped |
+| `max_on` | 0 | 0–200 | the most listed machines on at once. 0 starts none |
+| `step` | 2 | 1–20 | machines per start decision |
+| `hold_labels` | `[]` | at most 20 | a machine with a runner that has one of these GitHub labels is left alone |
+| `min_on` | `[]` | at most 50 | `{labels, on}`: so many machines stay on for jobs that ask for these labels. It never starts one |
+| `assumed_start_s` | 0 | 0–3600 | from the start to a runner that is online, until it is measured. 0: not known |
+
+What a machine costs an hour is `vm_prices`, by its display name, and the limit for a UTC day is `vm_limit` (§3.9). Without a price for a machine it is never started, and without a limit none is.
+
+#### The decision
+
+One per queue sample (§6), after the sample is stored, from the jobs the last sync read. A failure is logged and costs only the decision.
+
+**Machine states.**
+
+| Machine | Counts as on | May be started | May be stopped |
+|---|---|---|---|
+| on, idle under the limit | yes | no | no |
+| on, idle for the limit or longer | yes | no | yes, if the rules below allow it |
+| on, busy (the agent, GitHub's list or a job in progress says so) | yes | no | no |
+| on, busy not known: a runner is missing from GitHub's list, its list was not read or is old, or its agent never showed it idle, also when only GitHub has it online | yes | no | no: `busy_unknown` |
+| agent silent, GitHub lists a runner as online | yes | no | no: `busy_unknown` |
+| agent silent, no runner known or the list not read or old | yes | no: `power_unknown` | no |
+| agent silent or refused by the server, and GitHub has a job in progress on it, or the list is from before the agent's last call | yes | no: `power_unknown` | no |
+| off: agent silent, a current list from after its last call has every runner offline, and GitHub has no job on it | no | yes | no |
+| starting, or on but no runner online on GitHub yet, at most 10 minutes | yes | no, and it counts against the need | no |
+| did not come online after a start | no | not for an hour: `start_failed` | no |
+| draining, on or off | as it is | no: `draining` | no: `draining` |
+| has a hold label | as it is | recorded as `held` | recorded as `held` |
+| labels not readable | as it is | no: `offers_unknown` | no |
+| has a runner kept for releases | as it is | no: `reserved` | no: `reserved` |
+| no price | yes, and the day's cost is incomplete | no: `price_unknown` | yes |
+
+**When a start is decided.**
+
+| Waiting job | Decision |
+|---|---|
+| waited up to the limit | none yet |
+| over the limit, a free runner can take it | none |
+| over the limit, a machine being started can take it | none |
+| over the limit, already caused a start that is still under way | none: one trigger per job |
+| not read again by this sync, only by an earlier one | none; it keeps the start it caused open and blocks a stop |
+| over the limit, only machines that are off can take it | start `step` of them (default 2), cheapest first; one match starts one |
+| names no labels, only a group | none: every runner would fit, and it may never go to one of these. It blocks a stop |
+| GitHub not read, or not recently | nothing is decided: `stale` |
+| the most machines are on | none: `max_on` |
+| the day's cost (UTC) so far + one hour of all machines on and of the new one passes the limit | none: `max_usd` |
+| no daily limit is set | none: `no_limit_set` |
+| what the day cost has no upper bound: a machine without a price was on, or the record can't be read | none: `spend_unknown`, naming the machines |
+
+**When a stop is decided.**
+
+The most expensive goes first. Each stop decided counts for the next one. None of the money rules ever stops a machine.
+
+| Idle machine | Decision |
+|---|---|
+| idle for the limit, and what jobs asked for in the last 30 days stays covered by the others | stop |
+| a waiting job could go to it, confirmed by this sync or not | none |
+| what jobs asked for can't be read | `history_unknown` |
+| fewer than the set minimum would stay on for a label set | `min_on` |
+| the last one on for such a label set, and it or another can be started again (start switched on, no hold, price known, limits not reached) | stop |
+| the same, and none can | `last_on` |
+
+**In a dry run.**
+
+- A start is a row, not an action. The machine then counts as started for as long as one of the jobs it would have taken still waits, and at least for the assumed start time plus the idle limit. A job causes no second start while a machine that would have taken it counts as started. So one long wait gives one row per machine, not one a minute.
+- A stop counts as done until the machine works again or goes off. That also holds for the next stop.
+- `held` rows are treated the same.
+
+**What a state is made from.** *Off* needs all of: the agent has been silent for 30 seconds, not even refused by the server for its version; GitHub's current list, read after its last call, has every runner the agent last reported, and all of them offline; and GitHub has no job in progress that names one of them. *Idle* needs a current list with all of them, none busy; no job in progress on GitHub that names one; and the agent to report each one idle that it or GitHub sees running. Idle time counts from the latest of: the agent's first idle report in a row, and the end of the last job GitHub names one of its runners for. *Current* is as for the lists in §3.5. GitHub's lists are read only every few syncs: until one is newer than a runner's first idle report, that runner counts as free on its agent's word. A job for GitHub-hosted runners is no demand. A job that only an earlier sync read may still wait: it starts nothing, but keeps the start it caused open and blocks the stop of a machine that serves it.
+
+**One start decision** begins with the job that waited longest and that no free runner, machine being started or earlier start covers. The machines that are off, serve it and may be started are taken cheapest first, held ones last, up to `step`, `max_on` and the money. All jobs over the limit that one of them can serve belong to it. They cause no other start until a runner of the machines is online on GitHub or works, or the start has failed (10 minutes), or, in a dry run, until the assumed start time is over; what then has no runner starts the next. A machine that comes on during a dry run, by someone else's hand, covers them too until its runner is online, for at most 10 minutes after it was first seen on. For a real start the 10 minutes count from the start itself, however often the machine reboots. A job that a dry run's machine would have taken causes none for as long as it waits.
+
+**Money.** A machine is not started when what the listed machines cost since 00:00 UTC (`Store.VMComputeToday`), plus one hour of all that are on or being started and of the new one, passes the limit (`max_usd`). A machine with hours missing in the record counts as on since 00:00: an upper bound. So does a silent one that is not known to be off, which the record takes for off after two minutes. A dry run adds what its own starts would have cost (`dry_run_usd_today`): each machine for as long as its row is open, held ones too. That is an estimate, on the high side, kept apart from the real figure. Without an upper bound, because a machine that was on has no price or the record can't be read, none is started: `spend_unknown`, which names the machines. No limit: `no_limit_set`. None of this ever stops a machine, so the machines already on can still pass the limit.
+
+**The last one on.** What jobs asked for (repo and label set) in the last 30 days, and an online runner of the machine serves, must stay served by another machine that is on and not draining, listed or not. A label that no job asked for keeps no machine on, and neither does a set last asked for longer ago. The jobs are the server's own record, all states; the 30 days are read once an hour, the last two hours at every decision. If they can't be read, no machine is stopped: `history_unknown`. For a repo watched for less than 30 days the record is shorter: it begins with the days read when the repo was added, so a label set asked for before that keeps no machine on. A stop decided earlier in the same decision, or in an earlier dry run, counts as off. If none would be left, the machine may be stopped only when it or another listed one that is off by then can be started for that set. So with starts switched on, a set can go to zero. While `start_enabled` is false it can't: the last one stays on, recorded as `last_on`.
+
+#### The record
+
+`scaler_actions`, kept for 90 days: each start and stop, and each refusal when it comes into force, not again while it lasts. A start holds the jobs behind it, those this machine would have taken, the longest wait and `steps`; a stop the idle time before it. `kind` is `dry_run`; `manual` and `auto` are for what comes next. `held` rows are what would have been done without the hold. A row that is not over has no `ended_at`; `ended` is `on` (it came on), `done` (dry run: what it would have taken no longer waits, or it left the list), `failed`, `off` or `work` (a stop: it went off, or worked again). One log line per row, with ids and codes only.
+
+**`steps`** says what starting one and what starting two machines at a time would come to for the same jobs. It is an estimate and carries its inputs: assumed start time, idle limit, prices, number of jobs. Machines are started until each job has a runner, the next ones when those before are on. `wait_s` is how much longer the jobs would wait, together. `usd` is the machines' start and idle time; the jobs' own run time is not known, is the same for both and is left out. With no assumed start time both are absent, not 0.
+
+The last decision is one row in `state`, written in the same transaction as its rows and only over the state it was made from. So a restart goes on where the last decision ended, and of two at once one counts. When the clock was set back, decisions go on from the new time: waiting for the old one could take days. Open rows from then are dated back to now, a warning is logged once, and `clock_set_back_at` says when.
+
+A dry run writes no power change of a machine: that would put cost on hours nobody paid for.
+
+Hours with few busy runners need nothing new: `samples` has each machine's busy runners over time, for the last 7 days.
+
+#### API
+
+`GET /api/ui/scaler` → `ScalerStatus`: the last decision (`as_of`, `stale`, each listed machine's state, the refusals in force, the day's cost, what is missing from it and the dry run's share) and the newest 100 rows. MCP has no tool for it.
+
+#### Before a real stop
+
+Not built. What is decided here is not enough to turn a machine off: a job can start between GitHub's answer and the stop. So a stop will: read the machine again, its tag, hold labels and every runner's state on GitHub; start a drain (§3.4), so that its runners take no new job; wait until the drain is done and GitHub lists every runner as offline and no job in progress names one; then stop it, and end the drain when it is started again. `scaler.CantStop` is the check, on what was read again, the hold included; anything not known leaves the machine on. It refuses a draining machine, so it will have to tell the stop's own drain from a person's. A stop that takes no effect needs a timeout and an alert, as a start has. What remains: a job GitHub hands to a runner in the moment its service stops, which can be interrupted (§3.4 "What drain promises"). A runner that the agent only observes can't be taken out of service, so a machine with one keeps the gap.
+
 ## 4. Security model
 
 The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). We defend against: other hosts on the network, a leaked join token or agent credential, a CI job on a runner trying to reach AgentSmith's secrets, and secrets leaking through UI, logs or API.
@@ -2204,12 +2371,16 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window), the drain instruction (§3.4) and provision orders (§3.5), which only a machine that opted in with a root-owned allowlist accepts. `server` is never an instruction. Apart from provision orders, nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens (a third once §3.8 is built): the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token for enroll and `up` only; the fleet flow and routing rules (§3.5) never use the poll token.
 - **On-demand VMs (§3.8; design, not built).** Off by default. The server can hold two more secrets: a cloud credential limited to one resource group and a GitHub token limited to an organization's self-hosted runners, both set from stdin on the server and never returned by an API. Only `openBurst` is given them, and in this version it makes no client, so no request carries them. They are to create VMs and runners, and to delete only those that carry this installation's id. The VMs hold no AgentSmith credential and cannot reach the dashboard.
+- **Start and stop of existing machines (§3.10; dry run only).** Off by default. The settings need the dashboard session or an account on the server. No agent or API token reads or changes them.
+  - **What an agent token can influence.** It acts for its own machine only. A job that has it can make its machine look busy, silent or draining: that machine is then not stopped. It can say "idle": that alone stops nothing, because GitHub's list and jobs in progress must agree. It can report a free runner that is not there, until a list GitHub gives later has that runner offline or busy: that can delay a start by a few syncs. It can leave a runner out of its report: the check of "every runner on the machine" then does not know of it, and only a job in progress that was already tied to the machine still counts. The drain before a real stop is asked of the same agent. So a stop can hit a job of a runner that the machine's own agent hides.
+  - **What it can't.** Start a machine: demand comes only from GitHub's job list. Change the machine list, limits, prices, hold labels or tag. It can't end a start's cover early either: that takes a runner online on GitHub, a job, or time.
+  - **Every write route** is registered through `routeMux`, which records it. A test calls each without credentials, with an agent token and with an API token, and expects 401. The exceptions are named in the test with what they ask for instead: login, enroll, heartbeat and `/mcp`.
 - **GitHub App token source (§4.1.1).** Installation tokens live in the server's memory only. The App's private key never reaches the server. The credential for a token URL is in the `secrets` table (`github_token_url_credential`), set from stdin or a private file, and no API returns it. The command or URL is in `server.json` and can only be set on the server's machine, never through the dashboard, the API or MCP: a command runs as the server.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
 - **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from AgentSmith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs. On Windows they are not one domain: jobs run as a separate runner account under a restricted, Medium-integrity token, and cannot reach the agent's credential, process or token (§3.6; not yet built: #227, PRs 7 and 13. Today no managed job runs on a Windows machine).
 - **Agent state ownership.** `agent run` refuses to start, with a one-line error naming the path, unless the agent home is trusted. A path is trusted when it is walked as the kernel resolves it, one component at a time from `/`, and every directory passed through (including those reached only by following a symlink) and the final file are owned by the agent's effective UID or root, are not group- or world-writable, and carry no ACL entry granting write to another account. Shared sticky directories such as `/tmp` are world-writable, so they do not qualify. Each symlink on the way must itself be owned by the effective UID or root, and the walk continues on its target; the root-owned macOS links `/var`, `/tmp`, `/etc` → `/private/…` pass on that basis. ACLs: on macOS any *allow* entry for someone other than the owner or root granting `write`, `append`, `add_file`, `add_subdirectory`, `delete_child`, `delete`, `writeattr`, `writeextattr`, `writesecurity` or `chown` makes the path untrusted; deny-only entries (the default home's `group:everyone deny delete`) are fine. Without cgo the ACL is read by running `/bin/ls -ldeq` with a fixed environment, and output it cannot parse fails closed. On Linux a `system.posix_acl_access` named user (other than the owner or root) or named group entry with write makes it untrusted. Once every traversed directory is trusted no other account can rename, replace or redirect anything on the path, so opening or executing it by path afterwards reaches what was checked. `agent.json` must also be owned by the effective UID or root with no foreign ACL grant, for every command that reads it. Before creating its lock or starting a managed runner the keeper checks the runner root, and before exec it checks `run.sh` the same way; otherwise the runner is reported `failing` and the refusal is logged once. Observed runners are only read, so their ownership is not checked. On Windows the same rule is §3.6's DACL walk: allowed owners, no foreign write ACE, no reparse point (built for the agent home; for a managed runner's root: not yet built, #227, PR 13).
 - **Root agent is observe-only.** Under effective UID 0 the keeper never starts managed runners: their files belong to the runner account, and running them as root would cross that account boundary. Managed runners are still discovered and reported. The agent logs one warning the first time it skips them. `runner add` and `runner remove` already refuse root. Run the agent as the runner account (`service install agent --user USER`). The agent reports `host.runs_as_root` (effective UID 0) in every enroll and heartbeat; the dashboard stores the last value (`machines.runs_as_root`, migration v5) and shows it on `Machine.host`, so Add machine can say a new machine is observe-only. Agents that predate it omit the field (false). On Windows, "root" reads as *privileged*: SYSTEM, an Administrators member, an elevated token, or a token holding one of the privileges §3.6 lists. `host.runs_as_root` carries that meaning there (not yet built: #227, PR 11; as built it is always false on Windows, and the agent service refuses to start privileged, §3.6).
-- **Input bounds.** Heartbeat body ≤ 256 KiB, ≤ 120 samples, ≤ 128 runners, ≤ 200 job usage records (§5.1), strings ≤ 256 bytes, `root_hash` exactly 12 lowercase hex digits, samples more than 5 min in the future or older than 7 days are dropped, the rest keep their own time. Liveness uses server receipt time. A runner snapshot whose `sent_at` is older than the stored one is ignored, including out-of-order scans within the same second. Samples dedupe on `(machine_id, t)`. Other JSON bodies ≤ 64 KiB.
+- **Input bounds.** Heartbeat body ≤ 256 KiB, ≤ 120 samples, ≤ 128 runners, ≤ 200 job usage records (§5.1), strings ≤ 256 bytes, `root_hash` exactly 12 lowercase hex digits, samples more than 5 min in the future or older than 7 days are dropped, the rest keep their own time. Liveness uses server receipt time. A runner snapshot whose `sent_at` is older than the stored one is ignored, including out-of-order scans within the same second. Samples dedupe on `(machine_id, t)`. Settings bodies ≤ 1 MiB (§3.9), other JSON bodies ≤ 64 KiB.
 - **Runner environment.** A managed runner the agent starts (and so every job on it) gets an allowlisted environment only: `HOME`, `USER`, `LOGNAME`, `PATH`, the locale, `TZ`, `TMPDIR`, the proxy and CA variables. Nothing of the agent's own, so no `AGENTSMITH_*` (`AGENTSMITH_HOME` included) reaches a job (#127). On Windows the allowlist is §3.6's (not yet built: #227, PR 13).
 - **Logs.** No request bodies, no `Authorization` header, no subprocess environment. A redactor masks `asj_…`, `asa_…`, `gh[pousr]_…`, `github_pat_…`. GitHub registration tokens have no recognisable prefix, so they are never passed to a logger at all; the same will hold for §3.8's cloud client secret, cloud bearer tokens and just-in-time configs. The MCP API token `ask_…` is on the list (§5.5).
 - **Known limits (docs/setup.md).** A self-hosted runner executes whatever a workflow says, as the runner's OS user. Do not attach runners to public repos that run fork PRs. The served `/install.sh` and `/dl/*` are unauthenticated and trust the same channel as the dashboard. Upgrading an agent from the dashboard's command trusts the server exactly as installing does (§9.1, Security).
@@ -3041,12 +3212,14 @@ type StopAck struct {
 | (design) | `/api/ui/routing-rules` | Routing rules; see §3.5 |
 | GET | `/api/ui/benchmarks?repo=&workflow=&window=&scheduled=1` | `Benchmarks` (all events by default, `scheduled=1` restricts to GitHub event `schedule` before computing options, job counts, the busiest matching pair and its statistics) |
 | GET | `/api/ui/capacity?window=` | `Capacity`. Built from machine samples, kept 7 days: `14d` and `30d` are answered for the last 7 days; `window` echoes the request and `effective_window` is the span every number covers (`7d` then, else the window). `demand` (§6 job demand) is fleet-wide and absent when no fleet job started in or ran during the window, so `demand.jobs` can be 0 |
-| GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored; a PUT without `poll_interval_s`, `github_requests_per_hour` or `github_app_requests_per_hour` keeps the stored value, and `burst` is changed only with PATCH) |
+| GET / PUT | `/api/ui/settings` | `Settings` (unknown fields in a PUT body are ignored; a PUT without `poll_interval_s`, `github_requests_per_hour` or `github_app_requests_per_hour` keeps the stored value, and `vm_prices`, `vm_limit` (§3.9) and `burst` are changed only with PATCH) |
+| GET | `/api/ui/costs` | `VMCosts` (§3.9): cost per hour now, today and this month in total and per machine, and the daily limit |
 | GET | `/api/ui/burst` | `BurstStatus` (§3.8 In the API) |
 | POST | `/api/ui/burst/resume`, `/api/ui/burst/delete-all`, body `BurstConfirm` | `BurstStatus` / `BurstDeleteAll` (401, 403, 429, 500 as in §3.8) |
 | PUT / DELETE | `/api/ui/settings/github-token?kind=poll\|provision` body `SetTokenRequest` | 204 |
 | POST | `/api/ui/join-tokens` body `JoinTokenRequest` | `JoinTokenResponse` (`id`, `token`, `expires_at`, `command`, `windows`; with `kind: "short"` also `short_command`; Windows `ok` adds `powershell_command` and, for short tokens, `powershell_short_command`; `no-store`) |
-| PATCH | `/api/ui/settings` body `SettingsPatch` (`poll_interval_s`, `github_requests_per_hour` and `github_app_requests_per_hour` (0 = the default), `merges_per_day_target`, `watch` `{repo, watch}`, `provider_rules` (§3.1.1), `burst` (§3.7, the whole object, but a missing `azure` stays; 409 `burst_unavailable` for mode `on`), with `password` and `confirm_limits` for a `burst` that needs them (§3.8)) | `Settings`. Changes only the fields present, so saving the capacity target never rewrites a watch list saved meanwhile, and a repo tick (`watch`) adds or removes that one repo in one read-modify-write of the stored list, never touching other settings or another tab's picks. A `watch` addition must come from the app's last repo discovery, as with PUT; repeating a tick is a no-op. 400 when no known field is present |
+| PATCH | `/api/ui/settings` body `SettingsPatch` (`poll_interval_s`, `github_requests_per_hour` and `github_app_requests_per_hour` (0 = the default), `merges_per_day_target`, `watch` `{repo, watch}`, `provider_rules` (§3.1.1), `vm_prices` and `vm_limit` (§3.9), `burst` (§3.7, the whole object, but a missing `azure` stays; 409 `burst_unavailable` for mode `on`), `scaler` (§3.10, only the fields sent, in a request of its own; 409 `scaler_unavailable` for anything that is not a dry run), with `password` and `confirm_limits` for a `burst` that needs them (§3.8)) | `Settings`. Changes only the fields present, so saving the capacity target never rewrites a watch list saved meanwhile, and a repo tick (`watch`) adds or removes that one repo in one read-modify-write of the stored list, never touching other settings or another tab's picks. A `watch` addition must come from the app's last repo discovery, as with PUT; repeating a tick is a no-op. 400 when no known field is present |
+| GET | `/api/ui/scaler` | `ScalerStatus` (§3.10) |
 | GET / DELETE | `/api/ui/join-tokens/{id}` | `JoinCode` (`state` unused, used, expired or revoked; for used: `machine_id`, `machine_name`, `from_ip`, `used_at`; never the token) / revoke an unused one (204; 409 when used or revoked) |
 | GET / POST | `/api/ui/api-tokens`, POST body `APITokenCreate` | `List[APIToken]` / `APITokenCreated` (shown once, `no-store`; 401 `wrong_password`, 400, 409, 429 as in §5.5) |
 | DELETE | `/api/ui/api-tokens/{id}` | 204, idempotent (§5.5) |
@@ -3890,6 +4063,7 @@ agentsmith server passwd [--password-stdin | --password-file F]
 agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/r --runner-labels as-<slug>,role --runner-count N] [--json]   # the Windows commands are in --json only
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server burst set-credential azure|github | clear-credential azure|github [--data-dir DIR]   # §3.8; set reads stdin
+agentsmith server scaler set [--data-dir DIR] < settings.json   # §3.10; changes the fields sent
 agentsmith server github token-source set (--url URL [--credential-file F] | -- PROGRAM [ARG...]) [--no-check] | check | clear   # §4.1.1
 agentsmith server github app-token --app-id ID --installation-id ID --key-file F   # the reference signer, §4.1.1
 agentsmith server watch add|remove|list [owner/repo]
@@ -4577,9 +4751,11 @@ internal/server/           HTTP server, routes, auth, sessions, settings, instal
 internal/store/            SQLite schema, migrations, queries
 internal/github/           REST client and poller
 internal/analytics/        utilization, percentiles, benchmarks, capacity
+internal/vmcost/           what machines cost and when they were on (§3.9)
 internal/burst/            on-demand cloud VMs: how many the waiting jobs call for (§3.7), the life of one (§3.8)
 internal/burst/azure/      the Azure client behind it (§3.8)
 internal/azurepower/       reads, starts and deallocates Azure VMs that already exist; signs in with a certificate (docs/azure-power.md)
+internal/scaler/           which existing machines to start and stop (§3.10)
 internal/agent/            agent loop, heartbeat client, join, status, doctor, config file
 internal/cliutil/          exit codes, one-line errors, --json output, secret files
 internal/runner/           discovery, add/remove/observe, keeper
@@ -4630,7 +4806,7 @@ site/                      the docs website: Astro Starlight rendering docs/*.md
   - start the old server binary, and use only the old CLI. A newer CLI would migrate the file again.
 - **What a rollback loses:** every write made after the backup. A machine that was draining keeps its stored drain, because the old server sends no instruction; `agentsmith agent undrain` on the machine returns it (not on Windows yet: §3.4, Local undrain).
 
-Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `job_usage` (v25; unique on machine + root_hash + the agent's start, and on job_id when matched), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `github_runner_groups` (v15, §7.3), `dropped_runners` (v28, §3.5), `join_tokens` (v21 adds permanent ids and MCP issuer, §5.5), `sessions`, `api_tokens` (v6, §5.5), `secrets`; `runs.fork_pr` (v7, §5.5), `jobs.synced_at` (v8, §3.1 "Unconfirmed jobs"), `runs.jobs_read_at` (v16, §3.1 "Open runs are re-read until final"), `runners.idle_at` and `idle_since` (v27, §3.1 "Probably finished"), `settings`, `schema_migrations`.
+Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK machine + t), `job_usage` (v25; unique on machine + root_hash + the agent's start, and on job_id when matched), `repos`, `runs`, `jobs` (indexes on repo/workflow/name, machine/started_at, created_at), `gh_runners`, `github_runner_groups` (v15, §7.3), `dropped_runners` (v28, §3.5), `join_tokens` (v21 adds permanent ids and MCP issuer, §5.5), `sessions`, `api_tokens` (v6, §5.5), `secrets`; `runs.fork_pr` (v7, §5.5), `jobs.synced_at` (v8, §3.1 "Unconfirmed jobs"), `runs.jobs_read_at` (v16, §3.1 "Open runs are re-read until final"), `runners.idle_at` and `idle_since` (v27, §3.1 "Probably finished"), `machine_hours`, `machine_tracks` and `machine_power` (v30, §3.9), `settings`, `schema_migrations`.
 
 ## 11. Testing
 

@@ -66,6 +66,7 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("POST /api/ui/machines/{id}/revoke", s.requireSession(s.handleMachineRevoke))
 	m.HandleFunc("PUT /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainPut))
 	m.HandleFunc("DELETE /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainDelete))
+	m.HandleFunc("GET /api/ui/costs", s.requireSession(s.handleCosts))
 	m.HandleFunc("GET /api/ui/settings", s.requireSession(s.handleSettingsGet))
 	m.HandleFunc("PUT /api/ui/settings", s.requireSession(s.handleSettingsPut))
 	m.HandleFunc("PATCH /api/ui/settings", s.requireSession(s.handleSettingsPatch))
@@ -84,6 +85,7 @@ func (s *Server) startFleet(ctx context.Context) {
 	if rows, err := s.Store.ListMachines(ctx); err == nil {
 		s.logOutOfWindow(rows)
 	}
+	s.goBackground(func() { s.rollMachineHours(ctx) })
 	s.goBackground(func() {
 		t := time.NewTicker(janitorEvery)
 		defer t.Stop()
