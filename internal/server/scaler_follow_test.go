@@ -1,0 +1,524 @@
+//go:build !windows
+
+package server
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+)
+
+// one lets a decision start one machine at a time.
+func (l *liveFixture) one() {
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Step = 1 })
+}
+
+// The server is down for longer than a start may take, and Azure can't be read
+// when it is back: the row stays open until Azure says what became of it.
+func TestScalerStartAfterADowntime(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.az.set(func() { l.az.quiet = true })
+	l.minute()
+	l.wantSent("start 1")
+	l.exec(`DELETE FROM jobs`)
+	l.e.advance(30 * time.Minute)
+	l.sync()
+	l.decideNow() // before Azure was read once
+	l.az.set(func() { l.az.fail["read"] = &azureError{Code: "unavailable"} })
+	l.restart()
+	if a := l.auto()[0]; a.EndedAt != nil || a.Error != "unavailable" {
+		t.Errorf("row %+v", a)
+	}
+	l.wantAlerts("start_slow 1")
+	l.az.set(func() { clear(l.az.fail) })
+	l.az.power(0, vmRunning)
+	l.restart()
+	if a := l.auto()[0]; a.EndedAt != nil || a.Stage != "confirmed" || !slices.Equal(l.powers(), []string{"on 1"}) {
+		t.Errorf("row %+v, power %q", a, l.powers())
+	}
+}
+
+// Azure refuses the call for good, but the machine is on its way all the same.
+func TestScalerRefusedCallThatWorked(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.az.set(func() { l.az.quiet, l.az.fail["start"] = true, &azureError{Code: "invalid", Definite: true} })
+	reads := 0
+	l.az.set(func() {
+		l.az.during = func(string) {
+			if reads++; reads == 1 { // seen from the next read on: the one after the call
+				l.az.power(0, vmStarting)
+			}
+		}
+	})
+	l.scalerFixture.minute()
+	l.e.srv.Wait()
+	l.wantSent("start 1")
+	if a := l.auto()[0]; a.EndedAt != nil || a.Error != "invalid" {
+		t.Errorf("row %+v", a)
+	}
+}
+
+// "starting" is not on. When Azure has no room it falls back: the start has
+// failed at once, no cost was recorded, and another machine is started.
+func TestScalerStartFallsBack(t *testing.T) {
+	for _, back := range []azurePowerState{vmDeallocated, vmStopped} {
+		l := waiting(t)
+		l.one()
+		l.az.set(func() { l.az.quiet = true })
+		l.minute()
+		l.wantSent("start 1")
+		l.az.power(0, vmStarting)
+		l.look()
+		l.minute()
+		if a := l.auto()[0]; a.Stage != "starting" || a.ConfirmedAt != nil || a.EndedAt != nil || len(l.powers()) != 0 {
+			t.Fatalf("row %+v, power %q", a, l.powers())
+		}
+		if st := l.read(); st.On != 1 {
+			t.Errorf("%d on while it starts", st.On)
+		}
+		l.wantSent("start 1")
+		l.az.power(0, back)
+		l.look()
+		if a := l.auto()[0]; a.Ended != "failed" || a.Error != "fell_back" || len(l.powers()) != 0 {
+			t.Errorf("row %+v, power %q", a, l.powers())
+		}
+		l.minute()
+		l.wantSent("start 1", "start 2")
+		if l.state(0) != "off" || l.read().On != 1 {
+			t.Errorf("state %s, %d on", l.state(0), l.read().On)
+		}
+		l.wantAlerts("no_effect 1")
+	}
+}
+
+// Azure has the machine on and no runner of it ever comes: it counts as on, and
+// the alert stays until Azure turns it off again or a runner comes.
+func TestScalerOnWithoutARunner(t *testing.T) {
+	for _, comes := range []bool{false, true} {
+		l := waiting(t)
+		l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Step, s.MaxOn = 1, 1 })
+		for range 30 {
+			l.minute()
+		}
+		l.wantSent("start 1")
+		if a := l.auto()[0]; a.EndedAt != nil || a.Stage != "confirmed" || l.read().On != 1 {
+			t.Errorf("%d on, row %+v", l.read().On, a)
+		}
+		l.wantAlerts("start_slow 1")
+		if comes {
+			l.on(0)
+			l.minute()
+			l.minute()
+			l.wantAlerts()
+			if a := l.auto()[0]; a.Ended != "on" {
+				t.Errorf("row %+v", a)
+			}
+			continue
+		}
+		l.az.power(0, vmDeallocated)
+		l.look()
+		if got := l.powers(); !slices.Equal(got, []string{"on 1", "off 1"}) {
+			t.Errorf("power %q", got)
+		}
+		l.minute()
+		l.wantSent("start 1", "start 2") // max_on is free again
+		l.wantAlerts("no_effect 1")
+	}
+}
+
+// The first of two stops is confirmed, and GitHub still has its runner online:
+// in the list from before, and, a moment later, in a new one. The second may not
+// go on the strength of that.
+func TestScalerConfirmedStopStaysOff(t *testing.T) {
+	for _, later := range []time.Duration{0, 20 * time.Second} {
+		for want, change := range map[string]func(*liveFixture){
+			"last_on":    func(*liveFixture) {},
+			"work_waits": func(l *liveFixture) { l.job("queued", "", time.Hour) },
+			"min_on": func(l *liveFixture) {
+				l.set(func(s *api.ScalerSettings) {
+					l.setUp(s)
+					s.StopEnabled, s.MinOn = true, []api.ScalerMinOn{{Labels: []string{"linux"}, On: 1}}
+				})
+			},
+		} {
+			l, rows := lastTwo(t)
+			l.e.srv.act(rows[1:]) // the dearer one
+			l.e.srv.Wait()
+			l.wantSent("deallocate 2")
+			l.look()
+			if a := l.auto()[0]; a.Ended != "off" {
+				t.Fatalf("row %+v", a)
+			}
+			l.up[1] = false // GitHub has it online still
+			if later > 0 {
+				l.quiet(later)
+			}
+			change(l)
+			rows[0].At = l.e.now()
+			l.e.srv.act(rows[:1])
+			l.e.srv.Wait()
+			l.wantSent("deallocate 2")
+			if why := l.refusedWhy(); !slices.Equal(why, []string{want}) {
+				t.Errorf("%s later: refused %q, want %s", later, why, want)
+			}
+		}
+	}
+}
+
+// oldList stores a runner list from ago with machine i's runner as given,
+// whatever GitHub says of it now.
+func (l *liveFixture) oldList(ago time.Duration, i int, online, busy bool) {
+	l.t.Helper()
+	was := l.runner[i]
+	l.runner[i].Online, l.runner[i].Busy = online, busy
+	l.groups(l.e.now().Add(-ago))
+	l.runner[i] = was
+}
+
+// An old list that says that nothing is due is read again when something could
+// be.
+func TestScalerOldListSaysNothingIsDue(t *testing.T) {
+	// A machine that is off looks on and free, and so to take the job.
+	l := waiting(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines = s.Machines[:1] })
+	l.hub(func() { l.labels[1] = []string{"self-hosted"} })
+	l.oldList(time.Minute, 0, true, false)
+	l.pass(true)
+	l.wantSent("start 1")
+
+	// The list is from before the agent's last call: nobody knows that it is off.
+	l = waiting(t)
+	l.oldList(2*time.Minute, 0, false, false)
+	l.pass(true)
+	l.wantSent("start 1", "start 2")
+
+	// It shows a runner at work that has long been idle.
+	l = idling(t)
+	l.oldList(time.Minute, 0, true, true)
+	l.pass(true)
+	l.pass(true)
+	l.wantSent("deallocate 1")
+}
+
+// A start is over by a list or a call of the agent from after it, not by a list
+// that still has the machine online from before.
+func TestScalerOldListEndsNoStart(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.minute()
+	l.wantSent("start 1")
+	l.exec(`DELETE FROM jobs`)
+	l.pass(true)
+	l.pass(true) // what the scaler read itself is old by now
+	l.oldList(3*time.Minute, 0, true, false)
+	before := l.asked()
+	l.e.advance(time.Second)
+	l.decideNow()
+	if a := l.auto()[0]; a.EndedAt != nil {
+		t.Errorf("row %+v", a)
+	}
+	if n := l.asked() - before; n != 0 {
+		t.Errorf("%d requests for a machine that is not up", n)
+	}
+	l.on(0)
+	l.pass(true)
+	l.pass(true)
+	if a := l.auto()[0]; a.Ended != "on" {
+		t.Errorf("row %+v", a)
+	}
+}
+
+// While something may be due, a list is read once in 90 seconds at most, also
+// when that fails; with nothing due, never.
+func TestScalerListBudget(t *testing.T) {
+	for _, down := range []bool{false, true} {
+		l := idling(t)
+		l.set(func(s *api.ScalerSettings) {
+			l.setUp(s)
+			s.StopEnabled, s.MinOn = true, []api.ScalerMinOn{{Labels: []string{"linux"}, On: 2}}
+		})
+		l.hub(func() { l.gh.down = down })
+		before := l.asked()
+		for range 15 {
+			l.pass(true)
+		}
+		if n := l.asked() - before; n < 5 || n > 11 {
+			t.Errorf("down %v: %d requests in 15 minutes", down, n)
+		}
+		l.wantSent()
+		l.hub(func() { l.gh.down = false })
+		l.agent[0], l.agent[1] = true, true
+		l.pass(true)
+		before = l.asked()
+		for range 5 {
+			l.pass(true)
+		}
+		if n := l.asked() - before; n != 0 {
+			t.Errorf("down %v: %d requests with nothing due", down, n)
+		}
+	}
+}
+
+// The record calls a job read just now that was over long ago (#648): a start
+// asks GitHub for the job and its run itself, and without that answer there is
+// none.
+func TestScalerWronglyFreshJob(t *testing.T) {
+	for name, change := range map[string]func(*liveFixture){
+		"job over":       func(l *liveFixture) { l.gh.job[l.jobs] = "completed" },
+		"job runs":       func(l *liveFixture) { l.gh.job[l.jobs] = "in_progress" },
+		"run over":       func(l *liveFixture) { l.gh.runs = "completed" },
+		"job unreadable": func(l *liveFixture) { l.gh.noJobs = true },
+		"run unreadable": func(l *liveFixture) { l.gh.noRuns = true },
+	} {
+		l := waiting(t)
+		l.hub(func() { change(l) })
+		for range 3 {
+			l.pass(true) // stamps the job and the queue with now
+		}
+		if st := l.read(); st.Stale || st.QueueAgeS == nil || *st.QueueAgeS != 0 {
+			t.Fatalf("the queue is not as fresh as it says: %+v", st)
+		}
+		// Right before the call as well, for a start that was decided already.
+		l.e.srv.act([]api.ScalerAction{{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}}})
+		l.e.srv.Wait()
+		if got := l.az.calls(); len(got) != 0 || len(l.auto()) != 0 {
+			t.Errorf("%s: sent %q", name, got)
+		}
+	}
+}
+
+// Writing the row takes so long that GitHub's answer is too old: it is read
+// again before Azure is asked, and that counts as one try.
+func TestScalerSlowRow(t *testing.T) {
+	l := idling(t)
+	n := 0
+	l.e.srv.scaler.written = func() {
+		if n++; n == 1 {
+			l.e.advance(6 * time.Second)
+		}
+	}
+	l.untilSent("deallocate 1")
+	if a := l.auto(); n != 2 || l.reads() != 2 || len(a) != 1 || a[0].Tries != 1 {
+		t.Errorf("written %d times, %d reads, rows %+v", n, l.reads(), a)
+	}
+
+	// Always too slow: Azure is never asked.
+	l = idling(t)
+	l.e.srv.scaler.written = func() { l.e.advance(6 * time.Second) }
+	for range 3 {
+		l.scalerFixture.minute()
+		l.e.srv.Wait()
+	}
+	l.wantSent()
+}
+
+// The confirmation and the mark are written together, so nothing can come
+// between them, and once.
+func TestScalerMarkComesWithTheConfirmation(t *testing.T) {
+	l := idling(t)
+	l.az.set(func() { l.az.quiet = true })
+	l.untilSent("deallocate 1")
+	row := l.auto()[0]
+	if first, unmarked, err := l.e.st.ConfirmScalerAction(t.Context(), row, l.e.now()); !first || unmarked != nil || err != nil {
+		t.Fatal(first, unmarked, err)
+	}
+	if got := l.mark(0); got != api.StoppedByScaler {
+		t.Errorf("marked by %q", got)
+	}
+	if err := l.e.st.ClearMachineStopped(t.Context(), l.id[0]); err != nil {
+		t.Fatal(err)
+	}
+	if first, _, err := l.e.st.ConfirmScalerAction(t.Context(), row, l.e.now()); first || err != nil || l.mark(0) != "" {
+		t.Errorf("again: first %v, mark %q, %v", first, l.mark(0), err)
+	}
+}
+
+// Two starts are checked at the same moment, each fits alone, and together they
+// pass the limit or the most machines.
+func TestScalerTwoStartsAtOnce(t *testing.T) {
+	for _, want := range []string{"max_usd", "max_on"} {
+		l := waiting(t)
+		l.minuteOff()
+		l.live(true, true)
+		if want == "max_on" {
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = 1 })
+		} else {
+			l.limitForOne()
+		}
+		rows := []api.ScalerAction{}
+		for _, id := range l.id {
+			rows = append(rows, api.ScalerAction{At: l.e.now(), MachineID: id, Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Requires: requiresS})
+		}
+		twoAtOnce(l, rows, want)
+	}
+}
+
+const requiresS = "acme/web: linux, self-hosted, size-s"
+
+// minuteOff is a minute in which nothing may act.
+func (l *liveFixture) minuteOff() {
+	l.live(false, false)
+	l.minute()
+	l.exec(`DELETE FROM scaler_actions`)
+}
+
+// limitForOne sets the lowest limit under which either machine may be started.
+func (l *liveFixture) limitForOne() {
+	l.t.Helper()
+	for usd := 0.005; usd < 10; usd += 0.005 {
+		l.limit(usd)
+		in, _, err := l.e.srv.inputNow(l.t.Context(), nil, time.Time{})
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		if scaler.Recheck(in, l.id[0], false, requiresS).Reason == "" && scaler.Recheck(in, l.id[1], false, requiresS).Reason == "" {
+			return
+		}
+	}
+	l.t.Fatal("no limit lets one start")
+}
+
+// A machine kept for releases is never started, however long a job waits that
+// only it could take.
+func TestScalerReservedIsNeverStarted(t *testing.T) {
+	l := waiting(t)
+	l.hub(func() {
+		l.labels[0], l.labels[1] = append(slices.Clone(sizeS), "agentsmith-release"), []string{"self-hosted"}
+	})
+	for range 5 {
+		l.minute()
+	}
+	l.wantSent()
+	if got := l.refusal(0, "start"); got != "reserved" {
+		t.Errorf("refusal %q", got)
+	}
+}
+
+// GitHub never answers for a job: the decision gives up at its own limit, and
+// starts nothing.
+func TestScalerReadLimit(t *testing.T) {
+	l := waiting(t)
+	if l.e.srv.scaler.readTime != 20*time.Second {
+		t.Errorf("limit %s", l.e.srv.scaler.readTime)
+	}
+	l.e.srv.scaler.readTime = 200 * time.Millisecond
+	l.hub(func() { l.gh.stuck = true })
+	from := time.Now()
+	l.pass(true)
+	if took := time.Since(from); took > 8*time.Second { // one job alone may take 10 s
+		t.Errorf("took %s", took)
+	}
+	l.wantSent()
+	if a, n := l.refusedRow("github_unreadable"); n == 0 || a.Action != "start" {
+		t.Errorf("%d rows, %+v", n, a)
+	}
+}
+
+// While live, loosening needs the password and tightening nothing: it works
+// while Azure and GitHub are down.
+func TestScalerSettingsWhileLive(t *testing.T) {
+	l := newLiveFixture(t)
+	patch := func(want int, body, password string) {
+		t.Helper()
+		m := map[string]any{}
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			t.Fatal(err)
+		}
+		if password != "" {
+			m["password"] = password
+		}
+		if got := string(l.e.mustStatus(want, "PATCH", "/api/ui/settings", m)); want == 401 && !strings.Contains(got, "wrong_password") {
+			t.Errorf("%s: %s", body, got)
+		}
+	}
+	less := func(s *api.ScalerSettings) {
+		l.liveSet(s)
+		s.Machines, s.HoldLabels = s.Machines[:1], []string{"keep-off", "mine"}
+	}
+	both, err := json.Marshal(func() []api.ScalerMachine {
+		s := api.ScalerSettings{Machines: []api.ScalerMachine{{MachineID: l.id[0]}, {MachineID: l.id[1]}}}
+		l.setUp(&s)
+		return s.Machines
+	}())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{ // four: a fifth wrong password is refused for its number
+		`{"scaler":{"max_on":11}}`, `{"scaler":{"hold_labels":["keep-off"]}}`, `{"scaler":{"machines":` + string(both) + `}}`, `{"vm_limit":{"usd_per_day":101}}`,
+	} {
+		l.set(less)
+		l.limit(100)
+		patch(401, body, "")
+		patch(200, body, testPassword)
+	}
+	l.az.set(func() { l.az.during = func(call string) { t.Errorf("asked Azure to %s", call) } })
+	l.hub(func() { l.gh.down = true })
+	asked := l.asked()
+	for _, body := range []string{
+		`{"scaler":{"max_on":9}}`, `{"scaler":{"wait_s":60,"idle_s":300,"step":1}}`, `{"scaler":{"hold_labels":["KEEP-OFF","mine","more"]}}`,
+		`{"scaler":{"machines":` + string(both) + `,"min_on":[]}}`, `{"scaler":{"machines":[]}}`, `{"vm_limit":{"usd_per_day":99}}`, `{"vm_limit":{"usd_per_day":0}}`,
+	} {
+		l.set(l.liveSet)
+		l.limit(100)
+		patch(200, body, "")
+	}
+	l.live(false, false)
+	patch(200, `{"scaler":{"max_on":20}}`, "") // nothing is live
+	patch(200, `{"vm_limit":{"usd_per_day":500}}`, "")
+	if n := l.asked() - asked; n != 0 {
+		t.Errorf("%d requests to GitHub", n)
+	}
+}
+
+// What an open action needs can't change under it, unless Azure can't be read:
+// then the change may be the repair. That is looked at in the transaction that
+// saves, so an action sent a moment before counts.
+func TestScalerSettingsUnderAnAction(t *testing.T) {
+	l := idling(t)
+	l.az.set(func() { l.az.quiet = true })
+	l.untilSent("deallocate 1")
+	l.live(false, false)
+	other := `{"scaler":{"machines":[{"machine_id":"` + l.id[0] + `","azure_id":"` + testVM(7) + `"}]}}`
+	azure := `{"scaler":{"azure":{"tenant_id":"00000000-0000-0000-0000-000000000009","client_id":"00000000-0000-0000-0000-000000000003","cert_file":"/srv/cert.pem","key_file":"/srv/key.pem"}}}`
+	for _, body := range []string{other, azure} {
+		if got := string(l.e.mustStatus(409, "PATCH", "/api/ui/settings", body)); !strings.Contains(got, "scaler_action_open") {
+			t.Error(got)
+		}
+	}
+	l.az.set(func() { l.az.fail["read"] = &azureError{Code: "credential", Definite: true} })
+	l.look()
+	for _, body := range []string{azure, other} {
+		l.e.mustStatus(200, "PATCH", "/api/ui/settings", body)
+	}
+	// It is still looked up by the id it was sent with.
+	l.az.set(func() { clear(l.az.fail) })
+	l.az.power(0, vmDeallocated)
+	l.look()
+	if a := l.auto()[0]; a.Ended != "off" {
+		t.Errorf("row %+v", a)
+	}
+
+	// The id changed between the check and the row: nothing is sent.
+	l = idling(t)
+	n := 0
+	l.e.srv.scaler.checking = func(locked bool) {
+		if locked {
+			n++
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines[0].AzureID = testVM(7) })
+		}
+	}
+	for i := 0; i < 5 && n == 0; i++ {
+		l.minute()
+	}
+	l.wantSent()
+	if a := l.auto(); n == 0 || len(a) != 0 {
+		t.Errorf("%d checks, rows %+v", n, a)
+	}
+}
