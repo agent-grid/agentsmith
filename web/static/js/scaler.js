@@ -88,7 +88,7 @@ const MACHINE_STATE = {
 // and the server's own codes. A code without words is shown as it is.
 const REASON = {
   jobs_stale: 'GitHub\'s list of waiting jobs is too old',
-  queue_not_read: 'some new jobs are not read yet',
+  queue_not_read: 'not every waiting job is known',
   runners_stale: 'GitHub\'s list of runners is too old',
   offers_unknown: 'can\'t read what it offers, so it is left alone',
   held: 'held by a label',
@@ -123,6 +123,8 @@ const REASON = {
   server_error: 'the server failed; its log says more',
 };
 export const reasonWords = code => REASON[code] || code;
+// The detail of queue_not_read is the server's words for why, made for the end of a sentence.
+const reasonWith = (code, detail) => reasonWords(code) + (code === 'queue_not_read' && detail ? `: ${detail}` : '');
 
 // How a row ended, when that says it all.
 const ENDED = { on: 'Came on', done: 'Done', off: 'Went off', gone: 'The VM no longer exists' };
@@ -140,7 +142,7 @@ const why = code => ERROR[code] || reasonWords(code);
 // ended comes first: the server keeps the last error also on a row that
 // worked in the end or is still open, so an error alone says nothing.
 export function actionResult(a) {
-  if (a.refused) return `Not done: ${reasonWords(a.refused)}`;
+  if (a.refused) return `Not done: ${reasonWith(a.refused, a.detail)}`;
   if (a.lost_job) return `Job lost: ${a.lost_job}`;
   if (a.ended === 'failed') return `Failed: ${a.error ? why(a.error) : 'no reason recorded'}`;
   // Not sent again, and a stop given up because the machine got work: the reason is in error.
@@ -202,7 +204,7 @@ function details(set, st, limit, names, since, age) {
   return [age ? h('p', { class: 'small', 'data-scope': 'scaler-age' }, age) : null, numbers ? h('div', { class: 'stat-sub' }, numbers) : null, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), stack(machines),
     h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
     held.length ? h('h3', null, 'Not done now') : null,
-    held.length ? h('ul', { class: 'small', 'data-scope': 'scaler-refusals' }, held.map(r => h('li', null, `${r.action === 'stop' ? 'Stop' : 'Start'}${names[r.machine_id] ? ` of ${names[r.machine_id]}` : ''}: ${reasonWords(r.reason)}`))) : null,
+    held.length ? h('ul', { class: 'small', 'data-scope': 'scaler-refusals' }, held.map(r => h('li', null, `${r.action === 'stop' ? 'Stop' : 'Start'}${names[r.machine_id] ? ` of ${names[r.machine_id]}` : ''}: ${reasonWith(r.reason, r.detail)}`))) : null,
     h('h3', null, 'Last actions'), stack(actions)];
 }
 
