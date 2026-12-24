@@ -4,7 +4,7 @@ import { replaceCurrent } from '../navstate.js';
 import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { sparkTrend } from '../charts.js';
-import { machinePill, icon, pill, STOPPED_RULE } from '../status.js';
+import { machinePill, runnerPill, icon, pill, STOPPED_RULE } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as labels from '../runnerlabels.js';
@@ -16,7 +16,8 @@ import { drainChip } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
 import { asOf } from '../stale.js';
-import { reservedWords, RESERVED_RULE, machineWaitingWords, machineWaitingTip } from '../waiting.js';
+import { clockOrStamp } from '../clock.js';
+import { reservedWords, RESERVED_RULE, machineWaitingWords, machineWaitingTip, noAgentUnknownWords, oldListWords } from '../waiting.js';
 import { alertOf, alertKind, alertWords, diskLevel, slowWords, fullestDisk, swapWords } from '../pressure.js';
 import { ordersShort, ordersWords, ordersHelp, poolLabels } from '../consent.js';
 
@@ -29,7 +30,7 @@ export async function load(ctx) {
   const sel = await projects.selection(ctx);
   const labelSel = labels.selection(ctx, sel.repos);
   const [list, release] = await Promise.all([
-    api.machines(sel.repos), api.release().catch(() => null),
+    api.machines(sel.repos, { labels: labelSel.selected, groups: labelSel.groups }), api.release().catch(() => null),
   ]);
   return { ...list, release, sel, labelSel };
 }
@@ -192,6 +193,33 @@ function driftLine(items, rel) {
     ag.remedyNode(rem, 'upgrade-command'));
 }
 
+// The online runners GitHub lists that no agent reports, by name (SPEC.md §3.5),
+// so an expected temporary machine can be told from an unexpected runner. No
+// panel when there are none and every runner list is known and current; a list
+// that is not is said, never shown as none, and what an old one has is last
+// known, never now. Names and labels are GitHub's free text.
+function noAgentPanel(n) {
+  if (!n) return null;
+  const items = n.items || [], more = n.more || 0, unread = noAgentUnknownWords(n.no_agent_unknown), old = oldListWords(n);
+  if (!items.length && !unread && !old) return null;
+  const read = clockOrStamp(n.no_agent_as_of);
+  const cols = [
+    { label: 'Runner', cell: r => [h('span', { class: 'mono' }, r.name || kit.dash()), h('div', { class: 'small muted' }, `Registered to ${r.scope}`)] },
+    { label: 'Status', cls: 'nowrap', cell: r => (old ? pill(r.busy ? 'running' : 'pass', `${r.busy ? 'busy' : 'idle'}, last known`, `As GitHub listed it at ${read}`) : runnerPill({ listener: true, busy: r.busy })) },
+    { label: 'Labels', cell: r => (r.labels && r.labels.length ? h('span', null, r.labels.map(l => h('span', { class: 'tag' }, l))) : h('span', { class: 'muted' }, 'No labels')) },
+  ];
+  const notes = [
+    items.length ? `Online runners that GitHub lists and no AgentSmith agent reports, such as temporary VMs.${old ? ` The ones shown are last known, as GitHub listed them at ${read}.` : read ? ` Status as of ${read}.` : ''}` : null,
+    more ? `${more} more ${more === 1 ? 'is' : 'are'} not shown.` : null,
+    old ? `${old}.` : null,
+    unread ? `${unread}.` : null,
+  ].filter(Boolean);
+  return ui.panel('Runners without an agent', [
+    items.length ? ui.table(cols, items, { rowKey: r => `no-agent:${r.scope}:${r.name}` }) : null,
+    notes.map(t => h('div', { class: 'muted small cap-note', 'data-scope': 'no-agent-note' }, t)),
+  ], { flush: true, right: items.length ? h('span', { class: 'small muted' }, `${items.length + more} online${old ? `, last known ${read}` : ''}`) : null });
+}
+
 export function view(ctx, data) {
   const main = ctx.main;
   const items = data.items || [];
@@ -209,6 +237,8 @@ export function view(ctx, data) {
   if (labelStatus) main.appendChild(labelStatus);
   if (!items.length) {
     main.appendChild(h('div', { class: 'panel' }, kit.emptyState({ text: 'No machines yet.', action: addButton(ctx, true) })));
+    const bare = noAgentPanel(data.no_agent);
+    if (bare) main.appendChild(bare);
     openFromQuery(ctx, main);
     return;
   }
@@ -256,4 +286,6 @@ export function view(ctx, data) {
     ? 'Matching counts use the last verified runner group membership; busy and online are live, from the agents. Busy runner totals and resource metrics cover each machine.'
     : 'Matching counts use GitHub\'s labels; without them, the labels of jobs a runner ran. Busy runner totals and resource metrics cover each machine.'));
   if (filterOn) main.appendChild(h('p', { class: 'small muted', 'data-scope': 'machines-fleet-wide' }, 'CPU, RAM, disk and utilization are per machine, for all its work: ', projects.fleetWide()));
+  const bare = noAgentPanel(data.no_agent);
+  if (bare) main.appendChild(bare);
 }
