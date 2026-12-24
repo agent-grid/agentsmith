@@ -120,7 +120,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			case draining && m.Drain.Until == api.UntilReboot:
 				sev, summary = mcp.SeverityInfo, fmt.Sprintf("Machine %s is draining until a reboot and has been silent for %s; rebooting?", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			case draining:
-				sev = ""
+				// Held on purpose, so no capacity is lost; the machine itself
+				// is still down, and nothing else says so (#655).
+				summary = fmt.Sprintf("Machine %s is draining and has sent no heartbeat for %s.", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			case m.UtilizationPct != nil:
 				sev = mcp.SeverityCritical // it had runners online in the last 24 h
 			}

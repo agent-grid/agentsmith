@@ -295,6 +295,10 @@ func validReportState(s string) bool {
 	return false
 }
 
+// overriddenSQL is api.DrainOverridden over machines m, as drainView decides
+// it: the agent's report for the current rev says serving by a local undrain.
+const overriddenSQL = `(m.drain_desired = 'drain' AND m.drain_reported_rev = m.drain_rev AND COALESCE(m.drain_reported_state, '') = '` + api.ReportServing + `' AND m.drain_reported_flags & 1 <> 0)`
+
 // reportFits: the report's state fits the instruction (SPEC.md §5.1).
 func reportFits(desired string, r *api.DrainReport) bool {
 	switch desired {

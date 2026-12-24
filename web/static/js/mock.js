@@ -49,7 +49,9 @@ const T0 = Date.now();
 // the runners whose service is disabled; off: those that are down without it.
 // ?mock=helddown: none online, two stopped on purpose and three down.
 // ?mock=heldmachine: build-1 is offline and marked as stopped on purpose.
-const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], off: [] }, heldmixed: { on: [1, 2], off: [3] }, helddown: { on: [1, 2], off: [3, 4, 5] }, heldmachine: { on: [], off: [], marked: true } };
+const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], off: [] }, heldmixed: { on: [1, 2], off: [3] }, helddown: { on: [1, 2], off: [3, 4, 5] },
+  // ?mock=downsome, downall: none stopped on purpose; one of the five is down, or all are.
+  downsome: { on: [], off: [3] }, downall: { on: [], off: [1, 2, 3, 4, 5] }, heldmachine: { on: [], off: [], marked: true } };
 const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
@@ -1409,10 +1411,10 @@ function runnerLabels(q, mode, waiting = false) {
       counts.total++;
       if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
       // As the server: draining, then machine stopped, then service stopped.
-      if (m.drain) counts.draining = (counts.draining || 0) + 1;
+      if (m.drain && m.drain.state !== 'overridden') counts.draining = (counts.draining || 0) + 1;
       else if (m.stopped) counts.machine_stopped = (counts.machine_stopped || 0) + 1;
       else if (r.service_state === 'disabled') counts.stopped = (counts.stopped || 0) + 1;
-      if (m.status !== 'offline' && !m.drain && r.listener) {
+      if (m.status !== 'offline' && (!m.drain || m.drain.state === 'overridden') && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;
         if (known.some(label => /(?:^|[-_.:/])releases?(?:$|[-_.:/])/.test(label))) counts.reserved++;

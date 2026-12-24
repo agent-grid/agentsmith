@@ -29,7 +29,9 @@ type RunnerLabelCounts struct {
 	Busy     int `json:"busy"`
 	Reserved int `json:"reserved"`
 	// The runners held on purpose, each in one of the three, in this order
-	// (as Counts): Draining, on a machine with a drain, listening or not;
+	// (as Counts): Draining, on a machine with a drain, listening or not
+	// (unless the drain was undone on the machine, DrainOverridden, and the
+	// machine is current: its runners serve and are counted by their state);
 	// MachineStopped, on a machine with a stop mark (Machine.Stopped);
 	// Stopped, its own service stopped on purpose (Counts.Stopped). None of
 	// them is online. The rest that is not online or Unknown is offline.

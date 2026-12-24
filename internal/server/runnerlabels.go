@@ -227,7 +227,10 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 			counts.Unknown++
 			out.Matching.Unknown++
 		}
-		if runner.Serving && runner.Current && runner.Listener {
+		// A machine undrained on the machine itself serves, whatever the
+		// intent says: its runners are counted by what they do (#655).
+		serving := runner.Serving || (runner.Overridden && runner.MachineCurrent)
+		if serving && runner.Current && runner.Listener {
 			counts.Online++
 			out.Matching.Online++
 			if runner.Busy {
@@ -239,14 +242,14 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 				out.Matching.Reserved++
 			}
 		}
-		online := runner.Serving && runner.Current && runner.Listener
+		online := serving && runner.Current && runner.Listener
 		// Held on purpose, each runner once and in the Overview's order
 		// (api.Counts): every page reads the same numbers. A failed scan
 		// says nothing of a runner, on a draining machine too: unknown,
 		// never held.
 		switch {
 		case unknown || online:
-		case runner.Draining:
+		case runner.Draining && !(runner.Overridden && runner.MachineCurrent):
 			counts.Draining++
 			out.Matching.Draining++
 		case runner.MachineStopped:
