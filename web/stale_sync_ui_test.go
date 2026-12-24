@@ -1,6 +1,7 @@
 package web
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -194,9 +195,15 @@ process.exit(0);`)
 	if len(lines) != 4 {
 		t.Fatalf("output:\n%s", got)
 	}
-	for _, want := range []string{"6 busy of 6 online group membership as of ", "4 busy of 5 online group membership as of "} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("lacks %q in %q", want, lines[0])
+	// One cell has the live count first and, after it, when the membership
+	// was verified; the machine's own note may stand between the two.
+	cells := strings.Split(strings.TrimPrefix(lines[0], "stale: "), " | ")
+	for _, want := range []string{"6 busy of 6 online", "4 busy of 5 online"} {
+		if !slices.ContainsFunc(cells, func(cell string) bool {
+			rest, live := strings.CutPrefix(cell, want+" ")
+			return live && strings.Contains(rest, "group membership as of ") && !strings.Contains(cell, "status unknown")
+		}) {
+			t.Errorf("no cell starts with %q and then says \"group membership as of \": %q", want, lines[0])
 		}
 	}
 	if strings.Contains(lines[0], "status unknown") || !strings.Contains(lines[1], "Busy and online counts are live, from the agents.") {
