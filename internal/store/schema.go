@@ -568,8 +568,8 @@ CREATE TABLE dropped_runners (
 	`
 ALTER TABLE runners ADD COLUMN service_state TEXT NOT NULL DEFAULT '';
 `,
-	// Machines marked as stopped on purpose (SPEC.md §3.2). Planned as v34,
-	// after v30–v33 of other changes: renumber on merge if they are not in.
+	// Machines marked as stopped on purpose (SPEC.md §3.2). Its number is the
+	// next free one once this change is rebased on the migrations before it.
 	// stopped_at 0 is not marked; stopped_by is then '', or 'user' once a user
 	// cleared a mark, which keeps the runner rule from setting it again.
 	`
