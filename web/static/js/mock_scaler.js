@@ -48,16 +48,16 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
     { id: 40, at: ago(now, 55), machine_id: machineID('build-1'), action: 'start', kind: set.start_enabled ? 'auto' : 'dry_run', demand: ['acme/web#812'], takes: ['acme/web#812'], steps: [], waited_s: 131,
       usd_per_hour: 0.456, ...(set.start_enabled ? { stage: 'confirmed', sent_at: ago(now, 55), tried_at: ago(now, 55), confirmed_at: ago(now, 53), tries: 1, ended_at: ago(now, 53), ended: 'on' } : {}) },
     stop(39, 190, live ? { stage: 'confirmed', sent_at: ago(now, 190), tried_at: ago(now, 190), confirmed_at: ago(now, 188), tries: 1, ended_at: ago(now, 188), ended: 'off' } : {}),
-    { id: 38, at: ago(now, 300), machine_id: machineID('build-4'), action: 'start', kind, refused: 'limit', demand: ['acme/api#77'], takes: [], steps: [], waited_s: 200 },
+    { id: 38, at: ago(now, 300), machine_id: machineID('build-4'), action: 'start', kind, refused: 'max_usd', demand: ['acme/api#77'], takes: [], steps: [], waited_s: 200 },
   ];
   return {
-    mode: set.mode, ...(off ? {} : { as_of: ago(now, 0.5), github_as_of: ago(now, name === 'scalerstale' ? 4 : 0.7) }), stale: name === 'scalerstale',
+    mode: set.mode, ...(off ? {} : { as_of: ago(now, 0.5), queue_read_at: ago(now, name === 'scalerstale' ? 4 : 0.7), queue_age_s: name === 'scalerstale' ? 210 : 12 }), stale: name === 'scalerstale',
     on: machines.filter(m => m.state !== 'off').length, max_on: set.max_on,
     usd_today: reached ? 100.4 : 41.2, usd_limit: limit.usd_per_day, dry_run_usd_today: live ? 0 : 3.1,
     no_price: [], not_recorded: [], tag_checked: live, stop_enabled: set.stop_enabled, start_enabled: set.start_enabled,
     wrong_pool: [], machines, actions,
     alerts: reached ? [{ code: 'limit_reached', severity: 'warning', since: ago(now, 40), text: 'The daily limit is reached: no machine is started until 00:00 UTC. 2 jobs wait.' }] : [],
-    refusals: reached ? [{ action: 'start', reason: 'limit', requires: 'acme/web: self-hosted, linux' }] : [],
+    refusals: reached ? [{ action: 'start', reason: 'max_usd', requires: 'acme/web: self-hosted, linux' }] : [],
   };
 }
 

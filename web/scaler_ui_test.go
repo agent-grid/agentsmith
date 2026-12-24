@@ -212,12 +212,17 @@ console.log(all(el, n => n.tag === "th").map(text).join(","));
 console.log(all(el, n => n.tag === "tr" && n.attrs && /^scaler-machine:/.test(n.attrs["data-key"] || n.attrs["data-scope"] || "")).length + " machine rows, fold: " + text(find(el, n => n.classList && n.classList.contains("fold-label"))));
 console.log(["build-1", "build-3", "Stopping", "keep-on", "Confirmed", "$0.46"].map(w => whole.includes(w)).join(","));
 console.log("ids: " + ["00000000", "subscriptions", "resourceGroups", "example-rg", ".pem", "/home", "tenant", "client", "m-scaler"].filter(w => whole.includes(w)).join(",") + ".");
-console.log([{ refused: "limit" }, { lost_job: "acme/web#812" }, { error: "conflict" }, { ended: "off" }, { kind: "dry_run" }, { kind: "auto", stage: "sent" }, { kind: "auto" }].map(actionResult).join(" | "));
+console.log([{ refused: "max_usd" }, { refused: "runners_stale" }, { refused: "offers_unknown" }, { refused: "new_code" }, { lost_job: "acme/web#812" }, { error: "conflict" }, { ended: "off" }, { kind: "dry_run" }, { kind: "auto", stage: "sent" }, { kind: "auto" }].map(actionResult).join(" | "));
 console.log(text(find(el, k => k.attrs && k.attrs["data-scope"] === "scaler-read")).replace(/\d[^·]*/g, "TIME ").trim());
+const { listAge } = await import("./js/scaler.js");
+const readLine = c => { const n = find(c, k => k.attrs && k.attrs["data-scope"] === "scaler-read"); return n ? text(n).replace(/\d[^·]*/g, "TIME ").trim() : ""; };
+// The list's age is missing before the first read, and all of it while the mode is off.
+console.log(listAge({ queue_read_at: "2026-01-02T21:59:00Z", queue_age_s: 12 }).replace(/^.*, /, "") + " | no list age: " + readLine((await mount("scalerdry", { status: { queue_read_at: undefined, queue_age_s: undefined } })).el) + " | off: " + readLine((await mount("scaleroff")).el));
+console.log(scope((await mount("scalerlimit")).el, "scaler-refusals"));
 // Every refusal code of the server has words for what to do.
 for (const code of ["no_machines", "no_tag", "no_limit", "github", "github_login", "history", "azure", "azure_id", "azure_read", "changed", "action_open", "new_one"])
   console.log(code + ": " + refusalWords({ code: "scaler_" + code, message: "The server's sentence" }).replace("The server's sentence. ", ""));
-const odd = await mount("scalerboth", { status: { no_price: ["build-2"], not_recorded: ["build-3"], clock_set_back_at: "2026-01-02T21:00:00Z", dry_run_usd_today: 3.1, github_as_of: undefined } });
+const odd = await mount("scalerboth", { status: { no_price: ["build-2"], not_recorded: ["build-3"], clock_set_back_at: "2026-01-02T21:00:00Z", dry_run_usd_today: 3.1 } });
 console.log(scope(odd.el, "scaler-notes").replace(/go on from .*$/, "go on from TIME") + " | " + scope(odd.el, "scaler-dry-usd"));
 console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { machine_id: "b", azure_id: "x" }], tag: "t", azure: { tenant_id: "x", client_id: "x", cert_file: "x", key_file: "x" } }, 5, { a: "build-1" }).join(" "));`)
 	want := strings.Join([]string{
@@ -226,8 +231,10 @@ console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { mac
 		"4 machine rows, fold: Numbers, machines and last actions",
 		"true,true,true,true,true,true",
 		"ids: .",
-		"Not done: limit | Job lost: acme/web#812 | Failed: conflict | Went off | Dry run | Sent | Decided",
-		"Last decision TIME · GitHub's list of TIME",
+		"Not done: daily limit reached | Not done: GitHub's list of runners is too old | Not done: can't read what it offers, so it is left alone | Not done: new_code | Job lost: acme/web#812 | Failed: conflict | Went off | Dry run | Sent | Decided",
+		"Last decision TIME · GitHub's list read TIME",
+		"12s old | no list age: Last decision TIME | off: ",
+		"Start: daily limit reached",
 		"no_machines: List the machines on the dashboard machine with “agentsmith server scaler set”.",
 		"no_tag: Set the tag on the dashboard machine with “agentsmith server scaler set”.",
 		"no_limit: Set a daily limit in the “Machine costs” card below.",

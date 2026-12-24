@@ -75,18 +75,51 @@ const MACHINE_STATE = {
   draining: 'Draining', busy_unknown: 'Can\'t read, never stopped', power_unknown: 'Power not known',
 };
 
+// REASON is why a machine was not started or not stopped (internal/scaler),
+// and runners_stale of the server. A code without words is shown as it is.
+const REASON = {
+  jobs_stale: 'GitHub\'s list of waiting jobs is too old',
+  runners_stale: 'GitHub\'s list of runners is too old',
+  offers_unknown: 'can\'t read what it offers, so it is left alone',
+  held: 'held by a label',
+  reserved: 'kept for one kind of work',
+  draining: 'being taken out of service',
+  busy_unknown: 'can\'t read whether it is idle',
+  power_unknown: 'can\'t read whether it is off',
+  price_unknown: 'no price set',
+  start_failed: 'it did not come on lately',
+  stop_failed: 'it did not go off lately',
+  not_idle: 'working, or not idle long enough',
+  work_waits: 'work waits that it could take',
+  not_listed: 'not on the list',
+  stopping: 'it is being stopped',
+  no_machine: 'no listed machine that is off fits',
+  max_on: 'most machines on reached',
+  max_usd: 'daily limit reached',
+  no_limit_set: 'no daily limit set',
+  spend_unknown: 'today\'s cost is not known',
+  min_on: 'kept on as the minimum',
+  history_unknown: 'can\'t read what jobs asked for',
+  last_on: 'the last one on for its jobs',
+};
+export const reasonWords = code => REASON[code] || code;
+
 const ENDED = { on: 'Came on', done: 'Done', failed: 'Failed', off: 'Went off', work: 'Worked again', dropped: 'Not sent again' };
 const STAGE = { sent: 'Sent', stopping: 'Stopping', confirmed: 'Confirmed' };
 
 // actionResult is how a recorded decision went, in a word or two.
 export function actionResult(a) {
-  if (a.refused) return `Not done: ${a.refused}`;
+  if (a.refused) return `Not done: ${reasonWords(a.refused)}`;
   if (a.lost_job) return `Job lost: ${a.lost_job}`;
   if (a.error) return `Failed: ${a.error}`;
   if (a.ended) return ENDED[a.ended] || a.ended;
   if (a.kind === 'dry_run') return 'Dry run';
   return STAGE[a.stage] || a.stage || 'Decided';
 }
+
+// listAge is when GitHub's list of waiting jobs was read and how old it was
+// at the decision; null before the first read and while the mode is off.
+export const listAge = st => (st.queue_read_at ? `GitHub's list read ${clockOrStamp(st.queue_read_at)}${typeof st.queue_age_s === 'number' ? `, ${fmtDur(st.queue_age_s)} old` : ''}` : null);
 
 const time = t => (t ? clockOrStamp(t) : na());
 
@@ -123,9 +156,12 @@ function details(set, st, limit) {
     { label: 'Confirmed', num: true, cell: a => time(a.confirmed_at) },
     { label: 'Result', cell: actionResult },
   ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
+  const held = st && Array.isArray(st.refusals) ? st.refusals.slice(0, 10) : [];
   const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
   return [numbers, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), machines,
     h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
+    held.length ? h('h3', null, 'Not done now') : null,
+    held.length ? h('ul', { class: 'small', 'data-scope': 'scaler-refusals' }, held.map(r => h('li', null, `${r.action === 'stop' ? 'Stop' : 'Start'}${names[r.machine_id] ? ` of ${names[r.machine_id]}` : ''}: ${reasonWords(r.reason)}`))) : null,
     h('h3', null, 'Last actions'), actions];
 }
 
@@ -251,7 +287,7 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
       h('p', { class: 'scaler-line', tabindex: '-1' }, dots([h('strong', null, shown.word), ...shown.parts])),
       st && st.stale ? h('div', { class: 'banner warn small', 'data-scope': 'scaler-stale' }, `${STALE}.`) : null,
       st && st.alerts.length ? h('ul', { class: 'small', 'data-scope': 'scaler-alerts' }, st.alerts.map(a => h('li', null, a.machine ? h('strong', null, `${a.machine}: `) : null, a.text))) : null,
-      st && st.as_of ? h('p', { class: 'small muted', 'data-scope': 'scaler-read' }, dots([`Last decision ${clockOrStamp(st.as_of)}`, st.github_as_of ? `GitHub's list of ${clockOrStamp(st.github_as_of)}` : 'GitHub\'s list: age not known'])) : null,
+      st && st.as_of ? h('p', { class: 'small muted', 'data-scope': 'scaler-read' }, dots([`Last decision ${clockOrStamp(st.as_of)}`, listAge(st)])) : null,
       readErr ? h('div', { class: 'row small' }, h('span', { class: 'msg err' }, readErr.status === 0 ? 'Can\'t reach the server, so the state below may be old.' : 'Can\'t read the state now. What is shown is what was stored when the page was loaded.'),
         locked ? null : button('scaler-retry', 'Try again', 'small', () => refresh()), kit.errorTip(readErr)) : null);
 
