@@ -10,6 +10,7 @@ import { burstStatus } from './burststatus.js';
 import { confirmPassword } from './confirmpw.js';
 import { clockOrStamp } from './clock.js';
 import { asOfClock, staleLine, waitsTo } from './stale.js';
+import { noAgentUnknownWords, oldListWords } from './waiting.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
@@ -31,17 +32,22 @@ const left = (n, served) => (served ? plural(n, 'more job', 'more jobs') : plura
 
 const usd = v => `$${Number(v).toFixed(2)}`;
 
-// The panel's two sentences: now, and the last 24 hours.
+// The panel's notes: now, the last 24 hours, and what the count can't see.
 export function burstWords(b) {
   const now = `${b.wanted ? `Would run ${plural(b.wanted, 'cloud VM', 'cloud VMs')} now` : 'Would run no cloud VM now'}${
     b.reason ? ` (${burstReason(b.reason).replace(/^(?!GitHub|VM)[A-Z]/, c => c.toLowerCase())})` : ''}.${
     b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}${
     b.earlier_read ? ` ${b.earlier_read.jobs} of the waiting jobs ${b.earlier_read.jobs === 1 ? 'was' : 'were'} last read ${clockOrStamp(b.earlier_read.read_at)}.` : ''}`;
+  const n = b.existing_no_agent || 0;
+  const exist = n ? ` ${plural(n, 'runner', 'runners')} without an agent already ${n === 1 ? 'has' : 'have'} these labels: counted as ${n === 1 ? 'a VM that exists' : 'VMs that exist'}, within your VM limit.` : '';
+  const unread = noAgentUnknownWords(b.no_agent_unknown), old = oldListWords(b);
+  const unseen = [unread ? `${unread}. So this may ask for more VMs than you need.` : null,
+    old && b.reason !== 'stale' ? `${old}, and those on it are not counted here. So this may ask for more VMs than you need.` : null].filter(Boolean);
   const d = b.day;
-  if (!d || !d.hours_covered) return [now, 'Nothing recorded yet for the last 24 hours.'];
+  if (!d || !d.hours_covered) return [now + exist, 'Nothing recorded yet for the last 24 hours.', ...unseen];
   const part = d.hours_covered < 23.5 ? `, from the ${fmtNum(d.hours_covered, 1)} h recorded` : '';
-  return [now, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}, about ${usd(d.usd)} of the ${usd(b.max_usd_per_day)} a day allowed.${
-    d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`];
+  return [now + exist, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}, about ${usd(d.usd)} of the ${usd(b.max_usd_per_day)} a day allowed.${
+    d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`, ...unseen];
 }
 
 // burstPanel is the Overview's panel; null while burst is off. fleetWide is
@@ -75,6 +81,7 @@ export function burstPanel(b, fleetWide = null, st = null) {
       kit.infoTip([
         'What would start for the jobs waiting now. No VM is created and nothing is spent.',
         'One VM per job that has waited too long, oldest first, up to your limits. Each of your free runners that can take one of these jobs saves one VM.',
+        'Online runners that GitHub lists and no agent reports count too: an idle one takes a job, and one with the labels of an allowed set counts as a VM that exists.',
         'VM-hours and money are estimates: the number of VMs over time, at the hourly price in Settings. Not a bill. Jobs on GitHub-hosted labels and jobs that name no label are left out.',
       ], { label: 'About on-demand runners', key: 'burst' }),
       h('span', { class: 'spacer', style: 'flex:1' }), h('a', { class: 'small', href: '#/settings?burst=1' }, 'Settings')),

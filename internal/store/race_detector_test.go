@@ -4,8 +4,6 @@ package store
 
 import (
 	"path/filepath"
-	"runtime"
-	"sync"
 	"testing"
 
 	"github.com/agent-grid/agentsmith/internal/testutil"
@@ -20,23 +18,7 @@ func TestRaceDetectorCoversOurCode(t *testing.T) { testutil.RequireRaceReported(
 // a false race report when the lanes leave out a package that uses sync.Map:
 // the linker can then keep that package's uninstrumented copy of the map's code
 // for the whole binary, which hides its synchronization from the detector.
-func TestRaceDetectorSeesSyncMap(t *testing.T) {
-	var shared sync.Map
-	go func() {
-		n := new(int)
-		*n = 1
-		shared.Store("n", n)
-	}()
-	for {
-		if n, ok := shared.Load("n"); ok {
-			if *n.(*int) != 1 {
-				t.Fatal("wrong value")
-			}
-			return
-		}
-		runtime.Gosched()
-	}
-}
+func TestRaceDetectorSeesSyncMap(t *testing.T) { testutil.HandOverThroughSyncMap(t) }
 
 func TestPlantedRace(t *testing.T) {
 	testutil.SkipUnlessPlanted(t)

@@ -11,6 +11,7 @@ import (
 // the whole page scrolls sideways.
 // This only reads the CSS text; the widths are checked by eye in a browser.
 func TestLegendWraps(t *testing.T) {
+	t.Parallel()
 	css, err := os.ReadFile("static/css/app.css")
 	if err != nil {
 		t.Fatal(err)
@@ -25,6 +26,7 @@ func TestLegendWraps(t *testing.T) {
 // wider than the card wraps its text instead of being cut off. This only reads
 // the CSS text; the widths are checked by eye in a browser.
 func TestTitleChipsStayReadable(t *testing.T) {
+	t.Parallel()
 	css, err := os.ReadFile("static/css/app.css")
 	if err != nil {
 		t.Fatal(err)

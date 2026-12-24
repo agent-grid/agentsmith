@@ -27,6 +27,7 @@ globalThis.button = (root, label) => find(root, n => n.tag === "button" && text(
 // form's values intact; Cancel goes back to the form as it was; the right
 // password creates the token in one request.
 func TestCreateTokenConfirmsPasswordInItsOwnDialog(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, confirmDOM+`
 const { openCreate } = await import("./js/pages/connect.js");
 const calls = [];
@@ -88,6 +89,7 @@ console.log("EVENTS:[" + events.join(",") + "]");
 // Cancel resolves null without calling the action; an empty field asks for
 // the password without a request.
 func TestConfirmPasswordDialog(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, confirmDOM+`
 const { confirmPassword } = await import("./js/confirmpw.js");
 const { ApiError } = await import("./js/api.js");
@@ -130,6 +132,7 @@ console.log("ESC:" + JSON.stringify(await p) + ":" + n);
 // Forget the runner token uses the same dialog and sends the password with
 // the DELETE itself.
 func TestForgetTokenUsesConfirmDialog(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, confirmDOM+`
 const { forgetTokenDialog } = await import("./js/pages/github.js");
 const calls = [];

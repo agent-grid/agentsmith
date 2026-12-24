@@ -663,6 +663,7 @@ func pool(p api.CapacityPool) mcp.Pool {
 		RunnerMinutesPerDayUsed: mcp.Dec(p.RunnerMinutesPerDay), RunnerMinutesPerDayAvailable: mcp.Dec(p.RunnerMinutesAvailable),
 		LoadPct: mcp.PctPtr(p.LoadPct), HeadroomMergesPerDay: mcp.DecPtr(p.HeadroomMergesPerDay),
 		UtilizationPct: mcp.PctPtr(p.UtilizationPct), PeakHourUtilizationPct: mcp.PctPtr(p.PeakHourUtilizationPct),
+		RunnersNoAgent: p.RunnersNoAgent, BusyNoAgent: p.BusyNoAgent,
 	}
 }
 
@@ -750,7 +751,8 @@ func (s *Server) toolCapacity(ctx context.Context, raw json.RawMessage) (any, in
 	}
 	out := mcp.Capacity{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window, EffectiveWindow: c.EffectiveWindow, TargetMergesPerDay: mcp.Dec(c.MergesPerDayTarget),
 		Fleet: pool(c.Fleet), Pools: []mcp.Pool{}, WallWorkflow: mcp.Clean(c.WallWorkflow), WallP95S: mcp.Seconds(c.WallP95S),
-		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: mcpCapacityFleetWide(c.FleetWide)}
+		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: mcpCapacityFleetWide(c.FleetWide),
+		NoAgentRead: mcpNoAgent(c.NoAgentRead)}
 	if p := c.Project; p != nil {
 		out.Project = &mcp.CapacityProject{MergesPerDayObserved: mcp.Dec(p.MergesPerDayObserved), RunnerMinutesPerMerge: mcp.DecPtr(p.RunnerMinutesPerMerge),
 			RunnerMinutesPerDayUsed: mcp.Dec(p.RunnerMinutesPerDay), RunnerMinutesSharePct: mcp.PctPtr(p.SharePct), LoadPts: mcp.DecPtr(p.LoadPts)}

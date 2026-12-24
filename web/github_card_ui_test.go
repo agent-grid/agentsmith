@@ -123,6 +123,7 @@ process.exit(0);
 // The connected card never shows a stray "null" (a null child passed to
 // append), with or without your own app saved.
 func TestConnectedCardHasNoNullText(t *testing.T) {
+	t.Parallel()
 	for _, gh := range []string{"connected", "connected_own"} {
 		out := runCardJS(t, gh)
 		if !strings.Contains(out, "@octo-admin") || !strings.Contains(out, "acme/web") {
@@ -137,6 +138,7 @@ func TestConnectedCardHasNoNullText(t *testing.T) {
 // The webview case (#149): after "Copy code and open GitHub" the plain
 // same-page link always shows at once, whether or not a tab opened.
 func TestConnectShowsOpenLinkAfterClick(t *testing.T) {
+	t.Parallel()
 	out := runCardFlowJS(t)
 	parts := strings.Split(out, "\n")
 	if len(parts) != 2 || strings.Contains(parts[0], "Open github.com/login/device") ||
@@ -149,6 +151,7 @@ func TestConnectShowsOpenLinkAfterClick(t *testing.T) {
 // Your own app approved on GitHub, waiting for the confirm: the card says
 // plainly that one more step is needed, and never that it is connected.
 func TestPendingConfirmCardSaysOneMoreStep(t *testing.T) {
+	t.Parallel()
 	out := runCardJS(t, "ownconfirm")
 	if !strings.Contains(out, "One more step: confirm it's you") || !strings.Contains(out, "Yes, connect as @octo-admin") ||
 		!strings.Contains(out, "Not connected until you confirm.") || strings.Contains(out, "Connected ") {

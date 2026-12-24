@@ -12,6 +12,7 @@ import (
 // without swap says "no swap". An older agent's row and page show no disks,
 // and swap only from 1 GiB in use.
 func TestSwapAndDisksRendered(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
@@ -80,6 +81,7 @@ process.exit(0);`)
 }
 
 func TestOfflineDisksMuted(t *testing.T) {
+	t.Parallel()
 	css, err := os.ReadFile("static/css/machines.css")
 	if err != nil {
 		t.Fatal(err)
@@ -93,6 +95,7 @@ func TestOfflineDisksMuted(t *testing.T) {
 // the same disk is the fullest at the same severity, and shows again when
 // another disk is or the severity rises. An older agent names no disk.
 func TestDismissedDiskRowReturnsForAnotherDisk(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const local = new Map();
 globalThis.localStorage = { getItem: k => local.get(k) ?? null, setItem: (k, v) => local.set(k, String(v)), removeItem: k => local.delete(k) };

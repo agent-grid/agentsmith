@@ -479,7 +479,7 @@ func (p *pollCycle) run(names []string, backfillHours int) {
 	if stop {
 		return
 	}
-	if p.server.jobs.cycles%5 == 1 && p.roomForLists() {
+	if p.server.jobs.cycles%runnerListCycles == 1 && p.roomForLists() {
 		for _, repo := range repos {
 			if p.refreshRunners(repo.name) {
 				return
@@ -737,6 +737,9 @@ type runnerPollStatus struct {
 }
 
 const runnerPollStatusKey = "github_runners_status/"
+
+// runnerListCycles: each repo's runner list is read every this many cycles.
+const runnerListCycles = 5
 
 func (p *pollCycle) refreshRunners(repo string) bool {
 	st := p.server.Store

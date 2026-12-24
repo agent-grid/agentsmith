@@ -11,6 +11,7 @@ import (
 // line (a gap, never 0), days before job history are shaded, and each day's
 // tooltip carries its numbers.
 func TestQueueTrendChart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
@@ -61,6 +62,7 @@ process.exit(0);`)
 // daily trend over every day of the window, where job history starts, and
 // Capacity answering 30d for 7 days and saying so.
 func TestMockOverviewLongWindows(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map();
 globalThis.window = globalThis;
@@ -106,6 +108,7 @@ process.exit(0);`)
 // The Overview reads its own windows, not the 7-day sample list, and says
 // so when its sample-based parts cover less than the window.
 func TestOverviewLongWindowWords(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("static/js/pages/overview.js")
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +129,7 @@ func TestOverviewLongWindowWords(t *testing.T) {
 // and 48 h sit at different heights, and the top tick names the top.
 // Slowest day (slot 2): whole days with at least 20 jobs only.
 func TestQueueTrendScaleAndSlowestDay(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
@@ -164,6 +168,7 @@ process.exit(0);`)
 // ?mock=waiting shows the trend and the history note at 14d and 30d, as
 // ?mock=1 does (slot 2 review of #214).
 func TestMockWaitingLongWindows(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map();
 globalThis.window = globalThis;
@@ -194,6 +199,7 @@ process.exit(0);`)
 // Past 30 days the Overview's drill-downs open Jobs for its last 30 days
 // and say so; up to 30 days they carry the window (Codex review of #214).
 func TestOverviewJobsLinksCarryTheWindow(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("static/js/pages/overview.js")
 	if err != nil {
 		t.Fatal(err)
