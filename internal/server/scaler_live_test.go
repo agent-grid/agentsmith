@@ -233,6 +233,8 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		l.gh.groups(w, r)
 	case l.runs != nil && (p == "/repos/acme/web" || strings.HasPrefix(p, "/repos/acme/web/actions/")):
 		l.runs.ServeHTTP(w, r)
+	case p == "/repos/acme/web": // a renewed App token is used only when it reads a watched repository
+		testJSON(l.t, w, map[string]any{"id": 1, "full_name": "acme/web", "default_branch": "main"})
 	default:
 		http.NotFound(w, r)
 	}
