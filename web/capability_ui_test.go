@@ -419,3 +419,27 @@ older server`
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// The panel is detail, so it comes after the job tables; only the on-demand
+// dry run's line is below it.
+func TestCapabilityPanelIsAfterRecentJobs(t *testing.T) {
+	t.Parallel()
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+strings.Replace(cardHarness, `const ov = await import`, mockScenario("burst")+`const ov = await import`, 1)+`
+const { handle } = await import("./js/mock.js");
+const main = new Node("main");
+const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
+const d = await ov.load(ctx);
+d.ov = await handle("GET", "/api/ui/overview?window=24h", null, "burst");
+ov.view(ctx, d);
+const name = n => {
+  let h2 = "";
+  walk(n, x => { if (!h2 && x.tag === "h2") h2 = x.textContent.trim(); });
+  return n.attrs["data-scope"] === "on-demand-line" ? "on-demand line" : h2;
+};
+console.log(main.kids.slice(-4).map(name).join("\n"));
+process.exit(0);`)
+	want := "Live jobs\nRecent completed jobs\nRunners by what jobs ask for\non-demand line"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

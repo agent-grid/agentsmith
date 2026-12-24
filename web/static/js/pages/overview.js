@@ -1098,8 +1098,6 @@ export function view(ctx, data) {
   if (draining) main.appendChild(draining);
 
   main.appendChild(liveRow(d, ls, fw));
-  const capability = capabilityPanel(d, win, ls.stale);
-  if (capability) main.appendChild(capability);
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
   const history = historyNote(d, win);
   if (history) main.appendChild(history);
@@ -1134,6 +1132,9 @@ export function view(ctx, data) {
   else if (!d.github.watched_repos) recentBody = kit.emptyState({ text: 'No watched repos.', action: { label: 'Add repo', href: WATCH_HREF, small: true }, inline: true });
   else recentBody = kit.emptyState({ text: 'No completed jobs yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true });
   main.appendChild(panelWith([h('h2', null, 'Recent completed jobs')], recent.length ? allJobs : null, recentBody, true));
+  // The wide table of runners by label set: detail behind the cards above.
+  const capability = capabilityPanel(d, win, ls.stale);
+  if (capability) main.appendChild(capability);
   // A detail of a setting, so last, whatever is above it.
   const dryRun = dryRunLine(d.burst, ls.stale, !!(d.runner_scope || (sel && sel.repos.length)));
   if (dryRun) main.appendChild(dryRun);
