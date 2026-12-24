@@ -6,13 +6,14 @@ import (
 )
 
 // ?mock=noagent (#561): runners GitHub lists that no agent reports are in the
-// Overview's rows, the Why lines, the dry run and Capacity, with the split said.
+// Overview's rows, the Why lines, the dry run's panel in Settings and Capacity,
+// with the split said.
 func TestMockNoAgent(t *testing.T) {
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+strings.Replace(cardHarness, `const ov = await import`, `globalThis.sessionStorage = { v: { "agentsmith.mock": "noagent" }, getItem(k) { return this.v[k] ?? null; }, setItem(k, v) { this.v[k] = v; }, removeItem(k) { delete this.v[k]; } };
 const ov = await import`, 1)+`
 const { handle } = await import("./js/mock.js");
 const w = await import("./js/waiting.js");
-const { burstWords } = await import("./js/burst.js");
+const { burstDetail } = await import("./js/burst.js");
 const cap = await import("./js/pages/capacity.js");
 const both = s => [s.text, s.more].filter(Boolean).join(" / ");
 const txt = n => (n ? n.textContent.replace(/\s+/g, " ").trim() : "none");
@@ -26,8 +27,8 @@ walk(main, n => {
   const sc = n.attrs && n.attrs["data-scope"] || "";
   if (sc.startsWith("capability:")) say("row:", n.kids.map(txt).join(" | "));
   if (sc === "capability-note") say("note:", txt(n));
-  if (sc === "burst-note") say("burst:", txt(n));
 });
+for (const n of burstDetail(d.ov.burst)) if (n.attrs["data-scope"] === "burst-note") say("burst:", txt(n)); // in Settings
 for (const g of d.ov.waiting.groups) say("group:", g.repo, w.groupWords(g), "/", w.plainWhy(g), "/", w.whyLines(g).join(" / "));
 say("tile:", both(w.runnersSentence(d.ov.waiting, { idle: 1, busy: 5, waiting: true })), "/", w.tileWords(d.ov.waiting));
 say("runners:", d.ov.runners.online, d.ov.runners.busy);
