@@ -112,7 +112,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		}
 
 		// machine_offline
-		if m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) >= attnOfflineAfter {
+		if m.Stopped == nil && m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) >= attnOfflineAfter {
 			sev, draining := mcp.SeverityWarning, m.Drain != nil
 			summary := fmt.Sprintf("Machine %s has sent no heartbeat for %s.", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			switch {

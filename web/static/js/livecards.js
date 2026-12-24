@@ -124,7 +124,7 @@ function machinesTile(d, { machines, inScope }) {
     label: 'Machines online', value: m.online, of: `of ${m.total}`, href: `${MACHINES}?status=online`,
     // The list has no filter that leaves draining machines out.
     hrefNote: m.draining ? `opens the ${fmtNum(m.online + m.draining)} machines that are not offline: draining ones are listed too` : null, tone: up ? 'ok' : null,
-    sub: [machinesButton(m.offline, 'offline', pick(m.offline, x => x.status === 'offline' && !x.drain)), machinesButton(m.draining, 'draining', pick(m.draining, x => !!x.drain))],
+    sub: [machinesButton(m.offline, 'offline', pick(m.offline, x => x.status === 'offline' && !x.drain && !x.stopped)), machinesButton(m.draining, 'draining', pick(m.draining, x => !!x.drain))],
     info: ['Online: a heartbeat in the last 30 s.', 'A draining machine counts only as draining.'],
   });
 }

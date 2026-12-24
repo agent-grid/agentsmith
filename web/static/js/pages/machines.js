@@ -4,7 +4,7 @@ import { replaceCurrent } from '../navstate.js';
 import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { sparkTrend } from '../charts.js';
-import { machinePill, runnerPill, icon, pill, STOPPED_RULE } from '../status.js';
+import { machinePill, stoppedPill, runnerPill, icon, pill, STOPPED_RULE } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as labels from '../runnerlabels.js';
@@ -47,10 +47,6 @@ const STATUSES = [
   { key: 'offline', label: 'Offline', has: m => m.status === 'offline' },
 ];
 const statusOf = ctx => STATUSES.find(s => s.key === ctx.query.get('status')) || STATUSES[0];
-
-// Offline with every runner it last reported stopped on purpose (SPEC §3.2):
-// the machine was turned off for work, so it is not marked as a plain outage.
-const stoppedMachine = m => m.status === 'offline' && m.runners.total > 0 && m.runners.stopped === m.runners.total;
 
 function statusFilter(ctx, items, matching, current) {
   return h('div', { class: 'seg', role: 'group', 'aria-label': 'Machine status' }, STATUSES.map(s => h('button', {
@@ -137,7 +133,7 @@ function statusCell(m) {
   if (ag.isRefused(m)) base = h('span', { class: 'status-cell refused' }, ag.refusedPill(m), h('span', { class: 'status-times' }, ag.refusedTimes(m)));
   else if (m.status !== 'offline') base = machinePill(m.status);
   else {
-    base = h('span', { class: 'status-cell' }, stoppedMachine(m) ? pill('neutral', 'stopped', STOPPED_RULE) : machinePill('offline'),
+    base = h('span', { class: 'status-cell' }, m.stopped ? stoppedPill(m.stopped) : machinePill('offline'),
       m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last seen ${fmtAgo(m.last_seen_at)}`) : null);
   }
   // Drain is a second fact beside the status (SPEC §5.2), on its own line;

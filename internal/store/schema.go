@@ -637,4 +637,11 @@ ALTER TABLE samples ADD COLUMN run_queue_max     INTEGER;
 ALTER TABLE machines ADD COLUMN cpu_cores   BLOB;
 ALTER TABLE machines ADD COLUMN cpu_cores_t INTEGER;
 `,
+	// v33: machines marked as stopped on purpose (SPEC.md §3.2).
+	// stopped_at 0 is not marked; stopped_by is then '', or 'user' once a user
+	// cleared a mark, which keeps the runner rule from setting it again.
+	`
+ALTER TABLE machines ADD COLUMN stopped_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN stopped_by TEXT NOT NULL DEFAULT '';
+`,
 }
