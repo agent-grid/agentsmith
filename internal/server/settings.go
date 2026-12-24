@@ -165,7 +165,7 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		api.SettingsPatch
 		Burst json.RawMessage `json:"burst"` // which of its fields were sent matters
 	}
-	if !readObject(w, r, &body, maxJSONBody) {
+	if !readObject(w, r, &body, maxSettingsBody) {
 		return
 	}
 	in := body.SettingsPatch
@@ -175,8 +175,8 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil &&
-		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil && in.GitHubAppRequestsPerHour == nil && change == nil {
-		badRequest(w, "nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules or burst")
+		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil && in.GitHubAppRequestsPerHour == nil && in.VMPrices == nil && in.VMLimit == nil && change == nil {
+		badRequest(w, "nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules, vm_prices, vm_limit or burst")
 		return
 	}
 	ctx := r.Context()
@@ -217,6 +217,11 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			s.writeInputOrInternal(w, r, err)
 			return
 		}
+	}
+	costs, err := cleanCostSettings(in)
+	if err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
 	}
 	// Burst goes first: it can be refused for what is stored, and then
 	// nothing else may be saved.
@@ -261,6 +266,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.ProviderRules != nil {
 		if err := s.Store.PutSetting(ctx, store.SettingProviderRules, rules); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	for key, v := range costs {
+		if err := s.Store.PutSetting(ctx, key, v); err != nil {
 			s.internalError(w, r, err)
 			return
 		}
@@ -354,7 +365,7 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		GitHubRequestsPerHour    *int `json:"github_requests_per_hour"`
 		GitHubAppRequestsPerHour *int `json:"github_app_requests_per_hour"`
 	}
-	if !readObject(w, r, &body, maxJSONBody) {
+	if !readObject(w, r, &body, maxSettingsBody) {
 		return
 	}
 	ctx := r.Context()

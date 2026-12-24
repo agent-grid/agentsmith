@@ -1,0 +1,116 @@
+package api
+
+import "time"
+
+// VMPrice is what some machines cost (SPEC.md §3.9). An absent figure is not
+// known; 0 is a known price of nothing, as for hardware you own.
+type VMPrice struct {
+	// Names are machine display names, or patterns in which * is any text.
+	Names             []string `json:"names"`
+	ComputeUSDPerHour *float64 `json:"compute_usd_per_hour,omitempty"` // while the machine is on
+	// Disks, of each of these machines, and the address bill whether it is on
+	// or off.
+	Disks              []VMDisk `json:"disks,omitempty"`
+	AddressUSDPerMonth *float64 `json:"address_usd_per_month,omitempty"`
+	// PurchaseUSD, for owned hardware, is spread over LifetimeMonths.
+	PurchaseUSD    *float64 `json:"purchase_usd,omitempty"`
+	LifetimeMonths int      `json:"lifetime_months,omitempty"`
+}
+
+// VMDisk is one disk as its cloud bills it. The agent sees only mounted
+// filesystems, so size and tier are entered with the price.
+type VMDisk struct {
+	Name        string   `json:"name,omitempty"` // such as "system"
+	SizeGB      int      `json:"size_gb"`
+	Tier        string   `json:"tier"`          // the cloud's name for it, such as "Premium SSD P10"
+	USDPerMonth *float64 `json:"usd_per_month"` // required
+}
+
+// VMLimit is a daily limit on compute cost, for the machines Names match.
+// There is none while USDPerDay is 0 (nobody set it) or without names.
+type VMLimit struct {
+	USDPerDay float64  `json:"usd_per_day"`
+	Names     []string `json:"names"`
+}
+
+// DefaultVMLimit is the limit before one is saved: none.
+func DefaultVMLimit() VMLimit { return VMLimit{Names: []string{}} }
+
+// VMCosts is GET /api/ui/costs: estimates at the prices in Settings, not a
+// bill. Days and months are UTC.
+type VMCosts struct {
+	AsOf time.Time `json:"as_of"`
+	// Since is where the recorded hours begin; absent before the first.
+	Since      *time.Time      `json:"since,omitempty"`
+	DayStart   time.Time       `json:"day_start"`
+	MonthStart time.Time       `json:"month_start"`
+	Now        VMCostNow       `json:"now"`
+	Today      VMCostTotals    `json:"today"`
+	Month      VMCostTotals    `json:"month"`
+	Machines   []VMCostMachine `json:"machines"` // by name
+	// NoAgent are the exact names in the price list that no machine has: a
+	// machine without an agent, or storage of no machine. Their cost is in no
+	// figure here.
+	NoAgent []VMCostNoAgent `json:"no_agent"`
+	Limit   *VMLimitUsed    `json:"limit,omitempty"` // absent without a limit, or when it covers no machine
+}
+
+// VMCostNoAgent is a price row's name without a machine.
+type VMCostNoAgent struct {
+	Name  string      `json:"name"`
+	Price VMCostPrice `json:"price"`
+}
+
+// VMCostPrice is the price row that applies to a machine, without its names.
+type VMCostPrice struct {
+	ComputeUSDPerHour  *float64 `json:"compute_usd_per_hour,omitempty"`
+	Disks              []VMDisk `json:"disks"`
+	AddressUSDPerMonth *float64 `json:"address_usd_per_month,omitempty"`
+	OwnedUSDPerMonth   *float64 `json:"owned_usd_per_month,omitempty"` // purchase price over lifetime
+}
+
+// VMCostNow is the hourly cost at this moment.
+type VMCostNow struct {
+	ComputeUSDPerHour float64 `json:"compute_usd_per_hour"` // of the machines that are on
+	FixedUSDPerHour   float64 `json:"fixed_usd_per_hour"`   // disks, addresses and owned hardware
+	On                int     `json:"on"`
+	Off               int     `json:"off"`
+	NoPrice           int     `json:"no_price"` // on, without a compute price: in no figure
+}
+
+// VMCostTotals are the costs of a period up to now.
+type VMCostTotals struct {
+	ComputeUSD float64 `json:"compute_usd"`
+	IdleUSD    float64 `json:"idle_usd"` // the part of ComputeUSD with no runner busy
+	DiskUSD    float64 `json:"disk_usd"`
+	AddressUSD float64 `json:"address_usd"`
+	OwnedUSD   float64 `json:"owned_usd"`
+	TotalUSD   float64 `json:"total_usd"`
+	OnHours    float64 `json:"on_hours"`
+	IdleHours  float64 `json:"idle_hours"`
+	// Unpriced machines were on in the period without a compute price.
+	Unpriced int `json:"unpriced"`
+}
+
+// VMCostMachine is one machine's cost.
+type VMCostMachine struct {
+	ID    string       `json:"id"`
+	Name  string       `json:"name"`
+	On    bool         `json:"on"`
+	Price *VMCostPrice `json:"price,omitempty"` // absent when no row matches
+	// Behind: it is on, but its hours are not up to date.
+	Behind bool         `json:"behind,omitempty"`
+	Today  VMCostTotals `json:"today"`
+	Month  VMCostTotals `json:"month"`
+}
+
+// VMLimitUsed is the daily limit and what counts against it.
+type VMLimitUsed struct {
+	USDPerDay float64 `json:"usd_per_day"`
+	USD       float64 `json:"usd"`
+	Machines  int     `json:"machines"`
+	Reached   bool    `json:"reached"`
+	// Names of covered machines that USD leaves out or may count too low.
+	NoPrice     []string `json:"no_price,omitempty"`
+	NotRecorded []string `json:"not_recorded,omitempty"`
+}
