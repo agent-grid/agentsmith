@@ -352,6 +352,42 @@ func TestLongWaitIsConfirmedByOneRead(t *testing.T) {
 	}
 }
 
+// Case 3, in the full sync: it confirms an unchanged run without reading its
+// jobs again, but not one with a wait over 5 minutes whose jobs were last
+// read more than 3 minutes ago. That one costs one conditional read.
+func TestFullSyncReadsALongWaitItself(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.hub.add("acme/web", 1, e.t0.Add(-12*time.Minute), "queued", selfHosted, "queued")
+	e.hub.add("acme/web", 2, e.t0.Add(-time.Minute), "queued", selfHosted, "queued")
+	e.full()
+	jobReads := func() map[string]int {
+		reads := map[string]int{}
+		for _, p := range e.hub.paths {
+			if path, _, _ := strings.Cut(p, "?"); strings.HasSuffix(path, "/jobs") {
+				reads[path[strings.Index(path, "/runs/"):]]++
+			}
+		}
+		return reads
+	}
+	// Two minutes on both runs are unchanged and were read recently enough.
+	e.hub.edit(func() { e.hub.paths = nil })
+	e.now = e.t0.Add(2 * time.Minute)
+	e.full()
+	if got := jobReads(); len(got) != 0 {
+		t.Fatalf("job reads two minutes after the last: %v", got)
+	}
+	// Four minutes on, the long wait is read again; the short one is not.
+	e.hub.edit(func() { e.hub.paths = nil })
+	e.now = e.t0.Add(4 * time.Minute)
+	e.full()
+	if got := jobReads(); len(got) != 1 || got["/runs/1/jobs"] != 1 {
+		t.Fatalf("job reads four minutes after the last: %v", got)
+	}
+	if q := e.queue(); len(q.Waiting) != 2 || q.Waiting[0].EarlierRead || q.Waiting[1].EarlierRead || !q.ReadAt.Equal(e.now) {
+		t.Fatalf("after the full sync: %+v", q)
+	}
+}
+
 // Case 4: a pending job waits its turn in a concurrency group, not for a
 // runner.
 func TestPendingIsNotWaitingForARunner(t *testing.T) {
