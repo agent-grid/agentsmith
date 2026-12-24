@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,42 @@ func TestScalerRows(t *testing.T) {
 	const version = 31
 	if len(migrations) < version || !strings.Contains(migrations[version-1], "CREATE TABLE scaler_actions") {
 		t.Errorf("scaler_actions must be migration v%d", version)
+	}
+}
+
+// A row can stay open for hours or longer: what counts is when it ended.
+func TestScalerRowsCountFromTheirEnd(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1_800_000_000, 0).UTC()
+	long, old := now.Add(-9*time.Hour), now.Add(-ScalerRetention-time.Hour)
+	ended := now.Add(-time.Minute)
+	row := func(machine string, at time.Time, end *time.Time, how string) api.ScalerAction {
+		return api.ScalerAction{At: at, MachineID: machine, Action: "stop", Kind: api.ScalerAuto, Stage: ScalerSent, SentAt: &at, TriedAt: &at, EndedAt: end, Ended: how}
+	}
+	if err := s.RecordScaler(ctx, now, "", 1, []api.ScalerAction{
+		row("m_1", long, &ended, "failed"), row("m_2", old, nil, ""), row("m_3", old, &ended, "failed"), row("m_4", old, &old, "failed"), row("m_5", long, &ended, "off"),
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.Janitor(ctx, now); err != nil || res.ScalerActions != 1 {
+		t.Errorf("janitor %+v, %v", res, err)
+	}
+	open, err := s.OpenScalerActions(ctx, now.Add(-time.Hour))
+	if err != nil || len(open) != 4 {
+		t.Errorf("%d rows, %v: %+v", len(open), err, open)
+	}
+	// The clock is set back by a day: the hour of rest does not last a day.
+	var state int
+	prev, err := s.ScalerState(ctx, &state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := now.Add(-24 * time.Hour)
+	if err := s.RecordScaler(ctx, back, prev, 2, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := s.OpenScalerActions(ctx, back.Add(time.Second)); err != nil || slices.ContainsFunc(open, func(a api.ScalerAction) bool { return a.EndedAt != nil && a.Ended == "failed" }) {
+		t.Errorf("%v: %+v", err, open)
 	}
 }
 

@@ -31,7 +31,8 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 		f.beat(build2, "linux", "amd64", runner("bbbbbbbbbbb1", "other", 41, "other-local"))
 	}
 	// Each stage is a complete poll. Stages 0 and 2 exercise an app
-	// permission denial and a failure after a partial successful read.
+	// permission denial and a failure after a partial successful read, and
+	// stage 5 a denial after a good answer.
 	var stage atomic.Int32
 	var laterPage atomic.Int32
 	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +51,7 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 		case strings.HasPrefix(r.URL.Path, "/repos/"):
 			fmt.Fprintf(w, `{"id":100,"full_name":%q,"owner":{"type":"Organization"},"default_branch":"main"}`, strings.TrimPrefix(r.URL.Path, "/repos/"))
 		case r.URL.Path == "/orgs/other/actions/runner-groups":
-			if n == 2 {
+			if n == 2 || n == 5 {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -58,7 +59,7 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 		case r.URL.Path == "/orgs/other/actions/runner-groups/9/runners":
 			fmt.Fprint(w, `{"total_count":1,"runners":[{"id":41,"labels":[{"name":"other-label"}]}]}`)
 		case r.URL.Path == "/orgs/acme/actions/runner-groups":
-			if n == 0 {
+			if n == 0 || n == 5 {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -167,7 +168,10 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 	e.watch("acme/web", "acme/api", "acme/new", "other/web")
 	get("repos=acme/new&runner_groups=acme:9", "partial", empty)
 	e.watch("acme/web", "acme/api", "other/web")
+	// A 5xx is no answer: the last one still counts, until GitHub refuses.
 	poll(2)
+	get("runner_groups=acme:9", "partial", one)
+	poll(5)
 	stale := get("runner_groups=acme:9", "stale", api.RunnerLabelCounts{Total: 1, Online: 1, MembershipLastKnown: 1})
 	// Said as of the last success, not of the attempt that failed since.
 	if stale.MembershipAsOf == nil || !stale.MembershipAsOf.Equal(verified) || all.MembershipAsOf != nil {

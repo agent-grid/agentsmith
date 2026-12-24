@@ -159,7 +159,7 @@ export const api = {
     repos: repos.join(','), ...(noAgent ? { no_agent: '1', runner_labels: noAgent.labels.join(','), runner_groups: noAgent.groups.join(',') } : {}),
   })}`).then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
-  renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),
+  renameMachine: (id, displayName, password) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName, ...(password ? { password } : {}) }),
   // force revokes a machine that is not drained (SPEC.md §3.4); 409 otherwise.
   revokeMachine: (id, force = false) => call('POST', `/api/ui/machines/${enc(id)}/revoke`, force ? { force: true } : {}),
   // Drain (SPEC.md §3.4): until is 'reboot' or 'undrain'. PUT starts a drain,

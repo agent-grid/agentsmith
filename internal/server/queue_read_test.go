@@ -376,7 +376,7 @@ func TestLongWaitIsConfirmedByOneRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, err := e.s.scalerInput(t.Context(), e.now, p, settings)
+	in, err := e.s.scalerInput(t.Context(), e.now, p, settings, scalerLast{})
 	if err != nil || len(in.Demand) != 2 {
 		t.Fatalf("scaler demand %+v: %v", in.Demand, err)
 	}
@@ -660,7 +660,7 @@ func TestCutReadInAFullSyncConfirmsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, err := e.s.scalerInput(t.Context(), e.now, p, settings)
+	in, err := e.s.scalerInput(t.Context(), e.now, p, settings, scalerLast{})
 	if err != nil || len(in.Demand) != 1 || !in.Demand[0].StopOnly {
 		t.Fatalf("scaler demand %+v: %v", in.Demand, err)
 	}
@@ -933,7 +933,8 @@ func TestQueueReadPausesUnderTheFloor(t *testing.T) {
 }
 
 // Case 7: the queue comes with the time of its read, and the scaler decides
-// nothing on one older than its limit. A wait is as long as that read saw it.
+// nothing on one older than its limit. A wait counts from the read that first
+// saw the job queued.
 func TestScalerNeverActsOnAnOldQueueRead(t *testing.T) {
 	e := queueTest(t, "acme/web")
 	created := e.t0.Add(10 * time.Second)
@@ -955,17 +956,17 @@ func TestScalerNeverActsOnAnOldQueueRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		in, err := e.s.scalerInput(t.Context(), e.now, p, settings)
+		in, err := e.s.scalerInput(t.Context(), e.now, p, settings, scalerLast{})
 		if err != nil || len(in.Demand) != 1 {
 			t.Fatalf("scaler input %+v: %v", in, err)
 		}
 		return in
 	}
 	in := input(time.Minute)
-	if in.Stale || in.Now.Sub(in.Demand[0].Since) != 5*time.Second {
+	if in.Stale || in.Now.Sub(in.Demand[0].Since) != time.Minute {
 		t.Fatalf("a minute after the read: stale %v, wait %s", in.Stale, in.Now.Sub(in.Demand[0].Since))
 	}
-	in = input(scalerReadLimit + time.Second)
+	in = input(store.QueueStaleAfter + time.Second)
 	if d := scaler.Decide(in); !in.Stale || !d.Stale || len(d.Actions) != 0 {
 		t.Fatalf("on a read older than the limit: stale %v, %d actions", in.Stale, len(d.Actions))
 	}

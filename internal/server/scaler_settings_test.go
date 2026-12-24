@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -38,9 +39,16 @@ func TestScalerSettings(t *testing.T) {
 		`{"hold_labels":["a b"]}`, `{"min_on":[{"labels":[],"on":1}]}`, `{"min_on":[{"labels":["a"],"on":0}]}`, `{"assumed_start_s":-1}`} {
 		patch(400, bad)
 	}
-	// The real thing can't be turned on, password or not.
-	for _, on := range []string{`{"mode":"on"}`, `{"stop_enabled":true}`, `{"start_enabled":true}`} {
-		if body := patch(http.StatusConflict, on); !strings.Contains(body, "scaler_unavailable") {
+	// "on" is no mode, and mode off starts and stops nothing.
+	patch(400, `{"mode":"on"}`)
+	patch(400, `{"mode":"off","stop_enabled":true}`)
+	for _, bad := range []string{`{"azure":{"tenant_id":"acme"}}`, `{"azure":{"key_file":"key.pem"}}`, `{"azure":{"secret":"x"}}`,
+		`{"machines":[{"machine_id":"` + id + `","azure_id":"vm-1"}]}`, `{"machines":[{"machine_id":"` + id + `","azure_id":"` + testVM(1) + `/extensions/x"}]}`} {
+		patch(400, bad)
+	}
+	// Turning on needs the password.
+	for _, on := range []string{`{"stop_enabled":true}`, `{"start_enabled":true}`} {
+		if body := patch(http.StatusUnauthorized, on); !strings.Contains(body, "wrong_password") {
 			t.Errorf("%s: %s", on, body)
 		}
 	}
@@ -82,7 +90,7 @@ func TestScalerCLI(t *testing.T) {
 	if err != nil || out != "Saved. Mode dry_run, machines: 0, at most on: 3.\n" {
 		t.Errorf("%q, %v", out, err)
 	}
-	for _, bad := range []string{"", "{", `{"stop_enabled":true}`, `{"max_onn":1}`} {
+	for _, bad := range []string{"", "{", `{"stop_enabled":true}`, `{"mode":"dry_run","start_enabled":true}`, `{"max_onn":1}`} {
 		if _, err := run(bad); err == nil {
 			t.Errorf("%q was saved", bad)
 		}
@@ -103,4 +111,8 @@ func TestScalerCLI(t *testing.T) {
 	if !slices.ContainsFunc(rows, func(r store.AuditRow) bool { return r.Action == store.AuditScalerSettings && r.Actor == store.ActorCLI }) {
 		t.Error("no audit row")
 	}
+}
+
+func testVM(i int) string {
+	return fmt.Sprintf("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/vm-%d", i+1)
 }

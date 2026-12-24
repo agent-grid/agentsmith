@@ -65,6 +65,9 @@ type waitPicture struct {
 	queued  []routing.Job // the jobs with status queued: ready for a runner now
 	// queueAt is the time waits are measured to (openJobsAt).
 	queueAt time.Time
+	queue   queueNow // what jobs and queued come from
+	// read is what the store says of that read, for stopsHeld.
+	read *api.QueueRead
 	// Per runner: as loadFleet read it, and its machine.
 	online []routeRunner
 	hosts  []routeMachine
@@ -101,7 +104,7 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		return out, err
 	}
 	jobs, queued := q.Waiting, q.Ready
-	out.now.PendingJobs, out.queueAt = q.Pending, openJobsAt(now, status)
+	out.now.PendingJobs, out.queueAt, out.queue, out.read = q.Pending, openJobsAt(now, status), q, status.Queue
 	step(ctx, "waiting_jobs")
 	machines, listing, err := s.loadFleet(ctx, nil)
 	if err != nil {
@@ -370,7 +373,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 	if err := s.Store.AddQueueSample(ctx, q, perRepo); err != nil {
 		return err
 	}
-	s.scale(ctx, now, p, settings) // a failure there is no failure of the sample
+	s.wakeScaler()
 	return nil
 }
 

@@ -1,0 +1,222 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+// The rows of real starts and stops (SPEC.md §3.10).
+
+// ScalerAction.Stage.
+const (
+	ScalerSent      = "sent"
+	ScalerStarting  = "starting"
+	ScalerStopping  = "stopping"
+	ScalerConfirmed = "confirmed"
+)
+
+// ErrScalerSwitchedOff: starts or stops were turned off, the machine left the
+// list or got another azure_id, or another start or stop of it is under way.
+var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
+
+// SendScalerAction writes, right before Azure is asked, that a starts or stops
+// its machine at now: a new row, or one more try of its row. The settings must
+// still allow it in the same transaction.
+func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	set, err := scalerSettings(ctx, tx)
+	if err != nil {
+		return err
+	}
+	on := set.StartEnabled
+	if a.Action == "stop" {
+		on = set.StopEnabled
+	}
+	if !on || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID && m.AzureID == a.AzureID }) {
+		return ErrScalerSwitchedOff
+	}
+	// No other one of this machine.
+	var others int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scaler_actions WHERE ended_at = 0 AND kind = ? AND id <> ? AND machine_id = ?`, api.ScalerAuto, a.ID, a.MachineID).Scan(&others); err != nil {
+		return err
+	}
+	if others > 0 {
+		return ErrScalerSwitchedOff
+	}
+	row := *a
+	row.Kind, row.Stage, row.TriedAt, row.Tries, row.Error = api.ScalerAuto, ScalerSent, &now, a.Tries+1, ""
+	if row.ID == 0 {
+		row.SentAt = &now
+		if row.ID, err = addScalerRow(ctx, tx, row); err != nil {
+			return err
+		}
+	} else if err := oneRow(tx.ExecContext(ctx, `UPDATE scaler_actions SET stage = 'sent', tried_at = ?, tries = ?, error = '' WHERE id = ? AND ended_at = 0 AND stage <> 'confirmed'`,
+		Unix(now), row.Tries, row.ID)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	*a = row
+	return nil
+}
+
+// ConfirmScalerAction: Azure says that the machine is on, or off since at the
+// latest at. It records that power change once per row, and ends a stop. The
+// first time a stop is confirmed also marks the machine as stopped on purpose,
+// in the same transaction; unmarked is why that could not be written, and undoes
+// nothing.
+func (s *Store) ConfirmScalerAction(ctx context.Context, a api.ScalerAction, at time.Time) (first bool, unmarked, err error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if first, err = scalerPowerTx(ctx, tx, a.ID, a.Action == "start", at); err != nil {
+		return false, nil, err
+	}
+	if a.Action == "stop" {
+		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?1, ended = 'off', off_at = ?1 WHERE id = ?2 AND ended_at = 0`, Unix(at), a.ID); err != nil {
+			return false, nil, err
+		}
+		if first {
+			_, unmarked = tx.ExecContext(ctx, setStoppedSQL, setStoppedArgs(a.MachineID, api.StoppedByScaler, Unix(at))...)
+		}
+	}
+	return first, unmarked, tx.Commit()
+}
+
+// scalerPowerTx confirms a row that was sent and records its power change. A
+// machine is paid for from the moment its start was sent, and until its stop is
+// confirmed.
+func scalerPowerTx(ctx context.Context, tx *sql.Tx, id int64, on bool, at time.Time) (first bool, err error) {
+	action, kind, when := "stop", "off", Unix(at)
+	if on {
+		action, kind, when = "start", "on", 0
+	}
+	var machine string
+	var sent int64
+	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET stage = 'confirmed', confirmed_at = ? WHERE id = ? AND stage IN ('sent', 'starting', 'stopping') AND action = ? RETURNING machine_id, tried_at`,
+		Unix(at), id, action).Scan(&machine, &sent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil // recorded already, or a dry run
+	}
+	if err != nil {
+		return false, err
+	}
+	if on {
+		when = sent
+	}
+	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO machine_power (machine_id, at, kind) VALUES (?, ?, ?)`, machine, when, kind)
+	return err == nil, err
+}
+
+// EndScalerAction ends a real start or stop that did not work out. why is a
+// code: of the error, or of the check that refused to send it again.
+// off: Azure says that the machine is off, or has it no more (gone); what a
+// confirmed start costs ends then.
+func (s *Store) EndScalerAction(ctx context.Context, id int64, now time.Time, how, why string, off bool) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	at := int64(0)
+	if off {
+		at = Unix(now)
+	}
+	var machine, stage string
+	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ?, error = ?, off_at = ? WHERE id = ? AND ended_at = 0 RETURNING machine_id, stage`,
+		Unix(now), how, why, at, id).Scan(&machine, &stage)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // over already
+	}
+	if err != nil {
+		return err
+	}
+	// Of a machine that is gone nothing costs any more, whatever was asked.
+	if off && (stage == ScalerConfirmed || how == "gone") {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO machine_power (machine_id, at, kind) VALUES (?, ?, 'off')`, machine, at); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ScalerPower is what the scaler last knows of a machine's power: when Azure
+// last said that it is off, and when it was last asked to start it.
+type ScalerPower struct{ OffAt, StartedAt time.Time }
+
+// ScalerPowers is that per machine. A time after now is left out: the clock was
+// set back, and nothing could ever be newer.
+func (s *Store) ScalerPowers(ctx context.Context, now time.Time) (map[string]ScalerPower, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, MAX(CASE WHEN off_at <= ?1 THEN off_at ELSE 0 END),
+		MAX(CASE WHEN action = 'start' AND tried_at <= ?1 THEN tried_at ELSE 0 END)
+		FROM scaler_actions WHERE kind = 'auto' AND stage <> '' GROUP BY machine_id`, Unix(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ScalerPower{}
+	for rows.Next() {
+		var id string
+		var off, started int64
+		if err := rows.Scan(&id, &off, &started); err != nil {
+			return nil, err
+		}
+		var p ScalerPower
+		if off > 0 {
+			p.OffAt = Time(off)
+		}
+		if started > 0 {
+			p.StartedAt = Time(started)
+		}
+		out[id] = p
+	}
+	return out, rows.Err()
+}
+
+// SetScalerActionStage: Azure says that the machine is on its way: stage is
+// ScalerStarting or ScalerStopping.
+func (s *Store) SetScalerActionStage(ctx context.Context, id int64, stage string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage = ?, error = '' WHERE id = ? AND ended_at = 0 AND stage = 'sent'`, stage, id)
+	return err
+}
+
+// SetScalerActionError stores the code of the last failed call.
+func (s *Store) SetScalerActionError(ctx context.Context, id int64, code string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET error = ? WHERE id = ? AND ended_at = 0`, code, id)
+	return err
+}
+
+// ScalerLostWindow is how long after a stop a job is still looked for that
+// GitHub gave the machine as it went off: a poll can bring it late.
+const ScalerLostWindow = 6 * time.Hour
+
+// MarkScalerLostJobs finds the jobs that began on a machine between the last
+// look at GitHub before its stop and its end, and did not succeed before that.
+// The 30 s are for GitHub's clock.
+func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found int64, err error) {
+	res, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET lost_job = found.job FROM (
+		SELECT a.id AS row, MIN(j.repo || '#' || j.id) AS job FROM scaler_actions a
+		JOIN jobs j ON j.started_at >= a.tried_at - 30 AND j.started_at <= a.ended_at
+		WHERE a.ended_at >= ? AND a.kind = 'auto' AND a.action = 'stop' AND a.ended = 'off' AND a.lost_job = ''
+		AND NOT (j.status = 'completed' AND j.conclusion IN ('success', 'skipped') AND j.completed_at <= a.ended_at)
+		AND (j.machine_id = a.machine_id OR j.runner_name <> '' AND EXISTS (
+			SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND r.name = j.runner_name COLLATE NOCASE))
+		GROUP BY a.id) AS found
+		WHERE scaler_actions.id = found.row`, Unix(now.Add(-ScalerLostWindow)))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

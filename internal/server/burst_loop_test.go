@@ -294,9 +294,11 @@ func TestBurstOneWayOut(t *testing.T) {
 		"burst/azure internal/server/burst_clients.go":     {"Config", "New"},
 		"burst/azure internal/server/burst.go":             {"Config", "DefaultVMSize"},
 		"burst/ghrunners internal/server/burst_clients.go": {"New"},
-		// azurepower (start and deallocate of existing VMs) has no entry:
-		// nothing may import it until the file that does is listed here.
+		"azurepower internal/server/scaler_azure.go": {"Config", "New", "VM", "Error", "Power", "Running", "Starting", "Stopping", "Deallocated", "Stopped", "Unknown",
+			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable"},
 	}
+	// The scaler reads every runner right before it acts, and changes none.
+	orgReads := map[string][]string{"internal/server/scaler_act.go": {"OrgRunners"}}
 	// Besides internal/burst/azure/, the one file that may name Azure's hosts.
 	const powerHosts = "internal/azurepower/azurepower.go"
 	// Who may name an organization's path, and how often. The poller's reads of
@@ -354,7 +356,7 @@ func TestBurstOneWayOut(t *testing.T) {
 				if id, ok := x.X.(*ast.Ident); ok && uses[id.Name] != nil && !slices.Contains(uses[id.Name], x.Sel.Name) {
 					t.Errorf("%s uses %s.%s", rel, id.Name, x.Sel.Name)
 				}
-				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && rel != orgFile {
+				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && rel != orgFile && !slices.Contains(orgReads[rel], x.Sel.Name) {
 					t.Errorf("%s calls %s", rel, x.Sel.Name)
 				}
 				if x.Sel.Name == "runnerGroupEndpoint" && rel != groupFile && rel != orgFile {
