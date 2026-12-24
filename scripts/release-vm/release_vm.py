@@ -544,7 +544,11 @@ class GitHub:
     def check_runner_version(self):
         latest = self.call("reading the runner's releases", "GET", "/repos/actions/runner/releases/latest")
         if latest.get("tag_name") != "v" + RUNNER_VERSION:
-            raise Fail("there is a newer GitHub runner, and an old one updates itself: set RUNNER_VERSION and RUNNER_SHA256 in release_vm.py")
+            raise Fail(
+                f"the GitHub runner {latest.get('tag_name')} is out and this file pins v{RUNNER_VERSION}, which would update itself on the VM. "
+                "To raise the pin, open https://github.com/actions/runner/releases/latest, and at the top of release_vm.py set RUNNER_VERSION "
+                "to its version without the v, and RUNNER_SHA256 to the SHA-256 that the page gives for actions-runner-linux-x64"
+            )
 
     def register(self, name, group, role):
         body = {"name": name, "runner_group_id": group, "labels": [JOBS[role][1]], "work_folder": "_work"}

@@ -543,7 +543,7 @@ class ScriptTest(unittest.TestCase):
 
     def test_refuses_an_old_runner(self):
         self.cloud.latest_runner = "v999.0.0"
-        self.refused("newer GitHub runner")
+        self.refused("To raise the pin")
 
     def test_refuses_when_another_run_is_active(self):
         self.cloud.other_runs = [{"id": 8, "status": "queued"}]

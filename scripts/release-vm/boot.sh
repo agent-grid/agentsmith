@@ -79,12 +79,16 @@ make_runner_account() {
 }
 
 check_runner_account() {
-	local metadata='http://169.254.169.254/metadata/instance?api-version=2021-02-01'
-	curl -fsS -m 10 --noproxy '*' -H Metadata:true -o /dev/null "$metadata" || die "root can't read the metadata, so the next check means nothing"
+	local metadata='http://169.254.169.254/metadata/instance?api-version=2021-02-01' answer
+	answer=$(curl -fsS -m 10 --noproxy '*' -H Metadata:true "$metadata") || die "root can't read the metadata, so the next checks mean nothing"
+	[[ "$answer" == *'"compute"'* ]] || die "root's answer from the metadata address is not the VM's data"
+	if grep -cF -f <(secret_forms) <<<"$answer" >/dev/null; then die "the metadata address serves the registration"; fi
+	say "the metadata address does not serve the registration"
 	! as_runner curl -s -m 5 --noproxy '*' -H Metadata:true -o /dev/null "$metadata" || die "the runner's account reaches the metadata address"
 	! as_runner curl -s -m 5 --noproxy '*' -o /dev/null 'http://168.63.129.16/?comp=versions' || die "the runner's account reaches Azure's platform address"
 	! as_runner sudo -n true 2>/dev/null || die "the runner's account has sudo"
 	! as_runner ls /root >/dev/null 2>&1 || die "the runner's account reads root's files"
+	say "the runner's account reaches neither the metadata nor the platform address"
 	as_runner curl -fsS -m 30 -o /dev/null https://github.com/ || die "the runner's account can't reach GitHub"
 }
 
