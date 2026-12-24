@@ -114,21 +114,21 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 
 		// machine_offline
 		if m.Stopped == nil && m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) >= attnOfflineAfter {
-			sev, draining := mcp.SeverityWarning, m.Drain != nil
+			sev, draining := mcp.SeverityWarning, drainHolds(m.Drain)
 			summary := fmt.Sprintf("Machine %s has sent no heartbeat for %s.", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			switch {
 			case draining && m.Drain.Until == api.UntilReboot:
 				sev, summary = mcp.SeverityInfo, fmt.Sprintf("Machine %s is draining until a reboot and has been silent for %s; rebooting?", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			case draining:
-				sev = ""
+				// Held on purpose, so no capacity is lost; the machine itself
+				// is still down, and nothing else says so (#655).
+				summary = fmt.Sprintf("Machine %s is draining and has sent no heartbeat for %s.", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			case m.UtilizationPct != nil:
 				sev = mcp.SeverityCritical // it had runners online in the last 24 h
 			}
-			if sev != "" {
-				ev := mcp.Evidence{SilenceS: secondsSince(now, *m.LastSeenAt), RunnersAffected: m.Runners.Total}
-				add(mcp.AttentionItem{ID: mcp.KindMachineOffline + ":" + m.ID, Kind: mcp.KindMachineOffline, Severity: sev,
-					Subject: mcp.Subject{Machine: ref}, Since: mcp.TimePtr(m.LastSeenAt), Summary: summary, Evidence: ev, Next: machineNext(m.ID)})
-			}
+			ev := mcp.Evidence{SilenceS: secondsSince(now, *m.LastSeenAt), RunnersAffected: m.Runners.Total}
+			add(mcp.AttentionItem{ID: mcp.KindMachineOffline + ":" + m.ID, Kind: mcp.KindMachineOffline, Severity: sev,
+				Subject: mcp.Subject{Machine: ref}, Since: mcp.TimePtr(m.LastSeenAt), Summary: summary, Evidence: ev, Next: machineNext(m.ID)})
 		}
 
 		samples, err := s.utilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)
