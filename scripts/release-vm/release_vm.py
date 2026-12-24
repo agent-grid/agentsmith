@@ -1,0 +1,888 @@
+#!/usr/bin/env python3
+"""One new Azure VM for one job of release.yml, deleted afterwards.
+
+  release_vm.py --config FILE run build|publish --run RUN_ID   < token
+  release_vm.py --config FILE run --probe
+  release_vm.py --config FILE sweep [--older-than MINUTES | --all] [--registrations < token]
+  release_vm.py --config FILE status
+
+`run` starts one VM for a job that is already waiting, waits for the job to
+end, and deletes the VM with its network interface, address and disk. `sweep`
+does the deleting by itself, for when `run` was killed. `status` lists what is
+in the resource group. How to use them: packaging/README.md. The settings are
+in example.env.
+
+The token registers the runner. It is a fine-grained token with only the
+organization permission "Self-hosted runners: read and write", read from
+standard input or from the descriptor given with --token-fd. It never leaves
+this process except to GitHub. Azure is reached with the login of `az`.
+
+The registration (GitHub's just-in-time config) is a secret, so:
+
+- it is held in memory only: in no argument, file, tag or message. Messages
+  are made of fixed text, names, HTTP statuses and Azure's error codes.
+- the VM is made with one direct request, not with `az vm create`. That
+  command puts custom data in a deployment template, which the resource
+  group keeps in its deployment history and shows to anyone who can read it.
+- it goes to the VM as custom data. Azure doesn't return that with the VM and
+  doesn't serve it from the metadata address, unlike user data:
+  https://learn.microsoft.com/en-us/azure/virtual-machines/custom-data
+  https://learn.microsoft.com/en-us/azure/virtual-machines/user-data
+  boot.sh removes the copies on the VM before the runner starts.
+- the activity log has fields for the request and the response of a change:
+  https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log-schema
+  Microsoft doesn't say what it puts there. `run --probe` sends a harmless
+  marker the same way, so that it can be looked for before a real one is sent.
+"""
+
+import argparse
+import base64
+import collections
+import datetime
+import getpass
+import http.client
+import json
+import math
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+# GitHub makes a runner update itself when it is not the latest version, to
+# something this file has not pinned. So `run` refuses to start when there is
+# a newer one: set both lines from https://github.com/actions/runner/releases.
+RUNNER_VERSION = "2.339.1"
+RUNNER_SHA256 = "54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f"
+
+GROUP = "agentsmith-release"  # the runner group
+JOBS = {  # role: (job in release.yml, its label)
+    "build": ("test", "agentsmith-release-build"),
+    "publish": ("release", "agentsmith-release-publish"),
+}
+WORKFLOW = ".github/workflows/release.yml"
+
+ROLE_TAG, ROLE = "agentsmith-role", "release"  # on the resource group
+VM_TAG = "agentsmith-release-vm"  # on everything made here: the VM's name
+EXPIRES_TAG = "agentsmith-release-expires"
+NAME = re.compile(r"release-(?:build|publish|probe)-[0-9a-f]{12}")
+
+MINUTE = 60
+JOB_LIMIT = {"build": 60 * MINUTE, "publish": 20 * MINUTE, "probe": 0}  # timeout-minutes in release.yml
+LIFE = {"build": 80 * MINUTE, "publish": 40 * MINUTE, "probe": 40 * MINUTE}  # all of a VM's life
+AROUND = 15 * MINUTE  # at least, for what comes before and after the job
+if any(LIFE[role] < JOB_LIMIT[role] + AROUND for role in LIFE):
+    raise SystemExit("release_vm: LIFE is too short for JOB_LIMIT")
+# Before the end of its life:
+POWER_OFF = 4 * MINUTE  # the VM powers itself off
+DELETE = 5 * MINUTE  # this script deletes it, first
+IDLE = 10 * MINUTE  # and this long after its start, when it took no job
+MAX_VMS = 2
+POLL = 10
+
+ARM = "https://management.azure.com"
+GITHUB = "https://api.github.com"
+COMPUTE = "2025-04-01"
+NIC_IN_VM = "2022-11-01"
+NETWORK = "2026-03-01"
+DISK = "2025-01-02"
+RESOURCES = "2021-04-01"
+VMS = "Microsoft.Compute/virtualMachines"
+# In the order they can be deleted.
+KINDS = (
+    (VMS, COMPUTE),
+    ("Microsoft.Network/networkInterfaces", NETWORK),
+    ("Microsoft.Network/publicIPAddresses", NETWORK),
+    ("Microsoft.Compute/disks", DISK),
+)
+
+SETTINGS = {
+    "AZURE_SUBSCRIPTION": r"[0-9a-fA-F-]{36}",
+    "AZURE_GROUP": r"[\w.()-]{1,90}",
+    "AZURE_REGION": r"[a-z0-9]+",
+    "AZURE_VM_SIZE": r"\w+",
+    "AZURE_SUBNET_ID": r"/subscriptions/[\w-]+/resourceGroups/[\w.()-]+/providers/Microsoft\.Network/virtualNetworks/[\w.-]+/subnets/[\w.-]+",
+    "AZURE_IMAGE": r"Canonical:[\w.-]+:[\w.-]+:[0-9.]+",
+    "GITHUB_REPO": r"[\w.-]+/[\w.-]+",
+}
+
+MAX_ANSWER = 16 << 20
+SCRIPT_HEAD = "#!/bin/bash\n# agentsmith release VM: scripts/release-vm/boot.sh\n"
+
+clock = time.time
+sleep = time.sleep
+
+
+class Fail(Exception):
+    """A failure whose text is safe to print."""
+
+
+class HTTPFail(Fail):
+    def __init__(self, what, status, code=""):
+        self.status = status
+        super().__init__(f"{what}: " + (f"HTTP {status} {code}".strip() if status else "no answer"))
+
+
+class Stopped(BaseException):
+    """A signal asked this process to end."""
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def minutes(seconds):
+    return math.ceil(max(seconds, 0) / 60)
+
+
+# --- HTTP ---
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib would send the Authorization header on to the new address."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def http_call(what, method, url, bearer=None, body=None, headers=None):
+    """Sends one request and returns the answer's bytes, or raises HTTPFail."""
+    request = urllib.request.Request(url, method=method, headers=headers or {})
+    request.add_header("User-Agent", "agentsmith-release-vm")
+    if bearer:
+        request.add_header("Authorization", "Bearer " + bearer)
+    if body is not None:
+        request.data = json.dumps(body).encode()
+        request.add_header("Content-Type", "application/json")
+    try:
+        with OPENER.open(request, timeout=60) as answer:
+            data = answer.read(MAX_ANSWER + 1)
+    except urllib.error.HTTPError as e:
+        code = ""
+        try:
+            code = str(json.loads(e.read(MAX_ANSWER))["error"]["code"])
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+            pass
+        # Only Azure's own short codes: nothing that could repeat what was sent.
+        raise HTTPFail(what, e.code, code if re.fullmatch(r"[A-Za-z]{1,60}", code) else "") from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise HTTPFail(what, 0) from None
+    if len(data) > MAX_ANSWER:
+        raise HTTPFail(what, 0)
+    return data
+
+
+def http_json(what, method, *args, **more):
+    """http_call, decoded. A read is tried three times."""
+    for left in (2, 1, 0):
+        try:
+            data = http_call(what, method, *args, **more)
+            return json.loads(data) if data else {}
+        except HTTPFail as e:
+            if method != "GET" or not left or (0 < e.status < 500 and e.status != 429):
+                raise
+        except ValueError:
+            if method != "GET" or not left:
+                raise HTTPFail(what, 0) from None
+        sleep(5)
+
+
+# --- Azure ---
+
+Resource = collections.namedtuple("Resource", "id kind name tags fixed")
+
+
+def tag(tags, name):
+    # Azure ignores the case of tag names, and may change it.
+    return next((v for k, v in (tags or {}).items() if k.lower() == name.lower()), "")
+
+
+def owner(resource):
+    """The VM that a resource was made for, or "" when it is not ours."""
+    vm = tag(resource.tags, VM_TAG)
+    return vm if NAME.fullmatch(vm) else ""
+
+
+def expires(resource):
+    """When the life of one of ours ends, or 0 when its tag doesn't say."""
+    try:
+        end = datetime.datetime.strptime(tag(resource.tags, EXPIRES_TAG), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return 0
+    return end.replace(tzinfo=datetime.timezone.utc).timestamp()
+
+
+def created(resource):
+    end = expires(resource)
+    return end and end - LIFE[owner(resource).split("-")[1]]
+
+
+class Azure:
+    def __init__(self, config):
+        self.config = config
+        self.group = f"/subscriptions/{config['AZURE_SUBSCRIPTION']}/resourceGroups/{config['AZURE_GROUP']}"
+        self.token = ""
+        self.fixed = None
+
+    def login(self):
+        """A short-lived token from `az`, over a pipe."""
+        command = ["az", "account", "get-access-token", "--subscription", self.config["AZURE_SUBSCRIPTION"]]
+        command += ["--resource", ARM + "/", "--query", "accessToken", "--output", "tsv"]
+        quiet = dict(os.environ, AZURE_LOGGING_ENABLE_LOG_FILE="false")
+        try:
+            done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, env=quiet)
+        except (OSError, subprocess.SubprocessError):
+            raise Fail("az did not run") from None
+        self.token = done.stdout.strip()
+        if done.returncode or not self.token:
+            raise Fail("az gave no access: log in with `az login`")
+
+    def call(self, what, method, path, version, query="", **more):
+        url = path if path.startswith(ARM + "/") else f"{ARM}{path}?api-version={version}{query}"
+        if not self.token:
+            self.login()
+        try:
+            return http_json(what, method, url, bearer=self.token, **more)
+        except HTTPFail as e:
+            if e.status != 401:
+                raise
+        self.login()  # it has expired
+        return http_json(what, method, url, bearer=self.token, **more)
+
+    def pages(self, what, path, version):
+        found = []
+        for _ in range(100):
+            page = self.call(what, "GET", path, version)
+            if not isinstance(page.get("value"), list):
+                raise HTTPFail(what, 0)
+            found += page["value"]
+            path = page.get("nextLink")
+            if not path:
+                return found
+            if not path.startswith(ARM + "/"):  # the token goes with it
+                break
+        raise Fail(f"{what}: the list does not end")
+
+    def check_group(self):
+        """Refuses any group that isn't tagged as the release group."""
+        group = self.call("reading the resource group", "GET", self.group, RESOURCES)
+        if tag(group.get("tags"), ROLE_TAG) != ROLE:
+            raise Fail(f"the resource group is not tagged {ROLE_TAG}={ROLE}: refusing to touch it")
+
+    def network(self):
+        """The ids of the fixed network parts."""
+        if self.fixed is None:
+            subnet_id = self.config["AZURE_SUBNET_ID"]
+            subnet = self.call("reading the subnet", "GET", subnet_id, NETWORK)
+            security = ((subnet.get("properties") or {}).get("networkSecurityGroup") or {}).get("id") or ""
+            self.fixed = (subnet_id.rsplit("/subnets/", 1)[0].lower(), security.lower())
+        return self.fixed
+
+    def check_network(self):
+        """Refuses a subnet that lets anything in. Azure's default rules, which
+        come last, let in the machines of the same network."""
+        security = self.network()[1]
+        if not security:
+            raise Fail("the subnet has no network security group")
+        group = self.call("reading the network security group", "GET", security, NETWORK)
+        rules = [r.get("properties") or {} for r in (group.get("properties") or {}).get("securityRules") or []]
+        inbound = [r for r in rules if r.get("direction") == "Inbound"]
+        everything = ("protocol", "sourceAddressPrefix", "sourcePortRange", "destinationAddressPrefix", "destinationPortRange")
+        if any(r.get("access") != "Deny" for r in inbound) or not any(all(r.get(k) == "*" for k in everything) for r in inbound):
+            raise Fail("the network security group must deny all inbound traffic and allow none")
+
+    def inventory(self):
+        """Everything in the resource group. Raises when any part of it can't be read."""
+        fixed = self.network()
+        found = []
+        for kind, version in KINDS:
+            # The group's own list, read below, can be minutes behind.
+            for r in self.pages(f"listing {kind}", f"{self.group}/providers/{kind}", version):
+                found.append((kind, r))
+        known = {kind.lower() for kind, _ in KINDS}
+        for r in self.pages("listing the resource group", f"{self.group}/resources", RESOURCES):
+            if str(r.get("type")).lower() not in known:
+                found.append((str(r.get("type")), r))
+        if any(not r.get("id") or not r.get("name") for _, r in found):
+            raise Fail("Azure listed a resource without its name")
+        return [Resource(r["id"], kind, r["name"], r.get("tags") or {}, r["id"].lower() in fixed) for kind, r in found]
+
+    def vm_path(self, name):
+        return f"{self.group}/providers/{VMS}/{name}"
+
+    def create(self, name, script, end, probe):
+        config = self.config
+        tags = {VM_TAG: name, EXPIRES_TAG: end}
+        publisher, offer, sku, version = config["AZURE_IMAGE"].split(":")
+        address = {
+            "name": name + "-ip",
+            "tags": tags,
+            "sku": {"name": "Standard", "tier": "Regional"},
+            # For outbound traffic only: the subnet lets nothing in.
+            "properties": {"deleteOption": "Delete", "publicIPAllocationMethod": "Static"},
+        }
+        interface = {
+            "name": name + "-nic",
+            "tags": tags,
+            "properties": {
+                "primary": True,
+                "deleteOption": "Delete",
+                "ipConfigurations": [
+                    {
+                        "name": "ip",
+                        "properties": {
+                            "primary": True,
+                            "subnet": {"id": config["AZURE_SUBNET_ID"]},
+                            "publicIPAddressConfiguration": address,
+                        },
+                    }
+                ],
+            },
+        }
+        admin = "releaseadmin"  # Azure wants one. Nobody can sign in as it.
+        body = {
+            "location": config["AZURE_REGION"],
+            "tags": tags,
+            "properties": {
+                "hardwareProfile": {"vmSize": config["AZURE_VM_SIZE"]},
+                "storageProfile": {
+                    "imageReference": {"publisher": publisher, "offer": offer, "sku": sku, "version": version},
+                    "osDisk": {
+                        "name": name + "-os",
+                        "createOption": "FromImage",
+                        "deleteOption": "Delete",
+                        "managedDisk": {"storageAccountType": "StandardSSD_LRS"},
+                    },
+                },
+                "osProfile": {
+                    "computerName": name,
+                    "adminUsername": admin,
+                    "customData": base64.b64encode(script.encode()).decode(),
+                    "allowExtensionOperations": False,
+                    "linuxConfiguration": {
+                        "provisionVMAgent": False,
+                        "disablePasswordAuthentication": True,
+                        "ssh": {"publicKeys": [{"path": f"/home/{admin}/.ssh/authorized_keys", "keyData": public_key()}]},
+                    },
+                },
+                "networkProfile": {"networkApiVersion": NIC_IN_VM, "networkInterfaceConfigurations": [interface]},
+                # The probe reports over the serial console. A real run has none.
+                "diagnosticsProfile": {"bootDiagnostics": {"enabled": probe}},
+            },
+        }
+        # Only ever create: never change a VM that is there already.
+        self.call("creating the VM", "PUT", self.vm_path(name), COMPUTE, body=body, headers={"If-None-Match": "*"})
+
+    def tag_disk(self, name):
+        """The VM's request can't tag the disk. An orphan has to be ours to be
+        swept, so this gives it the tags; until then it goes with its VM."""
+        path = f"{self.group}/providers/Microsoft.Compute/disks/{name}-os"
+        end = clock() + 5 * 60
+        while True:
+            try:
+                tags = self.call("reading the disk", "GET", path, DISK).get("tags") or {}
+                if tag(tags, VM_TAG) == name:
+                    return
+                want = {t: tag(self.call("reading the VM", "GET", self.vm_path(name), COMPUTE).get("tags"), t) for t in (VM_TAG, EXPIRES_TAG)}
+                self.call("tagging the disk", "PATCH", path, DISK, body={"tags": dict(tags, **want)})
+            except HTTPFail as e:
+                if clock() >= end:
+                    raise
+                if e.status not in (0, 404, 409, 429) and e.status < 500:
+                    raise
+            sleep(POLL)
+
+    def state(self, name):
+        """"running", "stopped", "failed" or "gone"."""
+        try:
+            vm = self.call("reading the VM", "GET", self.vm_path(name), COMPUTE, "&$expand=instanceView")
+        except HTTPFail as e:
+            if e.status == 404:
+                return "gone"
+            raise
+        properties = vm.get("properties") or {}
+        if properties.get("provisioningState") in ("Failed", "Canceled"):
+            return "failed"
+        codes = [s.get("code") for s in (properties.get("instanceView") or {}).get("statuses") or []]
+        return "stopped" if {"PowerState/stopped", "PowerState/deallocated"} & set(codes) else "running"
+
+    def purge(self, mine, limit, settled=2):
+        """Deletes what mine() picks, and reads the lists until they show none
+        of it `settled` times in a row. Returns what is left at the end, or
+        None when that could not be read."""
+        end, clear, last = clock() + limit, 0, ""
+        while True:
+            left = None
+            try:
+                left = [r for r in self.inventory() if mine(r)]
+            except Fail as e:
+                last = note(e, last)
+            clear = clear + 1 if left == [] else 0
+            if clear == settled:
+                return []
+            # A VM holds the rest, which goes with it.
+            vms = [r for r in left or [] if r.kind == VMS]
+            for r in vms or left or []:
+                version = dict(KINDS).get(r.kind)
+                try:
+                    # Only the four kinds that `run` makes; owner() has seen the tag.
+                    if version and owner(r):
+                        self.call(f"deleting {r.name}", "DELETE", r.id, version)
+                except HTTPFail as e:
+                    if e.status != 404:
+                        last = note(e, last)
+            if clock() >= end:
+                return left
+            sleep(POLL)
+
+    def console(self, name):
+        """What the VM wrote to its serial console. Probes only."""
+        found = self.call("asking for the console log", "POST", self.vm_path(name) + "/retrieveBootDiagnosticsData", COMPUTE)
+        url = str(found.get("serialConsoleLogBlobUri"))
+        if not url.startswith("https://"):
+            raise Fail("there is no console log")
+        return http_call("reading the console log", "GET", url).decode(errors="replace")
+
+    def answers(self, name):
+        """All that Azure answers about a VM, as text."""
+        return "".join(
+            json.dumps(self.call("reading the VM", "GET", self.vm_path(name), COMPUTE, query))
+            for query in ("", "&$expand=instanceView", "&$expand=userData")
+        )
+
+
+def note(error, last):
+    if str(error) != last:
+        say(f"{error} (trying again)")
+    return str(error)
+
+
+def public_key():
+    """A new key whose private half is deleted here: Azure wants one when
+    passwords are off, and nobody is to sign in."""
+    with tempfile.TemporaryDirectory() as directory:
+        file = os.path.join(directory, "key")
+        try:
+            subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "", "-f", file], check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            with open(file + ".pub") as f:
+                return f.read().strip()
+        except (OSError, subprocess.SubprocessError):
+            raise Fail("ssh-keygen made no key") from None
+
+
+# --- GitHub ---
+
+
+class GitHub:
+    def __init__(self, repo, token):
+        self.repo, self.org, self.token = repo, repo.split("/")[0], token
+
+    def call(self, what, method, path, **more):
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+        return http_json(what, method, GITHUB + path, bearer=self.token, headers=headers, **more)
+
+    def pages(self, what, path, key):
+        found = []
+        for number in range(1, 101):
+            page = self.call(what, "GET", f"{path}{'&' if '?' in path else '?'}per_page=100&page={number}")
+            if not isinstance(page.get(key), list):
+                raise HTTPFail(what, 0)
+            found += page[key]
+            if len(found) >= page.get("total_count", 0) or not page[key]:
+                return found
+        raise Fail(f"{what}: the list does not end")
+
+    def check_group(self):
+        """The runner group's id, when only release.yml on main can use it."""
+        found = [g for g in self.pages("reading the runner groups", f"/orgs/{self.org}/actions/runner-groups", "runner_groups") if g.get("name") == GROUP]
+        if len(found) != 1:
+            raise Fail(f"there is not exactly one runner group named {GROUP}")
+        group, path = found[0], f"/orgs/{self.org}/actions/runner-groups/{found[0]['id']}"
+        want = f"{self.repo}/{WORKFLOW}@refs/heads/main".lower()
+        if group.get("restricted_to_workflows") is not True or [w.lower() for w in group.get("selected_workflows") or []] != [want]:
+            raise Fail("the runner group is not limited to release.yml on main")
+        repos = self.pages("reading the runner group's repositories", path + "/repositories", "repositories") if group.get("visibility") == "selected" else []
+        if [str(r.get("full_name")).lower() for r in repos] != [self.repo.lower()]:
+            raise Fail("the runner group is not limited to this one repository")
+        if group.get("allows_public_repositories") is not True:
+            raise Fail("the runner group refuses public repositories")
+        runners = self.pages("reading the runner group's runners", path + "/runners", "runners")
+        if any(not NAME.fullmatch(str(r.get("name"))) for r in runners):
+            raise Fail("the runner group has a runner that was not made here")
+        return group["id"]
+
+    def check_run(self, run, role):
+        """A VM takes any waiting job with its label. So the job that is meant
+        must be waiting, and no other run of the workflow may be active."""
+        path = f"/repos/{self.repo}/actions"
+        found = self.call("reading the run", "GET", f"{path}/runs/{run}")
+        if (str(found.get("path")).split("@")[0], found.get("event"), found.get("head_branch")) != (WORKFLOW, "workflow_dispatch", "main"):
+            raise Fail("that is not a manual run of release.yml on main")
+        runs = self.pages("reading the runs", f"{path}/workflows/release.yml/runs", "workflow_runs")
+        others = [str(r.get("id")) for r in runs if r.get("status") != "completed" and r.get("id") != run]
+        if others:
+            raise Fail("another run of release.yml is active: " + ", ".join(others))
+        if role == "publish" and (self.job(run, "build") or {}).get("conclusion") != "success":
+            raise Fail("the test job of that run has not passed")
+        job = self.job(run, role)
+        if not job or job.get("status") != "queued":
+            raise Fail(f"the job {JOBS[role][0]} of that run is not waiting for a runner")
+
+    def job(self, run, role):
+        jobs = self.pages("reading the run's jobs", f"/repos/{self.repo}/actions/runs/{run}/jobs", "jobs")
+        return next((j for j in jobs if j.get("name") == JOBS[role][0]), None)
+
+    def check_runner_version(self):
+        latest = self.call("reading the runner's releases", "GET", "/repos/actions/runner/releases/latest")
+        if latest.get("tag_name") != "v" + RUNNER_VERSION:
+            raise Fail("there is a newer GitHub runner, and an old one updates itself: set RUNNER_VERSION and RUNNER_SHA256 in release_vm.py")
+
+    def register(self, name, group, role):
+        body = {"name": name, "runner_group_id": group, "labels": [JOBS[role][1]], "work_folder": "_work"}
+        answer = self.call("registering the runner", "POST", f"/orgs/{self.org}/actions/runners/generate-jitconfig", body=body)
+        config = answer.get("encoded_jit_config")
+        # It goes between quotes in a shell script.
+        if not isinstance(config, str) or not re.fullmatch(r"[A-Za-z0-9+/=_-]+", config):
+            raise Fail("registering the runner: GitHub gave no usable config")
+        return config
+
+    def forget(self, mine):
+        """Removes the registrations that mine() picks by name. Returns the
+        names left: GitHub refuses while it thinks that a job is running."""
+        left = []
+        for runner in self.pages("reading the runners", f"/orgs/{self.org}/actions/runners", "runners"):
+            name = str(runner.get("name"))
+            if NAME.fullmatch(name) and mine(name):
+                try:
+                    self.call("removing the registration", "DELETE", f"/orgs/{self.org}/actions/runners/{runner['id']}")
+                except HTTPFail as e:
+                    if e.status != 404:
+                        left.append(name)
+        return left
+
+
+# --- Commands ---
+
+
+def boot_script(mode, secret, power_off):
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "boot.sh")) as f:
+        functions = f.read()
+    # Base64 of the first whole groups of three bytes, which is how the script
+    # begins in every copy that Azure keeps encoded.
+    head = SCRIPT_HEAD.encode()
+    sent_as = base64.b64encode(head[: len(head) // 3 * 3]).decode()
+    values = {
+        "MODE": mode,
+        "POWER_OFF_AT": int(power_off),
+        "RUNNER_VERSION": RUNNER_VERSION,
+        "RUNNER_SHA256": RUNNER_SHA256,
+        # In two parts: written out, the script would find itself.
+        "SENT_AS": f"{sent_as[:8]}''{sent_as[8:]}",
+    }
+    lines = "".join(f"{k}={v}\n" for k, v in values.items())
+    return f"{SCRIPT_HEAD}{lines}{functions}\nSECRET='{secret}'\nmain\n", sent_as
+
+
+def forms(text):
+    """How text looks inside base64, at each of the three alignments."""
+    out = []
+    for shift in range(3):
+        encoded = base64.b64encode(b"\0" * shift + text.encode()).decode()
+        out.append(encoded[(shift * 8 + 5) // 6 : (shift + len(text)) * 8 // 6])
+    return out
+
+
+def wait_for_job(azure, github, name, run, role, start, end):
+    """Returns the finished job, or None with the reason printed."""
+    last, taken = "", False
+    while clock() < end:
+        try:
+            job = github.job(run, role)
+            if job and job.get("runner_name") == name:
+                if not taken:
+                    say(f"the job {JOBS[role][0]} runs on {name}")
+                taken = True
+                if job.get("status") == "completed":
+                    return job
+            state = azure.state(name)
+            if state != "running":
+                # GitHub can be a little behind the VM.
+                end = min(end, clock() + (120 if taken else 30))
+                last = note(Fail(f"the VM is {state}"), last)
+            elif not taken and clock() >= start + IDLE and not github.forget(lambda n: n == name):
+                say("no job came")
+                return None
+        except HTTPFail as e:
+            last = note(e, last)
+        sleep(POLL)
+    say("the job did not finish" if taken else "the VM took no job of this run")
+    return None
+
+
+def wait_for_probe(azure, name, end, needles):
+    """Whether the VM reported that all is well, and Azure shows no marker."""
+    log, last = "", ""
+    while clock() < end:
+        try:
+            if azure.state(name) != "running":
+                break
+        except HTTPFail as e:
+            last = note(e, last)
+        sleep(POLL)
+    else:
+        say("the VM did not power itself off")
+    for _ in range(12):  # the log is copied out every minute or so
+        try:
+            log = azure.console(name)
+        except Fail as e:
+            last = note(e, last)
+        if "release-vm: probe ok" in log or "release-vm: failed" in log:
+            break
+        sleep(POLL)
+    for line in log.splitlines():
+        if "release-vm: " in line and not any(n in line for n in needles):
+            say("  VM: " + line[line.index("release-vm: ") + 12 :].strip())
+    shown = log + azure.answers(name)
+    if any(n in shown for n in needles):
+        say("THE MARKER IS READABLE in the VM's console log or in what Azure answers about the VM")
+        return False
+    say("the marker is neither in the console log nor in what Azure answers about the VM")
+    return "release-vm: probe ok" in log
+
+
+def run(config, args):
+    role = "probe" if args.probe else args.role
+    github = None
+    if not args.probe:
+        if not args.role or not args.run:
+            raise Fail("run needs build or publish, and --run RUN_ID")
+        github = GitHub(config["GITHUB_REPO"], read_token(args.token_fd))
+    azure = Azure(config)
+    azure.check_group()
+    azure.check_network()
+    vms = [r for r in azure.inventory() if r.kind == VMS]
+    if len(vms) >= MAX_VMS:
+        raise Fail(f"there are {len(vms)} VMs already, and {MAX_VMS} is the limit")
+    if github:
+        github.check_runner_version()
+        group = github.check_group()
+        github.check_run(args.run, role)
+
+    name = f"release-{role}-{secrets.token_hex(6)}"
+    ok, sent, taken = False, 0, False
+    try:
+        if github:
+            secret = github.register(name, group, role)
+        else:
+            secret = "release-vm-probe-" + secrets.token_hex(16)
+        sent = clock()
+        script, sent_as = boot_script("run" if github else "probe", secret, sent + LIFE[role] - POWER_OFF)
+        if not github:
+            say("the marker, plain and as it can look inside base64. Look for each of these:")
+            needles = [secret, *forms(secret), sent_as]
+            for needle in needles:
+                say("  " + needle)
+        del secret
+        end = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sent + LIFE[role]))
+        say(f"creating {name}, which ends by {end}")
+        azure.create(name, script, end, probe=not github)
+        del script
+        azure.tag_disk(name)
+        if len([r for r in azure.inventory() if r.kind == VMS]) > MAX_VMS:
+            raise Fail(f"another VM was made at the same time, and {MAX_VMS} is the limit")
+        if github:
+            job = wait_for_job(azure, github, name, args.run, role, sent, sent + LIFE[role] - DELETE)
+            taken = bool(job)
+            ok = taken and job.get("conclusion") == "success"
+            if job:
+                say(f"the job ended: {job.get('conclusion')}")
+        else:
+            ok = wait_for_probe(azure, name, sent + LIFE[role] - DELETE, needles)
+    except Fail as e:
+        say(str(e))
+    except Stopped:
+        say("stopped by a signal")
+    finally:
+        # Not even a second Ctrl-C ends the clean-up. What does is `kill -9`,
+        # and `sweep` is for that.
+        for number in SIGNALS:
+            signal.signal(number, signal.SIG_IGN)
+        clean = clean_up(azure, github, name, sent, taken)
+    return 0 if ok and clean else 1
+
+
+def clean_up(azure, github, name, sent, taken):
+    if github and not taken:  # so that no job starts on a VM that is about to go
+        try:
+            github.forget(lambda n: n == name)
+        except Fail as e:
+            say(str(e))
+    left = []
+    if sent:
+        say(f"deleting {name}")
+        # A minute of empty lists: Azure can still be busy with a request that
+        # got no answer.
+        left = azure.purge(lambda r: owner(r) == name, 20 * 60, settled=6)
+        say(f"VM-minutes used: {minutes(clock() - sent)}")
+    if left is None:
+        say("NOT KNOWN TO BE GONE: the resource group could not be read. Run sweep")
+    for r in left or []:
+        say(f"STILL THERE: {r.kind} {r.name}. Run sweep")
+    registered = []
+    for _ in range(30 if github else 0):
+        try:
+            registered = github.forget(lambda n: n == name)
+        except Fail as e:
+            say(str(e))
+            registered = [name]
+        if not registered:
+            break
+        sleep(POLL)
+    if registered:
+        say(f"STILL REGISTERED: {name}. Run sweep --registrations")
+    if left == [] and not registered:
+        say("all of it is gone")
+    return left == [] and not registered
+
+
+def report(resources):
+    """Prints what is in the group. True when only the fixed network is."""
+    for r in resources:
+        if r.fixed:
+            say(f"fixed    {r.kind} {r.name}")
+        elif owner(r):
+            say(f"release  {r.kind} {r.name}, expires {tag(r.tags, EXPIRES_TAG) or 'unknown'}")
+        else:
+            say(f"foreign  {r.kind} {r.name}")
+    extra = [r for r in resources if not r.fixed]
+    say("nothing but the fixed network" if not extra else f"{len(extra)} besides the fixed network")
+    return not extra
+
+
+def sweep(config, args):
+    github = GitHub(config["GITHUB_REPO"], read_token(args.token_fd)) if args.registrations else None
+    azure = Azure(config)
+    azure.check_group()
+    old = {}
+
+    def mine(r):
+        if r.fixed or not owner(r):
+            return False
+        if args.older_than is None:
+            old_enough = expires(r) <= clock()
+        else:
+            old_enough = created(r) <= clock() - args.older_than * MINUTE
+        if not (args.all or old_enough):
+            return False
+        if r.kind == VMS:
+            old[r.name] = created(r)
+        return True
+
+    left = azure.purge(mine, 20 * 60)
+    for name, start in sorted(old.items()):
+        say(f"VM-minutes used by {name}: " + (f"at most {minutes(clock() - start)}" if start else "unknown"))
+    resources = azure.inventory()
+    clean = report(resources) and left == []
+    if github:
+        alive = {owner(r) for r in resources}
+        registered = github.forget(lambda n: n not in alive)
+        for name in registered:
+            say(f"STILL REGISTERED: {name}")
+        clean = clean and not registered
+    return 0 if clean else 1
+
+
+def status(config, _):
+    azure = Azure(config)
+    azure.check_group()
+    return 0 if report(azure.inventory()) else 1
+
+
+# --- Start ---
+
+
+def read_config(path):
+    config = {}
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except (OSError, ValueError):
+        raise Fail("the settings file can't be read") from None
+    for line in lines:
+        key, _, value = line.partition("=")
+        if line.strip() and not line.startswith("#"):
+            config[key.strip()] = value.strip()
+    for key, pattern in SETTINGS.items():
+        if not re.fullmatch(pattern, config.get(key, ""), re.ASCII):
+            raise Fail(f"the settings file has no usable {key}")
+    return config
+
+
+def read_token(descriptor):
+    if descriptor == 0 and sys.stdin.isatty():
+        token = getpass.getpass("GitHub token: ")
+    else:
+        try:
+            with os.fdopen(descriptor, closefd=False) as f:
+                token = f.read()
+        except (OSError, ValueError):
+            raise Fail("the token can't be read") from None
+    token = token.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_]+", token):
+        raise Fail("no usable token came on the descriptor")
+    return token
+
+
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def stop(*_):
+    raise Stopped()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="One Azure VM for one release job. See the top of this file.")
+    parser.add_argument("--config", required=True, help="settings, like example.env")
+    commands = parser.add_subparsers(dest="command", required=True)
+    one = commands.add_parser("run", help="make a VM for one waiting job, and delete it afterwards")
+    one.add_argument("role", nargs="?", choices=list(JOBS))
+    one.add_argument("--run", type=int, metavar="RUN_ID", help="the run of release.yml whose job is waiting")
+    one.add_argument("--probe", action="store_true", help="send a harmless marker, and start no runner")
+    many = commands.add_parser("sweep", help="delete what an earlier run left")
+    many.add_argument("--older-than", type=int, metavar="MINUTES", help="by age; without this, what is past its expiry time")
+    many.add_argument("--all", action="store_true", help="whatever its age, running jobs included")
+    many.add_argument("--registrations", action="store_true", help="also remove runners without a VM from GitHub; needs the token")
+    for p in (one, many):
+        p.add_argument("--token-fd", type=int, default=0, metavar="N", help="read the GitHub token from this descriptor (default: standard input)")
+    commands.add_parser("status", help="list what is in the resource group")
+    args = parser.parse_args(argv)
+
+    os.umask(0o077)
+    os.environ.pop("SSLKEYLOGFILE", None)  # Python would write the TLS keys there
+    for number in SIGNALS:
+        signal.signal(number, stop)
+    try:
+        return {"run": run, "sweep": sweep, "status": status}[args.command](read_config(args.config), args)
+    except Fail as e:
+        print(f"release_vm: {e}", file=sys.stderr)
+    except Stopped:
+        print("release_vm: stopped by a signal", file=sys.stderr)
+    except Exception as e:  # its text and the trace could hold what was sent
+        line = e.__traceback__
+        while line.tb_next:
+            line = line.tb_next
+        print(f"release_vm: {type(e).__name__} at line {line.tb_lineno}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
