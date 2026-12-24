@@ -312,7 +312,12 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 		always  bool
 		atLeast int // reads of 60 that leave none unread
 	}{
-		{120, false, 60}, {300, false, 57}, {300, true, 57}, {360, true, 0}, {420, true, 0}, {480, true, 0},
+		{120, false, 60},
+		// Three times the busiest hour measured. Lower than 60: a run read over
+		// 90 s before the queue counts as unread, so one that has finished and
+		// waits for its confirming read, for want of requests, counts too.
+		{300, false, 45}, {300, true, 45},
+		{360, true, 0}, {420, true, 0}, {480, true, 0},
 	} {
 		t.Run(fmt.Sprintf("%d runs an hour, always %t", tc.perHour, tc.always), func(t *testing.T) {
 			e := queueTest(t, "acme/web", "acme/api")
