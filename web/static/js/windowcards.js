@@ -176,19 +176,20 @@ function shareOf(d) {
 // The large number is every runner's minutes, and every share is of it. Those
 // without an agent have a line, and so do the runners that are not the
 // operator's, by name.
-function minutesTile(d) {
+function minutesTile(d, providerHref) {
   const split = minutesSplit(d), { fleetS, ownS, othersS, totalS, mostlyOthers } = split;
   const others = split.providers.filter(p => p.provider !== OWN_NO_AGENT && p.secs > 0).sort((a, b) => b.secs - a.secs);
-  const part = (key, s, name) => h('div', { class: 'stat-line', 'data-scope': `minutes-${key}`, title: `${minText(s)} of ${minText(totalS)} min: ${shareText(s, totalS)} of ${shareOf(d)}` },
-    mono(minText(s)), ` ${name} · `, mono(shareText(s, totalS)));
+  // provider: the one whose jobs the line counts; its minutes open them.
+  const part = (key, s, name, provider) => h('div', { class: 'stat-line', 'data-scope': `minutes-${key}`, title: `${minText(s)} of ${minText(totalS)} min: ${shareText(s, totalS)} of ${shareOf(d)}` },
+    provider && providerHref ? h('a', { class: 'stat-link', ...providerHref(provider) }, mono(minText(s)), ` ${name}`) : [mono(minText(s)), ` ${name}`], ' · ', mono(shareText(s, totalS)));
   const fact = (key, name, s) => row(key, name, [mono(minText(s)), ' min · ', mono(shareText(s, totalS))]);
   return kit.statTile({
     label: 'Minutes', value: minText(totalS), unit: 'min',
     flag: mostlyOthers ? h('span', { class: 'flag warn', title: `Most of ${shareOf(d)} (${shareText(othersS, totalS)}) ran outside your runners` }, icon('warn'), ' mostly outside') : null,
     bar: kit.stackBar({ label: 'Runner minutes', format: v => `${minText(v)} min`, minPct: 2, // any minutes stay a visible sliver
       legend: false, segments: barSegments(split) }),
-    sub: !totalS ? line('No finished jobs') : [ownS ? part('no-agent', ownS, 'without agent') : null,
-      othersS ? part('others', othersS, others.length > 1 ? `${others[0].name} +${others.length - 1}` : others[0].name) : null,
+    sub: !totalS ? line('No finished jobs') : [ownS ? part('no-agent', ownS, 'without agent', OWN_NO_AGENT) : null,
+      othersS ? part('others', othersS, others.length > 1 ? `${others[0].name} +${others.length - 1}` : others[0].name, others.length > 1 ? null : others[0].provider) : null,
       !ownS && !othersS ? line('All with agent') : null],
     info: ['Minutes of all jobs created in this window: your runners with and without an agent, GitHub-hosted and other runners.',
       totalS ? facts([fact('agent', 'With agent', fleetS), ownS ? fact('no-agent', 'Without agent', ownS) : null, ...others.map(p => fact(`provider-${p.provider}`, p.name, p.secs))]) : null,
@@ -198,4 +199,4 @@ function minutesTile(d) {
 
 // The five cards. jobs, utilization: the page's own parts of those tiles
 // (label, link, scope tag).
-export const windowTiles = (d, { jobs, utilization } = {}) => [jobsTile(d.jobs, jobs), lengthTile(d.jobs), queueTile(d.jobs), utilizationTile(d, utilization), minutesTile(d)];
+export const windowTiles = (d, { jobs, utilization, providerHref } = {}) => [jobsTile(d.jobs, jobs), lengthTile(d.jobs), queueTile(d.jobs), utilizationTile(d, utilization), minutesTile(d, providerHref)];

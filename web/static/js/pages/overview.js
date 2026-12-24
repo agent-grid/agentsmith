@@ -328,7 +328,7 @@ function liveRow(d, ls, fw, opts) {
     // Said once for the row, not on every tile, and naming the two tiles
     // it is about: Waiting and Running keep the project filter.
     note: fw() ? h('span', { class: 'row-note', 'data-scope': 'live-scope' }, 'Machines and runners: ', fw()) : null,
-    tiles: liveTiles(d, ls, { ...opts, queueHref: QUEUE_HREF }),
+    tiles: liveTiles(d, ls, { ...opts, jobsHref: OPEN_JOBS_HREF }),
   });
 }
 
@@ -441,6 +441,7 @@ function windowRow(ctx, d, win, fw = () => null, scope = '') {
     tiles: windowTiles(d, {
       // Under a filter the title names it, like the chip.
       jobs: { label: scope ? `Jobs · ${scope}` : 'Jobs', href: `#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=fleet`, hrefNote: jobsLink(win).note },
+      providerHref: p => ({ href: `#/jobs?window=${encodeURIComponent(jobsLink(win).win)}&provider=${encodeURIComponent(p)}`, title: jobsLink(win).note }),
       utilization: { tag: [fw(), shortSamples(d, win) ? h('span', { class: 'fleet-wide', 'data-scope': 'samples-7d', title: `Utilization and telemetry cover the last 7 days: ${SAMPLES_KEPT}.` }, 'last 7 days') : null] },
     }),
   });
