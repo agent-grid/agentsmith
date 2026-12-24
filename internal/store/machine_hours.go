@@ -1,0 +1,305 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/vmcost"
+)
+
+const (
+	// bootDriftS: a boot time this close to the last one is the same boot.
+	bootDriftS = 120
+	// rollChunk bounds how many samples one transaction accounts for.
+	rollChunk = 20000
+	// liveS: a machine whose last sample is this recent is on now.
+	liveS = 120
+)
+
+// recordBoot stores when a machine booted, from the uptime in a heartbeat
+// received at now, unless that boot is known.
+func recordBoot(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, uptimeS uint64) error {
+	at := Unix(now) - int64(clampU64(uptimeS))
+	if uptimeS == 0 || at <= 0 {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO machine_power (machine_id, at, kind)
+		SELECT ?1, ?2, 'boot' WHERE NOT EXISTS (SELECT 1 FROM machine_power WHERE machine_id = ?1 AND kind = 'boot' AND at >= ?2 - ?3)`,
+		machineID, at, bootDriftS)
+	return err
+}
+
+// RecordMachinePower stores that a machine was started or stopped at a time,
+// by whoever did it. It wins over what boot times say (SPEC.md §3.9).
+func (s *Store) RecordMachinePower(ctx context.Context, machineID string, on bool, at time.Time) error {
+	kind := vmcost.PowerOff
+	if on {
+		kind = vmcost.PowerOn
+	}
+	return oneRow(s.DB.ExecContext(ctx, `INSERT OR REPLACE INTO machine_power (machine_id, at, kind)
+		SELECT id, ?, ? FROM machines WHERE id = ?`, Unix(at), string(kind), machineID))
+}
+
+// RollMachineHours adds what the samples since the last call say to
+// machine_hours, for every machine.
+func (s *Store) RollMachineHours(ctx context.Context) error {
+	ids, err := s.machineIDs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		for more := true; more; {
+			if more, err = s.rollMachine(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) machineIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM machines ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *Store) rollMachine(ctx context.Context, id string) (more bool, err error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	k, err := loadTrack(ctx, tx, id)
+	if err != nil {
+		return false, err
+	}
+	was := *k
+	n, err := feedSamples(ctx, tx, id, k)
+	if err != nil {
+		return false, err
+	}
+	if more = n == rollChunk; !more {
+		k.Finish()
+	}
+	if k.Started == was.Started && k.Through == was.Through {
+		return false, nil
+	}
+	for hour, h := range k.Hours {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, ?, ?)
+			ON CONFLICT (machine_id, hour) DO UPDATE SET on_s = on_s + excluded.on_s, idle_s = idle_s + excluded.idle_s`, id, hour, h.OnS, h.IdleS); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO machine_tracks (machine_id, through, state) VALUES (?, ?, ?)
+		ON CONFLICT (machine_id) DO UPDATE SET through = excluded.through, state = excluded.state`, id, k.Through, int(k.State)); err != nil {
+		return false, err
+	}
+	return more, tx.Commit()
+}
+
+func feedSamples(ctx context.Context, tx *sql.Tx, id string, k *vmcost.Track) (n int, err error) {
+	rows, err := tx.QueryContext(ctx, `SELECT t, runners_busy FROM samples WHERE machine_id = ? AND t > ? ORDER BY t LIMIT ?`, id, k.Through, rollChunk)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	for ; rows.Next(); n++ {
+		var t int64
+		var busy sql.NullInt64
+		if err := rows.Scan(&t, &busy); err != nil {
+			return n, err
+		}
+		if busy.Valid {
+			k.Sample(t, &busy.Int64)
+		} else {
+			k.Sample(t, nil)
+		}
+	}
+	return n, rows.Err()
+}
+
+func loadTrack(ctx context.Context, q queryer, id string) (*vmcost.Track, error) {
+	k := &vmcost.Track{}
+	var state int
+	err := q.QueryRowContext(ctx, `SELECT through, state FROM machine_tracks WHERE machine_id = ?`, id).Scan(&k.Through, &state)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	k.Started, k.State = err == nil, vmcost.State(state)
+	rows, err := q.QueryContext(ctx, `SELECT at, kind FROM machine_power WHERE machine_id = ? ORDER BY at`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e vmcost.Event
+		if err := rows.Scan(&e.At, &e.Kind); err != nil {
+			return nil, err
+		}
+		k.Events = append(k.Events, e)
+	}
+	return k, rows.Err()
+}
+
+// MachineOn is how long a machine was on in a period that ends now.
+type MachineOn struct {
+	ID, Name             string
+	CreatedAt, RevokedAt int64 // Unix; RevokedAt 0 while enrolled
+	OnS, IdleS           int64 // up to now for a machine that is on
+	OnNow                bool
+	// Missing: it is on, but its hours are not up to date.
+	Missing bool
+}
+
+// MachinesOn is every machine's MachineOn since from, a full UTC hour.
+func (s *Store) MachinesOn(ctx context.Context, from, now time.Time) ([]MachineOn, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT m.id, m.display_name, m.created_at, COALESCE(m.revoked_at, 0), COALESCE(m.last_seen_at, 0),
+		COALESCE(SUM(h.on_s), 0), COALESCE(SUM(h.idle_s), 0)
+		FROM machines m LEFT JOIN machine_hours h ON h.machine_id = m.id AND h.hour >= ? GROUP BY m.id ORDER BY m.display_name, m.id`, Unix(from))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MachineOn
+	var seen []int64
+	for rows.Next() {
+		var m MachineOn
+		var at int64
+		if err := rows.Scan(&m.ID, &m.Name, &m.CreatedAt, &m.RevokedAt, &at, &m.OnS, &m.IdleS); err != nil {
+			return nil, err
+		}
+		out, seen = append(out, m), append(seen, at)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		k, err := loadTrack(ctx, s.DB, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		out[i].live(k, seen[i], Unix(from), Unix(now))
+	}
+	return out, nil
+}
+
+// live adds the time after the last recorded sample.
+func (m *MachineOn) live(k *vmcost.Track, seen, from, now int64) {
+	if m.RevokedAt != 0 {
+		return
+	}
+	add := func(since int64, idle bool) {
+		d := max(now-max(since, from), 0)
+		m.OnNow, m.OnS = true, m.OnS+d
+		if idle {
+			m.IdleS += d
+		}
+	}
+	switch started := k.PendingOn(); {
+	case started > 0:
+		// Started, and no sample since.
+		add(started, false)
+		m.Missing = now-started > vmcost.MaxGapS
+	case k.Started && k.State != vmcost.Off && now-k.Through <= liveS:
+		add(k.Through, k.State == vmcost.Idle)
+	case k.State == vmcost.Off && seen <= k.Through:
+		// Stopped, and not heard from since.
+	case now-seen <= liveS:
+		// Its agent reports, but the hours lag behind.
+		m.OnNow, m.Missing = true, now-k.Through > vmcost.MaxGapS
+		if !m.Missing {
+			add(k.Through, false)
+		}
+	case k.Started && k.State != vmcost.Off && lastPower(k) == vmcost.PowerOn:
+		// Started by us, never stopped by us, and silent: it may still bill.
+		m.Missing = now-k.Through > vmcost.MaxGapS
+	}
+}
+
+func lastPower(k *vmcost.Track) (last vmcost.Kind) {
+	for _, e := range k.Events {
+		if e.Kind != vmcost.Boot {
+			last = e.Kind
+		}
+	}
+	return last
+}
+
+// MachineHoursSince is the first hour any machine has, or zero.
+func (s *Store) MachineHoursSince(ctx context.Context) (time.Time, error) {
+	var at sql.NullInt64
+	if err := s.DB.QueryRowContext(ctx, `SELECT MIN(hour) FROM machine_hours`).Scan(&at); err != nil || !at.Valid {
+		return time.Time{}, err
+	}
+	return Time(at.Int64), nil
+}
+
+// VMPrices are the price rows of Settings, [] when unset.
+func (s *Store) VMPrices(ctx context.Context) (vmcost.Prices, error) {
+	p := vmcost.Prices{}
+	_, err := s.GetSetting(ctx, SettingVMPrices, &p)
+	return p, err
+}
+
+// VMLimit is the daily compute limit of Settings.
+func (s *Store) VMLimit(ctx context.Context) (api.VMLimit, error) {
+	l := api.DefaultVMLimit()
+	_, err := s.GetSetting(ctx, SettingVMLimit, &l)
+	return l, err
+}
+
+// VMComputeToday is what the machines in machineIDs cost in compute since
+// 00:00 UTC. The daily limit's warning and any cap on it use this one number.
+func (s *Store) VMComputeToday(ctx context.Context, now time.Time, machineIDs []string) (vmcost.Spend, error) {
+	var out vmcost.Spend
+	prices, err := s.VMPrices(ctx)
+	if err != nil {
+		return out, err
+	}
+	on, err := s.MachinesOn(ctx, vmcost.DayStart(now), now)
+	if err != nil {
+		return out, err
+	}
+	return SpendOf(on, prices, machineIDs), nil
+}
+
+// SpendOf is the compute cost of the machines in ids.
+func SpendOf(on []MachineOn, prices vmcost.Prices, ids []string) vmcost.Spend {
+	var out vmcost.Spend
+	byID := map[string]MachineOn{}
+	for _, m := range on {
+		byID[m.ID] = m
+	}
+	for _, id := range slices.Compact(slices.Sorted(slices.Values(ids))) {
+		m, ok := byID[id]
+		if !ok || m.Missing {
+			out.NotRecorded = append(out.NotRecorded, id)
+		}
+		if m.OnS == 0 && !m.OnNow {
+			continue
+		}
+		usd, ok := prices.ComputeUSDPerHour(m.Name)
+		if !ok {
+			out.NoPrice = append(out.NoPrice, id)
+			continue
+		}
+		out.USD += float64(m.OnS) / 3600 * usd
+	}
+	return out
+}

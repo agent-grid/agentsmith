@@ -82,6 +82,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	} else if latest != nil {
 		return out, latest
 	}
+	if latest == nil {
+		if err := recordBoot(ctx, tx, machineID, now, h.UptimeS); err != nil {
+			return out, err
+		}
+	}
 	// An accepted heartbeat clears a refusal only when it was received later
 	// than the last refusal; in the same second the refusal wins.
 	if _, err := tx.ExecContext(ctx,
