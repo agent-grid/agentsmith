@@ -1,11 +1,12 @@
 // The Overview's cards for the picked window ("Last hour"): Jobs, Job length,
 // Queue time, Utilization, Minutes (SPEC.md §7). A card is a number, its
-// figures and a bar; the rest is rows behind Details. No sentences.
+// figures and a bar; the other figures are rows in its info button. No
+// sentences, no toggles.
 import { h, fmtDur, fmtNum, fmtPct, isNum, na } from './dom.js';
 import { icon } from './status.js';
 import * as kit from './kit/index.js';
 import { pctl, PCTL_ABOUT } from './pctl.js';
-import { providerName, OWN_NO_AGENT, OWN_NO_AGENT_HELP, OWN_NO_AGENT_LIMITS, OTHER_HELP } from './providers.js';
+import { providerName, OWN_NO_AGENT, OWN_NO_AGENT_HELP } from './providers.js';
 import { fleetGroups, outOfReach, unlabelledGroups, WAIT_WARN_S } from './waiting.js';
 
 // Utilization above this is where jobs start to queue (SPEC §6).
@@ -13,7 +14,8 @@ export const UTIL_THRESHOLD = 70;
 // Telemetry coverage below this is partial data, said on the card.
 const LOW_COVERAGE = 80;
 
-// The percentiles, in order. card: on the card, else a row behind Details.
+// The percentiles, in order. card: on the card, else a row in the info
+// button.
 // p50 is the card's large number. low and high colour the figure; its label
 // always says which it is.
 const PERCENTILES = [
@@ -47,7 +49,7 @@ const ladder = (l, shadeOf) => h('div', { class: 'stat-ladder' }, PERCENTILES.fi
 }));
 const line = (...kids) => h('div', { class: 'stat-line' }, kids);
 
-// Behind Details: one row per fact, its name and its value.
+// In the info button, under its first line: one row per fact, its name and its value.
 const row = (key, what, value, title) => h('div', { class: 'stat-fact', 'data-scope': `fact-${key}`, title: title || null }, h('dt', null, what), h('dd', null, value));
 const facts = list => (list.some(Boolean) ? h('dl', { class: 'stat-facts' }, list) : null);
 const lengthRows = l => [row('avg', 'Average', dur(l.mean)), ...PERCENTILES.filter(x => !x.card).map(x => row(`p${x.p}`, pctl(x.p), l.cell(x.p)))];
@@ -64,8 +66,7 @@ function jobsTile(j, props) {
     bar: share ? kit.stackBar({ label: 'Jobs', legend: false, minPct: 2, segments: [
       { label: 'Ok', value: ok, tone: 'pass', title: `Ok: ${share}` }, { label: 'Failed', value: 100 - ok, tone: 'fail', title: `Failed: ${fmtNum(failed)}` }], format: v => (v === ok ? share : fmtNum(failed)) }) : null,
     sub: share ? line(h('span', { class: 'mono stat-ok' }, share), ' ok') : line(j.count > 0 ? 'None ok or failed' : 'No jobs'),
-    more: facts([row('failed', 'Failed', mono(fmtNum(failed)), 'Failed or timed out'), row('cancelled', 'Cancelled', mono(fmtNum(j.cancelled || 0)), 'Not in the ok share')]),
-    info: ['Jobs on this fleet, created in this window. Skipped jobs and re-run copies are left out.', 'Ok: success ÷ (success + failed + timed out). Cancelled is left out.'],
+    info: ['Jobs on this fleet, created in this window. Skipped jobs and re-run copies are left out.', facts([row('failed', 'Failed', mono(fmtNum(failed)), 'Failed or timed out'), row('cancelled', 'Cancelled', mono(fmtNum(j.cancelled || 0)), 'Not in the ok share')]), 'Ok: success ÷ (success + failed + timed out). Cancelled is left out.'],
   });
 }
 
@@ -75,8 +76,8 @@ function lengthTile(j) {
   return kit.statTile({
     label: 'Job length', value: l.at(50) === null ? null : fmtDur(l.at(50)), unit: pctl(50),
     sub: [ladder(l, x => x.shade), isNum(j.duration_max_s) ? line('max ', mono(fmtDur(j.duration_max_s))) : line('No finished jobs')],
-    more: facts([...lengthRows(l), row('jobs', 'Finished jobs', mono(fmtNum(j.duration_jobs || 0)))]),
-    info: ['From start to finish, without queue time. Every finished job that ran, also failed and cancelled ones.', PCTL_ABOUT],
+    info: ['From start to finish, without queue time. Every finished job that ran, also failed and cancelled ones.',
+      facts([...lengthRows(l), row('jobs', 'Finished jobs', mono(fmtNum(j.duration_jobs || 0)))]), PCTL_ABOUT],
   });
 }
 
@@ -90,10 +91,10 @@ function queueTile(j) {
     flag: long ? h('span', { class: 'flag warn', title: `p95 over ${WAIT_WARN_S / 60} min` }, icon('warn'), ' long waits') : null,
     sub: [ladder(l, x => (x.p === 95 && !long ? null : x.shade)),
       line(j.queue_jobs > 0 ? [mono(fmtNum(j.queue_over_5m)), ` ${j.queue_over_5m === 1 ? 'job' : 'jobs'} over 5m`] : 'No jobs started')],
-    more: facts([...lengthRows(l), isNum(j.queue_over_5m_pct) ? row('over-5m', 'Over 5m', [mono(fmtPct(j.queue_over_5m_pct, 1)), ` of ${fmtNum(j.queue_jobs)} jobs`]) : null,
+    info: ['From created to started, on your own runners, with or without an agent.', facts([...lengthRows(l), isNum(j.queue_over_5m_pct) ? row('over-5m', 'Over 5m', [mono(fmtPct(j.queue_over_5m_pct, 1)), ` of ${fmtNum(j.queue_jobs)} jobs`]) : null,
       c && c.count ? row('cancelled-waiting', 'Cancelled while waiting', mono(fmtNum(c.count))) : null,
       c && c.count ? row('superseded', 'of them, for a newer run', mono(fmtNum(c.superseded)), 'Replaced by a newer run of the same branch, workflow and event') : null]),
-    info: ['From created to started, on your own runners, with or without an agent.', 'Cancelled while waiting counts up to the cancel; it may have waited for an approval, not a runner. Jobs still waiting are left out.', PCTL_ABOUT],
+      'Cancelled while waiting counts up to the cancel; it may have waited for an approval, not a runner. Jobs still waiting are left out.', PCTL_ABOUT],
   });
 }
 
@@ -114,8 +115,8 @@ function utilizationTile(d, props) {
     label: 'Utilization', value: known ? fmtNum(v, 0) : null, unit: '%', ...props,
     bar: kit.gauge({ value: v, threshold: UTIL_THRESHOLD, label: 'Utilization' }),
     sub: words.some(Boolean) ? h('div', { class: ['stat-line', full || partial ? 'warn' : null] }, full || partial ? icon('warn') : null, h('span', null, dots(words))) : null,
-    more: facts([row('coverage', 'Telemetry', isNum(cov) ? mono(fmtPct(cov, 0)) : na(), 'Share of time with samples, over the machines seen in this window')]),
-    info: ['Busy ÷ online runner time, from machine samples. Samples are kept 7 days.', `Above the mark, ${UTIL_THRESHOLD}%, jobs start to queue.`],
+    info: ['Busy ÷ online runner time, from machine samples. Samples are kept 7 days.',
+      facts([row('coverage', 'Telemetry', isNum(cov) ? mono(fmtPct(cov, 0)) : na(), 'Share of time with samples, over the machines seen in this window')]), `Above the mark, ${UTIL_THRESHOLD}%, jobs start to queue.`],
   });
 }
 
@@ -196,9 +197,9 @@ function minutesTile(d) {
     sub: !totalS ? line('No finished jobs') : [ownS ? part('no-agent', ownS, 'without agent') : null,
       othersS ? part('others', othersS, others.length > 1 ? `${others[0].name} +${others.length - 1}` : others[0].name) : null,
       !ownS && !othersS ? line('All with agent') : null],
-    more: totalS ? facts([fact('agent', 'With agent', fleetS), ownS ? fact('no-agent', 'Without agent', ownS) : null, ...others.map(p => fact(`provider-${p.provider}`, p.name, p.secs))]) : null,
-    info: ['Minutes of all jobs created in this window: your runners with and without an agent, GitHub-hosted and other runners. Shares are of this total; rounded parts may not add up.',
-      `Without agent: ${OWN_NO_AGENT_HELP} They count as your own.`, OWN_NO_AGENT_LIMITS, OTHER_HELP],
+    info: ['Minutes of all jobs created in this window: your runners with and without an agent, GitHub-hosted and other runners.',
+      totalS ? facts([fact('agent', 'With agent', fleetS), ownS ? fact('no-agent', 'Without agent', ownS) : null, ...others.map(p => fact(`provider-${p.provider}`, p.name, p.secs))]) : null,
+      'Shares are of this total; rounded parts may not add up.', `Without agent: ${OWN_NO_AGENT_HELP} They count as your own.`].filter(Boolean),
   });
 }
 

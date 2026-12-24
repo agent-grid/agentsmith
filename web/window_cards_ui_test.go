@@ -8,7 +8,7 @@ import (
 // The cards of the picked window (SPEC.md §7, #621): Jobs, Job length, Queue
 // time, Utilization, Minutes. card(edit) renders the Overview with edited data
 // and prints each card asked for: its number, its flag, what stands under it,
-// and with "+" the rows behind Details.
+// and with "+" the rows in its info button. No card has a toggle.
 const windowCards = `
 const base = { count: 353, failed: 6, cancelled: 4, success_pct: 98.3, minutes: 1419, duration_jobs: 353,
   duration_mean_s: 262, duration_p5_s: 8, duration_p10_s: 9, duration_p50_s: 141, duration_p95_s: 926, duration_p99_s: 1320, duration_max_s: 1562,
@@ -28,13 +28,16 @@ async function cards(name, edit, ...ids) {
     const id = want.replace("+", ""), out = [];
     walk(main, n => {
       if (!n.attrs || n.attrs["data-scope"] !== "tile:" + id) return;
-      const rows = [];
+      const rows = [], tips = new Set();
+      walk(n, k => { if (has(k, "infotip-pop")) walk(k, x => tips.add(x)); });
       walk(n, k => {
         if (has(k, "stat-value")) out.push(text(k));
         if (has(k, "flag")) out.push("[" + text(k) + "]");
         if (has(k, "stat-fig")) out.push(text(k) + (has(k, "low") ? " low" : has(k, "high") ? " high" : ""));
         if (has(k, "stat-line")) out.push(text(k) + (has(k, "warn") ? " [warn]" : ""));
         if (has(k, "stack-seg")) out.push("<" + k.attrs.title + ">");
+        if (has(k, "fold")) out.push("A TOGGLE");
+        if (has(k, "stat-fact") && !tips.has(k)) out.push("A ROW ON THE CARD: " + text(k));
         if (has(k, "stat-say")) out.push("A SENTENCE: " + text(k));
         if (has(k, "stat-fact")) rows.push(k.kids.filter(Boolean).map(text).join(" "));
       });

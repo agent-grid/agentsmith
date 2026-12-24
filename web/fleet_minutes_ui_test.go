@@ -341,8 +341,8 @@ process.exit(0);`)
 	if len(lines) != 3 {
 		t.Fatalf("output:\n%s", got)
 	}
-	// The Minutes tip, the row's tip, and the Other row's tip.
-	if lines[2] != "1 1 1" {
+	// Not the Minutes tip, kept short: the row's tip and the Other row's tip.
+	if lines[2] != "0 1 1" {
 		t.Errorf("tips that name the rules = %s", lines[2])
 	}
 	for i, want := range [][]string{
