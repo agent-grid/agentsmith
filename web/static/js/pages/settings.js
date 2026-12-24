@@ -59,9 +59,11 @@ export function view(ctx, st) {
   // ?mock=created: the Created view of a mock token, once per page load.
   const created = api.mode === 'created' && !mockCreateShown ? mockCreated() : null;
   if (created) mockCreateShown = true;
+  let dryRun = null;
   if (st.burst) {
-    col.appendChild(burstCard(store, ctx));
-    col.appendChild(dryRunPanel(store));
+    const card = col.appendChild(burstCard(store, ctx));
+    dryRun = dryRunPanel(store, () => card.querySelector('#burst-mode').focus());
+    col.appendChild(dryRun.el);
   }
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
 
@@ -75,9 +77,17 @@ export function view(ctx, st) {
     const card = main.querySelector('#burst');
     if (card) { card.scrollIntoView({ block: 'start' }); card.querySelector('select').focus(); }
   });
-  if (ctx.query.get('agent') === '1') requestAnimationFrame(() => {
+  if (ctx.query.get('agent') === '1') requestAnimationFrame(async () => {
     const card = main.querySelector('#connect-agent');
-    if (card) { card.scrollIntoView({ block: 'start' }); const b = card.querySelector('#ca-create'); if (b) b.focus(); }
+    if (!card) return;
+    card.scrollIntoView({ block: 'start' });
+    const b = card.querySelector('#ca-create');
+    if (b) b.focus();
+    // The panel above it grows with its first answer: go there again, unless
+    // the reader went elsewhere meanwhile.
+    const y = window.scrollY, at = document.activeElement;
+    await dryRun?.first;
+    if (window.scrollY === y && document.activeElement === at) card.scrollIntoView({ block: 'start' });
   });
 }
 

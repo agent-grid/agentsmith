@@ -17,7 +17,7 @@ async function overview(mode, tweak = () => {}) {
   d.ov = await handle("GET", "/api/ui/overview?window=1h", null, mode);
   d.machines = (await handle("GET", "/api/ui/machines", null, mode)).items;
   d.details = [];
-  tweak(d.ov);
+  tweak(d.ov, d);
   ov.view(ctx, d);
   return main;
 }

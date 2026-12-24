@@ -51,7 +51,7 @@ export function burstWords(b) {
 // project or runner filter is on, which never narrows the decision.
 export function dryRunLine(b, st = null, filtered = false) {
   if (!b || b.mode !== 'dry_run') return null;
-  const now = st || b.reason === 'stale' ? 'How many cloud VMs would start now is not known: GitHub was not read recently.'
+  const now = st || b.reason === 'stale' ? 'How many cloud VMs would start now is not known: the list of waiting jobs is not up to date.'
     : `If cloud VMs were turned on, ${b.wanted ? `${b.wanted} would start now for ${b.wanted === 1 ? 'a job that has' : 'jobs that have'} waited too long` : 'none would start now'}.`;
   return h('p', { class: 'small muted', 'data-scope': 'on-demand-line' }, `${now}${filtered ? ' This is for the whole fleet, whatever the filter.' : ''} Dry run: nothing is started. `,
     h('a', { href: '#/settings?burst=dry_run' }, 'Details'));
@@ -87,8 +87,9 @@ export function burstDetail(b, st = null) {
 
 // dryRunPanel is the Settings panel below the card, hidden unless the saved
 // mode is the dry run. It reads the Overview, again after each save of the card
-// that changed something.
-export function dryRunPanel(store) {
+// that changed something. leave() takes the focus when the panel goes away. It
+// is { el, first }; first resolves once the first read is done, or none is due.
+export function dryRunPanel(store, leave = () => {}) {
   const body = h('div', { class: 'panel-body flush' });
   const el = h('section', { class: 'panel capability-panel', id: 'burst-dry-run', tabindex: '-1', 'data-scope': 'panel:What would start' },
     h('div', { class: 'panel-head' }, h('h2', null, 'What would start'), h('span', { class: 'tag' }, 'Dry run'),
@@ -99,6 +100,10 @@ export function dryRunPanel(store) {
       ], { label: 'About on-demand runners', key: 'burst' })),
     body);
   let turn = 0, saved = '';
+  const hide = on => {
+    if (on && el.contains(document.activeElement)) leave();
+    el.hidden = on;
+  };
   const show = kids => {
     if (body.contains(document.activeElement)) el.focus(); // it goes away
     body.replaceChildren(...kids);
@@ -106,33 +111,33 @@ export function dryRunPanel(store) {
 
   async function read() {
     const mine = ++turn;
-    // As high as before, so that nothing on the page moves meanwhile.
-    body.style.minHeight = `${body.offsetHeight}px`;
+    // As high as before, so that nothing on the page moves meanwhile; at first
+    // about as high as two or three rows and the sentences.
+    body.style.minHeight = `${body.offsetHeight || 200}px`;
     show([kit.emptyState({ text: 'Reading what would start…', inline: true })]);
     let kids = null;
     try {
-      const { burst, github } = await api.overview('24h');
+      const { burst, github } = await api.overview('1h'); // the decision is the same for each window
       if (burst && burst.mode === 'dry_run') kids = burstDetail(burst, staleSync(github)); // else: changed elsewhere
     } catch (err) {
       kids = [kit.errorState({ what: 'what would start', err, retry: read, inline: true })];
     }
     if (mine !== turn) return; // read again since, or turned off
     body.style.minHeight = '';
-    el.hidden = !kids;
+    hide(!kids);
     show(kids || []);
   }
 
-  function follow() {
+  async function follow() {
     const now = JSON.stringify(store.st.burst);
     if (now === saved) return;
     saved = now;
     turn++;
-    el.hidden = store.st.burst.mode !== 'dry_run';
-    if (!el.hidden) read();
+    hide(store.st.burst.mode !== 'dry_run');
+    if (!el.hidden) await read();
   }
   store.onChange(follow);
-  follow();
-  return el;
+  return { el, first: follow() };
 }
 
 // The server's default limits (api.DefaultBurstSettings).

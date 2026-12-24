@@ -183,12 +183,13 @@ const page = async (mode, tweak) => {
 const burst = { mode: "dry_run", wanted: 2, groups: [] }; // this harness's mock has it off
 await page("1", d => { d.burst = burst; });
 await page("1", d => { d.burst = burst; d.runner_scope = { labels: ["linux"], groups: [], groups_status: "available", scoped: true }; });
+await page("1", (o, d) => { o.burst = burst; d.sel.repos = ["acme/web"]; });
 await page("1");
 await page("empty", d => { d.burst = burst; });
 process.exit(0);`)
 	const end = " Dry run: nothing is started. Details"
 	const all = " This is for the whole fleet, whatever the filter."
-	const unknown = "How many cloud VMs would start now is not known: GitHub was not read recently."
+	const unknown = "How many cloud VMs would start now is not known: the list of waiting jobs is not up to date."
 	want := strings.Join([]string{
 		"none",
 		"none",
@@ -202,6 +203,7 @@ process.exit(0);`)
 		unknown + all + end,
 		"--",
 		"If cloud VMs were turned on, 2 would start now for jobs that have waited too long." + end + " #/settings?burst=dry_run 1 false",
+		"If cloud VMs were turned on, 2 would start now for jobs that have waited too long." + all + end + " #/settings?burst=dry_run 1 false",
 		"If cloud VMs were turned on, 2 would start now for jobs that have waited too long." + all + end + " #/settings?burst=dry_run 1 false",
 		"no line 0 false",
 		"no line 0 false",
@@ -227,11 +229,16 @@ const group = { repo: "acme/web", labels: ["linux"], waiting: 3, overdue: 2, wan
 const ov = (wanted, x) => ({ github: { stale: false }, burst: { mode: "dry_run", wanted, unserved: 0, max_usd_per_day: 10, groups: [group], day: { hours_covered: 0 }, ...x } });
 const store = makeStore({ burst: { ...BURST_DEMO, mode: "off" } });
 api.patchSettings = async p => ({ burst: { ...store.st.burst, ...p.burst } });
-const el = dryRunPanel(store), body = () => text(el.kids[1]);
+const mode = new Node("select");
+const { el } = dryRunPanel(store, () => mode.focus()), body = () => text(el.kids[1]);
+let high = 0; // as a browser lays it out
+Object.defineProperty(el.kids[1], "offsetHeight", { get: () => high });
+const height = what => console.log(what + " height: " + (el.kids[1].style.minHeight || "its own"));
 const say = async what => { await tick(5); console.log(what + ": " + (el.hidden ? "hidden" : body()) + " | " + reads.length + " open"); };
 await say("off");
 await store.burst({ mode: "dry_run" });
 await say("turned on");
+height("first");
 console.log("window " + reads[0].a.join());
 reads.shift().no(new ApiError(500, "internal", "internal error"));
 await say("fails");
@@ -242,22 +249,40 @@ await say("retry");
 console.log("focus on the panel: " + (document.activeElement === el));
 reads.shift().ok(ov(2));
 await say("works");
+height("read");
+high = 321;
 await store.sync({});
 await say("another card saved");
 await store.burst({ max_vms: 3 });
 await store.burst({ max_vms: 4 });
 await say("limits saved twice");
+height("read again");
 const [first, second] = reads.splice(0);
 second.ok(ov(4));
 first.ok(ov(3));
 await say("answers in the wrong order");
 await store.burst({ max_vms: 5 });
+const old = new Date(Date.now() - 20 * 60e3).toISOString();
+const stale = ov(0, { reason: "stale" });
+stale.github = { configured: true, stale: true, last_success_at: old };
+stale.burst.groups = [{ ...group, wanted: 0, reason: "stale", oldest_created_at: new Date(Date.parse(old) - 120e3).toISOString() }];
+reads.shift().ok(stale);
+await tick(5);
+console.log("stale: " + ["Waiting, last known", "Oldest wait, last known", " 2m 00s ", "Waiting jobs: As of ", "Would run no cloud VM now (GitHub was not read recently)."].filter(x => !body().includes(x)).join() + "|");
+await store.burst({ max_vms: 6 });
+find(el, n => n.classList.contains("panel-head")).focus();
 await store.burst({ mode: "off" });
 reads.shift().ok(ov(5));
 await say("turned off while it read");
+console.log("focus on the mode: " + (document.activeElement === mode));
 await store.burst({ mode: "dry_run" });
+el.focus();
 reads.shift().ok({ github: { stale: false } });
 await say("off elsewhere");
+console.log("focus on the mode: " + (document.activeElement === mode));
+document.activeElement = null;
+await store.burst({ mode: "off" });
+console.log("focus left alone: " + (document.activeElement === null));
 `)
 	table := func(n string) string {
 		return "Jobs ask for Repository Waiting Too long Oldest wait VMs Why not more linux acme/web 3 2 0s 2 – not available Would run " + n + " cloud VMs now. Nothing recorded yet for the last 24 hours. | 0 open"
@@ -265,19 +290,83 @@ await say("off elsewhere");
 	want := strings.Join([]string{
 		"off: hidden | 0 open",
 		"turned on: Reading what would start… | 1 open",
-		"window 24h",
+		"first height: 200px",
+		"window 1h",
 		"fails: Couldn't load what would start.",
 		"retry: Reading what would start… | 1 open",
 		"focus on the panel: true",
 		"works: " + table("2"),
+		"read height: its own",
 		"another card saved: " + table("2"),
 		"limits saved twice: Reading what would start… | 2 open",
+		"read again height: 321px",
 		"answers in the wrong order: " + table("4"),
+		"stale: |",
 		"turned off while it read: hidden | 0 open",
+		"focus on the mode: true",
 		"off elsewhere: hidden | 0 open",
+		"focus on the mode: true",
+		"focus left alone: true",
 	}, "\n")
 	// The error's tip has its own words between the sentence and Retry.
 	got = regexp.MustCompile(`(?m)^(fails: Couldn't load what would start\.).* Retry \| 0 open$`).ReplaceAllString(got, "$1")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Links into Settings: ?burst=dry_run goes to the panel, or to the card when
+// there is no dry run. ?agent=1 goes to its card, and there again once the panel
+// above it has its first answer, unless the reader went elsewhere.
+func TestSettingsDryRunLinks(t *testing.T) {
+	got := runConnectJS(t, confirmDOM+`
+globalThis.HTMLTableCellElement = class extends Node {};
+const { view } = await import("./js/pages/settings.js");
+const { BURST_DEMO } = await import("./js/mock_burst.js");
+// "#id", "tag" and ":not([hidden])".
+Node.prototype.querySelector = function (sel) {
+  const s = sel.replace(":not([hidden])", ""), n = find(this, n => (s[0] === "#" ? n.attrs.id === s.slice(1) : n.tag === s));
+  return n && !(s !== sel && n.hidden) ? n : null;
+};
+let log = [], answer;
+Node.prototype.focus = function () { document.activeElement = this; };
+Node.prototype.scrollIntoView = function () { log.push(this.attrs.id); };
+api.overview = () => new Promise(r => { answer = r; });
+api.burst = async () => null;
+const st = await api.settings();
+const open = async (query, mode) => {
+  log = []; document.activeElement = null; window.scrollY = 700;
+  view({ ...ctx, main: new Node("main"), query: new URLSearchParams(query) }, { ...st, burst: { ...BURST_DEMO, mode } });
+  await tick(20);
+};
+const done = async what => {
+  answer?.({ github: { stale: false }, burst: { mode: "dry_run", wanted: 0, groups: [], day: null } });
+  await tick(20);
+  console.log(what + ": " + log.join() + " | " + document.activeElement?.attrs.id);
+};
+await open("burst=dry_run", "dry_run");
+await done("to the panel");
+await open("burst=dry_run", "off");
+await done("no dry run");
+await open("burst=1", "dry_run");
+await done("to the card");
+await open("agent=1", "dry_run");
+await done("agent");
+await open("agent=1", "dry_run");
+window.scrollY = 300;
+await done("agent, scrolled away");
+await open("agent=1", "dry_run");
+document.activeElement = document.body;
+await done("agent, focus elsewhere");
+`)
+	want := strings.Join([]string{
+		"to the panel: burst-dry-run | burst-dry-run",
+		"no dry run: burst | burst-mode",
+		"to the card: burst | burst-mode",
+		"agent: connect-agent,connect-agent | ca-create",
+		"agent, scrolled away: connect-agent | ca-create",
+		"agent, focus elsewhere: connect-agent | undefined",
+	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
