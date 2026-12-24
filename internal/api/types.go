@@ -696,6 +696,34 @@ type NoAgentRead struct {
 	NoAgentUnknown []NoAgentUnknown `json:"no_agent_unknown,omitempty"`
 }
 
+// MachineList is the answer of GET /api/ui/machines: the machines, and beside
+// them the runners without an agent (absent on a demo server).
+type MachineList struct {
+	List[Machine]
+	NoAgent *NoAgentRunners `json:"no_agent,omitempty"`
+}
+
+// NoAgentRunners names the runners without an agent the page's filters
+// select (SPEC.md §3.5), by scope and name. More counts those left out over
+// MaxNoAgentRunners. No item with NoAgentUnknown is not "none".
+type NoAgentRunners struct {
+	Items []NoAgentRunner `json:"items"`
+	More  int             `json:"more,omitempty"`
+	NoAgentRead
+}
+
+// NoAgentRunner is one of them as GitHub's list gave it. Name and Labels are
+// free text from GitHub.
+type NoAgentRunner struct {
+	Name   string   `json:"name"`
+	Scope  string   `json:"scope"` // "owner/repo" or "owner"
+	Labels []string `json:"labels"`
+	Busy   bool     `json:"busy"`
+}
+
+// MaxNoAgentRunners caps NoAgentRunners.Items.
+const MaxNoAgentRunners = 200
+
 // NoAgentUnknown is one runner list that is not known: a repo's or an org's.
 type NoAgentUnknown struct {
 	Scope  string `json:"scope"`  // "owner/repo" or "owner"

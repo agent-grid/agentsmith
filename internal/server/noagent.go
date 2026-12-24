@@ -45,6 +45,7 @@ type listedRunner struct {
 	labels []string
 	busy   bool
 	repos  []string // of an org runner: those its group allows, as last read
+	group  string   // of an org runner: its group's key, "owner:id"
 	listRead
 }
 
@@ -152,7 +153,7 @@ func (s *Server) listNoAgent(ctx context.Context, now time.Time, l *fleetListing
 		}
 		for id, m := range members {
 			if m.state.Online && m.labels != nil {
-				add(listedRunner{scope: owner, id: id, name: m.name, os: m.state.OS, labels: m.labels, busy: m.state.Busy, repos: m.repos,
+				add(listedRunner{scope: owner, id: id, name: m.name, os: m.state.OS, labels: m.labels, busy: m.state.Busy, repos: m.repos, group: m.key,
 					listRead: groups.read[owner]})
 			}
 		}
@@ -227,6 +228,52 @@ func (l fleetListing) read(repos []string, stale bool) api.NoAgentRead {
 		look(repoOwner(repo))
 	}
 	slices.SortFunc(out.NoAgentUnknown, func(a, b api.NoAgentUnknown) int { return strings.Compare(a.Scope, b.Scope) })
+	return out
+}
+
+// named lists the runners without an agent by name, for the Machines page: those
+// that serve one of repos (every one without a project filter) and that the
+// runner filter selects, by the same labels and groups as the fleet's own.
+// nil when no list is looked at (a demo server).
+func (l fleetListing) named(repos []string, filter runnerFilter, stale bool) *api.NoAgentRunners {
+	if l.unread == nil {
+		return nil
+	}
+	var in []listedRunner
+	for _, r := range l.noAgent {
+		fit, _ := routing.Fits(r.labels, false, filter.labels)
+		if fit == routing.FitYes && (len(repos) == 0 || r.canTake(nil, repos)) && (len(filter.groups) == 0 || filter.groups[r.group]) {
+			in = append(in, r)
+		}
+	}
+	slices.SortStableFunc(in, func(a, b listedRunner) int {
+		return cmp.Or(strings.Compare(a.scope, b.scope), strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name)))
+	})
+	out := &api.NoAgentRunners{Items: []api.NoAgentRunner{}}
+	for i, r := range in {
+		if i == api.MaxNoAgentRunners {
+			out.More = len(in) - i
+			break
+		}
+		out.Items = append(out.Items, api.NoAgentRunner{Name: r.name, Scope: r.scope, Labels: nonNil(r.labels), Busy: r.busy})
+	}
+	if len(repos) == 0 {
+		repos = l.watched
+	}
+	if len(filter.groups) > 0 { // only the lists of these groups' orgs can have one
+		other := func(scope string) bool {
+			for key := range filter.groups {
+				if owner, _, _ := strings.Cut(key, ":"); owner == scope {
+					return false
+				}
+			}
+			return true
+		}
+		l.lists, l.unread = maps.Clone(l.lists), maps.Clone(l.unread)
+		maps.DeleteFunc(l.lists, func(scope string, _ listRead) bool { return other(scope) })
+		maps.DeleteFunc(l.unread, func(scope string, _ api.NoAgentUnknown) bool { return other(scope) })
+	}
+	out.NoAgentRead = l.read(repos, stale)
 	return out
 }
 

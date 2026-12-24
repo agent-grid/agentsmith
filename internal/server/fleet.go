@@ -266,6 +266,11 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Only no_agent follows it: every machine is listed whatever it selects.
+	filter, ok := parseRunnerFilter(w, r)
+	if !ok {
+		return
+	}
 	var serving map[string]bool
 	if len(repos) > 0 {
 		// "Ran a job" looks back 24 h, the window of the page's utilization.
@@ -300,7 +305,7 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step(ctx, "consent")
-	out := api.List[api.Machine]{Items: []api.Machine{}}
+	out := api.MachineList{List: api.List[api.Machine]{Items: []api.Machine{}}, NoAgent: wait.listing.named(repos, filter, wait.now.Stale)}
 	for _, m := range rows {
 		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
 		if err != nil {
