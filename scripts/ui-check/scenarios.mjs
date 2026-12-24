@@ -39,9 +39,9 @@ const SCALER = '#scaler', SCALER_STATE = `${SCALER} [data-scope=scaler-state]`;
 const TURN_ON = ['Turn on stops…', 'Turn on starts…'], OFF = 'Switch off';
 const SCALER_STATES = [
   ['scaleroff', 'Off', ['Start the dry run', ...TURN_ON.map(b => `${b} (off)`)], 'desktop-light'],
-  ['scalerdry', 'Dry run · nothing is started or stopped · 3 of 3 machines on', [OFF, ...TURN_ON], ...VIEWS.map(v => v.name)],
-  ['scaleron', 'On · stops only · 3 of 3 machines on', [OFF, 'Turn off stops', TURN_ON[1]], 'phone-dark'],
-  ['scalerboth', 'On · starts and stops · 3 of 3 machines on', [OFF, 'Turn off stops', 'Turn off starts'], ...VIEWS.map(v => v.name)],
+  ['scalerdry', 'Dry run · nothing is started or stopped · 3 machines on, at most 3', [OFF, ...TURN_ON], ...VIEWS.map(v => v.name)],
+  ['scaleron', 'On · stops only · 3 machines on, at most 3', [OFF, 'Turn off stops', TURN_ON[1]], 'phone-dark'],
+  ['scalerboth', 'On · starts and stops · 3 machines on, at most 3', [OFF, 'Turn off stops', 'Turn off starts'], ...VIEWS.map(v => v.name)],
   ['scalerlimit', 'The daily limit is reached: no machine is started until 00:00 UTC.', [OFF, 'Turn off stops', 'Turn off starts'], 'phone-light'],
   ['scalerstale', 'GitHub\'s list is too old, nothing is started or stopped.', [OFF, 'Turn off stops', TURN_ON[1]], 'desktop-dark'],
   ['scalerfail', 'Can\'t read the state now.', ['Try again', OFF, 'Turn off stops', 'Turn off starts'], 'phone-dark'],
@@ -407,8 +407,8 @@ export const SCENARIOS = [
     await page.see(`${DIALOG} .cpw-err`, 'GitHub is read with a personal login or token.');
     await env.shot('dialog');
     await page.click(`${DIALOG} .dlg-actions button:first-child`);
-    await page.see(`${SCALER} [data-scope=scaler-gates]`, 'Connect the GitHub App in the GitHub card above, then try again.');
-    await page.see('#scaler-said', 'Not turned on: GitHub is read with a personal login or token.');
+    await page.see('#scaler-said', 'Not turned on: GitHub is read with a personal login or token. Set up the GitHub App token source first.');
+    same(await page.run(s => document.querySelectorAll(`${s} [data-scope=scaler-gates]`).length, SCALER), 0); // the reason is said once
     await page.see(SCALER_STATE, 'Dry run');
     await page.check();
     await page.focus('Cancel');
@@ -418,7 +418,7 @@ export const SCENARIOS = [
   // Switch off is one click, without a dialog, and the focus stays in the card.
   { name: 'scaler-switch-off', views: only('desktop-light', 'phone-dark'), async run(page, env) {
     await settings(page, 'scalerboth');
-    await page.see(`${SCALER} [data-scope=scaler-off-help]`, 'This also ends the dry run and its log');
+    await page.see(`${SCALER} [data-scope=scaler-off-help]`, 'Nothing new is started or stopped. What was already sent to Azure finishes.');
     await page.check();
     await page.click('#scaler-off');
     await page.see('#scaler-said', 'Switched off. Nothing new is started or stopped.');

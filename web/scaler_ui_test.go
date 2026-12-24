@@ -53,13 +53,13 @@ for (const scene of ["", "scaleroff", "scalerdry", "scaleron", "scalerboth", "sc
   console.log([scene || "default", scope(el, "scaler-state"), buttons(el), scope(el, "scaler-gates")].join(" | "));
 }`)
 	want := strings.Join([]string{
-		"default | Off · 0 of 0 machines on | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled) | The dry run is not on. No machines are listed. No tag is set. A machine without the tag is never started or stopped. No daily limit is set. Azure is not set up.",
-		"scaleroff | Off · 2 of 3 machines on | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled) | The dry run is not on.",
-		"scalerdry | Dry run · nothing is started or stopped · 3 of 3 machines on | Switch off, Turn on stops…, Turn on starts… | ",
-		"scaleron | On · stops only · 3 of 3 machines on | Switch off, Turn off stops, Turn on starts… | ",
-		"scalerboth | On · starts and stops · 3 of 3 machines on | Switch off, Turn off stops, Turn off starts | ",
-		"scalerlimit | On · starts and stops · 3 of 3 machines on The daily limit is reached: no machine is started until 00:00 UTC. 2 jobs wait. | Switch off, Turn off stops, Turn off starts | ",
-		"scalerstale | On · stops only · 3 of 3 machines on GitHub's list is too old, nothing is started or stopped. | Switch off, Turn off stops, Turn on starts… |",
+		"default | Off · 0 machines on, at most 0 | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled) | The dry run is not on. No machines are listed. No tag is set. A machine without the tag is never started or stopped. No daily limit is set. Azure is not set up.",
+		"scaleroff | Off · 2 machines on, at most 3 | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled) | The dry run is not on.",
+		"scalerdry | Dry run · nothing is started or stopped · 3 machines on, at most 3 | Switch off, Turn on stops…, Turn on starts… | ",
+		"scaleron | On · stops only · 3 machines on, at most 3 | Switch off, Turn off stops, Turn on starts… | ",
+		"scalerboth | On · starts and stops · 3 machines on, at most 3 | Switch off, Turn off stops, Turn off starts | ",
+		"scalerlimit | On · starts and stops · 3 machines on, at most 3 The daily limit is reached: no machine is started until 00:00 UTC. 2 jobs wait. | Switch off, Turn off stops, Turn off starts | ",
+		"scalerstale | On · stops only · 3 machines on, at most 3 GitHub's list is too old, nothing is started or stopped. | Switch off, Turn off stops, Turn on starts… |",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -107,11 +107,11 @@ api.patchSettings = (real => async p => (p.scaler ? real(p) : new Promise(r => {
 await press(el, "Switch off");
 console.log("during another save: " + store.st.scaler.mode + " " + store.st.scaler.stop_enabled);`)
 	want := strings.Join([]string{
-		"on: Nothing new is started or stopped. What was already sent to Azure finishes. This also ends the dry run and its log of what it would start and stop.",
+		"on: Nothing new is started or stopped. What was already sent to Azure finishes.",
 		"dry run: This ends the dry run and its log of what it would start and stop. Nothing is started or stopped now either.",
 		`sent {"scaler":{"mode":"off"}}`,
 		"Switched off. Nothing new is started or stopped. What was already sent to Azure finishes. | focus on the message: true",
-		"Off · 2 of 3 machines on | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled) | dialog false",
+		"Off · 2 machines on, at most 3 | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled) | dialog false",
 		"On · starts and stops Can't read the state now. What is shown is what was stored when the page was loaded. | Try again, Switch off, Turn off stops, Turn off starts",
 		`sent {"scaler":{"mode":"off"}} | off false false`,
 		"On · stops only Can't reach the server, so the state below may be old.",
@@ -141,7 +141,7 @@ console.log("sent " + sent.splice(0).join(" ").replace(/"password":"[^"]*"/, '"p
 fire(button(byId("confirm-password"), "Cancel"), "click");
 await tick(20);
 console.log(said(el));
-console.log(scope(el, "scaler-gates").replace(/\(the server, .*\)/, "(the server, time)") + " | on " + store.st.scaler.stop_enabled + " | " + buttons(el));
+console.log("gates: " + scope(el, "scaler-gates") + " | on " + store.st.scaler.stop_enabled + " | " + buttons(el));
 
 ({ el, store } = await mount("scalerdry"));
 await press(el, "Turn on starts…");
@@ -159,11 +159,11 @@ console.log("sent " + sent.splice(0).join(" ") + " | " + buttons(el));`)
 		"dialog true, sent 0",
 		"wrong password: 1 sent, on false, dialog open true",
 		`sent {"scaler":{"stop_enabled":true},"password":"…"}`,
-		"Not turned on: GitHub is read with a personal login or token. Set up the GitHub App token source first. Connect the GitHub App in the GitHub card above, then try again.",
-		"GitHub is read with a personal login or token. Set up the GitHub App token source first. Connect the GitHub App in the GitHub card above, then try again. (the server, time) | on false | Switch off, Turn on stops…, Turn on starts…",
+		"Not turned on: GitHub is read with a personal login or token. Set up the GitHub App token source first.",
+		"gates:  | on false | Switch off, Turn on stops…, Turn on starts…",
 		`sent {"scaler":{"start_enabled":true},"password":"…"}`,
-		"Turned on starts. | On · starts only · 3 of 3 machines on | Switch off, Turn on stops…, Turn off starts",
-		`sent {"scaler":{"start_enabled":false}} | Dry run · nothing is started or stopped · 3 of 3 machines on`,
+		"Turned on starts. | On · starts only · 3 machines on, at most 3 | Switch off, Turn on stops…, Turn off starts",
+		`sent {"scaler":{"start_enabled":false}} | Dry run · nothing is started or stopped · 3 machines on, at most 3`,
 		`sent {"scaler":{"mode":"dry_run"}} | Switch off, Turn on stops…, Turn on starts…`,
 	}, "\n")
 	if got != want {
@@ -239,13 +239,13 @@ console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { mac
 		"no_tag: Set the tag on the dashboard machine with “agentsmith server scaler set”.",
 		"no_limit: Set a daily limit in the “Machine costs” card below.",
 		"github: See the GitHub card above, and try again when GitHub can be read.",
-		"github_login: Connect the GitHub App in the GitHub card above, then try again.",
+		"github_login: The server's sentence.",
 		"history: The server's log says why. Try again later.",
 		"azure: Fix that Azure setting on the dashboard machine with “agentsmith server scaler set”. The certificate and key are described in docs/azure-power.md.",
 		"azure_id: Give it its Azure resource id on the dashboard machine with “agentsmith server scaler set”.",
 		"azure_read: Check in Azure that the role is assigned on that machine and that the certificate is still valid, then try again.",
-		"changed: Reload the page, look at the settings and try again.",
-		"action_open: Wait until that start or stop is over, then try again.",
+		"changed: The server's sentence.",
+		"action_open: The server's sentence.",
 		"new_one: Try again; if it stays, the server's log says more.",
 		"Without a price, so not in today's cost and never started: build-2. Hours are missing for build-3: today's cost may be too low. The server's clock was set back; decisions go on from TIME | $3.10 Dry run today, counts too",
 		"build-1 has no Azure id.",
