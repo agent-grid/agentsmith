@@ -30,7 +30,8 @@ export const title = () => 'Settings';
 
 // While the settings take long, the page has nothing but "loading". After
 // slowMs the off switch of the start and stop of machines is put there, and
-// taken away when the answer or the error comes: the page then shows its own.
+// taken away when the answer or the error comes, and a switch-off that was
+// started there has ended: the page then shows its own.
 // Not over a page that is already shown (a reload after a save).
 export async function load(ctx, slowMs = 5000) {
   let panel = null;
@@ -44,6 +45,10 @@ export async function load(ctx, slowMs = 5000) {
     return await api.settings();
   } finally {
     clearTimeout(timer);
+    // Its "Switch off" may still be out: the panel stays until that has
+    // ended (10 seconds at most), so that how it went is always said. The
+    // card that comes then says it again.
+    if (panel && panel.busy) await panel.busy;
     if (panel) panel.remove();
   }
 }

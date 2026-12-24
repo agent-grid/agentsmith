@@ -43,6 +43,8 @@ async function mount(scene, x = {}) {
   return { el, store, server };
 }
 const never = () => new Promise(() => {});
+// until waits for ok() to hold, a minute at most: never a fixed time for something a timer does.
+const until = async (ok, ms = 60000) => { for (const end = Date.now() + ms; !ok(); await tick(5)) if (Date.now() > end) throw new Error("waited " + ms + " ms in vain"); };
 // T takes the clock out of a line.
 const T = s => s.replace(/\d\d:\d\d PT/g, "TIME").replace(/\d+s ago/g, "now");
 const all = (root, pred, out = []) => { if (pred(root)) out.push(root); for (const k of root.kids || []) all(k, pred, out); return out; };
@@ -339,7 +341,7 @@ let { el, store, server } = await mount("scaleroff", { everyMs: 30 });
 console.log(scope(el, "scaler-state") + " | " + buttons(el));
 // Another tab starts the dry run and turns stops on.
 server.st.scaler = { ...server.st.scaler, mode: "dry_run", stop_enabled: true };
-await tick(80);
+await until(() => store.st.scaler.stop_enabled);
 console.log("by the timer: " + scope(el, "scaler-state") + " | " + buttons(el));
 // Hidden: no reads. Visible again: one at once.
 document.hidden = true;
@@ -409,7 +411,8 @@ console.log(buttons(el) + " | " + scope(el, "scaler-gates"));
 server.read = never;
 let most = 0;
 const watch = setInterval(() => { most = Math.max(most, server.open()); }, 5);
-await tick(200);
+// The read at the mount, one that was given up, and the next: however long a loaded machine takes for it.
+await until(() => server.reads >= 3);
 clearInterval(watch);
 console.log("reads hang: " + T(scope(el, "scaler-state")) + " | " + buttons(el) + " | open at once: " + most + " | more than one read: " + (server.reads > 2));
 console.log("folded: " + T(scope(el, "scaler-age")));
@@ -676,7 +679,27 @@ console.log("sent " + sent.splice(0).join(" ") + " | " + said(el));
 api.patchSettings = never;
 fire(button(el, "Switch off"), "click");
 await tick(60);
-console.log(said(el).slice(0, 29) + " | " + buttons(el));`)
+console.log(said(el).slice(0, 29) + " | " + buttons(el));
+
+// The settings arrive while the stand-in panel's "Switch off" is out: the panel stays until that
+// has ended, and the card that follows says how it went.
+let settled, refuse503;
+api.settings = () => new Promise(r => { settled = r; });
+api.patchSettings = p => { sent.push(JSON.stringify(p)); return new Promise((_, no) => { refuse503 = () => no(new ApiError(503, "http_503", "Request failed (503).")); }); };
+let back = false;
+const slow = load({ main }, 20).then(() => { back = true; });
+await tick(40);
+await press(main, "Switch off");
+settled({ ok: true });
+await tick(20);
+console.log("settings are there, switch-off still out: page waits " + !back + " | " + text(main).includes("Switching off…"));
+refuse503();
+await slow;
+console.log("after it: [" + text(main) + "]");
+const card = await mount("scaleron", { fail: new ApiError(0, "network", "Could not reach the server.") });
+console.log(said(card.el));
+const read = await mount("scaleron");
+console.log("no second time: [" + said(read.el) + "]");`)
 	want := strings.Join([]string{
 		"signed out: null | else: scaler | 404: scaler",
 		"slow: Start and stop machines Not known now · the settings are still loading Switch ",
@@ -685,6 +708,10 @@ console.log(said(el).slice(0, 29) + " | " + buttons(el));`)
 		`Start and stop machines Not known now · the settings can't be loaded Switch off This switches the start and stop of machines off, whatever its state is. No password. On the dashboard machine the same is: echo '{"mode":"off"}' | agentsmith server scaler set`,
 		`sent {"scaler":{"mode":"off"}} | Switched off. Nothing new is started or stopped. What was already sent to Azure finishes.`,
 		"No answer after 0.03 seconds. | Switch off",
+		"settings are there, switch-off still out: page waits true | true",
+		"after it: []",
+		`Request failed (503). Whether it is switched off is not known until the state is read again. Machines may still be started and stopped. Try again. If it keeps failing, run this on the dashboard machine: echo '{"mode":"off"}' | agentsmith server scaler set`,
+		"no second time: []",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

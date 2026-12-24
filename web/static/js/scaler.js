@@ -259,6 +259,12 @@ function offWords(how, x, limitMs) {
   return ['ok', `Switched off. ${OFF_HELP}`];
 }
 
+// handover is what the stand-in panel said about its switch-off while the
+// settings were loading: the card that replaces it says it again, and its
+// first read says how it went.
+let handover = null;
+const HANDOVER_MS = 60e3;
+
 // scalerOffPanel stands in for the card when the settings can't be loaded at
 // all, or take long (loading): the state is not known, and switching off
 // must still be possible.
@@ -270,18 +276,26 @@ export function scalerOffPanel({ offLimitMs = OFF_LIMIT_MS, loading = false } = 
     b.disabled = true;
     msg.className = 'msg';
     msg.textContent = 'Switching off…';
+    let over;
+    el.busy = new Promise(r => { over = r; });
     const [how, x] = await sendOff(offLimitMs), [kind, text] = offWords(how, x, offLimitMs);
     b.disabled = false;
     msg.className = `msg ${kind}`;
     msg.textContent = text;
+    // The card that takes this panel's place goes on from here.
+    if (loading) handover = { kind, text, at: Date.now() };
+    el.busy = null;
+    over();
   });
-  return h('section', { class: 'panel', id: 'scaler', 'data-scope': 'panel:Start and stop machines' },
+  const el = h('section', { class: 'panel', id: 'scaler', 'data-scope': 'panel:Start and stop machines' },
     h('div', { class: 'panel-head' }, h('h2', null, 'Start and stop machines')),
     h('div', { class: 'panel-body' },
       h('p', { 'data-scope': 'scaler-state' }, dots([h('strong', null, 'Not known now'), loading ? 'the settings are still loading' : 'the settings can\'t be loaded'])),
       h('div', { class: 'burst-state' }, msg,
         h('div', { class: 'row' }, b, h('span', { class: 'small muted', 'data-scope': 'scaler-off-help' }, 'This switches the start and stop of machines off, whatever its state is. No password.')),
         h('p', { class: 'small muted' }, 'On the dashboard machine the same is: ', h('code', null, OFF_CMD)))));
+  el.busy = null; // a promise while its switch-off is out
+  return el;
 }
 
 // scalerCard is the Settings card. demo: a demo server, where nothing can be
@@ -311,6 +325,12 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
   // next good read.
   // unsure is 'off' when it was a switch-off, so the read can say how it went.
   let unsure = '', changed = false, offRunning = false;
+  if (handover && Date.now() - handover.at < HANDOVER_MS) {
+    say(handover.kind, handover.text);
+    okFor = '';
+    unsure = 'off';
+  }
+  handover = null;
   // waiting: requests the card no longer waits for, but that may still be
   // done. Until they end, no read can say how it went.
   let waiting = 0;
