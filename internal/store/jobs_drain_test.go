@@ -8,9 +8,10 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// Overview counts use the present intent: a machine with a drain, in any
-// state, and its runners count as draining and nowhere else, so
-// total = online + offline + draining (SPEC.md §6).
+// Overview counts use the present drain: a machine with a drain that holds and
+// its runners count as draining and nowhere else, so total = online + offline +
+// draining (SPEC.md §6). One undone on the machine itself holds nothing:
+// TestLocallyUndrainedMachineCounts, in internal/server.
 func TestFleetCountsDraining(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(Memory)

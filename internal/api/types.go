@@ -593,7 +593,8 @@ const (
 
 // Counts: Online includes Busy (busy is a subset of online). In the
 // Overview, machines with a drain and their runners count as Draining and
-// nowhere else, so Total = Online + Offline + Draining + Stopped +
+// nowhere else (a drain undone on the machine, DrainOverridden, holds nothing:
+// they count as what they are), so Total = Online + Offline + Draining + Stopped +
 // MachineStopped (under a runner scope too, SPEC.md §7.4). Elsewhere Draining
 // is 0. A runner is in one of them only: Draining before MachineStopped before
 // Stopped.
@@ -658,7 +659,8 @@ type Overview struct {
 	Timeseries []OverviewPt `json:"timeseries"`
 	GitHub     GitHubStatus `json:"github"`
 	Agents     AgentCounts  `json:"agents"` // drift and refusals; revoked machines left out
-	// Draining lists every machine with a drain, by name (SPEC.md §3.4).
+	// Draining lists every machine with a drain, by name (SPEC.md §3.4), one
+	// undone on the machine (DrainOverridden) too: the counts leave that out.
 	Draining []DrainSummary `json:"draining"`
 	// Exposed lists repos with runners AgentSmith's orders created that
 	// turned public, run fork pull request workflows, or could not be
@@ -2139,8 +2141,8 @@ type CapacityProject struct {
 
 type CapacityPool struct {
 	Name                   string   `json:"name"`              // "fleet", "darwin", "linux"
-	Machines               int      `json:"machines"`          // machines without a drain
-	MachinesDraining       int      `json:"machines_draining"` // machines with a drain, left out of Machines
+	Machines               int      `json:"machines"`          // machines without a drain, or with one undone on the machine
+	MachinesDraining       int      `json:"machines_draining"` // the others: machines with a drain, left out of Machines
 	RunnersOnlineAvg       float64  `json:"runners_online_avg"`
 	MergesPerDayObserved   float64  `json:"merges_per_day_observed"` // fleet-wide proxy: default-branch push SHAs per day
 	RunnerMinutesPerMerge  *float64 `json:"runner_minutes_per_merge"`
