@@ -1025,7 +1025,7 @@ func TestScalerStopsNothingWhileTheQueueReadFails(t *testing.T) {
 		full()
 	}
 	gh, err := l.e.st.JobGitHubStatus(t.Context())
-	if err != nil || gh.Queue.Stale || gh.Queue.Failed || gh.Queue.RunsUnread != 0 || !gh.Queue.ListCapped {
+	if err != nil || gh.Queue.Stale || !gh.Queue.Failed || gh.Queue.RunsUnread != 0 || !gh.Queue.ListCapped {
 		t.Fatalf("after the full syncs: %+v %v", gh.Queue, err)
 	}
 	l.exec(`DELETE FROM scaler_actions`)
@@ -1033,7 +1033,7 @@ func TestScalerStopsNothingWhileTheQueueReadFails(t *testing.T) {
 	l.e.advance(time.Second)
 	l.decideNow()
 	l.wantSent()
-	if a, n := l.refusedRow("queue_not_read"); n != 1 || a.Action != "stop" || a.MachineID != l.id[0] || a.Detail != "a repository's list of open runs is not read in full" {
+	if a, n := l.refusedRow("queue_not_read"); n != 1 || a.Action != "stop" || a.MachineID != l.id[0] || a.Detail != "the last queue read failed" {
 		t.Errorf("%d rows, %+v", n, a)
 	}
 	l.pass(false)
@@ -1041,6 +1041,79 @@ func TestScalerStopsNothingWhileTheQueueReadFails(t *testing.T) {
 	l.e.advance(time.Second)
 	l.decideNow()
 	l.wantSent("deallocate 1")
+}
+
+// The fast read fails for over 15 minutes, with a full sync every 6 (#662): the
+// scaler gives one reason in one row throughout, and warns once after 10
+// minutes, also while the last sync is too old to act on.
+func TestScalerSaysOneReasonWhileTheQueueReadFails(t *testing.T) {
+	l := idling(t)
+	l.live(false, false) // the machine gets due meanwhile
+	hub := &queueHub{runs: map[string][]*hubRun{}, remaining: 4200}
+	l.hub(func() { l.runs = hub })
+	fast := func(fails bool) {
+		hub.edit(func() {
+			hub.fail = func(path string) bool { return fails && strings.HasSuffix(path, "/actions/runs") }
+		})
+		if _, err := l.e.srv.queueCycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		hub.edit(func() { hub.fail = nil })
+	}
+	full := func() {
+		if _, err := l.e.srv.pollCycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		l.groups(l.e.now())
+	}
+	full()
+	fast(false)
+	for range 2 {
+		l.pass(false)
+		fast(true)
+	}
+	l.exec(`DELETE FROM scaler_actions`)
+	l.live(true, true)
+	began := l.e.now()
+	seen := map[bool]int{} // decisions on a queue too old to act on, and on a new one
+	for i := range 18 {
+		if i%6 == 5 {
+			full()
+			l.e.advance(time.Second)
+		}
+		l.pass(false)
+		seen[l.read().Stale]++
+		if got := l.refusal(0, "stop"); got != "queue_not_read the last queue read failed" {
+			t.Errorf("minute %d: refusal %q", i+1, got)
+		}
+		want := []string{}
+		if i >= 10 { // 10 minutes after the first decision
+			want = append(want, "queue_not_read")
+		}
+		l.wantAlerts(want...)
+		if len(want) > 0 {
+			if a := l.read().Alerts[0]; !strings.Contains(a.Text, "the last queue read failed. It holds back 1 machine. GitHub could not be read for acme/web.") || strings.Contains(a.Text, "Nor is one started") != l.read().Stale || a.Since == nil || a.Since.Sub(began) > 2*time.Minute {
+				t.Errorf("minute %d: alert %+v", i+1, a)
+			}
+		}
+		fast(true)
+		l.wantAlerts(want...)
+	}
+	if seen[true] < 6 || seen[false] < 2 {
+		t.Errorf("decisions: %v", seen)
+	}
+	l.wantSent()
+	if _, n := l.refusedRow("queue_not_read"); n != 1 {
+		t.Errorf("%d rows: %q", n, l.rows())
+	}
+	if _, n := l.refusedRow("jobs_stale"); n != 0 {
+		t.Errorf("%d rows of the other reason: %q", n, l.rows())
+	}
+	fast(false)
+	l.e.advance(time.Second)
+	l.decideNow()
+	l.wantSent("deallocate 1")
+	l.wantAlerts()
 }
 
 // While the fast read is paused no machine is stopped, however new the full

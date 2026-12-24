@@ -128,8 +128,15 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	d.Ended = ended
 	if in.Stale { // what it would do, for the record only
 		would := in
-		would.Stale, would.StopsHeld = false, ""
-		for _, a := range scaler.Decide(would).Actions {
+		would.Stale = false
+		// A failing fast read holds stops between full syncs and right after one
+		// for the same reason, so it is said in the same words.
+		if !p.readFails() {
+			would.StopsHeld = ""
+		}
+		wd := scaler.Decide(would)
+		d.Refusals = slices.DeleteFunc(wd.Refusals, func(r scaler.Refusal) bool { return !r.Stop || r.Reason != scaler.QueueNotRead })
+		for _, a := range wd.Actions {
 			not = append(not, notDone{a, scaler.Stale})
 		}
 		return

@@ -278,8 +278,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if status.Queue != nil {
 		fresh(mcp.KindQueueReadStale, status.Queue.ReadAt)
 		fresh(mcp.KindRunUnread, status.Queue.ReadAt)
-		// While the read is stale that item says it, and every run is unread.
-		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && !store.QueueStale(status.Queue, now) {
+		// While the read is stale or fails that item says it, and every run is unread.
+		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && !store.QueueStale(status.Queue, now) && queueReadStale(status, now) == nil {
 			unread, err := s.Store.UnreadRuns(ctx)
 			if err != nil {
 				return out, err
@@ -748,12 +748,17 @@ func runUnread(r store.UnreadRun, now time.Time) mcp.AttentionItem {
 
 // queueReadStale is the queue_read_stale item: the waiting and running jobs
 // were read longer ago than anything may act on (store.QueueStale) while the
-// sync itself is not stale. nil while the read is current. A warning when the
+// sync itself is not stale, or the fast read fails and stops are held for it,
+// however new a full sync is. nil while the read is current. A warning when the
 // read is overdue, failed or paused; info when the fast read's interval is
 // simply longer than that limit, as on a personal login.
 func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 	q := status.Queue
-	if q == nil || q.ReadAt == nil || !store.QueueStale(q, now) {
+	if q == nil || q.ReadAt == nil {
+		return nil
+	}
+	stale := store.QueueStale(q, now)
+	if !stale && !(q.Failed && q.PauseReason == "" && store.QueueHoldsStops(q, now) != "") {
 		return nil
 	}
 	age := now.Sub(*q.ReadAt)
@@ -771,7 +776,12 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 	case q.PauseReason != "":
 		it.Summary += " The fast read between syncs is paused (" + q.PauseReason + ")."
 	case q.Failed:
-		it.Summary += " The last fast read failed."
+		since := cmp.Or(q.FailedSince, q.ReadAt)
+		it.Since = mcp.TimePtr(since)
+		it.Summary = fmt.Sprintf("The last fast read of the waiting and running jobs failed, and none has succeeded since %s ago: no machine is stopped until one does. Full syncs do not read all that it does.", humanDur(now.Sub(*since)))
+		if stale {
+			it.Summary += fmt.Sprintf(" The jobs were last read %s ago, more than the %s anything may act on, so none is started either.", humanDur(age), humanDur(store.QueueStaleAfter))
+		}
 	case interval > 0 && age <= interval+queueReadTimeMin:
 		it.Severity = mcp.SeverityInfo
 		it.Summary += fmt.Sprintf(" The fast read runs every %s here, so this happens in every cycle.", humanDur(interval))

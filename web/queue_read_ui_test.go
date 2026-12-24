@@ -32,6 +32,10 @@ say(await overview("backlog"));
 for (const edit of [() => {}, q => { q.runs_unread = 1; }, q => { q.list_capped = true; }, q => { q.runs_unread = 0; q.list_capped = true; }])
   console.log("unread: " + scopeText(await overview("queueunread", o => edit(o.github.queue)), "unread"));
 console.log("never: " + scopeText(await overview("queueunread", o => Object.assign(o.github.queue, { display_stale: true, never_synced: true })), "stale"));
+// The queue read fails and a full sync has just succeeded (#662): the marks
+// name it, and nothing else on the cards says why some lists are old.
+const failing = await overview("queueunread", o => { Object.assign(o.github.queue, { read_at: ago(5), failed: true, last_error: "acme/web: HTTP 502", display_stale: true, list_capped: true, runs_unread: 0 }); });
+console.log("failing: " + scopeText(failing, "stale") + "; unread: " + scopeText(failing, "unread"));
 const unseen = o => { o.live.longest_wait_s = null; for (const x of [...o.waiting.groups, ...o.capability]) x.longest_wait_s = null; };
 for (const edit of [() => {}, unseen]) {
   const main = await overview("queueunread", edit);
@@ -72,6 +76,7 @@ unread: 1 run not read yet
 unread: 3\+ runs not read yet
 unread: not all runs read yet
 never: ` + never + ` \| ` + never + `
+failing: As of [^\n|]*; the last queue read failed\. \| As of [^\n|]*; the last queue read failed\.; unread: 
 waits: [1-9]\d* warnings, true
 waits: 0 warnings, false
 held: As of (?:\d+ \w+, )?\d\d:\d\d \S+, \d\ds ago; sync slowed to save GitHub requests: next in 5 min\.
