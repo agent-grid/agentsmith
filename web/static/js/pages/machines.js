@@ -299,9 +299,11 @@ export function view(ctx, data) {
       // machine's own numbers would stand beside them as a second count of
       // the same things. All of them add up to the first line.
       const n = counts?.total || 0, off = n ? Math.max(0, n - counts.online - (counts.stopped || 0) - (counts.draining || 0) - (counts.unknown || 0)) : 0;
-      return h('div', { 'data-scope': `runners-filtered:${m.id}`, title: `${m.runners.total} runners on this machine in total` }, h('span', { class: 'nowrap' }, `${n} ${n === 1 ? 'runner' : 'runners'} ${labels.scopeWords(labelSel)}`), h('div', { class: 'machine-label-match muted small' },
-        n ? h('div', null, `${counts.busy} busy of ${counts.online} online`) : null,
-        counts?.stopped ? h('div', null, `${counts.stopped} stopped on purpose`) : null,
+      // All of them held: one sentence, not "0 busy of 0 online".
+      const allStopped = n > 0 && counts.stopped === n;
+      return h('div', { 'data-scope': `runners-filtered:${m.id}`, title: `${m.runners.total} runners on this machine in total` }, h('span', { class: 'nowrap' }, `${n} ${n === 1 ? 'runner' : 'runners'} ${labels.scopeWords(labelSel)}${allStopped ? `, ${n === 1 ? '' : 'all '}stopped on purpose` : ''}`), h('div', { class: 'machine-label-match muted small' },
+        n && !allStopped ? h('div', null, `${counts.busy} busy of ${counts.online} online`) : null,
+        counts?.stopped && !allStopped ? h('div', null, `${counts.stopped} stopped on purpose`) : null,
         counts?.draining ? h('div', null, `${counts.draining} held: machine draining`) : null,
         off ? h('div', null, `${off} offline`) : null,
         counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
