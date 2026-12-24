@@ -74,13 +74,21 @@ func (r routeRunner) routing(machineID string) routing.Runner {
 type routeMachine struct {
 	row      store.MachineRow
 	current  bool
-	draining bool
-	drained  bool
-	runners  []routeRunner
+	draining bool // the intent: what the scaler, burst and routing go by
+	// undrained: that drain was undone on the machine itself and holds nothing.
+	// Only counted reads it (#682).
+	undrained bool
+	drained   bool
+	runners   []routeRunner
 }
 
-// serving reports whether the machine's runners can take a job now.
+// serving reports whether the machine's runners can take a job now, by the
+// drain's intent: for what decides (the scaler, burst, routing, runner orders).
 func (m routeMachine) serving() bool { return m.current && !m.draining }
+
+// counted is serving for what the pages show: a machine whose drain was undone
+// on the machine itself counts too, as in every other count (#678, #682).
+func (m routeMachine) counted() bool { return m.serving() || m.current && m.undrained }
 
 // routeFleet is what routing reads once per request.
 type routeFleet struct {
@@ -191,7 +199,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 	agents := make([]agentRunner, len(snap))
 	var out []routeMachine
 	for _, m := range machines {
-		rm := routeMachine{row: m, current: m.Current(now), draining: facts[m.ID].Draining}
+		rm := routeMachine{row: m, current: m.Current(now), draining: facts[m.ID].Draining, undrained: facts[m.ID].Undrained}
 		if rm.draining {
 			if rm.drained, err = s.Store.DrainReady(ctx, m.ID, now); err != nil {
 				return nil, listing, err

@@ -146,7 +146,8 @@ func cleanBurstPool(p api.BurstPool, n int) (api.BurstPool, error) {
 }
 
 // burstNow makes the decision at now for the whole fleet: every serving
-// runner and every queued job, never a project filter's. listed has the
+// runner (waitPicture.serving, by the drain's intent, never
+// waitPicture.runners) and every queued job, never a project filter's. listed has the
 // runners without an agent: an idle one takes a job like the fleet's own, and
 // one that carries a pool's labels is a VM that exists, so it leaves one less
 // under max_vms. nil while burst is off.
