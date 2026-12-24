@@ -894,6 +894,7 @@ function overview(q, mode) {
   for (const m of machines) {
     const st = status(m);
     if (hasDrain(m)) mc.draining++;
+    else if (st === 'offline' && STOP_MARKS.has(m.id)) mc.stopped = (mc.stopped || 0) + 1;
     else if (st === 'offline') mc.offline++;
     else { mc.online++; if (st === 'busy') mc.busy++; }
   }
@@ -1167,6 +1168,9 @@ function drainSummary(m, d) {
 
 const hasDrain = m => DRAINS.has(m.id);
 
+// Stop marks set in this tab (POST and DELETE …/stop-mark).
+const STOP_MARKS = new Map();
+
 function machineView(data, m, now) {
   const online = machineOnline(m, now);
   const lastSeen = lastCheckIn(m, now);
@@ -1205,6 +1209,7 @@ function machineView(data, m, now) {
     status: machineStatus(data, m, now),
     created_at: iso(m.created_at),
     last_seen_at: iso(lastSeen),
+    stopped: machineStatus(data, m, now) === 'offline' ? STOP_MARKS.get(m.id) : undefined,
     latest: {
       t: iso(lastSeen),
       cpu_pct: round1(cpu),
@@ -2490,6 +2495,13 @@ export async function handle(method, path, body, mode) {
   if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);
   m = p.match(/^\/api\/ui\/machines\/([^/]+)\/revoke$/);
   if (m && method === 'POST') return revokeMachine(decodeURIComponent(m[1]), body, mode);
+  m = p.match(/^\/api\/ui\/machines\/([^/]+)\/stop-mark$/);
+  if (m && (method === 'POST' || method === 'DELETE')) {
+    const id = decodeURIComponent(m[1]);
+    if (method === 'POST') STOP_MARKS.set(id, { at: new Date().toISOString(), by: 'user' });
+    else STOP_MARKS.delete(id);
+    return {};
+  }
   m = p.match(/^\/api\/ui\/machines\/([^/]+)\/drain$/);
   if (m && method === 'PUT') return drainMachine(decodeURIComponent(m[1]), body, mode);
   if (m && method === 'DELETE') return undrainMachine(decodeURIComponent(m[1]), mode);
