@@ -5,19 +5,26 @@
 // server that calls another machine through a proxy fails the check.
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdir } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import { lanes, launch, until } from './browser.mjs';
+import { lanes, launch } from './browser.mjs';
 import { SCENARIOS } from './scenarios.mjs';
+import { finish, serve, trap } from './server.mjs';
 
 const [bin, chrome, tmp, shots] = process.argv.slice(2).map(p => resolve(p));
 const data = join(tmp, 'data');
 const children = [];
 const AT_ONCE = 3; // pages
 let failed = 0; // problems of the whole run
-const fail = text => { failed++; console.log(`FAIL ${text}`); };
+const secrets = new Set(); // the password and the credentials made here: never printed
+const mask = text => [...secrets].reduce((t, s) => t.replaceAll(s, '***'), text);
+const fail = text => { failed++; console.log(`FAIL ${mask(text)}`); };
+
+// quit ends the run, and all that it started.
+const quit = () => {
+  console.log(failed ? `ui-check: ${failed} problems` : 'ui-check: ok');
+  process.exit(failed ? 1 : 0);
+};
 
 // Each child leads its own process group, so that its helpers stop with it.
 const start = (cmd, args, env = {}) => {
@@ -34,48 +41,19 @@ for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => process.exi
 const reports = new Set(); // each names one page that is open, and what is wrong with it
 setTimeout(() => { for (const r of reports) r(); console.log('FAIL the check took longer than 3 minutes'); process.exit(1); }, 180_000).unref();
 
-// listen is a listener on a free loopback port.
-const listen = async onConnection => {
-  const s = createServer(onConnection).listen(0, '127.0.0.1');
-  await once(s, 'listening');
-  return s;
-};
-
-async function serve(password) {
-  // A trap in place of a proxy: the server has no reason to call anybody.
-  const trap = await listen(c => { fail('the server called another machine'); c.destroy(); });
-  trap.unref();
-  const free = await listen();
-  const address = `127.0.0.1:${free.address().port}`;
-  await new Promise(done => { free.close(done); });
-  const proxy = `http://127.0.0.1:${trap.address().port}`;
-
-  const init = start(bin, ['server', 'init', '--data-dir', data, '--listen', address, '--password-stdin']);
-  let said = '';
-  init.stderr.on('data', d => { said = (said + d).slice(-4000); });
-  init.stdin.end(password);
-  const [code] = await once(init, 'exit');
-  if (code) throw new Error(`server init ended with ${code}: ${said}`);
-
-  const server = start(bin, ['server', 'run', '--data-dir', data], { HTTP_PROXY: proxy, HTTPS_PROXY: proxy });
-  let log = '';
-  server.stderr.on('data', d => { log = (log + d).slice(-4000); });
-  await until(() => {
-    if (server.exitCode !== null) throw new Error(`the server stopped: ${log}`);
-    return fetch(`http://${address}/`).then(r => r.ok, () => false);
-  }, 'the server starts', 20_000);
-  return `http://${address}`;
+// ourServer is the origin of our server. When that ends, so does the run: every
+// page would only wait for it until its time is up.
+async function ourServer(password) {
+  const proxy = await trap(what => fail(`the server called another machine: ${what}`));
+  return serve({ start, bin, data, password, mask, env: { HTTP_PROXY: proxy, HTTPS_PROXY: proxy },
+    ended: text => { fail(text); quit(); } });
 }
 
 // credential stores a made-up credential of on-demand VMs, name azure or
 // github, as an admin does: with the command on the server.
 async function credential(name, value) {
-  const c = start(bin, ['server', 'burst', 'set-credential', name, '--data-dir', data]);
-  let said = '';
-  c.stderr.on('data', d => { said = (said + d).slice(-4000); });
-  c.stdin.end(value);
-  const [code, signal] = await once(c, 'close'); // after its last words
-  if (code !== 0) throw new Error(`set-credential ${name} ended with ${code ?? signal}: ${said.replaceAll(value, '***')}`);
+  secrets.add(value);
+  await finish(start(bin, ['server', 'burst', 'set-credential', name, '--data-dir', data]), value, `set-credential ${name}`, mask);
 }
 
 // check goes through one scenario in one view, in a page of its own. It never
@@ -83,7 +61,7 @@ async function credential(name, value) {
 async function check(browser, s, view, env) {
   const name = `${s.name} ${view.name}`, began = Date.now();
   let page = { problems: [] }, bad = 0;
-  const report = () => { for (const p of page.problems.splice(0)) { bad++; fail(`${name}: ${p.replaceAll(env.password, '***')}`); } };
+  const report = () => { for (const p of page.problems.splice(0)) { bad++; fail(`${name}: ${p}`); } };
   const shot = (what, checked) => page.shot(join(shots, `${s.name}-${what}-${view.name}.png`), checked);
   const late = () => { page.problems.push('still running at the time limit'); report(); };
   reports.add(late);
@@ -106,7 +84,8 @@ async function check(browser, s, view, env) {
 async function main() {
   await mkdir(shots, { recursive: true });
   const password = randomBytes(24).toString('base64url');
-  const origin = await serve(password);
+  secrets.add(password);
+  const origin = await ourServer(password);
   const browser = await launch(chrome, join(tmp, 'profile'), origin, start);
   const all = SCENARIOS.flatMap(s => s.views.map(view => [s, view]));
   let waiting = all.length;
@@ -119,5 +98,4 @@ async function main() {
 }
 
 await main().catch(e => fail(e.message));
-console.log(failed ? `ui-check: ${failed} problems` : 'ui-check: ok');
-process.exit(failed ? 1 : 0);
+quit();
