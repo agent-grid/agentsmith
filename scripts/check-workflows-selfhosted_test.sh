@@ -224,6 +224,27 @@ expect ok ci-jobs "jobs:
   test: {runs-on: $general_selector}
   policy: {runs-on: $posix_selector}
   release-snapshot: {runs-on: $posix_selector}" ci.yml
+# ci.yml on the present runners: group agentsmith-ci with exactly one label,
+# agentsmith-linux, or agentsmith-light for the test gate only. Nowhere else.
+now_selector='{group: agentsmith-ci, labels: [agentsmith-linux]}'
+light_selector='{group: agentsmith-ci, labels: [agentsmith-light]}'
+expect ok ci-jobs-now "jobs:
+  go-checks: {runs-on: $now_selector}
+  race-server-first: {runs-on: $now_selector}
+  race-server-rest: {runs-on: $now_selector}
+  test: {runs-on: $light_selector}
+  policy: {runs-on: $now_selector}
+  release-snapshot: {runs-on: $now_selector}" ci.yml
+expect ok now-test-linux "jobs: {test: {runs-on: $now_selector}}" ci.yml
+for job in go-checks race-server-first race-server-rest policy release-snapshot; do
+	expect fail "now-light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
+	expect fail "now-two-labels-$job" "jobs: {$job: {runs-on: {group: agentsmith-ci, labels: [agentsmith-linux, linux]}}}" ci.yml
+	expect fail "now-list-$job" "jobs: {$job: {runs-on: [agentsmith-linux]}}" ci.yml
+done
+expect fail now-other-job "jobs: {a: {runs-on: $now_selector}}" ci.yml
+expect fail now-other-file "jobs: {test: {runs-on: $now_selector}}" w.yml
+expect fail now-hosted-label "jobs: {test: {runs-on: {group: agentsmith-ci, labels: [ubuntu-latest]}}}" ci.yml
+expect fail now-extra-key "jobs: {test: {runs-on: {group: agentsmith-ci, labels: [agentsmith-linux], extra: true}}}" ci.yml
 for job in go-checks race-server-first race-server-rest test; do
 	expect ok "general-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $general_selector}}" ci.yaml

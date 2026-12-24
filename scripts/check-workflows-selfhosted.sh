@@ -13,6 +13,9 @@
 # legacy agentsmith-ci selector. In ci.yml, the Go lanes and their required
 # test check use exactly agentsmith-linux and linux. Policy and release-snapshot
 # also require posix. GitHub matches labels case-insensitively.
+# ci.yml's jobs may instead name the group agentsmith-ci with the one label
+# agentsmith-linux (the test gate: or agentsmith-light), as main does: the
+# runners this line's CI runs on now.
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
@@ -106,7 +109,13 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 							and ($labels | any_c(. == "x64"))
 							and ($count == 3 or ($count == 4 and ($labels | any_c(test("^size-[sml]$"))))))
 					)
-				))
+				)
+				# ci.yml on the present runners (v0.1 line): the group
+				# agentsmith-ci with the one label agentsmith-linux, or for the
+				# test gate, which only compares results, agentsmith-light.
+				or (($selector | type) == "!!map" and ($selector | keys | length) == 2
+					and $selector.group == "agentsmith-ci" and ($ci_go or $ci_posix) and $count == 1
+					and ($labels[0] == "agentsmith-linux" or (.key == "test" and $labels[0] == "agentsmith-light"))))
 		) as $valid_list
 		| ($hosted_file and ($selector | type) == "!!str" and ($selector | downcase) == "ubuntu-latest") as $hosted_release
 		| (($selector | type) == "!!str" and (

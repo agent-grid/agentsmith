@@ -42,8 +42,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     defaults:
       run:
@@ -96,8 +96,8 @@ jobs:
   race-server-first:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     steps:
       - *checkout
@@ -109,8 +109,8 @@ jobs:
   race-server-rest:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 30
     steps:
       - *checkout
@@ -124,8 +124,8 @@ jobs:
     needs: [go-checks, race-server-first, race-server-rest]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-light]
     timeout-minutes: 2
     steps:
       - name: require every lane to succeed
@@ -143,8 +143,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, posix, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,8 +176,8 @@ jobs:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: self-hosted-ci
-      labels: [agentsmith-linux, posix, linux]
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
