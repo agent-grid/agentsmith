@@ -182,7 +182,7 @@ jobs:
         id: setup_go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false
       # Tests in web and internal/server run the dashboard's JavaScript under
       # Node. The planner can put the server ones in any lane.
