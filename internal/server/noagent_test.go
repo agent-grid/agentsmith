@@ -781,3 +781,114 @@ func TestProbablyFinishedBesideRunnersWithoutAgent(t *testing.T) {
 	f.beat(t, four(map[string]*api.RunnerState{"a": idle("a", true), "b": nil})...)
 	check("a busy again", "3+4 busy 3+4 free 0+0 vms 4 wanted 1", "running 2 fleet 1 own 1 finished 1", onA)
 }
+
+// The Machines page names them, with its project, label and group filters,
+// from the lists already read (#582).
+func TestMachinesNamesRunnersWithoutAgent(t *testing.T) {
+	f := newNoAgentFixture(t)
+	now := f.e.now()
+	list := func(q string) *api.NoAgentRunners {
+		t.Helper()
+		return decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?no_agent=1&"+q, nil)).NoAgent
+	}
+	check := func(name, q, want string) {
+		t.Helper()
+		n := list(q)
+		var got, unread []string
+		for _, r := range n.Items {
+			got = append(got, fmt.Sprintf("%s %s %s %t", r.Scope, r.Name, strings.Join(r.Labels, "+"), r.Busy))
+		}
+		for _, u := range n.NoAgentUnknown {
+			unread = append(unread, u.Scope+" "+u.Reason)
+		}
+		if s := strings.Join(got, ", ") + "; " + strings.Join(unread, ", "); s != want {
+			t.Errorf("%s:\n got %s\nwant %s", name, s, want)
+		}
+	}
+	const vms = "acme vm-201 self-hosted+Linux+X64+size-s true, acme vm-202 self-hosted+Linux+X64+size-s true, acme vm-203 self-hosted+Linux+X64+size-s true"
+	const box = "acme/web tmp-10 self-hosted+linux true, acme/web Tmp-9 self-hosted+gpu false"
+	// build-1-e has an agent; vm-204 is offline.
+	f.beat(t, api.RunnerState{RootHash: "a00000000001", Name: "build-1-a", GitHubRunnerID: 101, Scope: "acme", Listener: true, Busy: true},
+		api.RunnerState{RootHash: "a00000000002", Name: "build-1-b", Scope: "acme", Listener: true},
+		api.RunnerState{RootHash: "a00000000003", Name: "build-1-c", Scope: "acme", Listener: true},
+		api.RunnerState{RootHash: "a00000000004", Name: "build-1-d", Scope: "acme", Listener: true},
+		api.RunnerState{RootHash: "a00000000005", Name: "build-1-e", GitHubRunnerID: 301, Scope: "acme/web", Listener: true})
+	f.listRepo(t, now, "301 build-1-e idle self-hosted", "302 tmp-10 busy self-hosted,linux", "303 Tmp-9 idle self-hosted,gpu")
+	check("no filter", "", vms+", "+box+"; ")
+	if n := list(""); n.More != 0 || n.NoAgentStale || n.NoAgentAsOf == nil || !n.NoAgentAsOf.Equal(now) {
+		t.Errorf("read: %+v", n)
+	}
+	check("project", "repos=acme/web", vms+", "+box+"; ")
+	check("label, any case", "runner_labels=SIZE-S", vms+"; ")
+	check("two labels", "runner_labels=self-hosted,gpu", "acme/web Tmp-9 self-hosted+gpu false; ")
+	check("no such label", "runner_labels=windows", "; ")
+	check("group", "runner_groups=acme:7", vms+"; ")
+	check("group and label", "runner_groups=acme:7&runner_labels=gpu", "; ")
+	check("another group", "runner_groups=acme:8", "; ")
+	f.e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/machines?no_agent=1&runner_groups=acme", nil)
+
+	// Every machine stays listed under a runner filter, as before.
+	if ms := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?no_agent=1&runner_labels=gpu", nil)); len(ms.Items) != 1 {
+		t.Errorf("machines: %d", len(ms.Items))
+	}
+
+	// Only the page that shows them asks for them.
+	if ms := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil)); ms.NoAgent != nil || len(ms.Items) != 1 {
+		t.Errorf("not asked for: %+v", ms.NoAgent)
+	}
+
+	// Another watched repo: its list is not read, and none serves it.
+	f.e.watch("acme/web", "acme/api")
+	check("not read", "", vms+", "+box+"; acme/api list_not_read")
+	check("not read, only its project", "repos=acme/api", "; acme/api list_not_read")
+	check("not read, the other project", "repos=acme/web", vms+", "+box+"; ")
+	check("a group's runners are on no repo list", "runner_groups=acme:7", vms+"; ")
+
+	if err := f.e.st.PutState(t.Context(), runnerPollStatusKey+"acme/web", runnerPollStatus{CheckedAt: now, Error: "GitHub HTTP 403", Status: 403}); err != nil {
+		t.Fatal(err)
+	}
+	check("refused", "repos=acme/web", vms+"; acme/web list_refused")
+	if _, err := f.e.st.DB.Exec(`DELETE FROM github_runner_groups`); err != nil {
+		t.Fatal(err)
+	}
+	check("nothing known", "repos=acme/web", "; acme groups_not_read, acme/web list_refused")
+	check("nothing known of the group", "runner_groups=acme:7", "; acme groups_not_read")
+}
+
+// A list stays in use until it is 7 days old: what is on it is marked as not
+// current, and so is one with nobody on it.
+func TestMachinesNamesFromAnOldList(t *testing.T) {
+	f := newNoAgentFixture(t)
+	old := f.e.now().Add(-6 * 24 * time.Hour)
+	check := func(name string, want int) {
+		t.Helper()
+		n := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?no_agent=1", nil)).NoAgent
+		if len(n.Items) != want || !n.NoAgentStale || n.NoAgentAsOf == nil || !n.NoAgentAsOf.Equal(old) || n.NoAgentUnknown != nil {
+			t.Errorf("%s: %+v, want %d of %s, stale", name, n, want, old)
+		}
+	}
+	f.vms = nil
+	f.groups(t, old)
+	f.listRepo(t, old, "302 tmp-10 busy self-hosted,linux")
+	check("one on it", 1)
+	f.listRepo(t, old)
+	check("none on it", 0)
+}
+
+// The list is capped, and says how many it leaves out.
+func TestNoAgentNamesAreCapped(t *testing.T) {
+	l := fleetListing{unread: map[string]api.NoAgentUnknown{}}
+	for i := range api.MaxNoAgentRunners + 12 {
+		l.noAgent = append(l.noAgent, listedRunner{scope: "acme", id: int64(i), name: fmt.Sprintf("tmp-%03d", 999-i)})
+	}
+	n := l.named(nil, runnerFilter{}, false)
+	if len(n.Items) != api.MaxNoAgentRunners || n.More != 12 || n.Items[0].Name != "tmp-788" || n.Items[0].Labels == nil {
+		t.Fatalf("%d items, %d more, first %+v", len(n.Items), n.More, n.Items[0])
+	}
+	if l.noAgent = l.noAgent[:api.MaxNoAgentRunners]; l.named(nil, runnerFilter{}, false).More != 0 {
+		t.Fatal("a full list leaves none out")
+	}
+	if (fleetListing{}).named(nil, runnerFilter{}, false) != nil {
+		t.Fatal("no list looked at: absent, not empty")
+	}
+}

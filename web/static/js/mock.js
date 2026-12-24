@@ -2400,7 +2400,7 @@ export async function handle(method, path, body, mode) {
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
       () => waitingOverview(sampleWindow(w), now).waiting, () => waitingOverview(sampleWindow(w), now).live.waiting_earlier_read);
     }
-    if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
+    if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q), q.get('no_agent') === '1' ? runnerFilter(q) : null);
     if (route === 'GET /api/ui/capacity' && mode === NO_AGENT_MODE) return capacityNoAgent(capacity(q, mode), waitingNoAgent());
     if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE || mode === ROTATION_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
