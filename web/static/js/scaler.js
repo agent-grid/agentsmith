@@ -9,6 +9,9 @@ import { confirmPassword } from './confirmpw.js';
 import { clockOrStamp } from './clock.js';
 import { dots, fig, figures } from './cardparts.js';
 
+// put replaces what el holds. replaceChildren would write a null out as text.
+const put = (el, ...kids) => el.replaceChildren(...kids.filter(Boolean));
+
 const usd = v => `$${Number(v).toFixed(2)}`;
 const minutes = s => `${+(s / 60).toFixed(2)} min`;
 
@@ -195,7 +198,7 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
 
   function draw() {
     const s = set(), shown = scalerState(s, st), names = Object.fromEntries((st ? st.machines : []).map(m => [m.machine_id, m.name]));
-    head.replaceChildren(
+    put(head,
       h('p', { class: 'scaler-line', tabindex: '-1' }, dots([h('strong', null, shown.word), ...shown.parts])),
       st && st.stale ? h('div', { class: 'banner warn small', 'data-scope': 'scaler-stale' }, `${STALE}.`) : null,
       st && st.alerts.length ? h('ul', { class: 'small', 'data-scope': 'scaler-alerts' }, st.alerts.map(a => h('li', null, a.machine ? h('strong', null, `${a.machine}: `) : null, a.text))) : null,
@@ -203,10 +206,10 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
         locked ? null : button('scaler-retry', 'Try again', 'small', () => refresh()), kit.errorTip(readErr)) : null);
 
     if (locked) {
-      off.replaceChildren(h('p', { class: 'small muted', 'data-scope': 'scaler-locked' }, demo ? 'A demo server: nothing can be changed here.' : 'Sign in as the admin to change this.'));
-      turnOn.replaceChildren();
+      put(off,h('p', { class: 'small muted', 'data-scope': 'scaler-locked' }, demo ? 'A demo server: nothing can be changed here.' : 'Sign in as the admin to change this.'));
+      put(turnOn,);
     } else {
-      off.replaceChildren(...(anythingOn(s) ? [h('div', { class: 'row' }, button('scaler-off', 'Switch off', 'danger', switchOff), h('span', { class: 'small muted' }, OFF_HELP))] : []));
+      put(off,...(anythingOn(s) ? [h('div', { class: 'row' }, button('scaler-off', 'Switch off', 'danger', switchOff), h('span', { class: 'small muted' }, OFF_HELP))] : []));
       const gates = scalerGates(s, limit(), names);
       const one = (key, what) => {
         if (s[key]) return h('div', { class: 'row' }, h('span', null, h('strong', null, what[0].toUpperCase() + what.slice(1)), ': on'),
@@ -215,7 +218,7 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
         b.disabled = gates.length > 0;
         return h('div', { class: 'row' }, h('span', null, h('strong', null, what[0].toUpperCase() + what.slice(1)), ': off'), b);
       };
-      turnOn.replaceChildren(
+      put(turnOn,
         s.mode === 'off' ? h('div', { class: 'row' }, button('scaler-dry', 'Start the dry run', 'small', b => plain(b, { mode: 'dry_run' }, 'The dry run is on: it only records what it would do.')),
           h('span', { class: 'small muted' }, 'Records what it would start and stop. Nothing is started or stopped.')) : null,
         one('stop_enabled', 'stops'), one('start_enabled', 'starts'),
@@ -224,7 +227,7 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
           refused ? h('li', null, `${refused.text} (the server, ${clockOrStamp(refused.at)})`) : null) : null,
         gates.length ? h('p', { class: 'small muted' }, 'Starts and stops can be turned on once these hold.') : null);
     }
-    more.replaceChildren(kit.fold({ key: 'settings:scaler-details', label: 'Numbers, machines and last actions', body: details(s, st, limit()) }));
+    put(more,kit.fold({ key: 'settings:scaler-details', label: 'Numbers, machines and last actions', body: details(s, st, limit()) }));
   }
 
   async function refresh() {
