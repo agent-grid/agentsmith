@@ -38,7 +38,8 @@ const shows = () => [button.textContent.trim(), button.disabled ? "off" : "on", 
 `
 
 // runSyncNowJS runs the control against a fake of the dashboard's server.
-// serve() sets what a start answers: 202, 409, 500, "429:<seconds>" or "low".
+// serve() sets what a start answers: 202, 409, 500, "429:<seconds>", "low", or
+// "paused" (taken, and sync is still paused afterwards).
 // A started sync is pending for two reads.
 func runSyncNowJS(t *testing.T, src string) {
 	t.Helper()
@@ -60,8 +61,8 @@ func runSyncNowJS(t *testing.T, src string) {
 		case r.Method == http.MethodGet:
 			reads.Add(1)
 			pending--
-			fmt.Fprintf(w, `{"configured":true,"retry_pending":%t,"last_success_at":"2026-01-01T00:00:00Z"}`, pending > 0)
-		case answer == "202":
+			fmt.Fprintf(w, `{"configured":true,"retry_pending":%t,"last_success_at":"2026-01-01T00:00:00Z","pause_reason":%q}`, pending > 0, map[bool]string{true: "reserve"}[answer == "paused"])
+		case answer == "202" || answer == "paused":
 			starts.Add(1)
 			pending = 3
 			w.WriteHeader(http.StatusAccepted)
@@ -93,7 +94,27 @@ eq("pressed", shows(), "Syncing… | off | ");
 await settled();
 eq("done", shows(), "Sync now | on | ");
 eq("reloads", reloads, 1);
-eq("asked", await asked(), "1 starts, 3 reads");`)
+eq("asked", await asked(), "1 starts, 3 reads");
+// Pressed from the keyboard: the focus comes back with the button, unless it
+// has gone elsewhere.
+let focused = 0;
+button.focus = () => { focused++; };
+eq("no focus before", focused, 0);
+document.activeElement = button;
+click();
+document.activeElement = null; // a disabled button loses it
+await settled();
+eq("focus back", focused, 1);
+document.activeElement = button;
+click();
+document.activeElement = said;
+await settled();
+eq("focus left alone", focused, 1);
+// Still paused afterwards: it says so, not that the sync failed.
+await serve("paused");
+click();
+await settled();
+eq("paused", shows(), "Sync now | on | Sync is paused: only the GitHub allowance was read again.");`)
 }
 
 // Refused as too soon: the seconds left, counted down, and nothing is read.

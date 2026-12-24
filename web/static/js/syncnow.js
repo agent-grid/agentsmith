@@ -17,12 +17,17 @@ const GIVE_UP_MS = 120_000; // the server bounds a sync; stop asking anyway
 const IDLE = 'Sync now';
 
 let node = null, button, label, said;
-let busy = false, timer = null, page = null, shown = false;
+let busy = false, timer = null, page = null, shown = false, focused = false;
 
 function paint(word, text, off) {
   label.textContent = word;
   button.disabled = off;
   said.textContent = text;
+  // A disabled button loses the focus: it comes back with the button, unless
+  // the user has put it somewhere else since.
+  const at = document.activeElement;
+  if (!off && focused && (!at || at === document.body)) button.focus();
+  if (!off) focused = false;
 }
 
 // say ends a sync or a refusal with its words, for the eye and the ear.
@@ -46,6 +51,7 @@ function countdown(until) {
 async function start() {
   if (busy) return;
   busy = true;
+  focused = document.activeElement === button;
   clearTimeout(timer);
   paint('Syncing…', '', true);
   announce('Syncing with GitHub.');
@@ -66,7 +72,8 @@ async function start() {
   }
   // Quiet: a page somebody is typing in takes the new data at its next refresh.
   await page?.reload({ quiet: true });
-  if (g.last_error) say('GitHub sync failed.');
+  if (g.pause_reason) say('Sync is paused: only the GitHub allowance was read again.');
+  else if (g.last_error) say('GitHub sync failed.');
   else { say(''); announce('GitHub synced.'); }
 }
 

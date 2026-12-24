@@ -417,14 +417,17 @@ func TestSyncNowLimits(t *testing.T) {
 	// In the poller's own pause a request starts no sync: it is the one
 	// request that reads the allowance again (TestManualRetryInReservePause).
 	left(githubRateReserve, 20*time.Minute)
-	e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
+	if got := e.mcpCall(op, "sync_github_now", nil); got["started"] != false || !strings.HasPrefix(fmt.Sprint(got["reason"]), "paused: ") {
+		t.Fatalf("in the pause: %v", got)
+	}
+	e.mustStatus(http.StatusAccepted, "POST", syncPath, nil) // joins it
 	e.srv.jobs.retry.finish()
 	<-e.srv.jobs.wake
 	e.advance(syncRetryInterval)
 
 	// With a reading from an hour that is over, it starts.
 	left(githubRateReserve+1, -time.Minute)
-	if got := e.mcpCall(op, "sync_github_now", nil); got["started"] != true {
+	if got := e.mcpCall(op, "sync_github_now", nil); got["started"] != true || got["reason"] != nil {
 		t.Fatalf("sync_github_now: %v", got)
 	}
 	if len(e.srv.jobs.wake) != 1 || !e.syncStatus().RetryPending {

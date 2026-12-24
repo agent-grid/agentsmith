@@ -73,7 +73,7 @@ async function realCall(method, path, body, signal) {
   if (!res.ok) {
     const err = data && data.error ? data.error : {};
     const refused = new ApiError(res.status, err.code || 'http_' + res.status, err.message || `Request failed (${res.status}).`);
-    const wait = Number(res.headers.get('Retry-After'));
+    const wait = Number(res.headers?.get('Retry-After'));
     if (wait > 0) refused.retryAfter = wait; // seconds
     throw refused;
   }

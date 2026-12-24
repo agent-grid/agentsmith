@@ -54,45 +54,48 @@ type syncRefusal struct {
 
 // startGitHubSync asks the poll loop for a cycle now, for the dashboard and for
 // MCP alike. A nil refusal means a sync is on its way: this one, or the one
-// already asked for. Every sync is a full one today; a later fast read becomes
+// already asked for. paused: polling is paused, so that cycle only reads the
+// allowance again and syncs nothing unless the pause is over. Every sync is a full one today; a later fast read becomes
 // the default here, with the full one on request.
-func (s *Server) startGitHubSync(ctx context.Context) (*syncRefusal, error) {
+func (s *Server) startGitHubSync(ctx context.Context) (no *syncRefusal, paused bool, err error) {
 	if s.Cfg.Dev {
-		return &syncRefusal{Status: http.StatusForbidden, Code: "forbidden", Msg: "GitHub polling is disabled in development mode."}, nil
+		return &syncRefusal{Status: http.StatusForbidden, Code: "forbidden", Msg: "GitHub polling is disabled in development mode."}, false, nil
 	}
 	if s.Cfg.Demo {
-		return &syncRefusal{Status: http.StatusForbidden, Code: "forbidden", Msg: "GitHub is disabled in demo mode"}, nil
+		return &syncRefusal{Status: http.StatusForbidden, Code: "forbidden", Msg: "GitHub is disabled in demo mode"}, false, nil
 	}
 	cred, err := s.pollingCredential(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	noToken := cred.Source == api.SourceAppToken && cred.Problem != nil
 	if cred.Source == api.SourceNone || cred.Problem != nil && !noToken {
-		return &syncRefusal{Status: http.StatusConflict, Code: "conflict", Msg: "Connect GitHub before retrying sync."}, nil
+		return &syncRefusal{Status: http.StatusConflict, Code: "conflict", Msg: "Connect GitHub before retrying sync."}, false, nil
 	}
 	budget, err := s.readGitHubBudget(ctx, cred.BudgetKey)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	r := &s.jobs.retry
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := s.Now()
 	wait := func(until time.Time) int { return int((until.Sub(now) + time.Second - 1) / time.Second) }
+	low := budget.Remaining != nil && budget.Reset.After(now) && *budget.Remaining < syncNowFloor && *budget.Remaining > cred.rateFloor()
+	paused = budget.limitPause(now, cred.rateFloor()) != nil
 	switch {
 	case r.key == cred.GroupKey:
 		// The same request is already queued or in progress.
 	case r.key != "":
-		return &syncRefusal{Status: http.StatusConflict, Code: "conflict", Msg: "The previous connection is still syncing."}, nil
+		return &syncRefusal{Status: http.StatusConflict, Code: "conflict", Msg: "The previous connection is still syncing."}, false, nil
 	case now.Before(r.after):
 		seconds := wait(r.after)
-		return &syncRefusal{http.StatusTooManyRequests, "rate_limited", "Try again in " + strconv.Itoa(seconds) + " seconds.", seconds}, nil
-	case budget.Remaining != nil && budget.Reset.After(now) && *budget.Remaining < syncNowFloor && *budget.Remaining > cred.rateFloor():
+		return &syncRefusal{http.StatusTooManyRequests, "rate_limited", "Try again in " + strconv.Itoa(seconds) + " seconds.", seconds}, false, nil
+	case low:
 		// No cooldown starts: nothing was spent.
 		return &syncRefusal{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: fmt.Sprintf(
 			"The GitHub allowance is low: %d requests are left and a sync on request needs %d. It refills in %s; the regular sync goes on.",
-			*budget.Remaining, syncNowFloor, retryWords(wait(budget.Reset)))}, nil
+			*budget.Remaining, syncNowFloor, retryWords(wait(budget.Reset)))}, false, nil
 	default:
 		r.key, r.after = cred.GroupKey, now.Add(syncRetryInterval)
 		if s.tokens != nil {
@@ -100,13 +103,13 @@ func (s *Server) startGitHubSync(ctx context.Context) (*syncRefusal, error) {
 		}
 		s.onSettingsChanged(ctx)
 	}
-	return nil, nil
+	return nil, paused, nil
 }
 
 // handleGitHubRetry: POST /api/ui/github/sync. The body is not read today.
 func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	no, err := s.startGitHubSync(req.Context())
+	no, _, err := s.startGitHubSync(req.Context())
 	if err != nil {
 		s.internalError(w, req, err)
 		return
@@ -126,7 +129,7 @@ func (s *Server) toolSyncGitHubNow(ctx context.Context, _ json.RawMessage) (any,
 	if _, tokenID := mcp.OperateActor(ctx); tokenID == "" {
 		return nil, 0, &mcp.ToolError{Refusal: "missing_actor", Msg: "operate token required"}
 	}
-	no, err := s.startGitHubSync(ctx)
+	no, paused, err := s.startGitHubSync(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -137,7 +140,11 @@ func (s *Server) toolSyncGitHubNow(ctx context.Context, _ json.RawMessage) (any,
 		}
 		return nil, 0, &mcp.ToolError{Refusal: refusal, Msg: "GitHub sync not started. " + no.Msg}
 	}
-	return &mcp.SyncStart{AsOf: mcp.Time(s.mcpNow()), Started: true}, 1, nil
+	out := &mcp.SyncStart{AsOf: mcp.Time(s.mcpNow()), Started: !paused}
+	if paused {
+		out.Reason = "paused: GitHub sync is paused, so only the GitHub allowance is being read again; no sync starts unless that ends the pause"
+	}
+	return out, 1, nil
 }
 
 func (s *Server) mcpSyncTool() mcp.Tool {

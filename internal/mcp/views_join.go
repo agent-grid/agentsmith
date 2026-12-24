@@ -26,10 +26,12 @@ type JoinStatus struct {
 type SyncStart struct {
 	AsOf    Time `json:"as_of"`
 	Started bool `json:"started"`
+	// Reason says why none started though the request was taken.
+	Reason string `json:"reason,omitempty"`
 }
 
 var SyncStartSchema = Obj(map[string]Schema{
-	"as_of": asOfSchema, "started": Bool("A sync was asked for; it runs in the background."),
+	"as_of": asOfSchema, "started": Bool("A sync was asked for; it runs in the background. False while sync is paused."), "reason": Str("Why no sync started."),
 }, "as_of", "started")
 
 type JoinRevocation struct {
