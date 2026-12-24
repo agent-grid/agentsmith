@@ -23,7 +23,7 @@ func TestDroppedRunnersAreRemembered(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v27.db")
 	migrations = all[:version-1]
 	old, err := Open(path)
-	migrations = all[:version]
+	migrations = all
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,8 +39,8 @@ func TestDroppedRunnersAreRemembered(t *testing.T) {
 	}
 	defer s.Close()
 	var idleAt, idleSince int64
-	if err := s.DB.QueryRow(`SELECT idle_at, idle_since FROM runners WHERE root_hash = 'a00000000001'`).Scan(&idleAt, &idleSince); err != nil || idleAt != 9 || idleSince != 8 || schemaVersion(t, s) != version {
-		t.Fatalf("after v28: idle %d since %d, v%d, %v", idleAt, idleSince, schemaVersion(t, s), err)
+	if err := s.DB.QueryRow(`SELECT idle_at, idle_since FROM runners WHERE root_hash = 'a00000000001'`).Scan(&idleAt, &idleSince); err != nil || idleAt != 9 || idleSince != 8 || schemaVersion(t, s) != len(all) {
+		t.Fatalf("after the upgrade: idle %d since %d, v%d, %v", idleAt, idleSince, schemaVersion(t, s), err)
 	}
 
 	t0 := time.Unix(1_800_000_000, 0)

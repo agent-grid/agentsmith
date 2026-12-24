@@ -74,6 +74,7 @@ func cleanAdminReply(reply *adminReply) {
 		r.RootHash = adminConsoleText(r.RootHash)
 		r.IdentitySource = adminConsoleText(r.IdentitySource)
 		r.ServiceScopeHint = adminConsoleText(r.ServiceScopeHint)
+		r.ServiceState = adminConsoleText(r.ServiceState)
 		r.Version = adminConsoleText(r.Version)
 		r.Drain = adminConsoleText(r.Drain)
 		for j := range r.Labels {

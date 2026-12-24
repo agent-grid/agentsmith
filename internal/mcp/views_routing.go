@@ -78,14 +78,14 @@ type Placement struct {
 	QueueS          *int64      `json:"queue_s,omitempty"`
 }
 
-var routingReasons = []string{"no_runner", "label_mismatch", "offline", "draining", "drained", "org_runner", "labels_unknown"}
+var routingReasons = []string{"no_runner", "label_mismatch", "offline", "draining", "drained", "stopped", "org_runner", "labels_unknown"}
 
 var routingMachineSchema = Obj(map[string]Schema{
 	"machine":                 machineRefSchema,
 	"eligible_runners":        Int("Runners on this machine that can take it: every label, and registered to the repo or an org runner whose runner group is verified to allow it."),
 	"possible_runners":        Int("Other runners that only might take it, never counted as eligible: org runners that match, group access not verified, and runners whose labels are not known."),
 	"possible_labels_unknown": Int("Of possible_runners, those whose labels are not known and not all proven by jobs they ran. Absent when 0."),
-	"reason":                  Enum("Why no runner here can take it, first that applies; absent when eligible_runners > 0.", routingReasons...),
+	"reason":                  Enum("Why no runner here can take it, first that applies; absent when eligible_runners > 0. stopped: its matching runners are stopped on purpose.", routingReasons...),
 	"missing_labels":          Arr(Untrusted(""), "With label_mismatch: the labels the closest runner lacks."),
 	"offline_since":           timeS("With offline."),
 }, "machine", "eligible_runners")

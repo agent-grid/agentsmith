@@ -163,13 +163,18 @@ type RunnerCounts struct {
 	Total    int
 	Listener int // runners with a live listener
 	Busy     int // runners with a live listener and a worker
+	Stopped  int // runners stopped on purpose (runnerStoppedSQL)
 }
+
+// runnerStoppedSQL is api.RunnerState.StoppedOnPurpose of runners row r.
+const runnerStoppedSQL = `(r.managed = 0 AND r.listener = 0 AND r.service_state = '` + api.ServiceDisabled + `')`
 
 // RunnerCountsByMachine returns runner counts keyed by machine id.
 func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCounts, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT machine_id, COUNT(*), COALESCE(SUM(listener), 0), COALESCE(SUM(CASE WHEN listener = 1 AND busy = 1 THEN 1 ELSE 0 END), 0)
-		 FROM runners GROUP BY machine_id`)
+		`SELECT machine_id, COUNT(*), COALESCE(SUM(listener), 0), COALESCE(SUM(CASE WHEN listener = 1 AND busy = 1 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(`+runnerStoppedSQL+`), 0)
+		 FROM runners r GROUP BY machine_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +183,7 @@ func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCou
 	for rows.Next() {
 		var id string
 		var c RunnerCounts
-		if err := rows.Scan(&id, &c.Total, &c.Listener, &c.Busy); err != nil {
+		if err := rows.Scan(&id, &c.Total, &c.Listener, &c.Busy, &c.Stopped); err != nil {
 			return nil, err
 		}
 		out[id] = c
@@ -192,7 +197,7 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 	now := s.now()
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsMachineScope)+`
 		SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
-		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint, r.exposed,
+		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint, r.exposed, r.service_state,
 		       g.labels_json, g.status
 		FROM runners r
 		LEFT JOIN resolved w ON w.machine_id=r.machine_id AND w.root_hash=r.root_hash
@@ -212,7 +217,7 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 		var seen int64
 		var exposed string
 		if err := rows.Scan(&r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &r.Failing,
-			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &exposed, &ghLabels, &ghStatus); err != nil {
+			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &exposed, &r.ServiceState, &ghLabels, &ghStatus); err != nil {
 			return nil, err
 		}
 		r.GitHubRunnerID = gid.Int64

@@ -237,7 +237,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 }
 
 func mcpCounts(c api.Counts) mcp.Counts {
-	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Reserved: c.Reserved}
+	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Stopped: c.Stopped, Reserved: c.Reserved}
 }
 
 // mcpLive is fleet_summary.live.
@@ -437,7 +437,7 @@ func machineRow(m api.Machine, runners []api.Runner) mcp.MachineRow {
 	row := mcp.MachineRow{
 		ID: m.ID, Name: mcp.Clean(m.DisplayName), OS: mcp.Clean(m.Host.OS), Arch: mcp.Clean(m.Host.Arch),
 		Status: m.Status, LastSeenAt: mcp.TimePtr(m.LastSeenAt),
-		Runners:           mcp.RunnerTally{Online: m.Runners.Online, Busy: m.Runners.Busy, Total: m.Runners.Total},
+		Runners:           mcp.RunnerTally{Online: m.Runners.Online, Busy: m.Runners.Busy, Total: m.Runners.Total, Stopped: m.Runners.Stopped},
 		Utilization24hPct: mcp.PctPtr(m.UtilizationPct),
 		Agent:             mcp.AgentState{Version: mcp.Clean(m.Agent.Version), Drift: m.Agent.Drift},
 	}
@@ -629,7 +629,7 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	for _, r := range m.runners[out.RunnerStart:] {
 		out.Runners = append(out.Runners, mcp.RunnerView{
 			Name: mcp.Clean(r.Name), RootHash: r.RootHash, Managed: r.Managed, Listener: r.Listener, Busy: r.Busy,
-			Failing: r.Failing, Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
+			Failing: r.Failing, StoppedOnPurpose: r.StoppedOnPurpose(), Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
 			GitHubStatus: mcp.Clean(r.GitHubStatus), Scope: mcp.Clean(r.Scope), GitHubScope: mcp.Clean(r.GitHubScope),
 			LabelsUnknown: r.LabelsUnknown, ProvenLabels: cleanLabels(r.ProvenLabels),
 		})

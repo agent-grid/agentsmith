@@ -31,7 +31,7 @@ type RepoRunner struct {
 	Machine   string   `json:"machine,omitempty"`
 	Name      string   `json:"name"`
 	Managed   bool     `json:"managed"`
-	Status    string   `json:"status"` // online | offline
+	Status    string   `json:"status"` // online | offline | stopped (on purpose)
 	Busy      bool     `json:"busy"`
 	Labels    []string `json:"labels"`
 }

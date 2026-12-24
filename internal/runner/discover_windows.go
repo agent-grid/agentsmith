@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -94,7 +95,10 @@ func queryWindowsRunnerService(manager windows.Handle, name string) (windowsRunn
 	}
 	root := windowsServiceRoot(cfg.BinaryPathName)
 
-	record := windowsRunnerService{name: name, root: root, active: status.State != svc.Stopped, queriedAt: int64(now.HighDateTime)<<32 | int64(now.LowDateTime)}
+	record := windowsRunnerService{name: name, root: root, active: status.State != svc.Stopped, queriedAt: int64(now.HighDateTime)<<32 | int64(now.LowDateTime), state: api.ServiceEnabled}
+	if cfg.StartType == mgr.StartDisabled {
+		record.state = api.ServiceDisabled
+	}
 	switch status.State {
 	case svc.Running, svc.PausePending, svc.Paused, svc.ContinuePending:
 		// Windows only guarantees the PID is valid in these states.

@@ -24,10 +24,11 @@ type windowsProcess struct {
 
 type windowsRunnerService struct {
 	name, root string
-	pid        int   // zero when the service state does not provide a valid PID
-	active     bool  // any status other than confirmed stopped
-	restricted bool  // this service could not be queried
-	queriedAt  int64 // FILETIME immediately before the SCM status query
+	pid        int    // zero when the service state does not provide a valid PID
+	active     bool   // any status other than confirmed stopped
+	restricted bool   // this service could not be queried
+	queriedAt  int64  // FILETIME immediately before the SCM status query
+	state      string // api.Service* from the start type
 }
 
 func scanWindowsRunners(ctx context.Context, listServices func(context.Context) ([]windowsRunnerService, error), listProcesses func(context.Context) ([]windowsProcess, error)) (Scan, error) {
@@ -62,12 +63,12 @@ func matchWindowsRunners(table []windowsProcess, services []windowsRunnerService
 			// Keep service identity even when its status or root is unknown.
 			key := "service:" + strings.ToLower(service.name)
 			root = unknownRootPrefix + key
-			scan.Processes = append(scan.Processes, Process{unknownKey: key, serviceName: service.name, registration: true})
+			scan.Processes = append(scan.Processes, Process{unknownKey: key, serviceName: service.name, registration: true, serviceState: service.state})
 			if service.pid != 0 || service.active || service.restricted {
 				scan.Processes = append(scan.Processes, Process{unknownKey: key})
 			}
 		} else {
-			scan.Processes = append(scan.Processes, Process{Root: root, registration: true, serviceName: service.name})
+			scan.Processes = append(scan.Processes, Process{Root: root, registration: true, serviceName: service.name, serviceState: service.state})
 		}
 		if service.restricted {
 			continue

@@ -192,7 +192,7 @@ sequenceDiagram
 | `host` | hostname, os, arch, cpu_model, cores, mem_total, swap_total, kernel, uptime_s, agent_version |
 | `samples[]` | every sample since the last successful send (1 normally, up to 60) |
 | `runners_ok` | false when `ps` failed, more than 128 runners, or the body would pass 256 KiB |
-| `runners[]` | per runner: `root_hash`, name, scope, `github_runner_id`, listener, busy, managed, failing, version and labels (managed only) |
+| `runners[]` | per runner: `root_hash`, name, scope, `github_runner_id`, listener, busy, managed, failing, version and labels (managed only), and `service_state` (`disabled` or `enabled`) for an observed runner without a listener |
 
 - Never sent: runner paths (only `root_hash`, a short SHA-256 of the path), process args, `.credentials`, `.env`, job logs.
 - Online = a heartbeat received in the last 30 s.

@@ -222,7 +222,8 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 		}
 		// The state is the agent's report: unknown only when its machine's
 		// last runner scan failed.
-		if runner.Serving && !runner.Current {
+		unknown := runner.Serving && !runner.Current
+		if unknown {
 			counts.Unknown++
 			out.Matching.Unknown++
 		}
@@ -237,6 +238,10 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 				counts.Reserved++
 				out.Matching.Reserved++
 			}
+		}
+		if runner.Stopped && !unknown {
+			counts.Stopped++
+			out.Matching.Stopped++
 		}
 		out.ByMachine[runner.MachineID] = counts
 	}

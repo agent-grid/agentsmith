@@ -28,6 +28,8 @@ type RunnerLabelCounts struct {
 	Online   int `json:"online"`
 	Busy     int `json:"busy"`
 	Reserved int `json:"reserved"`
+	// Stopped: stopped on purpose (Counts.Stopped), so never online.
+	Stopped int `json:"stopped,omitempty"`
 	// Unknown: runners of a serving machine whose last runner scan failed.
 	// Every state here is the agent's, never GitHub's.
 	Unknown int `json:"unknown,omitempty"`

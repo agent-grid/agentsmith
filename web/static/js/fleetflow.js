@@ -112,6 +112,8 @@ export function statusText(rr, now = Date.now()) {
   const machines = new Set(runners.map(r => r.machine_id || `gh:${r.name}`)).size;
   const online = runners.filter(r => r.status === 'online').length;
   const parts = [`${runners.length} runner${runners.length === 1 ? '' : 's'} on ${machines} machine${machines === 1 ? '' : 's'}`, `${online} online`];
+  const stopped = runners.filter(r => r.status === 'stopped').length;
+  if (stopped) parts.push(`${stopped} stopped on purpose`);
   if (rr.last_fleet_job_at) parts.push(`last fleet job ${fmtAgo(rr.last_fleet_job_at, now)}`);
   return parts.join(' · ');
 }

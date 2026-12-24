@@ -562,4 +562,10 @@ CREATE TABLE dropped_runners (
   PRIMARY KEY (name, scope, github_runner_id)
 ) WITHOUT ROWID;
 `,
+	// v29: whether the service of a runner without a listener is disabled, as
+	// its agent reports it (#603, SPEC.md §3.2): "enabled", "disabled", or ''
+	// when not known, as from an agent that does not send it.
+	`
+ALTER TABLE runners ADD COLUMN service_state TEXT NOT NULL DEFAULT '';
+`,
 }
