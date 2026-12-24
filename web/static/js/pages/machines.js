@@ -39,6 +39,29 @@ export async function load(ctx) {
 // the filtered repos is dimmed and says so to screen readers (SPEC §7.1).
 const notServing = m => m.serves_filter === false;
 
+// The quick filter (?status=): a busy machine is online, every other status
+// is Machine.status as the server gives it.
+const STATUSES = [
+  { key: 'all', label: 'All', has: () => true },
+  { key: 'online', label: 'Online', has: m => m.status !== 'offline' },
+  { key: 'offline', label: 'Offline', has: m => m.status === 'offline' },
+];
+const statusOf = ctx => STATUSES.find(s => s.key === ctx.query.get('status')) || STATUSES[0];
+
+// Offline with every runner it last reported stopped on purpose (SPEC §3.2):
+// the machine was turned off for work, so it is not marked as a plain outage.
+const stoppedMachine = m => m.status === 'offline' && m.runners.total > 0 && m.runners.stopped === m.runners.total;
+
+function statusFilter(ctx, items, current) {
+  return h('div', { class: 'seg', role: 'group', 'aria-label': 'Machine status' }, STATUSES.map(s => h('button', {
+    type: 'button',
+    class: s === current ? 'on' : null,
+    'aria-pressed': s === current ? 'true' : 'false',
+    'data-key': `machines:status:${s.key}`,
+    onclick: () => ctx.setFilter({ status: s.key === 'all' ? null : s.key }, { said: `${s.label} machines shown` }),
+  }, `${s.label} `, h('span', { class: 'seg-n' }, String(items.filter(s.has).length)))));
+}
+
 // Add machine opens its dialog here; ?add=1 (links from other pages) opens
 // it once on arrival.
 function addButton(ctx, primary) {
@@ -114,7 +137,7 @@ function statusCell(m) {
   if (ag.isRefused(m)) base = h('span', { class: 'status-cell refused' }, ag.refusedPill(m), h('span', { class: 'status-times' }, ag.refusedTimes(m)));
   else if (m.status !== 'offline') base = machinePill(m.status);
   else {
-    base = h('span', { class: 'status-cell' }, machinePill('offline'),
+    base = h('span', { class: 'status-cell' }, stoppedMachine(m) ? pill('neutral', 'stopped', STOPPED_RULE) : machinePill('offline'),
       m.last_seen_at ? h('span', { class: 'seen-badge', title: fmtISO(m.last_seen_at) }, `last seen ${fmtAgo(m.last_seen_at)}`) : null);
   }
   // Drain is a second fact beside the status (SPEC §5.2), on its own line;
@@ -169,8 +192,12 @@ function agentCell(m, rel) {
   // Runner orders (#192): the state, and the command behind the tip.
   const o = m.runner_orders;
   const help = o ? ordersHelp(o, { id: `orders-${m.id}`, pool: poolLabels(m.host) }) : [];
-  const orders = o ? h('div', { class: 'small muted runner-orders', 'data-scope': `runner-orders:${m.id}`, title: ordersWords(o) }, ordersShort(o),
-    help.length ? kit.infoTip([h('p', { class: 'small' }, ordersWords(o)), ...help], { label: `Runner orders on ${m.display_name}`, key: `orders:${m.id}` }) : null) : null;
+  // Watch only is the usual state: a badge, the sentence in its tip. A
+  // refusal (admission_closed) keeps its own short words.
+  const watchOnly = !!o && o.state !== 'on' && !o.admission_closed;
+  const orders = o ? h('div', { class: 'small muted runner-orders', 'data-scope': `runner-orders:${m.id}`, title: ordersWords(o) },
+    watchOnly ? h('span', { class: 'chip quiet' }, 'Watch only') : ordersShort(o),
+    help.length || watchOnly ? kit.infoTip([h('p', { class: 'small' }, ordersWords(o)), ...help], { label: `Runner orders on ${m.display_name}`, key: `orders:${m.id}` }) : null) : null;
   return h('span', { class: 'agent-cell' },
     h('span', { class: 'agent-ver' }, version ? h('span', { class: 'mono' }, version) : kit.dash(), ag.driftMarker(m)),
     rem && rem.text ? h('div', { class: 'small muted agent-remedy' }, rem.text) : null,
@@ -230,7 +257,11 @@ export function view(ctx, data) {
   const match = m => Object.hasOwn(byMachine || {}, m.id) ? byMachine[m.id] : null;
   // Runners whose labels are not known might match: such a machine is not dimmed.
   const dim = m => byMachine && complete ? !match(m) : !groupOn && notServing(m);
-  main.appendChild(ui.pageHead(ctx, 'Machines', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
+  const status = statusOf(ctx);
+  // The counts, like the Online and Offline lists, leave out the machines the
+  // other filters dim.
+  const matching = items.filter(m => !dim(m));
+  main.appendChild(ui.pageHead(ctx, 'Machines', items.length ? statusFilter(ctx, matching, status) : null, projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
   const labelStatus = labels.status(ctx, labelSel);
@@ -280,8 +311,9 @@ export function view(ctx, data) {
   const scope = byMachine && (complete || matched) ? ` · ${matched} matching`
     : filterOn && !groupOn ? ` · ${serving} serving ${projects.label(sel.repos)}` : '';
   const title = `${items.length} machines · ${online} online${scope}`;
+  const shown = status.key === 'all' ? items : matching.filter(status.has);
   main.appendChild(ui.panel(title,
-    ui.table(cols, items, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
+    !shown.length ? kit.emptyState({ text: `No ${status.key} machines.`, inline: true }) : ui.table(cols, shown, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
   if (byMachine && (complete || matched)) main.appendChild(h('p', { class: 'small muted' }, groupOn
     ? 'Matching counts use the last verified runner group membership; busy and online are live, from the agents. Busy runner totals and resource metrics cover each machine.'
     : 'Matching counts use GitHub\'s labels; without them, the labels of jobs a runner ran. Busy runner totals and resource metrics cover each machine.'));
