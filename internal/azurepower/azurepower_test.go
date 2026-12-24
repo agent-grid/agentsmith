@@ -577,10 +577,10 @@ func TestNothingLeaks(t *testing.T) {
 	f.now = testNow.Add(2 * time.Hour)
 	printed = append(printed, c.Start(ctx, testVM).Error())
 	key := testKeys()[0]
-	// What a print of the client itself must not hold: it has the ids and
-	// the hosts as plain settings, but never the token or the key.
 	secrets := []string{testToken, "eyJ", key.D.String(), key.Primes[0].String(), key.Primes[1].String(),
-		fmt.Sprintf("%x", key.D), fmt.Sprintf("%x", key.Primes[0])}
+		fmt.Sprintf("%x", key.D), fmt.Sprintf("%x", key.Primes[0]),
+		"FAKE-AZURE-MESSAGE", "FAKE-ENTRA-MESSAGE", "build-1", testSub, testTenant, testClient,
+		"oauth2", f.url, "key.pem", "example"}
 	for _, r := range f.requests {
 		if r.Path == tokenPath {
 			secrets = append(secrets, r.Body)
@@ -594,10 +594,22 @@ func TestNothingLeaks(t *testing.T) {
 			}
 		}
 	}
-	holds(fmt.Sprintf("%v %+v %#v", c, c, c), secrets)
 	for _, p := range printed {
-		holds(p, append(secrets, "FAKE-AZURE-MESSAGE", "FAKE-ENTRA-MESSAGE", "build-1", testSub, testTenant, testClient,
-			"oauth2", f.url, "key.pem", "example"))
+		holds(p, secrets)
+	}
+	// The client itself, as a pointer, a value and a field: a fixed word.
+	type holder struct {
+		C *Client
+		V Client
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x"} {
+		for _, v := range []any{c, *c, holder{c, *c}, &holder{c, *c}, []*Client{c}} {
+			p := fmt.Sprintf(verb, v)
+			holds(p, secrets)
+			if !strings.Contains(p, "azurepower.Client") && !strings.Contains(p, "0x") {
+				t.Fatalf("%s prints %.40q", verb, p)
+			}
+		}
 	}
 }
 

@@ -1,3 +1,5 @@
+//go:build !windows
+
 package azurepower
 
 import (
@@ -195,12 +197,57 @@ func TestNewRefusesKeyThatIsAPipe(t *testing.T) {
 	wantRefused(t, cfg, "azurepower: key_file: is not a regular file") // and it does not hang
 }
 
+// owners makes the key's directory and the key file look owned by these
+// users: a test can't give a file away without being root.
+func owners(t *testing.T, dir, file uint32) {
+	t.Helper()
+	before := ownerOf
+	ownerOf = func(fi os.FileInfo) (uint32, bool) {
+		if fi.IsDir() {
+			return dir, true
+		}
+		return file, true
+	}
+	t.Cleanup(func() { ownerOf = before })
+}
+
 func TestNewRefusesKeyOfAnotherUser(t *testing.T) {
 	cfg := testFiles(t)
-	ours := euid
-	euid = func() int { return ours() + 1 }
-	t.Cleanup(func() { euid = ours })
+	self := uint32(os.Geteuid())
+	owners(t, self, self+1)
 	wantRefused(t, cfg, "azurepower: key_file: is not owned by the user this runs as")
+}
+
+func TestNewRefusesKeyOfRoot(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("runs as root")
+	}
+	cfg := testFiles(t)
+	owners(t, uint32(os.Geteuid()), 0)
+	wantRefused(t, cfg, "azurepower: key_file: is not owned by the user this runs as")
+}
+
+func TestNewRefusesKeyInDirectoryOfAnotherUser(t *testing.T) {
+	cfg := testFiles(t)
+	self := uint32(os.Geteuid())
+	owners(t, self+1, self)
+	wantRefused(t, cfg, "azurepower: key_file: its directory is not owned by the user this runs as, or root")
+}
+
+func TestNewAcceptsKeyInDirectoryOfRoot(t *testing.T) {
+	cfg := testFiles(t)
+	owners(t, 0, uint32(os.Geteuid()))
+	if _, err := New(cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNewRefusesKeyWhoseOwnerCantBeRead(t *testing.T) {
+	cfg := testFiles(t)
+	before := ownerOf
+	ownerOf = func(os.FileInfo) (uint32, bool) { return 0, false }
+	t.Cleanup(func() { ownerOf = before })
+	wantRefused(t, cfg, "azurepower: key_file: its directory is not owned by the user this runs as, or root")
 }
 
 func TestNewRefusesKeyThatDoesNotMatch(t *testing.T) {

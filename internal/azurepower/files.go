@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 )
 
@@ -21,9 +20,6 @@ const (
 	// minKeyBits is the shortest RSA key Entra takes for a certificate.
 	minKeyBits = 2048
 )
-
-// euid is the user this process runs as. Only tests change it.
-var euid = os.Geteuid
 
 // certificate is what is kept of the certificate file.
 type certificate struct {
@@ -38,7 +34,8 @@ func loadCert(path string) (certificate, string) {
 	if path == "" {
 		return certificate{}, "not set"
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	// nonBlock: a pipe must not hang.
+	f, err := os.OpenFile(path, os.O_RDONLY|nonBlock, 0)
 	if err != nil {
 		return certificate{}, "can't be opened"
 	}
@@ -69,8 +66,8 @@ func loadCert(path string) (certificate, string) {
 }
 
 // loadKey reads the private key that belongs to cert, from a file that only
-// the user this process runs as can read or replace. It returns the signing
-// function, never the key.
+// the user this process runs as can read or replace (openKey, per system). It
+// returns the signing function, never the key.
 func loadKey(path string, cert certificate) (func([]byte) ([]byte, error), string) {
 	if path == "" {
 		return nil, "not set"
@@ -79,34 +76,11 @@ func loadKey(path string, cert certificate) (func([]byte) ([]byte, error), strin
 	if err != nil {
 		return nil, "can't be opened"
 	}
-	// The directory first: who can write there can put another file in place.
-	dir, err := os.Stat(filepath.Dir(abs))
-	if err != nil || !dir.IsDir() {
-		return nil, "can't be opened"
-	}
-	if dir.Mode().Perm()&0o022 != 0 {
-		return nil, "its directory is writable by group or others"
-	}
-	// O_NOFOLLOW refuses a symbolic link. O_NONBLOCK: a pipe must not hang.
-	f, err := os.OpenFile(abs, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		if fi, statErr := os.Lstat(abs); statErr == nil && !fi.Mode().IsRegular() {
-			return nil, "is not a regular file"
-		}
-		return nil, "can't be opened"
+	f, reason := openKey(abs)
+	if reason != "" {
+		return nil, reason
 	}
 	defer f.Close()
-	// The open file is what is checked, not the name again.
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		return nil, "is not a regular file"
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int64(st.Uid) != int64(euid()) {
-		return nil, "is not owned by the user this runs as"
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, "is open to group or others (want mode 0600)"
-	}
 	data, reason := readRegular(f)
 	if reason != "" {
 		return nil, reason

@@ -19,6 +19,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +40,8 @@ const (
 	readQuery  = "api-version=2025-04-01&$expand=instanceView"
 	postQuery  = "api-version=2025-04-01"
 )
+
+var guid4RE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 var testNow = time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 
@@ -82,6 +86,9 @@ func keyPEM(t *testing.T, key any) []byte {
 // should: the key 0600 in a 0700 directory.
 func testFiles(t *testing.T) Config {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("no key file is accepted on Windows")
+	}
 	key := testKeys()[0]
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o700); err != nil {
@@ -253,8 +260,8 @@ func (f *fake) checkAssertion(r *http.Request) {
 		t.Errorf("assertion iss/sub = %q/%q", claims.Iss, claims.Sub)
 	case claims.Nbf > now || claims.Iat > now || claims.Exp <= now || claims.Exp > now+600:
 		t.Errorf("assertion times: nbf %d iat %d exp %d at %d", claims.Nbf, claims.Iat, claims.Exp, now)
-	case len(claims.Jti) < 32 || f.jtis[claims.Jti]:
-		t.Errorf("assertion jti is short or used twice")
+	case !guid4RE.MatchString(claims.Jti) || f.jtis[claims.Jti]:
+		t.Errorf("assertion jti is no version 4 GUID, or used twice")
 	}
 	f.jtis[claims.Jti] = true
 }

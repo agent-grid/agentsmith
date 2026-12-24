@@ -7,6 +7,8 @@ package azurepower
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -105,6 +107,10 @@ type Client struct {
 	tokenLock chan struct{}
 	cached    token
 }
+
+// Format prints a fixed word for every verb, so that no log line gets the
+// tenant, the client id or anything else of a client.
+func (c Client) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "azurepower.Client") }
 
 var uuidRE = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 

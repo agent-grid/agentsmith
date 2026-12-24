@@ -53,8 +53,10 @@ The dashboard refuses the key file unless all of this is true, and says which pa
 - it is a regular file, not a symbolic link,
 - it is owned by the account the dashboard runs as,
 - group and others have no access to it (mode `0600` or `0400`),
-- group and others can't write to its directory (use `0700`),
+- its directory is owned by that account or by root, and group and others can't write to it (use `0700`),
 - it is an unencrypted RSA key of 2048 bits or more, in PEM, and belongs to the certificate.
+
+The dashboard runs on macOS and Linux; on Windows every key file is refused.
 
 No CI runner may run as that account, and no runner account may be able to read that directory or become that account.
 
@@ -89,6 +91,8 @@ Assign it **on each VM the dashboard may stop and start, not on the resource gro
 az role assignment create --assignee <client-id> --role "AgentSmith VM power" \
   --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/build-1
 ```
+
+`instanceView/read` may not be needed: the dashboard reads the power state with a `GET` on the VM itself (`$expand=instanceView`), and Microsoft's pages don't say whether that asks for more than `virtualMachines/read`. It is a read-only right, and Microsoft's own start and stop roles carry it, so it stays in the role until a real read has shown it can go.
 
 Don't use `Virtual Machine Contributor`: it can also delete and reconfigure. A machine without the assignment can be listed in the settings, but the dashboard can't read it and so never stops or starts it.
 

@@ -5,8 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -69,17 +69,20 @@ func (c *Client) tokenEndpoint() string {
 // assertion is the signed JWT that stands in for a client secret.
 // https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials
 func (c *Client) assertion() (string, bool) {
+	// The jti is a random GUID (version 4), as Entra's page asks.
 	id := make([]byte, 16)
 	if _, err := rand.Read(id); err != nil {
 		return "", false
 	}
+	id[6], id[8] = id[6]&0x0f|0x40, id[8]&0x3f|0x80
+	jti := fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:])
 	now := c.now()
 	header, _ := json.Marshal(map[string]string{"alg": "PS256", "typ": "JWT", "x5t#S256": c.cert.thumbprint})
 	claims, _ := json.Marshal(map[string]any{
 		"aud": c.tokenEndpoint(),
 		"iss": c.clientID,
 		"sub": c.clientID,
-		"jti": hex.EncodeToString(id),
+		"jti": jti,
 		"iat": now.Unix(),
 		"nbf": now.Add(-clockSkew).Unix(),
 		"exp": now.Add(assertionLife).Unix(),
