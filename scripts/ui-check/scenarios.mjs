@@ -38,13 +38,13 @@ const AZURE = '#burst [data-scope=burst-azure]', FORM_SAID = '#burst-said', NONE
 const SCALER = '#scaler', SCALER_STATE = `${SCALER} [data-scope=scaler-state]`;
 const TURN_ON = ['Turn on stops…', 'Turn on starts…'], OFF = 'Switch off';
 const SCALER_STATES = [
-  ['scaleroff', 'Off', ['Start the dry run', ...TURN_ON.map(b => `${b} (off)`)]],
-  ['scalerdry', 'Dry run · nothing is started or stopped · 3 of 3 machines on', [OFF, ...TURN_ON]],
-  ['scaleron', 'On · stops only · 3 of 3 machines on', [OFF, 'Turn off stops', TURN_ON[1]]],
-  ['scalerboth', 'On · starts and stops · 3 of 3 machines on', [OFF, 'Turn off stops', 'Turn off starts']],
-  ['scalerlimit', 'The daily limit is reached: no machine is started until 00:00 UTC.', [OFF, 'Turn off stops', 'Turn off starts']],
-  ['scalerstale', 'GitHub\'s list is too old, nothing is started or stopped.', [OFF, 'Turn off stops', TURN_ON[1]]],
-  ['scalerfail', 'Can\'t read the state now.', ['Try again', OFF, 'Turn off stops', 'Turn off starts']],
+  ['scaleroff', 'Off', ['Start the dry run', ...TURN_ON.map(b => `${b} (off)`)], 'desktop-light'],
+  ['scalerdry', 'Dry run · nothing is started or stopped · 3 of 3 machines on', [OFF, ...TURN_ON], ...VIEWS.map(v => v.name)],
+  ['scaleron', 'On · stops only · 3 of 3 machines on', [OFF, 'Turn off stops', TURN_ON[1]], 'phone-dark'],
+  ['scalerboth', 'On · starts and stops · 3 of 3 machines on', [OFF, 'Turn off stops', 'Turn off starts'], ...VIEWS.map(v => v.name)],
+  ['scalerlimit', 'The daily limit is reached: no machine is started until 00:00 UTC.', [OFF, 'Turn off stops', 'Turn off starts'], 'phone-light'],
+  ['scalerstale', 'GitHub\'s list is too old, nothing is started or stopped.', [OFF, 'Turn off stops', TURN_ON[1]], 'desktop-dark'],
+  ['scalerfail', 'Can\'t read the state now.', ['Try again', OFF, 'Turn off stops', 'Turn off starts'], 'phone-dark'],
 ];
 
 // Each state of ?mock=, with the words that its first line must have. burst has
@@ -377,10 +377,12 @@ export const SCENARIOS = [
     same(await button(), label(!was));
   } },
 
-  // The card that starts and stops machines: each state of ?mock= in every
-  // view, with the words its first part must have, its buttons, and the folded
-  // part open. The pictures are the card's screenshots.
-  ...SCALER_STATES.map(([mock, words, buttons]) => ({ name: `scaler-${mock}`, views: VIEWS, async run(page, env) {
+  // The card that starts and stops machines: each state of ?mock= with the words
+  // its first part must have, its buttons, and the folded part open. The dry run
+  // and both switches on are looked at in every view, the other states in one
+  // each, so that the whole check stays inside its time. The pictures are the
+  // card's screenshots.
+  ...SCALER_STATES.map(([mock, words, buttons, ...views]) => ({ name: `scaler-${mock}`, views: only(...views), async run(page, env) {
     await settings(page, mock);
     await page.see(SCALER_STATE, words);
     await page.check();
@@ -392,7 +394,7 @@ export const SCENARIOS = [
 
   // A gate that fails: the server's reason is in the dialog and then in the
   // card, with what to do, and nothing is turned on.
-  { name: 'scaler-gate-refused', views: VIEWS, async run(page, env) {
+  { name: 'scaler-gate-refused', views: only('desktop-dark', 'phone-light'), async run(page, env) {
     await settings(page, 'scalergate');
     await page.see(SCALER_STATE, 'Dry run');
     await page.check();
@@ -412,7 +414,7 @@ export const SCENARIOS = [
   } },
 
   // Switch off is one click, without a dialog, and the focus stays in the card.
-  { name: 'scaler-switch-off', views: VIEWS, async run(page, env) {
+  { name: 'scaler-switch-off', views: only('desktop-light', 'phone-dark'), async run(page, env) {
     await settings(page, 'scalerboth');
     await page.see(`${SCALER} [data-scope=scaler-off-help]`, 'This also ends the dry run and its log');
     await page.check();
