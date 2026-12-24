@@ -127,7 +127,7 @@ process.exit(0);`)
 			"waiting-plain: Both runners in this filter that can take them are busy.", "in ci",
 			"yet jobs are waiting now: see Busy runners."},
 		// Paused (#507): the selected runners are live, the jobs last known.
-		{"4 of 5 online", "1 runner in this filter is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since. None of these online runners can take 106 of them, but runners outside the filter can.",
+		{"4 of 5 online", "1 runner in this filter is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since. None of the online runners in this filter can take 106 of them, but runners outside the filter can.",
 			"waiting-stale: As of ", "yet jobs were waiting at the last GitHub sync: see Busy runners."},
 	} {
 		for _, want := range append(wants, "panel: Runners by what jobs ask for", "says not known here: false", "says no online runner: false", "adds up: true") {

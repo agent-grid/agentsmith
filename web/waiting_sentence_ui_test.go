@@ -114,6 +114,60 @@ console.log(s.text + " / " + s.more);`)
 	}
 }
 
+// ?mock=noagent (#605 review): seven runners can take the jobs, three of them
+// without an agent; a filter leaves those out, and the rows and the card say
+// whose the four are.
+func TestNoAgentUnderAFilter(t *testing.T) {
+	got := runJS(t, mockPrelude+`
+const w = await import("./js/waiting.js");
+for (const f of ["", "runner_labels=linux"]) {
+  const o = await handle("GET", "/api/ui/overview?window=24h&" + f, null, "noagent"), g = o.waiting.groups.find(x => x.labels.includes("size-s"));
+  const s = w.runnersSentence(o.waiting, { idle: o.runners.online - o.runners.busy, busy: o.runners.busy, waiting: true, count: o.live.waiting });
+  console.log([w.plainWhy(g, !!o.waiting.scoped), w.causeText(g, !!o.waiting.scoped), s.text, s.more].join("\n").replace(/\d+m \d+s/g, "T"));
+}
+process.exit(0);`)
+	want := strings.Join([]string{
+		"All 7 runners that can take them are busy; 3 of these runners have no agent.",
+		"7 match, all busy, on build-1; 3 of them have no agent",
+		"6 jobs are waiting for a runner. 1 runner is idle, but it can't take these jobs.",
+		"5 of the jobs ask for Linux, X64 and size-s; 1 more is in 1 other label set. The oldest job has waited T: a long wait. It asks for Linux, X64 and size-s, and the 7 runners with those labels are all busy, on build-1; 3 of these runners have no agent.",
+		"All 4 runners in this filter that can take them are busy.",
+		"4 runners in this filter match, all busy, on build-1",
+		"6 jobs are waiting for a runner. 1 runner in this filter is idle, but it can't take these jobs.",
+		"5 of the jobs ask for Linux, X64 and size-s; 1 more is in 1 other label set. The oldest job has waited T: a long wait. It asks for Linux, X64 and size-s, and the 4 runners in this filter with those labels are all busy, on build-1.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The row's sentence keeps "in this filter" for one runner and for many, on one
+// machine and on several; only the tip says how much a machine is overloaded.
+func TestRowWordsUnderPressure(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const m = (machine, runners, load, more = []) => ({ machine, runners, busy: runners, pressure: [...more, ...(load > 100 ? ["load_high"] : [])], disk_pct: 94, load_pct: load });
+const show = (...matching) => { const g = { jobs: 2, cause: "saturated", matching }; for (const f of [false, true]) console.log(w.plainWhy(g, f) + " | " + w.causeText(g, f)); };
+show(m("mac-1", 1, 101));
+show(m("mac-1", 3, 150, ["disk_full", "memory_swap"]));
+show(m("mac-1", 2, 327), m("mac-2", 1, 400));
+show(m("mac-1", 2, 327), m("mac-2", 1, 40), m("mac-3", 1, 40));
+console.log(w.causeText({ jobs: 1, cause: "saturated", matching: [{ ...m("mac-1", 1, 200), load_pct: null }] }));`)
+	want := strings.Join([]string{
+		"The one runner that can take them is busy, on mac-1, which is overloaded. | 1 matches, busy, on mac-1, which is overloaded: just over the work its processors can do",
+		"The one runner in this filter that can take them is busy, on mac-1, which is overloaded. | 1 runner in this filter matches, busy, on mac-1, which is overloaded: just over the work its processors can do",
+		"All 3 runners that can take them are busy, on mac-1, which is 94% disk-full, swapping and overloaded. | 3 match, all busy, on mac-1, which is 94% disk-full, swapping and overloaded: about 1.5 times the work its processors can do",
+		"All 3 runners in this filter that can take them are busy, on mac-1, which is 94% disk-full, swapping and overloaded. | 3 runners in this filter match, all busy, on mac-1, which is 94% disk-full, swapping and overloaded: about 1.5 times the work its processors can do",
+		"All 3 runners that can take them are busy, on mac-1 and mac-2, which are short of disk or memory, or overloaded. | 3 match, all busy, on mac-1 and mac-2; mac-1 is overloaded: about 3 times the work its processors can do; mac-2 is overloaded: about 4 times the work its processors can do",
+		"All 3 runners in this filter that can take them are busy, on mac-1 and mac-2, which are short of disk or memory, or overloaded. | 3 runners in this filter match, all busy, on mac-1 and mac-2; mac-1 is overloaded: about 3 times the work its processors can do; mac-2 is overloaded: about 4 times the work its processors can do",
+		"All 4 runners that can take them are busy, on mac-1, mac-2 and 1 more; some of these machines are short of disk or memory, or overloaded. | 4 match, all busy, on mac-1, mac-2 and 1 more; mac-1 is overloaded: about 3 times the work its processors can do",
+		"All 4 runners in this filter that can take them are busy, on mac-1, mac-2 and 1 more; some of these machines are short of disk or memory, or overloaded. | 4 runners in this filter match, all busy, on mac-1, mac-2 and 1 more; mac-1 is overloaded: about 3 times the work its processors can do",
+		"1 matches, busy, on mac-1, which is overloaded",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 // The label is named only when the data shows that every idle runner lacks it
 // and every waiting job asks for it; the largest set is named with its count,
 // and never joined with another.
@@ -199,9 +253,15 @@ for (const mode of modes(WAITING_MODES)) {
   const filters = ["", ...(inv.group_options || []).map(g => "runner_groups=" + g.key), ...(inv.options || []).map(o => "runner_labels=" + encodeURIComponent(o.label || o))];
   const pages = await Promise.all(filters.map(f => handle("GET", "/api/ui/overview?window=1h&" + f, null, mode)));
   for (const [i, f] of filters.entries()) {
-    for (const idle of [true, false]) {
-      const o = structuredClone(pages[i]);
+    // As it is, with every runner busy, and with fresh GitHub-hosted jobs that
+    // the Waiting card counts too.
+    for (const variant of ["", "busy", "hosted"]) {
+      const o = structuredClone(pages[i]), idle = variant !== "busy";
       if (!o.waiting) continue;
+      if (variant === "hosted") {
+        o.live.waiting += 30;
+        o.waiting.groups.push({ repo: "acme/web", labels: ["ubuntu-latest"], jobs: 30, hosted: true, cause: "hosted", oldest_created_at: new Date().toISOString() });
+      }
       if (!idle) { o.runners.busy = o.runners.online; Object.assign(o.waiting, { idle_runners: 0, idle_can_take: 0, idle_possible: 0, idle_cant_take: 0 }); }
       const st = staleSync(o.github), free = o.runners.online - o.runners.busy;
       const c = st ? staleRunnersSentence(st, o.waiting, { idle: free, waiting: o.live.waiting })

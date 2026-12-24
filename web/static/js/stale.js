@@ -65,7 +65,7 @@ export function staleRunnersSentence(st, w, { idle, waiting }) {
   // Under a filter: the jobs that none of its runners can take, said last, or
   // alone when that is all of them.
   const cant = outOfReach(w), nCant = cant.reduce((a, g) => a + g.jobs, 0), others = othersCan(cant);
-  const none = nCant ? [`None of these online runners can take ${nCant < waiting ? `${nCant} of them` : waiting === 1 ? 'it' : 'them'}${others ? `, but ${others}` : ''}.`] : [];
+  const none = nCant ? [`None of the online runners${here} can take ${nCant < waiting ? `${nCant} of them` : waiting === 1 ? 'it' : 'them'}${others ? `, but ${others}` : ''}.`] : [];
   const say = more => cardWords([now, `${were}${more}.`, ...none]);
   if (!idle || !w || !w.jobs || nCant >= waiting) return say('');
   const them = waiting === 1 ? 'it' : 'them';

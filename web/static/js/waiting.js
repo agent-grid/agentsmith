@@ -196,14 +196,23 @@ export function askWords(g) {
 // "a", "a and b", "a, b and c".
 const listWords = (l, word = 'and') => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} ${word} ${l[l.length - 1]}`);
 
+// "about 3 times", "about 1.5 times", "just over": a load above 100% of the
+// cores.
+function loadSize(pct) {
+  const x = pct / 100, n = x < 1.95 ? Math.round(x * 10) / 10 : Math.round(x);
+  return n <= 1 ? 'just over' : `about ${n} times`;
+}
+
 // "94% disk-full and swapping", from one matching machine's pressure codes.
-export function pressureWords(m) {
+// size: with how much it is overloaded, for tips.
+export function pressureWords(m, size = false) {
   const p = (m && m.pressure) || [];
   const parts = [];
   if (p.includes('disk_full')) parts.push(`${m.disk_pct != null ? Math.round(m.disk_pct) : 90}% disk-full${m.disk_mount ? ` on ${m.disk_mount}` : ''}`);
   if (p.includes('memory_swap')) parts.push('swapping');
-  // No figure: load as a share of the cores ("327%") says nothing by itself.
-  if (p.includes('load_high')) parts.push('overloaded');
+  // Never as a bare figure: load as a share of the cores ("327%") says nothing
+  // by itself. Last, as its size follows a colon.
+  if (p.includes('load_high')) parts.push(`overloaded${size && m.load_pct > 0 ? `: ${loadSize(m.load_pct)} the work its processors can do` : ''}`);
   return listWords(parts);
 }
 
@@ -267,10 +276,10 @@ function causeWords(g) {
 
 // ", which is 94% disk-full and swapping", after a match line that ends on the
 // one machine; "; mac-1 is overloaded" when it does not. '' without pressure.
-function pressedWords(g) {
+function pressedWords(g, size = false) {
   const ms = g.matching || [], hot = g.cause === 'saturated' ? ms.filter(m => (m.pressure || []).length) : [];
   if (!hot.length) return '';
-  return ms.length === 1 ? `, which is ${pressureWords(hot[0])}` : `; ${hot.map(m => `${m.machine} is ${pressureWords(m)}`).join(', ')}`;
+  return ms.length === 1 ? `, which is ${pressureWords(hot[0], size)}` : `; ${hot.map(m => `${m.machine} is ${pressureWords(m, size)}`).join(size ? '; ' : ', ')}`;
 }
 
 // One idle entry: "4 idle are Linux ARM64, registered to acme/api", "2 idle
@@ -371,9 +380,9 @@ export function queueRowsPlan(w, now, alertS, max) {
 }
 
 // Why a group waits, for the row's tip: its cause, else the match line with
-// what is wrong on the machines.
+// what is wrong on the machines, and how much for load.
 export function causeText(g, inFilter = false) {
-  const c = causeWords(g) || `${matchWords(g, inFilter)}${pressedWords(g)}`;
+  const c = causeWords(g) || `${matchWords(g, inFilter)}${pressedWords(g, true)}`;
   return c[0].toUpperCase() + c.slice(1);
 }
 
