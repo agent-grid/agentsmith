@@ -1,10 +1,11 @@
+//go:build !windows
+
 package server
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -18,10 +19,6 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
-
-func testVM(i int) string {
-	return fmt.Sprintf("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/vm-%d", i+1)
-}
 
 // fakePower is Azure with the two machines of a scalerFixture.
 type fakePower struct {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -110,4 +111,8 @@ func TestScalerCLI(t *testing.T) {
 	if !slices.ContainsFunc(rows, func(r store.AuditRow) bool { return r.Action == store.AuditScalerSettings && r.Actor == store.ActorCLI }) {
 		t.Error("no audit row")
 	}
+}
+
+func testVM(i int) string {
+	return fmt.Sprintf("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/vm-%d", i+1)
 }
