@@ -255,7 +255,8 @@ func couldBeDue(in scaler.Input) (stops map[string]bool, any bool) {
 	any = slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool { return !w.StopOnly && in.Now.Sub(w.Since) > in.Settings.Wait })
 	open := map[string]bool{}
 	for _, o := range in.Open {
-		if o.Failed {
+		// One of the dry run is over at once when the real thing is on.
+		if o.Failed || o.DryRun && (o.Stop && in.Settings.Stops || !o.Stop && in.Settings.Starts) {
 			continue
 		}
 		open[o.Machine] = true

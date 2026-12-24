@@ -275,54 +275,74 @@ func cleanCostSettings(in api.SettingsPatch) (prices *[]api.VMPrice, err error) 
 var errCostsConfirm = errors.New("this change needs the admin password")
 
 // costsWiden: more could be spent after the change: the limit is higher, or a
-// listed machine counts for less. A limit of 0 is none, and a machine without a
-// price is not started.
+// listed machine counts for less, or has a price where it had none and was not
+// started. A limit of 0 is none.
 func costsWiden(cur store.VMCostChange, prices *[]api.VMPrice, limit *api.VMLimit) bool {
 	if !scalerLive(cur.Scaler) {
 		return false
 	}
 	return limit != nil && limit.USDPerDay > cur.Limit.USDPerDay ||
 		prices != nil && slices.ContainsFunc(cur.Scaler.Machines, func(m api.ScalerMachine) bool {
-			was, had := cur.Prices.ComputeUSDPerHour(cur.Names[m.MachineID])
-			is, has := vmcost.Prices(*prices).ComputeUSDPerHour(cur.Names[m.MachineID])
-			return had && has && is < was
+			name := cur.Names[m.MachineID]
+			return cheaper(cur.Prices, name, *prices, name)
 		})
+}
+
+// renameWidens is costsWiden for a new name of machine id: its price goes by it.
+func renameWidens(cur store.VMCostChange, id, name string) bool {
+	return scalerLive(cur.Scaler) && slices.ContainsFunc(cur.Scaler.Machines, func(m api.ScalerMachine) bool { return m.MachineID == id }) &&
+		cheaper(cur.Prices, cur.Names[id], cur.Prices, name)
+}
+
+// cheaper: name in next has a price, and in cur wasName had none or a higher one.
+func cheaper(cur vmcost.Prices, wasName string, next vmcost.Prices, name string) bool {
+	was, had := cur.ComputeUSDPerHour(wasName)
+	is, has := next.ComputeUSDPerHour(name)
+	return has && (!had || is < was)
 }
 
 // patchVMCosts saves the prices and the limit of a settings change, both or
 // neither; false when it answered.
 func (s *Server) patchVMCosts(w http.ResponseWriter, r *http.Request, prices *[]api.VMPrice, limit *api.VMLimit, password string) bool {
-	save := func(passwordHash string) error {
+	answered, err := s.confirmCosts(w, r, password, func(passwordHash string) error {
 		return s.Store.UpdateVMCosts(r.Context(), passwordHash, prices, limit, func(cur store.VMCostChange) error {
 			if passwordHash == "" && costsWiden(cur, prices, limit) {
 				return errCostsConfirm
 			}
 			return nil
 		})
-	}
-	err := save("")
-	if errors.Is(err, errCostsConfirm) {
-		if password == "" { // the form learns from this that it has to ask: no wrong try
-			writeError(w, http.StatusUnauthorized, "wrong_password", "While machines are started or stopped automatically, a higher limit or a lower price needs the admin password.")
-			return false
-		}
-		hash := s.confirmedPasswordHash(w, r, nil, func() string { return password }, "machine costs")
-		if hash == "" {
-			return false
-		}
-		if s.scaler.confirmed != nil {
-			s.scaler.confirmed()
-		}
-		err = save(hash)
-	}
-	if errors.Is(err, store.ErrPasswordChanged) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "The admin password changed; sign in again.")
+	})
+	if answered {
 		return false
 	}
 	if err != nil {
 		s.internalError(w, r, err)
 	}
 	return err == nil
+}
+
+// confirmCosts runs save, and when that says errCostsConfirm once more with the
+// hash that password was checked against. answered: it wrote why not.
+func (s *Server) confirmCosts(w http.ResponseWriter, r *http.Request, password string, save func(passwordHash string) error) (answered bool, err error) {
+	if err = save(""); !errors.Is(err, errCostsConfirm) {
+		return false, err
+	}
+	if password == "" { // the form learns from this that it has to ask: no wrong try
+		writeError(w, http.StatusUnauthorized, "wrong_password", "While machines are started or stopped automatically, a higher limit, a lower price or a first price needs the admin password.")
+		return true, nil
+	}
+	hash := s.confirmedPasswordHash(w, r, nil, func() string { return password }, "machine costs")
+	if hash == "" {
+		return true, nil
+	}
+	if s.scaler.confirmed != nil {
+		s.scaler.confirmed()
+	}
+	if err = save(hash); errors.Is(err, store.ErrPasswordChanged) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "The admin password changed; sign in again.")
+		return true, nil
+	}
+	return false, err
 }
 
 func cleanVMPrices(in []api.VMPrice) ([]api.VMPrice, error) {

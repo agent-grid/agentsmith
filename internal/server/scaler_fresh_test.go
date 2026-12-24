@@ -310,10 +310,17 @@ func TestScalerRunnersStale(t *testing.T) {
 		}
 		if live {
 			l.wantAlerts("runners_stale 1")
+			// Whom the groups allow comes from the full sync alone, and that is
+			// known for some minutes only: it read them, too long ago for the rest.
+			l.groups(l.e.now().Add(-scalerListAge - time.Second))
 			l.hub(func() { l.gh.down = false })
+			before := l.reads()
 			l.pass(true) // a list is asked for once in 90 s, also when that failed
 			l.pass(true)
 			l.wantSent("deallocate 1")
+			if l.reads() == before {
+				t.Error("stopped on an old list")
+			}
 			l.wantAlerts()
 		}
 	}
@@ -755,8 +762,7 @@ func TestScalerWhileTheSyncIsPaused(t *testing.T) {
 	paused := func() *liveFixture {
 		l := idling(t)
 		l.status(func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseBudget })
-		l.e.advance(2 * time.Minute)
-		l.beat()
+		l.quiet(2 * time.Minute)
 		l.queueRead(l.e.now())
 		if gh, err := l.e.st.JobGitHubStatus(t.Context()); err != nil || !gh.Stale || gh.Queue.Stale {
 			t.Fatalf("%+v %v", gh, err)

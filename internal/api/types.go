@@ -1560,6 +1560,9 @@ type RunnerOrderEntry struct {
 
 type MachinePatch struct {
 	DisplayName string `json:"display_name"`
+	// Password: when machines are really started or stopped and the new name
+	// gives this one a price or a lower one (SPEC.md §3.9).
+	Password string `json:"password,omitempty"`
 }
 
 // Drain ends (DrainRequest.Until, MachineDrain.Until).

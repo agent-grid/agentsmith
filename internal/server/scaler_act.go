@@ -617,11 +617,14 @@ func (s *Server) sharedList(client *github.Client, scope string, decided time.Ti
 	c.actMu.Lock()
 	base := c.base // no one machine's: others wait for it too
 	c.actMu.Unlock()
+	// A client makes one request at a time, and the caller goes on with its own:
+	// it reads several lists at once, or gives up on a slow one.
+	own := *client
 	s.goBackground(func() {
 		defer close(l.done)
 		ctx, cancel := context.WithTimeout(base, c.listMax) // a later answer is too old
 		defer cancel()
-		if l.runners, l.err = listRunners(ctx, client, scope); l.err != nil && ctx.Err() != nil {
+		if l.runners, l.err = listRunners(ctx, &own, scope); l.err != nil && ctx.Err() != nil {
 			l.err = ctx.Err()
 		}
 	})

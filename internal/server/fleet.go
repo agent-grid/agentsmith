@@ -455,7 +455,18 @@ func (s *Server) handleMachinePatch(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "display_name must be 1–%d bytes", maxString)
 		return
 	}
-	err := s.Store.RenameMachine(r.Context(), r.PathValue("id"), name, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)})
+	id := r.PathValue("id")
+	answered, err := s.confirmCosts(w, r, p.Password, func(passwordHash string) error {
+		return s.Store.RenameMachineIf(r.Context(), id, name, passwordHash, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)}, func(cur store.VMCostChange) error {
+			if passwordHash == "" && renameWidens(cur, id, name) {
+				return errCostsConfirm
+			}
+			return nil
+		})
+	})
+	if answered {
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
 		return

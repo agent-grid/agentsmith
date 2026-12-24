@@ -30,8 +30,8 @@ func TestScalerStartAfterADowntime(t *testing.T) {
 	l.exec(`DELETE FROM jobs`)
 	l.e.advance(30 * time.Minute)
 	l.sync()
-	l.decideNow() // before Azure was read once
 	l.az.set(func() { l.az.fail["read"] = &azureError{Code: "unavailable"} })
+	l.decideNow() // and it looks at Azure at once
 	l.restart()
 	if a := l.auto()[0]; a.EndedAt != nil || a.Error != "unavailable" {
 		t.Errorf("row %+v", a)
@@ -828,6 +828,42 @@ func TestScalerCostsPasswordChanged(t *testing.T) {
 	}
 }
 
+// A machine's price goes by its name, so while live a name that gives it a lower
+// price, or a first one, needs the password too.
+func TestScalerRenameNeedsThePassword(t *testing.T) {
+	l := waiting(t)
+	rename := func(want int, id, name, password string) {
+		t.Helper()
+		got := string(l.e.mustStatus(want, "PATCH", "/api/ui/machines/"+id, api.MachinePatch{DisplayName: name, Password: password}))
+		if want == 401 && !strings.Contains(got, "wrong_password") {
+			t.Errorf("%s: %s", name, got)
+		}
+		var now string
+		if err := l.e.st.DB.QueryRow(`SELECT display_name FROM machines WHERE id = ?`, id).Scan(&now); err != nil || (now == name) != (want == 200) {
+			t.Errorf("%s: now %q, %v", name, now, err)
+		}
+	}
+	usd := func(v float64) *float64 { return &v }
+	if err := l.e.st.PutSetting(t.Context(), store.SettingVMPrices, []api.VMPrice{
+		{Names: []string{"build-1"}, ComputeUSDPerHour: usd(0.02)}, {Names: []string{"cheap-*"}, ComputeUSDPerHour: usd(0.01)}, {Names: []string{"dear-*"}, ComputeUSDPerHour: usd(0.03)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := l.id[0]
+	rename(401, id, "cheap-1", "")
+	rename(401, id, "cheap-1", "nope")
+	rename(200, id, "dear-1", "")
+	rename(200, id, "nobody-1", "") // without a price it is not started
+	rename(401, id, "dear-2", "")
+	rename(200, id, "dear-2", testPassword)
+	rename(200, id, "cheap-1", testPassword)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines = s.Machines[1:] })
+	rename(200, id, "dear-1", "")
+	rename(200, id, "cheap-2", "") // it is not on the list
+	l.live(false, false)
+	rename(200, l.id[1], "cheap-3", "") // nothing is live
+}
+
 // Turning off, or taking off the list, is never refused, whatever became of a
 // start or stop that is under way, in the dashboard and on the command line.
 func TestScalerOffUnderEveryAction(t *testing.T) {
@@ -988,9 +1024,9 @@ func TestScalerAsksWhatAStartNeeds(t *testing.T) {
 	l.wantSent("start 1")
 }
 
-// While live, a lower price of a listed machine lets more be spent, so it needs
-// the password, by a pattern too. A higher, a new or a removed one does not,
-// and the day a machine cost money without a price nothing is started.
+// While live, a lower price of a listed machine, or a first one, lets more be
+// spent, so it needs the password, by a pattern too. A higher or a removed one
+// does not, and the day a machine cost money without a price nothing is started.
 func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
 	l := waiting(t)
 	patch := func(want int, password string, rows ...string) {
@@ -1016,6 +1052,15 @@ func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
 	patch(200, testPassword, lower, two)
 	patch(200, "", row("build-1", "0.03"), two)
 	patch(200, "", one, two, row("other-1", "0.001"))
+	patch(200, "", two) // a machine without a price is not started
+	// Removed for free, it does not come back for less, or at all, without it.
+	for _, r := range []string{lower, one, row("build-1", "5"), row("build-*", "5")} {
+		l.prices(-1, 0.02)
+		if got := string(l.e.mustStatus(401, "PATCH", "/api/ui/settings", `{"vm_prices":[`+r+`,`+two+`]}`)); !strings.Contains(got, "wrong_password") {
+			t.Error(got)
+		}
+	}
+	l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"vm_prices":[`+one+`,`+two+`],"password":"`+testPassword+`"}`)
 	l.live(false, false)
 	patch(200, "", lower, two)
 

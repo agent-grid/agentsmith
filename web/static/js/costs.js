@@ -220,7 +220,7 @@ export function costCard(ctx, store, bill) {
       } catch (err) {
         // Machines are started automatically, and this could let them cost more.
         if (err.code !== 'wrong_password') throw err;
-        const done = await confirmPassword({ ctx, opener: save, confirmLabel: 'Save', detail: 'The daily limit goes up, or a machine counts for less.',
+        const done = await confirmPassword({ ctx, opener: save, confirmLabel: 'Save', detail: 'The daily limit goes up, or a machine counts for less or gets its first price.',
           why: 'Asked again so a signed-in browser alone cannot raise what automatically started machines may cost.',
           action: password => store.costs({ ...patch, password }) });
         if (!done) return;
