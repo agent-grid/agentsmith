@@ -6,6 +6,7 @@ package burst
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ type Group struct {
 	Repo   string
 	Labels []string
 	Jobs   []time.Time // when each was created
+	// Unseen: how many of Jobs at each time the last read of the queue did not
+	// see (by creation time). They are counted, and no VM is wanted for them.
+	Unseen map[time.Time]int
 	// Idle: the idle runners known to be able to take these jobs, each by
 	// a number that is the same in every group it can serve.
 	Idle []int
@@ -76,17 +80,25 @@ func Decide(in Input) Decision {
 		}
 		d := GroupDecision{Repo: g.Repo, Labels: g.Labels, Waiting: len(g.Jobs), Oldest: slices.MinFunc(g.Jobs, time.Time.Compare)}
 		var overdue []job
+		unseen := maps.Clone(g.Unseen)
 		for _, t := range g.Jobs {
-			if in.Now.Sub(t) > wait {
-				overdue = append(overdue, job{len(out.Groups), t})
+			if in.Now.Sub(t) <= wait {
+				continue
 			}
+			d.Overdue++
+			if unseen[t] > 0 {
+				unseen[t]--
+				continue
+			}
+			overdue = append(overdue, job{len(out.Groups), t})
 		}
-		d.Overdue = len(overdue)
 		switch {
 		case in.Stale:
 			d.Reason = api.BurstReasonStale
 		case d.Overdue == 0:
 			d.Reason = api.BurstReasonNotOverdue
+		case len(overdue) == 0: // none that the last read saw
+			d.Reason = api.BurstReasonStale
 		case g.Public:
 			d.Reason = api.BurstReasonPublicRepo
 		case PoolFor(in.Settings.Pools, g.Repo, g.Labels) < 0:

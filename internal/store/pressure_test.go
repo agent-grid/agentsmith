@@ -11,10 +11,10 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// v35 adds pressure to a v34 database. A sample without a value stays without
+// v37 adds pressure to a v36 database. A sample without a value stays without
 // it and does not count in its bucket: never 0.
 func TestPressureStored(t *testing.T) {
-	const version = 35
+	const version = 37
 	if len(migrations) < version || !strings.Contains(migrations[version-1], "ADD COLUMN psi_cpu_some ") {
 		t.Fatalf("migration %d does not add psi_cpu_some", version)
 	}

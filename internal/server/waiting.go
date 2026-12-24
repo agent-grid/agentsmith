@@ -33,20 +33,24 @@ func openJobsFrom(now time.Time, g api.GitHubStatus) time.Time {
 	return openJobsAt(now, g).Add(-waitingHorizon)
 }
 
-// openJobsAt is the time waits are measured to: now, or the last successful
-// sync while open jobs are only last known. A wait never grows, and never
-// becomes a warning, while nothing new is known.
+// openJobsAt is the time waits are measured to: the start of the last read
+// of the queue, a fast one or a full sync's (SPEC.md §3.1 "Queue read"). A
+// wait is only as old as the data: it never grows, and never becomes a
+// warning, while nothing new is known. Now, before any read is recorded.
 func openJobsAt(now time.Time, g api.GitHubStatus) time.Time {
+	at := now
 	if g.Stale && g.LastSuccessAt != nil && g.LastSuccessAt.Before(now) {
-		return *g.LastSuccessAt
+		at = *g.LastSuccessAt
 	}
-	return now
+	if g.Queue != nil && g.Queue.ReadAt != nil && g.Queue.ReadAt.Before(now) && (at.Equal(now) || g.Queue.ReadAt.After(at)) {
+		at = *g.Queue.ReadAt
+	}
+	return at
 }
 
 // waitPicture is the live waiting picture with per-machine counts.
 type waitPicture struct {
 	now      api.WaitingNow
-	oldest   *time.Time
 	reserved int            // online runners with a reserved label
 	machine  map[string]int // machine id → idle runners that can't take (reserved left out)
 	machRes  map[string]int // machine id → online runners with a reserved label
@@ -59,6 +63,11 @@ type waitPicture struct {
 	runners []routing.Runner
 	jobs    []routing.Job
 	queued  []routing.Job // the jobs with status queued: ready for a runner now
+	// queueAt is the time waits are measured to (openJobsAt).
+	queueAt time.Time
+	queue   queueNow // what jobs and queued come from
+	// read is what the store says of that read, for stopsHeld.
+	read *api.QueueRead
 	// Per runner: as loadFleet read it, and its machine.
 	online []routeRunner
 	hosts  []routeMachine
@@ -79,31 +88,6 @@ type consentSuggestion struct {
 	repo string
 }
 
-// waitingJobs is the same set as the Overview's "Waiting for a runner":
-// confirmed by GitHub and not started, or while gh is stale those last known.
-// queued leaves out those GitHub holds
-// back (waiting for an approval, pending): no runner could start them yet.
-func (s *Server) waitingJobs(ctx context.Context, now time.Time, gh api.GitHubStatus, repos ...string) (jobs, queued []routing.Job, err error) {
-	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, gh), To: now, ActiveOnly: true, Repos: repos})
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, j := range active {
-		if (j.Unconfirmed && !j.LastKnown) || j.Status == "in_progress" {
-			continue
-		}
-		job := routing.Job{ID: j.ID, Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt, EarlierRead: j.EarlierRead}
-		if j.ConfirmedAt != nil {
-			job.ReadAt = *j.ConfirmedAt
-		}
-		jobs = append(jobs, job)
-		if j.Status == "queued" {
-			queued = append(queued, job)
-		}
-	}
-	return jobs, queued, nil
-}
-
 // waitingPicture reads the waiting jobs and the serving runners and
 // classifies them (internal/routing). With a project filter (SPEC §7.1)
 // only the repos' jobs wait, like the Live jobs list; every serving runner
@@ -115,16 +99,12 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		return out, err
 	}
 	out.now.Stale, out.now.AsOf = status.Stale, status.LastSuccessAt
-	jobs, queued, err := s.waitingJobs(ctx, now, status, repos...)
+	q, err := s.queue(ctx, now, status, repos...)
 	if err != nil {
 		return out, err
 	}
-	for _, j := range jobs {
-		if out.oldest == nil || j.CreatedAt.Before(*out.oldest) {
-			t := j.CreatedAt
-			out.oldest = &t
-		}
-	}
+	jobs, queued := q.Waiting, q.Ready
+	out.now.PendingJobs, out.queueAt, out.queue, out.read = q.Pending, openJobsAt(now, status), q, status.Queue
 	step(ctx, "waiting_jobs")
 	machines, listing, err := s.loadFleet(ctx, nil)
 	if err != nil {
@@ -226,9 +206,10 @@ func fleetGroup(g routing.Group) bool { return !g.Hosted && len(g.Labels) > 0 }
 // consent suggestions.
 func (p *waitPicture) classify() (routing.Waiting, error) {
 	w := routing.Classify(p.runners, p.jobs)
-	p.now = api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf, Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
+	p.now = api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf, PendingJobs: p.now.PendingJobs, Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
+	waits := longestWaits(p.jobs, p.queueAt, jobGroup)
 	for _, g := range w.Groups {
-		ag := api.WaitingGroup{Stale: p.now.Stale, Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
+		ag := api.WaitingGroup{LongestWaitS: waits[routing.GroupKey(g.Repo, g.Labels)], Stale: p.now.Stale, Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
 			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy,
 			Possible: g.Possible, PossibleBusy: g.PossibleBusy,
 			PossibleLabelsUnknown: g.PossibleUnknown, PossibleLabelsUnknownBusy: g.PossibleUnknownBusy}
@@ -264,7 +245,7 @@ func (p waitPicture) scoped(sc *overviewScope) (waitPicture, error) {
 	for _, r := range sc.runners {
 		in[[2]string{r.MachineID, r.RootHash}] = true
 	}
-	out := waitPicture{now: api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf}, jobs: p.jobs, oldest: p.oldest, pressure: p.pressure, machines: p.machines}
+	out := waitPicture{now: api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf}, jobs: p.jobs, queueAt: p.queueAt, pressure: p.pressure, machines: p.machines}
 	for i, r := range p.online {
 		if m := p.hosts[i]; in[[2]string{m.row.ID, r.rootHash}] {
 			out.runners, out.online, out.hosts = append(out.runners, p.runners[i]), append(out.online, r), append(out.hosts, m)
@@ -320,12 +301,13 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 	out.Capability, out.CapabilityUnlabelled = []api.LabelCapability{}, unlabelled
 	out.CapabilityMore = max(len(sets)-maxCapabilityRows, 0)
 	used := analytics.LabelUsage(records, usage)
+	waits := longestWaits(wait.jobs, wait.queueAt, func(j routing.Job) string { return routing.LabelKey(j.Labels) })
 	for i, c := range sets[:min(len(sets), maxCapabilityRows)] {
 		ask := routing.AskOf(c.Labels)
 		out.Capability = append(out.Capability, api.LabelCapability{Stale: wait.now.Stale, Labels: c.Labels,
 			Ask:     api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)},
 			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
-			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest),
+			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest), LongestWaitS: waits[routing.LabelKey(c.Labels)],
 			WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingPossibleBusy: c.WaitingPossibleBusy,
 			WaitingUnmatched:      c.WaitingUnmatched,
 			PossibleLabelsUnknown: c.PossibleUnknown, PossibleLabelsUnknownBusy: c.PossibleUnknownBusy,
@@ -352,14 +334,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	wait := func(oldest time.Time) *int64 {
-		v := int64(max(now.Sub(oldest), 0) / time.Second)
-		return &v
-	}
-	q := store.QueueSample{T: now, Waiting: p.now.Jobs, IdleCantTake: p.now.IdleCantTake}
-	if p.oldest != nil {
-		q.OldestWaitS = wait(*p.oldest)
-	}
+	q := store.QueueSample{T: now, Waiting: p.now.Jobs, IdleCantTake: p.now.IdleCantTake, OldestWaitS: longestWait(p.jobs, p.queueAt)}
 	// Per repo, so a project filter can sum its repos' waits: watched repos
 	// only (jobs of a repo unwatched in the last 72 h still count in the
 	// fleet row, but get no row of their own).
@@ -376,7 +351,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		}
 		r := perRepo[k]
 		r.T, r.Waiting = now, r.Waiting+g.Jobs
-		if w := wait(g.OldestCreatedAt); r.OldestWaitS == nil || *w > *r.OldestWaitS {
+		if w := g.LongestWaitS; w != nil && (r.OldestWaitS == nil || *w > *r.OldestWaitS) {
 			r.OldestWaitS = w
 		}
 		perRepo[k] = r
@@ -398,7 +373,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 	if err := s.Store.AddQueueSample(ctx, q, perRepo); err != nil {
 		return err
 	}
-	s.scale(ctx, now, p, settings) // a failure there is no failure of the sample
+	s.wakeScaler()
 	return nil
 }
 

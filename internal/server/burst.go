@@ -161,12 +161,16 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	out := &api.BurstState{Mode: st.Burst.Mode, AsOf: now, MaxUSDPerDay: st.Burst.MaxUSDPerDay, VMUSDPerHour: st.Burst.VMUSDPerHour, Groups: []api.BurstGroup{},
 		Day: burstUsage(samples, queueSampleSpan(st.PollIntervalS), now)}
 	out.Day.USD = math.Round(out.Day.VMHours*st.Burst.VMUSDPerHour*100) / 100
-	created, earlier := map[string][]time.Time{}, map[string][]time.Time{}
+	created, earlier, unseen := map[string][]time.Time{}, map[string][]time.Time{}, map[string]map[time.Time]int{}
 	for _, j := range jobs {
 		k := routing.GroupKey(j.Repo, j.Labels)
 		created[k] = append(created[k], j.CreatedAt)
 		if j.EarlierRead {
 			earlier[k] = append(earlier[k], j.ReadAt)
+			if unseen[k] == nil {
+				unseen[k] = map[time.Time]int{}
+			}
+			unseen[k][j.CreatedAt]++
 		}
 	}
 	idle, existing, read := listed.burstNoAgent(st.Burst.Pools)
@@ -179,13 +183,14 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	public := s.publicRepos(ctx, now)
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
-			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle, Public: public[strings.ToLower(g.Repo)]})
+			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Unseen: unseen[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle, Public: public[strings.ToLower(g.Repo)]})
 	}
 	d := burst.Decide(in)
+	waits := longestWaits(jobs, in.Now, jobGroup)
 	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason
 	for _, g := range d.Groups {
 		out.Groups = append(out.Groups, api.BurstGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Waiting: g.Waiting, Overdue: g.Overdue,
-			OldestCreatedAt: g.Oldest, Wanted: g.Wanted, Reason: g.Reason})
+			OldestCreatedAt: g.Oldest, LongestWaitS: waits[routing.GroupKey(g.Repo, g.Labels)], Wanted: g.Wanted, Reason: g.Reason})
 		for _, t := range earlier[routing.GroupKey(g.Repo, g.Labels)] {
 			if out.EarlierRead == nil {
 				out.EarlierRead = &api.EarlierRead{ReadAt: t}
@@ -202,10 +207,12 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 // burstStale: syncing is paused, or GitHub was not read recently enough to
 // know what waits. Its age limit is burst's own and stricter than the shared
 // rule's (GitHubStatus.Stale), which spaced-out cycles extend: both must hold
-// before burst calls for a VM.
+// before burst calls for a VM. And the waiting jobs themselves were read no
+// longer ago than every reader that acts allows (store.QueueStale).
 func burstStale(gh api.GitHubStatus, pollIntervalS int, now time.Time) bool {
 	return gh.PauseReason != "" || gh.LastSuccessAt == nil ||
-		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin)
+		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin) ||
+		store.QueueStale(gh.Queue, now)
 }
 
 // burstUsage adds up the recorded decisions of the last 24 hours. As in the

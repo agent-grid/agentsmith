@@ -399,8 +399,9 @@ type Evidence struct {
 	ServerVersion   string   `json:"server_version,omitempty"`
 	Rejected        string   `json:"rejected,omitempty"`
 	SinceSuccessS   *int64   `json:"since_success_s,omitempty"`
+	QueueAgeS       *int64   `json:"queue_age_s,omitempty"` // queue_read_stale
 	SyncError       string   `json:"sync_error,omitempty"`
-	PauseReason     string   `json:"pause_reason,omitempty"`  // github_sync_stale: api.GitHubPause*
+	PauseReason     string   `json:"pause_reason,omitempty"`  // github_sync_stale, queue_read_stale: api.GitHubPause*
 	TokenError      string   `json:"token_error,omitempty"`   // github_token_source: api.TokenErr*
 	Fallback        string   `json:"fallback,omitempty"`      // github_token_source: app | poll_token | none
 	Exposure        string   `json:"exposure,omitempty"`      // repo_exposed: public | fork_pr | unknown
@@ -429,6 +430,7 @@ type Evidence struct {
 	BurstBlocked []string `json:"burst_blocked,omitempty"`
 	BurstTrouble string   `json:"burst_trouble,omitempty"`
 	ListAgeS     *int64   `json:"list_age_s,omitempty"`
+	ScalerCode   string   `json:"scaler_code,omitempty"` // scaler: api.ScalerAlert.Code
 	// cost_limit: estimates.
 	CostUSD  *float64 `json:"cost_usd,omitempty"`
 	LimitUSD *float64 `json:"limit_usd,omitempty"`
@@ -531,6 +533,13 @@ const (
 	KindAgentBehind     = "agent_behind"
 	KindDiskFull        = "disk_full"
 	KindGitHubSyncStale = "github_sync_stale"
+	// KindQueueReadStale: the waiting and running jobs were read more than
+	// 90 seconds ago while GitHub is connected (SPEC.md §3.1 "Queue read"):
+	// nothing acts on them. Not listed beside github_sync_stale, which says it.
+	KindQueueReadStale = "queue_read_stale"
+	// KindRunUnread: GitHub has not given the jobs of an open run for 15
+	// minutes, and no machine is stopped meanwhile (SPEC.md §3.1 "Queue read").
+	KindRunUnread = "run_unread"
 	// KindRepoExposed: a repo with runners AgentSmith's orders created is
 	// public, runs fork pull request workflows, or could not be checked
 	// (SPEC.md §3.5).
@@ -559,6 +568,8 @@ const (
 	KindBurstClock       = "burst_clock"
 	KindBurstBlind       = "burst_blind" // on, and nothing looks at the waiting jobs
 
+	// KindScaler: the start and stop of machines needs a person (SPEC.md §3.10).
+	KindScaler = "scaler"
 	// KindCostLimit: today's compute passed the daily limit (SPEC.md §3.9).
 	KindCostLimit = "cost_limit"
 
@@ -568,8 +579,8 @@ const (
 )
 
 // AttentionKinds lists every kind, in the order Checked reports them.
-var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
-	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind, KindCostLimit}
+var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindQueueReadStale, KindRunUnread, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
+	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind, KindScaler, KindCostLimit}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -754,7 +765,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"mem_stall_pct": Num("memory_pressure on Linux: share of the last minute in which tasks waited for memory."), "mem_level": Int("memory_pressure on macOS: 2 high, 4 critical."),
 			"p50_s":          Int("jobs_slow: p50 job duration on the machine over the last 6 h, from GitHub's job records."),
 			"baseline_p50_s": Int("jobs_slow: p50 over the 7 days before."), "factor": Num("jobs_slow: p50 ÷ baseline."), "server_version": Str(""), "rejected": Str(""),
-			"since_success_s": Int(""), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused.", "github_reserve", "budget", "github_retry"), "token_error": Enum("github_token_source: why the GitHub App token is not renewed or not used. no_credential: none is stored for the token URL. not_installed: the App reads no watched repository. restart_needed: the source was changed and the server still runs with the old one.",
+			"since_success_s": Int(""), "queue_age_s": Int("queue_read_stale: seconds since the waiting and running jobs were last read."), "sync_error": Str(""), "pause_reason": Enum("github_sync_stale: why polling is paused. queue_read_stale: why the fast read between syncs is.", "github_reserve", "budget", "github_retry"), "token_error": Enum("github_token_source: why the GitHub App token is not renewed or not used. no_credential: none is stored for the token URL. not_installed: the App reads no watched repository. restart_needed: the source was changed and the server still runs with the old one.",
 				"failed", "timeout", "unreachable", "bad_answer", "expired", "refused", "no_credential", "not_installed", "restart_needed"),
 			"fallback":      Enum("github_token_source: what polls once the current token has expired; none: nothing does.", "app", "poll_token", "none"),
 			"exposure":      Enum("repo_exposed: why.", "public", "fork_pr", "unknown"),
@@ -764,6 +775,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"burst_pause":   Enum("burst_paused: why.", "failures", "quota", "credential", "delete_all"),
 			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
 			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),
+			"scaler_code":   Enum("scaler: what is wrong.", "job_lost", "no_effect", "vm_gone", "start_slow", "stop_slow", "stop_late", "limit_reached", "azure_sign_in", "certificate", "cant_read", "jobs_stale", "queue_not_read", "runners_stale", "starts_held"),
 			"cost_usd":      Num("cost_limit: estimated compute cost today (UTC) of the machines under the limit, in US$."),
 			"limit_usd":     Num("cost_limit: the daily limit in US$."),
 			"list_age_s":    Int("burst_unreachable: how old the list of the cloud is that counted the VMs."),

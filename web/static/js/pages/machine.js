@@ -3,6 +3,7 @@
 import { asOf } from '../stale.js';
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
+import { confirmPassword } from '../confirmpw.js';
 import { stamp, zoneCaption } from '../clock.js';
 import { lineChart, chartSlot, dataToggle } from '../charts.js';
 import { machinePill, stoppedPill, runnerPill, icon, pill } from '../status.js';
@@ -521,7 +522,18 @@ function renameDialog(ctx, m) {
     if (!name) { msg.className = 'msg err'; msg.textContent = 'Enter a name.'; return; }
     save.disabled = true;
     try {
-      const saved = await api.renameMachine(m.id, name);
+      let saved;
+      try {
+        saved = await api.renameMachine(m.id, name);
+      } catch (err) {
+        // Its price goes by its name, and machines are started automatically.
+        if (err.code !== 'wrong_password') throw err;
+        const done = await confirmPassword({ ctx, opener: save, confirmLabel: 'Rename', detail: 'With this name the machine has a lower price, or its first one.',
+          why: 'Asked again so a signed-in browser alone cannot raise what automatically started machines may cost.',
+          action: password => api.renameMachine(m.id, name, password) });
+        if (!done) { save.disabled = false; return; }
+        saved = done.value;
+      }
       const shown = (saved && saved.display_name) || name;
       m.display_name = shown;
       if (ctx.data) ctx.data.display_name = shown;

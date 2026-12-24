@@ -209,7 +209,7 @@ func TestSlowedSyncIsSaid(t *testing.T) {
 			t.Fatalf("next in %s, want slowed by %s: %+v", delay, by, st)
 		}
 		note := "Sync slowed to save GitHub requests: next at " + st.NextSyncAt.Format("15:04") + " UTC"
-		if sync := mcpSync(st); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st).Note != sync.Note {
+		if sync := mcpSync(st, *now); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st, *now).Note != sync.Note {
 			t.Fatalf("MCP: %+v", sync)
 		}
 		if got, err := s.githubSync(t.Context()); err != nil || got.SlowedBy != by || got.NextSyncAt == nil {
@@ -402,15 +402,14 @@ func TestSlowedCycleIsCurrentForAtMost15Minutes(t *testing.T) {
 				if set, err := s.githubSync(t.Context()); err != nil || set.Stale != stale {
 					t.Fatalf("%s: Settings stale %v (%v)", after, set.Stale, err)
 				}
-				sync := mcpSync(st)
+				sync := mcpSync(st, *now)
 				if sync.OK == stale || !strings.HasPrefix(sync.Note, "Sync slowed to save GitHub requests: next at "+last.Add(c.next).Format("15:04")) {
 					t.Fatalf("%s: MCP sync %+v", after, sync)
 				}
-				wait := after + 2*time.Minute
-				if stale {
-					wait = 2 * time.Minute
-				}
-				if got := mcpLive(ov.Live, openJobsAt(*now, ov.GitHub)).OldestWaitS; got == nil || *got != int64(wait.Seconds()) {
+				// #648: a wait is as old as the read that saw it, while that
+				// read is current and when it is last known.
+				wait := 2 * time.Minute
+				if got := mcpLive(ov.Live).OldestWaitS; got == nil || *got != int64(wait.Seconds()) {
 					t.Fatalf("%s: oldest wait %v, want %s", after, got, wait)
 				}
 				att, err := s.attention(t.Context())

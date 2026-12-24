@@ -145,7 +145,7 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			return out, err
 		}
 		if !storedSent.Valid || !hb.SentAt.Before(time.Unix(storedSent.Int64, storedSubsec)) {
-			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners, h.OS == "windows")
+			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners, h.OS == "windows", h.UptimeS)
 			if err != nil {
 				return out, err
 			}
@@ -194,7 +194,11 @@ func (k runnerKey) runnerState() api.RunnerState {
 		GitHubRunnerID: k.gid, Managed: k.managed}
 }
 
-func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, runners []api.RunnerState, windows bool) (changed bool, err error) {
+func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, runners []api.RunnerState, windows bool, uptimeS uint64) (changed bool, err error) {
+	reported, booted := int64(0), Unix(now)-clampU64(uptimeS)
+	if uptimeS == 0 { // not known: any gap could hide a boot
+		reported, booted = Unix(now.Add(-OnlineAfter)), 0
+	}
 	existing := map[string]runnerKey{}
 	reports := map[windowsRunnerEvidence]struct{}{}
 	rows, err := tx.QueryContext(ctx, `SELECT root_hash, name, scope, github_runner_id, identity_source, service_scope_hint, managed FROM runners WHERE machine_id = ?`, machineID)
@@ -252,8 +256,8 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO runners (machine_id, root_hash, name, scope, github_runner_id, listener, busy, managed, failing,
 			   version, labels_json, first_seen_at, last_seen_at, drain, signalled_at, interrupted, identity_source, service_scope_hint,
-			   exposed, service_state, idle_at, idle_since)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			   exposed, service_state, idle_at, idle_since, quiet_since)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(machine_id, root_hash) DO UPDATE SET name = excluded.name, scope = excluded.scope,
 			   github_runner_id = excluded.github_runner_id, listener = excluded.listener, busy = excluded.busy,
 			   managed = excluded.managed, failing = excluded.failing, version = excluded.version,
@@ -264,10 +268,14 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   idle_since = CASE WHEN excluded.idle_at IS NULL THEN runners.idle_since
 			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.idle_since <= ? THEN runners.idle_since
 			     ELSE excluded.idle_since END,
+			   quiet_since = CASE WHEN excluded.idle_at IS NULL THEN runners.quiet_since
+			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.quiet_since BETWEEN ? AND ? THEN runners.quiet_since
+			     ELSE excluded.idle_since END,
 			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
 			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
-			exposedColumn(r), r.ServiceState, idle, idle, Unix(now.Add(-OnlineAfter)), Unix(now)) // idle since a time to come: the clock was set back
+			exposedColumn(r), r.ServiceState, idle, idle, idle, Unix(now.Add(-OnlineAfter)), Unix(now), // idle since a time to come: the clock was set back
+			reported, booted, Unix(now)) // a gap between reports ends no quiet time, a boot does
 		if err != nil {
 			return false, err
 		}

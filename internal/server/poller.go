@@ -48,20 +48,65 @@ const jobsRereadAfterLow = 15 * time.Minute
 // the fourth comes about 21 minutes after the first.
 const goneAfterNotFound = 4
 
+// pollLoop runs the full sync and, between two of them, the fast queue read
+// (queue_read.go), one at a time. A full sync makes the fast reads that come
+// due while it runs between its own requests (pollCycle.queueTurn). A wake
+// runs the full sync, unless it is a sync on request that asked for the fast
+// read.
 func (s *Server) pollLoop(ctx context.Context) {
+	var nextFull, nextQueue time.Time // zero: due now
+	woken := true
+	s.jobs.queueStart = time.Now()
 	for ctx.Err() == nil {
-		delay, err := s.pollCycle(ctx)
-		if err != nil && ctx.Err() == nil {
-			s.Log.Warn("could not run GitHub poll cycle")
+		start := time.Now()
+		switch {
+		case s.fastTurn(woken, start, nextFull):
+			s.jobs.queueStart = start
+			delay, err := s.queueCycle(ctx)
+			if err != nil && ctx.Err() == nil {
+				s.Log.Warn("could not run GitHub queue read")
+			}
+			nextQueue = queueDue(start, delay)
+		default:
+			delay, err := s.pollCycle(ctx)
+			if err != nil && ctx.Err() == nil {
+				s.Log.Warn("could not run GitHub poll cycle")
+			}
+			// From the last read it made, or its own start if it read the queue.
+			// One that did not leaves the fast read due when it was.
+			nextFull, nextQueue = time.Now().Add(delay), queueDue(s.jobs.queueStart, s.queueInterval(ctx))
 		}
-		timer := time.NewTimer(delay)
+		if s.jobs.retry.wantsFull() {
+			woken = true // asked for while that read ran
+			continue
+		}
+		timer := time.NewTimer(max(0, time.Until(minTime(nextFull, nextQueue))))
 		select {
 		case <-ctx.Done():
 		case <-s.jobs.wake:
+			woken = true
 		case <-timer.C:
+			woken = false
 		}
 		timer.Stop()
 	}
+}
+
+// fastTurn: the poll loop's turn at start is a fast queue read, not a full
+// sync. A full sync that was asked for comes first whatever ended the wait: the
+// timer can win against the request's wake.
+func (s *Server) fastTurn(woken bool, start, nextFull time.Time) bool {
+	if s.jobs.retry.wantsFull() {
+		return false
+	}
+	return woken && s.jobs.retry.pending() != "" || !woken && start.Before(nextFull)
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 type pollCycle struct {
@@ -69,6 +114,7 @@ type pollCycle struct {
 	ctx       context.Context
 	client    *github.Client
 	now       time.Time
+	readAt    time.Time // stamps the jobs it asks GitHub for: now, or the start of its last fast read (queueTurn)
 	status    api.GitHubStatus
 	budgetKey string
 	requests  int
@@ -76,6 +122,8 @@ type pollCycle struct {
 	// unreadable: the repositories whose run listing answered 404.
 	unreadable map[string]bool
 	limit      int // the hourly request cap this cycle works with
+	// queueInterval is the fast read's interval in effect (queueTurn).
+	queueInterval time.Duration
 	// Per-cycle caps on optional work, lowered as the hourly budget fills
 	// (optionalCap) and as GitHub's remaining count falls (optionalShare).
 	openRunCap, backfillCap int
@@ -106,7 +154,30 @@ func (p *pollCycle) shed() error {
 // default branches) wait once half of the optional share is gone.
 func (p *pollCycle) roomForLists() bool { return p.share >= 0.5 }
 
+// queueTurn makes the fast queue read that came due during this full sync,
+// between two of its requests: a sync of many runs takes longer than the queue
+// may go unread (store.QueueStaleAfter). A job list the sync asks for after it
+// is no older than that read, and is stored so. A run it confirms without a
+// request is not: the read may have been cut before that run.
+func (p *pollCycle) queueTurn() {
+	s := p.server
+	if s.jobs.queueStart.IsZero() || p.ctx.Err() != nil || time.Now().Before(queueDue(s.jobs.queueStart, p.queueInterval)) {
+		return
+	}
+	s.jobs.queueStart = time.Now()
+	// Also when it fails: the jobs it reached are stored with this time, and
+	// what the sync asks for from here on is no older.
+	// One clock reading for both: a second later the read would be newer than
+	// the jobs the sync stores after it.
+	now := s.Now().UTC().Truncate(time.Second)
+	p.readAt = maxTime(p.readAt, now)
+	if _, err := s.fastRead(p.ctx, now); err != nil && p.ctx.Err() == nil {
+		s.Log.Warn("could not run GitHub queue read")
+	}
+}
+
 func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
+	began := time.Now()
 	retry := s.jobs.retry.pending()
 	if retry != "" {
 		defer s.jobs.retry.finish()
@@ -138,7 +209,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return delay, err
 	}
-	status.Stale = false // computed on every read, never stored
+	status.Stale, status.Queue = false, nil // computed on every read, never stored
 	now := s.Now().UTC().Truncate(time.Second)
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
 	status.Configured, status.WatchedRepos = cred.usable(), len(repos) // as githubStatus says it
@@ -175,6 +246,11 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if previous != key {
 		s.jobs.etags.Clear()
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
+		// What the queue is known from was another credential's (SPEC.md §3.1
+		// "Queue read").
+		if err := s.Store.QueueNewCredential(ctx); err != nil {
+			return delay, err
+		}
 		// The replaced credential's budget row goes with the key change (#44),
 		// unless a stored token still uses it (retiredBudgetKey).
 		retired, err := s.retiredBudgetKey(ctx, previous)
@@ -231,7 +307,8 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		return pause.wake(now), s.Store.PutState(ctx, "github_status", status)
 	}
 	status.NextRetryAt, status.LastError, status.PauseReason = nil, "", ""
-	cycle := pollCycle{server: s, ctx: ctx, now: now, status: status, budgetKey: key, limit: limit, unreadable: map[string]bool{}}
+	cycle := pollCycle{server: s, ctx: ctx, now: now, readAt: now, status: status, budgetKey: key, limit: limit, unreadable: map[string]bool{},
+		queueInterval: time.Duration(cred.queueIntervalS(settings.QueueIntervalS)) * time.Second}
 	if err := cycle.shed(); err != nil {
 		return delay, err
 	}
@@ -276,6 +353,14 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	// jobs it read count as confirmed, so only now is the queue known
 	// (#170 review: sampling before the status was saved stored a false 0).
 	if cycle.liveOK {
+		// It read every open run it lists: a queue read as well.
+		if err := s.Store.SaveQueueLists(ctx, now, true, repos, nil); err != nil {
+			return delay, err
+		}
+		s.queueWasRead(ctx, now, nil)
+		if !s.jobs.queueStart.IsZero() {
+			s.jobs.queueStart = maxTime(s.jobs.queueStart, began)
+		}
 		at := s.Now().UTC().Truncate(time.Second)
 		if err := s.recordQueueSample(ctx, at); err == nil {
 			s.offerBurstSample(ctx, at)
@@ -293,6 +378,9 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		}
 		end := s.Now().UTC()
 		paced, quota := pacedDelay(delay, cycle.requests, limit), quotaDelay(cycle.requests, budget, cred.rateFloor(), end)
+		if !cred.userLogin() {
+			quota = max(quota, queueRoomDelay(cycle.requests, budget, cred.queueLimit(limit), cred.queueFloor(), end))
+		}
 		if delay = max(paced, quota); delay > time.Duration(interval)*time.Second {
 			// Later than the interval in effect: say so now, not only once the
 			// numbers have become last known.
@@ -564,6 +652,7 @@ func (p *pollCycle) loadListings(repo *repoCycle, hours int) error {
 }
 
 func (p *pollCycle) listPage(repo *repoCycle, historical bool) (stop, advanced bool) {
+	p.queueTurn()
 	listing := &repo.live
 	if historical {
 		listing = &repo.history
@@ -742,6 +831,7 @@ const runnerPollStatusKey = "github_runners_status/"
 const runnerListCycles = 5
 
 func (p *pollCycle) refreshRunners(repo string) bool {
+	p.queueTurn()
 	st := p.server.Store
 	runners, err := p.client.Runners(p.ctx, repo)
 	checked := runnerPollStatus{CheckedAt: p.now}
@@ -768,6 +858,7 @@ func (p *pollCycle) refreshRunners(repo string) bool {
 }
 
 func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
+	p.queueTurn()
 	st := p.server.Store
 	run := work.run
 	if work.refresh {
@@ -794,7 +885,7 @@ func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
 	if err != nil {
 		return p.failRun(repo, work, "list workflow jobs", err)
 	}
-	if err := st.SavePollJobs(p.ctx, repo.name, run, jobs, p.now); err != nil {
+	if err := st.SavePollJobs(p.ctx, repo.name, run, jobs, p.readAt); err != nil {
 		return p.failRun(repo, work, "store workflow jobs", err)
 	}
 	delete(repo.missing, work.run.ID)

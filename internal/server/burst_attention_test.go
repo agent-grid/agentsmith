@@ -361,7 +361,11 @@ func TestBurstAttentionSlowedSync(t *testing.T) {
 				_, _ = e.srv.burstReady(t.Context())
 			}
 			items, ids := e.burstItems()
-			if round >= 2 && (ids != "burst_blind warning" || !strings.Contains(items[0].Summary, "no check got through, and the server's log says why")) {
+			why := "no check got through, and the server's log says why"
+			if minute > 0 { // over 90 seconds after the read
+				why = "GitHub was not read recently"
+			}
+			if round >= 2 && (ids != "burst_blind warning" || !strings.Contains(items[0].Summary, why)) {
 				t.Errorf("round %d, minute %d: %q %+v", round, minute, ids, items)
 			}
 		}

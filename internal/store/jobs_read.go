@@ -67,6 +67,10 @@ type JobRecord struct {
 	// EarlierRead: an open job that counts as confirmed, but was last read by
 	// a sync before the last one: its run waits its turn (freshness).
 	EarlierRead bool
+	// JobsReadAt, on an open job: when GitHub was last asked for it. Earlier
+	// than ConfirmedAt when its unchanged run confirmed it without a request
+	// (ConfirmUnchangedRunJobs). nil: never read.
+	JobsReadAt *time.Time
 }
 
 // QueryJobs lists jobs. A Provider filter other than the fleet, and a RanOn
@@ -292,14 +296,15 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	// A probably finished job is in no other count.
 	args := []any{}
 	counts := `SELECT COUNT(*),
-		COUNT(CASE WHEN known AND status<>'in_progress' THEN 1 END),
+		COUNT(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
-		MIN(CASE WHEN known AND status<>'in_progress' THEN created_at END),
+		COUNT(CASE WHEN known AND status='pending' THEN 1 END),
+		MIN(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN created_at END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END),
 		COUNT(CASE WHEN finished THEN 1 END),
-		COUNT(CASE WHEN earlier AND status<>'in_progress' THEN 1 END),
-		MIN(CASE WHEN earlier AND status<>'in_progress' THEN synced_at END),
+		COUNT(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN 1 END),
+		MIN(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN synced_at END),
 		COUNT(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN 1 END),
 		MIN(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN synced_at END)`
 	query := ` FROM (SELECT j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` +
@@ -314,13 +319,13 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	}
 	var oldest, waitingRead, runningRead sql.NullInt64
 	var waitingEarlier, runningEarlier int
-	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished,
+	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &out.Pending, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished,
 		&waitingEarlier, &waitingRead, &runningEarlier, &runningRead); err != nil {
 		return out, err
 	}
 	out.WaitingEarlierRead, out.RunningEarlierRead = earlierRead(waitingEarlier, waitingRead), earlierRead(runningEarlier, runningRead)
 	out.OldestCreatedAt = NullTime(oldest)
-	out.Unconfirmed = out.Total - out.Waiting - out.Running - out.ProbablyFinished
+	out.Unconfirmed = out.Total - out.Waiting - out.Pending - out.Running - out.ProbablyFinished
 	own, err := s.runningOwnNoAgent(ctx, query, args)
 	// The two reads are not one snapshot: never more than the first one saw.
 	out.RunningOwnNoAgent = min(own, out.Running-out.RunningFleet)
@@ -387,7 +392,8 @@ func jobCols(fresh freshness) string {
 	return `j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url,
-		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + supersededJob + `,` + probablyFinishedAt(fresh.now) + `,` + fresh.known("j") + `,` + fresh.earlier("j")
+		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + supersededJob + `,` + probablyFinishedAt(fresh.now) + `,` + fresh.known("j") + `,` + fresh.earlier("j") + `,
+		(SELECT r.jobs_read_at FROM runs r WHERE r.id=j.run_id)`
 }
 
 // supersededJob is JobRecord.Superseded in SQL. GitHub's job record does not
@@ -537,12 +543,12 @@ func earlierRead(n int, at sql.NullInt64) *api.EarlierRead {
 func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobRecord, error) {
 	var job JobRecord
 	var created int64
-	var started, completed, id, synced, finished sql.NullInt64
+	var started, completed, id, synced, finished, jobsRead sql.NullInt64
 	var labels string
 	var open bool
 	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
 		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
-		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded, &finished, &open, &job.EarlierRead)
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded, &finished, &open, &job.EarlierRead, &jobsRead)
 	if err != nil {
 		return job, err
 	}
@@ -592,6 +598,9 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	}
 	if job.Status != "completed" {
 		job.ConfirmedAt = NullTime(synced)
+		if job.JobsReadAt = job.ConfirmedAt; jobsRead.Valid && synced.Valid && jobsRead.Int64 < synced.Int64 {
+			job.JobsReadAt = NullTime(jobsRead)
+		}
 		job.ProbablyFinishedAt = NullTime(finished)
 		job.Unconfirmed, job.LastKnown = fresh.stale || !open, fresh.stale && open && !finished.Valid
 	}

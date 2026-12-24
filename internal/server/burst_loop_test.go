@@ -294,9 +294,11 @@ func TestBurstOneWayOut(t *testing.T) {
 		"burst/azure internal/server/burst_clients.go":     {"Config", "New"},
 		"burst/azure internal/server/burst.go":             {"Config", "DefaultVMSize"},
 		"burst/ghrunners internal/server/burst_clients.go": {"New"},
-		// azurepower (start and deallocate of existing VMs) has no entry:
-		// nothing may import it until the file that does is listed here.
+		"azurepower internal/server/scaler_azure.go": {"Config", "New", "VM", "Error", "Power", "Running", "Starting", "Stopping", "Deallocated", "Stopped", "Unknown",
+			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable"},
 	}
+	// The scaler reads every runner right before it acts, and changes none.
+	orgReads := map[string][]string{"internal/server/scaler_act.go": {"OrgRunners"}}
 	// Besides internal/burst/azure/, the one file that may name Azure's hosts.
 	const powerHosts = "internal/azurepower/azurepower.go"
 	// Who may name an organization's path, and how often. The poller's reads of
@@ -354,7 +356,7 @@ func TestBurstOneWayOut(t *testing.T) {
 				if id, ok := x.X.(*ast.Ident); ok && uses[id.Name] != nil && !slices.Contains(uses[id.Name], x.Sel.Name) {
 					t.Errorf("%s uses %s.%s", rel, id.Name, x.Sel.Name)
 				}
-				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && rel != orgFile {
+				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && rel != orgFile && !slices.Contains(orgReads[rel], x.Sel.Name) {
 					t.Errorf("%s calls %s", rel, x.Sel.Name)
 				}
 				if x.Sel.Name == "runnerGroupEndpoint" && rel != groupFile && rel != orgFile {
@@ -999,11 +1001,12 @@ func TestBurstSampleFromSync(t *testing.T) {
 			e.synced(func(g *api.GitHubStatus) { g.RecentSyncs, g.PauseReason = []time.Time{*g.LastSuccessAt, began}, pause })
 			gh, err := e.st.JobGitHubStatus(t.Context())
 			e.ok(err)
-			_, queued, err := e.srv.waitingJobs(t.Context(), e.now(), gh)
+			q, err := e.srv.queue(t.Context(), e.now(), gh)
 			e.ok(err)
+			queued := q.Ready
 			smp, err = e.srv.burstSample(t.Context(), e.now())
 			e.ok(err)
-			if gh.Stale != (pause != "") || len(queued) != 1 || queued[0].EarlierRead == gh.Stale || !queued[0].ReadAt.Equal(began) || len(smp.Overdue) != 0 {
+			if gh.Stale != (pause != "") || len(queued) != 1 || !queued[0].EarlierRead || !queued[0].ReadAt.Equal(began) || len(smp.Overdue) != 0 {
 				t.Errorf("%s: read earlier, pause %q: stale %v, queued %+v, overdue %+v", mode, pause, gh.Stale, queued, smp.Overdue)
 			}
 		}

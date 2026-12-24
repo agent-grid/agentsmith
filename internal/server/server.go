@@ -133,6 +133,7 @@ func (s *Server) Start(ctx context.Context) {
 	s.startJobs(ctx)
 	s.startProvision(ctx)
 	s.startBurst(ctx)
+	s.startScaler(ctx)
 }
 
 // Wait blocks until every loop launched by Start has returned. Cancel the

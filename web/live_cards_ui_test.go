@@ -57,6 +57,8 @@ async function live(name, edit, ...ids) {
   const main = new Node("main"), ctx = { main, query: new URLSearchParams("window=24h"), reload() {}, repaint() {} };
   const d = await ov.load(ctx);
   d.machines = [];
+  // The waits below are made as of now, so now is what they are measured to.
+  delete d.ov.github.queue;
   Object.assign(d.ov, { machines: { total: 28, online: 28, busy: 9, offline: 0, draining: 0 }, runners: { total: 65, online: 50, busy: 32, offline: 15, draining: 0, stopped: 0, reserved: 0 },
     waiting: null, running: [], live: { total: 0, waiting: 0, queued: 0, running: 0, running_fleet: 0, running_own_no_agent: 0, unconfirmed: 0, probably_finished: 0 } });
   // jobs(min, groups): the waiting jobs and their picture.

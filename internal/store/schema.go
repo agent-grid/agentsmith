@@ -655,7 +655,36 @@ CREATE TABLE cloud_costs (
   PRIMARY KEY (day, service, region)
 ) WITHOUT ROWID;
 `,
-	// v35: pressure (SPEC.md §3.3). NULL where the agent sent none: older
+	// v35 (SPEC.md §3.1 "Queue read"): when a read first saw the job waiting
+	// for a runner (status queued), and first saw it started. NULL: never
+	// seen so, or stored before.
+	`
+ALTER TABLE jobs ADD COLUMN first_waiting_at      INTEGER;
+ALTER TABLE jobs ADD COLUMN first_started_seen_at INTEGER;
+`,
+	// v36: what the scaler really does (SPEC.md §3.10). stage: '' for a dry run,
+	// sent before Azure is asked, starting or stopping while Azure
+	// says so, confirmed once it is done. at is when it was decided. off_at is
+	// when Azure last said, at the end of the row, that the machine is off.
+	// azure_id is what was asked: the machine may leave the settings meanwhile.
+	// runners.quiet_since is idle_since over gaps between heartbeats.
+	`
+ALTER TABLE runners ADD COLUMN quiet_since INTEGER;
+UPDATE runners SET quiet_since = idle_since;
+ALTER TABLE scaler_actions ADD COLUMN stage TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN sent_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN tried_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN confirmed_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN idle_since INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN due_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN error TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN lost_job TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN off_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN azure_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX scaler_actions_ended ON scaler_actions(ended_at);
+`,
+	// v37: pressure (SPEC.md §3.3). NULL where the agent sent none: older
 	// agents, samples from before, and what the OS does not have.
 	`
 ALTER TABLE samples ADD COLUMN psi_cpu_some  REAL;

@@ -590,7 +590,7 @@ export function githubCard(ctx, store, adv) {
         busy = true;
         refusal = '';
         paint();
-        try { await api.retryGitHubSync(); } catch (err) {
+        try { await api.retryGitHubSync(true); } catch (err) {
           if (!current()) return;
           busy = false;
           // The server words its refusals for the operator (cooldown, not

@@ -465,6 +465,19 @@ func (s *Server) newGitHubClient(cred pollCredential, onRequest func(int)) (*git
 	return s.newBudgetClient(cred, true, onRequest)
 }
 
+// newFastClient is the client of the fast queue read (configureFastBudget).
+func (s *Server) newFastClient(cred pollCredential, onRequest func(int)) (*github.Client, error) {
+	client, err := s.newBudgetClient(cred, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	s.configureFastBudget(client, cred.BudgetKey, func(ctx context.Context) (int, error) {
+		limit, err := s.hourlyLimit(ctx, cred)
+		return cred.queueLimit(limit), err
+	}, cred.queueFloor(), onRequest)
+	return client, nil
+}
+
 func (s *Server) newBudgetClient(cred pollCredential, pollBudget bool, onRequest func(int)) (*github.Client, error) {
 	var client *github.Client
 	var err error
