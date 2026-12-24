@@ -190,8 +190,8 @@ export function costCard(store) {
     rows = [];
     clear(list);
     (store.st.vm_prices || []).forEach(p => addRow(p, false));
-    const l = store.st.vm_limit || { usd_per_day: 100, names: [] };
-    limit = field('Daily limit, US$', l.usd_per_day, { number: true });
+    const l = store.st.vm_limit || { usd_per_day: 0, names: [] };
+    limit = field('Daily limit, US$', l.usd_per_day || '', { number: true, placeholder: 'none' });
     covers = field('For machines', (l.names || []).join(', '), { cls: 'mono', placeholder: 'ci-*' });
     clear(limits);
     limits.append(limit.el, covers.el);
@@ -201,7 +201,7 @@ export function costCard(store) {
   form.addEventListener('submit', async e => {
     e.preventDefault();
     try {
-      await store.costs({ vm_prices: rows.map(r => r.get()), vm_limit: { usd_per_day: limit.get(), names: names(covers.get()) } });
+      await store.costs({ vm_prices: rows.map(r => r.get()), vm_limit: { usd_per_day: limit.get() || 0, names: names(covers.get()) } });
       fill();
       say('ok', 'Saved.');
     } catch (err) {
