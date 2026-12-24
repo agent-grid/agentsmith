@@ -24,8 +24,11 @@ import (
 func NewServer(t testing.TB, h http.Handler) *httptest.Server {
 	t.Helper()
 	f := &fake{t: t, prefix: "/fake-" + rand.Text(), h: h}
-	s := httptest.NewServer(f)
-	f.url = s.URL + f.prefix
+	s := httptest.NewUnstartedServer(f)
+	// Set before it starts: the race detector sees no order between this and a
+	// request from another process, such as curl.
+	f.url = "http://" + s.Listener.Addr().String() + f.prefix
+	s.Start()
 	s.URL = f.url
 	t.Cleanup(s.Close)
 	return s
