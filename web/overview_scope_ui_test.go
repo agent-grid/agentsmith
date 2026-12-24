@@ -123,7 +123,7 @@ process.exit(0);`)
 		{"2 of 4 online", "6 jobs are waiting for a runner. None of the online runners in this filter can take them, but runners outside the filter can.",
 			"waiting-plain: None of the online runners in this filter can take them, but 2 runners outside the filter can.", "in linux",
 			"Not full on average. The jobs waiting now need other runners."},
-		{"4 of 5 online", "5 jobs are waiting for a runner, 3 of them for runners in this filter. 1 runner in this filter is idle, but it can't take those 3. The oldest of those 3 has waited T: a long wait. The 2 runners in this filter that can take them are both busy, on mac-1. 2 other jobs are waiting, and none of the online runners in this filter can take them.",
+		{"4 of 5 online", "5 jobs are waiting for a runner, 3 of them for runners in this filter. 1 runner in this filter is idle, but it does not have the macOS or mac-ci label. The oldest of those 3 has waited T: a long wait. The 2 runners in this filter that can take them are both busy, on mac-1. 2 other jobs are waiting, and none of the online runners in this filter can take them.",
 			"waiting-plain: Both runners in this filter that can take them are busy.", "in ci",
 			"yet jobs are waiting now: see Busy runners."},
 		// Paused (#507): the selected runners are live, the jobs last known.

@@ -106,15 +106,15 @@ func TestWaitingBusyOrgRunnerLabelsFromGroups(t *testing.T) {
 	}
 	// A flattened scope is never shown as a registration: neither hint is
 	// confirmed by GitHub's runner list, so both registrations are unknown.
-	type row struct{ reason, os, scope, missing string }
+	type row struct{ reason, os, scope, missing, lacks string }
 	var got []row
 	for _, it := range g.Idle {
-		got = append(got, row{it.Reason, it.OS, it.Scope, join(it.Missing)})
+		got = append(got, row{it.Reason, it.OS, it.Scope, join(it.Missing), join(it.Lacks)})
 		if it.Scope == "acme-web" || it.Scope == "zeta-tools" {
 			t.Fatalf("flattened scope shown as a registration: %+v", it)
 		}
 	}
-	want := []row{{"missing_labels", "Linux", "", "gpu"}, {"other_repo", "Windows", "", ""}}
+	want := []row{{"missing_labels", "Linux", "", "gpu", ""}, {"other_repo", "Windows", "", "", ""}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("idle:\n got %+v\nwant %+v", got, want)
 	}

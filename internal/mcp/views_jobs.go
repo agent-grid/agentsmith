@@ -413,7 +413,7 @@ type Evidence struct {
 	RunnersAffected int      `json:"affected"`
 	// The waiting queue item (queue_rising with wait_s): why its jobs wait,
 	// as fixed codes and ids (SPEC.md §7 "Waiting jobs"). Names sit only in
-	// the untrusted structured fields (scope, missing, reserved_label).
+	// the untrusted structured fields (scope, missing, lacks, reserved_label).
 	Cause            string         `json:"cause,omitempty"`
 	ReservedPossible []WaitReserved `json:"reserved_possible,omitempty"`
 	Matching         []WaitMatching `json:"matching,omitempty"`
@@ -466,6 +466,7 @@ type WaitIdle struct {
 	Arch          string   `json:"arch"`
 	Scope         string   `json:"scope,omitempty"`
 	Missing       []string `json:"missing,omitempty"`
+	Lacks         []string `json:"lacks,omitempty"`
 	ReservedLabel string   `json:"reserved_label,omitempty"`
 }
 
@@ -779,6 +780,7 @@ var AttentionSchema = Obj(map[string]Schema{
 				"os":    Enum("GitHub's OS label word; empty when the agent reported another.", "", "macOS", "Linux", "Windows"),
 				"arch":  Enum("GitHub's arch label word; empty when the agent reported another.", "", "X64", "ARM64", "ARM"),
 				"scope": Untrusted("other_repo: the repo or org they are registered to."), "missing": Arr(Untrusted(""), "missing_labels: the labels they lack."),
+				"lacks":          Arr(Untrusted(""), "Any other reason: the jobs' labels that each of them is known to lack. Absent: none, or not known."),
 				"reserved_label": Untrusted("The label that reserves them: release_only, or labels_unknown when a job they ran proves it."),
 			}, "reason", "runners", "os", "arch"), "Waiting item: idle runners that can't take the jobs, by reason; those with org_runner (group access not verified) or labels_unknown might."),
 		}), "affected"),

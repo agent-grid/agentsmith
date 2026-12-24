@@ -556,19 +556,21 @@ export function runnersSentence(w, { idle, busy = 0, waiting = false, count, now
   return cardWords(fitSentences(list, minor), waitTone(longest(groups)));
 }
 
-// The labels every idle runner lacks and every one of these groups asks for,
-// so the one reason none of them can take these jobs; [] when the server's data
-// does not show one. A group proves it for a runner whose reason there is
-// missing_labels; what that runner lacks is then as true for the others.
-export function sharedMissing(w, fleet) {
-  const low = l => l.toLowerCase();
-  const proven = new Map();
-  for (const g of fleet) {
+// The labels to name as the reason no idle runner can take the jobs: those of
+// labels (the largest label set's) that every idle runner lacks, the two most
+// of the waiting jobs ask for at most; [] when the server's data does not show
+// one. A group proves it when it explains every idle runner; self-hosted is
+// named only when it is the only one.
+export function sharedMissing(w, fleet, labels) {
+  const has = (l, x) => (l || []).some(y => y.toLowerCase() === x.toLowerCase());
+  const lacked = l => fleet.some(g => {
     const idle = g.idle || [];
-    if (!idle.length || idle.some(it => it.reason !== 'missing_labels') || idle.reduce((a, it) => a + it.runners, 0) !== w.idle_runners) continue;
-    for (const l of idle[0].missing || []) if (idle.every(it => (it.missing || []).some(x => low(x) === low(l)))) proven.set(low(l), l);
-  }
-  return [...proven].filter(([k]) => fleet.every(g => g.labels.some(l => low(l) === k))).map(([, l]) => l);
+    return idle.length && idle.reduce((a, it) => a + it.runners, 0) === w.idle_runners && idle.every(it => has(it.reason === 'missing_labels' ? it.missing : it.lacks, l));
+  });
+  const asks = l => jobsOf(fleet.filter(g => has(g.labels, l)));
+  const out = labels.filter((l, i) => !has(labels.slice(0, i), l) && lacked(l)).sort((a, b) => asks(b) - asks(a));
+  const named = out.filter(l => l.toLowerCase() !== 'self-hosted');
+  return (named.length ? named : out).slice(0, 2);
 }
 
 // Why runners without an agent may be missing for a group, or '' when GitHub's
@@ -691,8 +693,12 @@ function fleetSentences(w, fleet, all, busy, now, waitingWords, apart) {
       : oldest.eligible_outside > 0 ? `${plural(oldest.eligible_outside, 'runner', 'runners')} outside the filter can take ${one ? 'it' : 'them'}.` : '';
     return { list: [count, `${but} is ${idle === 1 ? 'not ' : ''}sure to take ${these}: ${might}.`, ...asked, end], minor: [...spare, end] };
   }
-  const missing = sharedMissing(w, fleet);
-  const lack = missing.length ? `${idle === 1 ? 'does not have' : 'has'} the ${listWords(missing, 'or')} label` : `${idle === 1 ? "can't" : 'can'} take ${these}`;
+  const missing = sharedMissing(w, fleet, big.labels);
+  // Jobs that ask for none of the named labels wait for another reason: the
+  // claim itself says how many it is about, as a later sentence may be left out.
+  const about = jobsOf(fleet.filter(g => g.labels.some(l => missing.some(m => m.toLowerCase() === l.toLowerCase()))));
+  const whose = about < total ? ` that ${about} of ${more ? those : 'the jobs'} ${about === 1 ? 'asks' : 'ask'} for` : '';
+  const lack = missing.length ? `${idle === 1 ? 'does not have' : 'has'} the ${listWords(missing, 'or')} label${whose}` : `${idle === 1 ? "can't" : 'can'} take ${these}`;
   if (fleet.every(g => g.cause === 'no_match')) {
     const jobs = missing.length ? these : one ? 'it' : 'them';
     const others = fleet.some(unlisted) ? `, and no other runner is known that can take ${jobs}` : busy > 0 ? `, and no busy runner can take ${jobs} either` : '';

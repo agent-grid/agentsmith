@@ -89,6 +89,12 @@
 //                  runners are busy on mac-1, which is overloaded.
 //                  #/overview?runner_groups=acme:31 is the same picture
 //                  under a runner filter (group lab's runner is left out).
+//   ?mock=mixedidle  #607: 15 jobs wait in two label sets, and the 11 idle
+//                  runners can't take them for four different reasons:
+//                  another platform, labels, another repo, kept for releases.
+//                  All of them lack macOS, so the card names it.
+//                  ?mock=mixedidle#/overview?runner_groups=acme:41 leaves
+//                  out those with pr-storybook, so it names that one too.
 // Each answers the runner filters too (#503): ?mock=orgfleet#/overview?
 // runner_groups=acme:21 scopes the Overview to group ci, whose mac-ci runners
 // are busy while its free size-s runner can take none of the waiting jobs, and
@@ -114,7 +120,8 @@ export const NO_AGENT_MODE = 'noagent';
 // The labels fixture with the on-demand dry run on (mock_burst.js).
 export const BURST_MODE = 'burst';
 export const LABEL_SETS_MODE = 'labelsets';
-export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, LABEL_SETS_MODE, BURST_MODE];
+export const MIXED_IDLE_MODE = 'mixedidle';
+export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, LABEL_SETS_MODE, MIXED_IDLE_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -169,12 +176,13 @@ function explain(r, g) {
   if (fit === 'unknown' && how) return { reason: 'labels_unknown' };
   if (ok && how === 'able') return { reason: 'can_take' };
   if (ok && how) return { reason: 'org_runner' };
-  if (reservedLabel(r.labels)) return { reason: 'release_only' };
-  const missing = g.labels.filter(l => !r.labels.some(x => eq(x, l)));
+  // Of a runner whose labels are not known, absence proves nothing.
+  const missing = fit === 'no' ? g.labels.filter(l => !r.labels.some(x => eq(x, l))) : [];
+  if (reservedLabel(r.labels)) return { reason: 'release_only', missing };
   // Another OS or arch label; a runner with none only lacks the label.
-  if (how && missing.some(l => [OS_WORDS, ARCH_WORDS].some(ws => ws.some(w => eq(w, l)) && r.labels.some(x => ws.some(w => eq(w, x)))))) return { reason: 'wrong_platform' };
+  if (how && missing.some(l => [OS_WORDS, ARCH_WORDS].some(ws => ws.some(w => eq(w, l)) && r.labels.some(x => ws.some(w => eq(w, x)))))) return { reason: 'wrong_platform', missing };
   if (how) return { reason: 'missing_labels', missing };
-  return { reason: 'other_repo' };
+  return { reason: 'other_repo', missing };
 }
 
 // The server's machinePressure: fullest disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
@@ -197,13 +205,18 @@ function idleOf(why, r) {
   const it = { reason: why.reason, runners: 1, os: OS_WORDS.includes(r.os) ? r.os : '', arch: ARCH_WORDS.includes(r.arch) ? r.arch : '' };
   if (why.reason === 'other_repo') it.scope = r.scope;
   if (why.reason === 'missing_labels') it.missing = why.missing;
+  else if ((why.missing || []).length) it.lacks = why.missing;
   if (why.reason === 'release_only' || (why.reason === 'labels_unknown' && reservedLabel(r.labels))) it.reserved_label = reservedLabel(r.labels);
   return it;
 }
 function addIdle(list, it) {
   const k = x => [x.reason, x.os, x.arch, (x.scope || '').toLowerCase(), (x.missing || []).join(',').toLowerCase(), (x.reserved_label || '').toLowerCase()].join('\0');
   const hit = list.find(x => k(x) === k(it));
-  if (hit) hit.runners++; else list.push(it);
+  if (!hit) { list.push(it); return; }
+  hit.runners++;
+  // The labels all of them lack.
+  const both = (hit.lacks || []).filter(l => (it.lacks || []).some(x => eq(x, l)));
+  if (both.length) hit.lacks = both; else delete hit.lacks;
 }
 const sortIdle = list => list.sort((a, b) => b.runners - a.runners || a.reason.localeCompare(b.reason));
 function causeOf(group) {
@@ -612,6 +625,39 @@ const FIXTURES = {
         : [['CI', 'browser (1)', WANT], ['CI', 'e2e', E2E], ['Storybook', 'pr-storybook (1)', STORY], ['Nightly', 'bench', BENCH]]),
     };
   },
+  mixedidle: () => {
+    const WANT = ['chromium', 'macOS', 'pr-storybook'], E2E = ['general-ci', 'chromium', 'macOS'];
+    const GENERAL = [...LNX, 'general-ci'], TEST = ['self-hosted', 'general-ci'];
+    const org = (machine, name, labels, busy = false, group = 41) => ({ machine, name, scope: 'acme', group, labels, busy });
+    const box = (n, name, os = 'linux', arch = 'amd64', cpu = 'AMD EPYC 9454P', more = {}) => ({ id: `m_mixd0000000000${n}`, display_name: name, host: host(name, os, arch, cpu, 16, 64), ...more });
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      GROUPS: [
+        { owner: 'acme', id: 41, name: 'ci', repos: ['acme/web', 'acme/api'] },
+        { owner: 'acme', id: 42, name: 'release', repos: ['acme/web'] },
+      ],
+      MACHINES: [
+        box(1, 'mac-1', 'darwin', 'arm64', 'Apple M2 Pro', { latest: { load1: 52.3, load5: 50.9, cpu_pct: 99 } }),
+        box(2, 'build-1'), box(3, 'build-2'), box(4, 'win-1', 'windows'),
+      ],
+      RUNNERS: [
+        ...['a1', 'b2', 'c3'].map(x => org(0, `mac-1-${x}`, [...MAC, 'general-ci', 'chromium', 'pr-storybook'], true)),
+        // Some with chromium: what they lack differs, the platform is the reason.
+        ...['d1', 'd2', 'd3', 'd4', 'd5'].map((x, i) => org(1, `build-1-${x}`, i < 2 ? [...GENERAL, 'chromium'] : GENERAL)),
+        // Registered without GitHub's default labels.
+        ...['e1', 'e2', 'e3'].map(x => org(2, `build-2-${x}`, ['bench'])),
+        org(2, 'build-2-f1', GENERAL, true),
+        ...['g1', 'g2'].map(x => ({ machine: 3, name: `win-1-${x}`, scope: 'acme/api', labels: ['self-hosted', 'Windows', 'X64', 'pr-storybook'], busy: false })),
+        org(3, 'win-1-release', ['self-hosted', 'Windows', 'X64', 'release-windows'], false, 42),
+      ],
+      RUNNING: [...[0, 1, 2].map(i => [i, 'acme/web', 'Storybook', `pr-storybook (${i + 1})`, WANT, 6900 + i * 60, 1500 + i * 90]),
+        [11, 'acme/api', 'Tests', 'go test', TEST, 300, 290]],
+      WAITING: [...Array.from({ length: 14 }, (_, i) => [5820 - i * 240, `pr-storybook (${i + 4})`, WANT]), [1500, 'e2e (safari)', E2E]],
+      EPISODES: [[97 * MIN, 0, 15, 3]],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', TEST]]
+        : [['Storybook', 'pr-storybook (1)', WANT], ['CI', 'e2e (safari)', E2E]]),
+    };
+  },
   orgfleet: () => {
     const WANT = ['self-hosted', 'macOS', 'mac-ci'];
     const SMALL = ['self-hosted', 'linux', 'x64', 'size-s'], GPU = ['self-hosted', 'linux', 'gpu'];
@@ -897,7 +943,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : mode === LABEL_SETS_MODE ? 'labelsets' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : mode === LABEL_SETS_MODE ? 'labelsets' : mode === MIXED_IDLE_MODE ? 'mixedidle' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();

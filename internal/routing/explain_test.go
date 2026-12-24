@@ -19,12 +19,15 @@ func TestExplain(t *testing.T) {
 		{"org match, group verified for the repo", Runner{Scope: "acme", Labels: append(mac, "mac-ci"), Repos: []string{"acme/api", "Acme/Web"}}, WhyCanTake, nil},
 		{"org match, group verified for another repo only", Runner{Scope: "acme", Labels: append(mac, "mac-ci"), Repos: []string{"acme/api"}}, WhyPossible, nil},
 		{"another org's runner, whatever it lists", Runner{Scope: "other", Labels: append(mac, "mac-ci"), Repos: []string{"acme/web"}}, WhyScope, nil},
+		{"another org's runner of another platform", Runner{Scope: "other", Labels: []string{"self-hosted", "Windows", "X64"}}, WhyScope, []string{"macOS", "mac-ci"}},
+		{"another org's runner, its labels not known", Runner{Scope: "other", Labels: []string{"self-hosted"}, LabelsUnknown: true}, WhyScope, nil},
+		{"reserved, elsewhere, its labels not known", Runner{Scope: "other", Labels: []string{"mac-release"}, LabelsUnknown: true}, WhyReserved, nil},
 		{"group verified, label missing", Runner{Scope: "acme", Labels: mac, Repos: []string{"acme/web"}}, WhyLabels, []string{"mac-ci"}},
-		{"reserved, no match", Runner{Scope: "acme/web", Labels: append(mac, "mac-release")}, WhyReserved, nil},
+		{"reserved, no match", Runner{Scope: "acme/web", Labels: append(mac, "mac-release")}, WhyReserved, []string{"mac-ci"}},
 		{"reserved that matches is free", Runner{Scope: "acme/web", Labels: append(mac, "mac-ci", "acme-release")}, WhyCanTake, nil},
 		{"lacks a label", Runner{Scope: "acme/web", Labels: mac}, WhyLabels, []string{"mac-ci"}},
-		{"Linux in scope: platform, not labels", Runner{Scope: "acme/web", Labels: []string{"self-hosted", "Linux", "X64"}}, WhyPlatform, nil},
-		{"org runner, other arch", Runner{Scope: "acme", Labels: []string{"self-hosted", "Linux", "X64"}}, WhyPlatform, nil},
+		{"Linux in scope: platform, not labels", Runner{Scope: "acme/web", Labels: []string{"self-hosted", "Linux", "X64", "mac-ci"}}, WhyPlatform, []string{"macOS"}},
+		{"org runner, other arch", Runner{Scope: "acme", Labels: []string{"self-hosted", "Linux", "X64"}}, WhyPlatform, []string{"macOS", "mac-ci"}},
 		{"other repo", Runner{Scope: "acme/api", Labels: append(mac, "mac-ci")}, WhyScope, nil},
 	}
 	for _, c := range cases {
