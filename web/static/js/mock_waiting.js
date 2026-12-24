@@ -700,7 +700,7 @@ const FIXTURES = {
   },
   noagent: () => {
     const SMALL = [...LNX, 'size-s'], MEDIUM = [...LNX, 'size-m'], BENCH = [...LNX, 'bench'];
-    const vm = (labels, busy) => ({ scope: 'acme', repos: ['acme/web'], labels, busy });
+    const vm = (name, labels, busy) => ({ name, scope: 'acme', group: 21, repos: ['acme/web'], labels, busy });
     return {
       WANT: SMALL, LANE_REPO: 'acme/web',
       GROUPS: [{ owner: 'acme', id: 21, name: 'ci', repos: ['acme/web'] }],
@@ -713,7 +713,7 @@ const FIXTURES = {
         { machine: 1, name: 'build-2-a', scope: 'acme/api', labels: MEDIUM, busy: true },
         { machine: 1, name: 'build-2-b', scope: 'acme', group: 21, labels: BENCH, busy: false },
       ],
-      NO_AGENT: { runners: [vm(SMALL, true), vm(SMALL, true), vm(SMALL, true), vm(BENCH, false)], unread: { 'acme/api': 'list_refused' } },
+      NO_AGENT: { runners: [vm('tmp-1-1', SMALL, true), vm('tmp-1-2', SMALL, true), vm('tmp-1-3', SMALL, true), vm('tmp-bench-1', BENCH, false)], unread: { 'acme/api': 'list_refused' } },
       RUNNING: [[0, 'acme/web', 'CI', 'test (1)', SMALL, 1500, 900], [1, 'acme/web', 'CI', 'test (2)', SMALL, 1480, 890], [2, 'acme/web', 'CI', 'lint', SMALL, 1300, 700],
         [3, 'acme/web', 'CI', 'build', SMALL, 1200, 660], [4, 'acme/api', 'Tests', 'go test', MEDIUM, 800, 780]],
       WAITING: [[1260, 'test (3)', SMALL], [1100, 'test (4)', SMALL], [900, 'test (5)', SMALL], [760, 'lint', SMALL], [700, 'build', SMALL], [400, 'race', MEDIUM, 'acme/api']],
@@ -1011,6 +1011,19 @@ const listingAt = now => (FX && FX.NO_AGENT ? { ...FX.NO_AGENT, as_of: iso(now -
 export const waitingNoAgent = () => (listingAt(Date.now()) || NO_LISTING).runners;
 export const waitingListing = listingAt;
 
+// The server's fleetListing.named: them by name, as the page's filters select.
+function noAgentNamed(now, only, filter) {
+  const listing = listingAt(now);
+  if (!listing) return {};
+  const { labels, groups } = filter;
+  const items = listing.runners.filter(r => hasAll(r.labels, labels) && (!only || [...only].some(repo => access(r, repo) === 'able'))
+    && (!groups.size || groups.has(`${r.scope}:${r.group}`))).map(({ name, scope, labels: l, busy }) => ({ name, scope, labels: l, busy }));
+  // A group's runners are only on its org's list.
+  const orgs = [...groups].map(k => k.split(':')[0]);
+  const unread = Object.fromEntries(Object.entries(listing.unread).filter(([scope]) => !orgs.length || orgs.includes(scope)));
+  return { no_agent: { items, ...noAgentRead({ ...listing, unread }, only ? [...only] : Object.keys(JOBS)) } };
+}
+
 // scope: a runner filter's runners, or null. The same jobs are then matched
 // against those only (the server's waitPicture.scoped).
 function picture(now, only = null, scope = null) {
@@ -1263,11 +1276,11 @@ export function waitingRouting(repo, now) {
     ...((FX.REFUSED || []).some(x => eq(x, repo)) ? { runner_list: { checked_at: iso(now - 3 * MIN), http_status: 403 } } : {}) };
 }
 
-export function waitingMachines(now, only = null) {
+export function waitingMachines(now, only = null, filter = { labels: [], groups: new Set() }) {
   const pic = picture(now, only);
   // Serves the filter: a runner able to serve one of its repos.
   const serves = m => RUNNERS.some(r => MACHINES[r.machine] === m && [...only].some(repo => access(r, repo) === 'able'));
-  return { items: MACHINES.map(m => (only ? { ...machine(m, now, pic), serves_filter: serves(m) } : machine(m, now, pic))) };
+  return { items: MACHINES.map(m => (only ? { ...machine(m, now, pic), serves_filter: serves(m) } : machine(m, now, pic))), ...noAgentNamed(now, only, filter) };
 }
 
 // Machine detail for the fixture's ids; undefined for any other id.
