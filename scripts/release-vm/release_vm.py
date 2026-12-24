@@ -701,9 +701,10 @@ def wait_for_report(azure, name, end, good, meanwhile=None):
         if good in log or "release-vm: failed" in log:
             break
         sleep(POLL)
-    for line in log.splitlines():
-        if "release-vm: " in line:
-            say("  VM: " + line[line.index("release-vm: ") + 12 :].strip())
+    # The console holds each line twice: from the script, and from cloud-init.
+    lines = [line.split("release-vm: ", 1)[1].strip() for line in log.splitlines() if "release-vm: " in line]
+    for line in dict.fromkeys(lines):
+        say("  VM: " + line)
     return log
 
 

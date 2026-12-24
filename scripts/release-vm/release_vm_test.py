@@ -564,8 +564,10 @@ class ScriptTest(unittest.TestCase):
 
     def test_probe(self):
         self.cloud.vm_comes_online = False
+        self.cloud.console = "".join(f"release-vm: {s}\n[   21.5] cloud-init[812]: release-vm: {s}\r\n" for s in ("started", "probe ok"))
         code, output = self.script("run", "--probe", token="")
         self.assertEqual(code, 0, output)
+        self.assertEqual(re.findall("VM: (.*)", output), ["started", "probe ok"])
         self.assertRegex(output, r"release-vm-probe-[0-9a-f]{32}")
         self.assertIn("VM: probe ok", output)
         self.assertEqual([p for _, p, _, _ in self.cloud.log if p.startswith("/github")], [])
@@ -652,6 +654,41 @@ class PartsTest(unittest.TestCase):
         script = release_vm.upgrade_script("a" * 64, 1)
         self.assertEqual(self.bash("bash -n <<'EOS'\n" + script + "EOS").stderr, "")
         self.assertLess(len(script), 65535)
+
+    def test_runner_starts_without_its_files(self):
+        """The runner fails on an empty .runner. It gets a private folder instead."""
+        script, _ = release_vm.boot_script("run", JIT, 1)
+        code = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
+        self.assertEqual([line for line in code if re.search(r"\.(runner|credentials)", line)], [])
+        with tempfile.TemporaryDirectory() as root:
+            for folder in ("bin", "root", "home/runner", "pack/bin"):
+                os.makedirs(f"{root}/{folder}")
+            tools = {
+                "bin/curl": 'while [ "$1" != -o ]; do shift; done; cp "$ROOT/runner.tar.gz" "$2"',
+                "bin/sha256sum": "cat >/dev/null",
+                "bin/chown": ":",
+                "bin/setpriv": 'while [ "$1" != ./run.sh ]; do shift; done; exec "$@"',
+                "pack/bin/installdependencies.sh": ":",
+                # What the runner finds when it starts, and what it writes then.
+                "pack/run.sh": 'umask; ls -A; echo "$ACTIONS_RUNNER_INPUT_JITCONFIG" >.runner',
+            }
+            for name, text in tools.items():
+                with open(f"{root}/{name}", "w") as f:
+                    f.write("#!/bin/sh\n" + text + "\n")
+                os.chmod(f"{root}/{name}", 0o755)
+            os.chmod(root + "/pack", 0o755)  # as in the real archive
+            subprocess.run(["tar", "-czf", root + "/runner.tar.gz", "-C", root + "/pack", "."], check=True)
+            functions = script.rsplit("main\n", 1)[0].replace("/home/runner", root + "/home/runner")
+            functions = functions.replace("/root/", root + "/root/").replace("/usr/local/bin:", root + "/bin:")
+            # umask 022: the folder must be private without help from the umask.
+            start = '\nset -euo pipefail; umask 022; export ROOT="$1" PATH="$1/bin:$PATH"; install_runner; start_runner'
+            done = self.bash(functions + start, root)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.split(), ["0022", "bin", "run.sh"], done.stderr)
+            runner = root + "/home/runner/actions-runner"
+            self.assertEqual(os.stat(runner).st_mode & 0o777, 0o700)
+            with open(runner + "/.runner") as f:
+                self.assertEqual(f.read().strip(), JIT)
 
     def test_boot_removes_the_copies(self):
         script, _ = release_vm.boot_script("run", JIT, 1)

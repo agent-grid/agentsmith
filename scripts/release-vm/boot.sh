@@ -117,11 +117,11 @@ install_runner() {
 	tar -xzf "$file" -C "$dir" --no-same-owner
 	rm "$file"
 	"$dir/bin/installdependencies.sh" >/dev/null
-	# The runner writes the registration into these and keeps their mode.
-	install -m 0600 /dev/null "$dir/.runner"
-	install -m 0600 /dev/null "$dir/.credentials"
-	install -m 0600 /dev/null "$dir/.credentials_rsaparams"
 	chown -R runner:runner "$dir"
+	# The runner writes the registration into files in here, with the job's
+	# umask, so the folder is what keeps them private. After tar, which gives it
+	# the archive's mode. Never make those files: the runner fails on empty ones.
+	chmod 0700 "$dir"
 }
 
 # The runner takes the registration from its environment, removes it there,
