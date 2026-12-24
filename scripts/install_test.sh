@@ -841,7 +841,7 @@ for sh in $shells; do
 	# With whatever downloader this host has, a real install from the plain
 	# http test server must not go through a configured (here: dead) proxy.
 	dir=$(fresh_dir)
-	inst http_proxy=http://127.0.0.1:$closed HTTP_PROXY=http://127.0.0.1:$closed ALL_PROXY=http://127.0.0.1:$closed all_proxy=http://127.0.0.1:$closed \
+	inst http_proxy="http://127.0.0.1:$closed" HTTP_PROXY="http://127.0.0.1:$closed" ALL_PROXY="http://127.0.0.1:$closed" all_proxy="http://127.0.0.1:$closed" \
 		no_proxy= NO_PROXY= AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
 	check "a plain http install ignores a configured proxy (real downloader)" eval '[ "$rc" = 0 ] && installed_matches "$dir" "$dist/$asset"'
 
