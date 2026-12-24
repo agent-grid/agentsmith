@@ -41,7 +41,7 @@ Two people's rights are needed: organization admin for the runner registration, 
 
 The order matters. A tag push runs the `release.yml` of the *tagged* commit, and older commits have one that starts on tag pushes. So **the Release workflow stays disabled except while you use it**, and the tag is pushed while it is disabled.
 
-1. **Before.** The commit is green in CI. `VM status` exits 0. The runner group `agentsmith-release` admits only this repository, and only `release.yml` at `refs/heads/main`. Read that list again after every change to the group, because a change can clear it:
+1. **Before.** The commit is green in CI. `VM status` exits 0. Don't merge `release/v0.1` back into `main` before a release from it: its commits would then be on `main` too, and the workflow refuses them. The runner group `agentsmith-release` admits only this repository, and only `release.yml` at `refs/heads/main`. Read that list again after every change to the group, because a change can clear it:
 
    ```sh
    gh api orgs/ORG/actions/runner-groups/GROUP_ID \
