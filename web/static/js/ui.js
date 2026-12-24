@@ -174,10 +174,14 @@ export function durCell(job) {
   return isNum(job.duration_s) ? fmtDur(job.duration_s) : na();
 }
 
+// How long an open job had waited when GitHub was last read for it; to now when
+// the row does not say when that was.
+export const waitedSoFar = job => (job.confirmed_at ? Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.created_at)) / 1000) : elapsed(job.created_at));
+
 export function queueCell(job) {
   if (job.unconfirmed && job.status !== 'completed' && job.status !== 'in_progress') return unconfirmedCell(job);
   if (job.status === 'queued' || job.status === 'waiting' || job.status === 'pending') {
-    return h('span', { class: 'muted', title: 'waiting so far' }, fmtDur(elapsed(job.created_at)) + ' …');
+    return h('span', { class: 'muted', title: 'waiting so far' }, fmtDur(waitedSoFar(job)) + ' …');
   }
   return isNum(job.queue_s) ? fmtDur(job.queue_s) : na();
 }

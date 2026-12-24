@@ -41,9 +41,11 @@ type Job struct {
 	CreatedAt time.Time
 	// ReadAt is when a sync last read it from GitHub, zero when not known.
 	// EarlierRead: that was a sync before the last one, which is only said while
-	// syncing is current. Matching uses neither.
-	ReadAt      time.Time
-	EarlierRead bool
+	// syncing is current. Unseen: the last read of the queue did not see it
+	// waiting, so it may have started and its wait is no long wait. Matching
+	// uses none of them, and only Capability.TakeableSince heeds Unseen.
+	ReadAt              time.Time
+	EarlierRead, Unseen bool
 }
 
 // Idle runner classes (Waiting.Class), first that applies.

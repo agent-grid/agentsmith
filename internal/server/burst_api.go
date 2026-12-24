@@ -55,9 +55,12 @@ func (s *Server) burstStatus(ctx context.Context) (api.BurstStatus, error) {
 			out.Blocked = append(out.Blocked, c[1])
 		}
 	}
-	known, err := s.burstQueueKnown(ctx)
+	known, q, err := s.burstQueueRead(ctx)
 	if err != nil {
 		return out, err
+	}
+	if q != nil && q.ReadAt != nil {
+		out.QueueReadAt, out.QueueAgeS = q.ReadAt, secondsSince(s.Now(), *q.ReadAt)
 	}
 	if !known {
 		out.Blocked = append(out.Blocked, api.BurstBlockedSyncStale)

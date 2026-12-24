@@ -40,7 +40,9 @@ var BurstStatusSchema = Obj(map[string]Schema{
 		"reason": Enum("The first limit its next VM would meet; absent when none. backoff: it waits after a failure.",
 			api.BurstReasonPaused, api.BurstReasonOff, api.BurstReasonBackoff, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonMaxVMs),
 	}), "org", "group", "labels"), ""),
-	"last_list": Obj(map[string]Schema{"at": timeS(""), "vms": Int("VMs of this installation that the cloud named, also those that vms lacks; the reaper deletes those.")}, "at", "vms"),
+	"queue_read_at": timeS("When the waiting jobs were last read from GitHub. Absent before the first read."),
+	"queue_age_s":   Int("How long ago that was, in seconds. Over 90, blocked has sync_stale and no VM starts."),
+	"last_list":     Obj(map[string]Schema{"at": timeS(""), "vms": Int("VMs of this installation that the cloud named, also those that vms lacks; the reaper deletes those.")}, "at", "vms"),
 	"day": Obj(map[string]Schema{
 		"vm_hours": Num("The last 24 hours, as the daily cap counts them, rounded up to 0.01."),
 		"usd":      Num("An estimate at each VM's own price, not a bill; absent when a price is not known."),

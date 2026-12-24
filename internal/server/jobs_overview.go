@@ -399,7 +399,7 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 			return out, err
 		}
 	}
-	out.Waiting = wait.now
+	out.Waiting, out.Live.LongestWaitS = wait.now, longestWait(wait.jobs, wait.queueAt)
 	if !scoped {
 		out.Runners.Reserved = wait.reserved
 	}
@@ -419,9 +419,11 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	// narrows the view, never the decision.
 	if settings.Burst.Mode != api.BurstOff {
 		if len(repos) > 0 {
-			if _, queued, err = s.waitingJobs(ctx, now, status); err != nil {
+			fleet, err := s.queue(ctx, now, status)
+			if err != nil {
 				return out, err
 			}
+			queued = fleet.Ready
 			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
 		}
 		if out.Burst, err = s.burstNow(ctx, fleetRunners, listing, queued, settings, status, now); err != nil {

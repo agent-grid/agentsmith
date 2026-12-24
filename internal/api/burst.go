@@ -82,7 +82,8 @@ type BurstState struct {
 	MaxUSDPerDay float64      `json:"max_usd_per_day"`
 	VMUSDPerHour float64      `json:"vm_usd_per_hour"`
 	Groups       []BurstGroup `json:"groups"` // waiting label sets, oldest first
-	// EarlierRead: of the jobs in Groups, those a sync before the last read.
+	// EarlierRead: of the jobs in Groups, those the last read of the queue did
+	// not see. They count as waiting, and Wanted leaves them out.
 	EarlierRead *EarlierRead `json:"earlier_read,omitempty"`
 	Day         BurstUsage   `json:"day"`
 	// ExistingNoAgent: online runners without an agent that carry a pool's
@@ -103,6 +104,7 @@ type BurstGroup struct {
 	Waiting         int       `json:"waiting"` // status queued; a job held for an approval is not counted
 	Overdue         int       `json:"overdue"` // waited longer than wait_s
 	OldestCreatedAt time.Time `json:"oldest_created_at"`
+	LongestWaitS    *int64    `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
 	Wanted          int       `json:"wanted"`
 	Reason          string    `json:"reason,omitempty"` // a BurstReason* code
 }
@@ -129,6 +131,11 @@ type BurstStatus struct {
 	// codes. Pause and the pools' reasons come on top.
 	Blocked []string    `json:"blocked"`
 	Pause   *BurstPause `json:"pause,omitempty"` // absent: not paused
+	// QueueReadAt is when the waiting jobs were last read from GitHub and
+	// QueueAgeS how long ago that is. Over 90 seconds, Blocked has
+	// BurstBlockedSyncStale. Absent before the first read.
+	QueueReadAt *time.Time `json:"queue_read_at,omitempty"`
+	QueueAgeS   *int64     `json:"queue_age_s,omitempty"`
 	// States counts the VMs by state; a state without any is left out.
 	States   map[string]int    `json:"states"`
 	VMs      []BurstVM         `json:"vms"` // not deleted, oldest first
@@ -143,7 +150,7 @@ const (
 	BurstBlockedAzureUnset    = "azure_unset"          // Settings.burst.azure
 	BurstBlockedAzureSecret   = "azure_secret_missing" // the Azure client secret
 	BurstBlockedGitHubToken   = "github_token_missing" // burst's own token
-	BurstBlockedSyncStale     = "sync_stale"           // what waits is not known: GitHub was not read recently, or never
+	BurstBlockedSyncStale     = "sync_stale"           // what waits is not known: GitHub was not read in the last 90 seconds, or never
 	BurstBlockedNoPools       = "no_pools"
 	BurstBlockedClients       = "clients_failed" // the server could not make its clients; its log says why
 	BurstReasonOff            = "off"            // BurstPoolStatus.Reason, beside hours_cap, spend_cap and max_vms

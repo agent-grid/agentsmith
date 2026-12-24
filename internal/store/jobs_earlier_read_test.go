@@ -111,7 +111,7 @@ func TestEarlierReadJobsCount(t *testing.T) {
 			t.Errorf("%s: earlier read %+v and %+v, want %+v and %+v", name, got.WaitingEarlierRead, got.RunningEarlierRead, waiting, running)
 		}
 		q, err := st.QueuedSummary(ctx, at(72*60), "", "")
-		if err != nil || q.Jobs != 3 || q.OldestID != 21 || !q.Oldest.Equal(at(45)) || !same(q.EarlierRead, waiting) {
+		if err != nil || q.Jobs != 3 || !same(q.EarlierRead, waiting) {
 			t.Errorf("%s: queued %+v %v", name, q, err)
 		}
 		jobs, err := st.QueryJobs(ctx, JobQuery{})

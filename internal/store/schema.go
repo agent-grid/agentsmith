@@ -655,4 +655,11 @@ CREATE TABLE cloud_costs (
   PRIMARY KEY (day, service, region)
 ) WITHOUT ROWID;
 `,
+	// v35 (SPEC.md §3.1 "Queue read"): when a read first saw the job waiting
+	// for a runner (status queued), and first saw it started. NULL: never
+	// seen so, or stored before.
+	`
+ALTER TABLE jobs ADD COLUMN first_waiting_at      INTEGER;
+ALTER TABLE jobs ADD COLUMN first_started_seen_at INTEGER;
+`,
 }

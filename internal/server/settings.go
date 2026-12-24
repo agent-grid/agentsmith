@@ -122,6 +122,7 @@ func (s *Server) syncLimits(ctx context.Context, st api.Settings) (*api.GitHubSy
 	}
 	out := &api.GitHubSyncLimits{
 		UserLogin: cred.userLogin(), PollIntervalS: cred.pollIntervalS(st.PollIntervalS), MinPollIntervalS: cred.pollIntervalS(0),
+		QueueIntervalS: cred.queueIntervalS(st.QueueIntervalS), DefaultQueueIntervalS: cred.queueIntervalS(0),
 		RequestsPerHour: limit, DefaultRequestsPerHour: login.defaultHourlyLimit(),
 	}
 	if s.tokens != nil {
@@ -186,8 +187,8 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil &&
-		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil && in.GitHubAppRequestsPerHour == nil && in.VMPrices == nil && in.VMLimit == nil && change == nil {
-		badRequest(w, "nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules, vm_prices, vm_limit, burst or scaler")
+		in.PollIntervalS == nil && in.QueueIntervalS == nil && in.GitHubRequestsPerHour == nil && in.GitHubAppRequestsPerHour == nil && in.VMPrices == nil && in.VMLimit == nil && change == nil {
+		badRequest(w, "nothing to change: send poll_interval_s, queue_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules, vm_prices, vm_limit, burst or scaler")
 		return
 	}
 	ctx := r.Context()
@@ -219,6 +220,10 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := checkSyncLimits(interval, hourly, appHourly); err != nil {
 		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	if q := in.QueueIntervalS; q != nil && *q != 0 && (*q < 30 || *q > 3600) {
+		badRequest(w, "queue_interval_s must be 30–3600, or 0 for the default")
 		return
 	}
 	var rules []api.ProviderRule
@@ -265,6 +270,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.GitHubAppRequestsPerHour != nil {
 		if err := s.Store.PutSetting(ctx, store.SettingGitHubAppRequestsPerHour, appHourly); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	if in.QueueIntervalS != nil {
+		if err := s.Store.PutSetting(ctx, store.SettingQueueIntervalS, *in.QueueIntervalS); err != nil {
 			s.internalError(w, r, err)
 			return
 		}

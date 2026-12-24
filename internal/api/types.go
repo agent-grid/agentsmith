@@ -674,13 +674,20 @@ type Overview struct {
 // the sync is not current (GitHubStatus.stale) the last known ones; Waiting is
 // the same set as WaitingNow.Jobs.
 type OpenTotals struct {
-	Total   int `json:"total"` // Waiting + Running + ProbablyFinished + Unconfirmed
+	Total   int `json:"total"` // Waiting + Pending + Running + ProbablyFinished + Unconfirmed
 	Waiting int `json:"waiting"`
 	Queued  int `json:"queued"` // of Waiting, those with status "queued"
+	// Pending: the jobs with status "pending". They wait their turn in a
+	// concurrency group, not for a runner, and are not in Waiting.
+	Pending int `json:"pending"`
 	// OldestCreatedAt is when the oldest waiting job was created, null with none.
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
-	Running         int        `json:"running"`
-	RunningFleet    int        `json:"running_fleet"` // of Running, on the fleet's runners
+	// LongestWaitS is the longest wait the last read of the queue saw, up to
+	// that read. A job it did not see may have started: it is left out here
+	// and in every other longest_wait_s, which is null when it saw none.
+	LongestWaitS *int64 `json:"longest_wait_s"`
+	Running      int    `json:"running"`
+	RunningFleet int    `json:"running_fleet"` // of Running, on the fleet's runners
 	// RunningOwnNoAgent: of Running, on the operator's own runners without
 	// an agent (ProviderOwnNoAgent).
 	RunningOwnNoAgent int `json:"running_own_no_agent"`
@@ -724,6 +731,7 @@ type LabelCapability struct {
 	// creation, null with none.
 	Waiting         int        `json:"waiting"`
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
+	LongestWaitS    *int64     `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
 	// WaitingRunners: of Runners, those that serve a repo whose jobs wait,
 	// the only ones that can take a waiting job; Runners also counts those of
 	// repos that only asked for the set in the window. WaitingPossible:
@@ -738,8 +746,8 @@ type LabelCapability struct {
 	WaitingLabelsUnknown     int `json:"waiting_labels_unknown,omitempty"`
 	WaitingLabelsUnknownBusy int `json:"waiting_labels_unknown_busy,omitempty"`
 	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is when
-	// the oldest waiting job one of them can take was created, null when
-	// IdleCanTake is 0.
+	// the oldest waiting job one of them can take was created, of those the
+	// last read of the queue saw; null when there is none.
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
 	Jobs          int        `json:"jobs"` // fleet jobs in the window that asked for it
@@ -865,9 +873,12 @@ type WaitingNow struct {
 	// Scoped: under a runner filter (Overview.runner_scope.scoped), every
 	// runner here and in Overview.capability is one the filter selects,
 	// never the whole fleet's. The jobs are still all that wait.
-	Scoped      bool `json:"scoped,omitempty"`
-	Jobs        int  `json:"jobs"`
-	IdleRunners int  `json:"idle_runners"`
+	Scoped bool `json:"scoped,omitempty"`
+	Jobs   int  `json:"jobs"`
+	// PendingJobs wait their turn in a concurrency group (GitHub's status
+	// "pending"). No runner could start them: they are not in Jobs.
+	PendingJobs int `json:"pending_jobs"`
+	IdleRunners int `json:"idle_runners"`
 	// IdleCanTake: idle runners that can take a waiting job.
 	IdleCanTake int `json:"idle_can_take"`
 	// IdlePossible: the other idle runners that only might, never counted as
@@ -915,7 +926,8 @@ type WaitingGroup struct {
 	Labels          []string  `json:"labels"`
 	Jobs            int       `json:"jobs"`
 	OldestCreatedAt time.Time `json:"oldest_created_at"`
-	Hosted          bool      `json:"hosted"` // GitHub-hosted labels: no fleet runner takes it
+	LongestWaitS    *int64    `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
+	Hosted          bool      `json:"hosted"`         // GitHub-hosted labels: no fleet runner takes it
 	// Online runners that can take it and how many are busy; those that only
 	// might (matching org runners whose group access is not verified, and
 	// PossibleLabelsUnknown whose labels are not known) and how many of those
@@ -1350,6 +1362,54 @@ type GitHubStatus struct {
 	// TokenSource is set when a GitHub App token source is configured.
 	// Computed on every read.
 	TokenSource *GitHubTokenSource `json:"token_source,omitempty"`
+	// Queue is the state of the queue read (SPEC.md §3.1 "Queue read").
+	// Computed on every read; absent until GitHub is configured.
+	Queue *QueueRead `json:"queue,omitempty"`
+}
+
+// QueueRead says how old the waiting and running jobs are. They are read by
+// the fast queue read at its own interval, and by every full sync.
+type QueueRead struct {
+	// IntervalS is the fast read's interval in effect.
+	IntervalS int `json:"interval_s,omitempty"`
+	// ReadAt is when the last read that succeeded began. No wait is measured
+	// past it. Absent before the first one.
+	ReadAt *time.Time `json:"read_at,omitempty"`
+	// Failed: the last attempt failed; ReadAt and the figures are those of
+	// the read before it.
+	Failed    bool   `json:"failed,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+	// PauseReason says why the fast read is not running, until PausedUntil:
+	// GitHubPauseReserve (GitHub's remaining count is under the floor of a
+	// sync on request), GitHubPauseRetry (GitHub asked to wait) or
+	// GitHubPauseBudget (the fast read's own hourly cap). The full sync has
+	// its own pause (GitHubStatus.PauseReason) and still refreshes ReadAt.
+	PauseReason string     `json:"pause_reason,omitempty"`
+	PausedUntil *time.Time `json:"paused_until,omitempty"`
+	// Stale: there is no read, or ReadAt is older than 90 seconds
+	// (store.QueueStaleAfter). Nothing acts on the waiting and running jobs
+	// then: no machine is started or stopped. Computed on every read.
+	Stale bool `json:"stale,omitempty"`
+	// DisplayStale: the last attempt failed, or ReadAt is older than 3 minutes
+	// (store.QueueDisplayStaleAfter). The page marks the waiting figures by
+	// this one. Computed on every read.
+	DisplayStale bool `json:"display_stale,omitempty"`
+	// RunsUnread: open runs whose jobs were not read at the run's current
+	// state, or over 90 seconds before ReadAt, so jobs may wait that nobody
+	// knows of. As of now, not of ReadAt:
+	// any read of those runs, fast or full, lowers it.
+	RunsUnread int `json:"runs_unread,omitempty"`
+	// ListCapped: a watched repository's list of open runs is not known in
+	// full: it was cut at the page limit, not read in this turn for want of
+	// requests, or never read since the repository was added.
+	ListCapped bool `json:"list_capped,omitempty"`
+	// NeverSynced: no full sync has succeeded yet with this credential. The
+	// queue is then Stale however new ReadAt is, and RunsUnread says nothing.
+	NeverSynced bool `json:"never_synced,omitempty"`
+	// Oldest is the oldest read the queue rests on now: of a watched repository's
+	// list, or of an open run's jobs. Only the server's own decisions use it
+	// (store.QueueHoldsStops); nil: not known.
+	Oldest *time.Time `json:"-"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.
@@ -2057,6 +2117,9 @@ type Hint struct {
 type Settings struct {
 	WatchedRepos  []string `json:"watched_repos"`   // "owner/repo"
 	PollIntervalS int      `json:"poll_interval_s"` // 30–3600
+	// QueueIntervalS is the interval of the fast queue read, 30–3600; 0 = the
+	// default for the polling credential (GitHubSync). Changed only with PATCH.
+	QueueIntervalS int `json:"queue_interval_s"`
 	// GitHubRequestsPerHour caps the poller's own GitHub requests, 60–5000;
 	// 0 = the default for the polling credential (GitHubSync). A PUT without
 	// the field keeps the stored value.
@@ -2093,7 +2156,11 @@ type GitHubSyncLimits struct {
 	UserLogin        bool `json:"user_login"`
 	PollIntervalS    int  `json:"poll_interval_s"`
 	MinPollIntervalS int  `json:"min_poll_interval_s"`
-	RequestsPerHour  int  `json:"requests_per_hour"`
+	// QueueIntervalS is the fast queue read's interval in effect, and
+	// DefaultQueueIntervalS what an unset queue_interval_s is.
+	QueueIntervalS        int `json:"queue_interval_s"`
+	DefaultQueueIntervalS int `json:"default_queue_interval_s"`
+	RequestsPerHour       int `json:"requests_per_hour"`
 	// DefaultRequestsPerHour is what an unset github_requests_per_hour is: that
 	// of the login, also while an App token is in use.
 	DefaultRequestsPerHour int `json:"default_requests_per_hour"`
@@ -2117,6 +2184,8 @@ type ProviderRule struct {
 // panel changed meanwhile.
 type SettingsPatch struct {
 	PollIntervalS *int `json:"poll_interval_s,omitempty"` // 30–3600
+	// QueueIntervalS: 30–3600, or 0 for the default.
+	QueueIntervalS *int `json:"queue_interval_s,omitempty"`
 	// GitHubRequestsPerHour: 60–5000, or 0 for the default.
 	GitHubRequestsPerHour *int `json:"github_requests_per_hour,omitempty"`
 	// GitHubAppRequestsPerHour: 60–15000, or 0 for the default.

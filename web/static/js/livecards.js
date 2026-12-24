@@ -6,7 +6,7 @@ import { h, fmtDur, fmtNum, isNum } from './dom.js';
 import { icon } from './status.js';
 import * as kit from './kit/index.js';
 import { mono, dots, line, fig, figures, row, facts } from './cardparts.js';
-import { fleetGroups, waitKind, oldList } from './waiting.js';
+import { fleetGroups, waitKind, waitedS, oldList } from './waiting.js';
 import { staleMark } from './stale.js';
 import { lastRead } from './clock.js';
 import { OWN_NO_AGENT } from './providers.js';
@@ -40,7 +40,7 @@ export function jobKind(g, at, scoped = false) {
   const fit = g.hosted ? 'hosted' : !(g.labels && g.labels.length) ? 'unknown' : free > 0 ? 'free' : read > 0 ? 'read'
     : maybeFree > 0 ? 'unsure' : fits || maybe ? 'busy' : n('eligible_outside') || out.eligible_no_agent ? 'outside'
       : out.possible ? 'outside_unsure' : unlisted ? 'unlisted' : scoped && !g.outside ? 'unknown' : 'none';
-  return { repo: g.repo, labels: g.labels || [], ask: g.ask || null, jobs: g.jobs, waitS: Math.max(0, (at - Date.parse(g.oldest_created_at)) / 1000), fit, free, fits, maybe, maybeFree };
+  return { repo: g.repo, labels: g.labels || [], ask: g.ask || null, jobs: g.jobs, waitS: waitedS(g, at), fit, free, fits, maybe, maybeFree };
 }
 const jobsWith = (kinds, ...fit) => sum(kinds.filter(k => fit.includes(k.fit)), k => k.jobs);
 
@@ -88,7 +88,7 @@ function kindRows(kinds, { waiting, oldest }) {
   return [
     ...kinds.slice(0, MAX_KINDS).map((k, i) => row(`kind-${i}`,
       [k.labels.length ? chips(asks(k)) : 'No labels', kinds.filter(x => key(x) === key(k)).length > 1 ? ` ${k.repo}` : null],
-      dots([only ? null : [mono(fmtNum(k.jobs)), k.jobs === 1 ? ' job' : ' jobs'], only ? null : Math.abs(k.waitS - oldest) < 1 ? 'oldest' : waited(k.waitS), kindText(k)]))),
+      dots([only ? null : [mono(fmtNum(k.jobs)), k.jobs === 1 ? ' job' : ' jobs'], only || k.waitS === null ? null : oldest !== null && Math.abs(k.waitS - oldest) < 1 ? 'oldest' : waited(k.waitS), kindText(k)]))),
     left.length ? row('kinds-more', `+${left.length} more`, [mono(fmtNum(sum(left, k => k.jobs))), ' jobs']) : null,
   ];
 }
@@ -156,15 +156,20 @@ function runnersTile(d, ls, kinds, known, queueHref) {
 }
 
 // Jobs are last known while ls.stale is set (stale.js); without any sync
-// nothing is known of them.
+// nothing is known of them. ls.staleWaits: only the queue read is behind.
+// ls.pending: jobs held by their concurrency group, in no other figure here.
+// ls.unread: what the queue read left out, so more jobs may wait.
 // The Jobs status filter takes one value: jobs that wait in another state too
 // are in the list of all jobs.
 function waitingTile(ls, kinds, known, queueHref, jobsHref) {
+  const old = ls.stale || ls.staleWaits;
   return kit.statTile({
     label: 'Waiting for a runner', value: known ? ls.waiting : null, tone: known && ls.waiting ? toneOf(ls.oldest) : null,
     href: ls.allQueued || !ls.waiting ? queueHref : jobsHref, hrefNote: ls.allQueued || !ls.waiting ? null : 'opens all jobs of the last 7 days: some wait in another state',
-    stale: ls.stale ? staleMark(ls.stale) : null,
-    sub: known && ls.waiting ? line('Oldest ', waited(ls.oldest)) : null,
+    stale: old ? staleMark(old) : null,
+    sub: !known ? null : [ls.waiting && ls.oldest !== null ? line('Oldest ', waited(ls.oldest)) : null,
+      ls.pending > 0 ? h('div', { class: 'stat-line muted', 'data-scope': 'pending' }, mono(fmtNum(ls.pending)), ' waiting their turn') : null,
+      ls.unread ? h('div', { class: 'stat-line muted', 'data-scope': 'unread' }, ls.unread) : null],
     info: ['Jobs of the last 72 h that no runner has started.', facts([...kindRows(kinds, ls), ls.waitingEarlier ? row('earlier', 'Read earlier', lastRead(ls.waitingEarlier)) : null]), kinds.length ? FITS : null].filter(Boolean),
   });
 }
@@ -172,6 +177,7 @@ function waitingTile(ls, kinds, known, queueHref, jobsHref) {
 const ONE = { agent: 'With agent', 'no-agent': 'Without agent', elsewhere: 'Elsewhere' };
 function runningTile(ls, known, jobsHref) {
   const { running: n, onFleet = 0, onOwn = 0, finished = 0 } = ls;
+  const old = ls.stale || ls.staleWaits; // one read brings waiting and running jobs
   // status=running and likely_done are the two counts' own lists (api.JobsRunning).
   const running = `${jobsHref}&status=running`;
   // Elsewhere is more than one provider: no one filter lists it.
@@ -180,7 +186,7 @@ function runningTile(ls, known, jobsHref) {
   const all = n > 0 && parts.find(p => p[1] === n);
   const done = finished ? fig('finished', fmtNum(finished), 'likely done', 'muted', `${jobsHref}&status=likely_done`) : null;
   return kit.statTile({
-    label: 'Running', value: known ? n : null, href: running, stale: ls.stale ? staleMark(ls.stale) : null,
+    label: 'Running', value: known ? n : null, href: running, stale: old ? staleMark(old) : null,
     sub: !known ? null : [all ? line(n === 1 ? ONE[all[0]] : `All ${ONE[all[0]].toLowerCase()}`) : null,
       figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2], null, p[3]))), done])],
     info: ['Jobs in progress on any runner.', ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,

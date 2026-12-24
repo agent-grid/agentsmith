@@ -126,6 +126,11 @@ func (f *scalerFixture) sync() {
 	f.t.Helper()
 	now := f.e.now()
 	f.status(func(g *api.GitHubStatus) { *g = api.GitHubStatus{Configured: true, LastSuccessAt: &now} })
+	// What a full sync notes of the queue: every list, and the runs it read.
+	if err := f.e.st.SaveQueueLists(f.t.Context(), now, true, []string{"acme/web"}, nil); err != nil {
+		f.t.Fatal(err)
+	}
+	f.exec(`UPDATE runs SET jobs_read_at = ? WHERE jobs_synced_updated_at = updated_at`, now.Unix())
 	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET synced_at = ? WHERE status <> 'completed'`, now.Unix()); err != nil {
 		f.t.Fatal(err)
 	}
@@ -269,7 +274,7 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 	for name, change := range map[string]func(*api.GitHubStatus){
 		"last read an hour ago": func(g *api.GitHubStatus) { at := f.e.now().Add(-time.Hour); g.LastSuccessAt = &at },
 		"never read":            func(g *api.GitHubStatus) { g.LastSuccessAt = nil },
-		"paused":                func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseBudget },
+		"last read 91 s ago":    func(g *api.GitHubStatus) { at := f.e.now().Add(-91 * time.Second); g.LastSuccessAt = &at },
 	} {
 		f.e.advance(time.Minute)
 		f.sync()
@@ -277,6 +282,8 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 		f.sample()
 		if st := f.read(); !st.Stale || len(st.Actions) != 0 {
 			t.Errorf("%s: %+v", name, st)
+		} else if (st.QueueReadAt == nil) != (name == "never read") || (st.QueueAgeS == nil) != (st.QueueReadAt == nil) {
+			t.Errorf("%s: read at %v, age %v", name, st.QueueReadAt, st.QueueAgeS)
 		}
 	}
 	// The last sync did not read this job, only one before: no demand.

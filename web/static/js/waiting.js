@@ -145,6 +145,15 @@ export function routingHref(w) {
 export const WAIT_WARN_S = 10 * 60;
 export const WAIT_CRIT_S = 30 * 60;
 
+// The longest wait of x's jobs in seconds, x being a group, a label set or the
+// live totals: what the server measured, up to its last read of the queue. null
+// when that read saw none of them: they may have started, so it is no figure
+// and no warning (#633). From a server that does not say, up to at (ms).
+export function waitedS(x, at) {
+  if (x.longest_wait_s !== undefined) return x.longest_wait_s;
+  return x.oldest_created_at ? Math.max(0, (at - Date.parse(x.oldest_created_at)) / 1000) : null;
+}
+
 // The attention-row kind for a wait of s seconds.
 export function waitKind(s) {
   if (s > WAIT_CRIT_S) return 'fail';
@@ -337,9 +346,9 @@ export function reservedMatchWords(g) {
 // row for GitHub-hosted or unlabelled jobs from their own count and oldest
 // wait, so an old hosted job neither hides nor raises a self-hosted row.
 export function queueRowsPlan(w, now, alertS, max) {
-  const waitOf = g => Math.max(0, (now - Date.parse(g.oldest_created_at)) / 1000);
+  const waitOf = g => waitedS(g, now);
   const fleet = fleetGroups(w);
-  const rows = fleet.slice(0, max).map(g => ({ g, waitS: waitOf(g) })).filter(r => r.waitS > alertS);
+  const rows = fleet.map(g => ({ g, waitS: waitOf(g) })).filter(r => r.waitS > alertS).slice(0, max);
   const others = ((w && w.groups) || []).filter(g => !fleet.includes(g));
   const jobs = others.reduce((a, g) => a + g.jobs, 0);
   const oldestS = others.reduce((a, g) => Math.max(a, waitOf(g)), 0);
@@ -415,7 +424,6 @@ export function unlabelledGroups(w) {
   return ((w && w.groups) || []).filter(g => !g.hosted && !(g.labels && g.labels.length));
 }
 
-const waitS = (g, now) => Math.max(0, (now - Date.parse(g.oldest_created_at)) / 1000);
 // A wait's tone: none up to the warning mark.
 const waitTone = s => (waitKind(s) === 'queued' ? null : waitKind(s));
 // Under a runner filter, the waiting jobs that no selected runner can or might
@@ -496,7 +504,7 @@ export function capabilityState(row, w, now = Date.now()) {
   const unk = c.waiting_labels_unknown || 0, unkBusy = c.waiting_labels_unknown_busy || 0;
   const groups = fleetGroups(w).filter(g => labelKey(g.labels) === labelKey(c.labels)).map(allOf);
   const takeable = groups.filter(g => g.eligible || g.possible);
-  const kind = waitKind(!scoped ? since(c.oldest_created_at) : Math.max(0, ...takeable.map(g => since(g.oldest_created_at))));
+  const kind = waitKind(!scoped ? waitedS(c, now) : Math.max(0, ...takeable.map(g => waitedS(g, now))));
   // The jobs in a repo with no runner that can take them: some runner might
   // take some (unsure), nothing online the others.
   const unsure = jobsOf(groups.filter(g => !g.eligible && g.possible > 0)), none = c.waiting_unmatched - unsure;
@@ -513,7 +521,7 @@ export function capabilityState(row, w, now = Date.now()) {
     // GitHub's word on a runner without an agent is minutes old: idle then is
     // said, never flagged as an idle runner beside a waiting job.
     if (!row.idle_can_take) words = `Runner ${NO_AGENT} was idle at the last read`;
-    else if (waitTone(since(c.takeable_since))) words = 'Runner idle, job still waiting';
+    else if (c.takeable_since && waitTone(since(c.takeable_since))) words = 'Runner idle, job still waiting';
     else words = kind === 'queued' ? 'Runner idle: should start soon' : 'Runner idle for some, older jobs still wait';
   } else words = c.busy >= c.runners ? 'All busy' : 'Busy: the idle ones serve other repos';
   if (unsure > 0) words += ` · no runner${inFilter} is sure to take ${unsure} of the ${c.waiting}`;
