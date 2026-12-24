@@ -40,9 +40,15 @@ other)
 	# shellcheck disable=SC2086
 	exec go test -race $race_scope -timeout 25m $others
 	;;
+compile)
+	# For scripts/ci-warm-cache.sh: build every lane's test binaries with the
+	# lanes' flags, but run and record no test.
+	# shellcheck disable=SC2086 # The race flags are separate words.
+	exec go test -race $race_scope -count=1 -exec true ./...
+	;;
 first|rest|third) lane=$1 ;;
 *)
-	echo "usage: $0 other|first|rest|third" >&2
+	echo "usage: $0 other|first|rest|third|compile" >&2
 	exit 2
 	;;
 esac
