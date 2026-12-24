@@ -764,8 +764,62 @@ func TestScalerOldBusyEndsNoStart(t *testing.T) {
 	}
 }
 
-// However often it is decided, an hour's reads of jobs leave the read of the
-// queue its share: by our count, and by what GitHub says is left.
+// spent makes n the requests that the queue read and the scaler made just now.
+// left is what GitHub says it has above the floor, until reset; below 0: unknown.
+func (l *liveFixture) spent(n, left int, reset time.Duration) {
+	l.t.Helper()
+	cred, ok, err := l.e.srv.scalerCredential(l.t.Context())
+	if err != nil || !ok {
+		l.t.Fatalf("no App token: %v", err)
+	}
+	if err := l.e.srv.editGitHubBudget(l.t.Context(), cred.BudgetKey, func(b *githubBudget) error {
+		b.FastMinutes = map[int64]int{l.e.now().Truncate(time.Minute).Unix(): n}
+		b.Remaining, b.Reset = nil, l.e.now().Add(reset)
+		if left >= 0 {
+			left += cred.queueFloor()
+			b.Remaining = &left
+		}
+		return nil
+	}); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// The queue read spends what a busy hour takes (TestQueueReadRequestsPerHour),
+// or most of a lower cap: a machine is started all the same.
+func TestScalerStartsInABusyHour(t *testing.T) {
+	for _, c := range []struct{ limit, spent int }{{0, 2659}, {1000, 900}} {
+		l := waiting(t)
+		if err := l.e.st.PutSetting(t.Context(), store.SettingGitHubAppRequestsPerHour, c.limit); err != nil {
+			t.Fatal(err)
+		}
+		l.spent(c.spent, -1, time.Hour)
+		l.pass(true)
+		l.wantSent("start 1", "start 2")
+	}
+}
+
+// Without a request left, nothing starts. After 5 minutes a person is told, and
+// it is over with the first start.
+func TestScalerStartsHeldAlert(t *testing.T) {
+	l := waiting(t)
+	l.spent(queueRequestsOwn, -1, time.Hour)
+	for range 5 { // 4 minutes and 4 seconds after the first
+		l.minute()
+	}
+	l.wantAlerts()
+	l.minute()
+	l.wantSent()
+	l.wantAlerts("starts_held")
+	l.spent(0, -1, time.Hour)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	l.wantAlerts()
+}
+
+// However often it is decided, decisions ask for no more than their share of an
+// hour's requests, and for none past the cap or what GitHub has left. In a dry
+// run the queue read comes first.
 func TestScalerHourlyJobReads(t *testing.T) {
 	l := waiting(t)
 	srv := l.e.srv
@@ -785,31 +839,24 @@ func TestScalerHourlyJobReads(t *testing.T) {
 			n += ask(5)
 			l.e.advance(every)
 		}
-		if n != 10 { // a fifth of the 100, two requests each
-			t.Errorf("a decision every %s: %d jobs in an hour, want 10", every, n)
+		if n != 5 { // a tenth of the 100, two requests each
+			t.Errorf("a decision every %s: %d jobs in an hour, want 5", every, n)
 		}
 	}
-	cred, _, err := srv.scalerCredential(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, c := range []struct {
+		starts     bool
 		used, left int
 		reset      time.Duration
 		want       int
 	}{
-		{78, 5000, time.Hour, 1}, {79, 5000, time.Hour, 0}, // the last fifth is the queue's
-		{0, 21, time.Hour, 0}, {0, 22, time.Hour, 1}, {0, 2, time.Minute, 1}, {0, 1, time.Minute, 0},
+		{true, 79, 5000, time.Hour, 1}, {true, 98, 5000, time.Hour, 1}, {true, 99, 5000, time.Hour, 0},
+		{true, 0, 2, time.Hour, 1}, {true, 0, 1, time.Hour, 0},
+		{false, 88, 5000, time.Hour, 1}, {false, 89, 5000, time.Hour, 0}, // the last tenth is the queue's
+		{false, 0, 11, time.Hour, 0}, {false, 0, 12, time.Hour, 1}, {false, 0, 2, time.Minute, 1}, {false, 0, 1, time.Minute, 0},
 	} {
 		l.e.advance(2 * time.Hour)
-		if err := srv.editGitHubBudget(t.Context(), cred.BudgetKey, func(b *githubBudget) error {
-			left := cred.queueFloor() + c.left
-			b.FastMinutes = map[int64]int{l.e.now().Truncate(time.Minute).Unix(): c.used}
-			b.Remaining, b.Reset = &left, l.e.now().Add(c.reset)
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		l.live(true, c.starts)
+		l.spent(c.used, c.left, c.reset)
 		if n := ask(1); n != c.want {
 			t.Errorf("%+v: %d", c, n)
 		}
@@ -819,7 +866,7 @@ func TestScalerHourlyJobReads(t *testing.T) {
 // The room runs out: nothing is started, and it says why.
 func TestScalerNoRoomToAsk(t *testing.T) {
 	l := waiting(t)
-	l.e.srv.jobs.requestLimit = 9 // a fifth is less than one job
+	l.e.srv.jobs.requestLimit = 9 // a tenth is less than one job
 	l.minute()
 	l.wantSent()
 	if a, n := l.refusedRow("job_not_checked"); n == 0 || a.Action != "start" {

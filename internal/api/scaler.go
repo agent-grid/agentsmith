@@ -100,7 +100,7 @@ type ScalerStatus struct {
 
 // ScalerAlert is something that needs a person. Code is job_lost, no_effect,
 // vm_gone, start_slow, stop_slow, stop_late, limit_reached, azure_sign_in,
-// certificate, cant_read, jobs_stale or runners_stale.
+// certificate, cant_read, jobs_stale, runners_stale or starts_held.
 type ScalerAlert struct {
 	Code      string     `json:"code"`
 	Severity  string     `json:"severity"` // critical or warning

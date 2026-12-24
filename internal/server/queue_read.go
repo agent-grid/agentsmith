@@ -125,7 +125,7 @@ func (s *Server) fastRead(ctx context.Context) (time.Duration, error) {
 	}
 	limit = cred.queueLimit(limit)
 	now := s.Now().UTC().Truncate(time.Second)
-	c := queueCycle{server: s, ctx: ctx, now: now, perRead: queuePerRead(limit, interval), until: now.Add(queueReadTime(delay))}
+	c := queueCycle{server: s, ctx: ctx, now: now, perRead: queuePerRead(limit-scalerReserve(cred, settings.Scaler, limit), interval), until: now.Add(queueReadTime(delay))}
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 		c.pause = b.fastPause(now, limit, cred.queueFloor())
 		return nil

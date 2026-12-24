@@ -769,7 +769,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"burst_pause":   Enum("burst_paused: why.", "failures", "quota", "credential", "delete_all"),
 			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
 			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),
-			"scaler_code":   Enum("scaler: what is wrong.", "job_lost", "no_effect", "vm_gone", "start_slow", "stop_slow", "stop_late", "limit_reached", "azure_sign_in", "certificate", "cant_read", "jobs_stale", "runners_stale"),
+			"scaler_code":   Enum("scaler: what is wrong.", "job_lost", "no_effect", "vm_gone", "start_slow", "stop_slow", "stop_late", "limit_reached", "azure_sign_in", "certificate", "cant_read", "jobs_stale", "runners_stale", "starts_held"),
 			"cost_usd":      Num("cost_limit: estimated compute cost today (UTC) of the machines under the limit, in US$."),
 			"limit_usd":     Num("cost_limit: the daily limit in US$."),
 			"list_age_s":    Int("burst_unreachable: how old the list of the cloud is that counted the VMs."),

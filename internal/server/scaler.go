@@ -86,6 +86,9 @@ type scalerLast struct {
 	Unsent map[string]time.Time `json:"unsent"`
 	// StaleSince is since when the jobs were read too long ago.
 	StaleSince *time.Time `json:"stale_since,omitempty"`
+	// HeldSince is since when real starts are held back because no request is left
+	// to ask for their jobs (refusedNotAsked).
+	HeldSince *time.Time `json:"held_since,omitempty"`
 }
 
 // readySince is since when each queued job is ready for a runner: from when it
@@ -218,6 +221,11 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 		if next.StaleSince = last.StaleSince; next.StaleSince == nil || next.StaleSince.After(now) {
 			next.StaleSince = &next.At
+		}
+		next.HeldSince = last.HeldSince
+	} else if in.Settings.Starts && slices.ContainsFunc(not, func(n notDone) bool { return !n.Stop && n.why == refusedNotAsked }) {
+		if next.HeldSince = last.HeldSince; next.HeldSince == nil || next.HeldSince.After(now) {
+			next.HeldSince = &next.At
 		}
 	}
 	ended := map[int64]string{}

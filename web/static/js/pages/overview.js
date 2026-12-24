@@ -121,6 +121,7 @@ const SCALER_WORDS = {
   cant_read: "can't be read, never started or stopped",
   jobs_stale: 'Waiting jobs were read too long ago: no machine starts or stops',
   runners_stale: "GitHub's runner list is too old: no start, no stop",
+  starts_held: 'No GitHub request left for a start: jobs wait',
 };
 
 // Everything wrong right now, worst first. Each row: a status shape, the
