@@ -27,7 +27,7 @@ export function costs({ vm_prices: prices = [], vm_limit: limit }, machines, now
     return { ...t, total_usd: t.compute_usd + t.disk_usd + t.address_usd + t.owned_usd };
   };
   const out = { as_of: new Date(now).toISOString(), since: new Date(since).toISOString(), day_start: new Date(day).toISOString(), month_start: new Date(month).toISOString(),
-    now: { compute_usd_per_hour: 0, fixed_usd_per_hour: 0, on: 0, off: 0, no_price: 0 }, today: { ...NONE }, month: { ...NONE }, machines: [], unattached: [], no_agent: [] };
+    now: { compute_usd_per_hour: 0, fixed_usd_per_hour: 0, on: 0, off: 0, no_price: 0 }, today: { ...NONE }, month: { ...NONE }, machines: [], unattached: [], no_agent: [], runs_today: 0 };
   const add = (a, b) => { for (const k of Object.keys(NONE)) a[k] += b[k]; };
   const count = (p, today, all) => { add(out.today, today); add(out.month, all); out.now.fixed_usd_per_hour += (disk(p) + (p.address_usd_per_month || 0) + owned(p)) / 730; };
   for (const m of [...machines].sort((a, b) => (a.display_name < b.display_name ? -1 : 1))) {
@@ -47,4 +47,27 @@ export function costs({ vm_prices: prices = [], vm_limit: limit }, machines, now
   const spent = covered.reduce((a, m) => a + m.today.compute_usd, 0);
   if (covered.length && limit.usd_per_day) out.limit = { usd_per_day: limit.usd_per_day, usd: spent, machines: covered.length, reached: spent >= limit.usd_per_day };
   return out;
+}
+
+// The mock's GET and PUT /api/ui/cloud-costs, with made-up amounts. Only
+// ?mock=costs starts with some.
+const bill = [];
+export function seedBill(now) {
+  for (let i = 1; i <= 9; i++) {
+    const day = new Date(now - i * 864e5).toISOString().slice(0, 10);
+    putBill([['Virtual Machines', 'eastus', 9 + i % 3], ['Storage', 'eastus', 2.5], ['Bandwidth', 'eastus', 0.4 * i % 2], ['Virtual Machines', 'westeurope', 1.25]].map(([service, region, usd]) => ({ day, service, region, usd })));
+  }
+}
+export function putBill(rows) {
+  const days = new Set(rows.map(r => r.day));
+  bill.splice(0, bill.length, ...bill.filter(r => !days.has(r.day)), ...rows);
+}
+export function cloudCosts(estimate) {
+  const out = { month: '', month_usd: 0, year_usd: 0, days: [], services: [], regions: [] };
+  if (!bill.length) return out;
+  const last = bill.map(r => r.day).sort().pop(), rows = bill.filter(r => r.day.startsWith(last.slice(0, 7))), all = l => l.reduce((a, r) => a + r.usd, 0);
+  const by = k => [...new Set(rows.map(r => r[k]))].map(name => ({ name, usd: all(rows.filter(r => r[k] === name)) }));
+  return { imported_at: new Date().toISOString(), month: last.slice(0, 7), month_usd: all(rows), year_usd: all(bill.filter(r => r.day.startsWith(last.slice(0, 4)))),
+    days: by('day').sort((a, b) => (a.name < b.name ? 1 : -1)).map((d, i) => ({ day: d.name, usd: d.usd, ...(estimate && i < 6 ? { estimate_usd: estimate } : {}) })),
+    services: by('service').sort((a, b) => b.usd - a.usd), regions: by('region').sort((a, b) => b.usd - a.usd) };
 }

@@ -57,6 +57,9 @@ type VMCosts struct {
 	// cost is in no figure here.
 	NoAgent []VMCostRow  `json:"no_agent"`
 	Limit   *VMLimitUsed `json:"limit,omitempty"` // absent without a limit, or when it covers no machine
+	// RunsToday are the CI runs of watched repos created today that had a job
+	// on these machines.
+	RunsToday int `json:"runs_today"`
 }
 
 // VMCostRow is one name of a price row, without a machine.
@@ -117,4 +120,46 @@ type VMLimitUsed struct {
 	// Names of covered machines that USD leaves out or may count too low.
 	NoPrice     []string `json:"no_price,omitempty"`
 	NotRecorded []string `json:"not_recorded,omitempty"`
+}
+
+// CloudCostRow is what a cloud billed for one UTC day, service and region.
+// Nothing finer is accepted: no subscription, resource group or resource.
+type CloudCostRow struct {
+	Day     string  `json:"day"` // 2026-05-10
+	Service string  `json:"service"`
+	Region  string  `json:"region"`
+	USD     float64 `json:"usd"` // negative for a credit
+}
+
+// CloudCostsPut is the body of PUT /api/ui/cloud-costs: Rows replace all that
+// was stored for the days they name.
+type CloudCostsPut struct {
+	Rows []CloudCostRow `json:"rows"`
+}
+
+// CloudCosts is GET /api/ui/cloud-costs: what was billed in the last month
+// with imported costs, beside the estimate.
+type CloudCosts struct {
+	ImportedAt *time.Time      `json:"imported_at,omitempty"` // absent before the first import
+	Month      string          `json:"month"`                 // 2026-05, "" before the first import
+	MonthUSD   float64         `json:"month_usd"`
+	YearUSD    float64         `json:"year_usd"` // the same year, all imported days
+	Days       []CloudCostDay  `json:"days"`     // newest first
+	Services   []CloudCostPart `json:"services"` // of the month, highest first
+	Regions    []CloudCostPart `json:"regions"`
+}
+
+// CloudCostDay is one billed day.
+type CloudCostDay struct {
+	Day string  `json:"day"`
+	USD float64 `json:"usd"`
+	// EstimateUSD is the estimate for the whole day, without owned hardware.
+	// Absent for a day whose machine hours were not all counted.
+	EstimateUSD *float64 `json:"estimate_usd,omitempty"`
+}
+
+// CloudCostPart is one service's or region's part.
+type CloudCostPart struct {
+	Name string  `json:"name"`
+	USD  float64 `json:"usd"`
 }

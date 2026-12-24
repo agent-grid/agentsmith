@@ -203,6 +203,7 @@ export const SCENARIOS = [
     const SAID = '#costs-said', ROWS = '#costs .cost-row', LAST = `${ROWS}:last-child`;
     await page.goto('/?mock=costs#/overview');
     await page.see('[data-scope="tile:Cost"] .stat-ladder', 'month');
+    await page.see('main', 'Daily cost limit reached');
     await page.check();
     await env.shot('overview');
     await page.click('[data-scope="tile:Cost"] a.stat-value');
@@ -210,6 +211,8 @@ export const SCENARIOS = [
     await page.check();
     await page.run(() => document.querySelector('[data-scope="panel:Cost by machine"]').scrollIntoView());
     await env.shot('capacity');
+    await page.run(() => document.querySelector('[data-scope="panel:Cloud bill"]').scrollIntoView());
+    await env.shot('bill');
     await page.click('[data-scope="panel:Cost by machine"] .panel-head a');
     await page.see(`${ROWS} summary`, 'box-*');
     await page.see('.ca-tokens tbody tr');
@@ -231,6 +234,19 @@ export const SCENARIOS = [
     await page.click('#costs-save');
     await page.see(SAID, 'Saved.');
     same(await count(), had);
+    // The import takes four columns of an export and says what it read.
+    const choose = text => page.run((s, t) => {
+      const d = new DataTransfer(), e = document.querySelector(s);
+      d.items.add(new File([t], 'costs.csv', { type: 'text/csv' }));
+      e.files = d.files;
+      e.dispatchEvent(new Event('change', { bubbles: true }));
+    }, '#bill-file', text);
+    await choose('Date,ServiceName\n2026-05-09,Storage\n');
+    await page.see('#bill-said', 'Missing: ResourceLocation, CostUSD.');
+    await choose('Date,ServiceName,ResourceLocation,CostUSD\n2026-05-08,Storage,eastus,1.5\n2026-05-09,Storage,eastus,2\n');
+    await page.see('#bill-said', 'Imported 2 days, 8 May to 9 May: $3.50.');
+    await page.run(s => document.querySelector(s).scrollIntoView({ block: 'center' }), '#bill-said');
+    await env.shot('import');
   } },
 
   // The dry run on the Overview is one line at its end, which leads to the panel.

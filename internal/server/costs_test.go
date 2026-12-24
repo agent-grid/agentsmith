@@ -102,6 +102,36 @@ func TestCosts(t *testing.T) {
 		t.Errorf("limit %+v", l)
 	}
 
+	// Runs count once, whatever their number of jobs, and only on our machines.
+	job := func(id, run int, ranOn string, created time.Time) {
+		exec(`INSERT INTO jobs (id, run_id, repo, name, status, conclusion, created_at, ran_on) VALUES (?, ?, 'acme/web', 'test', 'completed', 'success', ?, ?)`, id, run, created.Unix(), ranOn)
+	}
+	job(1, 1, "fleet", now.Add(-time.Hour))
+	job(2, 1, "fleet", now.Add(-time.Hour))
+	job(3, 2, "hosted", now.Add(-time.Hour))
+	job(4, 3, "fleet", now.Add(-24*time.Hour))
+	job(5, 4, "fleet", now)
+	if got = decode[api.VMCosts](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/costs", nil)); got.RunsToday != 2 {
+		t.Errorf("runs today %d, want 2", got.RunsToday)
+	}
+
+	// Agents hear of the limit once it is reached: $0.50 of $1 is not yet.
+	limitItems := func() (out []map[string]any) {
+		for _, x := range items(toolResult(t, e, "what_needs_attention"), "items") {
+			if it := x.(map[string]any); it["kind"] == "cost_limit" {
+				out = append(out, it)
+			}
+		}
+		return out
+	}
+	if l := limitItems(); l != nil {
+		t.Errorf("below the limit: %v", l)
+	}
+	hour("build-1", 2*time.Hour, 3600, 0)
+	if l := limitItems(); len(l) != 1 || l[0]["severity"] != "warning" || !strings.Contains(l[0]["summary"].(string), "$1.00 in compute today (UTC); the limit is $1.00") || l[0]["evidence"].(map[string]any)["cost_usd"] != 1.0 {
+		t.Errorf("limit reached: %v", l)
+	}
+
 	// A PUT, as an older page sends it, changes neither.
 	st.VMPrices, st.VMLimit = nil, api.VMLimit{}
 	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
@@ -154,5 +184,72 @@ func TestCostSettingsValidation(t *testing.T) {
 	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"vm_prices":[]}`))
 	if len(st.VMPrices) != 0 {
 		t.Errorf("cleared: %+v", st.VMPrices)
+	}
+}
+
+func TestCloudCosts(t *testing.T) {
+	e := newTestEnv(t)
+	e.mustStatus(http.StatusUnauthorized, "GET", "/api/ui/cloud-costs", nil)
+	e.mustStatus(http.StatusUnauthorized, "PUT", "/api/ui/cloud-costs", `{"rows":[]}`)
+	e.login()
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	e.mu.Lock()
+	e.frozen = now
+	e.mu.Unlock()
+	e.login()
+	if got := decode[api.CloudCosts](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/cloud-costs", nil)); got.ImportedAt != nil || got.Month != "" || got.Days == nil || got.Services == nil || got.Regions == nil {
+		t.Errorf("nothing imported: %+v", got)
+	}
+	for body, want := range map[string]string{
+		`{}`: "send 1",
+		`{"rows":[{"day":"2026-5-9","service":"a","region":"b","usd":1}]}`:                                                           "row 1: day",
+		`{"rows":[{"day":"2026-05-12","service":"a","region":"b","usd":1}]}`:                                                         "row 1: day",
+		`{"rows":[{"day":"2026-05-09","service":"a","region":"b","usd":1},{"day":"2026-05-09","service":" ","region":"b","usd":1}]}`: "row 2: service",
+		`{"rows":[{"day":"2026-05-09","service":"a","region":"b\u0007","usd":1}]}`:                                                   "row 1: service",
+		`{"rows":[{"day":"2026-05-09","service":"a","region":"b","usd":1e9}]}`:                                                       "row 1: usd",
+	} {
+		if out := string(e.mustStatus(http.StatusBadRequest, "PUT", "/api/ui/cloud-costs", body)); !strings.Contains(out, want) {
+			t.Errorf("%s: %s, want %q", body, out, want)
+		}
+	}
+
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := e.st.DB.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	day := func(d int) time.Time { return time.Date(2026, 5, d, 0, 0, 0, 0, time.UTC) }
+	exec(`INSERT INTO machines (id, display_name, token_hash, created_at) VALUES ('m_1', 'build-1', 'x', 1), ('m_2', 'mac-1', 'y', 1)`)
+	exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES ('m_1', ?, 3600, 0), ('m_1', ?, 3600, 0), ('m_1', ?, 7200, 0)`, day(7).Add(5*time.Hour).Unix(), day(8).Unix(), day(9).Unix())
+	prices := []api.VMPrice{
+		{Names: []string{"build-1"}, ComputeUSDPerHour: usd(0.5), AddressUSDPerMonth: usd(730)},
+		{Names: []string{"mac-1"}, PurchaseUSD: usd(1460), LifetimeMonths: 20},
+		{Names: []string{"old disk"}, Unattached: true, Disks: []api.VMDisk{{SizeGB: 1, Tier: "P1", USDPerMonth: usd(73)}}},
+	}
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{VMPrices: &prices})
+
+	put := func(rows ...api.CloudCostRow) api.CloudCosts {
+		t.Helper()
+		return decode[api.CloudCosts](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/cloud-costs", api.CloudCostsPut{Rows: rows}))
+	}
+	put(api.CloudCostRow{Day: "2025-12-31", Service: "VMs", Region: "eastus", USD: 1000}, api.CloudCostRow{Day: "2026-04-30", Service: "VMs", Region: "eastus", USD: 7},
+		api.CloudCostRow{Day: "2026-05-09", Service: "Wrong", Region: "eastus", USD: 99})
+	// A later file replaces the days it has, and only those.
+	got := put(api.CloudCostRow{Day: "2026-05-07", Service: "VMs", Region: "eastus", USD: 1}, api.CloudCostRow{Day: "2026-05-08", Service: "VMs", Region: "EastUS", USD: 2},
+		api.CloudCostRow{Day: "2026-05-08", Service: "VMs", Region: "eastus", USD: 3}, api.CloudCostRow{Day: "2026-05-09", Service: "Disks", Region: "westus", USD: 4},
+		api.CloudCostRow{Day: "2026-05-10", Service: "VMs", Region: "eastus", USD: -0.5})
+	if got.Month != "2026-05" || !sameUSD(got.MonthUSD, 9.5) || !sameUSD(got.YearUSD, 16.5) || got.ImportedAt == nil || !got.ImportedAt.Equal(now) {
+		t.Errorf("month %+v", got)
+	}
+	if s, r := got.Services, got.Regions; len(s) != 2 || s[0].Name != "VMs" || !sameUSD(s[0].USD, 5.5) || len(r) != 2 || r[1].Name != "westus" || !sameUSD(r[1].USD, 4) {
+		t.Errorf("parts %+v %+v", s, r)
+	}
+	// Whole days of recorded hours have an estimate: address and loose disk are
+	// $26.40 a day, the owned Mac is not in it.
+	for i, want := range []float64{-1, 27.4, 26.9, -1} {
+		if e := got.Days[i].EstimateUSD; (want < 0) != (e == nil) || (e != nil && !sameUSD(*e, want)) {
+			t.Errorf("estimate of %s: %+v, want %v", got.Days[i].Day, e, want)
+		}
 	}
 }

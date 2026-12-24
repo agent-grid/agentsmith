@@ -595,4 +595,15 @@ CREATE TABLE machine_power (
 INSERT INTO machine_power (machine_id, at, kind)
   SELECT id, last_seen_at - uptime_s, 'boot' FROM machines WHERE uptime_s > 0 AND last_seen_at > uptime_s;
 `,
+	// v31: what a cloud billed per UTC day, service and region (SPEC.md §3.9).
+	`
+CREATE TABLE cloud_costs (
+  day         TEXT NOT NULL,              -- 2026-05-10
+  service     TEXT NOT NULL,
+  region      TEXT NOT NULL,
+  usd         REAL NOT NULL,
+  imported_at INTEGER NOT NULL,
+  PRIMARY KEY (day, service, region)
+) WITHOUT ROWID;
+`,
 }

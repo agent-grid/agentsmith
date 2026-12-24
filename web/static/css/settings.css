@@ -327,6 +327,7 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .burst-pool .btn { justify-self: start; }
 
 /* Machine costs: a price is one line until it is opened. */
+.cost-bill { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--as-border); }
 .cost-rows { display: grid; gap: 6px; margin-bottom: 8px; }
 .cost-rows:empty { display: none; }
 .cost-row { border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 10px; min-width: 0; }

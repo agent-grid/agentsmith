@@ -32,7 +32,7 @@ import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
 import { liveTiles } from '../livecards.js';
-import { costTile } from '../costs.js';
+import { costTile, costWarning } from '../costs.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
 import { clock, lastRead, stamp, zoneCaption } from '../clock.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
@@ -762,8 +762,8 @@ export function view(ctx, data) {
   // Exposed repos first: fork code may already reach these machines. They
   // can't be dismissed (the section still collapses).
   const exposed = exposureItems(d.exposed, { onDone: () => ctx.reload({ quiet: true, force: true }) }).map(it => ({ ...it, sticky: true }));
-  const groupNotice = labels.groupNoticeItem(labelSel);
-  const items = [...exposed, ...attentionItems(d, machines, details, ls), ...(groupNotice ? [groupNotice] : [])];
+  const groupNotice = labels.groupNoticeItem(labelSel), overLimit = costWarning(data.costs);
+  const items = [...exposed, ...attentionItems(d, machines, details, ls), ...(overLimit ? [overLimit] : []), ...(groupNotice ? [groupNotice] : [])];
   const warn = warnings.section(items, { repaint: () => ctx.repaint() });
   if (warn) main.appendChild(warn);
   const draining = drainingRows(d, machines);

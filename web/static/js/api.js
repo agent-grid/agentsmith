@@ -170,6 +170,9 @@ export const api = {
   // command (SPEC.md §9.1).
   release: () => call('GET', '/api/ui/release'),
   costs: () => call('GET', '/api/ui/costs'),
+  // What the cloud billed; saving replaces the days in rows.
+  cloudCosts: () => call('GET', '/api/ui/cloud-costs'),
+  saveCloudCosts: rows => call('PUT', '/api/ui/cloud-costs', { rows }),
   settings: () => call('GET', '/api/ui/settings'),
   saveSettings: s => call('PUT', '/api/ui/settings', s),
   // Only the fields given change (SettingsPatch): today the capacity target.

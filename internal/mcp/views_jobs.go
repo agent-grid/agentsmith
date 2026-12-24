@@ -427,6 +427,9 @@ type Evidence struct {
 	BurstBlocked []string `json:"burst_blocked,omitempty"`
 	BurstTrouble string   `json:"burst_trouble,omitempty"`
 	ListAgeS     *int64   `json:"list_age_s,omitempty"`
+	// cost_limit: estimates.
+	CostUSD  *float64 `json:"cost_usd,omitempty"`
+	LimitUSD *float64 `json:"limit_usd,omitempty"`
 	NoAgentRead
 }
 
@@ -554,6 +557,9 @@ const (
 	KindBurstClock       = "burst_clock"
 	KindBurstBlind       = "burst_blind" // on, and nothing looks at the waiting jobs
 
+	// KindCostLimit: today's compute passed the daily limit (SPEC.md §3.9).
+	KindCostLimit = "cost_limit"
+
 	SeverityCritical = "critical"
 	SeverityWarning  = "warning"
 	SeverityInfo     = "info"
@@ -561,7 +567,7 @@ const (
 
 // AttentionKinds lists every kind, in the order Checked reports them.
 var AttentionKinds = []string{KindMachineOffline, KindRunnerFailing, KindQueueRising, KindLoadHigh, KindAgentBehind, KindDiskFull, KindGitHubSyncStale, KindRepoExposed, KindMemoryPressure, KindJobsSlow, KindObservedRunnerExposed, KindGitHubTokenSource,
-	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind}
+	KindBurstUnknown, KindBurstPaused, KindBurstUnreachable, KindBurstCleanup, KindBurstClock, KindBurstBlind, KindCostLimit}
 
 // ---------------------------------------------------------------------------
 // Schemas.
@@ -755,6 +761,8 @@ var AttentionSchema = Obj(map[string]Schema{
 			"burst_pause":   Enum("burst_paused: why.", "failures", "quota", "credential", "delete_all"),
 			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
 			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),
+			"cost_usd":      Num("cost_limit: estimated compute cost today (UTC) of the machines under the limit, in US$."),
+			"limit_usd":     Num("cost_limit: the daily limit in US$."),
 			"list_age_s":    Int("burst_unreachable: how old the list of the cloud is that counted the VMs."),
 			"cause":         Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{

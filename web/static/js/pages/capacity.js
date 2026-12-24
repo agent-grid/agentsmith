@@ -15,6 +15,7 @@ import { withIcon } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, ADD_MACHINE_HREF } from '../ghstate.js';
 import { appendDemand } from './capacity_demand.js';
 import { costPanels } from '../costs.js';
+import { billPanel } from '../cloudbill.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Capacity';
@@ -32,10 +33,10 @@ export async function load(ctx) {
   // or automatic. Capacity still renders when they fail to load.
   const sel = await projects.selection(ctx);
   const labelSel = labels.selection(ctx, sel.repos);
-  const [cap, settings, costs] = await Promise.all([
-    api.capacity(win, sel.repos), api.settings().catch(() => null), api.costs().catch(() => null),
+  const [cap, settings, costs, bill] = await Promise.all([
+    api.capacity(win, sel.repos), api.settings().catch(() => null), api.costs().catch(() => null), api.cloudCosts().catch(() => null),
   ]);
-  return { cap, settings, costs, sel, labelSel };
+  return { cap, settings, costs, bill, sel, labelSel };
 }
 
 // With a filter on, everything but the queue rows and the project row is
@@ -425,6 +426,11 @@ function queueTable(ctx, c, win, selected) {
   ], q));
 }
 
+function appendBill(main, bill) {
+  const p = billPanel(bill, fw());
+  if (p) main.appendChild(p);
+}
+
 export function view(ctx, data) {
   const { cap: c, settings, sel, labelSel } = data;
   const main = ctx.main;
@@ -444,6 +450,7 @@ export function view(ctx, data) {
     // The target can be set before there is data to forecast with.
     if (settings) main.appendChild(targetRow(ctx, settings));
     if (data.costs) main.append(...costPanels(data.costs, fw));
+    appendBill(main, data.bill);
     return;
   }
   const status = statusRow(ctx, c, settings, win);
@@ -457,5 +464,6 @@ export function view(ctx, data) {
   main.appendChild(poolsTable(c));
   main.appendChild(queueTable(ctx, c, win, labelSel?.selected || []));
   if (data.costs !== undefined) main.append(...costPanels(data.costs, fw));
+  appendBill(main, data.bill);
   appendDemand(main, c, { win, words: WINDOW_WORDS[win] || win, right: fw(), onWider: () => ctx.setQuery({ window: '7d' }) });
 }

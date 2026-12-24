@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/vmcost"
 )
@@ -127,8 +129,9 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 			}
 		}
 	}
-	out.Limit = limitUsed(limit, today, prices)
-	return out, nil
+	out.Limit, _ = limitUsed(limit, today, prices)
+	out.RunsToday, err = s.Store.FleetRuns(ctx, day)
+	return out, err
 }
 
 func shownPrice(p api.VMPrice) api.VMCostPrice {
@@ -144,8 +147,8 @@ func shownPrice(p api.VMPrice) api.VMCostPrice {
 }
 
 // limitUsed is what counts against the daily limit, nil when none is set or it
-// covers no machine.
-func limitUsed(limit api.VMLimit, today []store.MachineOn, prices vmcost.Prices) *api.VMLimitUsed {
+// covers no machine, and the same by machine id.
+func limitUsed(limit api.VMLimit, today []store.MachineOn, prices vmcost.Prices) (*api.VMLimitUsed, vmcost.Spend) {
 	var ids []string
 	names := map[string]string{}
 	for _, m := range today {
@@ -156,7 +159,7 @@ func limitUsed(limit api.VMLimit, today []store.MachineOn, prices vmcost.Prices)
 		}
 	}
 	if len(ids) == 0 || limit.USDPerDay == 0 {
-		return nil
+		return nil, vmcost.Spend{}
 	}
 	spend := store.SpendOf(today, prices, ids)
 	out := &api.VMLimitUsed{USDPerDay: limit.USDPerDay, USD: spend.USD, Machines: len(ids), Reached: spend.USD >= limit.USDPerDay}
@@ -166,7 +169,33 @@ func limitUsed(limit api.VMLimit, today []store.MachineOn, prices vmcost.Prices)
 	for _, id := range spend.NotRecorded {
 		out.NotRecorded = append(out.NotRecorded, names[id])
 	}
-	return out
+	return out, spend
+}
+
+// attentionCost adds cost_limit: the daily limit is reached. It returns the ids
+// of covered machines whose hours are not up to date.
+func (s *Server) attentionCost(ctx context.Context, now time.Time, add func(mcp.AttentionItem)) ([]string, error) {
+	limit, err := s.Store.VMLimit(ctx)
+	if err != nil || limit.USDPerDay == 0 {
+		return nil, err
+	}
+	prices, err := s.Store.VMPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	day := vmcost.DayStart(now)
+	today, err := s.Store.MachinesOn(ctx, day, now)
+	if err != nil {
+		return nil, err
+	}
+	used, spend := limitUsed(limit, today, prices)
+	if used != nil && used.Reached {
+		add(mcp.AttentionItem{ID: mcp.KindCostLimit, Kind: mcp.KindCostLimit, Severity: mcp.SeverityWarning,
+			Summary:  fmt.Sprintf("The machines under the daily cost limit cost an estimated $%.2f in compute today (UTC); the limit is $%.2f. Nothing is stopped by it.", used.USD, used.USDPerDay),
+			Evidence: mcp.Evidence{CostUSD: &used.USD, LimitUSD: &used.USDPerDay, RunnersAffected: used.Machines},
+			Next:     mcp.Next{Tool: "list_machines", Args: map[string]string{}}})
+	}
+	return spend.NotRecorded, nil
 }
 
 // periodCost is a machine's cost from from until now. Disks, addresses and

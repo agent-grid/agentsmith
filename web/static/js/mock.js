@@ -6,7 +6,7 @@ import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
 import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
-import { COST_SETTINGS, costs } from './mock_costs.js';
+import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
@@ -558,6 +558,7 @@ const state = {
     public_url: PUBLIC_URL,
   },
 };
+if (SCENARIO === 'costs') seedBill(Date.now());
 // The empty scenario has its own settings, so setup can leave the empty state.
 state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false };
 
@@ -2482,7 +2483,15 @@ export async function handle(method, path, body, mode) {
   if (m && method === 'GET') return (await import('./mock_routing.js')).routing(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`, mode);
   m = p.match(/^\/api\/ui\/jobs\/(\d+)\/placement$/);
   if (m && method === 'GET') return (await import('./mock_routing.js')).placement(await jobDetail(m[1], mode));
-  if (route === 'GET /api/ui/costs') return costs(state.cur, (await handle('GET', '/api/ui/machines', null, mode)).items, Date.now());
+  if (route === 'GET /api/ui/costs') {
+    const c = costs(state.cur, (await handle('GET', '/api/ui/machines', null, mode)).items, Date.now());
+    if (SCENARIO !== 'costs') return c;
+    // Over the limit at any time of the day.
+    const limit = c.limit && { ...c.limit, usd: Math.max(c.limit.usd, 27.4), reached: true };
+    return { ...c, runs_today: 86, ...(limit ? { limit } : {}) };
+  }
+  if (route === 'PUT /api/ui/cloud-costs') putBill(body.rows);
+  if (route === 'PUT /api/ui/cloud-costs' || route === 'GET /api/ui/cloud-costs') return cloudCosts(SCENARIO === 'costs' ? 12.8 : null);
   if (route === 'GET /api/ui/settings') return getSettings();
   if (p.startsWith('/api/ui/burst')) state.burst ||= burstScene(SCENARIO, Date.now());
   if (route === 'GET /api/ui/burst') {

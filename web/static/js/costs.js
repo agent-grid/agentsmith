@@ -33,10 +33,12 @@ export function costTile(c, { tag = null } = {}) {
     bar: l ? kit.gauge({ value: l.usd, max: l.usd_per_day, label: 'Daily limit', format: usd, tone: l.reached ? 'warn' : 'busy' }) : null,
     sub: [figures([fig('today', usd(c.today.total_usd), 'today'), fig('idle', usd(c.today.idle_usd), 'idle'), fig('month', usd(c.month.total_usd), 'month')]),
       l ? line(mono(usd(l.usd)), ' of ', mono(usd(l.usd_per_day)), ' limit') : null,
+      c.runs_today ? line(mono(usd(c.today.total_usd / c.runs_today)), ' a CI run today') : null,
       n.no_price ? h('div', { class: 'stat-line warn' }, icon('warn'), h('span', null, mono(fmtNum(n.no_price)), ' without a price')) : null],
     info: [ESTIMATE, facts([
       row('compute', `Machines on (${fmtNum(n.on)})`, mono(`${usd(n.compute_usd_per_hour)}/h`)),
       row('fixed', 'Disks, addresses, owned hardware', mono(`${usd(n.fixed_usd_per_hour)}/h`)),
+      c.runs_today ? row('runs', 'CI runs today', mono(fmtNum(c.runs_today))) : null,
       l ? row('limit', 'Machines under the limit', mono(fmtNum(l.machines))) : null,
       l && l.no_price ? row('limit-price', 'of them, without a price', l.no_price.join(', ')) : null,
       l && l.not_recorded ? row('limit-hours', 'of them, hours not up to date', l.not_recorded.join(', ')) : null,
@@ -91,6 +93,15 @@ function storagePanel(c, tag) {
       { label: 'Tier', cell: r => r.d.tier },
       { label: 'Month', num: true, cell: r => h('span', { class: 'nowrap' }, money(r.d.usd_per_month), perOperation(r.d) ? h('span', { class: 'muted small' }, ' + operations, not in list price') : null) },
     ], rows, { rowKey: r => `disk:${r.key}` }));
+}
+
+// The Overview's warning when the daily limit is reached, or null. A dismissal
+// ends with the UTC day.
+export function costWarning(c) {
+  const l = c && c.limit;
+  if (!l || !l.reached) return null;
+  return { key: 'cost-limit', sig: `limit:${c.day_start}`, kind: 'warn', what: 'Daily cost limit reached',
+    meta: `${usd(l.usd)} of ${usd(l.usd_per_day)} today`, action: { label: 'View costs', href: '#/capacity', small: true } };
 }
 
 // Capacity's two tables, or [] when no price applies. c as for costTile.
@@ -166,8 +177,8 @@ function priceEditor(p, gone, open) {
   } };
 }
 
-// The Machine costs card.
-export function costCard(store) {
+// The Machine costs card. bill: the import of the cloud's bill, below the prices.
+export function costCard(store, bill) {
   const msg = h('div', { class: 'msg', role: 'status', 'aria-live': 'polite', id: 'costs-said' });
   const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
   const list = h('div', { class: 'cost-rows' }), body = h('div', { class: 'panel-body' });
@@ -208,7 +219,7 @@ export function costCard(store) {
       say('err', err.message);
     }
   });
-  body.appendChild(form);
+  body.append(form, bill);
   return h('section', { class: 'panel', id: 'costs' }, h('div', { class: 'panel-head' }, h('h2', null, 'Machine costs'), kit.infoTip([
     'Used for every cost on Overview and Capacity. Take the prices from your cloud\'s price list.',
     'Machines: names as shown on Machines, separated by commas. * is any text. An exact name beats a pattern.',
