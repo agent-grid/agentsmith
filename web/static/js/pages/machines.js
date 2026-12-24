@@ -167,7 +167,7 @@ function heldCell(scope, runners, reason, title) {
 }
 
 // A drain holds the machine's runners, unless it was undone on the machine
-// itself ("Undrained locally"): then they serve.
+// itself ("Undrained locally"): then they serve, and are down with the machine.
 const holds = m => !!m.drain && m.drain.state !== 'overridden';
 
 function runnersCell(m) {

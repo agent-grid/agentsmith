@@ -114,7 +114,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 
 		// machine_offline
 		if m.Stopped == nil && m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) >= attnOfflineAfter {
-			sev, draining := mcp.SeverityWarning, m.Drain != nil
+			sev, draining := mcp.SeverityWarning, drainHolds(m.Drain)
 			summary := fmt.Sprintf("Machine %s has sent no heartbeat for %s.", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			switch {
 			case draining && m.Drain.Until == api.UntilReboot:
@@ -126,11 +126,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			case m.UtilizationPct != nil:
 				sev = mcp.SeverityCritical // it had runners online in the last 24 h
 			}
-			if sev != "" {
-				ev := mcp.Evidence{SilenceS: secondsSince(now, *m.LastSeenAt), RunnersAffected: m.Runners.Total}
-				add(mcp.AttentionItem{ID: mcp.KindMachineOffline + ":" + m.ID, Kind: mcp.KindMachineOffline, Severity: sev,
-					Subject: mcp.Subject{Machine: ref}, Since: mcp.TimePtr(m.LastSeenAt), Summary: summary, Evidence: ev, Next: machineNext(m.ID)})
-			}
+			ev := mcp.Evidence{SilenceS: secondsSince(now, *m.LastSeenAt), RunnersAffected: m.Runners.Total}
+			add(mcp.AttentionItem{ID: mcp.KindMachineOffline + ":" + m.ID, Kind: mcp.KindMachineOffline, Severity: sev,
+				Subject: mcp.Subject{Machine: ref}, Since: mcp.TimePtr(m.LastSeenAt), Summary: summary, Evidence: ev, Next: machineNext(m.ID)})
 		}
 
 		samples, err := s.utilSamples(ctx, m.ID, now.Add(-attnDiskSinceLookbck), now)

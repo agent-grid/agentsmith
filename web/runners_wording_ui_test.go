@@ -99,7 +99,7 @@ process.exit(0);`)
 // Machines cell says so in the warning colour, without a filter too: one of
 // five down, all five down, and one down beside two stopped on purpose. A
 // machine undrained on the machine itself (box-3 in the default mock) is not
-// held by its drain, with a filter or without.
+// held by its drain, with a filter or without, also once it is offline.
 func TestMachinesOfflineRunnersWarn(t *testing.T) {
 	t.Parallel()
 	for scenario, want := range map[string][3]string{
@@ -108,6 +108,11 @@ func TestMachinesOfflineRunnersWarn(t *testing.T) {
 		"heldmixed": {"build-1", "N of 2 2 online · 2 stopped on purpose · 1 offline | warn: 1 offline", "5 runners with this label N busy of 2 online 2 stopped on purpose 1 offline | warn: 1 offline"},
 		// Undrained locally: its runner serves, so nothing is held or down.
 		"1": {"box-3", "N of 1 | warn: none", "1 runner with this label N busy of 1 online | warn: none"},
+		// The same with a runner down, or all: a fault, never held by the drain.
+		"undrainedsome": {"build-1", "N of 4 1 offline | warn: 1 offline", "5 runners with this label N busy of 4 online 1 offline | warn: 1 offline"},
+		"undrainedall":  {"build-1", "5 runners none online | warn: none online", "5 runners with this label none online 5 offline | warn: 5 offline"},
+		// Then the machine itself went down: offline, never held.
+		"undraineddown": {"build-1", "– not available | warn: none", "5 runners with this label none online 5 offline | warn: none"},
 	} {
 		got := runJS(t, strings.Replace(cardHarness, `const ov = await import`, mockScenario(scenario)+`const ov = await import`, 1)+`
 const page = await import("./js/pages/machines.js");
