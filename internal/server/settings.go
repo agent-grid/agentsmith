@@ -165,7 +165,7 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		api.SettingsPatch
 		Burst json.RawMessage `json:"burst"` // which of its fields were sent matters
 	}
-	if !readObject(w, r, &body, maxJSONBody) {
+	if !readObject(w, r, &body, maxSettingsBody) {
 		return
 	}
 	in := body.SettingsPatch
@@ -365,7 +365,7 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		GitHubRequestsPerHour    *int `json:"github_requests_per_hour"`
 		GitHubAppRequestsPerHour *int `json:"github_app_requests_per_hour"`
 	}
-	if !readObject(w, r, &body, maxJSONBody) {
+	if !readObject(w, r, &body, maxSettingsBody) {
 		return
 	}
 	ctx := r.Context()

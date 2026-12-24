@@ -83,7 +83,7 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		return out, latest
 	}
 	if latest == nil {
-		if err := recordBoot(ctx, tx, machineID, now, h.UptimeS); err != nil {
+		if err := recordBoot(ctx, tx, machineID, hc.AgentSentAt, now, h.UptimeS); err != nil {
 			return out, err
 		}
 	}

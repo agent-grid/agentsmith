@@ -94,7 +94,8 @@ func (k *Track) PendingOn() int64 {
 func (k *Track) span(b int64) {
 	a := k.Through
 	var boot int64
-	power, known := false, false
+	known := false
+	var power []Event
 	for _, e := range k.Events {
 		switch {
 		case e.At > b:
@@ -104,26 +105,31 @@ func (k *Track) span(b int64) {
 		case e.Kind == Boot:
 			boot = e.At
 		default:
-			power = true
+			power = append(power, e)
 		}
 	}
 	short := b-a <= MaxGapS
 	switch {
-	case power:
-		on, idle := k.State != Off, k.State == Idle && short
-		for _, e := range k.Events {
-			if e.At <= a || e.At > b || e.Kind == Boot {
-				continue
+	case len(power) > 0:
+		// Before a start it was off, whatever a last sample said while it shut
+		// down. Before a stop it was on, since its boot if that is in the gap.
+		if first := power[0]; first.Kind == PowerOff && k.State != Off {
+			if long := first.At-a > MaxGapS; long && boot > a && boot < first.At {
+				k.add(boot, first.At, false)
+			} else {
+				k.add(a, first.At, k.State == Idle && !long)
 			}
-			if on {
-				k.add(a, e.At, idle)
+		}
+		for i, e := range power {
+			end := b
+			if i+1 < len(power) {
+				end = power[i+1].At
 			}
-			a, on, idle = e.At, e.Kind == PowerOn, false
+			if e.Kind == PowerOn {
+				k.add(e.At, end, false)
+			}
 		}
-		if on {
-			k.add(a, b, false)
-		}
-	case short:
+	case short && k.State != Off:
 		k.add(a, b, k.State == Idle)
 	case boot > 0:
 		// It came back with a boot in the gap: on since then.

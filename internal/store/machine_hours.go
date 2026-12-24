@@ -16,14 +16,19 @@ const (
 	bootDriftS = 120
 	// rollChunk bounds how many samples one transaction accounts for.
 	rollChunk = 20000
+	rollPause = 50 * time.Millisecond
 	// liveS: a machine whose last sample is this recent is on now.
 	liveS = 120
 )
 
-// recordBoot stores when a machine booted, from the uptime in a heartbeat
-// received at now, unless that boot is known.
-func recordBoot(ctx context.Context, tx *sql.Tx, machineID string, now time.Time, uptimeS uint64) error {
-	at := Unix(now) - int64(clampU64(uptimeS))
+// recordBoot stores when a machine booted, from the uptime in a heartbeat,
+// unless that boot is known. The time is on the agent's clock, sent, like its
+// samples: on the server's, a sample could seem older than the boot before it.
+func recordBoot(ctx context.Context, tx *sql.Tx, machineID string, sent, now time.Time, uptimeS uint64) error {
+	if sent.IsZero() {
+		sent = now
+	}
+	at := Unix(sent) - int64(clampU64(uptimeS))
 	if uptimeS == 0 || at <= 0 {
 		return nil
 	}
@@ -55,6 +60,14 @@ func (s *Store) RollMachineHours(ctx context.Context) error {
 		for more := true; more; {
 			if more, err = s.rollMachine(ctx, id); err != nil {
 				return err
+			}
+			if more {
+				// The first run has a week of samples: let other writers in.
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(rollPause):
+				}
 			}
 		}
 	}
@@ -168,7 +181,13 @@ type MachineOn struct {
 
 // MachinesOn is every machine's MachineOn since from, a full UTC hour.
 func (s *Store) MachinesOn(ctx context.Context, from, now time.Time) ([]MachineOn, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT m.id, m.display_name, m.created_at, COALESCE(m.revoked_at, 0), COALESCE(m.last_seen_at, 0),
+	// One read transaction: a roll in between would hide what it moved.
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.display_name, m.created_at, COALESCE(m.revoked_at, 0), COALESCE(m.last_seen_at, 0),
 		COALESCE(SUM(h.on_s), 0), COALESCE(SUM(h.idle_s), 0)
 		FROM machines m LEFT JOIN machine_hours h ON h.machine_id = m.id AND h.hour >= ? GROUP BY m.id ORDER BY m.display_name, m.id`, Unix(from))
 	if err != nil {
@@ -190,7 +209,7 @@ func (s *Store) MachinesOn(ctx context.Context, from, now time.Time) ([]MachineO
 	}
 	rows.Close()
 	for i := range out {
-		k, err := loadTrack(ctx, s.DB, out[i].ID)
+		k, err := loadTrack(ctx, tx, out[i].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -222,9 +241,10 @@ func (m *MachineOn) live(k *vmcost.Track, seen, from, now int64) {
 		// Stopped, and not heard from since.
 	case now-seen <= liveS:
 		// Its agent reports, but the hours lag behind.
-		m.OnNow, m.Missing = true, now-k.Through > vmcost.MaxGapS
+		since := max(k.Through, m.CreatedAt)
+		m.OnNow, m.Missing = true, now-since > vmcost.MaxGapS
 		if !m.Missing {
-			add(k.Through, false)
+			add(since, false)
 		}
 	case k.Started && k.State != vmcost.Off && lastPower(k) == vmcost.PowerOn:
 		// Started by us, never stopped by us, and silent: it may still bill.
