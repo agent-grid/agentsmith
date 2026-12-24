@@ -421,6 +421,7 @@ func TestScalerCoversWhatJobsAskedFor(t *testing.T) {
 		}, []string{"stop 2 history_unknown", "stop 1 history_unknown"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newScalerFixture(t)
 			f.labels = [][]string{append(slices.Clone(sizeS), "only-1"), append(slices.Clone(sizeS), "only-2")}
 			c.jobs(f)
@@ -479,6 +480,7 @@ func TestScalerCantRead(t *testing.T) {
 		{"agent silent, runner not listed", "power_unknown", "", func(f *scalerFixture) { f.up[0], f.names[0] = false, "" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newScalerFixture(t)
 			f.agent[1], f.runner[1].Busy = true, true
 			c.do(f)

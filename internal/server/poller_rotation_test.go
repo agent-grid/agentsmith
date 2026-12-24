@@ -166,6 +166,7 @@ func TestRotationNeverLowersTheWaitingCount(t *testing.T) {
 		"shared reserve": {1800, 21 * time.Minute, 96, 23},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			const perRepo, jobs = 30, 2 * 30 * rotationJobsPerRun
 			s, g, now := rotationServer(t, perRepo)
 			g.remaining = c.remaining
@@ -239,6 +240,7 @@ func TestRotationRefusedRunKeepsItsTurn(t *testing.T) {
 		{"budget pause before a run", 12, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			s, g, now := rotationServer(t, perRepo)
 			cycle, seen, refused := 0, 0, 0
 			g.refuse = func(_ int64, ofJobs bool) bool {

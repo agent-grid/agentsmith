@@ -340,6 +340,7 @@ func TestScalerRechecksAStart(t *testing.T) {
 		"most are on already": {func(l *liveFixture) { l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = 0 }) }, "max_on"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			l := waiting(t)
 			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Step = 1 })
 			// The change comes while Azure is asked, after the decision and before
@@ -416,6 +417,7 @@ func TestScalerRechecksAStop(t *testing.T) {
 		}, want: "min_on"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			l := idling(t)
 			tried := c.early
 			if c.early {

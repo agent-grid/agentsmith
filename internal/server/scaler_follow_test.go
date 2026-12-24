@@ -673,6 +673,7 @@ func TestScalerVMGone(t *testing.T) {
 		"confirmed start": {waiting, false, "start 1", []string{"on 1", "off 1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			begin := func() *liveFixture {
 				l := c.start(t)
 				l.one()
@@ -1346,6 +1347,7 @@ func TestScalerOffUnderEveryAction(t *testing.T) {
 		}, "stopping", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			l := c.start(t)
 			if c.then != nil {
 				c.then(l)
