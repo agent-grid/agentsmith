@@ -34,9 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         set: ${{ fromJSON(inputs.sets) }}
-    runs-on:
-      group: agentsmith-ci
-      labels: ["${{ inputs.label }}"]
+    runs-on: ${{ inputs.label }}
     env:
       GOMAXPROCS: "3"
     timeout-minutes: 30
@@ -290,9 +288,7 @@ jobs:
       fail-fast: false
       matrix:
         set: ${{ fromJSON(inputs.sets) }}
-    runs-on:
-      group: agentsmith-ci
-      labels: ["${{ inputs.label }}"]
+    runs-on: ${{ inputs.label }}
     env:
       GOMAXPROCS: "3"
     timeout-minutes: 30
@@ -366,9 +362,7 @@ jobs:
       fail-fast: false
       matrix:
         set: ${{ fromJSON(inputs.sets) }}
-    runs-on:
-      group: agentsmith-ci
-      labels: ["${{ inputs.label }}"]
+    runs-on: ${{ inputs.label }}
     env:
       GOMAXPROCS: "3"
     timeout-minutes: 30
