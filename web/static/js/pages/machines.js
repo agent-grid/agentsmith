@@ -52,14 +52,14 @@ const statusOf = ctx => STATUSES.find(s => s.key === ctx.query.get('status')) ||
 // the machine was turned off for work, so it is not marked as a plain outage.
 const stoppedMachine = m => m.status === 'offline' && m.runners.total > 0 && m.runners.stopped === m.runners.total;
 
-function statusFilter(ctx, items, current) {
+function statusFilter(ctx, items, matching, current) {
   return h('div', { class: 'seg', role: 'group', 'aria-label': 'Machine status' }, STATUSES.map(s => h('button', {
     type: 'button',
     class: s === current ? 'on' : null,
     'aria-pressed': s === current ? 'true' : 'false',
     'data-key': `machines:status:${s.key}`,
     onclick: () => ctx.setFilter({ status: s.key === 'all' ? null : s.key }, { said: `${s.label} machines shown` }),
-  }, `${s.label} `, h('span', { class: 'seg-n' }, String(items.filter(s.has).length)))));
+  }, `${s.label} `, h('span', { class: 'seg-n' }, String((s.key === 'all' ? items : matching.filter(s.has)).length)))));
 }
 
 // Add machine opens its dialog here; ?add=1 (links from other pages) opens
@@ -258,10 +258,10 @@ export function view(ctx, data) {
   // Runners whose labels are not known might match: such a machine is not dimmed.
   const dim = m => byMachine && complete ? !match(m) : !groupOn && notServing(m);
   const status = statusOf(ctx);
-  // The counts, like the Online and Offline lists, leave out the machines the
-  // other filters dim.
+  // All lists and counts every machine; Online and Offline leave out the ones
+  // the other filters dim.
   const matching = items.filter(m => !dim(m));
-  main.appendChild(ui.pageHead(ctx, 'Machines', items.length ? statusFilter(ctx, matching, status) : null, projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
+  main.appendChild(ui.pageHead(ctx, 'Machines', items.length ? statusFilter(ctx, items, matching, status) : null, projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), items.length ? addButton(ctx, false) : null));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
   const labelStatus = labels.status(ctx, labelSel);

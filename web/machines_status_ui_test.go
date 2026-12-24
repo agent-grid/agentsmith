@@ -59,6 +59,13 @@ console.log("picks " + picked.join(","));
 console.log("pills " + nodes.filter(n => n.classList.contains("pill")).map(text).filter(t => /offline|stopped/.test(t)).join(","));
 const orders = nodes.find(n => n.attrs && n.attrs["data-scope"] === "runner-orders:build-1");
 console.log("badge " + text(all(orders).find(n => n.classList.contains("chip"))) + " | " + orders.attrs.title);
+// A project filter dims a machine: All still lists and counts it.
+data.sel = { ...data.sel, repos: ["acme/web"] };
+data.items[0].serves_filter = false;
+show("");
+show("status=online");
+delete data.items[0].serves_filter;
+data.sel = { ...data.sel, repos: [] };
 data.items = data.items.filter(x => x.status !== "offline");
 const none = show("status=offline").nodes;
 console.log(/No offline machines\./.test(text(none[0])));
@@ -71,6 +78,8 @@ process.exit(0);`)
 		"picks ,online,offline",
 		"pills offline,stopped,offline",
 		"badge Watch only | Watch only: this machine doesn't accept new runners from the dashboard",
+		"- | All 5*, Online 1, Offline 3 | build-1,build-2,build-3,build-4,build-5",
+		"status=online | All 5, Online 1*, Offline 3 | build-2",
 		"status=offline | All 2, Online 2, Offline 0* | ",
 		"true",
 	}, "\n")
