@@ -35,7 +35,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
 ## Cut a release
 
-In the commands below `<version>` is the version being released, such as `v0.1.3`, and `<sha>` is the full commit SHA that step 1 prints. Replace both everywhere. The tag command in step 3 fails, and pushes nothing, if a placeholder is left in.
+In the commands below `<new version>` is the version being released, such as `v0.1.3`, and `<sha>` is the full commit SHA that step 1 prints. Replace both everywhere. The tag command in step 3 fails, and pushes nothing, if a placeholder is left in.
 
 1. Choose the commit once, and make sure it passed CI. A push to `release/v0.1` starts no CI: the green run is the one of the pull request into `release/v0.1`. Fetch, and note the SHA of the branch head. This is `<sha>` from here on; don't fetch again later.
 
@@ -55,22 +55,22 @@ In the commands below `<version>` is the version being released, such as `v0.1.3
 2. Check that the version does not exist yet, locally or on origin. This prints "free" only then:
 
    ```sh
-   test -z "$(git tag -l '<version>')$(git ls-remote --tags origin '<version>')" && echo free
+   refs=$(git ls-remote --tags origin '<new version>') && test -z "$(git tag -l '<new version>')$refs" && echo free
    ```
 
-   If only a local tag is left from an earlier try, delete it with `git tag -d '<version>'` and check again. Never move a tag that is on origin.
+   If only a local tag is left from an earlier try, delete it with `git tag -d '<new version>'` and check again. Never move a tag that is on origin.
 3. Tag `<sha>`, not whatever is checked out, and push the tag. One line, so that a failed tag pushes nothing. The push alone starts nothing:
 
    ```sh
-   git tag -a '<version>' -m '<version>' '<sha>' && git push origin '<version>'
+   git tag -a '<new version>' -m '<new version>' '<sha>' && git push origin '<new version>'
    ```
 
    `releases/latest` (the README's one-line install) skips pre-releases, so a version with a suffix such as `-rc.1` never becomes the one it installs.
-4. Run **Release** from the Actions tab. Select `main`, enter `<version>` as `release_tag` and `<sha>` as `release_commit`, and select `publish`. Leave `publish` off for a read-only test and a GoReleaser snapshot without a release. The workflow checks that the tag is annotated and resolves to that commit, runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
-5. Check the version you just released, not "latest" (which skips pre-releases). Download it, verify it, and install from it on a scratch machine through a local server:
+4. Run **Release** from the Actions tab. Select `main`, enter `<new version>` as `release_tag` and `<sha>` as `release_commit`, and select `publish`. Leave `publish` off for a read-only test and a GoReleaser snapshot without a release. The workflow checks that the tag is annotated and resolves to that commit, runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
+5. Check the version you just released, not "latest" (which skips pre-releases). Start with an empty `dist`: `gh release download` stops at a file that already exists, and the lines after it would then check the old files. Download it, verify it, and install from it on a scratch machine through a local server:
 
    ```sh
-   gh release download '<version>' --repo agent-grid/agentsmith --dir dist \
+   gh release download '<new version>' --repo agent-grid/agentsmith --dir dist \
      --pattern 'agentsmith-*' --pattern checksums.txt --pattern install.sh --pattern install.ps1
    (cd dist && sha256sum -c --ignore-missing checksums.txt)   # shasum -a 256 on macOS
    python3 -m http.server 8000 --bind localhost --directory dist &
@@ -81,7 +81,7 @@ In the commands below `<version>` is the version being released, such as `v0.1.3
 
    ```sh
    curl --proto '=https' -fsSL \
-     'https://github.com/agent-grid/agentsmith/releases/download/<version>/install.sh' | AGENTSMITH_VERSION='<version>' sh
+     'https://github.com/agent-grid/agentsmith/releases/download/<new version>/install.sh' | AGENTSMITH_VERSION='<new version>' sh
    ```
 
 CI's `release-snapshot` job builds a snapshot the same way, on this line for pull requests that touch the release or installer files and for runs started by hand, and runs `sh scripts/check-release.sh dist` on it: the six raw binaries, the installers, their checksums, and an install through a local HTTP server.
