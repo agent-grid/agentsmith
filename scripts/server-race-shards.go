@@ -139,7 +139,7 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 	// the second the release snapshot, the third this planner's own tests. The
 	// allowances estimate what each job takes besides its server shard with
 	// nothing cached, from the CI runs for #599. Values are milliseconds.
-	shards := []weightedTests{{weight: 210_000}, {weight: 40_000}, {weight: 55_000}}
+	shards := []weightedTests{{weight: 170_000}, {weight: 40_000}, {weight: 55_000}}
 	for _, tests := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {
