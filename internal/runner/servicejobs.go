@@ -253,37 +253,49 @@ func jobRoots(root string) []string {
 	return slices.Compact([]string{filepath.Clean(root), physicalRoot(root)})
 }
 
-// jobOfFolder finds the one job that runs from local[i]'s root. several is
-// set when more than one job names that root: which one starts the runner is
-// then not known. A job that also names another known runner's root, or whose
-// name another file has too, is not used. The job's name is "" when its service
-// manager can't be asked about it.
-func jobOfFolder(jobs []folderJob, local []Local, i int) (job folderJob, several, ok bool) {
+// jobsOfFolder finds every job that names local[i]'s root, one per name. The
+// runner is disabled only when all of them are: then nothing can start it.
+// Without a job whose program or working directory is in the root there is
+// none. ok is false when they can't speak for the runner: too many, one whose
+// service manager can't be asked, one that names another known runner's root
+// too, or one whose name a file elsewhere has as well.
+func jobsOfFolder(jobs []folderJob, local []Local, i int) (found []folderJob, ok bool) {
 	roots := jobRoots(local[i].Root)
-	found := -1
-	for k := range jobs {
-		if jobs[k].touches(roots) {
-			if found >= 0 {
-				return folderJob{}, true, false
-			}
-			found = k
+	same := func(a, b folderJob) bool { return a.name == b.name && a.domain == b.domain }
+	runs := false
+	var others []folderJob
+	for _, job := range jobs {
+		if !job.touches(roots) {
+			others = append(others, job)
+			continue
+		}
+		runs = runs || job.runsFrom(roots)
+		if job.name == "" || !slices.ContainsFunc(found, func(f folderJob) bool { return same(f, job) }) {
+			found = append(found, job)
 		}
 	}
-	if found < 0 || !jobs[found].runsFrom(roots) {
-		return folderJob{}, false, false
+	if !runs {
+		return nil, true
 	}
-	job = jobs[found]
+	if len(found) > maxRunnerUnits {
+		return nil, false
+	}
+	for _, job := range found {
+		if job.name == "" || namesOtherRunner(job, local, i) ||
+			slices.ContainsFunc(others, func(o folderJob) bool { return same(o, job) }) {
+			return nil, false
+		}
+	}
+	return found, true
+}
+
+func namesOtherRunner(job folderJob, local []Local, i int) bool {
 	for k := range local {
 		if k != i && KnownRoot(local[k].Root) && job.touches(jobRoots(local[k].Root)) {
-			return folderJob{}, false, false
+			return true
 		}
 	}
-	for k := range jobs {
-		if k != found && jobs[k].name == job.name && jobs[k].domain == job.domain {
-			return folderJob{}, false, false
-		}
-	}
-	return job, false, true
+	return false
 }
 
 var anySystemdUnit = regexp.MustCompile(`^[A-Za-z0-9_.@:\\][A-Za-z0-9_.@:\\-]{0,240}\.service$`)

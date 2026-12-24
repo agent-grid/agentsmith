@@ -177,11 +177,17 @@ func plistJob(t *testing.T, label, workDir string, args ...string) folderJob {
 
 // macOS without a readable .service: the one job of the folder is asked about.
 func TestServiceStateByFolderLaunchd(t *testing.T) {
-	list := "disabled services = {\n\t\"com.example.off\" => disabled\n\t\"com.example.off-2\" => disabled\n\t\"com.example.on\" => enabled\n}\n"
+	list := "disabled services = {\n\t\"com.example.off\" => disabled\n\t\"com.example.off-2\" => disabled\n\t\"com.example.off-3\" => disabled\n\t\"com.example.on\" => enabled\n}\n"
 	job := func(label string, args ...string) folderJob { return plistJob(t, label, "", args...) }
 	agents := job("com.example.off", jobRoot+"/run.sh")
 	agents.name, agents.domain = "", ""
 	mine := job("com.example.off", "/bin/bash", jobRoot+"/bin/runsvc.sh")
+	old2 := plistJob(t, "com.example.off-2", jobRoot, "/bin/bash", jobRoot+"/bin/runsvc.sh")
+	old3 := plistJob(t, "com.example.off-3", jobRoot, "/bin/bash", jobRoot+"/bin/runsvc.sh")
+	var many []folderJob
+	for n := range maxRunnerUnits + 1 {
+		many = append(many, job("com.example.off-"+string(rune('a'+n)), jobRoot+"/run.sh"))
+	}
 	other := Local{Root: "/home/runner/runner-10"}
 	managed := Local{Root: "/home/runner/runner-2", RunnerState: api.RunnerState{Managed: true}}
 	for name, tc := range map[string]struct {
@@ -197,9 +203,18 @@ func TestServiceStateByFolderLaunchd(t *testing.T) {
 		"no job":                {},
 		"only a longer name":    {jobs: []folderJob{job("com.example.off", "/bin/bash", "/home/runner/runner-10/runsvc.sh")}},
 		"beside a longer name":  {jobs: []folderJob{job("com.example.on", "/home/runner/runner-10/runsvc.sh"), mine}, local: []Local{other}, want: "disabled"},
-		"two, both disabled":    {jobs: []folderJob{mine, job("com.example.off-2", jobRoot+"/run.sh")}},
-		"two, one enabled":      {jobs: []folderJob{mine, job("com.example.on", jobRoot+"/run.sh")}},
-		"second in a shell":     {jobs: []folderJob{mine, job("com.example.on", "/bin/sh", "-c", "cd "+jobRoot+" && ./run.sh")}},
+		"two, both disabled":    {jobs: []folderJob{mine, job("com.example.off-2", jobRoot+"/run.sh")}, want: "disabled"},
+		"three, all disabled":   {jobs: []folderJob{old2, mine, old3}, want: "disabled"},
+		"three, one enabled":    {jobs: []folderJob{old2, old3, job("com.example.on", "/bin/bash", jobRoot+"/bin/runsvc.sh")}, want: "enabled"},
+		"three, one not listed": {jobs: []folderJob{job("com.example.new", "/bin/bash", jobRoot+"/bin/runsvc.sh"), old2, old3}, want: "enabled"},
+		"the same file twice":   {jobs: []folderJob{mine, mine}, want: "disabled"},
+		"two, one enabled":      {jobs: []folderJob{mine, job("com.example.on", jobRoot+"/run.sh")}, want: "enabled"},
+		"second in a shell":     {jobs: []folderJob{mine, job("com.example.on", "/bin/sh", "-c", "cd "+jobRoot+" && ./run.sh")}, want: "enabled"},
+		"shell one disabled":    {jobs: []folderJob{mine, job("com.example.off-2", "/bin/sh", "-c", "cd "+jobRoot+" && ./run.sh")}, want: "disabled"},
+		"cleanup job enabled":   {jobs: []folderJob{mine, job("com.example.on", "/usr/bin/find", jobRoot+"/_work", "-delete")}, want: "enabled"},
+		"too many":              {jobs: many},
+		"one of three elsewhere too": {jobs: []folderJob{mine, old2, plistJob(t, "com.example.off-3", jobRoot, "/bin/bash", "/home/runner/runner-2/runsvc.sh")},
+			local: []Local{managed}},
 		"second not askable":    {jobs: []folderJob{mine, agents}},
 		"only not askable":      {jobs: []folderJob{agents}},
 		"same label elsewhere":  {jobs: []folderJob{mine, job("com.example.off", "/usr/bin/true")}},
@@ -279,10 +294,17 @@ func TestServiceStateByFolderSystemd(t *testing.T) {
 	}
 	user := unit("", "ExecStart="+jobRoot+"/run.sh")
 	user.domain = ""
-	const off, svc = "ci-runner.service", "actions.runner.acme-web.build-1.service"
+	const off, svc, offSvc = "ci-runner.service", "actions.runner.acme-web.build-1.service", "actions.runner.acme-web.off.service"
+	// The other runner is up, so only the first one is asked about.
+	up2 := Local{Root: "/home/runner/runner-2", RunnerState: api.RunnerState{Listener: true}}
+	var tooMany []folderJob
+	for n := range maxRunnerUnits + 1 {
+		tooMany = append(tooMany, unit("off-"+string(rune('a'+n))+".service", "ExecStart="+jobRoot+"/run.sh"))
+	}
 	mine := unit(off, "ExecStart=/bin/bash "+jobRoot+"/bin/runsvc.sh")
 	for name, tc := range map[string]struct {
 		jobs    []folderJob
+		local   []Local
 		units   []string // found by its own name
 		service string   // named by .service
 		want    string
@@ -294,8 +316,14 @@ func TestServiceStateByFolderSystemd(t *testing.T) {
 		"working directory":    {jobs: []folderJob{unit(off, "WorkingDirectory="+jobRoot+"\nExecStart=/usr/local/bin/start")}, want: "disabled", asked: off},
 		"enabled":              {jobs: []folderJob{unit("on.service", "ExecStart="+jobRoot+"/run.sh")}, want: "enabled", asked: "on.service"},
 		"longer name":          {jobs: []folderJob{unit(off, "WorkingDirectory="+jobRoot+"0\nExecStart="+jobRoot+"0/run.sh")}},
-		"two":                  {jobs: []folderJob{mine, unit("off-2.service", "ExecStart="+jobRoot+"/run.sh")}},
-		"two, and .service":    {jobs: []folderJob{mine, unit("off-2.service", "ExecStart="+jobRoot+"/run.sh")}, service: svc},
+		"two, both disabled":   {jobs: []folderJob{mine, unit("off-2.service", "ExecStart="+jobRoot+"/run.sh")}, want: "disabled", asked: off + " off-2.service"},
+		"three, one enabled":   {jobs: []folderJob{mine, unit("off-2.service", "ExecStart="+jobRoot+"/run.sh"), unit("on.service", "WorkingDirectory="+jobRoot)}, want: "enabled", asked: off + " off-2.service on.service"},
+		"two, and .service":    {jobs: []folderJob{mine, unit("off-2.service", "ExecStart="+jobRoot+"/run.sh")}, service: svc, want: "enabled", asked: off + " off-2.service " + svc},
+		"two, one a user unit": {jobs: []folderJob{mine, user}, service: svc},
+		"too many":             {jobs: tooMany, service: svc},
+		"names another runner": {jobs: []folderJob{unit(off, "WorkingDirectory="+jobRoot+"\nExecStart=/home/runner/runner-2/run.sh")}, local: []Local{up2}, service: svc},
+		".service of another":  {jobs: []folderJob{unit(offSvc, "ExecStart=/home/runner/runner-2/run.sh")}, local: []Local{up2}, service: offSvc},
+		".service, no file":    {service: offSvc, want: "disabled", asked: offSvc},
 		"user unit":            {jobs: []folderJob{user}},
 		"other section":        {jobs: []folderJob{unit(off, "[X]\nExecStart="+jobRoot+"/run.sh")}},
 		"own unit comes first": {jobs: []folderJob{mine}, units: []string{svc}, want: "enabled", asked: svc},
@@ -313,14 +341,14 @@ func TestServiceStateByFolderSystemd(t *testing.T) {
 				var blocks []string
 				for _, u := range args[7:] {
 					state := "enabled"
-					if u == off {
+					if u == off || strings.Contains(u, "off") {
 						state = "disabled"
 					}
 					blocks = append(blocks, show(u, state, "inactive"))
 				}
 				return strings.Join(blocks, "\n"), nil
 			}}
-		local := []Local{{Root: jobRoot, RunnerState: api.RunnerState{RootHash: "aaaaaaaaaaaa"}}}
+		local := append([]Local{{Root: jobRoot, RunnerState: api.RunnerState{RootHash: "aaaaaaaaaaaa"}}}, tc.local...)
 		s.Fill(t.Context(), time.Now(), local)
 		if local[0].ServiceState != tc.want || asked != tc.asked {
 			t.Errorf("%s: %q asked %q, want %q asked %q", name, local[0].ServiceState, asked, tc.want, tc.asked)
@@ -342,6 +370,9 @@ func TestJobSearchRead(t *testing.T) {
 	put(daemons, "a.plist", xmlPlist("com.example.a", "", "/bin/bash", root+"/bin/runsvc.sh"), 0o600)
 	put(daemons, "b.plist", binPlist("com.example.b", "", "/bin/bash", root+"/runsvc.sh"), 0o600)
 	put(daemons, "notes.txt", "not a job", 0o600)
+	// launchd loads only *.plist: a backup copy is not looked at, whatever its mode.
+	put(daemons, "a.plist.before-change-1", xmlPlist("com.example.old", root, root+"/run.sh"), 0)
+	put(daemons, "b.plist.bak", "<plist>", 0o600)
 	put(agents, "c.plist", xmlPlist("com.example.c", root, "/bin/true"), 0o600)
 	if err := os.Mkdir(filepath.Join(daemons, "dir.plist"), 0o700); err != nil {
 		t.Fatal(err)
@@ -371,8 +402,8 @@ func TestJobSearchRead(t *testing.T) {
 	if !slices.Equal(got, []string{"system/com.example.a", "system/com.example.b", "/"}) {
 		t.Fatalf("%q", got)
 	}
-	if job, several, ok := jobOfFolder(jobs[:1], []Local{{Root: root}}, 0); !ok || several || job.name != "com.example.a" {
-		t.Fatalf("%+v %v %v", job, several, ok)
+	if found, ok := jobsOfFolder(jobs[:2], []Local{{Root: root}}, 0); !ok || len(found) != 2 || found[0].name != "com.example.a" {
+		t.Fatalf("%+v %v", found, ok)
 	}
 
 	// Any file that is not read makes the whole answer not known.
@@ -438,7 +469,53 @@ func TestFolderJobThroughLink(t *testing.T) {
 	}
 	job := plistJob(t, "com.example.runner", "", "/bin/bash", link+"/bin/runsvc.sh")
 	job.resolve()
-	if _, _, ok := jobOfFolder([]folderJob{job}, []Local{{Root: root}}, 0); !ok {
+	if found, ok := jobsOfFolder([]folderJob{job}, []Local{{Root: root}}, 0); !ok || len(found) != 1 {
 		t.Fatal("not found")
+	}
+}
+
+// A folder set up under three names keeps three daemons. All disabled: the
+// runner is stopped on purpose. The current one enabled, or never disabled
+// and so not in launchd's list: it is not.
+func TestStoppedRunnerWithOldLabels(t *testing.T) {
+	daemons := t.TempDir()
+	write := func(name, body string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(daemons, name), []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := func(n string) string { return "/home/runner/runner-" + n }
+	list := "disabled services = {\n"
+	for label, at := range map[string][2]string{
+		"com.example.ci-1": {"1", "disabled"}, "com.example.build-1": {"1", "disabled"}, "com.example.runner-1": {"1", "disabled"},
+		"com.example.ci-2": {"2", "disabled"}, "com.example.build-2": {"2", "disabled"}, "com.example.runner-2": {"2", "enabled"},
+		"com.example.ci-3": {"3", "disabled"}, "com.example.runner-3": {"3", ""},
+		"com.example.runner-10": {"10", "disabled"},
+	} {
+		write(label+".plist", xmlPlist(label, root(at[0]), "/bin/bash", root(at[0])+"/bin/runsvc.sh"), 0o644)
+		if at[1] != "" {
+			list += "\t\"" + label + "\" => " + at[1] + "\n"
+		}
+	}
+	list += "}\n"
+	write("com.example.runner-2.plist.before-change-1", xmlPlist("com.example.runner-2", root("1"), root("1")+"/run.sh"), 0)
+	search := jobSearch{ext: ".plist", parse: parseLaunchdJob, dirs: []jobDir{{daemons, "system"}}}
+	s := &ServiceStates{goos: "darwin", jobs: search.read,
+		service: func(string) (string, int, bool) { return "", 0, false },
+		run:     func(context.Context, string, ...string) (string, error) { return list, nil }}
+	fill := func() string {
+		local := []Local{down(root("1")), down(root("2")), down(root("3")), down(root("4"))}
+		s.Fill(t.Context(), time.Now(), local)
+		return local[0].ServiceState + "," + local[1].ServiceState + "," + local[2].ServiceState + "," + local[3].ServiceState
+	}
+	if got := fill(); got != "disabled,enabled,enabled," {
+		t.Fatalf("%q", got)
+	}
+	// A real plist that can't be read could be one more job of any folder.
+	write("com.example.locked.plist", "<plist>", 0o644)
+	s.jobList = nil
+	if got := fill(); got != ",,," {
+		t.Fatalf("with a file that is not read: %q", got)
 	}
 }
