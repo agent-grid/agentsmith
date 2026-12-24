@@ -71,46 +71,46 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 
 // ConfirmScalerAction: Azure says that the machine is on, or off since at the
 // latest at. It records that power change once per row, and ends a stop.
-func (s *Store) ConfirmScalerAction(ctx context.Context, a api.ScalerAction, at time.Time) error {
+func (s *Store) ConfirmScalerAction(ctx context.Context, a api.ScalerAction, at time.Time) (first bool, err error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := scalerPowerTx(ctx, tx, a.ID, a.Action == "start", at); err != nil {
-		return err
+	if first, err = scalerPowerTx(ctx, tx, a.ID, a.Action == "start", at); err != nil {
+		return false, err
 	}
 	if a.Action == "stop" {
 		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = 'off' WHERE id = ? AND ended_at = 0`, Unix(at), a.ID); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return tx.Commit()
+	return first, tx.Commit()
 }
 
 // scalerPowerTx confirms a row that was sent and records its power change. A
 // machine is paid for from the moment its start was sent, and until its stop is
 // confirmed.
-func scalerPowerTx(ctx context.Context, tx *sql.Tx, id int64, on bool, at time.Time) error {
+func scalerPowerTx(ctx context.Context, tx *sql.Tx, id int64, on bool, at time.Time) (first bool, err error) {
 	action, kind, when := "stop", "off", Unix(at)
 	if on {
 		action, kind, when = "start", "on", 0
 	}
 	var machine string
 	var sent int64
-	err := tx.QueryRowContext(ctx, `UPDATE scaler_actions SET stage = 'confirmed', confirmed_at = ? WHERE id = ? AND stage IN ('sent', 'stopping') AND action = ? RETURNING machine_id, tried_at`,
+	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET stage = 'confirmed', confirmed_at = ? WHERE id = ? AND stage IN ('sent', 'stopping') AND action = ? RETURNING machine_id, tried_at`,
 		Unix(at), id, action).Scan(&machine, &sent)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil // recorded already, or a dry run
+		return false, nil // recorded already, or a dry run
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if on {
 		when = sent
 	}
 	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO machine_power (machine_id, at, kind) VALUES (?, ?, ?)`, machine, when, kind)
-	return err
+	return err == nil, err
 }
 
 // EndScalerAction ends a real start or stop that did not work out. why is a

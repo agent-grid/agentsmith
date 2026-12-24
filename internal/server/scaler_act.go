@@ -166,11 +166,19 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	}
 	switch {
 	case done:
-		if err := s.Store.ConfirmScalerAction(ctx, row, now); err != nil {
+		first, err := s.Store.ConfirmScalerAction(ctx, row, now)
+		if err != nil {
 			s.Log.Warn("could not record that a machine was started or stopped", "row", row.ID, "err", err)
 			return
 		}
-		// #644: a confirmed stop sets the machine's "stopped on purpose" mark here.
+		if !first { // row is from before: it may be on again by now
+			return
+		}
+		if stop {
+			if err := s.Store.SetMachineStopped(ctx, row.MachineID, api.StoppedByScaler, now.Unix()); err != nil {
+				s.Log.Warn("could not mark a machine as stopped on purpose", "machine_id", row.MachineID, "err", err)
+			}
+		}
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", store.ScalerConfirmed,
 			"decided_at", row.At, "sent_at", *row.SentAt, "confirmed_at", now)
 	case stop && vm.Power == vmStopping: // on its way, however long that takes
@@ -293,7 +301,11 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		if stop {
 			call = power.Deallocate
 		}
-		// #644: a start that is sent clears the "stopped on purpose" mark here.
+		if !stop {
+			if err := s.Store.ClearMachineStopped(ctx, row.MachineID); err != nil {
+				s.Log.Warn("could not clear that a machine was stopped on purpose", "machine_id", row.MachineID, "err", err)
+			}
+		}
 		callCtx, cancel := context.WithTimeout(ctx, azureCall)
 		err = call(callCtx, vmID)
 		cancel()

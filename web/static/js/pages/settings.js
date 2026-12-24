@@ -1,6 +1,6 @@
-// Settings is three cards (SPEC §7): GitHub, On-demand runners (SPEC §3.7),
-// with what its dry run would start in a panel below it, and Connect an agent
-// (MCP tokens, SPEC §5.5). Nothing else: your own GitHub App is in the GitHub
+// Settings is four cards (SPEC §7): GitHub, On-demand runners (SPEC §3.7),
+// with what its dry run would start in a panel below it, Machine costs (SPEC
+// §3.9), and Connect an agent (MCP tokens, SPEC §5.5). Nothing else: your own GitHub App is in the GitHub
 // card's ⋯ menu, the runner token is asked for in Add machine, provider rules
 // are on Jobs (Manage providers), the poll token is CLI-only, and the
 // server's facts are in `agentsmith server doctor`.
@@ -9,7 +9,7 @@
 // Query: ?connect=1 focuses the Connect GitHub button (empty states link
 // here); ?watch=1 focuses the way to add a repo; ?agent=1 focuses Connect an
 // agent; ?burst=1 goes to On-demand runners, ?burst=dry_run to
-// what would start, if there is a dry run; ?add=1 is an old link and goes to
+// what would start, if there is a dry run; ?costs=1 goes to Machine costs; ?add=1 is an old link and goes to
 // Machines. In mock mode, ?mock=createtoken opens the Create token
 // form, filled in, and ?mock=created its Created view.
 import { h } from '../dom.js';
@@ -19,6 +19,8 @@ import { cardState } from '../ghstate.js';
 import { githubCard } from './github.js';
 import { connectCard } from './connect.js';
 import { burstCard, dryRunPanel } from '../burst.js';
+import { costCard } from '../costs.js';
+import { billImport } from '../cloudbill.js';
 import { makeStore } from '../settingsstore.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
@@ -65,6 +67,7 @@ export function view(ctx, st) {
     dryRun = dryRunPanel(store, () => card.querySelector('#burst-mode').focus());
     col.appendChild(dryRun.el);
   }
+  const costs = col.appendChild(costCard(store, billImport()));
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
 
   // ?connect=1 when already connected means "add repos": the picker.
@@ -77,6 +80,7 @@ export function view(ctx, st) {
     const card = main.querySelector('#burst');
     if (card) { card.scrollIntoView({ block: 'start' }); card.querySelector('select').focus(); }
   });
+  if (ctx.query.get('costs') === '1') requestAnimationFrame(() => costs.scrollIntoView({ block: 'start' }));
   if (ctx.query.get('agent') === '1') requestAnimationFrame(async () => {
     const card = main.querySelector('#connect-agent');
     if (!card) return;

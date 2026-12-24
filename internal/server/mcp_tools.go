@@ -468,6 +468,9 @@ func machineRow(m api.Machine, runners []api.Runner) mcp.MachineRow {
 			row.DiskPct = mcp.PctPtr(&v)
 		}
 	}
+	if m.Stopped != nil {
+		row.Stopped = &mcp.StopMark{At: mcp.Time(m.Stopped.At), By: m.Stopped.By}
+	}
 	if m.Drain != nil {
 		row.Drain = &mcp.DrainState{State: m.Drain.State, Until: m.Drain.Until}
 	}

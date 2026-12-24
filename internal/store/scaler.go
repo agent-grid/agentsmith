@@ -126,7 +126,7 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 	}
 	for id, how := range ended {
 		if how == "on" { // a runner is online: the machine is on, whatever Azure answered
-			if err := scalerPowerTx(ctx, tx, id, true, at); err != nil {
+			if _, err := scalerPowerTx(ctx, tx, id, true, at); err != nil {
 				return err
 			}
 		}

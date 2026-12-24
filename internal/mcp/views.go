@@ -474,6 +474,13 @@ type MachineRow struct {
 	Utilization24hPct *Pct        `json:"utilization_24h_pct,omitempty"`
 	Agent             AgentState  `json:"agent"`
 	Drain             *DrainState `json:"drain,omitempty"`
+	Stopped           *StopMark   `json:"stopped,omitempty"`
+}
+
+// StopMark: an offline machine marked as stopped on purpose.
+type StopMark struct {
+	At Time   `json:"at"`
+	By string `json:"by"` // user, runners or scaler
 }
 
 // MachineList is list_machines's result.
@@ -617,7 +624,7 @@ func timeS(desc string) Schema { return Str(strings.TrimSpace(desc + " ISO 8601 
 var (
 	countsSchema = Obj(map[string]Schema{
 		"total": Int(""), "online": Int(""), "busy": Int(""), "offline": Int(""), "draining": Int(""),
-		"stopped":  Int("Runners only: stopped on purpose: not running, and their service is disabled on the machine. Not in offline. Absent when 0."),
+		"stopped":  Int("Stopped on purpose, not in offline: runners whose service is disabled, or machines marked as stopped. Absent when 0."),
 		"reserved": Int("Runners only: online runners with a reserved label (a release-only runner); never free capacity."),
 	}, "total", "online", "busy", "offline", "draining")
 	machineRefSchema = Obj(map[string]Schema{
@@ -821,6 +828,8 @@ var MachineRowSchema = Obj(map[string]Schema{
 		"version": Str(""), "drift": Str(""), "rejected": Enum("", "agent_too_old", "agent_too_new"),
 	}, "version", "drift"),
 	"drain": Obj(map[string]Schema{"state": Str(""), "until": Str("")}, "state", "until"),
+	"stopped": Obj(map[string]Schema{"at": timeS("When it was marked."), "by": Enum("", "user", "runners", "scaler")},
+		"at", "by").With("description", "Offline and marked as stopped on purpose: no outage, so it has no machine_offline item and is counted in stopped, not offline."),
 }, "id", "name", "os", "arch", "status", "runners", "agent")
 
 // MachineListSchema is list_machines's outputSchema.

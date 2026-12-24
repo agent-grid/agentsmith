@@ -8,8 +8,8 @@ import (
 )
 
 // The Machines quick filter: All, Online (busy included) and Offline with
-// counts, kept in ?status=; an offline machine whose runners are all stopped
-// on purpose reads "stopped"; watch only is a badge.
+// counts, kept in ?status=; an offline machine marked as stopped reads
+// "stopped"; watch only is a badge.
 func TestMachinesStatusFilter(t *testing.T) {
 	t.Parallel()
 	dom := filepath.Join(t.TempDir(), "dom.mjs")
@@ -38,7 +38,7 @@ data.items = [
   m("build-1", "online", 2, 0, { runner_orders: { state: "off", allow: [] } }),
   m("build-2", "busy", 2, 1),
   m("build-3", "offline", 2, 0),
-  m("build-4", "offline", 2, 2),
+  m("build-4", "offline", 2, 2, { stopped: { at: "2026-01-01T00:00:00Z", by: "runners" } }),
   m("build-5", "offline", 0, 0),
 ];
 function show(query) {

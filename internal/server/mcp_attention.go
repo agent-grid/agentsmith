@@ -58,7 +58,7 @@ func (s *Server) mcpAttentionTool() mcp.Tool {
 	return mcp.Tool{
 		Access: mcp.ReadTool,
 		Name:   "what_needs_attention", Title: "What needs attention", Heavy: true,
-		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, observed Windows runners that are exposed or couldn't be checked, and on-demand VMs that are paused, can't be deleted, don't start or whose state can't be read. " +
+		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, observed Windows runners that are exposed or couldn't be checked, on-demand VMs that are paused, can't be deleted, don't start or whose state can't be read, and a reached daily cost limit. " +
 			"Each item has a stable id, a severity, the subject, the numbers and the next tool to call. Poll at most once a minute; ok is true when the list is empty.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
@@ -112,7 +112,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		}
 
 		// machine_offline
-		if m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) >= attnOfflineAfter {
+		if m.Stopped == nil && m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) >= attnOfflineAfter {
 			sev, draining := mcp.SeverityWarning, m.Drain != nil
 			summary := fmt.Sprintf("Machine %s has sent no heartbeat for %s.", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			switch {
@@ -358,6 +358,14 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			Evidence: mcp.Evidence{LoadPct: mcp.PctPtr(load), PeakHourPct: mcp.PctPtr(peak), RunnersAffected: p.Machines},
 			Next:     mcp.Next{Tool: "capacity", Args: map[string]string{}}})
 	}
+
+	// cost_limit (SPEC.md §3.9)
+	fresh(mcp.KindCostLimit, &now)
+	behind, err := s.attentionCost(ctx, now, add)
+	if err != nil {
+		return out, err
+	}
+	checked[mcp.KindCostLimit].Unknown = append(checked[mcp.KindCostLimit].Unknown, behind...)
 
 	slices.SortFunc(out.Items, func(a, b mcp.AttentionItem) int {
 		return cmp.Or(

@@ -282,7 +282,11 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	if scoped {
-		machines, runners = scope.counts()
+		stopped, err := s.Store.StoppedMachines(ctx)
+		if err != nil {
+			return out, err
+		}
+		machines, runners = scope.counts(stopped)
 	}
 	step(ctx, "fleet_counts")
 

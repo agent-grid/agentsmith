@@ -637,19 +637,32 @@ ALTER TABLE samples ADD COLUMN run_queue_max     INTEGER;
 ALTER TABLE machines ADD COLUMN cpu_cores   BLOB;
 ALTER TABLE machines ADD COLUMN cpu_cores_t INTEGER;
 `,
-	// v33 is taken by #644. It is empty here so that this branch's migration
-	// has its number; #644's text replaces this entry when the two meet.
+	// v33: machines marked as stopped on purpose (SPEC.md §3.2).
+	// stopped_at 0 is not marked; stopped_by is then '', or 'user' once a user
+	// cleared a mark, which keeps the runner rule from setting it again.
 	`
-SELECT 1;
+ALTER TABLE machines ADD COLUMN stopped_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN stopped_by TEXT NOT NULL DEFAULT '';
 `,
-	// v34 (SPEC.md §3.1 "Queue read"): when a read first saw the job waiting
+	// v34: what a cloud billed per UTC day, service and region (SPEC.md §3.9).
+	`
+CREATE TABLE cloud_costs (
+  day         TEXT NOT NULL,              -- 2026-05-10
+  service     TEXT NOT NULL,
+  region      TEXT NOT NULL,
+  usd         REAL NOT NULL,
+  imported_at INTEGER NOT NULL,
+  PRIMARY KEY (day, service, region)
+) WITHOUT ROWID;
+`,
+	// v35 (SPEC.md §3.1 "Queue read"): when a read first saw the job waiting
 	// for a runner (status queued), and first saw it started. NULL: never
 	// seen so, or stored before.
 	`
 ALTER TABLE jobs ADD COLUMN first_waiting_at      INTEGER;
 ALTER TABLE jobs ADD COLUMN first_started_seen_at INTEGER;
 `,
-	// v35: what the scaler really does (SPEC.md §3.10). stage: '' for a dry run,
+	// v36: what the scaler really does (SPEC.md §3.10). stage: '' for a dry run,
 	// sent before Azure is asked, stopping while Azure
 	// says so, confirmed once it is done. at is when it was decided.
 	// runners.quiet_since is idle_since over gaps between heartbeats.
