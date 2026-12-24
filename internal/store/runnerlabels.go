@@ -36,6 +36,12 @@ type RunnerLabelSnapshot struct {
 	Listener bool
 	Busy     bool
 	Stopped  bool // on purpose (runnerStoppedSQL)
+	// MachineCurrent: its machine is current (CurrentSQL), with a drain or
+	// not. Serving is MachineCurrent without a drain.
+	MachineCurrent bool
+	// MachineStopped: its machine has a stop mark that applies
+	// (MachineRow.StopMark): it is not current, so never Serving.
+	MachineStopped bool
 }
 
 // RunnerLabelSnapshots reads every runner of the fleet with GitHub's labels
@@ -47,7 +53,8 @@ func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]Runn
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsFleetScope)+`
 		SELECT r.machine_id, r.root_hash, COALESCE(w.repo, CASE WHEN `+legacyWindowsServiceHint("r", "m")+` THEN '' ELSE r.scope END), COALESCE(r.github_runner_id, 0), r.name,
 		CASE WHEN r.identity_source = 'service' THEN r.service_scope_hint WHEN `+legacyWindowsServiceHint("r", "m")+` THEN r.scope ELSE '' END, COALESCE(g.labels_json, r.labels_json),
-		(COALESCE(`+CurrentSQL+`, 0) AND m.drain_desired <> 'drain'), m.drain_desired = 'drain', m.runner_snapshot_current, r.listener, r.busy, `+runnerStoppedSQL+`, `+runnerListed+`,
+		COALESCE(`+CurrentSQL+`, 0), m.drain_desired = 'drain', m.runner_snapshot_current, r.listener, r.busy, `+runnerStoppedSQL+`,
+		`+stoppedSQL+`, `+runnerListed+`,
 		g.labels_json IS NOT NULL, r.managed, m.os, m.arch
 		FROM runners r JOIN machines m ON m.id = r.machine_id
 		LEFT JOIN resolved w ON w.machine_id = r.machine_id AND w.root_hash = r.root_hash
@@ -65,10 +72,12 @@ func (s *Store) RunnerLabelSnapshots(ctx context.Context, now time.Time) ([]Runn
 		var runner RunnerLabelSnapshot
 		var labels string
 		if err := rows.Scan(&runner.MachineID, &runner.RootHash, &runner.Scope, &runner.RunnerID, &runner.Name, &runner.ServiceHint, &labels,
-			&runner.Serving, &runner.Draining, &runner.Current, &runner.Listener, &runner.Busy, &runner.Stopped, &runner.Listed,
+			&runner.MachineCurrent, &runner.Draining, &runner.Current, &runner.Listener, &runner.Busy, &runner.Stopped, &runner.MachineStopped, &runner.Listed,
 			&runner.LabelsRead, &runner.Managed, &runner.Host.OS, &runner.Host.Arch); err != nil {
 			return nil, err
 		}
+		runner.Serving = runner.MachineCurrent && !runner.Draining
+		runner.MachineStopped = !runner.MachineCurrent && runner.MachineStopped
 		_ = json.Unmarshal([]byte(labels), &runner.Labels)
 		out = append(out, runner)
 	}

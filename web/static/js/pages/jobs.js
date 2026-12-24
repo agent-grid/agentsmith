@@ -41,7 +41,9 @@ const RUNNER_TYPE_HELP = [
 // Status choices: GitHub's lifecycle status and conclusion in one menu.
 // Values are "status:<v>" or "conclusion:<v>".
 const STATUS_GROUPS = [
-  ['In progress', [['status:queued', 'Queued'], ['status:pending', 'Pending'], ['status:waiting', 'Awaiting approval'], ['status:in_progress', 'Running']]],
+  ['In progress', [['status:queued', 'Queued'], ['status:pending', 'Pending'], ['status:waiting', 'Awaiting approval'], ['status:in_progress', 'Running on GitHub'],
+    // The Overview's two counts (api.JobsRunning, api.JobsLikelyDone): together less than Running on GitHub by the unconfirmed jobs.
+    ['status:running', 'Running'], ['status:likely_done', 'Likely done']]],
   ['Finished', [['conclusion:success', 'Passed'], ['conclusion:failure', 'Failed'], ['conclusion:timed_out', 'Timed out'], ['conclusion:cancelled', 'Cancelled'], ['status:completed', 'Any result']]],
 ];
 const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts));
@@ -120,7 +122,7 @@ export async function load(ctx) {
 // ---- cells ---------------------------------------------------------------
 
 export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
-const OPEN = new Set([...WAITING, 'in_progress']);
+const OPEN = new Set([...WAITING, 'in_progress', 'running', 'likely_done']);
 
 function statusWord(job) {
   if (job.status === 'waiting') return 'Awaiting approval';
