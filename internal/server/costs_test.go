@@ -115,7 +115,7 @@ func TestCostSettingsValidation(t *testing.T) {
 	e := newTestEnv(t)
 	e.login()
 	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
-	if st.VMPrices == nil || st.VMLimit.USDPerDay != 100 || len(st.VMLimit.Names) != 0 {
+	if st.VMPrices == nil || st.VMLimit.USDPerDay != 0 || len(st.VMLimit.Names) != 0 {
 		t.Errorf("defaults: %+v %+v", st.VMPrices, st.VMLimit)
 	}
 	for body, want := range map[string]string{
@@ -133,7 +133,7 @@ func TestCostSettingsValidation(t *testing.T) {
 		`{"vm_prices":[{"names":["a, b"],"compute_usd_per_hour":1}]}`:                                                                       "comma",
 		`{"vm_prices":[{"names":["a"],"unattached":true,"compute_usd_per_hour":1,"disks":[{"size_gb":1,"tier":"P10","usd_per_month":1}]}]}`: "attached to nothing",
 		`{"vm_prices":[{"names":["a*"],"unattached":true,"disks":[{"size_gb":1,"tier":"P10","usd_per_month":1}]}]}`:                         "attached to nothing",
-		`{"vm_limit":{"usd_per_day":0,"names":["a"]}}`:                                                                                      "usd_per_day must be 1",
+		`{"vm_limit":{"usd_per_day":0.5,"names":["a"]}}`:                                                                                    "usd_per_day must be 1",
 		`{"vm_limit":{"usd_per_day":5,"names":["a","a"]}}`:                                                                                  "twice",
 	} {
 		if out := string(e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", body)); !strings.Contains(strings.ReplaceAll(out, `\"`, `"`), want) {

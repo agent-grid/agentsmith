@@ -45,6 +45,6 @@ export function costs({ vm_prices: prices = [], vm_limit: limit }, machines, now
   }
   const covered = out.machines.filter(m => limit.names.some(n => matches(n, m.name)));
   const spent = covered.reduce((a, m) => a + m.today.compute_usd, 0);
-  if (covered.length) out.limit = { usd_per_day: limit.usd_per_day, usd: spent, machines: covered.length, reached: spent >= limit.usd_per_day };
+  if (covered.length && limit.usd_per_day) out.limit = { usd_per_day: limit.usd_per_day, usd: spent, machines: covered.length, reached: spent >= limit.usd_per_day };
   return out;
 }

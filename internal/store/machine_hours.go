@@ -28,6 +28,9 @@ func recordBoot(ctx context.Context, tx *sql.Tx, machineID string, sent, now tim
 	if sent.IsZero() {
 		sent = now
 	}
+	if sent.After(now.Add(SampleMaxFuture)) {
+		return nil // its samples are refused too; a boot in the future would hide the real one
+	}
 	at := Unix(sent) - int64(clampU64(uptimeS))
 	if uptimeS == 0 || at <= 0 {
 		return nil
