@@ -19,6 +19,7 @@ type Counts struct {
 	Busy     int `json:"busy"`
 	Offline  int `json:"offline"`
 	Draining int `json:"draining"`
+	Stopped  int `json:"stopped,omitempty"`  // runners only: stopped on purpose, not in Offline
 	Reserved int `json:"reserved,omitempty"` // runners only: online with a reserved label
 }
 
@@ -431,6 +432,7 @@ type RunnerTally struct {
 	Busy    int `json:"busy"`
 	Total   int `json:"total"`
 	Failing int `json:"failing"`
+	Stopped int `json:"stopped,omitempty"` // on purpose
 }
 
 // AgentState is a machine's agent.
@@ -515,18 +517,19 @@ type SeriesPt struct {
 // RunnerView is one runner on a machine. Its root path never appears: only
 // root_hash.
 type RunnerView struct {
-	Name          string   `json:"name,omitempty"`
-	RootHash      string   `json:"root_hash"`
-	Managed       bool     `json:"managed"`
-	Listener      bool     `json:"listener"`
-	Busy          bool     `json:"busy"`
-	Failing       bool     `json:"failing,omitempty"`
-	Labels        []string `json:"labels,omitempty"`
-	GitHubStatus  string   `json:"github_status,omitempty"`
-	Scope         string   `json:"scope,omitempty"`
-	GitHubScope   string   `json:"github_scope,omitempty"`
-	LabelsUnknown string   `json:"labels_unknown,omitempty"`
-	ProvenLabels  []string `json:"proven_labels,omitempty"`
+	Name             string   `json:"name,omitempty"`
+	RootHash         string   `json:"root_hash"`
+	Managed          bool     `json:"managed"`
+	Listener         bool     `json:"listener"`
+	Busy             bool     `json:"busy"`
+	Failing          bool     `json:"failing,omitempty"`
+	StoppedOnPurpose bool     `json:"stopped_on_purpose,omitempty"`
+	Labels           []string `json:"labels,omitempty"`
+	GitHubStatus     string   `json:"github_status,omitempty"`
+	Scope            string   `json:"scope,omitempty"`
+	GitHubScope      string   `json:"github_scope,omitempty"`
+	LabelsUnknown    string   `json:"labels_unknown,omitempty"`
+	ProvenLabels     []string `json:"proven_labels,omitempty"`
 }
 
 // JobRow is one job, compact.
@@ -603,6 +606,7 @@ func timeS(desc string) Schema { return Str(strings.TrimSpace(desc + " ISO 8601 
 var (
 	countsSchema = Obj(map[string]Schema{
 		"total": Int(""), "online": Int(""), "busy": Int(""), "offline": Int(""), "draining": Int(""),
+		"stopped":  Int("Runners only: stopped on purpose (someone disabled the runner's service). Not in offline and not a fault. Absent when 0."),
 		"reserved": Int("Runners only: online runners with a reserved label (a release-only runner); never free capacity."),
 	}, "total", "online", "busy", "offline", "draining")
 	machineRefSchema = Obj(map[string]Schema{
@@ -794,6 +798,7 @@ var MachineRowSchema = Obj(map[string]Schema{
 	"last_seen_at":     timeS(""),
 	"runners": Obj(map[string]Schema{
 		"online": Int(""), "busy": Int(""), "total": Int(""), "failing": Int(""),
+		"stopped": Int("Stopped on purpose: someone disabled the runner's service. Not a fault. Absent when 0."),
 	}, "online", "busy", "total", "failing"),
 	"cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
 	"utilization_24h_pct": Num(""),
@@ -857,10 +862,11 @@ var MachineDetailSchema = Obj(map[string]Schema{
 	"runners": Arr(Obj(map[string]Schema{
 		"name": Untrusted(""), "root_hash": Str(""), "managed": Bool(""), "listener": Bool(""),
 		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), "From the agent and GitHub; not all of them when labels_unknown is set."), "github_status": Str(""),
-		"scope":          Untrusted("Where the agent says it is registered: owner/repo or an org."),
-		"github_scope":   Untrusted("The org GitHub has it registered to, set only when that is not scope: it is matched as an org runner."),
-		"labels_unknown": Enum(unknownReasonText+" Absent when they are known.", UnknownReasons...),
-		"proven_labels":  Arr(Untrusted(""), "With labels_unknown: labels of the jobs it ran in the last 30 days."),
+		"stopped_on_purpose": Bool("No listener because someone disabled the runner's service. Not a fault. Absent when false."),
+		"scope":              Untrusted("Where the agent says it is registered: owner/repo or an org."),
+		"github_scope":       Untrusted("The org GitHub has it registered to, set only when that is not scope: it is matched as an org runner."),
+		"labels_unknown":     Enum(unknownReasonText+" Absent when they are known.", UnknownReasons...),
+		"proven_labels":      Arr(Untrusted(""), "With labels_unknown: labels of the jobs it ran in the last 30 days."),
 	}, "root_hash", "managed", "listener", "busy"), ""),
 	"recent_jobs":   Arr(JobRowSchema, "The machine's last 5 jobs."),
 	"runners_total": Int("Every runner on the machine; runners is one page of them."),

@@ -450,7 +450,11 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 		hb.Runners = nil
 		return nil
 	}
-	for _, rs := range hb.Runners {
+	for i, rs := range hb.Runners {
+		// A state this server does not know is not known, never a refusal.
+		if rs.ServiceState != api.ServiceEnabled && rs.ServiceState != api.ServiceDisabled {
+			hb.Runners[i].ServiceState = ""
+		}
 		// The first 12 hex digits of a SHA-256: anything else is refused, so
 		// no text an agent chose reaches a terminal through it (§3.2).
 		if !rootHash.MatchString(rs.RootHash) {

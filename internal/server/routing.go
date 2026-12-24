@@ -55,6 +55,7 @@ type routeRunner struct {
 	managed  bool
 	listener bool
 	busy     bool
+	stopped  bool     // on purpose: it takes no job until someone enables it
 	labels   []string // GitHub's; with unknown set, only the proven ones
 	// unknown: why its labels could not be read (api.Labels*), "" when
 	// they are known. They are never guessed (routing.Fits).
@@ -227,7 +228,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id})
+				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id})
 		}
 		out = append(out, rm)
 	}
@@ -281,17 +282,20 @@ func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, e
 }
 
 // routeLine is one machine's line for a label set: the first reason that
-// applies (no runner, label mismatch, offline, draining, org runner whose
-// group access is not verified, labels not known). Such runners are counted
+// applies (no runner, label mismatch, offline, draining, stopped on purpose,
+// org runner whose group access is not verified, labels not known). Such runners are counted
 // beside eligible ones too, as possible.
 func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	line := api.RoutingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName}
 	var match, possible, unknown int // unknown: of possible, for their labels
+	stopped := false                 // one that would match or might is stopped on purpose
 	var closest []string
 	closestSet := false
 	for _, r := range m.runners {
 		fit, missing := routing.Fits(r.labels, r.unknown != "", labels)
 		switch {
+		case fit != routing.FitNo && r.stopped:
+			stopped = true
 		case fit == routing.FitUnknown:
 			possible++
 			unknown++
@@ -307,7 +311,7 @@ func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	switch {
 	case len(m.runners) == 0:
 		line.Reason = api.RoutingNoRunner
-	case match == 0 && possible == 0:
+	case match == 0 && possible == 0 && !stopped:
 		line.Reason, line.MissingLabels = api.RoutingLabelMismatch, closest
 	case !m.current:
 		line.Reason, line.OfflineSince = api.RoutingOffline, m.row.LastSeenAt
@@ -317,6 +321,8 @@ func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 		line.Reason = api.RoutingDraining
 	case match > 0:
 		line.EligibleRunners, line.PossibleRunners, line.PossibleLabelsUnknown = match, possible, unknown
+	case possible == 0:
+		line.Reason = api.RoutingStopped
 	default:
 		line.Reason, line.PossibleRunners, line.PossibleLabelsUnknown = api.RoutingOrgRunner, possible, unknown
 		if unknown == possible {

@@ -142,8 +142,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		online := m.Status != api.MachineOffline
 		since, down := runnerDownSince(samples, now)
 		for _, r := range mm.runners {
-			if !r.Managed {
-				continue // observe-only: not ours to judge
+			if !r.Managed || r.StoppedOnPurpose() {
+				continue // observe-only: not ours to judge; or stopped on purpose
 			}
 			var sev, summary string
 			var at *time.Time
@@ -165,7 +165,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			fresh(mcp.KindObservedRunnerExposed, m.LastSeenAt)
 		}
 		for _, r := range mm.runners {
-			if r.Managed || len(r.Exposed) == 0 {
+			if r.Managed || len(r.Exposed) == 0 || r.StoppedOnPurpose() {
 				continue
 			}
 			add(mcp.AttentionItem{ID: mcp.KindObservedRunnerExposed + ":" + m.ID + ":" + r.RootHash, Kind: mcp.KindObservedRunnerExposed,

@@ -641,8 +641,8 @@ func (s *Store) JobSamples(ctx context.Context, from, to time.Time) ([]JobSample
 
 // JobFleetCounts counts machines and runners for the Overview. A machine
 // whose intent is drain (any state, overridden included) and its runners
-// count as Draining and nowhere else, so Total = Online + Offline + Draining
-// (SPEC.md §6). Revoked machines are left out.
+// count as Draining and nowhere else, so Total = Online + Offline + Draining +
+// Stopped (SPEC.md §6). Revoked machines are left out.
 func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, api.Counts, error) {
 	cutoff := now.Add(-OnlineAfter).Unix()
 	var machines, runners api.Counts
@@ -656,11 +656,12 @@ func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, 
 	}
 	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND r.listener=1 THEN 1 END),
 		COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND r.listener=1 AND r.busy=1 THEN 1 END),
-		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END)
+		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END),
+		COUNT(CASE WHEN `+serving+` AND `+runnerStoppedSQL+` THEN 1 END)
 		FROM runners r JOIN machines m ON m.id=r.machine_id WHERE m.revoked_at IS NULL`, cutoff, cutoff).
-		Scan(&runners.Total, &runners.Online, &runners.Busy, &runners.Draining)
+		Scan(&runners.Total, &runners.Online, &runners.Busy, &runners.Draining, &runners.Stopped)
 	machines.Offline = machines.Total - machines.Online - machines.Draining
-	runners.Offline = runners.Total - runners.Online - runners.Draining
+	runners.Offline = runners.Total - runners.Online - runners.Draining - runners.Stopped
 	return machines, runners, err
 }
 

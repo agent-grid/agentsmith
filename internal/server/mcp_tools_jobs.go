@@ -69,7 +69,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			Access: mcp.ReadTool,
 			Name:   "get_routing", Title: "Get routing", Heavy: true,
 			Description: "Where a repo's jobs can run: per workflow job (latest runs-on labels in the last 30 days), eligible fleet runners per machine, " +
-				"and for a machine with none the first reason as a fixed code (no_runner, label_mismatch with missing_labels, offline, draining, drained, org_runner, labels_unknown). " +
+				"and for a machine with none the first reason as a fixed code (no_runner, label_mismatch with missing_labels, offline, draining, drained, stopped, org_runner, labels_unknown). " +
 				"GitHub picks among eligible idle runners; the order cannot be seen or set.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"repo": repoArg, "workflow": workflowArg,

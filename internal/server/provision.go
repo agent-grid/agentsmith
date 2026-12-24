@@ -453,6 +453,9 @@ func (s *Server) repoRunners(ctx context.Context, repo string, machineNames map[
 				rr.Labels = g.Labels
 			}
 		}
+		if r.Stopped && rr.Status == "offline" {
+			rr.Status = "stopped"
+		}
 		seen[strings.ToLower(r.Name)] = true
 		out = append(out, rr)
 	}

@@ -184,6 +184,7 @@ type RunnerRow struct {
 	GitHubID  *int64
 	Listener  bool
 	Busy      bool
+	Stopped   bool // on purpose (runnerStoppedSQL)
 	Managed   bool
 	Labels    []string
 	// ServiceHint is a Windows service identity's flattened `owner-repo`
@@ -209,7 +210,7 @@ var runnerListed = `(EXISTS (SELECT 1 FROM gh_runners l WHERE l.repo = LOWER(r.s
 
 // AllRunners returns every runner of every live machine.
 func (s *Store) AllRunners(ctx context.Context) ([]RunnerRow, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.labels_json,
+	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, `+runnerStoppedSQL+`, r.managed, r.labels_json,
 		CASE WHEN r.identity_source = 'service' AND r.scope = '' THEN r.service_scope_hint
 			WHEN `+legacyWindowsServiceHint("r", "m")+` THEN r.scope ELSE '' END, `+runnerListed+`
 		FROM runners r JOIN machines m ON m.id = r.machine_id WHERE m.revoked_at IS NULL ORDER BY r.machine_id, r.name`)
@@ -222,7 +223,7 @@ func (s *Store) AllRunners(ctx context.Context) ([]RunnerRow, error) {
 		var r RunnerRow
 		var gid sql.NullInt64
 		var labels string
-		if err := rows.Scan(&r.MachineID, &r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &labels, &r.ServiceHint, &r.Listed); err != nil {
+		if err := rows.Scan(&r.MachineID, &r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Stopped, &r.Managed, &labels, &r.ServiceHint, &r.Listed); err != nil {
 			return nil, err
 		}
 		if gid.Valid {

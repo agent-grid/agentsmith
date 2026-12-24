@@ -217,7 +217,8 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 			out.Status = api.MachineBusy
 		}
 	}
-	out.Runners.Offline = out.Runners.Total - out.Runners.Online
+	out.Runners.Stopped = rc.Stopped
+	out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped
 	latest, err := s.Store.LatestSample(ctx, m.ID)
 	if err != nil {
 		return out, err

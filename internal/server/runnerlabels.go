@@ -238,6 +238,10 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 				out.Matching.Reserved++
 			}
 		}
+		if runner.Stopped {
+			counts.Stopped++
+			out.Matching.Stopped++
+		}
 		out.ByMachine[runner.MachineID] = counts
 	}
 	// The oldest membership counted; not said when one's time is not known.
