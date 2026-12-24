@@ -56,15 +56,15 @@ every reason: 9 runners in this group · 2 online · 0 busy · 6 held on purpose
 func TestMachinesHeldRunners(t *testing.T) {
 	t.Parallel()
 	for scenario, want := range map[string][3]string{
-		"heldall":   {"build-1", "5 runners, all stopped on purpose", "5 runners with this label, all stopped on purpose"},
+		"heldall":   {"build-1", "5 runners all stopped on purpose", "5 runners with this label all stopped on purpose"},
 		"heldmixed": {"build-1", "N of 2 2 online · 2 stopped on purpose · 1 offline", "5 runners with this label N busy of 2 online 2 stopped on purpose 1 offline"},
 		"stopped":   {"build-1", "N of 4 4 online · 1 stopped on purpose", "5 runners with this label N busy of 4 online 1 stopped on purpose"},
 		// None online, some stopped on purpose and the rest down: both numbers.
-		"helddown": {"build-1", "5 runners: 2 stopped on purpose · 3 offline", "5 runners with this label none online 2 stopped on purpose 3 offline"},
+		"helddown": {"build-1", "5 runners 2 stopped on purpose 3 offline", "5 runners with this label none online 2 stopped on purpose 3 offline"},
 		// The machine is marked stopped: held with and without the filter.
-		"heldmachine": {"build-1", "5 runners, machine stopped on purpose", "5 runners with this label, machine stopped on purpose"},
+		"heldmachine": {"build-1", "5 runners machine stopped on purpose", "5 runners with this label machine stopped on purpose"},
 		// A draining machine with nothing left running.
-		"1": {"mini-3", "1 runner, held: machine draining", "1 runner with this label, held: machine draining"},
+		"1": {"mini-3", "1 runner held: machine draining", "1 runner with this label held: machine draining"},
 	} {
 		label := "linux"
 		if want[0] == "mini-3" {

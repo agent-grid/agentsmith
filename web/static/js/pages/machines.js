@@ -156,21 +156,33 @@ function waitingNote(m) {
   return (words ? words + (old ? ` (jobs ${old})` : '') : '') || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : '');
 }
 
+// Runners that are down on a machine that is up: a fault, with the warning
+// shape and colour the runner line uses.
+const offlineFlag = n => h('span', { class: 'flag warn', 'data-scope': 'runners-offline' }, icon('warn'), ` ${n} offline`);
+
+// A cell whose runners are held: the count, and the reason on a second small
+// line like the other notes, so the table fits at 1280 px.
+function heldCell(scope, runners, reason, title) {
+  return h('span', { class: ['status-stack', 'end'], 'data-scope': scope, title }, h('span', { class: 'nowrap runners-held' }, runners), h('span', { class: 'muted small runners-note' }, reason));
+}
+
 function runnersCell(m) {
   // Nothing of it is meant to run: the count and why, never "0 of 0" (#649).
   const all = m.runners.total, runners = `${all} ${all === 1 ? 'runner' : 'runners'}`;
-  if (all > 0 && m.stopped) return h('span', { class: 'runners-held', 'data-scope': `runners-held:${m.id}`, title: 'The machine was stopped on purpose. Its runners take no jobs until it is started again.' }, `${runners}, machine stopped on purpose`);
-  if (all > 0 && m.runners.stopped === all) return h('span', { class: 'runners-held', 'data-scope': `runners-held:${m.id}`, title: STOPPED_RULE }, all === 1 ? '1 runner, stopped on purpose' : `${runners}, all stopped on purpose`);
+  // Draining with nothing left running: held with the machine, never "0 of
+  // 0". A drain comes before a stop mark, as in the server's counts.
+  if (all > 0 && !m.runners.online && m.drain) return heldCell(`runners-held:${m.id}`, runners, 'held: machine draining', 'The machine is draining: its runners take no new jobs until it serves again.');
+  if (all > 0 && m.stopped) return heldCell(`runners-held:${m.id}`, runners, 'machine stopped on purpose', 'The machine was stopped on purpose. Its runners take no jobs until it is started again.');
+  if (all > 0 && m.runners.stopped === all) return heldCell(`runners-held:${m.id}`, runners, all === 1 ? 'stopped on purpose' : 'all stopped on purpose', STOPPED_RULE);
   if (m.status === 'offline') return h('span', { title: `${m.runners.total} runners, none online` }, kit.dash());
   // Up, with runners that are all down and not known to be stopped on purpose:
   // said as it is, not as a machine without runners.
-  // Draining with nothing left running: held with the machine, never "0 of 0".
-  if (all > 0 && !m.runners.online && m.drain) return h('span', { class: 'runners-held', 'data-scope': `runners-held:${m.id}`, title: 'The machine is draining: its runners take no new jobs until it serves again.' }, `${runners}, held: machine draining`);
   if (all > 0 && !m.runners.online) {
     // Some stopped on purpose, the rest down: both numbers, each with its word.
     const held = m.runners.stopped || 0, down = all - held;
-    return h('span', { class: 'nowrap', 'data-scope': `runners-down:${m.id}`, title: `${held ? `${held} stopped on purpose. The other ${down}: not` : 'Not'} stopped on purpose as far as the agent can tell: a runner counts as that only when its service is disabled. ${STOPPED_RULE}` },
-      held ? `${runners}: ${held} stopped on purpose · ${down} offline` : `${runners}, none online`);
+    const title = `${held ? `${held} stopped on purpose. The other ${down}: not` : 'Not'} stopped on purpose as far as the agent can tell: a runner counts as that only when its service is disabled. ${STOPPED_RULE}`;
+    return held ? heldCell(`runners-down:${m.id}`, runners, [h('div', null, `${held} stopped on purpose`), h('div', null, offlineFlag(down))], title)
+      : h('span', { class: 'nowrap', 'data-scope': `runners-down:${m.id}`, title }, `${runners}, none online`);
   }
   const count = h('span', { class: 'nowrap', title: `${m.runners.total} runners in total` },
     String(m.runners.busy), h('span', { class: 'muted' }, ` of ${m.runners.online}`));
@@ -182,7 +194,7 @@ function runnersCell(m) {
   // The rest that is down: a fault, unless the machine is draining.
   const off = m.drain ? 0 : Math.max(0, m.runners.total - m.runners.online - stopped);
   const notes = [
-    stopped > 0 ? `${m.runners.online} online · ${stopped} stopped on purpose${off ? ` · ${off} offline` : ''}` : null,
+    stopped > 0 ? [`${m.runners.online} online · ${stopped} stopped on purpose`, off ? [' · ', offlineFlag(off)] : null] : null,
     m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
     waiting,
   ].filter(Boolean);
@@ -317,12 +329,15 @@ export function view(ctx, data) {
       // The machine's own note is about all its runners, not only these.
       const whole = m.stopped || !n ? '' : waitingNote(m);
       return h('div', { 'data-scope': `runners-filtered:${m.id}`, title: `${m.runners.total} ${m.runners.total === 1 ? 'runner' : 'runners'} on this machine in total` },
-        h('span', { class: allHeld ? 'runners-held' : 'nowrap' }, `${n} ${one ? 'runner' : 'runners'} ${labels.scopeWords(labelSel)}${allHeld ? `, ${allHeld}` : ''}`), h('div', { class: 'machine-label-match muted small' },
-        n && !allHeld ? h('div', null, counts.online ? `${counts.busy} busy of ${counts.online} online` : 'none online') : null,
+        // Two pieces that may stand on two lines when the table is tight.
+        h('span', { class: allHeld ? 'runners-scope runners-held' : 'runners-scope' }, h('span', { class: 'nowrap' }, `${n} ${one ? 'runner' : 'runners'}`), ' ', h('span', { class: 'nowrap' }, labels.scopeWords(labelSel))), h('div', { class: 'machine-label-match muted small' },
+        allHeld ? h('div', null, allHeld) : null,
+        // Nothing is known of them after a failed scan: not "none online".
+        n && !allHeld && (counts.online || counts.unknown !== n) ? h('div', null, counts.online ? `${counts.busy} busy of ${counts.online} online` : 'none online') : null,
         counts?.stopped && !allHeld ? h('div', null, `${counts.stopped} stopped on purpose`) : null,
         counts?.draining && !allHeld ? h('div', null, `${counts.draining} held: machine draining`) : null,
         counts?.machine_stopped && !allHeld ? h('div', null, `${counts.machine_stopped} held: machine stopped on purpose`) : null,
-        held.offline ? h('div', null, `${held.offline} offline`) : null,
+        held.offline ? h('div', null, m.status === 'offline' ? `${held.offline} offline` : offlineFlag(held.offline)) : null,
         counts?.reserved ? h('div', { title: RESERVED_RULE }, `${counts.reserved} reserved for releases`) : null,
         whole ? h('div', { 'data-scope': `machine-note:${m.id}`, title: 'About all runners of this machine, not only those the filter picks.' }, `Whole machine: ${whole}`) : null,
         labels.membershipWords(labelSel, counts) ? h('div', { 'data-scope': 'membership-as-of' }, labels.membershipWords(labelSel, counts)) : null,
@@ -345,8 +360,8 @@ export function view(ctx, data) {
   main.appendChild(ui.panel(title,
     !shown.length ? kit.emptyState({ text: `No ${status.key} machines${items.some(status.has) ? ' match these filters' : ''}.`, inline: true }) : ui.table(cols, shown, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
   if (byMachine && (complete || matched)) main.appendChild(h('p', { class: 'small muted' }, groupOn
-    ? `The counts ${labels.scopeWords(labelSel)} use the last verified runner group membership; busy and online are live, from the agents. Busy runner totals and resource metrics cover each machine.`
-    : `The counts ${labels.scopeWords(labelSel)} use GitHub's labels; without them, the labels of jobs a runner ran. Busy runner totals and resource metrics cover each machine.`));
+    ? `The counts ${labels.scopeWords(labelSel)} use the last verified runner group membership; busy and online are live, from the agents. The runner counts are of those runners only; resource metrics cover each whole machine.`
+    : `The counts ${labels.scopeWords(labelSel)} use GitHub's labels; without them, the labels of jobs a runner ran. The runner counts are of those runners only; resource metrics cover each whole machine.`));
   if (filterOn) main.appendChild(h('p', { class: 'small muted', 'data-scope': 'machines-fleet-wide' }, 'CPU, RAM, disk and utilization are per machine, for all its work: ', projects.fleetWide()));
   const bare = noAgentPanel(data.no_agent);
   if (bare) main.appendChild(bare);

@@ -256,6 +256,12 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 	if out.Drain, out.Returning, err = drainView(ctx, s.Store, m.ID, on, now); err != nil {
 		return out, err
 	}
+	// A drain comes before a stop mark, as in the Overview and the runner
+	// filter's counts (api.Counts): one reason per runner on every page.
+	if out.Drain != nil && out.Runners.MachineStopped > 0 {
+		out.Runners.MachineStopped, out.Runners.Stopped = 0, rc.Stopped
+		out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped
+	}
 	sp := hourlySparks(samples, m.Host.MemTotal)
 	out.SparkT, out.CPUSpark, out.MemSpark, out.DiskSpark = sp.T, sp.CPU, sp.Mem, sp.Disk
 	return out, nil

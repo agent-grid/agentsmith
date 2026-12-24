@@ -175,7 +175,7 @@ func TestHeldRunnerCounts(t *testing.T) {
 			t.Errorf("%s: Overview %+v (before: %+v), want this machine's %+v in it", when, all, before, held)
 		}
 		for _, m := range decode[api.List[api.Machine]](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil)).Items {
-			if r := m.Runners; m.ID == f.build1.MachineID && (r.MachineStopped != want.MachineStopped || r.Total != r.Online+r.Offline+r.Stopped+r.MachineStopped || (m.Stopped != nil) != (want.MachineStopped > 0)) {
+			if r := m.Runners; m.ID == f.build1.MachineID && (r.MachineStopped != want.MachineStopped || r.Total != r.Online+r.Offline+r.Stopped+r.MachineStopped || ((m.Stopped != nil) != (want.MachineStopped > 0) && want.Draining == 0)) {
 				t.Errorf("%s: the machine's row %+v, mark %v", when, r, m.Stopped)
 			}
 		}
@@ -197,6 +197,11 @@ func TestHeldRunnerCounts(t *testing.T) {
 	check("offline, neither drain nor mark", api.RunnerLabelCounts{Total: 3, Stopped: 1})
 	e.mustStatus(http.StatusOK, "POST", machine+"/stop-mark", map[string]any{})
 	check("marked stopped", api.RunnerLabelCounts{Total: 3, MachineStopped: 3})
+	// Drained and marked: the drain comes first, on every page.
+	e.mustStatus(http.StatusOK, "PUT", machine+"/drain", api.DrainRequest{Until: api.UntilUndrain})
+	check("marked stopped and draining", api.RunnerLabelCounts{Total: 3, Draining: 3})
+	e.mustStatus(http.StatusOK, "DELETE", machine+"/drain", nil)
+	check("marked stopped again", api.RunnerLabelCounts{Total: 3, MachineStopped: 3})
 	beat(true)
 	check("back", api.RunnerLabelCounts{Total: 3, Online: 1, Stopped: 1})
 }

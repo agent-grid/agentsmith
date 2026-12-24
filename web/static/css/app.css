@@ -134,6 +134,10 @@ table.t a:hover, .crumbs a:hover { color: var(--as-link); border-bottom-color: v
 .page-head .sync { flex-wrap: wrap; column-gap: 8px; }
 .runners-line { overflow-wrap: anywhere; }
 .runners-line .flag { white-space: nowrap; margin-left: 0; gap: 4px; }
+/* Machines: the notes under a runner count wrap, so the table fits at 1280 px. */
+.runners-note .flag, .machine-label-match .flag { white-space: nowrap; margin-left: 0; gap: 4px; }
+.runners-scope { white-space: normal; }
+.machine-label-match { white-space: normal; overflow-wrap: anywhere; max-width: 15em; margin-left: auto; line-height: 1.25; }
 .runners-held { color: var(--as-text); }
 .sync-now { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 .sync-now-said { color: var(--as-text-muted); max-width: 60ch; }
