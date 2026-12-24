@@ -358,6 +358,9 @@ func slowedNote(g api.GitHubStatus) string {
 		why = "GitHub has few requests left for this account"
 		if g.Source == api.SourceAppToken {
 			why = "GitHub has few requests left for this GitHub App"
+			if q := g.Queue; q != nil && q.ReadAt != nil && q.PauseReason == "" {
+				why = "this GitHub App's requests are shared: the queue read comes first, full syncs are spread over what is left"
+			}
 		}
 	}
 	return "Sync slowed to save GitHub requests: next at " + g.NextSyncAt.UTC().Format("15:04") + " UTC (" + why + ")."

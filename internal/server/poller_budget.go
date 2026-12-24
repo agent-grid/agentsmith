@@ -553,31 +553,47 @@ func (c pollCredential) queueLimit(limit int) int {
 
 const queueRequestsOwn = 3000
 
-// queueRoomDelay keeps the full sync out of what the fast read may still need:
-// the next cycle, about as large as the last (spent), waits until GitHub's
-// remaining count covers floor and the fast read at its cap until the reset.
-// What the fast read does not use, at its pace of the last 10 minutes, becomes
-// free for it. 0 at floor or under: the fast read is paused then, and the full
-// sync alone still reads the queue.
+// queueRoomDelay keeps the full sync out of what the fast read needs, and
+// spreads the syncs that still fit evenly until GitHub's reset. The next cycle,
+// about as large as the last (spent), waits for the later of two times: its
+// even share of what is left above floor after the fast read at its pace, and
+// when that also covers the fast read at its cap until the reset. 0 at floor or
+// under: the fast read is paused then, and the full sync alone still reads the
+// queue.
 func queueRoomDelay(spent int, b githubBudget, queueLimit, floor int, now time.Time) time.Duration {
 	if b.Remaining == nil || *b.Remaining <= floor || !b.Reset.After(now) {
 		return 0
 	}
-	left := b.Reset.Sub(now)
-	short := float64(floor+spent-*b.Remaining) + float64(queueLimit)*left.Hours()
-	if short <= 0 {
-		return 0
-	}
-	pace := 0
-	for minute, n := range b.FastMinutes {
-		if time.Unix(minute, 0).After(now.Add(-10 * time.Minute)) {
-			pace += 6 * n
-		}
-	}
-	if pace >= queueLimit {
+	left, room, pace := b.Reset.Sub(now), float64(*b.Remaining-floor), min(b.fastPace(now), float64(queueLimit))
+	spare := room - pace*left.Hours()
+	if spare <= 0 {
 		return left
 	}
-	return min(left, time.Duration(short/float64(queueLimit-pace)*float64(time.Hour)))
+	wait := left.Hours() * float64(spent) / spare
+	if short := float64(spent) + float64(queueLimit)*left.Hours() - room; short > 0 {
+		if pace >= float64(queueLimit) {
+			return left
+		}
+		wait = max(wait, short/(float64(queueLimit)-pace))
+	}
+	if wait >= left.Hours() {
+		return left
+	}
+	return time.Duration(wait * float64(time.Hour))
+}
+
+// fastPace is the fast read's requests an hour over the last 10 minutes, or
+// since it began when that is later.
+func (b githubBudget) fastPace(now time.Time) float64 {
+	const window = 10 * time.Minute
+	count, first := 0, now
+	for minute, n := range b.FastMinutes {
+		if at := time.Unix(minute, 0); n > 0 && at.After(now.Add(-window)) {
+			count += n
+			first = minTime(first, at)
+		}
+	}
+	return float64(count) / min(window, now.Sub(first)+time.Minute).Hours()
 }
 
 // queuePerRead is how many counted requests one fast read may make, so that

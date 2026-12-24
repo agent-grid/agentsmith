@@ -19,8 +19,13 @@ function whyStale(g) {
 
 // null while a sync is current, else { asOf, why }; asOf is '' when GitHub
 // never synced, and then nothing is known of open jobs.
+// While only the full sync is held back (slowed), the queue read goes on: open
+// jobs are then as of that read.
 export function staleSync(g) {
-  return g && g.stale ? { asOf: g.last_success_at || '', why: whyStale(g) } : null;
+  if (!g || !g.stale) return null;
+  const last = g.last_success_at || '', read = g.queue && g.queue.read_at;
+  const later = read && last && !g.last_error && slowedWords(g) && Date.parse(read) > Date.parse(last);
+  return { asOf: later ? read : last, why: whyStale(g) };
 }
 
 // Why the queue read is behind (GitHubStatus.queue, SPEC.md §3.1 "Queue read").

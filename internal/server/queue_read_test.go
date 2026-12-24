@@ -785,31 +785,58 @@ func TestSyncOnRequestRetriesTheFullSync(t *testing.T) {
 }
 
 // On the App token the fast read and the full sync share GitHub's 5,000 an
-// hour. The fast read comes first: the full sync, at 100 requests a cycle
-// here, uses only what is left above the floor at which the fast read stops.
+// hour. The fast read comes first and never reaches the floor at which it
+// stops. The full sync, at 100 requests a cycle here, runs on what is left,
+// spread over the hour: never all of them at its start and then none.
 func TestFullSyncLeavesTheFastReadItsAllowance(t *testing.T) {
-	const floor, cost = syncNowFloor, 100
-	for _, tc := range []struct{ fast, atLeast int }{{6, 10}, {44, 6}, {50, 4}} { // requests a minute; syncs in the hour
-		left := 5000
-		b := githubBudget{rateReading: rateReading{Remaining: &left, Reset: jobTestNow.Add(time.Hour)}, FastMinutes: map[int64]int{}}
-		next, syncs := jobTestNow, 0
-		for m := range 60 {
-			now := jobTestNow.Add(time.Duration(m) * time.Minute)
-			if left <= floor {
-				t.Fatalf("%d a minute: the fast read stops after %d minutes, %d syncs", tc.fast, m, syncs)
+	const floor, cost, every = syncNowFloor, 100, 6 // minutes
+	steady := func(n int) func(int) int { return func(int) int { return n } }
+	for _, tc := range []struct {
+		name   string
+		fast   func(minute int) int // the fast read's requests
+		before int                  // the same a minute, in the hour before
+		maxGap int                  // minutes without a full sync, the reset included
+	}{
+		{"quiet", steady(6), 6, every},
+		{"busy", steady(44), 44, 13},
+		{"at its cap", steady(50), 50, 25},
+		{"at its cap, just started", steady(50), 0, 25},
+		{"at its cap every other minute", func(m int) int { return 100 * (1 - m%2) }, 50, 30}, // two fit after the reads' lead: 0 and 30
+		{"quiet, then at its cap", func(m int) int {
+			if m < 20 {
+				return 6
 			}
-			b.FastMinutes[now.Unix()] += tc.fast
-			left -= tc.fast
-			if !now.Before(next) {
-				left -= cost
-				syncs++
-				next = now.Add(max(6*time.Minute, queueRoomDelay(cost, b, queueRequestsOwn, floor, now)))
+			return 50
+		}, 6, 13},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left := 5000
+			b := githubBudget{rateReading: rateReading{Remaining: &left, Reset: jobTestNow.Add(time.Hour)}, FastMinutes: map[int64]int{}}
+			for m := 1; m < 60; m++ {
+				b.FastMinutes[jobTestNow.Add(-time.Duration(m)*time.Minute).Unix()] = tc.before
 			}
-		}
-		t.Logf("fast read %d an hour: %d full syncs, %d requests left at the reset", 60*tc.fast, syncs, left)
-		if syncs < tc.atLeast || left < floor {
-			t.Errorf("fast read %d an hour: %d syncs, %d left; want %d or more, and %d", 60*tc.fast, syncs, left, tc.atLeast, floor)
-		}
+			next := jobTestNow
+			var syncs []int
+			for m := range 60 {
+				now := jobTestNow.Add(time.Duration(m) * time.Minute)
+				b.FastMinutes[now.Unix()] += tc.fast(m)
+				left -= tc.fast(m)
+				if !now.Before(next) {
+					left -= cost
+					syncs = append(syncs, m)
+					next = now.Add(max(every*time.Minute, queueRoomDelay(cost, b, queueRequestsOwn, floor, now)))
+				}
+				if left < floor {
+					t.Fatalf("the fast read stops at minute %d with %d left; syncs at %v", m, left, syncs)
+				}
+			}
+			t.Logf("full syncs at minutes %v, %d requests left at the reset", syncs, left)
+			for i, at := range syncs {
+				if until := append(syncs, 60)[i+1]; until-at > tc.maxGap {
+					t.Errorf("no full sync from minute %d to %d, want at most %d minutes; syncs at %v", at, until, tc.maxGap, syncs)
+				}
+			}
+		})
 	}
 	low := floor
 	if d := queueRoomDelay(cost, githubBudget{rateReading: rateReading{Remaining: &low, Reset: jobTestNow.Add(time.Hour)}}, queueRequestsOwn, floor, jobTestNow); d != 0 {

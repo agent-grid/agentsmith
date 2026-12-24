@@ -26,6 +26,12 @@ console.log("only: " + scopeText(await overview("queuepending", o => { o.live.wa
 // The full sync's own mark comes first; a server without the queue read says nothing of it.
 console.log("sync: " + scopeText(await overview("queuestale", o => { o.github.stale = true; }), "tile:Waiting for a runner").includes("queue read"));
 say(await overview("backlog"));
+// The full sync is held back for the queue read, which goes on: outdated, but
+// the open jobs are as of that read, and the reason is not a lack of requests.
+const held = await overview("queuepending", o => Object.assign(o.github, { source: "app_token", stale: true, slowed_by: "github_reserve", last_success_at: ago(17 * 60), next_sync_at: ago(-290) }));
+console.log("held: " + scopeText(held, "tile:Waiting for a runner").match(/As of.*?min\./)[0]);
+let head = ""; walk(held, n => { if (n.classList && n.classList.contains("sync")) head = squash(n); });
+console.log(head);
 process.exit(0);`)
 	const as = `As of (?:\d+ \w+, )?\d\d:\d\d \S+, 4m ago; `
 	want := regexp.MustCompile(`^queue-read: queue read 4m ago
@@ -45,7 +51,9 @@ sync: false
 queue-read: 
 stale: 
 pending: 
-tile:Waiting for a runner: .*218 Oldest [^\n]*$`)
+tile:Waiting for a runner: .*218 Oldest [^\n]*
+held: As of (?:\d+ \w+, )?\d\d:\d\d \S+, \d\ds ago; sync slowed to save GitHub requests: next in 5 min\.
+GitHub synced 17m ago: outdated queue read \d\ds ago Sync slowed to save GitHub requests: next in 5 min .*Slowed The GitHub App's requests are shared: the queue read comes first[^\n]*$`)
 	if !want.MatchString(got) {
 		t.Fatalf("got\n%s", got)
 	}
