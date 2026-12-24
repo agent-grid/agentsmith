@@ -292,13 +292,18 @@ type VMCostChange struct {
 }
 
 // UpdateVMCosts stores prices and limit, nil for no change, unless check
-// refuses them.
-func (s *Store) UpdateVMCosts(ctx context.Context, prices *[]api.VMPrice, limit *api.VMLimit, check func(cur VMCostChange) error) error {
+// refuses them, or passwordHash, "" for none, is no longer the admin password's.
+func (s *Store) UpdateVMCosts(ctx context.Context, passwordHash string, prices *[]api.VMPrice, limit *api.VMLimit, check func(cur VMCostChange) error) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if passwordHash != "" {
+		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+			return err
+		}
+	}
 	cur := VMCostChange{Names: map[string]string{}}
 	for key, dst := range map[string]any{SettingVMPrices: &cur.Prices, SettingVMLimit: &cur.Limit} {
 		var raw string

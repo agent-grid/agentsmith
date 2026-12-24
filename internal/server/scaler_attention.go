@@ -49,8 +49,8 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	if err != nil {
 		return nil, err
 	}
-	// One that is under way for long may be older than those.
-	open, err := s.Store.OpenScalerActions(ctx, now)
+	// One that was under way for long may be older than those.
+	open, err := s.Store.OpenScalerActions(ctx, now.Add(-scalerAlertKept))
 	if err != nil {
 		return nil, err
 	}
@@ -102,6 +102,10 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, and Azure turned it off again. It may have no room for it. It is left alone for an hour.", name(a.MachineID))
 				continue
 			}
+			if a.Error == refusedTurnedOff {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, and was turned off again before a runner of it came online. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
 			if a.Stage == store.ScalerConfirmed { // a start: only that can be confirmed and fail
 				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, but no runner of it came online. It is left alone for an hour.", name(a.MachineID))
 				continue
@@ -110,6 +114,9 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 				why = " (" + a.Error + ")"
 			}
 			add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "The %s of %s had no effect%s. It is left alone for an hour.", a.Action, name(a.MachineID), why)
+		case ended && a.Ended == scaler.EndGone:
+			add("vm_gone", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure has no VM for %s any more: the %s was given up, and it costs nothing. Take it off the list, or correct its Azure id.", name(a.MachineID), a.Action)
+		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // closeStarts ends it
 		case a.EndedAt == nil && slowAction(a, now): // it stays open, and is looked at until Azure says how it ended
 			took, code, why := humanDur(now.Sub(*a.SentAt)), "start_slow", ""
 			if a.Action == "stop" {

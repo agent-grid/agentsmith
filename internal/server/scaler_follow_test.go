@@ -96,6 +96,9 @@ func TestScalerStartFallsBack(t *testing.T) {
 			t.Errorf("state %s, %d on", l.state(0), l.read().On)
 		}
 		l.wantAlerts("no_effect 1")
+		if text := l.read().Alerts[0].Text; !strings.Contains(text, "no room") {
+			t.Errorf("alert %q", text)
+		}
 	}
 }
 
@@ -131,6 +134,10 @@ func TestScalerOnWithoutARunner(t *testing.T) {
 		l.minute()
 		l.wantSent("start 1", "start 2") // max_on is free again
 		l.wantAlerts("no_effect 1")
+		// It was on, so it was not for want of room.
+		if text := l.read().Alerts[0].Text; strings.Contains(text, "room") || !strings.Contains(text, "turned off") {
+			t.Errorf("alert %q", text)
+		}
 	}
 }
 
@@ -521,6 +528,303 @@ func TestScalerSettingsUnderAnAction(t *testing.T) {
 	l.wantSent()
 	if a := l.auto(); n == 0 || len(a) != 0 {
 		t.Errorf("%d checks, rows %+v", n, a)
+	}
+}
+
+// The hour of rest counts from when it failed. A row can be open for hours.
+func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
+	l := waiting(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines = s.Machines[:1] })
+	l.minute()
+	l.wantSent("start 1")
+	l.e.advance(2 * time.Hour)
+	l.az.power(0, vmDeallocated)
+	l.look()
+	if a := l.auto()[0]; a.Ended != "failed" || a.EndedAt.Sub(a.At) < 2*time.Hour {
+		t.Fatalf("row %+v", a)
+	}
+	for range 2 {
+		l.minute()
+		l.wantSent("start 1")
+		if got := l.refusal(0, "start"); got != "start_failed" {
+			t.Errorf("refusal %q", got)
+		}
+		l.e.advance(55 * time.Minute)
+	}
+	l.minute()
+	l.wantSent("start 1", "start 1")
+
+	l = idling(t)
+	l.az.set(func() { l.az.quiet = true })
+	l.untilSent("deallocate 1")
+	l.az.power(0, vmStopping)
+	l.look()
+	l.quiet(2 * time.Hour)
+	l.az.power(0, vmRunning)
+	l.look()
+	if a := l.auto()[0]; a.Ended != "failed" {
+		t.Fatalf("row %+v", a)
+	}
+	for range 2 {
+		l.minute()
+		l.minute()
+		l.wantSent("deallocate 1")
+		if got := l.refusal(0, "stop"); got != "stop_failed" {
+			t.Errorf("refusal %q", got)
+		}
+		l.quiet(50 * time.Minute)
+	}
+	for i := 0; i < 3 && len(l.az.calls()) < 2; i++ {
+		l.minute()
+	}
+	l.wantSent("deallocate 1", "deallocate 1")
+}
+
+// A stop took seven hours, and a job came in its last minutes: it is found.
+func TestScalerLostJobOfALongStop(t *testing.T) {
+	l := idling(t)
+	l.az.set(func() { l.az.quiet = true })
+	l.untilSent("deallocate 1")
+	l.az.power(0, vmStopping)
+	l.look()
+	l.quiet(7 * time.Hour)
+	id := l.job("in_progress", "build-1-a", time.Minute)
+	l.exec(`UPDATE jobs SET started_at = ? WHERE id = ?`, l.e.now().Unix(), id)
+	l.off(0)
+	l.look()
+	l.minute()
+	l.minute()
+	l.wantAlerts("job_lost 1")
+}
+
+// The mode is turned off right after a start: no decision ends it any more, and
+// it ends all the same. No alert says that no runner came when one did.
+func TestScalerOffSoonAfterAStart(t *testing.T) {
+	for _, comes := range []bool{true, false} {
+		l := waiting(t)
+		l.one()
+		l.minute()
+		l.wantSent("start 1")
+		if a := l.auto()[0]; a.Stage != "confirmed" || a.EndedAt != nil {
+			t.Fatalf("row %+v", a)
+		}
+		l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"mode":"off"}}`)
+		if comes {
+			l.on(0)
+		}
+		for range 3 {
+			l.minute()
+			l.wantAlerts()
+		}
+		if a := l.auto()[0]; comes && a.Ended != "on" || !comes && a.EndedAt != nil {
+			t.Errorf("comes %v: row %+v", comes, a)
+		}
+		for range 12 {
+			l.minute()
+		}
+		if !comes { // that is so, and says so once
+			if a := l.auto()[0]; a.Ended != "failed" {
+				t.Errorf("row %+v", a)
+			}
+			l.wantAlerts("no_effect 1")
+			continue
+		}
+		l.wantAlerts()
+		l.off(0)
+		l.look()
+		l.minute()
+		l.wantAlerts()
+		if a := l.auto(); len(a) != 1 || a[0].Ended != "on" {
+			t.Errorf("rows %+v", a)
+		}
+	}
+}
+
+// Azure has no such VM: three answers in a row over five minutes end the row,
+// the machine is off and costs nothing, and nobody is said to have stopped it.
+func TestScalerVMGone(t *testing.T) {
+	fail := func(l *liveFixture, code string) {
+		l.az.set(func() { l.az.fail["read"] = &azureError{Code: code, Definite: code != azureUnavailable} })
+	}
+	for name, c := range map[string]struct {
+		start  func(*testing.T) *liveFixture
+		quiet  bool
+		sent   string
+		powers []string
+	}{
+		"stop":            {idling, true, "deallocate 1", []string{"off 1"}},
+		"start":           {waiting, true, "start 1", []string{"off 1"}},
+		"confirmed start": {waiting, false, "start 1", []string{"on 1", "off 1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			begin := func() *liveFixture {
+				l := c.start(t)
+				l.one()
+				l.az.set(func() { l.az.quiet = c.quiet })
+				l.untilSent(c.sent)
+				l.az.power(0, map[bool]azurePowerState{true: vmStopping, false: vmStarting}[strings.HasPrefix(c.sent, "d")])
+				l.az.set(func() { l.az.quiet = true })
+				return l
+			}
+			open := func(l *liveFixture) {
+				t.Helper()
+				if a := l.auto()[0]; a.EndedAt != nil {
+					t.Fatalf("row %+v", a)
+				}
+			}
+			l := begin()
+			fail(l, azureNotFound)
+			for range 5 { // often, but not for long
+				l.look()
+			}
+			l.e.advance(goneFor - time.Second)
+			l.look()
+			open(l)
+			fail(l, azureForbidden) // begins again
+			l.look()
+			fail(l, azureNotFound)
+			l.look()
+			l.e.advance(goneFor)
+			l.look() // long, but not often
+			open(l)
+			l.look()
+			a := l.auto()[0]
+			if a.Ended != "gone" || a.Stage == "confirmed" != !c.quiet || !slices.Equal(l.powers(), c.powers) || l.mark(0) != "" {
+				t.Errorf("row %+v, power %q, marked by %q", a, l.powers(), l.mark(0))
+			}
+			l.wantAlerts("vm_gone 1")
+			l.wantSent(c.sent)
+
+			for _, code := range []string{azureForbidden, azureCredential, azureUnavailable, azureInvalid} {
+				l := begin()
+				fail(l, code)
+				for range 10 {
+					l.look()
+					l.e.advance(10 * time.Minute)
+				}
+				open(l)
+			}
+		})
+	}
+}
+
+// One failed sign-in on the way is over with the next good read.
+func TestScalerOldErrorIsCleared(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.minute()
+	l.az.set(func() { l.az.fail["read"] = &azureError{Code: azureCredential, Definite: true} })
+	l.look()
+	l.wantAlerts("azure_sign_in")
+	l.az.set(func() { clear(l.az.fail) })
+	l.look()
+	l.wantAlerts()
+	if a := l.auto()[0]; a.Error != "" || a.Stage != "confirmed" || a.EndedAt != nil {
+		t.Errorf("row %+v", a)
+	}
+}
+
+// A list from before the start has its runner at work. The agent called since,
+// and the new list can't be read: the start is not over.
+func TestScalerOldBusyEndsNoStart(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.minute()
+	l.wantSent("start 1")
+	l.exec(`DELETE FROM jobs`)
+	l.pass(true)
+	l.pass(true)
+	l.oldList(4*time.Minute, 0, true, true)
+	l.hub(func() { l.gh.down, l.up[0] = true, true })
+	l.pass(true)
+	if a := l.auto()[0]; a.EndedAt != nil {
+		t.Errorf("row %+v", a)
+	}
+	l.hub(func() { l.gh.down = false })
+	l.on(0)
+	l.pass(true)
+	l.pass(true)
+	if a := l.auto()[0]; a.Ended != "on" {
+		t.Errorf("row %+v", a)
+	}
+}
+
+// However often it is decided, an hour's reads of jobs leave the read of the
+// queue its share: by our count, and by what GitHub says is left.
+func TestScalerHourlyJobReads(t *testing.T) {
+	l := waiting(t)
+	srv := l.e.srv
+	srv.jobs.requestLimit = 100
+	ask := func(times int) (n int) {
+		for range times {
+			if srv.mayAsk(t.Context()) {
+				n++
+			}
+		}
+		return n
+	}
+	for _, every := range []time.Duration{time.Minute, 30 * time.Second, 10 * time.Second} {
+		l.e.advance(2 * time.Hour)
+		n := 0
+		for range int(time.Hour / every) {
+			n += ask(5)
+			l.e.advance(every)
+		}
+		if n != 10 { // a fifth of the 100, two requests each
+			t.Errorf("a decision every %s: %d jobs in an hour, want 10", every, n)
+		}
+	}
+	cred, _, err := srv.scalerCredential(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		used, left int
+		reset      time.Duration
+		want       int
+	}{
+		{78, 5000, time.Hour, 1}, {79, 5000, time.Hour, 0}, // the last fifth is the queue's
+		{0, 21, time.Hour, 0}, {0, 22, time.Hour, 1}, {0, 2, time.Minute, 1}, {0, 1, time.Minute, 0},
+	} {
+		l.e.advance(2 * time.Hour)
+		if err := srv.editGitHubBudget(t.Context(), cred.BudgetKey, func(b *githubBudget) error {
+			left := cred.queueFloor() + c.left
+			b.FastMinutes = map[int64]int{l.e.now().Truncate(time.Minute).Unix(): c.used}
+			b.Remaining, b.Reset = &left, l.e.now().Add(c.reset)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n := ask(1); n != c.want {
+			t.Errorf("%+v: %d", c, n)
+		}
+	}
+}
+
+// The room runs out: nothing is started, and it says why.
+func TestScalerNoRoomToAsk(t *testing.T) {
+	l := waiting(t)
+	l.e.srv.jobs.requestLimit = 9 // a fifth is less than one job
+	l.minute()
+	l.wantSent()
+	if a, n := l.refusedRow("job_not_checked"); n == 0 || a.Action != "start" {
+		t.Errorf("%d rows, %+v", n, a)
+	}
+}
+
+// The password is changed between its check and the write.
+func TestScalerCostsPasswordChanged(t *testing.T) {
+	l := waiting(t)
+	l.limit(100)
+	l.e.srv.scaler.confirmed = func() {
+		if err := l.e.st.PutSetting(t.Context(), store.SettingAdminPassword, "another hash"); err != nil {
+			t.Error(err)
+		}
+	}
+	got := string(l.e.mustStatus(401, "PATCH", "/api/ui/settings", `{"vm_limit":{"usd_per_day":101},"password":"`+testPassword+`"}`))
+	limit, err := l.e.st.VMLimit(t.Context())
+	if err != nil || limit.USDPerDay != 100 || !strings.Contains(got, `"unauthorized"`) {
+		t.Errorf("%s, limit %+v, %v", got, limit, err)
 	}
 }
 

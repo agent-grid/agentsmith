@@ -172,7 +172,7 @@ func TestDecide(t *testing.T) {
 		{name: "last, an hour of it still fits", set: starts, spend: Spend{USD: 99}, machines: []Machine{idle("b1", 1, long)}, want: []string{"stop b1"}},
 		{name: "last, none may be on", set: func(s *Settings) { starts(s); s.MaxOn = 0 }, machines: []Machine{idle("b1", 1, long)}, want: []string{"no stop b1 last_on"}},
 		{name: "last, did not come on lately", set: func(s *Settings) { starts(s); s.Starts = true }, machines: []Machine{idle("b1", 1, long)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-30 * time.Minute), Failed: true}}, want: []string{"no stop b1 last_on"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-5 * time.Hour), Ended: t0.Add(-30 * time.Minute), Failed: true}}, want: []string{"no stop b1 last_on"}},
 		{name: "last for nothing anyone asked for", machines: []Machine{with(idle("b1", 1, long), func(m *Machine) { m.Covers = nil })}, want: []string{"stop b1"}},
 		{name: "what was asked for is not known", history: true, machines: []Machine{idle("b1", 1, long), idle("b2", 1, 0)}, want: []string{"no stop b1 history_unknown"}},
 		// Real starts, for later: one under way, one that failed.
@@ -203,7 +203,7 @@ func TestDecide(t *testing.T) {
 		{name: "one that left the list while it is stopped covers nothing", machines: []Machine{idle("b1", 1, long), with(idle("x", 1, 0), func(m *Machine) { m.Listed = false })},
 			open: []Open{{ID: 1, Machine: "x", Stop: true, At: t0.Add(-time.Minute)}}, want: []string{"no stop b1 last_on"}},
 		{name: "chosen again after an hour", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{off("b1", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-FailedHold), Failed: true}}, want: []string{"start b1"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-5 * time.Hour), Ended: t0.Add(-FailedHold), Failed: true}}, want: []string{"start b1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			in := Input{Now: t0, Stale: c.stale, HistoryUnknown: c.history, Settings: rules(), Demand: c.demand, Machines: c.machines, Open: c.open, Spend: c.spend, DryRunUSD: c.dry}

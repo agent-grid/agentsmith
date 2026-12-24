@@ -23,6 +23,8 @@ const (
 	scalerListAge  = 90 * time.Second // an older runner list says nothing
 	scalerAsks     = 5                // jobs asked about in scalerAskAge, by however many decisions
 	scalerAskAge   = time.Minute      // so long an answer serves decisions, never the last check
+	scalerAskPart  = 5                // askShare
+	requestsPerAsk = 2                // the job and its run
 	scalerReadTime = 20 * time.Second // for all reads of one decision
 )
 
@@ -165,7 +167,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 				proven[id] = true
 				return true
 			}
-			if !s.mayAsk() {
+			if !s.mayAsk(ctx) {
 				return false
 			}
 			n++
@@ -431,19 +433,66 @@ func (s *Server) jobSaidReady(id string) bool {
 }
 
 // mayAsk counts one more job that a decision asks for, unless scalerAsks were
-// asked for in the last scalerAskAge. The allowance is shared with the read of
-// the queue, which needs it most when many jobs wait. The last check before a
-// start asks in any case.
-func (s *Server) mayAsk() bool {
+// asked for in the last scalerAskAge, or the hour has no room for it. The
+// allowance is shared with the read of the queue (queueLimit), which needs it
+// most when many jobs wait. The last check before a start asks in any case.
+func (s *Server) mayAsk(ctx context.Context) bool {
+	share, err := s.askShare(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.Log.Warn("could not read what is left of GitHub's allowance: no job is asked for", "err", err)
+		}
+		return false
+	}
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	now := s.Now()
-	s.scaler.asks = slices.DeleteFunc(s.scaler.asks, func(at time.Time) bool { return now.Sub(at) >= scalerAskAge || at.After(now) })
-	if len(s.scaler.asks) >= scalerAsks {
+	s.scaler.asks = slices.DeleteFunc(s.scaler.asks, func(at time.Time) bool { return now.Sub(at) >= budgetWindow || at.After(now) })
+	lately := 0
+	for _, at := range s.scaler.asks {
+		if now.Sub(at) < scalerAskAge {
+			lately++
+		}
+	}
+	if lately >= scalerAsks || (len(s.scaler.asks)+1)*requestsPerAsk > share {
 		return false
 	}
 	s.scaler.asks = append(s.scaler.asks, now)
 	return true
+}
+
+// askShare is how many requests an hour decisions may make for jobs: one part in
+// scalerAskPart of what the queue read and the scaler have together, and none
+// while no more than that is left of it, by our own count or by GitHub's until
+// its reset. That rest is for the queue read and the last checks.
+func (s *Server) askShare(ctx context.Context) (int, error) {
+	cred, err := s.pollingCredential(ctx)
+	if err != nil {
+		return 0, err
+	}
+	limit, err := s.hourlyLimit(ctx, cred)
+	if err != nil {
+		return 0, err
+	}
+	b, err := s.readGitHubBudget(ctx, cred.BudgetKey)
+	if err != nil {
+		return 0, err
+	}
+	limit, now, used := cred.queueLimit(limit), s.Now(), 0
+	share := limit / scalerAskPart
+	for minute, n := range b.FastMinutes {
+		if time.Unix(minute, 0).Add(budgetWindow).After(now) {
+			used += n
+		}
+	}
+	if used+requestsPerAsk > limit-share {
+		return 0, nil
+	}
+	if left := b.Reset.Sub(now); b.Remaining != nil && left > 0 &&
+		*b.Remaining-requestsPerAsk < cred.queueFloor()+int(float64(share)*min(left, budgetWindow).Hours()) {
+		return 0, nil
+	}
+	return share, nil
 }
 
 // askJob asks GitHub for w, and remembers what it said.

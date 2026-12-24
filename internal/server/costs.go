@@ -292,24 +292,32 @@ func costsWiden(cur store.VMCostChange, prices *[]api.VMPrice, limit *api.VMLimi
 // patchVMCosts saves the prices and the limit of a settings change, both or
 // neither; false when it answered.
 func (s *Server) patchVMCosts(w http.ResponseWriter, r *http.Request, prices *[]api.VMPrice, limit *api.VMLimit, password string) bool {
-	save := func(confirmed bool) error {
-		return s.Store.UpdateVMCosts(r.Context(), prices, limit, func(cur store.VMCostChange) error {
-			if !confirmed && costsWiden(cur, prices, limit) {
+	save := func(passwordHash string) error {
+		return s.Store.UpdateVMCosts(r.Context(), passwordHash, prices, limit, func(cur store.VMCostChange) error {
+			if passwordHash == "" && costsWiden(cur, prices, limit) {
 				return errCostsConfirm
 			}
 			return nil
 		})
 	}
-	err := save(false)
+	err := save("")
 	if errors.Is(err, errCostsConfirm) {
 		if password == "" { // the form learns from this that it has to ask: no wrong try
 			writeError(w, http.StatusUnauthorized, "wrong_password", "While machines are started or stopped automatically, a higher limit or a lower price needs the admin password.")
 			return false
 		}
-		if s.confirmedPasswordHash(w, r, nil, func() string { return password }, "machine costs") == "" {
+		hash := s.confirmedPasswordHash(w, r, nil, func() string { return password }, "machine costs")
+		if hash == "" {
 			return false
 		}
-		err = save(true)
+		if s.scaler.confirmed != nil {
+			s.scaler.confirmed()
+		}
+		err = save(hash)
+	}
+	if errors.Is(err, store.ErrPasswordChanged) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "The admin password changed; sign in again.")
+		return false
 	}
 	if err != nil {
 		s.internalError(w, r, err)

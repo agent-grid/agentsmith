@@ -111,6 +111,7 @@ export function liveState(d) {
 const SCALER_WORDS = {
   job_lost: 'lost a job at a stop',
   no_effect: 'start or stop had no effect',
+  vm_gone: 'has no VM in Azure any more',
   start_slow: 'was started, no runner online yet',
   stop_slow: 'is stopping for long',
   stop_late: 'is not stopped, though due',

@@ -122,8 +122,8 @@ func scalerPowerTx(ctx context.Context, tx *sql.Tx, id int64, on bool, at time.T
 
 // EndScalerAction ends a real start or stop that did not work out. why is a
 // code: of the error, or of the check that refused to send it again.
-// off: Azure says that the machine is off; what a confirmed start costs ends
-// then.
+// off: Azure says that the machine is off, or has it no more (gone); what a
+// confirmed start costs ends then.
 func (s *Store) EndScalerAction(ctx context.Context, id int64, now time.Time, how, why string, off bool) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -143,7 +143,8 @@ func (s *Store) EndScalerAction(ctx context.Context, id int64, now time.Time, ho
 	if err != nil {
 		return err
 	}
-	if off && stage == ScalerConfirmed {
+	// Of a machine that is gone nothing costs any more, whatever was asked.
+	if off && (stage == ScalerConfirmed || how == "gone") {
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO machine_power (machine_id, at, kind) VALUES (?, ?, 'off')`, machine, at); err != nil {
 			return err
 		}
@@ -208,7 +209,7 @@ func (s *Store) MarkScalerLostJobs(ctx context.Context, now time.Time) (found in
 	res, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET lost_job = found.job FROM (
 		SELECT a.id AS row, MIN(j.repo || '#' || j.id) AS job FROM scaler_actions a
 		JOIN jobs j ON j.started_at >= a.tried_at - 30 AND j.started_at <= a.ended_at
-		WHERE a.at >= ? AND a.kind = 'auto' AND a.action = 'stop' AND a.ended = 'off' AND a.lost_job = ''
+		WHERE a.ended_at >= ? AND a.kind = 'auto' AND a.action = 'stop' AND a.ended = 'off' AND a.lost_job = ''
 		AND NOT (j.status = 'completed' AND j.conclusion IN ('success', 'skipped') AND j.completed_at <= a.ended_at)
 		AND (j.machine_id = a.machine_id OR j.runner_name <> '' AND EXISTS (
 			SELECT 1 FROM runners r WHERE r.machine_id = a.machine_id AND r.name = j.runner_name COLLATE NOCASE))
