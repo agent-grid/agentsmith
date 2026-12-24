@@ -198,6 +198,10 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "send watch and burst in two requests")
 		return
 	}
+	if change != nil && in.VMLimit != nil {
+		badRequest(w, "send vm_limit and burst in two requests")
+		return
+	}
 	if change != nil && change.set.Mode == api.BurstOn && s.Cfg.Demo {
 		writeError(w, http.StatusForbidden, "forbidden", "On-demand VMs can't be turned on in demo mode.")
 		return
@@ -238,6 +242,10 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	costs, err := cleanCostSettings(in)
 	if err != nil {
 		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	// So can the limit, without the password it may need.
+	if in.VMLimit != nil && !s.patchVMLimit(w, r, *in.VMLimit, in.Password) {
 		return
 	}
 	// Burst goes first: it can be refused for what is stored, and then
