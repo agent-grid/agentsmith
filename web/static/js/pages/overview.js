@@ -113,7 +113,8 @@ export function liveState(d) {
 function attentionItems(d, machines, details, ls) {
   const items = [];
   for (const m of machines || []) {
-    if (m.status !== 'offline') continue;
+    // Stopped on purpose is no warning (SPEC §3.2).
+    if (m.status !== 'offline' || m.stopped) continue;
     // Listed under Draining instead (SPEC §7).
     if (m.drain) continue;
     // A refused machine is offline by the one "current" rule; the agent

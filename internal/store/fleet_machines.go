@@ -22,6 +22,17 @@ type MachineRow struct {
 	ProtocolVersion int
 	// Rejected is set while the latest heartbeat attempt was refused (426).
 	Rejected *api.AgentRejection
+	// Stopped is the stored stop mark; StopMark says whether it applies.
+	Stopped *api.MachineStop
+}
+
+// StopMark is the mark while it applies: the machine is not current and its
+// agent is not one that calls and is refused.
+func (m MachineRow) StopMark(now time.Time) *api.MachineStop {
+	if m.Current(now) || m.Rejected != nil {
+		return nil
+	}
+	return m.Stopped
 }
 
 // Current is the one rule for "current" (SPEC.md §9.1): the last accepted
@@ -39,23 +50,27 @@ func (m MachineRow) Current(now time.Time) bool {
 const CurrentSQL = `(m.last_seen_at >= ? AND (m.rejected_last_at IS NULL OR m.rejected_last_at < m.last_seen_at))`
 
 const machineCols = `id, display_name, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, last_seen_at,
-	protocol_version, rejected_reason, rejected_since, rejected_last_at, runs_as_root, swap_total`
+	protocol_version, rejected_reason, rejected_since, rejected_last_at, runs_as_root, swap_total, stopped_at, stopped_by`
 
 func scanMachine(sc interface{ Scan(...any) error }) (MachineRow, error) {
 	var m MachineRow
 	var mem, up, created int64
 	var seen, since, last, swap sql.NullInt64
-	var reason string
+	var reason, stoppedBy string
+	var stoppedAt int64
 	var root int
 	err := sc.Scan(&m.ID, &m.DisplayName, &m.Host.Hostname, &m.Host.OS, &m.Host.Arch, &m.Host.CPUModel,
 		&m.Host.Cores, &mem, &m.Host.Kernel, &up, &m.Host.AgentVersion, &created, &seen,
-		&m.ProtocolVersion, &reason, &since, &last, &root, &swap)
+		&m.ProtocolVersion, &reason, &since, &last, &root, &swap, &stoppedAt, &stoppedBy)
 	m.Host.RunsAsRoot = root != 0
 	if swap.Valid {
 		m.Host.SwapTotal = new(uint64(max(swap.Int64, 0)))
 	}
 	if err != nil {
 		return m, err
+	}
+	if stoppedAt > 0 {
+		m.Stopped = &api.MachineStop{At: Time(stoppedAt), By: stoppedBy}
 	}
 	m.Host.MemTotal, m.Host.UptimeS = uint64(max(mem, 0)), uint64(max(up, 0))
 	m.CreatedAt, m.LastSeenAt = Time(created), NullTime(seen)

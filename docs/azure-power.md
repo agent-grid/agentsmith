@@ -1,0 +1,109 @@
+# Azure: start and stop existing VMs
+
+The dashboard can read, start and deallocate Azure VMs that already exist, so that runner machines cost nothing while no job needs them. It signs in to Azure as an app registration with a certificate. This page is for the operator who sets that up: the certificate, and the rights the app needs.
+
+It can never create, delete, resize or reconfigure a VM: the dashboard has no code for it, and the role below gives no right to it.
+
+Every name and id on this page is a placeholder.
+
+## What the dashboard asks Azure
+
+Three requests, each for one VM named by its full resource id, and one sign-in:
+
+| Request | Why |
+|---|---|
+| `GET` the VM with its instance view | power state and tags |
+| `POST …/start` | start it |
+| `POST …/deallocate` | stop it and give up its hardware, which ends the compute bill |
+
+It never sends `powerOff`: a VM stopped that way keeps its hardware and keeps costing. Disks and a static public address are billed while a VM is deallocated.
+
+A start or deallocate is sent once. When Azure gives no clear answer, the dashboard reads the VM again instead of sending it a second time.
+
+## 1. The app registration
+
+Use an app registration of its own, with no other role and no client secret. Note its tenant id and client id (both are ids, not secrets).
+
+```sh
+az ad app create --display-name agentsmith-power
+az ad sp create --id <client-id>
+```
+
+## 2. The certificate
+
+Make the key **on the dashboard machine, as the account the dashboard runs as**. The key never leaves that machine: only the certificate, which holds no secret, is uploaded.
+
+```sh
+umask 077
+mkdir -p /home/agentsmith/azure-power          # mode 0700
+cd /home/agentsmith/azure-power
+openssl req -x509 -newkey rsa:3072 -sha256 -days 90 -nodes \
+  -subj "/CN=agentsmith-power" -keyout key.pem -out cert.pem
+chmod 600 key.pem
+```
+
+Upload `cert.pem` to the app registration (**Certificates & secrets → Certificates → Upload certificate**), or:
+
+```sh
+az ad app credential reset --id <client-id> --cert @cert.pem --append
+```
+
+The dashboard refuses the key file unless all of this is true, and says which part is not:
+
+- it is a regular file, not a symbolic link,
+- it is owned by the account the dashboard runs as,
+- group and others have no access to it (mode `0600` or `0400`),
+- its directory is owned by that account or by root, and group and others can't write to it (use `0700`),
+- it is an unencrypted RSA key of 2048 bits or more, in PEM, and belongs to the certificate.
+
+The dashboard runs on macOS and Linux; on Windows every key file is refused.
+
+No CI runner may run as that account, and no runner account may be able to read that directory or become that account.
+
+**Renewal.** The certificate above ends after 90 days. Once it has ended the dashboard no longer signs in and neither starts nor stops anything. To renew, make a new key and certificate the same way in a new directory, upload the new certificate with `--append`, point the settings at the new files, check that the dashboard can read the machines, then remove the old certificate from the app registration and delete the old files.
+
+## 3. The rights, per machine
+
+Make a role with only these rights:
+
+```json
+{
+  "Name": "AgentSmith VM power",
+  "Description": "Read, start and deallocate a VM. Nothing else.",
+  "Actions": [
+    "Microsoft.Compute/virtualMachines/read",
+    "Microsoft.Compute/virtualMachines/instanceView/read",
+    "Microsoft.Compute/virtualMachines/start/action",
+    "Microsoft.Compute/virtualMachines/deallocate/action"
+  ],
+  "NotActions": [],
+  "AssignableScopes": ["/subscriptions/<subscription-id>"]
+}
+```
+
+```sh
+az role definition create --role-definition role.json
+```
+
+Assign it **on each VM the dashboard may stop and start, not on the resource group or the subscription**:
+
+```sh
+az role assignment create --assignee <client-id> --role "AgentSmith VM power" \
+  --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/build-1
+```
+
+Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate have not been tried against Azure yet.
+
+Don't use `Virtual Machine Contributor`: it can also delete and reconfigure. A machine without the assignment can be listed in the settings, but the dashboard can't read it and so never stops or starts it.
+
+## What can go wrong
+
+| The dashboard says | Meaning |
+|---|---|
+| `credential` | No sign-in: the certificate has ended or is not yet valid, is not the one uploaded to the app registration, or the tenant or client id is wrong |
+| `forbidden` | Signed in, but the role is not assigned on this VM |
+| `not_found` | No VM with this resource id |
+| `conflict` | The VM is busy with another operation, or in a state that does not allow this one |
+| `rate_limited` | Azure asks for fewer requests |
+| `unavailable` | No usable answer from Azure. A start or stop may have happened all the same: the dashboard reads the VM to find out |
+| `invalid` | Not the full resource id of one VM (`/subscriptions/…/resourceGroups/…/providers/Microsoft.Compute/virtualMachines/…`), so nothing was sent; or Azure called the request itself wrong |
