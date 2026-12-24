@@ -1217,6 +1217,7 @@ function machineView(data, m, now) {
       disk_used: m.disk_used,
       // mini-2's older agent reports neither swap_total nor disks.
       ...('swap_total' in m.host ? { disks: [{ mount: '/', total: m.disk_total, used: m.disk_used }, ...(m.data_disk ? [m.data_disk] : [])] } : {}),
+      ...('swap_total' in m.host ? { cpu: cpuStats(m, cpu) } : {}),
       // null when runner discovery failed at that tick (mini-2's last one did)
       runners_online: m.discoveryFailed ? null : rOnline,
       runners_busy: m.discoveryFailed ? null : rBusy,
@@ -1236,6 +1237,24 @@ function machineView(data, m, now) {
     disk_spark: diskSpark,
   };
 }
+
+// Sample.cpu: the first cores work hardest. Only Linux counts iowait, steal
+// and the run queue.
+function cpuStats(m, cpu) {
+  const n = m.host.cores, avg = [], max = [];
+  for (let i = 0; i < n; i++) {
+    const v = Math.min(100, cpu * 1.6 * (1 - (i / n) * 0.75));
+    avg.push(Math.round(v));
+    max.push(Math.round(Math.min(100, v * 1.4 + 5)));
+  }
+  return {
+    seconds: 10, max_pct: round1(Math.min(100, cpu * 1.35 + 4)), saturated_pct: saturated(cpu),
+    user_pct: round1(cpu * 0.8), system_pct: round1(cpu * 0.2),
+    ...(m.host.os === 'linux' ? { iowait_pct: round1((100 - cpu) * 0.04), steal_pct: 0, run_queue_max: Math.round(cpu / 6) } : {}),
+    cores_avg: avg, cores_max: max,
+  };
+}
+const saturated = cpu => round1(Math.max(0, Math.min(100, (cpu - 55) * 2)));
 
 // internal/version.Compare, for the mock's strings.
 function drift(agent, server) {
@@ -1435,6 +1454,8 @@ function machineDetail(id, q, mode) {
       t: iso(bt),
       cpu_pct: round1(cpu),
       cpu_max_pct: round1(Math.min(100, cpu * 1.35 + 4)),
+      cpu_saturated_pct: 'swap_total' in m.host ? saturated(cpu) : null,
+      samples: Math.round((b1 - b0) / (10 * S)),
       mem_pct: round1(38 + (on ? busy / on : 0) * 30 + wobble(b0 / 900000) * 5),
       load1: loadOf(m, (cpu / 100) * m.host.cores * 1.1),
       busy_runners: round1(busy),
@@ -2190,8 +2211,10 @@ function githubRoute(method, p, body) {
     return out;
   }
   if (route === 'GET /api/ui/github/connection') return ghConnection();
-  if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
+  if (route === 'GET /api/ui/github/sync') return { ...githubStatus(Date.now()), ...(SCENARIO === 'syncing' ? { retry_pending: true } : {}) };
   if (route === 'POST /api/ui/github/sync') {
+    if (SCENARIO === 'syncrefused') throw Object.assign(new ApiError(429, 'rate_limited', 'Try again in 24 seconds.'), { retryAfter: 24 });
+    if (SCENARIO === 'synclow') throw new ApiError(429, 'rate_limited', 'The GitHub allowance is low: 1412 requests are left and a sync on request needs 1600. It refills in 23 min; the regular sync goes on.');
     if (gh.cooldown && Date.now() < (gh.cooldownUntil ||= Date.now() + 8000)) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
     if (['failed', 'not_installed'].includes(gh.appToken) && !gh.retrying) {
       gh.retrying = true;

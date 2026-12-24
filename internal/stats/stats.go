@@ -20,11 +20,15 @@ type Sampler struct {
 	home     string
 	previous cpu.TimesStat
 	pending  chan []api.DiskMount // a disk read still running (disks.go)
+	seconds  *cpuMeter
 }
 
+// New also starts the CPU readings of each second; they end with ctx.
 func New(ctx context.Context, home string) *Sampler {
 	previous, _ := cpuTimes(ctx)
-	return &Sampler{home: home, previous: previous}
+	s := &Sampler{home: home, previous: previous, seconds: &cpuMeter{read: newCPUReader()}}
+	go s.seconds.run(ctx)
+	return s
 }
 
 func (s *Sampler) Sample(ctx context.Context, now time.Time) (api.Sample, api.Host, error) {
@@ -55,6 +59,7 @@ func (s *Sampler) Sample(ctx context.Context, now time.Time) (api.Sample, api.Ho
 	}
 	sample.DiskTotal, sample.DiskUsed = volume.Total, volume.Used
 	sample.Disks = s.disks(ctx, readDisks)
+	sample.CPU = s.seconds.take()
 	return sample, facts, nil
 }
 
