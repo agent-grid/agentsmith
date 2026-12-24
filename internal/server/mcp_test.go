@@ -395,7 +395,7 @@ func TestMCPNoSecrets(t *testing.T) {
 	ms := e.seedFleet()
 	jt := e.joinToken(api.JoinTokenRequest{})
 	_, tok := e.apiToken("scan")
-	_, op := e.operateToken("drain_machine", "undrain_machine", "create_join_command", "get_join_command", "revoke_join_command")
+	_, op := e.operateToken("drain_machine", "undrain_machine", "create_join_command", "get_join_command", "revoke_join_command", "sync_github_now")
 	short := e.shortCode(api.JoinTokenRequest{})
 	e.srv.Cfg.PublicURL = "https://dash.example.com"
 	windowsDist(t, e)
@@ -413,6 +413,8 @@ func TestMCPNoSecrets(t *testing.T) {
 		switch tl.Name {
 		case "create_join_command":
 			token = op
+		case "sync_github_now":
+			continue // GitHub is not connected here; TestSyncNowLimits
 		case "get_join_command", "revoke_join_command":
 			token = op
 			args["id"] = short.ID

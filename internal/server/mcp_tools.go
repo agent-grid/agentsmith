@@ -31,6 +31,7 @@ func (s *Server) mcpTools() []mcp.Tool {
 	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool(), s.mcpBurstTool())...)
 	tools = append(tools, s.mcpDrainTools()...)
 	tools = append(tools, s.mcpJoinTools()...)
+	tools = append(tools, s.mcpSyncTool())
 	for i := range tools {
 		if props, _ := tools[i].OutputSchema["properties"].(map[string]any); props[mcp.JobsFrozenField] != nil {
 			tools[i].Description += mcp.FrozenHint

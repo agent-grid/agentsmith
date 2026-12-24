@@ -29,6 +29,7 @@ import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
 import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
+import { syncNow } from '../syncnow.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
 import { liveTiles } from '../livecards.js';
@@ -258,7 +259,7 @@ function attentionItems(d, machines, details, ls) {
 
 // GitHub sync status for the page header: one compact item, counters in the
 // InfoTip. Null when GitHub is not connected (the banner covers that).
-function syncStatus(g) {
+function syncStatus(ctx, g) {
   if (!g.configured) return null;
   const slowed = slowedWords(g);
   const facts = kit.tipFacts([
@@ -276,7 +277,7 @@ function syncStatus(g) {
   else if (g.last_success_at && g.stale) state = pill('warn', `GitHub synced ${fmtAgo(g.last_success_at)}: outdated`);
   else if (g.last_success_at) state = h('span', { class: 'pill pass' }, icon('pass'), h('span', { class: 'word' }, 'GitHub synced ', ago(g.last_success_at)));
   else state = pill('queued', 'GitHub not synced yet');
-  return h('span', { class: 'sync' }, state, slowed ? h('span', { class: 'sync-slowed', 'data-scope': 'sync-slowed' }, icon('warn'), slowed) : null, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }));
+  return h('span', { class: 'sync' }, state, slowed ? h('span', { class: 'sync-slowed', 'data-scope': 'sync-slowed' }, icon('warn'), slowed) : null, kit.infoTip([facts], { label: 'GitHub sync details', key: 'github-sync' }), syncNow(ctx, g));
 }
 
 // GitHub approved, and Settings waits for a confirm: never "connected".
@@ -716,7 +717,7 @@ export function view(ctx, data) {
   const ls = liveState(d);
   const recent = d.recent || [];
   // The picker is the first header action on every page (SPEC §7.1).
-  main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), syncStatus(d.github)));
+  main.appendChild(ui.pageHead(ctx, 'Overview', projects.picker(ctx, sel), labels.picker(ctx, labelSel), labels.groupPicker(ctx, labelSel), syncStatus(ctx, d.github)));
   const filters = labels.chips(ctx, projects.chip(ctx, sel), labelSel);
   if (filters) main.appendChild(filters);
   // The runner group inventory notice is a Warnings row here.

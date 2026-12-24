@@ -242,7 +242,7 @@ func TestConnectOperateGrants(t *testing.T) {
 	t.Parallel()
 	runConnectJS(t, operateDOM+`
 await api.setMCPOperate(true, "right");
-const tools = ["drain_machine", "undrain_machine", "create_join_command", "get_join_command", "revoke_join_command"];
+const tools = ["drain_machine", "undrain_machine", "create_join_command", "get_join_command", "revoke_join_command", "sync_github_now"];
 const requests = [];
 const create = api.createAPIToken;
 api.createAPIToken = ({ password, ...req }) => { requests.push(req); return create({ ...req, password }); };

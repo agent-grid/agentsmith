@@ -28,7 +28,9 @@ const MOCK_KEY = 'agentsmith.mock';
 // lack one of their labels, #602;
 // mixedidle: 15 jobs wait beside idle runners that all lack the macOS label,
 // each kind of them kept from the jobs for its own reason, #607;
-// newversion: the bar that says the server runs a newer build, #620),
+// newversion: the bar that says the server runs a newer build, #620;
+// syncing, syncrefused, synclow: Overview's Sync now while a sync runs, refused
+// for 24 seconds, and refused for a low GitHub allowance, #641),
 // ?mock=0 turns it off. The choice persists for the tab.
 export function mockMode() {
   try {
@@ -36,7 +38,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'newversion'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'newversion', 'syncing', 'syncrefused', 'synclow'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
@@ -70,7 +72,10 @@ async function realCall(method, path, body, signal) {
   }
   if (!res.ok) {
     const err = data && data.error ? data.error : {};
-    throw new ApiError(res.status, err.code || 'http_' + res.status, err.message || `Request failed (${res.status}).`);
+    const refused = new ApiError(res.status, err.code || 'http_' + res.status, err.message || `Request failed (${res.status}).`);
+    const wait = Number(res.headers.get('Retry-After'));
+    if (wait > 0) refused.retryAfter = wait; // seconds
+    throw refused;
   }
   return data;
 }
@@ -121,7 +126,7 @@ function qs(params) {
 const enc = encodeURIComponent;
 
 // Grants accepted at token creation (§5.5), including tools not yet registered.
-export const OPERATE_TOOLS = ['drain_machine', 'undrain_machine', 'create_join_command', 'get_join_command', 'revoke_join_command'];
+export const OPERATE_TOOLS = ['drain_machine', 'undrain_machine', 'create_join_command', 'get_join_command', 'revoke_join_command', 'sync_github_now'];
 
 export const api = {
   mode: MODE,
@@ -196,6 +201,8 @@ export const api = {
   githubDeviceConfirm: flowId => call('POST', '/api/ui/github/device/confirm', { flow_id: flowId }),
   githubRepos: () => call('GET', '/api/ui/github/repos'),
   githubSync: () => call('GET', '/api/ui/github/sync'),
+  // Starts a sync now. The server reads no body yet; a later {full: true} asks
+  // for the full sync once a faster read is the default.
   retryGitHubSync: () => call('POST', '/api/ui/github/sync', {}),
   githubConnection: () => call('GET', '/api/ui/github/connection'),
   githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
