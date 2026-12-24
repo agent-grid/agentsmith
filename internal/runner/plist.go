@@ -145,11 +145,14 @@ func plistXML(data []byte) (map[string][]string, error) {
 
 // binaryPlist reads the "bplist00" format: objects, a table of their offsets,
 // and a 32-byte trailer. Only the top dictionary's strings and string arrays
-// are read, so nothing here recurses.
+// are read, so nothing here recurses. Objects can be used any number of
+// times, so a small file could give a great deal of text: left is how many
+// bytes of text one file may still give.
 type binaryPlist struct {
 	data             []byte
 	offSize, refSize int
 	count, table     uint64
+	left             *int
 }
 
 func plistBinary(data []byte) (map[string][]string, error) {
@@ -157,7 +160,8 @@ func plistBinary(data []byte) (map[string][]string, error) {
 		return nil, errPlist
 	}
 	trailer := data[len(data)-32:]
-	b := binaryPlist{data: data[:len(data)-32], offSize: int(trailer[6]), refSize: int(trailer[7]),
+	left := maxJobFile
+	b := binaryPlist{left: &left, data: data[:len(data)-32], offSize: int(trailer[6]), refSize: int(trailer[7]),
 		count: binary.BigEndian.Uint64(trailer[8:]), table: binary.BigEndian.Uint64(trailer[24:])}
 	size := uint64(len(b.data))
 	if b.offSize < 1 || b.offSize > 8 || b.refSize < 1 || b.refSize > 8 || b.table > size || b.count > (size-b.table)/uint64(b.offSize) {
@@ -248,6 +252,11 @@ func (b binaryPlist) refs(body []byte, n int) ([]uint64, bool) {
 
 func (b binaryPlist) text(ref uint64) (string, bool) {
 	kind, n, body, ok := b.object(ref)
+	if ok && (kind == 0x5 || kind == 0x6) {
+		if *b.left -= n * int(kind-4); *b.left < 0 { // UTF-16 counts twice
+			return "", false
+		}
+	}
 	switch {
 	case !ok:
 	case kind == 0x5 && len(body) >= n:
