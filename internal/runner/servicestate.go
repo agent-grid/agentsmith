@@ -5,11 +5,13 @@ import (
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,12 +28,12 @@ const (
 )
 
 // ServiceStates reads whether the service of an observed runner without a
-// listener is disabled, which tells a runner stopped on purpose from one that
-// is down (SPEC.md §3.2). Read-only: it reads the runner's .service file and
-// asks launchd or systemd. The zero value is not usable; nil does nothing.
+// listener is disabled (SPEC.md §3.2 "Stopped on purpose"). Read-only: it
+// finds the service and asks launchd or systemd. The zero value is not usable; nil does nothing.
 type ServiceStates struct {
 	goos    string
 	run     func(ctx context.Context, name string, args ...string) (string, error)
+	units   func([]Local) map[string]string // SystemdUnits: RootHash to unit
 	service func(root string) (name string, owner int, ok bool)
 	answers map[string]serviceAnswer
 	warned  bool
@@ -43,7 +45,7 @@ type serviceAnswer struct {
 }
 
 func NewServiceStates() *ServiceStates {
-	return &ServiceStates{goos: runtime.GOOS, run: serviceQuery, service: runnerServiceFile}
+	return &ServiceStates{goos: runtime.GOOS, run: serviceQuery, units: SystemdUnits, service: runnerServiceFile}
 }
 
 // Fill sets ServiceState on the observed runners in local that have no
@@ -57,19 +59,36 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 	ctx, cancel := context.WithTimeout(ctx, serviceStateBudget)
 	defer cancel()
 	used := map[string]serviceAnswer{}
+	var units map[string]string
+	looked := false
 	for i := range local {
 		r := &local[i]
 		if r.Managed || r.Listener || !KnownRoot(r.Root) {
 			continue
 		}
-		name, owner, ok := s.service(r.Root)
-		if !ok {
+		if s.goos == "linux" {
+			if !looked {
+				units, looked = s.units(local), true
+			}
+			// The unit whose own file runs from this root comes first: only
+			// root writes unit files, while a job can write .service. That
+			// file is the fallback, for a unit the lookup can't read (a
+			// masked one is a link to /dev/null), and never names a unit
+			// that runs from another runner's root.
+			unit := units[r.RootHash]
+			if unit == "" {
+				if name, _, ok := s.service(r.Root); ok && !slices.Contains(slices.Collect(maps.Values(units)), name) {
+					unit = name
+				}
+			}
+			if unit = systemdRunnerUnit(unit); unit != "" {
+				r.ServiceState = parseSystemdShow(s.ask(ctx, now, used, "/usr/bin/systemctl", "show", "-p", "UnitFileState", "-p", "ActiveState", unit))
+			}
 			continue
 		}
-		if s.goos == "linux" {
-			if unit := systemdRunnerUnit(name); unit != "" {
-				r.ServiceState = parseSystemdEnabled(s.ask(ctx, now, used, "/usr/bin/systemctl", "is-enabled", unit))
-			}
+		// macOS has only .service, which names the plist.
+		name, owner, ok := s.service(r.Root)
+		if !ok {
 			continue
 		}
 		if domain, label := launchdRunnerJob(name, owner); label != "" {
@@ -103,8 +122,7 @@ func (s *ServiceStates) ask(ctx context.Context, now time.Time, used map[string]
 }
 
 // serviceQuery returns a command's stdout. An exit code alone is no error:
-// `systemctl is-enabled` exits 1 for a disabled unit, and the parsers take
-// only the answers they know.
+// the parsers take only the answers they know.
 func serviceQuery(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin"}
@@ -173,12 +191,25 @@ func launchdRunnerJob(plist string, owner int) (domain, label string) {
 	return "", ""
 }
 
-// parseSystemdEnabled reads `systemctl is-enabled <unit>`. States that say
-// neither (static, linked, not-found …) stay unknown.
-func parseSystemdEnabled(out string) string {
-	switch strings.TrimSpace(out) {
+// parseSystemdShow reads `systemctl show -p UnitFileState -p ActiveState
+// <unit>`. A disabled unit counts only while it is inactive: one that failed
+// went down by itself, and one still active is being restarted or updated.
+// Any other state (static, linked, none for a missing unit …) is not known.
+func parseSystemdShow(out string) string {
+	var file, active string
+	for line := range strings.Lines(out) {
+		switch key, value, _ := strings.Cut(strings.TrimSpace(line), "="); key {
+		case "UnitFileState":
+			file = value
+		case "ActiveState":
+			active = value
+		}
+	}
+	switch file {
 	case "disabled", "masked", "masked-runtime":
-		return api.ServiceDisabled
+		if active == "inactive" {
+			return api.ServiceDisabled
+		}
 	case "enabled", "enabled-runtime":
 		return api.ServiceEnabled
 	}

@@ -47,13 +47,22 @@ func TestParseLaunchdDisabled(t *testing.T) {
 	}
 }
 
-func TestParseSystemdEnabled(t *testing.T) {
+func TestParseSystemdShow(t *testing.T) {
 	for out, want := range map[string]string{
-		"disabled\n": api.ServiceDisabled, "masked\n": api.ServiceDisabled, "masked-runtime\n": api.ServiceDisabled,
-		"enabled\n": api.ServiceEnabled, "enabled-runtime\n": api.ServiceEnabled,
-		"static\n": "", "linked\n": "", "not-found\n": "", "": "",
+		"UnitFileState=disabled\nActiveState=inactive\n":        api.ServiceDisabled,
+		"ActiveState=inactive\nUnitFileState=masked\n":          api.ServiceDisabled, // any order
+		"UnitFileState=masked-runtime\nActiveState=inactive\n":  api.ServiceDisabled,
+		"UnitFileState=disabled\nActiveState=failed\n":          "", // went down by itself
+		"UnitFileState=masked\nActiveState=failed\n":            "",
+		"UnitFileState=disabled\nActiveState=active\n":          "", // its listener is being restarted
+		"UnitFileState=disabled\n":                              "",
+		"UnitFileState=enabled\nActiveState=failed\n":           api.ServiceEnabled,
+		"UnitFileState=enabled-runtime\nActiveState=inactive\n": api.ServiceEnabled,
+		"UnitFileState=static\nActiveState=inactive\n":          "",
+		"UnitFileState=\nActiveState=inactive\n":                "", // no such unit
+		"":                                                      "",
 	} {
-		if got := parseSystemdEnabled(out); got != want {
+		if got := parseSystemdShow(out); got != want {
 			t.Errorf("%q: %q, want %q", out, got, want)
 		}
 	}
@@ -92,14 +101,16 @@ func TestServiceStatesFill(t *testing.T) {
 	var asked []string
 	reply := map[string]string{}
 	fail := false
+	units := map[string]string{}
 	s := &ServiceStates{goos: "linux",
+		units: func([]Local) map[string]string { return units },
 		run: func(ctx context.Context, name string, args ...string) (string, error) {
 			if d, ok := ctx.Deadline(); !ok || time.Until(d) > serviceStateBudget {
 				t.Error("no time limit on the command")
 			}
 			asked = append(asked, name+" "+strings.Join(args, " "))
 			if fail {
-				return "disabled\n", errors.New("failed")
+				return "UnitFileState=disabled\nActiveState=inactive\n", errors.New("failed")
 			}
 			return reply[args[len(args)-1]], nil
 		},
@@ -123,8 +134,8 @@ func TestServiceStatesFill(t *testing.T) {
 			t.Fatalf("%q, want %q", got, want)
 		}
 	}
-	reply["actions.runner.acme-web.a.service"] = "disabled\n"
-	reply["actions.runner.acme-web.b.service"] = "enabled\n"
+	reply["actions.runner.acme-web.a.service"] = "UnitFileState=disabled\nActiveState=inactive\n"
+	reply["actions.runner.acme-web.b.service"] = "UnitFileState=enabled\nActiveState=inactive\n"
 
 	// Listening and managed runners, and ones without a .service, cost nothing.
 	up, managed := down("/srv/a"), down("/srv/a")
@@ -133,10 +144,10 @@ func TestServiceStatesFill(t *testing.T) {
 	same(asked)
 
 	same(fill(0, down("/srv/a"), down("/srv/b")), "disabled", "enabled")
-	same(asked, "/usr/bin/systemctl is-enabled actions.runner.acme-web.a.service", "/usr/bin/systemctl is-enabled actions.runner.acme-web.b.service")
+	same(asked, "/usr/bin/systemctl show -p UnitFileState -p ActiveState actions.runner.acme-web.a.service", "/usr/bin/systemctl show -p UnitFileState -p ActiveState actions.runner.acme-web.b.service")
 
 	// An answer is used for a minute, then asked again.
-	reply["actions.runner.acme-web.a.service"] = "enabled\n"
+	reply["actions.runner.acme-web.a.service"] = "UnitFileState=enabled\nActiveState=inactive\n"
 	same(fill(50*time.Second, down("/srv/a")), "disabled")
 	same(asked)
 	same(fill(time.Minute, down("/srv/a")), "enabled")
@@ -149,6 +160,26 @@ func TestServiceStatesFill(t *testing.T) {
 	same(fill(3*time.Minute+10*time.Second, down("/srv/a")), "")
 	same(asked)
 
+	// The unit systemd runs from the root wins over what .service says.
+	fail = false
+	reply["actions.runner.acme-web.real.service"] = "UnitFileState=enabled\nActiveState=inactive\n"
+	reply["actions.runner.acme-web.a.service"] = "UnitFileState=disabled\nActiveState=inactive\n"
+	units["aaaaaaaaaaaa"] = "actions.runner.acme-web.real.service"
+	a := down("/srv/a")
+	a.RootHash = "aaaaaaaaaaaa"
+	same(fill(10*time.Minute, a), "enabled")
+	same(asked, "/usr/bin/systemctl show -p UnitFileState -p ActiveState actions.runner.acme-web.real.service")
+	none := down("/srv/none") // no .service at all
+	none.RootHash = "aaaaaaaaaaaa"
+	same(fill(20*time.Minute, none), "enabled")
+
+	// Without a unit of its own, .service must not name another runner's.
+	thief := down("/srv/a")
+	thief.RootHash = "bbbbbbbbbbbb"
+	units["aaaaaaaaaaaa"] = "actions.runner.acme-web.a.service"
+	same(fill(30*time.Minute, thief), "")
+	same(asked)
+
 	// macOS: one list serves every runner of that user.
 	s = &ServiceStates{goos: "darwin", run: func(_ context.Context, name string, args ...string) (string, error) {
 		asked = append(asked, name+" "+strings.Join(args, " "))
@@ -159,8 +190,8 @@ func TestServiceStatesFill(t *testing.T) {
 	same(fill(0, down("/srv/build-1"), down("/srv/build-2")), "disabled", "enabled")
 	same(asked, "/bin/launchctl print-disabled user/501")
 
-	var none *ServiceStates
-	none.Fill(t.Context(), now, []Local{down("/srv/a")})
+	var off *ServiceStates
+	off.Fill(t.Context(), now, []Local{down("/srv/a")})
 }
 
 // Windows: the start type of the SCM registration reaches the runner, only

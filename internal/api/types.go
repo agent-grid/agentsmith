@@ -171,10 +171,20 @@ const (
 	ServiceDisabled = "disabled"
 )
 
-// StoppedOnPurpose: no listener, and somebody disabled the runner's service.
-// Such a runner is neither online nor offline, and never a fault.
+// KnownServiceState is s when it is one of the two values, else "" (not known),
+// so that no other text an agent sends is stored or shown.
+func KnownServiceState(s string) string {
+	if s == ServiceEnabled || s == ServiceDisabled {
+		return s
+	}
+	return ""
+}
+
+// StoppedOnPurpose: an observed runner without a listener whose service is
+// disabled. It counts apart from offline ones and is no outage. A managed
+// runner never is: the agent starts it, so one that is down is a fault.
 func (r RunnerState) StoppedOnPurpose() bool {
-	return !r.Listener && r.ServiceState == ServiceDisabled
+	return !r.Managed && !r.Listener && r.ServiceState == ServiceDisabled
 }
 
 // RunnerState.Exposed codes for an observed Windows runner (SPEC.md §3.6),

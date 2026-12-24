@@ -46,6 +46,7 @@ type doctor struct {
 	alive          func(context.Context, string) (bool, error)
 	github         func(context.Context) (int, error)
 	now            func() time.Time
+	services       serviceStates // nil asks nothing (on Windows discovery has it)
 
 	remoteAgentChecks func() (api.DoctorReport, error)
 	readOnlyServer    bool
@@ -67,7 +68,7 @@ func DoctorMain(args []string) error {
 		home: home, skipAgentState: elevated, executable: os.Executable, lookPath: exec.LookPath,
 		service:      func(ctx context.Context) service.Probe { return service.ProbeService(ctx, "agent") },
 		agentRunning: agentLockHeld, client: newClient(), host: stats.Host,
-		list: runner.ListProcesses, alive: runner.ManagedAlive, github: probeGitHub, now: time.Now,
+		list: runner.ListProcesses, alive: runner.ManagedAlive, github: probeGitHub, now: time.Now, services: runner.NewServiceStates(),
 	}
 	if elevated {
 		d.remoteAgentChecks = runner.DoctorViaAdminPipe
@@ -356,6 +357,9 @@ func (d doctor) checkRunners(ctx context.Context, out *checks, cfg config.Config
 		return
 	}
 	local := runner.Snapshot(d.home, cfg, processes)
+	if d.services != nil {
+		d.services.Fill(ctx, d.now(), local)
+	}
 	managed := 0
 	for _, r := range local {
 		if r.Managed {
@@ -384,6 +388,9 @@ func (d doctor) checkRunners(ctx context.Context, out *checks, cfg config.Config
 // observedRunner reports a runner the agent did not create. Never touches it.
 func (d doctor) observedRunner(out *checks, check string, r runner.Local) {
 	state := runner.ToAPI([]runner.Local{r})[0].State
+	if r.StoppedOnPurpose() {
+		state = "stopped on purpose (service disabled)"
+	}
 	if !runner.KnownRoot(r.Root) {
 		d.add(out, check, api.CheckWarn, "flagged observed runner (read-only), "+state+", root unknown",
 			"inspect runner services and processes on this machine; restore a readable runner image path or service configuration")

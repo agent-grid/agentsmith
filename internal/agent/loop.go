@@ -57,6 +57,11 @@ type reconciler interface {
 	Reconcile(ctx context.Context, home string, roots []runner.Local)
 }
 
+// serviceStates is runner.ServiceStates; tests set the states themselves.
+type serviceStates interface {
+	Fill(ctx context.Context, now time.Time, local []runner.Local)
+}
+
 type agentLoop struct {
 	home   string
 	cfg    config.Config
@@ -79,7 +84,7 @@ type agentLoop struct {
 	// usage measures what jobs use (SPEC.md §3.3); nil outside Linux.
 	usage *jobusage.Meter
 	// services reads whether a runner that is down was disabled; nil never asks.
-	services *runner.ServiceStates
+	services serviceStates
 	revoked  bool
 	cfgFile  os.FileInfo
 
@@ -192,7 +197,9 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		beat.Samples = []api.Sample{}
 	}
 	if beat.RunnersOK {
-		a.services.Fill(ctx, now, local)
+		if a.services != nil {
+			a.services.Fill(ctx, now, local)
+		}
 		for _, r := range local {
 			beat.Runners = append(beat.Runners, runnerForWire(r))
 		}
@@ -562,6 +569,7 @@ func runnerForWire(r runner.Local) api.RunnerState {
 		!utf8.ValidString(state.Name) || !utf8.ValidString(state.ServiceScopeHint) {
 		state.Name, state.IdentitySource, state.ServiceScopeHint = "", "", ""
 	}
+	state.ServiceState = api.KnownServiceState(state.ServiceState)
 	state.Scope, state.Version = wireString(state.Scope), wireString(state.Version)
 	state.Labels = nil
 	for _, label := range r.Labels {
