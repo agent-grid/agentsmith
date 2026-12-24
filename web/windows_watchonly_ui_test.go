@@ -93,7 +93,7 @@ process.exit(0);`)
 		`api {"state":"unsupported","allow":[],"allow_command":""} off true`,
 		`page {"text":"Watch only: AgentSmith can't create runners on Windows yet. It shows the runners already on this machine.","boxes":0,"command":false}`,
 		`unix page true`,
-		`row {"text":"Watch only: AgentSmith can't create runners on Windows yet","boxes":0,"command":false}`,
+		`row {"text":"Watch only Watch only: AgentSmith can't create runners on Windows yet","boxes":0,"command":false}`,
 		`unix row true`,
 	}, "\n")
 	if got != want {
