@@ -153,7 +153,7 @@ export const SCENARIOS = [
     await fill(page, 'max', '3');
     await page.click('#burst-save');
     await page.see(FORM_SAID, 'Saved. See below what would start.');
-    await page.see(DRY_RUN, 'Would run ');
+    await page.see(DRY_RUN, 'would start now');
   } },
 
   // The dry run on the Overview is one line at its end, which leads to the panel.
@@ -164,7 +164,7 @@ export const SCENARIOS = [
     same(await page.run(s => { const e = document.querySelector(s); return [e.parentElement.id, e.nextElementSibling, [...document.querySelectorAll('h2')].filter(x => /on-demand|would start/i.test(x.textContent)).length]; }, LINE), ['main', null, 0]);
     await env.shot('overview');
     await page.click(`${LINE} a`);
-    await page.see(`${DRY_RUN} table`, 'Why not more');
+    await page.see(`${DRY_RUN} table`, 'Would start');
     await page.see('.ca-tokens tbody tr');
     await page.check();
     same(await page.focus('Details'), 'section#burst-dry-run');

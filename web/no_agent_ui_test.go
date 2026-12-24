@@ -14,6 +14,7 @@ const ov = await import`, 1)+`
 const { handle } = await import("./js/mock.js");
 const w = await import("./js/waiting.js");
 const { burstDetail } = await import("./js/burst.js");
+const { BURST_NO_AGENT } = await import("./js/mock_burst.js");
 const cap = await import("./js/pages/capacity.js");
 const both = s => [s.text, s.more].filter(Boolean).join(" / ");
 const txt = n => (n ? n.textContent.replace(/\s+/g, " ").trim() : "none");
@@ -28,7 +29,7 @@ walk(main, n => {
   if (sc.startsWith("capability:")) say("row:", n.kids.map(txt).join(" | "));
   if (sc === "capability-note") say("note:", txt(n));
 });
-for (const n of burstDetail(d.ov.burst)) if (n.attrs["data-scope"] === "burst-note") say("burst:", txt(n)); // in Settings
+for (const n of burstDetail(d.ov.burst, BURST_NO_AGENT)) if (n.attrs["data-scope"] === "burst-note") say("burst:", txt(n)); // in Settings
 for (const g of d.ov.waiting.groups) say("group:", g.repo, w.groupWords(g), "/", w.plainWhy(g), "/", w.whyLines(g).join(" / "));
 say("tile:", both(w.runnersSentence(d.ov.waiting, { idle: 1, busy: 5, waiting: true })), "/", w.tileWords(d.ov.waiting));
 say("runners:", d.ov.runners.online, d.ov.runners.busy);
@@ -45,8 +46,10 @@ process.exit(0);`)
 		"note: Runners without an agent may be missing: GitHub refuses AgentSmith the runner list of acme/api:",
 		"group: acme/web 5 waiting · 7 eligible runners, all busy (3 without an agent) / All 7 runners that can take them are busy; 3 of these runners have no agent. / 7 match, all busy, on build-1; 3 of them have no agent / ",
 		"group: acme/api 1 waiting · 1 eligible runner, busy / The one runner that can take it is busy. / 1 matches, busy, on build-2 / Runners without an agent may be missing: ",
-		"burst: Would run 2 cloud VMs now (VM limit reached). 3 more jobs would still wait. 3 runners without an agent already have these labels: counted as VMs that exist, within your VM limit.",
-		"burst: Runners without an agent may be missing: GitHub refuses AgentSmith the runner list of acme/api: its credential needs admin access to the repo (for a GitHub App, Administration: read). So this may ask for more VMs than you need.",
+		"burst: If cloud VMs were turned on, up to 2 would start now for jobs that have waited over 1 min.",
+		"burst: About 3 more jobs would keep waiting, because of your limit of 5 VMs at once. To change it, see “VMs at once, at most” above.",
+		"burst: 3 online runners without an AgentSmith agent have the labels listed under “Jobs that may use them”, so they count toward your limit of 5 VMs at once.",
+		"burst: Runners without an agent may be missing: GitHub refuses AgentSmith the runner list of acme/api: its credential needs admin access to the repo (for a GitHub App, Administration: read). So fewer VMs may be enough.",
 		"runners: 6 5\n",
 		"filtered: 4 0\n",
 		"capacity: 4 3 darwin0 linux4",
@@ -86,7 +89,7 @@ const pic = x => ({ jobs: 2, idle_runners: 3, idle_can_take: 0, idle_possible: 0
 console.log(both(w.runnersSentence(pic(g(1, 1, 1, 0, "idle_match")), { idle: 3, busy: 1, waiting: true, now })));
 console.log(both(w.runnersSentence(pic(g(0, 0, 1, 1, "busy")), { idle: 3, busy: 1, waiting: true, now })));
 const { burstWords } = await import("./js/burst.js");
-const dry = more => burstWords({ wanted: 1, unserved: 0, max_usd_per_day: 10, ...more }).join(" / ");
+const dry = more => burstWords({ wanted: 1, unserved: 0, max_usd_per_day: 10, ...more }, { wait_s: 600, max_vms: 6 }).join(" / ");
 console.log(dry({}));
 console.log(dry({ no_agent_stale: true, no_agent_as_of: ago(180), no_agent_unknown: [{ scope: "acme", reason: "list_not_read" }] }));
 console.log(dry({ no_agent_unknown: [{ scope: "acme/web", reason: "list_too_old", read_at: ago(8 * 24 * 60) }] }));
@@ -121,10 +124,10 @@ console.log(both(w.runnersSentence(pic(hot), { idle: 3, busy: 3, waiting: true, 
 		"2 waiting · 3 eligible runners, all busy (2 without an agent) / All 3 runners that can take them are busy; 2 of these runners have no agent. / 3 match, all busy, on build-1; 2 of them have no agent / The runners without an agent are last known, as GitHub listed them at 2 Jan, 03:55 PT",
 		"2 jobs are waiting for a runner. A runner without an agent that can take them was idle at the last read. / The oldest job has waited 14m 00s: a long wait.",
 		"2 jobs are waiting for a runner. 3 runners are idle, but none of them can take these jobs. / The jobs ask for big. The oldest job has waited 14m 00s: a long wait. The one runner with that label is busy and has no agent.",
-		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours.",
-		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours. / Runners without an agent may be missing: the runner list of acme has not been read yet: AgentSmith reads it at its next sync with GitHub. So this may ask for more VMs than you need. / GitHub's runner list was last read at 2 Jan, 01:00 PT: runners without an agent that started since may be missing, and those on it are not counted here. So this may ask for more VMs than you need.",
-		"Would run 1 cloud VM now. / Nothing recorded yet for the last 24 hours. / Runners without an agent may be missing: the runner list of acme/web was last read at 25 Dec, 04:00 PT, over 7 days ago: too old to use. So this may ask for more VMs than you need.",
-		"Would run 1 cloud VM now (GitHub was not read recently). / Nothing recorded yet for the last 24 hours.",
+		"If cloud VMs were turned on, 1 would start now for a job that has waited over 10 min. This is a dry run: nothing is started and nothing is spent. / Too little of the last 24 hours is recorded to show a cost.",
+		"If cloud VMs were turned on, at most 1 would start now for a job that has waited over 10 min. This is a dry run: nothing is started and nothing is spent. / Too little of the last 24 hours is recorded to show a cost. / Runners without an agent may be missing: the runner list of acme has not been read yet: AgentSmith reads it at its next sync with GitHub. So fewer VMs may be enough. / GitHub's runner list was last read at 2 Jan, 01:00 PT: runners without an agent that started since may be missing, and those on it are not counted here. So fewer VMs may be enough.",
+		"If cloud VMs were turned on, at most 1 would start now for a job that has waited over 10 min. This is a dry run: nothing is started and nothing is spent. / Too little of the last 24 hours is recorded to show a cost. / Runners without an agent may be missing: the runner list of acme/web was last read at 25 Dec, 04:00 PT, over 7 days ago: too old to use. So fewer VMs may be enough.",
+		"How many cloud VMs would start now is not known: the list of waiting jobs is not up to date. This is a dry run: nothing is started and nothing is spent. / Too little of the last 24 hours is recorded to show a cost.",
 		"maybe more: runner list last read at 2 Jan, 01:00 PT | null | maybe more: runner list too old to use",
 		"GitHub's runner list was last read at 2 Jan, 01:00 PT: runners without an agent that started since may be missing.",
 		"offline: No known runner can take these",
