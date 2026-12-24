@@ -165,7 +165,7 @@ for (const name of ["burst", "burston", "burstheld", "burstblocked", "burstpause
   const x = burstScene(name, Date.now()), set = burstSettings(name), w = statusWords(burstStatus(set, x, false));
   if (name !== "burst" && !set.azure) console.log(name, "lacks azure");
   const all = burstAct(set, x, true, false);
-  console.log(mockMode(), "|", w ? w.tag + ": " + w.line.replace(/[^ ]+ [A-Z]+(?=:| named)/, "T") : "nothing", "|", all.result, all.status.pause.reason, burstAct(set, x, false, false).pause);
+  console.log(mockMode(), "|", w ? w.tag + ": " + w.line.replace(/(\d+ \w+, )?[^ ]+ [A-Z]+(?=:| named)/, "T") : "nothing", "|", all.result, all.status.pause.reason, burstAct(set, x, false, false).pause);
 }`)
 	want := strings.Join([]string{
 		"burst | nothing | nothing delete_all undefined",

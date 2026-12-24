@@ -16,7 +16,8 @@ say(await overview("rotation"));
 console.log("--");
 say(await overview("backlog"));
 process.exit(0);`)
-	const note = `last read \d\d:\d\d \S+`
+	// Just after midnight the time carries its date: "23 Dec, 23:48 PT".
+	const note = `last read (?:\d+ \w+, )?\d\d:\d\d \S+`
 	want := regexp.MustCompile(`(?s)^tile:Waiting for a runner: .*Read earlier 92 ` + note + ` .*167 Oldest .*
 tile:Running: .*Read earlier 8 ` + note + ` .*30 All with agent
 stale: 
