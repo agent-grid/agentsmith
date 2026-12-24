@@ -44,7 +44,7 @@ console.log([
 ].join("\n"));`)
 	want := strings.Join([]string{
 		"macOS · mac-ci",
-		"2 match, both busy, on mac-1. The machine that can take them is 94% disk-full and swapping",
+		"2 match, both busy, on mac-1, which is 94% disk-full and swapping",
 		"4 idle are Linux ARM64, registered to acme/api · 2 idle don't have the mac-ci label (macOS ARM64) · 2 idle are kept for releases (acme-release, mac-release)",
 		"acme/web's 7 waiting need macOS · mac-ci: 2 match, both busy, on mac-1, which is 94% disk-full and swapping",
 		"8 idle runners can't take them: 4 registered to acme/api · 2 macOS without the mac-ci label · 2 kept for releases",
@@ -115,7 +115,7 @@ console.log(w.causeText({ ...old, cause: "saturated", matching: [{ machine: "mac
 		"- 2@40",
 		"self-hosted+macOS@20 -",
 		"1 matches, busy, on mac-1",
-		"The machine that can take them is 94% disk-full",
+		"1 matches, busy, on mac-1, which is 94% disk-full",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

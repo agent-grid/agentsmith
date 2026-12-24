@@ -100,9 +100,9 @@ Median queue time: Half of the jobs waited 3s or less. 1 in 20 waited longer tha
 Utilization: Runners are close to full: above 70%, jobs start to queue. Based on partial data: machines reported 60% of the time. [warn]
 Minutes: Most CI time (55%) ran outside your runners, mostly on Blacksmith. [warn]
 utilization while waiting: Not full on average, yet jobs are waiting now: see Busy runners. | N of acme/web's CI time ran on your own runners. N ran on ones without an agent.
-5m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T. [plain] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [plain] | Machines and runners: fleet-wide
-15m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: a long wait. [warn] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [warn] The oldest job has waited T: a long wait. | Machines and runners: fleet-wide
-45m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: far too long. [fail] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [fail] The oldest job has waited T: far too long. | Machines and runners: fleet-wide`
+5m: Both runners that can take them are busy. | Why true | The oldest has waited T. [plain] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [plain] | Machines and runners: fleet-wide
+15m: Both runners that can take them are busy. | Why true | The oldest has waited T: a long wait. [warn] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [warn] The oldest job has waited T: a long wait. | Machines and runners: fleet-wide
+45m: Both runners that can take them are busy. | Why true | The oldest has waited T: far too long. [fail] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [fail] The oldest job has waited T: far too long. | Machines and runners: fleet-wide`
 	want += "\n1 job: Half of the jobs waited 3s or less. 10.0% waited over 5 minutes."
 	for _, ran := range []string{"0", "10", "25"} {
 		want += "\n" + ran + " ran: Half of the jobs waited 25m 00s or less. 1 in 20 waited longer than 50m 00s: a long wait. 100.0% waited over 5 minutes. [warn]"
@@ -112,8 +112,9 @@ utilization while waiting: Not full on average, yet jobs are waiting now: see Bu
 	}
 }
 
-// A waiting group's one plain sentence names no runner, machine or label;
-// those stay in the lines behind the row's Why toggle.
+// A waiting group's one plain sentence names no runner or label, and a machine
+// only when something is wrong there; the rest stays in the lines behind the
+// row's Why toggle.
 func TestWaitingPlainWhy(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
@@ -130,14 +131,14 @@ for (const g of [
   { jobs: 1, cause: "hosted" }, { jobs: 3, cause: "hosted" },
   { jobs: 1, cause: "labels_unknown" }, { jobs: 3, cause: "labels_unknown" },
 ]) console.log(w.plainWhy(g));`)
-	want := `Every runner that can take them is busy (2 of 2).
+	want := `Both runners that can take them are busy.
 The one runner that can take it is busy.
 2 runners that can take them are free: GitHub should start one soon.
 No online runner can take them.
 No runner is sure to take them: 1 org runner might, but it is busy (group access not verified).
-The machine that can take them is 94% disk-full and swapping.
+Both runners that can take them are busy, on mac-1, which is 94% disk-full and swapping.
 A runner that can take them is free: GitHub should start one soon.
-Some of the machines that can take them are short of disk or memory, or overloaded.
+All 3 runners that can take them are busy, on mac-1 and mac-1; some of these machines are short of disk or memory, or overloaded.
 It asks for GitHub-hosted runners: none of your runners takes it.
 They ask for GitHub-hosted runners: none of your runners takes them.
 What it asks for is not known from its labels: it names none, and may ask for a runner group.

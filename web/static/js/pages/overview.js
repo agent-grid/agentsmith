@@ -206,8 +206,8 @@ function attentionItems(d, machines, details, ls) {
   // runner can't take them. Severity like MCP: over 10 min a warning, over
   // 30 min critical.
   const plan = queueRowsPlan(d.waiting, ls.at, WAIT_ALERT_S, MAX_GROUP_ROWS);
-  // Under a runner scope each row's runners are the selected ones, and its
-  // words say so. Under a project filter alone the idle runners are
+  // Under a runner filter each row is about the runners in it, and its words
+  // say so. Under a project filter alone the idle runners are
   // fleet-wide: the last line says so.
   const sel = !!d.waiting?.scoped;
   const filtered = !sel && !!(d.repos && d.repos.length);
@@ -858,7 +858,7 @@ function runnersChart(ctx, d, win, fw = () => null) {
     `The last 7 days: ${SAMPLES_KEPT}.`) : null;
   const head = [h('h2', null, `Runners · ${words}`), filterNote,
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', `${outsideTitle(outsideProviders(d))} (dashed): jobs running on them, from GitHub job times.`, rs?.scoped
-      ? 'How many idle runners couldn\'t take the waiting jobs is recorded for the whole fleet only, so the chart can\'t say it for the selected runners. The Busy runners card says it for now.'
+      ? 'How many idle runners couldn\'t take the waiting jobs is recorded for the whole fleet only, so the chart can\'t say it for the runners in this filter. The Busy runners card says it for now.'
       : 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!has && noRunnersInScope(d)) {
     return panelWith(head, null, kit.emptyState({ text: `No runners in ${scopeWords(d.runner_scope)}.`, inline: true }), true);

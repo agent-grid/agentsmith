@@ -148,3 +148,47 @@ process.exit(0);`)
 		t.Fatal(got)
 	}
 }
+
+// Nothing on the Overview calls runners "selected" or a machine "the machine
+// with …", in any mock state, without and with each runner filter: the rows
+// above the card, their Why lines and tips, the panel and the chart's notes.
+func TestOverviewNeverSaysSelectedRunner(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
+const { handle } = await import("./js/mock.js");
+const { WAITING_MODES } = await import("./js/mock_waiting.js");
+const w = await import("./js/waiting.js");
+const words = /selected (online |org )?runner|(outside|of) the selection|[Tt]he machines? (with|that can)|undefined|\bNaN\b|\.\.(?!\.)|\.,/;
+let pages = 0, rows = 0, filtered = 0;
+const bad = new Set();
+const check = (at, t) => { const m = words.exec(t); if (m) bad.add(at + "…" + t.slice(Math.max(0, m.index - 80), m.index + 80) + "…"); };
+const ctx = { main: null, query: new URLSearchParams("window=24h"), reload() {}, repaint() {} };
+ctx.main = new Node("main");
+const loaded = await ov.load(ctx);
+for (const mode of ["", "healthy", "slowed", "windows", ...WAITING_MODES]) {
+  const inv = await handle("GET", "/api/ui/runner-labels", null, mode);
+  const filters = ["", ...(inv.group_options || []).map(g => "runner_groups=" + g.key), ...(inv.options || []).map(o => "runner_labels=" + encodeURIComponent(o))];
+  const got = await Promise.all(filters.map(f => handle("GET", "/api/ui/overview?window=24h&" + f, null, mode)));
+  for (const [i, f] of filters.entries()) {
+    const at = mode + " " + f + ": ", o = got[i];
+    ctx.main = new Node("main");
+    ov.view(ctx, { ...loaded, ov: o, machines: null, details: [] });
+    pages++;
+    check(at, ctx.main.textContent);
+    walk(ctx.main, n => {
+      for (const v of Object.values(n.attrs || {})) if (typeof v === "string") check(at, v);
+      if (n.attrs && n.attrs["data-scope"] === "waiting-plain") { rows++; if (o.waiting.scoped) filtered++; }
+    });
+    // The rows stop at three groups: the words of all of them.
+    for (const g of (o.waiting && o.waiting.groups) || []) {
+      const sel = !!o.waiting.scoped, s = w.plainWhy(g, sel);
+      for (const t of [s, w.causeText(g, sel), ...w.whyLines(g, sel)]) check(at, t);
+      if (!/[^.]\.$/.test(s) || (!sel && /this filter/.test(s)) || s.split("in this filter").length > 2) bad.add(at + s);
+    }
+  }
+}
+console.log([...bad].join("\n") || "ok", pages > 60 && rows > 60 && filtered > 40 ? "enough" : [pages, rows, filtered].join());
+process.exit(0);`)
+	if got != "ok enough" {
+		t.Fatal(got)
+	}
+}

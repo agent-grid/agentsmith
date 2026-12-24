@@ -172,12 +172,12 @@ console.log(w.capabilityNotes({ capability: [], capability_unmatched: 1 }).join(
 		"might: 1 job is waiting for a runner. 1 runner in this filter is idle, but it is not sure to take this job: 1 org runner might, and it is idle (group access not verified). / The job asks for gpu. 1 runner outside the filter can take it. [plain]",
 		"might, idle one beside an able one outside, two sets: 2 jobs are waiting for a runner. 1 runner in this filter is idle, but it is not sure to take these jobs: 1 idle org runner might (group access not verified). / 1 of the jobs asks for gpu; 1 more is in 1 other label set. The oldest job has waited 12m 00s: a long wait. It asks for gpu, and no runner is sure to take it: 1 org runner might, and it is idle (group access not verified), but 2 runners outside the filter can. [warn]",
 		"hosted and none: 1 job is waiting for a runner. It asks for GitHub-hosted runners: none of your runners takes it. / Every runner in this filter is busy. 1 other job is waiting, and none of these online runners can take it. [plain]",
-		"None of the selected online runners can take it. 1 runner outside the selection can. | No online runner can take it. | no selected online runner matches | Of the selected runners: 2 idle don't have the gpu label (Linux X64)",
+		"None of the online runners in this filter can take it, but 1 runner outside the filter can. | No online runner can take it. | none of the online runners in this filter matches | In this filter: 2 idle don't have the gpu label (Linux X64)",
 		"acme/web's 2 waiting need linux, big: 2 runners in this filter match, both busy, on build-1 (+1 other group) | 2 idle runners in this filter can't take them: 2 Linux without the gpu label",
-		"queued: No selected online runner can take these | queued: No selected runner can take these: matching ones serve other repos | offline: No selected online runner can take these | fail: All busy",
-		"queued: All busy · no selected runner for 1 of the 3 | warn: All busy · no selected runner for 1 of the 3 | queued: Runner idle: should start soon · no selected runner for 1 of the 3",
-		"queued: A selected org runner that matches is idle; group access not verified · no selected runner for 1 of the 3",
-		"1 label set that no selected runner matches and no job waits for is not shown. 3 label sets that no selected runner matches and no job waits for are not shown.",
+		"queued: No online runner in this filter can take these | queued: No runner in this filter can take these: matching ones serve other repos | offline: No online runner in this filter can take these | fail: All busy",
+		"queued: All busy · no runner in this filter for 1 of the 3 | warn: All busy · no runner in this filter for 1 of the 3 | queued: Runner idle: should start soon · no runner in this filter for 1 of the 3",
+		"queued: An org runner that matches is idle; group access not verified · no runner in this filter for 1 of the 3",
+		"1 label set that no runner in this filter matches and no job waits for is not shown. 3 label sets that no runner in this filter matches and no job waits for are not shown.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -411,9 +411,9 @@ only unlabelled
   4 jobs asked for no label (for example a runner group), so they are not in this table.
 nothing asked
 scoped
-  macOS mac-ci | No selected online runner can take these | 0 | 0 | 0 | 6 | T | 100
+  macOS mac-ci | No online runner in this filter can take these | 0 | 0 | 0 | 6 | T | 100
   Linux X64 | All busy | 2 | 2 | 0 | 0 | – not available | 62
-  1 label set that no selected runner matches and no job waits for is not shown.
+  1 label set that no runner in this filter matches and no job waits for is not shown.
 older server`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
