@@ -3,8 +3,10 @@
 // blocked and is a problem, as is every console error, exception, request
 // without an answer, and failed response that the scenario did not expect.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { lastWords } from './server.mjs';
 
 export const VIEWS = [['desktop', 1280, 900], ['phone', 390, 844]].flatMap(([size, width, height]) =>
   ['light', 'dark'].map(theme => ({ name: `${size}-${theme}`, width, height, theme })));
@@ -66,8 +68,9 @@ export async function lanes(n, tasks, go = () => true) {
 }
 
 // launch starts the browser at bin, with its profile in dir, for pages of
-// origin. start(cmd, args) is child_process.spawn or like it.
-export async function launch(bin, dir, origin, start = spawn) {
+// origin. start(cmd, args) is child_process.spawn or like it. ended, of what it
+// returns, comes when the browser ends: how, and its last words.
+export async function launch(bin, dir, origin, start = spawn, mask = s => s) {
   const child = start(bin, ['--remote-debugging-port=0', `--user-data-dir=${dir}`, '--hide-scrollbars', '--no-first-run',
     '--disable-background-networking', '--disable-dev-shm-usage',
     // Several pages are open at once: none is slowed down for being behind.
@@ -77,11 +80,12 @@ export async function launch(bin, dir, origin, start = spawn) {
     '--no-sandbox',
     // Nothing listens there, so nothing can leave; loopback needs no proxy.
     '--proxy-server=http://127.0.0.1:9', 'about:blank']);
-  let err = '';
-  child.stderr.on('data', d => { err = (err + d).slice(-4000); });
+  const said = lastWords(child, mask);
+  let over = '';
+  const ended = once(child, 'close').then(([code, signal]) => (over = `the browser ended with ${code ?? signal}: ${said()}`), e => (over = e.message));
   const url = await until(() => {
-    if (child.exitCode !== null || child.signalCode) throw new Error(`the browser stopped: ${err}`);
-    return /DevTools listening on (ws:\S+)/.exec(err)?.[1];
+    if (over) throw new Error(over);
+    return /DevTools listening on (ws:\S+)\s/.exec(said())?.[1]; // the space: the line may come in parts
   }, 'the browser starts', 20_000);
 
   const ws = new WebSocket(url);
@@ -192,5 +196,5 @@ export async function launch(bin, dir, origin, start = spawn) {
     page.close = () => { pages.delete(sessionId); return send('Target.disposeBrowserContext', { browserContextId }); };
     return page;
   }
-  return { open, get dead() { return dead; } };
+  return { open, ended, get dead() { return dead; } };
 }

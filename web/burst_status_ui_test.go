@@ -310,6 +310,7 @@ console.log("focus: " + focus().split(",").pop());
 // While nothing was answered yet: the line is where the usual answer goes, so
 // that answer adds and removes nothing above it, and the focus is passed on.
 func TestBurstStatusReading(t *testing.T) {
+	t.Parallel()
 	got := runConnectJS(t, confirmDOM+burstStates+`
 const { burstCard } = await import("./js/burst.js");
 const { BURST_DEMO } = await import("./js/mock_burst.js");
