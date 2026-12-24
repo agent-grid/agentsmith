@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Regression (queue under-reporting): runs whose jobs sit queued keep the
@@ -34,7 +34,7 @@ func TestPollerConfirmsUnchangedOpenRunsWithoutJobReads(t *testing.T) {
 		runs[i] = github.Run{ID: int64(100 + i), Name: "CI", Event: "push", Branch: "main", Created: created, Updated: created, Status: "queued", Attempt: 1}
 	}
 	jobReads := map[int64]int{}
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		w.Header().Set("X-RateLimit-Remaining", "4200")

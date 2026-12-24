@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestRunnerGroupsPollingAndFilter(t *testing.T) {
@@ -34,7 +34,7 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 	// permission denial and a failure after a partial successful read.
 	var stage atomic.Int32
 	var laterPage atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+sentinelAccess {
 			t.Error("poll did not use the existing GitHub App credential")
 			http.Error(w, "unexpected request", http.StatusUnauthorized)
@@ -81,7 +81,7 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 				laterPage.Add(1)
 				fmt.Fprintf(w, `{"total_count":2,"runner_groups":[%s]}`, group10)
 			default:
-				w.Header().Set("Link", `</orgs/acme/actions/runner-groups?per_page=100&page=2>; rel="next"`)
+				w.Header().Set("Link", "<"+testutil.FakeURL(r)+`/orgs/acme/actions/runner-groups?per_page=100&page=2>; rel="next"`)
 				fmt.Fprintf(w, `{"total_count":2,"runner_groups":[%s]}`, group9)
 			}
 		case r.URL.Path == "/orgs/acme/actions/runner-groups/9/runners":
@@ -98,7 +98,7 @@ func TestRunnerGroupsPollingAndFilter(t *testing.T) {
 				if query.Get("page") == "2" {
 					fmt.Fprint(w, `{"total_count":2,"runners":[{"id":42,"labels":[]}]}`)
 				} else {
-					w.Header().Set("Link", `</orgs/acme/actions/runner-groups/10/runners?per_page=100&page=2>; rel="next"`)
+					w.Header().Set("Link", "<"+testutil.FakeURL(r)+`/orgs/acme/actions/runner-groups/10/runners?per_page=100&page=2>; rel="next"`)
 					fmt.Fprint(w, `{"total_count":2,"runners":[{"id":41,"labels":[{"name":"Fast"},{"name":"Linux"}]}]}`)
 				}
 			default:

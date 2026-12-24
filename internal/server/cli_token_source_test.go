@@ -15,7 +15,6 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +24,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // The reference signer: the JWT it signs is what GitHub asks for, and what it
@@ -53,7 +53,7 @@ func TestAppTokenSigner(t *testing.T) {
 
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
 	issuer := ""
-	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gh := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Errorf("method %s", r.Method)
 		}
@@ -127,7 +127,7 @@ func TestTokenSourceCLI(t *testing.T) {
 	expires := time.Now().Add(time.Hour)
 	accepted := true
 	readable := map[string]bool{}
-	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gh := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if repo, ok := strings.CutPrefix(r.URL.Path, "/repos/"); ok {
 			if !readable[repo] {
 				http.NotFound(w, r)
@@ -144,7 +144,7 @@ func TestTokenSourceCLI(t *testing.T) {
 	}))
 	defer gh.Close()
 	body := fmt.Sprintf(`{"token":"ghs_TESTTOKEN","expires_at":%q}`, expires.UTC().Format(time.RFC3339))
-	signer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	signer := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+testSignerCredential {
 			w.WriteHeader(http.StatusUnauthorized)
 			return

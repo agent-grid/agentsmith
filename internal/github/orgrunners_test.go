@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func orgClient(t *testing.T, h http.HandlerFunc) *Client {
 	t.Helper()
-	fake := httptest.NewServer(h)
+	fake := testutil.NewServer(t, h)
 	t.Cleanup(fake.Close)
 	client, err := New(fake.URL, "asa_TESTTOKEN", "test")
 	if err != nil {

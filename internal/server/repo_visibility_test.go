@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Only an answer whose two fields agree says anything.
@@ -36,7 +36,7 @@ func TestRepoVisibilityFromTheRefresh(t *testing.T) {
 	e.freeze()
 	visibility := map[string]string{"acme/api": "private", "acme/docs": "public", "acme/old": "", "acme/web": "public"}
 	asked := map[string]int{}
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	hub := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked[r.URL.Path]++
 		repo := strings.TrimPrefix(r.URL.Path, "/repos/")
 		v, ok := visibility[repo]

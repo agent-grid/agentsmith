@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/burst"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Every value here is made up.
@@ -64,7 +64,7 @@ type fake struct {
 func newFake(t *testing.T) (*fake, *Provider) {
 	t.Helper()
 	f := &fake{t: t, handlers: map[string]http.HandlerFunc{}, now: testNow}
-	srv := httptest.NewServer(f)
+	srv := testutil.NewServer(t, f)
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	f.on("POST", tokenPath, reply(200, tokenBody(testToken, 3600)))
@@ -163,7 +163,7 @@ func cutOff(status int) http.HandlerFunc {
 }
 
 func redirect(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	http.Redirect(w, r, testutil.FakeURL(r)+"/elsewhere", http.StatusTemporaryRedirect)
 }
 
 func oversized(w http.ResponseWriter, _ *http.Request) {

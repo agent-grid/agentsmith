@@ -19,6 +19,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // fakeHandshakeServer records every request by path and answers with handler.
@@ -34,7 +35,7 @@ type fakeHandshakeServer struct {
 func newFakeHandshakeServer(t *testing.T, handler func(w http.ResponseWriter, r *http.Request)) *fakeHandshakeServer {
 	t.Helper()
 	f := &fakeHandshakeServer{hits: map[string]int{}, bodies: map[string][]string{}, auth: map[string][]string{}, handler: handler}
-	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.Server = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		f.hits[r.URL.Path]++

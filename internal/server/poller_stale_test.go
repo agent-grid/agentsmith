@@ -2,12 +2,12 @@ package server
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // A job left in_progress locally while polling was off (a disconnect, a gap)
@@ -23,7 +23,7 @@ func TestPollerHealsStaleOpenRuns(t *testing.T) {
 	s.Now = func() time.Time { return now }
 	old := start.Add(-30 * time.Hour) // outside the 24 h live listing
 	completed := old.Add(2 * time.Minute)
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "4200")
 		switch r.URL.Path {
 		case "/repos/acme/web":

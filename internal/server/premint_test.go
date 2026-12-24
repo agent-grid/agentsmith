@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +12,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const oneTimeToken = "github_pat_TESTONETIME0000000000"
@@ -26,7 +26,7 @@ func TestOneTimeRunnerToken(t *testing.T) {
 	e.login()
 	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", validSettings())
 	var mints atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/web/actions/runners/registration-token" &&
 			r.Header.Get("Authorization") == "Bearer "+oneTimeToken {
 			mints.Add(1)
@@ -80,7 +80,7 @@ func TestOneTimeRunnerTokenRefusals(t *testing.T) {
 	e.login()
 	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", validSettings())
 	var mints atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mints.Add(1)
 		testJSON(t, w, github.Registration{Token: "asa_TESTPREMINTED", Expires: e.now().Add(time.Hour)})
 	}))

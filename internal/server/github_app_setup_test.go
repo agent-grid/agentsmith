@@ -9,6 +9,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // testUIClientID is a Client ID pasted in Settings (a dashboard-created app).
@@ -163,15 +164,15 @@ func TestAppURLSetsTheSlug(t *testing.T) {
 // installations answers /user/installations with body and passes the rest
 // through.
 func installations(f *fakeGitHub, body string) {
-	inner := f.ts.Config.Handler
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := testutil.Handler(f.ts)
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user/installations" {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, body)
 			return
 		}
 		inner.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func TestInstallationPermissionWarning(t *testing.T) {

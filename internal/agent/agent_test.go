@@ -11,7 +11,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +23,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/agent/config"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestJoinAndHeartbeat(t *testing.T) {
@@ -48,7 +48,7 @@ func TestJoinAndHeartbeat(t *testing.T) {
 		defer mu.Unlock()
 		return append([]api.Heartbeat(nil), beats...)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/agent/v1/enroll":
@@ -214,7 +214,7 @@ func TestQueueKeepsNewest60Samples(t *testing.T) {
 }
 
 func TestPlainHTTPBypassesProxy(t *testing.T) {
-	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	destination := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/agent/v1/enroll":
 			var req api.EnrollRequest
@@ -241,7 +241,7 @@ func TestPlainHTTPBypassesProxy(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, destination.Listener.Addr().String())
 	}
-	base, err := parseServerURL("http://example.com", true)
+	base, err := parseServerURL("http://example.com"+strings.TrimPrefix(destination.URL, "http://"+destination.Listener.Addr().String()), true)
 	if err != nil {
 		t.Fatal(err)
 	}
