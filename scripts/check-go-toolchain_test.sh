@@ -9,8 +9,11 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 check=$root/scripts/check-go-toolchain.sh
 want=$(awk '$1 == "toolchain" { sub(/^go/, "", $2); print $2 }' "$root/go.mod")
 major_minor=${want%.*}
+major=${major_minor%.*}
+minor=${major_minor#*.}
 patch=${want##*.}
-older=$major_minor.$((patch - 1))
+# The minor release before: there is one for every pin, also for go1.X.0.
+older=$major.$((minor - 1)).9
 newer=$major_minor.$((patch + 1))
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/check-go-toolchain-test.XXXXXX")

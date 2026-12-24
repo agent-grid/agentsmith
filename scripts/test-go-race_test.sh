@@ -173,6 +173,7 @@ case "$*" in
 "env GOFLAGS") echo "${GOFLAGS:-}" ;;
 "list -race ./internal/server") echo server ;;
 list*) printf 'server\nstore\n' ;;
+*/race-test-timings.go*) cat >/dev/null; echo report >"$3" ;;
 run*) cat >/dev/null; echo '^(TestX)$' ;;
 *) echo "$*" >>"$STUB_LOG" ;;
 esac
@@ -200,9 +201,13 @@ check_arguments false "$usual" '' ''
 # CI sets a timings path, which takes the -json branch. The daily run keeps no
 # timings there.
 check_arguments false "$usual" "$tmp/stub-timings.json" '-json '
+rm "$tmp/stub-timings.json" # fails unless the lanes wrote it
 check_arguments true -count=1 '' ''
 check_arguments true -count=1 "$tmp/stub-timings.json" '-json '
-test ! -e "$tmp/stub-timings.json"
+if [ -e "$tmp/stub-timings.json" ]; then
+	echo "the daily run kept its timings" >&2
+	exit 1
+fi
 if GOFLAGS='-gcflags=./internal/server=-race=false' sh scripts/test-go-race.sh first >/dev/null 2>&1; then
 	echo "the race lanes accepted gcflags from GOFLAGS" >&2
 	exit 1

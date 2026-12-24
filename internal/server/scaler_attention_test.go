@@ -82,6 +82,7 @@ func TestScalerAlerts(t *testing.T) {
 		}, 16, []string{"stop_slow 1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			l := c.start(t)
 			c.change(l)
 			for range c.minutes {
