@@ -12,7 +12,7 @@ import * as kit from '../kit/index.js';
 import { osIcon } from '../icons/platform.js';
 import { loadLine } from '../load.js';
 import * as ag from '../agent.js';
-import { drainChip } from '../drain.js';
+import { drainChip, drainHolds } from '../drain.js';
 import { openAddMachine } from '../addmachine.js';
 import { isHighlighted } from '../joined.js';
 import { asOf } from '../stale.js';
@@ -166,16 +166,12 @@ function heldCell(scope, runners, reason, title) {
   return h('span', { class: ['status-stack', 'end'], 'data-scope': scope, title }, h('span', { class: 'nowrap runners-held' }, runners), h('span', { class: 'muted small runners-note' }, reason));
 }
 
-// A drain holds the machine's runners, unless it was undone on the machine
-// itself ("Undrained locally"): then they serve, and are down with the machine.
-const holds = m => !!m.drain && m.drain.state !== 'overridden';
-
 function runnersCell(m) {
   // Nothing of it is meant to run: the count and why, never "0 of 0" (#649).
   const all = m.runners.total, runners = `${all} ${all === 1 ? 'runner' : 'runners'}`;
   // Draining with nothing left running: held with the machine, never "0 of
   // 0". A drain comes before a stop mark, as in the server's counts.
-  if (all > 0 && !m.runners.online && holds(m)) return heldCell(`runners-held:${m.id}`, runners, 'held: machine draining', 'The machine is draining: its runners take no new jobs until it serves again.');
+  if (all > 0 && !m.runners.online && drainHolds(m)) return heldCell(`runners-held:${m.id}`, runners, 'held: machine draining', 'The machine is draining: its runners take no new jobs until it serves again.');
   if (all > 0 && m.stopped) return heldCell(`runners-held:${m.id}`, runners, 'machine stopped on purpose', 'The machine was stopped on purpose. Its runners take no jobs until it is started again.');
   if (all > 0 && m.runners.stopped === all) return heldCell(`runners-held:${m.id}`, runners, all === 1 ? 'stopped on purpose' : 'all stopped on purpose', STOPPED_RULE);
   if (m.status === 'offline') return h('span', { title: `${m.runners.total} runners, none online` }, kit.dash());
@@ -196,7 +192,7 @@ function runnersCell(m) {
   const waiting = waitingNote(m), old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
   const stopped = m.runners.stopped || 0;
   // The rest that is down: a fault, unless the machine is draining.
-  const off = holds(m) ? 0 : Math.max(0, m.runners.total - m.runners.online - stopped);
+  const off = drainHolds(m) ? 0 : Math.max(0, m.runners.total - m.runners.online - stopped);
   const notes = [
     stopped > 0 ? [`${m.runners.online} online · ${stopped} stopped on purpose`, off ? [' · ', offlineFlag(off)] : null] : null,
     // Some down and none stopped on purpose: a fault, said in its colour.
