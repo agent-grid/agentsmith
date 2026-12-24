@@ -59,8 +59,12 @@
   font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 28px; font-weight: 500;
   line-height: 1.15; letter-spacing: -0.01em; white-space: nowrap; color: var(--as-text);
 }
-a.stat-value { border-bottom: 0; }
-a.stat-value:hover { color: var(--as-link); }
+/* A figure that opens its list keeps its look; hover and focus show the link */
+a.stat-value, a.stat-fig, a.stat-link { border-bottom: 0; color: inherit; border-radius: var(--as-radius-sm); }
+a.stat-value { color: var(--as-text); }
+a.stat-value:hover, a.stat-value:focus-visible, .stat-sub a.stat-fig:hover .mono, .stat-sub a.stat-fig:focus-visible .mono, a.stat-link:hover, a.stat-link:focus-visible, a.stat-link:hover .mono {
+  color: var(--as-link); text-decoration: underline; text-underline-offset: 3px;
+}
 .stat-unit { font-size: 14px; color: var(--as-text-muted); margin-left: 2px; }
 .stat-of { font-size: 13px; color: var(--as-text-muted); letter-spacing: 0; }
 .stat-value .na { font-size: 26px; }

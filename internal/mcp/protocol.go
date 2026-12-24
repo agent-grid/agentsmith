@@ -98,7 +98,7 @@ func operateToolAccess(name string) ToolAccess {
 	switch name {
 	case "get_join_command":
 		return OperateReadTool
-	case "drain_machine", "undrain_machine", "create_join_command", "revoke_join_command":
+	case "drain_machine", "undrain_machine", "create_join_command", "revoke_join_command", "sync_github_now":
 		return OperateWriteTool
 	}
 	return 0
@@ -492,7 +492,7 @@ func (t Tool) annotations() map[string]bool {
 	write := t.Access == OperateWriteTool
 	idempotent := !write || t.Name == "drain_machine" || t.Name == "undrain_machine" || t.Name == "revoke_join_command"
 	return map[string]bool{
-		"readOnlyHint": !write, "destructiveHint": write && t.Name != "revoke_join_command", "idempotentHint": idempotent, "openWorldHint": false,
+		"readOnlyHint": !write, "destructiveHint": write && t.Name != "revoke_join_command" && t.Name != "sync_github_now", "idempotentHint": idempotent, "openWorldHint": false,
 	}
 }
 

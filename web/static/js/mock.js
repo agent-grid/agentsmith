@@ -2190,8 +2190,10 @@ function githubRoute(method, p, body) {
     return out;
   }
   if (route === 'GET /api/ui/github/connection') return ghConnection();
-  if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
+  if (route === 'GET /api/ui/github/sync') return { ...githubStatus(Date.now()), ...(SCENARIO === 'syncing' ? { retry_pending: true } : {}) };
   if (route === 'POST /api/ui/github/sync') {
+    if (SCENARIO === 'syncrefused') throw Object.assign(new ApiError(429, 'rate_limited', 'Try again in 24 seconds.'), { retryAfter: 24 });
+    if (SCENARIO === 'synclow') throw new ApiError(429, 'rate_limited', 'The GitHub allowance is low: 1412 requests are left and a sync on request needs 1600. It refills in 23 min; the regular sync goes on.');
     if (gh.cooldown && Date.now() < (gh.cooldownUntil ||= Date.now() + 8000)) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
     if (['failed', 'not_installed'].includes(gh.appToken) && !gh.retrying) {
       gh.retrying = true;
