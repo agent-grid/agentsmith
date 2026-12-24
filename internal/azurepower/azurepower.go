@@ -89,6 +89,10 @@ type Config struct {
 	TenantID, ClientID, CertFile, KeyFile string
 }
 
+// Format prints a fixed word for every verb: the ids and the paths of a
+// Config stay out of every log line.
+func (Config) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "azurepower.Config") }
+
 // Client is one signed-in app registration.
 type Client struct {
 	tenant, clientID string

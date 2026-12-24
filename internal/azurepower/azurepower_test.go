@@ -610,6 +610,15 @@ func TestNothingLeaks(t *testing.T) {
 				t.Fatalf("%s prints %.40q", verb, p)
 			}
 		}
+		// The settings too: ids and the paths of both files.
+		cfg := Config{TenantID: testTenant, ClientID: testClient, CertFile: "/home/runner/FAKE-CERT-PATH", KeyFile: "/home/runner/FAKE-KEY-PATH"}
+		for _, v := range []any{cfg, &cfg, struct{ C Config }{cfg}, &struct{ C *Config }{&cfg}, []Config{cfg}, map[string]Config{"a": cfg}} {
+			p := fmt.Sprintf(verb, v)
+			holds(p, append(secrets, "FAKE-CERT-PATH", "FAKE-KEY-PATH", "/home"))
+			if !strings.Contains(p, "azurepower.Config") && !strings.Contains(p, "0x") {
+				t.Fatalf("%s prints %.40q", verb, p)
+			}
+		}
 	}
 }
 
