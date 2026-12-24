@@ -33,6 +33,7 @@ var currentOnly = []string{"No job is waiting", "Nothing is running", "Nothing r
 // waiting and 16 running, each said with its time, age and why, and says what
 // is live. It never states a zero.
 func TestPausedSyncOverview(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 console.log(parts(await overview("paused")));
 process.exit(0);`)
@@ -63,6 +64,7 @@ process.exit(0);`)
 // Every way for a sync not to be current is said, also with no open job
 // known, and without any sync there is no number at all.
 func TestStaleSyncWithoutOpenJobs(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const none = o => { o.running = []; o.live = { total: 0, waiting: 0, queued: 0, oldest_created_at: null, running: 0, running_fleet: 0, unconfirmed: 0 }; Object.assign(o.waiting, { jobs: 0, groups: [], idle_can_take: 0, idle_possible: 0, idle_cant_take: 0 }); o.capability = []; };
 console.log(parts(await overview("paused", none)));
@@ -107,6 +109,7 @@ process.exit(0);`)
 // Jobs, Machines and "Matching runners now" mark last known jobs too; the
 // runner counts are the agents' and never turn unknown with GitHub's groups.
 func TestStaleSyncOtherPages(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const jobs = await import("./js/pages/jobs.js");
 const labels = await import("./js/runnerlabels.js");
@@ -167,6 +170,7 @@ process.exit(0);`)
 // keep the live busy and online counts and say when membership was verified.
 // "status unknown" is only for a machine whose own agent did not report.
 func TestStaleGroupMembershipKeepsLiveCountsOnMachines(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const machines = await import("./js/pages/machines.js");
 const labels = await import("./js/runnerlabels.js");
@@ -210,6 +214,7 @@ process.exit(0);`)
 // drawn five hours later has the same waits, tones and rows; only the age of
 // the sync changes. Jobs that had waited a short time then never look late.
 func TestPausedWaitsDoNotGrow(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const real = Date.now;
 const answer = (await handle("GET", "/api/ui/overview?window=1h", null, "paused"));
@@ -254,6 +259,7 @@ process.exit(0);`)
 
 // The Machines tooltip says when its jobs waited, too.
 func TestMachineWaitingTipLastKnown(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const mw = { match_runners: 2, match_busy: 1, possible_runners: 1, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }], stale: true, as_of: "2026-01-02T03:04:05Z" };
 console.log(w.machineWaitingTip(mw).join("|"));`)
@@ -268,6 +274,7 @@ console.log(w.machineWaitingTip(mw).join("|"));`)
 // #507: a slowed sync whose data is over 15 minutes old, the next one due in
 // three: last known, with when the next one comes.
 func TestSlowedPastItsTimeSaysWhenNext(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 console.log(parts(await overview("paused", o => {
   const last = new Date(Date.now() - 15.1 * 60e3).toISOString();
@@ -293,6 +300,7 @@ process.exit(0);`)
 // Machine detail has no sync line of its own: with last known jobs in its
 // table, one says as of when, since the rows' cells do not.
 func TestMachineJobsSayAsOfWhen(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const { jobsPanel } = await import("./js/pages/machine.js");
 const now = Date.now(), ago = m => new Date(now - m * 60e3).toISOString();

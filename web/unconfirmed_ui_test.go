@@ -10,6 +10,7 @@ import (
 // "Running 17h": its pill reads "running?" and its time cell says as of when
 // GitHub has not confirmed it. Confirmed jobs keep their usual words.
 func TestUnconfirmedJobWords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {

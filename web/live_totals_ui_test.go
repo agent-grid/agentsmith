@@ -9,6 +9,7 @@ import (
 // number on the Overview is exact, and only the Live jobs table says it is
 // cut, with a link to the Jobs page. The same once they are only last known.
 func TestLiveTotalsPastTheListCap(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const read = main => {
   console.log(["tile:Waiting for a runner", "tile:Running", "tile:Busy runners", "live-cut", "stale"].map(k => k + ": " + scopeText(main, k)).join("\n"));
@@ -54,6 +55,7 @@ process.exit(0);`)
 
 // The mock's project filter narrows the totals like the server's.
 func TestMockLiveTotalsFollowTheProjectFilter(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const all = await handle("GET", "/api/ui/overview?window=1h", null, "backlog");
 let sum = 0;

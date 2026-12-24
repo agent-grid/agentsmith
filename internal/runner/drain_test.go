@@ -864,12 +864,23 @@ func TestDrainVerifyRefusesAMissingCorruptOrReusedPidRecord(t *testing.T) {
 
 func TestDrainSignalIsOneSIGINTToTheGroup(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "got")
-	cmd := exec.Command("/bin/sh", "-c", `trap 'echo INT > "$0"; exit 0' INT; trap 'echo TERM > "$0"; exit 0' TERM; while :; do sleep 0.05; done`, out)
+	ready := out + ".ready"
+	cmd := exec.Command("/bin/sh", "-c", `trap 'echo INT > "$0"; exit 0' INT; trap 'echo TERM > "$0"; exit 0' TERM; : > "$0.ready"; while :; do sleep 0.05; done`, out)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// A signal before the traps are set kills the shell without a record.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatal("the shell never set its traps")
+		}
+	}
 	if err := NewDrainer().signal(cmd.Process.Pid); err != nil {
 		t.Fatal(err)
 	}

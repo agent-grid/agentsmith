@@ -9,6 +9,7 @@ import (
 // card's ⋯ menu, shown only while disconnected; the connected card shows
 // sync and runner status lines.
 func TestGitHubCardMenuOnlyWhenDisconnected(t *testing.T) {
+	t.Parallel()
 	probe := `await new Promise(r => setTimeout(r, 600));
 const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
 console.log((find(card, "gh-menu") ? "menu" : "nomenu") + " | " + card.textContent.replace(/\s+/g, " ").trim());`
@@ -38,6 +39,7 @@ console.log((find(card, "gh-menu") ? "menu" : "nomenu") + " | " + card.textConte
 
 // The words of the two status lines.
 func TestGitHubStatusWords(t *testing.T) {
+	t.Parallel()
 	out := runCardScript(t, "connected", `const { syncWords, runnersWords } = await import("./js/pages/github.js");
 const now = Date.parse("2026-11-22T14:10:00Z");
 console.log([
@@ -57,6 +59,7 @@ console.log([
 // Add machine asks for a one-time runner token only without a remembered
 // one, and links to GitHub's fine-grained token page.
 func TestRunnerTokenPrompt(t *testing.T) {
+	t.Parallel()
 	out := runCardScript(t, "connected", `const rt = await import("./js/runnertoken.js");
 const u = new URL(rt.tokenURL("acme/web"));
 console.log([
@@ -77,6 +80,7 @@ console.log([
 // Provider rules moved to Jobs: the dialog module carries the editor and
 // the page links to it.
 func TestManageProvidersOnJobs(t *testing.T) {
+	t.Parallel()
 	out := runCardScript(t, "connected", `const pr = await import("./js/providerrules.js");
 const src = await import("node:fs").then(fs => fs.readFileSync(new URL("./js/pages/jobs.js", import.meta.url), "utf8"));
 console.log([typeof pr.openProviderRules, typeof pr.providerRulesSection, src.includes("Manage providers…")].join("|"));`)
@@ -88,6 +92,7 @@ console.log([typeof pr.openProviderRules, typeof pr.providerRulesSection, src.in
 // A remembered runner token shows Forget; asking each time doesn't. The
 // prompt tells the user to pick the repository on GitHub's page.
 func TestForgetRememberedToken(t *testing.T) {
+	t.Parallel()
 	probe := `await new Promise(r => setTimeout(r, 600));
 const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
 console.log(find(card, "gh-forget") ? "forget" : "none");`

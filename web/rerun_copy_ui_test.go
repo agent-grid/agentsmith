@@ -7,6 +7,7 @@ import "testing"
 // keyboard and touch reach it) saying it is not counted;
 // a job that ran is not marked.
 func TestJobsListMarksRerunCopy(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const jobs = await import("./js/pages/jobs.js");
 const job = { id: 11, status: "completed", conclusion: "success", run_attempt: 2, started_at: "2026-01-01T00:00:00Z" };

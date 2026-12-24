@@ -7,6 +7,7 @@ import (
 
 // #188: machine alerts in words, and ?mock=saturated carrying all three.
 func TestMachinePressureWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const p = await import("./js/pressure.js");
 const now = Date.parse("2026-11-30T12:00:00Z");
 const w = a => { const x = p.alertWords(a, now); return [x.what, x.meta].filter(Boolean).join(" | "); };
@@ -30,6 +31,7 @@ console.log([
 }
 
 func TestMockSaturatedMachineAlerts(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const ov = await handle("GET", "/api/ui/overview?window=24h", null, "saturated");
 console.log(ov.machine_alerts.map(a => a.kind + ":" + a.severity).join(","));
@@ -46,6 +48,7 @@ console.log(Array.isArray(d.machine_alerts));`)
 // #510: swap as used / total, "no swap", or as before from an older agent;
 // the fullest disk with its mount, and an older agent's unnamed one.
 func TestSwapAndDiskWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const p = await import("./js/pressure.js");
 const w = await import("./js/waiting.js");
 const G = 1024 ** 3;

@@ -85,6 +85,15 @@ type BurstState struct {
 	// EarlierRead: of the jobs in Groups, those a sync before the last read.
 	EarlierRead *EarlierRead `json:"earlier_read,omitempty"`
 	Day         BurstUsage   `json:"day"`
+	// ExistingNoAgent: online runners without an agent that carry a pool's
+	// labels and serve one of its repos. They count as VMs that exist, so
+	// Wanted is at most max_vms less these.
+	ExistingNoAgent int `json:"existing_no_agent,omitempty"`
+	// Of the runner lists of the pools' repos. Unknown: runners without an
+	// agent there are in no number here, so Wanted may be too high. Stale: the
+	// same, because a list is old: what is on it is left out, and what started
+	// since is missing.
+	NoAgentRead
 }
 
 // BurstGroup is the waiting jobs of one repo and label set.

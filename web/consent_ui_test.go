@@ -10,6 +10,7 @@ import (
 // #200: release-lane words without collisions (signal-ci, product-ci pass),
 // the "asks for less" example from the chosen platform.
 func TestRoleWordsAndLessExample(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const l = await import("./js/labels.js");
 const f = await import("./js/fleetflow.js");
 const out = ["signal-ci", "product-ci", "design-ci", "shipyard", "sign", "signing", "prod-ci", "production", "ios-release", "notarize", "ship-it", "promote"]
@@ -25,6 +26,7 @@ process.exit(0);`)
 
 // #192: the runner-orders words and the consent line for a waiting group.
 func TestConsentWords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
@@ -62,6 +64,7 @@ process.exit(0);`)
 // A server-sent command that fails the re-check is never shown: the fixed
 // line instead; invalid runner orders show no command at all.
 func TestConsentCommandsRechecked(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
@@ -85,6 +88,7 @@ process.exit(0);`)
 // short, the undo command has its own box (no trailing period copied), and
 // a consent suggestion ends with a link to add the runners.
 func TestConsentSlot2Notes(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
@@ -116,6 +120,7 @@ process.exit(0);`)
 // The word rule (#205 security Low): trailing digits, prd, a fixed word
 // with a platform word, and look-alike letters in job names.
 func TestReleaseWordsLow(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const l = await import("./js/labels.js");
 const roles = ["prod1", "ship2", "sign2", "promote2", "prd", "prd-ci", "prodmac", "shipios", "signmac", "productionmac", "signal-ci", "product-ci", "shipyard", "design-ci"]
   .map(x => x + "=" + (l.roleError(x) ? "refused" : "ok")).join(" ");
@@ -133,6 +138,7 @@ process.exit(0);`)
 
 // ?mock=waiting machines carry runner_orders too (Devin slot 1 on #205).
 func TestMockWaitingMachinesHaveRunnerOrders(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 const w = await import("./js/mock_waiting.js");
 w.useFixture("waiting");
@@ -147,6 +153,7 @@ process.exit(0);`)
 // #205 round 2: the link prefills the suggested role; a 9th role says the
 // maximum is reached; the machine page doesn't repeat its sentence.
 func TestConsentRound2(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
@@ -177,6 +184,7 @@ process.exit(0);`)
 // A custom waiting label is explained without an enable suggestion.
 // An explicit size from a consent link still prefills the dialog.
 func TestMockWaitingOneSuggestionAndPrefill(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 const w = await import("./js/mock_waiting.js");
 w.useFixture("labels");
@@ -211,6 +219,7 @@ d2.close(); d3.close();`)
 }
 
 func TestInfrastructureLabelsStayOutOfDashboardSuggestions(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const { addConsent, classify } = await import("./js/mock_waiting.js");
 const { ordersHelp, poolLabels } = await import("./js/consent.js");
@@ -264,6 +273,7 @@ process.exit(0);`)
 // command shows, the hint names a size and the machine's pool labels, and
 // a command with anything else after --labels < is refused.
 func TestConsentSizePlaceholder(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
@@ -292,6 +302,7 @@ process.exit(0);`)
 }
 
 func TestConsentWithNoSuggestedRepo(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const { ordersHelp } = await import("./js/consent.js");
 const allow = "sudo agentsmith agent provision allow OWNER/REPO --labels <size>";

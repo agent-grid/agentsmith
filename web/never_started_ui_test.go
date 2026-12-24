@@ -7,6 +7,7 @@ import "testing"
 // duration, and the Overview's queue tile counts it apart. The mock fleet has
 // one of each kind.
 func TestCancelledWaitingJobs(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const jobs = await import("./js/pages/jobs.js");
 const api = (await import("./js/api.js")).api;

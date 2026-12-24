@@ -10,6 +10,7 @@ import (
 // The summary line's waiting facts (SPEC.md §7 "Waiting jobs") count only
 // buckets with queue data; null is "no queue data", never "nothing waited".
 func TestWaitingSummary(t *testing.T) {
+	t.Parallel()
 	got := runChartsJS(t, `
 const pts = [
   { waiting_jobs: null, waiting_oldest_s: null },
@@ -31,6 +32,7 @@ console.log([none.buckets, none.waitedPct, none.longestS].map(String).join(" "))
 // The lane draws one bar per bucket where jobs waited, hatches buckets
 // without queue data, and leaves the main plot's series alone.
 func TestRunnersChartWaitingLane(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
@@ -70,6 +72,7 @@ process.exit(0);`)
 
 // The words beside the waiting count, and the links.
 func TestWaitingWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const now = { jobs: 6, idle_runners: 4, idle_can_take: 0, idle_possible: 0, idle_cant_take: 4, idle_cant_take_reserved: 1, idle_cant_take_labels: 3, idle_cant_take_scope: 0,
   groups: [{ repo: "acme/web", labels: ["self-hosted", "macos", "mac-ci"], jobs: 6, hosted: false, eligible: 2, eligible_busy: 2, possible: 0 }] };
@@ -128,6 +131,7 @@ await handle("POST", "/api/ui/login", { password: "x" }, "");
 // them; the mac pool is busy, the release runner reserved, and the chart's
 // queue lane has no data before recording began.
 func TestMockWaitingState(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const ov = await handle("GET", "/api/ui/overview?window=24h", null, "waiting");
 const w = ov.waiting;
@@ -159,6 +163,7 @@ console.log(waitingQueued + " " + ms.items.map(m => m.display_name + ":" + (m.ru
 // The default mock carries the new contract fields too: every point has
 // the waiting keys, null before queue recording began (3 h before load).
 func TestMockDefaultQueueSeries(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const ov = await handle("GET", "/api/ui/overview?window=24h", null, "");
 const ts = ov.timeseries;
@@ -174,6 +179,7 @@ console.log([keys, early, late, typeof ov.waiting.jobs, Array.isArray(ov.waiting
 // ?mock=waiting under a project filter: waiting follows the filter, runners
 // and the can't-take band stay fleet-wide and are listed in fleet_wide.
 func TestMockWaitingProjectFilter(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const ov = await handle("GET", "/api/ui/overview?window=24h&repos=acme/api", null, "waiting");
 const last = ov.timeseries[ov.timeseries.length - 1];

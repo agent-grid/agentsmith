@@ -155,7 +155,8 @@ type labelsUnknownReasons struct {
 	groups  runnerGroupsInventory
 	watched []string
 	loaded  bool
-	refused map[string]string // repo → reason
+	refused map[string]string    // repo → reason
+	readAt  map[string]time.Time // repo → when its list was read, of those not_listed
 }
 
 // reason is for a runner registered at scope (lower-case); identified is
@@ -193,6 +194,10 @@ func (w *labelsUnknownReasons) reason(ctx context.Context, scope string, identif
 			reason = api.LabelsListRefused
 		default:
 			reason = api.LabelsNotListed
+			if w.readAt == nil {
+				w.readAt = map[string]time.Time{}
+			}
+			w.readAt[scope] = last.CheckedAt
 		}
 	}
 	w.refused[scope] = reason

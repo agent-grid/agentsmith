@@ -568,13 +568,14 @@ func mcpWaitWhy(g api.WaitingGroup, ev *mcp.Evidence) {
 	machines := func(ms []api.WaitingMachine) []mcp.WaitMatching {
 		var out []mcp.WaitMatching
 		for _, m := range ms {
-			out = append(out, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
+			out = append(out, mcp.WaitMatching{NoAgent: m.NoAgent, MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
 				Pressure: nonNil(m.Pressure), LabelsUnknown: m.LabelsUnknown, Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
 				DiskPct: mcp.PctPtr(m.DiskPct), DiskMount: mcp.CleanMount(m.DiskMount), MemPct: mcp.PctPtr(m.MemPct)})
 		}
 		return out
 	}
 	ev.Cause, ev.Matching, ev.PossibleMatching = g.Cause, machines(g.Matching), machines(g.PossibleMatching)
+	ev.NoAgentRead = mcpNoAgent(g.NoAgentRead)
 	for _, it := range g.Idle {
 		ev.Idle = append(ev.Idle, mcp.WaitIdle{Reason: it.Reason, Runners: it.Runners, OS: it.OS, Arch: it.Arch, Scope: mcp.Clean(it.Scope),
 			Missing: cleanLabels(it.Missing), ReservedLabel: mcp.Clean(it.ReservedLabel)})

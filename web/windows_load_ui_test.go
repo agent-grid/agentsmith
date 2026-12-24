@@ -12,6 +12,7 @@ import (
 // panel and the Machines list's CPU hover use it; ?mock=windows serves a
 // Windows machine with null loads beside Unix machines with numbers.
 func TestLoadWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const l = await import("./js/load.js");
 const win = { os: "windows" }, lin = { os: "linux" };
 console.log([
@@ -29,6 +30,7 @@ process.exit(0);`)
 }
 
 func TestWindowsMachineNoLoad(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
