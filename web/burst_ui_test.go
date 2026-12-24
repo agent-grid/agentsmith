@@ -11,34 +11,43 @@ import (
 )
 
 // The dry run's panel in sentences (SPEC.md §3.7): how many VMs would start,
-// what holds the rest back and which setting that is, and what the last 24
-// hours would have cost, with how much of them was recorded. The limits are
-// those of the saved settings.
+// what holds the rest back and which setting that is, and a rough cost of the
+// recorded part of the last 24 hours. The limits are those of the saved settings.
 func TestBurstWords(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, `const b = await import("./js/burst.js");
 const set = { wait_s: 600, max_vms: 6, max_vm_hours_per_day: 48, max_usd_per_day: 10 };
 const day = (peak_vms, vm_hours, hours_covered, peak_unserved = 0) => ({ peak_vms, vm_hours, usd: vm_hours / 2, hours_covered, peak_unserved });
 const say = (x, more) => console.log(b.burstWords({ max_usd_per_day: 10, unserved: 0, groups: [], ...x }, { ...set, ...more }).join(" / ").replace(" This is a dry run: nothing is started and nothing is spent.", " DRY."));
-say({ wanted: 0, day: day(0, 0, 0) });
+say({ wanted: 0, day: day(2, 0, 0) });
+say({ wanted: 0, day: day(0, 0, 0.1) });
 say({ wanted: 1, day: day(1, 0.5, 3) }, { wait_s: 90 });
 say({ wanted: 6, unserved: 1, reason: "max_vms", day: day(6, 41.25, 24, 29) });
 say({ wanted: 0, unserved: 1, reason: "max_vms", existing_no_agent: 1, day: day(1, 1, 24) }, { max_vms: 1 });
-say({ wanted: 0, unserved: 3, reason: "hours_cap", existing_no_agent: 2, day: day(0, 0, 24, 1) });
+say({ wanted: 0, unserved: 3, reason: "hours_cap", existing_no_agent: 2, day: day(2, 19, 24, 1) }, { max_vm_hours_per_day: 19 });
+say({ wanted: 0, unserved: 3, reason: "hours_cap", day: day(2, 48, 24) });
 say({ wanted: 0, unserved: 3, reason: "spend_cap", day: day(2, 30, 24) });
-say({ wanted: 0, reason: "stale", day: day(2, 1, 24) });
+say({ wanted: 0, reason: "stale", as_of: new Date().toISOString(), day: day(0, 0, 24) });
 const read_at = new Date().toISOString(), hm = new Date(read_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-for (const jobs of [1, 92]) console.log(b.burstWords({ wanted: 5, as_of: read_at, day: day(0, 0, 0), earlier_read: { jobs, read_at } }, set).join(" / ").replaceAll(hm, "HH:MM").replace(/(HH:MM) [^ .]+/g, "$1 ZONE"));`)
+const at = (x, st) => console.log(b.burstWords({ wanted: 5, as_of: read_at, day: day(0, 0, 0), ...x }, set, st).join(" / ").replaceAll(hm, "HH:MM").replace(/(HH:MM) [^ .,]+/g, "$1 ZONE"));
+for (const jobs of [1, 92]) at({ earlier_read: { jobs, read_at } });
+at({}, { asOf: "", why: "" });`)
+	const cost = "It counts only the time jobs waited too long, not how long they then run, so the real cost can be very different."
+	const none = "If cloud VMs were turned on, none would start now. DRY. / "
+	const five = "If cloud VMs were turned on, 5 would start now for jobs that have waited over 10 min. This is a dry run: nothing is started and nothing is spent. Read at HH:MM ZONE. / Too little of the last 24 hours is recorded to show a cost. / "
 	want := strings.Join([]string{
-		"If cloud VMs were turned on, none would start now. DRY. / Nothing was recorded in the last 24 hours, so there is no cost to show.",
-		"If cloud VMs were turned on, 1 would start now for a job that has waited over 1.5 min. DRY. / The last 24 hours would have cost about $0.25; your limit is $10.00 a day. That is 0.5 VM-hours (the hours of all VMs added up), with at most 1 VM at once. Only 3.0 of the 24 hours were recorded, so the real numbers may be higher.",
-		"If cloud VMs were turned on, 6 would start now for jobs that have waited over 10 min. DRY. / 1 more job would keep waiting, because your limit is 6 VMs at once. To change it, see “VMs at once, at most” above. / The last 24 hours would have cost about $20.63; your limit is $10.00 a day. That is 41.3 VM-hours (the hours of all VMs added up), with at most 6 VMs at once. Your limits would have kept up to 29 jobs waiting at a time.",
-		"If cloud VMs were turned on, none would start now. DRY. / 1 job would keep waiting, because your limit is 1 VM at once. To change it, see “VMs at once, at most” above. / 1 runner has the labels of your cloud VMs but no AgentSmith agent. It counts toward your limit of 1 VM at once. / The last 24 hours would have cost about $0.50; your limit is $10.00 a day. That is 1.0 VM-hours (the hours of all VMs added up), with at most 1 VM at once.",
-		"If cloud VMs were turned on, none would start now. DRY. / 3 jobs would keep waiting, because your limit is 48 VM-hours a day and the last 24 hours would have used it up. To change it, see “VM-hours a day, at most”, under “More limits” above. / 2 runners have the labels of your cloud VMs but no AgentSmith agent. They count toward your limit of 6 VMs at once. / In the last 24 hours no cloud VM would have started. Your limits would have kept up to 1 job waiting at a time.",
-		"If cloud VMs were turned on, none would start now. DRY. / 3 jobs would keep waiting, because your limit is $10.00 a day and the last 24 hours would have used it up. To change it, see “Spend a day, at most, US$” above. / The last 24 hours would have cost about $15.00; your limit is $10.00 a day. That is 30.0 VM-hours (the hours of all VMs added up), with at most 2 VMs at once.",
-		"How many cloud VMs would start now is not known: the list of waiting jobs is not up to date. DRY. / The last 24 hours would have cost about $0.50; your limit is $10.00 a day. That is 1.0 VM-hours (the hours of all VMs added up), with at most 2 VMs at once.",
-		"If cloud VMs were turned on, 5 would start now for jobs that have waited over 10 min. This is a dry run: nothing is started and nothing is spent. Read at HH:MM ZONE. / Nothing was recorded in the last 24 hours, so there is no cost to show. / 1 of the waiting jobs was last seen on GitHub at HH:MM ZONE and may have started since.",
-		"If cloud VMs were turned on, 5 would start now for jobs that have waited over 10 min. This is a dry run: nothing is started and nothing is spent. Read at HH:MM ZONE. / Nothing was recorded in the last 24 hours, so there is no cost to show. / 92 of the waiting jobs were last seen on GitHub at HH:MM ZONE and may have started since.",
+		none + "Too little of the last 24 hours is recorded to show a cost.",
+		none + "In the 0.1 hours recorded of the last 24, no cloud VM would have started.",
+		"If cloud VMs were turned on, 1 would start now for a job that has waited over 1.5 min. DRY. / Rough cost for the 3.0 hours recorded of the last 24: $0.25 (your limit is $10.00 a day). " + cost + " At most 1 VM at once.",
+		"If cloud VMs were turned on, 6 would start now for jobs that have waited over 10 min. DRY. / 1 more job would keep waiting, because of your limit of 6 VMs at once. To change it, see “VMs at once, at most” above. / Rough cost for the last 24 hours: $20.63 (your limit is $10.00 a day). " + cost + " At most 6 VMs at once. Your limits would have kept up to 29 jobs waiting at a time.",
+		none + "1 job would keep waiting, because of your limit of 1 VM at once. To change it, see “VMs at once, at most” above. / 1 online runner without an AgentSmith agent has the labels listed under “Jobs that may use them”, so it counts toward your limit of 1 VM at once. / Rough cost for the last 24 hours: $0.50 (your limit is $10.00 a day). " + cost + " At most 1 VM at once.",
+		none + "3 jobs would keep waiting, because the last 24 hours would already have used up your limit of 19 VM-hours a day. To change it, see “VM-hours a day, at most” (under “More limits”) above. / 2 online runners without an AgentSmith agent have the labels listed under “Jobs that may use them”, so they count toward your limit of 6 VMs at once. / Rough cost for the last 24 hours: $9.50 (your limit is $10.00 a day), for 19.0 VM-hours (the hours of all VMs added up). " + cost + " At most 2 VMs at once. Your limits would have kept up to 1 job waiting at a time.",
+		none + "3 jobs would keep waiting, because the last 24 hours would already have used up your limits of 48 VM-hours a day and $10.00 a day. To change them, see “VM-hours a day, at most” (under “More limits”) and “Spend a day, at most, US$” above. / Rough cost for the last 24 hours: $24.00 (your limit is $10.00 a day), for 48.0 VM-hours (the hours of all VMs added up). " + cost + " At most 2 VMs at once.",
+		none + "3 jobs would keep waiting, because the last 24 hours would already have used up your limit of $10.00 a day. To change it, see “Spend a day, at most, US$” above. / Rough cost for the last 24 hours: $15.00 (your limit is $10.00 a day). " + cost + " At most 2 VMs at once.",
+		"How many cloud VMs would start now is not known: the list of waiting jobs is not up to date. DRY. / In the last 24 hours, no cloud VM would have started.",
+		five + "1 of the waiting jobs was last seen on GitHub at HH:MM ZONE and may have started since.",
+		five + "92 of the waiting jobs were last seen on GitHub some time ago, the first of them at HH:MM ZONE, and may have started since.",
+		"How many cloud VMs would start now is not known: the list of waiting jobs is not up to date. This is a dry run: nothing is started and nothing is spent. / Too little of the last 24 hours is recorded to show a cost.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -62,13 +71,13 @@ func TestBurstReasonsHaveWords(t *testing.T) {
 	}
 	want := map[string]string{
 		"":            "One for each job that waited that long.",
-		"not_overdue": "No job has waited over 10 min yet.",
+		"not_overdue": "None of these jobs has waited over 10 min.",
 		"public_repo": "Public repositories get no cloud VMs.",
 		"no_pool":     "This repository with these labels is not in the list “Jobs that may use them” above.",
-		"idle_runner": "Free runners of yours can take 2 of these jobs.",
+		"idle_runner": "Free runners of yours can take 2 of these jobs, so they need no VM.",
 		"max_vms":     "Your limit of 6 VMs at once allows no more.",
-		"hours_cap":   "Your limit of 48 VM-hours a day would be used up.",
-		"spend_cap":   "Your limit of $10.00 a day would be used up.",
+		"hours_cap":   "The last 24 hours would already have used up your limit of 48 VM-hours a day.",
+		"spend_cap":   "The last 24 hours would already have used up your limit of $10.00 a day.",
 		"stale":       "GitHub was not read recently.",
 	}
 	used := map[string]bool{"": true}
@@ -82,16 +91,16 @@ func TestBurstReasonsHaveWords(t *testing.T) {
 	}
 	in, _ := json.Marshal(want)
 	got := runJS(t, `const { burstReason } = await import("./js/burst.js");
-const set = { wait_s: 600, max_vms: 6, max_vm_hours_per_day: 48, max_usd_per_day: 10 };
-for (const [reason, want] of Object.entries(`+string(in)+`)) { const got = burstReason({ overdue: 5, wanted: 3, reason }, set); if (got !== want) console.log(reason, got); }
-console.log(burstReason({ overdue: 1, wanted: 1 }, set), burstReason({ overdue: 3, wanted: 2, reason: "idle_runner" }, set));`)
-	if got != "One for the job that waited that long. A free runner of yours can take 1 of these jobs." {
+const set = { wait_s: 600, max_vms: 6, max_vm_hours_per_day: 48, max_usd_per_day: 10 }, b = { day: { usd: 9.99 } };
+for (const [reason, want] of Object.entries(`+string(in)+`)) { const got = burstReason({ waiting: 5, overdue: 5, wanted: 3, reason }, b, set); if (got !== want) console.log(reason, got); }
+for (const [g, usd] of [[{ overdue: 1, wanted: 1 }], [{ overdue: 3, wanted: 2, reason: "idle_runner" }], [{ waiting: 1, overdue: 0, reason: "not_overdue" }], [{ reason: "hours_cap" }, 10]]) console.log(burstReason(g, { day: { usd } }, set));`)
+	if got != "One for the job that waited that long.\nA free runner of yours can take 1 of these jobs, so it needs no VM.\nThis job has not waited over 10 min.\nThe last 24 hours would already have used up your limits of 48 VM-hours a day and $10.00 a day." {
 		t.Error(got)
 	}
 }
 
 // The table: for which jobs, how many of them waited that long, how many VMs
-// would start and why. A number that may be too high says so, one that is not
+// would start and why. A number that may be wrong says so, one that is not
 // known is no 0, and without a job to serve it says that.
 func TestBurstDetailRows(t *testing.T) {
 	t.Parallel()
@@ -102,19 +111,19 @@ const g = (overdue, wanted, reason, waiting = 5) => ({ repo: "acme/web", labels:
 const show = (x, st) => { const kids = burstDetail({ wanted: 3, unserved: 0, max_usd_per_day: 10, day: null, groups: [], ...x }, set, st); console.log(squash(kids[1])); let labels = []; walk(kids[1], n => { if (n.tag === "td") labels.push(n.attrs["data-label"]); }); return labels; };
 const groups = [g(3, 2, "idle_runner"), g(1, 1, undefined, 1), g(0, 0, "not_overdue")];
 console.log(show({ groups }).slice(0, 4).join("|"));
-show({ groups, no_agent_unknown: [{ scope: "acme/web", reason: "list_refused" }] });
+show({ groups: [...groups, g(3, 0, "max_vms")], no_agent_unknown: [{ scope: "acme/web", reason: "list_refused" }] });
 show({ groups: [g(3, 0, "stale")], wanted: 0, reason: "stale" });
 show({ groups: [], wanted: 0 });
 show({ groups: [], wanted: 0, reason: "stale" });
 process.exit(0);`)
-	const head = "Repository and labels Waited over 10 min Would start Why acme/web linux large "
+	const head = "Repository and runner labels Waited over 10 min Would start Why acme/web linux large "
 	want := strings.Join([]string{
-		head + "3 of 5 jobs 2 VMs A free runner of yours can take 1 of these jobs. acme/web linux large 1 of 1 job 1 VM One for the job that waited that long. acme/web linux large 0 of 5 jobs No VM No job has waited over 10 min yet.",
-		"Repository and labels|Waited over 10 min|Would start|Why",
-		head + "3 of 5 jobs up to 2 VMs A free runner of yours can take 1 of these jobs. acme/web linux large 1 of 1 job at most 1 VM One for the job that waited that long. acme/web linux large 0 of 5 jobs No VM No job has waited over 10 min yet.",
+		head + "3 of 5 jobs 2 VMs A free runner of yours can take 1 of these jobs, so it needs no VM. acme/web linux large 1 of 1 job 1 VM One for the job that waited that long. acme/web linux large 0 of 5 jobs No VM None of these jobs has waited over 10 min.",
+		"Repository and runner labels|Waited over 10 min|Would start|Why",
+		head + "3 of 5 jobs about 2 VMs A free runner of yours can take 1 of these jobs, so it needs no VM. acme/web linux large 1 of 1 job about 1 VM One for the job that waited that long. acme/web linux large 0 of 5 jobs No VM None of these jobs has waited over 10 min. acme/web linux large 3 of 5 jobs Perhaps none Your limit of 6 VMs at once allows no more.",
 		head + "3 of 5 jobs Not known GitHub was not read recently.",
-		"No waiting job could use a cloud VM.",
-		"Nothing was recorded in the last 24 hours, so there is no cost to show.",
+		"No job is waiting that a cloud VM could take.",
+		"Too little of the last 24 hours is recorded to show a cost.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -385,9 +394,13 @@ console.log("focus on the mode: " + (document.activeElement === mode));
 document.activeElement = null;
 await store.burst({ mode: "off" });
 console.log("focus left alone: " + (document.activeElement === null));
+api.settings = async () => { throw new ApiError(500, "internal", "internal error"); };
+await store.burst({ mode: "dry_run" });
+reads.shift().ok(ov(2));
+await say("only the settings fail");
 `)
 	table := func(n string) string {
-		return "If cloud VMs were turned on, " + n + " would start now for jobs that have waited over 12 min. This is a dry run: nothing is started and nothing is spent. Repository and labels Waited over 12 min Would start Why acme/web linux 2 of 3 jobs 2 VMs One for each job that waited that long. Nothing was recorded in the last 24 hours, so there is no cost to show. | 0 open"
+		return "If cloud VMs were turned on, " + n + " would start now for jobs that have waited over 12 min. This is a dry run: nothing is started and nothing is spent. Repository and runner labels Waited over 12 min Would start Why acme/web linux 2 of 3 jobs 2 VMs One for each job that waited that long. Too little of the last 24 hours is recorded to show a cost. | 0 open"
 	}
 	want := strings.Join([]string{
 		"off: hidden | 0 open",
@@ -409,9 +422,10 @@ console.log("focus left alone: " + (document.activeElement === null));
 		"off elsewhere: hidden | 0 open",
 		"focus on the mode: true",
 		"focus left alone: true",
+		"only the settings fail: Couldn't load what would start.",
 	}, "\n")
 	// The error's tip has its own words between the sentence and Retry.
-	got = regexp.MustCompile(`(?m)^(fails: Couldn't load what would start\.).* Retry \| 0 open$`).ReplaceAllString(got, "$1")
+	got = regexp.MustCompile(`(?m)^((?:only the settings )?fails?: Couldn't load what would start\.).* Retry \| 0 open$`).ReplaceAllString(got, "$1")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
