@@ -116,6 +116,7 @@ const REASON = {
   github_login: 'GitHub is read with a personal login',
   github_unreadable: 'GitHub can\'t be read',
   job_gone: 'the job no longer waits',
+  job_not_checked: 'its jobs could not be checked in time; a later decision goes on',
   server_error: 'the server failed; its log says more',
 };
 export const reasonWords = code => REASON[code] || code;
