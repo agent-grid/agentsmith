@@ -24,7 +24,7 @@ console.log("jobs: " + list.items.length + " " + marked.length + " " + marked.so
 console.log("current: " + squash(durCell({ ...marked[0], unconfirmed: false })));
 process.exit(0);`)
 	for _, want := range []string{
-		"mode: finished", " 13 As of ", "All on your own runners. 3 more probably finished.",
+		"mode: finished", " 13 As of ", "All with agent 3 likely done",
 		"13 running · 133 waiting · 3 probably finished", "probably finished", "Runner went idle ", ", waiting for GitHub to confirm", "Had run ",
 		"jobs: 16 3 false Probably finished", "current: Runner went idle ",
 	} {
@@ -51,17 +51,14 @@ for (const tweak of [all(16), all(1), current(16), current(1)]) console.log(scop
 process.exit(0);`)
 	lines := strings.Split(strings.TrimSpace(got), "\n")
 	wants := []string{
-		"16 were running then; all have probably finished since.",
-		"1 was running then; it has probably finished since.",
-		"GitHub still shows 16 running; all have probably finished.",
-		"GitHub still shows 1 running; it has probably finished.",
+		" 0 As of ", " 0 As of ", " 0 16 likely done", " 0 1 likely done",
 	}
 	if len(lines) != len(wants) {
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, want := range wants {
-		if !strings.Contains(lines[i], want) || !strings.Contains(lines[i], "outside it. 0 ") {
-			t.Errorf("lacks a 0 and %q in\n%s", want, lines[i])
+		if !strings.Contains(lines[i], want) || !strings.HasSuffix(lines[i], []string{" 16 likely done", " 1 likely done"}[i%2]) {
+			t.Errorf("lacks %q or the likely done in\n%s", want, lines[i])
 		}
 		for _, bad := range []string{"Nothing", " more "} {
 			if strings.Contains(lines[i], bad) {

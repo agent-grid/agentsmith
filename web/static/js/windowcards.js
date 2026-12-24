@@ -5,6 +5,7 @@
 import { h, fmtDur, fmtNum, fmtPct, isNum, na } from './dom.js';
 import { icon } from './status.js';
 import * as kit from './kit/index.js';
+import { mono, dots, line, fig, figures, row, facts } from './cardparts.js';
 import { pctl, PCTL_ABOUT } from './pctl.js';
 import { providerName, OWN_NO_AGENT, OWN_NO_AGENT_HELP } from './providers.js';
 import { fleetGroups, outOfReach, unlabelledGroups, WAIT_WARN_S } from './waiting.js';
@@ -29,9 +30,7 @@ const PERCENTILES = [
 // 100 for p99. With fewer it would be one job's value under a big name.
 const jobsFor = p => (p === 50 ? 1 : Math.ceil(100 / Math.min(p, 100 - p)));
 
-const mono = t => h('span', { class: 'mono' }, t);
 const dur = v => (isNum(v) ? mono(fmtDur(v)) : na());
-const dots = parts => parts.filter(Boolean).flatMap((p, i) => (i ? [' · ', p] : [p]));
 
 // The durations of kind ('duration' or 'queue') in Overview.jobs: every number
 // that enough of the n jobs back, and few(p), why another is a dash.
@@ -43,15 +42,9 @@ function lengths(j, kind, n) {
 }
 
 // The figures under the large number: each a value over its label.
-const ladder = (l, shadeOf) => h('div', { class: 'stat-ladder' }, PERCENTILES.filter(x => x.card && x.p !== 50).map(x => {
-  const shade = l.at(x.p) === null ? null : shadeOf(x);
-  return h('div', { class: ['stat-fig', shade], 'data-scope': `p${x.p}` }, h('span', { class: 'mono' }, l.cell(x.p)), pctl(x.p));
-}));
-const line = (...kids) => h('div', { class: 'stat-line' }, kids);
+const ladder = (l, shadeOf) => figures(PERCENTILES.filter(x => x.card && x.p !== 50)
+  .map(x => fig(`p${x.p}`, l.cell(x.p), pctl(x.p), l.at(x.p) === null ? null : shadeOf(x))));
 
-// In the info button, under its first line: one row per fact, its name and its value.
-const row = (key, what, value, title) => h('div', { class: 'stat-fact', 'data-scope': `fact-${key}`, title: title || null }, h('dt', null, what), h('dd', null, value));
-const facts = list => (list.some(Boolean) ? h('dl', { class: 'stat-facts' }, list) : null);
 const lengthRows = l => [row('avg', 'Average', dur(l.mean)), ...PERCENTILES.filter(x => !x.card).map(x => row(`p${x.p}`, pctl(x.p), l.cell(x.p)))];
 
 // ---------------------------------------------------------------------------
@@ -66,7 +59,7 @@ function jobsTile(j, props) {
     bar: share ? kit.stackBar({ label: 'Jobs', legend: false, minPct: 2, segments: [
       { label: 'Ok', value: ok, tone: 'pass', title: `Ok: ${share}` }, { label: 'Failed', value: 100 - ok, tone: 'fail', title: `Failed: ${fmtNum(failed)}` }], format: v => (v === ok ? share : fmtNum(failed)) }) : null,
     sub: share ? line(h('span', { class: 'mono stat-ok' }, share), ' ok') : line(j.count > 0 ? 'None ok or failed' : 'No jobs'),
-    info: ['Jobs on this fleet, created in this window. Skipped jobs and re-run copies are left out.', facts([row('failed', 'Failed', mono(fmtNum(failed)), 'Failed or timed out'), row('cancelled', 'Cancelled', mono(fmtNum(j.cancelled || 0)), 'Not in the ok share')]), 'Ok: success ÷ (success + failed + timed out). Cancelled is left out.'],
+    info: ['Jobs on this fleet, created in this window. Skipped jobs and re-run copies are left out.', facts([row('failed', 'Failed or timed out', mono(fmtNum(failed))), row('cancelled', 'Cancelled', mono(fmtNum(j.cancelled || 0)))]), 'Ok: success ÷ (success + failed + timed out). Cancelled is left out.'],
   });
 }
 
@@ -93,7 +86,7 @@ function queueTile(j) {
       line(j.queue_jobs > 0 ? [mono(fmtNum(j.queue_over_5m)), ` ${j.queue_over_5m === 1 ? 'job' : 'jobs'} over 5m`] : 'No jobs started')],
     info: ['From created to started, on your own runners, with or without an agent.', facts([...lengthRows(l), isNum(j.queue_over_5m_pct) ? row('over-5m', 'Over 5m', [mono(fmtPct(j.queue_over_5m_pct, 1)), ` of ${fmtNum(j.queue_jobs)} jobs`]) : null,
       c && c.count ? row('cancelled-waiting', 'Cancelled while waiting', mono(fmtNum(c.count))) : null,
-      c && c.count ? row('superseded', 'of them, for a newer run', mono(fmtNum(c.superseded)), 'Replaced by a newer run of the same branch, workflow and event') : null]),
+      c && c.count ? row('superseded', 'of them, for a newer run', mono(fmtNum(c.superseded))) : null]),
       'Cancelled while waiting counts up to the cancel; it may have waited for an approval, not a runner. Jobs still waiting are left out.', PCTL_ABOUT],
   });
 }
@@ -116,7 +109,7 @@ function utilizationTile(d, props) {
     bar: kit.gauge({ value: v, threshold: UTIL_THRESHOLD, label: 'Utilization' }),
     sub: words.some(Boolean) ? h('div', { class: ['stat-line', full || partial ? 'warn' : null] }, full || partial ? icon('warn') : null, h('span', null, dots(words))) : null,
     info: ['Busy ÷ online runner time, from machine samples. Samples are kept 7 days.',
-      facts([row('coverage', 'Telemetry', isNum(cov) ? mono(fmtPct(cov, 0)) : na(), 'Share of time with samples, over the machines seen in this window')]), `Above the mark, ${UTIL_THRESHOLD}%, jobs start to queue.`],
+      facts([row('coverage', 'Time with samples', isNum(cov) ? mono(fmtPct(cov, 0)) : na())]), `Above the mark, ${UTIL_THRESHOLD}%, jobs start to queue.`],
   });
 }
 

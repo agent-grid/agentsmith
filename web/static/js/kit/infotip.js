@@ -1,7 +1,7 @@
 // InfoTip: an info-icon button that opens a small popover with a definition,
 // caveat or diagnostic. Definitions live here, never as prose on the page.
 //
-//   infoTip(content, { label, key })   → <span class="infotip">
+//   infoTip(content, { label, key, face }) → <span class="infotip">
 //     content  string | Node | Array<string|Node>; each array item is a line.
 //     label    accessible name of the button, e.g. 'About median queue time'
 //              (default 'More info').
@@ -9,6 +9,8 @@
 //              + runner root hash). Only keyed tips that were pinned open
 //              (click/keyboard) are re-opened after a refresh; see
 //              kit/preserve.js. No key: never restored.
+//     face     what the button shows in place of the icon: a count that
+//              opens its list. label is still its whole name.
 //   tip.update(content)                → replace the text in place (the
 //                                         button keeps focus and open state).
 //   tipFacts([[term, value], …])       → a compact <dl> for use as content,
@@ -44,13 +46,13 @@ export function tipFacts(pairs) {
   return h('dl', { class: 'tip-facts' }, pairs.filter(Boolean).flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
 }
 
-export function infoTip(content, { label = 'More info', key } = {}) {
+export function infoTip(content, { label = 'More info', key, face } = {}) {
   const id = `infotip-${++seq}`;
   const pop = h('div', { class: 'infotip-pop', id, hidden: true }, lines(content));
   const btn = h('button', {
-    type: 'button', class: 'infotip-btn', 'aria-label': label,
+    type: 'button', class: ['infotip-btn', face ? 'text' : null], 'aria-label': label,
     'aria-expanded': 'false', 'aria-controls': id, 'aria-describedby': id,
-  }, lucide('info'));
+  }, face || lucide('info'));
   const wrap = h('span', { class: 'infotip', 'data-tip-key': key || null }, btn, pop);
   let pinned = false;
   let leaveT = null;

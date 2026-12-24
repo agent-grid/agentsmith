@@ -13,7 +13,7 @@ import { dryRunLine } from '../burst.js';
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, fmtAgo, elapsed } from '../dom.js';
 import { api } from '../api.js';
 import { runnerStates, runnerSummary, waitingSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
-import { pill, icon, jobPill, unconfirmedCell, stoppedOnPurpose, STOPPED_RULE } from '../status.js';
+import { pill, icon, jobPill, unconfirmedCell, stoppedOnPurpose } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as labels from '../runnerlabels.js';
@@ -23,14 +23,15 @@ import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, outsideLabel, outsideTitle, OWN_NO_AGENT, OWN_NO_AGENT_HELP, OWN_NO_AGENT_LIMITS, OTHER_HELP } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { groupWords, reservedWords, RESERVED_RULE, TAKE_RULE, LABELS_RULE, askWords, whyLines, waitKind, tileWords, tileIdleWords, causeText, queueRowsPlan, plainWhy, reservedMatchWords, runnersSentence, runnersTone, longWait, capabilityState, capabilityNotes, possibleCells, matchingCells } from '../waiting.js';
+import { groupWords, TAKE_RULE, LABELS_RULE, askWords, whyLines, waitKind, causeText, queueRowsPlan, plainWhy, reservedMatchWords, capabilityState, capabilityNotes, possibleCells, matchingCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
 import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
-import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleRunnersSentence, staleCapability, LIVE_NOTE } from '../stale.js';
+import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
+import { liveTiles } from '../livecards.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
 import { clock, lastRead, stamp, zoneCaption } from '../clock.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
@@ -92,7 +93,7 @@ const QUEUE_HREF = `${OPEN_JOBS_HREF}&status=queued`;
 // while no sync is current (stale) the last known, which every reader marks
 // with their time. Other unconfirmed rows (SPEC.md §3.1) stay in the table,
 // marked, but are only counted as unconfirmed.
-function liveState(d) {
+export function liveState(d) {
   const { total, waiting, queued, oldest_created_at: created, running, running_fleet: onFleet, running_own_no_agent: onOwn = 0, unconfirmed, probably_finished: finished = 0,
     waiting_earlier_read: waitingEarlier, running_earlier_read: runningEarlier } = d.live;
   // The Jobs status filter takes one value; link only when it covers all of them.
@@ -102,23 +103,6 @@ function liveState(d) {
   const stale = staleSync(d.github), at = waitsTo(stale);
   const oldest = created ? Math.max(0, (at - Date.parse(created)) / 1000) : 0;
   return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
-}
-
-// None is left running because all n have probably finished: they were running
-// at the last sync, or GitHub still shows them so while the sync is current.
-function allFinishedSentence(n, stale) {
-  const all = n === 1 ? 'it has probably finished' : 'all have probably finished';
-  return stale ? `${n} ${n === 1 ? 'was' : 'were'} running then; ${all} since.` : `GitHub still shows ${n} running; ${all}.`;
-}
-
-// Where the running jobs run, when not all of them are on the fleet.
-// "Elsewhere" is only a runner that isn't known to be the operator's.
-function runningSentence({ running, onFleet, onOwn }) {
-  const rest = running - onFleet - onOwn;
-  if (!onOwn) return `${onFleet} on your own runners, ${rest} elsewhere.`;
-  if (onOwn === running) return running === 1 ? 'It runs on your runner without an agent.' : 'All on your runners without an agent.';
-  return [onFleet ? `${onFleet} on machines with an agent` : null, `${onOwn} on your runners without ${onFleet ? 'one' : 'an agent'}`,
-    rest ? `${rest} elsewhere` : null].filter(Boolean).join(', ') + '.';
 }
 
 // Everything wrong right now, worst first. Each row: a status shape, the
@@ -337,89 +321,13 @@ function drainingRows(d, machines) {
 // Why some jobs of a count have an older read than the rest.
 const EARLIER_RULE = 'With many open runs, GitHub is asked about them in turns to save requests. These jobs are counted; one that finished since leaves the count on its turn.';
 
-function liveRow(d, ls, fw = () => null) {
-  // Under a runner scope waiting is about the same runners as the tile.
-  const m = d.machines, r = d.runners, w = d.waiting;
-  const offlineChip = (n, what) => (n > 0 ? pill('offline', `${n} ${what} offline`) : null);
-  const stoppedChip = n => (n > 0 ? pill('neutral', `${n} ${n > 1 ? 'runners' : 'runner'} stopped on purpose`, STOPPED_RULE) : null);
-  const drainingChip = n => (n > 0 ? pill('running', `${n} draining`) : null);
-  const idle = Math.max(0, r.online - r.busy);
-  const oldestKind = waitKind(ls.oldest);
-  // No current sync: last known counts, marked; without any sync, no number.
-  const st = ls.stale, unknown = !!st && !st.asOf;
-  let machinesSay = null;
-  if (m.offline > 0) machinesSay = { text: `${m.offline} ${m.offline === 1 ? 'machine is' : 'machines are'} offline.`, tone: 'warn' };
-  else if (m.total > 0 && !m.draining) machinesSay = { text: m.total === 1 ? 'Your machine is up.' : 'All machines are up.', tone: 'ok' };
-  // One plain sentence per tile: what the number means, and whether it is
-  // fine. Names, labels and breakdowns sit behind each tile's Details.
-  let runnersSay;
-  if (!r.total) runnersSay = null;
-  else if (r.stopped === r.total) runnersSay = { text: r.total === 1 ? 'The runner is stopped on purpose.' : 'All runners are stopped on purpose.' };
-  else if (!r.online) runnersSay = { text: `No runner${d.runner_scope?.scoped ? ' in this filter' : ''} is online.`, tone: 'warn' };
-  // Idle runners are "idle" and fine only while no job waits; else whether
-  // one of them can take the waiting jobs, with the wait's severity.
-  else if (st) runnersSay = { ...staleRunnersSentence(st, w, { idle, waiting: ls.waiting }), tone: runnersTone(w, ls.at) };
-  else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting > 0, count: ls.waiting });
-  let runningSay = null;
-  if (unknown) runningSay = null;
-  else if (!ls.running && ls.finished) runningSay = allFinishedSentence(ls.finished, st);
-  else if (!ls.running && st) runningSay = 'Nothing was running then.';
-  else if (!ls.running) runningSay = 'Nothing is running.';
-  else if (ls.onFleet === ls.running) runningSay = ls.running === 1 ? 'It runs on your own runners.' : 'All on your own runners.';
-  else runningSay = runningSentence(ls);
-  const earlier = (e, what) => (e ? h('span', { class: 'muted small', 'data-scope': `${what}-earlier`, title: EARLIER_RULE }, lastRead(e)) : null);
-  let waitingSay;
-  if (unknown) waitingSay = null;
-  else if (!ls.waiting) waitingSay = st ? 'No job was waiting then.' : { text: 'No job is waiting.', tone: 'ok' };
-  else {
-    waitingSay = { text: [`The oldest ${st ? 'had' : 'has'} waited `, h('span', { class: 'mono' }, fmtDur(ls.oldest)), st ? ` ${asOfClock(st)}` : '', longWait(ls.oldest)],
-      tone: oldestKind === 'queued' ? null : oldestKind };
-  }
+function liveRow(d, ls, fw, opts) {
   return kit.statRow({
-    title: 'Live now',
+    title: 'Live now', stack: true,
     // Said once for the row, not on every tile, and naming the two tiles
     // it is about: Waiting and Running keep the project filter.
     note: fw() ? h('span', { class: 'row-note', 'data-scope': 'live-scope' }, 'Machines and runners: ', fw()) : null,
-    tiles: [
-      kit.statTile({
-        label: 'Machines online', value: m.online, of: `of ${m.total}`, href: '#/machines',
-        say: machinesSay,
-        sub: [offlineChip(m.offline, m.offline > 1 ? 'machines' : 'machine'), drainingChip(m.draining)],
-        info: ['Online: a heartbeat in the last 30 s.', 'Draining machines are counted only as draining.'],
-      }),
-      kit.statTile({
-        label: 'Busy runners', value: r.busy, of: `of ${r.online} online`,
-        // The count and the cause lead; what the jobs ask for and the oldest
-        // one's wait follow, quieter.
-        say: runnersSay,
-        sub: [runnersSay && runnersSay.more ? h('span', { class: 'stat-sub-line', 'data-scope': 'runners-more' }, runnersSay.more) : null,
-          offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), stoppedChip(r.stopped), drainingChip(r.draining)],
-        more: [r.reserved > 0 ? h('span', { class: 'stat-note', 'data-scope': 'runners-reserved' }, reservedWords(r.reserved, w && w.reserved_labels)) : null,
-          st && (tileWords(w) || tileIdleWords(w)) ? h('span', { class: 'stat-note' }, staleLine(st)) : null,
-          tileWords(w) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, tileWords(w)) : null,
-          tileIdleWords(w) ? h('span', { class: 'stat-note', 'data-scope': 'runners-idle-why' }, tileIdleWords(w)) : null],
-        meter: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
-        info: ['Runners running a job now, out of runners whose listener is up.',
-          RESERVED_RULE,
-          `While jobs wait: how many idle runners can take one. ${TAKE_RULE}`],
-      }),
-      kit.statTile({
-        label: 'Waiting for a runner', value: unknown ? null : ls.waiting,
-        href: ls.allQueued ? QUEUE_HREF : null,
-        stale: st ? staleMark(st) : null,
-        say: waitingSay,
-        sub: earlier(ls.waitingEarlier, 'waiting'),
-        info: ['Jobs created in the last 72 h that no runner has started yet.',
-          'A job waits until a runner whose labels include all of its labels is idle; other idle runners can\'t take it.'],
-      }),
-      kit.statTile({
-        label: 'Running', value: unknown ? null : ls.running,
-        stale: st ? staleMark(st) : null,
-        say: runningSay && ls.running && ls.finished ? `${runningSay} ${ls.finished} more probably finished.` : runningSay,
-        sub: earlier(ls.runningEarlier, 'running'),
-        info: 'Jobs in progress on any runner: the fleet or any provider outside it.',
-      }),
-    ],
+    tiles: liveTiles(d, ls, { ...opts, queueHref: QUEUE_HREF }),
   });
 }
 
@@ -857,7 +765,9 @@ export function view(ctx, data) {
   const draining = drainingRows(d, machines);
   if (draining) main.appendChild(draining);
 
-  main.appendChild(liveRow(d, ls, fw));
+  main.appendChild(liveRow(d, ls, fw, { machines,
+    // The counts are of the runner filter's machines, by the matching inventory.
+    inScope: m => !d.runner_scope?.scoped || (labelSel?.byMachine?.[m.id]?.total || 0) > 0 }));
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
   const history = historyNote(d, win);
   if (history) main.appendChild(history);

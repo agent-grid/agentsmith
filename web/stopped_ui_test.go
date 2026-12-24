@@ -52,7 +52,7 @@ main = new Node("main"); ctx = mk(main);
 const od = await overview.load(ctx);
 overview.view(ctx, od);
 const page2 = text(main);
-console.log("overview", od.ov.runners.stopped, od.ov.runners.offline, /1 runner stopped on purpose/.test(page2), /not listening/.test(page2));
+console.log("overview", od.ov.runners.stopped, od.ov.runners.offline, /Stopped on purpose 1/.test(page2), /not listening/.test(page2));
 
 const { statusText } = await import("./js/fleetflow.js");
 console.log("repo", statusText({ runners: [{ machine_id: "a", status: "online" }, { machine_id: "a", status: "stopped" }] }));

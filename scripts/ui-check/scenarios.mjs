@@ -158,6 +158,29 @@ export const SCENARIOS = [
 
   // The five cards of the picked window: figures, no sentences, and the cards
   // that stand side by side are equally tall. The other figures open from the info button.
+  { name: 'overview-live-cards', views: VIEWS, async run(page, env) {
+    const ROW = '[data-scope="row:Live now"]', CARD = `${ROW} .stat-grid > .stat`, OFFLINE = '[data-scope="tile:Machines online"] .infotip-btn.text';
+    const tall = () => page.run(s => {
+      const h = [...document.querySelectorAll(s)].map(e => e.getBoundingClientRect().height);
+      return [h.length, innerWidth <= 600 || Math.max(...h) - Math.min(...h) < 1];
+    }, CARD);
+    const toggles = () => page.run(s => document.querySelectorAll(`${s} .fold`).length, CARD);
+    await page.goto('/?mock=waiting#/overview');
+    await page.see('[data-scope="tile:Busy runners"] .stat-ladder', 'no runner');
+    await page.check();
+    same([await tall(), await toggles()], [[4, true], 0]);
+    await env.shot('cards');
+    // The same mock with machines that are down: a state of the mock alone, not a ?mock= name.
+    await page.run(() => sessionStorage.setItem('agentsmith.mock', 'offline'));
+    await page.goto('/#/overview');
+    await page.see(OFFLINE, 'offline');
+    await page.check();
+    same([await tall(), await toggles()], [[4, true], 0]);
+    await page.run(s => document.querySelector(s).click(), OFFLINE);
+    await page.see('[data-scope="tile:Machines online"] .infotip-pop:not([hidden]) .tip-list a');
+    const [count, listed] = await page.run(s => [parseInt(document.querySelector(s).textContent, 10), document.querySelectorAll('[data-scope="tile:Machines online"] .tip-list')[0].children.length], OFFLINE);
+    same(listed, count);
+  } },
   { name: 'overview-window-cards', views: VIEWS, async run(page, env) {
     const CARD = '.stat-grid.five > .stat';
     const level = () => page.run(s => {
@@ -169,7 +192,6 @@ export const SCENARIOS = [
     await page.see('[data-scope="tile:Job length"] .stat-ladder', 'p99');
     await page.check();
     same(await level(), want(await page.run(() => innerWidth)));
-    same(await page.run(s => document.querySelectorAll(`${s} .stat-say`).length, CARD), 0);
     same(await page.run(s => document.querySelectorAll(`${s} .fold`).length, CARD), 0);
     await env.shot('cards');
     await page.run(s => document.querySelector(`${s}[data-scope="tile:Queue time"] .infotip-btn`).click(), CARD);

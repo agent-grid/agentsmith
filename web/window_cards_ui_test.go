@@ -67,18 +67,18 @@ await cards("long waits", jobs({ queue_p95_s: 1200, cancelled_waiting: { count: 
 await cards("long wait of too few", jobs({ queue_p95_s: 1200, queue_jobs: 19 }), "Queue time");
 process.exit(0);`)
 	want := strings.Join([]string{
-		"usual Jobs: 353 | <Ok: 98.3%> | <Failed: 6> | 98.3% ok | … Failed 6 / Cancelled 4",
+		"usual Jobs: 353 | <Ok: 98.3%> | <Failed: 6> | 98.3% ok | … Failed or timed out 6 / Cancelled 4",
 		"usual Job length: 2m 21s p50 | 9s p10 low | 15m 26s p95 high | 22m 00s p99 high | max 26m 02s | … Average 4m 22s / p5 8s / Finished jobs 353",
 		"usual Queue time: 2s p50 | 1s p10 low | 16s p95 | 1m 31s p99 high | 1 job over 5m | … Average 9s / p5 1s / Over 5m 0.2% of 410 jobs",
-		"usual Utilization: 55 % | … Telemetry 100%",
+		"usual Utilization: 55 % | … Time with samples 100%",
 		"usual Minutes: 1,827 min | <With agent: 1,419 min> | <Your runners without an agent: 408 min> | 408 without agent · 22% | … With agent 1,419 min · 78% / Without agent 408 min · 22%",
-		"empty Jobs: 0 | No jobs | … Failed 0 / Cancelled 0",
+		"empty Jobs: 0 | No jobs | … Failed or timed out 0 / Cancelled 0",
 		"empty Job length: – not available | – not available p10 | – not available p95 | – not available p99 | No finished jobs | … Average – not available / p5 – not available / Finished jobs 0",
 		"empty Queue time: – not available | – not available p10 | – not available p95 | – not available p99 | No jobs started | … Average – not available / p5 – not available",
-		"empty Utilization: – not available | No runner data | … Telemetry – not available",
+		"empty Utilization: – not available | No runner data | … Time with samples – not available",
 		"empty Minutes: 0 min | No finished jobs | … ",
 		"one failed of many Jobs: 20,000 | <Ok: >99.9%> | <Failed: 1> | >99.9% ok",
-		"all cancelled Jobs: 3 | None ok or failed | … Failed 0 / Cancelled 3",
+		"all cancelled Jobs: 3 | None ok or failed | … Failed or timed out 0 / Cancelled 3",
 		"1 jobs Job length: 2m 21s p50 | – needs 10 jobs p10 | – needs 20 jobs p95 | – needs 100 jobs p99 | max 26m 02s",
 		"1 jobs Queue time: 2s p50 | – needs 10 jobs p10 | – needs 20 jobs p95 | – needs 100 jobs p99 | 1 job over 5m",
 		"9 jobs Job length: 2m 21s p50 | – needs 10 jobs p10 | – needs 20 jobs p95 | – needs 100 jobs p99 | max 26m 02s",
