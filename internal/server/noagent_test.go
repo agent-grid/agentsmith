@@ -850,6 +850,26 @@ func TestMachinesNamesRunnersWithoutAgent(t *testing.T) {
 	check("nothing known of the group", "runner_groups=acme:7", "; acme groups_not_read")
 }
 
+// A list stays in use until it is 7 days old: what is on it is marked as not
+// current, and so is one with nobody on it.
+func TestMachinesNamesFromAnOldList(t *testing.T) {
+	f := newNoAgentFixture(t)
+	old := f.e.now().Add(-6 * 24 * time.Hour)
+	check := func(name string, want int) {
+		t.Helper()
+		n := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil)).NoAgent
+		if len(n.Items) != want || !n.NoAgentStale || n.NoAgentAsOf == nil || !n.NoAgentAsOf.Equal(old) || n.NoAgentUnknown != nil {
+			t.Errorf("%s: %+v, want %d of %s, stale", name, n, want, old)
+		}
+	}
+	f.vms = nil
+	f.groups(t, old)
+	f.listRepo(t, old, "302 tmp-10 busy self-hosted,linux")
+	check("one on it", 1)
+	f.listRepo(t, old)
+	check("none on it", 0)
+}
+
 // The list is capped, and says how many it leaves out.
 func TestNoAgentNamesAreCapped(t *testing.T) {
 	l := fleetListing{unread: map[string]api.NoAgentUnknown{}}

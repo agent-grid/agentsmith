@@ -705,7 +705,8 @@ type MachineList struct {
 
 // NoAgentRunners names the runners without an agent the page's filters
 // select (SPEC.md §3.5), by scope and name. More counts those left out over
-// MaxNoAgentRunners. No item with NoAgentUnknown is not "none".
+// MaxNoAgentRunners. With NoAgentStale they are last known, not now. No item
+// with NoAgentStale or NoAgentUnknown is not "none".
 type NoAgentRunners struct {
 	Items []NoAgentRunner `json:"items"`
 	More  int             `json:"more,omitempty"`

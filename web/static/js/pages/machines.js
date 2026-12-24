@@ -192,20 +192,21 @@ function driftLine(items, rel) {
 
 // The online runners GitHub lists that no agent reports, by name (SPEC.md §3.5),
 // so an expected temporary machine can be told from an unexpected runner. No
-// panel when there are none and every runner list is known; a list that is not
-// known is said, never shown as none. Names and labels are GitHub's free text.
+// panel when there are none and every runner list is known and current; a list
+// that is not is said, never shown as none, and what an old one has is last
+// known, never now. Names and labels are GitHub's free text.
 function noAgentPanel(n) {
   if (!n) return null;
-  const items = n.items || [], more = n.more || 0, unread = noAgentUnknownWords(n.no_agent_unknown);
-  if (!items.length && !unread) return null;
+  const items = n.items || [], more = n.more || 0, unread = noAgentUnknownWords(n.no_agent_unknown), old = oldListWords(n);
+  if (!items.length && !unread && !old) return null;
+  const read = clockOrStamp(n.no_agent_as_of);
   const cols = [
     { label: 'Runner', cell: r => [h('span', { class: 'mono' }, r.name || kit.dash()), h('div', { class: 'small muted' }, `Registered to ${r.scope}`)] },
-    { label: 'Status', cls: 'nowrap', cell: r => runnerPill({ listener: true, busy: r.busy }) },
+    { label: 'Status', cls: 'nowrap', cell: r => (old ? pill(r.busy ? 'running' : 'pass', `${r.busy ? 'busy' : 'idle'}, last known`, `As GitHub listed it at ${read}`) : runnerPill({ listener: true, busy: r.busy })) },
     { label: 'Labels', cell: r => (r.labels && r.labels.length ? h('span', null, r.labels.map(l => h('span', { class: 'tag' }, l))) : h('span', { class: 'muted' }, 'No labels')) },
   ];
-  const old = items.length ? oldListWords(n) : null;
   const notes = [
-    items.length ? `Online runners that GitHub lists and no AgentSmith agent reports, such as temporary VMs.${n.no_agent_as_of && !old ? ` Status as of ${clockOrStamp(n.no_agent_as_of)}.` : ''}` : null,
+    items.length ? `Online runners that GitHub lists and no AgentSmith agent reports, such as temporary VMs.${old ? ` The ones shown are last known, as GitHub listed them at ${read}.` : read ? ` Status as of ${read}.` : ''}` : null,
     more ? `${more} more ${more === 1 ? 'is' : 'are'} not shown.` : null,
     old ? `${old}.` : null,
     unread ? `${unread}.` : null,
@@ -213,7 +214,7 @@ function noAgentPanel(n) {
   return ui.panel('Runners without an agent', [
     items.length ? ui.table(cols, items, { rowKey: r => `no-agent:${r.scope}:${r.name}` }) : null,
     notes.map(t => h('div', { class: 'muted small cap-note', 'data-scope': 'no-agent-note' }, t)),
-  ], { flush: true, right: items.length ? h('span', { class: 'small muted' }, `${items.length + more} online`) : null });
+  ], { flush: true, right: items.length ? h('span', { class: 'small muted' }, `${items.length + more} online${old ? `, last known ${read}` : ''}`) : null });
 }
 
 export function view(ctx, data) {
