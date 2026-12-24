@@ -85,7 +85,7 @@ const MACHINE_STATE = {
 // and the server's own codes. A code without words is shown as it is.
 const REASON = {
   jobs_stale: 'GitHub\'s list of waiting jobs is too old',
-  jobs_unread: 'some new jobs are not read yet',
+  queue_not_read: 'some new jobs are not read yet',
   runners_stale: 'GitHub\'s list of runners is too old',
   offers_unknown: 'can\'t read what it offers, so it is left alone',
   held: 'held by a label',
