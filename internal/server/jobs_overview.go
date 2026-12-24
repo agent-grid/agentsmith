@@ -338,6 +338,9 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	step(ctx, "setup")
+	if out.ScalerAlerts, err = s.scalerAlerts(ctx, now); err != nil {
+		return out, err
+	}
 	if out.MachineAlerts, _, err = s.machineAlerts(ctx, now); err != nil {
 		return out, err
 	}

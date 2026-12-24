@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -42,19 +45,38 @@ func scalerChange(cur api.ScalerSettings, raw []byte) (api.ScalerSettings, error
 	if err := dec.Decode(&next); err != nil {
 		return cur, inputErrorf("scaler has an unknown field or a value of the wrong type")
 	}
+	// A mode alone is the way back: off, or to the dry run.
+	if _, ok := sent["mode"]; ok {
+		if _, ok := sent["stop_enabled"]; !ok {
+			next.StopEnabled = false
+		}
+		if _, ok := sent["start_enabled"]; !ok {
+			next.StartEnabled = false
+		}
+	}
 	next, err := cleanScalerSettings(next)
 	if err != nil {
 		return cur, err
 	}
-	// The one place that keeps the real thing from being turned on.
-	if next.Mode == "on" || next.StopEnabled || next.StartEnabled {
-		return cur, &conflictError{"scaler_unavailable", "This version can only show what it would start and stop (dry run)."}
+	if next.Mode == api.ScalerOff && scalerLive(next) {
+		return cur, inputErrorf("scaler can't start or stop machines with mode off: send mode dry_run")
 	}
 	return next, nil
 }
 
+// scalerLive: machines are really started or stopped.
+func scalerLive(s api.ScalerSettings) bool { return s.StopEnabled || s.StartEnabled }
+
+// scalerWidens: next acts where cur does not, or on something else. That needs
+// the password and every gate; anything else, and turning off above all, does
+// not.
+func scalerWidens(cur, next api.ScalerSettings) bool {
+	return next.StopEnabled && !cur.StopEnabled || next.StartEnabled && !cur.StartEnabled ||
+		scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || !slices.Equal(next.Machines, cur.Machines))
+}
+
 func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
-	if !slices.Contains([]string{api.ScalerOff, api.ScalerDryRun, "on"}, in.Mode) {
+	if !slices.Contains([]string{api.ScalerOff, api.ScalerDryRun}, in.Mode) {
 		return in, inputErrorf("scaler mode must be off or dry_run")
 	}
 	for _, f := range []struct {
@@ -101,6 +123,24 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 	if in.Tag, err = word("tag", in.Tag); err != nil {
 		return in, err
 	}
+	for _, f := range []struct {
+		name string
+		v    *string
+		path bool
+	}{
+		{"azure tenant_id", &in.Azure.TenantID, false}, {"azure client_id", &in.Azure.ClientID, false},
+		{"azure cert_file", &in.Azure.CertFile, true}, {"azure key_file", &in.Azure.KeyFile, true},
+	} {
+		if *f.v = strings.TrimSpace(*f.v); *f.v == "" {
+			continue
+		}
+		if f.path && (!filepath.IsAbs(*f.v) || len(*f.v) > 1000) {
+			return in, inputErrorf("scaler %s must be the full path of a file on the server", f.name)
+		}
+		if !f.path && !azureUUID.MatchString(*f.v) {
+			return in, inputErrorf("scaler %s must be an id such as 00000000-0000-0000-0000-000000000000", f.name)
+		}
+	}
 	if in.HoldLabels, err = labels("hold_labels", in.HoldLabels); err != nil {
 		return in, err
 	}
@@ -113,6 +153,13 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 			return in, inputErrorf("scaler machine %d: machine_id is missing or listed twice", i+1)
 		}
 		seen[m.MachineID] = true
+		if m.AzureID = strings.TrimSpace(m.AzureID); m.AzureID != "" {
+			if key := strings.ToLower(m.AzureID); !azureVMID.MatchString(m.AzureID) || seen[key] {
+				return in, inputErrorf("scaler machine %d: azure_id must be the full resource id of one VM, listed once", i+1)
+			} else {
+				seen[key] = true
+			}
+		}
 		if m.Region, err = word("region", m.Region); err != nil {
 			return in, err
 		}
@@ -136,13 +183,28 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 	return in, nil
 }
 
-// changeScaler applies raw to what is stored. Machines must exist.
-func changeScaler(ctx context.Context, st *store.Store, actor string, now time.Time, raw []byte) (out api.ScalerSettings, err error) {
+var (
+	azureUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+	azureVMID = regexp.MustCompile(`^(?i:/subscriptions/)[0-9a-fA-F-]{36}(?i:/resourceGroups/)[A-Za-z0-9._()-]{1,90}(?i:/providers/Microsoft\.Compute/virtualMachines/)[A-Za-z0-9._-]{1,80}$`)
+)
+
+var (
+	errScalerConfirm = errors.New("this change needs the admin password")
+	errScalerChanged = &conflictError{"scaler_changed", "The settings changed meanwhile. Look at them and try again."}
+)
+
+// changeScaler applies raw to what is stored. Machines must exist. approved is
+// the outcome that the password and the gates were checked for, nil for none.
+func changeScaler(ctx context.Context, st *store.Store, passwordHash, actor string, now time.Time, raw []byte, approved *api.ScalerSettings) (out api.ScalerSettings, err error) {
 	rows, err := st.ListMachines(ctx)
 	if err != nil {
 		return out, err
 	}
-	err = st.UpdateScalerSettings(ctx, actor, now, func(cur api.ScalerSettings) (api.ScalerSettings, error) {
+	open, err := st.OpenScalerActions(ctx, now)
+	if err != nil {
+		return out, err
+	}
+	err = st.UpdateScalerSettings(ctx, passwordHash, actor, now, func(cur api.ScalerSettings) (api.ScalerSettings, error) {
 		next, err := scalerChange(cur, raw)
 		if err != nil {
 			return cur, err
@@ -154,24 +216,59 @@ func changeScaler(ctx context.Context, st *store.Store, actor string, now time.T
 				return cur, inputErrorf("scaler machine %d: no machine has this id", i+1)
 			}
 		}
+		// A start or stop that was sent is looked up until it is over.
+		for _, a := range open {
+			same := func(s api.ScalerSettings) (m api.ScalerMachine) {
+				if i := slices.IndexFunc(s.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID }); i >= 0 {
+					m = s.Machines[i]
+				}
+				return m
+			}
+			if a.Kind == api.ScalerAuto && a.EndedAt == nil && a.Stage != store.ScalerConfirmed && (next.Azure != cur.Azure || same(next).AzureID != same(cur).AzureID) {
+				return cur, &conflictError{"scaler_action_open", "A machine is being started or stopped. Turn starts and stops off, and change this when it is over."}
+			}
+		}
 		out = next
+		if scalerWidens(cur, next) {
+			if approved == nil {
+				return cur, errScalerConfirm
+			}
+			if !reflect.DeepEqual(*approved, next) {
+				return cur, errScalerChanged
+			}
+		}
 		return next, nil
 	})
 	return out, err
 }
 
-func (s *Server) patchScaler(w http.ResponseWriter, r *http.Request, raw []byte) {
-	_, err := changeScaler(r.Context(), s.Store, store.ActorDashboard, s.Now(), raw)
+// patchScaler saves what needs no confirmation at once, without a look at Azure
+// or GitHub: turning off works while they are down.
+func (s *Server) patchScaler(w http.ResponseWriter, r *http.Request, raw []byte, password string) {
+	ctx := r.Context()
+	next, err := changeScaler(ctx, s.Store, "", store.ActorDashboard, s.Now(), raw, nil)
+	if errors.Is(err, errScalerConfirm) {
+		hash := s.confirmedPasswordHash(w, r, nil, func() string { return password }, "scaler settings")
+		if hash == "" {
+			return
+		}
+		if err = s.scalerGates(ctx, next); err == nil {
+			_, err = changeScaler(ctx, s.Store, hash, store.ActorDashboard, s.Now(), raw, &next)
+		}
+	}
 	var conflict *conflictError
-	if errors.As(err, &conflict) {
+	switch {
+	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, conflict.code, conflict.msg)
 		return
-	}
-	if err != nil {
+	case errors.Is(err, store.ErrPasswordChanged):
+		writeError(w, http.StatusUnauthorized, "unauthorized", "The admin password changed; sign in again.")
+		return
+	case err != nil:
 		s.writeInputOrInternal(w, r, err)
 		return
 	}
-	st, err := s.settings(r.Context())
+	st, err := s.settings(ctx)
 	if err != nil {
 		s.internalError(w, r, err)
 		return
@@ -208,7 +305,10 @@ func (c *cli) scaler(args []string) error {
 		return err
 	}
 	defer st.Close()
-	set, err := changeScaler(context.Background(), st, store.ActorCLI, time.Now(), []byte(raw))
+	set, err := changeScaler(context.Background(), st, "", store.ActorCLI, time.Now(), []byte(raw), nil)
+	if errors.Is(err, errScalerConfirm) {
+		return errors.New("only the dashboard can turn starts or stops on, or change Azure, the tag or the machines while they are on; turn them off first")
+	}
 	if err != nil {
 		return err
 	}

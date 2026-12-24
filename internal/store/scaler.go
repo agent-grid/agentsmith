@@ -25,13 +25,19 @@ const stateScaler = "scaler"
 var ErrScalerMoved = errors.New("another scaler decision was recorded meanwhile")
 
 // UpdateScalerSettings changes the settings in one transaction, with one audit
-// row. An error from fn writes nothing.
-func (s *Store) UpdateScalerSettings(ctx context.Context, actor string, now time.Time, fn func(cur api.ScalerSettings) (api.ScalerSettings, error)) error {
+// row. An error from fn writes nothing. With a passwordHash that must still be
+// the admin password's.
+func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor string, now time.Time, fn func(cur api.ScalerSettings) (api.ScalerSettings, error)) error {
 	tx, err := s.DB.BeginTx(ctx, nil) // immediate: no other writer until it ends
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if passwordHash != "" {
+		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+			return err
+		}
+	}
 	cur, err := scalerSettings(ctx, tx)
 	if err != nil {
 		return err
@@ -115,33 +121,46 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 	}
 	// The clock was set back: what is open began now at the latest, or it would
 	// stay open until that time comes again.
-	if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET at = ?1 WHERE at > ?1 AND (ended_at = 0 OR ended = 'failed')`, Unix(at)); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET at = ?1, sent_at = MIN(sent_at, ?1), tried_at = MIN(tried_at, ?1), idle_since = MIN(idle_since, ?1), due_at = MIN(due_at, ?1) WHERE at > ?1 AND (ended_at = 0 OR ended = 'failed')`, Unix(at)); err != nil {
 		return err
 	}
 	for id, how := range ended {
+		if how == "on" { // a runner is online: the machine is on, whatever Azure answered
+			if err := scalerPowerTx(ctx, tx, id, true, at); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ? WHERE id = ? AND ended_at = 0`, Unix(at), how, id); err != nil {
 			return err
 		}
 	}
 	for _, a := range rows {
-		var js [3]string
-		for i, v := range []any{a.Demand, a.Takes, a.Steps} {
-			raw, err := json.Marshal(v)
-			if err != nil {
-				return err
-			}
-			if js[i] = string(raw); js[i] == "null" {
-				js[i] = "[]"
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO scaler_actions (at, machine_id, action, kind, refused, detail, requires,
-			demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			Unix(a.At), a.MachineID, a.Action, a.Kind, a.Refused, a.Detail, a.Requires, js[0], js[1], a.WaitedS, a.IdleS, a.USDPerHour, js[2],
-			nullZero(a.EndedAt), a.Ended); err != nil {
+		if _, err := addScalerRow(ctx, tx, a); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func addScalerRow(ctx context.Context, tx *sql.Tx, a api.ScalerAction) (id int64, err error) {
+	var js [3]string
+	for i, v := range []any{a.Demand, a.Takes, a.Steps} {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return 0, err
+		}
+		if js[i] = string(raw); js[i] == "null" {
+			js[i] = "[]"
+		}
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO scaler_actions (at, machine_id, action, kind, refused, detail, requires,
+		demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, tries, idle_since, due_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		Unix(a.At), a.MachineID, a.Action, a.Kind, a.Refused, a.Detail, a.Requires, js[0], js[1], a.WaitedS, a.IdleS, a.USDPerHour, js[2],
+		nullZero(a.EndedAt), a.Ended, a.Stage, nullZero(a.SentAt), nullZero(a.TriedAt), a.Tries, nullZero(a.IdleSince), nullZero(a.DueAt))
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
 func nullZero(t *time.Time) int64 {
@@ -151,7 +170,7 @@ func nullZero(t *time.Time) int64 {
 	return Unix(*t)
 }
 
-const scalerColumns = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended`
+const scalerColumns = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job`
 
 // OpenScalerActions are the starts and stops that are not over, and the starts
 // that failed after failedSince, oldest first.
@@ -175,15 +194,23 @@ func (s *Store) scalerActions(ctx context.Context, q string, args ...any) ([]api
 	for rows.Next() {
 		var a api.ScalerAction
 		var at, ended int64
+		var times [5]int64
 		var demand, takes, steps string
 		if err := rows.Scan(&a.ID, &at, &a.MachineID, &a.Action, &a.Kind, &a.Refused, &a.Detail, &a.Requires, &demand, &takes,
-			&a.WaitedS, &a.IdleS, &a.USDPerHour, &steps, &ended, &a.Ended); err != nil {
+			&a.WaitedS, &a.IdleS, &a.USDPerHour, &steps, &ended, &a.Ended,
+			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob); err != nil {
 			return nil, err
 		}
 		a.At = Time(at)
 		if ended != 0 {
 			t := Time(ended)
 			a.EndedAt = &t
+		}
+		for i, dst := range []**time.Time{&a.SentAt, &a.TriedAt, &a.ConfirmedAt, &a.IdleSince, &a.DueAt} {
+			if times[i] != 0 {
+				t := Time(times[i])
+				*dst = &t
+			}
 		}
 		for raw, dst := range map[*string]any{&demand: &a.Demand, &takes: &a.Takes, &steps: &a.Steps} {
 			if err := json.Unmarshal([]byte(*raw), dst); err != nil {
@@ -196,10 +223,11 @@ func (s *Store) scalerActions(ctx context.Context, q string, args ...any) ([]api
 }
 
 // RunnerIdleSince is, per machine id and root hash, since when a runner is idle,
-// for those whose last report shows them idle.
+// for those whose last report shows them idle. A time without reports, as while
+// the agent or the server is upgraded, is no end of it; a boot is.
 func (s *Store) RunnerIdleSince(ctx context.Context) (map[[2]string]time.Time, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, root_hash, idle_since FROM runners
-		WHERE listener = 1 AND busy = 0 AND idle_since IS NOT NULL AND idle_at = last_seen_at`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, root_hash, quiet_since FROM runners
+		WHERE listener = 1 AND busy = 0 AND quiet_since IS NOT NULL AND idle_at = last_seen_at`)
 	if err != nil {
 		return nil, err
 	}

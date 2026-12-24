@@ -16,8 +16,15 @@ const (
 	// StartTimeout is how long a real start may take before it has failed, and
 	// how long demand waits for one in a dry run without an assumed start time.
 	StartTimeout = 10 * time.Minute
+	// WrongPoolStarts: work that a machine that is on would take, were it not
+	// for its labels, may still start a machine. It is reported either way.
+	// The one place that decides it.
+	WrongPoolStarts = true
 	// FailedHold keeps a machine that did not come on from being chosen again.
 	FailedHold = time.Hour
+	// JustReady is how long work that became ready holds back every machine that
+	// fits it: it may be handed out right now.
+	JustReady = time.Minute
 )
 
 // Why a machine is not started or not stopped.
@@ -31,7 +38,12 @@ const (
 	OffersUnknown  = "offers_unknown" // what it offers could not be read
 	PriceUnknown   = "price_unknown"
 	StartFailed    = "start_failed" // it did not come on lately
-	NoMachine      = "no_machine"   // no listed machine that is off meets the requirement
+	StopFailed     = "stop_failed"  // it did not go off lately
+	NotIdle        = "not_idle"     // it works, or not idle for long enough
+	WorkWaits      = "work_waits"   // it could take work that waits
+	NotListed      = "not_listed"
+	Stopping       = "stopping"   // it is being stopped: no capacity, and started only once it is off
+	NoMachine      = "no_machine" // no listed machine that is off meets the requirement
 	MaxOn          = "max_on"
 	MaxUSD         = "max_usd"
 	NoLimitSet     = "no_limit_set"    // no daily limit on the money
@@ -62,28 +74,35 @@ const (
 
 // Settings are the rules.
 type Settings struct {
-	DryRun       bool // a start never brings a machine on, a stop never turns one off
-	StartEnabled bool // machines that were stopped can be started again
-	Wait, Idle   time.Duration
-	StartTime    time.Duration // assumed; 0: not known
-	MaxOn, Step  int
-	MaxUSDPerDay float64        // 0: not set, and nothing is started
-	MinOn        map[string]int // requirement → machines that stay on for it
+	// Starts and Stops are for real; without them a start never brings a machine
+	// on and a stop never turns one off. Only with Starts can a machine that was
+	// stopped come back.
+	Starts, Stops bool
+	Wait, Idle    time.Duration
+	StartTime     time.Duration // assumed; 0: not known
+	MaxOn, Step   int
+	MaxUSDPerDay  float64        // 0: not set, and nothing is started
+	MinOn         map[string]int // requirement → machines that stay on for it
 }
 
 // Demand is one piece of work that waits.
 type Demand struct {
 	ID       string
-	Since    time.Time
+	Since    time.Time // when it became ready to be done
 	Requires string
 	// StopOnly: that it still waits is not confirmed, or what it requires is not
 	// known. It starts nothing, but no machine that serves it is stopped.
 	StopOnly bool
+	// Unknown: what it requires is not known. It then holds back one machine of
+	// each Kind that might do.
+	Unknown bool
 }
 
 // Slot does one piece of work at a time.
 type Slot struct {
 	Serves map[string]bool // the requirements it meets for certain
+	Near   map[string]bool // those it would meet but for its labels
+	Kind   string          // slots of one kind offer the same
 	Online bool            // work would reach it now
 	Free   bool            // as far as known it could take work now
 }
@@ -101,6 +120,9 @@ type Machine struct {
 	Draining bool
 	Hold     string // what holds it, "" for nothing
 	Reserved bool
+	// CantStart and CantStop: why the last try was refused, until it is tried
+	// again.
+	CantStart, CantStop string
 	// OffersUnknown: Slots leave out something that could not be read.
 	OffersUnknown bool
 	Slots         []Slot
@@ -126,7 +148,7 @@ type Open struct {
 	At      time.Time
 	Demand  []string // what caused the start
 	Takes   []string // what the machine would have done of it
-	Failed  bool     // a start that failed, kept for FailedHold
+	Failed  bool     // it had no effect; kept for FailedHold
 }
 
 // How a start or stop ended.
@@ -190,13 +212,22 @@ const (
 	StateOff        = "off"
 	StateStarting   = "starting"
 	StateWouldStart = "would_start" // dry run: decided to start
-	StateWouldStop  = "would_stop"  // dry run: decided to stop
+	StateStopping   = "stopping"
+	StateWouldStop  = "would_stop" // dry run: decided to stop
 	StateIdle       = "idle"
 	StateBusy       = "busy"
 	StateDraining   = "draining"
 	StateBusyOdd    = "busy_unknown"
 	StatePowerOdd   = "power_unknown"
 )
+
+// Mismatch is work that waits while machines that are on have a free slot for it
+// but for its labels.
+type Mismatch struct {
+	Requires string
+	Demand   []string
+	Machines []string
+}
 
 // State is one listed machine after the decision.
 type State struct {
@@ -211,15 +242,14 @@ type Decision struct {
 	Actions  []Action
 	Refusals []Refusal
 	Ended    []End
+	Mismatch []Mismatch
 	States   []State
 	On       int // listed machines on, or not known to be off
 }
 
 // Decide is the whole decision.
 func Decide(in Input) Decision {
-	d := decider{in: in, started: map[string]Open{}, stopped: map[string]bool{}, failed: map[string]bool{}}
-	d.settle()
-	d.spend()
+	d := newDecider(in)
 	if in.Stale {
 		d.out.Stale = true
 	} else {
@@ -230,15 +260,75 @@ func Decide(in Input) Decision {
 	return d.out
 }
 
+func newDecider(in Input) *decider {
+	d := &decider{in: in, started: map[string]Open{}, stopped: map[string]bool{}, failed: map[string]bool{}, stopFailed: map[string]bool{}, stopping: map[string]bool{}}
+	d.settle()
+	d.spend()
+	d.hold()
+	return d
+}
+
+// Recheck is why machine id may not be started for req, or stopped, right now;
+// Reason "" when it may. in is read again right before the act; whether the
+// demand behind a start still waits is the caller's to ask. An earlier try of
+// the same act does not count.
+func Recheck(in Input, id string, stop bool, req string) Refusal {
+	in.Open = slices.DeleteFunc(slices.Clone(in.Open), func(o Open) bool { return o.Machine == id && o.Stop == stop && !o.Failed })
+	d := newDecider(in)
+	no := func(reason, detail string) Refusal {
+		return Refusal{Machine: id, Stop: stop, Reason: reason, Requires: req, Detail: detail}
+	}
+	m, listed := d.machine(id)
+	if !listed {
+		return no(NotListed, "")
+	}
+	if in.Stale {
+		return no(Stale, "")
+	}
+	if stop {
+		if due, why := CantStop(m, in.Settings, in.Now); why != "" {
+			return no(why, m.BusyWhy)
+		} else if !due {
+			return no(NotIdle, "")
+		}
+		if why, what := d.keep(m); why != "" {
+			return Refusal{Machine: id, Stop: true, Reason: why, Requires: what}
+		}
+		return Refusal{}
+	}
+	if d.noStart.Reason != "" {
+		return d.noStart
+	}
+	if d.stopping[id] {
+		return no(Stopping, "")
+	}
+	if why := d.cantStart(m, req); why != "" {
+		return no(why, "")
+	}
+	if m.Hold != "" {
+		return no(Held, "")
+	}
+	if d.out.On >= in.Settings.MaxOn {
+		return no(MaxOn, "")
+	}
+	if d.spent+d.hourly+*m.USDPerHour > in.Settings.MaxUSDPerDay {
+		return no(MaxUSD, "")
+	}
+	return Refusal{}
+}
+
 type decider struct {
-	in      Input
-	out     Decision
-	started map[string]Open // machines being started, by id
-	stopped map[string]bool // machines that would be off by now
-	failed  map[string]bool
-	hourly  float64 // what the machines on and being started cost an hour
-	spent   float64 // an upper bound of what the day cost so far
-	noStart Refusal // why nothing at all is started; Reason "" when that is not so
+	in         Input
+	out        Decision
+	started    map[string]Open // machines being started, by id
+	stopped    map[string]bool // machines that are being stopped, or would be off by now
+	failed     map[string]bool
+	stopFailed map[string]bool
+	stopping   map[string]bool // of stopped, those really being stopped: on until that is confirmed
+	hourly     float64         // what the machines on and being started cost an hour
+	spent      float64         // an upper bound of what the day cost so far
+	held       map[string]bool // machines kept for work that waits
+	noStart    Refusal         // why nothing at all is started; Reason "" when that is not so
 }
 
 func (d *decider) machine(id string) (Machine, bool) {
@@ -261,8 +351,17 @@ func (d *decider) settle() {
 		age, how := d.in.Now.Sub(o.At), ""
 		switch {
 		case o.Failed:
-			d.failed[o.Machine] = d.failed[o.Machine] || age < FailedHold
+			failed := d.failed
+			if o.Stop {
+				failed = d.stopFailed
+			}
+			failed[o.Machine] = failed[o.Machine] || age < FailedHold
 			continue
+		case o.DryRun && (o.Stop && d.in.Settings.Stops || !o.Stop && d.in.Settings.Starts):
+			how = EndDone // decided before the real thing was switched on
+		case o.Stop && !o.DryRun:
+			// Whoever stops it says when it is over.
+			d.stopped[o.Machine], d.stopping[o.Machine] = true, true
 		case o.Stop && listed && m.Power == Off:
 			how = EndOff
 		case o.Stop && listed && (m.Busy == Working || m.Busy == Idle && m.IdleFrom.After(o.At)):
@@ -300,7 +399,7 @@ func (d *decider) settle() {
 		}
 	}
 	for _, m := range d.in.Machines {
-		if m.Listed && (m.Power != Off || d.started[m.ID].Machine != "") {
+		if m.Listed && (m.Power != Off || d.started[m.ID].Machine != "" || d.stopping[m.ID]) {
 			d.out.On++
 			if m.USDPerHour != nil {
 				d.hourly += *m.USDPerHour
@@ -311,7 +410,7 @@ func (d *decider) settle() {
 
 // window is how long demand waits for a machine being started.
 func (d *decider) window() time.Duration {
-	if d.in.Settings.DryRun && d.in.Settings.StartTime > 0 {
+	if !d.in.Settings.Starts && d.in.Settings.StartTime > 0 {
 		return d.in.Settings.StartTime
 	}
 	return StartTimeout
@@ -348,11 +447,6 @@ func (d *decider) start() {
 			for _, id := range o.Takes {
 				covered[id] = true
 			}
-			if d.in.Now.Sub(o.At) < d.window() || m.Power == On {
-				for _, id := range o.Demand {
-					covered[id] = true
-				}
-			}
 			// What it takes that still waits fills it.
 			full := 0
 			for _, w := range d.in.Demand {
@@ -368,7 +462,7 @@ func (d *decider) start() {
 			continue
 		}
 		for _, s := range m.Slots {
-			if m.Power == On && !m.Draining && s.Free {
+			if m.Power == On && !m.Draining && s.Free && !d.stopping[m.ID] {
 				free = append(free, &spare{Slot: s})
 			}
 		}
@@ -381,13 +475,54 @@ func (d *decider) start() {
 	}
 	slices.SortStableFunc(need, func(a, b Demand) int { return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID)) })
 	need = slices.DeleteFunc(need, func(w Demand) bool { return take(free, w.Requires) })
+	near := d.mismatch()
+	if !WrongPoolStarts {
+		need = slices.DeleteFunc(need, func(w Demand) bool { return near[w.Requires] })
+	}
 	for len(need) > 0 {
 		need = d.trigger(need)
 	}
 }
 
+// mismatch reports the demand over the limit that no free slot takes, but that
+// one would if it were not for its labels, and returns those requirements. That
+// a machine is being started for it makes no difference.
+func (d *decider) mismatch() map[string]bool {
+	var free []*spare
+	for _, m := range d.in.Machines {
+		for _, s := range m.Slots {
+			if m.Power == On && !m.Draining && s.Free && !d.stopping[m.ID] {
+				free = append(free, &spare{Slot: s})
+			}
+		}
+	}
+	near := map[string]bool{}
+	at := map[string]int{} // requirement → in d.out.Mismatch
+	for _, w := range d.in.Demand {
+		if w.StopOnly || d.in.Now.Sub(w.Since) <= d.in.Settings.Wait || take(free, w.Requires) {
+			continue
+		}
+		if i, seen := at[w.Requires]; seen {
+			d.out.Mismatch[i].Demand = append(d.out.Mismatch[i].Demand, w.ID)
+			continue
+		}
+		mm := Mismatch{Requires: w.Requires, Demand: []string{w.ID}}
+		for _, m := range d.in.Machines {
+			if m.ID != "" && m.Power == On && !m.Draining && !d.stopping[m.ID] && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Free && s.Near[w.Requires] }) {
+				mm.Machines = append(mm.Machines, m.ID)
+			}
+		}
+		if len(mm.Machines) > 0 {
+			at[w.Requires], near[w.Requires] = len(d.out.Mismatch), true
+			d.out.Mismatch = append(d.out.Mismatch, mm)
+		}
+	}
+	return near
+}
+
 // trigger starts machines for what waited longest and returns the demand that
-// has nothing to do with it. The rest waits until these are on or have failed.
+// has nothing to do with it. What these don't take starts the next ones at the
+// next decision, whether or not these are on by then.
 func (d *decider) trigger(need []Demand) []Demand {
 	set, req := d.in.Settings, need[0].Requires
 	if d.noStart.Reason != "" {
@@ -439,7 +574,7 @@ func (d *decider) trigger(need []Demand) []Demand {
 		}
 		a.Takes, left = fill(m, left)
 		d.out.Actions = append(d.out.Actions, a)
-		d.started[m.ID] = Open{Machine: m.ID, DryRun: set.DryRun, At: d.in.Now, Demand: ids, Takes: a.Takes}
+		d.started[m.ID] = Open{Machine: m.ID, DryRun: !set.Starts, At: d.in.Now, Demand: ids, Takes: a.Takes}
 		d.out.On++
 		d.hourly += *m.USDPerHour
 	}
@@ -475,12 +610,22 @@ func (d *decider) candidates(req string) []Machine {
 			starting = true
 			continue
 		}
-		if m.Power == On {
+		if m.Power == On && !d.stopping[m.ID] {
 			continue
 		}
-		if why := d.cantStart(m, req); why != "" {
+		why := d.cantStart(m, req)
+		if d.stopping[m.ID] {
+			why = Stopping
+		}
+		if why != "" {
 			refused = true
 			d.refuse(Refusal{Machine: m.ID, Reason: why, Requires: req})
+			continue
+		}
+		// In a dry run a hold is a row, what would be done without it.
+		if why := m.CantStart; why != "" || m.Hold != "" && d.in.Settings.Starts {
+			refused = true
+			d.refuse(Refusal{Machine: m.ID, Reason: cmp.Or(why, Held), Requires: req})
 			continue
 		}
 		out = append(out, m)
@@ -546,34 +691,24 @@ func CantStop(m Machine, set Settings, now time.Time) (due bool, why string) {
 }
 
 func (d *decider) stop() {
-	order := slices.Clone(d.in.Machines)
-	slices.SortStableFunc(order, func(a, b Machine) int { // the cheapest last, no price first
-		usd := func(m Machine) float64 {
-			if m.USDPerHour == nil {
-				return -1e18
-			}
-			return -*m.USDPerHour
-		}
-		return cmp.Or(cmp.Compare(usd(a), usd(b)), cmp.Compare(b.ID, a.ID))
-	})
-	for _, m := range order {
+	for _, m := range d.stopOrder() {
 		if !m.Listed || d.stopped[m.ID] || d.started[m.ID].Machine != "" {
 			continue
 		}
 		due, why := CantStop(m, d.in.Settings, d.in.Now)
-		if why == Held {
+		if why == Held && !d.in.Settings.Stops {
 			due = true // recorded as what would be done without the hold
 		} else if why != "" {
 			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Detail: m.BusyWhy})
 		}
-		if !due || slices.ContainsFunc(d.in.Demand, func(w Demand) bool { return m.serves(w.Requires) }) {
+		if !due {
 			continue
 		}
-		if d.in.HistoryUnknown {
-			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: HistoryUnknown})
+		why, req := d.keep(m)
+		if why == WorkWaits {
 			continue
 		}
-		if why, req := d.needed(m); why != "" {
+		if why = cmp.Or(why, m.CantStop); why != "" {
 			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Requires: req})
 			continue
 		}
@@ -583,7 +718,105 @@ func (d *decider) stop() {
 		}
 		d.out.Actions = append(d.out.Actions, a)
 		d.stopped[m.ID] = true
+		d.stopping[m.ID] = d.in.Settings.Stops
 	}
+}
+
+// stopOrder is the machines in the order they are stopped: the cheapest last,
+// those without a price first.
+func (d *decider) stopOrder() []Machine {
+	order := slices.Clone(d.in.Machines)
+	slices.SortStableFunc(order, func(a, b Machine) int {
+		usd := func(m Machine) float64 {
+			if m.USDPerHour == nil {
+				return -1e18
+			}
+			return -*m.USDPerHour
+		}
+		return cmp.Or(cmp.Compare(usd(a), usd(b)), cmp.Compare(b.ID, a.ID))
+	})
+	return order
+}
+
+// hold gives each piece of work that waits one free slot of a machine that is
+// on; those machines stay on, and no more of them than the work needs. Machines
+// that would not be stopped now anyway come first, then those stopped last.
+func (d *decider) hold() {
+	d.held = map[string]bool{}
+	type place struct {
+		Slot
+		machine string
+		work    int // index into d.in.Demand, -1 for none
+	}
+	var places []place
+	order := d.stopOrder()
+	slices.Reverse(order)
+	for _, due := range []bool{false, true} {
+		for _, m := range order {
+			if can, _ := CantStop(m, d.in.Settings, d.in.Now); (m.Listed && can) != due || m.Power != On || m.Draining || d.stopping[m.ID] {
+				continue
+			}
+			for _, s := range m.Slots {
+				if s.Free {
+					places = append(places, place{s, m.ID, -1})
+				}
+			}
+		}
+	}
+	// give finds work i a place, moving other work to another place that does if
+	// it has to.
+	var give func(i int, tried []bool) bool
+	give = func(i int, tried []bool) bool {
+		for _, free := range []bool{true, false} {
+			for p := range places {
+				at := &places[p]
+				if tried[p] || (at.work < 0) != free || !at.Serves[d.in.Demand[i].Requires] {
+					continue
+				}
+				tried[p] = true
+				if free || give(at.work, tried) {
+					places[p].work = i
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for i, w := range d.in.Demand {
+		switch {
+		case d.in.Now.Sub(w.Since) < JustReady:
+			for _, m := range d.in.Machines {
+				d.held[m.ID] = d.held[m.ID] || m.serves(w.Requires)
+			}
+		case w.Unknown:
+			kinds := map[string]bool{}
+			for _, p := range places {
+				if p.Serves[w.Requires] && !kinds[p.Kind] {
+					kinds[p.Kind], d.held[p.machine] = true, true
+				}
+			}
+		default:
+			give(i, make([]bool, len(places)))
+		}
+	}
+	for _, p := range places {
+		if p.work >= 0 {
+			d.held[p.machine] = true
+		}
+	}
+}
+
+// keep is why m, idle and free to stop, stays on, and for which requirement.
+func (d *decider) keep(m Machine) (why, req string) {
+	switch {
+	case d.held[m.ID]:
+		return WorkWaits, ""
+	case d.stopFailed[m.ID]:
+		return StopFailed, ""
+	case d.in.HistoryUnknown:
+		return HistoryUnknown, ""
+	}
+	return d.needed(m)
 }
 
 // needed is why the others can't do without m, and for which requirement.
@@ -618,7 +851,7 @@ func (d *decider) needed(m Machine) (why, req string) {
 // included.
 func (d *decider) startable(m Machine, req string) bool {
 	set := d.in.Settings
-	if !set.StartEnabled || d.noStart.Reason != "" || d.out.On-1 >= set.MaxOn {
+	if !set.Starts || d.noStart.Reason != "" || d.out.On-1 >= set.MaxOn {
 		return false
 	}
 	hourly := d.hourly
@@ -648,6 +881,8 @@ func (d *decider) states() {
 			s.State = StateWouldStart
 		case started:
 			s.State = StateStarting
+		case d.stopping[m.ID]:
+			s.State = StateStopping
 		case m.Power == Off:
 			s.State = StateOff
 		case m.Power == PowerNotKnown:

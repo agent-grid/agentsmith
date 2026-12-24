@@ -592,6 +592,9 @@ type Overview struct {
 	// MachineAlerts: machines under pressure or whose jobs got slow
 	// (SPEC.md §6 "Machine pressure"), worst first; fleet-wide.
 	MachineAlerts []MachineAlert `json:"machine_alerts"`
+	// ScalerAlerts: what needs a person in the start and stop of machines
+	// (SPEC.md §3.10); absent for none.
+	ScalerAlerts []ScalerAlert `json:"scaler_alerts,omitempty"`
 	// RunnerScope is set while a runner filter (runner_labels,
 	// runner_groups) is on (SPEC.md §7.4).
 	RunnerScope *OverviewRunnerScope `json:"runner_scope,omitempty"`
@@ -2068,7 +2071,7 @@ type SettingsPatch struct {
 	Burst *BurstSettings `json:"burst,omitempty"`
 	// Scaler changes the fields that were sent. It is sent on its own.
 	Scaler *ScalerSettings `json:"scaler,omitempty"`
-	// Password is the admin password, for a burst change that needs it
+	// Password is the admin password, for a burst or scaler change that needs it
 	// (SPEC.md §3.8). Never stored or returned.
 	Password string `json:"password,omitempty"`
 	// ConfirmLimits confirms the three limits sent with burst, for turning it on.

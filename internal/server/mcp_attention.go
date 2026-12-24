@@ -286,6 +286,9 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	}
 
 	s.attentionBurst(ctx, settings, now, burstSaid, fresh, add)
+	if err := s.attentionScaler(ctx, now, fresh, add); err != nil {
+		return out, err
+	}
 
 	// repo_exposed (SPEC.md §3.5): critical when public or fork-PR, a
 	// warning when unknown. Nothing is stopped automatically.

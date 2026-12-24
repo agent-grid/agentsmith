@@ -621,4 +621,21 @@ CREATE INDEX jobs_by_completed ON jobs(completed_at) WHERE completed_at IS NOT N
 CREATE INDEX scaler_actions_by_time ON scaler_actions(at);
 CREATE INDEX scaler_actions_open ON scaler_actions(at) WHERE ended_at = 0;
 `,
+	// v33: what the scaler really does (SPEC.md §3.10). stage: '' for a dry run,
+	// sent before Azure is asked, stopping while Azure
+	// says so, confirmed once it is done. at is when it was decided.
+	// runners.quiet_since is idle_since over gaps between heartbeats.
+	`
+ALTER TABLE runners ADD COLUMN quiet_since INTEGER;
+UPDATE runners SET quiet_since = idle_since;
+ALTER TABLE scaler_actions ADD COLUMN stage TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN sent_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN tried_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN confirmed_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN idle_since INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN due_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN error TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN lost_job TEXT NOT NULL DEFAULT '';
+`,
 }

@@ -105,6 +105,17 @@ export function liveState(d) {
   return { rows: d.running || [], stale, at, total, waiting, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
+const SCALER_WORDS = {
+  job_lost: 'lost a job at a stop',
+  no_effect: 'start or stop had no effect',
+  stop_slow: 'is stopping for long',
+  stop_late: 'is not stopped, though due',
+  limit_reached: 'Daily limit reached: no machine starts',
+  azure_sign_in: "Can't sign in to Azure",
+  certificate: 'Certificate for Azure ends soon',
+  cant_read: "can't be read, never started or stopped",
+};
+
 // Everything wrong right now, worst first. Each row: a status shape, the
 // target, a muted meta value and one action. Empty for a healthy fleet.
 function attentionItems(d, machines, details, ls) {
@@ -162,6 +173,18 @@ function attentionItems(d, machines, details, ls) {
       detail: w.hint ? [w.hint] : null,
       info: w.tip,
       action: viewMachine(a.machine_id),
+    });
+  }
+  // Start and stop of machines (SPEC.md §3.10): the server's list, as in MCP.
+  for (const a of d.scaler_alerts || []) {
+    const m = byId.get(a.machine_id);
+    items.push({
+      key: `scaler:${a.code}:${a.machine_id || ''}`,
+      kind: a.severity === 'critical' ? 'fail' : 'warn',
+      what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : null, a.machine ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],
+      meta: a.since ? `${fmtDur(elapsed(a.since))} ago` : null,
+      info: a.text,
+      action: a.machine_id ? viewMachine(a.machine_id) : null,
     });
   }
   // One line for agent versions: behind this server, or refused.

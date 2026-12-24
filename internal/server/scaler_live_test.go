@@ -1,0 +1,286 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
+)
+
+func testVM(i int) string {
+	return fmt.Sprintf("/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/vm-%d", i+1)
+}
+
+// fakePower is Azure with the two machines of a scalerFixture.
+type fakePower struct {
+	ends   time.Time // of the certificate
+	mu     sync.Mutex
+	vm     map[string]azureVM
+	fail   map[string]error  // by call, "read", "start" or "deallocate"
+	sent   []string          // "start 1", "deallocate 2"
+	quiet  bool              // a start or stop is accepted and does nothing
+	during func(call string) // while a call runs
+}
+
+func (p *fakePower) name(id string) string { return id[strings.LastIndex(id, "vm-")+3:] }
+
+func (p *fakePower) Read(ctx context.Context, id string) (azureVM, error) {
+	p.mu.Lock()
+	during := p.during
+	err, vm := p.fail["read"], p.vm[id]
+	p.mu.Unlock()
+	if during != nil {
+		during("read " + p.name(id))
+	}
+	return vm, err
+}
+
+func (p *fakePower) act(call, id string, power azurePowerState) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = append(p.sent, call+" "+p.name(id))
+	err := p.fail[call]
+	var pe *azureError
+	if !p.quiet && (err == nil || errors.As(err, &pe) && !pe.Definite) {
+		vm := p.vm[id]
+		vm.Power = power
+		p.vm[id] = vm
+	}
+	return err
+}
+
+func (p *fakePower) Start(_ context.Context, id string) error {
+	return p.act("start", id, vmRunning)
+}
+func (p *fakePower) Deallocate(_ context.Context, id string) error {
+	return p.act("deallocate", id, vmDeallocated)
+}
+func (p *fakePower) CertExpires() (ends time.Time) {
+	p.set(func() { ends = p.ends })
+	return ends
+}
+
+func (p *fakePower) set(f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f()
+}
+
+func (p *fakePower) power(i int, state azurePowerState) {
+	p.set(func() { vm := p.vm[testVM(i)]; vm.Power = state; p.vm[testVM(i)] = vm })
+}
+
+func (p *fakePower) calls() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.sent)
+}
+
+// liveFixture is a scalerFixture that acts: with Azure, and with a GitHub that
+// answers from the fixture's runners and jobs.
+type liveFixture struct {
+	*scalerFixture
+	az *fakePower
+	mu sync.Mutex
+	gh struct {
+		down   bool
+		job    map[int64]string // status at the fresh read, else as stored
+		runs   string           // status of every run
+		labels map[int64][]string
+		busy   map[int64]bool
+		gone   map[int64]bool
+		reads  int
+		during func()
+		hang   map[int]chan struct{} // reads that wait, by number
+	}
+}
+
+func newLiveFixture(t *testing.T) *liveFixture { return newLiveFixtureN(t, 2) }
+
+func newLiveFixtureN(t *testing.T, n int) *liveFixture {
+	t.Helper()
+	l := &liveFixture{az: &fakePower{ends: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), vm: map[string]azureVM{}, fail: map[string]error{}}}
+	for i := range n {
+		l.az.vm[testVM(i)] = azureVM{Power: vmRunning, Tags: map[string]string{"Scaled": "yes"}}
+	}
+	l.gh.job, l.gh.labels, l.gh.busy, l.gh.gone, l.gh.runs = map[int64]string{}, map[int64][]string{}, map[int64]bool{}, map[int64]bool{}, "queued"
+	var e *testEnv
+	signer := newAppFake(t, func() time.Time { return e.now() })
+	e = newTestEnvWith(t, func(c *Config) { c.GitHubTokenURL = signer.signer.URL })
+	ts := testutil.NewServer(t, http.HandlerFunc(l.github))
+	t.Cleanup(ts.Close)
+	e.srv.jobs.githubBase = ts.URL
+	record, err := json.Marshal(tokenURLCredential{URL: signer.signer.URL, Credential: testSignerCredential})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutSecret(t.Context(), store.SecretGitHubTokenURL, string(record)); err != nil {
+		t.Fatal(err)
+	}
+	e.freeze()
+	e.srv.renewAppToken(t.Context())
+	e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) { return l.az, nil }
+	l.scalerFixture = newScalerFixtureOn(t, e, n)
+	t.Cleanup(e.srv.Wait)
+	l.live(true, true)
+	return l
+}
+
+// live turns stops and starts on or off, past the gates.
+func (l *liveFixture) live(stop, start bool) {
+	l.t.Helper()
+	l.set(func(s *api.ScalerSettings) { l.setUp(s); s.StopEnabled, s.StartEnabled = stop, start })
+}
+
+func (l *liveFixture) setUp(s *api.ScalerSettings) {
+	s.Tag = "scaled"
+	s.Azure = api.ScalerAzure{TenantID: "00000000-0000-0000-0000-000000000002", ClientID: "00000000-0000-0000-0000-000000000003", CertFile: "/srv/cert.pem", KeyFile: "/srv/key.pem"}
+	for i := range s.Machines {
+		s.Machines[i].AzureID = testVM(i)
+	}
+}
+
+func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.gh.down {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	switch p := r.URL.Path; {
+	case p == "/orgs/acme/actions/runners":
+		l.gh.reads++
+		if hang := l.gh.hang[l.gh.reads]; hang != nil {
+			l.mu.Unlock()
+			select {
+			case <-hang:
+			case <-r.Context().Done():
+			}
+			l.mu.Lock()
+			return
+		}
+		if l.gh.during != nil {
+			l.gh.during()
+		}
+		list := []map[string]any{}
+		for i, n := range l.names {
+			id := int64(101 + i)
+			if n == "" || l.gh.gone[id] {
+				continue
+			}
+			status, labels := "offline", []map[string]string{}
+			if l.runner[i].Online {
+				status = "online"
+			}
+			names := l.labels[i]
+			if x, ok := l.gh.labels[id]; ok {
+				names = x
+			}
+			for _, x := range names {
+				labels = append(labels, map[string]string{"name": x})
+			}
+			list = append(list, map[string]any{"id": id, "name": n, "status": status, "busy": l.runner[i].Busy || l.gh.busy[id], "labels": labels})
+		}
+		testJSON(l.t, w, map[string]any{"total_count": len(list), "runners": list})
+	case strings.HasPrefix(p, "/repos/acme/web/actions/jobs/"):
+		id, _ := strconv.ParseInt(filepath.Base(p), 10, 64)
+		var status, labels string
+		var created int64
+		if err := l.e.st.DB.QueryRow(`SELECT status, labels_json, created_at FROM jobs WHERE id = ?`, id).Scan(&status, &labels, &created); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if s, ok := l.gh.job[id]; ok {
+			status = s
+		}
+		testJSON(l.t, w, map[string]any{"id": id, "run_id": 1, "status": status, "labels": json.RawMessage(labels), "created_at": time.Unix(created, 0).UTC(), "runner_id": nil})
+	case p == "/repos/acme/web/actions/runs/1":
+		testJSON(l.t, w, map[string]any{"id": 1, "status": l.gh.runs})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// Each gate has its own reason, none can be passed by a password alone, and
+// turning off needs neither Azure nor GitHub nor a password.
+func TestScalerGates(t *testing.T) {
+	l := newLiveFixture(t)
+	e := l.e
+	off := func() { l.set(l.setUp) }
+	patch := func(want int, scaler, password, code string) {
+		t.Helper()
+		body := map[string]any{"scaler": json.RawMessage(scaler), "password": password}
+		if got := string(e.mustStatus(want, "PATCH", "/api/ui/settings", body)); !strings.Contains(got, code) {
+			t.Errorf("%s: %s, want %s", scaler, got, code)
+		}
+	}
+	on := `{"stop_enabled":true}`
+	off()
+	patch(401, on, "", "wrong_password")
+	patch(401, on, "nope", "wrong_password")
+	for _, c := range []struct {
+		code string
+		set  func(*api.ScalerSettings)
+		then func()
+	}{
+		{"scaler_no_machines", func(s *api.ScalerSettings) { s.Machines = nil }, nil},
+		{"scaler_no_tag", func(s *api.ScalerSettings) { s.Tag = "" }, nil},
+		{"scaler_azure", func(s *api.ScalerSettings) { s.Azure.KeyFile = "" }, nil},
+		{"scaler_azure_id", func(s *api.ScalerSettings) { s.Machines[1].AzureID = "" }, nil},
+		{"scaler_no_limit", nil, func() { l.limit(0) }},
+		{"scaler_azure_read", nil, func() {
+			l.limit(100)
+			l.az.set(func() { l.az.fail["read"] = &azureError{Code: "forbidden", Definite: true} })
+		}},
+		{"scaler_azure_read", nil, func() { l.az.set(func() { clear(l.az.fail) }); l.az.power(1, vmUnknown) }},
+	} {
+		l.set(func(s *api.ScalerSettings) {
+			l.setUp(s)
+			if c.set != nil {
+				c.set(s)
+			}
+		})
+		if c.then != nil {
+			c.then()
+		}
+		patch(409, on, testPassword, `"`+c.code+`"`)
+	}
+	off()
+	l.az.power(1, vmDeallocated)
+	patch(200, on, testPassword, `"stop_enabled":true`)
+	patch(401, `{"start_enabled":true}`, "", "wrong_password") // each on its own
+	patch(200, `{"start_enabled":true}`, testPassword, `"start_enabled":true`)
+	patch(401, `{"machines":[]}`, "", "wrong_password")
+	patch(409, `{"machines":[]}`, testPassword, "scaler_no_machines")
+	patch(200, `{"idle_s":900}`, "", `"stop_enabled":true`)
+
+	l.az.set(func() { l.az.fail["read"] = errors.New("down") })
+	l.hub(func() { l.gh.down = true })
+	patch(200, `{"start_enabled":false}`, "", `"stop_enabled":true,"start_enabled":false`)
+	patch(200, `{"mode":"dry_run"}`, "", `"stop_enabled":false`)
+	patch(409, on, testPassword, "scaler_azure_read")
+	l.live(true, true)
+	patch(200, `{"mode":"off"}`, "", `"mode":"off","stop_enabled":false,"start_enabled":false`)
+}
+
+// A person's login is no source to act on.
+func TestScalerGateLogin(t *testing.T) {
+	f := newScalerFixture(t)
+	f.e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) { t.Error("asked Azure"); return nil, errors.New("no") }
+	f.set(func(s *api.ScalerSettings) { (&liveFixture{scalerFixture: f}).setUp(s) })
+	if got := string(f.e.mustStatus(409, "PATCH", "/api/ui/settings", map[string]any{"scaler": map[string]any{"start_enabled": true}, "password": testPassword})); !strings.Contains(got, "scaler_github_login") {
+		t.Error(got)
+	}
+}

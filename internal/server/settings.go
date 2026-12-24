@@ -173,11 +173,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	in := body.SettingsPatch
 	if jsonSent(body.Scaler) {
 		in.Scaler = nil // decoded from the raw body
+		in.Password = ""
 		if jsonSent(body.Burst) || !reflect.DeepEqual(in, api.SettingsPatch{}) {
 			badRequest(w, "send scaler in a request of its own")
 			return
 		}
-		s.patchScaler(w, r, body.Scaler)
+		s.patchScaler(w, r, body.Scaler, body.Password)
 		return
 	}
 	change, err := parseBurstChange(body.Burst, in)
