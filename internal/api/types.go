@@ -1403,8 +1403,9 @@ type QueueRead struct {
 	// any read of those runs, fast or full, lowers it.
 	RunsUnread int `json:"runs_unread,omitempty"`
 	// ListCapped: a watched repository's list of open runs is not known in
-	// full: it was cut at the page limit, not read in this turn for want of
-	// requests, or never read since the repository was added.
+	// full: it was cut at the page limit, last read over 90 seconds before
+	// ReadAt, or never read since the repository was added. Only the fast read
+	// reads these lists.
 	ListCapped bool `json:"list_capped,omitempty"`
 	// NeverSynced: no full sync has succeeded yet with this credential. The
 	// queue is then Stale however new ReadAt is, and RunsUnread says nothing.

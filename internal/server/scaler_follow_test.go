@@ -989,6 +989,60 @@ func TestScalerQueueNotRead(t *testing.T) {
 	}
 }
 
+// The fast read keeps failing while full syncs succeed: they keep the queue
+// new, but don't list a re-run of an old run, so no machine is stopped until
+// the fast read works again (#659).
+func TestScalerStopsNothingWhileTheQueueReadFails(t *testing.T) {
+	l := idling(t)
+	l.live(false, false) // the machine gets due meanwhile
+	hub := &queueHub{runs: map[string][]*hubRun{}, remaining: 4200}
+	l.hub(func() { l.runs = hub })
+	full := func() {
+		if _, err := l.e.srv.pollCycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		l.groups(l.e.now())
+	}
+	fast := func(fails bool) {
+		hub.edit(func() {
+			hub.fail = func(path string) bool { return fails && strings.HasSuffix(path, "/actions/runs") }
+		})
+		if _, err := l.e.srv.queueCycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		hub.edit(func() { hub.fail = nil })
+		gh, err := l.e.st.JobGitHubStatus(t.Context())
+		if err != nil || gh.Queue.Failed != fails || gh.Queue.PauseReason != "" {
+			t.Fatalf("the fast read, failing %t: %+v %v", fails, gh.Queue, err)
+		}
+	}
+	full()
+	fast(false)
+	for range 3 {
+		l.pass(false)
+		fast(true)
+		l.e.advance(time.Second)
+		full()
+	}
+	gh, err := l.e.st.JobGitHubStatus(t.Context())
+	if err != nil || gh.Queue.Stale || gh.Queue.Failed || gh.Queue.RunsUnread != 0 || !gh.Queue.ListCapped {
+		t.Fatalf("after the full syncs: %+v %v", gh.Queue, err)
+	}
+	l.exec(`DELETE FROM scaler_actions`)
+	l.live(true, true)
+	l.e.advance(time.Second)
+	l.decideNow()
+	l.wantSent()
+	if a, n := l.refusedRow("queue_not_read"); n != 1 || a.Action != "stop" || a.MachineID != l.id[0] || a.Detail != "a repository's list of open runs is not read in full" {
+		t.Errorf("%d rows, %+v", n, a)
+	}
+	l.pass(false)
+	fast(false)
+	l.e.advance(time.Second)
+	l.decideNow()
+	l.wantSent("deallocate 1")
+}
+
 // While the fast read is paused no machine is stopped, however new the full
 // sync is, also when the pause comes between the decision and the call. Starts
 // go on.

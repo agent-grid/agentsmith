@@ -24,6 +24,15 @@ func (e *queueEnv) holds() string {
 	return store.QueueHoldsStops(e.status().Queue, e.now)
 }
 
+// lists notes that a fast read got the lists of open runs of repos at at, as
+// the store has it, without a request.
+func (e *queueEnv) lists(at time.Duration, repos ...string) {
+	e.Helper()
+	if err := e.s.Store.SaveQueueLists(e.Context(), e.t0.Add(at), false, repos, nil); err != nil {
+		e.Fatal(err)
+	}
+}
+
 // appPace gives the fast read the App token's room: 3,000 requests an hour,
 // every 60 s, 50 a read.
 func (e *queueEnv) appPace() {
@@ -49,8 +58,9 @@ func (h *queueHub) touch(at time.Time, runs ...*hubRun) {
 func TestUnreadRunsHoldStops(t *testing.T) {
 	burst := func(t *testing.T) *queueEnv {
 		e := queueTest(t, "acme/web")
+		e.lists(0, "acme/web")
 		if why := e.holds(); why != "" {
-			t.Fatalf("after a full sync no stop is allowed: %s", why)
+			t.Fatalf("after a full sync and the lists no stop is allowed: %s", why)
 		}
 		for i := range 30 {
 			e.hub.add("acme/web", int64(i+1), e.t0.Add(time.Minute), "queued", selfHosted, "queued")
@@ -119,8 +129,9 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 			others = append(others, e.hub.add("acme/web", int64(100+i), e.t0, "in_progress", selfHosted, "queued"))
 		}
 		e.full()
+		e.lists(0, "acme/web")
 		if q := e.status().Queue; q.RunsUnread != 0 || e.holds() != "" {
-			t.Fatalf("after the full sync: %+v, %q", q, e.holds())
+			t.Fatalf("after the full sync and the lists: %+v, %q", q, e.holds())
 		}
 		e.hub.edit(func() {
 			hidden.jobs = append(hidden.jobs, github.Job{ID: 19, Attempt: 1, Name: "gpu", Status: "queued", Created: e.t0.Add(time.Minute), Labels: []string{"self-hosted", "gpu"}})
@@ -135,10 +146,10 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		return yes
 	}
 	// held: the read at at is fresh and a success, run 1 alone is unread, and
-	// no stop is allowed.
-	held := func(t *testing.T, e *queueEnv, at time.Duration) {
+	// no stop is allowed. oldLists: no fast read got the lists either.
+	held := func(t *testing.T, e *queueEnv, at time.Duration, oldLists bool) {
 		t.Helper()
-		if q := e.status().Queue; q.Failed || q.Stale || q.ListCapped || !q.ReadAt.Equal(e.t0.Add(at)) || q.RunsUnread != 1 || e.holds() == "" {
+		if q := e.status().Queue; q.Failed || q.Stale || q.ListCapped != oldLists || !q.ReadAt.Equal(e.t0.Add(at)) || q.RunsUnread != 1 || e.holds() == "" {
 			t.Fatalf("a queued job nobody knows of: %+v, stops held: %q", q, e.holds())
 		}
 	}
@@ -160,7 +171,7 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		if asked(e) {
 			t.Fatal("the read got to run 1")
 		}
-		held(t, e, 2*time.Minute)
+		held(t, e, 2*time.Minute, false)
 		e.read(4 * time.Minute)
 		read(t, e)
 	})
@@ -178,7 +189,7 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		if asked(e) {
 			t.Fatal("the read got to run 1")
 		}
-		held(t, e, 2*time.Minute)
+		held(t, e, 2*time.Minute, false)
 		e.hub.edit(func() { e.hub.tick = nil })
 		e.read(4 * time.Minute)
 		read(t, e)
@@ -191,13 +202,17 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		if asked(e) {
 			t.Fatal("the full sync read run 1")
 		}
-		held(t, e, 2*time.Minute)
+		held(t, e, 2*time.Minute, true)
 		e.read(3 * time.Minute)
 		if q := e.status().Queue; q.PauseReason == "" || asked(e) {
 			t.Fatalf("the fast read is not paused: %+v", q)
 		}
 		e.now = e.t0.Add(16 * time.Minute) // past jobsReread, with few requests left
 		e.full()
+		if q := e.status().Queue; q.RunsUnread != 0 || !q.ListCapped || e.holds() == "" {
+			t.Fatalf("the full sync read the run, not the lists: %+v, stops held: %q", q, e.holds())
+		}
+		e.lists(16*time.Minute, "acme/web")
 		read(t, e)
 	})
 	t.Run("a 404 for the job list", func(t *testing.T) {
@@ -207,7 +222,7 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		if !asked(e) {
 			t.Fatal("the read did not ask for run 1")
 		}
-		held(t, e, 2*time.Minute)
+		held(t, e, 2*time.Minute, false)
 		e.hub.edit(func() { e.hub.missing = nil })
 		e.read(4 * time.Minute)
 		read(t, e)
@@ -275,6 +290,61 @@ func TestStopsAreHeldOnDataOver90sOldNow(t *testing.T) {
 			t.Error("a value that says nothing of the reads behind it allows a stop")
 		}
 	})
+}
+
+// A full sync confirms an unchanged run without reading its jobs, so it does
+// not put off the next fast read: that run would pass 90 s until then (#659).
+func TestAFullSyncDoesNotPostponeTheFastRead(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.appPace()
+	e.hub.add("acme/web", 1, e.t0, "in_progress", selfHosted, "in_progress")
+	e.read(time.Minute)
+	last := time.Now().Add(-30 * time.Second) // that read's start, on the poll loop's clock
+	e.s.jobs.queueStart = last
+	e.now = e.t0.Add(90 * time.Second)
+	e.full()
+	if !e.status().Queue.ReadAt.Equal(e.now) {
+		t.Fatal("the full sync is no queue read")
+	}
+	next := time.Minute + queueDue(e.s.jobs.queueStart, time.Minute).Sub(last)
+	if next != 2*time.Minute {
+		t.Errorf("the fast read after the one at 1m0s comes at %s, want 2m0s", next.Round(time.Second))
+	}
+	for at := 91 * time.Second; at < 3*time.Minute; at += time.Second {
+		if at >= next {
+			e.read(at)
+			next = at + time.Minute
+		}
+		e.now = e.t0.Add(at)
+		if why := e.holds(); why != "" {
+			t.Fatalf("stops held at %s: %s", at, why)
+		}
+	}
+}
+
+// A full sync lists the runs created in the last 24 hours only, so it misses an
+// older one that was started again. With no fast read for over 90 s, stops are
+// held however new the full sync is (#659).
+func TestAFullSyncDoesNotReadTheListsOfOpenRuns(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	if q := e.status().Queue; q.NeverSynced || !q.ListCapped || e.holds() == "" {
+		t.Fatalf("a full sync alone: %+v, stops held: %q", q, e.holds())
+	}
+	e.read(time.Minute)
+	for _, tc := range []struct {
+		at   time.Duration
+		held bool
+	}{{2 * time.Minute, false}, {3 * time.Minute, true}} {
+		e.now = e.t0.Add(tc.at)
+		e.full()
+		if q := e.status().Queue; q.Stale || q.RunsUnread != 0 || !q.ReadAt.Equal(e.now) || q.ListCapped != tc.held || (e.holds() != "") != tc.held {
+			t.Fatalf("a full sync at %s, the lists read at 1m0s: %+v, stops held: %q", tc.at, q, e.holds())
+		}
+	}
+	e.read(3*time.Minute + 30*time.Second)
+	if q := e.status().Queue; q.ListCapped || e.holds() != "" {
+		t.Fatalf("after the next fast read: %+v, stops held: %q", q, e.holds())
+	}
 }
 
 // The App token's pace: 120 runs at once are all read by the third read, while
@@ -460,8 +530,12 @@ func TestQueueIsStaleBeforeTheFirstFullSync(t *testing.T) {
 		}
 		e.now = e.now.Add(10 * time.Minute) // past the failed run's retry delay
 		e.full()
-		if q := e.status().Queue; q.NeverSynced || q.Stale || e.holds() != "" {
-			t.Fatalf("after it: %+v, %q", q, e.holds())
+		if q := e.status().Queue; q.NeverSynced || q.Stale || !q.ListCapped || e.holds() == "" {
+			t.Fatalf("after it, with old lists: %+v, %q", q, e.holds())
+		}
+		e.read(12 * time.Minute)
+		if q := e.status().Queue; q.NeverSynced || q.Stale || q.ListCapped || e.holds() != "" {
+			t.Fatalf("after the next fast read: %+v, %q", q, e.holds())
 		}
 	}
 	t.Run("new server", func(t *testing.T) { check(t, newQueueEnv(t, "acme/web")) })
@@ -474,6 +548,7 @@ func TestQueueIsStaleBeforeTheFirstFullSync(t *testing.T) {
 	})
 	t.Run("a repository added later", func(t *testing.T) {
 		e := queueTest(t, "acme/web")
+		e.lists(0, "acme/web")
 		if err := e.s.Store.PutSetting(t.Context(), store.SettingWatchedRepos, []string{"acme/web", "acme/api"}); err != nil {
 			t.Fatal(err)
 		}

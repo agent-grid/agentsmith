@@ -339,9 +339,10 @@ func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, er
 }
 
 // stopsHeld is why no machine may be stopped at now on the queue read, in words.
-// While the fast read is paused only full syncs read the queue. They note every
-// list as read, but list only the runs of the last 24 hours: a re-run of an
-// older one is not seen.
+// While the fast read is paused only full syncs read the queue, and they list
+// only the runs of the last 24 hours: a re-run of an older one is not seen. So
+// a pause holds at once, in words of its own. When the fast read fails instead,
+// QueueHoldsStops holds once its last lists are over 90 s old.
 func (p waitPicture) stopsHeld(now time.Time) string {
 	if p.read != nil && p.read.PauseReason != "" {
 		return "the queue read is paused"

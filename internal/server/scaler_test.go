@@ -148,7 +148,8 @@ func (f *scalerFixture) sync() {
 	f.t.Helper()
 	now := f.e.now()
 	f.status(func(g *api.GitHubStatus) { *g = api.GitHubStatus{Configured: true, LastSuccessAt: &now} })
-	// What a full sync notes of the queue: every list, and the runs it read.
+	// What a full sync notes of the queue, with a fast read beside it: every
+	// list, and the runs it read.
 	if err := f.e.st.SaveQueueLists(f.t.Context(), now, true, []string{"acme/web"}, nil); err != nil {
 		f.t.Fatal(err)
 	}
