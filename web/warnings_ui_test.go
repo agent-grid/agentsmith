@@ -12,6 +12,7 @@ import (
 // the dismissal, sticky rows can't be dismissed, and dismissed rows can be
 // shown and restored.
 func TestWarningsSection(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, fakeDOM+`
 const local = new Map();
 globalThis.localStorage = { getItem: k => local.get(k) ?? null, setItem: (k, v) => local.set(k, String(v)), removeItem: k => local.delete(k) };
@@ -137,6 +138,7 @@ console.log("repaints " + (paints > 0));
 // The runner group inventory notice is a Warnings row on the Overview and
 // stays a status line elsewhere.
 func TestRunnerGroupNoticeItem(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, fakeDOM+`
 globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
 const l = await import("./js/runnerlabels.js");
@@ -160,6 +162,7 @@ console.log("overview status: " + l.status({}, sel, { groupNotice: false }));
 
 // Storage off (private mode, full): dismissing still works for the page load.
 func TestWarningsStorageOff(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, fakeDOM+`
 globalThis.localStorage = { getItem() { throw new Error("off"); }, setItem() { throw new Error("off"); }, removeItem() { throw new Error("off"); } };
 const w = await import("./js/warnings.js");
@@ -180,6 +183,7 @@ console.log("dismissed kept: " + !byKey(s, "warnings:dismiss:a") + " " + !!byKey
 // dismissal removes the key and the row comes back; the in-memory copy
 // never outlives a successful write.
 func TestWarningsStorageFull(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, fakeDOM+`
 const local = new Map();
 let full = true;

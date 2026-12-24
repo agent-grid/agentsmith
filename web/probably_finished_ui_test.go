@@ -8,6 +8,7 @@ import (
 // #556: probably finished jobs (?mock=finished) are out of the running count,
 // and the lists say so with the time, in place of a running time.
 func TestProbablyFinishedJobs(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 Object.assign(location, { search: "?mock=finished" });
 const { mockMode } = await import("./js/api.js");
@@ -42,6 +43,7 @@ process.exit(0);`)
 // With every running job probably finished, the Running tile doesn't say that
 // nothing was running, nor that there are "more".
 func TestAllRunningProbablyFinished(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const all = n => o => { Object.assign(o.live, { total: o.live.waiting + n, running: 0, running_fleet: 0, running_own_no_agent: 0, probably_finished: n }); };
 const current = n => o => { all(n)(o); o.github = { configured: true, last_success_at: new Date().toISOString() }; delete o.waiting.stale; };

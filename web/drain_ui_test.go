@@ -39,6 +39,7 @@ func runDrainJS(t *testing.T, body string) string {
 // summary stays stale, with its own "last known" label, even when the
 // parallel Machines response captured a fresh drained a moment earlier.
 func TestOverviewDrainRowUsesOnlyItsOwnSummary(t *testing.T) {
+	t.Parallel()
 	out := runDrainJS(t, `
 const sum = {machine_id: "m", machine_name: "box-2", state: "drained", until: "reboot", stale: true,
   reported_at: "2026-11-21T14:02:00Z", waiting: 0, listening: 0};
@@ -56,6 +57,7 @@ console.log([dr.summaryKind(sum, fresh), dr.summaryLine(sum, fresh), dr.staleLab
 }
 
 func TestDrainLauncherReasonHasItsOwnLine(t *testing.T) {
+	t.Parallel()
 	out := runDrainJS(t, `console.log(dr.lineOf({state: "idle", reason: "launcher", runners: []}));`)
 	if out != "Idle now · a runner launcher with no known runner is still running" {
 		t.Fatalf("launcher line %q", out)
@@ -65,6 +67,7 @@ func TestDrainLauncherReasonHasItsOwnLine(t *testing.T) {
 // Round 3: a stop whose time the agent's clock correction made unreliable
 // says so in the history line, and keeps its possible interruption.
 func TestDrainHistoryShowsTimeUncertain(t *testing.T) {
+	t.Parallel()
 	out := runDrainJS(t, `
 const r = {root_hash: "aaaaaaaaaaaa", name: "build-1", managed: true, state: "stopped",
   signalled_at: "2026-11-21T14:02:00Z", interrupted: true, time_uncertain: true};
@@ -76,6 +79,7 @@ console.log(dr.runnerWords(r));`)
 
 // #122: runners the agent only watches never count toward a drain's line.
 func TestDrainLineIgnoresWatchedRunners(t *testing.T) {
+	t.Parallel()
 	out := runDrainJS(t, `
 console.log(dr.lineOf({ state: "draining", runners: [{ managed: true, state: "job" }, { managed: false, state: "job" }] }));
 console.log(dr.lineOf({ state: "idle", reason: "listening", runners: [{ managed: true, state: "listening" }, { managed: false, state: "listening" }] }));
@@ -89,6 +93,7 @@ console.log(dr.WATCHED_LINE);`)
 // #122 review: drained while a watched runner is mid-job is not safe to
 // reboot, and no line tells the operator to stop a launcher.
 func TestDrainObservedJobsLine(t *testing.T) {
+	t.Parallel()
 	out := runDrainJS(t, `
 const d = { state: "drained", observed_jobs: 2 };
 console.log(dr.lineOf(d) + "|" + dr.safeToReboot(d));

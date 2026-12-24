@@ -68,7 +68,13 @@ func TestStopWrapperSignalsOnlyVerifiedGroup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err = stopWrapperAfter(t.Context(), root, 500*time.Millisecond)
+			// A wrapper that should stop on SIGINT gets ample time on a busy
+			// machine; only the one that ignores it must run into the kill.
+			grace := 10 * time.Second
+			if tc.killed {
+				grace = 500 * time.Millisecond
+			}
+			err = stopWrapperAfter(t.Context(), root, grace)
 			_, interruptedErr := os.Stat(filepath.Join(root, "interrupted"))
 			if tc.stale {
 				if err == nil || !strings.Contains(err.Error(), "unverified") || !errors.Is(interruptedErr, os.ErrNotExist) {

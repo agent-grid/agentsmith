@@ -8,6 +8,7 @@ import "testing"
 // at all leaves no line; a missing p99 beside a p95 is the quiet dash,
 // never 0.
 func TestOverviewQueueTileShowsP99(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const tile = main => {
   let found = null;

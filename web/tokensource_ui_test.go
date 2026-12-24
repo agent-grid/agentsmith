@@ -8,6 +8,7 @@ import (
 // #536: the GitHub card says which credential is in use, warns while the
 // GitHub App token can't be renewed and says what syncs meanwhile.
 func TestTokenSourceCard(t *testing.T) {
+	t.Parallel()
 	for state, tc := range map[string]struct{ want, not []string }{
 		"apptoken": {
 			[]string{"@octo-admin", "Syncing with a GitHub App token", "Renews at ", "The connected GitHub account takes over if it can't be renewed.",
@@ -51,6 +52,7 @@ func TestTokenSourceCard(t *testing.T) {
 
 // "Try again now" asks the server and shows the App token once it is back.
 func TestTokenSourceTryAgain(t *testing.T) {
+	t.Parallel()
 	got := runCardScript(t, "apptokenfail", `const all = (n, out = []) => { out.push(n); for (const k of n.kids || []) all(k, out); return out; };
 const flat = () => card.textContent.replace(/\s+/g, " ").trim();
 await new Promise(r => setTimeout(r, 600));
@@ -65,6 +67,7 @@ process.exit(0);`)
 
 // Every state in words, the Overview row, and the form's third field.
 func TestTokenSourceWords(t *testing.T) {
+	t.Parallel()
 	out := runCardScript(t, "apptoken", `const { tokenWords, tokenWarning, tokenBanner } = await import("./js/tokensource.js");
 const { pauseWhy, slowedWhy } = await import("./js/syncpause.js");
 const { syncPatch, syncForm, requestsHelp, appRequestsHelp } = await import("./js/syncsettings.js");

@@ -9,6 +9,7 @@ import "testing"
 // still show. The info tip says what is counted and what the percentiles
 // mean, and each short label says it on hover.
 func TestOverviewJobsTileShowsDuration(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const tile = main => {
   let found = null;
@@ -45,6 +46,7 @@ process.exit(0);`)
 // The mock's Overview.jobs carries the mean, over the same finished jobs as
 // the median, so ?mock=1 shows the line filled in.
 func TestMockJobSummaryHasMeanDuration(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const main = new Node("main");
 const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
