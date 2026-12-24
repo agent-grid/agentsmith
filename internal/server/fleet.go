@@ -266,10 +266,14 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Only no_agent follows it: every machine is listed whatever it selects.
-	filter, ok := parseRunnerFilter(w, r)
-	if !ok {
-		return
+	// no_agent=1 (the Machines page) asks for the runners without an agent too.
+	// Only they follow the runner filter: every machine is listed anyway.
+	noAgent := r.URL.Query().Get("no_agent") == "1"
+	var filter runnerFilter
+	if noAgent {
+		if filter, ok = parseRunnerFilter(w, r); !ok {
+			return
+		}
 	}
 	var serving map[string]bool
 	if len(repos) > 0 {
@@ -305,7 +309,10 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step(ctx, "consent")
-	out := api.MachineList{List: api.List[api.Machine]{Items: []api.Machine{}}, NoAgent: wait.listing.named(repos, filter, wait.now.Stale)}
+	out := api.MachineList{List: api.List[api.Machine]{Items: []api.Machine{}}}
+	if noAgent {
+		out.NoAgent = wait.listing.named(repos, filter, wait.now.Stale)
+	}
 	for _, m := range rows {
 		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
 		if err != nil {

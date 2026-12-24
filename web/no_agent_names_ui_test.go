@@ -61,6 +61,8 @@ await show("old list", "", d => { d.no_agent = { items: d.no_agent.items.slice(2
 await show("old list, none on it", "", d => { d.no_agent = { items: [], ...old }; });
 await show("old list, none on it, another not known", "", d => { d.no_agent = { items: [], ...old, no_agent_unknown: d.no_agent.no_agent_unknown }; });
 await show("no machine yet", "", d => { d.items = []; d.no_agent.items.length = 1; delete d.no_agent.no_agent_unknown; });
+const { api } = await import("./js/api.js");
+console.log("# other pages: " + ("no_agent" in await api.machines()));
 process.exit(0);`)
 	const (
 		rule    = "- Online runners that GitHub lists and no AgentSmith agent reports, such as temporary VMs."
@@ -92,6 +94,7 @@ process.exit(0);`)
 	add("old list, none on it", "", since)
 	add("old list, none on it, another not known", "", since, refused)
 	add("no machine yet", "1 online", one, asOf)
+	want = append(want, "# other pages: false")
 	got = regexp.MustCompile(`(\d+ \w+, )?\d\d:\d\d [A-Z]+`).ReplaceAllString(got, "T")
 	if w := strings.Join(want, "\n"); got != w {
 		t.Fatalf("got\n%s\nwant\n%s", got, w)

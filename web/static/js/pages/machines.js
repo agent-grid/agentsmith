@@ -30,7 +30,7 @@ export async function load(ctx) {
   const sel = await projects.selection(ctx);
   const labelSel = labels.selection(ctx, sel.repos);
   const [list, release] = await Promise.all([
-    api.machines(sel.repos, labelSel.selected, labelSel.groups), api.release().catch(() => null),
+    api.machines(sel.repos, { labels: labelSel.selected, groups: labelSel.groups }), api.release().catch(() => null),
   ]);
   return { ...list, release, sel, labelSel };
 }

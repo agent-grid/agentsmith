@@ -134,10 +134,11 @@ export const api = {
   runnerLabels: (repos, labels, groups, signal) => call('GET', `/api/ui/runner-labels${qs({
     repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),
   })}`, undefined, signal),
-  // Each machine then says serves_filter when repos is set (SPEC §7.1). The
-  // runner labels and groups narrow only no_agent, never the machines.
-  machines: (repos = [], labels = [], groups = []) => call('GET', `/api/ui/machines${qs({
-    repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),
+  // Each machine then says serves_filter when repos is set (SPEC §7.1). noAgent
+  // ({ labels, groups }) asks for the runners without an agent too, which those
+  // runner filters narrow; the machines never are.
+  machines: (repos = [], noAgent = null) => call('GET', `/api/ui/machines${qs({
+    repos: repos.join(','), ...(noAgent ? { no_agent: '1', runner_labels: noAgent.labels.join(','), runner_groups: noAgent.groups.join(',') } : {}),
   })}`).then(noteMachines),
   machine: (id, window) => call('GET', `/api/ui/machines/${enc(id)}${qs({ window })}`).then(noteMachines),
   renameMachine: (id, displayName) => call('PATCH', `/api/ui/machines/${enc(id)}`, { display_name: displayName }),

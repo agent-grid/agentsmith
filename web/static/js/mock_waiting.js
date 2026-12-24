@@ -1014,7 +1014,7 @@ export const waitingListing = listingAt;
 // The server's fleetListing.named: them by name, as the page's filters select.
 function noAgentNamed(now, only, filter) {
   const listing = listingAt(now);
-  if (!listing) return {};
+  if (!listing || !filter) return {};
   const { labels, groups } = filter;
   const items = listing.runners.filter(r => hasAll(r.labels, labels) && (!only || [...only].some(repo => access(r, repo) === 'able'))
     && (!groups.size || groups.has(`${r.scope}:${r.group}`))).map(({ name, scope, labels: l, busy }) => ({ name, scope, labels: l, busy }));
@@ -1276,7 +1276,7 @@ export function waitingRouting(repo, now) {
     ...((FX.REFUSED || []).some(x => eq(x, repo)) ? { runner_list: { checked_at: iso(now - 3 * MIN), http_status: 403 } } : {}) };
 }
 
-export function waitingMachines(now, only = null, filter = { labels: [], groups: new Set() }) {
+export function waitingMachines(now, only = null, filter = null) {
   const pic = picture(now, only);
   // Serves the filter: a runner able to serve one of its repos.
   const serves = m => RUNNERS.some(r => MACHINES[r.machine] === m && [...only].some(repo => access(r, repo) === 'able'));

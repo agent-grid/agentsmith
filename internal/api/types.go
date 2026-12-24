@@ -697,7 +697,8 @@ type NoAgentRead struct {
 }
 
 // MachineList is the answer of GET /api/ui/machines: the machines, and beside
-// them the runners without an agent (absent on a demo server).
+// them the runners without an agent, with no_agent=1 only (absent on a demo
+// server).
 type MachineList struct {
 	List[Machine]
 	NoAgent *NoAgentRunners `json:"no_agent,omitempty"`

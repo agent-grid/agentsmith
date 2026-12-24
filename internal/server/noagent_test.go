@@ -789,7 +789,7 @@ func TestMachinesNamesRunnersWithoutAgent(t *testing.T) {
 	now := f.e.now()
 	list := func(q string) *api.NoAgentRunners {
 		t.Helper()
-		return decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?"+q, nil)).NoAgent
+		return decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?no_agent=1&"+q, nil)).NoAgent
 	}
 	check := func(name, q, want string) {
 		t.Helper()
@@ -825,11 +825,16 @@ func TestMachinesNamesRunnersWithoutAgent(t *testing.T) {
 	check("group", "runner_groups=acme:7", vms+"; ")
 	check("group and label", "runner_groups=acme:7&runner_labels=gpu", "; ")
 	check("another group", "runner_groups=acme:8", "; ")
-	f.e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/machines?runner_groups=acme", nil)
+	f.e.mustStatus(http.StatusBadRequest, "GET", "/api/ui/machines?no_agent=1&runner_groups=acme", nil)
 
 	// Every machine stays listed under a runner filter, as before.
-	if ms := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?runner_labels=gpu", nil)); len(ms.Items) != 1 {
+	if ms := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?no_agent=1&runner_labels=gpu", nil)); len(ms.Items) != 1 {
 		t.Errorf("machines: %d", len(ms.Items))
+	}
+
+	// Only the page that shows them asks for them.
+	if ms := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil)); ms.NoAgent != nil || len(ms.Items) != 1 {
+		t.Errorf("not asked for: %+v", ms.NoAgent)
 	}
 
 	// Another watched repo: its list is not read, and none serves it.
@@ -857,7 +862,7 @@ func TestMachinesNamesFromAnOldList(t *testing.T) {
 	old := f.e.now().Add(-6 * 24 * time.Hour)
 	check := func(name string, want int) {
 		t.Helper()
-		n := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines", nil)).NoAgent
+		n := decode[api.MachineList](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/machines?no_agent=1", nil)).NoAgent
 		if len(n.Items) != want || !n.NoAgentStale || n.NoAgentAsOf == nil || !n.NoAgentAsOf.Equal(old) || n.NoAgentUnknown != nil {
 			t.Errorf("%s: %+v, want %d of %s, stale", name, n, want, old)
 		}
