@@ -222,7 +222,8 @@ Object.assign(both.groups[0], { cause: "busy", eligible: 1, eligible_busy: 1, ol
 Object.assign(both, { idle_can_take: 0 });
 console.log(w.tileWords(both));
 console.log(w.tileIdleWords(both));
-console.log(w.runnersSentence(both, { idle: 1, busy: 2, waiting: true, now: 60e3 }).text);`)
+const said = w.runnersSentence(both, { idle: 1, busy: 2, waiting: true, now: 60e3 });
+console.log(said.text + " / " + said.more);`)
 	want := strings.Join([]string{
 		"acme/web's 1 waiting need gpu: 2 org runners may match, 1 idle, on gpu-1",
 		"null",
@@ -232,7 +233,7 @@ console.log(w.runnersSentence(both, { idle: 1, busy: 2, waiting: true, now: 60e3
 		"2 idle are org runners whose group access is not verified",
 		"acme/web's 1 waiting need gpu: 1 matches, busy, on build-1",
 		"null",
-		"1 job waiting needs self-hosted, gpu; the one idle runner is not sure to take it: 2 org runners might, 1 busy and 1 idle (group access not verified). The one runner that can take it is busy.",
+		"1 job is waiting for a runner. 1 runner is idle, but it is not sure to take this job: 2 org runners might, 1 busy and 1 idle (group access not verified). / The job asks for gpu. The one runner that can take it is busy, on build-1.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

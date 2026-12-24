@@ -68,7 +68,7 @@ for (const min of [5, 15, 45]) {
   const w = part(tile(main, "Waiting for a runner"), "stat-say"), r = part(tile(main, "Busy runners"), "stat-say");
   if (min === 5) console.log("utilization while waiting: " + txt(part(tile(main, "Utilization"), "stat-say")) + " | " + txt(part(tile(main, "Minutes"), "stat-say")).replace(/^\S+ of/, "N of").replace(/ \S+ ran on ones/, " N ran on ones"));
   console.log(min + "m: " + txt(part(row, "att-plain")) + " | " + txt(part(row, "fold-toggle")).replace(/^\S+ /, "") + " " + part(row, "fold-body").hidden
-    + " | " + txt(w).replace(/\d+m \d+s/, "T") + " [" + tone(w) + "] | " + txt(r) + " [" + tone(r) + "] | " + txt(head));
+    + " | " + txt(w).replace(/\d+m \d+s/, "T") + " [" + tone(w) + "] | " + txt(r) + " [" + tone(r) + "]" + (part(tile(main, "Busy runners"), "stat-sub-line") ? " " + txt(part(tile(main, "Busy runners"), "stat-sub-line")).replace(/\d+m \d+s/, "T") : "") + " | " + txt(head));
 }
 // Never stated past the data: too few jobs for "1 in 20".
 const few = await page(o => { o.jobs.queue_jobs = 1; o.jobs.queue_p95_s = 3; });
@@ -99,9 +99,9 @@ Median queue time: Half of the jobs waited 3s or less. 1 in 20 waited longer tha
 Utilization: Runners are close to full: above 70%, jobs start to queue. Based on partial data: machines reported 60% of the time. [warn]
 Minutes: Most CI time (55%) ran outside your runners, mostly on Blacksmith. [warn]
 utilization while waiting: Not full on average, yet jobs are waiting now: see Busy runners. | N of acme/web's CI time ran on your own runners. N ran on ones without an agent.
-5m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T. [plain] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [plain] | Machines and runners: fleet-wide
-15m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: a long wait. [warn] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [warn] | Machines and runners: fleet-wide
-45m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: far too long. [fail] | Jobs are waiting. Every runner that can take them is busy (2 of 2). [fail] | Machines and runners: fleet-wide`
+5m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T. [plain] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [plain] | Machines and runners: fleet-wide
+15m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: a long wait. [warn] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [warn] The oldest job has waited T: a long wait. | Machines and runners: fleet-wide
+45m: Every runner that can take them is busy (2 of 2). | Why true | The oldest has waited T: far too long. [fail] | 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on mac-1. [fail] The oldest job has waited T: far too long. | Machines and runners: fleet-wide`
 	want += "\n1 job: Half of the jobs waited 3s or less. 10.0% waited over 5 minutes."
 	for _, ran := range []string{"0", "10", "25"} {
 		want += "\n" + ran + " ran: Half of the jobs waited 25m 00s or less. 1 in 20 waited longer than 50m 00s: a long wait. 100.0% waited over 5 minutes. [warn]"

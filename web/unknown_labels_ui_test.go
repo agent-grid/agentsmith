@@ -17,7 +17,7 @@ const get = p => handle("GET", p, null, "unknownlabels");
 const ov = await get("/api/ui/overview?window=24h");
 const s = w.runnersSentence(ov.waiting, { idle: ov.waiting.idle_runners, busy: ov.runners.busy, waiting: true });
 const T = x => x.replace(/\d+m \d+s/g, "T").replace(/\d\d:\d\d(:\d\d)?/g, "CLOCK");
-console.log(T(s.text + " [" + s.tone + "]"));
+console.log(T(s.text + " / " + s.more + " [" + s.tone + "]"));
 console.log(w.tileWords(ov.waiting));
 for (const g of ov.waiting.groups) console.log(g.labels.join(), g.cause, "|", w.groupWords(g), "|", w.whyLines(g).join(" / "));
 for (const c of ov.capability) console.log(c.labels.join(), JSON.stringify(w.capabilityState(c, ov.waiting)[1]), JSON.stringify(w.possibleCells(c)));
@@ -30,7 +30,7 @@ for (const m of (await get("/api/ui/machines")).items) console.log(m.display_nam
 for (const q of ["release-linux", "self-hosted", "signing-linux&repos=acme/web", "signing-linux&runner_groups=acme:31"]) console.log(q, JSON.stringify((await get("/api/ui/runner-labels?runner_labels=" + q)).matching));
 process.exit(0);`)
 	want := strings.Join([]string{
-		"2 jobs waiting need self-hosted, Linux, X64 and 1 more label set; none of the 3 idle runners is sure to take them: 1 idle runner might (labels not known). The oldest has waited T: a long wait. No runner is sure to take it: 2 runners might, 1 busy and 1 idle (labels not known). [warn]",
+		"2 jobs are waiting for a runner. 3 runners are idle, but none of them is sure to take these jobs: 1 idle runner might (labels not known). / 1 of the jobs asks for Linux and X64; 1 more is in 1 other label set. The oldest job has waited T: a long wait. It asks for Linux and X64, and no runner is sure to take it: 2 runners might, 1 busy and 1 idle (labels not known). [warn]",
 		"acme/web's 1 waiting need Linux X64: 2 runners may match (labels not known), 1 idle, on build-1 (+1 other group)",
 		"self-hosted,Linux,X64 runner_labels_unknown | 1 waiting · no eligible runner online · 2 runners may match (labels not known) | 2 runners may match (labels not known), 1 idle, on build-1 / May run on a release-only runner (release-linux) / 1 idle might: its labels are not known · 1 idle doesn't have the self-hosted, Linux and X64 labels (on a Linux X64 machine) · 1 idle is Linux X64, registered to acme/api",
 		"release-linux busy | 1 waiting · 1 eligible runner, busy · 1 runner may match (labels not known) | 1 matches, busy, on build-1 / Can run on a release-only runner (release-linux) / 1 idle might: its labels are not known · 1 idle doesn't have the release-linux label (Linux X64) · 1 idle is Linux X64, registered to acme/api",

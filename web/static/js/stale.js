@@ -5,7 +5,7 @@
 // machine states come from the agents and stay live, which the words say.
 import { h, fmtAgo } from './dom.js';
 import { icon } from './status.js';
-import { outOfReach, othersCan } from './waiting.js';
+import { outOfReach, othersCan, cardWords } from './waiting.js';
 import { clockOrStamp } from './clock.js';
 import { pausedUntil, pauseWhy, slowedWords } from './syncpause.js';
 
@@ -52,26 +52,28 @@ export const sinceThen = t => (typeof t === 'string' ? t.replace(/should start o
 
 const jobsWere = n => (n === 1 ? '1 job was' : `${n} jobs were`);
 
-// The Busy runners tile's sentence: the runners now, against the jobs last
-// known to wait (waiting: their count); w: Overview.waiting,
-// whose runners are the selected ones under a runner filter (w.scoped).
+// The Busy runners tile's words ({ text, more }, waiting.js cardWords): the
+// runners now, against the jobs last known to wait (waiting: their count); w:
+// Overview.waiting, whose runners are those in the runner filter if there is
+// one (w.scoped).
 export function staleRunnersSentence(st, w, { idle, waiting }) {
-  const selected = w && w.scoped ? 'selected ' : '';
-  const now = `${idle ? `${idle} ${selected}${idle === 1 ? 'runner is' : 'runners are'} idle` : `Every ${selected}runner is busy`} (live, from the agents).`;
-  if (!st.asOf) return `${now} Waiting jobs are not known.`;
-  if (!waiting) return `${now} No job was waiting ${asOf(st.asOf)}.`;
+  const here = w && w.scoped ? ' in this filter' : '';
+  const now = `${idle ? `${idle} ${idle === 1 ? 'runner' : 'runners'}${here} ${idle === 1 ? 'is' : 'are'} idle` : `Every runner${here} is busy`} (live, from the agents).`;
+  if (!st.asOf) return cardWords([now, 'Waiting jobs are not known.']);
+  if (!waiting) return cardWords([now, `No job was waiting ${asOf(st.asOf)}.`]);
   const were = `${jobsWere(waiting)} waiting ${asOf(st.asOf)}`;
-  // Under a filter: the jobs that are none of the selected runners' to take,
-  // said last, or alone when that is all of them.
-  const cant = outOfReach(w), nCant = cant.reduce((a, g) => a + g.jobs, 0);
-  const none = nCant ? ` None of the selected online runners can take ${nCant < waiting ? `${nCant} of them` : waiting === 1 ? 'it' : 'them'}.${othersCan(cant)}` : '';
-  if (!idle || !w || !w.jobs || nCant >= waiting) return `${now} ${were}.${none}`;
+  // Under a filter: the jobs that none of its runners can take, said last, or
+  // alone when that is all of them.
+  const cant = outOfReach(w), nCant = cant.reduce((a, g) => a + g.jobs, 0), others = othersCan(cant);
+  const none = nCant ? [`None of these online runners can take ${nCant < waiting ? `${nCant} of them` : waiting === 1 ? 'it' : 'them'}${others ? `, but ${others}` : ''}.`] : [];
+  const say = more => cardWords([now, `${were}${more}.`, ...none]);
+  if (!idle || !w || !w.jobs || nCant >= waiting) return say('');
   const them = waiting === 1 ? 'it' : 'them';
-  if (w.idle_can_take > 0) return `${now} ${were}: ${w.idle_can_take} of the idle can take some of ${them}, so they may have started since.${none}`;
-  if (w.idle_possible > 0) return `${now} ${were}: no idle runner is sure to take ${them}.${none}`;
+  if (w.idle_can_take > 0) return say(`: ${w.idle_can_take} of the idle can take some of ${them}, so they may have started since`);
+  if (w.idle_possible > 0) return say(`: no idle runner is sure to take ${them}`);
   // Jobs that name no labels: whether an idle runner can take them is unknown.
   const bare = (w.groups || []).some(g => !g.hosted && !(g.labels || []).length);
-  return `${now} ${were}${w.idle_cant_take > 0 && !bare ? `: ${idle === 1 ? "the idle one can't" : 'none of the idle can'} take ${them}` : ''}.${none}`;
+  return say(w.idle_cant_take > 0 && !bare ? `: ${idle === 1 ? "the idle one can't" : 'none of the idle can'} take ${them}` : '');
 }
 
 // A capability row's state: [shape, words], without a claim about now for its

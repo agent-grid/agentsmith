@@ -362,10 +362,10 @@ function liveRow(d, ls, fw = () => null) {
   // fine. Names, labels and breakdowns sit behind each tile's Details.
   let runnersSay;
   if (!r.total) runnersSay = null;
-  else if (!r.online) runnersSay = { text: `No ${d.runner_scope?.scoped ? 'selected ' : ''}runner is online.`, tone: 'warn' };
+  else if (!r.online) runnersSay = { text: `No runner${d.runner_scope?.scoped ? ' in this filter' : ''} is online.`, tone: 'warn' };
   // Idle runners are "idle" and fine only while no job waits; else whether
   // one of them can take the waiting jobs, with the wait's severity.
-  else if (st) runnersSay = { text: staleRunnersSentence(st, w, { idle, waiting: ls.waiting }), tone: runnersTone(w, ls.at) };
+  else if (st) runnersSay = { ...staleRunnersSentence(st, w, { idle, waiting: ls.waiting }), tone: runnersTone(w, ls.at) };
   else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting > 0 });
   let runningSay = null;
   if (unknown) runningSay = null;
@@ -396,8 +396,11 @@ function liveRow(d, ls, fw = () => null) {
       }),
       kit.statTile({
         label: 'Busy runners', value: r.busy, of: `of ${r.online} online`,
+        // The count and the cause lead; what the jobs ask for and the oldest
+        // one's wait follow, quieter.
         say: runnersSay,
-        sub: [offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining)],
+        sub: [runnersSay && runnersSay.more ? h('span', { class: 'stat-sub-line', 'data-scope': 'runners-more' }, runnersSay.more) : null,
+          offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining)],
         more: [r.reserved > 0 ? h('span', { class: 'stat-note', 'data-scope': 'runners-reserved' }, reservedWords(r.reserved, w && w.reserved_labels)) : null,
           st && (tileWords(w) || tileIdleWords(w)) ? h('span', { class: 'stat-note' }, staleLine(st)) : null,
           tileWords(w) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, tileWords(w)) : null,

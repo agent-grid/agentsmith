@@ -18,7 +18,7 @@ const BIG = ["self-hosted", "linux", "big"], GPU = ["self-hosted", "gpu"];
 const pic = (groups, idle, more = {}) => ({ jobs: groups.reduce((a, x) => a + x.jobs, 0), idle_runners: idle, idle_can_take: 0, idle_possible: 0, groups, ...more });
 const say = (name, wait, idle = 7, waiting = true, busy = 6) => {
   const s = w.runnersSentence(wait, { idle, busy, waiting, now });
-  console.log(name + ": " + (s.text || s) + " [" + (s.tone || "plain") + "]");
+  console.log(name + ": " + [s.text, s.more].filter(Boolean).join(" / ") + " [" + (s.tone || "plain") + "]");
 };
 say("nothing waits", pic([], 7), 7, false);
 say("no match", pic([g(7, BIG, "no_match", 2)], 7));
@@ -66,46 +66,46 @@ say("live list only", pic([], 3), 3);
 say("no waiting picture", null, 1);`)
 	want := strings.Join([]string{
 		"nothing waits: 7 runners are idle. [ok]",
-		"no match: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. [plain]",
-		"no match, nothing busy: 1 job waiting needs self-hosted, linux, big; the one idle runner can't take it. [plain]",
-		"busy: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. Every runner that can take them is busy (2 of 2). [warn]",
-		"several sets: 5 jobs waiting need self-hosted, linux, big and 1 more label set; none of the 7 idle runners can take them. The oldest has waited 35m 00s: far too long. Every runner that can take it is busy (2 of 2). [fail]",
-		"org, idle: 2 jobs waiting need self-hosted, gpu; none of the 7 idle runners is sure to take them: 1 org runner might, and it is idle (group access not verified). [plain]",
-		"org, busy: 2 jobs waiting need self-hosted, gpu; none of the 7 idle runners can take them. No runner is sure to take them: 1 org runner might, but it is busy (group access not verified). [plain]",
-		"org, some idle: 2 jobs waiting need self-hosted, gpu; none of the 7 idle runners is sure to take them: 3 org runners might, 1 busy and 2 idle (group access not verified). [plain]",
-		"org, no idle runner: A job is waiting. No runner is sure to take it: 3 org runners might, all busy (group access not verified). [warn]",
-		"busy, idle org runners might: 2 jobs waiting need self-hosted, gpu; none of the 7 idle runners is sure to take them: 2 org runners might, both idle (group access not verified). Every runner that can take them is busy (2 of 2). [plain]",
-		"several sets, one with an idle org runner: 3 jobs waiting need self-hosted, linux, big and 1 more label set; none of the 7 idle runners is sure to take them: 1 idle org runner might (group access not verified). The oldest has waited 12m 00s: a long wait. Every runner that can take it is busy (2 of 2). [warn]",
-		"oldest org only, a newer set too: 2 jobs waiting need self-hosted, gpu and 1 more label set; none of the 7 idle runners can take them. The oldest has waited 12m 00s: a long wait. No runner is sure to take it: 2 org runners might, both busy (group access not verified). [warn]",
-		"no idle runner: Jobs are waiting. Every runner that can take them is busy (2 of 2). [plain]",
-		"idle match, fresh: Jobs are waiting. A runner that can take them is free: GitHub should start one soon. [plain]",
-		"idle match, long: Jobs are waiting. A runner that can take them is idle, yet the oldest has waited 14m 00s: a long wait. [warn]",
-		"idle match, one of two sets: Jobs are waiting. A runner that can take 1 of them is idle, yet that one has waited 31m 00s: far too long. The oldest has waited 40m 00s: far too long. No online runner can take it. [fail]",
-		"idle match fresh, older blocked: Jobs are waiting. A runner that can take 1 of them is free: GitHub should start one soon. The oldest has waited 12m 00s: a long wait. Every runner that can take it is busy (2 of 2). [warn]",
-		"older no match, fresh idle match: Jobs are waiting. A runner that can take 2 of them is free: GitHub should start one soon. The oldest has waited 40m 00s: far too long. No online runner can take it. [fail]",
-		"older no match, long idle match: Jobs are waiting. A runner that can take 2 of them is idle, yet the oldest of those has waited 14m 00s: a long wait. The oldest has waited 50m 00s: far too long. No online runner can take it. [fail]",
-		"older busy, both fresh: Jobs are waiting. A runner that can take 2 of them is free: GitHub should start one soon. The oldest: every runner that can take it is busy (2 of 2). [plain]",
-		"fresh idle match, newer blocked: Jobs are waiting. A runner that can take 2 of them is free: GitHub should start one soon. [plain]",
-		"long idle match, newer blocked: Jobs are waiting. A runner that can take 2 of them is idle, yet the oldest has waited 35m 00s: far too long. [fail]",
-		"idle match, older unlabelled: Jobs are waiting. A runner that can take 2 of them is idle, yet the oldest of those has waited 14m 00s: a long wait. 1 other job names no labels, so what it asks for is not known. It has waited 50m 00s: far too long. [fail]",
-		"one fresh idle match: A job is waiting. A runner that can take it is free: GitHub should start one soon. [plain]",
-		"no idle runner, two groups, older unlabelled: Jobs are waiting. The oldest with self-hosted labels: every runner that can take it is busy (2 of 2). 1 other job names no labels, so what it asks for is not known. It has waited 50m 00s: far too long. [fail]",
-		"labelled, older hosted: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. 2 other jobs ask for GitHub-hosted runners. The oldest of those has waited 50m 00s: far too long. [fail]",
-		"hosted: Jobs are waiting. They ask for GitHub-hosted runners: none of your runners takes them. The oldest has waited 12m 00s: a long wait. [warn]",
-		"unlabelled: 2 jobs are waiting. What they ask for is not known from their labels: they name none, and may ask for a runner group. The oldest has waited 12m 00s: a long wait. [warn]",
-		"one unlabelled: 1 job is waiting. What it asks for is not known from its labels: it names none, and may ask for a runner group. [plain]",
-		"unlabelled and hosted: Jobs are waiting. 1 names no labels, so what it asks for is not known: it may ask for a runner group. 2 ask for GitHub-hosted runners. [plain]",
-		"hosted long, all busy: Every runner is busy. A job is waiting. It asks for GitHub-hosted runners: none of your runners takes it. It has waited 50m 00s: far too long. [fail]",
-		"hosted, all busy: Every runner is busy. Jobs are waiting. They ask for GitHub-hosted runners: none of your runners takes them. [plain]",
+		"no match: 2 jobs are waiting for a runner. 7 runners are idle, but none of them can take these jobs, and no busy runner can take them either. / The jobs ask for linux and big. [plain]",
+		"no match, nothing busy: 1 job is waiting for a runner. 1 runner is idle, but it can't take this job. / The job asks for linux and big. [plain]",
+		"busy: 2 jobs are waiting for a runner. 7 runners are idle, but none of them can take these jobs. / The jobs ask for linux and big. The oldest job has waited 12m 00s: a long wait. The 2 runners with those labels are both busy, on build-1. [warn]",
+		"several sets: 5 jobs are waiting for a runner. 7 runners are idle, but none of them can take these jobs. / 3 of the jobs ask for BIG and linux; 2 more are in 1 other label set. The oldest job has waited 35m 00s: far too long. It asks for linux and big, and the 2 runners that can take it are both busy, on build-1. [fail]",
+		"org, idle: 2 jobs are waiting for a runner. 7 runners are idle, but none of them is sure to take these jobs: 1 org runner might, and it is idle (group access not verified). / The jobs ask for gpu. [plain]",
+		"org, busy: 2 jobs are waiting for a runner. 7 runners are idle, but none of them can take these jobs. / The jobs ask for gpu. No runner is sure to take them: 1 org runner might, but it is busy (group access not verified). [plain]",
+		"org, some idle: 2 jobs are waiting for a runner. 7 runners are idle, but none of them is sure to take these jobs: 3 org runners might, 1 busy and 2 idle (group access not verified). / The jobs ask for gpu. [plain]",
+		"org, no idle runner: 1 job is waiting for a runner. No runner is sure to take it: 3 org runners might, all busy (group access not verified). / It has waited 14m 00s: a long wait. [warn]",
+		"busy, idle org runners might: 2 jobs are waiting for a runner. 7 runners are idle, but none of them is sure to take these jobs: 2 org runners might, both idle (group access not verified). / The jobs ask for gpu. The 2 runners that can take them are both busy, on build-1. [plain]",
+		"several sets, one with an idle org runner: 3 jobs are waiting for a runner. 7 runners are idle, but none of them is sure to take these jobs: 1 idle org runner might (group access not verified). / 2 of the jobs ask for linux and big; 1 more is in 1 other label set. The oldest job has waited 12m 00s: a long wait. It asks for linux and big, and the 2 runners with those labels are both busy, on build-1. [warn]",
+		"oldest org only, a newer set too: 2 jobs are waiting for a runner. 7 runners are idle, but none of them can take these jobs. / 1 of the jobs asks for gpu; 1 more is in 1 other label set. The oldest job has waited 12m 00s: a long wait. It asks for gpu, and no runner is sure to take it: 2 org runners might, both busy (group access not verified). [warn]",
+		"no idle runner: 2 jobs are waiting for a runner. The 2 runners that can take them are both busy, on build-1. [plain]",
+		"idle match, fresh: 2 jobs are waiting for a runner. A runner that can take them is free: GitHub should start one soon. [plain]",
+		"idle match, long: 2 jobs are waiting for a runner. A runner that can take them is idle, yet the oldest job has waited 14m 00s: a long wait. [warn]",
+		"idle match, one of two sets: 2 jobs are waiting for a runner. A runner that can take 1 of them is idle, yet that one has waited 31m 00s: far too long. / The oldest job has waited 40m 00s: far too long. No online runner can take it. [fail]",
+		"idle match fresh, older blocked: 3 jobs are waiting for a runner. A runner that can take 1 of them is free: GitHub should start one soon. / The oldest job has waited 12m 00s: a long wait. The 2 runners that can take it are both busy, on build-1. [warn]",
+		"older no match, fresh idle match: 3 jobs are waiting for a runner. A runner that can take 2 of them is free: GitHub should start one soon. / The oldest job has waited 40m 00s: far too long. No online runner can take it. [fail]",
+		"older no match, long idle match: 3 jobs are waiting for a runner. A runner that can take 2 of them is idle, yet the oldest of those has waited 14m 00s: a long wait. / The oldest job has waited 50m 00s: far too long. No online runner can take it. [fail]",
+		"older busy, both fresh: 4 jobs are waiting for a runner. A runner that can take 2 of them is free: GitHub should start one soon. / The 2 runners that can take the oldest job are both busy, on build-1. [plain]",
+		"fresh idle match, newer blocked: 3 jobs are waiting for a runner. A runner that can take 2 of them is free: GitHub should start one soon. [plain]",
+		"long idle match, newer blocked: 3 jobs are waiting for a runner. A runner that can take 2 of them is idle, yet the oldest job has waited 35m 00s: far too long. [fail]",
+		"idle match, older unlabelled: 2 jobs are waiting for a runner. A runner that can take them is idle, yet the oldest of those has waited 14m 00s: a long wait. / 1 other job names no labels, so what it asks for is not known, and has waited 50m 00s: far too long. [fail]",
+		"one fresh idle match: 1 job is waiting for a runner. A runner that can take it is free: GitHub should start one soon. [plain]",
+		"no idle runner, two groups, older unlabelled: 3 jobs are waiting for a runner. No runner is idle. / The 2 runners that can take the oldest of these jobs are both busy, on build-1. 1 other job names no labels, so what it asks for is not known, and has waited 50m 00s: far too long. [fail]",
+		"labelled, older hosted: 2 jobs are waiting for a runner. 7 runners are idle, but none of them can take these jobs, and no busy runner can take them either. / The jobs ask for linux and big. 2 other jobs ask for GitHub-hosted runners, and the oldest of those has waited 50m 00s: far too long. [fail]",
+		"hosted: 2 jobs are waiting for a runner. They ask for GitHub-hosted runners: none of your runners takes them. / The oldest job has waited 12m 00s: a long wait. [warn]",
+		"unlabelled: 2 jobs are waiting for a runner. What they ask for is not known from their labels: they name none, and may ask for a runner group. / The oldest job has waited 12m 00s: a long wait. [warn]",
+		"one unlabelled: 1 job is waiting for a runner. What it asks for is not known from its labels: it names none, and may ask for a runner group. [plain]",
+		"unlabelled and hosted: 3 jobs are waiting for a runner. 1 names no labels, so what it asks for is not known: it may ask for a runner group. / 2 ask for GitHub-hosted runners. [plain]",
+		"hosted long, all busy: 1 job is waiting for a runner. It asks for GitHub-hosted runners: none of your runners takes it. / It has waited 50m 00s: far too long. Every runner is busy. [fail]",
+		"hosted, all busy: 3 jobs are waiting for a runner. They ask for GitHub-hosted runners: none of your runners takes them. / Every runner is busy. [plain]",
 		"nothing waits, all busy: Every runner is busy. [plain]",
-		"unlabelled long, all busy: 1 job is waiting. What it asks for is not known from its labels: it names none, and may ask for a runner group. It has waited 50m 00s: far too long. [fail]",
-		"unlabelled and hosted long: Jobs are waiting. 1 names no labels, so what it asks for is not known: it may ask for a runner group. It has waited 12m 00s: a long wait. 2 ask for GitHub-hosted runners. The oldest of those has waited 35m 00s: far too long. [fail]",
-		"labels not known, idle: 1 job waiting needs release-linux; none of the 7 idle runners is sure to take it: 1 runner might, and it is idle (labels not known). [warn]",
-		"labels not known, busy: 1 job waiting needs release-linux; none of the 7 idle runners can take it. No runner is sure to take it: 2 runners might, both busy (labels not known). [warn]",
-		"some of each: 1 job waiting needs self-hosted, gpu; none of the 7 idle runners is sure to take it: 3 runners might, 1 busy and 2 idle (group access not verified or labels not known). [warn]",
-		"labelled and unlabelled: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. 3 other jobs name no labels, so what they ask for is not known. The oldest of those has waited 50m 00s: far too long. [fail]",
-		"live list only: Jobs are waiting. They are not matched to runners yet: the next refresh says whether one of the 3 idle runners can take them. [plain]",
-		"no waiting picture: Jobs are waiting. The server did not say whether the idle runner can take them. [plain]",
+		"unlabelled long, all busy: 1 job is waiting for a runner. What it asks for is not known from its labels: it names none, and may ask for a runner group. / It has waited 50m 00s: far too long. [fail]",
+		"unlabelled and hosted long: 3 jobs are waiting for a runner. 1 names no labels, so what it asks for is not known: it may ask for a runner group. / It has waited 12m 00s: a long wait. 2 ask for GitHub-hosted runners. The oldest of those has waited 35m 00s: far too long. [fail]",
+		"labels not known, idle: 1 job is waiting for a runner. 7 runners are idle, but none of them is sure to take this job: 1 runner might, and it is idle (labels not known). / The job asks for release-linux. It has waited 12m 00s: a long wait. [warn]",
+		"labels not known, busy: 1 job is waiting for a runner. 7 runners are idle, but none of them can take this job. / The job asks for release-linux. It has waited 12m 00s: a long wait. No runner is sure to take it: 2 runners might, both busy (labels not known). [warn]",
+		"some of each: 1 job is waiting for a runner. 7 runners are idle, but none of them is sure to take this job: 3 runners might, 1 busy and 2 idle (group access not verified or labels not known). / The job asks for gpu. It has waited 12m 00s: a long wait. [warn]",
+		"labelled and unlabelled: 2 jobs are waiting for a runner. 7 runners are idle, but none of them can take these jobs, and no busy runner can take them either. / The jobs ask for linux and big. 3 other jobs name no labels, so what they ask for is not known, and the oldest of those has waited 50m 00s: far too long. [fail]",
+		"live list only: Jobs are waiting for a runner. They are not matched to runners yet: the next refresh says whether one of the 3 idle runners can take them. [plain]",
+		"no waiting picture: Jobs are waiting for a runner. The server did not say whether the idle runner can take them. [plain]",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -125,7 +125,7 @@ const BIG = ["self-hosted", "linux", "big"], GPU = ["self-hosted", "gpu"], MAC =
 const say = (name, groups, idle, more = {}) => {
   const s = w.runnersSentence({ scoped: true, jobs: groups.reduce((a, x) => a + x.jobs, 0), idle_runners: idle, idle_can_take: 0, idle_possible: 0, groups, ...more },
     { idle, busy: 2, waiting: groups.length > 0, now });
-  console.log(name + ": " + (s.text || s) + " [" + (s.tone || "plain") + "]");
+  console.log(name + ": " + [s.text, s.more].filter(Boolean).join(" / ") + " [" + (s.tone || "plain") + "]");
 };
 say("nothing waits", [], 3);
 say("nothing waits, all busy", [], 0);
@@ -156,22 +156,22 @@ console.log(cap({ possible: 1, waiting: 3, waiting_possible: 1, waiting_unmatche
   [{ ...g(180, GPU, "no_match"), repo: "acme/api" }, g(1, GPU, "org_only", 2, { possible: 1 })]));
 console.log(w.capabilityNotes({ capability: [], capability_unmatched: 1 }).join(" ") + " " + w.capabilityNotes({ capability: [], capability_unmatched: 3 }).join(" "));`)
 	want := strings.Join([]string{
-		"nothing waits: 3 selected runners are idle. [ok]",
-		"nothing waits, all busy: Every selected runner is busy. [plain]",
-		"none can: 2 jobs are waiting. None of the selected online runners can take them. [plain]",
-		"none can, others can: 2 jobs are waiting. None of the selected online runners can take them. A runner outside the selection can. [plain]",
-		"none can, two others can: 2 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can. [plain]",
-		"none can, others can some: 3 jobs are waiting. None of the selected online runners can take them. A runner outside the selection can take 2 of them. [plain]",
-		"busy: Jobs are waiting. Every selected runner that can take them is busy (2 of 2). [warn]",
-		"busy, others idle: 2 jobs waiting need self-hosted, linux, big; none of the 3 idle selected runners can take them. Every selected runner that can take them is busy (2 of 2). [warn]",
-		"busy, older job none can: 2 jobs waiting need self-hosted, linux, big; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 1 other job is waiting; none of the selected online runners can take it. Runners outside the selection can. [plain]",
-		"two sets, older job none can: Jobs are waiting. The oldest of those has waited 12m 00s: a long wait. The one selected runner that can take it is busy. 1 other job is waiting; none of the selected online runners can take it. [warn]",
-		"idle match: Jobs are waiting. A selected runner that can take them is idle, yet the oldest of those has waited 14m 00s: a long wait. 1 other job is waiting; none of the selected online runners can take it. [warn]",
-		"might: 1 job waiting needs self-hosted, gpu; the one idle selected runner is not sure to take it: 1 org runner might, and it is idle (group access not verified). 1 runner outside the selection can. [plain]",
-		"might, idle one beside an able one outside, two sets: 2 jobs waiting need self-hosted, gpu and 1 more label set; the one idle selected runner is not sure to take them: 1 idle org runner might (group access not verified). The oldest has waited 12m 00s: a long wait. No selected runner is sure to take it: 1 org runner might, and it is idle (group access not verified). 2 runners outside the selection can. [warn]",
-		"hosted and none: Every selected runner is busy. A job is waiting. It asks for GitHub-hosted runners: none of your runners takes it. 1 other job is waiting; none of the selected online runners can take it. [plain]",
+		"nothing waits: 3 runners in this filter are idle. [ok]",
+		"nothing waits, all busy: Every runner in this filter is busy. [plain]",
+		"none can: 2 jobs are waiting for a runner. None of the online runners in this filter can take them. [plain]",
+		"none can, others can: 2 jobs are waiting for a runner. None of the online runners in this filter can take them, but a runner outside the filter can. [plain]",
+		"none can, two others can: 2 jobs are waiting for a runner. None of the online runners in this filter can take them, but runners outside the filter can. [plain]",
+		"none can, others can some: 3 jobs are waiting for a runner. None of the online runners in this filter can take them, but a runner outside the filter can take 2 of them. [plain]",
+		"busy: 2 jobs are waiting for a runner. The 2 runners in this filter that can take them are both busy, on build-1. / The oldest job has waited 12m 00s: a long wait. [warn]",
+		"busy, others idle: 2 jobs are waiting for a runner. 3 runners in this filter are idle, but none of them can take these jobs. / The jobs ask for linux and big. The oldest job has waited 12m 00s: a long wait. The 2 runners with those labels are both busy, on build-1. [warn]",
+		"busy, older job none can: 2 jobs are waiting for a runner. 1 runner in this filter is idle, but it can't take these jobs. / The jobs ask for linux and big. The 2 runners that can take them are both busy, on build-1. 1 other job is waiting, and none of these online runners can take it, but runners outside the filter can. [plain]",
+		"two sets, older job none can: 2 jobs are waiting for a runner. No runner in this filter is idle. / The oldest of these jobs has waited 12m 00s: a long wait. The one runner that can take it is busy, on build-1. 1 other job is waiting, and none of these online runners can take it. [warn]",
+		"idle match: 2 jobs are waiting for a runner. A runner in this filter that can take them is idle, yet the oldest of those has waited 14m 00s: a long wait. / 1 other job is waiting, and none of these online runners can take it. [warn]",
+		"might: 1 job is waiting for a runner. 1 runner in this filter is idle, but it is not sure to take this job: 1 org runner might, and it is idle (group access not verified). / The job asks for gpu. 1 runner outside the filter can take it. [plain]",
+		"might, idle one beside an able one outside, two sets: 2 jobs are waiting for a runner. 1 runner in this filter is idle, but it is not sure to take these jobs: 1 idle org runner might (group access not verified). / 1 of the jobs asks for gpu; 1 more is in 1 other label set. The oldest job has waited 12m 00s: a long wait. It asks for gpu, and no runner is sure to take it: 1 org runner might, and it is idle (group access not verified), but 2 runners outside the filter can. [warn]",
+		"hosted and none: 1 job is waiting for a runner. It asks for GitHub-hosted runners: none of your runners takes it. / Every runner in this filter is busy. 1 other job is waiting, and none of these online runners can take it. [plain]",
 		"None of the selected online runners can take it. 1 runner outside the selection can. | No online runner can take it. | no selected online runner matches | Of the selected runners: 2 idle don't have the gpu label (Linux X64)",
-		"acme/web's 2 waiting need linux, big: 2 selected runners match, both busy, on build-1 (+1 other group) | 2 idle selected runners can't take them: 2 Linux without the gpu label",
+		"acme/web's 2 waiting need linux, big: 2 runners in this filter match, both busy, on build-1 (+1 other group) | 2 idle runners in this filter can't take them: 2 Linux without the gpu label",
 		"queued: No selected online runner can take these | queued: No selected runner can take these: matching ones serve other repos | offline: No selected online runner can take these | fail: All busy",
 		"queued: All busy · no selected runner for 1 of the 3 | warn: All busy · no selected runner for 1 of the 3 | queued: Runner idle: should start soon · no selected runner for 1 of the 3",
 		"queued: A selected org runner that matches is idle; group access not verified · no selected runner for 1 of the 3",
@@ -297,7 +297,7 @@ const w = await import("./js/waiting.js");
 const get = p => handle("GET", p, null, "orgfleet");
 const ov = await get("/api/ui/overview?window=24h");
 const s = w.runnersSentence(ov.waiting, { idle: ov.waiting.idle_runners, busy: ov.runners.busy, waiting: true });
-console.log((s.text + " [" + s.tone + "]").replace(/\d+m \d+s/g, "T"));
+console.log((s.text + " / " + s.more + " [" + s.tone + "]").replace(/\d+m \d+s/g, "T"));
 console.log(w.tileWords(ov.waiting));
 console.log(w.tileIdleWords(ov.waiting));
 for (const g of ov.waiting.groups) console.log(g.ask.labels.join(), g.cause, g.eligible + "/" + g.eligible_busy, g.possible + "/" + g.possible_busy, w.matchWords(g));
@@ -309,7 +309,7 @@ const lab = await get("/api/ui/runner-labels?runner_groups=acme:22");
 console.log(lab.group_options.map(g => g.name).join(), lab.matching.total, (await get("/api/ui/runner-labels?runner_groups=acme:22&repos=acme/web")).matching.total);
 process.exit(0);`)
 	want := strings.Join([]string{
-		"5 jobs waiting need self-hosted, linux, gpu and 2 more label sets; none of the 3 idle runners is sure to take them: 1 idle org runner might (group access not verified). The oldest has waited T: a long wait. No runner is sure to take it: 2 org runners might, 1 busy and 1 idle (group access not verified). [warn]",
+		"5 jobs are waiting for a runner. 3 runners are idle, but none of them is sure to take these jobs: 1 idle org runner might (group access not verified). / 3 of the jobs ask for macOS and mac-ci; 2 more are in 2 other label sets. The oldest job has waited T: a long wait. It asks for linux and gpu, and no runner is sure to take it: 2 org runners might, 1 busy and 1 idle (group access not verified). [warn]",
 		"acme/web's 1 waiting need Linux · gpu: 2 org runners may match, 1 idle, on gpu-1 (+2 other groups)",
 		"2 idle runners can't take them: 2 Linux without the gpu label",
 		"gpu org_only 0/0 2/1 2 org runners may match, 1 idle, on gpu-1",
