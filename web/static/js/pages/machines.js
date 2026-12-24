@@ -59,7 +59,7 @@ function statusFilter(ctx, items, matching, current) {
     'aria-pressed': s === current ? 'true' : 'false',
     'data-key': `machines:status:${s.key}`,
     onclick: () => ctx.setFilter({ status: s.key === 'all' ? null : s.key }, { said: `${s.label} machines shown` }),
-  }, `${s.label} `, h('span', { class: 'seg-n' }, String((s.key === 'all' ? items : matching.filter(s.has)).length)))));
+  }, `${s.label} ${(s.key === 'all' ? items : matching.filter(s.has)).length}`)));
 }
 
 // Add machine opens its dialog here; ?add=1 (links from other pages) opens
@@ -313,7 +313,7 @@ export function view(ctx, data) {
   const title = `${items.length} machines · ${online} online${scope}`;
   const shown = status.key === 'all' ? items : matching.filter(status.has);
   main.appendChild(ui.panel(title,
-    !shown.length ? kit.emptyState({ text: `No ${status.key} machines.`, inline: true }) : ui.table(cols, shown, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
+    !shown.length ? kit.emptyState({ text: `No ${status.key} machines${items.some(status.has) ? ' match these filters' : ''}.`, inline: true }) : ui.table(cols, shown, { rowHref: m => `#/machines/${encodeURIComponent(m.id)}`, rowClass: m => [m.status === 'offline' ? 'offline-row' : '', isHighlighted(m.id) ? 'row-new' : '', dim(m) ? 'not-serving' : ''].filter(Boolean).join(' ') || null }), { flush: true }));
   if (byMachine && (complete || matched)) main.appendChild(h('p', { class: 'small muted' }, groupOn
     ? 'Matching counts use the last verified runner group membership; busy and online are live, from the agents. Busy runner totals and resource metrics cover each machine.'
     : 'Matching counts use GitHub\'s labels; without them, the labels of jobs a runner ran. Busy runner totals and resource metrics cover each machine.'));

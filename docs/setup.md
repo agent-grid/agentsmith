@@ -311,7 +311,7 @@ sudo agentsmith agent provision deny acme/web
 
 - `allow acme/web --labels size-s`: the dashboard may add runners for `acme/web` only, with the role `size-s`. `--labels` lists every role the repo accepts (`ci` if omitted) and replaces the earlier list, so include the roles you want to keep. Nothing else is allowed.
 - `deny` takes it back. Runners already added stay.
-- Without the allowlist the agent takes no orders, and a root agent never does. Machines shows "Watch only: this machine doesn't accept new runners from the dashboard".
+- Without the allowlist the agent takes no orders, and a root agent never does. Machines shows a "Watch only" badge; its info button says "Watch only: this machine doesn't accept new runners from the dashboard".
 - While joining: add `--provision-allow acme/web` (comma-separated) to the install command. New entries accept `ci` only.
 
 > [!WARNING]

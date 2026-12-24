@@ -66,6 +66,11 @@ show("");
 show("status=online");
 delete data.items[0].serves_filter;
 data.sel = { ...data.sel, repos: [] };
+// Every offline machine dimmed: they exist, but none matches.
+data.sel = { ...data.sel, repos: ["acme/web"] };
+for (const x of data.items) if (x.status === "offline") x.serves_filter = false;
+console.log(/No offline machines match these filters\./.test(text(show("status=offline").nodes[0])));
+data.sel = { ...data.sel, repos: [] };
 data.items = data.items.filter(x => x.status !== "offline");
 const none = show("status=offline").nodes;
 console.log(/No offline machines\./.test(text(none[0])));
@@ -80,6 +85,8 @@ process.exit(0);`)
 		"badge Watch only | Watch only: this machine doesn't accept new runners from the dashboard",
 		"- | All 5*, Online 1, Offline 3 | build-1,build-2,build-3,build-4,build-5",
 		"status=online | All 5, Online 1*, Offline 3 | build-2",
+		"status=offline | All 5, Online 2, Offline 0* | ",
+		"true",
 		"status=offline | All 2, Online 2, Offline 0* | ",
 		"true",
 	}, "\n")
