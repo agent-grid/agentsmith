@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -198,6 +200,9 @@ func TestScalerJobsStale(t *testing.T) {
 			}
 			if !c.ok {
 				l.wantSent()
+				if !live {
+					l.wantAlerts() // nothing would have been done anyway
+				}
 				if st := l.read(); !st.Stale || st.GitHubAsOf == nil || !st.AsOf.After(st.GitHubAsOf.Add(c.age-time.Second)) || st.DryRunUSD != 0 {
 					t.Errorf("status %+v", st)
 				}
@@ -390,38 +395,311 @@ func TestScalerRunsWithoutJobs(t *testing.T) {
 	}
 }
 
-// Two stops are being checked at the same moment, each found right without the
-// other, and only one may go.
-func TestScalerTwoStopsAtOnce(t *testing.T) {
+// lastTwo is a fixture whose machines are both due to be stopped, while one has
+// to stay on, and the stops of both, as if decided without each other.
+func lastTwo(t *testing.T) (*liveFixture, []api.ScalerAction) {
 	l := idling(t)
 	l.hub(func() { l.labels[1] = sizeS })
-	l.groups(l.e.now())
-	l.live(true, false) // one of the two has to stay on
+	l.live(true, false)
 	l.job("completed", "", time.Hour)
 	l.e.advance(2 * time.Minute)
 	l.beat()
 	l.sync()
-	var both atomic.Int32
-	l.e.srv.scaler.checking = func() {
-		both.Add(1)
-		for i := 0; i < 500 && both.Load() < 2; i++ {
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
 	rows := []api.ScalerAction{}
 	for _, id := range l.id {
 		rows = append(rows, api.ScalerAction{At: l.e.now(), MachineID: id, Action: "stop", Kind: api.ScalerAuto})
 	}
-	l.e.srv.act(rows)
-	l.e.srv.Wait()
-	if got := l.az.calls(); len(got) != 1 || both.Load() != 2 {
-		t.Errorf("sent %q, want one stop; %d were checked at once", got, both.Load())
-	}
+	return l, rows
+}
+
+func (l *liveFixture) refusedWhy() []string {
 	why := []string{}
 	for _, r := range l.e.srv.scaler.refused {
 		why = append(why, r.why.Reason)
 	}
-	if !slices.Equal(why, []string{"last_on"}) {
+	return why
+}
+
+// Two stops are being checked at the same moment, each found right without the
+// other, and only one may go. meet waits for the other one: it always comes
+// before the lock, so none has seen the other's row in what it read; and never
+// while the lock is held, so the second one looks again.
+func TestScalerTwoStopsAtOnce(t *testing.T) {
+	l, rows := lastTwo(t)
+	var before, locked atomic.Int32
+	meet := func(n *atomic.Int32, tries int) {
+		n.Add(1)
+		for i := 0; i < tries && n.Load() < 2; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	l.e.srv.scaler.checking = func(inside bool) {
+		if inside {
+			meet(&locked, 30)
+		} else {
+			meet(&before, 1000)
+		}
+	}
+	l.e.srv.act(rows)
+	l.e.srv.Wait()
+	if got := l.az.calls(); len(got) != 1 || before.Load() != 2 {
+		t.Errorf("sent %q, want one stop; %d were checked at once", got, before.Load())
+	}
+	if why := l.refusedWhy(); !slices.Equal(why, []string{"last_on"}) {
 		t.Errorf("refused %q", why)
+	}
+}
+
+// The read of the queue gets too old while the stop waits for its turn.
+func TestScalerJobsStaleAtTheLock(t *testing.T) {
+	l, rows := lastTwo(t)
+	l.queueRead(l.e.now().Add(-store.QueueStaleAfter + time.Second))
+	l.exec(`UPDATE jobs SET synced_at = synced_at - 1000`)
+	l.e.srv.scaler.checking = func(inside bool) {
+		if !inside {
+			l.e.advance(2 * time.Second)
+		}
+	}
+	l.e.srv.act(rows[:1])
+	l.e.srv.Wait()
+	l.wantSent()
+	if why := l.refusedWhy(); !slices.Equal(why, []string{"jobs_stale"}) {
+		t.Errorf("refused %q", why)
+	}
+}
+
+// A runner list is used for 90 seconds and read again after that, once.
+func TestScalerListAge(t *testing.T) {
+	for age, want := range map[time.Duration]int{scalerListAge - time.Second: 0, scalerListAge + time.Second: 1} {
+		l := idling(t)
+		l.live(false, false)
+		l.e.advance(2 * time.Minute)
+		l.beat()
+		l.sync()
+		l.groups(l.e.now().Add(-age))
+		before := l.reads()
+		l.decideNow()
+		if n := l.reads() - before; n != want {
+			t.Errorf("a list %s old: read %d times, want %d", age, n, want)
+		}
+		if !slices.Contains(l.rows(), "stop 1") {
+			t.Errorf("a list %s old: rows %q", age, l.rows())
+		}
+		l.e.advance(scalerListAge - time.Second)
+		l.beat()
+		l.queueRead(l.e.now())
+		l.exec(`DELETE FROM scaler_actions`) // due again
+		before = l.reads()
+		l.decideNow()
+		if n := l.reads() - before; want == 1 && n != 0 {
+			t.Errorf("read again after %s", scalerListAge-time.Second)
+		}
+	}
+}
+
+// An old list says neither that a runner without an agent can take over, nor
+// that it can't take the job that waits.
+func TestScalerOldListWithoutAgent(t *testing.T) {
+	l := newLiveFixture(t)
+	settings, err := l.e.st.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for age, online := range map[time.Duration]bool{scalerListAge: true, scalerListAge + time.Second: false} {
+		p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.listing.noAgent = []listedRunner{{scope: "acme/web", id: 900, name: "own-1", labels: sizeS, listRead: listRead{at: l.e.now().Add(-age), fresh: true}}}
+		l.e.srv.newestLists(l.e.now(), &p, true)
+		in, err := l.e.srv.scalerInput(t.Context(), l.e.now(), p, settings, scalerLast{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := in.Machines[len(in.Machines)-1].Slots
+		if len(s) != 1 || s[0].Online != online || !s[0].Free {
+			t.Errorf("a list %s old: %+v", age, s)
+		}
+	}
+}
+
+// A job that did not wait when it was asked for is demand again once a later
+// read lists it.
+func TestScalerJobWaitsAgain(t *testing.T) {
+	l := waiting(t)
+	l.hub(func() { l.gh.job[l.jobs] = "completed" })
+	l.pass(true)
+	l.wantSent()
+	l.hub(func() { delete(l.gh.job, l.jobs) })
+	l.pass(true)
+	l.wantSent("start 1", "start 2")
+}
+
+// GitHub can't say whether the job still waits: nothing starts, the row says
+// what would have been, and the next decision asks again.
+func TestScalerJobUnreadable(t *testing.T) {
+	for _, live := range []bool{true, false} {
+		l := waiting(t)
+		l.live(live, live)
+		l.hub(func() { l.gh.noJobs = true })
+		l.pass(true)
+		l.pass(true)
+		l.wantSent()
+		a, n := l.refusedRow("github_unreadable")
+		if n == 0 || a.Action != "start" || a.MachineID == "" || len(a.Demand) != 1 || a.EndedAt == nil {
+			t.Errorf("live %v: %d rows, %+v", live, n, a)
+		}
+		l.hub(func() { l.gh.noJobs = false })
+		l.pass(true)
+		if live {
+			l.wantSent("start 1", "start 2")
+		} else if rows := l.rows(); !slices.Contains(rows, "start 1") {
+			t.Errorf("rows %q", rows)
+		}
+	}
+}
+
+// At most 20 jobs are asked for in one decision, however many wait.
+func TestScalerAsksForFewJobs(t *testing.T) {
+	l := waiting(t)
+	l.live(false, false)
+	for range 30 {
+		id := l.job("queued", "", time.Hour)
+		l.hub(func() { l.gh.job[id] = "completed" })
+	}
+	l.hub(func() { l.gh.job[1] = "completed" })
+	l.e.advance(time.Second)
+	before, lists := l.asked(), l.reads()
+	l.decideNow()
+	if n := l.asked() - before - (l.reads() - lists); n != scalerAsks {
+		t.Errorf("asked for %d jobs, want %d", n, scalerAsks)
+	}
+	if slices.Contains(l.rows(), "start 1") {
+		t.Errorf("started for a job nobody confirmed: %q", l.rows())
+	}
+}
+
+// A job whose run is held back was asked for, so it is being handed out to
+// nobody: it keeps on one machine at once, not all for its first minute.
+func TestScalerHeldRunIsNotJustReady(t *testing.T) {
+	l := idling(t)
+	l.hub(func() { l.labels[1], l.gh.runs = sizeS, "pending" })
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.WaitS = 30 })
+	l.e.advance(2 * time.Minute)
+	l.beat()
+	l.sync()
+	l.job("queued", "", 40*time.Second)
+	settings, err := l.e.st.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stops := func() (n int) {
+		p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var last scalerLast
+		if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil {
+			t.Fatal(err)
+		}
+		in, err := l.e.srv.scalerInput(t.Context(), l.e.now(), p, settings, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range scaler.Decide(in).Actions {
+			if a.Stop {
+				n++
+			}
+		}
+		return n
+	}
+	if n := stops(); n != 0 {
+		t.Errorf("%d stops while the job may be handed out", n)
+	}
+	l.e.srv.scaler.said[l.jobs] = jobSaid{l.e.now(), true}
+	if n := stops(); n != 1 {
+		t.Errorf("%d stops with the run held back, want 1", n)
+	}
+}
+
+// The full sync has used up its hourly allowance: the scaler reads from the
+// queue read's.
+func TestScalerReadsWithoutTheSyncsAllowance(t *testing.T) {
+	l := idling(t)
+	cred, _, err := l.e.srv.scalerCredential(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.e.srv.editGitHubBudget(t.Context(), cred.BudgetKey, func(b *githubBudget) error {
+		b.Minutes = map[int64]int{l.e.now().Truncate(time.Minute).Unix(): 1000000}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		l.pass(true)
+	}
+	l.wantSent("deallocate 1")
+}
+
+// A real start needs the App's token: with a login and an old list it says so.
+func TestScalerLiveWithALogin(t *testing.T) {
+	f := newScalerFixture(t)
+	f.e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) {
+		return &fakePower{ends: f.e.now().Add(1000 * time.Hour)}, nil
+	}
+	f.off(0)
+	f.off(1)
+	f.minute()
+	f.set(func(s *api.ScalerSettings) { (&liveFixture{scalerFixture: f}).setUp(s); s.StartEnabled = true })
+	f.job("queued", "", time.Hour)
+	f.e.advance(2 * time.Minute)
+	f.exec(`UPDATE jobs SET synced_at = ?`, f.e.now().Unix())
+	f.queueRead(f.e.now())
+	f.e.srv.decideNow(t.Context())
+	f.e.srv.Wait()
+	f.wantRows("start 1 github_login", "start 2 github_login")
+}
+
+// The loop decides at its start, then once in every, and at once when the queue
+// was read.
+func TestScalerDecideLoop(t *testing.T) {
+	for _, by := range []string{"timer", "read"} {
+		f := newScalerFixture(t)
+		srv := f.e.srv
+		if srv.scaler.every != time.Minute {
+			t.Fatalf("every %s", srv.scaler.every)
+		}
+		if srv.scaler.every = time.Hour; by == "timer" {
+			srv.scaler.every = 10 * time.Millisecond
+		}
+		select { // of the fixture's own reads
+		case <-srv.scaler.wake:
+		default:
+		}
+		decided := func() {
+			t.Helper()
+			for range 1000 {
+				if at := f.read().AsOf; at != nil && at.Equal(f.e.now()) {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Fatalf("%s: no decision", by)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		f.e.advance(time.Second)
+		go func() { defer close(done); srv.decideLoop(ctx) }()
+		decided()
+		f.e.advance(time.Second)
+		if by == "read" {
+			if err := srv.recordQueueSample(t.Context(), f.e.now()); err != nil {
+				t.Error(err)
+			}
+		}
+		decided()
+		cancel()
+		<-done
 	}
 }

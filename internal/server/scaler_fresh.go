@@ -36,7 +36,7 @@ const (
 func (s *Server) decideLoop(ctx context.Context) {
 	for {
 		s.decideNow(ctx)
-		timer := time.NewTimer(scalerEvery)
+		timer := time.NewTimer(s.scaler.every)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

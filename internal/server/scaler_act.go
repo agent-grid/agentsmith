@@ -338,7 +338,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	}
 	// Only from here one at a time: what others began since counts for this one.
 	if s.scaler.checking != nil {
-		s.scaler.checking()
+		s.scaler.checking(false)
 	}
 	s.scaler.sendMu.Lock()
 	defer s.scaler.sendMu.Unlock()
@@ -354,6 +354,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	}
 	if now.Sub(p.queue.ReadAt) > store.QueueStaleAfter { // it was not a moment ago
 		return false, scaler.Refusal{Reason: scaler.Stale}, nil
+	}
+	if s.scaler.checking != nil {
+		s.scaler.checking(true)
 	}
 	err = s.Store.SendScalerAction(ctx, now, row)
 	if errors.Is(err, store.ErrScalerSwitchedOff) {

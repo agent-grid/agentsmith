@@ -103,6 +103,7 @@ type liveFixture struct {
 		reads  int // of the runner list
 		asked  int // all requests
 		during func()
+		noJobs bool                  // a job can't be read
 		hang   map[int]chan struct{} // reads that wait, by number
 	}
 }
@@ -196,6 +197,10 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		}
 		testJSON(l.t, w, map[string]any{"total_count": len(list), "runners": list})
 	case strings.HasPrefix(p, "/repos/acme/web/actions/jobs/"):
+		if l.gh.noJobs {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		id, _ := strconv.ParseInt(filepath.Base(p), 10, 64)
 		var status, labels string
 		var created int64

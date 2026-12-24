@@ -38,12 +38,13 @@ type scalerState struct {
 	base     context.Context // of the server's life, for actions
 	acting   map[string]bool // machines that a goroutine works on
 	refused  map[refusedKey]refusedTry
-	checking func()     // for tests: right before sendMu is taken
-	sendMu   sync.Mutex // from the last check to the row, one at a time
+	checking func(locked bool) // for tests: before sendMu is taken, and right before the row is written
+	sendMu   sync.Mutex        // from the last check to the row, one at a time
 	listsMu  sync.Mutex
 	lists    map[string]*sharedList // the last fresh read, by scope
 	listMax  time.Duration          // scalerSendAge, but for tests
 	stops    chan struct{}          // scalerStops at once
+	every    time.Duration          // scalerEvery, but for tests
 	said     map[int64]jobSaid      // under actMu, by job id
 	wake     chan struct{}          // the queue was read
 }
@@ -52,7 +53,7 @@ func (s *Server) initScaler() {
 	s.scaler.newPower, s.scaler.base = newMachinePower, context.Background()
 	s.scaler.acting, s.scaler.refused = map[string]bool{}, map[refusedKey]refusedTry{}
 	s.scaler.lists, s.scaler.stops = map[string]*sharedList{}, make(chan struct{}, scalerStops)
-	s.scaler.listMax = scalerSendAge
+	s.scaler.listMax, s.scaler.every = scalerSendAge, scalerEvery
 	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
 	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
 }
