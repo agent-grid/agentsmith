@@ -228,6 +228,9 @@ a.stat-value:hover, a.stat-value:focus-visible, .stat-sub a.stat-fig:hover .mono
   .chart .peak-band { fill: Highlight; opacity: 0.4; }
   .chart .peak-line { stroke: CanvasText; stroke-dasharray: 3 2; }
   .chart .peak-dot { fill: CanvasText; }
+  .core { background: Canvas; outline: 1px solid GrayText; }
+  .core-avg { background: Highlight; forced-color-adjust: none; }
+  .core-max { background: CanvasText; forced-color-adjust: none; }
   .legend .swatch.peak { background: Highlight; border-top: 1px dashed CanvasText; }
 }
 

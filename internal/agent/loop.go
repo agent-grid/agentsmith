@@ -544,7 +544,12 @@ func (a *agentLoop) writeState() {
 	}
 }
 
+// enqueue keeps the core lists of the newest sample only: the server stores no
+// others, and a full queue of them would not fit one heartbeat.
 func (a *agentLoop) enqueue(sample api.Sample) {
+	if n := len(a.queued); n > 0 && a.queued[n-1].CPU != nil {
+		a.queued[n-1].CPU.CoresAvg, a.queued[n-1].CPU.CoresMax = nil, nil
+	}
 	if len(a.queued) == 60 {
 		copy(a.queued, a.queued[1:])
 		a.queued = a.queued[:59]
