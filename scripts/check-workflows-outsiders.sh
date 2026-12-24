@@ -10,9 +10,10 @@
 # workflow, whatever its runs-on (a label list, a runner group map, an
 # expression) and reusable workflow calls included, must carry exactly the
 # job-level guard below. Only the required ci.yml test job may use always()
-# with the same fork check. The three race jobs may add the docs-only condition.
-# The release.yml and pages.yml jobs must carry their own stricter guard: main
-# only, and never a pull request. GUARD lets push, workflow_dispatch and
+# with the same fork check. The three race jobs may add the docs-only condition,
+# and the ui job the one for what it shows. The release.yml jobs must carry
+# their own stricter guard: a manual run on main, and nothing else.
+# GUARD lets push, workflow_dispatch and
 # schedule through, and a pull request only when its head branch is in this
 # repository. Only someone with write access can push
 # a branch here, so that proves an insider; an outsider's pull request always
@@ -32,12 +33,10 @@ GUARD="\${{ github.event_name != 'pull_request' || github.event.pull_request.hea
 GUARD_WITH_CANCEL="\${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 GUARD_WITH_ALWAYS="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 GUARD_WITH_PATHS="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}"
+GUARD_WITH_UI="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}"
 RELEASE_TEST="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}"
 RELEASE_PUBLISH="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}"
-PAGES_BUILD="\${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}"
-PAGES_DEPLOY="\${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}"
-export GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS GUARD_WITH_PATHS
-export RELEASE_TEST RELEASE_PUBLISH PAGES_BUILD PAGES_DEPLOY
+export RELEASE_TEST RELEASE_PUBLISH GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS GUARD_WITH_PATHS GUARD_WITH_UI
 
 dir=${1:-.github/workflows}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -83,19 +82,17 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	# a reusable workflow call can land on a self-hosted runner too.
 	jobs=$(WORKFLOW_FILE="${f##*/}" "$yq" -r '
 		(.jobs // {}) | to_entries | .[]
-		| strenv(WORKFLOW_FILE) as $file
-		| ($file == "release.yml" or $file == "pages.yml") as $publisher
-		| select(($publisher | not) or ((
-			($file == "release.yml" and .key == "test" and .value.if == strenv(RELEASE_TEST))
-			or ($file == "release.yml" and .key == "release" and .value.if == strenv(RELEASE_PUBLISH))
-			or ($file == "pages.yml" and .key == "build" and .value.if == strenv(PAGES_BUILD))
-			or ($file == "pages.yml" and .key == "deploy" and .value.if == strenv(PAGES_DEPLOY))) | not))
-		| select($publisher or (.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL)))
+		| (strenv(WORKFLOW_FILE) == "release.yml") as $release
+		| select((($release and .key == "test" and .value.if == strenv(RELEASE_TEST))
+			or ($release and .key == "release" and .value.if == strenv(RELEASE_PUBLISH))) | not)
+		| select($release or (.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL)))
 		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test"
 			and .value.if == strenv(GUARD_WITH_ALWAYS)) | not)
 		| select((strenv(WORKFLOW_FILE) == "ci.yml"
 			and (.key == "race-server-first" or .key == "race-server-rest" or .key == "race-server-third")
 			and .value.if == strenv(GUARD_WITH_PATHS)) | not)
+		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "ui"
+			and .value.if == strenv(GUARD_WITH_UI)) | not)
 		| .key' "$f")
 	for j in $jobs; do
 		echo "$f: job $j lacks the outsider guard (see scripts/check-workflows-outsiders.sh)" >&2

@@ -1,13 +1,23 @@
 name: Release
 
-# An operator dispatches main with an annotated protected tag and the
-# expected commit. The runner's job-start guard admits only this
-# workflow on main. The test job can validate a snapshot without write access.
+# Builds and publishes a GitHub release with GoReleaser. By hand only, on main:
+# give an annotated v* tag and its full commit SHA. The commit must be on main
+# or on release/v0.1 (scripts/release-ref.sh). See packaging/README.md.
+#
+# Each job runs on a new VM made for that one job and deleted after it
+# (scripts/release-vm). The runner group admits only this file on main. The
+# test job can only read; only the release job can write. With publish off, the
+# test job checks a snapshot instead and nothing is published.
+#
+# Two trees: this file, release-ref.sh and ci-tool.sh come from main. The
+# tests, .goreleaser.yaml and check-release.sh come from the tagged commit,
+# which can be older. A step that needs a script from main runs before "switch
+# to the release commit".
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Annotated protected v* tag (leave empty to validate this main commit)
+        description: Annotated v* tag (leave empty to validate this main commit)
         type: string
       release_commit:
         description: Expected full commit SHA for the tag
@@ -40,49 +50,34 @@ jobs:
           persist-credentials: false
           clean: true
       - &verify_ref
-        name: Verify release source
-        shell: bash
+        name: verify the release source
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_COMMIT: ${{ inputs.release_commit }}
           PUBLISH: ${{ inputs.publish }}
+        run: sh scripts/release-ref.sh
+      # Pinned, so the UI tests don't depend on the Node in the runner image.
+      - name: fetch Node and GoReleaser
         run: |
-          set -euo pipefail
-          if [[ "$PUBLISH" == false && -z "$RELEASE_TAG" && -z "$RELEASE_COMMIT" ]]; then
-            exit 0
-          fi
-          if [[ "$RELEASE_TAG" != v* || ! "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
-             ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
-            echo "Specify a v* tag and its full commit SHA." >&2
-            exit 1
-          fi
-          if [[ "$(git cat-file -t "refs/tags/$RELEASE_TAG")" != tag ]]; then
-            echo "The release tag must exist and be annotated." >&2
-            exit 1
-          fi
-          tagged_sha=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
-          if [[ "$tagged_sha" != "$RELEASE_COMMIT" ]] ||
-             ! git merge-base --is-ancestor "$tagged_sha" "$GITHUB_SHA"; then
-            echo "The tag must resolve to the expected commit on this run's main history." >&2
-            exit 1
-          fi
-          git checkout --detach "$tagged_sha"
+          sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
+          echo "$RUNNER_TEMP/node-bin" >> "$GITHUB_PATH"
+          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+      - &switch
+        name: switch to the release commit
+        if: ${{ inputs.release_commit != '' }}
+        env:
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
+        run: git checkout --detach "$RELEASE_COMMIT"
       - &setup_go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.4"
           cache: false
-      # Pinned, so the UI tests don't depend on the Node in the runner image.
-      - name: fetch Node for the UI tests
-        run: |
-          sh scripts/ci-tool.sh node "$RUNNER_TEMP/node-bin"
-          echo "$RUNNER_TEMP/node-bin" >> "$GITHUB_PATH"
       - name: test
         run: go test -race -timeout 25m ./...
-      - name: Validate nonpublishing release snapshot
+      - name: check a snapshot of the release
         if: ${{ !inputs.publish }}
         run: |
-          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
           "$RUNNER_TEMP/bin/goreleaser" release --snapshot --clean --skip=publish
           sh scripts/check-release.sh dist
       - name: clean the workspace
@@ -101,14 +96,15 @@ jobs:
     steps:
       - *checkout
       - *verify_ref
+      - name: fetch GoReleaser
+        run: sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
+      - *switch
       - *setup_go
       - name: goreleaser release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ inputs.release_tag }}
-        run: |
-          sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
-          "$RUNNER_TEMP/bin/goreleaser" release --clean
+        run: '"$RUNNER_TEMP/bin/goreleaser" release --clean'
       - name: clean the workspace
         if: always()
         run: rm -rf dist

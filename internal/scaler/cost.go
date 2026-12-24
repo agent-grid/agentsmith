@@ -1,0 +1,84 @@
+package scaler
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+)
+
+// Spend is the compute of the listed machines since 00:00 UTC, as it was
+// recorded.
+type Spend struct {
+	USD         float64  // the running hour included
+	NoPrice     []string // on today without a price: not in USD
+	NotRecorded []string // hours are missing: USD may be too low
+	Failed      bool     // it could not be read
+}
+
+// spend is the upper bound of what the day cost so far, dry run included, or why there is none.
+// A machine with hours missing counts as on since 00:00. It only ever keeps
+// machines from being started, never stops one.
+func (d *decider) spend() {
+	in := d.in
+	if in.Settings.MaxUSDPerDay <= 0 {
+		d.noStart.Reason = NoLimitSet
+		return
+	}
+	d.spent = in.Spend.USD + in.DryRunUSD
+	unknown := slices.Clone(in.Spend.NoPrice)
+	now := in.Now.UTC()
+	hours := now.Sub(now.Truncate(24 * time.Hour)).Hours()
+	for _, id := range in.Spend.NotRecorded {
+		if m, _ := d.machine(id); m.USDPerHour != nil {
+			d.spent += *m.USDPerHour * hours
+		} else {
+			unknown = append(unknown, id)
+		}
+	}
+	for _, m := range in.Machines {
+		if m.Listed && m.Power != Off && m.USDPerHour == nil {
+			unknown = append(unknown, m.ID)
+		}
+	}
+	if in.Spend.Failed || len(unknown) > 0 {
+		slices.Sort(unknown)
+		d.noStart = Refusal{Reason: SpendUnknown, Detail: strings.Join(slices.Compact(unknown), ", ")}
+	}
+}
+
+// least is what a start costs at the least: the start and the idle time before
+// the stop.
+func (d *decider) least(m Machine) float64 {
+	return *m.USDPerHour * (d.in.Settings.StartTime + d.in.Settings.Idle).Hours()
+}
+
+// estimate is what starting step machines at a time would come to for the same
+// demand: machines are started until each piece has a slot, the next ones when
+// those before are on. How long the work takes is not known, so a slot takes one
+// piece and what the work itself costs is left out: it is the same for both.
+// WaitS is how much longer all of the demand waits, together; USD the machines'
+// start and idle time.
+func (d *decider) estimate(step int, cands []Machine, demand []Demand) api.ScalerEstimate {
+	set := d.in.Settings
+	out := api.ScalerEstimate{Step: step, Demand: len(demand), AssumedStartS: set.StartTime.Seconds(), IdleS: set.Idle.Seconds(), USDPerHour: []float64{}}
+	left, wait, usd := demand, 0.0, 0.0
+	for round := 1; len(left) > 0 && len(cands) > 0; round++ {
+		before := len(left)
+		n := min(step, len(cands))
+		for _, m := range cands[:n] {
+			_, left = fill(m, left)
+			out.Machines++
+			out.USDPerHour = append(out.USDPerHour, *m.USDPerHour)
+			usd += d.least(m)
+		}
+		wait += float64(before-len(left)) * float64(round) * set.StartTime.Seconds()
+		cands = cands[n:]
+	}
+	out.Unserved = len(left)
+	if set.StartTime > 0 {
+		out.WaitS, out.USD = &wait, &usd
+	}
+	return out
+}

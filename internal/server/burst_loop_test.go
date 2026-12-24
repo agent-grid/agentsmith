@@ -23,6 +23,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/burst"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // outside is a simulated cloud and GitHub.
@@ -32,6 +33,8 @@ type outside struct {
 	runners map[string]burst.Runner // by name, all of acme
 	opened  []burstAccess
 	did     []string        // creates and deletes
+	last    context.Context // of the last delete
+	lastErr error           // of last, during that delete
 	lists   int             // of VMs
 	orgs    map[string]bool // whose runners were listed
 	err     error           // of every list of VMs
@@ -89,7 +92,7 @@ func (c outsideCloud) Get(_ context.Context, name string) (burst.VM, error) {
 	return burst.VM{}, &burst.CloudError{Code: burst.CloudNotFound, Definite: true}
 }
 
-func (c outsideCloud) Delete(_ context.Context, name string) error {
+func (c outsideCloud) Delete(ctx context.Context, name string) error {
 	if c.onDrop != nil {
 		c.onDrop()
 	}
@@ -98,6 +101,7 @@ func (c outsideCloud) Delete(_ context.Context, name string) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.last, c.lastErr = ctx, ctx.Err()
 	c.did = append(c.did, "delete "+name)
 	delete(c.vms, name)
 	return nil
@@ -183,7 +187,7 @@ func newLoopEnv(t *testing.T, mode string) *loopEnv {
 	t.Helper()
 	e := &loopEnv{newBurstEnv(t, mode), &outside{vms: map[string]burst.VM{}, runners: map[string]burst.Runner{}, orgs: map[string]bool{}}}
 	e.freeze()
-	e.srv.burst.open = e.out.open
+	e.srv.burst.open, e.srv.burst.closed = e.out.open, false
 	e.ok(e.st.PutSetting(t.Context(), store.SettingWatchedRepos, []string{"acme/web"}))
 	e.ok(e.st.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTTOKEN"))
 	for _, key := range []string{store.SecretBurstAzure, store.SecretBurstGitHub} {
@@ -263,7 +267,7 @@ func (e *loopEnv) states() string {
 func TestBurstOneWayOut(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
 	var asked atomic.Int32
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); http.NotFound(w, nil) }))
+	hub := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); http.NotFound(w, nil) }))
 	defer hub.Close()
 	e.srv.jobs.githubBase = hub.URL
 	srv, err := New(e.srv.Cfg, e.st, nil) // what a build runs, not what the other tests do
@@ -277,8 +281,8 @@ func TestBurstOneWayOut(t *testing.T) {
 	srv.reapBurst(t.Context())
 	srv.offerBurstSample(t.Context(), e.now())
 	srv.evaluateBurst(t.Context(), burst.Sample{At: e.now().Add(time.Minute), Wanted: []burst.StartSpec{loopSpec()}})
-	if err := srv.deleteAllBurst(t.Context(), store.ActorDashboard); !errors.Is(err, errBurstNotReady) {
-		t.Errorf("delete all: %v", err)
+	if !srv.burst.closed {
+		t.Error("the state would not say that this version can't make VMs")
 	}
 	if n := asked.Load(); n != 0 || len(srv.burst.samples) != 0 || e.states() != "idle" {
 		t.Errorf("%d requests, %d samples, rows %s", n, len(srv.burst.samples), e.states())
@@ -290,7 +294,13 @@ func TestBurstOneWayOut(t *testing.T) {
 		"burst/azure internal/server/burst_clients.go":     {"Config", "New"},
 		"burst/azure internal/server/burst.go":             {"Config", "DefaultVMSize"},
 		"burst/ghrunners internal/server/burst_clients.go": {"New"},
+		"azurepower internal/server/scaler_azure.go": {"Config", "New", "VM", "Error", "Power", "Running", "Starting", "Stopping", "Deallocated", "Stopped", "Unknown",
+			"CodeCredential", "CodeForbidden", "CodeNotFound", "CodeInvalid", "CodeUnavailable"},
 	}
+	// The scaler reads every runner right before it acts, and changes none.
+	orgReads := map[string][]string{"internal/server/scaler_act.go": {"OrgRunners"}}
+	// Besides internal/burst/azure/, the one file that may name Azure's hosts.
+	const powerHosts = "internal/azurepower/azurepower.go"
 	// Who may name an organization's path, and how often. The poller's reads of
 	// runner groups are older than burst and have their own functions.
 	const orgFile, groupFile = "internal/github/orgrunners.go", "internal/github/runnergroups.go"
@@ -331,12 +341,12 @@ func TestBurstOneWayOut(t *testing.T) {
 		for _, im := range f.Imports {
 			p, _ := strconv.Unquote(im.Path.Value)
 			pkg, ours := strings.CutPrefix(p, module)
-			if !ours || pkg != "burst/azure" && pkg != "burst/ghrunners" {
+			if !ours || pkg != "burst/azure" && pkg != "burst/ghrunners" && pkg != "azurepower" {
 				continue
 			}
 			may := allowed[pkg+" "+rel]
 			if may == nil || im.Name != nil {
-				t.Errorf("%s imports %s: only openBurst makes the clients", rel, pkg)
+				t.Errorf("%s imports %s: only the files listed in allowed may, under its own name", rel, pkg)
 			}
 			uses[filepath.Base(pkg)] = may
 		}
@@ -346,14 +356,14 @@ func TestBurstOneWayOut(t *testing.T) {
 				if id, ok := x.X.(*ast.Ident); ok && uses[id.Name] != nil && !slices.Contains(uses[id.Name], x.Sel.Name) {
 					t.Errorf("%s uses %s.%s", rel, id.Name, x.Sel.Name)
 				}
-				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && rel != orgFile {
+				if slices.Contains(orgCalls, x.Sel.Name) && !strings.HasPrefix(rel, "internal/burst/ghrunners/") && rel != orgFile && !slices.Contains(orgReads[rel], x.Sel.Name) {
 					t.Errorf("%s calls %s", rel, x.Sel.Name)
 				}
 				if x.Sel.Name == "runnerGroupEndpoint" && rel != groupFile && rel != orgFile {
 					t.Errorf("%s calls %s", rel, x.Sel.Name)
 				}
 			case *ast.BasicLit:
-				if (strings.Contains(x.Value, "management.azure.com") || strings.Contains(x.Value, "login.microsoftonline.com")) && !strings.HasPrefix(rel, "internal/burst/azure/") {
+				if (strings.Contains(x.Value, "management.azure.com") || strings.Contains(x.Value, "login.microsoftonline.com")) && !strings.HasPrefix(rel, "internal/burst/azure/") && rel != powerHosts {
 					t.Errorf("%s names Azure's host", rel)
 				}
 				if x.Kind == token.STRING && strings.Contains(x.Value, "orgs/") {
@@ -608,7 +618,7 @@ func TestBurstLoopsStartAndStop(t *testing.T) {
 // reaper every five, the evaluation for each sample.
 func TestBurstLoopsRepeat(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOff)
-	hub := httptest.NewServer(http.NotFoundHandler())
+	hub := testutil.NewServer(t, http.NotFoundHandler())
 	defer hub.Close()
 	e.srv.jobs.githubBase = hub.URL
 	e.ok(e.st.PutSecret(t.Context(), store.SecretGitHubToken, "")) // the poller has nothing to do
@@ -697,7 +707,7 @@ func TestBurstNoSampleWithoutSync(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newLoopEnv(t, api.BurstOn)
-			hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hub := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				for k, v := range tc.header {
 					w.Header().Set(k, v)
 				}
@@ -914,34 +924,49 @@ func TestBurstAccountDuringReaper(t *testing.T) {
 	}
 }
 
+// waitingHub is a GitHub with one open run in acme/web: one job waits and one
+// runs on runner 1. Only the first listing of recent runs names it: after that
+// it is read by id, in its turn. The poller asks this GitHub, and is told how
+// many requests remain. It returns how often the jobs were read.
+func (e *loopEnv) waitingHub(created time.Time, remaining *int) (*httptest.Server, *atomic.Int32) {
+	runner, reads := int64(1), &atomic.Int32{}
+	run := github.Run{ID: 11, Name: "CI", Event: "push", Branch: "main", Created: created, Updated: created, Status: "in_progress", Attempt: 1}
+	listed := []github.Run{run}
+	hub := testutil.NewServer(e.t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(*remaining))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(e.now().Add(50*time.Minute).Unix(), 10))
+		switch r.URL.Path {
+		case "/repos/acme/web":
+			testJSON(e.t, w, github.Repo{DefaultBranch: "main"})
+		case "/repos/acme/web/actions/runs":
+			testJSON(e.t, w, map[string]any{"workflow_runs": listed})
+			listed = []github.Run{}
+		case "/repos/acme/web/actions/runs/11":
+			testJSON(e.t, w, run)
+		case "/repos/acme/web/actions/runs/11/jobs":
+			reads.Add(1)
+			e.advance(20 * time.Second) // the sync takes a while
+			testJSON(e.t, w, map[string]any{"jobs": []github.Job{
+				{ID: 21, Attempt: 1, Name: "waits", Status: "queued", Created: created, Labels: []string{"self-hosted", "big"}},
+				{ID: 22, Attempt: 1, Name: "ran", Status: "in_progress", Created: created, Started: &created, RunnerID: &runner, Labels: []string{"self-hosted", "big"}}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	e.srv.jobs.githubBase = hub.URL
+	return hub, reads
+}
+
 // The sample says when the sync began, which pools have an overdue job and
 // which runners jobs name, in every mode; the newest one waits for the loop.
 func TestBurstSampleFromSync(t *testing.T) {
 	for _, mode := range []string{api.BurstOff, api.BurstDryRun, api.BurstOn} {
 		e := newLoopEnv(t, mode)
 		began := e.now().UTC()
-		created, runner := began.Add(-time.Hour), int64(1)
+		created := began.Add(-time.Hour)
 		e.row(burst.Deleting, func(r *burst.Row) { r.EndReason = burst.EndIdle; r.StateAt = began.Add(-time.Minute) })
-		run := github.Run{ID: 11, Name: "CI", Event: "push", Branch: "main", Created: created, Updated: created, Status: "in_progress", Attempt: 1}
-		hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("X-RateLimit-Remaining", "4200")
-			switch r.URL.Path {
-			case "/repos/acme/web":
-				testJSON(t, w, github.Repo{DefaultBranch: "main"})
-			case "/repos/acme/web/actions/runs":
-				testJSON(t, w, map[string]any{"workflow_runs": []github.Run{run}})
-			case "/repos/acme/web/actions/runs/11":
-				testJSON(t, w, run)
-			case "/repos/acme/web/actions/runs/11/jobs":
-				e.advance(20 * time.Second) // the sync takes a while
-				testJSON(t, w, map[string]any{"jobs": []github.Job{
-					{ID: 21, Attempt: 1, Name: "waits", Status: "queued", Created: created, Labels: []string{"self-hosted", "big"}},
-					{ID: 22, Attempt: 1, Name: "ran", Status: "in_progress", Created: created, Started: &created, RunnerID: &runner, Labels: []string{"self-hosted", "big"}}}})
-			default:
-				http.NotFound(w, r)
-			}
-		}))
-		e.srv.jobs.githubBase = hub.URL
+		remaining := 4200
+		hub, _ := e.waitingHub(created, &remaining)
 		e.srv.burst.samples <- burst.Sample{} // an older one that nobody took
 		_, err := e.srv.pollCycle(t.Context())
 		hub.Close()
@@ -968,6 +993,54 @@ func TestBurstSampleFromSync(t *testing.T) {
 		if !slices.Equal(smp.Ran, []burst.RunnerRef{{Org: "acme", ID: 1}}) {
 			t.Errorf("%s: ran %+v", mode, smp.Ran)
 		}
+		// The next sync does not read the run: its job still waits as far as
+		// anybody knows, but is no evidence against a VM that may have run it.
+		// The same when it pauses right after it succeeded, which makes it stale.
+		e.advance(time.Minute)
+		for _, pause := range []string{"", api.GitHubPauseReserve} {
+			e.synced(func(g *api.GitHubStatus) { g.RecentSyncs, g.PauseReason = []time.Time{*g.LastSuccessAt, began}, pause })
+			gh, err := e.st.JobGitHubStatus(t.Context())
+			e.ok(err)
+			q, err := e.srv.queue(t.Context(), e.now(), gh)
+			e.ok(err)
+			queued := q.Ready
+			smp, err = e.srv.burstSample(t.Context(), e.now())
+			e.ok(err)
+			if gh.Stale != (pause != "") || len(queued) != 1 || !queued[0].EarlierRead || !queued[0].ReadAt.Equal(began) || len(smp.Overdue) != 0 {
+				t.Errorf("%s: read earlier, pause %q: stale %v, queued %+v, overdue %+v", mode, pause, gh.Stale, queued, smp.Overdue)
+			}
+		}
+	}
+}
+
+// A sync at GitHub's shared reserve succeeds, reads no open run again and then
+// pauses. The job an earlier sync read is no evidence then either: a VM that
+// ended in between, perhaps after running it, has not failed.
+func TestBurstPausedSyncFailsNoVM(t *testing.T) {
+	e := newLoopEnv(t, api.BurstOn)
+	remaining := 4200
+	hub, reads := e.waitingHub(e.now().UTC().Add(-time.Hour), &remaining)
+	defer hub.Close()
+	_, err := e.srv.pollCycle(t.Context())
+	e.ok(err)
+	e.advance(time.Minute)
+	vm := e.row(burst.Deleting, func(r *burst.Row) { r.EndReason, r.RunnerID = burst.EndIdle, 2 })
+	e.advance(time.Minute)
+	began := e.now()
+	remaining = 1000
+	_, err = e.srv.pollCycle(t.Context())
+	e.ok(err)
+	gh, err := e.st.JobGitHubStatus(t.Context())
+	e.ok(err)
+	if !gh.Stale || gh.PauseReason != api.GitHubPauseReserve || !gh.LastSuccessAt.Equal(began) || reads.Load() != 1 {
+		t.Fatalf("not a sync that succeeded, paused and read no job: %+v, jobs read %d times", gh, reads.Load())
+	}
+	smp := <-e.srv.burst.samples
+	e.srv.evaluateBurst(t.Context(), smp)
+	rows, err := e.st.BurstVMsSince(t.Context(), time.Unix(0, 0))
+	e.ok(err)
+	if len(rows) != 1 || rows[0].ID != vm.ID || rows[0].Outcome != burst.OutcomeNone || len(smp.Overdue) != 0 {
+		t.Errorf("overdue %+v, judged %+v", smp.Overdue, rows)
 	}
 }
 
@@ -975,7 +1048,7 @@ func TestBurstSampleFromSync(t *testing.T) {
 func TestBurstGroupCheckKeepsBudget(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
 	var asked atomic.Int32
-	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); testJSON(t, w, github.Repo{}) }))
+	hub := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { asked.Add(1); testJSON(t, w, github.Repo{}) }))
 	defer hub.Close()
 	e.srv.jobs.githubBase, e.srv.jobs.requestLimit = hub.URL, 1
 	if _, err := e.srv.burstReady(t.Context()); err != nil {
@@ -1030,7 +1103,7 @@ func TestBurstErrorsLogged(t *testing.T) {
 		"pass":       func() { e.srv.passBurst(t.Context()) },
 		"reaper":     func() { e.srv.reapBurst(t.Context()) },
 		"evaluation": e.evaluate,
-		"delete all": func() { _ = e.srv.deleteAllBurst(t.Context(), store.ActorDashboard) },
+		"delete all": func() { e.deleteAll(); e.srv.Wait() },
 	} {
 		clear(e.srv.burst.logged)
 		e.hideVMs()
@@ -1045,14 +1118,16 @@ func TestBurstErrorsLogged(t *testing.T) {
 	}
 }
 
-// Delete all goes on when the one who asked has gone, and what the reaper
+// Delete all belongs to the server, not to the request, and what the reaper
 // could not finish is kept for the attention list.
 func TestBurstDeleteAllAndAttention(t *testing.T) {
 	e := newLoopEnv(t, api.BurstOn)
 	r := e.row(burst.Busy, nil)
-	gone, leave := context.WithCancel(t.Context())
-	leave()
-	e.ok(e.srv.deleteAllBurst(gone, store.ActorDashboard))
+	e.deleteAll()
+	e.srv.Wait()
+	if e.out.last == nil || e.out.last.Value(http.ServerContextKey) != nil {
+		t.Error("the deletes end with the request")
+	}
 	p, err := e.srv.burst.engine.PauseState(t.Context())
 	if e.ok(err); p.Reason != burst.PauseDeleteAll || !slices.Contains(e.out.did, "delete "+r.Name) || e.states() != "deleting delete_all" {
 		t.Errorf("paused %q, did %v, %s", p.Reason, e.out.did, e.states())

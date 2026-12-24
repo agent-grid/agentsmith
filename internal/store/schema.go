@@ -550,4 +550,151 @@ INSERT INTO burst_pause (id) VALUES (1);
 ALTER TABLE runners ADD COLUMN idle_at    INTEGER;
 ALTER TABLE runners ADD COLUMN idle_since INTEGER;
 `,
+	// v28: runners an agent stopped reporting (#561, SPEC.md §3.5 "Runners
+	// without an agent"), kept for SampleRetention: a GitHub runner list read
+	// before dropped_at can still have them. Unknown name '', unknown id 0.
+	`
+CREATE TABLE dropped_runners (
+  name             TEXT NOT NULL COLLATE NOCASE,
+  scope            TEXT NOT NULL,
+  github_runner_id INTEGER NOT NULL,
+  dropped_at       INTEGER NOT NULL,
+  PRIMARY KEY (name, scope, github_runner_id)
+) WITHOUT ROWID;
+`,
+	// v29: whether the service of a runner without a listener is disabled, as
+	// its agent reports it (#603, SPEC.md §3.2): "enabled", "disabled", or ''
+	// when not known, as from an agent that does not send it.
+	`
+ALTER TABLE runners ADD COLUMN service_state TEXT NOT NULL DEFAULT '';
+`,
+	// v30: when each machine was on (SPEC.md §3.9), kept after its samples are
+	// gone. machine_hours: seconds on, and of those with no busy runner, per
+	// UTC hour. machine_tracks: how far a machine's samples are counted, and
+	// its vmcost.State then. machine_power: boots, starts and stops. The last
+	// boot is known from the stored uptime.
+	`
+CREATE TABLE machine_hours (
+  machine_id TEXT NOT NULL,
+  hour       INTEGER NOT NULL,
+  on_s       INTEGER NOT NULL,
+  idle_s     INTEGER NOT NULL,
+  PRIMARY KEY (machine_id, hour)
+) WITHOUT ROWID;
+CREATE TABLE machine_tracks (
+  machine_id TEXT PRIMARY KEY,
+  through    INTEGER NOT NULL,
+  state      INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE machine_power (
+  machine_id TEXT NOT NULL,
+  at         INTEGER NOT NULL,
+  kind       TEXT NOT NULL,               -- boot | on | off
+  PRIMARY KEY (machine_id, at, kind)
+) WITHOUT ROWID;
+INSERT INTO machine_power (machine_id, at, kind)
+  SELECT id, last_seen_at - uptime_s, 'boot' FROM machines WHERE uptime_s > 0 AND last_seen_at > uptime_s;
+`,
+	// v31: what the scaler decided (SPEC.md §3.10), one row per start or stop
+	// and per new refusal. Open ones have ended_at 0; a refusal is never open,
+	// but for 'held'. The index on jobs finds the last ended ones.
+	`
+CREATE TABLE scaler_actions (
+  id           INTEGER PRIMARY KEY,
+  at           INTEGER NOT NULL,
+  machine_id   TEXT NOT NULL,             -- '' for a refusal about no machine
+  action       TEXT NOT NULL,             -- start | stop
+  kind         TEXT NOT NULL,             -- dry_run | manual | auto
+  refused      TEXT NOT NULL DEFAULT '',
+  detail       TEXT NOT NULL DEFAULT '',
+  requires     TEXT NOT NULL DEFAULT '',
+  demand_json  TEXT NOT NULL DEFAULT '[]',
+  takes_json   TEXT NOT NULL DEFAULT '[]',
+  waited_s     INTEGER,
+  idle_s       INTEGER,
+  usd_per_hour REAL,                      -- NULL: not known
+  steps_json   TEXT NOT NULL DEFAULT '[]',
+  ended_at     INTEGER NOT NULL DEFAULT 0,
+  ended        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX jobs_by_completed ON jobs(completed_at) WHERE completed_at IS NOT NULL;
+CREATE INDEX scaler_actions_by_time ON scaler_actions(at);
+CREATE INDEX scaler_actions_open ON scaler_actions(at) WHERE ended_at = 0;
+`,
+	// v32: the CPU each second (SPEC.md §3.3). NULL where the agent sent none:
+	// older agents, and samples from before. The cores are kept for a
+	// machine's latest sample only, the one at cpu_cores_t: one byte per core
+	// with its average, then one per core with its max.
+	`
+ALTER TABLE samples ADD COLUMN cpu_seconds       REAL;
+ALTER TABLE samples ADD COLUMN cpu_max_pct       REAL;
+ALTER TABLE samples ADD COLUMN cpu_saturated_pct REAL;
+ALTER TABLE samples ADD COLUMN cpu_user_pct      REAL;
+ALTER TABLE samples ADD COLUMN cpu_system_pct    REAL;
+ALTER TABLE samples ADD COLUMN cpu_iowait_pct    REAL;
+ALTER TABLE samples ADD COLUMN cpu_steal_pct     REAL;
+ALTER TABLE samples ADD COLUMN run_queue_max     INTEGER;
+ALTER TABLE machines ADD COLUMN cpu_cores   BLOB;
+ALTER TABLE machines ADD COLUMN cpu_cores_t INTEGER;
+`,
+	// v33: machines marked as stopped on purpose (SPEC.md §3.2).
+	// stopped_at 0 is not marked; stopped_by is then '', or 'user' once a user
+	// cleared a mark, which keeps the runner rule from setting it again.
+	`
+ALTER TABLE machines ADD COLUMN stopped_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN stopped_by TEXT NOT NULL DEFAULT '';
+`,
+	// v34: what a cloud billed per UTC day, service and region (SPEC.md §3.9).
+	`
+CREATE TABLE cloud_costs (
+  day         TEXT NOT NULL,              -- 2026-05-10
+  service     TEXT NOT NULL,
+  region      TEXT NOT NULL,
+  usd         REAL NOT NULL,
+  imported_at INTEGER NOT NULL,
+  PRIMARY KEY (day, service, region)
+) WITHOUT ROWID;
+`,
+	// v35 (SPEC.md §3.1 "Queue read"): when a read first saw the job waiting
+	// for a runner (status queued), and first saw it started. NULL: never
+	// seen so, or stored before.
+	`
+ALTER TABLE jobs ADD COLUMN first_waiting_at      INTEGER;
+ALTER TABLE jobs ADD COLUMN first_started_seen_at INTEGER;
+`,
+	// v36: what the scaler really does (SPEC.md §3.10). stage: '' for a dry run,
+	// sent before Azure is asked, starting or stopping while Azure
+	// says so, confirmed once it is done. at is when it was decided. off_at is
+	// when Azure last said, at the end of the row, that the machine is off.
+	// azure_id is what was asked: the machine may leave the settings meanwhile.
+	// runners.quiet_since is idle_since over gaps between heartbeats.
+	`
+ALTER TABLE runners ADD COLUMN quiet_since INTEGER;
+UPDATE runners SET quiet_since = idle_since;
+ALTER TABLE scaler_actions ADD COLUMN stage TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN sent_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN tried_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN confirmed_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN idle_since INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN due_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN error TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN lost_job TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN off_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN azure_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX scaler_actions_ended ON scaler_actions(ended_at);
+`,
+	// v37: pressure (SPEC.md §3.3). NULL where the agent sent none: older
+	// agents, samples from before, and what the OS does not have.
+	`
+ALTER TABLE samples ADD COLUMN psi_cpu_some  REAL;
+ALTER TABLE samples ADD COLUMN psi_mem_some  REAL;
+ALTER TABLE samples ADD COLUMN psi_mem_full  REAL;
+ALTER TABLE samples ADD COLUMN psi_io_some   REAL;
+ALTER TABLE samples ADD COLUMN psi_io_full   REAL;
+ALTER TABLE samples ADD COLUMN swap_in_bps   INTEGER;
+ALTER TABLE samples ADD COLUMN swap_out_bps  INTEGER;
+ALTER TABLE samples ADD COLUMN mem_level     INTEGER;
+ALTER TABLE samples ADD COLUMN thermal_level INTEGER;
+`,
 }

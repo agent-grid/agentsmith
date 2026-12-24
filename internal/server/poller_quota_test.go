@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // quotaGitHub is GitHub with an ETag on every answer, a remaining count the
@@ -103,7 +103,7 @@ func quotaServer(t *testing.T, token string) (*Server, *quotaGitHub, *time.Time)
 	now := jobTestNow
 	s.Now = func() time.Time { return now }
 	q := &quotaGitHub{now: &now, remaining: 4800, listed: quotaRuns, sent: map[string]int{}}
-	fake := httptest.NewServer(q)
+	fake := testutil.NewServer(t, q)
 	t.Cleanup(fake.Close)
 	configurePollTest(t, s, fake.URL, token, []string{"acme/web"})
 	quotaCycle(t, s)
@@ -169,9 +169,9 @@ func TestCycleRequestsShrinkAsQuotaFalls(t *testing.T) {
 			if q.sent["run"] != c.runs || q.sent["jobs"] != c.jobs || q.counted != c.counted {
 				t.Errorf("sent %v, counted %d; want %d runs, %d job lists, %d counted", q.sent, q.counted, c.runs, c.jobs, c.counted)
 			}
-			queued, _, _, err := s.Store.QueuedSummary(t.Context(), jobTestNow.Add(-24*time.Hour), "", "")
-			if err != nil || queued != quotaRuns*quotaJobsPerRun {
-				t.Errorf("%d queued jobs, want 150 (%v)", queued, err)
+			queued, err := s.Store.QueuedSummary(t.Context(), jobTestNow.Add(-24*time.Hour), "", "")
+			if err != nil || queued.Jobs != quotaRuns*quotaJobsPerRun {
+				t.Errorf("%+v queued jobs, want 150 (%v)", queued, err)
 			}
 			if c.counted == 0 {
 				if len(q.sent) != 0 || status.PauseReason != api.GitHubPauseReserve || !status.Stale || status.SlowedBy != "" {
@@ -209,7 +209,7 @@ func TestSlowedSyncIsSaid(t *testing.T) {
 			t.Fatalf("next in %s, want slowed by %s: %+v", delay, by, st)
 		}
 		note := "Sync slowed to save GitHub requests: next at " + st.NextSyncAt.Format("15:04") + " UTC"
-		if sync := mcpSync(st); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st).Note != sync.Note {
+		if sync := mcpSync(st, *now); sync.SlowedBy != by || !strings.HasPrefix(sync.Note, note) || mcpOpenJobs(st, *now).Note != sync.Note {
 			t.Fatalf("MCP: %+v", sync)
 		}
 		if got, err := s.githubSync(t.Context()); err != nil || got.SlowedBy != by || got.NextSyncAt == nil {
@@ -402,15 +402,14 @@ func TestSlowedCycleIsCurrentForAtMost15Minutes(t *testing.T) {
 				if set, err := s.githubSync(t.Context()); err != nil || set.Stale != stale {
 					t.Fatalf("%s: Settings stale %v (%v)", after, set.Stale, err)
 				}
-				sync := mcpSync(st)
+				sync := mcpSync(st, *now)
 				if sync.OK == stale || !strings.HasPrefix(sync.Note, "Sync slowed to save GitHub requests: next at "+last.Add(c.next).Format("15:04")) {
 					t.Fatalf("%s: MCP sync %+v", after, sync)
 				}
-				wait := after + 2*time.Minute
-				if stale {
-					wait = 2 * time.Minute
-				}
-				if got := mcpLive(ov.Live, openJobsAt(*now, ov.GitHub)).OldestWaitS; got == nil || *got != int64(wait.Seconds()) {
+				// #648: a wait is as old as the read that saw it, while that
+				// read is current and when it is last known.
+				wait := 2 * time.Minute
+				if got := mcpLive(ov.Live).OldestWaitS; got == nil || *got != int64(wait.Seconds()) {
 					t.Fatalf("%s: oldest wait %v, want %s", after, got, wait)
 				}
 				att, err := s.attention(t.Context())

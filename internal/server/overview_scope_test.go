@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // #261: 13 runners, 10 in group ci (some without a GitHub runner id), 3 in
@@ -68,7 +68,7 @@ func TestOverviewScopedToRunnerGroup(t *testing.T) {
 		}
 		return fmt.Sprintf(`{"total_count":%d,"runners":[%s]}`, len(out), strings.Join(out, ","))
 	}
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
 			fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)

@@ -14,12 +14,22 @@ import (
 )
 
 type jobsState struct {
-	wake         chan struct{}
-	retry        syncRetry
-	githubBase   string
-	cycles       int
+	wake       chan struct{}
+	retry      syncRetry
+	githubBase string
+	cycles     int
+	// queueStart is when the last fast queue read began, or the poll loop. A
+	// full sync does not move it. Zero: no poll loop. Only pollLoop's goroutine
+	// uses it.
+	queueStart time.Time
+	// queueNext is the repository whose list the next fast read asks for
+	// first, and queueFailed the runs whose jobs GitHub failed to give in the
+	// last one: they go last. Only pollLoop's goroutine uses them.
+	queueNext    string
+	queueFailed  map[int64]bool
 	budgetMu     sync.Mutex
-	requestLimit int // tests only: overrides hourlyLimit when set
+	groupsTried  map[string]time.Time // by owner: a read of its runner groups that brought no answer (poll loop only)
+	requestLimit int                  // tests only: overrides hourlyLimit when set
 	// etags caches conditional GitHub reads across cycles (SPEC.md §3.1).
 	etags *github.ETagCache
 }
@@ -27,6 +37,7 @@ type jobsState struct {
 func (s *Server) initJobs() error {
 	s.jobs = &jobsState{wake: make(chan struct{}, 1), etags: github.NewETagCache(etagCacheBytes)}
 	s.mux.HandleFunc("GET /api/ui/jobs", s.requireSession(s.listJobs))
+	s.mux.HandleFunc("GET /api/ui/jobs/{id}", s.requireSession(s.jobDetail))
 	s.mux.HandleFunc("GET /api/ui/job-usage", s.requireSession(s.jobUsage))
 	s.mux.HandleFunc("GET /api/ui/overview", s.requireSession(s.overview))
 	s.mux.HandleFunc("GET /api/ui/repos", s.requireSession(s.repos))

@@ -28,9 +28,10 @@ const (
 )
 
 func (s *Server) mcpTools() []mcp.Tool {
-	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool())...)
+	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool(), s.mcpBurstTool())...)
 	tools = append(tools, s.mcpDrainTools()...)
 	tools = append(tools, s.mcpJoinTools()...)
+	tools = append(tools, s.mcpSyncTool())
 	for i := range tools {
 		if props, _ := tools[i].OutputSchema["properties"].(map[string]any); props[mcp.JobsFrozenField] != nil {
 			tools[i].Description += mcp.FrozenHint
@@ -183,8 +184,8 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		RunnerMinutes: runnerMins(ov.RunnerMinutes),
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
-		GitHub:        mcpSync(ov.GitHub),
-		OpenJobs:      mcpOpenJobs(ov.GitHub),
+		GitHub:        mcpSync(ov.GitHub, s.Now()),
+		OpenJobs:      mcpOpenJobs(ov.GitHub, s.Now()),
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
@@ -198,7 +199,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
 	if cred, err := s.pollingCredential(ctx); err == nil {
 		ov.GitHub.Configured = cred.usable()
-		out.GitHub = mcpSync(ov.GitHub)
+		out.GitHub = mcpSync(ov.GitHub, s.Now())
 		if cred.usable() {
 			out.GitHub.Credential = cred.Source
 		}
@@ -208,8 +209,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 	} else if ctx.Err() != nil {
 		return nil, 0, err
 	}
-	openAt := openJobsAt(now, ov.GitHub) // waits are measured to it
-	out.Live, out.Waiting = mcpLive(ov.Live, openAt), mcpWaiting(ov.Waiting, openAt)
+	out.Live, out.Waiting = mcpLive(ov.Live), mcpWaiting(ov.Waiting)
 	out.Capability = []mcp.Capability{}
 	out.CapabilityMore, out.CapabilityUnlabelled = ov.CapabilityMore, ov.CapabilityUnlabelled
 	for _, c := range ov.Capability {
@@ -217,13 +217,14 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		row := mcp.Capability{Stale: c.Stale, Labels: labels, MoreLabels: more, Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
 			PossibleLabelsUnknown: c.PossibleLabelsUnknown, WaitingLabelsUnknown: c.WaitingLabelsUnknown,
 			Waiting: c.Waiting, WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible,
-			WaitingPossibleBusy: c.WaitingPossibleBusy, WaitingUnmatched: c.WaitingUnmatched, IdleCanTake: c.IdleCanTake}
-		if c.OldestCreatedAt != nil {
-			row.OldestWaitS = ptr(int64(max(openAt.Sub(*c.OldestCreatedAt), 0) / time.Second))
-		}
+			WaitingPossibleBusy: c.WaitingPossibleBusy, WaitingUnmatched: c.WaitingUnmatched, IdleCanTake: c.IdleCanTake,
+			RunnersNoAgent: c.RunnersNoAgent, BusyNoAgent: c.BusyNoAgent, IdleNoAgent: c.IdleNoAgent,
+			WaitingRunnersNoAgent: c.WaitingRunnersNoAgent, IdleCanTakeNoAgent: c.IdleCanTakeNoAgent,
+			WaitingMatchedNoAgent: c.WaitingMatchedNoAgent, NoAgentRead: mcpNoAgent(c.NoAgentRead)}
+		row.OldestWaitS = c.LongestWaitS
 		out.Capability = append(out.Capability, row)
 	}
-	out.Burst = mcpBurst(ov.Burst, openAt)
+	out.Burst = mcpBurst(ov.Burst)
 	for _, dr := range ov.Draining {
 		out.Draining = append(out.Draining, mcp.DrainLine{
 			Machine: mcp.MachineRef{ID: dr.MachineID, Name: mcp.Clean(dr.MachineName)},
@@ -234,21 +235,27 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 }
 
 func mcpCounts(c api.Counts) mcp.Counts {
-	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Reserved: c.Reserved}
+	return mcp.Counts{Total: c.Total, Online: c.Online, Busy: c.Busy, Offline: c.Offline, Draining: c.Draining, Stopped: c.Stopped, MachineStopped: c.MachineStopped, Reserved: c.Reserved}
 }
 
 // mcpLive is fleet_summary.live.
-func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
-	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished}
-	if l.OldestCreatedAt != nil {
-		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
-	}
+func mcpLive(l api.OpenTotals) mcp.LiveJobs {
+	out := mcp.LiveJobs{Waiting: l.Waiting, Pending: l.Pending, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished,
+		WaitingEarlierRead: mcpEarlierRead(l.WaitingEarlierRead), RunningEarlierRead: mcpEarlierRead(l.RunningEarlierRead), OldestWaitS: l.LongestWaitS}
 	return out
+}
+
+// mcpEarlierRead is nil for none.
+func mcpEarlierRead(e *api.EarlierRead) *mcp.EarlierRead {
+	if e == nil {
+		return nil
+	}
+	return &mcp.EarlierRead{Jobs: e.Jobs, ReadAt: mcp.Time(e.ReadAt)}
 }
 
 // mcpWaiting is fleet_summary.waiting: counts, and names only in the groups'
 // cleaned fields.
-func mcpWaiting(w api.WaitingNow, at time.Time) mcp.Waiting {
+func mcpWaiting(w api.WaitingNow) mcp.Waiting {
 	out := mcp.Waiting{Jobs: w.Jobs, IdleRunners: w.IdleRunners, IdleCanTake: w.IdleCanTake, IdlePossible: w.IdlePossible,
 		IdlePossibleLabelsUnknown: w.IdlePossibleLabelsUnknown, LabelsUnknown: mcpLabelsUnknown(w.LabelsUnknown),
 		IdleCantTake: w.IdleCantTake, IdleCantTakeReserved: w.IdleCantTakeReserved, IdleCantTakeLabels: w.IdleCantTakeLabels,
@@ -261,21 +268,35 @@ func mcpWaiting(w api.WaitingNow, at time.Time) mcp.Waiting {
 		labels, more := mcpGroupLabels(g.Labels)
 		out.Truncated = out.Truncated || more > 0
 		out.Groups = append(out.Groups, mcp.WaitingGroup{Stale: g.Stale, Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Jobs: g.Jobs,
-			OldestWaitS: int64(max(at.Sub(g.OldestCreatedAt), 0) / time.Second), Hosted: g.Hosted,
+			OldestWaitS: g.LongestWaitS, Hosted: g.Hosted,
 			Eligible: g.Eligible, EligibleBusy: g.EligibleBusy, Possible: g.Possible, PossibleBusy: g.PossibleBusy,
-			PossibleLabelsUnknown: g.PossibleLabelsUnknown})
+			PossibleLabelsUnknown: g.PossibleLabelsUnknown,
+			EligibleNoAgent:       g.EligibleNoAgent, EligibleBusyNoAgent: g.EligibleBusyNoAgent, NoAgentRead: mcpNoAgent(g.NoAgentRead)})
+	}
+	return out
+}
+
+func mcpNoAgent(r api.NoAgentRead) mcp.NoAgentRead {
+	out := mcp.NoAgentRead{NoAgentAsOf: mcp.TimePtr(r.NoAgentAsOf), NoAgentStale: r.NoAgentStale}
+	for i, u := range r.NoAgentUnknown {
+		if i == mcp.MaxNoAgentUnknown {
+			out.NoAgentUnknownMore = len(r.NoAgentUnknown) - i
+			break
+		}
+		out.NoAgentUnknown = append(out.NoAgentUnknown, mcp.NoAgentUnknown{Scope: mcp.Clean(u.Scope), Reason: u.Reason, ReadAt: mcp.TimePtr(u.ReadAt)})
 	}
 	return out
 }
 
 // mcpBurst is fleet_summary.burst; nil while burst is off.
-func mcpBurst(b *api.BurstState, at time.Time) *mcp.Burst {
+func mcpBurst(b *api.BurstState) *mcp.Burst {
 	if b == nil {
 		return nil
 	}
 	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
 		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered,
-		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay}
+		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay, EarlierRead: mcpEarlierRead(b.EarlierRead),
+		ExistingNoAgent: b.ExistingNoAgent, NoAgentRead: mcpNoAgent(b.NoAgentRead)}
 	for _, g := range b.Groups {
 		if len(out.Groups) == mcp.MaxWaitingGroups {
 			out.MoreGroups = len(b.Groups) - len(out.Groups)
@@ -283,7 +304,7 @@ func mcpBurst(b *api.BurstState, at time.Time) *mcp.Burst {
 		}
 		labels, more := mcpGroupLabels(g.Labels)
 		out.Groups = append(out.Groups, mcp.BurstGroup{Repo: mcp.Clean(g.Repo), Labels: labels, MoreLabels: more, Waiting: g.Waiting, Overdue: g.Overdue,
-			OldestWaitS: int64(max(at.Sub(g.OldestCreatedAt), 0) / time.Second), Wanted: g.Wanted, Reason: g.Reason})
+			OldestWaitS: g.LongestWaitS, Wanted: g.Wanted, Reason: g.Reason})
 	}
 	return out
 }
@@ -310,8 +331,17 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 }
 
 // mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
-func mcpOpenJobs(g api.GitHubStatus) mcp.OpenJobs {
-	return mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g)}
+// now is the time the read's age is counted to.
+func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
+	out := mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g),
+		ReadStale: store.QueueStale(g.Queue, now)}
+	if g.Queue != nil && g.Queue.ReadAt != nil {
+		out.ReadAt, out.AgeS = mcp.TimePtr(g.Queue.ReadAt), secondsSince(now, *g.Queue.ReadAt)
+	}
+	if q := g.Queue; q != nil {
+		out.RunsUnread, out.ListCapped, out.NeverSynced = q.RunsUnread, q.ListCapped, q.NeverSynced
+	}
+	return out
 }
 
 // slowedNote says in words that the next sync comes later than the interval,
@@ -325,6 +355,9 @@ func slowedNote(g api.GitHubStatus) string {
 		why = "GitHub has few requests left for this account"
 		if g.Source == api.SourceAppToken {
 			why = "GitHub has few requests left for this GitHub App"
+			if q := g.Queue; q != nil && q.ReadAt != nil && q.PauseReason == "" {
+				why = "this GitHub App's requests are shared: the queue read comes first, full syncs are spread over what is left"
+			}
 		}
 	}
 	return "Sync slowed to save GitHub requests: next at " + g.NextSyncAt.UTC().Format("15:04") + " UTC (" + why + ")."
@@ -332,7 +365,7 @@ func slowedNote(g api.GitHubStatus) string {
 
 // mcpSync reduces the GitHub status to the sync state: never the free-text
 // error, the login or any app id.
-func mcpSync(g api.GitHubStatus) mcp.SyncState {
+func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt),
 		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour,
 		SlowedBy: g.SlowedBy, NextSyncAt: mcp.TimePtr(g.NextSyncAt), Note: slowedNote(g)}
@@ -344,6 +377,12 @@ func mcpSync(g api.GitHubStatus) mcp.SyncState {
 		out.Error, out.PauseReason = mcp.SyncErrRateLimited, g.PauseReason
 	}
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && !g.Stale
+	if q := g.Queue; q != nil {
+		out.QueueReadAt, out.QueueStale, out.QueuePauseReason = mcp.TimePtr(q.ReadAt), store.QueueStale(q, now), q.PauseReason
+		if q.ReadAt != nil {
+			out.QueueAgeS = secondsSince(now, *q.ReadAt)
+		}
+	}
 	return out
 }
 
@@ -411,7 +450,7 @@ func machineRow(m api.Machine, runners []api.Runner) mcp.MachineRow {
 	row := mcp.MachineRow{
 		ID: m.ID, Name: mcp.Clean(m.DisplayName), OS: mcp.Clean(m.Host.OS), Arch: mcp.Clean(m.Host.Arch),
 		Status: m.Status, LastSeenAt: mcp.TimePtr(m.LastSeenAt),
-		Runners:           mcp.RunnerTally{Online: m.Runners.Online, Busy: m.Runners.Busy, Total: m.Runners.Total},
+		Runners:           mcp.RunnerTally{Online: m.Runners.Online, Busy: m.Runners.Busy, Total: m.Runners.Total, Stopped: m.Runners.Stopped, MachineStopped: m.Runners.MachineStopped},
 		Utilization24hPct: mcp.PctPtr(m.UtilizationPct),
 		Agent:             mcp.AgentState{Version: mcp.Clean(m.Agent.Version), Drift: m.Agent.Drift},
 	}
@@ -437,6 +476,9 @@ func machineRow(m api.Machine, runners []api.Runner) mcp.MachineRow {
 			v := min(100, float64(l.DiskUsed)/float64(l.DiskTotal)*100)
 			row.DiskPct = mcp.PctPtr(&v)
 		}
+	}
+	if m.Stopped != nil {
+		row.Stopped = &mcp.StopMark{At: mcp.Time(m.Stopped.At), By: m.Stopped.By}
 	}
 	if m.Drain != nil {
 		row.Drain = &mcp.DrainState{State: m.Drain.State, Until: m.Drain.Until}
@@ -589,8 +631,10 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	for _, p := range series {
 		out.Series = append(out.Series, mcp.SeriesPt{
-			T: mcp.Time(p.T), CPUPct: mcp.Pct(p.CPUPct), MemPct: mcp.PctPtr(p.MemPct), DiskPct: mcp.PctPtr(p.DiskPct),
+			T: mcp.Time(p.T), CPUPct: mcp.Pct(p.CPUPct), CPUMaxPct: mcp.Pct(p.CPUMaxPct), CPUSaturatedPct: mcp.PctPtr(p.CPUSaturatedPct), MemPct: mcp.PctPtr(p.MemPct), DiskPct: mcp.PctPtr(p.DiskPct),
 			Load1: mcp.PctPtr(p.Load1), BusyRunners: mcp.PctPtr(p.BusyRunners),
+			PSICPUPct: mcp.PctPtr(p.PSICPUPct), PSIMemPct: mcp.PctPtr(p.PSIMemPct), PSIIOPct: mcp.PctPtr(p.PSIIOPct),
+			SwapInBps: wholePtr(p.SwapInBps), SwapOutBps: wholePtr(p.SwapOutBps), MemLevel: p.MemLevel, Thermal: p.Thermal,
 		})
 	}
 	fleet, _, err := s.loadFleet(ctx, nil)
@@ -603,7 +647,7 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	for _, r := range m.runners[out.RunnerStart:] {
 		out.Runners = append(out.Runners, mcp.RunnerView{
 			Name: mcp.Clean(r.Name), RootHash: r.RootHash, Managed: r.Managed, Listener: r.Listener, Busy: r.Busy,
-			Failing: r.Failing, Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
+			Failing: r.Failing, StoppedOnPurpose: r.StoppedOnPurpose(), Labels: cleanLabels(append(slices.Clone(r.Labels), r.GitHubLabels...)),
 			GitHubStatus: mcp.Clean(r.GitHubStatus), Scope: mcp.Clean(r.Scope), GitHubScope: mcp.Clean(r.GitHubScope),
 			LabelsUnknown: r.LabelsUnknown, ProvenLabels: cleanLabels(r.ProvenLabels),
 		})
@@ -698,4 +742,11 @@ func runnerMins(m api.RunnerMinutes) mcp.RunnerMins {
 		out.MostlyNotOwn = (os-ns)*2 > t
 	}
 	return out
+}
+
+func wholePtr(v *float64) *int64 {
+	if v == nil {
+		return nil
+	}
+	return ptr(int64(*v))
 }

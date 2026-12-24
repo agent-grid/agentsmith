@@ -51,6 +51,7 @@ process.exit(0);
 // The card lists tokens with their state, marks new ones, and says what an
 // agent can do; demo mode says its limits.
 func TestConnectCardRenders(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, `
 const card = connectCard(ctx, makeStore({ public_url: "https://dash.example.com" }));
 await card.loaded;
@@ -74,6 +75,7 @@ console.log("DEMO:" + demo.textContent.includes("Demo mode: at most 3 tokens"));
 // The setup snippets never hold a token: the bridge reads it from its file,
 // the HTTP form from AGENTSMITH_MCP_TOKEN.
 func TestConnectSnippetsHoldNoToken(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, `
 const s = snippets("https://dash.example.com");
 console.log(JSON.stringify(s));
@@ -98,6 +100,7 @@ console.log(JSON.stringify(s));
 // A wrong password on Create token is a 401 that keeps the session: the
 // client must not treat it as signed out.
 func TestWrongPasswordKeepsSession(t *testing.T) {
+	t.Parallel()
 	out := runConnectJS(t, `
 try { await api.createAPIToken({ name: "x", password: "wrong" }); } catch (e) { console.log("ERR:" + e.status + ":" + e.code); }
 console.log("EVENTS:" + events.join(","));
@@ -131,6 +134,7 @@ function choose(scope) {
 `
 
 func TestConnectOperateToggle(t *testing.T) {
+	t.Parallel()
 	runConnectJS(t, operateDOM+`
 const st = await api.settings();
 const card = connectCard(ctx, makeStore(st));
@@ -174,6 +178,7 @@ assert.deepEqual(events, []);
 // A repository save returns the server's current opt-in, which can change
 // elsewhere before the click or while the password dialog is open.
 func TestConnectOperateSettingsRefresh(t *testing.T) {
+	t.Parallel()
 	runConnectJS(t, operateDOM+`
 sessionStorage.setItem("agentsmith.mock.gh", "token");
 const { view } = await import("./js/pages/settings.js");
@@ -234,9 +239,10 @@ checkCard(false);
 }
 
 func TestConnectOperateGrants(t *testing.T) {
+	t.Parallel()
 	runConnectJS(t, operateDOM+`
 await api.setMCPOperate(true, "right");
-const tools = ["drain_machine", "undrain_machine", "create_join_command", "get_join_command", "revoke_join_command"];
+const tools = ["drain_machine", "undrain_machine", "create_join_command", "get_join_command", "revoke_join_command", "sync_github_now"];
 const requests = [];
 const create = api.createAPIToken;
 api.createAPIToken = ({ password, ...req }) => { requests.push(req); return create({ ...req, password }); };
@@ -300,6 +306,7 @@ assert.deepEqual(events, []);
 }
 
 func TestConnectOperateStaleSettingAndDemo(t *testing.T) {
+	t.Parallel()
 	runConnectJS(t, operateDOM+`
 sessionStorage.setItem("agentsmith.mock.gh", "demo");
 await api.setMCPOperate(true, "right");
@@ -324,6 +331,7 @@ assert.equal(Date.parse(row.expires_at) - Date.parse(row.created_at), 86400000);
 }
 
 func TestConnectStoredScopesWhenDisabled(t *testing.T) {
+	t.Parallel()
 	runConnectJS(t, operateDOM+`
 const row = { state: "active", created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 864e5).toISOString() };
 api.apiTokens = async () => ({ items: [

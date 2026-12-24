@@ -854,6 +854,9 @@ func (s *Store) Revoke(ctx context.Context, id string, now time.Time, opts Revok
 	if err := oneRow(res, err); err != nil {
 		return err
 	}
+	if err := dropRunners(ctx, tx, id, "", now); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE machine_id = ?`, id); err != nil {
 		return err
 	}
@@ -959,7 +962,7 @@ func (s *Store) RunnerJobsAround(ctx context.Context, machineID string, gid int6
 	if err != nil {
 		return nil, err
 	}
-	query := `SELECT ` + jobCols(fresh.now) + `
+	query := `SELECT ` + jobCols(fresh) + `
 		FROM jobs j LEFT JOIN machines m ON j.machine_id=m.id WHERE `
 	var args []any
 	if gid != 0 {

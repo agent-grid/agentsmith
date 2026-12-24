@@ -95,17 +95,17 @@ func TestWaitingWhySaturated(t *testing.T) {
 		t.Fatalf("matching machine: %+v", m)
 	}
 	type row struct {
-		reason, os, arch, scope, missing, reserved string
-		n                                          int
+		reason, os, arch, scope, missing, lacks, reserved string
+		n                                                 int
 	}
 	var got []row
 	for _, it := range g.Idle {
-		got = append(got, row{it.Reason, it.OS, it.Arch, it.Scope, join(it.Missing), it.ReservedLabel, it.Runners})
+		got = append(got, row{it.Reason, it.OS, it.Arch, it.Scope, join(it.Missing), join(it.Lacks), it.ReservedLabel, it.Runners})
 	}
 	want := []row{
-		{"other_repo", "Linux", "ARM64", "acme/api", "", "", 4},
-		{"missing_labels", "macOS", "ARM64", "", "mac-ci", "", 2},
-		{"release_only", "macOS", "ARM64", "", "", "acme-release", 2},
+		{"other_repo", "Linux", "ARM64", "acme/api", "", "macOS,mac-ci", "", 4},
+		{"missing_labels", "macOS", "ARM64", "", "mac-ci", "", "", 2},
+		{"release_only", "macOS", "ARM64", "", "", "mac-ci", "acme-release", 2},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("idle:\n got %+v\nwant %+v", got, want)
@@ -136,7 +136,8 @@ func TestWaitingWhySaturated(t *testing.T) {
 		}
 	}
 	if item == nil || item.Severity != mcp.SeverityCritical || item.Evidence.Cause != "saturated" ||
-		len(item.Evidence.Matching) != 1 || item.Evidence.Matching[0].MachineID != f.mac.MachineID || len(item.Evidence.Idle) != 3 {
+		len(item.Evidence.Matching) != 1 || item.Evidence.Matching[0].MachineID != f.mac.MachineID || len(item.Evidence.Idle) != 3 ||
+		!slices.Equal(item.Evidence.Idle[0].Lacks, []string{"macOS", "mac-ci"}) || item.Evidence.Idle[1].Lacks != nil {
 		raw, _ := json.Marshal(item)
 		t.Fatalf("attention item: %s", raw)
 	}

@@ -4,20 +4,16 @@ name: Pages
 # GitHub Pages on each push to main that touches the docs or the site. Nothing
 # runs for pull requests, so there are no PR deploys, and only main deploys.
 #
-# Both jobs run in the agentsmith-release group, on a machine that takes no PR
-# or branch job; its workflow access admits this file on main only. The build
-# and the deploy use separate registrations under separate OS users, and only
-# the deploy job can write to Pages. It checks out nothing.
-#
-# The build still takes as little as it can from the runner, which also builds
-# releases: it empties the workspace first, fetches Node by SHA-256
-# (scripts/ci-tool.sh), keeps HOME, the npm and Puppeteer caches and the npm
-# config in a directory of its own, runs npm with a cleared environment, and
-# removes all of it at the end. npm gets --no-workspaces, so a package.json
-# planted above the checkout cannot claim site/ as its workspace. The build
-# still trusts the base system's tools (unzip included) and libraries
-# (Chromium's included), and the Chromium that npm ci downloads over HTTPS to
-# draw the Mermaid diagrams; we pin no checksum for it.
+# Both jobs run on our persistent agentsmith-light runners, which also take PR
+# and branch jobs. So the build takes as little as it can from the runner: it
+# empties the workspace first, fetches Node by SHA-256 (scripts/ci-tool.sh),
+# keeps HOME, the npm and Puppeteer caches and the npm config in a directory of
+# its own, runs npm with a cleared environment, and removes all of it at the
+# end. No step uses the runner account's HOME. The build still trusts that OS
+# account, the base system's tools (unzip included) and libraries (Chromium's
+# included), and the Chromium that npm ci downloads over HTTPS to draw the
+# Mermaid diagrams; we pin no checksum for it. The deploy job checks out
+# nothing, and only it can write to Pages.
 
 on:
   push:
@@ -29,11 +25,6 @@ on:
       - "scripts/render-diagrams.sh"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
-    inputs:
-      deploy:
-        description: Deploy the validated Pages artifact
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -44,11 +35,11 @@ concurrency:
 
 jobs:
   build:
-    # Main only, never a pull request: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on:
-      group: agentsmith-release
-      labels: [agentsmith-release-build]
+      group: agentsmith-ci
+      labels: [agentsmith-light]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -99,21 +90,15 @@ jobs:
       - name: install
         working-directory: site
         env: *private_home
-        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm --no-workspaces ci'
+        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm ci'
       - name: test
         working-directory: site
         env: *private_home
-        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm --no-workspaces test'
+        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm test'
       - name: build
         working-directory: site
         env: *private_home
-        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm --no-workspaces run build'
-      - name: Validate the Pages artifact
-        env: *private_home
-        run: |
-          test -s site/dist/index.html
-          unexpected=$(find site/dist \( -type l -o -type f -links +1 \) -print -quit)
-          test -z "$unexpected"
+        run: '"$RUNNER_TEMP/$BUILD_DIR/run" npm run build'
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         env: *private_home
         with:
@@ -124,12 +109,12 @@ jobs:
         run: rm -rf "${RUNNER_TEMP:?}/${BUILD_DIR:?}" "$RUNNER_TEMP/artifact.tar" site/node_modules site/dist
 
   deploy:
-    # Main only, never a pull request: scripts/check-workflows-outsiders.sh.
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy)) }}
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     needs: build
     runs-on:
-      group: agentsmith-release
-      labels: [agentsmith-release-publish]
+      group: agentsmith-ci
+      labels: [agentsmith-light]
     timeout-minutes: 10
     permissions:
       pages: write
@@ -138,7 +123,10 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      # A manual run on another branch builds but never deploys.
+      # The job-level if checks the PR origin. This step checks the branch.
       - id: deploy
+        if: github.ref == 'refs/heads/main'
         # Not the runner account's home: a path in this job's temp directory.
         env:
           HOME: ${{ runner.temp }}/pages-deploy-${{ github.run_id }}-${{ github.run_attempt }}

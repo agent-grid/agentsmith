@@ -1,15 +1,20 @@
 #!/bin/sh
 # ci-tool.sh TOOL DESTDIR: download a pinned CI tool for this runner,
 # check it against a SHA-256 pinned here, and unpack its binary into DESTDIR.
+# chrome-headless-shell is a directory: it becomes DESTDIR/chrome-headless-shell/.
+# go is a directory too, DESTDIR/go/, for scripts/ci-warm-cache.sh and
+# deploy-build.yml; the other jobs use setup-go. Keep its version equal to the
+# toolchain line in go.mod.
 # Used by self-hosted CI, Pages, releases and the manual benchmark workflow.
 # node-npm is the same Node download as node, with the npm it ships: it
 # unpacks DESTDIR/bin/{node,npm} and npm's own files under DESTDIR/lib.
 # To bump a tool, change its version and both checksums from the release's
-# own checksums file.
+# own checksums file. Google publishes no SHA-256 for chrome-headless-shell: those
+# two are of the files as first downloaded from its official address.
 set -eu
 
-tool=${1:?usage: ci-tool.sh gitleaks|goreleaser|node|node-npm|yq DESTDIR}
-dest=${2:?usage: ci-tool.sh gitleaks|goreleaser|node|node-npm|yq DESTDIR}
+tool=${1:?usage: ci-tool.sh chrome-headless-shell|gitleaks|go|goreleaser|node|node-npm|yq DESTDIR}
+dest=${2:?usage: ci-tool.sh chrome-headless-shell|gitleaks|go|goreleaser|node|node-npm|yq DESTDIR}
 
 case "$(uname -s)/$(uname -m)" in
 Linux/aarch64 | Linux/arm64) arch=arm64 ;;
@@ -22,6 +27,16 @@ Darwin/arm64) arch=darwin-arm64 ;;
 esac
 
 case "$tool/$arch" in
+chrome-headless-shell/arm64)
+	url=https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux-arm64/chrome-headless-shell-linux-arm64.zip
+	sum=c9133d3f2ab193c266b6b5611e65d30813c8168896e15d00440df4030757bd00
+	bin=chrome-headless-shell-linux-arm64
+	;;
+chrome-headless-shell/amd64)
+	url=https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip
+	sum=698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
+	bin=chrome-headless-shell-linux64
+	;;
 gitleaks/arm64)
 	url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz
 	sum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
@@ -36,6 +51,21 @@ gitleaks/darwin-arm64)
 	url=https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_darwin_arm64.tar.gz
 	sum=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
 	bin=gitleaks
+	;;
+go/arm64)
+	url=https://go.dev/dl/go1.27.4.linux-arm64.tar.gz
+	sum=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
+	bin=go
+	;;
+go/amd64)
+	url=https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+	sum=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+	bin=go
+	;;
+go/darwin-arm64)
+	url=https://go.dev/dl/go1.27.4.darwin-arm64.tar.gz
+	sum=91a44a2b8a716600ad94a4f143e156116620db8828086a6e3602291be9bd0bb4
+	bin=go
 	;;
 goreleaser/arm64)
 	url=https://github.com/goreleaser/goreleaser/releases/download/v2.20.3/goreleaser_Linux_arm64.tar.gz
@@ -96,6 +126,21 @@ if command -v sha256sum >/dev/null 2>&1; then
 	echo "$sum  $tmp/dl" | sha256sum -c - >/dev/null
 else
 	echo "$sum  $tmp/dl" | shasum -a 256 -c - >/dev/null
+fi
+if [ "$tool" = chrome-headless-shell ]; then
+	# A zip; python3 is on every runner, unzip may not be. It drops the modes.
+	python3 -I -m zipfile -e "$tmp/dl" "$tmp/unpacked"
+	chmod 0755 "$tmp/unpacked/$bin/$tool"
+	rm -rf "${dest:?}/$tool"
+	mv "$tmp/unpacked/$bin" "$dest/$tool"
+	echo "ci-tool: $tool ($arch) verified into $dest"
+	exit 0
+fi
+if [ "$tool" = go ]; then
+	rm -rf "${dest:?}/go"
+	tar -xzf "$tmp/dl" -C "$dest" go
+	echo "ci-tool: $tool ($arch) verified into $dest"
+	exit 0
 fi
 if [ "$tool" = node-npm ]; then
 	# bin/npm is a relative link into lib/node_modules/npm.

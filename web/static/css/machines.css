@@ -219,14 +219,23 @@ tr.row-new > td { animation: row-new 4s ease-out; }
   .disk-list li { grid-template-columns: 1fr 3.5em 1.5em; gap: 2px 8px; }
   .disk-list li > :is(.gauge, .muted) { grid-column: 1 / -1; order: 1; }
 }
+/* Machine page: one bar per core, wrapping when there are very many. */
+.core-strip { display: flex; flex-wrap: wrap; gap: 4px 1px; max-width: 960px; }
+.core { position: relative; flex: 1 1 3px; min-width: 3px; max-width: 28px; height: 48px; background: var(--as-surface-3); }
+.core > i { position: absolute; left: 0; right: 0; }
+.core-avg { bottom: 0; background: var(--as-chart-busy); }
+.core-max { height: 2px; margin-bottom: -2px; background: currentColor; }
+.core-facts { margin-top: 8px; }
+.panel.stale .core-strip { opacity: 0.5; }
 .jobs-slow { white-space: normal; max-width: 11em; display: inline-block; line-height: 1.3; }
 .jobs-slow .pill, .jobs-slow .pill .word { white-space: normal; align-items: flex-start; }
 
 /* Runner orders (#192): commands in the tip wrap so the repo and role are
-   visible before Copy; the Machines row line stays short and wraps. */
+   visible before Copy, as do the credential commands of on-demand VMs; the
+   Machines row line stays short and wraps. */
 .infotip-pop:has(.orders-help) { max-width: 420px; }
 .orders-help { display: flex; flex-direction: column; gap: 6px; }
-.orders-help .copybox-text { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; font-size: 12px; }
+.orders-help .copybox-text, #burst .copybox-text { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; font-size: 12px; }
 .runner-orders { width: 12em; white-space: normal; line-height: 1.3; }
 .consent-then { margin-top: 4px; }
 

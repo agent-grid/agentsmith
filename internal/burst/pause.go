@@ -90,15 +90,16 @@ func (e *Engine) PauseState(ctx context.Context) (Pause, error) {
 }
 
 // Resume ends the pause. The failures judged before it no longer count. When
-// burst is not paused it changes nothing. by is who asked, for the audit row.
-func (e *Engine) Resume(ctx context.Context, by string) error {
+// burst is not paused it changes nothing. by is who asked, for the audit row,
+// and passwordHash what they confirmed with: see Ledger.ResumeBurst.
+func (e *Engine) Resume(ctx context.Context, by, passwordHash string) error {
 	// Nobody who read the pause before may store it after its end.
 	e.storing.Lock()
 	defer e.storing.Unlock()
 	if err := e.storePauseLocked(ctx); err != nil {
 		return err
 	}
-	return e.Ledger.ResumeBurst(ctx, by, e.Now())
+	return e.Ledger.ResumeBurst(ctx, by, passwordHash, e.Now())
 }
 
 // saw pauses burst when err, of a call to the cloud or GitHub, says that a

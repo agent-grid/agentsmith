@@ -45,6 +45,45 @@ func systemdUnits(dirs []string, local []Local) map[string]string {
 	return out
 }
 
+// runnerUnits maps a runner's RootHash to every unit that runs from its
+// directory: a runner set up again there leaves the old one behind. A user
+// unit is listed as "", since the system manager can't be asked about it.
+func runnerUnits(local []Local) map[string][]string {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	userDir := ""
+	if config, err := os.UserConfigDir(); err == nil {
+		userDir = filepath.Join(config, "systemd", "user")
+	}
+	return unitsByRoot(systemdSystemDirs, userDir, local)
+}
+
+func unitsByRoot(systemDirs []string, userDir string, local []Local) map[string][]string {
+	hashes := map[string]string{}
+	for _, r := range local {
+		if KnownRoot(r.Root) {
+			hashes[physicalRoot(r.Root)] = r.RootHash
+		}
+	}
+	out := map[string][]string{}
+	seen := map[string]bool{} // a name in an earlier directory shadows later ones
+	eachRunnerUnit(systemDirs, func(unit, _, _, root string) {
+		if hash := hashes[root]; hash != "" && !seen[unit] {
+			out[hash] = append(out[hash], unit)
+		}
+		seen[unit] = true
+	})
+	if userDir != "" {
+		eachRunnerUnit([]string{userDir}, func(_, _, _, root string) {
+			if hash := hashes[root]; hash != "" {
+				out[hash] = append(out[hash], "")
+			}
+		})
+	}
+	return out
+}
+
 func systemdIdentities(wanted map[string]bool) map[string]identity {
 	if runtime.GOOS != "linux" || len(wanted) == 0 {
 		return nil

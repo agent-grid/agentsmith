@@ -82,7 +82,19 @@ type BurstState struct {
 	MaxUSDPerDay float64      `json:"max_usd_per_day"`
 	VMUSDPerHour float64      `json:"vm_usd_per_hour"`
 	Groups       []BurstGroup `json:"groups"` // waiting label sets, oldest first
-	Day          BurstUsage   `json:"day"`
+	// EarlierRead: of the jobs in Groups, those the last read of the queue did
+	// not see. They count as waiting, and Wanted leaves them out.
+	EarlierRead *EarlierRead `json:"earlier_read,omitempty"`
+	Day         BurstUsage   `json:"day"`
+	// ExistingNoAgent: online runners without an agent that carry a pool's
+	// labels and serve one of its repos. They count as VMs that exist, so
+	// Wanted is at most max_vms less these.
+	ExistingNoAgent int `json:"existing_no_agent,omitempty"`
+	// Of the runner lists of the pools' repos. Unknown: runners without an
+	// agent there are in no number here, so Wanted may be too high. Stale: the
+	// same, because a list is old: what is on it is left out, and what started
+	// since is missing.
+	NoAgentRead
 }
 
 // BurstGroup is the waiting jobs of one repo and label set.
@@ -92,6 +104,7 @@ type BurstGroup struct {
 	Waiting         int       `json:"waiting"` // status queued; a job held for an approval is not counted
 	Overdue         int       `json:"overdue"` // waited longer than wait_s
 	OldestCreatedAt time.Time `json:"oldest_created_at"`
+	LongestWaitS    *int64    `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
 	Wanted          int       `json:"wanted"`
 	Reason          string    `json:"reason,omitempty"` // a BurstReason* code
 }
@@ -107,4 +120,118 @@ type BurstUsage struct {
 	// HoursCovered: how much of the 24 hours has a recorded decision. A
 	// time without one adds nothing above; it is unknown, not zero.
 	HoursCovered float64 `json:"hours_covered"`
+}
+
+// BurstStatus is GET /api/ui/burst and MCP burst_status (SPEC.md §3.8): the
+// VMs themselves, not what the waiting jobs call for (BurstState).
+type BurstStatus struct {
+	AsOf time.Time `json:"as_of"`
+	Mode string    `json:"mode"`
+	// Blocked is every reason why no VM can start for any pool, BurstBlocked*
+	// codes. Pause and the pools' reasons come on top.
+	Blocked []string    `json:"blocked"`
+	Pause   *BurstPause `json:"pause,omitempty"` // absent: not paused
+	// QueueReadAt is when the waiting jobs were last read from GitHub and
+	// QueueAgeS how long ago that is. Over 90 seconds, Blocked has
+	// BurstBlockedSyncStale. Absent before the first read.
+	QueueReadAt *time.Time `json:"queue_read_at,omitempty"`
+	QueueAgeS   *int64     `json:"queue_age_s,omitempty"`
+	// States counts the VMs by state; a state without any is left out.
+	States   map[string]int    `json:"states"`
+	VMs      []BurstVM         `json:"vms"` // not deleted, oldest first
+	Pools    []BurstPoolStatus `json:"pools"`
+	Day      BurstDay          `json:"day"`
+	LastList *BurstList        `json:"last_list,omitempty"` // absent before the first
+}
+
+// BurstStatus.Blocked.
+const (
+	BurstBlockedUnavailable   = "unavailable"          // this version, or a demo or development server, can't make VMs
+	BurstBlockedAzureUnset    = "azure_unset"          // Settings.burst.azure
+	BurstBlockedAzureSecret   = "azure_secret_missing" // the Azure client secret
+	BurstBlockedGitHubToken   = "github_token_missing" // burst's own token
+	BurstBlockedSyncStale     = "sync_stale"           // what waits is not known: GitHub was not read in the last 90 seconds, or never
+	BurstBlockedNoPools       = "no_pools"
+	BurstBlockedClients       = "clients_failed" // the server could not make its clients; its log says why
+	BurstReasonOff            = "off"            // BurstPoolStatus.Reason, beside hours_cap, spend_cap and max_vms
+	BurstReasonPaused         = "paused"
+	BurstReasonBackoff        = "backoff" // it waits after a failure, or for an ended VM to be judged
+	BurstDeleteAllDeleting    = "deleting"
+	BurstDeleteAllNothing     = "nothing"
+	BurstDeleteAllUnreachable = "unreachable"
+	BurstDeleteAllIncomplete  = "incomplete"
+	BurstDeleteAllLeftover    = "leftover"
+)
+
+// BurstPause is why no new VM starts until Resume.
+type BurstPause struct {
+	Since  time.Time `json:"since"`
+	Reason string    `json:"reason"` // failures | quota | credential | delete_all
+	// Pool is the one that failed three times in a row; failures only.
+	Pool *BurstPoolRef `json:"pool,omitempty"`
+}
+
+// BurstPoolRef names a pool.
+type BurstPoolRef struct {
+	Org    string   `json:"org"`
+	Group  string   `json:"group"`
+	Labels []string `json:"labels"`
+}
+
+// BurstPoolStatus is a pool of the settings.
+type BurstPoolStatus struct {
+	BurstPoolRef
+	Reason string `json:"reason,omitempty"` // the first limit its next VM would meet
+}
+
+// BurstVM is one VM that is not deleted.
+type BurstVM struct {
+	BurstPoolRef
+	Name  string `json:"name"`  // also its runner's
+	State string `json:"state"` // planned | creating | booting | idle | busy | deleting
+	// Repo is whose job it was started for; it can run another's.
+	Repo       string    `json:"repo"`
+	StateSince time.Time `json:"state_since"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	EndReason  string    `json:"end_reason,omitempty"` // why it goes
+}
+
+// BurstList is the reaper's last list of the cloud that could be read.
+type BurstList struct {
+	At time.Time `json:"at"`
+	// VMs is how many VMs of this installation it named, also those without a
+	// row, which are in no other field.
+	VMs int `json:"vms"`
+}
+
+// BurstDay is the last 24 hours as the daily caps count them.
+type BurstDay struct {
+	VMHours float64 `json:"vm_hours"` // rounded up to 0.01, as USD is
+	// USD is an estimate at each VM's own price, absent when one has none.
+	USD *float64 `json:"usd,omitempty"`
+}
+
+// BurstConfirm is the body of POST /api/ui/burst/resume and
+// /api/ui/burst/delete-all.
+type BurstConfirm struct {
+	Password string `json:"password"`
+}
+
+// BurstDeleteAll is the answer of delete-all. Burst is paused, whatever Result
+// says.
+type BurstDeleteAll struct {
+	// Result:
+	// deleting: every VM with a row is marked, and its delete is repeated until it is gone;
+	// incomplete: Unmarked VMs could not be marked, so ask again;
+	// unreachable: there are VMs, and Status.Blocked says why no delete can be
+	// sent; those that are marked go once one can;
+	// leftover: no VM is known by its row, but Status.LastList counted some,
+	// which the reaper deletes;
+	// nothing: no VM is known. That is only as good as Status.LastList.At;
+	// without LastList the cloud was never listed.
+	Result string `json:"result"`
+	// Unmarked is how many VMs of Status are not marked as ending.
+	Unmarked int         `json:"unmarked,omitempty"`
+	Status   BurstStatus `json:"status"`
 }

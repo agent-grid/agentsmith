@@ -18,6 +18,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -69,7 +70,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 			Access: mcp.ReadTool,
 			Name:   "get_routing", Title: "Get routing", Heavy: true,
 			Description: "Where a repo's jobs can run: per workflow job (latest runs-on labels in the last 30 days), eligible fleet runners per machine, " +
-				"and for a machine with none the first reason as a fixed code (no_runner, label_mismatch with missing_labels, offline, draining, drained, org_runner, labels_unknown). " +
+				"and for a machine with none the first reason as a fixed code (no_runner, label_mismatch with missing_labels, offline, draining, drained, stopped, org_runner, labels_unknown). " +
 				"GitHub picks among eligible idle runners; the order cannot be seen or set.",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"repo": repoArg, "workflow": workflowArg,
@@ -370,7 +371,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	if err != nil {
 		return nil, 0, err
 	}
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now())
 	// Resume[i] continues at Items[i], so a page over 64 KiB can be cut
 	// short with the right next_cursor (JobList.Cut).
 	out.Resume = []string{""}
@@ -582,15 +583,27 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
-	n, oldest, oldestID, err := s.Store.QueuedSummary(ctx, openJobsFrom(now, status), a.Repo, a.Workflow, repos...)
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now())
+	queued, err := s.Store.QueuedSummary(ctx, openJobsFrom(now, status), a.Repo, a.Workflow, repos...)
 	if err != nil {
 		return nil, 0, err
 	}
-	out.QueuedNow = n
-	if n > 0 {
-		w, id := int64(max(openJobsAt(now, status).Sub(oldest), 0).Seconds()), oldestID
-		out.LongestWaitS, out.LongestJob = &w, &id
+	out.QueuedNow, out.QueuedEarlierRead = queued.Jobs, mcpEarlierRead(queued.EarlierRead)
+	if queued.Jobs > 0 {
+		q, err := s.queue(ctx, now, status, repos...)
+		if err != nil {
+			return nil, 0, err
+		}
+		var longest *routing.Job // that the last read of the queue saw
+		for i, j := range q.Ready {
+			if !j.Unseen && (a.Repo == "" || strings.EqualFold(a.Repo, j.Repo)) && (a.Workflow == "" || a.Workflow == q.workflow[j.ID]) &&
+				(longest == nil || j.CreatedAt.Before(longest.CreatedAt)) {
+				longest = &q.Ready[i]
+			}
+		}
+		if longest != nil {
+			out.LongestWaitS, out.LongestJob = longestWait([]routing.Job{*longest}, openJobsAt(now, status)), &longest.ID
+		}
 	}
 	return &out, len(out.Groups), nil
 }
@@ -663,6 +676,7 @@ func pool(p api.CapacityPool) mcp.Pool {
 		RunnerMinutesPerDayUsed: mcp.Dec(p.RunnerMinutesPerDay), RunnerMinutesPerDayAvailable: mcp.Dec(p.RunnerMinutesAvailable),
 		LoadPct: mcp.PctPtr(p.LoadPct), HeadroomMergesPerDay: mcp.DecPtr(p.HeadroomMergesPerDay),
 		UtilizationPct: mcp.PctPtr(p.UtilizationPct), PeakHourUtilizationPct: mcp.PctPtr(p.PeakHourUtilizationPct),
+		RunnersNoAgent: p.RunnersNoAgent, BusyNoAgent: p.BusyNoAgent,
 	}
 }
 
@@ -750,7 +764,8 @@ func (s *Server) toolCapacity(ctx context.Context, raw json.RawMessage) (any, in
 	}
 	out := mcp.Capacity{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window, EffectiveWindow: c.EffectiveWindow, TargetMergesPerDay: mcp.Dec(c.MergesPerDayTarget),
 		Fleet: pool(c.Fleet), Pools: []mcp.Pool{}, WallWorkflow: mcp.Clean(c.WallWorkflow), WallP95S: mcp.Seconds(c.WallP95S),
-		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: mcpCapacityFleetWide(c.FleetWide)}
+		Hints: []mcp.HintCode{}, Repos: cleanRepos(c.Repos), FleetWide: mcpCapacityFleetWide(c.FleetWide),
+		NoAgentRead: mcpNoAgent(c.NoAgentRead)}
 	if p := c.Project; p != nil {
 		out.Project = &mcp.CapacityProject{MergesPerDayObserved: mcp.Dec(p.MergesPerDayObserved), RunnerMinutesPerMerge: mcp.DecPtr(p.RunnerMinutesPerMerge),
 			RunnerMinutesPerDayUsed: mcp.Dec(p.RunnerMinutesPerDay), RunnerMinutesSharePct: mcp.PctPtr(p.SharePct), LoadPts: mcp.DecPtr(p.LoadPts)}

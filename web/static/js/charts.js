@@ -336,13 +336,18 @@ function waitingLane(svg, points, { xAt, bw, left, right, width, laneTop, laneH,
 // null. The line breaks where samples are missing (a gap of more than 2.5
 // buckets), so an offline machine shows a gap, not a zero.
 // integer: true for counts (busy runners): whole-number ticks only.
-export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label, integer = false } = {}) {
+// peak: true also draws each point's max above v: a max line, and the gap
+// between the two shaded (instead of the area under v). Where max equals v
+// the line covers it and nothing else shows.
+// more: further series as plain lines on the same scale, [{key, cls}]: the
+// point's field and the line's class. Each breaks at its own missing values.
+export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label, integer = false, peak = false, more = [] } = {}) {
   const width = Math.max(260, container.clientWidth || 400);
   const left = 34, right = 6, top = 8, bottom = 20;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const svg = frame(width, height);
-  const vals = points.map(p => p.v).filter(isNum);
+  const vals = points.flatMap(p => (peak ? [p.v, p.max] : [p.v, ...more.map(m => p[m.key])])).filter(isNum);
   let maxV = isNum(max) ? Math.max(max, ...vals) : niceMax(Math.max(0.001, ...vals));
   let yTicks = 4;
   if (integer) {
@@ -362,17 +367,31 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
   for (let i = 1; i < n; i++) steps.push(ts[i] - ts[i - 1]);
   steps.sort((a, b) => a - b);
   const step = steps.length ? steps[Math.floor(steps.length / 2)] : span;
-  const segs = [];
-  let cur = [];
-  points.forEach((p, i) => {
-    const gap = i > 0 && ts[i] - ts[i - 1] > step * 2.5;
-    if (!isNum(p.v) || gap) { if (cur.length) segs.push(cur); cur = []; }
-    if (isNum(p.v)) cur.push([xAt(ts[i]), yAt(p.v)]);
-  });
-  if (cur.length) segs.push(cur);
+  // The runs of points that have the field, without a gap in time.
+  const runs = key => {
+    const segs = [];
+    let cur = [];
+    points.forEach((p, i) => {
+      const v = p[key], gap = i > 0 && ts[i] - ts[i - 1] > step * 2.5;
+      if (!isNum(v) || gap) { if (cur.length) segs.push(cur); cur = []; }
+      if (isNum(v)) cur.push([xAt(ts[i]), yAt(v), peak && isNum(p.max) ? yAt(Math.max(v, p.max)) : yAt(v)]);
+    });
+    if (cur.length) segs.push(cur);
+    return segs;
+  };
+  const segs = runs('v');
   const base = top + plotH;
+  const path = (a, k) => a.map((pt, i) => `${i ? 'L' : 'M'}${pt[0].toFixed(1)} ${pt[k].toFixed(1)}`).join(' ');
   for (const a of segs) {
-    if (area && a.length > 1) {
+    if (peak) {
+      if (a.length === 1) {
+        svg.appendChild(s('circle', { class: 'peak-dot', cx: a[0][0].toFixed(1), cy: a[0][2].toFixed(1), r: 1.5 }));
+      } else {
+        const back = a.slice().reverse().map(([x, y]) => `L${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+        svg.appendChild(s('path', { class: 'peak-band', d: `${path(a, 2)} ${back} Z` }));
+        svg.appendChild(s('path', { class: 'peak-line', d: path(a, 2) }));
+      }
+    } else if (area && a.length > 1) {
       const ad = `M${a[0][0].toFixed(1)} ${base} ` + a.map(([x, y]) => `L${x.toFixed(1)} ${y.toFixed(1)}`).join(' ') + ` L${a[a.length - 1][0].toFixed(1)} ${base} Z`;
       svg.appendChild(s('path', { class: 'area', d: ad }));
     }
@@ -380,6 +399,13 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
       svg.appendChild(s('circle', { class: 'dot', cx: a[0][0].toFixed(1), cy: a[0][1].toFixed(1), r: 1.5 }));
     } else {
       svg.appendChild(s('path', { class: 'line', d: a.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ') }));
+    }
+  }
+  for (const m of more) {
+    for (const a of runs(m.key)) {
+      svg.appendChild(a.length === 1
+        ? s('circle', { class: `${m.cls} lone`, cx: a[0][0].toFixed(1), cy: a[0][1].toFixed(1), r: 1.5 })
+        : s('path', { class: m.cls, d: path(a, 1) }));
     }
   }
   if (onHover) {

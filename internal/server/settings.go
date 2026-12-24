@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -121,6 +122,7 @@ func (s *Server) syncLimits(ctx context.Context, st api.Settings) (*api.GitHubSy
 	}
 	out := &api.GitHubSyncLimits{
 		UserLogin: cred.userLogin(), PollIntervalS: cred.pollIntervalS(st.PollIntervalS), MinPollIntervalS: cred.pollIntervalS(0),
+		QueueIntervalS: cred.queueIntervalS(st.QueueIntervalS), DefaultQueueIntervalS: cred.queueIntervalS(0),
 		RequestsPerHour: limit, DefaultRequestsPerHour: login.defaultHourlyLimit(),
 	}
 	if s.tokens != nil {
@@ -163,26 +165,41 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		api.SettingsPatch
-		Burst json.RawMessage `json:"burst"` // which of its fields were sent matters
+		Burst  json.RawMessage `json:"burst"` // which of its fields were sent matters
+		Scaler json.RawMessage `json:"scaler"`
 	}
-	if !readObject(w, r, &body, maxJSONBody) {
+	if !readObject(w, r, &body, maxSettingsBody) {
 		return
 	}
 	in := body.SettingsPatch
+	if jsonSent(body.Scaler) {
+		in.Scaler = nil // decoded from the raw body
+		in.Password = ""
+		if jsonSent(body.Burst) || !reflect.DeepEqual(in, api.SettingsPatch{}) {
+			badRequest(w, "send scaler in a request of its own")
+			return
+		}
+		s.patchScaler(w, r, body.Scaler, body.Password)
+		return
+	}
 	change, err := parseBurstChange(body.Burst, in)
 	if err != nil {
 		badRequest(w, "invalid JSON body")
 		return
 	}
 	if in.MergesPerDayTarget == nil && in.Watch == nil && in.ProviderRules == nil &&
-		in.PollIntervalS == nil && in.GitHubRequestsPerHour == nil && in.GitHubAppRequestsPerHour == nil && change == nil {
-		badRequest(w, "nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules or burst")
+		in.PollIntervalS == nil && in.QueueIntervalS == nil && in.GitHubRequestsPerHour == nil && in.GitHubAppRequestsPerHour == nil && in.VMPrices == nil && in.VMLimit == nil && change == nil {
+		badRequest(w, "nothing to change: send poll_interval_s, queue_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules, vm_prices, vm_limit, burst or scaler")
 		return
 	}
 	ctx := r.Context()
 	if change != nil && in.Watch != nil {
 		// Each can still be refused when it is written, after the other was.
 		badRequest(w, "send watch and burst in two requests")
+		return
+	}
+	if change != nil && (in.VMLimit != nil || in.VMPrices != nil) {
+		badRequest(w, "send vm_prices, vm_limit and burst in two requests")
 		return
 	}
 	if change != nil && change.set.Mode == api.BurstOn && s.Cfg.Demo {
@@ -210,6 +227,10 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		s.writeInputOrInternal(w, r, err)
 		return
 	}
+	if q := in.QueueIntervalS; q != nil && *q != 0 && (*q < 30 || *q > 3600) {
+		badRequest(w, "queue_interval_s must be 30–3600, or 0 for the default")
+		return
+	}
 	var rules []api.ProviderRule
 	if in.ProviderRules != nil {
 		var err error
@@ -217,6 +238,15 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			s.writeInputOrInternal(w, r, err)
 			return
 		}
+	}
+	prices, err := cleanCostSettings(in)
+	if err != nil {
+		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	// So can the costs, without the password they may need.
+	if (prices != nil || in.VMLimit != nil) && !s.patchVMCosts(w, r, prices, in.VMLimit, in.Password) {
+		return
 	}
 	// Burst goes first: it can be refused for what is stored, and then
 	// nothing else may be saved.
@@ -249,6 +279,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.GitHubAppRequestsPerHour != nil {
 		if err := s.Store.PutSetting(ctx, store.SettingGitHubAppRequestsPerHour, appHourly); err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+	}
+	if in.QueueIntervalS != nil {
+		if err := s.Store.PutSetting(ctx, store.SettingQueueIntervalS, *in.QueueIntervalS); err != nil {
 			s.internalError(w, r, err)
 			return
 		}
@@ -354,7 +390,7 @@ func (s *Server) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		GitHubRequestsPerHour    *int `json:"github_requests_per_hour"`
 		GitHubAppRequestsPerHour *int `json:"github_app_requests_per_hour"`
 	}
-	if !readObject(w, r, &body, maxJSONBody) {
+	if !readObject(w, r, &body, maxSettingsBody) {
 		return
 	}
 	ctx := r.Context()

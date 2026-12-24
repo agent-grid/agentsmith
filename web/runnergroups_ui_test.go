@@ -3,6 +3,7 @@ package web
 import "testing"
 
 func TestRunnerGroupFilterStateAndEvidence(t *testing.T) {
+	t.Parallel()
 	runJS(t, fakeDOM+`
 const assert = (await import("node:assert/strict")).default;
 const local = new Map([["agentsmith.runnerGroups", "acme:12"]]);
@@ -54,7 +55,7 @@ sel.refresh();
 requests[1].reply(snapshot("stale", 1));
 await flush();
 assert.match(status(ctx, sel), /inventory is stale/);
-assert.match(filters.summary(sel).textContent, /1 matching/);
+assert.match(filters.summary(sel).textContent, /1 runner in these groups with this label/);
 assert.equal(filters.complete(sel), false);
 
 sel.refresh();
@@ -99,6 +100,7 @@ assert.deepEqual(filters.selection(ctx, []).groups, ["acme:11", "acme:999"]);
 }
 
 func TestRunnerGroupMockIntersectsFilters(t *testing.T) {
+	t.Parallel()
 	runJS(t, `
 const assert = (await import("node:assert/strict")).default;
 globalThis.location = { search: "" };

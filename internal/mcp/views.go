@@ -19,7 +19,11 @@ type Counts struct {
 	Busy     int `json:"busy"`
 	Offline  int `json:"offline"`
 	Draining int `json:"draining"`
+	Stopped  int `json:"stopped,omitempty"`  // stopped on purpose, not in Offline
 	Reserved int `json:"reserved,omitempty"` // runners only: online with a reserved label
+	// MachineStopped: runners only, on a machine marked as stopped; not in
+	// Offline or Stopped.
+	MachineStopped int `json:"machine_stopped,omitempty"`
 }
 
 // MachineRef names a machine.
@@ -96,6 +100,16 @@ type OpenJobs struct {
 	NextRetryAt *Time  `json:"next_retry_at,omitempty"`
 	PauseReason string `json:"pause_reason,omitempty"`
 	Note        string `json:"note,omitempty"`
+	// The read of the waiting and running jobs (api.QueueRead): when, how
+	// long ago, and whether that is too long to act on.
+	ReadAt    *Time  `json:"read_at,omitempty"`
+	AgeS      *int64 `json:"age_s,omitempty"`
+	ReadStale bool   `json:"read_stale"`
+	// What that read left out (api.QueueRead): jobs may wait that are not
+	// listed.
+	RunsUnread  int  `json:"runs_unread,omitempty"`
+	ListCapped  bool `json:"list_capped,omitempty"`
+	NeverSynced bool `json:"never_synced,omitempty"`
 }
 
 var openJobsSchema = Obj(map[string]Schema{
@@ -105,7 +119,14 @@ var openJobsSchema = Obj(map[string]Schema{
 	"next_retry_at": timeS("When a paused sync resumes."),
 	"pause_reason":  Enum("Why it is paused.", "github_reserve", "budget", "github_retry"),
 	"note":          Str("In words, when sync is slowed to save GitHub requests: when the next one comes."),
-}, "stale")
+	"read_at":       timeS("When the waiting and running jobs were last read from GitHub, by a sync or by the fast read between syncs. Waits are measured to this time. Absent when they never were."),
+	"age_s":         Int("How long ago read_at was, in seconds."),
+	"read_stale": Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs (start, stop or drain anything) until a newer read. " +
+		"stale can be false meanwhile: it only says that the next sync is not overdue."),
+	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state: jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
+	"list_capped":  Bool("The list of open runs of a watched repository is not known in full: as runs_unread, but how many is not known. Absent when false."),
+	"never_synced": Bool("No full GitHub sync has succeeded yet with this credential: the waiting jobs are not known. Absent when false."),
+}, "stale", "read_stale")
 
 // JobsFrozenField is the first field of every result built from job data
 // (SPEC.md §3.1 "Current or last known"). Absent while the data is current.
@@ -123,7 +144,10 @@ var (
 
 // LiveJobs counts every open job, as the Overview's Live now cards do.
 type LiveJobs struct {
-	Waiting           int    `json:"waiting"`
+	Waiting int `json:"waiting"`
+	// Pending wait their turn in a concurrency group, not for a runner: they
+	// are not in Waiting.
+	Pending           int    `json:"pending,omitempty"`
 	OldestWaitS       *int64 `json:"oldest_wait_s,omitempty"` // absent when none waits
 	Running           int    `json:"running"`
 	RunningFleet      int    `json:"running_fleet"`
@@ -131,16 +155,39 @@ type LiveJobs struct {
 	Unconfirmed       int    `json:"unconfirmed,omitempty"`
 	// ProbablyFinished: see JobRow.ProbablyFinishedAt.
 	ProbablyFinished int `json:"probably_finished,omitempty"`
+	// Of Waiting and Running, see EarlierRead.
+	WaitingEarlierRead *EarlierRead `json:"waiting_earlier_read,omitempty"`
+	RunningEarlierRead *EarlierRead `json:"running_earlier_read,omitempty"`
+}
+
+// EarlierRead: jobs of a count that a sync before the last one read
+// (api.EarlierRead).
+type EarlierRead struct {
+	Jobs   int  `json:"jobs"`
+	ReadAt Time `json:"read_at"`
+}
+
+// earlierReadSchema describes an EarlierRead of the count named of.
+func earlierReadSchema(of string) Schema {
+	s := Obj(map[string]Schema{
+		"jobs":    Int("How many."),
+		"read_at": timeS("The oldest of those reads."),
+	}, "jobs", "read_at")
+	s["description"] = "Of " + of + ", jobs last read from GitHub before the last sync, because many open runs are re-read in turns. They are counted; some may have finished since read_at. Absent when none."
+	return s
 }
 
 var liveJobsSchema = Obj(map[string]Schema{
-	"waiting":              Int("Jobs waiting for a runner now, exact."),
-	"oldest_wait_s":        Int("How long the oldest of them has waited, in seconds; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
+	"waiting":              Int("Jobs waiting for a runner now, exact. Leaves out pending."),
+	"pending":              Int("Jobs GitHub holds back in a concurrency group (status pending). They wait their turn, not for a runner, and more runners would not start them. Absent when none."),
+	"oldest_wait_s":        Int("How long the oldest of them had waited, in seconds, at the last read of the queue (github.queue_read_at), not now; to open_jobs.as_of while open_jobs.stale. A job that read did not see may have started and is left out. Absent when it saw none."),
 	"running":              Int("Jobs running now on any runner, exact. Leaves out probably_finished."),
 	"running_fleet":        Int("Of running, those on machines with an agent."),
 	"running_own_no_agent": Int("Of running, those on your own self-hosted runners without an agent. Not a third party."),
-	"unconfirmed":          Int("Open jobs the last GitHub sync did not confirm, in neither count."),
+	"unconfirmed":          Int("Open jobs GitHub has not confirmed recently, in neither count."),
 	"probably_finished":    Int("Jobs GitHub still shows in progress whose runner has gone idle since, in no other count. Absent when none."),
+	"waiting_earlier_read": earlierReadSchema("waiting"),
+	"running_earlier_read": earlierReadSchema("running"),
 }, "waiting", "running", "running_fleet", "running_own_no_agent")
 
 // SyncState is the GitHub sync state. Error is a fixed code.
@@ -162,6 +209,12 @@ type SyncState struct {
 	SlowedBy   string `json:"slowed_by,omitempty"`
 	NextSyncAt *Time  `json:"next_sync_at,omitempty"`
 	Note       string `json:"note,omitempty"`
+	// The queue read (api.QueueRead): when waiting and running jobs were last
+	// read, whether that is too old to act on, and why the fast read waits.
+	QueueReadAt      *Time  `json:"queue_read_at,omitempty"`
+	QueueAgeS        *int64 `json:"queue_age_s,omitempty"`
+	QueueStale       bool   `json:"queue_stale,omitempty"`
+	QueuePauseReason string `json:"queue_pause_reason,omitempty"`
 }
 
 // Sync error codes (SyncState.Error).
@@ -254,6 +307,9 @@ type Burst struct {
 	HoursCovered24h float64      `json:"hours_covered_24h"`
 	USD24h          float64      `json:"usd_24h"`
 	MaxUSDPerDay    float64      `json:"max_usd_per_day"`
+	EarlierRead     *EarlierRead `json:"earlier_read,omitempty"` // of the jobs in Groups
+	ExistingNoAgent int          `json:"existing_no_agent,omitempty"`
+	NoAgentRead
 }
 
 // BurstGroup is one repo and label set whose jobs wait.
@@ -263,7 +319,7 @@ type BurstGroup struct {
 	MoreLabels  int      `json:"more_labels,omitempty"`
 	Waiting     int      `json:"waiting"`
 	Overdue     int      `json:"overdue"`
-	OldestWaitS int64    `json:"oldest_wait_s"`
+	OldestWaitS *int64   `json:"oldest_wait_s,omitempty"` // absent when the last read saw none of them
 	Wanted      int      `json:"wanted"`
 	Reason      string   `json:"reason,omitempty"`
 }
@@ -295,6 +351,34 @@ type Capability struct {
 	WaitingUnmatched     int `json:"waiting_unmatched,omitempty"`
 	WaitingLabelsUnknown int `json:"waiting_labels_unknown,omitempty"`
 	IdleCanTake          int `json:"idle_can_take"`
+	// Runners without an agent, in none of the numbers above
+	// (api.LabelCapability).
+	RunnersNoAgent        int `json:"runners_no_agent,omitempty"`
+	BusyNoAgent           int `json:"busy_no_agent,omitempty"`
+	IdleNoAgent           int `json:"idle_no_agent,omitempty"`
+	WaitingRunnersNoAgent int `json:"waiting_runners_no_agent,omitempty"`
+	IdleCanTakeNoAgent    int `json:"idle_can_take_no_agent,omitempty"`
+	WaitingMatchedNoAgent int `json:"waiting_matched_no_agent,omitempty"`
+	NoAgentRead
+}
+
+// MaxNoAgentUnknown caps NoAgentRead.Unknown.
+const MaxNoAgentUnknown = 3
+
+// NoAgentRead says how current a count of runners without an agent is, and
+// which runner lists it lacks (api.NoAgentRead).
+type NoAgentRead struct {
+	NoAgentAsOf        *Time            `json:"no_agent_as_of,omitempty"`
+	NoAgentStale       bool             `json:"no_agent_stale,omitempty"`
+	NoAgentUnknown     []NoAgentUnknown `json:"no_agent_unknown,omitempty"`
+	NoAgentUnknownMore int              `json:"no_agent_unknown_more,omitempty"`
+}
+
+// NoAgentUnknown is one runner list that is not known.
+type NoAgentUnknown struct {
+	Scope  string `json:"scope"`
+	Reason string `json:"reason"`
+	ReadAt *Time  `json:"read_at,omitempty"`
 }
 
 // QueueDay is one UTC day of fleet_summary's queue_trend.
@@ -360,13 +444,16 @@ type WaitingGroup struct {
 	Labels                []string `json:"labels"`
 	MoreLabels            int      `json:"more_labels,omitempty"` // labels left out of Labels
 	Jobs                  int      `json:"jobs"`
-	OldestWaitS           int64    `json:"oldest_wait_s"`
+	OldestWaitS           *int64   `json:"oldest_wait_s,omitempty"` // absent when the last read saw none of them
 	Hosted                bool     `json:"hosted"`
 	Eligible              int      `json:"eligible"`
 	EligibleBusy          int      `json:"eligible_busy"`
 	Possible              int      `json:"possible"`
 	PossibleBusy          int      `json:"possible_busy"`
 	PossibleLabelsUnknown int      `json:"possible_labels_unknown,omitempty"`
+	EligibleNoAgent       int      `json:"eligible_no_agent,omitempty"`
+	EligibleBusyNoAgent   int      `json:"eligible_busy_no_agent,omitempty"`
+	NoAgentRead
 }
 
 // RunnerTally is a machine's runners.
@@ -375,6 +462,9 @@ type RunnerTally struct {
 	Busy    int `json:"busy"`
 	Total   int `json:"total"`
 	Failing int `json:"failing"`
+	Stopped int `json:"stopped,omitempty"` // on purpose
+	// MachineStopped: all of them, when the machine is marked as stopped.
+	MachineStopped int `json:"machine_stopped,omitempty"`
 }
 
 // AgentState is a machine's agent.
@@ -407,6 +497,13 @@ type MachineRow struct {
 	Utilization24hPct *Pct        `json:"utilization_24h_pct,omitempty"`
 	Agent             AgentState  `json:"agent"`
 	Drain             *DrainState `json:"drain,omitempty"`
+	Stopped           *StopMark   `json:"stopped,omitempty"`
+}
+
+// StopMark: an offline machine marked as stopped on purpose.
+type StopMark struct {
+	At Time   `json:"at"`
+	By string `json:"by"` // user, runners or scaler
 }
 
 // MachineList is list_machines's result.
@@ -448,29 +545,40 @@ type Disk struct {
 
 // SeriesPt is one bucket of a machine's series.
 type SeriesPt struct {
-	T           Time `json:"t"`
-	CPUPct      Pct  `json:"cpu_pct"`
-	MemPct      *Pct `json:"mem_pct,omitempty"`
-	DiskPct     *Pct `json:"disk_pct,omitempty"`
-	Load1       *Pct `json:"load1,omitempty"` // one decimal, like a percentage; absent without a load average (Windows)
-	BusyRunners *Pct `json:"busy_runners,omitempty"`
+	T               Time `json:"t"`
+	CPUPct          Pct  `json:"cpu_pct"`
+	CPUMaxPct       Pct  `json:"cpu_max_pct"`                 // busiest second in the bucket, or 10 s average from an older agent
+	CPUSaturatedPct *Pct `json:"cpu_saturated_pct,omitempty"` // absent from an older agent
+	MemPct          *Pct `json:"mem_pct,omitempty"`
+	DiskPct         *Pct `json:"disk_pct,omitempty"`
+	Load1           *Pct `json:"load1,omitempty"` // one decimal, like a percentage; absent without a load average (Windows)
+	BusyRunners     *Pct `json:"busy_runners,omitempty"`
+	// Pressure (api.SamplePt), each absent where the agent or its OS has none.
+	PSICPUPct  *Pct   `json:"psi_cpu_pct,omitempty"`
+	PSIMemPct  *Pct   `json:"psi_mem_pct,omitempty"`
+	PSIIOPct   *Pct   `json:"psi_io_pct,omitempty"`
+	SwapInBps  *int64 `json:"swap_in_bps,omitempty"`
+	SwapOutBps *int64 `json:"swap_out_bps,omitempty"`
+	MemLevel   *int   `json:"mem_level,omitempty"`
+	Thermal    *int   `json:"thermal,omitempty"`
 }
 
 // RunnerView is one runner on a machine. Its root path never appears: only
 // root_hash.
 type RunnerView struct {
-	Name          string   `json:"name,omitempty"`
-	RootHash      string   `json:"root_hash"`
-	Managed       bool     `json:"managed"`
-	Listener      bool     `json:"listener"`
-	Busy          bool     `json:"busy"`
-	Failing       bool     `json:"failing,omitempty"`
-	Labels        []string `json:"labels,omitempty"`
-	GitHubStatus  string   `json:"github_status,omitempty"`
-	Scope         string   `json:"scope,omitempty"`
-	GitHubScope   string   `json:"github_scope,omitempty"`
-	LabelsUnknown string   `json:"labels_unknown,omitempty"`
-	ProvenLabels  []string `json:"proven_labels,omitempty"`
+	Name             string   `json:"name,omitempty"`
+	RootHash         string   `json:"root_hash"`
+	Managed          bool     `json:"managed"`
+	Listener         bool     `json:"listener"`
+	Busy             bool     `json:"busy"`
+	Failing          bool     `json:"failing,omitempty"`
+	StoppedOnPurpose bool     `json:"stopped_on_purpose,omitempty"`
+	Labels           []string `json:"labels,omitempty"`
+	GitHubStatus     string   `json:"github_status,omitempty"`
+	Scope            string   `json:"scope,omitempty"`
+	GitHubScope      string   `json:"github_scope,omitempty"`
+	LabelsUnknown    string   `json:"labels_unknown,omitempty"`
+	ProvenLabels     []string `json:"proven_labels,omitempty"`
 }
 
 // JobRow is one job, compact.
@@ -495,8 +603,8 @@ type JobRow struct {
 	// ForkPR marks a job from a fork's pull request: its names and branch
 	// were chosen by someone outside the repo.
 	ForkPR bool `json:"fork_pr,omitempty"`
-	// Unconfirmed: an open job whose state GitHub has not confirmed since
-	// the last successful sync (SPEC.md §3.1 "Unconfirmed jobs").
+	// Unconfirmed: an open job whose state GitHub has not confirmed within
+	// the last three syncs (SPEC.md §3.1 "Unconfirmed jobs").
 	Unconfirmed bool  `json:"unconfirmed,omitempty"`
 	ConfirmedAt *Time `json:"confirmed_at,omitempty"`
 	// LastKnown: unconfirmed because no sync is current, but open at the last one.
@@ -547,7 +655,9 @@ func timeS(desc string) Schema { return Str(strings.TrimSpace(desc + " ISO 8601 
 var (
 	countsSchema = Obj(map[string]Schema{
 		"total": Int(""), "online": Int(""), "busy": Int(""), "offline": Int(""), "draining": Int(""),
-		"reserved": Int("Runners only: online runners with a reserved label (a release-only runner); never free capacity."),
+		"stopped":         Int("Stopped on purpose, not in offline: runners whose service is disabled, or machines marked as stopped. Absent when 0."),
+		"reserved":        Int("Runners only: online runners with a reserved label (a release-only runner); never free capacity."),
+		"machine_stopped": Int("Runners only: runners of a machine marked as stopped on purpose. Held, not a fault: not in offline, nor in stopped. Absent when 0."),
 	}, "total", "online", "busy", "offline", "draining")
 	machineRefSchema = Obj(map[string]Schema{
 		"id":   Str("Machine id (m_…)."),
@@ -606,6 +716,11 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"next_sync_at":      timeS("When a slowed sync runs next."),
 		"note":              Str("The slowed state in words."),
 		"requests_per_hour": Int("Cap on AgentSmith's own GitHub requests in effect."),
+		"queue_read_at":     timeS("When waiting and running jobs were last read from GitHub, by the fast read between syncs or by a sync. Waits are measured to this time."),
+		"queue_age_s":       Int("How long ago queue_read_at was, in seconds."),
+		"queue_stale":       Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs. Absent otherwise."),
+		"queue_pause_reason": Enum("Why the fast read between syncs is not running: github_reserve (GitHub's remaining count is low), budget (its own hourly cap), github_retry (GitHub asked to wait). Syncs go on.",
+			"github_reserve", "budget", "github_retry"),
 	}, "configured", "ok"),
 	"server_version":  Str(""),
 	"attention_count": Int("Items what_needs_attention would list."),
@@ -624,18 +739,20 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"idle_cant_take_reserved":      Int("Of those: a reserved label."),
 		"idle_cant_take_labels":        Int("Of those: in scope for the job's repo or org, labels missing."),
 		"idle_cant_take_scope":         Int("Of those: registered to another repo or org."),
-		"groups": Arr(Obj(map[string]Schema{
-			"stale": rowStale,
-			"repo":  Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels requested by the waiting jobs, at most 8."),
+		"groups": Arr(Obj(noAgentSchema(map[string]Schema{
+			"eligible_no_agent":      Int("Runners without an agent that can take it, not in eligible: online runners GitHub lists that no agent reports. Absent when 0."),
+			"eligible_busy_no_agent": Int("Of those, busy when GitHub's list was read. Absent when 0."),
+			"stale":                  rowStale,
+			"repo":                   Untrusted("owner/repo."), "labels": Arr(Untrusted(""), "Labels requested by the waiting jobs, at most 8."),
 			"more_labels": Int("Labels left out of labels (and N more)."),
-			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
+			"jobs":        Int(""), "oldest_wait_s": Int("How long the oldest that the last read saw had waited at that read; to open_jobs.as_of while open_jobs.stale. Absent when it saw none of them."),
 			"hosted":                  Bool("GitHub-hosted labels: no fleet runner takes it."),
 			"eligible":                Int("Online runners that can take it: registered to the repo, or org runners whose runner group is verified to allow it."),
 			"eligible_busy":           Int("Of those, busy."),
 			"possible":                Int("Other runners that only might: org runners that match, group access not verified, and runners whose labels are not known."),
 			"possible_labels_unknown": Int("Of possible, those whose labels are not known. Absent when 0."),
 			"possible_busy":           Int("Of possible, busy; the rest are idle."),
-		}, "repo", "labels", "jobs", "oldest_wait_s", "hosted", "eligible", "eligible_busy", "possible", "possible_busy"), "By repo and label set, oldest first."),
+		}), "repo", "labels", "jobs", "hosted", "eligible", "eligible_busy", "possible", "possible_busy"), "By repo and label set, oldest first."),
 		"truncated": Bool("Groups or labels left out: more than 20 groups, a group over 8 labels, or groups dropped to fit the 64 KiB result. The counts above always cover every waiting job."),
 	}, "jobs", "idle_runners", "idle_can_take", "idle_possible", "idle_cant_take", "idle_cant_take_reserved", "idle_cant_take_labels", "idle_cant_take_scope", "groups"),
 	"sample_window": Str("The span of utilization_pct and coverage_pct: the window up to 7d, else 7d (the last 7 days; machine samples are kept 7 days)."),
@@ -648,27 +765,33 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"over_5m": Int("Of n, those that waited over 5 minutes."), "over_5m_pct": Num("Absent when n is 0."),
 		"partial": Bool("The day is cut by the window's start, or is today."),
 	}, "day", "jobs_started", "n", "over_5m"), "Daily queue time, oldest first; for windows of 14d and more."),
-	"capability": Arr(Obj(map[string]Schema{
-		"stale":                   rowStale,
-		"labels":                  Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
-		"more_labels":             Int("Labels left out of labels (and N more)."),
-		"runners":                 Int("Online runners that can take it: every label, and registered to a repo that asks for it or an org runner whose runner group is verified to allow such a repo."),
-		"busy":                    Int("Of those, busy."),
-		"possible":                Int("Other runners that only might, not in runners: org runners that match, group access not verified, and runners whose labels are not known. Absent when 0."),
-		"possible_labels_unknown": Int("Of possible, those whose labels are not known. Absent when 0."),
-		"possible_busy":           Int("Of possible, busy; the rest are idle. Absent when 0."),
-		"waiting":                 Int("Jobs waiting now that ask for it."),
-		"oldest_wait_s":           Int("How long the oldest of them has waited; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
-		"waiting_runners":         Int("Of runners, those that serve a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
-		"waiting_possible":        Int("Runners that might take a waiting job: org runners that match, group access to its repo not verified, and runners whose labels are not known. An org runner verified for another repo that asks is in runners too. Absent when 0."),
-		"waiting_labels_unknown":  Int("Of waiting_possible, those whose labels are not known. Absent when 0."),
-		"waiting_possible_busy":   Int("Of waiting_possible, busy; the rest are idle. Absent when 0."),
-		"waiting_unmatched":       Int("Waiting jobs whose repo has none of runners; another might still take them (waiting_possible). Absent when 0."),
-		"idle_can_take":           Int("Of waiting_runners, the idle ones. Above 0 with a long wait is the problem case."),
-	}, "labels", "runners", "busy", "waiting", "waiting_runners", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
+	"capability": Arr(Obj(noAgentSchema(map[string]Schema{
+		"runners_no_agent":         Int("Runners without an agent that can take it, not in runners: online runners GitHub lists that no agent reports. The row's total is runners + runners_no_agent. Absent when 0."),
+		"busy_no_agent":            Int("Of runners_no_agent, busy when GitHub's list was read. Absent when 0."),
+		"idle_no_agent":            Int("Of runners_no_agent, idle then. Absent when 0."),
+		"waiting_runners_no_agent": Int("Of runners_no_agent, those that serve a repo whose jobs wait. Absent when 0."),
+		"idle_can_take_no_agent":   Int("Of waiting_runners_no_agent, the idle ones. Absent when 0."),
+		"waiting_matched_no_agent": Int("Of waiting_unmatched, the jobs a runner without an agent can take. Absent when 0."),
+		"stale":                    rowStale,
+		"labels":                   Arr(Untrusted(""), "The label set jobs ask for, at most 8 labels."),
+		"more_labels":              Int("Labels left out of labels (and N more)."),
+		"runners":                  Int("Online runners that can take it: every label, and registered to a repo that asks for it or an org runner whose runner group is verified to allow such a repo."),
+		"busy":                     Int("Of those, busy."),
+		"possible":                 Int("Other runners that only might, not in runners: org runners that match, group access not verified, and runners whose labels are not known. Absent when 0."),
+		"possible_labels_unknown":  Int("Of possible, those whose labels are not known. Absent when 0."),
+		"possible_busy":            Int("Of possible, busy; the rest are idle. Absent when 0."),
+		"waiting":                  Int("Jobs waiting now that ask for it."),
+		"oldest_wait_s":            Int("How long the oldest of them has waited; to open_jobs.as_of while open_jobs.stale. Absent when none waits."),
+		"waiting_runners":          Int("Of runners, those that serve a repo whose jobs wait: only they can take a waiting job. 0 with runners above 0: the matching runners serve other repos, so more of them freeing up won't help."),
+		"waiting_possible":         Int("Runners that might take a waiting job: org runners that match, group access to its repo not verified, and runners whose labels are not known. An org runner verified for another repo that asks is in runners too. Absent when 0."),
+		"waiting_labels_unknown":   Int("Of waiting_possible, those whose labels are not known. Absent when 0."),
+		"waiting_possible_busy":    Int("Of waiting_possible, busy; the rest are idle. Absent when 0."),
+		"waiting_unmatched":        Int("Waiting jobs whose repo has none of runners; another might still take them (waiting_possible). Absent when 0."),
+		"idle_can_take":            Int("Of waiting_runners, the idle ones. Above 0 with a long wait is the problem case."),
+	}), "labels", "runners", "busy", "waiting", "waiting_runners", "idle_can_take"), "Runners by what jobs ask for: one item per label set of the jobs waiting now and the fleet's jobs in the window. Waiting first, oldest first, then by jobs in the window; at most 20."),
 	"capability_more":       Int("Label sets left out of capability: more than 20, or dropped to fit the 64 KiB result. Absent when 0."),
 	"capability_unlabelled": Int("Jobs of that demand that name no label (they may ask for a runner group; GitHub's job record does not say which): in no item, and whether a runner can take them is unknown. Absent when 0."),
-	"burst": Obj(map[string]Schema{
+	"burst": Obj(burstNoAgentSchema(map[string]Schema{
 		"mode":     Enum("dry_run: it only shows what it would start; no VM is created.", api.BurstDryRun),
 		"wanted":   Int("Cloud VMs the waiting jobs call for now, within the limits."),
 		"unserved": Int("Overdue jobs a VM could take that a limit (reason) leaves waiting."),
@@ -678,11 +801,11 @@ var FleetSummarySchema = Obj(map[string]Schema{
 			"more_labels":   Int("Labels left out of labels (and N more)."),
 			"waiting":       Int("Jobs queued for a runner. A job held for an approval is not counted."),
 			"overdue":       Int("Of those, waiting longer than the wait setting."),
-			"oldest_wait_s": Int("How long the oldest has waited; to open_jobs.as_of while open_jobs.stale."),
+			"oldest_wait_s": Int("How long the oldest that the last read saw had waited at that read; to open_jobs.as_of while open_jobs.stale. Absent when it saw none of them."),
 			"wanted":        Int("VMs for this label set."),
 			"reason": Enum("Why it gets fewer VMs than overdue jobs. public_repo: public repositories get no on-demand VMs. no_pool: no burst pool covers this repo and these labels. idle_runner: idle runners of the fleet can take the others, one job each.",
 				api.BurstReasonNotOverdue, api.BurstReasonPublicRepo, api.BurstReasonNoPool, api.BurstReasonIdleRunner, api.BurstReasonMaxVMs, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonStale),
-		}, "repo", "labels", "waiting", "overdue", "oldest_wait_s", "wanted"), "By repo and label set, oldest first; at most 20. Jobs on GitHub-hosted labels and jobs without labels are left out."),
+		}, "repo", "labels", "waiting", "overdue", "wanted"), "By repo and label set, oldest first; at most 20. Jobs on GitHub-hosted labels and jobs without labels are left out."),
 		"more_groups":       Int("Groups left out. Absent when 0."),
 		"peak_vms_24h":      Int("Most VMs called for at once in the last 24 hours."),
 		"peak_unserved_24h": Int("Most jobs a limit left waiting at one time in the last 24 hours. The limit can be VMs at once, VM-hours or spend."),
@@ -690,8 +813,33 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"hours_covered_24h": Num("Hours of the last 24 with a recorded decision; the rest is unknown, not zero."),
 		"usd_24h":           Num("What vm_hours_24h costs in US dollars at the hourly price set in Settings: an estimate, not a bill."),
 		"max_usd_per_day":   Num("The daily spend cap set in Settings."),
-	}, "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
+		"earlier_read":      earlierReadSchema("the jobs in groups; wanted leaves these out"),
+		"existing_no_agent": Int("Online runners without an agent that carry a burst pool's labels and serve one of its repos: counted as VMs that exist, so wanted is at most the VM limit less these. Absent when 0."),
+	}), "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
 }, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "live", "waiting", "open_jobs", "sample_window", "capability")
+
+// noAgentSchema adds NoAgentRead's fields to an object's properties.
+func noAgentSchema(props map[string]Schema) map[string]Schema {
+	props["no_agent_as_of"] = timeS("When the oldest of the runner lists behind this count was read, whether or not a runner without an agent is on it. Absent when none is known.")
+	props["no_agent_stale"] = Bool("One of those lists is not current: read the count as last known. Runners that started since are missing, also when the count is 0.")
+	props["no_agent_unknown"] = Arr(Obj(map[string]Schema{
+		"scope": Untrusted("The repo or org."),
+		"reason": Enum("list_refused: GitHub refuses the repo's runner list. list_not_read: not read yet. list_too_old: last read at read_at, over 7 days ago. repo_not_watched: never read. groups_not_read: the org's runner groups could not be read.",
+			api.LabelsListRefused, api.LabelsListNotRead, api.NoAgentListTooOld, api.LabelsNotWatched, api.LabelsGroupsUnread),
+		"read_at": timeS("Only with list_too_old."),
+	}, "scope", "reason"), "Runner lists that are not known, at most 3: runners without an agent there are not known, so a missing count is not zero.")
+	props["no_agent_unknown_more"] = Int("Lists left out of no_agent_unknown. Absent when 0.")
+	return props
+}
+
+// burstNoAgentSchema is noAgentSchema in burst's words.
+func burstNoAgentSchema(props map[string]Schema) map[string]Schema {
+	props = noAgentSchema(props)
+	props["no_agent_stale"] = Bool("A runner list of the burst pools' repos is old: runners without an agent on it are left out and newer ones are missing, so wanted may be too high.")
+	unknown := props["no_agent_unknown"]
+	unknown["description"] = "Runner lists of the burst pools' repos that are not known, at most 3: runners without an agent there count neither as idle nor as VMs that exist, so wanted may be too high."
+	return props
+}
 
 // MachineRowSchema is one list_machines item.
 var MachineRowSchema = Obj(map[string]Schema{
@@ -705,6 +853,8 @@ var MachineRowSchema = Obj(map[string]Schema{
 	"last_seen_at":     timeS(""),
 	"runners": Obj(map[string]Schema{
 		"online": Int(""), "busy": Int(""), "total": Int(""), "failing": Int(""),
+		"stopped":         Int("Stopped on purpose: not running, and their service is disabled on the machine. Absent when 0."),
+		"machine_stopped": Int("The machine is marked as stopped on purpose: all its runners, held with it. Absent when 0."),
 	}, "online", "busy", "total", "failing"),
 	"cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
 	"utilization_24h_pct": Num(""),
@@ -712,6 +862,8 @@ var MachineRowSchema = Obj(map[string]Schema{
 		"version": Str(""), "drift": Str(""), "rejected": Enum("", "agent_too_old", "agent_too_new"),
 	}, "version", "drift"),
 	"drain": Obj(map[string]Schema{"state": Str(""), "until": Str("")}, "state", "until"),
+	"stopped": Obj(map[string]Schema{"at": timeS("When it was marked."), "by": Enum("", "user", "runners", "scaler")},
+		"at", "by").With("description", "Offline and marked as stopped on purpose: no outage, so it has no machine_offline item and is counted in stopped, not offline."),
 }, "id", "name", "os", "arch", "status", "runners", "agent")
 
 // MachineListSchema is list_machines's outputSchema.
@@ -738,7 +890,7 @@ var JobRowSchema = Obj(map[string]Schema{
 	"machine":  machineRefSchema, "runner_name": Untrusted(""),
 	"url":     Str("GitHub job page, built from ids."),
 	"fork_pr": Bool("From a fork's pull request: its text was written outside the repo."),
-	"unconfirmed": Bool("An open job GitHub has not confirmed since the last successful sync (or GitHub is not syncing): " +
+	"unconfirmed": Bool("An open job GitHub has not confirmed within the last three syncs (or GitHub is not syncing): " +
 		"its status may be out of date and it may have finished. Never counted as running or queued now."),
 	"last_known": Bool("An unconfirmed job that was open at the last successful sync, while no sync is current: counted in the numbers marked stale."),
 	"probably_finished_at": timeS("Probably finished, waiting for GitHub to confirm: when the job's runner went idle after the job started, as its agent reported, while status still says in_progress. " +
@@ -762,16 +914,20 @@ var MachineDetailSchema = Obj(map[string]Schema{
 		"mount": Untrusted("Mount point."), "total": Int("Bytes."), "used": Int("Bytes."),
 	}, "mount", "total", "used"), "Every data filesystem at the latest sample, agent-reported. Absent when the agent does not report them."),
 	"series": Arr(Obj(map[string]Schema{
-		"t": timeS("Bucket start."), "cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
+		"t": timeS("Bucket start."), "cpu_pct": Num(""), "cpu_max_pct": Num("CPU in the busiest second of the bucket; from an older agent, the highest 10 s average."), "cpu_saturated_pct": Num("Share of seconds the CPU was at least 95% busy. Absent from an older agent."), "mem_pct": Num(""), "disk_pct": Num(""),
+		"psi_cpu_pct": Num("Linux: share of the time some task waited for a CPU."), "psi_mem_pct": Num("Linux: the same for memory."), "psi_io_pct": Num("Linux: the same for disk IO."),
+		"swap_in_bps": Int("Bytes a second read from swap. Not on Windows."), "swap_out_bps": Int("Bytes a second written to swap. Not on Windows."),
+		"mem_level": Int("macOS: highest memory pressure level: 1 normal, 2 high, 4 critical."), "thermal": Int("macOS: highest thermal pressure level, 0 none to 4."),
 		"load1": Num("1-minute load average; absent on Windows, which has none."), "busy_runners": Num(""),
-	}, "t", "cpu_pct"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
+	}, "t", "cpu_pct", "cpu_max_pct"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
 	"runners": Arr(Obj(map[string]Schema{
 		"name": Untrusted(""), "root_hash": Str(""), "managed": Bool(""), "listener": Bool(""),
 		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), "From the agent and GitHub; not all of them when labels_unknown is set."), "github_status": Str(""),
-		"scope":          Untrusted("Where the agent says it is registered: owner/repo or an org."),
-		"github_scope":   Untrusted("The org GitHub has it registered to, set only when that is not scope: it is matched as an org runner."),
-		"labels_unknown": Enum(unknownReasonText+" Absent when they are known.", UnknownReasons...),
-		"proven_labels":  Arr(Untrusted(""), "With labels_unknown: labels of the jobs it ran in the last 30 days."),
+		"stopped_on_purpose": Bool("Not running, and its service is disabled on the machine. Absent when false."),
+		"scope":              Untrusted("Where the agent says it is registered: owner/repo or an org."),
+		"github_scope":       Untrusted("The org GitHub has it registered to, set only when that is not scope: it is matched as an org runner."),
+		"labels_unknown":     Enum(unknownReasonText+" Absent when they are known.", UnknownReasons...),
+		"proven_labels":      Arr(Untrusted(""), "With labels_unknown: labels of the jobs it ran in the last 30 days."),
 	}, "root_hash", "managed", "listener", "busy"), ""),
 	"recent_jobs":   Arr(JobRowSchema, "The machine's last 5 jobs."),
 	"runners_total": Int("Every runner on the machine; runners is one page of them."),

@@ -3,9 +3,10 @@
 import { asOf } from '../stale.js';
 import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
+import { confirmPassword } from '../confirmpw.js';
 import { stamp, zoneCaption } from '../clock.js';
 import { lineChart, chartSlot, dataToggle } from '../charts.js';
-import { machinePill, runnerPill, icon, pill } from '../status.js';
+import { machinePill, stoppedPill, runnerPill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { lucide, withIcon } from '../icons/lucide.js';
@@ -43,20 +44,57 @@ function lastNum(points) {
   return null;
 }
 
+// Must match api.CPUSaturatedPct.
+const SATURATED_INFO = 'Share of seconds the CPU was at least 95% busy.';
+
+// The window's average of a field: a bucket weighs as much as the samples in
+// it, so half-empty ones at the edges or beside a gap count for less.
+function weighted(points, key) {
+  let sum = 0, n = 0;
+  for (const p of points) if (isNum(p[key])) { const w = p.n || 1; sum += p[key] * w; n += w; }
+  return n ? sum / n : null;
+}
+
+// What the chart's max is: agents before 1 s readings sent 10 s averages.
+function maxInfo(series) {
+  const fine = series.filter(p => isNum(p.cpu_saturated_pct)).length;
+  if (!fine) return 'Max of 10 s averages: shorter spikes are smoothed.';
+  return fine === series.length ? 'Max: the busiest second.' : 'Max: the busiest second; a 10 s average before the agent was updated.';
+}
+
 // One chart card: its name, the latest bucket average beside it (D21), an
-// aria-live line for the keyboard cursor, and #76's View data table.
+// aria-live line for the keyboard cursor, and #76's View data table. With
+// opts.peak the chart and table add each bucket's max, the header gives the
+// window's average and max instead, and opts.info explains the max.
 function chartPanel(grid, label, points, opts) {
   const box = h('div');
   const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
   const zone = points.length ? h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(points[0].t, points[points.length - 1].t)) : null;
   const last = lastNum(points);
-  const latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
+  let latest = last && opts.latest ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
     h('span', { class: 'muted' }, `last ${opts.bucket} avg `), opts.latest(last.v)) : null;
+  let legend = opts.legend || null;
+  if (opts.peak && last) {
+    const peaks = points.map(p => p.max).filter(isNum), sat = weighted(points, 'sat');
+    latest = h('span', { class: 'chart-latest', 'data-scope': 'chart-window' },
+      h('span', { class: 'muted' }, 'avg '), opts.latest(weighted(points, 'v')),
+      h('span', { class: 'muted' }, ' · max '), peaks.length ? opts.latest(Math.max(...peaks)) : kit.dash(),
+      sat === null ? null : [h('span', { class: 'muted' }, ' · saturated '), opts.latest(sat),
+        kit.infoTip(SATURATED_INFO, { label: 'About saturated', key: `machine-chart:${label}:saturated` })]);
+    legend = h('div', { class: 'chart-key' },
+      h('span', { class: 'legend' },
+        h('span', null, h('i', { class: 'swatch line' }), 'average'),
+        h('span', null, h('i', { class: 'swatch peak' }), 'max')),
+      kit.infoTip(opts.info, { label: `About ${label} max`, key: `machine-chart:${label}` }));
+  }
   const data = dataToggle(points, [
     { label: 'Time', cell: pt => stamp(pt.t) },
-    { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
+    { label: opts.column || label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
+    ...(opts.peak ? [{ label: 'Max', num: true, cell: pt => (isNum(pt.max) ? opts.cell(pt.max) : kit.dash()) }] : []),
+    ...(points.some(pt => isNum(pt.sat)) ? [{ label: 'Saturated', num: true, cell: pt => (isNum(pt.sat) ? opts.cell(pt.sat) : kit.dash()) }] : []),
+    ...(opts.columns || []),
   ], { name: label, key: `machine-chart:${label}` });
-  grid.appendChild(ui.panel(label, [box, zone, tip, data.box], { right: [latest, data.button] }));
+  grid.appendChild(ui.panel(label, [legend, box, zone, tip, data.box], { right: [latest, data.button] }));
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
     height: 130,
     ...opts,
@@ -74,7 +112,7 @@ function header(ctx, m, win) {
     h('li', null, 'Check the machine has power and network.'),
     h('li', null, 'On the machine, run ', h('code', null, 'agentsmith status'), '.'));
   let trouble = null;
-  if (offline && !ag.isRefused(m)) {
+  if (offline && !m.stopped && !ag.isRefused(m)) {
     trouble = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'aria-controls': 'trouble-steps' }, withIcon('terminal', 'Troubleshoot'));
     trouble.addEventListener('click', () => {
       steps.hidden = !steps.hidden;
@@ -85,7 +123,7 @@ function header(ctx, m, win) {
     ui.crumbs([['Machines', '#/machines']]),
     h('div', { class: 'mhead-row' },
       h('h1', { 'data-crumb-current': '1' }, m.display_name),
-      ag.isRefused(m) ? ag.refusedPill(m) : machinePill(m.status),
+      ag.isRefused(m) ? ag.refusedPill(m) : m.stopped ? stoppedPill(m.stopped) : machinePill(m.status),
       offline && !ag.isRefused(m) ? h('span', { class: 'muted small', title: m.last_seen_at ? fmtISO(m.last_seen_at) : null },
         m.last_seen_at ? `last seen ${fmtAgo(m.last_seen_at)}` : 'never checked in') : null,
       trouble,
@@ -225,6 +263,71 @@ function disksPanel(m) {
   return panel;
 }
 
+// Every core of the last report: a bar for its average, a mark for its
+// busiest second. Older agents send none: no panel.
+function coresPanel(m) {
+  const c = m.latest && m.latest.cpu, avg = (c && c.cores_avg) || [], max = (c && c.cores_max) || [];
+  if (!avg.length) return null;
+  const offline = m.status === 'offline';
+  const top = avg.indexOf(Math.max(...avg));
+  const facts = [['user', c.user_pct, '%'], ['system', c.system_pct, '%'], ['iowait', c.iowait_pct, '%'], ['steal', c.steal_pct, '%'], ['run queue', c.run_queue_max, '']]
+    .filter(([, v]) => isNum(v));
+  const panel = ui.panel('Cores', [
+    h('div', { class: 'core-strip', role: 'img', 'aria-label': `${avg.length} cores. Busiest: core ${top}, average ${avg[top]}%, max ${max[top]}%.` },
+      avg.map((v, i) => h('span', { class: 'core', title: `core ${i}: average ${v}%, max ${max[i]}%` },
+        h('i', { class: 'core-avg', style: `height:${v}%` }), h('i', { class: 'core-max', style: `bottom:${max[i]}%` })))),
+    h('div', { class: 'core-facts small muted', 'data-scope': 'cpu-states' },
+      facts.map(([k, v, unit], i) => [i ? ' · ' : null, `${k} `, h('span', { class: 'mono' }, `${fmtNum(v, 0)}${unit}`)]),
+      kit.infoTip([
+        'Bar: average. Mark: busiest second.',
+        isNum(c.iowait_pct) ? 'iowait: idle while waiting for a disk.' : null,
+        isNum(c.steal_pct) ? 'steal: time the VM host gave to others.' : null,
+        isNum(c.run_queue_max) ? 'run queue: most tasks running or waiting for a core.' : null,
+      ].filter(Boolean), { label: 'About cores', key: 'machine-cores' })),
+  ], { right: h('span', { class: 'small muted' }, offline ? `Last reported ${fmtAgo(m.latest.t)}` : `last ${fmtNum(c.seconds, 0)} s`) });
+  if (offline) panel.classList.add('stale');
+  return panel;
+}
+
+const PRESSURE_INFO = 'Share of the time in which some work waited for a CPU, for memory or for the disk.';
+const MEM_LEVEL = { 1: 'normal', 2: 'high', 4: 'critical' };
+const THERMAL = ['none', 'moderate', 'heavy', 'trapping', 'sleeping'];
+
+// Pressure (SPEC.md §3.3): on Linux a chart of the three stall shares, with
+// the swap rate in View data. macOS has no such shares: its levels and swap
+// rate now, and over time in View data. Without either no panel, as for an older agent.
+function pressurePanel(grid, m, series, span) {
+  const has = key => series.some(p => isNum(p[key]));
+  const rate = v => `${fmtBytes(v)}/s`, share = v => `${fmtNum(v, 1)}%`;
+  const column = (label, key, fmt) => (has(key) ? [{ label, num: true, cell: p => (isNum(p[key]) ? fmt(p[key]) : kit.dash()) }] : []);
+  const others = [...column('Swap in', 'swap_in_bps', rate), ...column('Swap out', 'swap_out_bps', rate),
+    ...column('Memory pressure', 'mem_level', v => MEM_LEVEL[v] || kit.dash()), ...column('Thermal pressure', 'thermal', v => THERMAL[v] || kit.dash())];
+  const shares = [['CPU', 'psi_cpu_pct', 'line'], ['memory', 'psi_mem_pct', 'line-mem'], ['disk', 'psi_io_pct', 'line-io']].filter(([, key]) => has(key));
+  if (shares.length) {
+    const top = Math.max(...series.flatMap(p => shares.map(([, key]) => p[key])).filter(isNum));
+    chartPanel(grid, 'Pressure %', series.map(p => ({ ...p, v: p.psi_cpu_pct })), {
+      ...span, max: [20, 40, 100].find(n => top <= n) || 100, area: false, cell: share, column: 'CPU',
+      more: [{ key: 'psi_mem_pct', cls: 'line-mem' }, { key: 'psi_io_pct', cls: 'line-io' }],
+      columns: [...column('Memory', 'psi_mem_pct', share), ...column('Disk', 'psi_io_pct', share), ...others],
+      tip: p => shares.map(([word, key]) => `${word.toLowerCase()} ${isNum(p[key]) ? share(p[key]) : '–'}`).join('  '),
+      legend: h('div', { class: 'chart-key' },
+        h('span', { class: 'legend' }, shares.map(([word, , cls]) => h('span', null, h('i', { class: `swatch ${cls}` }), word))),
+        kit.infoTip(PRESSURE_INFO, { label: 'About pressure', key: 'machine-chart:Pressure %' })),
+    });
+    return;
+  }
+  if (!has('mem_level') && !has('thermal')) return; // macOS only
+  const now = (m.latest && m.latest.pressure) || {}, offline = m.status === 'offline';
+  const facts = [['Memory pressure', MEM_LEVEL[now.mem_level]], ['Thermal pressure', THERMAL[now.thermal]],
+    ['Swap in', isNum(now.swap_in_bps) ? rate(now.swap_in_bps) : null], ['Swap out', isNum(now.swap_out_bps) ? rate(now.swap_out_bps) : null]];
+  const data = dataToggle(series, [{ label: 'Time', cell: p => stamp(p.t) }, ...others], { name: 'Pressure', key: 'machine-chart:Pressure' });
+  const panel = ui.panel('Pressure', [
+    h('dl', { class: 'kv', 'data-scope': 'pressure-now' }, facts.map(([k, v]) => [h('dt', null, k), h('dd', null, v || kit.dash())])), data.box,
+  ], { right: [h('span', { class: 'small muted' }, offline ? `Last reported ${fmtAgo(m.latest.t)}` : 'now'), data.button] });
+  if (offline) panel.classList.add('stale');
+  grid.appendChild(panel);
+}
+
 function charts(ctx, main, m, win) {
   const series = m.series || [];
   const host = m.host || {};
@@ -243,9 +346,11 @@ function charts(ctx, main, m, win) {
   main.appendChild(grid);
   const pct = v => fmtPct(v, 0);
   const bucket = WIN_BUCKET[win] || '5-min';
-  chartPanel(grid, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct })), {
-    from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
+  chartPanel(grid, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct, sat: p.cpu_saturated_pct, n: p.samples })), {
+    from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}${isNum(p.sat) ? `  saturated ${fmtPct(p.sat, 0)}` : ''}`,
+    peak: true, info: maxInfo(series),
   });
+  pressurePanel(grid, m, series, { from, to });
   chartPanel(grid, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
     from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `memory ${fmtPct(p.v, 0)}`,
   });
@@ -359,6 +464,8 @@ export function view(ctx, m) {
   main.appendChild(tiles(m));
   const disks = disksPanel(m);
   if (disks) main.appendChild(disks);
+  const cores = coresPanel(m);
+  if (cores) main.appendChild(cores);
   charts(ctx, main, m, win);
   main.appendChild(runnersPanel(m));
   const orders = ordersPanel(m);
@@ -415,7 +522,18 @@ function renameDialog(ctx, m) {
     if (!name) { msg.className = 'msg err'; msg.textContent = 'Enter a name.'; return; }
     save.disabled = true;
     try {
-      const saved = await api.renameMachine(m.id, name);
+      let saved;
+      try {
+        saved = await api.renameMachine(m.id, name);
+      } catch (err) {
+        // Its price goes by its name, and machines are started automatically.
+        if (err.code !== 'wrong_password') throw err;
+        const done = await confirmPassword({ ctx, opener: save, confirmLabel: 'Rename', detail: 'With this name the machine has a lower price, or its first one.',
+          why: 'Asked again so a signed-in browser alone cannot raise what automatically started machines may cost.',
+          action: password => api.renameMachine(m.id, name, password) });
+        if (!done) { save.disabled = false; return; }
+        saved = done.value;
+      }
       const shown = (saved && saved.display_name) || name;
       m.display_name = shown;
       if (ctx.data) ctx.data.display_name = shown;
@@ -546,6 +664,24 @@ function undrainDialog(ctx, m) {
 }
 
 // Manage menu: Rename, Host details, Drain or Undrain, Disconnect (D20, §7).
+// Mark an offline machine as stopped on purpose, or take any mark back. A
+// refused machine's agent still calls, so it takes no mark.
+function stopMarkItems(ctx, m) {
+  if (m.status !== 'offline' || ag.isRefused(m)) return [];
+  const on = !m.stopped;
+  const run = async () => {
+    try {
+      await (on ? api.markStopped(m.id) : api.clearStopped(m.id));
+      ctx.reload();
+    } catch (err) {
+      const close = h('button', { type: 'button', class: 'btn' }, 'Close');
+      const d = dialog(ctx, 'Stopped mark not changed', h('p', { class: 'msg err', role: 'status' }, err.message), [close]);
+      close.addEventListener('click', () => d.close());
+    }
+  };
+  return [on ? ['circle-pause', 'Mark as stopped', run] : ['circle-play', 'Clear stopped mark', run]];
+}
+
 function manageMenu(ctx, m) {
   const dm = m.drain;
   const drainItems = !dm
@@ -564,6 +700,7 @@ function manageMenu(ctx, m) {
       close.addEventListener('click', () => d.close());
     }],
     ...drainItems,
+    ...stopMarkItems(ctx, m),
     ['ban', 'Disconnect machine…', () => disconnectDialog(ctx, m), 'danger'],
   ];
   const menu = h('div', { class: 'menu-pop', role: 'menu', hidden: true });

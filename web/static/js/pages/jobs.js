@@ -41,7 +41,9 @@ const RUNNER_TYPE_HELP = [
 // Status choices: GitHub's lifecycle status and conclusion in one menu.
 // Values are "status:<v>" or "conclusion:<v>".
 const STATUS_GROUPS = [
-  ['In progress', [['status:queued', 'Queued'], ['status:pending', 'Pending'], ['status:waiting', 'Awaiting approval'], ['status:in_progress', 'Running']]],
+  ['In progress', [['status:queued', 'Queued'], ['status:pending', 'Pending'], ['status:waiting', 'Awaiting approval'], ['status:in_progress', 'Running on GitHub'],
+    // The Overview's two counts (api.JobsRunning, api.JobsLikelyDone): together less than Running on GitHub by the unconfirmed jobs.
+    ['status:running', 'Running'], ['status:likely_done', 'Likely done']]],
   ['Finished', [['conclusion:success', 'Passed'], ['conclusion:failure', 'Failed'], ['conclusion:timed_out', 'Timed out'], ['conclusion:cancelled', 'Cancelled'], ['status:completed', 'Any result']]],
 ];
 const STATUS_WORD = Object.fromEntries(STATUS_GROUPS.flatMap(([, opts]) => opts));
@@ -119,8 +121,8 @@ export async function load(ctx) {
 
 // ---- cells ---------------------------------------------------------------
 
-const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
-const OPEN = new Set([...WAITING, 'in_progress']);
+export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+const OPEN = new Set([...WAITING, 'in_progress', 'running', 'likely_done']);
 
 function statusWord(job) {
   if (job.status === 'waiting') return 'Awaiting approval';
@@ -187,16 +189,16 @@ function runnerWhyCell(job) {
   return why ? h('div', { class: 'runner-why' }, runnerCell(job), why) : runnerCell(job);
 }
 
-function queueTimeCell(job) {
+export function queueTimeCell(job) {
   if (job.unconfirmed && WAITING.has(job.status)) return unconfirmedCell(job);
   if (WAITING.has(job.status)) {
-    const s = elapsed(job.created_at);
+    const s = ui.waitedSoFar(job);
     if (isNum(s)) return h('span', { class: 'muted nowrap', title: 'Still waiting' }, `Waiting ${fmtDur(s)}`);
   }
   return isNum(job.queue_s) ? fmtDur(job.queue_s) : kit.dash();
 }
 
-function durationCell(job) {
+export function durationCell(job) {
   if ((job.unconfirmed || job.probably_finished_at) && job.status === 'in_progress') return unconfirmedCell(job);
   if (job.status === 'in_progress' && job.started_at) {
     const s = elapsed(job.started_at);
@@ -239,7 +241,7 @@ function jobsTable(jobs) {
     { label: queueHead(), num: true, cell: queueTimeCell },
     { label: 'Duration', num: true, cell: durationCell },
     { label: 'Started', num: true, cell: j => ago(j.started_at) },
-  ], jobs, { rowKey: j => `job:${j.id}` }); // per-row focus scope for repeated links
+  ], jobs, { rowKey: j => `job:${j.id}`, rowHref: ui.jobHref }); // per-row focus scope for repeated links
 }
 
 // ---- filters -------------------------------------------------------------
@@ -489,7 +491,7 @@ function staleNote(st, items) {
     kit.action({ label: 'Why? See Overview', href: '#/', small: true }));
 }
 
-// Open jobs GitHub has not confirmed since its last sync (SPEC.md §3.1): one
+// Open jobs GitHub has not confirmed lately (Job.unconfirmed, SPEC.md §3.1): one
 // line over the table saying so, with the latest confirmation; the Overview
 // says why GitHub sync stopped (#303).
 function unconfirmedNote(items) {

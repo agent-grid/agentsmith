@@ -52,7 +52,7 @@ export function pill(kind, word, title) {
 
 // Job status → [kind, word]. Status and conclusion are GitHub's values.
 // Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
-// confirmed them since the last successful sync, or GitHub is not syncing.
+// confirmed them in its last three syncs, or GitHub is not syncing.
 // They may have finished, so they never show an open-ended elapsed time.
 const confirmedWhen = job => clockOrStamp(job.confirmed_at);
 
@@ -80,7 +80,7 @@ export function unconfirmedCell(job) {
       `Had ${running ? 'run' : 'waited'} ${fmtDur(s)}`, h('span', { class: 'vh' }, `, ${when}`));
   }
   const word = running ? 'Running?' : 'Waiting?';
-  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job since its last successful sync, so it may have finished.` },
+  return h('span', { class: 'muted unconfirmed', title: `${word.slice(0, -1)} as last seen, ${unconfirmedSince(job)}: GitHub has not confirmed this job in its last three syncs, so it may have finished.` },
     `${word} · ${job.confirmed_at ? `as of ${confirmedWhen(job)}` : 'never confirmed'}`);
 }
 
@@ -111,6 +111,12 @@ export function jobPill(job) {
   return pill(k, w);
 }
 
+// A machine marked as stopped on purpose (Machine.stopped, SPEC.md §3.2):
+// neutral, its tip says who marked it and when.
+const STOPPED_BY = { user: 'by a user', runners: 'because every runner is stopped or held', scaler: 'by the scaler' };
+export const stoppedPill = st => pill('neutral', 'stopped',
+  `Stopped on purpose: marked ${STOPPED_BY[st.by] || `by ${st.by}`}, ${clockOrStamp(st.at)}.`);
+
 export function machinePill(status) {
   if (status === 'busy') return pill('running', 'busy');
   if (status === 'online') return pill('pass', 'online');
@@ -118,7 +124,13 @@ export function machinePill(status) {
   return pill('neutral', status || 'unknown');
 }
 
+// An observed runner that is not running and whose service is disabled (the
+// server's RunnerState.StoppedOnPurpose, SPEC.md §3.2). Why it stopped is not known.
+export const stoppedOnPurpose = r => !r.managed && !r.listener && r.service_state === 'disabled';
+export const STOPPED_RULE = 'Stopped on purpose: the runner is not running and its service is turned off on its machine.';
+
 export function runnerPill(r, machineOnline = true) {
+  if (stoppedOnPurpose(r)) return pill('neutral', 'Stopped on purpose', STOPPED_RULE);
   if (r.failing) return pill('fail', 'failing', 'the keeper gave up restarting this runner');
   if (!machineOnline || !r.listener) return pill('offline', 'offline');
   if (r.busy) return pill('running', 'busy');

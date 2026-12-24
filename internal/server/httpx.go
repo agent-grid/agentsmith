@@ -16,6 +16,7 @@ import (
 // Body size limits (SPEC.md §4).
 const (
 	maxJSONBody      = 64 << 10
+	maxSettingsBody  = 1 << 20 // a full price list
 	maxHeartbeatBody = 256 << 10
 )
 

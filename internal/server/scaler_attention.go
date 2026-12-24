@@ -1,0 +1,295 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// What needs a person in the start and stop of machines (SPEC.md §3.10). One
+// list for the Overview, ScalerStatus and MCP.
+
+const (
+	scalerAlertKept = 24 * time.Hour   // a failure or a lost job
+	scalerOdd       = 10 * time.Minute // a machine can't be read for so long
+	scalerUnsent    = 3 * time.Minute  // a stop that is due and not sent
+	scalerBlind     = 10 * time.Minute // what waits is not known for so long
+	scalerHeld      = 5 * time.Minute  // starts wait for a request for so long
+	scalerCertEnds  = 14 * 24 * time.Hour
+	scalerAlertRows = 500
+)
+
+// cantRead are the refusals that keep a machine from ever being started or
+// stopped while they last, and what they say.
+var cantRead = map[string]string{
+	scaler.BusyUnknown:   "GitHub or its agent can't say whether it works",
+	scaler.PowerUnknown:  "nobody can say whether it is on",
+	scaler.OffersUnknown: "GitHub's labels can't be read",
+	refusedAzure:         "Azure can't read it",
+	refusedGitHub:        "GitHub can't be read right before",
+	refusedLogin:         "GitHub is read with a personal login",
+	refusedTag:           "it lacks the tag in Azure",
+}
+
+func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerAlert, error) {
+	set, err := s.Store.ScalerSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.Store.ScalerActions(ctx, scalerAlertRows)
+	if err != nil {
+		return nil, err
+	}
+	// One that was under way for long may be older than those.
+	open, err := s.Store.OpenScalerActions(ctx, now.Add(-scalerAlertKept))
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range slices.Backward(open) {
+		if !slices.ContainsFunc(rows, func(r api.ScalerAction) bool { return r.ID == a.ID }) {
+			rows = append(rows, a)
+		}
+	}
+	live := scalerLive(set)
+	if !live && !slices.ContainsFunc(rows, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto }) {
+		return nil, nil
+	}
+	machines, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	for _, m := range machines {
+		names[m.ID] = m.DisplayName
+	}
+	var out []api.ScalerAlert
+	add := func(code, severity, machine string, since *time.Time, format string, args ...any) {
+		out = append(out, api.ScalerAlert{Code: code, Severity: severity, MachineID: machine, Machine: names[machine], Since: since, Text: fmt.Sprintf(format, args...)})
+	}
+	name := func(id string) string {
+		if n := names[id]; n != "" {
+			return n
+		}
+		return "a removed machine"
+	}
+	signIn := false
+	newest := map[string]bool{} // machines whose newest real row was seen
+	for _, a := range rows {
+		if a.Kind != api.ScalerAuto || a.Stage == "" {
+			continue
+		}
+		ended := a.EndedAt != nil && now.Sub(*a.EndedAt) < scalerAlertKept
+		if ended && a.LostJob != "" {
+			add("job_lost", mcp.SeverityCritical, a.MachineID, a.EndedAt, "A job was lost at a stop: GitHub gave %s job %s as it was being stopped. Run it again.", name(a.MachineID), a.LostJob)
+		}
+		if newest[a.MachineID] {
+			continue
+		}
+		newest[a.MachineID] = true
+		switch {
+		case ended && a.Ended == scaler.EndFailed:
+			why := ""
+			if a.Error == refusedFellBack {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, and Azure turned it off again. It may have no room for it. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
+			if a.Error == refusedTurnedOff {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, and was turned off again before a runner of it came online. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
+			if a.Stage == store.ScalerConfirmed { // a start: only that can be confirmed and fail
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, but no runner of it came online. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
+			if a.Error != "" {
+				why = " (" + a.Error + ")"
+			}
+			add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "The %s of %s had no effect%s. It is left alone for an hour.", a.Action, name(a.MachineID), why)
+		case ended && a.Ended == scaler.EndGone:
+			add("vm_gone", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure has no VM under the id of %s: the %s was given up, and it counts as off. Take it off the list, or correct its Azure id.", name(a.MachineID), a.Action)
+		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // closeStarts ends it
+		case a.EndedAt == nil && slowAction(a, now): // it stays open, and is looked at until Azure says how it ended
+			took, code, why := humanDur(now.Sub(*a.SentAt)), "start_slow", ""
+			if a.Action == "stop" {
+				code = "stop_slow"
+			}
+			if a.Error != "" {
+				why = " (" + a.Error + ")"
+			}
+			switch {
+			case a.Stage == store.ScalerConfirmed:
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s was started %s ago and no runner of it came online. Azure has it on, and it costs money.", name(a.MachineID), took)
+			case a.Stage == store.ScalerStarting:
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been starting for %s%s.", name(a.MachineID), took, why)
+			case a.Stage == store.ScalerStopping:
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been stopping for %s. Azure still counts it%s.", name(a.MachineID), took, why)
+			default:
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to %s %s %s ago and has not said what became of it%s. It counts as on.", a.Action, name(a.MachineID), took, why)
+			}
+		}
+		signIn = signIn || a.EndedAt == nil && a.Error == azureCredential
+	}
+	if !live {
+		return out, nil
+	}
+
+	var last scalerLast
+	if _, err := s.Store.ScalerState(ctx, &last); err != nil {
+		return nil, err
+	}
+	money, waits, unread, unasked := false, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, r := range last.Refusals {
+		switch real := r.Action == "stop" && set.StopEnabled || r.Action == "start" && set.StartEnabled; {
+		case real && r.Reason == scaler.Stale:
+			waits[r.MachineID] = true
+		case real && r.Reason == refusedLists:
+			unread[r.MachineID] = true
+		case real && r.Reason == refusedNotAsked:
+			unasked[r.MachineID] = true
+		}
+		signIn = signIn || r.Reason == refusedAzure && r.Detail == azureCredential
+		if r.Reason == scaler.MaxUSD && !money && set.StartEnabled {
+			money = true
+			add("limit_reached", mcp.SeverityWarning, "", nil, "Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.")
+		}
+	}
+	gh, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := cmp.Or(gh.Queue, &api.QueueRead{Stale: true}) // nil: GitHub is not connected
+	if blind := last.StaleSince != nil && now.Sub(*last.StaleSince) >= scalerBlind; q.Stale && (blind || len(waits) > 0) {
+		age := "were never read"
+		if q.ReadAt != nil {
+			age = "were read " + humanDur(now.Sub(*q.ReadAt)) + " ago"
+		}
+		if q.NeverSynced {
+			age = "are not known before the first full GitHub sync with this credential"
+		}
+		held := ""
+		if n := len(waits); n > 0 {
+			held = fmt.Sprintf(" It holds back %s.", machineCount(n))
+		}
+		// The read says "owner/repo: what: why" when one repo is the reason.
+		if repo, _, _ := strings.Cut(q.LastError, ": "); q.Failed && strings.Contains(repo, "/") {
+			held += " GitHub could not be read for " + repo + "."
+		}
+		add("jobs_stale", mcp.SeverityWarning, "", last.StaleSince, "The waiting jobs %s, so no machine is started or stopped.%s", age, held)
+	}
+	if since := last.UnreadSince; since != nil && !q.Stale && now.Sub(*since) >= scalerBlind {
+		n, why := 0, ""
+		for _, r := range last.Refusals {
+			if r.Action == "stop" && r.Reason == scaler.QueueNotRead {
+				n, why = n+1, r.Detail
+			}
+		}
+		add(scaler.QueueNotRead, mcp.SeverityWarning, "", since, "Not every waiting job is known, so no machine is stopped: %s. It holds back %s.", why, machineCount(n))
+	}
+	if n := len(unasked); n > 0 && last.HeldSince != nil && now.Sub(*last.HeldSince) >= scalerHeld {
+		add("starts_held", mcp.SeverityWarning, "", last.HeldSince, "Jobs wait over the limit, and AgentSmith's limit on GitHub requests has held back the start of %s for %s: none was left to ask whether the jobs still wait. It goes on by itself once there is room.", machineCount(n), humanDur(now.Sub(*last.HeldSince)))
+	}
+	if ids := slices.Sorted(maps.Keys(unread)); len(ids) == 1 {
+		add(refusedLists, mcp.SeverityWarning, ids[0], nil, "GitHub's runner list for %s is too old and could not be read again, so it is left as it is.", name(ids[0]))
+	} else if len(ids) > 1 {
+		add(refusedLists, mcp.SeverityWarning, "", nil, "GitHub's runner lists for %d machines are too old and could not be read again, so they are left as they are.", len(ids))
+	}
+	power, err := s.scaler.azurePower(set.Azure)
+	switch {
+	case err != nil:
+		add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: %s. No machine is started or stopped.", strings.TrimPrefix(err.Error(), "azurepower: "))
+	case signIn:
+		add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: it refuses the certificate. No machine is started or stopped.")
+	}
+	if err == nil {
+		if ends := power.CertExpires(); ends.Sub(now) < scalerCertEnds {
+			sev, when := mcp.SeverityWarning, "ends in "+humanDur(ends.Sub(now))
+			if !ends.After(now) {
+				sev, when = mcp.SeverityCritical, "has ended"
+			}
+			add("certificate", sev, "", nil, "The certificate for Azure %s. Without a new one no machine is started or stopped.", when)
+		}
+	}
+
+	odd := map[string]bool{}
+	for _, r := range last.Refusals {
+		why, ok := cantRead[r.Reason]
+		if !ok || r.MachineID == "" || odd[r.MachineID] || signIn && r.Reason == refusedAzure {
+			continue
+		}
+		// Its row says since when, unless it is older than the rows read.
+		var since *time.Time
+		if i := slices.IndexFunc(rows, func(a api.ScalerAction) bool {
+			return a.MachineID == r.MachineID && a.Action == r.Action && a.Refused == r.Reason
+		}); i >= 0 {
+			if since = &rows[i].At; now.Sub(*since) < scalerOdd {
+				continue
+			}
+		}
+		odd[r.MachineID] = true
+		add("cant_read", mcp.SeverityWarning, r.MachineID, since, "%s can't be read, so it is never %s: %s.", name(r.MachineID), map[string]string{"start": "started", "stop": "stopped"}[r.Action], why)
+	}
+	for _, m := range last.Machines {
+		if since, ok := last.Unsent[m.MachineID]; ok && !odd[m.MachineID] && last.At.Sub(since) >= scalerUnsent {
+			add("stop_late", mcp.SeverityWarning, m.MachineID, &since, "%s is due to be stopped, nothing speaks against it, and it was not sent for %s.", name(m.MachineID), humanDur(last.At.Sub(since)))
+		}
+	}
+	return out, nil
+}
+
+// unsentStops is since when each stop that is decided now, and that no check
+// refused, is decided again and again without being sent.
+func (s *Server) unsentStops(last scalerLast, now time.Time, act []api.ScalerAction) map[string]time.Time {
+	s.scaler.actMu.Lock()
+	defer s.scaler.actMu.Unlock()
+	out := map[string]time.Time{}
+	for _, a := range act {
+		if _, refused := s.scaler.refused[refusedKey{a.MachineID, true}]; a.Action != "stop" || refused {
+			continue
+		}
+		since, seen := last.Unsent[a.MachineID]
+		if !seen || since.After(now) {
+			since = now.UTC()
+		}
+		out[a.MachineID] = since
+	}
+	return out
+}
+
+// attentionScaler adds the alerts to MCP's list.
+func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(string, *time.Time), add func(mcp.AttentionItem)) error {
+	alerts, err := s.scalerAlerts(ctx, now)
+	if err != nil {
+		if errors.Is(err, ctx.Err()) {
+			return err
+		}
+		s.Log.Warn("could not read what the scaler needs", "err", err)
+		return nil // not checked, and so it says
+	}
+	fresh(mcp.KindScaler, &now)
+	for _, a := range alerts {
+		it := mcp.AttentionItem{ID: strings.TrimSuffix(mcp.KindScaler+":"+a.Code+":"+a.MachineID, ":"), Kind: mcp.KindScaler, Severity: a.Severity, Since: mcp.TimePtr(a.Since),
+			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+		if a.MachineID != "" {
+			it.Subject.Machine = &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}
+		}
+		add(it)
+	}
+	return nil
+}
+
+func machineCount(n int) string {
+	if n == 1 {
+		return "1 machine"
+	}
+	return fmt.Sprintf("%d machines", n)
+}

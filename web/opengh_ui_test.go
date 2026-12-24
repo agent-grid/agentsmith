@@ -36,6 +36,7 @@ func runOpenJS(t *testing.T, body string) string {
 // (plain http too), the clipboard API only started when that fails, and
 // nothing awaited before the link's navigation.
 func TestConnectCopyIsSynchronous(t *testing.T) {
+	t.Parallel()
 	out := runOpenJS(t, `
 const log = [];
 function env({ exec = true, secure = true } = {}) {

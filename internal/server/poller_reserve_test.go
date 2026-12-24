@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // The rate headers of real answers are the only source of GitHub's count and
@@ -31,7 +31,7 @@ func TestReservePauseEndsAtTheHeadersReset(t *testing.T) {
 			s.Now = func() time.Time { return now }
 			remaining, reset := 800, start.Add(40*time.Minute)
 			requests := 0
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/rate_limit" {
 					t.Error("GET /rate_limit was asked")
 					testJSON(t, w, map[string]any{"resources": map[string]any{"core": map[string]any{
@@ -66,7 +66,7 @@ func TestReservePauseEndsAtTheHeadersReset(t *testing.T) {
 				if got, err := s.githubSync(t.Context()); err != nil || got.PauseReason != st.PauseReason || !got.NextRetryAt.Equal(until) || *got.RateRemaining != left {
 					t.Fatalf("at +%s: Settings %+v (%v)", now.Sub(start), got, err)
 				}
-				if m := mcpSync(st); m.OK || m.PauseReason != st.PauseReason || m.Error != "rate_limited" || m.NextRetryAt == nil {
+				if m := mcpSync(st, now); m.OK || m.PauseReason != st.PauseReason || m.Error != "rate_limited" || m.NextRetryAt == nil {
 					t.Fatalf("at +%s: MCP %+v", now.Sub(start), m)
 				}
 			}
@@ -87,7 +87,7 @@ func TestReservePauseEndsAtTheHeadersReset(t *testing.T) {
 				t.Fatalf("after the reset: %d requests, %+v", requests, st)
 			}
 			// Synced again: the MCP sync state is ok and names no pause.
-			if m := mcpSync(st); !m.OK || m.PauseReason != "" || m.Error != "" {
+			if m := mcpSync(st, now); !m.OK || m.PauseReason != "" || m.Error != "" {
 				t.Fatalf("after the reset: MCP %+v", m)
 			}
 		})
@@ -150,7 +150,7 @@ func TestManualRetryInReservePause(t *testing.T) {
 			e.freeze()
 			now := e.now()
 			var checks, others atomic.Int32
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if tc.remaining >= 0 {
 					w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(tc.remaining))
 					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10))
@@ -438,7 +438,7 @@ func TestRunnerGroupReadsHaveTheirOwnLimit(t *testing.T) {
 	s.Now = func() time.Time { return now }
 	orgLeft, orgReset, refuse := 4835, start.Add(50*time.Minute), false
 	listings, orgs := 0, 0
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		left, reset := 1900, start.Add(10*time.Minute)
 		if now.After(reset) {
 			reset = reset.Add(time.Hour)

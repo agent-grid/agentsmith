@@ -1,9 +1,13 @@
 #!/bin/sh
 # check-workflows-selfhosted.sh [DIR]: enforce the runner allowlist. Every job
-# in every workflow runs on our own runners; GitHub-hosted runners are refused
-# with no exception. release.yml and pages.yml (those exact file names) use the
-# agentsmith-release group, whose runners take no PR or branch job: the build
-# label for the read-only job, the publish label for the job with a write token.
+# in every workflow runs on our own runners; no file may name a GitHub-hosted
+# one, in any form. Only the exact selectors below pass.
+#
+# release.yml (that exact file name) uses the agentsmith-release group and no
+# other file may: its test job the agentsmith-release-build label, its release
+# job agentsmith-release-publish. Each job there gets a new VM of its own
+# (scripts/release-vm). The file must start by hand only, and only its release
+# job may hold more than read access.
 #
 # Each workflow is parsed as YAML (yq, pinned by scripts/ci-tool.sh), so
 # quoted or escaped keys and flow mappings are seen as GitHub sees them.
@@ -14,7 +18,9 @@
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
-# The manual Linux fleet benchmark shares the heavy selector.
+# The manual Linux fleet benchmark and the deploy build share the heavy
+# selector. deploy-build.yml must run on pushes to main only: a deploy takes its
+# files, so no other event may produce them.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -53,6 +59,25 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				bad=1
 			fi
 			;;
+		deploy-build.yml)
+			if ! events=$("$yq" -o=json -I=0 '.on' "$f" 2>/dev/null) ||
+				[ "$events" != '{"push":{"branches":["main"]}}' ]; then
+				echo "$f: the deploy build must run on pushes to main only" >&2
+				bad=1
+			fi
+			;;
+		release.yml)
+			if ! events=$("$yq" -o=json -I=0 '.on | (select(tag == "!!map") | keys) // .' "$f" 2>/dev/null) ||
+				{ [ "$events" != '["workflow_dispatch"]' ] && [ "$events" != '"workflow_dispatch"' ]; }; then
+				echo "$f: releases must run on workflow_dispatch only" >&2
+				bad=1
+			fi
+			if ! access=$("$yq" -o=json -I=0 '[.permissions, .jobs.test.permissions, .jobs.release.permissions // {"contents": "write"}]' "$f" 2>/dev/null) ||
+				[ "$access" != '[{"contents":"read"},null,{"contents":"write"}]' ]; then
+				echo "$f: only the release job may have write access, and only to contents" >&2
+				bad=1
+			fi
+			;;
 	esac
 	# Convert only literal string labels. Check the length below so that
 	# a selector containing a non-string value cannot pass after filtering.
@@ -66,22 +91,21 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| strenv(WORKFLOW_FILE) as $file
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"))
-			or ($file == "bench-self-hosted.yml" and .key == "benchmark")) as $heavy
-		| ($file == "ci.yml" and (.key == "changes" or .key == "policy" or .key == "test")) as $light
+			or ($file == "bench-self-hosted.yml" and .key == "benchmark")
+			or ($file == "deploy-build.yml" and .key == "build")) as $heavy
+		| (($file == "ci.yml" and (.key == "changes" or .key == "policy" or .key == "test"
+			or .key == "ui"))
+			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $light
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-ci" and ($list | type) == "!!seq"
 			and ($list | length) == 1 and $count == 1
 			and (($heavy and $labels[0] == "agentsmith-linux")
 				or ($light and $labels[0] == "agentsmith-light"))) as $dedicated
-		| (($file == "release.yml" and .key == "test")
-			or ($file == "pages.yml" and .key == "build")) as $build
-		| (($file == "release.yml" and .key == "release")
-			or ($file == "pages.yml" and .key == "deploy")) as $publish
 		| (($selector | type) == "!!map" and ($selector | keys | length) == 2
 			and $selector.group == "agentsmith-release" and ($list | type) == "!!seq"
-			and ($list | length) == 1 and $count == 1
-			and (($build and $labels[0] == "agentsmith-release-build")
-				or ($publish and $labels[0] == "agentsmith-release-publish"))) as $publisher
+			and ($list | length) == 1 and $count == 1 and $file == "release.yml"
+			and ((.key == "test" and $labels[0] == "agentsmith-release-build")
+				or (.key == "release" and $labels[0] == "agentsmith-release-publish"))) as $publisher
 		| select(((.value | has("uses") | not) and ($dedicated or $publisher)) | not)
 		| .key' "$f" 2>&1); then
 		echo "$f: unable to check runs-on: $jobs" >&2
@@ -99,7 +123,7 @@ if [ "$found" = 0 ]; then
 	exit 2
 fi
 if [ "$bad" = 1 ]; then
-	echo "check-workflows-selfhosted: every job must run on our self-hosted runners; GitHub-hosted runners are forbidden." >&2
+	echo "check-workflows-selfhosted: every job must run on our self-hosted runners; no workflow may use a GitHub-hosted runner, and the agentsmith-release group is for release.yml only." >&2
 	exit 1
 fi
 echo "check-workflows-selfhosted: ok"

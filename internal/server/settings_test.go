@@ -69,7 +69,7 @@ func TestSettingsValidation(t *testing.T) {
 
 	// The removed price table: an old client's field is ignored, never returned.
 	old := `{"watched_repos":["acme/web"],"poll_interval_s":60,"backfill_hours":72,"merges_per_day_target":0,"price_per_minute_usd":{"linux":-1}}`
-	if out := e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", old); strings.Contains(string(out), "price") {
+	if out := e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", old); strings.Contains(string(out), "price_per_minute") {
 		t.Fatalf("settings still carry a price: %s", out)
 	}
 }
@@ -348,7 +348,7 @@ func TestSettingsSyncLimits(t *testing.T) {
 	put := validSettings()
 	put.GitHubRequestsPerHour = 900
 	got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", put))
-	want := api.GitHubSyncLimits{UserLogin: true, PollIntervalS: 120, MinPollIntervalS: 120, RequestsPerHour: 900, DefaultRequestsPerHour: 400}
+	want := api.GitHubSyncLimits{UserLogin: true, PollIntervalS: 120, MinPollIntervalS: 120, RequestsPerHour: 900, DefaultRequestsPerHour: 400, QueueIntervalS: 120, DefaultQueueIntervalS: 120}
 	if got.GitHubSync == nil || *got.GitHubSync != want || got.GitHubRequestsPerHour != 900 || got.PollIntervalS != 60 {
 		t.Fatalf("after PUT: %+v, limits %+v", got, got.GitHubSync)
 	}

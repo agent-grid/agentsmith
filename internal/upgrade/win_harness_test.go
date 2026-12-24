@@ -20,6 +20,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/service"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // The Windows flow runs here against a fake directory and a fake SCM, on
@@ -381,7 +382,7 @@ func newWinHarness(t *testing.T, installed []byte) *winHarness {
 	h.recordVersion(installed) // service install records the build it installs
 	scm.Start()                // the agent runs the installed build
 	scm.ops = nil
-	h.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h.srv = testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/dl/manifest.json":
 			json.NewEncoder(w).Encode(h.manifest)

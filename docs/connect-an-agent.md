@@ -19,7 +19,7 @@ flowchart LR
 
 | Tool | What it answers |
 |---|---|
-| `what_needs_attention` | Problems that are true now, most severe first: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, and observed Windows runners that are exposed or couldn't be checked |
+| `what_needs_attention` | Problems that are true now, most severe first: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, observed Windows runners that are exposed or couldn't be checked, on-demand VMs that are paused, can't be deleted, don't start or whose state can't be read, and a daily cost limit that is reached |
 | `fleet_summary` | Machines and runners by state, jobs and success rate, utilization, queue p50/p95/p99, drift, drains, the GitHub sync, exact counts of jobs waiting and running now, why idle runners can't take them, busy and idle runners per label set jobs ask for, and, with on-demand runners in dry run, which cloud VMs would start; up to 90 days, with the daily queue time from 14 days |
 | `list_machines`, `get_machine` | Each machine's status, runners, CPU, memory, disk and recent jobs, with a series over 1 h, 24 h or 7 days |
 | `list_repos`, `list_jobs`, `get_job` | Repos and workflows by name; jobs, filtered, with links to GitHub, why a job landed where it did, and what it used |
@@ -27,6 +27,7 @@ flowchart LR
 | `queue_times`, `benchmarks`, `capacity` | Wait times by labels, repo, machine or hour; job speed per machine; load and headroom |
 | `job_demand` | CPU, memory and disk that jobs use per label set and per job name, to size runners (Linux runners with their own systemd unit) |
 | `recent_failures`, `flaky_jobs` | What failed, whether a re-run passed, which jobs flip on the same commit, and on which machines |
+| `burst_status` | On-demand cloud VMs: which exist, whether new ones are paused, why none can start, and what the last 24 hours cost by estimate |
 | `version_drift` | Which agents are behind the dashboard |
 
 While GitHub sync is paused, late or disconnected, every answer built from job data starts with `jobs_frozen_since`: its jobs are as they were then. `as_of` is only when the answer was built.
@@ -64,6 +65,7 @@ agentsmith server api-token create --name claude-laptop --expires 90d
 | `create_join_command` | Issue a single-use command to add one machine without a runner |
 | `get_join_command` | Check a short invitation by ID and see which machine joined |
 | `revoke_join_command` | Cancel a short invitation by ID before anyone uses it |
+| `sync_github_now` | Ask for a fresh read of waiting and running jobs from GitHub now, or with `full` for a full sync: at most once every 30 seconds for both, and not while the GitHub allowance is low |
 
 **Review existing grants when upgrading.** Previously saved join grants work as soon as the dashboard supports them and operate is on.
 

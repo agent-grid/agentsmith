@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -55,10 +54,15 @@ type routeRunner struct {
 	managed  bool
 	listener bool
 	busy     bool
+	stopped  bool     // on purpose: it takes no job until someone enables it
 	labels   []string // GitHub's; with unknown set, only the proven ones
 	// unknown: why its labels could not be read (api.Labels*), "" when
 	// they are known. They are never guessed (routing.Fits).
 	unknown string
+	// ghLabels are labels when GitHub gave them, else nil.
+	ghLabels []string
+	// listed: GitHub's list of its scope has it, online and busy as it was then.
+	listed, ghOnline, ghBusy bool
 }
 
 // routing is the runner as the matcher sees it.
@@ -106,21 +110,22 @@ func defaultRunnerLabels(h api.Host) []string {
 // unknown, with those its past jobs prove (proveLabels). With fresh evidence the membership also
 // gives the repos an org runner is verified to serve. A flattened Windows
 // service scope is resolved by the store (ResolvedWindowsRunners), never
-// kept as a registration. unplaced holds, per repo read, the labels of
-// GitHub-listed runners no machine reports.
-func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachine, map[string][][]string, error) {
+// kept as a registration. The listing holds the GitHub-listed runners no
+// machine reports: with ghRepos nil, also those without an agent (listNoAgent).
+func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachine, fleetListing, error) {
+	var listing fleetListing
 	machines, err := s.Store.ListMachines(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, listing, err
 	}
 	facts, err := s.Store.ProvisionFacts(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, listing, err
 	}
 	now := s.Now()
 	reg, err := s.registeredRunners(ctx, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, listing, err
 	}
 	snap, ids := reg.rows, reg.ids
 	match := reg.groups.matcher(ids)
@@ -129,7 +134,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 	// attribution's), else unknown.
 	resolved, err := s.Store.ResolvedWindowsRunners(ctx, now)
 	if err != nil {
-		return nil, nil, err
+		return nil, listing, err
 	}
 	hinted := make([]bool, len(snap))
 	for i, r := range snap {
@@ -137,8 +142,19 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 			snap[i].Scope, hinted[i] = resolved[[2]string{r.MachineID, r.RootHash}], true
 		}
 	}
-	if ghRepos == nil {
+	all := ghRepos == nil
+	var watched []string
+	if all {
 		seen := map[string]bool{}
+		st, err := s.Store.Settings(ctx)
+		if err != nil {
+			return nil, listing, err
+		}
+		// A watched repo without a fleet runner can still have others.
+		for _, k := range store.CanonicalJobRepos(st.WatchedRepos) {
+			seen[k] = true
+			watched, ghRepos = append(watched, k), append(ghRepos, k)
+		}
 		for _, r := range snap {
 			if k := strings.ToLower(r.Scope); strings.Contains(k, "/") && !seen[k] {
 				seen[k] = true
@@ -157,7 +173,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 	for _, repo := range ghRepos {
 		rows, err := s.Store.GitHubRunners(ctx, repo)
 		if err != nil {
-			return nil, nil, err
+			return nil, listing, err
 		}
 		byName, byID := map[string]store.GitHubRunnerRow{}, map[int64]string{}
 		for _, g := range rows {
@@ -172,34 +188,47 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 	}
 	why := labelsUnknownReasons{s: s, groups: reg.groups, refused: map[string]string{}}
 	placed := map[string]bool{} // repo + "\x00" + name
+	agents := make([]agentRunner, len(snap))
 	var out []routeMachine
 	for _, m := range machines {
 		rm := routeMachine{row: m, current: m.Current(now), draining: facts[m.ID].Draining}
 		if rm.draining {
 			if rm.drained, err = s.Store.DrainReady(ctx, m.ID, now); err != nil {
-				return nil, nil, err
+				return nil, listing, err
 			}
 		}
 		for _, i := range byMachine[m.ID] {
 			r := snap[i]
 			var labels, repos []string
+			var listed, online, busy bool
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
+			agents[i] = agentRunner{scope: scope, id: ids[i].id, name: name}
 			if n, byID := ghID[scope][ids[i].id]; byID && sameName(n, name) {
 				name = n
 			}
 			g, known := gh[scope][name] // known: GitHub gave its labels, none included
 			if known {
 				placed[scope+"\x00"+name] = true
+				agents[i].placed = g.ID
 				labels = g.Labels
+				listed, online, busy = true, strings.EqualFold(g.Status, "online"), g.Busy
 			} else if scope != "" && !strings.Contains(scope, "/") {
 				// An org runner: GitHub's labels for its group membership.
 				g := match.member(ids[i])
+				agents[i].placed = g.id
 				labels, known = g.labels, g.labels != nil
+				if known && g.state != nil {
+					listed, online, busy = true, g.state.Online, g.state.Busy
+				}
 				// Access is only ever taken from fresh evidence: stale
 				// membership or repo access leaves the runner possible.
 				if g.fresh {
 					repos = g.repos
 				}
+			}
+			var ghLabels []string
+			if known {
+				ghLabels = labels
 			}
 			unknown := ""
 			if !known {
@@ -207,11 +236,12 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				if r.Managed {
 					labels = append(defaultRunnerLabels(m.Host), labels...)
 				} else if unknown, err = why.reason(ctx, scope, len(ids[i].owner) > 0); err != nil {
-					return nil, nil, err
+					return nil, listing, err
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id})
+				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
+				listed: listed, ghOnline: online, ghBusy: busy})
 		}
 		out = append(out, rm)
 	}
@@ -222,27 +252,32 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		_, read := gh[scope]
 		return scope != "" && (read || !strings.Contains(scope, "/"))
 	}); err != nil {
-		return nil, nil, err
+		return nil, listing, err
 	}
-	unplaced := map[string][][]string{}
+	listing.unplaced = map[string][][]string{}
 	for repo, byName := range gh {
 		for name, g := range byName {
 			if !placed[repo+"\x00"+name] {
-				unplaced[repo] = append(unplaced[repo], g.Labels)
+				listing.unplaced[repo] = append(listing.unplaced[repo], g.Labels)
 			}
 		}
 	}
-	return out, unplaced, nil
+	if all && !s.Cfg.Demo {
+		if err := s.listNoAgent(ctx, now, &listing, agents, watched, gh, reg.groups); err != nil {
+			return nil, listing, err
+		}
+	}
+	return out, listing, nil
 }
 
 // loadRouteFleet reads machines and their runners for repo: repo-scoped,
 // and org runners of its owner, with loadFleet's labels.
 func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, error) {
-	machines, unplaced, err := s.loadFleet(ctx, []string{repo})
+	machines, listing, err := s.loadFleet(ctx, []string{repo})
 	if err != nil {
 		return routeFleet{}, err
 	}
-	out := routeFleet{unplaced: unplaced[strings.ToLower(repo)]}
+	out := routeFleet{unplaced: listing.unplaced[strings.ToLower(repo)]}
 	for _, m := range machines {
 		rm := m
 		rm.runners = nil
@@ -260,17 +295,20 @@ func (s *Server) loadRouteFleet(ctx context.Context, repo string) (routeFleet, e
 }
 
 // routeLine is one machine's line for a label set: the first reason that
-// applies (no runner, label mismatch, offline, draining, org runner whose
-// group access is not verified, labels not known). Such runners are counted
+// applies (no runner, label mismatch, offline, draining, stopped on purpose,
+// org runner whose group access is not verified, labels not known). Such runners are counted
 // beside eligible ones too, as possible.
 func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	line := api.RoutingMachine{MachineID: m.row.ID, Machine: m.row.DisplayName}
 	var match, possible, unknown int // unknown: of possible, for their labels
+	stopped := false                 // one that would match or might is stopped on purpose
 	var closest []string
 	closestSet := false
 	for _, r := range m.runners {
 		fit, missing := routing.Fits(r.labels, r.unknown != "", labels)
 		switch {
+		case fit != routing.FitNo && r.stopped:
+			stopped = true
 		case fit == routing.FitUnknown:
 			possible++
 			unknown++
@@ -286,7 +324,7 @@ func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 	switch {
 	case len(m.runners) == 0:
 		line.Reason = api.RoutingNoRunner
-	case match == 0 && possible == 0:
+	case match == 0 && possible == 0 && !stopped:
 		line.Reason, line.MissingLabels = api.RoutingLabelMismatch, closest
 	case !m.current:
 		line.Reason, line.OfflineSince = api.RoutingOffline, m.row.LastSeenAt
@@ -296,6 +334,8 @@ func routeLine(m routeMachine, labels []string) api.RoutingMachine {
 		line.Reason = api.RoutingDraining
 	case match > 0:
 		line.EligibleRunners, line.PossibleRunners, line.PossibleLabelsUnknown = match, possible, unknown
+	case possible == 0:
+		line.Reason = api.RoutingStopped
 	default:
 		line.Reason, line.PossibleRunners, line.PossibleLabelsUnknown = api.RoutingOrgRunner, possible, unknown
 		if unknown == possible {
@@ -450,21 +490,15 @@ func (s *Server) handleRouting(w http.ResponseWriter, r *http.Request) {
 
 // handlePlacement: GET /api/ui/jobs/{id}/placement.
 func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
+	job, ok := s.pathJob(w, r)
+	if !ok {
+		return
+	}
+	if job.Conclusion == "skipped" { // it never asked for a runner
 		notFound(w)
 		return
 	}
-	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{ID: id, Limit: 1, IncludeCopies: true})
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	if len(jobs) == 0 {
-		notFound(w)
-		return
-	}
-	p, err := s.placementFor(r.Context(), jobs[0])
+	p, err := s.placementFor(r.Context(), job)
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
 		return

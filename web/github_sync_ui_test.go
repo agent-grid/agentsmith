@@ -20,6 +20,7 @@ api.githubRepos = async () => { lists++; return { items: [] }; };
 `
 
 func TestGitHubSyncAccountHint(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"connect", "not_configured"} {
 		runCardWithAPI(t, state, syncCardJS, `
 assert.match(text(), /dedicated GitHub account.*share its hourly request limit/);
@@ -33,6 +34,7 @@ if (st.github_app.state === "not_configured") {
 }
 
 func TestGitHubSyncDiscoveryAndRetry(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "connected", syncCardJS+`
 st.watched_repos = [];
 let initial, finish, poll, save, reads = 0;
@@ -88,10 +90,12 @@ assert.match(text(), /1 of 2 watched/);
 }
 
 func TestGitHubSyncTokenRetry(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "token", syncCardJS+`
 let status = { ...paused, pause_reason: "budget" };
 api.githubSync = async () => status;
-api.retryGitHubSync = async () => {
+api.retryGitHubSync = async full => {
+  assert.equal(full, true, "Retry sync asks for the full sync");
   if (++posts === 1) throw Object.assign(new Error("Wait a minute."), { status: 429 });
 };
 `, `
@@ -121,6 +125,7 @@ assert.equal(lists, 0);
 }
 
 func TestGitHubSyncListingOnlyRetry(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "connected", syncCardJS+`
 api.githubSync = async () => healthy;
 api.githubRepos = async () => {
@@ -142,6 +147,7 @@ assert.equal(posts, 0);
 }
 
 func TestGitHubSyncReadFailure(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "connected", syncCardJS+`
 let offline = true;
 api.githubSync = async () => {
@@ -169,6 +175,7 @@ assert.ok(button("Retry"));
 }
 
 func TestGitHubSyncPendingOnOpen(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "token", syncCardJS+`
 let poll, reads = 0;
 api.githubSync = async () => { reads++; return { ...paused, retry_pending: true }; };
@@ -186,6 +193,7 @@ assert.equal(posts, 0);
 }
 
 func TestGitHubSyncResumesWhileOpen(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "connected", syncCardJS+`
 let status = { ...paused, next_retry_at: new Date(Date.now() + 5000).toISOString() };
 // Every scheduled recheck that was not cleared: two at once would both fire.
@@ -220,6 +228,7 @@ assert.doesNotMatch(text(), /paused|Retry|rate limit/);
 }
 
 func TestGitHubSyncRetryFailed(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "token", syncCardJS+`
 let status = paused;
 api.githubSync = async () => status;
@@ -257,6 +266,7 @@ assert.doesNotMatch(text(), /Could not retry|Retry/);
 // A rate-limited repository list is not a sync problem: the sync line stays
 // quiet and the list's own Retry reloads the list without posting a retry.
 func TestGitHubSyncListLimitedWhileSynced(t *testing.T) {
+	t.Parallel()
 	for _, items := range []string{`[{ full_name: "acme/web" }]`, `[]`} {
 		runCardWithAPI(t, "connected", syncCardJS+`
 const cached = `+items+`;
@@ -288,6 +298,7 @@ assert.doesNotMatch(text(), /Retry|cached|rate limit/);
 // While the sync itself needs a retry, Retry sync is the one retry on the
 // card, for every pause reason and a failed sync, cached list or not.
 func TestGitHubSyncOneRetryWhilePaused(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{
 		`{ ...paused, pause_reason: "github_reserve" }`,
 		`{ ...paused, pause_reason: "budget" }`,
@@ -317,6 +328,7 @@ assert.deepEqual(buttons().filter(b => /Retry/.test(b.textContent)).map(b => b.t
 // Pending, then still paused: the same button and the same words stay in
 // place while the card polls, and Retry sync comes back with the new reason.
 func TestGitHubSyncPendingStillPaused(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "token", syncCardJS+`
 let poll, reads = 0, status = paused;
 api.githubSync = async () => { reads++; return status; };
@@ -362,6 +374,7 @@ assert.doesNotMatch(text(), /70 requests/);
 // A retry that never finishes stops being polled two minutes after the
 // card started waiting, however long each read takes.
 func TestGitHubSyncPendingPollIsBounded(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "token", syncCardJS+`
 let poll, reads = 0, status = { ...paused, retry_pending: true };
 const start = Date.now();
@@ -395,6 +408,7 @@ assert.doesNotMatch(text(), /Retry|Check status|longer/);
 // The first repository list can answer after the retry has finished. A
 // limited one is still refreshed once, without a second click.
 func TestGitHubSyncLateLimitedListAfterRetry(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "connected", syncCardJS+`
 let first, status = paused;
 api.githubSync = async () => status;
@@ -419,6 +433,7 @@ assert.doesNotMatch(text(), /Retry|cached|rate limit/);
 
 // A list that answers after a refused retry does not erase the refusal.
 func TestGitHubSyncLateListKeepsRefusal(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "connected", syncCardJS+`
 let first;
 api.githubSync = async () => paused;
@@ -441,6 +456,7 @@ assert.ok(!button("Retry sync").disabled);
 
 // A repo whose visibility changed keeps its checkbox and its pending save.
 func TestGitHubSyncVisibilityChangeKeepsTick(t *testing.T) {
+	t.Parallel()
 	runCardWithAPI(t, "connected", syncCardJS+`
 st.watched_repos = [];
 let save;

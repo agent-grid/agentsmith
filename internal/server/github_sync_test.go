@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const syncPath = "/api/ui/github/sync"
@@ -48,11 +49,11 @@ func TestGitHubSyncStatus(t *testing.T) {
 	e.connect(f)
 	e.freeze()
 	var calls atomic.Int32
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		w.Header().Set("Retry-After", "75")
 		w.WriteHeader(http.StatusTooManyRequests)
-	})
+	}))
 	e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil)
 	st := e.syncStatus()
 	if !st.Configured || st.Source != api.SourceApp || st.PauseReason != api.GitHubPauseRetry ||
@@ -79,7 +80,7 @@ func TestGitHubSyncRetry(t *testing.T) {
 	var listings atomic.Int32
 	started := make(chan int32, 4)
 	release := make(chan struct{})
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/web/actions/runs":
 			started <- listings.Add(1)
@@ -144,7 +145,7 @@ func TestGitHubSyncBlocked(t *testing.T) {
 	e := newTestEnv(t)
 	e.login()
 	e.freeze()
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("blocked request to %s", r.URL.Path)
 	}))
 	defer fake.Close()
@@ -186,7 +187,7 @@ func TestGitHubSyncRetryWakesSleepingLoop(t *testing.T) {
 	e.login()
 	e.freeze()
 	listed := make(chan struct{}, 4)
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/repos/acme/web/actions/runs" {
 			listed <- struct{}{}
 		}
@@ -243,7 +244,7 @@ func TestGitHubSyncIdentityChange(t *testing.T) {
 	e.freeze()
 	now := e.now()
 	var requests atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		fmt.Fprint(w, `{"default_branch":"main","workflow_runs":[],"total_count":0,"runners":[]}`)
 	}))
@@ -333,7 +334,7 @@ func TestGitHubSyncRetryNoWatchedRepos(t *testing.T) {
 			e := newTestEnv(t)
 			e.login()
 			e.freeze()
-			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				t.Errorf("request to %s", r.URL.Path)
 			}))
 			defer fake.Close()
@@ -355,4 +356,106 @@ func TestGitHubSyncRetryNoWatchedRepos(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A sync on request, from the dashboard and over MCP, shares one limit: one
+// start per 30 seconds, and none while GitHub's allowance is low. A refusal
+// sends nothing to GitHub.
+func TestSyncNowLimits(t *testing.T) {
+	e := newTestEnv(t)
+	e.login()
+	e.freeze()
+	var calls atomic.Int32
+	fake := testutil.NewServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer fake.Close()
+	configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", []string{"acme/web"})
+	_, op := e.operateToken("sync_github_now")
+	_, other := e.operateToken("drain_machine")
+	_, reader := e.apiToken("reader")
+	refused := func(want string) {
+		t.Helper()
+		res := e.mcpResult(op, "sync_github_now", nil)
+		if res["isError"] != true || !strings.Contains(fmt.Sprint(res["content"]), want) || res["structuredContent"] != nil {
+			t.Fatalf("sync_github_now: %v, want a refusal with %q", res, want)
+		}
+	}
+	left := func(n int, reset time.Duration) {
+		t.Helper()
+		cred, err := e.srv.pollingCredential(t.Context())
+		if err == nil {
+			err = e.srv.editGitHubBudget(t.Context(), cred.BudgetKey, func(b *githubBudget) error {
+				b.Remaining, b.Reset = &n, e.now().Add(reset)
+				return nil
+			})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Without the grant the tool does not exist, operate on or not.
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sync_github_now","arguments":{}}}`
+	for _, tok := range []string{reader, other} {
+		if resp, out := e.mcpDo(tok, call); !strings.Contains(string(out), "unknown tool") {
+			t.Fatalf("without the grant: HTTP %d %s", resp.StatusCode, out)
+		}
+	}
+
+	// Under the floor: both say so, with the numbers, and start no cooldown.
+	left(syncNowFloor-1, 20*time.Minute)
+	low := "The GitHub allowance is low: 1599 requests are left and a sync on request needs 1600. It refills in 20 min"
+	resp, out := e.do("POST", syncPath, nil)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "" ||
+		!strings.Contains(string(out), `"rate_limited"`) || !strings.Contains(string(out), low) {
+		t.Fatalf("low allowance: HTTP %d %s", resp.StatusCode, out)
+	}
+	refused(low)
+	if len(e.srv.jobs.wake) != 0 {
+		t.Fatal("a refused sync woke the poller")
+	}
+
+	// In the poller's own pause a request starts no sync: it is the one
+	// request that reads the allowance again (TestManualRetryInReservePause).
+	left(githubRateReserve, 20*time.Minute)
+	if got := e.mcpCall(op, "sync_github_now", nil); got["started"] != false || !strings.HasPrefix(fmt.Sprint(got["reason"]), "paused: ") {
+		t.Fatalf("in the pause: %v", got)
+	}
+	e.mustStatus(http.StatusAccepted, "POST", syncPath, nil) // joins it
+	e.srv.jobs.retry.finish()
+	<-e.srv.jobs.wake
+	e.advance(syncRetryInterval)
+
+	// With a reading from an hour that is over, it starts.
+	left(githubRateReserve+1, -time.Minute)
+	if got := e.mcpCall(op, "sync_github_now", nil); got["started"] != true || got["reason"] != nil {
+		t.Fatalf("sync_github_now: %v", got)
+	}
+	if len(e.srv.jobs.wake) != 1 || !e.syncStatus().RetryPending {
+		t.Fatal("the sync was not asked for")
+	}
+	// While it runs, asking again joins it.
+	e.mustStatus(http.StatusAccepted, "POST", syncPath, `{"full":true}`)
+	e.srv.jobs.retry.finish()
+
+	// Done, and inside the 30 seconds: both refuse with the seconds left.
+	e.advance(12 * time.Second)
+	left(syncNowFloor, 20*time.Minute)
+	refused("Try again in 18 seconds.")
+	resp, out = e.do("POST", syncPath, nil)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "18" || !strings.Contains(string(out), "Try again in 18 seconds.") {
+		t.Fatalf("cooldown: HTTP %d, Retry-After %q, %s", resp.StatusCode, resp.Header.Get("Retry-After"), out)
+	}
+	e.advance(18 * time.Second)
+	e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
+	if n := calls.Load(); n != 0 || len(e.srv.jobs.wake) != 1 {
+		t.Fatalf("%d requests reached GitHub, %d wakes queued", n, len(e.srv.jobs.wake))
+	}
+
+	// Not connected: the tool says so.
+	if err := e.st.PutSecret(t.Context(), store.SecretGitHubToken, ""); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.jobs.retry.finish()
+	e.advance(time.Minute)
+	refused("Connect GitHub")
 }

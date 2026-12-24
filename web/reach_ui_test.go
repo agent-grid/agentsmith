@@ -36,6 +36,7 @@ func runReachJS(t *testing.T, body string) string {
 // Tailscale address or name. Addresses are built from the range bounds
 // (100.64.0.0/10), not written out: they are range edges, not hosts.
 func TestTailnetHint(t *testing.T) {
+	t.Parallel()
 	out := runReachJS(t, `
 const v4 = (a, b, c, d) => "http://" + [a, b, c, d].join(".") + ":7878";
 console.log([
@@ -65,6 +66,7 @@ console.log([
 // The tailnet help in Add machine links to exactly two fixed Tailscale pages;
 // the link allowlist keeps them and nothing that merely looks like them.
 func TestTailnetHelpLinksRender(t *testing.T) {
+	t.Parallel()
 	node := testutil.NodePath(t)
 	dir := t.TempDir()
 	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {

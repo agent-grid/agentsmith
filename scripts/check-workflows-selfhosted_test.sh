@@ -85,38 +85,8 @@ jobs: {$job: {runs-on: $form}}" "$file"
 	done
 done
 expect fail release-hosted-expression 'jobs:
-  release:
+  a:
     runs-on: ${{ inputs.os }}' release.yml
-# Publishers: the build label for the read-only job, the publish label for the
-# job with a write token, only in the agentsmith-release group and these files.
-for workflow in release.yml pages.yml; do
-	if [ "$workflow" = release.yml ]; then
-		build=test publish=release
-	else
-		build=build publish=deploy
-	fi
-	build_on='{group: agentsmith-release, labels: [agentsmith-release-build]}'
-	publish_on='{group: agentsmith-release, labels: [agentsmith-release-publish]}'
-	expect ok "publisher-$workflow" "jobs:
-  $build: {runs-on: $build_on}
-  $publish: {runs-on: $publish_on}" "$workflow"
-	expect fail "windows-$workflow" "jobs: {$publish: {runs-on: windows-latest}}" "$workflow"
-	expect fail "publish-on-build-$workflow" "jobs: {$publish: {runs-on: $build_on}}" "$workflow"
-	expect fail "build-on-publish-$workflow" "jobs: {$build: {runs-on: $publish_on}}" "$workflow"
-	expect fail "extra-label-$workflow" "jobs: {$build: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-build, ubuntu-latest]}}}" "$workflow"
-	expect fail "extra-key-$workflow" "jobs: {$build: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-build], x: y}}}" "$workflow"
-	expect fail "no-label-$workflow" "jobs: {$publish: {runs-on: {group: agentsmith-release}}}" "$workflow"
-	expect fail "no-group-$workflow" "jobs: {$publish: {runs-on: [agentsmith-release-publish]}}" "$workflow"
-	expect fail "wrong-group-$workflow" "jobs: {$publish: {runs-on: {group: agentsmith-ci, labels: [agentsmith-release-publish]}}}" "$workflow"
-	expect fail "other-job-$workflow" "jobs: {other: {runs-on: $publish_on}}" "$workflow"
-	expect fail "publisher-uses-$workflow" "jobs: {$publish: {runs-on: $publish_on, uses: ./x.yml}}" "$workflow"
-	for other in ci.yml other.yml bench-self-hosted.yml; do
-		expect fail "publisher-$publish-in-$other" "on: workflow_dispatch
-jobs: {$publish: {runs-on: $publish_on}}" "$other"
-	done
-done
-expect fail publisher-build-in-ci "jobs: {test: {runs-on: $build_on}}" ci.yml
-# A publisher job may not use the runners that pull requests share.
 expect fail pages-selfhosted 'jobs:
   deploy:
     runs-on: [self-hosted, agentsmith-ci]' pages.yml
@@ -124,7 +94,7 @@ expect fail pages-selfhosted-group 'jobs:
   deploy:
     runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}' pages.yml
 expect fail release-selfhosted-group 'jobs:
-  release:
+  a:
     runs-on: {group: self-hosted-ci, labels: [self-hosted, linux, x64]}' release.yml
 expect fail pages-reusable 'jobs:
   a:
@@ -145,7 +115,7 @@ for renamed in release.yaml Release.yml release-v2.yml my-release.yml .release.y
     runs-on: ubuntu-latest' "$renamed"
 done
 expect fail release-runner-in-release 'jobs:
-  release:
+  a:
     runs-on: [self-hosted, agentsmith-release]' release.yml
 expect fail release-runner-elsewhere 'jobs:
   a:
@@ -253,15 +223,15 @@ expect fail general-missing-group 'jobs:
     runs-on: [agentsmith-linux, linux]' ci.yml
 
 # No job may name the group alone: every job with a runner group names a label.
-for job in race-server-first changes test policy build; do
+for job in race-server-first changes test policy ui build; do
 	expect fail "group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" ci.yml
 done
 expect fail group-only-benchmark "on: workflow_dispatch
 jobs: {benchmark: {runs-on: $any_selector}}" bench-self-hosted.yml
 
-# The fleet assigns agentsmith-light only to Linux. Only changes, policy and
-# test may select it, and extra labels, including macOS and POSIX, are rejected.
-for job in changes test policy; do
+# The fleet assigns agentsmith-light only to Linux. Only changes, policy,
+# test and ui may select it, and extra labels, including macOS and POSIX, are rejected.
+for job in changes test policy ui; do
 	expect ok "light-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yml
 	expect fail "reserved-$job" "jobs: {$job: {runs-on: $heavy_selector}}" ci.yml
 	expect fail "other-file-$job" "jobs: {$job: {runs-on: $light_selector}}" ci.yaml
@@ -294,24 +264,99 @@ expect fail snapshot-macos 'jobs:
   race-server-rest:
     runs-on: {group: agentsmith-ci, labels: [agentsmith-linux, macOS]}' ci.yml
 
-# Publisher jobs may not use the runners that pull requests share, nor name
-# their own group without a label.
-for target in pages.yml:build pages.yml:deploy release.yml:test release.yml:release; do
-	file=${target%:*} job=${target#*:}
-	expect fail "publisher-light-$target" "jobs: {$job: {runs-on: $light_selector}}" "$file"
-	expect fail "publisher-heavy-$target" "jobs: {$job: {runs-on: $heavy_selector}}" "$file"
-	expect fail "publisher-group-only-$target" "jobs: {$job: {runs-on: $any_selector}}" "$file"
-	expect fail "publisher-renamed-$target" "jobs: {$job: {runs-on: {group: agentsmith-release, labels: [agentsmith-release-build]}}}" "${file%.yml}.yaml"
+# Pages builds and deploys on the light runner.
+for job in build deploy; do
+	expect ok "pages-$job" "jobs: {$job: {runs-on: $light_selector}}" pages.yml
+	expect fail "pages-heavy-$job" "jobs: {$job: {runs-on: $heavy_selector}}" pages.yml
+	expect fail "pages-group-only-$job" "jobs: {$job: {runs-on: $any_selector}}" pages.yml
+	expect fail "pages-renamed-$job" "jobs: {$job: {runs-on: $light_selector}}" pages.yaml
 done
-# The agentsmith-release label was a placeholder that no runner had. No file may
-# use it now, in either group.
-for group in agentsmith-ci agentsmith-release; do
-	for target in release.yml:test release.yml:release pages.yml:deploy ci.yml:policy \
-		bench-self-hosted.yml:benchmark w.yml:release; do
-		expect fail "old-release-label-$group-$target" "on: workflow_dispatch
-jobs: {${target#*:}: {runs-on: {group: $group, labels: [agentsmith-release]}}}" "${target%:*}"
-	done
+expect fail pages-other-job "jobs: {test: {runs-on: $light_selector}}" pages.yml
+
+# The deploy build: one heavy job, on pushes to main and nothing else.
+main_only='on: {push: {branches: [main]}}'
+deploy_job="jobs: {build: {runs-on: $heavy_selector}}"
+expect ok deploy-build "$main_only
+$deploy_job" deploy-build.yml
+expect fail deploy-build-light "$main_only
+jobs: {build: {runs-on: $light_selector}}" deploy-build.yml
+expect fail deploy-build-group-only "$main_only
+jobs: {build: {runs-on: $any_selector}}" deploy-build.yml
+expect fail deploy-build-other-job "$main_only
+jobs: {deploy: {runs-on: $heavy_selector}}" deploy-build.yml
+expect fail deploy-build-renamed "$main_only
+$deploy_job" deploy-build.yaml
+n=0
+for on in push '[push]' '{push: {}}' '{push: {branches: [main, dev]}}' "{push: {branches: ['**']}}" \
+	'{push: {branches: main}}' "{push: {branches: [main], tags: ['*']}}" '{push: {tags: [main]}}' \
+	'{push: {branches: [main]}, workflow_dispatch: {}}' '{push: {branches: [main]}, pull_request: {}}' \
+	'{push: {branches: [main]}, schedule: [{cron: "7 7 * * *"}]}' workflow_dispatch; do
+	n=$((n + 1))
+	expect fail "deploy-build-trigger-$n" "on: $on
+$deploy_job" deploy-build.yml
 done
+expect fail deploy-build-no-trigger "$deploy_job" deploy-build.yml
+
+# The release group and release.yml go together, one label for each job. The
+# file starts by hand only, and only its release job may write.
+release_head='on: {workflow_dispatch: {}}
+permissions: {contents: read}'
+build_selector='{group: agentsmith-release, labels: [agentsmith-release-build]}'
+publish_selector='{group: agentsmith-release, labels: [agentsmith-release-publish]}'
+release_jobs="jobs:
+  test: {runs-on: $build_selector}
+  release: {runs-on: $publish_selector, permissions: {contents: write}}"
+expect ok release "$release_head
+$release_jobs" release.yml
+release_job() { # NAME JOB RUNS_ON [MORE]
+	expect fail "release-$1" "$release_head
+jobs: {$2: {runs-on: $3${4:-}}}" release.yml
+}
+for job in test release; do
+	release_job "light-$job" "$job" "$light_selector"
+	release_job "heavy-$job" "$job" "$heavy_selector"
+	release_job "ci-group-only-$job" "$job" "$any_selector"
+	release_job "group-only-$job" "$job" '{group: agentsmith-release}'
+	release_job "old-label-$job" "$job" '{group: agentsmith-ci, labels: [agentsmith-release]}'
+	release_job "old-label-new-group-$job" "$job" '{group: agentsmith-release, labels: [agentsmith-release]}'
+	release_job "hosted-$job" "$job" ubuntu-latest
+done
+release_job swapped-test test "$publish_selector"
+release_job swapped-release release "$build_selector"
+release_job other-job other "$publish_selector"
+release_job uses release "$publish_selector" ', uses: ./x.yml'
+release_job wrong-group release '{group: agentsmith-ci, labels: [agentsmith-release-publish]}'
+release_job no-group release '[agentsmith-release-publish]'
+release_job two-labels release '{group: agentsmith-release, labels: [agentsmith-release-publish, agentsmith-release-build]}'
+release_job extra-key release '{group: agentsmith-release, labels: [agentsmith-release-publish], x: y}'
+for target in ci.yml:policy ci.yml:race-server-first ci.yml:test pages.yml:build pages.yml:deploy \
+	bench-self-hosted.yml:benchmark deploy-build.yml:build release.yaml:release Release.yml:release w.yml:release; do
+	expect fail "release-label-in-$target" "on: workflow_dispatch
+jobs: {${target#*:}: {runs-on: $publish_selector}}" "${target%:*}"
+	expect fail "release-build-label-in-$target" "on: workflow_dispatch
+jobs: {${target#*:}: {runs-on: $build_selector}}" "${target%:*}"
+done
+n=0
+for on in push '{push: {tags: ["v*"]}}' '[workflow_dispatch, push]' '{workflow_dispatch: {}, pull_request: {}}' \
+	'{workflow_dispatch: {}, schedule: [{cron: "7 7 * * *"}]}'; do
+	n=$((n + 1))
+	expect fail "release-trigger-$n" "on: $on
+permissions: {contents: read}
+$release_jobs" release.yml
+done
+expect fail release-no-permissions "on: workflow_dispatch
+$release_jobs" release.yml
+expect fail release-top-level-write "on: workflow_dispatch
+permissions: {contents: write}
+$release_jobs" release.yml
+expect fail release-test-writes "$release_head
+jobs:
+  test: {runs-on: $build_selector, permissions: {contents: write}}
+  release: {runs-on: $publish_selector, permissions: {contents: write}}" release.yml
+expect fail release-more-access "$release_head
+jobs:
+  test: {runs-on: $build_selector}
+  release: {runs-on: $publish_selector, permissions: write-all}" release.yml
 
 # The ordinary jobs cannot fall back to the shared or legacy pools.
 for job in race-server-first race-server-rest race-server-third changes test policy; do

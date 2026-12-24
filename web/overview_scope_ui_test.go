@@ -10,6 +10,7 @@ import (
 // chart name the scope instead of "fleet-wide", and say so when the group
 // inventory is unavailable and the numbers stay fleet-wide.
 func TestOverviewRunnerScopeTags(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const text = (main, scope) => {
   let out = [];
@@ -36,7 +37,7 @@ async function scoped(rs, repos) {
     text(main, "chart-runner-scope") || text(main, "chart-fleet-wide"), text(main, "runners-summary"),
     "idle why tagged: " + (() => { let why = null; walk(main, n => { if (!why && n.attrs && /^queue:.*:why$/.test(n.attrs["data-scope"] || "")) why = n; });
       return !why ? "no row" : has(why, n => n.classList && n.classList.contains("fleet-wide")) ? "yes" : "no"; })(),
-    "waiting lines: " + (text(main, "runners-free") || text(main, "runners-idle-why") ? "shown" : "none"),
+    "waiting lines: " + (text(main, "fact-idle_cant_take_scope") ? "shown" : "none"),
     "cant legend: " + (has(main, n => n.classList && n.classList.contains("swatch") && n.classList.contains("cant")) ? "shown" : "none")].join("\n");
 }
 const ci = { labels: [], groups: [{ key: "acme:1", owner: "acme", id: 1, name: "self-hosted-ci" }], groups_status: "available", scoped: true, shared_machines: 1 };
@@ -68,7 +69,7 @@ process.exit(0);`)
 		t.Errorf("stale membership:\n%s", stale)
 	}
 	// Said once for the row, never again on its cards.
-	if strings.Contains(ci, "in self-hosted-ci 4 of 10 online") || strings.Contains(ci, "in self-hosted-ci 3 of 3") {
+	if strings.Contains(ci, "in self-hosted-ci 4 of 10") || strings.Contains(ci, "in self-hosted-ci 3 of 3") {
 		t.Errorf("scope repeated on the Live now cards:\n%s", ci)
 	}
 	if !strings.Contains(unavailable, "head: Live now Machines and runners: fleet-wide · groups unavailable\n") || strings.Contains(unavailable, "by current membership") {
@@ -86,6 +87,7 @@ process.exit(0);`)
 // attention rows and the panel are about the selected runners, and agree with
 // the card's own count. No sentence says less than it can.
 func TestOverviewWaitingUnderARunnerFilter(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
 const { handle } = await import("./js/mock.js");
 const txt = n => n.textContent.replace(/\s+/g, " ").trim();
@@ -103,7 +105,7 @@ async function page(mode, filter) {
     if (n.classList && n.classList.contains("capability-panel")) out.push("panel: " + txt(n.kids[0]));
   });
   const all = txt(main);
-  out.push("says not known here: " + all.includes("not known here"), "says no online runner: " + /[Nn]o online runner/.test(all),
+  out.push("says not known here: " + all.includes("not known here"), "says no online runner: " + /[Nn]o online runner(?! in this filter)/.test(all),
     "adds up: " + (d.ov.waiting.idle_runners === d.ov.runners.online - d.ov.runners.busy));
   return out.join("\n").replace(/\d+m \d+s/g, "T");
 }
@@ -118,15 +120,15 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, wants := range [][]string{
-		{"2 of 4 online", "6 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can.",
-			"waiting-plain: None of the selected online runners can take them. 2 runners outside the selection can.", "in linux",
-			"Not full on average. The jobs waiting now need other runners."},
-		{"4 of 5 online", "3 jobs waiting need self-hosted, macOS, mac-ci; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 2 other jobs are waiting; none of the selected online runners can take them.",
-			"waiting-plain: Every selected runner that can take them is busy (2 of 2).", "in ci",
-			"yet jobs are waiting now: see Busy runners."},
+		{"2 of 4 ", "0 jobs no runner",
+			"waiting-plain: None of the online runners in this filter can take them, but 2 runners outside the filter can.", "in linux",
+			"Waiting jobs need other runners"},
+		{"4 of 5 ", "Idle, other labels 1", "Jobs, fit unknown 2", "0 jobs no runner",
+			"waiting-plain: Both runners in this filter that can take them are busy.", "in ci",
+			"Jobs are waiting now"},
 		// Paused (#507): the selected runners are live, the jobs last known.
-		{"4 of 5 online", "1 selected runner is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since. None of the selected online runners can take 106 of them. Runners outside the selection can.",
-			"waiting-stale: As of ", "yet jobs were waiting at the last GitHub sync: see Busy runners."},
+		{"4 of 5 ", "0 jobs had no runner",
+			"waiting-stale: As of ", "Jobs waited at the last sync"},
 	} {
 		for _, want := range append(wants, "panel: Runners by what jobs ask for", "says not known here: false", "says no online runner: false", "adds up: true") {
 			if !strings.Contains(parts[i], want) {
@@ -140,6 +142,7 @@ process.exit(0);`)
 // disjoint filters) gets its own empty state, never the empty fleet's
 // "No machines yet · Add machine"; a partial inventory stays fleet-wide.
 func TestOverviewRunnerScopeEmptyAndPartial(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, cardHarness+`
 const ci = { labels: [], groups: [{ key: "acme:1", owner: "acme", id: 1, name: "self-hosted-ci" }], groups_status: "available", scoped: true, shared_machines: 0 };
 async function page(rs, empty) {
@@ -181,6 +184,7 @@ process.exit(0);`)
 
 // The Overview request carries the runner filters.
 func TestOverviewRequestCarriesRunnerFilters(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, fakeDOM+`
 globalThis.sessionStorage = { getItem: () => null };
 let url = "";

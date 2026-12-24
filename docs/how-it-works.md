@@ -147,6 +147,8 @@ flowchart TB
 | Field | Function (`internal/stats`) | macOS source | Linux source |
 |---|---|---|---|
 | `cpu_pct` | `cpu.TimesWithContext` (all cores) | `host_statistics(HOST_CPU_LOAD_INFO)` via libSystem (purego, no cgo); fallback `/usr/bin/top -l 1 -n 0` | `/proc/stat`; no fallback |
+| `cpu` (read every second) | `newCPUReader()` | `host_processor_info` via libSystem (purego, no cgo) | `/proc/stat` |
+| `pressure` | `readPressure()` | `sysctl kern.memorystatus_vm_pressure_level`, `host_statistics64`, thermal notification (purego, no cgo) | `/proc/pressure/{cpu,memory,io}`, `/proc/vmstat` |
 | `load1/5/15` | `load.AvgWithContext` | `sysctl vm.loadavg` | `/proc/loadavg`, fallback `sysinfo(2)` |
 | `mem_used` | `mem.VirtualMemoryWithContext` | `host_statistics` (VM stats) + `sysctl` | `/proc/meminfo` |
 | `swap_used` | `mem.SwapMemoryWithContext` | `sysctl vm.swapusage` | `sysinfo(2)` |
@@ -156,6 +158,7 @@ flowchart TB
 | host facts (best effort) | `hostFacts()` | hostname, OS, arch, cores, CPU model, kernel, uptime | same |
 
 - CPU % = non-idle share of CPU time between two counter reads, clamped to 0–100.
+- `cpu` sums up the readings of each second: max, saturated share (95% busy or more), user/system/iowait/steal, per-core average and max, and the run queue on Linux. If they fail, only `cpu` is left out.
 - If the CPU, load, memory, swap or disk read fails, that tick adds no sample; the heartbeat still goes out with the queue. A failed or slow `disks` read only leaves `disks` out.
 
 **Heartbeat sequence** (simplified)
@@ -192,7 +195,7 @@ sequenceDiagram
 | `host` | hostname, os, arch, cpu_model, cores, mem_total, swap_total, kernel, uptime_s, agent_version |
 | `samples[]` | every sample since the last successful send (1 normally, up to 60) |
 | `runners_ok` | false when `ps` failed, more than 128 runners, or the body would pass 256 KiB |
-| `runners[]` | per runner: `root_hash`, name, scope, `github_runner_id`, listener, busy, managed, failing, version and labels (managed only) |
+| `runners[]` | per runner: `root_hash`, name, scope, `github_runner_id`, listener, busy, managed, failing, version and labels (managed only), and `service_state` (`disabled` or `enabled`) for an observed runner without a listener |
 
 - Never sent: runner paths (only `root_hash`, a short SHA-256 of the path), process args, `.credentials`, `.env`, job logs.
 - Online = a heartbeat received in the last 30 s.

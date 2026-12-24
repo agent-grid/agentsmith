@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -40,11 +41,13 @@ type Capability struct {
 	WaitingUnknown, WaitingUnknownBusy int
 	// IdleCanTake are the idle runners among WaitingRunners.
 	// TakeableSince is when the oldest waiting job such a runner can take
-	// was created (zero with none).
+	// was created, of those the last read saw (Job.Unseen; zero with none).
 	IdleCanTake   int
 	TakeableSince time.Time
 	// Jobs is how many of the window's jobs asked for the set.
 	Jobs int
+	// Repos are those that ask for the set, lower-case and sorted.
+	Repos []string
 }
 
 // Capabilities groups demand by label set (case, order and duplicates
@@ -112,7 +115,7 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 			d.Oldest = j.CreatedAt
 		}
 		a := repoOf(d, j.Repo)
-		if a.waiting++; a.waiting == 1 || j.CreatedAt.Before(a.oldest) {
+		if a.waiting++; !j.Unseen && (a.oldest.IsZero() || j.CreatedAt.Before(a.oldest)) {
 			a.oldest = j.CreatedAt
 		}
 	}
@@ -145,8 +148,9 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 					continue
 				}
 				able, a.matched = true, true
-				if a.waiting > 0 && (!ableWaiting || a.oldest.Before(takeable)) {
-					ableWaiting, takeable = true, a.oldest
+				ableWaiting = ableWaiting || a.waiting > 0
+				if a.waiting > 0 && !a.oldest.IsZero() && (takeable.IsZero() || a.oldest.Before(takeable)) {
+					takeable = a.oldest
 				}
 			}
 			switch {
@@ -171,7 +175,7 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 				d.WaitingRunners++
 				if !r.Busy {
 					d.IdleCanTake++
-					if d.TakeableSince.IsZero() || takeable.Before(d.TakeableSince) {
+					if !takeable.IsZero() && (d.TakeableSince.IsZero() || takeable.Before(d.TakeableSince)) {
 						d.TakeableSince = takeable
 					}
 				}
@@ -210,7 +214,7 @@ func Capabilities(runners []Runner, waiting, window []Job) (sets []Capability, u
 	})
 	sets = make([]Capability, 0, len(all))
 	for _, d := range all {
-		d.Labels = slices.Clone(d.Labels)
+		d.Labels, d.Repos = slices.Clone(d.Labels), slices.Sorted(maps.Keys(d.repos))
 		sets = append(sets, d.Capability)
 	}
 	return sets, unlabelled

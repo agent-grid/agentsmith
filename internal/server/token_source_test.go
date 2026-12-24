@@ -26,6 +26,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 const (
@@ -51,8 +52,8 @@ type appFake struct {
 
 func newAppFake(t *testing.T, now func() time.Time) *appFake {
 	f := &appFake{t: t, now: now, valid: map[string]bool{testLoginToken: true}, used: map[string]int{}, hidden: map[string]bool{}, left: 4500}
-	f.signer = httptest.NewServer(http.HandlerFunc(f.sign))
-	f.github = httptest.NewServer(http.HandlerFunc(f.api))
+	f.signer = testutil.NewServer(t, http.HandlerFunc(f.sign))
+	f.github = testutil.NewServer(t, http.HandlerFunc(f.api))
 	t.Cleanup(f.signer.Close)
 	t.Cleanup(f.github.Close)
 	return f
@@ -152,7 +153,7 @@ func appEnv(t *testing.T, login bool) (*testEnv, *appFake, *syncBuffer) {
 	t.Helper()
 	var e *testEnv
 	f := newAppFake(t, func() time.Time { return e.now() })
-	e = newTestEnvWith(t, func(c *Config) { c.GitHubTokenURL = f.signer.URL + "/token" })
+	e = newTestEnvWith(t, func(c *Config) { c.GitHubTokenURL = f.signer.URL })
 	e.freeze()
 	logs := e.captureLogs()
 	e.srv.jobs.githubBase = f.github.URL
@@ -307,7 +308,7 @@ func TestAppTokenLifecycle(t *testing.T) {
 
 	answers := string(e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)) + string(e.mustStatus(http.StatusOK, "GET", "/api/ui/overview", nil)) +
 		string(e.mustStatus(http.StatusOK, "GET", "/api/ui/github/sync", nil)) + fmt.Sprint(callTool(t, e.srv, "what_needs_attention", nil), callTool(t, e.srv, "fleet_summary", nil))
-	for _, secret := range []string{"TESTINSTALLATION", testSignerCredential, "TESTSIGNERBODY", f.signer.URL} {
+	for _, secret := range []string{"TESTINSTALLATION", testSignerCredential, "TESTSIGNERBODY", f.signer.Listener.Addr().String()} {
 		if strings.Contains(logs.String(), secret) || strings.Contains(answers, secret) {
 			t.Fatalf("%q in the logs or an answer", secret)
 		}
@@ -411,7 +412,7 @@ func TestTokenURLAnswers(t *testing.T) {
 	now := jobTestNow
 	in := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }
 	redirected := false
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected = true }))
+	target := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected = true }))
 	defer target.Close()
 	for name, tc := range map[string]struct {
 		status     int
@@ -432,7 +433,7 @@ func TestTokenURLAnswers(t *testing.T) {
 		"expired":            {200, `{"token":"ghs_TESTTOKEN","expires_at":"` + in(-time.Minute) + `"}`, "asa_TEST", api.TokenErrExpired},
 		"no credential":      {200, `{}`, "", api.TokenErrCredential},
 	} {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tc.status == 302 {
 				w.Header().Set("Location", target.URL)
 			}
@@ -446,9 +447,7 @@ func TestTokenURLAnswers(t *testing.T) {
 	if redirected {
 		t.Error("followed a redirect")
 	}
-	gone := httptest.NewServer(http.NotFoundHandler())
-	gone.Close()
-	tok, err := tokenSourceConfig{URL: gone.URL}.fetchToken(t.Context(), "asa_TEST", nil, time.Now)
+	tok, err := tokenSourceConfig{URL: "http://" + testutil.RefusedAddr(t)}.fetchToken(t.Context(), "asa_TEST", nil, time.Now)
 	checkTokenResult(t, "nobody there", tok, err, api.TokenErrUnreachable)
 }
 
@@ -553,7 +552,7 @@ func TestAppTokenLimits(t *testing.T) {
 		return decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
 	}
 	st := get()
-	want := api.GitHubSyncLimits{PollIntervalS: 60, MinPollIntervalS: 1, RequestsPerHour: 4000, DefaultRequestsPerHour: 400, AppRequestsPerHour: 4000, DefaultAppRequestsPerHour: 4000}
+	want := api.GitHubSyncLimits{PollIntervalS: 60, MinPollIntervalS: 1, RequestsPerHour: 4000, DefaultRequestsPerHour: 400, AppRequestsPerHour: 4000, DefaultAppRequestsPerHour: 4000, QueueIntervalS: 60, DefaultQueueIntervalS: 60}
 	if *st.GitHubSync != want || st.GitHubTokenSource == nil || !st.GitHubTokenSource.InUse {
 		t.Fatalf("limits %+v, want %+v; source %+v", *st.GitHubSync, want, st.GitHubTokenSource)
 	}
@@ -573,6 +572,43 @@ func TestAppTokenLimits(t *testing.T) {
 	if st = get(); st.GitHubAppRequestsPerHour != 9000 {
 		t.Fatalf("a PUT without the cap set it to %d", st.GitHubAppRequestsPerHour)
 	}
+}
+
+// The App token takes over from the login: the fast queue read goes from every
+// 120 s to every 60 s and its cap from 400 to 3,000 (the full sync's to 4,000), with nothing restarted
+// or set, and the next read uses the token.
+func TestQueueIntervalFollowsTheCredential(t *testing.T) {
+	e, f, _ := appEnv(t, true)
+	f.set(signerDown)
+	check := func(source, token string, interval time.Duration, limit, queueLimit int) {
+		t.Helper()
+		e.cycle()
+		f.usedNow()
+		delay, err := e.srv.queueCycle(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred, err := e.srv.pollingCredential(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		hourly, err := e.srv.hourlyLimit(t.Context(), cred)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gh, err := e.st.JobGitHubStatus(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cred.Source != source || delay != interval || hourly != limit || cred.queueLimit(hourly) != queueLimit || e.srv.queueInterval(t.Context()) != interval ||
+			gh.Queue.IntervalS != int(interval.Seconds()) || gh.Queue.Failed || gh.Queue.PauseReason != "" || !slices.Equal(f.usedNow(), []string{token}) {
+			t.Fatalf("%s: every %s, %d an hour, %+v", cred.Source, delay, hourly, gh.Queue)
+		}
+	}
+	check(api.SourcePollToken, testLoginToken, 2*time.Minute, 400, 400)
+	f.set(nil)
+	e.advance(tokenRetryMax)
+	check(api.SourceAppToken, testAppToken(1), time.Minute, 4000, 3000)
 }
 
 // childPID reads the PID a script wrote with `echo $!`.

@@ -20,8 +20,10 @@ const (
 
 // Why is one runner's reason for one group.
 type Why struct {
-	Reason  string
-	Missing []string // WhyLabels: the group's labels the runner lacks
+	Reason string
+	// Missing is the group's labels the runner lacks, whatever the reason; nil
+	// when it lacks none or its labels are not known (absence proves nothing).
+	Missing []string
 }
 
 // otherPlatform reports whether l is an OS or arch label word and have holds
@@ -46,6 +48,9 @@ func Explain(r Runner, g Group) Why {
 	able, possible := r.access(g.Repo)
 	fit, missing := Fits(r.Labels, r.LabelsUnknown, g.Labels)
 	ok := fit == FitYes
+	if fit != FitNo {
+		missing = nil
+	}
 	switch {
 	case fit == FitUnknown && (able || possible):
 		return Why{Reason: WhyUnknown}
@@ -54,14 +59,14 @@ func Explain(r Runner, g Group) Why {
 	case ok && possible:
 		return Why{Reason: WhyPossible}
 	case Reserved(r.Labels):
-		return Why{Reason: WhyReserved}
+		return Why{Reason: WhyReserved, Missing: missing}
 	case (able || possible) && slices.ContainsFunc(missing, func(l string) bool { return otherPlatform(r.Labels, l) }):
 		// Another OS or arch: no label would fix it.
-		return Why{Reason: WhyPlatform}
+		return Why{Reason: WhyPlatform, Missing: missing}
 	case able || possible:
 		return Why{Reason: WhyLabels, Missing: missing}
 	default:
-		return Why{Reason: WhyScope}
+		return Why{Reason: WhyScope, Missing: missing}
 	}
 }
 

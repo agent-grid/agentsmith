@@ -66,6 +66,11 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("POST /api/ui/machines/{id}/revoke", s.requireSession(s.handleMachineRevoke))
 	m.HandleFunc("PUT /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainPut))
 	m.HandleFunc("DELETE /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainDelete))
+	m.HandleFunc("POST /api/ui/machines/{id}/stop-mark", s.requireSession(s.handleStopMark))
+	m.HandleFunc("DELETE /api/ui/machines/{id}/stop-mark", s.requireSession(s.handleStopMark))
+	m.HandleFunc("GET /api/ui/costs", s.requireSession(s.handleCosts))
+	m.HandleFunc("GET /api/ui/cloud-costs", s.requireSession(s.handleCloudCosts))
+	m.HandleFunc("PUT /api/ui/cloud-costs", s.requireSession(s.handleCloudCostsPut))
 	m.HandleFunc("GET /api/ui/settings", s.requireSession(s.handleSettingsGet))
 	m.HandleFunc("PUT /api/ui/settings", s.requireSession(s.handleSettingsPut))
 	m.HandleFunc("PATCH /api/ui/settings", s.requireSession(s.handleSettingsPatch))
@@ -84,6 +89,8 @@ func (s *Server) startFleet(ctx context.Context) {
 	if rows, err := s.Store.ListMachines(ctx); err == nil {
 		s.logOutOfWindow(rows)
 	}
+	s.goBackground(func() { s.keepStopMarks(ctx) })
+	s.goBackground(func() { s.rollMachineHours(ctx) })
 	s.goBackground(func() {
 		t := time.NewTicker(janitorEvery)
 		defer t.Stop()
@@ -217,7 +224,14 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 			out.Status = api.MachineBusy
 		}
 	}
-	out.Runners.Offline = out.Runners.Total - out.Runners.Online
+	// A machine marked stopped holds all its runners; otherwise those whose
+	// own service is stopped on purpose are held, and the rest are offline.
+	if out.Stopped = m.StopMark(now); out.Stopped != nil {
+		out.Runners.MachineStopped = rc.Total
+	} else {
+		out.Runners.Stopped = rc.Stopped
+	}
+	out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped - out.Runners.MachineStopped
 	latest, err := s.Store.LatestSample(ctx, m.ID)
 	if err != nil {
 		return out, err
@@ -242,6 +256,12 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 	if out.Drain, out.Returning, err = drainView(ctx, s.Store, m.ID, on, now); err != nil {
 		return out, err
 	}
+	// A drain comes before a stop mark, as in the Overview and the runner
+	// filter's counts (api.Counts): one reason per runner on every page.
+	if out.Drain != nil && out.Runners.MachineStopped > 0 {
+		out.Runners.MachineStopped, out.Runners.Stopped = 0, rc.Stopped
+		out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped
+	}
 	sp := hourlySparks(samples, m.Host.MemTotal)
 	out.SparkT, out.CPUSpark, out.MemSpark, out.DiskSpark = sp.T, sp.CPU, sp.Mem, sp.Disk
 	return out, nil
@@ -265,6 +285,15 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 	repos, ok := s.projectFilter(w, r)
 	if !ok {
 		return
+	}
+	// no_agent=1 (the Machines page) asks for the runners without an agent too.
+	// Only they follow the runner filter: every machine is listed anyway.
+	noAgent := r.URL.Query().Get("no_agent") == "1"
+	var filter runnerFilter
+	if noAgent {
+		if filter, ok = parseRunnerFilter(w, r); !ok {
+			return
+		}
 	}
 	var serving map[string]bool
 	if len(repos) > 0 {
@@ -300,7 +329,10 @@ func (s *Server) handleMachines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step(ctx, "consent")
-	out := api.List[api.Machine]{Items: []api.Machine{}}
+	out := api.MachineList{List: api.List[api.Machine]{Items: []api.Machine{}}}
+	if noAgent {
+		out.NoAgent = wait.listing.named(repos, filter, wait.now.Stale)
+	}
 	for _, m := range rows {
 		mm, err := s.buildMachine(ctx, m, counts[m.ID], now)
 		if err != nil {
@@ -434,7 +466,18 @@ func (s *Server) handleMachinePatch(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "display_name must be 1–%d bytes", maxString)
 		return
 	}
-	err := s.Store.RenameMachine(r.Context(), r.PathValue("id"), name, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)})
+	id := r.PathValue("id")
+	answered, err := s.confirmCosts(w, r, p.Password, func(passwordHash string) error {
+		return s.Store.RenameMachineIf(r.Context(), id, name, passwordHash, store.DrainActor{Actor: store.ActorDashboard, IP: clientIP(r)}, func(cur store.VMCostChange) error {
+			if passwordHash == "" && renameWidens(cur, id, name) {
+				return errCostsConfirm
+			}
+			return nil
+		})
+	})
+	if answered {
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
 		return

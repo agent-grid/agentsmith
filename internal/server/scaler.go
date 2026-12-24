@@ -1,0 +1,746 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/routing"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/vmcost"
+)
+
+// Start and stop of existing machines (SPEC.md §3.10): what GitHub and the
+// agents say, turned into the demand and capacity internal/scaler decides on.
+
+type scalerState struct {
+	mu sync.Mutex // one decision at a time
+	// asked is what jobs asked for in scalerHistory, as read at askedAt.
+	askedMu sync.Mutex
+	asked   []store.JobAsk
+	askedAt time.Time
+
+	newPower func(api.ScalerAzure) (machinePower, error)
+	powerMu  sync.Mutex
+	power    machinePower // for powerFor; nil before the first use
+	powerFor api.ScalerAzure
+
+	actMu     sync.Mutex
+	base      context.Context // of the server's life, for actions
+	acting    map[string]bool // machines that a goroutine works on
+	refused   map[refusedKey]refusedTry
+	missing   map[int64]missingVM // by row: Azure says that it has no such VM
+	checking  func(locked bool)   // for tests: before sendMu is taken, and right before the row is written
+	written   func()              // for tests: the row is written, and Azure is asked next
+	confirmed func()              // for tests: the password for a change of the costs was right
+	sendMu    sync.Mutex          // from the last check to the row, one at a time
+	listsMu   sync.Mutex
+	lists     map[string]*sharedList // the last fresh read, by scope
+	listMax   time.Duration          // scalerSendAge, but for tests
+	stops     chan struct{}          // scalerStops at once
+	every     time.Duration          // scalerEvery, but for tests
+	readTime  time.Duration          // scalerReadTime, but for tests
+	said      map[int64]jobSaid      // under actMu, by job id
+	asks      []time.Time            // under actMu: when decisions asked for a job (mayAsk)
+	wake      chan struct{}          // the queue was read
+}
+
+func (s *Server) initScaler() {
+	s.scaler.newPower, s.scaler.base = newMachinePower, context.Background()
+	s.scaler.acting, s.scaler.refused = map[string]bool{}, map[refusedKey]refusedTry{}
+	s.scaler.missing = map[int64]missingVM{}
+	s.scaler.lists, s.scaler.stops = map[string]*sharedList{}, make(chan struct{}, scalerStops)
+	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime
+	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
+	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
+}
+
+// scalerLast is the last decision, as it is stored.
+type scalerLast struct {
+	At          time.Time                 `json:"at"`
+	Stale       bool                      `json:"stale"`
+	On          int                       `json:"on"`
+	USDToday    float64                   `json:"usd_today"`
+	DryRunUSD   float64                   `json:"dry_run_usd_today"`
+	USDLimit    float64                   `json:"usd_limit"`
+	ClockBackAt *time.Time                `json:"clock_set_back_at,omitempty"`
+	NoPrice     []string                  `json:"no_price"`
+	NotRecorded []string                  `json:"not_recorded"`
+	Machines    []api.ScalerMachineStatus `json:"machines"`
+	Refusals    []api.ScalerRefusal       `json:"refusals"`
+	// OnSince is since when the listed machines that are on are seen on.
+	OnSince map[string]time.Time `json:"on_since"`
+	// Ready is since when each queued job is ready for a runner, by job id.
+	Ready     map[string]time.Time  `json:"ready"`
+	WrongPool []api.ScalerWrongPool `json:"wrong_pool"`
+	// Unsent is unsentStops.
+	Unsent map[string]time.Time `json:"unsent"`
+	// StaleSince is since when the jobs were read too long ago.
+	StaleSince *time.Time `json:"stale_since,omitempty"`
+	// UnreadSince is since when, without a break, scaler.QueueNotRead holds a real
+	// stop back.
+	UnreadSince *time.Time `json:"unread_since,omitempty"`
+	// HeldSince is since when real starts are held back because no request is left
+	// to ask for their jobs (refusedNotAsked).
+	HeldSince *time.Time `json:"held_since,omitempty"`
+}
+
+// readySince is since when each queued job is ready for a runner: from when it
+// was first seen queued, never from its creation. GitHub does not say when a job
+// left "pending".
+func readySince(last scalerLast, now time.Time, stale bool, queued []routing.Job) map[string]time.Time {
+	out := map[string]time.Time{}
+	if stale { // what is missing now may only not have been read
+		maps.Copy(out, last.Ready)
+	}
+	for _, j := range queued {
+		id := strconv.FormatInt(j.ID, 10)
+		since, seen := last.Ready[id]
+		if !seen {
+			since = j.ReadAt // the read that saw it
+		}
+		if since.IsZero() {
+			since = now
+		}
+		if since.After(now) {
+			since = now
+		}
+		out[id] = since.UTC()
+	}
+	return out
+}
+
+// scale makes and records one decision, unless one is being made. It says what
+// went wrong in the log.
+func (s *Server) scale(ctx context.Context, now time.Time, p waitPicture, settings api.Settings) {
+	if settings.Scaler.Mode == api.ScalerOff || !s.scaler.mu.TryLock() {
+		return
+	}
+	defer s.scaler.mu.Unlock()
+	if err := s.scaleOnce(ctx, now, p, settings); err != nil && ctx.Err() == nil {
+		s.Log.Warn("no scaler decision", "err", err)
+	}
+}
+
+func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, settings api.Settings) error {
+	var last scalerLast
+	prev, err := s.Store.ScalerState(ctx, &last)
+	if err != nil {
+		return err
+	}
+	if prev != "" && now.Equal(last.At) {
+		return nil // decided already
+	}
+	if now.Before(last.At) {
+		// Waiting for that time could take days. RecordScaler dates open rows
+		// back to now, and waits and idle times only look shorter.
+		s.Log.Warn("the clock was set back: scaler decisions go on from now", "last", last.At)
+	}
+	in, d, not, detail, err := s.decide(ctx, now, p, settings, last)
+	if err != nil {
+		return err
+	}
+	onSince := map[string]time.Time{}
+	for _, m := range in.Machines {
+		if !m.OnFrom.IsZero() {
+			onSince[m.ID] = m.OnFrom
+		}
+	}
+	live := func(stop bool) bool { return stop && in.Settings.Stops || !stop && in.Settings.Starts }
+	kind := func(stop bool) string {
+		if live(stop) {
+			return api.ScalerAuto
+		}
+		return api.ScalerDryRun
+	}
+
+	next := scalerLast{At: now.UTC(), Stale: d.Stale, On: d.On, USDToday: in.Spend.USD, DryRunUSD: in.DryRunUSD, ClockBackAt: last.ClockBackAt, USDLimit: settings.VMLimit.USDPerDay,
+		NoPrice: nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
+		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince,
+		Ready: readySince(last, now, in.Stale, p.queued), WrongPool: []api.ScalerWrongPool{}}
+	for _, m := range d.Mismatch {
+		next.WrongPool = append(next.WrongPool, api.ScalerWrongPool{Requires: m.Requires, Jobs: m.Demand, Machines: m.Machines})
+	}
+	if now.Before(last.At) {
+		next.ClockBackAt = &next.At
+	}
+	for _, st := range d.States {
+		next.Machines = append(next.Machines, api.ScalerMachineStatus{MachineID: st.Machine, State: st.State, IdleS: int64(st.Idled / time.Second)})
+	}
+	action := map[bool]string{false: "start", true: "stop"}
+	var rows, act []api.ScalerAction
+	secs := func(d time.Duration) *int64 { v := int64(d / time.Second); return &v }
+	newRow := func(a scaler.Action) api.ScalerAction {
+		row := api.ScalerAction{At: now, MachineID: a.Machine, Action: action[a.Stop], Kind: kind(a.Stop), Refused: a.Refused,
+			Requires: a.Requires, Demand: a.Demand, Takes: a.Takes, USDPerHour: a.USDPerHour, Steps: a.Steps}
+		if a.Stop {
+			since := now.Add(-a.Idled)
+			due := since.Add(in.Settings.Idle)
+			row.IdleS, row.IdleSince, row.DueAt = secs(a.Idled), &since, &due
+		} else {
+			row.WaitedS = secs(a.Waited)
+		}
+		return row
+	}
+	for _, a := range d.Actions {
+		row := newRow(a)
+		if live(a.Stop) {
+			act = append(act, row) // written when it is sent
+		} else {
+			row.Detail = detail
+			rows = append(rows, row)
+		}
+	}
+	refuse := func(ref api.ScalerRefusal, row api.ScalerAction) {
+		next.Refusals = append(next.Refusals, ref)
+		if !slices.Contains(last.Refusals, ref) {
+			row.Refused, row.Detail, row.EndedAt = ref.Reason, ref.Detail, &now
+			rows = append(rows, row)
+		}
+	}
+	for _, r := range append(d.Refusals, s.refusedNow(d.Actions)...) {
+		r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
+		refuse(api.ScalerRefusal{MachineID: r.Machine, Action: action[r.Stop], Reason: r.Reason, Requires: r.Requires, Detail: r.Detail},
+			api.ScalerAction{At: now, MachineID: r.Machine, Action: action[r.Stop], Kind: kind(r.Stop), Requires: r.Requires})
+	}
+	for _, n := range not { // the row says all that it would have been
+		refuse(api.ScalerRefusal{MachineID: n.Machine, Action: action[n.Stop], Reason: n.why, Requires: n.Requires}, newRow(n.Action))
+	}
+	next.Unsent = s.unsentStops(last, now, act)
+	if in.Settings.Stops && slices.ContainsFunc(d.Refusals, func(r scaler.Refusal) bool { return r.Stop && r.Reason == scaler.QueueNotRead }) {
+		if next.UnreadSince = last.UnreadSince; next.UnreadSince == nil || next.UnreadSince.After(now) {
+			next.UnreadSince = &next.At
+		}
+	}
+	if d.Stale { // nothing was decided: what was in force stays, and is not new next time
+		for _, r := range last.Refusals {
+			if r.Reason != scaler.Stale && r.Reason != refusedLists {
+				next.Refusals = append(next.Refusals, r)
+			}
+		}
+		if next.StaleSince = last.StaleSince; next.StaleSince == nil || next.StaleSince.After(now) {
+			next.StaleSince = &next.At
+		}
+		next.HeldSince = last.HeldSince
+	} else if in.Settings.Starts && slices.ContainsFunc(not, func(n notDone) bool { return !n.Stop && n.why == refusedNotAsked }) {
+		if next.HeldSince = last.HeldSince; next.HeldSince == nil || next.HeldSince.After(now) {
+			next.HeldSince = &next.At
+		}
+	}
+	ended := map[int64]string{}
+	for _, e := range d.Ended {
+		ended[e.ID] = e.How
+	}
+	if err := s.Store.RecordScaler(ctx, now, prev, next, rows, ended); err != nil {
+		if errors.Is(err, store.ErrScalerMoved) {
+			return nil // that one counts
+		}
+		return err
+	}
+	if d.Stale != last.Stale {
+		s.Log.Info("scaler", "stale", d.Stale)
+	}
+	for _, r := range rows {
+		s.Log.Info("scaler", "action", r.Action, "kind", r.Kind, "machine_id", r.MachineID, "refused", r.Refused, "detail", r.Detail, "jobs", len(r.Demand))
+	}
+	for _, e := range d.Ended {
+		s.Log.Info("scaler", "row", e.ID, "ended", e.How)
+	}
+	if n, err := s.Store.MarkScalerLostJobs(ctx, now); err != nil {
+		s.Log.Warn("could not look for jobs lost at a stop", "err", err)
+	} else if n > 0 {
+		s.Log.Warn("scaler: a job was lost at a stop", "stops", n)
+	}
+	s.act(act)
+	return nil
+}
+
+// need is what a job requires of a runner; without a repo only the labels.
+type need struct {
+	repo   string
+	labels []string
+}
+
+func newNeed(repo string, labels []string) need {
+	out := need{repo: strings.ToLower(repo)}
+	for _, l := range labels {
+		out.labels = append(out.labels, strings.ToLower(l))
+	}
+	slices.Sort(out.labels)
+	out.labels = slices.Compact(out.labels)
+	return out
+}
+
+// String names the requirement in the core, in rows and in the API.
+func (n need) String() string {
+	if n.repo == "" {
+		return strings.Join(n.labels, ", ")
+	}
+	return n.repo + ": " + strings.Join(n.labels, ", ")
+}
+
+// meets: r is certain to take such a job.
+func (n need) meets(r routing.Runner) bool {
+	if fit, _ := routing.Fits(r.Labels, r.LabelsUnknown, n.labels); fit != routing.FitYes {
+		return false
+	}
+	able, _ := routing.Access(r.Scope, r.Repos, n.repo)
+	return able || n.repo == ""
+}
+
+// scalerHistory is how far back a job keeps what it asked for covered. That is
+// read once in scalerHistoryEvery; what came since, at every decision.
+const (
+	scalerHistory      = 30 * 24 * time.Hour
+	scalerHistoryEvery = time.Hour
+	// scalerShort: jobs of a repo watched for less may not have asked yet for
+	// all they need.
+	scalerShort = 7 * 24 * time.Hour
+)
+
+// newlyWatched are the watched repos with less than scalerShort of history.
+func (s *Server) newlyWatched(ctx context.Context, now time.Time, watched []string) (out []string, err error) {
+	for _, repo := range store.CanonicalJobRepos(watched) {
+		info, err := s.Store.JobRepo(ctx, repo)
+		if err != nil {
+			return nil, err
+		}
+		if info.FirstPoll == nil || now.Sub(*info.FirstPoll) < scalerShort {
+			out = append(out, repo)
+		}
+	}
+	return out, nil
+}
+
+// jobAsks is what jobs asked for in scalerHistory.
+func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, error) {
+	c := &s.scaler
+	c.askedMu.Lock()
+	defer c.askedMu.Unlock()
+	if age := now.Sub(c.askedAt); age < 0 || age >= scalerHistoryEvery {
+		all, err := s.Store.JobLabelSets(ctx, now.Add(-scalerHistory))
+		if err != nil {
+			return nil, err
+		}
+		c.asked, c.askedAt = all, now
+	}
+	// Twice as far back: a job can reach the store later than it was created.
+	recent, err := s.Store.JobLabelSets(ctx, now.Add(-2*scalerHistoryEvery))
+	return append(slices.Clone(c.asked), recent...), err
+}
+
+// stopsHeld is why no machine may be stopped at now on the queue read, in words.
+// While the fast read is paused only full syncs read the queue, and they list
+// only the runs of the last 24 hours: a re-run of an older one is not seen. So
+// a pause holds at once, in words of its own. When the fast read fails instead,
+// QueueHoldsStops holds once its last lists are over 90 s old.
+func (p waitPicture) stopsHeld(now time.Time) string {
+	if p.read != nil && p.read.PauseReason != "" {
+		return "the queue read is paused"
+	}
+	return store.QueueHoldsStops(p.read, now)
+}
+
+// scalerInput is the demand and the capacity now. Demand is only what the last
+// read of the queue saw (Server.queue), and what askJob found out since.
+func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, err error) {
+	set := settings.Scaler
+	second := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld(now), Settings: scaler.Settings{
+		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
+		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
+	needs := map[string]need{}
+	add := func(n need) string { needs[n.String()] = n; return n.String() }
+	ready := readySince(last, now, in.Stale, p.queued)
+	said := s.jobsSaid()
+	for _, j := range p.queued {
+		a, asked := said[j.ID]
+		asked = asked && a.state != jobReady && !j.ReadAt.After(a.at)
+		if routing.Hosted(j.Labels) || asked && a.state != jobHeld {
+			continue
+		}
+		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
+			// Without labels every runner fits, but it may be meant for a group of others.
+			StopOnly: j.EarlierRead || asked || len(j.Labels) == 0, Unknown: len(j.Labels) == 0}
+		if just := now.Add(-scaler.JustReady); asked && w.Since.After(just) {
+			w.Since = just // it is handed out to nobody right now
+		}
+		in.Demand = append(in.Demand, w)
+	}
+	for _, m := range set.MinOn {
+		k := add(newNeed("", m.Labels))
+		in.Settings.MinOn[k] = max(in.Settings.MinOn[k], m.On)
+	}
+
+	// What jobs asked for lately: a machine that serves it is needed. Labels
+	// that no job asked for keep none on.
+	asked := map[string]bool{}
+	history, err := s.jobAsks(ctx, now)
+	if err != nil {
+		if ctx.Err() != nil {
+			return in, err
+		}
+		s.Log.Warn("could not read what jobs asked for: no machine is stopped", "err", err)
+		in.HistoryUnknown = true
+	}
+	for _, a := range history {
+		if !routing.Hosted(a.Labels) {
+			asked[add(newNeed(a.Repo, a.Labels))] = true
+		}
+	}
+
+	f := scalerFacts{now: now, set: set, lists: p.listing.lists, idle: nil}
+	if f.idle, err = s.Store.RunnerIdleSince(ctx); err != nil {
+		return in, err
+	}
+	if f.work, err = s.Store.RunnerWork(ctx, now, now.Add(-in.Settings.Idle)); err != nil {
+		return in, err
+	}
+	if in.Open, in.Known, err = s.scalerOpen(ctx, now); err != nil {
+		return in, err
+	}
+	var ids, silent []string
+	listed := map[string]bool{}
+	for _, m := range set.Machines {
+		listed[m.MachineID] = true
+	}
+	runners := map[string][]routing.Runner{} // machine id → runners, as its Slots
+	for _, rm := range p.machines {
+		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
+		if m.Listed {
+			ids = append(ids, m.ID)
+			if usd, ok := vmcost.Prices(settings.VMPrices).ComputeUSDPerHour(rm.row.DisplayName); ok {
+				m.USDPerHour = &usd
+			}
+			// The record takes a silent machine for off after two minutes. While
+			// GitHub does not say so too, its hours count as missing. A start or
+			// stop that nothing contradicts yet is in the record itself.
+			if m.Power != scaler.Off && !rm.current && !pending {
+				silent = append(silent, m.ID)
+			}
+		}
+		for _, r := range rm.runners {
+			runners[m.ID] = append(runners[m.ID], r.routing(m.ID))
+		}
+		in.Machines = append(in.Machines, m)
+	}
+	// What a listed machine offers a new repo counts as asked for. That only
+	// matters while none could be started again: a job that waits starts one.
+	short, err := s.newlyWatched(ctx, now, settings.WatchedRepos)
+	if err != nil {
+		return in, err
+	}
+	for _, m := range in.Machines {
+		for i, r := range runners[m.ID] {
+			for _, repo := range short {
+				if n := newNeed(repo, r.Labels); m.Listed && m.Slots[i].Online && n.meets(r) {
+					asked[add(n)] = true
+				}
+			}
+		}
+	}
+	// Runners of machines without an agent take jobs too.
+	other := scaler.Machine{Power: scaler.On}
+	for _, r := range p.listing.noAgent {
+		if r.fresh {
+			other.Slots = append(other.Slots, scaler.Slot{Online: !r.old, Free: !r.busy})
+			runners[""] = append(runners[""], r.routing())
+		}
+	}
+	in.Machines = append(in.Machines, other)
+	for i := range in.Machines {
+		m := &in.Machines[i]
+		for j := range m.Slots {
+			m.Slots[j].Kind = newNeed("", runners[m.ID][j].Labels).String()
+			m.Slots[j].Serves, m.Slots[j].Near = map[string]bool{}, map[string]bool{}
+			for k, n := range needs {
+				if r := runners[m.ID][j]; !n.meets(r) {
+					if n.repo != "" && routing.Explain(r, routing.Group{Repo: n.repo, Labels: n.labels}).Reason == routing.WhyLabels {
+						m.Slots[j].Near[k] = true
+					}
+					continue
+				}
+				m.Slots[j].Serves[k] = true
+				if asked[k] && m.Listed && m.Slots[j].Online && !slices.Contains(m.Covers, k) {
+					m.Covers = append(m.Covers, k)
+				}
+			}
+		}
+	}
+
+	spend, err := s.Store.VMComputeToday(ctx, now, ids)
+	if err != nil {
+		if ctx.Err() != nil {
+			return in, err
+		}
+		s.Log.Warn("could not read what the machines cost today: none is started", "err", err)
+	}
+	for _, id := range silent {
+		if !slices.Contains(spend.NotRecorded, id) {
+			spend.NotRecorded = append(spend.NotRecorded, id)
+		}
+	}
+	in.Spend = scaler.Spend{USD: spend.USD, NoPrice: spend.NoPrice, NotRecorded: spend.NotRecorded, Failed: err != nil}
+	for i := range in.Machines {
+		slices.Sort(in.Machines[i].Covers) // the first one missing is the one named
+	}
+	if !set.StartEnabled { // for real, only what is really paid counts
+		if in.DryRunUSD, err = s.Store.ScalerDryRunUSD(ctx, vmcost.DayStart(now), now); err != nil {
+			return in, err
+		}
+	}
+	return in, nil
+}
+
+// scalerOpen is what is under way and what failed lately, and what Azure last
+// said, or was asked, of each machine's power.
+func (s *Server) scalerOpen(ctx context.Context, now time.Time) (out []scaler.Open, known map[string]scaler.Known, err error) {
+	open, err := s.Store.OpenScalerActions(ctx, now.Add(-scaler.FailedHold))
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, a := range open {
+		if a.EndedAt != nil && a.Ended != scaler.EndFailed {
+			continue
+		}
+		o := scaler.Open{ID: a.ID, Machine: a.MachineID, Stop: a.Action == "stop", DryRun: a.Kind == api.ScalerDryRun,
+			At: a.At, Demand: a.Demand, Takes: a.Takes, Failed: a.EndedAt != nil}
+		if a.ConfirmedAt != nil {
+			o.Confirmed = *a.ConfirmedAt
+		}
+		if a.EndedAt != nil {
+			o.Ended = *a.EndedAt
+		}
+		out = append(out, o)
+	}
+	powers, err := s.Store.ScalerPowers(ctx, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	known = map[string]scaler.Known{}
+	for id, p := range powers {
+		known[id] = scaler.Known{Off: p.OffAt, Started: p.StartedAt}
+	}
+	return out, known, nil
+}
+
+// scalerFacts is what is read once for all machines.
+type scalerFacts struct {
+	now   time.Time
+	set   api.ScalerSettings
+	lists map[string]listRead
+	idle  map[[2]string]time.Time
+	work  []store.RunnerWork
+}
+
+// Why it is not known whether a machine works (ScalerRefusal.detail).
+const (
+	scalerSilent      = "agent_silent"
+	scalerNoRunners   = "no_runners"
+	scalerNotListed   = "runner_not_listed" // GitHub's list lacks one, or was not read
+	scalerListOld     = "list_old"
+	scalerNeverIdle   = "idle_not_shown"
+	scalerNoneRunning = "no_listener"
+)
+
+// machine is one machine without what it serves and costs. That it is off, idle
+// or free of a hold needs a current list from GitHub with every runner the
+// agent knows; the agent alone can only make it busier.
+func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
+	m := scaler.Machine{ID: rm.row.ID, Listed: listed, Draining: rm.draining}
+	why, online, working, listeners := "", false, false, 0
+	atWork := false // GitHub says so
+	// The last time the agent called, also when the server refused it.
+	var called time.Time
+	if rm.row.LastSeenAt != nil {
+		called = *rm.row.LastSeenAt
+	}
+	if r := rm.row.Rejected; r != nil && r.LastAt.After(called) {
+		called = r.LastAt
+	}
+	// Whole seconds, as what the scaler did is stored: a call in the same second
+	// does not count as later.
+	m.AgentAt = called.Truncate(time.Second)
+	agentIdle, clock := rm.current, time.Time{}
+	// seenOff: every list was read after that, and it has been silent since.
+	seenOff := !called.IsZero() && f.now.Sub(called) > store.OnlineAfter
+	for _, r := range rm.runners {
+		list, read := f.lists[strings.ToLower(r.scope)]
+		current := read && list.fresh && !list.old && r.listed
+		if !current {
+			if why = scalerNotListed; read && r.listed {
+				why = scalerListOld
+			}
+		}
+		up := r.listener && !r.stopped
+		idleSince, idle := f.idle[[2]string{rm.row.ID, r.rootHash}]
+		// A list read before the runner was up says nothing about it now.
+		notYet := idle && !list.at.After(idleSince)
+		slot := scaler.Slot{Online: current && r.ghOnline && up, Working: current && r.ghBusy,
+			Free: up && !r.busy && !(current && (r.ghBusy || !r.ghOnline && !notYet))}
+		if current {
+			slot.ListAt = list.at.Truncate(time.Second)
+		}
+		m.Slots = append(m.Slots, slot)
+		if at := list.at.Truncate(time.Second); r.listed && r.ghOnline && at.After(m.OnlineAt) {
+			m.OnlineAt = at
+		}
+		online = online || current && r.ghOnline
+		atWork = atWork || r.listed && r.ghBusy
+		working = working || r.busy
+		m.OffersUnknown = m.OffersUnknown || !current || list.noAccess || r.unknown != "" || !strings.Contains(r.scope, "/") && len(r.repos) == 0
+		m.Reserved = m.Reserved || routing.Reserved(r.labels)
+		for _, l := range r.labels {
+			if slices.ContainsFunc(f.set.HoldLabels, func(h string) bool { return strings.EqualFold(h, l) }) {
+				m.Hold = l
+			}
+		}
+		if !list.at.After(called) {
+			seenOff = false
+		}
+		if r.listener {
+			listeners++
+			if agentIdle = agentIdle && idle; idleSince.After(clock) {
+				clock = idleSince
+			}
+		}
+		agentIdle = agentIdle && !r.busy
+		// One GitHub has online may work, whether the agent sees it or not.
+		if r.listener || current && r.ghOnline {
+			if !idle && why == "" {
+				why = scalerNeverIdle
+			}
+			if idle && idleSince.After(m.IdleFrom) {
+				m.IdleFrom = idleSince
+			}
+		}
+	}
+	for _, w := range f.work {
+		if w.MachineID != rm.row.ID && !slices.ContainsFunc(rm.runners, func(r routeRunner) bool {
+			repo, org := routing.Scope(r.scope, w.Repo)
+			return (repo || org) && strings.EqualFold(r.name, w.Runner)
+		}) {
+			continue
+		}
+		if atWork = atWork || w.Running; w.EndedAt.After(m.IdleFrom) {
+			m.IdleFrom = w.EndedAt
+		}
+		if agentIdle = agentIdle && !w.Running; w.EndedAt.After(clock) {
+			clock = w.EndedAt
+		}
+	}
+	if agentIdle && listeners > 0 {
+		m.AgentIdle = clock
+	}
+	switch {
+	case !rm.current && len(rm.runners) > 0 && why == "" && !online && seenOff && !atWork:
+		m.Power = scaler.Off
+		return m
+	case !rm.current && !online:
+		return m // PowerNotKnown
+	}
+	m.Power, m.AgentBusy = scaler.On, rm.current && working
+	switch {
+	case !rm.current:
+		m.BusyWhy = scalerSilent
+	case working || atWork:
+		m.Busy = scaler.Working
+	case len(rm.runners) == 0:
+		m.BusyWhy = scalerNoRunners
+	case why != "":
+		m.BusyWhy = why
+	case listeners == 0:
+		m.BusyWhy = scalerNoneRunning
+	default:
+		m.Busy = scaler.Idle
+	}
+	return m
+}
+
+// maxScalerRows is how many rows ScalerStatus carries.
+const maxScalerRows = 100
+
+func (s *Server) handleScaler(w http.ResponseWriter, r *http.Request) {
+	out, err := s.scalerStatus(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
+	out := api.ScalerStatus{WrongPool: []api.ScalerWrongPool{}, NoPrice: []string{}, NotRecorded: []string{}, Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}}
+	set, err := s.Store.ScalerSettings(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.Mode, out.MaxOn, out.StopEnabled, out.StartEnabled = set.Mode, set.MaxOn, set.StopEnabled, set.StartEnabled
+	out.TagChecked = scalerLive(set)
+	if out.Alerts, err = s.scalerAlerts(ctx, s.Now()); err != nil {
+		return out, err
+	}
+	if out.Alerts == nil {
+		out.Alerts = []api.ScalerAlert{}
+	}
+	if out.Actions, err = s.Store.ScalerActions(ctx, maxScalerRows); err != nil {
+		return out, err
+	}
+	var last scalerLast
+	prev, err := s.Store.ScalerState(ctx, &last)
+	if err != nil || set.Mode == api.ScalerOff {
+		return out, err
+	}
+	// The queue as it is read now: a decision made on a read since grown old
+	// no longer stands.
+	gh, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	now := s.Now()
+	if out.Stale = store.QueueStale(gh.Queue, now); gh.Queue != nil && gh.Queue.ReadAt != nil {
+		out.QueueReadAt, out.QueueAgeS = gh.Queue.ReadAt, secondsSince(now, *gh.Queue.ReadAt)
+	}
+	if prev == "" {
+		return out, nil
+	}
+	rows, err := s.Store.ListMachines(ctx)
+	if err != nil {
+		return out, err
+	}
+	names := map[string]string{}
+	for _, r := range rows {
+		names[r.ID] = r.DisplayName
+	}
+	out.AsOf, out.Stale, out.On, out.USDToday, out.Refusals = &last.At, out.Stale || last.Stale, last.On, last.USDToday, last.Refusals
+	if last.WrongPool != nil {
+		out.WrongPool = last.WrongPool
+	}
+	out.DryRunUSD, out.ClockBackAt = last.DryRunUSD, last.ClockBackAt
+	out.USDLimit, out.NoPrice, out.NotRecorded = last.USDLimit, last.NoPrice, last.NotRecorded
+	prices, err := s.Store.VMPrices(ctx)
+	if err != nil {
+		return out, err
+	}
+	for _, m := range last.Machines {
+		i := slices.IndexFunc(set.Machines, func(c api.ScalerMachine) bool { return c.MachineID == m.MachineID })
+		if i < 0 {
+			continue // left the list since
+		}
+		m.Name, m.Region, m.OS = names[m.MachineID], set.Machines[i].Region, set.Machines[i].OS
+		if usd, ok := prices.ComputeUSDPerHour(m.Name); ok {
+			m.USDPerHour = &usd
+		}
+		out.Machines = append(out.Machines, m)
+	}
+	return out, nil
+}

@@ -21,6 +21,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestEnrollAtomicUnderConcurrency(t *testing.T) {
@@ -147,7 +148,7 @@ const (
 func (e *testEnv) fakeRegistration() *atomic.Int32 {
 	e.t.Helper()
 	var mints atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(e.t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/web/actions/runners/registration-token" {
 			mints.Add(1)
 			testJSON(e.t, w, github.Registration{Token: "asa_TESTREGISTRATION", Expires: e.now().Add(time.Hour)})

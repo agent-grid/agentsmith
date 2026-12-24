@@ -1,6 +1,7 @@
 package web
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -17,7 +18,7 @@ async function overview(mode, tweak = () => {}) {
   d.ov = await handle("GET", "/api/ui/overview?window=1h", null, mode);
   d.machines = (await handle("GET", "/api/ui/machines", null, mode)).items;
   d.details = [];
-  tweak(d.ov);
+  tweak(d.ov, d);
   ov.view(ctx, d);
   return main;
 }
@@ -27,20 +28,21 @@ const parts = main => ["tile:Waiting for a runner", "tile:Running", "tile:Busy r
 `
 
 // Words only a current sync may say.
-var currentOnly = []string{"No job is waiting", "Nothing is running", "Nothing running or waiting", "should start", "waiting now"}
+var currentOnly = []string{"jobs no runner", "Nothing running or waiting", "should start", "waiting now"}
 
 // #507: while GitHub sync is paused, the Overview keeps the last sync's 133
 // waiting and 16 running, each said with its time, age and why, and says what
 // is live. It never states a zero.
 func TestPausedSyncOverview(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 console.log(parts(await overview("paused")));
 process.exit(0);`)
 	for _, want := range []string{
-		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "The oldest had waited 57m 00s as of ", ": far too long.",
+		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "Oldest far too long: 57m 00s",
 		"Had waited 2m 00s , as of ", "Had run ",
 		"tile:Running: Running", " 16 As of ",
-		"1 runner is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since",
+		"1 idle 0 offline 0 jobs had no runner",
 		"The limit is that user's, shared with every other tool",
 		"capability-stale: Waiting jobs: As of ", "Runners and machines are live: the agents report them.",
 		"waiting-stale: As of ", "Some may have started since.",
@@ -63,6 +65,7 @@ process.exit(0);`)
 // Every way for a sync not to be current is said, also with no open job
 // known, and without any sync there is no number at all.
 func TestStaleSyncWithoutOpenJobs(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const none = o => { o.running = []; o.live = { total: 0, waiting: 0, queued: 0, oldest_created_at: null, running: 0, running_fleet: 0, unconfirmed: 0 }; Object.assign(o.waiting, { jobs: 0, groups: [], idle_can_take: 0, idle_possible: 0, idle_cant_take: 0 }); o.capability = []; };
 console.log(parts(await overview("paused", none)));
@@ -78,9 +81,9 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, wants := range [][]string{
-		{"No job was waiting then.", "Nothing was running then.", "GitHub sync paused until", "Nothing was running or waiting as of "},
-		{"GitHub sync is failing", "No job was waiting then."},
-		{"Not known: GitHub is not connected, and no sync has succeeded yet.", "Waiting jobs are not known.", "Running and waiting jobs are not known"},
+		{" 0 As of ", "GitHub sync paused until", "Nothing was running or waiting as of "},
+		{"GitHub sync is failing", " 0 As of "},
+		{"Not known: GitHub is not connected, and no sync has succeeded yet.", "– not available jobs had no runner", "Running and waiting jobs are not known"},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(p[i], want) {
@@ -97,16 +100,17 @@ process.exit(0);`)
 		t.Errorf("never synced shows a number:\n%s", p[2])
 	}
 	// A current sync still says it plainly.
-	for _, want := range []string{"No job is waiting.", "Nothing is running.", "Nothing running or waiting."} {
+	for _, want := range []string{" 0 jobs no runner", "Nothing running or waiting."} {
 		if !strings.Contains(p[3], want) {
 			t.Errorf("a current sync lacks %q in\n%s", want, p[3])
 		}
 	}
 }
 
-// Jobs, Machines and "Matching runners now" mark last known jobs too; the
+// Jobs, Machines and "Runners in this group now" mark last known jobs too; the
 // runner counts are the agents' and never turn unknown with GitHub's groups.
 func TestStaleSyncOtherPages(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const jobs = await import("./js/pages/jobs.js");
 const labels = await import("./js/runnerlabels.js");
@@ -141,9 +145,9 @@ process.exit(0);`)
 	for _, want := range []string{
 		"jobs: 133 open jobs below last known As of ", "They may have started or finished since.",
 		"No matching jobs. Open jobs are last known, as of ",
-		"12 matching · 12 online · 12 busy · 0 reserved Runner states are live, from the agents. Runner group membership is as GitHub last verified it.",
+		"12 runners in this group with this label · 12 online · 12 busy Runner states are live, from the agents. Runner group membership is as GitHub last verified it.",
 		"106 jobs waiting as of ", "GitHub sync is not current.",
-		"scoped: true Matching runners now ",
+		"scoped: true Runners with this label now ",
 		"machines: true",
 		"frozen overview: true", "frozen scoped overview: true", "frozen jobs: true", "rows: true", "current: false",
 	} {
@@ -167,6 +171,7 @@ process.exit(0);`)
 // keep the live busy and online counts and say when membership was verified.
 // "status unknown" is only for a machine whose own agent did not report.
 func TestStaleGroupMembershipKeepsLiveCountsOnMachines(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const machines = await import("./js/pages/machines.js");
 const labels = await import("./js/runnerlabels.js");
@@ -190,9 +195,15 @@ process.exit(0);`)
 	if len(lines) != 4 {
 		t.Fatalf("output:\n%s", got)
 	}
-	for _, want := range []string{"6 matching 6 busy · 6 online group membership as of ", "5 matching 4 busy · 5 online group membership as of "} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("lacks %q in %q", want, lines[0])
+	// One cell has the live count first and, after it, when the membership
+	// was verified; the machine's own note may stand between the two.
+	cells := strings.Split(strings.TrimPrefix(lines[0], "stale: "), " | ")
+	for _, want := range []string{"6 busy of 6 online", "4 busy of 5 online"} {
+		if !slices.ContainsFunc(cells, func(cell string) bool {
+			rest, live := strings.CutPrefix(cell, want+" ")
+			return live && strings.Contains(rest, "group membership as of ") && !strings.Contains(cell, "status unknown")
+		}) {
+			t.Errorf("no cell starts with %q and then says \"group membership as of \": %q", want, lines[0])
 		}
 	}
 	if strings.Contains(lines[0], "status unknown") || !strings.Contains(lines[1], "Busy and online counts are live, from the agents.") {
@@ -210,6 +221,7 @@ process.exit(0);`)
 // drawn five hours later has the same waits, tones and rows; only the age of
 // the sync changes. Jobs that had waited a short time then never look late.
 func TestPausedWaitsDoNotGrow(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const real = Date.now;
 const answer = (await handle("GET", "/api/ui/overview?window=1h", null, "paused"));
@@ -241,7 +253,7 @@ for (const [name, min] of [["short", 8], ["long", 12]]) {
   const now = await page(min, 0), later = await page(min, 5);
   const text = now.replace(/<[^>]*>/g, "").replace(/\s+/g, " ");
   console.log(name + ": same " + (now === later) + ", waits " + new Set(text.match(/[Hh]ad waited \d+m \d+s/g)).has("had waited " + min + "m 00s") +
-    ", long " + /a long wait|far too long/.test(text) + ", row " + /Oldest had waited 12m 00s as of/.test(text) + ", clock " + /had waited \d+m 00s as of \d\d:\d\d PT/.test(text));
+    ", long " + /long wait|far too long/.test(text) + ", row " + /Oldest had waited 12m 00s as of/.test(text) + ", clock " + /had waited \d+m 00s as of \d\d:\d\d PT/.test(text));
   if (now !== later) { let i = 0; while (now[i] === later[i]) i++; console.log(now.slice(Math.max(0, i - 200), i + 100) + "\n=>\n" + later.slice(Math.max(0, i - 200), i + 100)); }
 }
 process.exit(0);`)
@@ -254,6 +266,7 @@ process.exit(0);`)
 
 // The Machines tooltip says when its jobs waited, too.
 func TestMachineWaitingTipLastKnown(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const mw = { match_runners: 2, match_busy: 1, possible_runners: 1, possible_busy: 0, pressure: [], idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }], stale: true, as_of: "2026-01-02T03:04:05Z" };
 console.log(w.machineWaitingTip(mw).join("|"));`)
@@ -268,6 +281,7 @@ console.log(w.machineWaitingTip(mw).join("|"));`)
 // #507: a slowed sync whose data is over 15 minutes old, the next one due in
 // three: last known, with when the next one comes.
 func TestSlowedPastItsTimeSaysWhenNext(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 console.log(parts(await overview("paused", o => {
   const last = new Date(Date.now() - 15.1 * 60e3).toISOString();
@@ -293,6 +307,7 @@ process.exit(0);`)
 // Machine detail has no sync line of its own: with last known jobs in its
 // table, one says as of when, since the rows' cells do not.
 func TestMachineJobsSayAsOfWhen(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
 const { jobsPanel } = await import("./js/pages/machine.js");
 const now = Date.now(), ago = m => new Date(now - m * 60e3).toISOString();

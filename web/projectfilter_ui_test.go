@@ -35,6 +35,7 @@ func runProjectStateJS(t *testing.T, body string) string {
 // the remembered filter fills an empty URL, the old ?repo= reads as the
 // filter, unwatched and malformed names are dropped, clearing clears both.
 func TestProjectFilterState(t *testing.T) {
+	t.Parallel()
 	out := runProjectStateJS(t, `
 const watched = ["acme/web", "acme/api", "acme/docs"];
 const show = (name, r) => console.log(name + " repos=" + r.repos.join(",") + " url=" + r.url + " remember=" + (r.remember === null ? "-" : JSON.stringify(r.remember)));
@@ -70,6 +71,7 @@ console.log("search " + search(watched, "AP").join(","));`)
 // The Jobs page has no Repo dropdown of its own: the global picker
 // replaces it, and its old ?repo= links become ?repos=.
 func TestJobsPageHasNoRepoDropdown(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("static/js/pages/jobs.js")
 	if err != nil {
 		t.Fatal(err)
@@ -94,6 +96,7 @@ func TestJobsPageHasNoRepoDropdown(t *testing.T) {
 // included (SPEC §7.1): apply acme/web on Overview, Back is All projects
 // again, Forward is acme/web; only a fresh visit uses the remembered one.
 func TestProjectFilterBackForward(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const entries = [{ url: "#/overview", state: null }];
 let at = 0;
@@ -156,6 +159,7 @@ await show("fresh visit after all");`)
 // The picker is the first header action on every page that has one, so it
 // sits in the same place everywhere (SPEC §7.1).
 func TestProjectPickerFirstInHeader(t *testing.T) {
+	t.Parallel()
 	pages, err := filepath.Glob("static/js/pages/*.js")
 	if err != nil {
 		t.Fatal(err)
@@ -186,6 +190,7 @@ func TestProjectPickerFirstInHeader(t *testing.T) {
 // unwatched from this dashboard drops out of the filter at once, with a
 // notice, instead of a 400 and Retry.
 func TestProjectFilterStaleLoads(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
@@ -274,6 +279,7 @@ process.exit(0);`)
 // A stale filter's 400 is recovered once by the router (refresh the watched
 // list, load again), never a Retry loop.
 func TestProjectFilterStaleRejectionRecovered(t *testing.T) {
+	t.Parallel()
 	src, err := os.ReadFile("static/js/app.js")
 	if err != nil {
 		t.Fatal(err)
@@ -290,6 +296,7 @@ func TestProjectFilterStaleRejectionRecovered(t *testing.T) {
 // A repo watched since the list was cached (another tab) is kept: the
 // picker asks again before it drops a name.
 func TestProjectFilterNewlyWatchedKept(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const entries = [{ url: "#/overview", state: null }];
 const store = new Map();
@@ -318,6 +325,7 @@ console.log((sel.repos.join(",") || "all") + " dropped=" + sel.dropped.length + 
 // the deep link); a pending Settings answer delivered after Settings → Watch
 // is assigned, before hashchange, writes nothing either.
 func TestProjectFilterPendingNavigation(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const entries = [{ url: "#/jobs?repos=acme/api&window=7d", state: null }];
 const store = new Map();
@@ -378,6 +386,7 @@ process.exit(0);`)
 // and the chip, send repos=, and Capacity and Machines say what is
 // fleet-wide; Machines dims what doesn't serve the filter.
 func TestProjectFilterOnEveryPage(t *testing.T) {
+	t.Parallel()
 	for _, page := range []string{"overview", "jobs", "repos", "benchmarks", "capacity", "machines"} {
 		src, err := os.ReadFile("static/js/pages/" + page + ".js")
 		if err != nil {
@@ -405,6 +414,7 @@ func TestProjectFilterOnEveryPage(t *testing.T) {
 // don't move with a filter (review of #162: load went 9% to 6%); only the
 // queue rows narrow, and project carries the selected repos' share.
 func TestProjectFilterMockCapacityFleetWide(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map();
 globalThis.window = globalThis;
@@ -433,6 +443,7 @@ process.exit(0);`)
 // repos have jobs (Codex slot 1, #162): two machines without samples and one
 // started job, then an idle repo selected. Only the project row may be empty.
 func TestProjectFilterCapacityIdleRepo(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
@@ -470,6 +481,7 @@ process.exit(0);`)
 // repo=acme/web&repos=ACME/API, drops the incompatible pick from the request
 // and the URL instead of sending it and showing Retry.
 func TestProjectFilterBenchmarksPick(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const entries = [{ url: "", state: null }];
 const store = new Map();
@@ -507,6 +519,7 @@ await open("#/benchmarks?repo=acme/api&repos=ACME/API", "");`)
 }
 
 func TestRunnerLabelFilterNavigationAndInventory(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `
 const store = new Map([["agentsmith.runnerLabels", "linux"]]);
 let entry = { hash: "#/overview?runner_labels=linux", state: null };

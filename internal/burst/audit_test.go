@@ -100,7 +100,7 @@ func TestAuditRows(t *testing.T) {
 		{"Delete all, twice, and Resume, twice", func(w *world) {
 			w.mustStart()
 			for range 2 {
-				if err := w.e.DeleteAll(w.t.Context(), "dashboard"); err != nil {
+				if err := w.deleteAll("dashboard"); err != nil {
 					w.t.Fatal(err)
 				}
 			}
@@ -253,7 +253,7 @@ func TestAuditAfterAStop(t *testing.T) {
 	t.Run("after the VM was found gone", func(t *testing.T) {
 		w := newWorld(t)
 		w.mustStart()
-		if err := w.e.DeleteAll(t.Context(), "cli"); err != nil {
+		if err := w.deleteAll("cli"); err != nil {
 			t.Fatal(err)
 		}
 		w.e.Ledger = dying{w.st, new(int)}
@@ -295,7 +295,7 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 	}{
 		{"a VM that failed", func(w *world) error { w.failVMs(); return w.pass(minute) }, []string{"server burst_vm_deleted provision_failed"}},
 		{"end time", func(w *world) error { _ = w.pass(3 * 60 * minute); return errDown }, []string{"server burst_vm_deleted expired"}},
-		{"Delete all", func(w *world) error { return w.e.DeleteAll(w.t.Context(), "dashboard") },
+		{"Delete all", func(w *world) error { return w.deleteAll("dashboard") },
 			[]string{"dashboard burst_pause delete_all", "server burst_vm_deleted delete_all"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -401,7 +401,7 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 	t.Run("pause and Resume", func(t *testing.T) {
 		w := newWorld(t)
 		fix := w.breakAudit()
-		_ = w.e.DeleteAll(t.Context(), "dashboard")
+		_ = w.deleteAll("dashboard")
 		if p, err := w.e.PauseState(t.Context()); err == nil || !p.Paused() {
 			t.Fatalf("%+v, %v", p, err)
 		}
@@ -409,7 +409,7 @@ func TestAuditThatCannotBeWritten(t *testing.T) {
 		w.mustPass(minute)
 		w.wantPaused(burst.PauseDeleteAll)
 		fix = w.breakAudit()
-		if err := w.e.Resume(t.Context(), "dashboard"); err == nil {
+		if err := w.e.Resume(t.Context(), "dashboard", ""); err == nil {
 			t.Error("Resume without its row")
 		}
 		w.wantPaused(burst.PauseDeleteAll)
@@ -474,7 +474,7 @@ func TestClientsReplacedMeanwhile(t *testing.T) {
 	// account any more.
 	w, other = newWorld(t), newWorld(t)
 	w.onCreate = func() {
-		if err := w.e.DeleteAll(t.Context(), "dashboard"); err != nil {
+		if err := w.deleteAll("dashboard"); err != nil {
 			t.Error(err)
 		}
 		r := w.row()

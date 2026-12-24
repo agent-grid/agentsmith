@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +17,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/internal/runner"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 func TestRemoteDoctorGuidanceIsClientOwned(t *testing.T) {
@@ -176,7 +176,7 @@ func TestElevatedDoctorUsesPipeWithoutHomeFallback(t *testing.T) {
 func TestServiceDoctorReadOnlyCredentialCheck(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusForbidden} {
 		requests := []string{}
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests = append(requests, r.Method+" "+r.URL.Path)
 			switch r.URL.Path {
 			case "/healthz":

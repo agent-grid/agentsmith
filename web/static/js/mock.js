@@ -3,10 +3,12 @@ import { mockAdmission } from './admission.js';
 // matches internal/api/types.go: field names, nullability and envelopes.
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
-import { BURST_DEFAULT, BURST_DEMO, overviewBurst } from './mock_burst.js';
-import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
+import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, QUEUE_UNREAD_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
+import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
+import { scalerLimit, scalerPatch, scalerSettings, scalerStatus } from './mock_scaler.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
 import { fullestDisk } from './pressure.js';
@@ -42,11 +44,19 @@ const GiB = 1024 ** 3;
 const T0 = Date.now();
 // ?mock=healthy: the same fleet with every machine and runner up and no
 // backlog. Read once, because the history is simulated at load.
-const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') === 'healthy'; } catch { return false; } })();
+// ?mock=stopped is healthy plus build-1, one of whose runners is stopped on purpose.
+// ?mock=stopped, heldall, heldmixed: build-1 and its five observed runners. on:
+// the runners whose service is disabled; off: those that are down without it.
+// ?mock=helddown: none online, two stopped on purpose and three down.
+// ?mock=heldmachine: build-1 is offline and marked as stopped on purpose.
+const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], off: [] }, heldmixed: { on: [1, 2], off: [3] }, helddown: { on: [1, 2], off: [3, 4, 5] }, heldmachine: { on: [], off: [], marked: true } };
+const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
 const SCENARIO = (() => { try { return sessionStorage.getItem('agentsmith.mock') || ''; } catch { return ''; } })();
+// The state 'offline' (set by scripts/ui-check, no ?mock= name): no machine
+// drains, so those that are down count as offline.
 // ?mock=ownrunners: every job without an agent ran on the operator's own
 // self-hosted runners: no GitHub-hosted, no third party, nothing unknown.
 const OWN_ONLY = SCENARIO === 'ownrunners';
@@ -126,6 +136,12 @@ const MACHINES = [
     agent: { protocol_version: 2 },
     offlineSince: null,
   }] : []),
+  ...(HELD[SCENARIO] ? [{
+    id: 'm-1c5e9a37', display_name: 'build-1', perf: 1.0, idle: 4, disk_total: 476 * GiB, disk_used: 190 * GiB,
+    host: { swap_total: 8 * GiB, hostname: 'build-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 16, mem_total: 64 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
+    agent: { protocol_version: 2 },
+    offlineSince: HELD[SCENARIO].marked ? T0 - 2 * HOUR : null,
+  }] : []),
 ].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
 
 // Load averages as the agent reports them: null on Windows (none there).
@@ -134,7 +150,7 @@ const loadOf = (m, v) => (m.host.os === 'windows' ? null : round1(v));
 // Drains by machine id (SPEC.md §3.4). from: the request; kind picks the
 // scenario drainView renders. ?mock=healthy has none. Mutated by PUT and
 // DELETE /drain.
-const DRAINS = new Map(HEALTHY ? [] : [
+const DRAINS = new Map(HEALTHY || SCENARIO === 'offline' ? [] : [
   ['m-7f3a1c20', { kind: 'draining', from: T0 - 18 * MIN, until: 'reboot', by: 'dashboard' }],
   ['m-c41d8e09', { kind: 'idle', from: T0 - 25 * MIN, until: 'undrain', by: 'cli' }],
   ['m-5e0f6a3b', { kind: 'drained', from: T0 - 4 * HOUR, until: 'undrain', by: 'dashboard', drainedAt: T0 - 3 * HOUR - 40 * MIN }],
@@ -173,6 +189,9 @@ const RUNNERS = [
   { machine: 'mini-3', root_hash: '4c5d6e7f8091', name: 'mini-3-4c5d', scope: 'acme', github_runner_id: 107, managed: true, version: '2.321.0', labels: [...MAC, 'mac-fleet', 'self-hosted-ci'] },
   { machine: 'box-3', root_hash: '8e9fa0b1c2d3', name: 'box-3-8e9f', scope: 'acme', github_runner_id: 108, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
   { machine: 'box-4', root_hash: '2a3b4c5d6e7f', name: 'box-4-2a3b', scope: 'acme', github_runner_id: 109, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
+  // ?mock=stopped: five observed runners, the last one's service disabled.
+  ...(HELD[SCENARIO] ? [1, 2, 3, 4, 5].map(n => ({ machine: 'build-1', root_hash: `b1d0c0de000${n}`, name: `build-1-${n}`,
+    scope: 'acme/web', github_runner_id: 200 + n, managed: false, github_labels: [...LNX], ...(HELD[SCENARIO].on.includes(n) ? { stoppedAt: DATA_START, disabled: true } : HELD[SCENARIO].off.includes(n) ? { stoppedAt: DATA_START } : {}) })) : []),
 ];
 
 const RUNNER_GROUPS = [
@@ -534,15 +553,20 @@ const state = {
     backfill_hours: 72,
     merges_per_day_target: 0,
     provider_rules: [],
-    burst: SCENARIO === 'burst' ? BURST_DEMO : BURST_DEFAULT,
+    vm_prices: [],
+    vm_limit: scalerLimit(SCENARIO),
+    scaler: scalerSettings(SCENARIO),
+    // ?mock=costs lists two machines of its own; the rest of the scaler is the default.
+    ...(SCENARIO === 'costs' ? { ...COST_SETTINGS, scaler: { ...scalerSettings(''), ...COST_SETTINGS.scaler } } : {}),
+    burst: burstSettings(SCENARIO),
     github_token_set: true,
     provision_token_set: false,
-    burst_azure_secret_set: false,
-    burst_github_token_set: false,
+    ...burstCredentials(SCENARIO),
     mcp_operate: false,
     public_url: PUBLIC_URL,
   },
 };
+if (SCENARIO === 'costs') seedBill(Date.now());
 // The empty scenario has its own settings, so setup can leave the empty state.
 state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false };
 
@@ -633,7 +657,8 @@ function summary(jobs, waits = []) {
     duration_p95_s: pctl(done.map(j => j.duration_s), 95),
     duration_p99_s: pctl(done.map(j => j.duration_s), 99),
     duration_mean_s: mean(done.map(j => j.duration_s)),
-    duration_max_s: pctl(done.map(j => j.duration_s), 100),
+    duration_max_s: pctl(done.map(j => j.duration_s), 100), duration_jobs: done.filter(j => typeof j.duration_s === 'number').length,
+    failed: done.filter(j => j.conclusion === 'failure' || j.conclusion === 'timed_out').length, cancelled: done.filter(j => j.conclusion === 'cancelled').length,
     queue_jobs: over.of, queue_over_5m: over.n, queue_over_5m_pct: over.pct,
   };
 }
@@ -826,7 +851,7 @@ function githubStatus(now) {
   }
   return {
     configured: true, source: token.in_use ? 'app_token' : token.fallback, watched_repos: state.cur.watched_repos.length,
-    last_success_at: iso(now - 23 * S), rate_remaining: token.in_use ? 4310 : 4812, token_source: token, retry_pending: !!gh.retrying,
+    last_success_at: iso(now - 23 * S), queue: { interval_s: token.in_use ? 60 : 120, read_at: iso(now - 23 * S) }, rate_remaining: token.in_use ? 4310 : 4812, token_source: token, retry_pending: !!gh.retrying,
     poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour,
   };
 }
@@ -851,6 +876,7 @@ function loginStatus(now) {
     configured: true,
     watched_repos: state.cur.watched_repos.length,
     last_success_at: iso(now - 23 * S),
+    queue: { interval_s: 120, read_at: iso(now - 23 * S) },
     rate_remaining: 4812,
     ...(SCENARIO === 'slowed' ? { last_success_at: iso(now - 90 * S), rate_remaining: 1810, slowed_by: 'github_reserve', next_sync_at: iso(now + 3.5 * MIN), current_until: iso(now + 5.5 * MIN) } : {}),
     poll_interval_s: syncLimits().poll_interval_s,
@@ -880,12 +906,16 @@ function overview(q, mode) {
   for (const m of machines) {
     const st = status(m);
     if (hasDrain(m)) mc.draining++;
+    else if (st === 'offline' && STOP_MARKS.has(m.id)) mc.stopped = (mc.stopped || 0) + 1;
     else if (st === 'offline') mc.offline++;
     else { mc.online++; if (st === 'busy') mc.busy++; }
   }
   const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const r of data.runners) {
+    // Held on purpose, each runner once: draining, machine stopped, service stopped.
     if (hasDrain(runnerMachine(r))) rc.draining++;
+    else if (status(runnerMachine(r)) === 'offline' && STOP_MARKS.has(runnerMachine(r).id)) rc.machine_stopped = (rc.machine_stopped || 0) + 1;
+    else if (r.disabled) rc.stopped = (rc.stopped || 0) + 1;
     else if (runnerListening(r, now)) {
       rc.online++;
       if (runnerBusy(data, r, now)) rc.busy++;
@@ -1152,6 +1182,9 @@ function drainSummary(m, d) {
 
 const hasDrain = m => DRAINS.has(m.id);
 
+// Stop marks set in this tab (POST and DELETE …/stop-mark).
+const STOP_MARKS = new Map(HELD[SCENARIO]?.marked ? [['m-1c5e9a37', { at: iso(T0 - 2 * HOUR), by: 'user' }]] : []);
+
 function machineView(data, m, now) {
   const online = machineOnline(m, now);
   const lastSeen = lastCheckIn(m, now);
@@ -1161,6 +1194,10 @@ function machineView(data, m, now) {
   const rOnline = rs.filter(r => runnerListening(r, at)).length;
   const rBusy = rs.filter(r => runnerListening(r, at) && runnerBusy(data, r, at)).length;
   const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
+  // A marked machine holds all its runners; otherwise the disabled ones are held.
+  const stopped = rs.filter(r => r.disabled).length;
+  if (!online && STOP_MARKS.has(m.id)) Object.assign(counts, { machine_stopped: rs.length, offline: 0 });
+  else if (stopped) { counts.stopped = stopped; counts.offline -= stopped; }
   // last 24 h, hourly: one entry per clock hour with samples (spark_t is
   // the hour's start), so all three series stay aligned and null-free.
   const hours = buckets('24h', now, HOUR);
@@ -1188,6 +1225,7 @@ function machineView(data, m, now) {
     status: machineStatus(data, m, now),
     created_at: iso(m.created_at),
     last_seen_at: iso(lastSeen),
+    stopped: machineStatus(data, m, now) === 'offline' ? STOP_MARKS.get(m.id) : undefined,
     latest: {
       t: iso(lastSeen),
       cpu_pct: round1(cpu),
@@ -1200,6 +1238,7 @@ function machineView(data, m, now) {
       disk_used: m.disk_used,
       // mini-2's older agent reports neither swap_total nor disks.
       ...('swap_total' in m.host ? { disks: [{ mount: '/', total: m.disk_total, used: m.disk_used }, ...(m.data_disk ? [m.data_disk] : [])] } : {}),
+      ...('swap_total' in m.host ? { cpu: cpuStats(m, cpu), pressure: pressureOf(m, cpu) } : {}),
       // null when runner discovery failed at that tick (mini-2's last one did)
       runners_online: m.discoveryFailed ? null : rOnline,
       runners_busy: m.discoveryFailed ? null : rBusy,
@@ -1219,6 +1258,35 @@ function machineView(data, m, now) {
     disk_spark: diskSpark,
   };
 }
+
+// Sample.cpu: the first cores work hardest. Only Linux counts iowait, steal
+// and the run queue.
+function cpuStats(m, cpu) {
+  const n = m.host.cores, avg = [], max = [];
+  for (let i = 0; i < n; i++) {
+    const v = Math.min(100, cpu * 1.6 * (1 - (i / n) * 0.75));
+    avg.push(Math.round(v));
+    max.push(Math.round(Math.min(100, v * 1.4 + 5)));
+  }
+  return {
+    seconds: 10, max_pct: round1(Math.min(100, cpu * 1.35 + 4)), saturated_pct: saturated(cpu),
+    user_pct: round1(cpu * 0.8), system_pct: round1(cpu * 0.2),
+    ...(m.host.os === 'linux' ? { iowait_pct: round1((100 - cpu) * 0.04), steal_pct: 0, run_queue_max: Math.round(cpu / 6) } : {}),
+    cores_avg: avg, cores_max: max,
+  };
+}
+// Sample.pressure: stall shares on Linux, levels on macOS.
+function pressureOf(m, cpu) {
+  if (m.host.os === 'windows') return undefined;
+  const swap = m.host.os === 'linux' ? { swap_in_bps: 0, swap_out_bps: 0 } : { swap_in_bps: Math.round(cpu * 4096), swap_out_bps: Math.round(cpu * 1024) };
+  if (m.host.os !== 'linux') return { ...swap, mem_level: 1, thermal: cpu > 80 ? 1 : 0 };
+  return { ...swap, cpu_some_pct: round1((cpu * cpu) / 250), mem_some_pct: round1(cpu / 90), mem_full_pct: round1(cpu / 200), io_some_pct: round1(2 + cpu / 12), io_full_pct: round1(1 + cpu / 25) };
+}
+const pressurePoint = (p = {}) => ({
+  psi_cpu_pct: p.cpu_some_pct ?? null, psi_mem_pct: p.mem_some_pct ?? null, psi_io_pct: p.io_some_pct ?? null,
+  swap_in_bps: p.swap_in_bps ?? null, swap_out_bps: p.swap_out_bps ?? null, mem_level: p.mem_level ?? null, thermal: p.thermal ?? null,
+});
+const saturated = cpu => round1(Math.max(0, Math.min(100, (cpu - 55) * 2)));
 
 // internal/version.Compare, for the mock's strings.
 function drift(agent, server) {
@@ -1340,6 +1408,10 @@ function runnerLabels(q, mode, waiting = false) {
       if (!fit) { counts.labels_unknown = (counts.labels_unknown || 0) + 1; continue; }
       counts.total++;
       if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
+      // As the server: draining, then machine stopped, then service stopped.
+      if (m.drain) counts.draining = (counts.draining || 0) + 1;
+      else if (m.stopped) counts.machine_stopped = (counts.machine_stopped || 0) + 1;
+      else if (r.service_state === 'disabled') counts.stopped = (counts.stopped || 0) + 1;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;
@@ -1417,9 +1489,12 @@ function machineDetail(id, q, mode) {
       t: iso(bt),
       cpu_pct: round1(cpu),
       cpu_max_pct: round1(Math.min(100, cpu * 1.35 + 4)),
+      cpu_saturated_pct: 'swap_total' in m.host ? saturated(cpu) : null,
+      samples: Math.round((b1 - b0) / (10 * S)),
       mem_pct: round1(38 + (on ? busy / on : 0) * 30 + wobble(b0 / 900000) * 5),
       load1: loadOf(m, (cpu / 100) * m.host.cores * 1.1),
       busy_runners: round1(busy),
+      ...pressurePoint('swap_total' in m.host ? pressureOf(m, cpu) : undefined),
     });
   }
   const lastSeen = lastCheckIn(m, now);
@@ -1430,6 +1505,7 @@ function machineDetail(id, q, mode) {
     if (r.scope) st.scope = r.scope;
     if (r.github_runner_id) st.github_runner_id = r.github_runner_id;
     if (r.failingSince && now >= r.failingSince) st.failing = true;
+    if (r.disabled) st.service_state = 'disabled';
     if (r.managed) { st.version = r.version; st.labels = r.labels; }
     const out = { ...st, machine_id: m.id, last_seen_at: iso(lastSeen) };
     if (r.name && r.github_runner_id) {
@@ -1558,7 +1634,7 @@ function jobsList(q, mode) {
     if (want.machine && v.machine_id !== want.machine) continue;
     if (want.ran_on && v.ran_on !== want.ran_on) continue;
     if (want.provider && v.provider !== want.provider) continue;
-    if (want.status && v.status !== want.status) continue;
+    if (want.status && !statusFits(v, want.status)) continue;
     if (want.conclusion && v.conclusion !== want.conclusion) continue;
     if (want.branch && v.branch !== want.branch) continue;
     rows.push(v);
@@ -1569,6 +1645,17 @@ function jobsList(q, mode) {
   const out = { ...frozenSince(github), items, github };
   if (offset + limit < rows.length) out.next_cursor = encodeCursor(offset + limit);
   return out;
+}
+
+async function jobDetail(id, mode) {
+  const { jobStates, startedBy } = await import('./mock_job.js');
+  const now = Date.now(), n = Number(id), github = githubStatus(now);
+  const listed = scenarioData(mode).jobs.find(j => j.id === n && !j.skipped), v = listed && jobAt(listed, now);
+  const job = (WAITING_MODES.includes(mode) && waitingJob(n)) || (v && { ...(github.stale ? staleJob(v, github.last_success_at) : v), github });
+  if (job) return { ...frozenSince(job.github), started_by: startedBy(job), ...job };
+  const state = jobStates(now).find(j => j.id === n);
+  if (!state) throw new ApiError(404, 'not_found', 'not found');
+  return { ...frozenSince(state.github), ...state };
 }
 
 function rollupStats(jobs, waits) {
@@ -1824,6 +1911,13 @@ function capacity(q, mode) {
       load_pts: share !== null && full.fleet.load_pct !== null ? round1(full.fleet.load_pct * share / 100) : null,
     },
   };
+}
+
+// The server's fleetListing.capacityNoAgent: the fixture's are Linux.
+function capacityNoAgent(c, listed) {
+  const add = p => ({ ...p, runners_no_agent: listed.length, busy_no_agent: listed.filter(r => r.busy).length });
+  return { ...c, fleet: add(c.fleet), pools: c.pools.map(p => (p.name === 'linux' ? add(p) : p)),
+    no_agent_as_of: new Date(Date.now() - 3 * MIN).toISOString(), no_agent_unknown: [{ scope: 'acme/api', reason: 'list_refused' }] };
 }
 
 function capacityFor(q, mode, only) {
@@ -2153,8 +2247,10 @@ function githubRoute(method, p, body) {
     return out;
   }
   if (route === 'GET /api/ui/github/connection') return ghConnection();
-  if (route === 'GET /api/ui/github/sync') return githubStatus(Date.now());
+  if (route === 'GET /api/ui/github/sync') return { ...githubStatus(Date.now()), ...(SCENARIO === 'syncing' ? { retry_pending: true } : {}) };
   if (route === 'POST /api/ui/github/sync') {
+    if (SCENARIO === 'syncrefused') throw Object.assign(new ApiError(429, 'rate_limited', 'Try again in 24 seconds.'), { retryAfter: 24 });
+    if (SCENARIO === 'synclow') throw new ApiError(429, 'rate_limited', 'The GitHub allowance is low: 1412 requests are left and a sync on request needs 1600. It refills in 23 min; the regular sync goes on.');
     if (gh.cooldown && Date.now() < (gh.cooldownUntil ||= Date.now() + 8000)) throw new ApiError(429, 'rate_limited', 'Try again in 8 seconds.');
     if (['failed', 'not_installed'].includes(gh.appToken) && !gh.retrying) {
       gh.retrying = true;
@@ -2346,11 +2442,12 @@ function createAPIToken(b) {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // The Overview with the on-demand decision on it, made for the whole fleet
-// whatever the project or runner filter: waiting() is the unfiltered queue.
-function withBurst(d, waiting) {
+// whatever the project or runner filter: waiting() is the unfiltered queue,
+// earlier() its jobs from an earlier read.
+function withBurst(d, waiting, earlier = () => undefined) {
   const set = state.cur.burst;
   if (set.mode === 'off') return d;
-  return { ...d, burst: overviewBurst(set, waiting(), Date.now(), isPublicRepo), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
+  return { ...d, burst: overviewBurst(set, waiting(), Date.now(), isPublicRepo, earlier(), waitingListing(Date.now())), ...(d.fleet_wide ? { fleet_wide: [...d.fleet_wide, 'burst'] } : {}) };
 }
 
 export async function handle(method, path, body, mode) {
@@ -2391,10 +2488,11 @@ export async function handle(method, path, body, mode) {
       return withBurst({ ...markStale(base), jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
         history_start: waitingHistoryStart(now), queue_trend: trend,
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
-      () => waitingOverview(sampleWindow(w), now).waiting);
+      () => waitingOverview(sampleWindow(w), now).waiting, () => waitingOverview(sampleWindow(w), now).live.waiting_earlier_read);
     }
-    if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q));
-    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE)) return waitingJobs(q, repoFilter(q));
+    if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q), q.get('no_agent') === '1' ? runnerFilter(q) : null);
+    if (route === 'GET /api/ui/capacity' && mode === NO_AGENT_MODE) return capacityNoAgent(capacity(q, mode), waitingNoAgent());
+    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE || mode === ROTATION_MODE || mode === QUEUE_STALE_MODE || mode === QUEUE_PENDING_MODE || mode === QUEUE_UNREAD_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {
@@ -2428,28 +2526,65 @@ export async function handle(method, path, body, mode) {
   if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);
   m = p.match(/^\/api\/ui\/machines\/([^/]+)\/revoke$/);
   if (m && method === 'POST') return revokeMachine(decodeURIComponent(m[1]), body, mode);
+  m = p.match(/^\/api\/ui\/machines\/([^/]+)\/stop-mark$/);
+  if (m && (method === 'POST' || method === 'DELETE')) {
+    const id = decodeURIComponent(m[1]);
+    if (method === 'POST') STOP_MARKS.set(id, { at: new Date().toISOString(), by: 'user' });
+    else STOP_MARKS.delete(id);
+    return {};
+  }
   m = p.match(/^\/api\/ui\/machines\/([^/]+)\/drain$/);
   if (m && method === 'PUT') return drainMachine(decodeURIComponent(m[1]), body, mode);
   if (m && method === 'DELETE') return undrainMachine(decodeURIComponent(m[1]), mode);
   if (route === 'GET /api/ui/jobs') return jobsList(q, mode);
+  m = p.match(/^\/api\/ui\/jobs\/([^/]+)$/);
+  if (m && method === 'GET') return jobDetail(m[1], mode);
   if (route === 'GET /api/ui/repos') return repos(q, mode);
   if (route === 'GET /api/ui/benchmarks') return benchmarks(q, mode);
   if (route === 'GET /api/ui/capacity') return capacity(q, mode);
   m = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/routing$/);
   if (m && method === 'GET') return (await import('./mock_routing.js')).routing(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`, mode);
   m = p.match(/^\/api\/ui\/jobs\/(\d+)\/placement$/);
-  if (m && method === 'GET') return (await import('./mock_routing.js')).placement(Number(m[1]), mode);
+  if (m && method === 'GET') return (await import('./mock_routing.js')).placement(await jobDetail(m[1], mode));
+  if (route === 'GET /api/ui/costs') {
+    const c = costs(state.cur, (await handle('GET', '/api/ui/machines', null, mode)).items, Date.now());
+    if (SCENARIO !== 'costs') return c;
+    // Over the limit at any time of the day.
+    const limit = c.limit && { ...c.limit, usd: Math.max(c.limit.usd, 27.4), reached: true };
+    return { ...c, runs_today: 86, ...(limit ? { limit } : {}) };
+  }
+  if (route === 'PUT /api/ui/cloud-costs') putBill(body.rows);
+  if (route === 'PUT /api/ui/cloud-costs' || route === 'GET /api/ui/cloud-costs') return cloudCosts(SCENARIO === 'costs' ? 12.8 : null);
   if (route === 'GET /api/ui/settings') return getSettings();
+  const refuse = (status, code, msg) => { throw new ApiError(status, code, msg); };
+  if (route === 'GET /api/ui/scaler') return scalerStatus(state.cur.scaler || scalerSettings(''), SCENARIO, state.cur.vm_limit || scalerLimit(''), Date.now(), refuse);
+  if (p.startsWith('/api/ui/burst')) state.burst ||= burstScene(SCENARIO, Date.now());
+  if (route === 'GET /api/ui/burst') {
+    if (SCENARIO === 'burstfail') throw new ApiError(500, 'internal', 'internal error');
+    return burstStatus(state.cur.burst, state.burst, githubStatus(Date.now()).stale);
+  }
+  if (route === 'POST /api/ui/burst/resume' || route === 'POST /api/ui/burst/delete-all') {
+    if (!body?.password || body.password === 'wrong') throw new ApiError(401, 'wrong_password', 'Wrong admin password.');
+    if (SCENARIO === 'burstfail' && route.endsWith('delete-all')) throw new ApiError(500, 'burst_state_unknown', 'No new on-demand VM starts, and this request sent no delete, but what is left could not be read. Ask again in a minute.');
+    return burstAct(state.cur.burst, state.burst, route.endsWith('delete-all'), githubStatus(Date.now()).stale);
+  }
   if (route === 'GET /api/ui/release') return release();
   if (route === 'PUT /api/ui/settings') return putSettings(body);
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
+    // The scaler is sent on its own (SPEC.md §3.10).
+    if (b.scaler) {
+      state.cur.scaler = scalerPatch(state.cur.scaler || scalerSettings(''), b.scaler, b.password, SCENARIO, state.cur.vm_limit || scalerLimit(''), refuse);
+      return getSettings();
+    }
     const t = b.merges_per_day_target;
     const { poll_interval_s: every, github_requests_per_hour: hourly, github_app_requests_per_hour: appHourly } = b;
-    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules or burst');
+    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && !b.vm_prices && !b.vm_limit && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules, vm_prices, vm_limit or burst');
     if (every !== undefined && !(every >= 30 && every <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30–3600');
     if (hourly !== undefined) checkRequests(hourly);
     if (appHourly !== undefined) checkAppRequests(appHourly);
+    // The mode alone changes nothing else.
+    if (b.burst && Object.keys(b.burst).length === 1 && b.burst.mode) b.burst = { ...state.cur.burst, mode: b.burst.mode };
     if (b.burst) {
       if (!(Number.isInteger(b.burst.max_vms) && b.burst.max_vms >= 1 && b.burst.max_vms <= 50)) throw new ApiError(400, 'bad_request', 'burst max_vms must be 1–50');
       const bad = (b.burst.pools || []).findIndex(p => !p.repos.length || !p.repos.every(r => REPO_RE.test(r)));
@@ -2479,11 +2614,16 @@ export async function handle(method, path, body, mode) {
       }
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
+    const row = (b.vm_prices || []).findIndex(x => !x.names.length);
+    if (row >= 0) throw new ApiError(400, 'bad_request', `price row ${row + 1}: name at least one machine`);
     if (rules) state.cur.provider_rules = rules;
+    if (b.vm_prices) state.cur.vm_prices = b.vm_prices;
+    if (b.vm_limit) state.cur.vm_limit = b.vm_limit;
     if (every !== undefined) state.cur.poll_interval_s = every;
     if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
     if (appHourly !== undefined) state.cur.github_app_requests_per_hour = appHourly;
     // A missing azure keeps the stored one; null removes it.
+    if (b.burst?.azure) b.burst.azure = { vm_size: 'Standard_D8ads_v6', ...b.burst.azure };
     if (b.burst) state.cur.burst = { azure: state.cur.burst.azure, ...b.burst, pools: (b.burst.pools || []).map(p => ({ ...p, repos: p.repos.map(r => r.toLowerCase()) })) };
     return getSettings();
   }

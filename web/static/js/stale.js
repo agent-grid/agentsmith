@@ -5,7 +5,6 @@
 // machine states come from the agents and stay live, which the words say.
 import { h, fmtAgo } from './dom.js';
 import { icon } from './status.js';
-import { outOfReach, othersCan } from './waiting.js';
 import { clockOrStamp } from './clock.js';
 import { pausedUntil, pauseWhy, slowedWords } from './syncpause.js';
 
@@ -20,8 +19,37 @@ function whyStale(g) {
 
 // null while a sync is current, else { asOf, why }; asOf is '' when GitHub
 // never synced, and then nothing is known of open jobs.
+// While only the full sync is held back (slowed), the queue read goes on: open
+// jobs are then as of that read.
 export function staleSync(g) {
-  return g && g.stale ? { asOf: g.last_success_at || '', why: whyStale(g) } : null;
+  if (!g || !g.stale) return null;
+  const last = g.last_success_at || '', read = g.queue && g.queue.read_at;
+  const later = read && last && !g.last_error && slowedWords(g) && Date.parse(read) > Date.parse(last);
+  return { asOf: later ? read : last, why: whyStale(g) };
+}
+
+// Why the queue read is behind (GitHubStatus.queue, SPEC.md §3.1 "Queue read").
+const QUEUE_PAUSE = { github_reserve: 'few GitHub requests are left', budget: 'its hourly GitHub requests are used', github_retry: 'GitHub asked AgentSmith to wait' };
+function whyQueue(q) {
+  if (q.pause_reason) return `queue reads paused${q.paused_until ? ` until ${clockOrStamp(q.paused_until)}` : ''}${QUEUE_PAUSE[q.pause_reason] ? `: ${QUEUE_PAUSE[q.pause_reason]}` : ''}`;
+  if (q.never_synced) return 'no full sync has succeeded yet with this GitHub connection';
+  return q.failed ? 'the last queue read failed' : 'the queue read is late';
+}
+
+// The same for the waiting jobs alone, while the full sync is current but the
+// queue read is not: the server's display_stale, never its stale, which is for
+// what acts.
+export function staleQueue(g) {
+  const q = g && !g.stale && g.queue;
+  return q && q.display_stale ? { asOf: q.read_at || g.last_success_at || '', why: whyQueue(q) } : null;
+}
+
+// "3 runs not read yet": open runs whose jobs the queue read does not know, so
+// more may wait, and no machine is stopped meanwhile. '' for none.
+export function unreadRuns(g) {
+  const q = (g && g.queue) || {}, n = q.runs_unread || 0;
+  if (!n) return q.list_capped ? 'not all runs read yet' : '';
+  return `${n}${q.list_capped ? '+' : ''} ${n === 1 && !q.list_capped ? 'run' : 'runs'} not read yet`;
 }
 
 // "as of 23:21 PT, 8m ago"
@@ -32,9 +60,10 @@ export function staleLine(st) {
   return st.asOf ? `As of ${clockOrStamp(st.asOf)}, ${fmtAgo(st.asOf)}; ${st.why}.` : `Not known: ${st.why}, and no sync has succeeded yet.`;
 }
 
-// The time waits are measured to (ms): now, or the last sync while open jobs
-// are only last known, so no wait grows into a warning with nothing new known.
-export const waitsTo = st => (st && st.asOf ? Date.parse(st.asOf) : Date.now());
+// The time waits are measured to (ms): the last sync while open jobs are only
+// last known, else the last queue read (now, from a server that names none), so
+// no wait grows into a warning with nothing new known.
+export const waitsTo = (st, g) => (st && st.asOf ? Date.parse(st.asOf) : g && g.queue && g.queue.read_at ? Date.parse(g.queue.read_at) : Date.now());
 
 // "as of 23:27 PT", after "had waited 2m 00s"; '' while a sync is current.
 export const asOfClock = st => (st && st.asOf ? `as of ${clockOrStamp(st.asOf)}` : '');
@@ -49,30 +78,6 @@ export const LIVE_NOTE = 'Runners and machines are live: the agents report them.
 // Words that say GitHub is about to start a job hold only for a current sync:
 // since an old one it may have started it already.
 export const sinceThen = t => (typeof t === 'string' ? t.replace(/should start one soon/g, 'may have started one since') : t);
-
-const jobsWere = n => (n === 1 ? '1 job was' : `${n} jobs were`);
-
-// The Busy runners tile's sentence: the runners now, against the jobs last
-// known to wait (waiting: their count); w: Overview.waiting,
-// whose runners are the selected ones under a runner filter (w.scoped).
-export function staleRunnersSentence(st, w, { idle, waiting }) {
-  const selected = w && w.scoped ? 'selected ' : '';
-  const now = `${idle ? `${idle} ${selected}${idle === 1 ? 'runner is' : 'runners are'} idle` : `Every ${selected}runner is busy`} (live, from the agents).`;
-  if (!st.asOf) return `${now} Waiting jobs are not known.`;
-  if (!waiting) return `${now} No job was waiting ${asOf(st.asOf)}.`;
-  const were = `${jobsWere(waiting)} waiting ${asOf(st.asOf)}`;
-  // Under a filter: the jobs that are none of the selected runners' to take,
-  // said last, or alone when that is all of them.
-  const cant = outOfReach(w), nCant = cant.reduce((a, g) => a + g.jobs, 0);
-  const none = nCant ? ` None of the selected online runners can take ${nCant < waiting ? `${nCant} of them` : waiting === 1 ? 'it' : 'them'}.${othersCan(cant)}` : '';
-  if (!idle || !w || !w.jobs || nCant >= waiting) return `${now} ${were}.${none}`;
-  const them = waiting === 1 ? 'it' : 'them';
-  if (w.idle_can_take > 0) return `${now} ${were}: ${w.idle_can_take} of the idle can take some of ${them}, so they may have started since.${none}`;
-  if (w.idle_possible > 0) return `${now} ${were}: no idle runner is sure to take ${them}.${none}`;
-  // Jobs that name no labels: whether an idle runner can take them is unknown.
-  const bare = (w.groups || []).some(g => !g.hosted && !(g.labels || []).length);
-  return `${now} ${were}${w.idle_cant_take > 0 && !bare ? `: ${idle === 1 ? "the idle one can't" : 'none of the idle can'} take ${them}` : ''}.${none}`;
-}
 
 // A capability row's state: [shape, words], without a claim about now for its
 // waiting jobs.

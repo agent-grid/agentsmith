@@ -35,6 +35,7 @@ func runGHStateJS(t *testing.T, body string) string {
 // The GitHub card shows one state per Settings: one Connect GitHub button
 // when nothing is connected, "Connected with a token" for a PAT-only setup.
 func TestGitHubCardState(t *testing.T) {
+	t.Parallel()
 	out := runGHStateJS(t, `
 const s = (state, token) => ({github_token_set: token, github_app: state ? {state} : undefined});
 console.log([
@@ -59,6 +60,7 @@ console.log([
 // webhook, callback or setup URL; an org name that is not a login gives no
 // link.
 func TestCreateAppURL(t *testing.T) {
+	t.Parallel()
 	out := runGHStateJS(t, `
 console.log(gs.createURL("Agent Smith ab2c", ""));
 console.log(gs.createURL("Agent Smith ab2c", "acme-org"));
@@ -93,6 +95,7 @@ console.log([gs.CLIENT_ID_RE.test("Iv23liABC.12"), gs.CLIENT_ID_RE.test("Iv1<scr
 // A device flow started from a pasted Client ID resumes like one for a
 // configured app; the token state always offers a GitHub action.
 func TestGitHubResumeAndTokenAction(t *testing.T) {
+	t.Parallel()
 	out := runGHStateJS(t, `
 const s = (state, token, cand) => ({github_token_set: token, github_app: {state, candidate: cand ? {client_id: "Iv23liX"} : undefined}});
 console.log([

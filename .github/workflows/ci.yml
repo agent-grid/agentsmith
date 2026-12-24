@@ -3,34 +3,44 @@ name: CI
 # Ordinary CI runs on our self-hosted runners in the agentsmith-ci group.
 # Releases, Pages and manual benchmarks have their own runner selectors.
 # Docs-only pull requests use the light jobs. Main and manual runs use all jobs.
+# A daily run on main, at the quietest hour, race-tests SQLite too.
 #
 # - changes: classify the checked-out pull request diff.
 # - race-server-first: Go checks, cross-builds, non-server race tests and the
 #   first duration-weighted server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
-# - race-server-third: the remaining duration-weighted server race lane.
+# - race-server-third: the lane script's own tests and the remaining
+#   duration-weighted server race lane.
 # - policy: workflow policy, gitleaks and docs tests.
+# - ui: the dashboard in headless Chromium, when what it shows may have changed.
+#   Not required yet.
 # - test: the required check for classification, policy and the three heavy jobs.
 #
 # Every job names a runner label, so a runner can be drained by its label.
 # Heavy jobs use agentsmith-linux. Keep Go concurrency at three on shared
-# Linux hosts. The classifier, policy and the required gate use
-# agentsmith-light, so they never hold a race job's runner.
+# Linux hosts. The classifier, policy, ui and the required gate
+# use agentsmith-light, so they never hold a race job's runner.
 
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: "7 13 * * *"
 
 permissions:
   contents: read
 
-# A new push to a PR cancels its older run. Each main commit gets its own group,
-# so no main run is cancelled or dropped from the queue.
+env:
+  # scripts/test-go-race.sh
+  AGENTSMITH_RACE_SQLITE: ${{ github.event_name == 'schedule' }}
+
+# A new push to a PR cancels its older run. Each main commit gets its own group
+# per event, so no main run is cancelled or dropped from the queue.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.sha, github.event_name) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Sample each Linux job from its runner worker. The anchors keep the sampler
@@ -44,6 +54,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       docs_only: ${{ steps.paths.outputs.docs_only }}
+      ui: ${{ steps.paths.outputs.ui }}
     steps:
       - &resource_start
         name: Start job resource sampling
@@ -103,6 +114,17 @@ jobs:
                           seen[i] = True
               return [value if present else None for value, present in zip(total, seen)]
 
+          def held(root):
+              # What the job's control group holds and cannot give back under
+              # pressure. Its memory.peak also counts page cache, which it can.
+              try:
+                  group = (Path("/proc") / str(root) / "cgroup").read_text().split("0::/", 1)[1].splitlines()[0]
+                  lines = (Path("/sys/fs/cgroup") / group / "memory.stat").read_text().splitlines()
+                  stat = {name: int(value) for name, value in (line.split() for line in lines)}
+                  return sum(stat[k] for k in ("anon", "shmem", "slab_unreclaimable", "kernel_stack", "pagetables"))
+              except (OSError, ValueError, IndexError, KeyError):
+                  return None
+
           def disk():
               # Runner workspace and temp are registration-local; persistent
               # caches in the runner home are outside this measurement.
@@ -120,7 +142,7 @@ jobs:
                   return None
 
           def sample(state, root, started):
-              rss = swap = used = None
+              rss = swap = used = held_peak = None
               samples = disk_samples = 0
               next_disk = 0
               first_sample = time.monotonic()
@@ -131,13 +153,17 @@ jobs:
                       samples += 1
                   if swap_now is not None:
                       swap = max(swap or 0, swap_now)
+                  held_now = held(root)
+                  if held_now is not None:
+                      held_peak = max(held_peak or 0, held_now)
                   if time.monotonic() >= next_disk:
                       used_now = disk()
                       if used_now is not None:
                           used = max(used or 0, used_now)
                           disk_samples += 1
                       next_disk = time.monotonic() + 15
-                  payload = dict(rss_peak_bytes=rss, swap_peak_bytes=swap, disk_high_water_bytes=used,
+                  payload = dict(rss_peak_bytes=rss, swap_peak_bytes=swap, held_peak_bytes=held_peak,
+                                 disk_high_water_bytes=used,
                                  memory_samples=samples, disk_samples=disk_samples)
                   (state / "next").write_text(json.dumps(payload))
                   (state / "next").replace(state / "report")
@@ -164,13 +190,13 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
           clean: true
-      - name: Detect docs-only changes
+      - name: Classify the changes
         id: paths
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          docs_only=false
+          docs_only=false ui=true
           if [[ "$GITHUB_EVENT_NAME" == pull_request && "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] &&
              [[ "$(git rev-parse --verify HEAD^1 2>/dev/null)" == "$BASE_SHA" ]]; then
             paths=$(mktemp)
@@ -179,7 +205,7 @@ jobs:
             # sides of renames and handle unusual filenames without quoting.
             if git diff --no-renames --ignore-submodules=none --name-only -z "$BASE_SHA" HEAD -- >"$paths" &&
                [[ -s "$paths" ]]; then
-              docs_only=true
+              docs_only=true ui=false
               shopt -s nocasematch
               while IFS= read -r -d '' path; do
                 case "$path" in
@@ -195,9 +221,19 @@ jobs:
                     ;;
                 esac
               done <"$paths"
+              # ui: the pages, the server code behind them, and the check itself.
+              while IFS= read -r -d '' path; do
+                case "$path" in
+                  *_test.go|internal/agent/*|internal/runner/*|internal/upgrade/*|internal/service/*) ;;
+                  web/static/*|web/*.go|cmd/*|internal/*|docs/diagrams/*|go.mod|go.sum|scripts/ui-check/*|scripts/ci-tool.sh|.github/workflows/ci.yml)
+                    ui=true
+                    break
+                    ;;
+                esac
+              done <"$paths"
             fi
           fi
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          printf 'docs_only=%s\nui=%s\n' "$docs_only" "$ui" >> "$GITHUB_OUTPUT"
       - &resource_end
         name: Report job resource samples
         if: always()
@@ -209,7 +245,8 @@ jobs:
           import os
           from pathlib import Path
 
-          metrics = dict(rss_peak_bytes=None, swap_peak_bytes=None, disk_high_water_bytes=None,
+          metrics = dict(rss_peak_bytes=None, swap_peak_bytes=None, held_peak_bytes=None,
+                         disk_high_water_bytes=None,
                          memory_samples=0, disk_samples=0)
           try:
               run_key = "-".join(os.environ[k] for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"))
@@ -229,7 +266,8 @@ jobs:
           try:
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
                   summary.write("### Sampled job resource usage\n\n")
-                  summary.write("RSS and swap sum the job worker and its processes. Disk is allocated space "
+                  summary.write("RSS and swap sum the job worker and its processes. Held is memory the job's "
+                                "control group cannot give back, without page cache. Disk is allocated space "
                                 "in the workspace and runner temp, including existing files. "
                                 "Samples can miss short peaks. Persistent home caches are excluded.\n\n")
                   summary.write(f"    {line}\n")
@@ -277,13 +315,12 @@ jobs:
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - name: vet
         run: go vet ./...
-      - name: race lane routing tests
-        run: sh scripts/test-go-race_test.sh
       - name: race tests outside internal/server
         env:
           CGO_ENABLED: "1"
-          # Each test binary inherits GOMAXPROCS. Run one package at a time.
-          GOFLAGS: "-p=1"
+          # Many of these tests wait on child processes and timers, so two
+          # packages at a time still average fewer than GOMAXPROCS cores.
+          GOFLAGS: "-p=2"
         run: sh scripts/test-go-race.sh other
       - name: build all targets
         run: |
@@ -412,7 +449,10 @@ jobs:
       - *checkout
       - *setup-go
       - *fetch_node
+      - name: race lane routing tests
+        run: sh scripts/test-go-race_test.sh
       - run: sh scripts/test-go-race.sh third
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
           CGO_ENABLED: "1"
           AGENTSMITH_RACE_TIMINGS: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
@@ -495,3 +535,93 @@ jobs:
       - name: docs tests
         run: go test ./docs
       - *resource_end
+
+  ui:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    needs: changes
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-light]
+    timeout-minutes: 8
+    env:
+      UI_DIR: ui-${{ github.run_id }}-${{ github.run_attempt }}
+      GOMAXPROCS: "3"
+    steps:
+      - *resource_start
+      # As in pages.yml: an empty workspace and a new home. Still trusted, as in
+      # the other jobs: the runner's OS account, its base tools and libraries, and
+      # the Go that setup-go finds in the runner's tool cache, which has no
+      # checksum here. The sampling step above runs before the workspace is empty.
+      - name: empty the workspace and make a new home
+        env: &ui_home
+          HOME: ${{ runner.temp }}/${{ env.UI_DIR }}/home
+        run: |
+          set -eu
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+          # Also what a cancelled run of this job left. A runner has one job at a
+          # time and its own temp directory, so no running job uses these.
+          find "$RUNNER_TEMP" -mindepth 1 -maxdepth 1 -type d -name 'ui-[0-9]*-[0-9]*' -exec rm -rf {} +
+          dir="$RUNNER_TEMP/$UI_DIR"
+          mkdir -m 0700 "$dir"
+          mkdir "$dir/home" "$dir/tmp"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *ui_home
+        with:
+          persist-credentials: false
+          clean: true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        env: *ui_home
+        with:
+          go-version: "1.27.4"
+          cache: false
+      # `run` starts a command with only these variables. The tracking id lets
+      # the runner end what a cancelled job leaves running.
+      - name: fetch Node and the browser, build the server
+        env: *ui_home
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/$UI_DIR"
+          cat > "$dir/run" <<EOF
+          #!/bin/sh
+          exec /usr/bin/env -i CI=true LANG=C.UTF-8 \\
+            HOME="$dir/home" TMPDIR="$dir/tmp" \\
+            PATH="$dir/node:$(dirname "$(command -v go)"):/usr/bin:/bin" \\
+            CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-modcacherw GOMAXPROCS=$GOMAXPROCS \\
+            RUNNER_TRACKING_ID="${RUNNER_TRACKING_ID:-}" \\
+            "\$@"
+          EOF
+          chmod 0700 "$dir/run"
+          "$dir/run" sh scripts/ci-tool.sh node "$dir/node" &
+          node=$!
+          "$dir/run" sh scripts/ci-tool.sh chrome-headless-shell "$dir/browser" &
+          browser=$!
+          # Each is waited for, also when another failed: none runs on.
+          bad=0
+          "$dir/run" go build -o "$dir/agentsmith" ./cmd/agentsmith || bad=1
+          wait "$node" || bad=1
+          wait "$browser" || bad=1
+          exit "$bad"
+      - name: check the dashboard in the browser
+        env: *ui_home
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/$UI_DIR"
+          "$dir/run" node --test scripts/ui-check/browser_test.mjs
+          # exec: a cancelled job signals this process, which stops the browser.
+          exec "$dir/run" node scripts/ui-check/run.mjs "$dir/agentsmith" \
+            "$dir/browser/chrome-headless-shell/chrome-headless-shell" "$dir/tmp" "$dir/screenshots"
+      - name: upload the screenshots
+        if: always()
+        env: *ui_home
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ui-screenshots-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ env.UI_DIR }}/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 5
+      - *resource_end
+      - name: remove everything built and fetched
+        if: always()
+        env: *ui_home
+        run: rm -rf "${RUNNER_TEMP:?}/${UI_DIR:?}"

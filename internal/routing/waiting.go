@@ -35,9 +35,17 @@ func (r Runner) may(repo string, fit Fit) (able, possible bool) {
 
 // Job is one job no runner has started yet.
 type Job struct {
+	ID        int64 // GitHub's; matching does not use it
 	Repo      string
 	Labels    []string
 	CreatedAt time.Time
+	// ReadAt is when a sync last read it from GitHub, zero when not known.
+	// EarlierRead: that was a sync before the last one, which is only said while
+	// syncing is current. Unseen: the last read of the queue did not see it
+	// waiting, so it may have started and its wait is no long wait. Matching
+	// uses none of them, and only Capability.TakeableSince heeds Unseen.
+	ReadAt              time.Time
+	EarlierRead, Unseen bool
 }
 
 // Idle runner classes (Waiting.Class), first that applies.

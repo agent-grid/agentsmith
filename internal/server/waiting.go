@@ -33,20 +33,24 @@ func openJobsFrom(now time.Time, g api.GitHubStatus) time.Time {
 	return openJobsAt(now, g).Add(-waitingHorizon)
 }
 
-// openJobsAt is the time waits are measured to: now, or the last successful
-// sync while open jobs are only last known. A wait never grows, and never
-// becomes a warning, while nothing new is known.
+// openJobsAt is the time waits are measured to: the start of the last read
+// of the queue, a fast one or a full sync's (SPEC.md §3.1 "Queue read"). A
+// wait is only as old as the data: it never grows, and never becomes a
+// warning, while nothing new is known. Now, before any read is recorded.
 func openJobsAt(now time.Time, g api.GitHubStatus) time.Time {
+	at := now
 	if g.Stale && g.LastSuccessAt != nil && g.LastSuccessAt.Before(now) {
-		return *g.LastSuccessAt
+		at = *g.LastSuccessAt
 	}
-	return now
+	if g.Queue != nil && g.Queue.ReadAt != nil && g.Queue.ReadAt.Before(now) && (at.Equal(now) || g.Queue.ReadAt.After(at)) {
+		at = *g.Queue.ReadAt
+	}
+	return at
 }
 
 // waitPicture is the live waiting picture with per-machine counts.
 type waitPicture struct {
 	now      api.WaitingNow
-	oldest   *time.Time
 	reserved int            // online runners with a reserved label
 	machine  map[string]int // machine id → idle runners that can't take (reserved left out)
 	machRes  map[string]int // machine id → online runners with a reserved label
@@ -59,6 +63,11 @@ type waitPicture struct {
 	runners []routing.Runner
 	jobs    []routing.Job
 	queued  []routing.Job // the jobs with status queued: ready for a runner now
+	// queueAt is the time waits are measured to (openJobsAt).
+	queueAt time.Time
+	queue   queueNow // what jobs and queued come from
+	// read is what the store says of that read, for stopsHeld.
+	read *api.QueueRead
 	// Per runner: as loadFleet read it, and its machine.
 	online []routeRunner
 	hosts  []routeMachine
@@ -66,6 +75,9 @@ type waitPicture struct {
 	pressure pressureFunc
 	// machines is the fleet it was read from (loadFleet).
 	machines []routeMachine
+	// listing: the runners GitHub lists that no agent reports. Empty under a
+	// runner filter, which selects agents' runners.
+	listing fleetListing
 }
 
 type pressureFunc func(routeMachine) (pressureFacts, error)
@@ -74,28 +86,6 @@ type pressureFunc func(routeMachine) (pressureFacts, error)
 type consentSuggestion struct {
 	api.WaitingConsent
 	repo string
-}
-
-// waitingJobs is the same set as the Overview's "Waiting for a runner":
-// confirmed by GitHub and not started, or while gh is stale those last known.
-// queued leaves out those GitHub holds
-// back (waiting for an approval, pending): no runner could start them yet.
-func (s *Server) waitingJobs(ctx context.Context, now time.Time, gh api.GitHubStatus, repos ...string) (jobs, queued []routing.Job, err error) {
-	active, err := s.Store.QueryJobs(ctx, store.JobQuery{From: openJobsFrom(now, gh), To: now, ActiveOnly: true, Repos: repos})
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, j := range active {
-		if (j.Unconfirmed && !j.LastKnown) || j.Status == "in_progress" {
-			continue
-		}
-		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt}
-		jobs = append(jobs, job)
-		if j.Status == "queued" {
-			queued = append(queued, job)
-		}
-	}
-	return jobs, queued, nil
 }
 
 // waitingPicture reads the waiting jobs and the serving runners and
@@ -109,23 +99,19 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		return out, err
 	}
 	out.now.Stale, out.now.AsOf = status.Stale, status.LastSuccessAt
-	jobs, queued, err := s.waitingJobs(ctx, now, status, repos...)
+	q, err := s.queue(ctx, now, status, repos...)
 	if err != nil {
 		return out, err
 	}
-	for _, j := range jobs {
-		if out.oldest == nil || j.CreatedAt.Before(*out.oldest) {
-			t := j.CreatedAt
-			out.oldest = &t
-		}
-	}
+	jobs, queued := q.Waiting, q.Ready
+	out.now.PendingJobs, out.queueAt, out.queue, out.read = q.Pending, openJobsAt(now, status), q, status.Queue
 	step(ctx, "waiting_jobs")
-	machines, _, err := s.loadFleet(ctx, nil)
+	machines, listing, err := s.loadFleet(ctx, nil)
 	if err != nil {
 		return out, err
 	}
 	step(ctx, "waiting_fleet")
-	out.machines = machines
+	out.machines, out.listing = machines, listing
 	var runners []routing.Runner
 	var online []routeRunner
 	var hosts []routeMachine // per runner, its machine
@@ -220,13 +206,14 @@ func fleetGroup(g routing.Group) bool { return !g.Hosted && len(g.Labels) > 0 }
 // consent suggestions.
 func (p *waitPicture) classify() (routing.Waiting, error) {
 	w := routing.Classify(p.runners, p.jobs)
-	p.now = api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf, Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
+	p.now = api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf, PendingJobs: p.now.PendingJobs, Jobs: w.Jobs(), LabelsUnknown: unknownLabels(p.online), Groups: []api.WaitingGroup{}, ReservedLabels: []string{}}
+	waits := longestWaits(p.jobs, p.queueAt, jobGroup)
 	for _, g := range w.Groups {
-		ag := api.WaitingGroup{Stale: p.now.Stale, Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
+		ag := api.WaitingGroup{LongestWaitS: waits[routing.GroupKey(g.Repo, g.Labels)], Stale: p.now.Stale, Repo: g.Repo, Labels: nonNil(g.Labels), Jobs: g.Jobs,
 			OldestCreatedAt: g.Oldest, Hosted: g.Hosted, Eligible: g.Eligible, EligibleBusy: g.EligibleBusy,
 			Possible: g.Possible, PossibleBusy: g.PossibleBusy,
 			PossibleLabelsUnknown: g.PossibleUnknown, PossibleLabelsUnknownBusy: g.PossibleUnknownBusy}
-		if err := explainGroup(&ag, g, p.runners, p.hosts, p.pressure); err != nil {
+		if err := explainGroup(&ag, g, p.runners, p.hosts, p.pressure, p.listing); err != nil {
 			return w, err
 		}
 		p.now.Groups = append(p.now.Groups, ag)
@@ -251,14 +238,14 @@ func (p *waitPicture) classify() (routing.Waiting, error) {
 // scoped is the picture for the runners a runner filter selects (SPEC.md
 // §7.4): the same waiting jobs, matched against those runners only. Each
 // group keeps the fleet's consent suggestions, which are about its machines,
-// and says how many runners outside the selection can take it. Only now,
+// and says how many runners outside the selection can or might take it. Only now,
 // runners and jobs are the selection's: the per-machine facts are left out.
 func (p waitPicture) scoped(sc *overviewScope) (waitPicture, error) {
 	in := map[[2]string]bool{}
 	for _, r := range sc.runners {
 		in[[2]string{r.MachineID, r.RootHash}] = true
 	}
-	out := waitPicture{now: api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf}, jobs: p.jobs, oldest: p.oldest, pressure: p.pressure, machines: p.machines}
+	out := waitPicture{now: api.WaitingNow{Stale: p.now.Stale, AsOf: p.now.AsOf}, jobs: p.jobs, queueAt: p.queueAt, pressure: p.pressure, machines: p.machines}
 	for i, r := range p.online {
 		if m := p.hosts[i]; in[[2]string{m.row.ID, r.rootHash}] {
 			out.runners, out.online, out.hosts = append(out.runners, p.runners[i]), append(out.online, r), append(out.hosts, m)
@@ -273,6 +260,8 @@ func (p waitPicture) scoped(sc *overviewScope) (waitPicture, error) {
 	for i := range out.now.Groups {
 		g, fleet := &out.now.Groups[i], p.now.Groups[i]
 		g.EligibleOutside, g.Consent = fleet.Eligible-g.Eligible, fleet.Consent
+		g.Outside = &api.WaitingOutside{EligibleNoAgent: fleet.EligibleNoAgent - g.EligibleNoAgent, Possible: fleet.Possible - g.Possible,
+			ListUnknown: len(fleet.NoAgentUnknown) > 0 || (fleet.NoAgentStale && fleet.NoAgentAsOf != nil)}
 	}
 	return out, nil
 }
@@ -298,28 +287,34 @@ func setCapability(out *api.Overview, wait waitPicture, records []store.JobRecor
 		return &t
 	}
 	sets, unlabelled := routing.Capabilities(wait.runners, wait.jobs, window)
+	both := sets // with the runners without an agent: the same sets in the same order
+	if len(wait.listing.noAgent) > 0 {
+		both, _ = routing.Capabilities(wait.listing.withNoAgent(wait.runners), wait.jobs, window)
+	}
 	if wait.now.Scoped {
 		// What the rest of the fleet runs is not about the selected runners:
 		// counted, not listed, unless a job waits for it.
 		n := len(sets)
-		sets = slices.DeleteFunc(sets, func(c routing.Capability) bool { return c.Waiting == 0 && c.Runners == 0 && c.Possible == 0 })
-		out.CapabilityUnmatched = n - len(sets)
+		sets = slices.DeleteFunc(slices.Clone(sets), func(c routing.Capability) bool { return c.Waiting == 0 && c.Runners == 0 && c.Possible == 0 })
+		out.CapabilityUnmatched, both = n-len(sets), sets
 	}
 	out.Capability, out.CapabilityUnlabelled = []api.LabelCapability{}, unlabelled
 	out.CapabilityMore = max(len(sets)-maxCapabilityRows, 0)
 	used := analytics.LabelUsage(records, usage)
-	for _, c := range sets[:min(len(sets), maxCapabilityRows)] {
+	waits := longestWaits(wait.jobs, wait.queueAt, func(j routing.Job) string { return routing.LabelKey(j.Labels) })
+	for i, c := range sets[:min(len(sets), maxCapabilityRows)] {
 		ask := routing.AskOf(c.Labels)
 		out.Capability = append(out.Capability, api.LabelCapability{Stale: wait.now.Stale, Labels: c.Labels,
 			Ask:     api.WaitingAsk{OS: ask.OS, Arch: ask.Arch, Labels: nonNil(ask.Extra)},
 			Runners: c.Runners, Busy: c.Busy, Possible: c.Possible, PossibleBusy: c.PossibleBusy,
-			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest),
+			Waiting: c.Waiting, OldestCreatedAt: at(c.Oldest), LongestWaitS: waits[routing.LabelKey(c.Labels)],
 			WaitingRunners: c.WaitingRunners, WaitingPossible: c.WaitingPossible, WaitingPossibleBusy: c.WaitingPossibleBusy,
 			WaitingUnmatched:      c.WaitingUnmatched,
 			PossibleLabelsUnknown: c.PossibleUnknown, PossibleLabelsUnknownBusy: c.PossibleUnknownBusy,
 			WaitingLabelsUnknown: c.WaitingUnknown, WaitingLabelsUnknownBusy: c.WaitingUnknownBusy,
 			IdleCanTake: c.IdleCanTake, TakeableSince: at(c.TakeableSince), Jobs: c.Jobs,
 			Usage: used[routing.LabelKey(c.Labels)].Demand()})
+		wait.listing.noAgentCapability(&out.Capability[i], c, both[i], wait.now.Stale)
 	}
 }
 
@@ -339,14 +334,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	wait := func(oldest time.Time) *int64 {
-		v := int64(max(now.Sub(oldest), 0) / time.Second)
-		return &v
-	}
-	q := store.QueueSample{T: now, Waiting: p.now.Jobs, IdleCantTake: p.now.IdleCantTake}
-	if p.oldest != nil {
-		q.OldestWaitS = wait(*p.oldest)
-	}
+	q := store.QueueSample{T: now, Waiting: p.now.Jobs, IdleCantTake: p.now.IdleCantTake, OldestWaitS: longestWait(p.jobs, p.queueAt)}
 	// Per repo, so a project filter can sum its repos' waits: watched repos
 	// only (jobs of a repo unwatched in the last 72 h still count in the
 	// fleet row, but get no row of their own).
@@ -363,7 +351,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		}
 		r := perRepo[k]
 		r.T, r.Waiting = now, r.Waiting+g.Jobs
-		if w := wait(g.OldestCreatedAt); r.OldestWaitS == nil || *w > *r.OldestWaitS {
+		if w := g.LongestWaitS; w != nil && (r.OldestWaitS == nil || *w > *r.OldestWaitS) {
 			r.OldestWaitS = w
 		}
 		perRepo[k] = r
@@ -373,7 +361,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		b, err := s.burstNow(ctx, p.runners, p.queued, settings, gh, now)
+		b, err := s.burstNow(ctx, p.runners, p.listing, p.queued, settings, gh, now)
 		if err != nil {
 			return err
 		}
@@ -382,7 +370,11 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 			q.BurstWanted, q.BurstUnserved = &b.Wanted, b.Unserved
 		}
 	}
-	return s.Store.AddQueueSample(ctx, q, perRepo)
+	if err := s.Store.AddQueueSample(ctx, q, perRepo); err != nil {
+		return err
+	}
+	s.wakeScaler()
+	return nil
 }
 
 // queueSampleSpan is how long one queue sample stands for.
@@ -530,9 +522,10 @@ func machinePressure(h api.Host, l *api.Sample) pressureFacts {
 }
 
 // explainGroup fills a self-hosted group's ask, matching machines, idle
-// reasons and cause, from routing.Explain per runner.
+// reasons and cause, from routing.Explain per runner, and then the runners
+// without an agent.
 func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runner, hosts []routeMachine,
-	pressureOf pressureFunc) error {
+	pressureOf pressureFunc, listing fleetListing) error {
 	switch {
 	case g.Hosted:
 		ag.Cause = api.WaitingHosted
@@ -595,6 +588,7 @@ func explainGroup(ag *api.WaitingGroup, g routing.Group, runners []routing.Runne
 		addIdle(&ag.Idle, idle, idleOf(why, r, m))
 	}
 	sortIdle(ag.Idle)
+	listing.noAgentGroup(ag, g, ag.Stale)
 	ag.Cause = groupCause(*ag)
 	return nil
 }
@@ -611,6 +605,9 @@ func knownWord(w string, words []string) string {
 func idleOf(why routing.Why, r routing.Runner, m routeMachine) api.WaitingIdle {
 	it := api.WaitingIdle{Reason: why.Reason, Runners: 1, OS: knownWord(runnerOSLabel(m.row.Host.OS), routing.OSWords),
 		Arch: knownWord(runnerArchLabel(m.row.Host.Arch), routing.ArchWords)}
+	if why.Reason != routing.WhyLabels {
+		it.Lacks = why.Missing
+	}
 	switch why.Reason {
 	case routing.WhyScope:
 		it.Scope = r.Scope
@@ -625,11 +622,15 @@ func idleOf(why routing.Why, r routing.Runner, m routeMachine) api.WaitingIdle {
 }
 
 // addIdle counts it into list, merged with an entry of the same reason and
-// facts.
+// facts. Lacks is no such fact: the entry keeps the labels all its runners lack.
 func addIdle(list *[]api.WaitingIdle, index map[string]int, it api.WaitingIdle) {
 	k := strings.Join([]string{it.Reason, it.OS, it.Arch, strings.ToLower(it.Scope), strings.ToLower(strings.Join(it.Missing, ",")), strings.ToLower(it.ReservedLabel)}, "\x00")
 	if i, ok := index[k]; ok {
-		(*list)[i].Runners++
+		e := &(*list)[i]
+		e.Runners++
+		e.Lacks = slices.DeleteFunc(e.Lacks, func(l string) bool {
+			return !slices.ContainsFunc(it.Lacks, func(x string) bool { return strings.EqualFold(x, l) })
+		})
 		return
 	}
 	index[k] = len(*list)
@@ -647,14 +648,15 @@ func sortIdle(list []api.WaitingIdle) {
 }
 
 func groupCause(g api.WaitingGroup) string {
+	able, busy := g.Eligible+g.EligibleNoAgent, g.EligibleBusy+g.EligibleBusyNoAgent
 	switch {
-	case g.Eligible == 0 && g.Possible > 0 && g.PossibleLabelsUnknown == g.Possible:
+	case able == 0 && g.Possible > 0 && g.PossibleLabelsUnknown == g.Possible:
 		return api.WaitingRunnerLabels
-	case g.Eligible == 0 && g.Possible > 0:
+	case able == 0 && g.Possible > 0:
 		return api.WaitingOrgOnly
-	case g.Eligible == 0:
+	case able == 0:
 		return api.WaitingNoMatch
-	case g.EligibleBusy < g.Eligible:
+	case busy < able:
 		return api.WaitingIdleMatch
 	}
 	for _, m := range g.Matching {

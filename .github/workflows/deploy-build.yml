@@ -1,0 +1,130 @@
+name: Deploy build
+
+# Builds the files that a dashboard deploy installs (make dist), twice, for
+# every push to main. Nothing here deploys or decides that a build is good: the
+# deploy does, outside the runners. It downloads both copies and stops unless
+#   - they are identical, and match the checksums in both jobs' own logs;
+#   - GitHub's API says the run is this file, a push to main, that commit, and
+#     that the main branch contains the commit; and
+#   - the two jobs ran on different machines.
+#
+# Why two machines: these are persistent runners, which also take PR and branch
+# jobs. An emptied workspace, private caches and a cleared environment stop what
+# such a job left behind by accident. They don't stop a job that tampered with
+# the runner's account, which also holds the runner program and its cached
+# actions. One such machine can only make the two copies differ. What remains is
+# in SPEC.md §11 (Deploy build). Not for public releases: those are release.yml.
+#
+# There is no manual trigger, so every run is a push to main. Re-run a failed or
+# expired one. Both copies use one label; two jobs that run at the same time are
+# on different machines as long as each machine registers one such runner.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  build:
+    # No CI for outsiders: scripts/check-workflows-outsiders.sh.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    strategy:
+      # Each copy can be re-run alone.
+      fail-fast: false
+      matrix:
+        copy: [1, 2]
+    runs-on:
+      group: agentsmith-ci
+      labels: [agentsmith-linux]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      BUILD_DIR: deploy-build-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.copy }}
+    steps:
+      # clean: true keeps .git, whose config an earlier job could have changed.
+      # The new, empty HOME keeps the checkout from reading a ~/.gitconfig that
+      # an earlier job left; every later step uses it too.
+      - name: empty the workspace and make a new home
+        env: &private_home
+          HOME: ${{ runner.temp }}/${{ env.BUILD_DIR }}/home
+        run: |
+          set -eu
+          find "$GITHUB_WORKSPACE" -mindepth 1 -delete
+          dir="$RUNNER_TEMP/$BUILD_DIR"
+          mkdir -m 0700 "$dir"
+          mkdir "$dir/home" "$dir/tmp" "$dir/gocache" "$dir/gomodcache"
+      # One commit and no tags: Go writes a version made from the tags it sees
+      # into the binary, so both copies must see the same ones.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *private_home
+        with:
+          persist-credentials: false
+          clean: true
+      # `run` starts a command with only these variables, so no Go or Git
+      # setting from the runner reaches the build. GOWORK=off: Go would
+      # otherwise use a go.work file that a job left in a folder above the
+      # workspace. Go comes from ci-tool.sh with its SHA-256 checked, not from
+      # the runner's shared tool cache, and must be the version in go.mod.
+      - name: fetch Go
+        env: *private_home
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/$BUILD_DIR"
+          cat > "$dir/run" <<EOF
+          #!/bin/sh
+          exec /usr/bin/env -i LANG=C.UTF-8 \\
+            HOME="$dir/home" TMPDIR="$dir/tmp" PATH="$dir/go/bin:/usr/bin:/bin" \\
+            GIT_CONFIG_NOSYSTEM=1 GOENV=off GOWORK=off \\
+            GOTOOLCHAIN=local GOMAXPROCS=3 \\
+            GOCACHE="$dir/gocache" GOMODCACHE="$dir/gomodcache" \\
+            GOFLAGS="-mod=readonly -modcacherw" \\
+            "\$@"
+          EOF
+          chmod 0700 "$dir/run"
+          "$dir/run" sh scripts/ci-tool.sh go "$dir"
+          "$dir/run" go version
+          test "$("$dir/run" go env GOVERSION)" = "$(sed -n 's/^toolchain //p' go.mod)"
+      # Go checks each module against go.sum as it downloads it.
+      - name: fetch the modules
+        env: *private_home
+        run: |
+          set -eu
+          run="$RUNNER_TEMP/$BUILD_DIR/run"
+          "$run" go mod download
+          "$run" go mod verify
+      # The version is the first seven characters of the commit.
+      - name: build
+        env: *private_home
+        run: |
+          set -eu
+          "$RUNNER_TEMP/$BUILD_DIR/run" make dist VERSION="$(printf %.7s "$GITHUB_SHA")"
+      # The log is this job's own. An artifact belongs to the whole run, so the
+      # deploy compares what it downloads with the checksums printed here.
+      - name: check and print the checksums
+        env: *private_home
+        run: |
+          set -eu
+          run="$RUNNER_TEMP/$BUILD_DIR/run"
+          for f in dist/agentsmith-*; do
+            "$run" go version -m "$f" > "$RUNNER_TEMP/$BUILD_DIR/info"
+            grep -q "vcs.revision=$GITHUB_SHA\$" "$RUNNER_TEMP/$BUILD_DIR/info"
+            grep -q 'vcs.modified=false$' "$RUNNER_TEMP/$BUILD_DIR/info"
+          done
+          cd dist
+          "$run" sha256sum -c checksums.txt
+          "$run" sha256sum -- * | sed 's/^/deploy-build sha256 /'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        env: *private_home
+        with:
+          name: agentsmith-dist-${{ github.sha }}-${{ matrix.copy }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+          # A re-run of this copy replaces its earlier upload.
+          overwrite: true
+      - name: remove everything built and fetched
+        if: always()
+        env: *private_home
+        run: rm -rf "${RUNNER_TEMP:?}/${BUILD_DIR:?}" dist

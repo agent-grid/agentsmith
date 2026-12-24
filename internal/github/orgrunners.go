@@ -19,6 +19,9 @@ type OrgRunner struct {
 	Name   string  `json:"name"`
 	Status *string `json:"status"`
 	Busy   *bool   `json:"busy"`
+	Labels []struct {
+		Name string `json:"name"`
+	} `json:"labels"`
 }
 
 // OrgRunnerGroup is a runner group with the fields that say who can use it.

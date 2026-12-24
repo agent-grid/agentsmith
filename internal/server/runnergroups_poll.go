@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -15,8 +16,9 @@ import (
 const (
 	runnerGroupRefreshInterval = 5 * time.Minute
 	runnerGroupRefreshTimeout  = 30 * time.Second
-	runnerGroupRequestLimit    = 250     // per poll cycle, within the shared GitHub budget
-	maxGroupLabelBytes         = 2 << 20 // per owner
+	runnerGroupRetry           = 15 * time.Minute // a good answer under this age outlives a read without one
+	runnerGroupRequestLimit    = 250              // per poll cycle, within the shared GitHub budget
+	maxGroupLabelBytes         = 2 << 20          // per owner
 )
 
 func runnerGroupWatch(repos []string) (map[string][]string, []string) {
@@ -37,6 +39,19 @@ func runnerGroupWatch(repos []string) (map[string][]string, []string) {
 	}
 	slices.Sort(owners)
 	return watch, owners
+}
+
+// noAnswer: err of a read under ctx says nothing about the groups, so GitHub's
+// last answer still counts for as long as any other. A rate limit says nothing
+// either; a refusal does, also when the time ran out right after it.
+func noAnswer(ctx context.Context, err error, now time.Time) bool {
+	var pause *githubPause
+	var failure *github.HTTPError
+	if errors.As(err, &failure) {
+		_, limited := failure.RetryAt(now)
+		return failure.Status >= 500 || limited
+	}
+	return err != nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, github.ErrTransport) || errors.As(err, &pause))
 }
 
 func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client, cred pollCredential, repos []string, pollInterval time.Duration) {
@@ -94,15 +109,24 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 			break
 		}
 		last := stored[owner]
-		if last.Credential == cred.GroupKey && slices.Equal(last.Watched, watch[owner]) &&
-			now.Before(last.AttemptAt.Add(max(pollInterval, runnerGroupRefreshInterval))) {
+		same, tried := last.Credential == cred.GroupKey && slices.Equal(last.Watched, watch[owner]), last.AttemptAt
+		if cred.userLogin() { // a login's requests are few: no sooner after a failure
+			tried = maxTime(tried, s.jobs.groupsTried[owner])
+		}
+		if same && now.Before(tried.Add(max(pollInterval, runnerGroupRefreshInterval))) {
 			continue
 		}
 		groups, err := discoverRunnerGroups(refreshCtx, &groupClient, owner, watch[owner], public)
 		if ctx.Err() != nil {
 			return
 		}
-		if err := s.Store.SaveRunnerGroups(ctx, owner, store.RunnerGroupSnapshot{
+		if same && last.LastOK && now.Sub(last.AttemptAt) < runnerGroupRetry && noAnswer(refreshCtx, err, now) {
+			// The last answer stays as it is, so the next full sync tries again.
+			if s.jobs.groupsTried == nil {
+				s.jobs.groupsTried = map[string]time.Time{}
+			}
+			s.jobs.groupsTried[owner] = now
+		} else if err := s.Store.SaveRunnerGroups(ctx, owner, store.RunnerGroupSnapshot{
 			AttemptAt: now, Watched: watch[owner], Credential: cred.GroupKey, LastOK: err == nil, Groups: groups,
 		}); err != nil {
 			s.Log.Warn("could not save runner group refresh")
@@ -203,6 +227,7 @@ func discoverRunnerGroups(ctx context.Context, client *github.Client, owner stri
 		}
 		group.Members = make(map[int64][]string, len(members))
 		group.Names = make(map[int64]string, len(members))
+		group.States = make(map[int64]store.RunnerState, len(members))
 		for _, member := range members {
 			if memberIDs[member.ID] || len(member.Labels) > maxRunnerLabels {
 				// A runner can only belong to one group. A move during the
@@ -226,6 +251,7 @@ func discoverRunnerGroups(ctx context.Context, client *github.Client, owner stri
 				labels = append(labels, label)
 			}
 			group.Members[member.ID] = labels
+			group.States[member.ID] = store.RunnerState{OS: member.OS, Online: strings.EqualFold(member.Status, "online"), Busy: member.Busy}
 			if member.Name != "" {
 				group.Names[member.ID] = member.Name
 			}

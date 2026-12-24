@@ -146,9 +146,11 @@ func cleanBurstPool(p api.BurstPool, n int) (api.BurstPool, error) {
 }
 
 // burstNow makes the decision at now for the whole fleet: every serving
-// runner and every queued job, never a project filter's. nil while burst
-// is off.
-func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []routing.Job, st api.Settings, gh api.GitHubStatus, now time.Time) (*api.BurstState, error) {
+// runner and every queued job, never a project filter's. listed has the
+// runners without an agent: an idle one takes a job like the fleet's own, and
+// one that carries a pool's labels is a VM that exists, so it leaves one less
+// under max_vms. nil while burst is off.
+func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed fleetListing, jobs []routing.Job, st api.Settings, gh api.GitHubStatus, now time.Time) (*api.BurstState, error) {
 	if st.Burst.Mode == api.BurstOff {
 		return nil, nil
 	}
@@ -159,24 +161,45 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 	out := &api.BurstState{Mode: st.Burst.Mode, AsOf: now, MaxUSDPerDay: st.Burst.MaxUSDPerDay, VMUSDPerHour: st.Burst.VMUSDPerHour, Groups: []api.BurstGroup{},
 		Day: burstUsage(samples, queueSampleSpan(st.PollIntervalS), now)}
 	out.Day.USD = math.Round(out.Day.VMHours*st.Burst.VMUSDPerHour*100) / 100
-	created := map[string][]time.Time{}
+	created, earlier, unseen := map[string][]time.Time{}, map[string][]time.Time{}, map[string]map[time.Time]int{}
 	for _, j := range jobs {
 		k := routing.GroupKey(j.Repo, j.Labels)
 		created[k] = append(created[k], j.CreatedAt)
+		if j.EarlierRead {
+			earlier[k] = append(earlier[k], j.ReadAt)
+			if unseen[k] == nil {
+				unseen[k] = map[time.Time]int{}
+			}
+			unseen[k][j.CreatedAt]++
+		}
 	}
+	idle, existing, read := listed.burstNoAgent(st.Burst.Pools)
+	out.NoAgentRead = read
+	st.Burst.MaxVMs = max(st.Burst.MaxVMs-existing, 0)
+	out.ExistingNoAgent, runners = existing, append(slices.Clone(runners), idle...)
 	// While open jobs are only last known, waits are as they were at the last
 	// sync, as on the whole page.
 	in := burst.Input{Now: openJobsAt(now, gh), Settings: st.Burst, Stale: gh.Stale || burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours, USD: out.Day.USD}
 	public := s.publicRepos(ctx, now)
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
-			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle, Public: public[strings.ToLower(g.Repo)]})
+			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Unseen: unseen[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle, Public: public[strings.ToLower(g.Repo)]})
 	}
 	d := burst.Decide(in)
+	waits := longestWaits(jobs, in.Now, jobGroup)
 	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason
 	for _, g := range d.Groups {
 		out.Groups = append(out.Groups, api.BurstGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Waiting: g.Waiting, Overdue: g.Overdue,
-			OldestCreatedAt: g.Oldest, Wanted: g.Wanted, Reason: g.Reason})
+			OldestCreatedAt: g.Oldest, LongestWaitS: waits[routing.GroupKey(g.Repo, g.Labels)], Wanted: g.Wanted, Reason: g.Reason})
+		for _, t := range earlier[routing.GroupKey(g.Repo, g.Labels)] {
+			if out.EarlierRead == nil {
+				out.EarlierRead = &api.EarlierRead{ReadAt: t}
+			}
+			out.EarlierRead.Jobs++
+			if t.Before(out.EarlierRead.ReadAt) {
+				out.EarlierRead.ReadAt = t
+			}
+		}
 	}
 	return out, nil
 }
@@ -184,10 +207,12 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, jobs []
 // burstStale: syncing is paused, or GitHub was not read recently enough to
 // know what waits. Its age limit is burst's own and stricter than the shared
 // rule's (GitHubStatus.Stale), which spaced-out cycles extend: both must hold
-// before burst calls for a VM.
+// before burst calls for a VM. And the waiting jobs themselves were read no
+// longer ago than every reader that acts allows (store.QueueStale).
 func burstStale(gh api.GitHubStatus, pollIntervalS int, now time.Time) bool {
 	return gh.PauseReason != "" || gh.LastSuccessAt == nil ||
-		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin)
+		now.Sub(*gh.LastSuccessAt) > max(3*time.Duration(pollIntervalS)*time.Second, burstStaleMin) ||
+		store.QueueStale(gh.Queue, now)
 }
 
 // burstUsage adds up the recorded decisions of the last 24 hours. As in the

@@ -10,6 +10,7 @@ import (
 // The summary line's waiting facts (SPEC.md §7 "Waiting jobs") count only
 // buckets with queue data; null is "no queue data", never "nothing waited".
 func TestWaitingSummary(t *testing.T) {
+	t.Parallel()
 	got := runChartsJS(t, `
 const pts = [
   { waiting_jobs: null, waiting_oldest_s: null },
@@ -31,6 +32,7 @@ console.log([none.buckets, none.waitedPct, none.longestS].map(String).join(" "))
 // The lane draws one bar per bucket where jobs waited, hatches buckets
 // without queue data, and leaves the main plot's series alone.
 func TestRunnersChartWaitingLane(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
@@ -70,46 +72,31 @@ process.exit(0);`)
 
 // The words beside the waiting count, and the links.
 func TestWaitingWords(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const now = { jobs: 6, idle_runners: 4, idle_can_take: 0, idle_possible: 0, idle_cant_take: 4, idle_cant_take_reserved: 1, idle_cant_take_labels: 3, idle_cant_take_scope: 0,
   groups: [{ repo: "acme/web", labels: ["self-hosted", "macos", "mac-ci"], jobs: 6, hosted: false, eligible: 2, eligible_busy: 2, possible: 0 }] };
 console.log([
-  w.cantTakeWords(now),
-  w.cantTakeWords({ ...now, idle_cant_take: 3, idle_cant_take_reserved: 0 }),
-  String(w.cantTakeWords({ ...now, idle_cant_take: 0 })),
   w.groupWords(now.groups[0]),
   w.groupWords({ jobs: 1, labels: ["self-hosted", "gpu"], eligible: 0, eligible_busy: 0, possible: 1 }),
   w.groupWords({ jobs: 2, labels: ["self-hosted"], eligible: 3, eligible_busy: 1, possible: 0 }),
   w.groupWords({ jobs: 1, labels: ["ubuntu-latest"], hosted: true }),
   w.routingHref(now),
   String(w.routingHref({ groups: [...now.groups, { ...now.groups[0], repo: "acme/api" }] })),
-  w.freeWords(now),
-  String(w.freeWords({ ...now, jobs: 0 })),
-  w.freeWords(now, ["acme/web"]),
-  w.freeWords(now, ["acme/web", "acme/api"]),
   w.reservedWords(1, ["acme-release"]),
   w.reservedWords(2, []),
   String(w.reservedWords(0, ["x"])),
-  w.cantTakeWords({ jobs: 1, idle_cant_take: 1, idle_cant_take_scope: 1 }),
 ].join("\n"));`)
 	want := strings.Join([]string{
-		"4 idle runners can't take them: 3 don't have the jobs' labels, 1 is kept for releases",
-		"3 idle runners can't take them: 3 don't have the jobs' labels",
-		"null",
 		"6 waiting · 2 eligible runners, both busy",
 		"1 waiting · no eligible runner online · 1 org runner may match",
 		"2 waiting · 3 eligible runners, 2 idle",
 		"1 waiting · GitHub-hosted labels: no fleet runner takes them",
 		"#/repos/acme/web?tab=routing",
 		"null",
-		"0 of 4 idle can take the 6 waiting",
-		"null",
-		"0 of 4 idle can take acme/web's 6 waiting",
-		"0 of 4 idle can take the selected repos' 6 waiting",
 		"1 reserved (acme-release)",
 		"2 reserved",
 		"null",
-		"1 idle runner can't take it: 1 is registered to another repo",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -128,6 +115,7 @@ await handle("POST", "/api/ui/login", { password: "x" }, "");
 // them; the mac pool is busy, the release runner reserved, and the chart's
 // queue lane has no data before recording began.
 func TestMockWaitingState(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const ov = await handle("GET", "/api/ui/overview?window=24h", null, "waiting");
 const w = ov.waiting;
@@ -159,6 +147,7 @@ console.log(waitingQueued + " " + ms.items.map(m => m.display_name + ":" + (m.ru
 // The default mock carries the new contract fields too: every point has
 // the waiting keys, null before queue recording began (3 h before load).
 func TestMockDefaultQueueSeries(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const ov = await handle("GET", "/api/ui/overview?window=24h", null, "");
 const ts = ov.timeseries;
@@ -174,6 +163,7 @@ console.log([keys, early, late, typeof ov.waiting.jobs, Array.isArray(ov.waiting
 // ?mock=waiting under a project filter: waiting follows the filter, runners
 // and the can't-take band stay fleet-wide and are listed in fleet_wide.
 func TestMockWaitingProjectFilter(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const ov = await handle("GET", "/api/ui/overview?window=24h&repos=acme/api", null, "waiting");
 const last = ov.timeseries[ov.timeseries.length - 1];

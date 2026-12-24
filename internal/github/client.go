@@ -229,6 +229,23 @@ func (c *Client) Run(ctx context.Context, repo string, id int64) (out Run, err e
 	return
 }
 
+// WaitingJob is what decides whether a job still waits for a runner.
+type WaitingJob struct {
+	ID       int64     `json:"id"`
+	RunID    int64     `json:"run_id"`
+	Status   string    `json:"status"`
+	RunnerID *int64    `json:"runner_id"`
+	Labels   []string  `json:"labels"`
+	Created  time.Time `json:"created_at"`
+}
+
+// WaitingJob reads one job now, never from the cache.
+// https://docs.github.com/en/rest/actions/workflow-jobs#get-a-job-for-a-workflow-run
+func (c *Client) WaitingJob(ctx context.Context, repo string, id int64) (out WaitingJob, err error) {
+	_, err = c.request(ctx, "GET", c.endpoint(repo, fmt.Sprintf("/actions/jobs/%d", id)), &out)
+	return
+}
+
 func (c *Client) Registration(ctx context.Context, repo string) (out Registration, err error) {
 	_, err = c.request(ctx, "POST", c.endpoint(repo, "/actions/runners/registration-token"), &out)
 	if err == nil && (out.Token == "" || out.Expires.IsZero()) {

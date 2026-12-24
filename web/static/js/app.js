@@ -10,6 +10,7 @@ import * as kit from './kit/index.js';
 import { forgetWatched } from './projects.js';
 import { announce, renderAround } from './filterpicker.js';
 import { isCurrent, nextNavigation } from './navstate.js';
+import { buildLabel, loadedBuild, watchBuild } from './newversion.js';
 
 const NAV = [
   ['overview', 'Overview', 'layout-dashboard'],
@@ -27,6 +28,7 @@ const PAGES = {
   machines: () => import('./pages/machines.js'),
   machine: () => import('./pages/machine.js'),
   jobs: () => import('./pages/jobs.js'),
+  job: () => import('./pages/job.js'),
   repos: () => import('./pages/repos.js'),
   benchmarks: () => import('./pages/benchmarks.js'),
   capacity: () => import('./pages/capacity.js'),
@@ -40,13 +42,17 @@ const PAGES = {
 const back = (label, href) => ({ label: `Back to ${label}`, href, icon: 'arrow-left' });
 const NOT_FOUND = {
   machine: { text: 'Machine not found.', action: back('Machines', '#/machines') },
+  job: { text: 'Job not found.', action: back('Jobs', '#/jobs') },
   repos: { text: 'Not found.', action: back('Repos', '#/repos') },
 };
 
 const root = document.getElementById('app');
+const BUILD = loadedBuild() || (api.mode ? 'v0.4.0' : ''); // the mock server's version
 
 let current = null; // { key, page, ctx }
 let seq = 0;
+let shownPath = null; // the hash without its query, of the last route
+const build = watchBuild({ paused: () => !!current?.ctx.paused });
 
 // Parse "#/repos/acme/web?window=7d" → { parts: ['repos','acme','web'], query }
 function parseHash() {
@@ -67,7 +73,9 @@ function resolve({ parts }) {
     case 'machines':
       if (rest.length) return { key: 'machine', nav: 'machines', params: { id: rest[0] } };
       return { key: 'machines', nav: 'machines', params: {} };
-    case 'jobs': return { key: 'jobs', nav: 'jobs', params: {} };
+    case 'jobs':
+      if (rest.length) return { key: 'job', nav: 'jobs', params: { id: rest[0] } };
+      return { key: 'jobs', nav: 'jobs', params: {} };
     case 'repos': return { key: 'repos', nav: 'repos', params: { owner: rest[0], repo: rest[1], workflow: rest[2] } };
     case 'benchmarks': return { key: 'benchmarks', nav: 'benchmarks', params: {} };
     case 'capacity': return { key: 'capacity', nav: 'capacity', params: {} };
@@ -77,6 +85,10 @@ function resolve({ parts }) {
     default: return { key: 'notfound', nav: null, params: {} };
   }
 }
+
+// The frame stays from route to route, and with it the new-version bar: a route
+// replaces the sidebar and the page.
+let frame = null;
 
 function shell(navKey) {
   const main = h('main', { class: 'main', id: 'main' });
@@ -102,6 +114,7 @@ function shell(navKey) {
     api.mode ? h('span', { class: 'badge', title: 'Data is generated in the browser. Open with ?mock=0 to use the server.' }, 'mock data') : null,
     themeSwitch(),
     logout,
+    BUILD ? h('span', { class: 'build', title: `AgentSmith ${BUILD}` }, `Build ${buildLabel(BUILD)}`) : null,
     outMsg);
   const side = h('aside', { class: 'side' },
     h('a', { class: 'brand', href: '#/overview', 'aria-label': 'AgentSmith, overview' }, wordmark()),
@@ -109,7 +122,16 @@ function shell(navKey) {
       href: `#/${k}`, class: k === navKey ? 'active' : null, 'aria-current': k === navKey ? 'page' : null,
     }, lucide(ico), h('span', null, label)))),
     foot);
-  clear(root).appendChild(h('div', { class: 'shell' }, side, main));
+  if (frame) {
+    const col = build.bar.parentNode;
+    frame.removeChild(frame.firstChild);
+    frame.insertBefore(side, col);
+    col.removeChild(build.bar.nextSibling);
+    col.appendChild(main);
+  } else {
+    frame = h('div', { class: 'shell' }, side, h('div', { class: 'main-col' }, build.bar, main));
+  }
+  if (root.firstChild !== frame) clear(root).appendChild(frame);
   return main;
 }
 
@@ -189,6 +211,10 @@ window.addEventListener('popstate', () => {
 });
 
 async function route() {
+  // With a newer build on the server, the next page comes with a full reload.
+  const path = location.hash.split('?')[0], moved = shownPath !== null && path !== shownPath;
+  shownPath = path;
+  if (moved && build.pageLeft()) return;
   current?.ctx.openFilter?.close(false);
   announce('');
   const my = ++seq;
@@ -302,6 +328,9 @@ async function route() {
           settled();
           ctx.data = null; // of the filter before: never shown as this one's
         }
+        // What the page shows was removed: it says so, unless the user is busy.
+        const gone = kit.isNotFound(e) && !(pressed || ctx.paused || isTyping(main));
+        if (quiet && ctx.data && gone) ctx.data = null;
         if (quiet && ctx.data) {
           ui.flashStale(main, e);
           return;
@@ -315,6 +344,11 @@ async function route() {
             what: mod.title ? mod.title(ctx) : undefined,
             notFound: mod.notFound ? mod.notFound(ctx) : NOT_FOUND[r.key],
           }));
+          // A page may export loadFailed(ctx, e) → a node for what must
+          // stay in reach without its data (Settings: switching the start
+          // and stop of machines off).
+          const rest = mod.loadFailed ? mod.loadFailed(ctx, e) : null;
+          if (rest) main.appendChild(rest);
         });
       }
     },

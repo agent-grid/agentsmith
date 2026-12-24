@@ -10,6 +10,7 @@ import (
 // The Routing panel and the "Why here?" line (SPEC.md §3.5) build their
 // sentences from fixed reason codes and named fields.
 func TestRoutingWords(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	dom := filepath.Join(dir, "dom.mjs")
 	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {

@@ -326,6 +326,56 @@ func sanitizeDisks(in []api.DiskMount) []api.DiskMount {
 	return out
 }
 
+// sanitizeCPU clamps percentages to 0–100 and drops what makes no sense: all
+// of it without a positive time, the core lists unless they are of one length,
+// at most api.MaxCores.
+func sanitizeCPU(c *api.CPUStats) *api.CPUStats {
+	if c == nil || !(c.Seconds > 0) {
+		return nil
+	}
+	c.Seconds = min(c.Seconds, 3600)
+	for _, v := range []*float64{&c.MaxPct, &c.SaturatedPct, &c.UserPct, &c.SystemPct, c.IOWaitPct, c.StealPct} {
+		if v != nil {
+			*v = clampF(*v, 0, 100)
+		}
+	}
+	if len(c.CoresAvg) != len(c.CoresMax) || len(c.CoresAvg) > api.MaxCores {
+		c.CoresAvg, c.CoresMax = nil, nil
+	}
+	for i := range c.CoresAvg {
+		c.CoresAvg[i], c.CoresMax[i] = min(100, max(0, c.CoresAvg[i])), min(100, max(0, c.CoresMax[i]))
+	}
+	if c.RunQueueMax != nil {
+		*c.RunQueueMax = min(1e6, max(0, *c.RunQueueMax))
+	}
+	return c
+}
+
+// sanitizePressure clamps shares to 0–100 and rates to 1 EiB/s, and drops a
+// level it does not know.
+func sanitizePressure(p *api.Pressure) *api.Pressure {
+	if p == nil {
+		return nil
+	}
+	for _, v := range []*float64{p.CPUSomePct, p.MemSomePct, p.MemFullPct, p.IOSomePct, p.IOFullPct} {
+		if v != nil {
+			*v = clampF(*v, 0, 100)
+		}
+	}
+	for _, v := range []*uint64{p.SwapInBps, p.SwapOutBps} {
+		if v != nil {
+			*v = min(*v, maxBytes)
+		}
+	}
+	if v := p.MemLevel; v != nil && *v != api.MemLevelNormal && *v != api.MemLevelWarn && *v != api.MemLevelCritical {
+		p.MemLevel = nil
+	}
+	if v := p.Thermal; v != nil && (*v < 0 || *v > api.MaxThermal) {
+		p.Thermal = nil
+	}
+	return p
+}
+
 // sanitizeSample clamps a sample into the contract: cpu 0–100, loads 0–1e6
 // or null, byte counts ≤ 1 EiB, runner counts 0–10000 with busy ≤ online.
 func sanitizeSample(sm api.Sample) api.Sample {
@@ -334,6 +384,8 @@ func sanitizeSample(sm api.Sample) api.Sample {
 	sm.MemUsed, sm.SwapUsed = min(sm.MemUsed, maxBytes), min(sm.SwapUsed, maxBytes)
 	sm.DiskTotal, sm.DiskUsed = min(sm.DiskTotal, maxBytes), min(sm.DiskUsed, maxBytes)
 	sm.Disks = sanitizeDisks(sm.Disks)
+	sm.CPU = sanitizeCPU(sm.CPU)
+	sm.Pressure = sanitizePressure(sm.Pressure)
 	sm.RunnersOnline, sm.RunnersBusy = clampCount(sm.RunnersOnline), clampCount(sm.RunnersBusy)
 	if sm.RunnersOnline != nil && sm.RunnersBusy != nil && *sm.RunnersBusy > *sm.RunnersOnline {
 		*sm.RunnersBusy = *sm.RunnersOnline
@@ -450,7 +502,9 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 		hb.Runners = nil
 		return nil
 	}
-	for _, rs := range hb.Runners {
+	for i, rs := range hb.Runners {
+		// A state this server does not know is not known, never a refusal.
+		hb.Runners[i].ServiceState = api.KnownServiceState(rs.ServiceState)
 		// The first 12 hex digits of a SHA-256: anything else is refused, so
 		// no text an agent chose reaches a terminal through it (§3.2).
 		if !rootHash.MatchString(rs.RootHash) {

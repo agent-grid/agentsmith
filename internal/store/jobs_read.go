@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -42,13 +43,19 @@ type JobQuery struct {
 	// and lookups of one job only. Every statistic reads without them
 	// (SPEC.md §6 "Re-run copies").
 	IncludeCopies bool
+	// IncludeSkipped keeps skipped jobs: for the page of one job only, which
+	// an open page asks for again after GitHub skipped the job.
+	IncludeSkipped bool
+	// Open, when set, keeps the jobs of one count of OpenJobTotals, by its
+	// rule: api.JobsRunning or api.JobsLikelyDone. Never a re-run copy.
+	Open string
 }
 
 type JobRecord struct {
 	api.Job
 	OS string
 	// ForkPR: the job's run is a pull request from a fork (false when
-	// unknown). Read by the MCP tools only; not in api.Job.
+	// unknown). Not in api.Job: the MCP tools and api.JobDetail say it.
 	ForkPR bool
 	// AskedOwn: a job that never started may have asked for one of the
 	// operator's own runners (provider.MayAskOwn; Store.Waits adds those a
@@ -57,6 +64,13 @@ type JobRecord struct {
 	// Superseded: a job cancelled before a runner took it, whose run a newer
 	// one replaced (supersededJob). False on every other job.
 	Superseded bool
+	// EarlierRead: an open job that counts as confirmed, but was last read by
+	// a sync before the last one: its run waits its turn (freshness).
+	EarlierRead bool
+	// JobsReadAt, on an open job: when GitHub was last asked for it. Earlier
+	// than ConfirmedAt when its unchanged run confirmed it without a request
+	// (ConfirmUnchangedRunJobs). nil: never read.
+	JobsReadAt *time.Time
 }
 
 // QueryJobs lists jobs. A Provider filter other than the fleet, and a RanOn
@@ -156,13 +170,18 @@ type jobReader interface {
 }
 
 func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.ProviderRule, fresh freshness, outside bool) ([]JobRecord, error) {
-	query := `SELECT ` + jobCols(fresh.now) + ` FROM jobs j`
+	query := `SELECT ` + jobCols(fresh) + ` FROM jobs j`
 	if q.Machine != "" && !q.StartedFrom.IsZero() {
 		query += " INDEXED BY jobs_by_machine"
 	} else if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.ActiveOnly || q.CompletedNewestFirst) {
 		query += " INDEXED BY jobs_by_created"
 	}
-	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE " + jobsNotSkipped
+	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE "
+	if q.IncludeSkipped {
+		query += "1"
+	} else {
+		query += jobsNotSkipped
+	}
 	if !q.IncludeCopies {
 		query += " AND " + notCopied("j.")
 	}
@@ -221,6 +240,12 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	if q.ActiveOnly {
 		query += " AND " + jobActive
 	}
+	switch q.Open {
+	case api.JobsRunning:
+		query += " AND j.status='in_progress' AND " + notCopied("j.") + " AND " + fresh.known("j") + " AND " + probablyFinishedAt(fresh.now) + " IS NULL"
+	case api.JobsLikelyDone:
+		query += " AND " + notCopied("j.") + " AND " + probablyFinishedAt(fresh.now) + " IS NOT NULL"
+	}
 	if q.CompletedNewestFirst {
 		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"
 	} else if !q.StartedFrom.IsZero() {
@@ -248,6 +273,17 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	return out, rows.Err()
 }
 
+// RunActor is the login GitHub names for a run, of a re-run who started it
+// first; "" when the run or its actor is not known.
+func (s *Store) RunActor(ctx context.Context, runID int64) (string, error) {
+	var actor string
+	err := s.DB.QueryRowContext(ctx, `SELECT actor FROM runs WHERE id=?`, runID).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return actor, err
+}
+
 // OpenJobTotals counts the open jobs created in [from, to] in the database:
 // all that QueryJobs would list with ActiveOnly and no Limit, split by the
 // rule scanJob marks them with (confirmed, or last known while stale).
@@ -257,20 +293,22 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	if err != nil {
 		return out, err
 	}
-	// freshness.open in SQL; without any sync no job is known to be open.
 	// A probably finished job is in no other count.
-	open, args := "0", []any{}
-	if !fresh.lastSuccess.IsZero() {
-		open, args = "COALESCE(j.synced_at>=?,0)", append(args, fresh.lastSuccess.Unix())
-	}
+	args := []any{}
 	counts := `SELECT COUNT(*),
-		COUNT(CASE WHEN known AND status<>'in_progress' THEN 1 END),
+		COUNT(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
-		MIN(CASE WHEN known AND status<>'in_progress' THEN created_at END),
+		COUNT(CASE WHEN known AND status='pending' THEN 1 END),
+		MIN(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN created_at END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END),
-		COUNT(CASE WHEN finished THEN 1 END)`
-	query := ` FROM (SELECT j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,` + open + ` AS known,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
+		COUNT(CASE WHEN finished THEN 1 END),
+		COUNT(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN 1 END),
+		MIN(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN synced_at END),
+		COUNT(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN 1 END),
+		MIN(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN synced_at END)`
+	query := ` FROM (SELECT j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` +
+		fresh.known("j") + ` AS known,` + fresh.earlier("j") + ` AS earlier,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
 		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
 	args = append(args, from.Unix(), to.Unix())
 	if len(repos) > 0 {
@@ -279,12 +317,15 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 			args = append(args, strings.ToLower(r))
 		}
 	}
-	var oldest sql.NullInt64
-	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished); err != nil {
+	var oldest, waitingRead, runningRead sql.NullInt64
+	var waitingEarlier, runningEarlier int
+	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &out.Pending, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished,
+		&waitingEarlier, &waitingRead, &runningEarlier, &runningRead); err != nil {
 		return out, err
 	}
+	out.WaitingEarlierRead, out.RunningEarlierRead = earlierRead(waitingEarlier, waitingRead), earlierRead(runningEarlier, runningRead)
 	out.OldestCreatedAt = NullTime(oldest)
-	out.Unconfirmed = out.Total - out.Waiting - out.Running - out.ProbablyFinished
+	out.Unconfirmed = out.Total - out.Waiting - out.Pending - out.Running - out.ProbablyFinished
 	own, err := s.runningOwnNoAgent(ctx, query, args)
 	// The two reads are not one snapshot: never more than the first one saw.
 	out.RunningOwnNoAgent = min(own, out.Running-out.RunningFleet)
@@ -347,11 +388,12 @@ func probablyFinishedAt(now time.Time) string {
 }
 
 // jobCols is what scanJob reads, over jobs j LEFT JOIN machines m.
-func jobCols(now time.Time) string {
+func jobCols(fresh freshness) string {
 	return `j.id,j.run_id,j.run_attempt,j.repo,j.workflow_name,j.name,j.head_branch,j.event,j.head_sha,j.status,
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url,
-		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + supersededJob + `,` + probablyFinishedAt(now)
+		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + supersededJob + `,` + probablyFinishedAt(fresh.now) + `,` + fresh.known("j") + `,` + fresh.earlier("j") + `,
+		(SELECT r.jobs_read_at FROM runs r WHERE r.id=j.run_id)`
 }
 
 // supersededJob is JobRecord.Superseded in SQL. GitHub's job record does not
@@ -404,12 +446,53 @@ func SyncStale(g api.GitHubStatus, now time.Time, pollIntervalS int) bool {
 		(g.CurrentUntil == nil || now.After(*g.CurrentUntil))
 }
 
+// ConfirmedSyncs is how many of the last successful syncs an open job's last
+// read may lie back and still confirm it; ConfirmedSyncsMax is how long before
+// the last one the first of them may have started. Open runs are re-read in
+// turns, so most syncs do not read them all.
+const (
+	ConfirmedSyncs    = 3
+	ConfirmedSyncsMax = time.Hour
+)
+
+// ConfirmedFrom is the one bound for whether an open job is confirmed
+// (SPEC.md §3.1 "Unconfirmed jobs"): it was read then or later. That is the
+// earlier of UnconfirmedAfter ago and the start of the third-last successful
+// sync, so three syncs count as they really ran, however far pacing spaced
+// them out, within ConfirmedSyncsMax. While g.Stale it is as it was at the
+// last successful sync: what counted then stays, last known. Zero without a
+// sync: no job is known to be open.
+func ConfirmedFrom(g api.GitHubStatus, now time.Time, pollIntervalS int) time.Time {
+	if g.LastSuccessAt == nil {
+		return time.Time{}
+	}
+	last := *g.LastSuccessAt
+	at := now
+	if g.Stale || at.Before(last) {
+		at = last
+	}
+	from, syncs := at.Add(-UnconfirmedAfter(max(pollIntervalS, g.PollIntervalS))), last
+	if n := min(len(g.RecentSyncs), ConfirmedSyncs); n > 0 {
+		syncs = g.RecentSyncs[n-1]
+	}
+	if limit := last.Add(-ConfirmedSyncsMax); syncs.Before(limit) {
+		syncs = limit
+	}
+	for _, t := range []time.Time{syncs, last} {
+		if t.Before(from) {
+			from = t
+		}
+	}
+	return from
+}
+
 // freshness is what decides whether an open job is confirmed or last known
 // (SPEC.md §3.1), read once per query.
 type freshness struct {
-	stale       bool
-	lastSuccess time.Time // zero: never synced
-	now         time.Time
+	stale         bool
+	lastSuccess   time.Time // zero: never synced
+	confirmedFrom time.Time // ConfirmedFrom
+	now           time.Time
 }
 
 func (s *Store) jobFreshness(ctx context.Context) (freshness, error) {
@@ -417,27 +500,55 @@ func (s *Store) jobFreshness(ctx context.Context) (freshness, error) {
 	if err != nil {
 		return freshness{}, err
 	}
-	f := freshness{stale: status.Stale, now: s.now()}
+	interval, err := s.pollInterval(ctx)
+	if err != nil {
+		return freshness{}, err
+	}
+	now := s.now()
+	f := freshness{stale: status.Stale, now: now, confirmedFrom: ConfirmedFrom(status, now, interval)}
 	if status.LastSuccessAt != nil {
 		f.lastSuccess = *status.LastSuccessAt
 	}
 	return f, nil
 }
 
-// open: the poller read this open job in (or after) the last successful
-// sync, so it was open then.
-func (f freshness) open(job *api.Job) bool {
-	return !f.lastSuccess.IsZero() && job.ConfirmedAt != nil && !job.ConfirmedAt.Before(f.lastSuccess)
+// known in SQL: open job j is confirmed, or last known while stale. It was
+// read since confirmedFrom, and its run's jobs were not read since without it:
+// GitHub then no longer lists it.
+func (f freshness) known(j string) string {
+	if f.lastSuccess.IsZero() {
+		return "0"
+	}
+	return `(` + j + `.status<>'completed' AND COALESCE(` + j + `.synced_at>=` + strconv.FormatInt(Unix(f.confirmedFrom), 10) +
+		` AND ` + j + `.synced_at>=COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=` + j + `.run_id),0),0))`
+}
+
+// earlier in SQL: j is confirmed by a read before the last successful sync.
+// Never while stale: every job is then as of an old sync.
+func (f freshness) earlier(j string) string {
+	if f.stale || f.lastSuccess.IsZero() {
+		return "0"
+	}
+	return `(` + f.known(j) + ` AND ` + j + `.synced_at<` + strconv.FormatInt(Unix(f.lastSuccess), 10) + `)`
+}
+
+// earlierRead is n jobs, the oldest read at at; nil for none.
+func earlierRead(n int, at sql.NullInt64) *api.EarlierRead {
+	if n == 0 || !at.Valid {
+		return nil
+	}
+	return &api.EarlierRead{Jobs: n, ReadAt: Time(at.Int64)}
 }
 
 func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobRecord, error) {
 	var job JobRecord
 	var created int64
-	var started, completed, id, synced, finished sql.NullInt64
+	var started, completed, id, synced, finished, jobsRead sql.NullInt64
 	var labels string
+	var open bool
 	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
 		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
-		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded, &finished)
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded, &finished, &open, &job.EarlierRead, &jobsRead)
 	if err != nil {
 		return job, err
 	}
@@ -487,7 +598,9 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 	}
 	if job.Status != "completed" {
 		job.ConfirmedAt = NullTime(synced)
-		open := fresh.open(&job.Job)
+		if job.JobsReadAt = job.ConfirmedAt; jobsRead.Valid && synced.Valid && jobsRead.Int64 < synced.Int64 {
+			job.JobsReadAt = NullTime(jobsRead)
+		}
 		job.ProbablyFinishedAt = NullTime(finished)
 		job.Unconfirmed, job.LastKnown = fresh.stale || !open, fresh.stale && open && !finished.Valid
 	}
@@ -566,26 +679,32 @@ func (s *Store) JobSamples(ctx context.Context, from, to time.Time) ([]JobSample
 
 // JobFleetCounts counts machines and runners for the Overview. A machine
 // whose intent is drain (any state, overridden included) and its runners
-// count as Draining and nowhere else, so Total = Online + Offline + Draining
-// (SPEC.md §6). Revoked machines are left out.
+// count as Draining and nowhere else, so Total = Online + Offline + Draining +
+// Stopped (SPEC.md §6). Revoked machines are left out.
 func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, api.Counts, error) {
 	cutoff := now.Add(-OnlineAfter).Unix()
 	var machines, runners api.Counts
 	const serving = `m.drain_desired <> 'drain'`
+	// A machine with a stop mark that applies: its runners are held, whatever
+	// their services say.
+	const marked = `(NOT COALESCE(` + CurrentSQL + `, 0) AND ` + stoppedSQL + `)`
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` THEN 1 END),
 		COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=m.id AND r.listener=1 AND r.busy=1) THEN 1 END),
-		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END)
-		FROM machines m WHERE revoked_at IS NULL`, cutoff, cutoff).Scan(&machines.Total, &machines.Online, &machines.Busy, &machines.Draining)
+		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END),
+		COUNT(CASE WHEN `+serving+` AND NOT `+CurrentSQL+` AND `+stoppedSQL+` THEN 1 END)
+		FROM machines m WHERE revoked_at IS NULL`, cutoff, cutoff, cutoff).Scan(&machines.Total, &machines.Online, &machines.Busy, &machines.Draining, &machines.Stopped)
 	if err != nil {
 		return machines, runners, err
 	}
 	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND r.listener=1 THEN 1 END),
 		COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND r.listener=1 AND r.busy=1 THEN 1 END),
-		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END)
-		FROM runners r JOIN machines m ON m.id=r.machine_id WHERE m.revoked_at IS NULL`, cutoff, cutoff).
-		Scan(&runners.Total, &runners.Online, &runners.Busy, &runners.Draining)
-	machines.Offline = machines.Total - machines.Online - machines.Draining
-	runners.Offline = runners.Total - runners.Online - runners.Draining
+		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END),
+		COUNT(CASE WHEN `+serving+` AND NOT (`+marked+`) AND `+runnerStoppedSQL+` THEN 1 END),
+		COUNT(CASE WHEN `+serving+` AND `+marked+` THEN 1 END)
+		FROM runners r JOIN machines m ON m.id=r.machine_id WHERE m.revoked_at IS NULL`, cutoff, cutoff, cutoff, cutoff).
+		Scan(&runners.Total, &runners.Online, &runners.Busy, &runners.Draining, &runners.Stopped, &runners.MachineStopped)
+	machines.Offline = machines.Total - machines.Online - machines.Draining - machines.Stopped
+	runners.Offline = runners.Total - runners.Online - runners.Draining - runners.Stopped - runners.MachineStopped
 	return machines, runners, err
 }
 
@@ -730,7 +849,7 @@ func (s *Store) JobSampleMachines(ctx context.Context, from, to time.Time) ([]st
 // (internal/server's registeredRunners). A job counts by when it
 // ran (completed, else started, else created), so a job created before from
 // that ran after it counts. An older job counts only when it was running at
-// the last successful sync, since from: in progress and read by it, current
+// the last successful sync, since from: in progress and confirmed then, current
 // or last known (SPEC §3.1). A job GitHub stopped confirming, or one marked
 // gone (completed, no completion time), doesn't.
 // repos are canonical lower-case names.
@@ -764,8 +883,7 @@ func (s *Store) MachinesServing(ctx context.Context, repos []string, from time.T
 	// machine.
 	running := `0`
 	if !fresh.lastSuccess.IsZero() && !fresh.lastSuccess.Before(from) {
-		running = `(status='in_progress' AND started_at IS NOT NULL AND completed_at IS NULL AND synced_at>=?)`
-		args = append(args, Unix(fresh.lastSuccess))
+		running = `(status='in_progress' AND started_at IS NOT NULL AND completed_at IS NULL AND ` + fresh.known("jobs") + `)`
 	}
 	scope := `SELECT repo,id FROM gh_runners WHERE repo IN ` + in
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(scope)+`

@@ -22,6 +22,17 @@ type MachineRow struct {
 	ProtocolVersion int
 	// Rejected is set while the latest heartbeat attempt was refused (426).
 	Rejected *api.AgentRejection
+	// Stopped is the stored stop mark; StopMark says whether it applies.
+	Stopped *api.MachineStop
+}
+
+// StopMark is the mark while it applies: the machine is not current and its
+// agent is not one that calls and is refused.
+func (m MachineRow) StopMark(now time.Time) *api.MachineStop {
+	if m.Current(now) || m.Rejected != nil {
+		return nil
+	}
+	return m.Stopped
 }
 
 // Current is the one rule for "current" (SPEC.md §9.1): the last accepted
@@ -39,23 +50,27 @@ func (m MachineRow) Current(now time.Time) bool {
 const CurrentSQL = `(m.last_seen_at >= ? AND (m.rejected_last_at IS NULL OR m.rejected_last_at < m.last_seen_at))`
 
 const machineCols = `id, display_name, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, last_seen_at,
-	protocol_version, rejected_reason, rejected_since, rejected_last_at, runs_as_root, swap_total`
+	protocol_version, rejected_reason, rejected_since, rejected_last_at, runs_as_root, swap_total, stopped_at, stopped_by`
 
 func scanMachine(sc interface{ Scan(...any) error }) (MachineRow, error) {
 	var m MachineRow
 	var mem, up, created int64
 	var seen, since, last, swap sql.NullInt64
-	var reason string
+	var reason, stoppedBy string
+	var stoppedAt int64
 	var root int
 	err := sc.Scan(&m.ID, &m.DisplayName, &m.Host.Hostname, &m.Host.OS, &m.Host.Arch, &m.Host.CPUModel,
 		&m.Host.Cores, &mem, &m.Host.Kernel, &up, &m.Host.AgentVersion, &created, &seen,
-		&m.ProtocolVersion, &reason, &since, &last, &root, &swap)
+		&m.ProtocolVersion, &reason, &since, &last, &root, &swap, &stoppedAt, &stoppedBy)
 	m.Host.RunsAsRoot = root != 0
 	if swap.Valid {
 		m.Host.SwapTotal = new(uint64(max(swap.Int64, 0)))
 	}
 	if err != nil {
 		return m, err
+	}
+	if stoppedAt > 0 {
+		m.Stopped = &api.MachineStop{At: Time(stoppedAt), By: stoppedBy}
 	}
 	m.Host.MemTotal, m.Host.UptimeS = uint64(max(mem, 0)), uint64(max(up, 0))
 	m.CreatedAt, m.LastSeenAt = Time(created), NullTime(seen)
@@ -112,11 +127,23 @@ func (s *Store) MachineIDByTokenHash(ctx context.Context, hash string) (string, 
 // no row, like the drain no-ops. A revoked or missing machine is
 // ErrNotFound and writes nothing. The caller bounds name's length.
 func (s *Store) RenameMachine(ctx context.Context, id, name string, by DrainActor) error {
+	return s.RenameMachineIf(ctx, id, name, "", by, nil)
+}
+
+// RenameMachineIf is RenameMachine unless check, in the same transaction,
+// refuses it for what the machines cost, or passwordHash, "" for none, is no
+// longer the admin password's.
+func (s *Store) RenameMachineIf(ctx context.Context, id, name, passwordHash string, by DrainActor, check func(cur VMCostChange) error) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if passwordHash != "" {
+		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+			return err
+		}
+	}
 	var old string
 	err = tx.QueryRowContext(ctx, `SELECT display_name FROM machines WHERE id = ? AND revoked_at IS NULL`, id).Scan(&old)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -127,6 +154,15 @@ func (s *Store) RenameMachine(ctx context.Context, id, name string, by DrainActo
 	}
 	if old == name {
 		return nil
+	}
+	if check != nil {
+		cur, err := vmCosts(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := check(cur); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE machines SET display_name = ? WHERE id = ? AND revoked_at IS NULL`, name, id); err != nil {
 		return err
@@ -163,13 +199,18 @@ type RunnerCounts struct {
 	Total    int
 	Listener int // runners with a live listener
 	Busy     int // runners with a live listener and a worker
+	Stopped  int // runners stopped on purpose (runnerStoppedSQL)
 }
+
+// runnerStoppedSQL is api.RunnerState.StoppedOnPurpose of runners row r.
+const runnerStoppedSQL = `(r.managed = 0 AND r.listener = 0 AND r.service_state = '` + api.ServiceDisabled + `')`
 
 // RunnerCountsByMachine returns runner counts keyed by machine id.
 func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCounts, error) {
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT machine_id, COUNT(*), COALESCE(SUM(listener), 0), COALESCE(SUM(CASE WHEN listener = 1 AND busy = 1 THEN 1 ELSE 0 END), 0)
-		 FROM runners GROUP BY machine_id`)
+		`SELECT machine_id, COUNT(*), COALESCE(SUM(listener), 0), COALESCE(SUM(CASE WHEN listener = 1 AND busy = 1 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(`+runnerStoppedSQL+`), 0)
+		 FROM runners r GROUP BY machine_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +219,7 @@ func (s *Store) RunnerCountsByMachine(ctx context.Context) (map[string]RunnerCou
 	for rows.Next() {
 		var id string
 		var c RunnerCounts
-		if err := rows.Scan(&id, &c.Total, &c.Listener, &c.Busy); err != nil {
+		if err := rows.Scan(&id, &c.Total, &c.Listener, &c.Busy, &c.Stopped); err != nil {
 			return nil, err
 		}
 		out[id] = c
@@ -192,7 +233,7 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 	now := s.now()
 	rows, err := s.DB.QueryContext(ctx, windowsServiceRunners(windowsMachineScope)+`
 		SELECT r.root_hash, r.name, r.scope, r.github_runner_id, r.listener, r.busy, r.managed, r.failing,
-		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint, r.exposed,
+		       r.version, r.labels_json, r.last_seen_at, r.identity_source, r.service_scope_hint, r.exposed, r.service_state,
 		       g.labels_json, g.status
 		FROM runners r
 		LEFT JOIN resolved w ON w.machine_id=r.machine_id AND w.root_hash=r.root_hash
@@ -212,7 +253,7 @@ func (s *Store) ListRunners(ctx context.Context, machineID string) ([]api.Runner
 		var seen int64
 		var exposed string
 		if err := rows.Scan(&r.RootHash, &r.Name, &r.Scope, &gid, &r.Listener, &r.Busy, &r.Managed, &r.Failing,
-			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &exposed, &ghLabels, &ghStatus); err != nil {
+			&r.Version, &labels, &seen, &r.IdentitySource, &r.ServiceScopeHint, &exposed, &r.ServiceState, &ghLabels, &ghStatus); err != nil {
 			return nil, err
 		}
 		r.GitHubRunnerID = gid.Int64

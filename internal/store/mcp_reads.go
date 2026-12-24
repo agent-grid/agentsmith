@@ -5,17 +5,25 @@ import (
 	"database/sql"
 	"strings"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 // SeriesPoint is one bucket of a machine's series for the MCP get_machine
 // tool (SPEC.md §5.5): SeriesBuckets plus disk use.
 type SeriesPoint struct {
-	T           time.Time
-	CPUPct      float64
-	MemPct      *float64 // nil when the machine's memory total is unknown
-	DiskPct     *float64 // nil when no sample in the bucket has a disk total
-	Load1       *float64 // nil when no sample in the bucket has a load (Windows)
-	BusyRunners *float64 // nil when runner discovery failed throughout
+	T         time.Time
+	CPUPct    float64
+	CPUMaxPct float64 // highest second in the bucket, or 10 s average from an older agent
+	// CPUSaturatedPct is nil when no sample in the bucket has CPUStats.
+	CPUSaturatedPct *float64
+	MemPct          *float64 // nil when the machine's memory total is unknown
+	DiskPct         *float64 // nil when no sample in the bucket has a disk total
+	Load1           *float64 // nil when no sample in the bucket has a load (Windows)
+	BusyRunners     *float64 // nil when runner discovery failed throughout
+	// Pressure as api.SamplePt has it, nil without a value in the bucket.
+	PSICPUPct, PSIMemPct, PSIIOPct, SwapInBps, SwapOutBps *float64
+	MemLevel, Thermal                                     *int
 }
 
 // MachineSeries averages a machine's samples since `since` per bucket,
@@ -23,8 +31,8 @@ type SeriesPoint struct {
 func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.Time, bucket time.Duration, memTotal uint64) ([]SeriesPoint, error) {
 	b := max(int64(bucket/time.Second), 1)
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), AVG(mem_used), AVG(load1), AVG(runners_busy),
-		        AVG(CASE WHEN disk_total > 0 THEN MIN(100.0, disk_used * 100.0 / disk_total) END)
+		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), `+cpuBucketSQL+`, AVG(mem_used), AVG(load1), AVG(runners_busy),
+		        AVG(CASE WHEN disk_total > 0 THEN MIN(100.0, disk_used * 100.0 / disk_total) END), `+pressureBucketSQL+`
 		 FROM samples WHERE machine_id = ? AND t >= ? GROUP BY bt ORDER BY bt`,
 		b, b, machineID, Unix(since))
 	if err != nil {
@@ -37,7 +45,8 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 		var bt int64
 		var mem float64
 		var busy, disk sql.NullFloat64
-		if err := rows.Scan(&bt, &p.CPUPct, &mem, &p.Load1, &busy, &disk); err != nil {
+		if err := rows.Scan(&bt, &p.CPUPct, &p.CPUMaxPct, &p.CPUSaturatedPct, &mem, &p.Load1, &busy, &disk,
+			&p.PSICPUPct, &p.PSIMemPct, &p.PSIIOPct, &p.SwapInBps, &p.SwapOutBps, &p.MemLevel, &p.Thermal); err != nil {
 			return nil, err
 		}
 		p.T = Time(bt)
@@ -56,20 +65,26 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 	return out, rows.Err()
 }
 
-// QueuedSummary counts the jobs queued now (created since from) and finds
-// the one waiting longest, over every queued job, not a page of them. repo
-// and workflow filter when set.
+// QueuedNow is QueuedSummary's answer.
+type QueuedNow struct {
+	Jobs int
+	// EarlierRead: those of Jobs a sync before the last one read.
+	EarlierRead *api.EarlierRead
+}
+
+// QueuedSummary counts the jobs queued now (created since from), every one,
+// not a page of them. repo and workflow filter when set.
 // repos, when set, is the project filter (canonical names): only their
 // queued jobs count, like the rows (SPEC §7.1).
-func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflow string, repos ...string) (n int, oldest time.Time, oldestID int64, err error) {
+func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflow string, repos ...string) (out QueuedNow, err error) {
 	// Queued at the last successful sync: now, or last known while the sync
 	// is stale (SPEC.md §3.1); the caller says which.
 	fresh, err := s.jobFreshness(ctx)
 	if err != nil || fresh.lastSuccess.IsZero() {
-		return 0, oldest, 0, err
+		return out, err
 	}
-	where := `status='queued' AND conclusion<>'skipped' AND created_at>=? AND synced_at>=?`
-	args := []any{Unix(from), Unix(fresh.lastSuccess)}
+	where := `status='queued' AND conclusion<>'skipped' AND created_at>=? AND ` + fresh.known("jobs")
+	args := []any{Unix(from)}
 	if repo != "" {
 		where += ` AND repo=?`
 		args = append(args, strings.ToLower(repo))
@@ -84,10 +99,12 @@ func (s *Store) QueuedSummary(ctx context.Context, from time.Time, repo, workflo
 		where += ` AND workflow_name=?`
 		args = append(args, workflow)
 	}
-	if err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE `+where, args...).Scan(&n); err != nil || n == 0 {
-		return n, oldest, 0, err
+	var earlier int
+	var readAt sql.NullInt64
+	if err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN earlier THEN 1 END),MIN(CASE WHEN earlier THEN synced_at END)
+		FROM (SELECT synced_at,`+fresh.earlier("jobs")+` AS earlier FROM jobs WHERE `+where+`)`, args...).Scan(&out.Jobs, &earlier, &readAt); err != nil || out.Jobs == 0 {
+		return out, err
 	}
-	var created int64
-	err = s.DB.QueryRowContext(ctx, `SELECT id, created_at FROM jobs WHERE `+where+` ORDER BY created_at, id LIMIT 1`, args...).Scan(&oldestID, &created)
-	return n, Time(created), oldestID, err
+	out.EarlierRead = earlierRead(earlier, readAt)
+	return out, nil
 }

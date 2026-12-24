@@ -311,7 +311,7 @@ sudo agentsmith agent provision deny acme/web
 
 - `allow acme/web --labels size-s`: the dashboard may add runners for `acme/web` only, with the role `size-s`. `--labels` lists every role the repo accepts (`ci` if omitted) and replaces the earlier list, so include the roles you want to keep. Nothing else is allowed.
 - `deny` takes it back. Runners already added stay.
-- Without the allowlist the agent takes no orders, and a root agent never does. Machines shows "Watch only: this machine doesn't accept new runners from the dashboard".
+- Without the allowlist the agent takes no orders, and a root agent never does. Machines shows a "Watch only" badge; its info button says "Watch only: this machine doesn't accept new runners from the dashboard".
 - While joining: add `--provision-allow acme/web` (comma-separated) to the install command. New entries accept `ci` only.
 
 > [!WARNING]
@@ -522,6 +522,7 @@ agentsmith server token create [--short] [--ttl 1h] [--uses 1] [--runner-repo o/
 agentsmith server api-token create --name NAME [--expires 30d|90d|365d] [--json] | list [--json] | revoke ID
 agentsmith server github set-token [--provision] [--token-file F]   # else stdin
 agentsmith server burst set-credential azure|github | clear-credential azure|github   # set: on stdin
+agentsmith server scaler set < settings.json
 agentsmith server github token-source set (--url URL [--credential-file F] | -- PROGRAM [ARG...]) [--no-check] | check | clear
 agentsmith server github app-token --app-id ID --installation-id ID --key-file F
 agentsmith server watch add|remove|list [owner/repo]
@@ -548,6 +549,7 @@ agentsmith version [--features]
 | `server api-token create\|list\|revoke` | Scoped API tokens for AI agents over MCP (docs/connect-an-agent.md). `create` prints the token once. `server passwd` revokes them all. |
 | `server github set-token [--provision]` | Stores the poll token, or with `--provision` the provision token. |
 | `server burst set-credential\|clear-credential azure\|github` | Stores or removes a credential for on-demand VMs (SPEC.md §3.8). No request carries them yet: this version can't create VMs. |
+| `server scaler set` | Changes the settings for starting and stopping existing machines (SPEC.md §3.10), the fields of the JSON object on stdin. This version only records what it would do. |
 | `server github token-source set\|check\|clear` | Where the dashboard gets installation tokens of your own GitHub App to poll with ([docs/github-app.md](github-app.md)). Restart the server after `set` or `clear`. |
 | `server github app-token` | Signs with a GitHub App's key file and prints one installation token as JSON. |
 | `server watch add\|remove\|list` | Manages the watched `owner/repo`s. |

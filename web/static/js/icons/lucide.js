@@ -45,6 +45,7 @@ const NODES = {
   'square-terminal': [['path',{d:'m7 11 2-2-2-2'}],['path',{d:'M11 13h4'}],['rect',{width:'18',height:'18',x:'3',y:'3',rx:'2',ry:'2'}]],
   'app-window': [['rect',{x:'2',y:'4',width:'20',height:'16',rx:'2'}],['path',{d:'M10 4v4'}],['path',{d:'M2 8h20'}],['path',{d:'M6 4v4'}]],
   'book-open': [['path',{d:'M12 5v16'}],['path',{d:'M20.001 19A2 2 0 0022 17V5a2 2 0 00-1.999-2L16 3.002A5 5 0 0012 5a5 5 0 00-4-2H4a2 2 0 00-2 2v12a2 2 0 001.999 2H8a5 5 0 014 2 5 5 0 014-2z'}]],
+  'external-link': [['path',{d:'M15 3h6v6'}],['path',{d:'M10 14 21 3'}],['path',{d:'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'}]],
   'maximize-2': [['path',{d:'M15 3h6v6'}],['path',{d:'m21 3-7 7'}],['path',{d:'m3 21 7-7'}],['path',{d:'M9 21H3v-6'}]],
 };
 

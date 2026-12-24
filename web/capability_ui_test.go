@@ -5,185 +5,9 @@ import (
 	"testing"
 )
 
-// The Busy runners sentence (SPEC.md §7): whether a job waits while a runner
-// that can take it idles, and never "N runners are idle." in the ok tone
-// while any job waits.
-func TestRunnersSentence(t *testing.T) {
-	got := runJS(t, `const w = await import("./js/waiting.js");
-const now = Date.parse("2026-01-02T12:00:00Z");
-const g = (min, labels, cause, jobs = 1, more = {}) => ({ repo: "acme/web", labels, jobs, cause, hosted: cause === "hosted",
-  oldest_created_at: new Date(now - min * 60e3).toISOString(), ...more });
-const m = (runners, busy) => ({ matching: [{ machine: "build-1", runners, busy, pressure: [] }] });
-const BIG = ["self-hosted", "linux", "big"], GPU = ["self-hosted", "gpu"];
-const pic = (groups, idle, more = {}) => ({ jobs: groups.reduce((a, x) => a + x.jobs, 0), idle_runners: idle, idle_can_take: 0, idle_possible: 0, groups, ...more });
-const say = (name, wait, idle = 7, waiting = true, busy = 6) => {
-  const s = w.runnersSentence(wait, { idle, busy, waiting, now });
-  console.log(name + ": " + (s.text || s) + " [" + (s.tone || "plain") + "]");
-};
-say("nothing waits", pic([], 7), 7, false);
-say("no match", pic([g(7, BIG, "no_match", 2)], 7));
-say("no match, nothing busy", pic([g(7, BIG, "no_match")], 1), 1, true, 0);
-say("busy", pic([g(12, BIG, "busy", 2, m(2, 2))], 7));
-say("several sets", pic([g(35, BIG, "busy", 2, m(2, 2)), g(5, ["BIG", "linux", "self-hosted"], "busy", 1, m(1, 1)), g(4, GPU, "no_match", 2)], 7));
-say("org, idle", pic([g(5, GPU, "org_only", 2, { possible: 1 })], 7, { idle_possible: 1 }));
-say("org, busy", pic([g(5, GPU, "org_only", 2, { possible: 1, possible_busy: 1 })], 7));
-say("org, some idle", pic([g(5, GPU, "org_only", 2, { possible: 3, possible_busy: 1 })], 7, { idle_possible: 2 }));
-say("org, no idle runner", pic([g(14, GPU, "org_only", 1, { possible: 3, possible_busy: 3 })], 0), 0);
-say("busy, idle org runners might", pic([g(5, GPU, "busy", 2, { ...m(2, 2), eligible: 2, eligible_busy: 2, possible: 2, possible_busy: 0 })], 7, { idle_possible: 2 }));
-say("several sets, one with an idle org runner", pic([g(12, BIG, "busy", 2, m(2, 2)), g(5, GPU, "org_only", 1, { possible: 2, possible_busy: 1 })], 7, { idle_possible: 1 }));
-say("oldest org only, a newer set too", pic([g(12, GPU, "org_only", 1, { possible: 2, possible_busy: 2 }), g(5, BIG, "no_match")], 7));
-say("no idle runner", pic([g(5, BIG, "busy", 2, m(2, 2))], 0), 0);
-say("idle match, fresh", pic([g(2, BIG, "idle_match", 2)], 7, { idle_can_take: 1 }));
-say("idle match, long", pic([g(14, BIG, "idle_match", 2)], 7, { idle_can_take: 1 }));
-say("idle match, one of two sets", pic([g(40, GPU, "no_match"), g(31, BIG, "idle_match")], 7, { idle_can_take: 1 }));
-say("idle match fresh, older blocked", pic([g(12, BIG, "busy", 2, m(2, 2)), g(1, GPU, "idle_match")], 7, { idle_can_take: 1 }));
-say("older no match, fresh idle match", pic([g(40, GPU, "no_match"), g(2, BIG, "idle_match", 2)], 7, { idle_can_take: 1 }));
-say("older no match, long idle match", pic([g(50, GPU, "no_match"), g(14, BIG, "idle_match", 2)], 7, { idle_can_take: 1 }));
-say("older busy, both fresh", pic([g(5, GPU, "busy", 2, m(2, 2)), g(2, BIG, "idle_match", 2)], 7, { idle_can_take: 1 }));
-say("fresh idle match, newer blocked", pic([g(5, BIG, "idle_match", 2), g(2, GPU, "no_match")], 7, { idle_can_take: 1 }));
-say("long idle match, newer blocked", pic([g(35, BIG, "idle_match", 2), g(14, GPU, "no_match")], 7, { idle_can_take: 1 }));
-say("idle match, older unlabelled", pic([g(50, [], "labels_unknown"), g(14, BIG, "idle_match", 2)], 7, { idle_can_take: 1 }));
-say("one fresh idle match", pic([g(1, BIG, "idle_match")], 7, { idle_can_take: 1 }));
-say("no idle runner, two groups, older unlabelled", pic([g(50, [], "labels_unknown"), g(5, BIG, "busy", 2, m(2, 2)), g(3, GPU, "no_match")], 0), 0);
-say("labelled, older hosted", pic([g(50, ["ubuntu-latest"], "hosted", 2), g(7, BIG, "no_match", 2)], 7));
-say("hosted", pic([g(12, ["ubuntu-latest"], "hosted", 2)], 7));
-say("unlabelled", pic([g(12, [], "labels_unknown", 2)], 7));
-say("one unlabelled", pic([g(1, [], "labels_unknown")], 7));
-say("unlabelled and hosted", pic([g(1, [], "labels_unknown"), g(1, ["ubuntu-latest"], "hosted", 2)], 7));
-// #498: no runner idle, and only jobs no runner of the fleet explains wait.
-say("hosted long, all busy", pic([g(50, ["ubuntu-latest"], "hosted")], 0), 0);
-say("hosted, all busy", pic([g(2, ["ubuntu-latest"], "hosted", 3)], 0), 0);
-say("nothing waits, all busy", pic([], 0), 0);
-say("unlabelled long, all busy", pic([g(50, [], "labels_unknown")], 0), 0);
-say("unlabelled and hosted long", pic([g(12, [], "labels_unknown"), g(35, ["ubuntu-latest"], "hosted", 2)], 7));
-// #501: runners whose labels are not known.
-const unk = (n, busy, idle) => [g(12, ["release-linux"], "runner_labels_unknown", 1, { possible: n, possible_busy: busy, possible_labels_unknown: n }), { idle_possible: idle, idle_possible_labels_unknown: idle }];
-{ const [x, more] = unk(1, 0, 1); say("labels not known, idle", pic([x], 7, more)); }
-{ const [x, more] = unk(2, 2, 0); say("labels not known, busy", pic([x], 7, more)); }
-say("some of each", pic([g(12, GPU, "org_only", 1, { possible: 3, possible_busy: 1, possible_labels_unknown: 1 })], 7, { idle_possible: 2, idle_possible_labels_unknown: 1 }));
-say("labelled and unlabelled", pic([g(50, [], "labels_unknown", 3), g(7, BIG, "no_match", 2)], 7));
-say("live list only", pic([], 3), 3);
-say("no waiting picture", null, 1);`)
-	want := strings.Join([]string{
-		"nothing waits: 7 runners are idle. [ok]",
-		"no match: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. [plain]",
-		"no match, nothing busy: 1 job waiting needs self-hosted, linux, big; the one idle runner can't take it. [plain]",
-		"busy: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. Every runner that can take them is busy (2 of 2). [warn]",
-		"several sets: 5 jobs waiting need self-hosted, linux, big and 1 more label set; none of the 7 idle runners can take them. The oldest has waited 35m 00s: far too long. Every runner that can take it is busy (2 of 2). [fail]",
-		"org, idle: 2 jobs waiting need self-hosted, gpu; none of the 7 idle runners is sure to take them: 1 org runner might, and it is idle (group access not verified). [plain]",
-		"org, busy: 2 jobs waiting need self-hosted, gpu; none of the 7 idle runners can take them. No runner is sure to take them: 1 org runner might, but it is busy (group access not verified). [plain]",
-		"org, some idle: 2 jobs waiting need self-hosted, gpu; none of the 7 idle runners is sure to take them: 3 org runners might, 1 busy and 2 idle (group access not verified). [plain]",
-		"org, no idle runner: A job is waiting. No runner is sure to take it: 3 org runners might, all busy (group access not verified). [warn]",
-		"busy, idle org runners might: 2 jobs waiting need self-hosted, gpu; none of the 7 idle runners is sure to take them: 2 org runners might, both idle (group access not verified). Every runner that can take them is busy (2 of 2). [plain]",
-		"several sets, one with an idle org runner: 3 jobs waiting need self-hosted, linux, big and 1 more label set; none of the 7 idle runners is sure to take them: 1 idle org runner might (group access not verified). The oldest has waited 12m 00s: a long wait. Every runner that can take it is busy (2 of 2). [warn]",
-		"oldest org only, a newer set too: 2 jobs waiting need self-hosted, gpu and 1 more label set; none of the 7 idle runners can take them. The oldest has waited 12m 00s: a long wait. No runner is sure to take it: 2 org runners might, both busy (group access not verified). [warn]",
-		"no idle runner: Jobs are waiting. Every runner that can take them is busy (2 of 2). [plain]",
-		"idle match, fresh: Jobs are waiting. A runner that can take them is free: GitHub should start one soon. [plain]",
-		"idle match, long: Jobs are waiting. A runner that can take them is idle, yet the oldest has waited 14m 00s: a long wait. [warn]",
-		"idle match, one of two sets: Jobs are waiting. A runner that can take 1 of them is idle, yet that one has waited 31m 00s: far too long. The oldest has waited 40m 00s: far too long. No online runner can take it. [fail]",
-		"idle match fresh, older blocked: Jobs are waiting. A runner that can take 1 of them is free: GitHub should start one soon. The oldest has waited 12m 00s: a long wait. Every runner that can take it is busy (2 of 2). [warn]",
-		"older no match, fresh idle match: Jobs are waiting. A runner that can take 2 of them is free: GitHub should start one soon. The oldest has waited 40m 00s: far too long. No online runner can take it. [fail]",
-		"older no match, long idle match: Jobs are waiting. A runner that can take 2 of them is idle, yet the oldest of those has waited 14m 00s: a long wait. The oldest has waited 50m 00s: far too long. No online runner can take it. [fail]",
-		"older busy, both fresh: Jobs are waiting. A runner that can take 2 of them is free: GitHub should start one soon. The oldest: every runner that can take it is busy (2 of 2). [plain]",
-		"fresh idle match, newer blocked: Jobs are waiting. A runner that can take 2 of them is free: GitHub should start one soon. [plain]",
-		"long idle match, newer blocked: Jobs are waiting. A runner that can take 2 of them is idle, yet the oldest has waited 35m 00s: far too long. [fail]",
-		"idle match, older unlabelled: Jobs are waiting. A runner that can take 2 of them is idle, yet the oldest of those has waited 14m 00s: a long wait. 1 other job names no labels, so what it asks for is not known. It has waited 50m 00s: far too long. [fail]",
-		"one fresh idle match: A job is waiting. A runner that can take it is free: GitHub should start one soon. [plain]",
-		"no idle runner, two groups, older unlabelled: Jobs are waiting. The oldest with self-hosted labels: every runner that can take it is busy (2 of 2). 1 other job names no labels, so what it asks for is not known. It has waited 50m 00s: far too long. [fail]",
-		"labelled, older hosted: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. 2 other jobs ask for GitHub-hosted runners. The oldest of those has waited 50m 00s: far too long. [fail]",
-		"hosted: Jobs are waiting. They ask for GitHub-hosted runners: none of your runners takes them. The oldest has waited 12m 00s: a long wait. [warn]",
-		"unlabelled: 2 jobs are waiting. What they ask for is not known from their labels: they name none, and may ask for a runner group. The oldest has waited 12m 00s: a long wait. [warn]",
-		"one unlabelled: 1 job is waiting. What it asks for is not known from its labels: it names none, and may ask for a runner group. [plain]",
-		"unlabelled and hosted: Jobs are waiting. 1 names no labels, so what it asks for is not known: it may ask for a runner group. 2 ask for GitHub-hosted runners. [plain]",
-		"hosted long, all busy: Every runner is busy. A job is waiting. It asks for GitHub-hosted runners: none of your runners takes it. It has waited 50m 00s: far too long. [fail]",
-		"hosted, all busy: Every runner is busy. Jobs are waiting. They ask for GitHub-hosted runners: none of your runners takes them. [plain]",
-		"nothing waits, all busy: Every runner is busy. [plain]",
-		"unlabelled long, all busy: 1 job is waiting. What it asks for is not known from its labels: it names none, and may ask for a runner group. It has waited 50m 00s: far too long. [fail]",
-		"unlabelled and hosted long: Jobs are waiting. 1 names no labels, so what it asks for is not known: it may ask for a runner group. It has waited 12m 00s: a long wait. 2 ask for GitHub-hosted runners. The oldest of those has waited 35m 00s: far too long. [fail]",
-		"labels not known, idle: 1 job waiting needs release-linux; none of the 7 idle runners is sure to take it: 1 runner might, and it is idle (labels not known). [warn]",
-		"labels not known, busy: 1 job waiting needs release-linux; none of the 7 idle runners can take it. No runner is sure to take it: 2 runners might, both busy (labels not known). [warn]",
-		"some of each: 1 job waiting needs self-hosted, gpu; none of the 7 idle runners is sure to take it: 3 runners might, 1 busy and 2 idle (group access not verified or labels not known). [warn]",
-		"labelled and unlabelled: 2 jobs waiting need self-hosted, linux, big; none of the 7 idle runners can take them. No busy runner can either. 3 other jobs name no labels, so what they ask for is not known. The oldest of those has waited 50m 00s: far too long. [fail]",
-		"live list only: Jobs are waiting. They are not matched to runners yet: the next refresh says whether one of the 3 idle runners can take them. [plain]",
-		"no waiting picture: Jobs are waiting. The server did not say whether the idle runner can take them. [plain]",
-	}, "\n")
-	if got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
-	}
-}
-
-// #503: under a runner filter the sentence is about the selected runners.
-// Jobs none of them can take are counted apart, set no tone, and never read
-// as jobs no runner of the fleet can take.
-func TestRunnersSentenceScoped(t *testing.T) {
-	got := runJS(t, `const w = await import("./js/waiting.js");
-const now = Date.parse("2026-01-02T12:00:00Z");
-const g = (min, labels, cause, jobs = 1, more = {}) => ({ repo: "acme/web", labels, jobs, cause, hosted: cause === "hosted",
-  oldest_created_at: new Date(now - min * 60e3).toISOString(), eligible: 0, possible: 0, ...more });
-const m = (runners, busy) => ({ eligible: runners, eligible_busy: busy, matching: [{ machine: "build-1", runners, busy, pressure: [] }] });
-const BIG = ["self-hosted", "linux", "big"], GPU = ["self-hosted", "gpu"], MAC = ["self-hosted", "macos"];
-const say = (name, groups, idle, more = {}) => {
-  const s = w.runnersSentence({ scoped: true, jobs: groups.reduce((a, x) => a + x.jobs, 0), idle_runners: idle, idle_can_take: 0, idle_possible: 0, groups, ...more },
-    { idle, busy: 2, waiting: groups.length > 0, now });
-  console.log(name + ": " + (s.text || s) + " [" + (s.tone || "plain") + "]");
-};
-say("nothing waits", [], 3);
-say("nothing waits, all busy", [], 0);
-say("none can", [g(50, GPU, "no_match", 2)], 3);
-say("none can, others can", [g(50, GPU, "no_match", 2, { eligible_outside: 1 })], 3);
-say("none can, two others can", [g(50, GPU, "no_match", 2, { eligible_outside: 2 })], 3);
-say("none can, others can some", [g(50, GPU, "no_match", 2, { eligible_outside: 1 }), g(40, MAC, "no_match")], 1);
-say("busy", [g(12, BIG, "busy", 2, m(2, 2))], 0);
-say("busy, others idle", [g(12, BIG, "busy", 2, m(2, 2))], 3);
-say("busy, older job none can", [g(50, GPU, "no_match", 1, { eligible_outside: 2 }), g(5, BIG, "busy", 2, m(2, 2))], 1);
-say("two sets, older job none can", [g(50, GPU, "no_match"), g(12, BIG, "busy", 1, m(1, 1)), g(5, MAC, "busy", 1, m(1, 1))], 0);
-say("idle match", [g(50, GPU, "no_match"), g(14, BIG, "idle_match", 2, m(2, 1))], 1, { idle_can_take: 1 });
-say("might", [g(5, GPU, "org_only", 1, { possible: 1, eligible_outside: 1 })], 1, { idle_possible: 1 });
-say("might, idle one beside an able one outside, two sets", [g(12, GPU, "org_only", 1, { possible: 1, eligible_outside: 2 }), g(5, BIG, "busy", 1, m(1, 1))], 1, { idle_possible: 1 });
-say("hosted and none", [g(5, ["ubuntu-latest"], "hosted"), g(4, GPU, "no_match")], 0);
-const one = g(5, GPU, "no_match", 1, { eligible_outside: 1, idle: [{ reason: "missing_labels", runners: 2, os: "Linux", arch: "X64", missing: ["gpu"] }] });
-console.log([w.plainWhy(one, true), w.plainWhy(one), ...w.whyLines(one, true)].join(" | "));
-const pic = { scoped: true, groups: [one, g(4, BIG, "busy", 2, { ...m(2, 2), idle: one.idle })] };
-console.log(w.tileWords(pic) + " | " + w.tileIdleWords(pic));
-const cap = (more, groups = []) => { const [k, s] = w.capabilityState({ labels: GPU, runners: 0, busy: 0, possible: 0, waiting: 1, waiting_runners: 0, waiting_possible: 0, waiting_unmatched: 1, idle_can_take: 0, oldest_created_at: one.oldest_created_at, ...more }, { scoped: true, groups }, now); return k + ": " + s; };
-console.log([cap({}), cap({ runners: 1 }), cap({ waiting: 0 }), cap({ runners: 1, busy: 1, waiting_runners: 1, waiting_unmatched: 0 }, [g(35, GPU, "busy", 1, m(1, 1))])].join(" | "));
-// Two repos ask for the same labels: acme/api's job, 3 h old, is none of the
-// selected runners' to take, and acme/web's two are a minute old.
-const mixed = (mine, more) => cap({ runners: 2, busy: 2, waiting: 3, waiting_runners: 2, oldest_created_at: new Date(now - 180 * 60e3).toISOString(), ...more },
-  [{ ...g(180, GPU, "no_match"), repo: "acme/api" }, g(mine, GPU, "busy", 2, m(2, 2))]);
-console.log([mixed(1), mixed(12), mixed(1, { busy: 1, idle_can_take: 1, takeable_since: new Date(now - 60e3).toISOString() })].join(" | "));
-console.log(cap({ possible: 1, waiting: 3, waiting_possible: 1, waiting_unmatched: 3, oldest_created_at: new Date(now - 180 * 60e3).toISOString() },
-  [{ ...g(180, GPU, "no_match"), repo: "acme/api" }, g(1, GPU, "org_only", 2, { possible: 1 })]));
-console.log(w.capabilityNotes({ capability: [], capability_unmatched: 1 }).join(" ") + " " + w.capabilityNotes({ capability: [], capability_unmatched: 3 }).join(" "));`)
-	want := strings.Join([]string{
-		"nothing waits: 3 selected runners are idle. [ok]",
-		"nothing waits, all busy: Every selected runner is busy. [plain]",
-		"none can: 2 jobs are waiting. None of the selected online runners can take them. [plain]",
-		"none can, others can: 2 jobs are waiting. None of the selected online runners can take them. A runner outside the selection can. [plain]",
-		"none can, two others can: 2 jobs are waiting. None of the selected online runners can take them. Runners outside the selection can. [plain]",
-		"none can, others can some: 3 jobs are waiting. None of the selected online runners can take them. A runner outside the selection can take 2 of them. [plain]",
-		"busy: Jobs are waiting. Every selected runner that can take them is busy (2 of 2). [warn]",
-		"busy, others idle: 2 jobs waiting need self-hosted, linux, big; none of the 3 idle selected runners can take them. Every selected runner that can take them is busy (2 of 2). [warn]",
-		"busy, older job none can: 2 jobs waiting need self-hosted, linux, big; the one idle selected runner can't take them. Every selected runner that can take them is busy (2 of 2). 1 other job is waiting; none of the selected online runners can take it. Runners outside the selection can. [plain]",
-		"two sets, older job none can: Jobs are waiting. The oldest of those has waited 12m 00s: a long wait. The one selected runner that can take it is busy. 1 other job is waiting; none of the selected online runners can take it. [warn]",
-		"idle match: Jobs are waiting. A selected runner that can take them is idle, yet the oldest of those has waited 14m 00s: a long wait. 1 other job is waiting; none of the selected online runners can take it. [warn]",
-		"might: 1 job waiting needs self-hosted, gpu; the one idle selected runner is not sure to take it: 1 org runner might, and it is idle (group access not verified). 1 runner outside the selection can. [plain]",
-		"might, idle one beside an able one outside, two sets: 2 jobs waiting need self-hosted, gpu and 1 more label set; the one idle selected runner is not sure to take them: 1 idle org runner might (group access not verified). The oldest has waited 12m 00s: a long wait. No selected runner is sure to take it: 1 org runner might, and it is idle (group access not verified). 2 runners outside the selection can. [warn]",
-		"hosted and none: Every selected runner is busy. A job is waiting. It asks for GitHub-hosted runners: none of your runners takes it. 1 other job is waiting; none of the selected online runners can take it. [plain]",
-		"None of the selected online runners can take it. 1 runner outside the selection can. | No online runner can take it. | no selected online runner matches | Of the selected runners: 2 idle don't have the gpu label (Linux X64)",
-		"acme/web's 2 waiting need linux, big: 2 selected runners match, both busy, on build-1 (+1 other group) | 2 idle selected runners can't take them: 2 Linux without the gpu label",
-		"queued: No selected online runner can take these | queued: No selected runner can take these: matching ones serve other repos | offline: No selected online runner can take these | fail: All busy",
-		"queued: All busy · no selected runner for 1 of the 3 | warn: All busy · no selected runner for 1 of the 3 | queued: Runner idle: should start soon · no selected runner for 1 of the 3",
-		"queued: A selected org runner that matches is idle; group access not verified · no selected runner for 1 of the 3",
-		"1 label set that no selected runner matches and no job waits for is not shown. 3 label sets that no selected runner matches and no job waits for are not shown.",
-	}, "\n")
-	if got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
-	}
-}
-
 // Each row's state in words, with a shape that follows the wait.
 func TestCapabilityState(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 const now = Date.parse("2026-01-02T12:00:00Z");
 const ago = min => new Date(now - min * 60e3).toISOString();
@@ -238,8 +62,8 @@ console.log(JSON.stringify([w.capabilityNotes({ capability_more: 0, capability_u
 		"busy, an idle org runner might for many repos = warn: All busy · 1 idle org runner might take jobs of acme/repo-0, acme/repo-1 and 38 more",
 		"org only for one job, nothing for the other = warn: An org runner that matches is idle; group access not verified · no runner for 1 of the 2",
 		"busy, idle elsewhere = warn: Busy: the idle ones serve other repos",
-		"busy for other repos only = fail: No runner can take these: matching ones serve other repos",
-		"idle for other repos only = queued: No runner can take these: matching ones serve other repos",
+		"busy for other repos only = fail: No runner can take these: those with these labels serve other repos",
+		"idle for other repos only = queued: No runner can take these: those with these labels serve other repos",
 		"no runner = fail: No online runner can take these",
 		"org only = queued: 2 org runners that match are idle; group access not verified",
 		"org only, one idle = warn: An org runner that matches is idle; group access not verified",
@@ -261,6 +85,7 @@ console.log(JSON.stringify([w.capabilityNotes({ capability_more: 0, capability_u
 // A row's org runners whose group access is not verified are said in words
 // in every cell, never by a colour alone.
 func TestPossibleCells(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 for (const c of [
   { possible: 0, waiting: 1, waiting_possible: 0 },
@@ -292,14 +117,11 @@ for (const c of [
 // groups, the rows, the Busy runners sentence, Routing and Machines agree on
 // which are able (group verified) and which only might.
 func TestMockOrgFleet(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const w = await import("./js/waiting.js");
 const get = p => handle("GET", p, null, "orgfleet");
 const ov = await get("/api/ui/overview?window=24h");
-const s = w.runnersSentence(ov.waiting, { idle: ov.waiting.idle_runners, busy: ov.runners.busy, waiting: true });
-console.log((s.text + " [" + s.tone + "]").replace(/\d+m \d+s/g, "T"));
-console.log(w.tileWords(ov.waiting));
-console.log(w.tileIdleWords(ov.waiting));
 for (const g of ov.waiting.groups) console.log(g.ask.labels.join(), g.cause, g.eligible + "/" + g.eligible_busy, g.possible + "/" + g.possible_busy, w.matchWords(g));
 const rt = await get("/api/ui/repos/acme/web/routing");
 for (const j of rt.items) console.log(j.job, j.eligible_runners, j.possible_runners, j.machines.map(m => m.machine + ":" + (m.eligible_runners || m.reason)).join(" "));
@@ -309,9 +131,6 @@ const lab = await get("/api/ui/runner-labels?runner_groups=acme:22");
 console.log(lab.group_options.map(g => g.name).join(), lab.matching.total, (await get("/api/ui/runner-labels?runner_groups=acme:22&repos=acme/web")).matching.total);
 process.exit(0);`)
 	want := strings.Join([]string{
-		"5 jobs waiting need self-hosted, linux, gpu and 2 more label sets; none of the 3 idle runners is sure to take them: 1 idle org runner might (group access not verified). The oldest has waited T: a long wait. No runner is sure to take it: 2 org runners might, 1 busy and 1 idle (group access not verified). [warn]",
-		"acme/web's 1 waiting need Linux · gpu: 2 org runners may match, 1 idle, on gpu-1 (+2 other groups)",
-		"2 idle runners can't take them: 2 Linux without the gpu label",
 		"gpu org_only 0/0 2/1 2 org runners may match, 1 idle, on gpu-1",
 		"mac-ci busy 2/2 0/0 2 match, both busy, on mac-1",
 		"big org_only 0/0 2/2 2 org runners may match, both busy, on build-2",
@@ -333,6 +152,7 @@ process.exit(0);`)
 
 // The panel on the page, from the mock states; hidden for a server without Overview.capability.
 func TestCapabilityPanel(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
 const { handle } = await import("./js/mock.js");
 const txt = n => (n ? n.textContent.replace(/\s+/g, " ").trim() : "none");
@@ -367,7 +187,7 @@ await show("older server", "waiting", o => { delete o.capability; });
 process.exit(0);`)
 	want := `idlematch
   Linux big | Runner idle, job still waiting | 2 | 1 | 1 | 1 | T | 75
-  Linux size-s | No runner can take these: matching ones serve other repos | 1 (0 for the waiting job) | 0 | 1 | 1 | T | 75
+  Linux size-s | No runner can take these: those with these labels serve other repos | 1 (0 for the waiting job) | 0 | 1 | 1 | T | 75
   Linux gpu | No online runner can take these | 0 | 0 | 0 | 1 | T | 0
   Linux X64 | All busy | 1 | 1 | 0 | 0 | – not available | 62
   2 jobs asked for no label (for example a runner group), so they are not in this table.
@@ -383,7 +203,7 @@ orgfleet
   scrolls: 0, region, Runners by what jobs ask for, table
   Jobs ask for
   State
-  Matching = Matching runners = Matching runners
+  Runners = Runners with these labels = Runners with these labels
   Busy
   Idle
   Waiting = Jobs waiting = Jobs waiting
@@ -405,10 +225,34 @@ only unlabelled
   4 jobs asked for no label (for example a runner group), so they are not in this table.
 nothing asked
 scoped
-  macOS mac-ci | No selected online runner can take these | 0 | 0 | 0 | 6 | T | 100
+  macOS mac-ci | No online runner in this filter can take these | 0 | 0 | 0 | 6 | T | 100
   Linux X64 | All busy | 2 | 2 | 0 | 0 | – not available | 62
-  1 label set that no selected runner matches and no job waits for is not shown.
+  1 label set that no runner in this filter matches and no job waits for is not shown.
 older server`
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The panel is detail, so it comes after the job tables; only the on-demand
+// dry run's line is below it.
+func TestCapabilityPanelIsAfterRecentJobs(t *testing.T) {
+	t.Parallel()
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+strings.Replace(cardHarness, `const ov = await import`, mockScenario("burst")+`const ov = await import`, 1)+`
+const { handle } = await import("./js/mock.js");
+const main = new Node("main");
+const ctx = { main, query: new URLSearchParams("window=24h"), reload() {} };
+const d = await ov.load(ctx);
+d.ov = await handle("GET", "/api/ui/overview?window=24h", null, "burst");
+ov.view(ctx, d);
+const name = n => {
+  let h2 = "";
+  walk(n, x => { if (!h2 && x.tag === "h2") h2 = x.textContent.trim(); });
+  return n.attrs["data-scope"] === "on-demand-line" ? "on-demand line" : h2;
+};
+console.log(main.kids.slice(-4).map(name).join("\n"));
+process.exit(0);`)
+	want := "Live jobs\nRecent completed jobs\nRunners by what jobs ask for\non-demand line"
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}

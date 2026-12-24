@@ -37,6 +37,20 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		// them (SPEC.md §6 "Re-run copies").
 		IncludeCopies: true,
 	}
+	// The Overview's Running and likely done: its counts' own rules.
+	if q.Status == api.JobsRunning || q.Status == api.JobsLikelyDone {
+		q.Status, q.Open = "in_progress", q.Status
+		// And their window: the open jobs those numbers count, when that is
+		// shorter than the one asked for. A list and its number then agree.
+		status, err := s.githubStatus(r.Context())
+		if err != nil {
+			s.internalError(w, r, err)
+			return
+		}
+		if from := openJobsFrom(s.Now().UTC(), status); from.After(q.From) {
+			q.From = from
+		}
+	}
 	limit := 50
 	if raw := params.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -84,6 +98,50 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		out.NextCursor = base64.RawURLEncoding.EncodeToString(b[:])
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// pathJob is the stored job {id} names, also a skipped one. Without one it has
+// answered 404.
+func (s *Server) pathJob(w http.ResponseWriter, r *http.Request) (store.JobRecord, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		notFound(w)
+		return store.JobRecord{}, false
+	}
+	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{ID: id, Limit: 1, IncludeCopies: true, IncludeSkipped: true})
+	if err != nil {
+		s.internalError(w, r, err)
+		return store.JobRecord{}, false
+	}
+	if len(jobs) == 0 {
+		notFound(w)
+		return store.JobRecord{}, false
+	}
+	return jobs[0], true
+}
+
+// jobDetail: GET /api/ui/jobs/{id}. It reads the database only, never GitHub.
+func (s *Server) jobDetail(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.pathJob(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.withUsage(r.Context(), []api.Job{job.Job})
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	actor, err := s.Store.RunActor(r.Context(), job.RunID)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	status, err := s.githubStatus(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.JobDetail{JobsFrozenSince: status.JobsFrozenSince(), Job: items[0], StartedBy: actor, Fork: job.ForkPR, GitHub: status})
 }
 
 // githubUsable is store.Store.GitHubUsable. The demo has no credential; its
@@ -238,7 +296,11 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	if scoped {
-		machines, runners = scope.counts()
+		stopped, err := s.Store.StoppedMachines(ctx)
+		if err != nil {
+			return out, err
+		}
+		machines, runners = scope.counts(stopped)
 	}
 	step(ctx, "fleet_counts")
 
@@ -294,6 +356,9 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 		return out, err
 	}
 	step(ctx, "setup")
+	if out.ScalerAlerts, err = s.scalerAlerts(ctx, now); err != nil {
+		return out, err
+	}
 	if out.MachineAlerts, _, err = s.machineAlerts(ctx, now); err != nil {
 		return out, err
 	}
@@ -331,13 +396,13 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	if err != nil {
 		return out, err
 	}
-	fleetRunners, queued := wait.runners, wait.queued // before a runner filter narrows them
+	fleetRunners, listing, queued := wait.runners, wait.listing, wait.queued // before a runner filter narrows them
 	if scoped {
 		if wait, err = wait.scoped(scope); err != nil {
 			return out, err
 		}
 	}
-	out.Waiting = wait.now
+	out.Waiting, out.Live.LongestWaitS = wait.now, longestWait(wait.jobs, wait.queueAt)
 	if !scoped {
 		out.Runners.Reserved = wait.reserved
 	}
@@ -357,12 +422,14 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window string, d tim
 	// narrows the view, never the decision.
 	if settings.Burst.Mode != api.BurstOff {
 		if len(repos) > 0 {
-			if _, queued, err = s.waitingJobs(ctx, now, status); err != nil {
+			fleet, err := s.queue(ctx, now, status)
+			if err != nil {
 				return out, err
 			}
+			queued = fleet.Ready
 			out.FleetWide = append(slices.Clone(out.FleetWide), "burst")
 		}
-		if out.Burst, err = s.burstNow(ctx, fleetRunners, queued, settings, status, now); err != nil {
+		if out.Burst, err = s.burstNow(ctx, fleetRunners, listing, queued, settings, status, now); err != nil {
 			return out, err
 		}
 		step(ctx, "burst")

@@ -8,6 +8,10 @@
   width: 18px; height: 18px; padding: 0; margin: -2px 0; border: 0; border-radius: 50%;
   background: transparent; color: var(--as-text-faint); cursor: pointer;
 }
+/* A count that opens its list. */
+.infotip-btn.text { width: auto; height: auto; padding: 0; gap: 4px; font-size: 13px; color: var(--as-text); text-decoration: underline; text-decoration-color: var(--as-border-strong); text-underline-offset: 3px; }
+.infotip-btn.text svg { color: var(--as-warn); }
+.tip-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 240px; overflow-y: auto; }
 .infotip-btn .ico { width: 14px; height: 14px; }
 .infotip-btn:hover, .infotip.open .infotip-btn { color: var(--as-text); }
 .infotip-pop {
@@ -55,8 +59,12 @@
   font-family: var(--as-font-mono); font-variant-numeric: tabular-nums; font-size: 28px; font-weight: 500;
   line-height: 1.15; letter-spacing: -0.01em; white-space: nowrap; color: var(--as-text);
 }
-a.stat-value { border-bottom: 0; }
-a.stat-value:hover { color: var(--as-link); }
+/* A figure that opens its list keeps its look; hover and focus show the link */
+a.stat-value, a.stat-fig, a.stat-link { border-bottom: 0; color: inherit; border-radius: var(--as-radius-sm); }
+a.stat-value { color: var(--as-text); }
+a.stat-value:hover, a.stat-value:focus-visible, .stat-sub a.stat-fig:hover .mono, .stat-sub a.stat-fig:focus-visible .mono, a.stat-link:hover, a.stat-link:focus-visible, a.stat-link:hover .mono {
+  color: var(--as-link); text-decoration: underline; text-underline-offset: 3px;
+}
 .stat-unit { font-size: 14px; color: var(--as-text-muted); margin-left: 2px; }
 .stat-of { font-size: 13px; color: var(--as-text-muted); letter-spacing: 0; }
 .stat-value .na { font-size: 26px; }
@@ -64,13 +72,6 @@ a.stat-value:hover { color: var(--as-link); }
 .stat-delta.good { color: var(--as-pass); }
 .stat-delta.bad { color: var(--as-fail); }
 .stat-main .flag { margin-left: 0; align-self: center; }
-/* The plain sentence under the number: body size, full contrast. A warning
-   or failure gets a status edge; the sentence says the problem in words,
-   so the edge's colour is never the only signal. */
-.stat-say { margin: 6px 0 0; font-size: 14px; line-height: 1.4; color: var(--as-text); text-wrap: pretty; }
-.stat-say .mono { font-size: 13.5px; }
-.stat-say.warn, .stat-say.fail { padding-left: 8px; border-left: 3px solid var(--as-warn); }
-.stat-say.fail { border-left-color: var(--as-fail); }
 /* An outdated value (stale.js): quieter, dashed underneath, and said in
    words with its time beside a warning shape. */
 .stat.stale .stat-value { color: var(--as-text-muted); text-decoration: underline dashed 1px; text-underline-offset: 6px; }
@@ -98,16 +99,46 @@ a.stat-value:hover { color: var(--as-link); }
 .fold-body[hidden] { display: none; }
 .fold-body .stat-note { flex: 0 0 100%; }
 .stat-sub .mono, .stat-sub .num { color: var(--as-text); }
-/* A sub line that stays one line where it is not folded: its end is cut
-   with an ellipsis; the title holds the whole sentence. Behind Details
-   (Overview Minutes) it wraps instead. */
-.stat-sub .fm-line { flex: 1 1 auto; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Short lines in one sub, each on its own line (Overview queue tile: p95,
-   then p99). */
-.stat-sub:has(> .stat-sub-line) { row-gap: 0; }
-.stat-sub .stat-sub-line { flex: 0 0 100%; line-height: 1.5; }
-.fold-body .fm-line { white-space: normal; }
 .stat-meter { margin-top: auto; padding-top: 10px; }
+/* Figures in place of a sentence (Overview, the picked window): values over
+   their labels, a short line, and rows in the info button. */
+.stat-bar { margin-top: 10px; }
+.stat-sub .stat-ladder { flex: 0 0 100%; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; margin-top: 4px; }
+.stat-sub .stat-ladder:has(> :nth-child(2):last-child) { justify-content: flex-start; column-gap: 28px; }
+.stat-fig { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; white-space: nowrap; font-size: 12px; }
+.stat-fig .mono { font-size: 13px; }
+.stat-fig .pctl { text-decoration: none; cursor: help; }
+.stat-sub .stat-fig.low .mono, .stat-sub .stat-ok { color: var(--as-pass); }
+.stat-sub .stat-fig.high .mono, .stat-value.warn, .stat-wait.warn svg { color: var(--as-warn); }
+.stat-value.ok { color: var(--as-pass); }
+.stat-value.fail, .stat-wait.fail svg { color: var(--as-fail); }
+.stat-sub .stat-fig.muted .mono { color: var(--as-text-muted); }
+.stat-wait svg { margin: 0 4px 0 2px; vertical-align: -1px; }
+.stat-line { flex: 0 0 100%; display: block; }
+.stat-ladder + .stat-line { margin-top: 4px; }
+.stat-line.warn svg { color: var(--as-warn); margin-right: 5px; vertical-align: -1px; }
+.stat-line.warn { color: var(--as-text); }
+.stat-main .flag.warn { font-size: 12px; white-space: nowrap; gap: 4px; }
+.stat-unit .pctl { text-decoration: none; cursor: help; }
+.stat-facts { margin: 0; display: grid; gap: 2px; }
+.infotip-pop p + .stat-facts, .stat-facts + p { margin-top: 6px; }
+.stat-fact { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
+.fact-chips { display: inline-flex; flex-wrap: wrap; gap: 2px 4px; }
+.fact-chips .tag { margin: 0; }
+.stat-fact dt { color: var(--as-text-muted); }
+.stat-fact:has(dt > .fact-chips:first-child) dd { flex: 0 0 100%; margin: 0; text-align: left; }
+.stat-fact dd { margin: 0 0 0 auto; text-align: right; }
+.stack-seg.pass { background: var(--as-pass); }
+.stack-seg.fail { background: var(--as-fail); }
+.stat-grid.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+@media (max-width: 1339px) {
+  .stat-grid.five { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .stat-grid.five > .stat { grid-column: span 2; }
+  .stat-grid.five > .stat:nth-child(n + 4) { grid-column: span 3; }
+}
+@media (max-width: 1200px) { .stat-grid.stack { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; } }
+@media (max-width: 600px) { .stat-grid.stack { grid-template-columns: minmax(0, 1fr); grid-auto-rows: auto; } }
+@media (max-width: 600px) { .stat-grid.five { grid-template-columns: minmax(0, 1fr); } .stat-grid.five > .stat:nth-child(n) { grid-column: auto; } }
 
 /* Gauge with a threshold marker */
 .gauge-track { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--as-surface-3); }
@@ -163,6 +194,8 @@ a.stat-value:hover { color: var(--as-link); }
   .stack-seg.busy, .stack-seg.strong { background: Highlight; }
   .stack-seg.mid { background: CanvasText; }
   .stack-seg.weak { background: GrayText; }
+  .stack-seg.pass { background: Highlight; }
+  .stack-seg.fail { background: CanvasText; }
   .infotip-pop { border-color: CanvasText; }
   .infotip-btn:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
   .chart .cursor { forced-color-adjust: none; fill: Highlight; opacity: 0.25; }
@@ -191,7 +224,18 @@ a.stat-value:hover { color: var(--as-link); }
   .legend .swatch.busy { background: Highlight; }
   .chart .line, .chart .outside { stroke: CanvasText; }
   .legend .swatch.outside { border-top-color: CanvasText; }
+  .chart .line-mem { stroke: Highlight; }
+  .chart .line-io { stroke: GrayText; }
+  .legend .swatch.line-mem { background: Highlight; }
+  .legend .swatch.line-io { border-top-color: GrayText; }
   .chart .area { fill: Highlight; }
+  .chart .peak-band { fill: Highlight; opacity: 0.4; }
+  .chart .peak-line { stroke: CanvasText; stroke-dasharray: 3 2; }
+  .chart .peak-dot { fill: CanvasText; }
+  .core { background: Canvas; outline: 1px solid GrayText; }
+  .core-avg { background: Highlight; forced-color-adjust: none; }
+  .core-max { background: CanvasText; forced-color-adjust: none; }
+  .legend .swatch.peak { background: Highlight; border-top: 1px dashed CanvasText; }
 }
 
 /* Copy: one line of text that scrolls sideways, and a fixed-size icon

@@ -104,7 +104,7 @@ func (sc *overviewScope) machineIDs(in []string) []string {
 // the unscoped counts (JobFleetCounts): membership is the last verified
 // one, stale or not (runner_scope.groups_status says which), so a stale
 // inventory never turns live runners into zeros.
-func (sc *overviewScope) counts() (machines, runners api.Counts) {
+func (sc *overviewScope) counts(stopped map[string]bool) (machines, runners api.Counts) {
 	type machine struct{ serving, draining, busy bool }
 	seen := map[string]*machine{}
 	for _, r := range sc.runners {
@@ -126,10 +126,14 @@ func (sc *overviewScope) counts() (machines, runners api.Counts) {
 			if routing.Reserved(r.known) {
 				runners.Reserved++
 			}
+		case r.MachineStopped:
+			runners.MachineStopped++
+		case r.Stopped:
+			runners.Stopped++
 		}
 	}
-	runners.Offline = runners.Total - runners.Online - runners.Draining
-	for _, m := range seen {
+	runners.Offline = runners.Total - runners.Online - runners.Draining - runners.Stopped - runners.MachineStopped
+	for id, m := range seen {
 		machines.Total++
 		switch {
 		case m.draining:
@@ -139,9 +143,11 @@ func (sc *overviewScope) counts() (machines, runners api.Counts) {
 			if m.busy {
 				machines.Busy++
 			}
+		case stopped[id]:
+			machines.Stopped++
 		}
 	}
-	machines.Offline = machines.Total - machines.Online - machines.Draining
+	machines.Offline = machines.Total - machines.Online - machines.Draining - machines.Stopped
 	return machines, runners
 }
 

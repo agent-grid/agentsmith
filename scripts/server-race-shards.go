@@ -23,7 +23,7 @@ var laneNames = []string{"first", "rest", "third"}
 // sharedPerfServer builds its database once per test process. Keep its users
 // together and budget one cold initialization, rather than splitting that cost
 // across shards or counting the initializer's historical timing twice.
-const sharedPerfSetupMS = 64_000
+const sharedPerfSetupMS = 4_000
 
 var sharedPerfUsers = []string{
 	"TestSharedSamplesSameResults",
@@ -135,10 +135,11 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 		return known[i].names[0] < known[j].names[0]
 	})
 	// Reserve measured incremental work before assigning server tests.
-	// The first lane shares setup with the Go checks; the second shares it
-	// with the release snapshot. The 103s Go allowance comes from the #440 CI
-	// run; the snapshot keeps its 22s allowance. Values are milliseconds.
-	shards := []weightedTests{{weight: 103_000}, {weight: 22_000}, {}}
+	// The first lane also has the Go checks and the other packages' race tests,
+	// the second the release snapshot, the third this planner's own tests. The
+	// allowances estimate what each job takes besides its server shard with
+	// nothing cached, from the CI runs for #599. Values are milliseconds.
+	shards := []weightedTests{{weight: 170_000}, {weight: 40_000}, {weight: 55_000}}
 	for _, tests := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {

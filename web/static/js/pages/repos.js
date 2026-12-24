@@ -156,12 +156,7 @@ function rollupTable(cols, rows, { rowHref, label } = {}) {
     }
     if (rowHref) tds.push(h('td', { class: 'chev', 'aria-hidden': 'true' }, lucide('chevron-right', { size: 14 })));
     const tr = h('tr', { class: rowHref ? 'clickable' : null }, tds);
-    if (rowHref) {
-      tr.addEventListener('click', e => {
-        if (e.target.closest('a,button')) return;
-        location.hash = rowHref(r);
-      });
-    }
+    if (rowHref) ui.rowClick(tr, rowHref(r));
     return tr;
   });
   return h('div', { class: 'table-wrap' }, h('table', { class: ['t', 'rollup', grouped ? 'grouped' : null], 'aria-label': label || null }, h('thead', null, head), h('tbody', null, body)));

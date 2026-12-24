@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/burst"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Every value here is made up.
@@ -50,7 +50,7 @@ type fake struct {
 func newFake(t *testing.T) (*fake, *Runners) {
 	t.Helper()
 	f := &fake{t: t, handlers: map[string]http.HandlerFunc{}, calls: map[string]int{}}
-	srv := httptest.NewServer(f)
+	srv := testutil.NewServer(t, f)
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	r, err := New(srv.URL, burstToken, "test")
@@ -114,7 +114,7 @@ func secondaryLimit(w http.ResponseWriter, _ *http.Request) {
 }
 
 func redirect(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	http.Redirect(w, r, testutil.FakeURL(r)+"/elsewhere", http.StatusTemporaryRedirect)
 }
 
 func hangUp(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,7 +59,7 @@ func (s *Server) mcpAttentionTool() mcp.Tool {
 	return mcp.Tool{
 		Access: mcp.ReadTool,
 		Name:   "what_needs_attention", Title: "What needs attention", Heavy: true,
-		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, and observed Windows runners that are exposed or couldn't be checked. " +
+		Description: "A ranked list of problems that are true now: offline machines, failing runners, rising queues, high load, agents behind, full disks, a stale GitHub sync, observed Windows runners that are exposed or couldn't be checked, on-demand VMs that are paused, can't be deleted, don't start or whose state can't be read, and a reached daily cost limit. " +
 			"Each item has a stable id, a severity, the subject, the numbers and the next tool to call. Poll at most once a minute; ok is true when the list is empty.",
 		InputSchema: mcp.Obj(nil), OutputSchema: mcp.AttentionSchema,
 		Call: func(ctx context.Context, _ json.RawMessage) (any, int, error) {
@@ -112,7 +113,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		}
 
 		// machine_offline
-		if m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) >= attnOfflineAfter {
+		if m.Stopped == nil && m.LastSeenAt != nil && now.Sub(*m.LastSeenAt) >= attnOfflineAfter {
 			sev, draining := mcp.SeverityWarning, m.Drain != nil
 			summary := fmt.Sprintf("Machine %s has sent no heartbeat for %s.", m.ID, humanDur(now.Sub(*m.LastSeenAt)))
 			switch {
@@ -217,7 +218,8 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if err != nil {
 		return out, err
 	}
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status)
+	burstSaid := false // github_sync_stale says that no on-demand VM starts
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, now)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
@@ -259,9 +261,34 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			if note := slowedNote(status); note != "" {
 				summary += " " + note
 			}
+			if settings.Burst.Mode == api.BurstOn && !s.Cfg.Demo && !s.Cfg.Dev {
+				known, err := s.burstQueueKnown(ctx)
+				s.logBurst(ctx, "attention", err)
+				if burstSaid = !known && err == nil; burstSaid {
+					summary += " No on-demand VM starts meanwhile."
+				}
+			}
 			add(mcp.AttentionItem{ID: mcp.KindGitHubSyncStale, Kind: mcp.KindGitHubSyncStale, Severity: mcp.SeverityWarning,
 				Since: mcp.TimePtr(status.LastSuccessAt), Summary: summary, Evidence: ev,
 				Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}})
+		} else if it := queueReadStale(status, now); it != nil && !s.Cfg.Demo {
+			add(*it)
+		}
+	}
+	if status.Queue != nil {
+		fresh(mcp.KindQueueReadStale, status.Queue.ReadAt)
+		fresh(mcp.KindRunUnread, status.Queue.ReadAt)
+		// While the read is stale that item says it, and every run is unread.
+		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && !store.QueueStale(status.Queue, now) {
+			unread, err := s.Store.UnreadRuns(ctx)
+			if err != nil {
+				return out, err
+			}
+			for _, r := range unread[:min(len(unread), attnRunsUnread)] {
+				if now.Sub(r.Since) >= attnRunUnreadAfter {
+					add(runUnread(r, now))
+				}
+			}
 		}
 	}
 
@@ -275,6 +302,11 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		if src.Error != "" {
 			add(mcpTokenSource(src, now))
 		}
+	}
+
+	s.attentionBurst(ctx, settings, now, burstSaid, fresh, add)
+	if err := s.attentionScaler(ctx, now, fresh, add); err != nil {
+		return out, err
 	}
 
 	// repo_exposed (SPEC.md §3.5): critical when public or fork-PR, a
@@ -345,6 +377,14 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			Evidence: mcp.Evidence{LoadPct: mcp.PctPtr(load), PeakHourPct: mcp.PctPtr(peak), RunnersAffected: p.Machines},
 			Next:     mcp.Next{Tool: "capacity", Args: map[string]string{}}})
 	}
+
+	// cost_limit (SPEC.md §3.9)
+	fresh(mcp.KindCostLimit, &now)
+	behind, err := s.attentionCost(ctx, now, add)
+	if err != nil {
+		return out, err
+	}
+	checked[mcp.KindCostLimit].Unknown = append(checked[mcp.KindCostLimit].Unknown, behind...)
 
 	slices.SortFunc(out.Items, func(a, b mcp.AttentionItem) int {
 		return cmp.Or(
@@ -437,6 +477,11 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		if (q.Unconfirmed && !q.LastKnown) || !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
+		// A wait over the limit counts only when the read it is measured to
+		// saw the job waiting (SPEC.md §3.1 "Queue read").
+		if status.Queue != nil && status.Queue.ReadAt != nil && !seenByQueueRead(q, *status.Queue.ReadAt) {
+			continue
+		}
 		labels := cleanLabels(q.Labels)
 		slices.Sort(labels)
 		k := key{strings.ToLower(q.Repo), strings.Join(labels, ",")}
@@ -471,7 +516,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		if g, ok := why[w.group]; ok {
 			mcpWaitWhy(g, &ev)
 		}
-		summary := fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(now.Sub(w.oldest)))
+		summary := fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(at.Sub(w.oldest)))
 		if status.Stale && status.LastSuccessAt != nil {
 			ev.Stale, ev.AsOf = true, mcp.TimePtr(status.LastSuccessAt)
 			summary = fmt.Sprintf("%d job(s) had waited more than 10 minutes for a self-hosted runner as of the last GitHub sync, %s ago; the longest %s by then. They may have started since: GitHub sync is not current.",
@@ -558,16 +603,17 @@ func mcpWaitWhy(g api.WaitingGroup, ev *mcp.Evidence) {
 	machines := func(ms []api.WaitingMachine) []mcp.WaitMatching {
 		var out []mcp.WaitMatching
 		for _, m := range ms {
-			out = append(out, mcp.WaitMatching{MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
+			out = append(out, mcp.WaitMatching{NoAgent: m.NoAgent, MachineID: m.MachineID, Runners: m.Runners, Busy: m.Busy,
 				Pressure: nonNil(m.Pressure), LabelsUnknown: m.LabelsUnknown, Reserved: m.Reserved, ReservedLabels: cleanLabels(m.ReservedLabels),
 				DiskPct: mcp.PctPtr(m.DiskPct), DiskMount: mcp.CleanMount(m.DiskMount), MemPct: mcp.PctPtr(m.MemPct)})
 		}
 		return out
 	}
 	ev.Cause, ev.Matching, ev.PossibleMatching = g.Cause, machines(g.Matching), machines(g.PossibleMatching)
+	ev.NoAgentRead = mcpNoAgent(g.NoAgentRead)
 	for _, it := range g.Idle {
 		ev.Idle = append(ev.Idle, mcp.WaitIdle{Reason: it.Reason, Runners: it.Runners, OS: it.OS, Arch: it.Arch, Scope: mcp.Clean(it.Scope),
-			Missing: cleanLabels(it.Missing), ReservedLabel: mcp.Clean(it.ReservedLabel)})
+			Missing: cleanLabels(it.Missing), Lacks: cleanLabels(it.Lacks), ReservedLabel: mcp.Clean(it.ReservedLabel)})
 	}
 	for _, r := range g.ReservedPossible {
 		ev.ReservedPossible = append(ev.ReservedPossible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, LabelsUnknown: r.LabelsUnknown, Labels: nonNil(cleanLabels(r.Labels))})
@@ -581,6 +627,13 @@ func status0(ctx context.Context, s *Server) *time.Time {
 		return nil
 	}
 	return st.LastSuccessAt
+}
+
+func memLevelWord(level int) string {
+	if level >= api.MemLevelCritical {
+		return "critical"
+	}
+	return "high"
 }
 
 // mcpMachineAlert is one machine alert as an attention item: the summary
@@ -599,8 +652,16 @@ func mcpMachineAlert(a api.MachineAlert, runners int, now time.Time) mcp.Attenti
 		it.Summary = fmt.Sprintf("The fullest disk on machine %s is %.0f%% full.", a.MachineID, *a.DiskPct)
 		it.Evidence.DiskPct, it.Evidence.DiskMount = mcp.PctPtr(a.DiskPct), mcp.CleanMount(a.DiskMount)
 	case api.AlertMemoryPressure:
-		it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, humanDur(a.LastAt.Sub(*a.Since)))
-		it.Evidence.MemPct = mcp.PctPtr(a.MemPct)
+		lasted := humanDur(a.LastAt.Sub(*a.Since))
+		switch {
+		case a.MemStallPct != nil:
+			it.Summary = fmt.Sprintf("Machine %s has been short of memory for %s: tasks waited for it %.0f%% of the last minute.", a.MachineID, lasted, *a.MemStallPct)
+		case a.MemLevel != nil:
+			it.Summary = fmt.Sprintf("Machine %s has been short of memory for %s: macOS reports %s memory pressure.", a.MachineID, lasted, memLevelWord(*a.MemLevel))
+		default:
+			it.Summary = fmt.Sprintf("Machine %s has had memory %.0f%% full and swap in use for %s.", a.MachineID, *a.MemPct, lasted)
+		}
+		it.Evidence.MemPct, it.Evidence.MemStallPct, it.Evidence.MemLevel = mcp.PctPtr(a.MemPct), mcp.PctPtr(a.MemStallPct), a.MemLevel
 		if a.SwapUsed != nil {
 			it.Evidence.SwapUsed = ptr(int64(min(*a.SwapUsed, 1<<62)))
 		}
@@ -664,4 +725,56 @@ func pauseSentence(source, reason string, until time.Time, remaining *int) strin
 		return "Polling is paused until " + at + ": GitHub asked AgentSmith to wait (rate limited)."
 	}
 	return "Polling is paused until " + at + "."
+}
+
+// A run is named once its jobs were not read for attnRunUnreadAfter, the
+// attnRunsUnread longest unread ones at most.
+const (
+	attnRunUnreadAfter = 15 * time.Minute
+	attnRunsUnread     = 5
+)
+
+// runUnread is the run_unread item. No machine is stopped until the run is
+// read or leaves GitHub's lists, which costs money and is said nowhere else.
+func runUnread(r store.UnreadRun, now time.Time) mcp.AttentionItem {
+	id := strconv.FormatInt(r.ID, 10)
+	return mcp.AttentionItem{ID: mcp.KindRunUnread + ":" + id, Kind: mcp.KindRunUnread, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(&r.Since),
+		Subject: mcp.Subject{Repo: mcp.Clean(r.Repo)},
+		Summary: fmt.Sprintf("The jobs of open run %s in %s could not be read from GitHub for %s. Jobs may wait in it that are not known, so no machine is stopped until it is read, ends or is cancelled.",
+			id, mcp.Clean(r.Repo), humanDur(now.Sub(r.Since))),
+		Evidence: mcp.Evidence{},
+		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+}
+
+// queueReadStale is the queue_read_stale item: the waiting and running jobs
+// were read longer ago than anything may act on (store.QueueStale) while the
+// sync itself is not stale. nil while the read is current. A warning when the
+// read is overdue, failed or paused; info when the fast read's interval is
+// simply longer than that limit, as on a personal login.
+func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
+	q := status.Queue
+	if q == nil || q.ReadAt == nil || !store.QueueStale(q, now) {
+		return nil
+	}
+	age := now.Sub(*q.ReadAt)
+	interval := time.Duration(q.IntervalS) * time.Second
+	it := mcp.AttentionItem{ID: mcp.KindQueueReadStale, Kind: mcp.KindQueueReadStale, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(q.ReadAt),
+		Evidence: mcp.Evidence{QueueAgeS: secondsSince(now, *q.ReadAt), PauseReason: q.PauseReason},
+		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
+	it.Summary = fmt.Sprintf("The waiting and running jobs were last read from GitHub %s ago, more than the %s anything may act on: no machine is started or stopped until the next read.",
+		humanDur(age), humanDur(store.QueueStaleAfter))
+	if q.NeverSynced {
+		it.Summary = "No full GitHub sync has succeeded yet with this credential, so the waiting jobs are not known: no machine is started or stopped until one does."
+	}
+	switch {
+	case q.NeverSynced:
+	case q.PauseReason != "":
+		it.Summary += " The fast read between syncs is paused (" + q.PauseReason + ")."
+	case q.Failed:
+		it.Summary += " The last fast read failed."
+	case interval > 0 && age <= interval+queueReadTimeMin:
+		it.Severity = mcp.SeverityInfo
+		it.Summary += fmt.Sprintf(" The fast read runs every %s here, so this happens in every cycle.", humanDur(interval))
+	}
+	return &it
 }

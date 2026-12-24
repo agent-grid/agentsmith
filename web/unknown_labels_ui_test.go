@@ -10,15 +10,13 @@ import (
 // runner list of a repo says the same: a runner counts for the labels its jobs
 // prove, only might match any other job, and is never a mismatch.
 func TestMockUnknownLabels(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, mockPrelude+`
 const w = await import("./js/waiting.js");
 const r = await import("./js/routing.js");
 const get = p => handle("GET", p, null, "unknownlabels");
 const ov = await get("/api/ui/overview?window=24h");
-const s = w.runnersSentence(ov.waiting, { idle: ov.waiting.idle_runners, busy: ov.runners.busy, waiting: true });
 const T = x => x.replace(/\d+m \d+s/g, "T").replace(/\d\d:\d\d(:\d\d)?/g, "CLOCK");
-console.log(T(s.text + " [" + s.tone + "]"));
-console.log(w.tileWords(ov.waiting));
 for (const g of ov.waiting.groups) console.log(g.labels.join(), g.cause, "|", w.groupWords(g), "|", w.whyLines(g).join(" / "));
 for (const c of ov.capability) console.log(c.labels.join(), JSON.stringify(w.capabilityState(c, ov.waiting)[1]), JSON.stringify(w.possibleCells(c)));
 console.log(w.capabilityNotes(ov).join("\n"));
@@ -30,8 +28,6 @@ for (const m of (await get("/api/ui/machines")).items) console.log(m.display_nam
 for (const q of ["release-linux", "self-hosted", "signing-linux&repos=acme/web", "signing-linux&runner_groups=acme:31"]) console.log(q, JSON.stringify((await get("/api/ui/runner-labels?runner_labels=" + q)).matching));
 process.exit(0);`)
 	want := strings.Join([]string{
-		"2 jobs waiting need self-hosted, Linux, X64 and 1 more label set; none of the 3 idle runners is sure to take them: 1 idle runner might (labels not known). The oldest has waited T: a long wait. No runner is sure to take it: 2 runners might, 1 busy and 1 idle (labels not known). [warn]",
-		"acme/web's 1 waiting need Linux X64: 2 runners may match (labels not known), 1 idle, on build-1 (+1 other group)",
 		"self-hosted,Linux,X64 runner_labels_unknown | 1 waiting · no eligible runner online · 2 runners may match (labels not known) | 2 runners may match (labels not known), 1 idle, on build-1 / May run on a release-only runner (release-linux) / 1 idle might: its labels are not known · 1 idle doesn't have the self-hosted, Linux and X64 labels (on a Linux X64 machine) · 1 idle is Linux X64, registered to acme/api",
 		"release-linux busy | 1 waiting · 1 eligible runner, busy · 1 runner may match (labels not known) | 1 matches, busy, on build-1 / Can run on a release-only runner (release-linux) / 1 idle might: its labels are not known · 1 idle doesn't have the release-linux label (Linux X64) · 1 idle is Linux X64, registered to acme/api",
 		`self-hosted,Linux,X64 "1 runner that might match is idle; labels not known" {"match":"+2 labels not known","busy":"+1 labels not known","idle":"+1 labels not known"}`,
@@ -59,6 +55,7 @@ process.exit(0);`)
 
 // Each reason says what would make the labels known.
 func TestUnknownReasonRemedies(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `const w = await import("./js/waiting.js");
 for (const reason of ["list_refused", "list_not_read", "repo_not_watched", "not_listed", "groups_not_read", "not_in_groups", "registration_unknown"])
   console.log(w.unknownReason({ reason, scope: reason.includes("groups") ? "acme" : "acme/web" }));
@@ -81,6 +78,7 @@ process.exit(0);`)
 // otherwise, and what is known of labels it could not read; Routing says that
 // GitHub refused the runner list and what would fix it.
 func TestUnknownLabelsPages(t *testing.T) {
+	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
 const { handle } = await import("./js/mock.js");
 const { routingPanel } = await import("./js/routing.js");
@@ -107,7 +105,7 @@ process.exit(0);`)
 		"runner-labels-unknown: Labels not known. GitHub refuses AgentSmith the runner list of acme/web: its credential needs admin access to the repo (for a GitHub App, Administration: read).",
 		"runner-registration: The agent reports this runner as registered to acme/api; GitHub lists it as an org runner of acme. Shown as GitHub lists it.",
 		"routing-unknown: GitHub refused AgentSmith the runner list of acme/web (HTTP 403) at CLOCK. To let it read the labels of the repo's runners, give its GitHub credential admin access to the repo (for a GitHub App, Administration: read). Labels not known: GitHub did not give AgentSmith the runner's labels. It then counts as able only for a job whose labels are all on jobs it ran in the last 30 days, and as possible for any other.",
-		"Matching runners now No runner is known to match the selected filters. 2 might match: their labels are not known.",
+		"Runners with this label now No runner is known to match the selected filters. 2 might match: their labels are not known.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

@@ -56,6 +56,15 @@
 //                  registered to acme/api, but GitHub lists it as an org
 //                  runner of acme, with the labels of its runner group.
 //
+//   ?mock=noagent  #561: three VMs registered runners in group ci and have no
+//                  agent. build-1's four size-s runners are busy and so are
+//                  the VMs': "7 runners, 3 without an agent", all busy, while
+//                  five acme/web jobs wait. Nothing waits for bench: one runner
+//                  of build-2 and one without an agent are idle. GitHub refuses
+//                  the runner list of acme/api, so its size-m row says that
+//                  there may be more. The on-demand dry run is on and counts
+//                  the three VMs under its limit of 5.
+//
 //   ?mock=paused  #507: GitHub sync has been paused for 8 minutes (the shared
 //                  hourly limit is down to the reserve) and resumes in 33.
 //                  The last sync had 133 jobs waiting and 16 running on 17
@@ -70,6 +79,28 @@
 //   ?mock=backlog  #507: 218 jobs wait and 30 run, more than the 200 the
 //                  Overview's live list holds: every number is still exact,
 //                  and only the Live jobs table says it is cut.
+//
+//   ?mock=rotation  #588: 167 jobs wait and 30 run in more open runs than one
+//                  sync re-reads: 92 of the waiting and 8 of the running were
+//                  last read 12 minutes ago. All count, and the dry run says so.
+//   ?mock=queuestale  #648: the backlog, and the last queue read failed, the
+//                  one before is over 4 minutes old, while the full sync is current.
+//   ?mock=queuepending  #648: the backlog's 12 oldest jobs wait their turn in
+//                  a concurrency group: in no waiting count.
+//   ?mock=queueunread  #648: the backlog, and 3 open runs whose jobs the queue
+//                  read did not get to: more may wait.
+//   ?mock=labelsets  #602: 75 jobs wait in three label sets, all with chromium,
+//                  which none of the 9 idle runners has. The largest set (54)
+//                  is not the oldest: that one asks for macOS, and its three
+//                  runners are busy on mac-1, which is overloaded.
+//                  #/overview?runner_groups=acme:31 is the same picture
+//                  under a runner filter (group lab's runner is left out).
+//   ?mock=mixedidle  #607: 15 jobs wait in two label sets, and the 11 idle
+//                  runners can't take them for four different reasons:
+//                  another platform, labels, another repo, kept for releases.
+//                  All of them lack macOS, so the card names it.
+//                  ?mock=mixedidle#/overview?runner_groups=acme:41 leaves
+//                  out those with pr-storybook, so it names that one too.
 // Each answers the runner filters too (#503): ?mock=orgfleet#/overview?
 // runner_groups=acme:21 scopes the Overview to group ci, whose mac-ci runners
 // are busy while its free size-s runner can take none of the waiting jobs, and
@@ -90,9 +121,16 @@ export const UNKNOWN_LABELS_MODE = 'unknownlabels';
 export const PAUSED_MODE = 'paused';
 export const FINISHED_MODE = 'finished';
 export const BACKLOG_MODE = 'backlog';
+export const ROTATION_MODE = 'rotation';
+export const QUEUE_STALE_MODE = 'queuestale';
+export const QUEUE_PENDING_MODE = 'queuepending';
+export const QUEUE_UNREAD_MODE = 'queueunread';
+export const NO_AGENT_MODE = 'noagent';
 // The labels fixture with the on-demand dry run on (mock_burst.js).
 export const BURST_MODE = 'burst';
-export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, BURST_MODE];
+export const LABEL_SETS_MODE = 'labelsets';
+export const MIXED_IDLE_MODE = 'mixedidle';
+export const WAITING_MODES = [PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, QUEUE_UNREAD_MODE, WAITING_MODE, SATURATED_MODE, LABELS_MODE, ORG_BUSY_MODE, IDLE_MATCH_MODE, ORG_FLEET_MODE, UNKNOWN_LABELS_MODE, NO_AGENT_MODE, LABEL_SETS_MODE, MIXED_IDLE_MODE, BURST_MODE];
 
 const S = 1000, MIN = 60 * S, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const GiB = 1024 ** 3;
@@ -147,12 +185,13 @@ function explain(r, g) {
   if (fit === 'unknown' && how) return { reason: 'labels_unknown' };
   if (ok && how === 'able') return { reason: 'can_take' };
   if (ok && how) return { reason: 'org_runner' };
-  if (reservedLabel(r.labels)) return { reason: 'release_only' };
-  const missing = g.labels.filter(l => !r.labels.some(x => eq(x, l)));
+  // Of a runner whose labels are not known, absence proves nothing.
+  const missing = fit === 'no' ? g.labels.filter(l => !r.labels.some(x => eq(x, l))) : [];
+  if (reservedLabel(r.labels)) return { reason: 'release_only', missing };
   // Another OS or arch label; a runner with none only lacks the label.
-  if (how && missing.some(l => [OS_WORDS, ARCH_WORDS].some(ws => ws.some(w => eq(w, l)) && r.labels.some(x => ws.some(w => eq(w, x)))))) return { reason: 'wrong_platform' };
+  if (how && missing.some(l => [OS_WORDS, ARCH_WORDS].some(ws => ws.some(w => eq(w, l)) && r.labels.some(x => ws.some(w => eq(w, x)))))) return { reason: 'wrong_platform', missing };
   if (how) return { reason: 'missing_labels', missing };
-  return { reason: 'other_repo' };
+  return { reason: 'other_repo', missing };
 }
 
 // The server's machinePressure: fullest disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
@@ -175,16 +214,22 @@ function idleOf(why, r) {
   const it = { reason: why.reason, runners: 1, os: OS_WORDS.includes(r.os) ? r.os : '', arch: ARCH_WORDS.includes(r.arch) ? r.arch : '' };
   if (why.reason === 'other_repo') it.scope = r.scope;
   if (why.reason === 'missing_labels') it.missing = why.missing;
+  else if ((why.missing || []).length) it.lacks = why.missing;
   if (why.reason === 'release_only' || (why.reason === 'labels_unknown' && reservedLabel(r.labels))) it.reserved_label = reservedLabel(r.labels);
   return it;
 }
 function addIdle(list, it) {
   const k = x => [x.reason, x.os, x.arch, (x.scope || '').toLowerCase(), (x.missing || []).join(',').toLowerCase(), (x.reserved_label || '').toLowerCase()].join('\0');
   const hit = list.find(x => k(x) === k(it));
-  if (hit) hit.runners++; else list.push(it);
+  if (!hit) { list.push(it); return; }
+  hit.runners++;
+  // The labels all of them lack.
+  const both = (hit.lacks || []).filter(l => (it.lacks || []).some(x => eq(x, l)));
+  if (both.length) hit.lacks = both; else delete hit.lacks;
 }
 const sortIdle = list => list.sort((a, b) => b.runners - a.runners || a.reason.localeCompare(b.reason));
-function causeOf(g) {
+function causeOf(group) {
+  const g = { ...group, eligible: group.eligible + (group.eligible_no_agent || 0), eligible_busy: group.eligible_busy + (group.eligible_busy_no_agent || 0) };
   if (!g.eligible) return !g.possible ? 'no_match' : g.possible_labels_unknown === g.possible ? 'runner_labels_unknown' : 'org_only';
   if (g.eligible_busy < g.eligible) return 'idle_match';
   return g.matching.some(m => m.pressure.length) ? 'saturated' : 'busy';
@@ -200,11 +245,20 @@ function unknownLabels(runners) {
   return out.length ? { labels_unknown: out.sort((a, b) => b.runners - a.runners) } : {};
 }
 
+// The server's fleetListing: runners without an agent ({ scope, labels, busy,
+// repos }), and the scopes whose runner list was not read, with the reason.
+export const NO_LISTING = { runners: [], unread: {} };
+export const noAgentRead = (listing, repos) => {
+  const scopes = [...new Set(repos.flatMap(r => [r.toLowerCase(), r.toLowerCase().split('/')[0]]))].sort().filter(s => listing.unread[s]);
+  return { ...(listing.as_of ? { no_agent_as_of: listing.as_of } : {}), ...(scopes.length ? { no_agent_unknown: scopes.map(scope => ({ scope, reason: listing.unread[scope] })) } : {}) };
+};
+const count = (key, n) => (n ? { [key]: n } : {});
+
 // runners: [{ machine_id, machine, os, arch, scope, labels, busy, unknown?, repos?, pressure? }]
 // online and serving (os/arch in label words; repos: for an org runner, the
 // repos its runner group is verified for; pressure: machinePressure).
 // jobs: [{ repo, labels, created }] waiting. → { waiting, reserved, perMachine }
-export function classify(runners, jobs) {
+export function classify(runners, jobs, now, listing = NO_LISTING) {
   const groups = new Map();
   for (const j of jobs) {
     const labels = j.labels || [];
@@ -293,6 +347,9 @@ export function classify(runners, jobs) {
       }
     }
     sortIdle(out.idle);
+    const bare = listing.runners.filter(r => access(r, g.repo) === 'able' && hasAll(r.labels, g.labels)), bareBusy = bare.filter(r => r.busy).length;
+    Object.assign(out, count('eligible_no_agent', bare.length), count('eligible_busy_no_agent', bareBusy), noAgentRead(listing, [g.repo]));
+    if (bare.length) out.matching.push({ no_agent: true, machine_id: '', machine: '', runners: bare.length, busy: bareBusy, pressure: [] });
     out.cause = causeOf(out);
     if (!out.matching.length) delete out.matching;
     if (!out.idle.length) delete out.idle;
@@ -328,7 +385,7 @@ export function classify(runners, jobs) {
 // Overview.capability with its two counts, as the server's setCapability:
 // runners and waiting as classify's, demand: [{ repo, labels, n }] the
 // fleet's jobs in the window (n: how many, default 1).
-export function capabilities(runners, waiting, demand) {
+export function capabilities(runners, waiting, demand, listing = NO_LISTING) {
   const sets = new Map();
   let unlabelled = 0;
   const add = (repo, labels, n, created) => {
@@ -379,7 +436,13 @@ export function capabilities(runners, waiting, demand) {
       }
       for (const a of c.repos.values()) if (!a.matched) out.waiting_unmatched += a.waiting;
       if (takeable) out.takeable_since = iso(takeable);
-      return out;
+      const repos = [...c.repos.keys()];
+      const bare = listing.runners.filter(r => hasAll(r.labels, c.labels) && repos.some(k => access(r, k) === 'able'));
+      const serves = r => repos.some(k => c.repos.get(k).waiting && access(r, k) === 'able');
+      return { ...out, ...count('runners_no_agent', bare.length), ...count('busy_no_agent', bare.filter(r => r.busy).length), ...count('idle_no_agent', bare.filter(r => !r.busy).length),
+        ...count('waiting_runners_no_agent', bare.filter(serves).length), ...count('idle_can_take_no_agent', bare.filter(r => serves(r) && !r.busy).length),
+        ...count('waiting_matched_no_agent', [...c.repos].filter(([k, a]) => !a.matched && bare.some(r => access(r, k) === 'able')).reduce((n, [, a]) => n + a.waiting, 0)),
+        ...noAgentRead(listing, repos) };
     });
   return { capability: rows.slice(0, 20), capability_more: Math.max(0, rows.length - 20), capability_unlabelled: unlabelled };
 }
@@ -415,14 +478,20 @@ const host = (name, os, arch, cpu, cores, mem) => ({ hostname: name, os, arch, c
 
 // Overview.live over every open job, before the live list is cut to LIVE_CAP
 // (the server counts them in its database, store.OpenJobTotals).
+// Only a job an earlier sync read has a confirmed_at here.
 export const LIVE_CAP = 200;
+const earlierRead = (name, jobs) => {
+  const at = jobs.map(j => j.confirmed_at).filter(Boolean).sort();
+  return at.length ? { [name]: { jobs: at.length, read_at: at[0] } } : {};
+};
 export function openTotals(jobs) {
   const finished = jobs.filter(j => j.probably_finished_at).length;
-  const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress');
-  return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length,
+  const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress' && j.status !== 'pending');
+  return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length, pending: jobs.filter(j => j.status === 'pending').length,
     oldest_created_at: waiting.length ? waiting.map(j => j.created_at).sort()[0] : null,
     running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length,
-    running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished };
+    running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished,
+    ...earlierRead('waiting_earlier_read', waiting), ...earlierRead('running_earlier_read', running) };
 }
 
 // A waiting picture says whether its jobs are last known, as the server's does
@@ -450,16 +519,30 @@ export const staleJob = (j, at) => (j.status === 'completed' ? j : { ...j, uncon
 const PAUSED_SINCE = T0 - 8 * MIN, PAUSED_UNTIL = T0 + 33 * MIN;
 const fixtureGitHub = now => (FX.PAUSED
   ? { configured: true, watched_repos: 2, last_success_at: iso(PAUSED_SINCE), next_retry_at: iso(PAUSED_UNTIL), pause_reason: 'github_reserve', rate_remaining: 0, source: 'app', connection: 'connected', stale: true }
-  : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected' });
+  : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected', ...(FX.QUEUE ? { queue: FX.QUEUE(now) } : {}) });
 
-// GET /api/ui/jobs in ?mock=paused, ?mock=finished and ?mock=backlog: the open jobs, newest first.
+// GET /api/ui/jobs in ?mock=paused, ?mock=finished, ?mock=backlog and ?mock=rotation: the open jobs, newest first.
+// GET /api/ui/jobs?status=: GitHub's own status, or one of the Overview's two
+// counts (api.JobsRunning, api.JobsLikelyDone).
+export function statusFits(j, want) {
+  if (want === 'running') return j.status === 'in_progress' && !j.probably_finished_at && !j.unconfirmed;
+  if (want === 'likely_done') return !!j.probably_finished_at;
+  return j.status === want;
+}
+
 export function waitingJobs(q, only) {
   const limit = Math.min(200, Number(q.get('limit')) || 50), from = Number(q.get('cursor')) || 0;
   const g = fixtureGitHub(Date.now());
-  const rows = LIVE.filter(j => inFilter(only, j.repo) && ['status', 'workflow', 'name', 'branch', 'provider', 'conclusion'].every(k => !q.get(k) || (j[k] || '') === q.get(k))
+  const rows = LIVE.filter(j => inFilter(only, j.repo) && ['workflow', 'name', 'branch', 'provider', 'conclusion'].every(k => !q.get(k) || (j[k] || '') === q.get(k)) && (!q.get('status') || statusFits(j, q.get('status')))
     && (!q.get('machine') || j.machine_id === q.get('machine')))
     .sort((a, b) => b.created_at.localeCompare(a.created_at)).map(j => (g.stale ? staleJob(j, g.last_success_at) : j));
   return { ...frozenSince(g), items: rows.slice(from, from + limit), ...(rows.length > from + limit ? { next_cursor: String(from + limit) } : {}), github: g };
+}
+
+// One open job of these fixtures; undefined for another id.
+export function waitingJob(id) {
+  const g = fixtureGitHub(Date.now()), j = LIVE.find(x => x.id === id);
+  return j && { ...(g.stale ? staleJob(j, g.last_success_at) : j), github: g };
 }
 
 const FIXTURES = {
@@ -500,6 +583,13 @@ const FIXTURES = {
       ROUTING: () => [['CI', 'test (1)', SMALL], ['CI', 'build', BIG]],
     };
   },
+  queuestale: () => ({ ...FIXTURES.backlog(), QUEUE: now => ({ interval_s: 60, read_at: iso(now - 250 * S), failed: true, last_error: 'GitHub answered 502', stale: true, display_stale: true }) }),
+  queuepending: () => ({ ...FIXTURES.backlog(), PENDING: 12, QUEUE: now => ({ interval_s: 60, read_at: iso(now - 45 * S) }) }),
+  queueunread: () => ({ ...FIXTURES.backlog(), QUEUE: now => ({ interval_s: 60, read_at: iso(now - 45 * S), runs_unread: 3 }) }),
+  rotation: () => {
+    const fx = FIXTURES.backlog();
+    return { ...fx, WAITING: fx.WAITING.slice(0, 167), EPISODES: [[30 * MIN, 0, 167, 0]], EARLIER: { running: 8, waiting: 92, ago: 12 * MIN } };
+  },
   unknownlabels: () => {
     const RELEASE = ['release-linux'], SIGN = ['signing-linux'], SMALL = [...LNX, 'size-s'];
     return {
@@ -526,6 +616,72 @@ const FIXTURES = {
       EPISODES: [[4 * HOUR, 3.5 * HOUR, 1, 1], [14 * MIN, 0, 2, 1]],
       ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', SMALL], ['Release', 'sign', SIGN]]
         : [['CI', 'test', LNX], ['Release', 'publish', RELEASE], ['Release', 'sign', SIGN]]),
+    };
+  },
+  labelsets: () => {
+    const WANT = ['self-hosted', 'general-ci', 'chromium'];
+    const STORY = ['self-hosted', 'chromium', 'macOS', 'pr-storybook'], E2E = ['self-hosted', 'chromium', 'e2e'];
+    const GENERAL = [...LNX, 'general-ci'], BENCH = [...LNX, 'bench'];
+    const org = (machine, name, labels, busy = false, group = 31) => ({ machine, name, scope: 'acme', group, labels, busy });
+    const build = n => ({ id: `m_sets0000000000${n + 1}`, display_name: `build-${n}`, host: host(`build-${n}`, 'linux', 'amd64', 'AMD EPYC 9454P', 32, 128) });
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      GROUPS: [
+        { owner: 'acme', id: 31, name: 'ci', repos: ['acme/web', 'acme/api'] },
+        { owner: 'acme', id: 32, name: 'lab', repos: ['acme/web'] },
+      ],
+      MACHINES: [
+        { id: 'm_sets00000000001', display_name: 'mac-1', host: host('mac-1', 'darwin', 'arm64', 'Apple M2 Pro', 10, 32), latest: { load1: 34.1, load5: 32.7, cpu_pct: 98 } },
+        build(1), build(2), build(3),
+      ],
+      RUNNERS: [
+        ...['a1', 'b2', 'c3'].map(x => org(0, `mac-1-${x}`, [...MAC, 'chromium', 'pr-storybook'], true)),
+        ...Array.from({ length: 9 }, (_, i) => org(i < 5 ? 1 : 2, `build-${i < 5 ? 1 : 2}-d${i + 1}`, GENERAL)),
+        ...['e1', 'e2', 'e3'].map(x => org(3, `build-3-${x}`, [...GENERAL, 'chromium', 'e2e'], true)),
+        org(3, 'build-3-f1', BENCH, true, 32),
+      ],
+      RUNNING: [...[0, 1, 2].map(i => [i, 'acme/web', 'Storybook', `pr-storybook (${i + 1})`, STORY, 7200 + i * 60, 2400 + i * 90]),
+        ...[12, 13].map(i => [i, 'acme/web', 'CI', `browser (${i - 11})`, WANT, 1900 + i * 30, 500 + i * 20]),
+        [14, 'acme/web', 'CI', 'e2e', E2E, 2100, 640], [15, 'acme/web', 'Nightly', 'bench', BENCH, 900, 890]],
+      WAITING: [...Array.from({ length: 7 }, (_, i) => [6300 - i * 420, `pr-storybook (${i + 1})`, STORY]),
+        ...Array.from({ length: 14 }, (_, i) => [1980 - i * 90, `e2e (${i + 1})`, E2E]),
+        ...Array.from({ length: 54 }, (_, i) => [3120 - i * 50, `browser (${(i % 18) + 1})`, WANT])],
+      EPISODES: [[105 * MIN, 0, 75, 9]],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', GENERAL]]
+        : [['CI', 'browser (1)', WANT], ['CI', 'e2e', E2E], ['Storybook', 'pr-storybook (1)', STORY], ['Nightly', 'bench', BENCH]]),
+    };
+  },
+  mixedidle: () => {
+    const WANT = ['chromium', 'macOS', 'pr-storybook'], E2E = ['general-ci', 'chromium', 'macOS'];
+    const GENERAL = [...LNX, 'general-ci'], TEST = ['self-hosted', 'general-ci'];
+    const org = (machine, name, labels, busy = false, group = 41) => ({ machine, name, scope: 'acme', group, labels, busy });
+    const box = (n, name, os = 'linux', arch = 'amd64', cpu = 'AMD EPYC 9454P', more = {}) => ({ id: `m_mixd0000000000${n}`, display_name: name, host: host(name, os, arch, cpu, 16, 64), ...more });
+    return {
+      WANT, LANE_REPO: 'acme/web',
+      GROUPS: [
+        { owner: 'acme', id: 41, name: 'ci', repos: ['acme/web', 'acme/api'] },
+        { owner: 'acme', id: 42, name: 'release', repos: ['acme/web'] },
+      ],
+      MACHINES: [
+        box(1, 'mac-1', 'darwin', 'arm64', 'Apple M2 Pro', { latest: { load1: 52.3, load5: 50.9, cpu_pct: 99 } }),
+        box(2, 'build-1'), box(3, 'build-2'), box(4, 'win-1', 'windows'),
+      ],
+      RUNNERS: [
+        ...['a1', 'b2', 'c3'].map(x => org(0, `mac-1-${x}`, [...MAC, 'general-ci', 'chromium', 'pr-storybook'], true)),
+        // Some with chromium: what they lack differs, the platform is the reason.
+        ...['d1', 'd2', 'd3', 'd4', 'd5'].map((x, i) => org(1, `build-1-${x}`, i < 2 ? [...GENERAL, 'chromium'] : GENERAL)),
+        // Registered without GitHub's default labels.
+        ...['e1', 'e2', 'e3'].map(x => org(2, `build-2-${x}`, ['bench'])),
+        org(2, 'build-2-f1', GENERAL, true),
+        ...['g1', 'g2'].map(x => ({ machine: 3, name: `win-1-${x}`, scope: 'acme/api', labels: ['self-hosted', 'Windows', 'X64', 'pr-storybook'], busy: false })),
+        org(3, 'win-1-release', ['self-hosted', 'Windows', 'X64', 'release-windows'], false, 42),
+      ],
+      RUNNING: [...[0, 1, 2].map(i => [i, 'acme/web', 'Storybook', `pr-storybook (${i + 1})`, WANT, 6900 + i * 60, 1500 + i * 90]),
+        [11, 'acme/api', 'Tests', 'go test', TEST, 300, 290]],
+      WAITING: [...Array.from({ length: 14 }, (_, i) => [5820 - i * 240, `pr-storybook (${i + 4})`, WANT]), [1500, 'e2e (safari)', E2E]],
+      EPISODES: [[97 * MIN, 0, 15, 3]],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', TEST]]
+        : [['Storybook', 'pr-storybook (1)', WANT], ['CI', 'e2e (safari)', E2E]]),
     };
   },
   orgfleet: () => {
@@ -566,6 +722,29 @@ const FIXTURES = {
       EPISODES: [[5 * HOUR, 4 * HOUR + 40 * MIN, 2, 1], [15 * MIN, 0, 5, 2]],
       ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', SMALL]]
         : [['CI', 'e2e (safari)', WANT], ['CI', 'lint', SMALL], ['CI', 'build', BIG], ['CI', 'train', GPU], ['Nightly', 'bench', BENCH]]),
+    };
+  },
+  noagent: () => {
+    const SMALL = [...LNX, 'size-s'], MEDIUM = [...LNX, 'size-m'], BENCH = [...LNX, 'bench'];
+    const vm = (name, labels, busy) => ({ name, scope: 'acme', group: 21, repos: ['acme/web'], labels, busy });
+    return {
+      WANT: SMALL, LANE_REPO: 'acme/web',
+      GROUPS: [{ owner: 'acme', id: 21, name: 'ci', repos: ['acme/web'] }],
+      MACHINES: [
+        { id: 'm_noag00000000001', display_name: 'build-1', host: host('build-1', 'linux', 'amd64', 'AMD EPYC 9454P', 32, 128) },
+        { id: 'm_noag00000000002', display_name: 'build-2', host: host('build-2', 'linux', 'amd64', 'AMD EPYC 7B13', 16, 64) },
+      ],
+      RUNNERS: [
+        ...['a', 'b', 'c', 'd'].map(x => ({ machine: 0, name: `build-1-${x}`, scope: 'acme', group: 21, labels: SMALL, busy: true })),
+        { machine: 1, name: 'build-2-a', scope: 'acme/api', labels: MEDIUM, busy: true },
+        { machine: 1, name: 'build-2-b', scope: 'acme', group: 21, labels: BENCH, busy: false },
+      ],
+      NO_AGENT: { runners: [vm('tmp-1-1', SMALL, true), vm('tmp-1-2', SMALL, true), vm('tmp-1-3', SMALL, true), vm('tmp-bench-1', BENCH, false)], unread: { 'acme/api': 'list_refused' } },
+      RUNNING: [[0, 'acme/web', 'CI', 'test (1)', SMALL, 1500, 900], [1, 'acme/web', 'CI', 'test (2)', SMALL, 1480, 890], [2, 'acme/web', 'CI', 'lint', SMALL, 1300, 700],
+        [3, 'acme/web', 'CI', 'build', SMALL, 1200, 660], [4, 'acme/api', 'Tests', 'go test', MEDIUM, 800, 780]],
+      WAITING: [[1260, 'test (3)', SMALL], [1100, 'test (4)', SMALL], [900, 'test (5)', SMALL], [760, 'lint', SMALL], [700, 'build', SMALL], [400, 'race', MEDIUM, 'acme/api']],
+      EPISODES: [[21 * MIN, 0, 6, 0]],
+      ROUTING: repo => (repo.toLowerCase() === 'acme/api' ? [['Tests', 'go test', MEDIUM]] : [['CI', 'test (1)', SMALL], ['Nightly', 'bench', BENCH]]),
     };
   },
   idlematch: () => {
@@ -790,7 +969,7 @@ export function addConsent(w, hosts) {
 }
 
 export function useFixture(mode) {
-  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : 'waiting';
+  const name = mode === PAUSED_MODE ? 'paused' : mode === FINISHED_MODE ? 'finished' : mode === BACKLOG_MODE ? 'backlog' : mode === ROTATION_MODE ? 'rotation' : mode === QUEUE_STALE_MODE ? 'queuestale' : mode === QUEUE_PENDING_MODE ? 'queuepending' : mode === QUEUE_UNREAD_MODE ? 'queueunread' : mode === SATURATED_MODE ? 'saturated' : mode === LABELS_MODE || mode === BURST_MODE ? 'labels' : mode === ORG_BUSY_MODE ? 'orgbusy' : mode === IDLE_MATCH_MODE ? 'idlematch' : mode === ORG_FLEET_MODE ? 'orgfleet' : mode === UNKNOWN_LABELS_MODE ? 'unknownlabels' : mode === NO_AGENT_MODE ? 'noagent' : mode === LABEL_SETS_MODE ? 'labelsets' : mode === MIXED_IDLE_MODE ? 'mixedidle' : 'waiting';
   if (current === name) return;
   current = name;
   FX = FIXTURES[name]();
@@ -802,6 +981,11 @@ export function useFixture(mode) {
     ...(FX.WAITING_AGES_S || []).map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
   for (const [i, ago] of FX.FINISHED || []) LIVE[i].probably_finished_at = iso(T0 - ago * S);
+  if (FX.PENDING) for (const j of LIVE.slice(-FX.PENDING)) j.status = 'pending';
+  if (FX.EARLIER) {
+    const early = [...LIVE.slice(0, FX.RUNNING.length).slice(-FX.EARLIER.running), ...LIVE.slice(-FX.EARLIER.waiting)];
+    for (const j of early) j.confirmed_at = iso(T0 - FX.EARLIER.ago);
+  }
 }
 
 const groupOf = r => (FX.GROUPS || []).find(g => g.id === r.group);
@@ -849,6 +1033,24 @@ function selectedRunners(filter, only) {
   });
 }
 
+// The fixture's runners without an agent, for Capacity and the mock's dry run.
+const listingAt = now => (FX && FX.NO_AGENT ? { ...FX.NO_AGENT, as_of: iso(now - 3 * MIN) } : undefined);
+export const waitingNoAgent = () => (listingAt(Date.now()) || NO_LISTING).runners;
+export const waitingListing = listingAt;
+
+// The server's fleetListing.named: them by name, as the page's filters select.
+function noAgentNamed(now, only, filter) {
+  const listing = listingAt(now);
+  if (!listing || !filter) return {};
+  const { labels, groups } = filter;
+  const items = listing.runners.filter(r => hasAll(r.labels, labels) && (!only || [...only].some(repo => access(r, repo) === 'able'))
+    && (!groups.size || groups.has(`${r.scope}:${r.group}`))).map(({ name, scope, labels: l, busy }) => ({ name, scope, labels: l, busy }));
+  // A group's runners are only on its org's list.
+  const orgs = [...groups].map(k => k.split(':')[0]);
+  const unread = Object.fromEntries(Object.entries(listing.unread).filter(([scope]) => !orgs.length || orgs.includes(scope)));
+  return { no_agent: { items, ...noAgentRead({ ...listing, unread }, only ? [...only] : Object.keys(JOBS)) } };
+}
+
 // scope: a runner filter's runners, or null. The same jobs are then matched
 // against those only (the server's waitPicture.scoped).
 function picture(now, only = null, scope = null) {
@@ -858,14 +1060,16 @@ function picture(now, only = null, scope = null) {
       pressure: machinePressure(m.host, latestOf(m, r.busy)) };
   });
   const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
-  const runners = view(RUNNERS), pic = classify(runners, jobs, now);
+  const listing = listingAt(now);
+  const runners = view(RUNNERS), pic = classify(runners, jobs, now, listing);
   pic.waiting = staleWaiting(pic.waiting, fixtureGitHub(now));
   // Window demand: each repo's jobs, spread over what its workflows ask for.
   const demand = Object.keys(JOBS).filter(repo => inFilter(only, repo)).flatMap(repo => {
     const rows = FX.ROUTING(repo);
     return rows.map(([, , labels]) => ({ repo, labels, n: Math.round(JOBS[repo].count / rows.length) }));
   });
-  pic.capability = capabilities(scope ? view(scope) : runners, jobs, demand);
+  // Under a runner filter they are not among the selected runners.
+  pic.capability = capabilities(scope ? view(scope) : runners, jobs, demand, scope ? undefined : listing);
   addConsent(pic.waiting, MACHINES.map(m => {
     const rs = RUNNERS.filter(r => MACHINES[r.machine] === m);
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), idle: !rs.some(r => r.busy), scopes: rs.map(r => r.scope || ''),
@@ -876,7 +1080,8 @@ function picture(now, only = null, scope = null) {
   const { stale, as_of } = pic.waiting;
   const waiting = { ...own.waiting, ...(stale ? { stale, as_of } : {}), scoped: true, groups: own.waiting.groups.map((g, i) => {
     const fleet = pic.waiting.groups[i], outside = fleet.eligible - g.eligible;
-    return { ...(stale ? { stale } : {}), ...g, ...(outside ? { eligible_outside: outside } : {}), ...(fleet.consent ? { consent: fleet.consent } : {}) };
+    return { ...(stale ? { stale } : {}), ...g, ...(outside ? { eligible_outside: outside } : {}),
+      outside: { eligible_no_agent: fleet.eligible_no_agent || 0, possible: fleet.possible - g.possible, list_unknown: !!((fleet.no_agent_unknown || []).length || (fleet.no_agent_stale && fleet.no_agent_as_of)) }, ...(fleet.consent ? { consent: fleet.consent } : {}) };
   }) };
   const capability = all.filter(c => c.waiting || c.runners || c.possible), left = all.length - capability.length;
   return { ...own, waiting, capability: { ...pic.capability, capability, ...(left ? { capability_unmatched: left } : {}) } };
@@ -926,16 +1131,16 @@ function series(win, now, only = null) {
 
 // The job tiles per repo, so they follow ?repos= like the server's.
 const JOBS = {
-  'acme/web': { count: 150, success_pct: 95.3, minutes: 1390, queue_p5_s: 3, queue_p10_s: 5, queue_p50_s: 34, queue_p95_s: 610, queue_p99_s: 1180, queue_mean_s: 142, duration_p5_s: 48, duration_p10_s: 75, duration_p50_s: 340, duration_p95_s: 1120, duration_p99_s: 1640, duration_mean_s: 556, queue_jobs: 150, queue_over_5m: 14, queue_over_5m_pct: 9.3, duration_max_s: 2210, cancelled_waiting: { count: 0, superseded: 0, not_superseded: 0 } },
-  'acme/api': { count: 62, success_pct: 98.4, minutes: 450, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 6, queue_p95_s: 40, queue_p99_s: 95, queue_mean_s: 12, duration_p5_s: 40, duration_p10_s: 62, duration_p50_s: 250, duration_p95_s: 640, duration_p99_s: 910, duration_mean_s: 435, queue_jobs: 62, queue_over_5m: 0, queue_over_5m_pct: 0, duration_max_s: 1180, cancelled_waiting: { count: 0, superseded: 0, not_superseded: 0 } },
+  'acme/web': { count: 150, failed: 7, cancelled: 2, duration_jobs: 150, success_pct: 95.3, minutes: 1390, queue_p5_s: 3, queue_p10_s: 5, queue_p50_s: 34, queue_p95_s: 610, queue_p99_s: 1180, queue_mean_s: 142, duration_p5_s: 48, duration_p10_s: 75, duration_p50_s: 340, duration_p95_s: 1120, duration_p99_s: 1640, duration_mean_s: 556, queue_jobs: 150, queue_over_5m: 14, queue_over_5m_pct: 9.3, duration_max_s: 2210, cancelled_waiting: { count: 0, superseded: 0, not_superseded: 0 } },
+  'acme/api': { count: 62, failed: 1, cancelled: 1, duration_jobs: 62, success_pct: 98.4, minutes: 450, queue_p5_s: 2, queue_p10_s: 3, queue_p50_s: 6, queue_p95_s: 40, queue_p99_s: 95, queue_mean_s: 12, duration_p5_s: 40, duration_p10_s: 62, duration_p50_s: 250, duration_p95_s: 640, duration_p99_s: 910, duration_mean_s: 435, queue_jobs: 62, queue_over_5m: 0, queue_over_5m_pct: 0, duration_max_s: 1180, cancelled_waiting: { count: 0, superseded: 0, not_superseded: 0 } },
 };
-const ALL_JOBS = { count: 212, success_pct: 96.1, minutes: 1840, queue_p5_s: 2, queue_p10_s: 4, queue_p50_s: 21, queue_p95_s: 540, queue_p99_s: 1150, queue_mean_s: 104, duration_p5_s: 44, duration_p10_s: 70, duration_p50_s: 310, duration_p95_s: 1120, duration_p99_s: 1640, duration_mean_s: 521, queue_jobs: 212, queue_over_5m: 14, queue_over_5m_pct: 6.6, duration_max_s: 2210, cancelled_waiting: { count: 0, superseded: 0, not_superseded: 0 } };
+const ALL_JOBS = { count: 212, failed: 8, cancelled: 3, duration_jobs: 212, success_pct: 96.2, minutes: 1840, queue_p5_s: 2, queue_p10_s: 4, queue_p50_s: 21, queue_p95_s: 540, queue_p99_s: 1150, queue_mean_s: 104, duration_p5_s: 44, duration_p10_s: 70, duration_p50_s: 310, duration_p95_s: 1120, duration_p99_s: 1640, duration_mean_s: 521, queue_jobs: 212, queue_over_5m: 14, queue_over_5m_pct: 6.6, duration_max_s: 2210, cancelled_waiting: { count: 0, superseded: 0, not_superseded: 0 } };
 function jobsFor(only) {
   if (!only) return ALL_JOBS;
   const picked = Object.keys(JOBS).filter(r => only.has(r));
   if (picked.length === Object.keys(JOBS).length) return ALL_JOBS;
   if (picked.length === 1) return JOBS[picked[0]];
-  return { count: 0, success_pct: null, minutes: 0, queue_p5_s: null, queue_p10_s: null, queue_p50_s: null, queue_p95_s: null, queue_p99_s: null, queue_mean_s: null, duration_p5_s: null, duration_p10_s: null, duration_p50_s: null, duration_p95_s: null, duration_p99_s: null, duration_mean_s: null, queue_jobs: 0, queue_over_5m: 0, queue_over_5m_pct: null, duration_max_s: null, cancelled_waiting: { count: 0, superseded: 0, not_superseded: 0 } };
+  return { count: 0, failed: 0, cancelled: 0, duration_jobs: 0, success_pct: null, minutes: 0, queue_p5_s: null, queue_p10_s: null, queue_p50_s: null, queue_p95_s: null, queue_p99_s: null, queue_mean_s: null, duration_p5_s: null, duration_p10_s: null, duration_p50_s: null, duration_p95_s: null, duration_p99_s: null, duration_mean_s: null, queue_jobs: 0, queue_over_5m: 0, queue_over_5m_pct: null, duration_max_s: null, cancelled_waiting: { count: 0, superseded: 0, not_superseded: 0 } };
 }
 
 // The fixture's job history starts 9 days ago (SPEC.md §7 "Job history
@@ -1099,11 +1304,11 @@ export function waitingRouting(repo, now) {
     ...((FX.REFUSED || []).some(x => eq(x, repo)) ? { runner_list: { checked_at: iso(now - 3 * MIN), http_status: 403 } } : {}) };
 }
 
-export function waitingMachines(now, only = null) {
+export function waitingMachines(now, only = null, filter = null) {
   const pic = picture(now, only);
   // Serves the filter: a runner able to serve one of its repos.
   const serves = m => RUNNERS.some(r => MACHINES[r.machine] === m && [...only].some(repo => access(r, repo) === 'able'));
-  return { items: MACHINES.map(m => (only ? { ...machine(m, now, pic), serves_filter: serves(m) } : machine(m, now, pic))) };
+  return { items: MACHINES.map(m => (only ? { ...machine(m, now, pic), serves_filter: serves(m) } : machine(m, now, pic))), ...noAgentNamed(now, only, filter) };
 }
 
 // Machine detail for the fixture's ids; undefined for any other id.
