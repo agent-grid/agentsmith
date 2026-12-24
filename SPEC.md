@@ -2417,6 +2417,17 @@ Hours with few busy runners need nothing new: `samples` has each machine's busy 
 
 `GET /api/ui/scaler` → `ScalerStatus`: the last decision (`as_of`, `github_as_of` for the read of the jobs behind it, `stale`, each listed machine's state, the refusals in force, the day's cost, what is missing from it and the dry run's share) and the newest 100 rows. MCP has no tool for it.
 
+#### The Settings card
+
+"Start and stop machines" on Settings, right under GitHub (`web/static/js/scaler.js`). Its job: see whether machines are started and stopped by themselves, and switch that off in one click. It changes `mode`, `stop_enabled` and `start_enabled` and nothing else; the other fields are set on the server.
+
+- **State**, one line: `Off`, `Dry run` or `On` with what is on (`starts and stops`, `stops only`, `starts only`), then the machines on of `max_on`. Under it: "GitHub's list is too old, nothing is started or stopped." while `stale`; the alerts in the server's words; when the last decision was made and of when GitHub's list was (`as_of`, `github_as_of`).
+- **Switch off**, shown while the mode is not `off`. One click, no password and no dialog: it sends `{"scaler":{"mode":"off"}}` and nothing else, not through the page's one-save-at-a-time queue, so no other card's save can hold it up. Beside it is what it does: nothing new is started or stopped, what was sent to Azure finishes, and the dry run ends with its log. It is there from the settings the page was loaded with, so also when the state can't be read. A failure is said in the card with what to do: try again, then `echo '{"mode":"off"}' | agentsmith server scaler set` on the dashboard machine.
+- **Stops and starts**, each on its own. Turning one on asks for the admin password in the shared dialog; turning one off, and starting the dry run from `off`, do not. What the card can see is missing is listed in the server's words and keeps both buttons disabled: the dry run is not on, no machines, no tag, no daily limit, no Azure sign-in, a machine without `azure_id`. Any other gate shows when the server refuses the try: its sentence, what to do about that code, and the time. The card can't know when such a gate holds again, so the button stays enabled.
+- **Folded away**: `wait_s`, `idle_s`, `step`, `max_on`, the daily limit, today's estimate and the dry run's share; which machines are not in that figure; each machine with its state, idle time and price; the hold labels; the newest 10 rows with due, decided, sent and confirmed times and how each ended.
+
+It never shows `azure` (tenant, client, file paths) or an `azure_id`. It has no buttons on a demo server, or once the server answers 401 or 403.
+
 #### A real start or stop
 
 What was decided is checked again on what is read right before, and only then sent (`internal/server/scaler_act.go`). Starts and stops of one pass go in parallel, at most 20 stops at once. Every machine has its own goroutine, checks, timeouts and tries, so a slow or failed one holds up neither the others nor the next decision. A stop that is refused or fails leaves more on than planned, never less.

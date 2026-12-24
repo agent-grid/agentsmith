@@ -33,6 +33,20 @@ const STATE = '#burst [data-scope=burst-state]', SAID = `${STATE} .msg`, RESUME 
 const LINE = '[data-scope=on-demand-line]', DRY_RUN = '#burst-dry-run';
 const AZURE = '#burst [data-scope=burst-azure]', FORM_SAID = '#burst-said', NONE = '#burst .panel-body > div:last-child';
 
+// Start and stop of machines: each ?mock= state with words of the card's first
+// part and its buttons, in the order they are on the page.
+const SCALER = '#scaler', SCALER_STATE = `${SCALER} [data-scope=scaler-state]`;
+const TURN_ON = ['Turn on stops…', 'Turn on starts…'], OFF = 'Switch off';
+const SCALER_STATES = [
+  ['scaleroff', 'Off', ['Start the dry run', ...TURN_ON.map(b => `${b} (off)`)]],
+  ['scalerdry', 'Dry run · nothing is started or stopped · 3 of 3 machines on', [OFF, ...TURN_ON]],
+  ['scaleron', 'On · stops only · 3 of 3 machines on', [OFF, 'Turn off stops', TURN_ON[1]]],
+  ['scalerboth', 'On · starts and stops · 3 of 3 machines on', [OFF, 'Turn off stops', 'Turn off starts']],
+  ['scalerlimit', 'The daily limit is reached: no machine is started until 00:00 UTC.', [OFF, 'Turn off stops', 'Turn off starts']],
+  ['scalerstale', 'GitHub\'s list is too old, nothing is started or stopped.', [OFF, 'Turn off stops', TURN_ON[1]]],
+  ['scalerfail', 'Can\'t read the state now.', ['Try again', OFF, 'Turn off stops', 'Turn off starts']],
+];
+
 // Each state of ?mock=, with the words that its first line must have. burst has
 // no VM and no line: on-demand-dry-run takes its pictures.
 const STATES = [
@@ -361,6 +375,54 @@ export const SCENARIOS = [
     await page.wait('the reload', () => !window.before);
     await page.see('.ca-list', 'No tokens.');
     same(await button(), label(!was));
+  } },
+
+  // The card that starts and stops machines: each state of ?mock= in every
+  // view, with the words its first part must have, its buttons, and the folded
+  // part open. The pictures are the card's screenshots.
+  ...SCALER_STATES.map(([mock, words, buttons]) => ({ name: `scaler-${mock}`, views: VIEWS, async run(page, env) {
+    await settings(page, mock);
+    await page.see(SCALER_STATE, words);
+    await page.check();
+    same(await page.run(s => [...document.querySelectorAll(`${s} button[id^=scaler-]`)].filter(b => b.checkVisibility()).map(b => b.textContent + (b.disabled ? ' (off)' : '')), SCALER), buttons);
+    await page.click(`${SCALER} .fold-toggle`);
+    await page.see(`${SCALER} [data-scope=scaler-wait]`, 'Wait before a start');
+    await env.shot('settings');
+  } })),
+
+  // A gate that fails: the server's reason is in the dialog and then in the
+  // card, with what to do, and nothing is turned on.
+  { name: 'scaler-gate-refused', views: VIEWS, async run(page, env) {
+    await settings(page, 'scalergate');
+    await page.see(SCALER_STATE, 'Dry run');
+    await page.check();
+    await page.click('#scaler-stops-on');
+    await page.see(DIALOG, 'Turn on stops');
+    await page.type('made-up');
+    await page.press('Enter', 13);
+    await page.see(`${DIALOG} .cpw-err`, 'GitHub is read with a personal login or token.');
+    await env.shot('dialog');
+    await page.click(`${DIALOG} .dlg-actions button:first-child`);
+    await page.see(`${SCALER} [data-scope=scaler-gates]`, 'Connect the GitHub App in the GitHub card above, then try again.');
+    await page.see('#scaler-said', 'Not turned on: GitHub is read with a personal login or token.');
+    await page.see(SCALER_STATE, 'Dry run');
+    await page.check();
+    await page.focus('Cancel');
+    await env.shot('settings');
+  } },
+
+  // Switch off is one click, without a dialog, and the focus stays in the card.
+  { name: 'scaler-switch-off', views: VIEWS, async run(page, env) {
+    await settings(page, 'scalerboth');
+    await page.see(`${SCALER} [data-scope=scaler-off-help]`, 'This also ends the dry run and its log');
+    await page.check();
+    await page.click('#scaler-off');
+    await page.see('#scaler-said', 'Switched off. Nothing new is started or stopped.');
+    await page.see(SCALER_STATE, 'Off');
+    await page.check();
+    same(await page.run(() => !!document.querySelector('dialog[open]') || !!document.querySelector('#scaler-off')), false);
+    same(await page.focus('Switch off'), 'div#scaler-said');
+    await env.shot('settings');
   } },
 
   ...STATES.map(([mock, line, ...views]) => ({ name: `vm-state-${mock}`, views: only(...views), async run(page, env) {

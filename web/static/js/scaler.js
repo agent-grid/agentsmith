@@ -48,6 +48,9 @@ export function scalerGates(set, limit, names = {}) {
   return out;
 }
 
+// The two tables use the class of the cloud VM table: on a narrow screen a row
+// is stacked, each cell under its column's name.
+
 // TO_DO is what to do about each refusal of the server (SPEC.md §3.10,
 // "Turning it on and off"). The server's own sentence says what is wrong.
 const SET = 'on the dashboard machine with “agentsmith server scaler set”';
@@ -109,7 +112,7 @@ function details(set, st, limit) {
     { label: 'State', cell: m => MACHINE_STATE[m.state] || m.state },
     { label: 'Idle', num: true, cell: m => (m.idle_s ? fmtDur(m.idle_s) : na()) },
     { label: '$ an hour', num: true, cell: m => (typeof m.usd_per_hour === 'number' ? usd(m.usd_per_hour) : na()) },
-  ], st.machines, { rowKey: m => `scaler-machine:${m.machine_id}` })
+  ], st.machines, { rowKey: m => `scaler-machine:${m.machine_id}`, cls: 'burst-vms' })
     : h('p', { class: 'small muted' }, set.machines.length ? `${set.machines.length} listed. Their state is not known.` : 'No machines are listed.');
   const actions = st && st.actions.length ? ui.table([
     { label: 'Machine', cell: a => names[a.machine_id] || na() },
@@ -119,7 +122,7 @@ function details(set, st, limit) {
     { label: 'Sent', num: true, cell: a => time(a.sent_at) },
     { label: 'Confirmed', num: true, cell: a => time(a.confirmed_at) },
     { label: 'Result', cell: actionResult },
-  ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}` }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
+  ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
   const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
   return [numbers, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), machines,
     h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
