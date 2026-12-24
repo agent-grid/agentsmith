@@ -123,6 +123,7 @@ func (s *Server) fastRead(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return delay, err
 	}
+	limit = cred.queueLimit(limit)
 	now := s.Now().UTC().Truncate(time.Second)
 	c := queueCycle{server: s, ctx: ctx, now: now, perRead: queuePerRead(limit, interval), until: now.Add(queueReadTime(delay))}
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {

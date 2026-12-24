@@ -353,6 +353,9 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		}
 		end := s.Now().UTC()
 		paced, quota := pacedDelay(delay, cycle.requests, limit), quotaDelay(cycle.requests, budget, cred.rateFloor(), end)
+		if !cred.userLogin() {
+			quota = max(quota, queueRoomDelay(cycle.requests, budget, cred.queueLimit(limit), cred.queueFloor(), end))
+		}
 		if delay = max(paced, quota); delay > time.Duration(interval)*time.Second {
 			// Later than the interval in effect: say so now, not only once the
 			// numbers have become last known.

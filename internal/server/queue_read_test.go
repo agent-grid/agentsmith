@@ -784,6 +784,39 @@ func TestSyncOnRequestRetriesTheFullSync(t *testing.T) {
 	})
 }
 
+// On the App token the fast read and the full sync share GitHub's 5,000 an
+// hour. The fast read comes first: the full sync, at 100 requests a cycle
+// here, uses only what is left above the floor at which the fast read stops.
+func TestFullSyncLeavesTheFastReadItsAllowance(t *testing.T) {
+	const floor, cost = syncNowFloor, 100
+	for _, tc := range []struct{ fast, atLeast int }{{6, 10}, {44, 6}, {50, 4}} { // requests a minute; syncs in the hour
+		left := 5000
+		b := githubBudget{rateReading: rateReading{Remaining: &left, Reset: jobTestNow.Add(time.Hour)}, FastMinutes: map[int64]int{}}
+		next, syncs := jobTestNow, 0
+		for m := range 60 {
+			now := jobTestNow.Add(time.Duration(m) * time.Minute)
+			if left <= floor {
+				t.Fatalf("%d a minute: the fast read stops after %d minutes, %d syncs", tc.fast, m, syncs)
+			}
+			b.FastMinutes[now.Unix()] += tc.fast
+			left -= tc.fast
+			if !now.Before(next) {
+				left -= cost
+				syncs++
+				next = now.Add(max(6*time.Minute, queueRoomDelay(cost, b, queueRequestsOwn, floor, now)))
+			}
+		}
+		t.Logf("fast read %d an hour: %d full syncs, %d requests left at the reset", 60*tc.fast, syncs, left)
+		if syncs < tc.atLeast || left < floor {
+			t.Errorf("fast read %d an hour: %d syncs, %d left; want %d or more, and %d", 60*tc.fast, syncs, left, tc.atLeast, floor)
+		}
+	}
+	low := floor
+	if d := queueRoomDelay(cost, githubBudget{rateReading: rateReading{Remaining: &low, Reset: jobTestNow.Add(time.Hour)}}, queueRequestsOwn, floor, jobTestNow); d != 0 {
+		t.Errorf("under the floor, where the fast read is paused, the full sync waits %s", d)
+	}
+}
+
 // Agents are told how old the read is: past 90 seconds the replies say not to
 // act on it and there is an attention item, info while only the interval of a
 // login does it, a warning once a read is missing.
