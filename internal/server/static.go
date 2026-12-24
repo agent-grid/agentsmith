@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"errors"
+	"html"
 	"io/fs"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/docs"
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/platform"
 	"github.com/agent-grid/agentsmith/web"
 )
@@ -169,6 +171,17 @@ func readEmbeddedUI(name string) ([]byte, error) {
 	return fs.ReadFile(uiFS, name)
 }
 
+// buildMeta is where index.html says which build served it.
+const buildMeta = `<meta name="agentsmith-build" content="">`
+
+// stampBuild writes the build into index.html. An open tab compares it with
+// the version in /api/ui/me and so notices a deploy (SPEC.md §7). A page
+// without the tag stays as it is, and its tab then checks nothing.
+func stampBuild(page []byte, version string) []byte {
+	stamped := strings.Replace(buildMeta, `""`, `"`+html.EscapeString(version)+`"`, 1)
+	return bytes.Replace(page, []byte(buildMeta), []byte(stamped), 1)
+}
+
 // handleUI serves the UI (embedded, or from disk in dev mode) for every path not under /api/, and the
 // JSON 404 envelope for unknown /api/ paths.
 func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
@@ -193,6 +206,9 @@ func (s *Server) handleUI(w http.ResponseWriter, r *http.Request) {
 		}
 		http.NotFound(w, r)
 		return
+	}
+	if name == "index.html" {
+		b = stampBuild(b, api.Version)
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))

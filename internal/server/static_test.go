@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
@@ -226,5 +227,23 @@ func TestDiagramsHostCheck(t *testing.T) {
 		if tc.want == http.StatusOK && resp.Header.Get("Content-Type") != "image/svg+xml" {
 			t.Errorf("Host %q: Content-Type %q", tc.host, resp.Header.Get("Content-Type"))
 		}
+	}
+}
+
+// index.html says which build served it: an open tab compares that with the
+// version in /api/ui/me to notice a deploy.
+func TestIndexSaysItsBuild(t *testing.T) {
+	old := api.Version
+	api.Version = `v0.4.0-12-g5563f2e"><b>`
+	t.Cleanup(func() { api.Version = old })
+	e := newTestEnv(t)
+	want := `<meta name="agentsmith-build" content="v0.4.0-12-g5563f2e&#34;&gt;&lt;b&gt;">`
+	for _, p := range []string{"/", "/index.html"} {
+		if _, out := e.do("GET", p, nil); strings.Count(string(out), want) != 1 {
+			t.Errorf("%s does not say its build:\n%s", p, out)
+		}
+	}
+	if out := stampBuild([]byte("<head></head>"), "v1"); string(out) != "<head></head>" {
+		t.Errorf("a page without the tag changed: %s", out)
 	}
 }

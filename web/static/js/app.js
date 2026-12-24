@@ -10,6 +10,7 @@ import * as kit from './kit/index.js';
 import { forgetWatched } from './projects.js';
 import { announce, renderAround } from './filterpicker.js';
 import { isCurrent, nextNavigation } from './navstate.js';
+import { buildLabel, loadedBuild, watchBuild } from './newversion.js';
 
 const NAV = [
   ['overview', 'Overview', 'layout-dashboard'],
@@ -46,9 +47,12 @@ const NOT_FOUND = {
 };
 
 const root = document.getElementById('app');
+const BUILD = loadedBuild() || (api.mode ? 'v0.4.0' : ''); // the mock server's version
 
 let current = null; // { key, page, ctx }
 let seq = 0;
+let shownPath = null; // the hash without its query, of the last route
+const build = watchBuild({ paused: () => !!current?.ctx.paused });
 
 // Parse "#/repos/acme/web?window=7d" → { parts: ['repos','acme','web'], query }
 function parseHash() {
@@ -82,6 +86,10 @@ function resolve({ parts }) {
   }
 }
 
+// The frame stays from route to route, and with it the new-version bar: a route
+// replaces the sidebar and the page.
+let frame = null;
+
 function shell(navKey) {
   const main = h('main', { class: 'main', id: 'main' });
   const outMsg = h('div', { class: 'msg err small', role: 'alert' });
@@ -106,6 +114,7 @@ function shell(navKey) {
     api.mode ? h('span', { class: 'badge', title: 'Data is generated in the browser. Open with ?mock=0 to use the server.' }, 'mock data') : null,
     themeSwitch(),
     logout,
+    BUILD ? h('span', { class: 'build', title: `AgentSmith ${BUILD}` }, `Build ${buildLabel(BUILD)}`) : null,
     outMsg);
   const side = h('aside', { class: 'side' },
     h('a', { class: 'brand', href: '#/overview', 'aria-label': 'AgentSmith, overview' }, wordmark()),
@@ -113,7 +122,16 @@ function shell(navKey) {
       href: `#/${k}`, class: k === navKey ? 'active' : null, 'aria-current': k === navKey ? 'page' : null,
     }, lucide(ico), h('span', null, label)))),
     foot);
-  clear(root).appendChild(h('div', { class: 'shell' }, side, main));
+  if (frame) {
+    const col = build.bar.parentNode;
+    frame.removeChild(frame.firstChild);
+    frame.insertBefore(side, col);
+    col.removeChild(build.bar.nextSibling);
+    col.appendChild(main);
+  } else {
+    frame = h('div', { class: 'shell' }, side, h('div', { class: 'main-col' }, build.bar, main));
+  }
+  if (root.firstChild !== frame) clear(root).appendChild(frame);
   return main;
 }
 
@@ -193,6 +211,10 @@ window.addEventListener('popstate', () => {
 });
 
 async function route() {
+  // With a newer build on the server, the next page comes with a full reload.
+  const path = location.hash.split('?')[0], moved = shownPath !== null && path !== shownPath;
+  shownPath = path;
+  if (moved && build.pageLeft()) return;
   current?.ctx.openFilter?.close(false);
   announce('');
   const my = ++seq;
