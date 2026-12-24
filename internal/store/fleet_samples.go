@@ -16,10 +16,13 @@ func (s *Store) LatestSample(ctx context.Context, machineID string) (*api.Sample
 	var t, mem, swap, dt, du int64
 	var on, busy sql.NullInt64
 	var disks sql.NullString
+	var cpu cpuRow
+	var cores []byte
 	err := s.DB.QueryRowContext(ctx,
-		`SELECT t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy, disks_json
+		`SELECT t, cpu_pct, load1, load5, load15, mem_used, swap_used, disk_total, disk_used, runners_online, runners_busy, disks_json, `+cpuColumns+`,
+		   (SELECT cpu_cores FROM machines WHERE id = machine_id AND cpu_cores_t = t)
 		 FROM samples WHERE machine_id = ? ORDER BY t DESC LIMIT 1`, machineID).
-		Scan(&t, &sm.CPUPct, &sm.Load1, &sm.Load5, &sm.Load15, &mem, &swap, &dt, &du, &on, &busy, &disks)
+		Scan(append([]any{&t, &sm.CPUPct, &sm.Load1, &sm.Load5, &sm.Load15, &mem, &swap, &dt, &du, &on, &busy, &disks}, append(cpu.dest(), &cores)...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -29,6 +32,7 @@ func (s *Store) LatestSample(ctx context.Context, machineID string) (*api.Sample
 	sm.T = Time(t)
 	sm.MemUsed, sm.SwapUsed, sm.DiskTotal, sm.DiskUsed = uint64(max(mem, 0)), uint64(max(swap, 0)), uint64(max(dt, 0)), uint64(max(du, 0))
 	sm.RunnersOnline, sm.RunnersBusy = intPtr(on), intPtr(busy)
+	sm.CPU = cpu.stats(cores)
 	if disks.Valid {
 		if err := json.Unmarshal([]byte(disks.String), &sm.Disks); err != nil {
 			return nil, err
@@ -137,7 +141,7 @@ func (s *Store) SeriesBuckets(ctx context.Context, machineID string, since time.
 		b = 1
 	}
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), MAX(cpu_pct), AVG(mem_used), AVG(load1), AVG(runners_busy)
+		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), `+cpuBucketSQL+`, AVG(mem_used), AVG(load1), AVG(runners_busy), COUNT(*)
 		 FROM samples WHERE machine_id = ? AND t >= ? GROUP BY bt ORDER BY bt`,
 		b, b, machineID, Unix(since))
 	if err != nil {
@@ -150,7 +154,7 @@ func (s *Store) SeriesBuckets(ctx context.Context, machineID string, since time.
 		var bt int64
 		var mem float64
 		var busy sql.NullFloat64
-		if err := rows.Scan(&bt, &p.CPUPct, &p.CPUMaxPct, &mem, &p.Load1, &busy); err != nil {
+		if err := rows.Scan(&bt, &p.CPUPct, &p.CPUMaxPct, &p.CPUSaturatedPct, &mem, &p.Load1, &busy, &p.Samples); err != nil {
 			return nil, err
 		}
 		p.T = Time(bt)
@@ -165,12 +169,12 @@ func (s *Store) SeriesBuckets(ctx context.Context, machineID string, since time.
 
 // JanitorResult counts what one janitor pass deleted.
 type JanitorResult struct {
-	Samples, QueueSamples, DroppedRunners, JobUsage, Sessions, JoinTokens int64
+	Samples, QueueSamples, DroppedRunners, JobUsage, ScalerActions, Sessions, JoinTokens int64
 }
 
 // Janitor deletes machine and queue samples and dropped runners older than SampleRetention, job
 // usage no job matched within JobUsageUnmatchedRetention,
-// expired sessions and join tokens that expired or have no uses left.
+// scaler rows older than ScalerRetention, expired sessions and join tokens that expired or have no uses left.
 func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, error) {
 	var out JanitorResult
 	steps := []struct {
@@ -182,6 +186,7 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 		{`DELETE FROM queue_samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.QueueSamples},
 		{`DELETE FROM dropped_runners WHERE dropped_at < ?`, Unix(now.Add(-SampleRetention)), &out.DroppedRunners},
 		{`DELETE FROM job_usage WHERE job_id IS NULL AND ended_ms < ?*1000`, Unix(now.Add(-JobUsageUnmatchedRetention)), &out.JobUsage},
+		{`DELETE FROM scaler_actions WHERE at < ?`, Unix(now.Add(-ScalerRetention)), &out.ScalerActions},
 		{`DELETE FROM sessions WHERE expires_at <= ?`, Unix(now), &out.Sessions},
 		// Short codes stay a day past expiry so the dashboard can still say
 		// who used one; long tokens go as soon as they are dead.

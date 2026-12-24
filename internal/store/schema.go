@@ -595,6 +595,48 @@ CREATE TABLE machine_power (
 INSERT INTO machine_power (machine_id, at, kind)
   SELECT id, last_seen_at - uptime_s, 'boot' FROM machines WHERE uptime_s > 0 AND last_seen_at > uptime_s;
 `,
+	// v31: what the scaler decided (SPEC.md §3.10), one row per start or stop
+	// and per new refusal. Open ones have ended_at 0; a refusal is never open,
+	// but for 'held'. The index on jobs finds the last ended ones.
+	`
+CREATE TABLE scaler_actions (
+  id           INTEGER PRIMARY KEY,
+  at           INTEGER NOT NULL,
+  machine_id   TEXT NOT NULL,             -- '' for a refusal about no machine
+  action       TEXT NOT NULL,             -- start | stop
+  kind         TEXT NOT NULL,             -- dry_run | manual | auto
+  refused      TEXT NOT NULL DEFAULT '',
+  detail       TEXT NOT NULL DEFAULT '',
+  requires     TEXT NOT NULL DEFAULT '',
+  demand_json  TEXT NOT NULL DEFAULT '[]',
+  takes_json   TEXT NOT NULL DEFAULT '[]',
+  waited_s     INTEGER,
+  idle_s       INTEGER,
+  usd_per_hour REAL,                      -- NULL: not known
+  steps_json   TEXT NOT NULL DEFAULT '[]',
+  ended_at     INTEGER NOT NULL DEFAULT 0,
+  ended        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX jobs_by_completed ON jobs(completed_at) WHERE completed_at IS NOT NULL;
+CREATE INDEX scaler_actions_by_time ON scaler_actions(at);
+CREATE INDEX scaler_actions_open ON scaler_actions(at) WHERE ended_at = 0;
+`,
+	// v32: the CPU each second (SPEC.md §3.3). NULL where the agent sent none:
+	// older agents, and samples from before. The cores are kept for a
+	// machine's latest sample only, the one at cpu_cores_t: one byte per core
+	// with its average, then one per core with its max.
+	`
+ALTER TABLE samples ADD COLUMN cpu_seconds       REAL;
+ALTER TABLE samples ADD COLUMN cpu_max_pct       REAL;
+ALTER TABLE samples ADD COLUMN cpu_saturated_pct REAL;
+ALTER TABLE samples ADD COLUMN cpu_user_pct      REAL;
+ALTER TABLE samples ADD COLUMN cpu_system_pct    REAL;
+ALTER TABLE samples ADD COLUMN cpu_iowait_pct    REAL;
+ALTER TABLE samples ADD COLUMN cpu_steal_pct     REAL;
+ALTER TABLE samples ADD COLUMN run_queue_max     INTEGER;
+ALTER TABLE machines ADD COLUMN cpu_cores   BLOB;
+ALTER TABLE machines ADD COLUMN cpu_cores_t INTEGER;
+`,
 	// Machines marked as stopped on purpose (SPEC.md §3.2). Its number is the
 	// next free one once this change is rebased on the migrations before it.
 	// stopped_at 0 is not marked; stopped_by is then '', or 'user' once a user

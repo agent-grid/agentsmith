@@ -126,6 +126,37 @@ type Sample struct {
 	// MaxDisks (SPEC.md §3.3). DiskTotal and DiskUsed stay the agent home's
 	// volume. Absent from an older agent, or when it could not be read.
 	Disks []DiskMount `json:"disks,omitempty"`
+	// CPU: what CPUPct, the mean of the interval, hides (SPEC.md §3.3 "CPU
+	// each second"). Absent from an older agent, or without a reading.
+	CPU *CPUStats `json:"cpu,omitempty"`
+}
+
+// CPUSaturatedPct is how busy the CPU is, over one reading, to count as
+// saturated. MaxCores bounds CPUStats' core lists.
+const (
+	CPUSaturatedPct = 95
+	MaxCores        = 512
+)
+
+// CPUStats sums up the CPU readings taken each second since the previous
+// sample. User (with nice), System (with interrupts) and Steal add up to the
+// busy share; IOWait is idle time. IOWait and Steal are null where the OS does
+// not count them (macOS, Windows).
+type CPUStats struct {
+	Seconds      float64  `json:"seconds"`       // time the readings cover
+	MaxPct       float64  `json:"max_pct"`       // the busiest reading
+	SaturatedPct float64  `json:"saturated_pct"` // share of Seconds at CPUSaturatedPct or more
+	UserPct      float64  `json:"user_pct"`
+	SystemPct    float64  `json:"system_pct"`
+	IOWaitPct    *float64 `json:"iowait_pct,omitempty"`
+	StealPct     *float64 `json:"steal_pct,omitempty"`
+	// Whole percentages by core, of equal length; both absent when unknown.
+	// Sent and kept for the newest sample only.
+	CoresAvg []int `json:"cores_avg,omitempty"`
+	CoresMax []int `json:"cores_max,omitempty"`
+	// RunQueueMax: the most tasks running or ready to run at one reading,
+	// without the agent's own. Linux only.
+	RunQueueMax *int `json:"run_queue_max,omitempty"`
 }
 
 // MaxDisks and MaxMountLen bound Sample.Disks, so a full queue of samples
@@ -1602,12 +1633,16 @@ type MachineJobStats struct {
 
 // SamplePt is one bucket of machine stats (averages unless noted).
 type SamplePt struct {
-	T           time.Time `json:"t"`
-	CPUPct      float64   `json:"cpu_pct"`
-	CPUMaxPct   float64   `json:"cpu_max_pct"`
-	MemPct      float64   `json:"mem_pct"`
-	Load1       *float64  `json:"load1"` // null when no sample in the bucket has a load (Windows)
-	BusyRunners float64   `json:"busy_runners"`
+	T         time.Time `json:"t"`
+	CPUPct    float64   `json:"cpu_pct"`
+	CPUMaxPct float64   `json:"cpu_max_pct"` // the busiest second; from an older agent, the busiest 10 s average
+	// CPUSaturatedPct is the share of time at api.CPUSaturatedPct or more,
+	// null when no sample in the bucket has CPUStats.
+	CPUSaturatedPct *float64 `json:"cpu_saturated_pct"`
+	Samples         int      `json:"samples"` // in the bucket: its weight in an average over buckets
+	MemPct          float64  `json:"mem_pct"`
+	Load1           *float64 `json:"load1"` // null when no sample in the bucket has a load (Windows)
+	BusyRunners     float64  `json:"busy_runners"`
 }
 
 // Runner is a RunnerState plus what the server knows.
@@ -2028,6 +2063,7 @@ type Settings struct {
 	VMPrices           []VMPrice          `json:"vm_prices"`             // what machines cost (SPEC.md §3.9); changed only with PATCH
 	VMLimit            VMLimit            `json:"vm_limit"`              // daily limit on compute; changed only with PATCH
 	Burst              BurstSettings      `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
+	Scaler             ScalerSettings     `json:"scaler"`                // start and stop of existing machines (SPEC.md §3.10); changed only with PATCH
 	// Whether the two credentials of on-demand VMs are stored (SPEC.md §3.8);
 	// read-only. Only `agentsmith server burst` changes them.
 	BurstAzureSecretSet bool `json:"burst_azure_secret_set"`
@@ -2082,6 +2118,8 @@ type SettingsPatch struct {
 	// Burst replaces the whole object, but for a missing azure, which keeps
 	// the stored one. With only a mode it changes the mode alone.
 	Burst *BurstSettings `json:"burst,omitempty"`
+	// Scaler changes the fields that were sent. It is sent on its own.
+	Scaler *ScalerSettings `json:"scaler,omitempty"`
 	// Password is the admin password, for a burst change that needs it
 	// (SPEC.md §3.8). Never stored or returned.
 	Password string `json:"password,omitempty"`

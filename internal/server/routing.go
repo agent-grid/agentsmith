@@ -61,6 +61,8 @@ type routeRunner struct {
 	unknown string
 	// ghLabels are labels when GitHub gave them, else nil.
 	ghLabels []string
+	// listed: GitHub's list of its scope has it, online and busy as it was then.
+	listed, ghOnline, ghBusy bool
 }
 
 // routing is the runner as the matcher sees it.
@@ -198,6 +200,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 		for _, i := range byMachine[m.ID] {
 			r := snap[i]
 			var labels, repos []string
+			var listed, online, busy bool
 			scope, name := strings.ToLower(r.Scope), strings.ToLower(r.Name)
 			agents[i] = agentRunner{scope: scope, id: ids[i].id, name: name}
 			if n, byID := ghID[scope][ids[i].id]; byID && sameName(n, name) {
@@ -208,11 +211,15 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				placed[scope+"\x00"+name] = true
 				agents[i].placed = g.ID
 				labels = g.Labels
+				listed, online, busy = true, strings.EqualFold(g.Status, "online"), g.Busy
 			} else if scope != "" && !strings.Contains(scope, "/") {
 				// An org runner: GitHub's labels for its group membership.
 				g := match.member(ids[i])
 				agents[i].placed = g.id
 				labels, known = g.labels, g.labels != nil
+				if known && g.state != nil {
+					listed, online, busy = true, g.state.Online, g.state.Busy
+				}
 				// Access is only ever taken from fresh evidence: stale
 				// membership or repo access leaves the runner possible.
 				if g.fresh {
@@ -233,7 +240,8 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels})
+				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels,
+				listed: listed, ghOnline: online, ghBusy: busy})
 		}
 		out = append(out, rm)
 	}

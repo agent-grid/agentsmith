@@ -513,13 +513,14 @@ type Disk struct {
 
 // SeriesPt is one bucket of a machine's series.
 type SeriesPt struct {
-	T           Time `json:"t"`
-	CPUPct      Pct  `json:"cpu_pct"`
-	CPUMaxPct   Pct  `json:"cpu_max_pct"` // highest 10 s average in the bucket
-	MemPct      *Pct `json:"mem_pct,omitempty"`
-	DiskPct     *Pct `json:"disk_pct,omitempty"`
-	Load1       *Pct `json:"load1,omitempty"` // one decimal, like a percentage; absent without a load average (Windows)
-	BusyRunners *Pct `json:"busy_runners,omitempty"`
+	T               Time `json:"t"`
+	CPUPct          Pct  `json:"cpu_pct"`
+	CPUMaxPct       Pct  `json:"cpu_max_pct"`                 // busiest second in the bucket, or 10 s average from an older agent
+	CPUSaturatedPct *Pct `json:"cpu_saturated_pct,omitempty"` // absent from an older agent
+	MemPct          *Pct `json:"mem_pct,omitempty"`
+	DiskPct         *Pct `json:"disk_pct,omitempty"`
+	Load1           *Pct `json:"load1,omitempty"` // one decimal, like a percentage; absent without a load average (Windows)
+	BusyRunners     *Pct `json:"busy_runners,omitempty"`
 }
 
 // RunnerView is one runner on a machine. Its root path never appears: only
@@ -866,7 +867,7 @@ var MachineDetailSchema = Obj(map[string]Schema{
 		"mount": Untrusted("Mount point."), "total": Int("Bytes."), "used": Int("Bytes."),
 	}, "mount", "total", "used"), "Every data filesystem at the latest sample, agent-reported. Absent when the agent does not report them."),
 	"series": Arr(Obj(map[string]Schema{
-		"t": timeS("Bucket start."), "cpu_pct": Num(""), "cpu_max_pct": Num("Highest 10 s CPU average in the bucket."), "mem_pct": Num(""), "disk_pct": Num(""),
+		"t": timeS("Bucket start."), "cpu_pct": Num(""), "cpu_max_pct": Num("CPU in the busiest second of the bucket; from an older agent, the highest 10 s average."), "cpu_saturated_pct": Num("Share of seconds the CPU was at least 95% busy. Absent from an older agent."), "mem_pct": Num(""), "disk_pct": Num(""),
 		"load1": Num("1-minute load average; absent on Windows, which has none."), "busy_runners": Num(""),
 	}, "t", "cpu_pct", "cpu_max_pct"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
 	"runners": Arr(Obj(map[string]Schema{

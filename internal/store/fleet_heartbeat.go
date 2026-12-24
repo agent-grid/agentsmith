@@ -103,7 +103,7 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	if len(hb.Samples) > 0 {
 		stmt, err := tx.PrepareContext(ctx,
 			`INSERT OR IGNORE INTO samples (machine_id, t, cpu_pct, load1, load5, load15, mem_used, swap_used,
-			   disk_total, disk_used, runners_online, runners_busy, disks_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			   disk_total, disk_used, runners_online, runners_busy, disks_json, `+cpuColumns+`) VALUES (?`+strings.Repeat(", ?", 20)+`)`)
 		if err != nil {
 			return out, err
 		}
@@ -117,14 +117,17 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			if err != nil {
 				return out, err
 			}
-			r, err := stmt.ExecContext(ctx, machineID, Unix(sm.T), sm.CPUPct, sm.Load1, sm.Load5, sm.Load15,
+			r, err := stmt.ExecContext(ctx, append([]any{machineID, Unix(sm.T), sm.CPUPct, sm.Load1, sm.Load5, sm.Load15,
 				clampU64(sm.MemUsed), clampU64(sm.SwapUsed), clampU64(sm.DiskTotal), clampU64(sm.DiskUsed),
-				nullInt(sm.RunnersOnline), nullInt(sm.RunnersBusy), disks)
+				nullInt(sm.RunnersOnline), nullInt(sm.RunnersBusy), disks}, cpuArgs(sm.CPU)...)...)
 			if err != nil {
 				return out, err
 			}
 			if n, _ := r.RowsAffected(); n > 0 {
 				out.SamplesStored++
+				if err := storeCores(ctx, tx, machineID, Unix(sm.T), sm.CPU); err != nil {
+					return out, err
+				}
 			}
 		}
 	}
@@ -259,12 +262,12 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint,
 			   exposed = excluded.exposed, service_state = excluded.service_state,
 			   idle_since = CASE WHEN excluded.idle_at IS NULL THEN runners.idle_since
-			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? THEN runners.idle_since
+			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.idle_since <= ? THEN runners.idle_since
 			     ELSE excluded.idle_since END,
 			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
 			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
-			exposedColumn(r), r.ServiceState, idle, idle, Unix(now.Add(-OnlineAfter)))
+			exposedColumn(r), r.ServiceState, idle, idle, Unix(now.Add(-OnlineAfter)), Unix(now)) // idle since a time to come: the clock was set back
 		if err != nil {
 			return false, err
 		}

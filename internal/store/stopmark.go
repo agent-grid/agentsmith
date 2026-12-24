@@ -119,11 +119,8 @@ func (s *Store) StoppedMachines(ctx context.Context) (map[string]bool, error) {
 const stoppedSQL = `(m.stopped_at > 0 AND m.rejected_reason = '')`
 
 // HoldLabels is Settings.scaler.hold_labels: GitHub runner labels that mark a
-// machine as held. Empty until the setting is stored.
+// machine as held.
 func (s *Store) HoldLabels(ctx context.Context) ([]string, error) {
-	var scaler struct {
-		HoldLabels []string `json:"hold_labels"`
-	}
-	_, err := s.GetSetting(ctx, "scaler", &scaler)
-	return scaler.HoldLabels, err
+	set, err := s.ScalerSettings(ctx)
+	return set.HoldLabels, err
 }

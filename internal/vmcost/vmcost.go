@@ -58,9 +58,6 @@ func DiskUSDPerMonth(r api.VMPrice) (usd float64) {
 	return usd
 }
 
-// Matches says whether a name or pattern in names is for machine.
-func Matches(names []string, machine string) bool { return rank(names, machine) > 0 }
-
 // rank is 0 for no match; an exact name ranks above every pattern.
 func rank(names []string, machine string) int {
 	const exact = 1 << 30

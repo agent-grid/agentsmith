@@ -8,7 +8,9 @@ export const dots = parts => parts.filter(Boolean).flatMap((p, i) => (i ? [' · 
 export const line = (...kids) => h('div', { class: 'stat-line' }, kids);
 
 // A small figure over its label; null is a dash. shade: 'low', 'high', 'muted'.
-export const fig = (key, value, label, shade) => h('div', { class: ['stat-fig', shade || null], 'data-scope': key }, h('span', { class: 'mono' }, value === null ? na() : value), h('span', null, label));
+// href: the list the figure counts, which makes it a link; a dash is none.
+export const fig = (key, value, label, shade, href) => h(href && value !== null ? 'a' : 'div', { class: ['stat-fig', shade || null], 'data-scope': key, href: (value !== null && href) || null },
+  h('span', { class: 'mono' }, value === null ? na() : value), h('span', null, label));
 export const figures = list => (list.some(Boolean) ? h('div', { class: 'stat-ladder' }, list) : null);
 
 // In the info button: one row per fact, its name and its value.

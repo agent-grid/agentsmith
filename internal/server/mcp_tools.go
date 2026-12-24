@@ -31,6 +31,7 @@ func (s *Server) mcpTools() []mcp.Tool {
 	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool(), s.mcpBurstTool())...)
 	tools = append(tools, s.mcpDrainTools()...)
 	tools = append(tools, s.mcpJoinTools()...)
+	tools = append(tools, s.mcpSyncTool())
 	for i := range tools {
 		if props, _ := tools[i].OutputSchema["properties"].(map[string]any); props[mcp.JobsFrozenField] != nil {
 			tools[i].Description += mcp.FrozenHint
@@ -618,7 +619,7 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	for _, p := range series {
 		out.Series = append(out.Series, mcp.SeriesPt{
-			T: mcp.Time(p.T), CPUPct: mcp.Pct(p.CPUPct), CPUMaxPct: mcp.Pct(p.CPUMaxPct), MemPct: mcp.PctPtr(p.MemPct), DiskPct: mcp.PctPtr(p.DiskPct),
+			T: mcp.Time(p.T), CPUPct: mcp.Pct(p.CPUPct), CPUMaxPct: mcp.Pct(p.CPUMaxPct), CPUSaturatedPct: mcp.PctPtr(p.CPUSaturatedPct), MemPct: mcp.PctPtr(p.MemPct), DiskPct: mcp.PctPtr(p.DiskPct),
 			Load1: mcp.PctPtr(p.Load1), BusyRunners: mcp.PctPtr(p.BusyRunners),
 		})
 	}

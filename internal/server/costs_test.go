@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 func usd(v float64) *float64 { return &v }
@@ -65,10 +66,15 @@ func TestCosts(t *testing.T) {
 		{Names: []string{"spare-1"}, Disks: disk(20)},
 	}
 	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings",
-		api.SettingsPatch{VMPrices: &prices, VMLimit: &api.VMLimit{USDPerDay: 1, Names: []string{"build-*", "new-1"}}}))
+		api.SettingsPatch{VMPrices: &prices, VMLimit: &api.VMLimit{USDPerDay: 1}}))
 	if len(st.VMPrices) != 3 || st.VMLimit.USDPerDay != 1 {
 		t.Fatalf("settings: %+v %+v", st.VMPrices, st.VMLimit)
 	}
+	// No list, no limit.
+	if got = decode[api.VMCosts](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/costs", nil)); got.Limit != nil {
+		t.Errorf("limit without a machine list: %+v", got.Limit)
+	}
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"scaler":{"machines":[{"machine_id":"m_build-1"},{"machine_id":"m_build-2"},{"machine_id":"m_new-1"}]}}`)
 	got = decode[api.VMCosts](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/costs", nil))
 
 	if got.Since == nil || !got.Since.Equal(now.Add(-73*time.Hour)) {
@@ -110,7 +116,7 @@ func TestCostSettingsValidation(t *testing.T) {
 	e := newTestEnv(t)
 	e.login()
 	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
-	if st.VMPrices == nil || st.VMLimit.USDPerDay != 0 || len(st.VMLimit.Names) != 0 {
+	if st.VMPrices == nil || st.VMLimit.USDPerDay != 0 {
 		t.Errorf("defaults: %+v %+v", st.VMPrices, st.VMLimit)
 	}
 	for body, want := range map[string]string{
@@ -125,8 +131,7 @@ func TestCostSettingsValidation(t *testing.T) {
 		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":128,"tier":"P10"}]}]}`:                            "disk 1: usd_per_month",
 		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":0,"tier":"P10","usd_per_month":1}]}]}`:            "disk 1: size_gb",
 		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":128,"tier":" ","usd_per_month":1}]}]}`:            "disk 1: tier",
-		`{"vm_limit":{"usd_per_day":0.5,"names":["a"]}}`:                                                    "usd_per_day must be 1",
-		`{"vm_limit":{"usd_per_day":5,"names":["a","a"]}}`:                                                  "twice",
+		`{"vm_limit":{"usd_per_day":0.5}}`:                                                                  "usd_per_day must be 1",
 	} {
 		if out := string(e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", body)); !strings.Contains(strings.ReplaceAll(out, `\"`, `"`), want) {
 			t.Errorf("%s: %s, want %q", body, out, want)
@@ -146,5 +151,12 @@ func TestCostSettingsValidation(t *testing.T) {
 	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", `{"vm_prices":[]}`))
 	if len(st.VMPrices) != 0 {
 		t.Errorf("cleared: %+v", st.VMPrices)
+	}
+	// The names of an earlier build, stored or sent, mean nothing.
+	if err := e.st.PutSetting(t.Context(), store.SettingVMLimit, map[string]any{"usd_per_day": 7, "names": []string{"build-*"}}); err != nil {
+		t.Fatal(err)
+	}
+	if out := string(e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil)); !strings.Contains(out, `"vm_limit":{"usd_per_day":7}`) {
+		t.Errorf("stored names: %s", out)
 	}
 }

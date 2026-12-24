@@ -9,6 +9,12 @@ import { mono, dots, line, fig, figures, row, facts } from './cardparts.js';
 import { fleetGroups, waitKind, oldList } from './waiting.js';
 import { staleMark } from './stale.js';
 import { lastRead } from './clock.js';
+import { OWN_NO_AGENT } from './providers.js';
+
+// Where the figures lead (SPEC.md §7 "Figures are links"). Runners have no
+// list of their own: they are on the Machines page, by machine.
+const MACHINES = '#/machines';
+const BY_MACHINE = 'opens Machines: runners are listed by machine';
 
 const sum = (l, f) => l.reduce((a, x) => a + f(x), 0);
 const FITS = 'Fits: has all of the job\'s labels and serves its repo.';
@@ -115,22 +121,24 @@ function machinesTile(d, { machines, inScope }) {
   const m = d.machines, up = m.total > 0 && m.online === m.total;
   const pick = (n, test) => { const l = (machines || []).filter(x => inScope(x) && test(x)); return l.length === n ? l : null; };
   return kit.statTile({
-    label: 'Machines online', value: m.online, of: `of ${m.total}`, href: '#/machines', tone: up ? 'ok' : null,
+    label: 'Machines online', value: m.online, of: `of ${m.total}`, href: `${MACHINES}?status=online`,
+    // The list has no filter that leaves draining machines out.
+    hrefNote: m.draining ? `opens the ${fmtNum(m.online + m.draining)} machines that are not offline: draining ones are listed too` : null, tone: up ? 'ok' : null,
     sub: [machinesButton(m.offline, 'offline', pick(m.offline, x => x.status === 'offline' && !x.drain && !x.stopped)), machinesButton(m.draining, 'draining', pick(m.draining, x => !!x.drain))],
     info: ['Online: a heartbeat in the last 30 s.', 'A draining machine counts only as draining.'],
   });
 }
 
-function runnersTile(d, ls, kinds, known) {
+function runnersTile(d, ls, kinds, known, queueHref) {
   const r = d.runners, w = d.waiting, none = jobsWith(kinds, 'none');
   // Jobs counted at another moment than the groups were matched: not in any.
   const missing = known ? Math.max(0, ls.waiting - sum(kinds, k => k.jobs)) : 0, unknown = missing + jobsWith(kinds, 'unknown', 'unsure', 'unlisted', 'outside_unsure');
   const old = !!ls.stale;
   return kit.statTile({
-    label: 'Busy runners', value: r.busy, of: `of ${r.online}`,
+    label: 'Busy runners', value: r.busy, of: `of ${r.online}`, href: MACHINES, hrefNote: BY_MACHINE,
     bar: kit.gauge({ value: r.online ? (r.busy / r.online) * 100 : null, label: 'Busy runners, share of online' }),
-    sub: figures([fig('idle', fmtNum(Math.max(0, r.online - r.busy)), 'idle'), fig('offline', fmtNum(r.offline), 'offline', r.offline && !r.online ? 'high' : null),
-      fig('no-runner', known && (kinds.length || !missing) ? fmtNum(none) : null, `${none === 1 ? 'job' : 'jobs'} ${old ? 'had ' : ''}no runner`, none ? 'high' : null)]),
+    sub: figures([fig('idle', fmtNum(Math.max(0, r.online - r.busy)), 'idle', null, MACHINES), fig('offline', fmtNum(r.offline), 'offline', r.offline && !r.online ? 'high' : null, MACHINES),
+      fig('no-runner', known && (kinds.length || !missing) ? fmtNum(none) : null, `${none === 1 ? 'job' : 'jobs'} ${old ? 'had ' : ''}no runner`, none ? 'high' : null, queueHref)]),
     info: ['Runners with a job, of those online.', facts([
       ...(kinds.length && w ? IDLE.map(([k, what]) => (w[k] ? row(k, what, mono(fmtNum(w[k]))) : null)) : []),
       r.stopped ? row('stopped', 'Stopped on purpose', mono(fmtNum(r.stopped))) : null,
@@ -144,9 +152,12 @@ function runnersTile(d, ls, kinds, known) {
 
 // Jobs are last known while ls.stale is set (stale.js); without any sync
 // nothing is known of them.
-function waitingTile(ls, kinds, known, href) {
+// The Jobs status filter takes one value: jobs that wait in another state too
+// are in the list of all jobs.
+function waitingTile(ls, kinds, known, queueHref, jobsHref) {
   return kit.statTile({
-    label: 'Waiting for a runner', value: known ? ls.waiting : null, tone: known && ls.waiting ? toneOf(ls.oldest) : null, href: ls.allQueued ? href : null,
+    label: 'Waiting for a runner', value: known ? ls.waiting : null, tone: known && ls.waiting ? toneOf(ls.oldest) : null,
+    href: ls.allQueued || !ls.waiting ? queueHref : jobsHref, hrefNote: ls.allQueued || !ls.waiting ? null : 'opens all jobs of the last 7 days: some wait in another state',
     stale: ls.stale ? staleMark(ls.stale) : null,
     sub: known && ls.waiting ? line('Oldest ', waited(ls.oldest)) : null,
     info: ['Jobs of the last 72 h that no runner has started.', facts([...kindRows(kinds, ls), ls.waitingEarlier ? row('earlier', 'Read earlier', lastRead(ls.waitingEarlier)) : null]), kinds.length ? FITS : null].filter(Boolean),
@@ -154,24 +165,29 @@ function waitingTile(ls, kinds, known, href) {
 }
 
 const ONE = { agent: 'With agent', 'no-agent': 'Without agent', elsewhere: 'Elsewhere' };
-function runningTile(ls, known) {
+function runningTile(ls, known, jobsHref) {
   const { running: n, onFleet = 0, onOwn = 0, finished = 0 } = ls;
-  const parts = [['agent', onFleet, 'with agent'], ['no-agent', onOwn, 'without'], ['elsewhere', n - onFleet - onOwn, 'elsewhere']];
+  const running = `${jobsHref}&status=in_progress`;
+  // Elsewhere is more than one provider: no one filter lists it.
+  const parts = [['agent', onFleet, 'with agent', `${running}&provider=fleet`], ['no-agent', onOwn, 'without', `${running}&provider=${OWN_NO_AGENT}`], ['elsewhere', n - onFleet - onOwn, 'elsewhere']];
   // All of them in one place: the number is on the card already.
   const all = n > 0 && parts.find(p => p[1] === n);
-  const done = finished ? fig('finished', fmtNum(finished), 'likely done', 'muted') : null;
+  // GitHub still shows them running, so that is the list they are in.
+  const done = finished ? fig('finished', fmtNum(finished), 'likely done', 'muted', running) : null;
   return kit.statTile({
-    label: 'Running', value: known ? n : null, stale: ls.stale ? staleMark(ls.stale) : null,
+    label: 'Running', value: known ? n : null, href: running, stale: ls.stale ? staleMark(ls.stale) : null,
     sub: !known ? null : [all ? line(n === 1 ? ONE[all[0]] : `All ${ONE[all[0]].toLowerCase()}`) : null,
-      figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2]))), done])],
+      figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2], null, p[3]))), done])],
     info: ['Jobs in progress on any runner.', ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
       'Likely done: its runner went idle, GitHub still shows it running. Not in the number.'].filter(Boolean),
   });
 }
 
-// The four cards. ls: the page's liveState. queueHref: the list of queued jobs.
-export function liveTiles(d, ls, { machines = null, inScope = () => true, queueHref } = {}) {
+// The four cards. ls: the page's liveState. jobsHref: the list of open jobs,
+// which the figures add their filter to.
+export function liveTiles(d, ls, { machines = null, inScope = () => true, jobsHref = '#/jobs?window=7d' } = {}) {
+  const queueHref = `${jobsHref}&status=queued`;
   const known = !ls.stale || !!ls.stale.asOf;
   const kinds = known && ls.waiting ? ((d.waiting && d.waiting.groups) || []).map(g => jobKind(g, ls.at, !!d.waiting.scoped)) : [];
-  return [machinesTile(d, { machines, inScope }), runnersTile(d, ls, kinds, known), waitingTile(ls, kinds, known, queueHref), runningTile(ls, known)];
+  return [machinesTile(d, { machines, inScope }), runnersTile(d, ls, kinds, known, queueHref), waitingTile(ls, kinds, known, queueHref, jobsHref), runningTile(ls, known, jobsHref)];
 }

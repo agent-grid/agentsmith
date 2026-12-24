@@ -43,6 +43,24 @@ function lastNum(points) {
   return null;
 }
 
+// Must match api.CPUSaturatedPct.
+const SATURATED_INFO = 'Share of seconds the CPU was at least 95% busy.';
+
+// The window's average of a field: a bucket weighs as much as the samples in
+// it, so half-empty ones at the edges or beside a gap count for less.
+function weighted(points, key) {
+  let sum = 0, n = 0;
+  for (const p of points) if (isNum(p[key])) { const w = p.n || 1; sum += p[key] * w; n += w; }
+  return n ? sum / n : null;
+}
+
+// What the chart's max is: agents before 1 s readings sent 10 s averages.
+function maxInfo(series) {
+  const fine = series.filter(p => isNum(p.cpu_saturated_pct)).length;
+  if (!fine) return 'Max of 10 s averages: shorter spikes are smoothed.';
+  return fine === series.length ? 'Max: the busiest second.' : 'Max: the busiest second; a 10 s average before the agent was updated.';
+}
+
 // One chart card: its name, the latest bucket average beside it (D21), an
 // aria-live line for the keyboard cursor, and #76's View data table. With
 // opts.peak the chart and table add each bucket's max, the header gives the
@@ -56,11 +74,12 @@ function chartPanel(grid, label, points, opts) {
     h('span', { class: 'muted' }, `last ${opts.bucket} avg `), opts.latest(last.v)) : null;
   let legend = null;
   if (opts.peak && last) {
-    // Buckets are equally long, so their mean stands for the window.
-    const avgs = points.map(p => p.v).filter(isNum);
+    const peaks = points.map(p => p.max).filter(isNum), sat = weighted(points, 'sat');
     latest = h('span', { class: 'chart-latest', 'data-scope': 'chart-window' },
-      h('span', { class: 'muted' }, 'avg '), opts.latest(avgs.reduce((a, v) => a + v, 0) / avgs.length),
-      h('span', { class: 'muted' }, ' · max '), opts.latest(Math.max(...points.map(p => p.max).filter(isNum))));
+      h('span', { class: 'muted' }, 'avg '), opts.latest(weighted(points, 'v')),
+      h('span', { class: 'muted' }, ' · max '), peaks.length ? opts.latest(Math.max(...peaks)) : kit.dash(),
+      sat === null ? null : [h('span', { class: 'muted' }, ' · saturated '), opts.latest(sat),
+        kit.infoTip(SATURATED_INFO, { label: 'About saturated', key: `machine-chart:${label}:saturated` })]);
     legend = h('div', { class: 'chart-key' },
       h('span', { class: 'legend' },
         h('span', null, h('i', { class: 'swatch line' }), 'average'),
@@ -71,6 +90,7 @@ function chartPanel(grid, label, points, opts) {
     { label: 'Time', cell: pt => stamp(pt.t) },
     { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
     ...(opts.peak ? [{ label: 'Max', num: true, cell: pt => (isNum(pt.max) ? opts.cell(pt.max) : kit.dash()) }] : []),
+    ...(points.some(pt => isNum(pt.sat)) ? [{ label: 'Saturated', num: true, cell: pt => (isNum(pt.sat) ? opts.cell(pt.sat) : kit.dash()) }] : []),
   ], { name: label, key: `machine-chart:${label}` });
   grid.appendChild(ui.panel(label, [legend, box, zone, tip, data.box], { right: [latest, data.button] }));
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
@@ -241,6 +261,32 @@ function disksPanel(m) {
   return panel;
 }
 
+// Every core of the last report: a bar for its average, a mark for its
+// busiest second. Older agents send none: no panel.
+function coresPanel(m) {
+  const c = m.latest && m.latest.cpu, avg = (c && c.cores_avg) || [], max = (c && c.cores_max) || [];
+  if (!avg.length) return null;
+  const offline = m.status === 'offline';
+  const top = avg.indexOf(Math.max(...avg));
+  const facts = [['user', c.user_pct, '%'], ['system', c.system_pct, '%'], ['iowait', c.iowait_pct, '%'], ['steal', c.steal_pct, '%'], ['run queue', c.run_queue_max, '']]
+    .filter(([, v]) => isNum(v));
+  const panel = ui.panel('Cores', [
+    h('div', { class: 'core-strip', role: 'img', 'aria-label': `${avg.length} cores. Busiest: core ${top}, average ${avg[top]}%, max ${max[top]}%.` },
+      avg.map((v, i) => h('span', { class: 'core', title: `core ${i}: average ${v}%, max ${max[i]}%` },
+        h('i', { class: 'core-avg', style: `height:${v}%` }), h('i', { class: 'core-max', style: `bottom:${max[i]}%` })))),
+    h('div', { class: 'core-facts small muted', 'data-scope': 'cpu-states' },
+      facts.map(([k, v, unit], i) => [i ? ' · ' : null, `${k} `, h('span', { class: 'mono' }, `${fmtNum(v, 0)}${unit}`)]),
+      kit.infoTip([
+        'Bar: average. Mark: busiest second.',
+        isNum(c.iowait_pct) ? 'iowait: idle while waiting for a disk.' : null,
+        isNum(c.steal_pct) ? 'steal: time the VM host gave to others.' : null,
+        isNum(c.run_queue_max) ? 'run queue: most tasks running or waiting for a core.' : null,
+      ].filter(Boolean), { label: 'About cores', key: 'machine-cores' })),
+  ], { right: h('span', { class: 'small muted' }, offline ? `Last reported ${fmtAgo(m.latest.t)}` : `last ${fmtNum(c.seconds, 0)} s`) });
+  if (offline) panel.classList.add('stale');
+  return panel;
+}
+
 function charts(ctx, main, m, win) {
   const series = m.series || [];
   const host = m.host || {};
@@ -259,9 +305,9 @@ function charts(ctx, main, m, win) {
   main.appendChild(grid);
   const pct = v => fmtPct(v, 0);
   const bucket = WIN_BUCKET[win] || '5-min';
-  chartPanel(grid, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct })), {
-    from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
-    peak: true, info: 'Max of 10 s averages: shorter spikes are smoothed.',
+  chartPanel(grid, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct, sat: p.cpu_saturated_pct, n: p.samples })), {
+    from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}${isNum(p.sat) ? `  saturated ${fmtPct(p.sat, 0)}` : ''}`,
+    peak: true, info: maxInfo(series),
   });
   chartPanel(grid, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
     from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `memory ${fmtPct(p.v, 0)}`,
@@ -376,6 +422,8 @@ export function view(ctx, m) {
   main.appendChild(tiles(m));
   const disks = disksPanel(m);
   if (disks) main.appendChild(disks);
+  const cores = coresPanel(m);
+  if (cores) main.appendChild(cores);
   charts(ctx, main, m, win);
   main.appendChild(runnersPanel(m));
   const orders = ordersPanel(m);
