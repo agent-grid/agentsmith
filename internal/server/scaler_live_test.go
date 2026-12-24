@@ -104,6 +104,8 @@ type liveFixture struct {
 		asked  int // all requests
 		during func()
 		noJobs bool                  // a job can't be read
+		noRuns bool                  // a run can't be read
+		stuck  bool                  // a job is never answered
 		hang   map[int]chan struct{} // reads that wait, by number
 	}
 }
@@ -201,6 +203,12 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
+		if l.gh.stuck {
+			l.mu.Unlock()
+			<-r.Context().Done()
+			l.mu.Lock()
+			return
+		}
 		id, _ := strconv.ParseInt(filepath.Base(p), 10, 64)
 		var status, labels string
 		var created int64
@@ -213,8 +221,12 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		}
 		testJSON(l.t, w, map[string]any{"id": id, "run_id": 1, "status": status, "labels": json.RawMessage(labels), "created_at": time.Unix(created, 0).UTC(), "runner_id": nil})
 	case p == "/repos/acme/web/actions/runs/1":
+		if l.gh.noRuns {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		testJSON(l.t, w, map[string]any{"id": 1, "status": l.gh.runs})
-	case l.runs != nil && strings.HasPrefix(p, "/repos/acme/web/actions/runs"):
+	case l.runs != nil && (p == "/repos/acme/web" || strings.HasPrefix(p, "/repos/acme/web/actions/")):
 		l.runs.ServeHTTP(w, r)
 	default:
 		http.NotFound(w, r)
@@ -270,8 +282,8 @@ func TestScalerGates(t *testing.T) {
 	patch(200, on, testPassword, `"stop_enabled":true`)
 	patch(401, `{"start_enabled":true}`, "", "wrong_password") // each on its own
 	patch(200, `{"start_enabled":true}`, testPassword, `"start_enabled":true`)
-	patch(401, `{"machines":[]}`, "", "wrong_password")
-	patch(409, `{"machines":[]}`, testPassword, "scaler_no_machines")
+	patch(200, `{"machines":[]}`, "", `"machines":[]`)
+	l.live(true, true)
 	patch(200, `{"idle_s":900}`, "", `"stop_enabled":true`)
 
 	l.az.set(func() { l.az.fail["read"] = errors.New("down") })

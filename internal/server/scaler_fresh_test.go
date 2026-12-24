@@ -30,6 +30,16 @@ func (l *liveFixture) pass(read bool) {
 	l.decideNow()
 }
 
+// quiet lets d pass with every agent reporting: after a longer silence the idle
+// clocks begin again, since these agents don't say how long they are up.
+func (l *liveFixture) quiet(d time.Duration) {
+	l.t.Helper()
+	for ; d > 0; d -= 20 * time.Second {
+		l.e.advance(min(d, 20*time.Second))
+		l.beat()
+	}
+}
+
 func (l *liveFixture) decideNow() {
 	l.t.Helper()
 	l.e.srv.decideNow(l.t.Context())
@@ -282,6 +292,7 @@ func TestScalerRunnersStale(t *testing.T) {
 		l := idling(t)
 		l.live(live, live)
 		l.hub(func() { l.gh.down = true })
+		l.groups(l.e.now().Add(-time.Minute)) // too old when the stop is due
 		for range 5 {
 			l.pass(true)
 		}
@@ -293,6 +304,7 @@ func TestScalerRunnersStale(t *testing.T) {
 		if live {
 			l.wantAlerts("runners_stale 1")
 			l.hub(func() { l.gh.down = false })
+			l.pass(true) // a list is asked for once in 90 s, also when that failed
 			l.pass(true)
 			l.wantSent("deallocate 1")
 			l.wantAlerts()
@@ -397,8 +409,7 @@ func lastTwo(t *testing.T) (*liveFixture, []api.ScalerAction) {
 	l.hub(func() { l.labels[1] = sizeS })
 	l.live(true, false)
 	l.job("completed", "", time.Hour)
-	l.e.advance(2 * time.Minute)
-	l.beat()
+	l.quiet(2 * time.Minute)
 	l.sync()
 	rows := []api.ScalerAction{}
 	for _, id := range l.id {
@@ -420,7 +431,29 @@ func (l *liveFixture) refusedWhy() []string {
 // before the lock, so none has seen the other's row in what it read; and never
 // while the lock is held, so the second one looks again.
 func TestScalerTwoStopsAtOnce(t *testing.T) {
-	l, rows := lastTwo(t)
+	for want, change := range map[string]func(*liveFixture){
+		"last_on": func(*liveFixture) {},
+		"min_on": func(l *liveFixture) {
+			l.set(func(s *api.ScalerSettings) {
+				l.setUp(s)
+				s.StopEnabled, s.MinOn = true, []api.ScalerMinOn{{Labels: []string{"linux"}, On: 1}}
+			})
+		},
+		"work_waits": func(l *liveFixture) { l.job("queued", "", time.Hour) },
+	} {
+		t.Run(want, func(t *testing.T) {
+			l, rows := lastTwo(t)
+			change(l)
+			twoAtOnce(l, rows, want)
+		})
+	}
+}
+
+// twoAtOnce has both rows checked at the same moment: one is sent, and the
+// other refused for want.
+func twoAtOnce(l *liveFixture, rows []api.ScalerAction, want string) {
+	t := l.t
+	t.Helper()
 	var before, locked atomic.Int32
 	meet := func(n *atomic.Int32, tries int) {
 		n.Add(1)
@@ -438,9 +471,9 @@ func TestScalerTwoStopsAtOnce(t *testing.T) {
 	l.e.srv.act(rows)
 	l.e.srv.Wait()
 	if got := l.az.calls(); len(got) != 1 || before.Load() != 2 {
-		t.Errorf("sent %q, want one stop; %d were checked at once", got, before.Load())
+		t.Errorf("sent %q, want one; %d were checked at once", got, before.Load())
 	}
-	if why := l.refusedWhy(); !slices.Equal(why, []string{"last_on"}) {
+	if why := l.refusedWhy(); !slices.Equal(why, []string{want}) {
 		t.Errorf("refused %q", why)
 	}
 }
@@ -468,8 +501,7 @@ func TestScalerListAge(t *testing.T) {
 	for age, want := range map[time.Duration]int{scalerListAge - time.Second: 0, scalerListAge + time.Second: 1} {
 		l := idling(t)
 		l.live(false, false)
-		l.e.advance(2 * time.Minute)
-		l.beat()
+		l.quiet(2 * time.Minute)
 		l.sync()
 		l.groups(l.e.now().Add(-age))
 		before := l.reads()
@@ -480,8 +512,7 @@ func TestScalerListAge(t *testing.T) {
 		if !slices.Contains(l.rows(), "stop 1") {
 			t.Errorf("a list %s old: rows %q", age, l.rows())
 		}
-		l.e.advance(scalerListAge - time.Second)
-		l.beat()
+		l.quiet(scalerListAge - time.Second)
 		l.queueRead(l.e.now())
 		l.exec(`DELETE FROM scaler_actions`) // due again
 		before = l.reads()
@@ -580,8 +611,7 @@ func TestScalerHeldRunIsNotJustReady(t *testing.T) {
 	l := idling(t)
 	l.hub(func() { l.labels[1], l.gh.runs = sizeS, "pending" })
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.WaitS = 30 })
-	l.e.advance(2 * time.Minute)
-	l.beat()
+	l.quiet(2 * time.Minute)
 	l.sync()
 	l.job("queued", "", 40*time.Second)
 	settings, err := l.e.st.Settings(t.Context())
