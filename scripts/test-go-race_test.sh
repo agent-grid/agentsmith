@@ -243,6 +243,10 @@ go run "$here/race-test-timings.go" "$tmp/parallel.json" 0 >parallel-log <<'EOF'
 {"Time":"2026-05-10T10:00:08Z","Action":"run","Package":"example.com/server","Test":"TestWaits"}
 {"Time":"2026-05-10T10:00:08Z","Action":"pause","Package":"example.com/server","Test":"TestWaits"}
 {"Time":"2026-05-10T10:00:20Z","Action":"cont","Package":"example.com/server","Test":"TestWaits"}
+{"Time":"2026-05-10T10:00:20Z","Action":"run","Package":"example.com/server","Test":"TestWaits/a"}
+{"Time":"2026-05-10T10:00:20Z","Action":"pause","Package":"example.com/server","Test":"TestWaits/a"}
+{"Time":"2026-05-10T10:00:20Z","Action":"cont","Package":"example.com/server","Test":"TestWaits/a"}
+{"Time":"2026-05-10T10:00:21Z","Action":"pass","Package":"example.com/server","Test":"TestWaits/a","Elapsed":1}
 {"Time":"2026-05-10T10:00:21Z","Action":"pass","Package":"example.com/server","Test":"TestWaits","Elapsed":1}
 {"Time":"2026-05-10T10:00:21Z","Action":"pass","Package":"example.com/server","Elapsed":21}
 EOF
