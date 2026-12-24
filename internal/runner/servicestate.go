@@ -36,8 +36,19 @@ type ServiceStates struct {
 	run     func(ctx context.Context, name string, args ...string) (string, error)
 	units   func([]Local) map[string][]string // runnerUnits
 	service func(root string) (name string, owner int, ok bool)
+	// jobs reads all service definitions (runnerJobs), for a folder without a
+	// service of its own name; nil finds none.
+	jobs    func(context.Context) ([]folderJob, error)
+	jobList *jobAnswer
 	answers map[string]serviceAnswer
 	warned  bool
+	noJobs  bool // logged that jobs failed
+}
+
+type jobAnswer struct {
+	jobs     []folderJob
+	complete bool // false: a file could not be read, jobs are the others
+	at       time.Time
 }
 
 type serviceAnswer struct {
@@ -46,7 +57,7 @@ type serviceAnswer struct {
 }
 
 func NewServiceStates() *ServiceStates {
-	return &ServiceStates{goos: runtime.GOOS, run: serviceQuery, units: runnerUnits, service: runnerServiceFile}
+	return &ServiceStates{goos: runtime.GOOS, run: serviceQuery, units: runnerUnits, service: runnerServiceFile, jobs: runnerJobs}
 }
 
 // Fill sets ServiceState on the observed runners in local that have no
@@ -62,6 +73,30 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 	used := map[string]serviceAnswer{}
 	var units map[string][]string
 	looked := false
+	jobsUsed := false
+	fold := s.goos == "darwin"
+	// The jobs that name local[i]'s root, whatever their name. searched is
+	// false when the service files could not all be read.
+	folderJobsOf := func(i int) (found []folderJob, ok, searched bool) {
+		jobsUsed = true
+		jobs, searched := s.allJobs(ctx, now)
+		found, ok = jobsOfFolder(jobs, local, i, fold)
+		return found, ok, searched
+	}
+	// Disabled holds only without a stray starter.
+	stray, strayAsked := false, false
+	notStray := func(state string) string {
+		if state != api.ServiceDisabled {
+			return state
+		}
+		if !strayAsked {
+			stray, strayAsked = s.strayStarter(ctx, now, used, local), true
+		}
+		if stray {
+			return ""
+		}
+		return state
+	}
 	for i := range local {
 		r := &local[i]
 		if r.Managed || r.Listener || !KnownRoot(r.Root) {
@@ -74,34 +109,147 @@ func (s *ServiceStates) Fill(ctx context.Context, now time.Time, local []Local) 
 			// The units whose own file runs from this root: only root writes
 			// those, while a job can write .service.
 			names := slices.Clone(units[r.RootHash])
-			// The unit .service names is asked too: alone when the lookup has
-			// nothing (as for a unit file it can't read), else it can only
-			// keep the runner offline. Never one of another runner's root.
-			if name, _, ok := s.service(r.Root); ok && !slices.Contains(names, name) && !unitListed(units, name) {
+			// Every other unit that names the root, whatever its name. Alone
+			// they are the runner's service; beside a unit of the usual name
+			// they can only keep the runner offline.
+			found, ok, searched := folderJobsOf(i)
+			if !ok {
+				continue
+			}
+			var own []string
+			for _, job := range found {
+				if !slices.Contains(names, job.name) {
+					own = append(own, job.name)
+				}
+			}
+			names = append(names, own...)
+			// The unit .service names is asked too: alone when the lookups
+			// have nothing (as for a unit file they can't read), else it can
+			// only keep the runner offline. Never one of another runner's root.
+			if name, _, ok := s.service(r.Root); ok && !slices.Contains(names, name) && !unitListed(units, name) &&
+				!s.unitOfOtherRunner(ctx, now, local, i, name) {
 				names = append(names, name)
 			}
-			r.ServiceState = s.systemdState(ctx, now, used, names)
+			r.ServiceState = notStray(s.systemdState(ctx, now, used, names, own))
+			if !searched && len(names) == len(own) && r.ServiceState == api.ServiceDisabled {
+				r.ServiceState = "" // an incomplete search alone never says disabled
+			}
 			continue
 		}
-		// macOS has only .service, which names the plist.
-		name, owner, ok := s.service(r.Root)
-		if !ok {
+		// macOS: .service names the plist. Without one that can be read,
+		// every job that names the root is the runner's service; beside the
+		// plist of .service they can only keep the runner offline.
+		launchd := func(domain, label string) string {
+			return parseLaunchdDisabled(s.ask(ctx, now, used, "/bin/launchctl", "print-disabled", domain), label)
+		}
+		state, usual := "", false
+		if name, owner, ok := s.service(r.Root); ok {
+			domain, label := launchdRunnerJob(name, owner)
+			if label == "" {
+				continue
+			}
+			if state, usual = launchd(domain, label), true; state != api.ServiceDisabled {
+				r.ServiceState = state
+				continue
+			}
+		}
+		// After an incomplete search the jobs that were read still count
+		// beside .service: they can only turn its answer away from disabled.
+		// Alone they say nothing.
+		found, ok, searched := folderJobsOf(i)
+		if !ok || !searched && !usual {
 			continue
 		}
-		if domain, label := launchdRunnerJob(name, owner); label != "" {
-			r.ServiceState = parseLaunchdDisabled(s.ask(ctx, now, used, "/bin/launchctl", "print-disabled", domain), label)
+		for n, job := range found {
+			if answer := launchd(job.domain, job.name); n == 0 && !usual {
+				state = answer
+			} else {
+				state = mergeServiceState(state, answer)
+			}
 		}
+		r.ServiceState = notStray(state)
 	}
 	// Answers nobody used this time are dropped, so a runner that ran since
 	// is asked about afresh.
 	s.answers = used
+	if !jobsUsed {
+		s.jobList = nil
+	}
+}
+
+// unitOfOtherRunner: the unit name is one whose file names another known
+// runner's root.
+func (s *ServiceStates) unitOfOtherRunner(ctx context.Context, now time.Time, local []Local, i int, name string) bool {
+	jobs, _ := s.allJobs(ctx, now)
+	return slices.ContainsFunc(jobs, func(job folderJob) bool {
+		return job.name == name && namesOtherRunner(job, local, i, s.goos == "darwin")
+	})
+}
+
+// strayStarter reports a job that starts a runner script, names no known
+// runner's folder and is not disabled itself. It may start any runner by a
+// path this can't follow (a link in a folder the agent may not enter, a
+// variable, ~), so no runner is then called disabled.
+func (s *ServiceStates) strayStarter(ctx context.Context, now time.Time, used map[string]serviceAnswer, local []Local) bool {
+	roots := knownRoots(local, s.goos == "darwin")
+	jobs, _ := s.allJobs(ctx, now)
+	var units []string
+	n := 0
+	for _, job := range jobs {
+		if !job.starts || job.touches(roots) {
+			continue
+		}
+		if n++; job.name == "" || n > maxRunnerUnits {
+			return true
+		}
+		if s.goos == "linux" {
+			units = append(units, job.name)
+		} else if parseLaunchdDisabled(s.ask(ctx, now, used, "/bin/launchctl", "print-disabled", job.domain), job.name) != api.ServiceDisabled {
+			return true
+		}
+	}
+	return len(units) > 0 && s.systemdState(ctx, now, used, units, units) != api.ServiceDisabled
+}
+
+// allJobs is every service definition, read once a minute at most. When one
+// can't be read, searched is false and jobs are the others: the missing one
+// could be one more job of any folder. The log says how many, never which: a
+// path names an account.
+func (s *ServiceStates) allJobs(ctx context.Context, now time.Time) (jobs []folderJob, searched bool) {
+	if s.jobs == nil {
+		return nil, false
+	}
+	if s.jobList != nil {
+		if age := now.Sub(s.jobList.at); age >= 0 && age < serviceStateFor {
+			return s.jobList.jobs, s.jobList.complete
+		}
+	}
+	jobs, err := s.jobs(ctx)
+	if err != nil {
+		why := "the search stopped at a limit (time, number or size of the files)"
+		var unread unreadJobs
+		if errors.As(err, &unread) {
+			why = unread.Error()
+		} else {
+			jobs = nil
+		}
+		if !s.noJobs {
+			s.noJobs = true
+			log.Print(redact.String("looking for runner services by folder: " + why + ", so no runner is called disabled by it"))
+		}
+	}
+	s.jobList = &jobAnswer{jobs: jobs, complete: err == nil, at: now}
+	return jobs, err == nil
 }
 
 // systemdState asks about all units of one runner in one command. The runner
 // is disabled only when every one of them is; one that can't be asked about,
-// or gives no clear answer, leaves it not known.
-func (s *ServiceStates) systemdState(ctx context.Context, now time.Time, used map[string]serviceAnswer, units []string) string {
-	if len(units) == 0 || len(units) > maxRunnerUnits || slices.ContainsFunc(units, func(u string) bool { return systemdRunnerUnit(u) == "" }) {
+// or gives no clear answer, leaves it not known. own are the units found by
+// folder, which have any name.
+func (s *ServiceStates) systemdState(ctx context.Context, now time.Time, used map[string]serviceAnswer, units []string, own []string) string {
+	if len(units) == 0 || len(units) > maxRunnerUnits || slices.ContainsFunc(units, func(u string) bool {
+		return systemdRunnerUnit(u) == "" && !(slices.Contains(own, u) && anySystemdUnit.MatchString(u))
+	}) {
 		return ""
 	}
 	args := append([]string{"show", "-p", "Id", "-p", "UnitFileState", "-p", "ActiveState"}, units...)
