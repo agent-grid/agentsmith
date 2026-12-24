@@ -835,6 +835,7 @@ func TestScalerReserve(t *testing.T) {
 			hub.add("acme/web", int64(1000+i), l.e.now(), "queued", selfHosted, "queued")
 		}
 		l.e.advance(time.Minute)
+		l.e.srv.renewAppToken(t.Context()) // asks for the repository once, which is no part of a read
 		before, _, _ := hub.counts()
 		l.fastRead()
 		if after, _, _ := hub.counts(); after-before != c.want {
@@ -1092,6 +1093,7 @@ func TestScalerHourlyJobReads(t *testing.T) {
 		{false, 0, 11, time.Hour, 0}, {false, 0, 12, time.Hour, 1}, {false, 0, 2, time.Minute, 1}, {false, 0, 1, time.Minute, 0},
 	} {
 		l.e.advance(2 * time.Hour)
+		srv.renewAppToken(t.Context()) // the last one is over
 		l.live(true, c.starts)
 		l.spent(c.used, c.left, c.reset)
 		if n := ask(1); n != c.want {
