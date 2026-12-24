@@ -57,6 +57,15 @@ func seen(id string, ago time.Duration) Machine {
 
 func with(m Machine, f func(*Machine)) Machine { f(&m); return m }
 
+// listedAt is m with its runners on a list that was read at at.
+func listedAt(m Machine, at time.Time) Machine {
+	m.Slots[0].ListAt = at
+	if m.Slots[0].Online {
+		m.OnlineAt = at
+	}
+	return m
+}
+
 func waits(id string, d time.Duration) Demand { return Demand{ID: id, Since: t0.Add(-d), Requires: ci} }
 
 // did is a decision in short: "start b1", "stop b2 held", "no start b1 price_unknown".
@@ -176,13 +185,23 @@ func TestDecide(t *testing.T) {
 		{name: "the same, and it takes too long", demand: []Demand{old}, machines: []Machine{seen("b1", StartTimeout), off("b2", 1)},
 			open: []Open{{ID: 1, Machine: "b1", DryRun: true, At: t0.Add(-time.Hour), Demand: []string{"1"}}}, ended: EndOn, want: []string{"start b2", "no stop b1 busy_unknown"}},
 		{name: "a real one that keeps rebooting", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{seen("b1", time.Minute), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Demand: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no stop b1 busy_unknown"}},
-		{name: "on, and nothing ever reached it", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{with(booting("b1"), func(m *Machine) { m.IdleFrom = t0.Add(-StartTimeout) }), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout - time.Minute), Demand: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no stop b1 last_on"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Demand: []string{"1"}}}, want: []string{"start b2", "no start b1 start_failed"}},
+		{name: "the same, and the cloud says that it is on", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{listedAt(seen("b1", time.Minute), t0), off("b2", 1)},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no stop b1 busy_unknown"}},
+		{name: "the same, and GitHub was not read since", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{listedAt(seen("b1", time.Minute), t0.Add(-time.Second)), off("b2", 1)},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}}}, want: []string{"start b2", "no start b1 start_failed"}},
+		{name: "on, and nothing ever reached it", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{listedAt(with(booting("b1"), func(m *Machine) { m.IdleFrom = t0.Add(-StartTimeout) }), t0), off("b2", 1)},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout - time.Minute), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no stop b1 last_on"}},
 		{name: "on, and work reaches it", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{idle("b1", 1, 0), off("b2", 1)},
 			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Minute), Demand: []string{"1"}}}, ended: EndOn},
 		{name: "never came on", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 2)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Demand: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no start b1 start_failed"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Demand: []string{"1"}}}, want: []string{"start b2", "no start b1 start_failed"}},
+		{name: "never came on, and counts as on", set: func(s *Settings) { s.Starts, s.MaxOn = true, 1 }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 2)},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Confirmed: t0.Add(-time.Hour), Demand: []string{"1"}}}, want: []string{"no start max_on", "no start b1 start_failed"}},
+		{name: "never came on, and costs money", set: func(s *Settings) { s.Starts, s.MaxUSDPerDay = true, 2.5 }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 2)},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Confirmed: t0.Add(-time.Hour), Demand: []string{"1"}}}, want: []string{"no start max_usd", "no start b1 start_failed"}},
+		{name: "one that left the list while it is stopped covers nothing", machines: []Machine{idle("b1", 1, long), with(idle("x", 1, 0), func(m *Machine) { m.Listed = false })},
+			open: []Open{{ID: 1, Machine: "x", Stop: true, At: t0.Add(-time.Minute)}}, want: []string{"no stop b1 last_on"}},
 		{name: "chosen again after an hour", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{off("b1", 1)},
 			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-FailedHold), Failed: true}}, want: []string{"start b1"}},
 	} {
@@ -470,5 +489,68 @@ func TestStoppingIsNoCapacity(t *testing.T) {
 		if r := Recheck(in, "b1", false, ci); r.Reason != Stopping {
 			t.Errorf("%+v", r)
 		}
+	}
+}
+
+// What was read before a machine was turned off or on says nothing about it
+// since, and neither does a list that GitHub is late with.
+func TestKnownPower(t *testing.T) {
+	ago := func(d time.Duration) time.Time { return t0.Add(-d) }
+	listed := func(online bool, at, agent time.Time) Machine {
+		m := idle("b1", 1, time.Hour)
+		m.Slots[0].Online, m.AgentAt = online, agent
+		return listedAt(m, at)
+	}
+	stopped := Known{Off: ago(time.Minute), Started: ago(time.Hour)}
+	started := Known{Off: ago(time.Hour), Started: ago(time.Minute)}
+	again := Known{Off: ago(2 * time.Minute), Started: ago(time.Minute)}
+	long := Known{Off: ago(10 * time.Minute)}
+	now, before := t0, ago(2*time.Minute)
+	for _, c := range []struct {
+		name     string
+		known    Known
+		m        Machine
+		power    Power
+		capacity bool // work would reach it
+	}{
+		{"nothing known", Known{}, listed(true, before, before), On, true},
+		{"off, an older list", stopped, listed(true, before, before), Off, false},
+		{"off, in the same second", stopped, listed(true, stopped.Off, stopped.Off), Off, false},
+		{"off, a list since has it offline", stopped, listed(false, now, before), Off, false},
+		{"off, GitHub is late", stopped, listed(true, now, before), PowerNotKnown, false},
+		{"off, long ago, and a list has it online", long, listed(true, now, ago(time.Hour)), On, true},
+		{"off, its agent called since, an older list", stopped, listed(true, before, now), On, false},
+		{"off, its agent and a list since", stopped, listed(true, now, now), On, true},
+		{"started, an older list", started, listed(true, before, before), PowerNotKnown, false},
+		{"started, a list since", started, listed(true, now, before), On, true},
+		{"started, its agent since, an older list", started, listed(true, before, now), On, false},
+		{"started right after a stop, a list from it", again, listed(true, now, before), PowerNotKnown, false},
+	} {
+		got, _ := c.m.After(c.known)
+		if on := got.serving(ci); got.Power != c.power || on != c.capacity {
+			t.Errorf("%s: power %v, capacity %v, want %v and %v", c.name, got.Power, on, c.power, c.capacity)
+		}
+	}
+
+	// Another machine is not stopped for one that is off, or not up yet.
+	for name, k := range map[string]Known{"off": stopped, "started": started} {
+		in := Input{Now: t0, Settings: rules(), Machines: []Machine{idle("b2", 1, time.Hour), listed(true, before, before)}, Known: map[string]Known{"b1": k}}
+		if got := did(Decide(in)); !slices.Equal(got, []string{"no stop b2 last_on"}) {
+			t.Errorf("%s: %q", name, got)
+		}
+		if r := Recheck(in, "b2", true, ""); r.Reason != LastOn {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+	// A start that is open is over only once something newer shows the machine.
+	in := Input{Now: t0, Settings: rules(), Machines: []Machine{listed(true, before, before)}, Known: map[string]Known{"b1": started},
+		Open: []Open{{ID: 1, Machine: "b1", At: ago(time.Minute)}}}
+	in.Settings.Starts = true
+	if d := Decide(in); len(d.Ended) != 0 || d.On != 1 {
+		t.Errorf("by an older list: %+v", d)
+	}
+	in.Machines[0] = listed(true, now, before)
+	if d := Decide(in); len(d.Ended) != 1 || d.Ended[0].How != EndOn {
+		t.Errorf("by a newer list: %+v", d)
 	}
 }

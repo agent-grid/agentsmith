@@ -212,11 +212,15 @@ type Open struct {
 // Late: a real start takes longer than it may. It is not over: the machine still
 // counts as on, but no longer as capacity to come.
 func (o Open) Late(now time.Time) bool {
-	from := o.At
-	if o.Confirmed.After(from) {
-		from = o.Confirmed
+	return !o.Stop && !o.DryRun && !now.Before(o.due())
+}
+
+// due is when a real start is late.
+func (o Open) due() time.Time {
+	if o.Confirmed.After(o.At) {
+		return o.Confirmed.Add(StartTimeout)
 	}
-	return !o.Stop && !o.DryRun && now.Sub(from) >= StartTimeout
+	return o.At.Add(StartTimeout)
 }
 
 // How a start or stop ended.
@@ -442,14 +446,15 @@ func (d *decider) settle() {
 		case !o.Stop && !o.DryRun:
 			// Only what says that the machine is on ends it here: its agent, or a
 			// list from after it. That it failed is the cloud's to say, unless the
-			// cloud has it on, its agent too, and still no work reaches it.
+			// cloud has it on, its agent too, and lists read once it was late still
+			// have no work reach it.
 			switch {
 			case !listed && !o.Confirmed.IsZero():
 				how = EndDone
 			case !listed || m.Power != On:
 			case m.Busy == Working || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online }):
 				how = EndOn
-			case !o.Confirmed.IsZero() && o.Late(d.in.Now):
+			case !o.Confirmed.IsZero() && o.Late(d.in.Now) && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
 				how, d.failed[o.Machine] = EndFailed, true
 			}
 		case o.Stop && listed && m.Power == Off:
