@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Tests for a budget pause whose cap changes while it lasts.
@@ -167,9 +167,9 @@ func TestBudgetPauseEndsWhenSettingsRaiseCap(t *testing.T) {
 	inner := pacingServer(t, nil, &byID)
 	defer inner.Close()
 	var requests atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		inner.Config.Handler.ServeHTTP(w, r)
+		testutil.Handler(inner).ServeHTTP(w, r)
 	}))
 	defer fake.Close()
 	configurePollTest(t, e.srv, fake.URL, "asa_TESTTOKEN", []string{"acme/web"})

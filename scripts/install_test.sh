@@ -707,16 +707,19 @@ on_tty() { # input-command wrapper-body [VAR=value ...]
 	fi
 }
 
-# A recording proxy: logs every request it gets and answers 502. The join
-# link cases point http_proxy, HTTP_PROXY and ALL_PROXY at it; nothing may
-# reach it (SPEC.md §4, rule T1).
+# A recording proxy: logs every request to a proxy it gets and answers 502. The
+# join link cases point http_proxy, HTTP_PROXY and ALL_PROXY at it; nothing may
+# reach it (SPEC.md §4, rule T1). A request to a proxy names a whole URL, or is
+# a CONNECT. Another job on this machine may ask this port for a plain path,
+# meant for a server that had the port before: that does not count.
 cat >"$work/proxy.py" <<'EOF'
 import http.server, os, sys
 ports, logf = sys.argv[1], sys.argv[2]
 class Handler(http.server.BaseHTTPRequestHandler):
     def record(self):
-        with open(logf, "a") as f:
-            f.write(self.command + " " + self.path + "\n")
+        if self.command == "CONNECT" or "://" in self.path:
+            with open(logf, "a") as f:
+                f.write(self.command + " " + self.path + "\n")
         self.send_response(502)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -838,7 +841,7 @@ for sh in $shells; do
 	# With whatever downloader this host has, a real install from the plain
 	# http test server must not go through a configured (here: dead) proxy.
 	dir=$(fresh_dir)
-	inst http_proxy=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 all_proxy=http://127.0.0.1:9 \
+	inst http_proxy="http://127.0.0.1:$closed" HTTP_PROXY="http://127.0.0.1:$closed" ALL_PROXY="http://127.0.0.1:$closed" all_proxy="http://127.0.0.1:$closed" \
 		no_proxy= NO_PROXY= AGENTSMITH_BASE_URL="$base/good" AGENTSMITH_INSTALL_DIR="$dir"
 	check "a plain http install ignores a configured proxy (real downloader)" eval '[ "$rc" = 0 ] && installed_matches "$dir" "$dist/$asset"'
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,13 +11,14 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // #44: replacing the poll token deletes the old token's budget row.
 func TestPollTokenReplacedDropsOldBudget(t *testing.T) {
 	s := jobTestServer(t, false)
 	ctx := t.Context()
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		testJSON(t, w, map[string]any{"workflow_runs": []any{}, "runners": []any{}})
 	}))
 	defer fake.Close()
@@ -63,7 +63,7 @@ func TestPollTokenReplacedDropsOldBudget(t *testing.T) {
 func budgetKeyTestServer(t *testing.T, token string) (s *Server, mints *atomic.Int32) {
 	t.Helper()
 	s, mints = jobTestServer(t, false), new(atomic.Int32)
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/actions/runners/registration-token") {
 			mints.Add(1)
 		}

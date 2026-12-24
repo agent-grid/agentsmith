@@ -190,7 +190,7 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .ca-tokens tr.ca-dim td { color: var(--as-text-muted); }
 .ca-name { font-family: var(--as-font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
 /* Keep grants and Revoke together when the six columns no longer fit. The
-   table of on-demand VMs (burststatus.js) stacks the same way. */
+   tables of on-demand VMs (burststatus.js, burst.js) stack the same way. */
 @container (max-width: 640px) {
   .ca-tokens thead, .burst-vms thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .ca-tokens, .ca-tokens tbody, .burst-vms, .burst-vms tbody { display: block; }
@@ -201,7 +201,9 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
   .ca-tokens td.num { grid-column: 3; grid-row: 1; }
   .ca-tokens .ca-scope { grid-column: 1 / -1; }
   table.burst-vms td { text-align: left; white-space: normal; overflow-wrap: anywhere; }
-  .burst-vms td:first-child { grid-column: 1 / -1; }
+  .burst-vms :is(td:first-child, .burst-why) { grid-column: 1 / -1; }
+  #burst-dry-run tr { padding: 8px 14px; }
+  #burst-dry-run table td:first-child { padding-left: 0; }
   .ca-tokens [data-label]::before, .burst-vms [data-label]::before { content: attr(data-label); display: block; color: var(--as-text-muted); font-size: 11.5px; }
 }
 .tag.ca-new { color: var(--as-warn); border-color: var(--as-warn); }
@@ -310,6 +312,10 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .burst-state:has(.burst-line) { margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--as-border); }
 .burst-state .fold-body { container-type: inline-size; }
 #burst h3 { margin: 4px 0 0; }
+#burst-dry-run .panel-body { container-type: inline-size; }
+#burst-dry-run .cap-note:first-child { border-top: 0; font-size: 13px; }
+#burst-dry-run td { white-space: normal; }
+#burst-dry-run :is(.cap-note, th:first-child, td:first-child) { padding-left: 14px; }
 #burst form > .row:last-child { margin-top: 12px; }
 .burst-raised[hidden] { display: none; }
 .burst-nums { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 16px; }

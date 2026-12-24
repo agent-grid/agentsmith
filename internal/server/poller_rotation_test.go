@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // rotationGitHub is two repositories whose open runs are all too old for the
@@ -90,7 +90,7 @@ func rotationServer(t *testing.T, perRepo int) (*Server, *rotationGitHub, *time.
 	s.Now = func() time.Time { return now }
 	s.Store.Clock = s.Now
 	g := &rotationGitHub{now: &now, created: now.Add(-30 * time.Hour), done: map[int64]bool{}, remaining: 4800}
-	fake := httptest.NewServer(g)
+	fake := testutil.NewServer(t, g)
 	t.Cleanup(fake.Close)
 	repos := []string{"acme/api", "acme/web"}
 	configurePollTest(t, s, fake.URL, "asa_TESTTOKEN", repos)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Tests for the states table of #263: pacing, hysteresis, GitHub's own
@@ -66,7 +67,7 @@ func TestSecondaryBackoffExtends(t *testing.T) {
 	s := jobTestServer(t, false)
 	now := s.Now()
 	s.Now = func() time.Time { return now }
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "3800")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit"}`))
@@ -97,7 +98,7 @@ func TestSecondaryBackoffExtends(t *testing.T) {
 func TestConditionalGet304NotCounted(t *testing.T) {
 	s := jobTestServer(t, false)
 	var sent, notModified atomic.Int32
-	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sent.Add(1)
 		w.Header().Set("X-RateLimit-Remaining", "4000")
 		if r.Header.Get("If-None-Match") == `W/"v1"` {
@@ -138,7 +139,7 @@ func TestConditionalGet304NotCounted(t *testing.T) {
 // pacingServer answers the live listing with listed completed runs, their
 // jobs, and old open runs by id; it counts by-id reads.
 func pacingServer(t *testing.T, listed []github.Run, byID *atomic.Int32) *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/repos/acme/web/actions/runs":
 			testJSON(t, w, map[string]any{"workflow_runs": listed})
@@ -269,15 +270,15 @@ func TestDiscoveryRateLimitedServesCache(t *testing.T) {
 	if list := decode[api.GitHubRepoList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil)); len(list.Items) != 3 {
 		t.Fatalf("first listing: %+v", list)
 	}
-	inner := f.ts.Config.Handler
-	f.ts.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := testutil.Handler(f.ts)
+	testutil.SetHandler(f.ts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/user/installations" {
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		inner.ServeHTTP(w, r)
-	})
+	}))
 	for range 2 { // the 429 itself, then the RetryAt it left
 		list := decode[api.GitHubRepoList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/github/repos", nil))
 		if list.Error != "rate_limited" || !list.Incomplete || len(list.Items) != 3 || list.Items[0].FullName != "acme/web" {
