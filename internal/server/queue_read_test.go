@@ -1,0 +1,677 @@
+package server
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/testutil"
+)
+
+// queueHub is a GitHub that keeps runs and their jobs, answers a request
+// whose answer has not changed with 304, and counts both kinds.
+type queueHub struct {
+	mu        sync.Mutex
+	runs      map[string][]*hubRun
+	ok, same  int      // answers with a body, and 304s
+	paths     []string // every request, path and query
+	fail      func(path string) bool
+	remaining int
+}
+
+type hubRun struct {
+	run  github.Run
+	jobs []github.Job
+}
+
+func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.paths = append(h.paths, r.URL.Path+"?"+r.URL.RawQuery)
+	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(h.remaining))
+	if h.fail != nil && h.fail(r.URL.Path) {
+		http.Error(w, "down", http.StatusInternalServerError)
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/repos/"), "/")
+	if !strings.HasPrefix(r.URL.Path, "/repos/") || len(parts) < 2 {
+		http.NotFound(w, r)
+		return
+	}
+	repo, rest := parts[0]+"/"+parts[1], strings.Join(parts[2:], "/")
+	var body any
+	switch {
+	case rest == "":
+		body = github.Repo{DefaultBranch: "main"}
+	case rest == "actions/runners":
+		body = map[string]any{"runners": []any{}, "total_count": 0}
+	case rest == "actions/runs":
+		list := []github.Run{}
+		for _, hr := range slices.Backward(h.runs[repo]) {
+			if status := r.URL.Query().Get("status"); status == "" || hr.run.Status == status {
+				list = append(list, hr.run)
+			}
+		}
+		body = map[string]any{"workflow_runs": list, "total_count": len(list)}
+	case strings.HasPrefix(rest, "actions/runs/"):
+		id, tail, _ := strings.Cut(strings.TrimPrefix(rest, "actions/runs/"), "/")
+		i := slices.IndexFunc(h.runs[repo], func(hr *hubRun) bool { return strconv.FormatInt(hr.run.ID, 10) == id })
+		switch {
+		case i < 0:
+			http.NotFound(w, r)
+			return
+		case tail == "jobs":
+			body = map[string]any{"jobs": h.runs[repo][i].jobs, "total_count": len(h.runs[repo][i].jobs)}
+		default:
+			body = h.runs[repo][i].run
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	data, _ := json.Marshal(body)
+	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(data))
+	if r.Header.Get("If-None-Match") == etag {
+		h.same++
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.ok++
+	w.Header().Set("ETag", etag)
+	_, _ = w.Write(data)
+}
+
+// add puts a run on GitHub with one job per status, all created at created.
+func (h *queueHub) add(repo string, id int64, created time.Time, runStatus string, labels []string, jobs ...string) *hubRun {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	hr := &hubRun{run: github.Run{ID: id, Name: "CI", Event: "push", Branch: "main", Status: runStatus, Attempt: 1, Created: created, Updated: created}}
+	for i, status := range jobs {
+		hr.jobs = append(hr.jobs, github.Job{ID: id*10 + int64(i), Attempt: 1, Name: "job-" + strconv.Itoa(i), Status: status, Created: created, Started: &created, Labels: labels})
+	}
+	h.runs[repo] = append(h.runs[repo], hr)
+	return hr
+}
+
+func (h *queueHub) edit(fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	fn()
+}
+
+// start marks job i started at at, as GitHub shows it.
+func (h *queueHub) start(hr *hubRun, i int, at time.Time) {
+	h.edit(func() {
+		hr.run.Status, hr.run.Updated = "in_progress", at
+		hr.jobs[i].Status, hr.jobs[i].Started = "in_progress", &at
+	})
+}
+
+func (h *queueHub) counts() (ok, same, requests int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ok, h.same, len(h.paths)
+}
+
+type queueEnv struct {
+	*testing.T
+	s   *Server
+	hub *queueHub
+	now time.Time
+	t0  time.Time
+}
+
+// queueTest is a server that watches repos on a queueHub, with a personal
+// login (120 s between fast reads), after its first full sync at t0.
+func queueTest(t *testing.T, repos ...string) *queueEnv {
+	t.Helper()
+	e := &queueEnv{T: t, s: jobTestServer(t, false), hub: &queueHub{runs: map[string][]*hubRun{}, remaining: 4200}, now: jobTestNow, t0: jobTestNow}
+	e.s.Now = func() time.Time { return e.now }
+	fake := testutil.NewServer(t, e.hub)
+	t.Cleanup(fake.Close)
+	e.s.jobs.githubBase = fake.URL
+	if err := e.s.Store.PutSetting(t.Context(), store.SettingWatchedRepos, repos); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Store.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTTOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	e.full()
+	return e
+}
+
+func (e *queueEnv) full() {
+	e.Helper()
+	if _, err := e.s.pollCycle(e.Context()); err != nil {
+		e.Fatal(err)
+	}
+}
+
+// read makes one fast read at t0+at.
+func (e *queueEnv) read(at time.Duration) {
+	e.Helper()
+	e.now = e.t0.Add(at)
+	if _, err := e.s.queueCycle(e.Context()); err != nil {
+		e.Fatal(err)
+	}
+}
+
+func (e *queueEnv) status() api.GitHubStatus {
+	e.Helper()
+	gh, err := e.s.Store.JobGitHubStatus(e.Context())
+	if err != nil || gh.Queue == nil {
+		e.Fatalf("status %+v: %v", gh, err)
+	}
+	return gh
+}
+
+func (e *queueEnv) queue() queueNow {
+	e.Helper()
+	q, err := e.s.queue(e.Context(), e.now, e.status())
+	if err != nil {
+		e.Fatal(err)
+	}
+	return q
+}
+
+// warned is the labels of every queue item of what_needs_attention.
+func (e *queueEnv) warned() []string {
+	e.Helper()
+	var out []string
+	if err := e.s.attentionQueue(e.Context(), e.now, e.status(), func(it mcp.AttentionItem) {
+		out = append(out, strings.Join(it.Subject.Labels, ","))
+	}); err != nil {
+		e.Fatal(err)
+	}
+	return out
+}
+
+var selfHosted = []string{"self-hosted", "linux"}
+
+// Case 1 (#633): a job that starts 20 s after it was created reads as waiting
+// for one interval at most, never with a wait counted past the read that saw
+// it, and its recorded wait is 20 s.
+func TestQueueReadSeesAStartWithinOneInterval(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	created := e.t0.Add(10 * time.Second)
+	run := e.hub.add("acme/web", 1, created, "queued", selfHosted, "queued")
+	e.read(15 * time.Second)
+	q := e.queue()
+	if len(q.Waiting) != 1 || !q.ReadAt.Equal(e.now) || q.Stale || q.Waiting[0].EarlierRead {
+		t.Fatalf("after the first read: %+v", q)
+	}
+	e.hub.start(run, 0, created.Add(20*time.Second))
+	// Nearly an interval on it still reads as waiting, for 5 s: what the read saw.
+	e.now = e.t0.Add(130 * time.Second)
+	if wait := openJobsAt(e.now, e.status()).Sub(created); wait != 5*time.Second {
+		t.Fatalf("the wait before the next read is %s, want the 5s the read saw", wait)
+	}
+	e.read(135 * time.Second)
+	if q := e.queue(); len(q.Waiting) != 0 || !q.ReadAt.Equal(e.now) {
+		t.Fatalf("after the second read: %+v", q)
+	}
+	jobs, err := e.s.Store.QueryJobs(t.Context(), store.JobQuery{From: e.t0.Add(-time.Hour), To: e.now, ActiveOnly: true})
+	if err != nil || len(jobs) != 1 || jobs[0].Status != "in_progress" || jobs[0].StartedAt == nil || jobs[0].StartedAt.Sub(jobs[0].CreatedAt) != 20*time.Second {
+		t.Fatalf("the job: %+v %v", jobs, err)
+	}
+	waiting, started, err := e.s.Store.JobFirstSeen(t.Context(), 10)
+	if err != nil || waiting == nil || !waiting.Equal(e.t0.Add(15*time.Second)) || started == nil || !started.Equal(e.now) {
+		t.Fatalf("first seen waiting %v, started %v: %v", waiting, started, err)
+	}
+	samples, err := e.s.Store.QueueSamples(t.Context(), e.t0, e.now.Add(time.Minute))
+	if err != nil || len(samples) < 2 {
+		t.Fatalf("%d queue samples: %v", len(samples), err)
+	}
+	for _, smp := range samples {
+		if smp.OldestWaitS != nil && *smp.OldestWaitS > 5 {
+			t.Fatalf("a sample has a wait of %d s", *smp.OldestWaitS)
+		}
+	}
+}
+
+// Case 2: the fast read fails three times. The queue is marked stale, the
+// figures stay those of the last read with its time, and a wait that was
+// under the warning's limit then raises no warning by getting older unread.
+func TestQueueReadFailing(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	created := e.t0.Add(-7*time.Minute - 30*time.Second)
+	e.hub.add("acme/web", 1, created, "queued", selfHosted, "queued")
+	e.read(10 * time.Second)
+	readAt := e.now
+	e.hub.edit(func() { e.hub.fail = func(string) bool { return true } })
+	for _, at := range []time.Duration{70, 130, 200} {
+		e.read(at * time.Second)
+		if q := e.status().Queue; !q.Failed || !q.Stale || q.LastError == "" || q.ReadAt == nil || !q.ReadAt.Equal(readAt) || q.PauseReason != "" {
+			t.Fatalf("after a failed read at %ds: %+v", at, q)
+		}
+	}
+	q := e.queue()
+	if len(q.Waiting) != 1 || !q.Stale || !q.ReadAt.Equal(readAt) || e.status().Stale {
+		t.Fatalf("the figures after three failures: %+v", q)
+	}
+	// Nearly 11 minutes after it was created, under 8 at the last read: the
+	// warning starts at 10.
+	if e.now.Sub(created) <= attnQueueWaitWarn || readAt.Sub(created) >= attnQueueWaitWarn {
+		t.Fatal("the test's times are off")
+	}
+	if at := openJobsAt(e.now, e.status()); !at.Equal(readAt) {
+		t.Fatalf("waits are measured to %s, want the last read at %s", at, readAt)
+	}
+	if got := e.warned(); len(got) != 0 {
+		t.Fatalf("a warning from figures that are not being refreshed: %q", got)
+	}
+	// It reads again: fresh, and the job really is over the limit now.
+	e.hub.edit(func() { e.hub.fail = nil })
+	e.read(260 * time.Second)
+	if q := e.status().Queue; q.Failed || q.Stale || q.LastError != "" || !q.ReadAt.Equal(e.now) {
+		t.Fatalf("after a good read: %+v", q)
+	}
+	if got := e.warned(); len(got) != 1 {
+		t.Fatalf("warnings after a good read: %q", got)
+	}
+}
+
+// Case 3: a wait over 5 minutes that the read did not see is read once more
+// before it counts: it is cleared, confirmed, or left out of every decision.
+func TestLongWaitIsConfirmedByOneRead(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	old := e.t0.Add(-12 * time.Minute)
+	// GitHub lists a run that waits for an approval under neither status the
+	// fast read asks for, so only the full sync sees its jobs.
+	started := e.hub.add("acme/web", 1, old, "waiting", []string{"self-hosted", "a"}, "queued")
+	e.hub.add("acme/web", 2, old, "waiting", []string{"self-hosted", "b"}, "queued")
+	e.hub.add("acme/web", 3, old, "waiting", []string{"self-hosted", "c"}, "queued")
+	e.full()
+	if q := e.queue(); len(q.Waiting) != 3 {
+		t.Fatalf("after the full sync: %+v", q)
+	}
+	// One starts; of the two that still wait, one can't be read.
+	e.hub.edit(func() {
+		at := e.t0.Add(30 * time.Second)
+		started.jobs[0].Status, started.jobs[0].Started = "in_progress", &at
+		e.hub.fail = func(path string) bool { return strings.HasSuffix(path, "/runs/3/jobs") }
+		e.hub.paths = nil
+	})
+	e.read(2 * time.Minute)
+	reads := map[string]int{}
+	for _, p := range e.hub.paths {
+		if path, _, _ := strings.Cut(p, "?"); strings.HasSuffix(path, "/jobs") {
+			reads[path[strings.Index(path, "/runs/"):]]++
+		}
+	}
+	if len(reads) != 3 || reads["/runs/1/jobs"] != 1 || reads["/runs/2/jobs"] != 1 || reads["/runs/3/jobs"] != 1 {
+		t.Fatalf("job reads to confirm the long waits: %v", reads)
+	}
+	q := e.queue()
+	if len(q.Waiting) != 2 {
+		t.Fatalf("after the read: %+v", q)
+	}
+	byID := map[int64]bool{}
+	for _, j := range q.Waiting {
+		byID[j.ID] = j.EarlierRead
+	}
+	if earlier, ok := byID[20]; !ok || earlier {
+		t.Fatalf("the confirmed job: listed %v, earlier read %v", ok, earlier)
+	}
+	if earlier, ok := byID[30]; !ok || !earlier {
+		t.Fatalf("the job that could not be read: listed %v, earlier read %v", ok, earlier)
+	}
+	// Only the confirmed wait warns, and only it may start a machine.
+	if got := e.warned(); len(got) != 1 || !strings.Contains(got[0], "b") {
+		t.Fatalf("warnings: %q", got)
+	}
+	settings, err := e.s.Store.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.s.waitingPicture(t.Context(), e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := e.s.scalerInput(t.Context(), e.now, p, settings, scalerLast{})
+	if err != nil || len(in.Demand) != 2 {
+		t.Fatalf("scaler demand %+v: %v", in.Demand, err)
+	}
+	for _, d := range in.Demand {
+		if d.StopOnly != (d.ID == "30") {
+			t.Fatalf("job %s: stop only %v", d.ID, d.StopOnly)
+		}
+	}
+}
+
+// Case 3, in the full sync: it confirms an unchanged run without reading its
+// jobs again, but not one with a wait over 5 minutes whose jobs were last
+// read more than 3 minutes ago. That one costs one conditional read.
+func TestFullSyncReadsALongWaitItself(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.hub.add("acme/web", 1, e.t0.Add(-12*time.Minute), "queued", selfHosted, "queued")
+	e.hub.add("acme/web", 2, e.t0.Add(-time.Minute), "queued", selfHosted, "queued")
+	e.full()
+	jobReads := func() map[string]int {
+		reads := map[string]int{}
+		for _, p := range e.hub.paths {
+			if path, _, _ := strings.Cut(p, "?"); strings.HasSuffix(path, "/jobs") {
+				reads[path[strings.Index(path, "/runs/"):]]++
+			}
+		}
+		return reads
+	}
+	// Two minutes on both runs are unchanged and were read recently enough.
+	e.hub.edit(func() { e.hub.paths = nil })
+	e.now = e.t0.Add(2 * time.Minute)
+	e.full()
+	if got := jobReads(); len(got) != 0 {
+		t.Fatalf("job reads two minutes after the last: %v", got)
+	}
+	// Four minutes on, the long wait is read again; the short one is not.
+	e.hub.edit(func() { e.hub.paths = nil })
+	e.now = e.t0.Add(4 * time.Minute)
+	e.full()
+	if got := jobReads(); len(got) != 1 || got["/runs/1/jobs"] != 1 {
+		t.Fatalf("job reads four minutes after the last: %v", got)
+	}
+	if q := e.queue(); len(q.Waiting) != 2 || q.Waiting[0].EarlierRead || q.Waiting[1].EarlierRead || !q.ReadAt.Equal(e.now) {
+		t.Fatalf("after the full sync: %+v", q)
+	}
+}
+
+// Case 4: a pending job waits its turn in a concurrency group, not for a
+// runner.
+func TestPendingIsNotWaitingForARunner(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.hub.add("acme/web", 1, e.t0.Add(5*time.Second), "queued", selfHosted, "queued", "pending")
+	e.read(10 * time.Second)
+	q := e.queue()
+	if len(q.Waiting) != 1 || q.Waiting[0].ID != 10 || q.Pending != 1 {
+		t.Fatalf("%+v", q)
+	}
+	p, err := e.s.waitingPicture(t.Context(), e.now)
+	if err != nil || p.now.Jobs != 1 || p.now.PendingJobs != 1 {
+		t.Fatalf("waiting now: %d jobs, %d pending: %v", p.now.Jobs, p.now.PendingJobs, err)
+	}
+	totals, err := e.s.Store.OpenJobTotals(t.Context(), e.t0.Add(-time.Hour), e.now)
+	if err != nil || totals.Queued != 1 || totals.Pending != 1 {
+		t.Fatalf("open totals %+v: %v", totals, err)
+	}
+}
+
+func (e *queueEnv) fastCount() int {
+	e.Helper()
+	var key string
+	if _, err := e.s.Store.GetState(e.Context(), "github_poll_budget_key", &key); err != nil {
+		e.Fatal(err)
+	}
+	b, err := e.s.readGitHubBudget(e.Context(), key)
+	if err != nil {
+		e.Fatal(err)
+	}
+	n := 0
+	for _, c := range b.FastMinutes {
+		n += c
+	}
+	return n
+}
+
+// Case 5: nothing changed on GitHub between two fast reads: every answer of
+// the second is a 304, and it counts no request.
+func TestQueueReadUnchangedCostsNothing(t *testing.T) {
+	e := queueTest(t, "acme/web", "acme/api")
+	e.hub.add("acme/web", 1, e.t0.Add(5*time.Second), "queued", selfHosted, "queued", "queued")
+	run := e.hub.add("acme/api", 2, e.t0.Add(5*time.Second), "queued", selfHosted, "queued")
+	e.hub.start(run, 0, e.t0.Add(8*time.Second))
+	e.read(10 * time.Second)
+	ok, same, _ := e.hub.counts()
+	counted := e.fastCount()
+	if counted == 0 {
+		t.Fatal("the first read counted no request")
+	}
+	e.read(130 * time.Second)
+	ok2, same2, _ := e.hub.counts()
+	// Two lists per repository and the jobs of both open runs.
+	if ok2 != ok || same2-same != 6 || e.fastCount() != counted {
+		t.Fatalf("second read: %d answers with a body, %d not modified, %d counted (was %d)", ok2-ok, same2-same, e.fastCount(), counted)
+	}
+	if q := e.queue(); len(q.Waiting) != 2 || !q.ReadAt.Equal(e.now) || q.Waiting[0].EarlierRead {
+		t.Fatalf("the unchanged read did not confirm the queue: %+v", q)
+	}
+}
+
+// Case 6: under the floor of a sync on request the fast read pauses and says
+// so. The full sync, which has a lower floor, goes on and refreshes the queue.
+func TestQueueReadPausesUnderTheFloor(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.hub.add("acme/web", 1, e.t0.Add(5*time.Second), "queued", selfHosted, "queued")
+	e.read(10 * time.Second)
+	readAt := e.now
+	e.hub.edit(func() { e.hub.remaining = syncNowFloor - 100 })
+	e.read(130 * time.Second) // learns the count from its first answer, and stops
+	_, _, before := e.hub.counts()
+	e.read(250 * time.Second)
+	if _, _, after := e.hub.counts(); after != before {
+		t.Fatalf("%d requests while paused", after-before)
+	}
+	gh := e.status()
+	if q := gh.Queue; q.PauseReason != api.GitHubPauseReserve || q.PausedUntil == nil || !q.PausedUntil.After(e.now) || q.Failed || !q.ReadAt.Equal(readAt) || !q.Stale {
+		t.Fatalf("paused: %+v", q)
+	}
+	if gh.PauseReason != "" || gh.NextRetryAt != nil {
+		t.Fatalf("the full sync is paused too: %+v", gh)
+	}
+	e.now = e.t0.Add(400 * time.Second)
+	e.full()
+	gh = e.status()
+	if _, _, after := e.hub.counts(); after == before || gh.PauseReason != "" || gh.LastError != "" || gh.LastSuccessAt == nil || !gh.LastSuccessAt.Equal(e.now) {
+		t.Fatalf("the full sync did not run: %+v", gh)
+	}
+	if q := gh.Queue; q.PauseReason != api.GitHubPauseReserve || !q.ReadAt.Equal(e.now) || q.Stale {
+		t.Fatalf("after the full sync: %+v", q)
+	}
+}
+
+// Case 7: the queue comes with the time of its read, and the scaler decides
+// nothing on one older than its limit. A wait counts from the read that first
+// saw the job queued.
+func TestScalerNeverActsOnAnOldQueueRead(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	created := e.t0.Add(10 * time.Second)
+	e.hub.add("acme/web", 1, created, "queued", selfHosted, "queued")
+	e.read(15 * time.Second)
+	readAt := e.now
+	if q := e.queue(); !q.ReadAt.Equal(readAt) || len(q.Waiting) != 1 {
+		t.Fatalf("%+v", q)
+	}
+	settings, err := e.s.Store.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Scaler.StartEnabled = true
+	input := func(at time.Duration) scaler.Input {
+		t.Helper()
+		e.now = readAt.Add(at)
+		p, err := e.s.waitingPicture(t.Context(), e.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := e.s.scalerInput(t.Context(), e.now, p, settings, scalerLast{})
+		if err != nil || len(in.Demand) != 1 {
+			t.Fatalf("scaler input %+v: %v", in, err)
+		}
+		return in
+	}
+	in := input(time.Minute)
+	if in.Stale || in.Now.Sub(in.Demand[0].Since) != time.Minute {
+		t.Fatalf("a minute after the read: stale %v, wait %s", in.Stale, in.Now.Sub(in.Demand[0].Since))
+	}
+	in = input(store.QueueStaleAfter + time.Second)
+	if d := scaler.Decide(in); !in.Stale || !d.Stale || len(d.Actions) != 0 {
+		t.Fatalf("on a read older than the limit: stale %v, %d actions", in.Stale, len(d.Actions))
+	}
+}
+
+// Case 8: "Sync now" is the fast read unless the full sync is asked for, and
+// one 30 s limit covers both.
+func TestSyncNowIsTheFastRead(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	post := func(body string) int {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		e.s.handleGitHubRetry(rec, httptest.NewRequest("POST", "/api/ui/github/sync", strings.NewReader(body)))
+		return rec.Code
+	}
+	listings := func() (fast, full int) {
+		e.hub.mu.Lock()
+		defer e.hub.mu.Unlock()
+		for _, p := range e.hub.paths {
+			switch {
+			case strings.Contains(p, "/actions/runs?") && strings.Contains(p, "status="):
+				fast++
+			case strings.Contains(p, "/actions/runs?") && strings.Contains(p, "created="):
+				full++
+			}
+		}
+		e.hub.paths = nil
+		return fast, full
+	}
+	listings()
+	e.now = e.t0.Add(time.Minute)
+	if code := post(""); code != http.StatusAccepted || e.s.jobs.retry.pending() == "" || e.s.jobs.retry.wantsFull() {
+		t.Fatalf("without a body: %d, pending %q, full %v", code, e.s.jobs.retry.pending(), e.s.jobs.retry.wantsFull())
+	}
+	e.read(time.Minute)
+	if fast, full := listings(); fast != 2 || full != 0 || e.s.jobs.retry.pending() != "" {
+		t.Fatalf("the read it started: %d status listings, %d full ones", fast, full)
+	}
+	// Within the 30 s: neither kind starts.
+	e.now = e.t0.Add(time.Minute + 29*time.Second)
+	for _, body := range []string{"", `{"full": true}`, `{"full": false}`} {
+		if code := post(body); code != http.StatusTooManyRequests || e.s.jobs.retry.pending() != "" {
+			t.Fatalf("%q within the limit: %d", body, code)
+		}
+	}
+	if code := post(`{"full": "yes"}`); code != http.StatusBadRequest {
+		t.Fatalf("a bad body: %d", code)
+	}
+	e.now = e.t0.Add(time.Minute + 31*time.Second)
+	if code := post(`{"full": true}`); code != http.StatusAccepted || !e.s.jobs.retry.wantsFull() {
+		t.Fatalf("with full: %d, full %v", code, e.s.jobs.retry.wantsFull())
+	}
+	e.full()
+	if fast, full := listings(); full == 0 || fast != 0 || e.s.jobs.retry.pending() != "" || e.s.jobs.retry.wantsFull() {
+		t.Fatalf("the full sync it started: %d status listings, %d full ones", fast, full)
+	}
+	// A fast read asked for while a full one is pending stays a full one.
+	e.now = e.t0.Add(3 * time.Minute)
+	if post(`{"full": true}`) != http.StatusAccepted || post("") != http.StatusAccepted || !e.s.jobs.retry.wantsFull() {
+		t.Fatal("a pending full sync became a fast read")
+	}
+}
+
+// The requests of the fast read, counted on a GitHub that answers 304 for
+// what has not changed: an hour of 30 runs with 130 jobs and one of 300 runs
+// with 1,500 jobs, in two repositories, read every 60 and every 120 seconds.
+// A job starts 20 s after its run was created, the next one 40 s later, and
+// each runs 4 minutes. No cap applies here: this is what the read asks for.
+func TestQueueReadRequestsPerHour(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		runs, jobs, intervalS int
+		atMost                int
+	}{
+		{"quiet hour, 120 s", 30, 130, 120, 320},
+		{"quiet hour, 60 s", 30, 130, 60, 420},
+		{"busy hour, 120 s", 300, 1500, 120, 1800},
+		{"busy hour, 60 s", 300, 1500, 60, 3000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := queueTest(t, "acme/web", "acme/api")
+			// No cap, and an allowance that never gets low.
+			e.s.jobs.requestLimit = 1 << 20
+			e.hub.edit(func() { e.hub.remaining = 1 << 20 })
+			var key string
+			if _, err := e.s.Store.GetState(t.Context(), "github_poll_budget_key", &key); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.s.editGitHubBudget(t.Context(), key, func(b *githubBudget) error { b.Remaining = nil; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.s.Store.PutSetting(t.Context(), store.SettingQueueIntervalS, tc.intervalS); err != nil {
+				t.Fatal(err)
+			}
+			type event struct {
+				at time.Duration
+				do func()
+			}
+			var events []event
+			left := tc.jobs
+			for i := range tc.runs {
+				n := left / (tc.runs - i)
+				left -= n
+				created := time.Duration(i) * time.Hour / time.Duration(tc.runs)
+				var hr *hubRun
+				events = append(events, event{created, func() {
+					statuses := slices.Repeat([]string{"queued"}, n)
+					hr = e.hub.add([]string{"acme/web", "acme/api"}[i%2], int64(1000+i), e.t0.Add(created), "queued", selfHosted, statuses...)
+				}})
+				for k := range n {
+					start := created + 20*time.Second + time.Duration(k)*40*time.Second
+					end := start + 4*time.Minute
+					events = append(events, event{start, func() { e.hub.start(hr, k, e.t0.Add(start)) }}, event{end, func() {
+						e.hub.edit(func() {
+							at := e.t0.Add(end)
+							hr.jobs[k].Status, hr.jobs[k].Conclusion, hr.jobs[k].Completed, hr.run.Updated = "completed", "success", &at, at
+							if !slices.ContainsFunc(hr.jobs, func(j github.Job) bool { return j.Status != "completed" }) {
+								hr.run.Status, hr.run.Conclusion = "completed", "success"
+							}
+						})
+					}})
+				}
+			}
+			slices.SortStableFunc(events, func(a, b event) int { return int(a.at - b.at) })
+			base, _, _ := e.hub.counts()
+			hour, lists := 0, 0
+			step := time.Duration(tc.intervalS) * time.Second
+			for at := step; at <= time.Hour+15*time.Minute; at += step {
+				for len(events) > 0 && events[0].at <= at {
+					events[0].do()
+					events = events[1:]
+				}
+				e.read(at)
+				if q := e.status().Queue; q.Failed || q.PauseReason != "" || !q.ReadAt.Equal(e.now) {
+					t.Fatalf("read at %s: %+v", at, q)
+				}
+				if at == time.Hour {
+					ok, _, _ := e.hub.counts()
+					hour = ok - base
+				}
+			}
+			e.hub.mu.Lock()
+			for _, p := range e.hub.paths {
+				if strings.Contains(p, "/actions/runs?status=") || strings.Contains(p, "&status=") {
+					lists++
+				}
+			}
+			e.hub.mu.Unlock()
+			totals, err := e.s.Store.OpenJobTotals(t.Context(), e.t0.Add(-time.Hour), e.now)
+			if err != nil || totals.Total != 0 || len(events) != 0 {
+				t.Fatalf("jobs still open after the last read: %+v, %d events left: %v", totals, len(events), err)
+			}
+			t.Logf("%s: %d requests counted in the hour (%d runs, %d jobs; %d list requests sent in 75 minutes, 304s included)", tc.name, hour, tc.runs, tc.jobs, lists)
+			if hour > tc.atMost {
+				t.Errorf("%d requests in the hour, more than %d", hour, tc.atMost)
+			}
+		})
+	}
+}

@@ -91,14 +91,17 @@ type liveFixture struct {
 	*scalerFixture
 	az *fakePower
 	mu sync.Mutex
-	gh struct {
+	// runs answers for the runs that the poller reads; nil: there are none.
+	runs *queueHub
+	gh   struct {
 		down   bool
 		job    map[int64]string // status at the fresh read, else as stored
 		runs   string           // status of every run
 		labels map[int64][]string
 		busy   map[int64]bool
 		gone   map[int64]bool
-		reads  int
+		reads  int // of the runner list
+		asked  int // all requests
 		during func()
 		hang   map[int]chan struct{} // reads that wait, by number
 	}
@@ -152,6 +155,7 @@ func (l *liveFixture) setUp(s *api.ScalerSettings) {
 func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.gh.asked++
 	if l.gh.down {
 		w.WriteHeader(http.StatusBadGateway)
 		return
@@ -205,6 +209,8 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		testJSON(l.t, w, map[string]any{"id": id, "run_id": 1, "status": status, "labels": json.RawMessage(labels), "created_at": time.Unix(created, 0).UTC(), "runner_id": nil})
 	case p == "/repos/acme/web/actions/runs/1":
 		testJSON(l.t, w, map[string]any{"id": 1, "status": l.gh.runs})
+	case l.runs != nil && strings.HasPrefix(p, "/repos/acme/web/actions/runs"):
+		l.runs.ServeHTTP(w, r)
 	default:
 		http.NotFound(w, r)
 	}

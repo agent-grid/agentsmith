@@ -115,6 +115,8 @@ const SCALER_WORDS = {
   azure_sign_in: "Can't sign in to Azure",
   certificate: 'Certificate for Azure ends soon',
   cant_read: "can't be read, never started or stopped",
+  jobs_stale: 'Waiting jobs were read too long ago: no machine starts or stops',
+  runners_stale: "GitHub's runner list is too old: no start, no stop",
 };
 
 // Everything wrong right now, worst first. Each row: a status shape, the

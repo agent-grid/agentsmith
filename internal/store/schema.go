@@ -637,7 +637,19 @@ ALTER TABLE samples ADD COLUMN run_queue_max     INTEGER;
 ALTER TABLE machines ADD COLUMN cpu_cores   BLOB;
 ALTER TABLE machines ADD COLUMN cpu_cores_t INTEGER;
 `,
-	// v33: what the scaler really does (SPEC.md §3.10). stage: '' for a dry run,
+	// v33 is taken by #644. It is empty here so that this branch's migration
+	// has its number; #644's text replaces this entry when the two meet.
+	`
+SELECT 1;
+`,
+	// v34 (SPEC.md §3.1 "Queue read"): when a read first saw the job waiting
+	// for a runner (status queued), and first saw it started. NULL: never
+	// seen so, or stored before.
+	`
+ALTER TABLE jobs ADD COLUMN first_waiting_at      INTEGER;
+ALTER TABLE jobs ADD COLUMN first_started_seen_at INTEGER;
+`,
+	// v35: what the scaler really does (SPEC.md §3.10). stage: '' for a dry run,
 	// sent before Azure is asked, stopping while Azure
 	// says so, confirmed once it is done. at is when it was decided.
 	// runners.quiet_since is idle_since over gaps between heartbeats.

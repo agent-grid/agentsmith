@@ -243,7 +243,7 @@ func mcpCounts(c api.Counts) mcp.Counts {
 
 // mcpLive is fleet_summary.live.
 func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
-	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished,
+	out := mcp.LiveJobs{Waiting: l.Waiting, Pending: l.Pending, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished,
 		WaitingEarlierRead: mcpEarlierRead(l.WaitingEarlierRead), RunningEarlierRead: mcpEarlierRead(l.RunningEarlierRead)}
 	if l.OldestCreatedAt != nil {
 		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
@@ -371,6 +371,9 @@ func mcpSync(g api.GitHubStatus) mcp.SyncState {
 		out.Error, out.PauseReason = mcp.SyncErrRateLimited, g.PauseReason
 	}
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && !g.Stale
+	if q := g.Queue; q != nil {
+		out.QueueReadAt, out.QueueStale, out.QueuePauseReason = mcp.TimePtr(q.ReadAt), q.Stale, q.PauseReason
+	}
 	return out
 }
 

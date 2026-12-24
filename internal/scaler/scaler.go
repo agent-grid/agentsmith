@@ -29,7 +29,7 @@ const (
 
 // Why a machine is not started or not stopped.
 const (
-	Stale          = "stale"          // the demand was not read recently: nothing is decided
+	Stale          = "jobs_stale"     // the demand was not read recently: nothing is decided
 	Held           = "held"           // someone holds the machine
 	Reserved       = "reserved"       // kept for one kind of work
 	Draining       = "draining"       // someone is taking it out of service
@@ -245,6 +245,9 @@ type Decision struct {
 	Mismatch []Mismatch
 	States   []State
 	On       int // listed machines on, or not known to be off
+	// Holding is the demand over the limit that alone keeps machines on which
+	// are due to be stopped.
+	Holding []string
 }
 
 // Decide is the whole decision.
@@ -324,11 +327,12 @@ type decider struct {
 	stopped    map[string]bool // machines that are being stopped, or would be off by now
 	failed     map[string]bool
 	stopFailed map[string]bool
-	stopping   map[string]bool // of stopped, those really being stopped: on until that is confirmed
-	hourly     float64         // what the machines on and being started cost an hour
-	spent      float64         // an upper bound of what the day cost so far
-	held       map[string]bool // machines kept for work that waits
-	noStart    Refusal         // why nothing at all is started; Reason "" when that is not so
+	stopping   map[string]bool     // of stopped, those really being stopped: on until that is confirmed
+	hourly     float64             // what the machines on and being started cost an hour
+	spent      float64             // an upper bound of what the day cost so far
+	held       map[string]bool     // machines kept for work that waits
+	heldFor    map[string][]string // of held, by which demand over the limit
+	noStart    Refusal             // why nothing at all is started; Reason "" when that is not so
 }
 
 func (d *decider) machine(id string) (Machine, bool) {
@@ -706,6 +710,7 @@ func (d *decider) stop() {
 		}
 		why, req := d.keep(m)
 		if why == WorkWaits {
+			d.out.Holding = append(d.out.Holding, d.heldFor[m.ID]...)
 			continue
 		}
 		if why = cmp.Or(why, m.CantStop); why != "" {
@@ -742,7 +747,7 @@ func (d *decider) stopOrder() []Machine {
 // on; those machines stay on, and no more of them than the work needs. Machines
 // that would not be stopped now anyway come first, then those stopped last.
 func (d *decider) hold() {
-	d.held = map[string]bool{}
+	d.held, d.heldFor = map[string]bool{}, map[string][]string{}
 	type place struct {
 		Slot
 		machine string
@@ -802,6 +807,9 @@ func (d *decider) hold() {
 	for _, p := range places {
 		if p.work >= 0 {
 			d.held[p.machine] = true
+			if w := d.in.Demand[p.work]; !w.StopOnly && d.in.Now.Sub(w.Since) > d.in.Settings.Wait {
+				d.heldFor[p.machine] = append(d.heldFor[p.machine], w.ID)
+			}
 		}
 	}
 }

@@ -151,7 +151,16 @@ func (f *scalerFixture) sync() {
 	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET synced_at = ? WHERE status <> 'completed'`, now.Unix()); err != nil {
 		f.t.Fatal(err)
 	}
+	f.queueRead(now)
 	f.groups(now)
+}
+
+// queueRead is a read of the queue that began at at.
+func (f *scalerFixture) queueRead(at time.Time) {
+	f.t.Helper()
+	if err := f.e.st.SaveQueueRead(f.t.Context(), api.QueueRead{ReadAt: &at}); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *scalerFixture) groups(at time.Time) {
@@ -188,6 +197,7 @@ func (f *scalerFixture) sample() {
 	if err := f.e.srv.recordQueueSample(f.t.Context(), f.e.now()); err != nil {
 		f.t.Fatal(err)
 	}
+	f.e.srv.decideNow(f.t.Context())
 }
 
 // off turns machine i off, long enough ago for every list to say so.
@@ -236,7 +246,7 @@ func (f *scalerFixture) rows() []string {
 	out := []string{}
 	for _, a := range f.read().Actions {
 		n := map[string]string{"": "-", f.id[0]: "1", f.id[1]: "2"}[a.MachineID]
-		out = append(out, strings.Join(strings.Fields(a.Action+" "+n+" "+a.Refused+" "+a.Detail+" "+a.Ended), " "))
+		out = append(out, strings.Join(strings.Fields(a.Action+" "+n+" "+a.Refused+" "+strings.TrimPrefix(a.Detail, notCheckedAgain)+" "+a.Ended), " "))
 	}
 	slices.Reverse(out)
 	return out
@@ -294,18 +304,24 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 	f.off(1)
 	f.minute()
 	f.job("queued", "", time.Hour)
-	for name, change := range map[string]func(*api.GitHubStatus){
-		"last read an hour ago": func(g *api.GitHubStatus) { at := f.e.now().Add(-time.Hour); g.LastSuccessAt = &at },
-		"never read":            func(g *api.GitHubStatus) { g.LastSuccessAt = nil },
-		"paused":                func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseBudget },
+	for name, change := range map[string]func(*api.QueueRead){
+		"last read an hour ago": func(q *api.QueueRead) { at := f.e.now().Add(-time.Hour); q.ReadAt = &at },
+		"never read":            func(q *api.QueueRead) { q.ReadAt = nil },
+		"failed":                func(q *api.QueueRead) { q.Failed = true },
 	} {
 		f.e.advance(time.Minute)
 		f.sync()
-		f.status(change)
+		now := f.e.now()
+		q := api.QueueRead{ReadAt: &now}
+		change(&q)
+		if err := f.e.st.SaveQueueRead(t.Context(), q); err != nil {
+			t.Fatal(err)
+		}
 		f.sample()
-		if st := f.read(); !st.Stale || len(st.Actions) != 0 {
+		if st := f.read(); !st.Stale || st.On != 0 || st.DryRunUSD != 0 {
 			t.Errorf("%s: %+v", name, st)
 		}
+		f.wantRows("start 1 jobs_stale", "start 2 jobs_stale") // once
 	}
 	// The last sync did not read this job, only one before: no demand.
 	f.e.advance(time.Minute)
@@ -314,9 +330,9 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sample()
-	f.wantRows()
+	f.wantRows("start 1 jobs_stale", "start 2 jobs_stale")
 	f.minute()
-	f.wantRows("start 1", "start 2")
+	f.wantRows("start 1 jobs_stale", "start 2 jobs_stale", "start 1", "start 2")
 }
 
 func TestScalerStops(t *testing.T) {

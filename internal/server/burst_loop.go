@@ -375,10 +375,11 @@ func (s *Server) burstSample(ctx context.Context, at time.Time) (burst.Sample, e
 	if err != nil {
 		return out, err
 	}
-	_, queued, err := s.waitingJobs(ctx, at, gh)
+	q, err := s.queue(ctx, at, gh)
 	if err != nil {
 		return out, err
 	}
+	queued := q.Ready
 	in := burst.Input{Now: openJobsAt(at, gh), Settings: settings.Burst}
 	public := s.publicRepos(ctx, at)
 	for _, j := range queued {

@@ -1,0 +1,380 @@
+package server
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+)
+
+// When the scaler decides, and how old what it decides on may be (SPEC.md §3.10
+// "How old it may be"). The waiting jobs come from Server.queue, whose Stale
+// ends every start and stop. GitHub's runner lists, and a job behind a start,
+// are read here, and only when something is due.
+
+const (
+	scalerEvery    = time.Minute
+	scalerListAge  = 90 * time.Second // an older runner list says nothing
+	scalerAsks     = 20               // jobs asked about in one decision
+	scalerReadTime = 20 * time.Second // for all reads of one decision
+)
+
+const (
+	refusedLists = "runners_stale"
+	// notCheckedAgain is the detail of a dry run's row while GitHub is read with
+	// a person's login: then no read is made for it.
+	notCheckedAgain = "not_checked_again"
+)
+
+// decideLoop decides once in scalerEvery, and at once when the queue was read.
+func (s *Server) decideLoop(ctx context.Context) {
+	for {
+		s.decideNow(ctx)
+		timer := time.NewTimer(scalerEvery)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		case <-s.scaler.wake:
+			timer.Stop()
+		}
+	}
+}
+
+func (s *Server) wakeScaler() {
+	select {
+	case s.scaler.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) decideNow(ctx context.Context) {
+	now := s.Now().UTC().Truncate(time.Second)
+	settings, err := s.Store.Settings(ctx)
+	if err == nil && settings.Scaler.Mode == api.ScalerOff {
+		return
+	}
+	var p waitPicture
+	if err == nil {
+		p, err = s.waitingPicture(ctx, now)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			s.Log.Warn("no scaler decision", "err", err)
+		}
+		return
+	}
+	s.scale(ctx, now, p, settings)
+}
+
+// notDone is a start or stop that would have been decided, and why it was not.
+type notDone struct {
+	scaler.Action
+	why string
+}
+
+// decide is one decision, with what it has to read. An old runner list only
+// says which machines may be due: with nothing due nothing is read.
+func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, d scaler.Decision, not []notDone, detail string, err error) {
+	failed := map[string]bool{} // jobs GitHub could not say anything about
+	again := func() error {
+		if in, err = s.scalerInput(ctx, now, p, settings, last); err != nil {
+			return err
+		}
+		for i := range in.Demand {
+			in.Demand[i].StopOnly = in.Demand[i].StopOnly || failed[in.Demand[i].ID]
+		}
+		for i := range in.Machines {
+			m := &in.Machines[i]
+			from, seen := last.OnSince[m.ID]
+			switch {
+			case !m.Listed || m.Power == scaler.Off || m.Power == scaler.PowerNotKnown && !seen:
+				continue
+			case !seen || from.After(now):
+				from = now.UTC()
+			}
+			m.OnFrom = from
+		}
+		s.refusedTries(&in, now)
+		d = scaler.Decide(in)
+		return nil
+	}
+	s.newestLists(now, &p, false)
+	if err = again(); err != nil {
+		return
+	}
+	if in.Stale { // what it would do, for the record only
+		would := in
+		would.Stale = false
+		for _, a := range scaler.Decide(would).Actions {
+			not = append(not, notDone{a, scaler.Stale})
+		}
+		return
+	}
+	if len(d.Actions)+len(d.Holding) == 0 {
+		return
+	}
+
+	first := d.Actions
+	client, login := s.scalerClient(ctx)
+	readCtx, cancel := context.WithTimeout(ctx, scalerReadTime)
+	defer cancel()
+	if client != nil {
+		s.readOldLists(readCtx, client, now, p, settings.Scaler)
+	}
+	s.newestLists(now, &p, true)
+	if err = again(); err != nil {
+		return
+	}
+	proven, lost := map[string]bool{}, map[string]scaler.Action{}
+	isProven := func(a scaler.Action) bool {
+		return a.Stop || slices.ContainsFunc(a.Demand, func(id string) bool { return proven[id] })
+	}
+	for asked := 0; client != nil && asked < scalerAsks; {
+		changed, n := false, asked
+		ask := func(id string) (ok bool) {
+			i := slices.IndexFunc(in.Demand, func(w scaler.Demand) bool { return w.ID == id })
+			if i < 0 || proven[id] || failed[id] || asked >= scalerAsks {
+				return false
+			}
+			asked++
+			state, err := s.askJob(readCtx, client, p, in.Demand[i])
+			if err != nil {
+				s.Log.Warn("GitHub could not say whether a job still waits", "job", id, "err", err)
+				failed[id] = true
+			}
+			proven[id] = err == nil && state == jobReady
+			changed = changed || !proven[id]
+			return true
+		}
+		for _, a := range d.Actions {
+			if isProven(a) {
+				continue
+			}
+			ids := a.Takes
+			if len(ids) == 0 { // the second machine of a step
+				ids = a.Demand
+			}
+			for _, id := range ids {
+				if ask(id) { // one that waits is enough
+					break
+				}
+			}
+			if slices.ContainsFunc(ids, func(id string) bool { return failed[id] }) {
+				lost[a.Machine] = a
+			}
+		}
+		for _, id := range d.Holding {
+			ask(id)
+		}
+		if changed {
+			if err = again(); err != nil {
+				return
+			}
+		} else if n == asked {
+			break
+		}
+	}
+	d.Actions = slices.DeleteFunc(d.Actions, func(a scaler.Action) bool {
+		if client != nil && !isProven(a) {
+			lost[a.Machine] = a
+			return true
+		}
+		return false
+	})
+
+	decided := func(m string, stop bool) bool {
+		return slices.ContainsFunc(d.Actions, func(a scaler.Action) bool { return a.Machine == m && a.Stop == stop })
+	}
+	for _, id := range slices.Sorted(maps.Keys(lost)) {
+		if !decided(id, false) {
+			not = append(not, notDone{lost[id], refusedGitHub})
+		}
+	}
+	for _, a := range first {
+		if decided(a.Machine, a.Stop) || lost[a.Machine].Machine != "" || !oldLists(p, a.Machine) {
+			continue
+		}
+		why := refusedLists
+		if login && (a.Stop && in.Settings.Stops || !a.Stop && in.Settings.Starts) {
+			why = refusedLogin
+		}
+		not = append(not, notDone{a, why})
+	}
+	d.Refusals = slices.DeleteFunc(d.Refusals, func(r scaler.Refusal) bool {
+		return slices.ContainsFunc(not, func(n notDone) bool { return n.Machine == r.Machine && n.Stop == r.Stop })
+	})
+	if client == nil {
+		detail = notCheckedAgain
+	}
+	return
+}
+
+// scalerClient reads GitHub for the scaler, from the allowance of the queue
+// read: the full sync uses up its own. nil when it may or can not; login says
+// that only a person's login or token is there.
+func (s *Server) scalerClient(ctx context.Context) (client *github.Client, login bool) {
+	cred, ok, err := s.scalerCredential(ctx)
+	if err == nil && ok {
+		client, err = s.newFastClient(cred, func(int) {})
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			s.Log.Warn("the scaler can't read GitHub", "err", err)
+		}
+		return nil, false
+	}
+	return client, !ok && cred.Source != api.SourceAppToken
+}
+
+func recent(a, b time.Time) bool { return a.Sub(b).Abs() <= scalerListAge }
+
+// newestLists puts what the scaler read of GitHub's runners over the stored
+// lists, where it is newer. With strict every list older than scalerListAge is
+// marked old, and nothing is concluded from it.
+func (s *Server) newestLists(now time.Time, p *waitPicture, strict bool) {
+	p.listing.lists = maps.Clone(p.listing.lists)
+	s.scaler.listsMu.Lock()
+	for scope, l := range s.scaler.lists {
+		select {
+		case <-l.done:
+			if l.err == nil && recent(now, l.at) && l.at.After(p.listing.lists[scope].at) {
+				p.useList(scope, l.runners, l.at)
+			}
+		default:
+		}
+	}
+	s.scaler.listsMu.Unlock()
+	if !strict {
+		return
+	}
+	for scope, l := range p.listing.lists {
+		l.old = !recent(now, l.at)
+		p.listing.lists[scope] = l
+	}
+	p.listing.noAgent = slices.Clone(p.listing.noAgent)
+	for i := range p.listing.noAgent {
+		r := &p.listing.noAgent[i]
+		r.old = !recent(now, r.at)
+	}
+}
+
+// useList replaces what p says of the runners in scope.
+func (p *waitPicture) useList(scope string, list []runnerNow, at time.Time) {
+	read := listRead{at: at, fresh: true}
+	if p.listing.lists == nil {
+		p.listing.lists = map[string]listRead{}
+	}
+	p.listing.lists[scope] = read
+	for _, m := range p.machines {
+		for i := range m.runners {
+			r := &m.runners[i]
+			if strings.ToLower(r.scope) != scope {
+				continue
+			}
+			at := slices.IndexFunc(list, func(n runnerNow) bool {
+				return r.githubID != 0 && n.id == r.githubID || r.githubID == 0 && strings.EqualFold(n.name, r.name)
+			})
+			if r.listed = at >= 0; r.listed {
+				r.ghOnline, r.ghBusy, r.labels, r.unknown = list[at].online, list[at].busy, list[at].labels, ""
+			}
+		}
+	}
+	var others []listedRunner
+	for _, r := range p.listing.noAgent {
+		if strings.ToLower(r.scope) == scope {
+			i := slices.IndexFunc(list, func(n runnerNow) bool { return n.id == r.id && n.online })
+			if i < 0 {
+				continue
+			}
+			r.busy, r.labels, r.listRead = list[i].busy, list[i].labels, read
+		}
+		others = append(others, r)
+	}
+	p.listing.noAgent = others
+}
+
+// oldLists: a runner of the machine is on a list that is too old.
+func oldLists(p waitPicture, id string) bool {
+	return slices.ContainsFunc(p.machines, func(m routeMachine) bool {
+		return m.row.ID == id && slices.ContainsFunc(m.runners, func(r routeRunner) bool { return p.listing.lists[strings.ToLower(r.scope)].old })
+	})
+}
+
+// readOldLists reads GitHub's lists of the listed machines' runners that are
+// too old, at the same time. One that can't be read stays old.
+func (s *Server) readOldLists(ctx context.Context, client *github.Client, now time.Time, p waitPicture, set api.ScalerSettings) {
+	reads := map[string]*sharedList{}
+	for _, m := range p.machines {
+		if !slices.ContainsFunc(set.Machines, func(c api.ScalerMachine) bool { return c.MachineID == m.row.ID }) {
+			continue
+		}
+		for _, r := range m.runners {
+			scope := strings.ToLower(r.scope)
+			if scope != "" && reads[scope] == nil && !recent(now, p.listing.lists[scope].at) {
+				reads[scope] = s.sharedList(client, scope, now)
+			}
+		}
+	}
+	for scope, l := range reads {
+		select {
+		case <-l.done:
+			if l.err != nil {
+				s.Log.Warn("GitHub's runners could not be read for a decision", "scope", scope, "err", l.err)
+			}
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// jobState is what GitHub says of a waiting job when asked for it alone.
+type jobState int
+
+const (
+	jobGone  jobState = iota // over, or it has a runner, or asks for something else
+	jobHeld                  // its run waits for a concurrency group or an approval
+	jobReady                 // it can be given to a runner right now
+)
+
+// jobSaid is an answer that takes a job out of the demand. It counts until the
+// job is on a list that was read later.
+type jobSaid struct {
+	at   time.Time
+	held bool // only starts nothing: it still holds back the one machine it needs
+}
+
+// askJob asks GitHub for w, and remembers when it does not wait.
+func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPicture, w scaler.Demand) (jobState, error) {
+	id, _ := strconv.ParseInt(w.ID, 10, 64)
+	repo := ""
+	for _, j := range p.queued {
+		if j.ID == id {
+			repo = j.Repo
+		}
+	}
+	at := s.Now()
+	state, err := s.jobWaits(ctx, client, repo, id, w.Requires)
+	if err != nil || state == jobReady {
+		return state, err
+	}
+	s.scaler.actMu.Lock()
+	defer s.scaler.actMu.Unlock()
+	maps.DeleteFunc(s.scaler.said, func(_ int64, a jobSaid) bool { return at.Sub(a.at) > waitingHorizon })
+	s.scaler.said[id] = jobSaid{at, state == jobHeld}
+	return state, nil
+}
+
+// jobsSaid is what askJob remembers.
+func (s *Server) jobsSaid() map[int64]jobSaid {
+	s.scaler.actMu.Lock()
+	defer s.scaler.actMu.Unlock()
+	return maps.Clone(s.scaler.said)
+}

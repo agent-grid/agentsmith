@@ -18,6 +18,7 @@ type jobsState struct {
 	retry        syncRetry
 	githubBase   string
 	cycles       int
+	queueCycles  int
 	budgetMu     sync.Mutex
 	requestLimit int // tests only: overrides hourlyLimit when set
 	// etags caches conditional GitHub reads across cycles (SPEC.md §3.1).

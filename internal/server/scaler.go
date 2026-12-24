@@ -34,15 +34,18 @@ type scalerState struct {
 	power    machinePower // for powerFor; nil before the first use
 	powerFor api.ScalerAzure
 
-	actMu   sync.Mutex
-	base    context.Context // of the server's life, for actions
-	acting  map[string]bool // machines that a goroutine works on
-	refused map[refusedKey]refusedTry
-	sendMu  sync.Mutex // from the last check to the row, one at a time
-	listsMu sync.Mutex
-	lists   map[string]*sharedList // the last fresh read, by scope
-	listMax time.Duration          // scalerSendAge, but for tests
-	stops   chan struct{}          // scalerStops at once
+	actMu    sync.Mutex
+	base     context.Context // of the server's life, for actions
+	acting   map[string]bool // machines that a goroutine works on
+	refused  map[refusedKey]refusedTry
+	checking func()     // for tests: right before sendMu is taken
+	sendMu   sync.Mutex // from the last check to the row, one at a time
+	listsMu  sync.Mutex
+	lists    map[string]*sharedList // the last fresh read, by scope
+	listMax  time.Duration          // scalerSendAge, but for tests
+	stops    chan struct{}          // scalerStops at once
+	said     map[int64]jobSaid      // under actMu, by job id
+	wake     chan struct{}          // the queue was read
 }
 
 func (s *Server) initScaler() {
@@ -50,6 +53,7 @@ func (s *Server) initScaler() {
 	s.scaler.acting, s.scaler.refused = map[string]bool{}, map[refusedKey]refusedTry{}
 	s.scaler.lists, s.scaler.stops = map[string]*sharedList{}, make(chan struct{}, scalerStops)
 	s.scaler.listMax = scalerSendAge
+	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
 	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
 }
 
@@ -73,6 +77,9 @@ type scalerLast struct {
 	WrongPool []api.ScalerWrongPool `json:"wrong_pool"`
 	// Unsent is unsentStops.
 	Unsent map[string]time.Time `json:"unsent"`
+	// ReadAt is when the jobs were read, StaleSince since when that is too old.
+	ReadAt     *time.Time `json:"read_at,omitempty"`
+	StaleSince *time.Time `json:"stale_since,omitempty"`
 }
 
 // readySince is since when each queued job is ready for a runner: from when it
@@ -87,6 +94,9 @@ func readySince(last scalerLast, now time.Time, stale bool, queued []routing.Job
 		id := strconv.FormatInt(j.ID, 10)
 		since, seen := last.Ready[id]
 		if !seen {
+			since = j.ReadAt // the read that saw it
+		}
+		if since.IsZero() {
 			since = now
 		}
 		if since.After(now) {
@@ -97,8 +107,8 @@ func readySince(last scalerLast, now time.Time, stale bool, queued []routing.Job
 	return out
 }
 
-// scale makes and records one decision, for the queue sample taken at now. It
-// says what went wrong in the log: a sample does not depend on it.
+// scale makes and records one decision, unless one is being made. It says what
+// went wrong in the log.
 func (s *Server) scale(ctx context.Context, now time.Time, p waitPicture, settings api.Settings) {
 	if settings.Scaler.Mode == api.ScalerOff || !s.scaler.mu.TryLock() {
 		return
@@ -116,33 +126,23 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		return err
 	}
 	if prev != "" && now.Equal(last.At) {
-		return nil // decided for this sample already
+		return nil // decided already
 	}
 	if now.Before(last.At) {
 		// Waiting for that time could take days. RecordScaler dates open rows
 		// back to now, and waits and idle times only look shorter.
 		s.Log.Warn("the clock was set back: scaler decisions go on from now", "last", last.At)
 	}
-	in, err := s.scalerInput(ctx, now, p, settings, last)
+	in, d, not, detail, err := s.decide(ctx, now, p, settings, last)
 	if err != nil {
 		return err
 	}
 	onSince := map[string]time.Time{}
-	for i := range in.Machines {
-		m := &in.Machines[i]
-		from, seen := last.OnSince[m.ID]
-		switch {
-		case !m.Listed || m.Power == scaler.Off || m.Power == scaler.PowerNotKnown && !seen:
-			continue
-		case !seen || from.After(now):
-			from = now.UTC()
+	for _, m := range in.Machines {
+		if !m.OnFrom.IsZero() {
+			onSince[m.ID] = m.OnFrom
 		}
-		onSince[m.ID], m.OnFrom = from, from
 	}
-	s.refusedTries(&in, now)
-	// A dry run changes no machine, so it records no power change: that would
-	// put money on hours nobody paid for.
-	d := scaler.Decide(in)
 	live := func(stop bool) bool { return stop && in.Settings.Stops || !stop && in.Settings.Starts }
 	kind := func(stop bool) string {
 		if live(stop) {
@@ -161,13 +161,16 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	if now.Before(last.At) {
 		next.ClockBackAt = &next.At
 	}
+	if at := p.queue.ReadAt.UTC(); !at.IsZero() {
+		next.ReadAt = &at
+	}
 	for _, st := range d.States {
 		next.Machines = append(next.Machines, api.ScalerMachineStatus{MachineID: st.Machine, State: st.State, IdleS: int64(st.Idled / time.Second)})
 	}
 	action := map[bool]string{false: "start", true: "stop"}
 	var rows, act []api.ScalerAction
 	secs := func(d time.Duration) *int64 { v := int64(d / time.Second); return &v }
-	for _, a := range d.Actions {
+	newRow := func(a scaler.Action) api.ScalerAction {
 		row := api.ScalerAction{At: now, MachineID: a.Machine, Action: action[a.Stop], Kind: kind(a.Stop), Refused: a.Refused,
 			Requires: a.Requires, Demand: a.Demand, Takes: a.Takes, USDPerHour: a.USDPerHour, Steps: a.Steps}
 		if a.Stop {
@@ -177,24 +180,42 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		} else {
 			row.WaitedS = secs(a.Waited)
 		}
+		return row
+	}
+	for _, a := range d.Actions {
+		row := newRow(a)
 		if live(a.Stop) {
 			act = append(act, row) // written when it is sent
 		} else {
+			row.Detail = detail
+			rows = append(rows, row)
+		}
+	}
+	refuse := func(ref api.ScalerRefusal, row api.ScalerAction) {
+		next.Refusals = append(next.Refusals, ref)
+		if !slices.Contains(last.Refusals, ref) {
+			row.Refused, row.Detail, row.EndedAt = ref.Reason, ref.Detail, &now
 			rows = append(rows, row)
 		}
 	}
 	for _, r := range append(d.Refusals, s.refusedNow(d.Actions)...) {
 		r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
-		ref := api.ScalerRefusal{MachineID: r.Machine, Action: action[r.Stop], Reason: r.Reason, Requires: r.Requires, Detail: r.Detail}
-		next.Refusals = append(next.Refusals, ref)
-		if !slices.Contains(last.Refusals, ref) {
-			rows = append(rows, api.ScalerAction{At: now, MachineID: r.Machine, Action: ref.Action, Kind: kind(r.Stop), Refused: r.Reason,
-				Detail: r.Detail, Requires: r.Requires, EndedAt: &now})
-		}
+		refuse(api.ScalerRefusal{MachineID: r.Machine, Action: action[r.Stop], Reason: r.Reason, Requires: r.Requires, Detail: r.Detail},
+			api.ScalerAction{At: now, MachineID: r.Machine, Action: action[r.Stop], Kind: kind(r.Stop), Requires: r.Requires})
+	}
+	for _, n := range not { // the row says all that it would have been
+		refuse(api.ScalerRefusal{MachineID: n.Machine, Action: action[n.Stop], Reason: n.why, Requires: n.Requires}, newRow(n.Action))
 	}
 	next.Unsent = s.unsentStops(last, now, act)
 	if d.Stale { // nothing was decided: what was in force stays, and is not new next time
-		next.Refusals = append(next.Refusals, last.Refusals...)
+		for _, r := range last.Refusals {
+			if r.Reason != scaler.Stale && r.Reason != refusedLists {
+				next.Refusals = append(next.Refusals, r)
+			}
+		}
+		if next.StaleSince = last.StaleSince; next.StaleSince == nil || next.StaleSince.After(now) {
+			next.StaleSince = &next.At
+		}
 	}
 	ended := map[int64]string{}
 	for _, e := range d.Ended {
@@ -299,26 +320,30 @@ func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, er
 }
 
 // scalerInput is the demand and the capacity now. Demand is only what the last
-// sync read from GitHub.
+// read of the queue saw (Server.queue), and what askJob found out since.
 func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, settings api.Settings, last scalerLast) (in scaler.Input, err error) {
 	set := settings.Scaler
-	gh, err := s.Store.JobGitHubStatus(ctx)
-	if err != nil {
-		return in, err
-	}
 	second := func(n int) time.Duration { return time.Duration(n) * time.Second }
-	in = scaler.Input{Now: now, Stale: gh.Stale || burstStale(gh, settings.PollIntervalS, now), Settings: scaler.Settings{
+	in = scaler.Input{Now: now, Stale: p.queue.Stale, Settings: scaler.Settings{
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
 	needs := map[string]need{}
 	add := func(n need) string { needs[n.String()] = n; return n.String() }
 	ready := readySince(last, now, in.Stale, p.queued)
+	said := s.jobsSaid()
 	for _, j := range p.queued {
-		if !routing.Hosted(j.Labels) {
-			in.Demand = append(in.Demand, scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
-				// Without labels every runner fits, but it may be meant for a group of others.
-				StopOnly: j.EarlierRead || len(j.Labels) == 0, Unknown: len(j.Labels) == 0})
+		a, asked := said[j.ID]
+		asked = asked && !j.ReadAt.After(a.at)
+		if routing.Hosted(j.Labels) || asked && !a.held {
+			continue
 		}
+		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
+			// Without labels every runner fits, but it may be meant for a group of others.
+			StopOnly: j.EarlierRead || asked || len(j.Labels) == 0, Unknown: len(j.Labels) == 0}
+		if just := now.Add(-scaler.JustReady); asked && w.Since.After(just) {
+			w.Since = just // it is handed out to nobody right now
+		}
+		in.Demand = append(in.Demand, w)
 	}
 	for _, m := range set.MinOn {
 		k := add(newNeed("", m.Labels))
@@ -392,7 +417,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	other := scaler.Machine{Power: scaler.On}
 	for _, r := range p.listing.noAgent {
 		if r.fresh {
-			other.Slots = append(other.Slots, scaler.Slot{Online: true, Free: !r.busy})
+			other.Slots = append(other.Slots, scaler.Slot{Online: !r.old, Free: !r.busy})
 			runners[""] = append(runners[""], r.routing())
 		}
 	}
@@ -493,7 +518,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 	seenOff := !called.IsZero() && f.now.Sub(called) > store.OnlineAfter
 	for _, r := range rm.runners {
 		list, read := f.lists[strings.ToLower(r.scope)]
-		current := read && list.fresh && r.listed
+		current := read && list.fresh && !list.old && r.listed
 		if !current {
 			if why = scalerNotListed; read && r.listed {
 				why = scalerListOld
@@ -609,6 +634,7 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 	for _, r := range rows {
 		names[r.ID] = r.DisplayName
 	}
+	out.GitHubAsOf = last.ReadAt
 	out.AsOf, out.Stale, out.On, out.USDToday, out.Refusals = &last.At, last.Stale, last.On, last.USDToday, last.Refusals
 	if last.WrongPool != nil {
 		out.WrongPool = last.WrongPool

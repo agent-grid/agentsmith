@@ -173,6 +173,9 @@ type githubBudget struct {
 	// pauses only its own requests, once it is used up.
 	Others  map[string]*rateReading
 	Minutes map[int64]int
+	// FastMinutes counts the fast queue read's requests, apart from Minutes:
+	// it has a cap of its own and never slows or pauses the full sync.
+	FastMinutes map[int64]int `json:",omitempty"`
 	// PausedUntil holds a budget pause until resumeHeadroom requests have
 	// expired from the window, so one expired minute does not end it. pause
 	// recomputes it for the cap in effect.
@@ -499,22 +502,121 @@ func (b *rateReading) observeRate(now time.Time, rate github.Rate) {
 
 // refund takes back a request GitHub answered 304: it was reserved before
 // sending but counts neither here nor against GitHub's primary limit.
-func (b *githubBudget) refund(now time.Time, path string) {
+func (b *githubBudget) refund(now time.Time, path string) { b.refundFrom(b.Minutes, now, path) }
+
+func (b *githubBudget) refundFrom(minutes map[int64]int, now time.Time, path string) {
 	minute := now.Truncate(time.Minute).Unix()
-	if b.Minutes[minute] == 0 {
+	if minutes[minute] == 0 {
 		// The request was reserved in an earlier minute: take the newest.
 		minute = 0
-		for m, n := range b.Minutes {
+		for m, n := range minutes {
 			if n > 0 && m > minute {
 				minute = m
 			}
 		}
 	}
-	if b.Minutes[minute] > 0 {
-		b.Minutes[minute]--
+	if minutes[minute] > 0 {
+		minutes[minute]--
 	}
 	if left := b.reserved(path); left != nil {
 		*left++
+	}
+}
+
+// queueIntervalS is the fast queue read's interval in effect for the one in
+// Settings (0: the default). A GitHub user's login is read half as often: its
+// allowance is shared with that person's other tools.
+func (c pollCredential) queueIntervalS(setting int) int {
+	if setting > 0 {
+		return setting
+	}
+	if c.userLogin() {
+		return 120
+	}
+	return 60
+}
+
+// queueFloor is GitHub's remaining count under which the fast queue read
+// stops: the floor of a sync on request (syncNowFloor), which is above every
+// floor of the full sync.
+func (c pollCredential) queueFloor() int { return max(syncNowFloor, c.rateFloor()) }
+
+// queuePerRead is how many counted requests one fast read may make, so that
+// reads at intervalS stay within limit an hour. Runs with waiting jobs are
+// read first (queueCycle.run).
+func queuePerRead(limit, intervalS int) int { return max(8, limit*intervalS/3600) }
+
+// fastPause is a pause of the fast queue read: GitHub asked to wait, its
+// remaining count is at floor or under, or the fast read's own cap, limit
+// requests an hour, is used up.
+func (b *githubBudget) fastPause(now time.Time, limit, floor int) *githubPause {
+	if pause := b.limitPause(now, floor); pause != nil {
+		return pause
+	}
+	count, oldest := 0, int64(0)
+	for minute, n := range b.FastMinutes {
+		if !time.Unix(minute, 0).Add(budgetWindow).After(now) {
+			delete(b.FastMinutes, minute)
+			continue
+		}
+		if count += n; n > 0 && (oldest == 0 || minute < oldest) {
+			oldest = minute
+		}
+	}
+	if count < limit {
+		return nil
+	}
+	return &githubPause{time.Unix(oldest, 0).UTC().Add(budgetWindow), "request budget of the queue read reached", api.GitHubPauseBudget}
+}
+
+// configureFastBudget is configureGitHubBudget for the fast queue read: its
+// requests are counted in FastMinutes against limit, GitHub's answers update
+// the same readings, and it stops at floor (queueFloor).
+func (s *Server) configureFastBudget(client *github.Client, key string, limit func(context.Context) (int, error), floor int, onRequest func(int)) {
+	client.ETags, client.ETagKey = s.jobs.etags, key
+	client.BeforeRequest = func(ctx context.Context, path string) error {
+		hourly, err := limit(ctx)
+		if err != nil {
+			return err
+		}
+		var pause *githubPause
+		err = s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
+			now := s.Now().UTC()
+			if pause = b.fastPause(now, hourly, floor); pause == nil {
+				pause = b.familyPause(now, path)
+			}
+			if pause != nil {
+				return nil
+			}
+			if b.FastMinutes == nil {
+				b.FastMinutes = make(map[int64]int)
+			}
+			b.FastMinutes[now.Truncate(time.Minute).Unix()]++
+			if left := b.reserved(path); left != nil {
+				*left--
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if pause != nil {
+			return pause
+		}
+		onRequest(1)
+		return nil
+	}
+	client.AfterResponse = func(ctx context.Context, rate github.Rate, failure *github.HTTPError) error {
+		return s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
+			now := s.Now().UTC()
+			if rate.NotModified {
+				b.refundFrom(b.FastMinutes, now, rate.Path)
+				rate.NotModified = false
+				onRequest(-1)
+			}
+			b.observe(now, rate, failure)
+			return nil
+		})
 	}
 }
 
