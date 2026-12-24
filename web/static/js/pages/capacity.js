@@ -449,7 +449,7 @@ export function view(ctx, data) {
     main.appendChild(h('section', { class: 'panel' }, emptyPage(ctx, c, settings, win)));
     // The target can be set before there is data to forecast with.
     if (settings) main.appendChild(targetRow(ctx, settings));
-    if (data.costs) main.append(...costPanels(data.costs, fw));
+    if (data.costs !== undefined) main.append(...costPanels(data.costs, fw));
     appendBill(main, data.bill);
     return;
   }

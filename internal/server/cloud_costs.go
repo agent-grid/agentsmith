@@ -109,11 +109,27 @@ func (s *Server) cloudCosts(ctx context.Context, now time.Time) (*api.CloudCosts
 	if err != nil {
 		return nil, err
 	}
-	estimate := map[string]float64{}
+	type estimate struct {
+		usd              float64
+		priced, unpriced int // machines that were on
+	}
+	estimates := map[string]*estimate{}
 	for _, d := range days {
+		e := estimates[d.Day.Format(dayFormat)]
+		if e == nil {
+			e = &estimate{}
+			estimates[d.Day.Format(dayFormat)] = e
+		}
 		p, _ := prices.For(d.Name)
+		if p.PurchaseUSD != nil {
+			continue // owned: on no cloud's bill
+		}
 		t := periodCost(d.MachineOn, p, d.Day, d.Day.AddDate(0, 0, 1))
-		estimate[d.Day.Format(dayFormat)] += t.TotalUSD - t.OwnedUSD
+		e.usd += t.TotalUSD
+		e.unpriced += t.Unpriced
+		if d.OnS > 0 && t.Unpriced == 0 {
+			e.priced++
+		}
 	}
 	loose := 0.0
 	for _, p := range prices {
@@ -126,8 +142,13 @@ func (s *Server) cloudCosts(ctx context.Context, now time.Time) (*api.CloudCosts
 		if err != nil {
 			return nil, err
 		}
-		if usd, ok := estimate[d.Day]; ok && at.Before(today) && !at.Before(since) {
-			usd += loose
+		e := estimates[d.Day]
+		if e == nil || !at.Before(today) || at.Before(since) {
+			continue
+		}
+		out.Days[i].Unpriced = e.unpriced
+		if e.unpriced == 0 || e.priced > 0 {
+			usd := e.usd + loose
 			out.Days[i].EstimateUSD = &usd
 		}
 	}

@@ -102,6 +102,12 @@ func TestCosts(t *testing.T) {
 		t.Errorf("limit %+v", l)
 	}
 
+	// A machine removed this month keeps its costs until then, and says so.
+	exec(`UPDATE machines SET revoked_at = ? WHERE id = 'm_build-2'`, now.Unix())
+	if got = decode[api.VMCosts](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/costs", nil)); !got.Machines[1].Removed || got.Machines[0].Removed || !sameUSD(got.Machines[1].Today.TotalUSD, 80.3*12/730) {
+		t.Errorf("removed: %+v", got.Machines[1])
+	}
+
 	// Runs count once, whatever their number of jobs, and only on our machines.
 	job := func(id, run int, ranOn string, created time.Time) {
 		exec(`INSERT INTO jobs (id, run_id, repo, name, status, conclusion, created_at, ran_on) VALUES (?, ?, 'acme/web', 'test', 'completed', 'success', ?, ?)`, id, run, created.Unix(), ranOn)
@@ -245,11 +251,40 @@ func TestCloudCosts(t *testing.T) {
 	if s, r := got.Services, got.Regions; len(s) != 2 || s[0].Name != "VMs" || !sameUSD(s[0].USD, 5.5) || len(r) != 2 || r[1].Name != "westus" || !sameUSD(r[1].USD, 4) {
 		t.Errorf("parts %+v %+v", s, r)
 	}
+	// The day of the import and the one before are not final yet.
+	for i, want := range []bool{true, true, false, false} {
+		if got.Days[i].Provisional != want {
+			t.Errorf("provisional: %+v", got.Days[i])
+		}
+	}
 	// Whole days of recorded hours have an estimate: address and loose disk are
 	// $26.40 a day, the owned Mac is not in it.
 	for i, want := range []float64{-1, 27.4, 26.9, -1} {
 		if e := got.Days[i].EstimateUSD; (want < 0) != (e == nil) || (e != nil && !sameUSD(*e, want)) {
 			t.Errorf("estimate of %s: %+v, want %v", got.Days[i].Day, e, want)
 		}
+	}
+
+	// A machine that was on without a compute price is said, never $0: beside
+	// the estimate of the others, or in place of one.
+	estimateOf := func(day string) api.CloudCostDay {
+		t.Helper()
+		for _, d := range decode[api.CloudCosts](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/cloud-costs", nil)).Days {
+			if d.Day == day {
+				return d
+			}
+		}
+		t.Fatalf("no %s", day)
+		return api.CloudCostDay{}
+	}
+	exec(`INSERT INTO machines (id, display_name, token_hash, created_at) VALUES ('m_3', 'new-1', 'z', 1)`)
+	exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES ('m_3', ?, 3600, 0), ('m_2', ?, 3600, 0)`, day(9).Unix(), day(9).Unix())
+	if d := estimateOf("2026-05-09"); d.Unpriced != 1 || d.EstimateUSD == nil || !sameUSD(*d.EstimateUSD, 27.4) {
+		t.Errorf("one without a price: %+v", d)
+	}
+	prices = prices[1:2] // the owned Mac alone
+	e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{VMPrices: &prices})
+	if d := estimateOf("2026-05-09"); d.Unpriced != 2 || d.EstimateUSD != nil {
+		t.Errorf("none with a price: %+v", d)
 	}
 }

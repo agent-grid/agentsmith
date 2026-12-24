@@ -68,13 +68,22 @@ func (s *Store) CloudCosts(ctx context.Context) (*api.CloudCosts, error) {
 		}
 		return list, rows.Err()
 	}
-	days, err := parts("day", "1 DESC")
+	rows, err := tx.QueryContext(ctx, `SELECT day, SUM(usd), day >= date(MAX(imported_at), 'unixepoch', '-1 day')
+		FROM cloud_costs WHERE day >= ? GROUP BY day ORDER BY day DESC`, out.Month)
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range days {
-		out.Days = append(out.Days, api.CloudCostDay{Day: d.Name, USD: d.USD})
+	defer rows.Close()
+	for rows.Next() {
+		var d api.CloudCostDay
+		if err := rows.Scan(&d.Day, &d.USD, &d.Provisional); err != nil {
+			return nil, err
+		}
+		out.Days = append(out.Days, d)
 		out.MonthUSD += d.USD
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	if out.Services, err = parts("service", "2 DESC, 1"); err != nil {
 		return nil, err

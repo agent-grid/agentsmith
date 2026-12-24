@@ -40,12 +40,14 @@ export function parseCSV(text) {
   return out;
 }
 
-// 2026-05-10, 2026-05-10T00:00:00Z, 20260510 or Azure's 05/10/2026.
+// 2026-05-10, 2026-05-10T00:00:00Z, 20260510 or Azure's 05/10/2026 as
+// 2026-05-10; null for anything else, and for a day no calendar has.
 function dayOf(v) {
-  let m = /^(\d{4})-?(\d{2})-?(\d{2})(?:$|[T ])/.exec(v);
-  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:$| )/.exec(v);
-  return m ? `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : null;
+  const iso = /^(\d{4})-?(\d{2})-?(\d{2})(?:$|[T ])/.exec(v), us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:$| )/.exec(v);
+  if (!iso && !us) return null;
+  const [y, m, d] = iso ? iso.slice(1) : [us[3], us[1].padStart(2, '0'), us[2].padStart(2, '0')];
+  const day = `${y}-${m}-${d}`, at = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(day) ? day : null;
 }
 
 // The rows to send: the amounts per day, service and region.
@@ -62,7 +64,7 @@ export function billRows(text) {
   lines.forEach((r, i) => {
     const at = k => (r[k] || '').trim(), bad = what => new Error(`Row ${i + 2}: ${what}.`);
     const day = dayOf(at(col.day)), amount = at(cost);
-    if (!day) throw bad('the date can\'t be read');
+    if (!day) throw bad('the date can\'t be read, use 2026-05-10 or 05/10/2026 (month first)');
     if (amount === '' || !Number.isFinite(Number(amount))) throw bad('the cost is not a number');
     if (col.dollars < 0 && at(col.currency).toUpperCase() !== 'USD') throw bad('the currency is not USD');
     const row = { day, service: at(col.service) || 'Unassigned', region: at(col.region).toLowerCase() || 'unassigned', usd: 0 };
@@ -84,15 +86,16 @@ export function billPanel(b, tag = null) {
   return h('section', { class: 'panel', 'data-scope': 'panel:Cloud bill' },
     h('div', { class: 'panel-head' }, h('h2', null, 'Cloud bill'), kit.infoTip([
       'What the cloud billed, from the cost export imported in Settings. Days are UTC.',
-      'The cloud reports about a day late, so the newest two days can still grow.',
+      'Not final: imported on that day or the next, before the cloud had reported all of it. Import it again later.',
       'Estimate: compute, disks and addresses at the prices in Settings, without owned hardware. Traffic is in the bill only.',
     ], { label: 'About cloud bill', key: 'costs:Cloud bill' }), h('span', { class: 'spacer' }), tag,
     h('span', { class: 'muted small', 'data-scope': 'bill-sum' }, mono(usd(b.month_usd)), ` in ${utc(`${b.month}-01`, { month: 'long' })} · `, mono(usd(b.year_usd)), ` in ${b.month.slice(0, 4)}`)),
     h('div', { class: 'panel-body flush' }, parts('services', b.services), parts('regions', b.regions),
       ui.table([
         { label: 'Day', cell: d => dayWord(d.day) },
-        { label: 'Billed', num: true, cell: d => mono(usd(d.usd)) },
-        { label: 'Estimate', num: true, cell: d => (isNum(d.estimate_usd) ? mono(usd(d.estimate_usd)) : kit.dash()) },
+        { label: 'Billed', num: true, cell: d => [mono(usd(d.usd)), d.provisional ? h('span', { class: 'muted small nowrap' }, ' not final') : null] },
+        { label: 'Estimate', num: true, cell: d => [isNum(d.estimate_usd) ? mono(usd(d.estimate_usd)) : kit.dash(),
+          d.unpriced ? h('span', { class: 'muted small nowrap' }, ` + ${d.unpriced} without a price`) : null] },
       ], b.days, { rowKey: d => `bill:${d.day}` })));
 }
 
@@ -108,14 +111,15 @@ export function billImport() {
     say('', 'Importing…');
     try {
       const rows = billRows(await file.text());
-      await api.saveCloudCosts(rows);
+      const saved = await api.saveCloudCosts(rows);
       const days = rows.map(r => r.day).sort(), n = new Set(days).size;
-      say('ok', `Imported ${n} ${n === 1 ? 'day' : 'days'}, ${dayWord(days[0])} to ${dayWord(days[days.length - 1])}: ${usd(rows.reduce((a, r) => a + r.usd, 0))}.`);
+      say('ok', `Imported ${n} ${n === 1 ? 'day' : 'days'}, ${dayWord(days[0])} to ${dayWord(days[days.length - 1])}: ${usd(rows.reduce((a, r) => a + r.usd, 0))}.${saved.days.some(d => d.provisional && days.includes(d.day)) ? ' The newest days are not final.' : ''}`);
     } catch (err) {
       say('err', err.message);
     }
     input.disabled = false;
     input.value = ''; // the same file can be chosen again
   });
-  return h('div', { class: 'cost-bill' }, h('div', { class: 'field' }, h('label', { for: 'bill-file' }, 'Cloud bill, cost export (CSV)'), input), msg);
+  return h('div', { class: 'cost-bill' }, h('div', { class: 'field' }, h('label', { for: 'bill-file' }, 'Cloud bill, cost export (CSV)'), input,
+    h('div', { class: 'muted small' }, 'Replaces the days in the file. A day must be in one file only.')), msg);
 }

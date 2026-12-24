@@ -2208,7 +2208,7 @@ Limits: a machine that slept or hibernated keeps its boot, so that time counts a
 - **Disks, addresses, owned hardware:** every hour from the machine's enrollment until now or its removal, on or off. There is no purchase date, so owned hardware does not stop costing at the end of its lifetime.
 - **A period** starts at 00:00 UTC of the day or month, or at the first recorded hour when that is later (`since`).
 - **The limit** counts today's compute of the machines it names (`Store.VMComputeToday`). `no_price` and `not_recorded` name those it leaves out or may count too low. Once it is reached, the Overview has a warning, which can be dismissed for the rest of the UTC day, and agents get `cost_limit` (§5.5).
-- **A CI run today:** today's total ÷ `runs_today`, the runs of watched repos created today with a job on these machines. A run counts once, whatever its jobs and attempts. There is no cost per merged pull request: the job data has pushes to the default branch, not merges.
+- **A CI run today:** today's total ÷ `runs_today`, the CI runs with a job created today that ran on these machines. A run counts once, whatever its number of jobs. There is no cost per merged pull request: the job data has pushes to the default branch, not merges.
 
 #### What the cloud billed
 
@@ -2216,13 +2216,13 @@ Limits: a machine that slept or hibernated keeps its boot, so that time counts a
 
 - **The browser reads the file** and sends only those four values, added up. Subscription, resource group and resource names never reach the server, so they can't be stored or logged. A refused row is named by its number.
 - **An import replaces** every day it names, with all its services and regions, and no other day. So a day must come from one file, and a day imported by mistake is corrected by importing it again.
-- **Beside it, the estimate** for the same whole day at today's prices, without owned hardware. A day before the first recorded hour, and today, have none. The bill also has what the estimate has no price for, such as traffic.
-- The cloud reports about a day late, so the newest two days can still grow.
+- **Beside it, the estimate** for the same whole day at today's prices, without owned hardware. A day before the first recorded hour, and today, have none. Machines that were on without a compute price are counted beside it (`unpriced`), and when no machine that was on has one there is no estimate. The bill also has what the estimate has no price for, such as traffic.
+- **Not final:** the cloud reports about a day late, so a day imported on that day or the next is `provisional` and marked on the page until it is imported again later.
 
 #### On the dashboard
 
 - **Overview, Live now:** a Cost card with the cost per hour now, today, today's idle part and this month, and the limit as a bar. There is none until a price applies.
-- **Capacity:** cost per machine, and every disk with its machine and whether that is on. Storage attached to nothing comes first, flagged. The tier decides one more word: a "Standard" tier also bills each operation, which is "not in list price".
+- **Capacity:** cost per machine, also of one removed this month, and every disk of the machines still enrolled, with its machine and whether that is on. Storage attached to nothing comes first, flagged. The tier decides one more word: a "Standard" tier also bills each operation, which is "not in list price".
 - **Capacity, Cloud bill:** the last month with imported costs: its total, the year's, each service and region, and each day beside the estimate. Not there before the first import.
 - **Settings, Machine costs:** the price rows, the limit and the import.
 

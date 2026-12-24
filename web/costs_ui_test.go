@@ -31,6 +31,12 @@ for (const p of costPanels(c)) {
   walk(p, n => { if (n.tag === "tr") console.log("  " + n.kids.flat().filter(Boolean).map(text).join(" | ")); });
   walk(p, n => { if (n.attrs && ["storage-sum", "cost-no-agent"].includes(n.attrs["data-scope"])) console.log("  = " + text(n)); });
 }
+// build-1 removed and enrolled again: one disk, not two, and no link to the old one.
+const again = structuredClone(c), old = structuredClone(c.machines.find(m => m.name === "build-1"));
+again.machines.push({ ...old, id: "m-old", on: false, removed: true });
+const [cost, disks] = costPanels(again);
+const rowsOf = p => { const out = []; walk(p, n => { if (n.tag === "tr" && text(n).includes("build-1")) out.push(n.kids.flat().filter(Boolean).slice(0, 2).map(text).join(" ")); }); return out.sort().join(", "); };
+console.log("enrolled again: " + rowsOf(cost) + " / " + rowsOf(disks));
 console.log([0, 0.004, 12.345, 1234.5].map(usd).join(" "));
 process.exit(0);`)
 	want := `card: $0.85 /h | $10.20 today | $2.52 idle | $126.70 month | $6.30 of $25.00 limit | 1 without a price … Machines on (3) = $0.53/h / Disks, addresses, owned hardware = $0.32/h / Machines under the limit = 3
@@ -55,6 +61,7 @@ panel:Storage
   box-1 | On | – not available | 128 GB | Premium P10 | $20.00
   box-2 | Off | – not available | 128 GB | Premium P10 | $20.00
   = $229.00 a month · $20.00 on machines that are off · $38.00 attached to nothing
+enrolled again: build-1 On, build-1 Removed / build-1 On, build-1 On
 $0.00 $0.00 $12.35 $1,235`
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -73,12 +80,12 @@ const rows = billRows("\ufeffSubscriptionId,Date,MeterCategory,ResourceId,Resour
   "sub-secret,20260510,,/group/other,,-1\n");
 console.log(JSON.stringify(rows));
 for (const [text, name] of [["", "empty"], ["Date,Cost\n1,2", "columns"], ["Date,ServiceName,ResourceLocation,Cost\n2026-05-09,a,b,1", "no currency"],
-  ["Date,ServiceName,ResourceLocation,Cost,Currency\n2026-05-09,a,b,1,USD\n2026-05-09,a,b,1,EUR", "euros"], ["Date,ServiceName,ResourceLocation,CostUSD\nsoon,a,b,1", "date"],
+  ["Date,ServiceName,ResourceLocation,Cost,Currency\n2026-05-09,a,b,1,USD\n2026-05-09,a,b,1,EUR", "euros"], ["Date,ServiceName,ResourceLocation,CostUSD\nsoon,a,b,1", "date"], ["Date,ServiceName,ResourceLocation,CostUSD\n13/05/2026,a,b,1", "day first"], ["Date,ServiceName,ResourceLocation,CostUSD\n2026-02-30,a,b,1", "no such day"],
   ["Date,ServiceName,ResourceLocation,CostUSD\n2026-05-09,a,b,", "no amount"], ['Date,ServiceName\n"2026', "cut off"]]) {
   try { billRows(text); console.log(name + ": read"); } catch (e) { console.log(name + ": " + e.message); }
 }
 const b = { month: "2026-05", month_usd: 30, year_usd: 90, services: [{ name: "Storage", usd: 30 }], regions: [{ name: "eastus", usd: 30 }],
-  days: [{ day: "2026-05-10", usd: 10 }, { day: "2026-05-09", usd: 20, estimate_usd: 19 }] };
+  days: [{ day: "2026-05-10", usd: 10, provisional: true }, { day: "2026-05-09", usd: 20, estimate_usd: 19, unpriced: 2 }, { day: "2026-05-08", usd: -0.5, unpriced: 1 }] };
 const p = billPanel(b);
 walk(p, n => { if (n.attrs && /^bill-/.test(n.attrs["data-scope"] || "")) console.log(text(n)); if (n.tag === "tr") console.log("  " + n.kids.flat().filter(Boolean).map(text).join(" | ")); });
 console.log("none: " + billPanel(null) + " " + billPanel({ days: [] }));
@@ -88,15 +95,18 @@ empty: The file has no rows.
 columns: Missing: ServiceName, ResourceLocation.
 no currency: Missing: CostUSD, or Currency beside Cost.
 euros: Row 3: the currency is not USD.
-date: Row 2: the date can't be read.
+date: Row 2: the date can't be read, use 2026-05-10 or 05/10/2026 (month first).
+day first: Row 2: the date can't be read, use 2026-05-10 or 05/10/2026 (month first).
+no such day: Row 2: the date can't be read, use 2026-05-10 or 05/10/2026 (month first).
 no amount: Row 2: the cost is not a number.
 cut off: The file ends inside a quoted cell. Is it complete?
 $30.00 in May · $90.00 in 2026
 Storage $30.00
 eastus $30.00
   Day | Billed | Estimate
-  10 May | $10.00 | – not available
-  9 May | $20.00 | $19.00
+  10 May | $10.00 not final | – not available
+  9 May | $20.00 | $19.00 + 2 without a price
+  8 May | -$0.50 | – not available + 1 without a price
 none: null null`
 	if strings.TrimSpace(got) != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

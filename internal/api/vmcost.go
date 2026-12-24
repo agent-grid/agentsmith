@@ -57,8 +57,8 @@ type VMCosts struct {
 	// cost is in no figure here.
 	NoAgent []VMCostRow  `json:"no_agent"`
 	Limit   *VMLimitUsed `json:"limit,omitempty"` // absent without a limit, or when it covers no machine
-	// RunsToday are the CI runs of watched repos created today that had a job
-	// on these machines.
+	// RunsToday are the CI runs with a job created today that ran on these
+	// machines.
 	RunsToday int `json:"runs_today"`
 }
 
@@ -105,6 +105,8 @@ type VMCostMachine struct {
 	Name  string       `json:"name"`
 	On    bool         `json:"on"`
 	Price *VMCostPrice `json:"price,omitempty"` // absent when no row matches
+	// Removed this month: only its costs until then count.
+	Removed bool `json:"removed,omitempty"`
 	// Behind: it is on, but its hours are not up to date.
 	Behind bool         `json:"behind,omitempty"`
 	Today  VMCostTotals `json:"today"`
@@ -153,9 +155,16 @@ type CloudCosts struct {
 type CloudCostDay struct {
 	Day string  `json:"day"`
 	USD float64 `json:"usd"`
+	// Provisional: imported on that day or the next, when the cloud had not
+	// reported all of it yet.
+	Provisional bool `json:"provisional,omitempty"`
 	// EstimateUSD is the estimate for the whole day, without owned hardware.
-	// Absent for a day whose machine hours were not all counted.
+	// Absent for today, for a day before the first recorded hour, and when none
+	// of the machines that were on has a compute price.
 	EstimateUSD *float64 `json:"estimate_usd,omitempty"`
+	// Unpriced machines were on that day without a compute price: their compute
+	// is not in EstimateUSD.
+	Unpriced int `json:"unpriced,omitempty"`
 }
 
 // CloudCostPart is one service's or region's part.

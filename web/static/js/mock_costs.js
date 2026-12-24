@@ -68,6 +68,6 @@ export function cloudCosts(estimate) {
   const last = bill.map(r => r.day).sort().pop(), rows = bill.filter(r => r.day.startsWith(last.slice(0, 7))), all = l => l.reduce((a, r) => a + r.usd, 0);
   const by = k => [...new Set(rows.map(r => r[k]))].map(name => ({ name, usd: all(rows.filter(r => r[k] === name)) }));
   return { imported_at: new Date().toISOString(), month: last.slice(0, 7), month_usd: all(rows), year_usd: all(bill.filter(r => r.day.startsWith(last.slice(0, 4)))),
-    days: by('day').sort((a, b) => (a.name < b.name ? 1 : -1)).map((d, i) => ({ day: d.name, usd: d.usd, ...(estimate && i < 6 ? { estimate_usd: estimate } : {}) })),
+    days: by('day').sort((a, b) => (a.name < b.name ? 1 : -1)).map((d, i) => ({ day: d.name, usd: d.usd, provisional: d.name >= new Date(Date.now() - 864e5).toISOString().slice(0, 10), ...(estimate && i < 6 ? { estimate_usd: estimate } : {}) })),
     services: by('service').sort((a, b) => b.usd - a.usd), regions: by('region').sort((a, b) => b.usd - a.usd) };
 }

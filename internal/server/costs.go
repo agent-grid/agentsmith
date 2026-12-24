@@ -90,7 +90,7 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 			continue
 		}
 		p, found := prices.For(m.Name)
-		row := api.VMCostMachine{ID: m.ID, Name: m.Name, On: m.OnNow, Behind: m.Missing,
+		row := api.VMCostMachine{ID: m.ID, Name: m.Name, On: m.OnNow, Removed: gone, Behind: m.Missing,
 			Today: periodCost(byID[m.ID], p, laterOf(day, since), now), Month: periodCost(m, p, laterOf(month, since), now)}
 		if found {
 			shown := shownPrice(p)

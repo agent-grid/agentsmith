@@ -8,7 +8,7 @@ import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { mono, line, fig, figures, row, facts } from './cardparts.js';
 
-export const usd = v => `$${fmtNum(v, Math.abs(v) >= 1000 ? 0 : 2)}`;
+export const usd = v => `${v < 0 ? '-' : ''}$${fmtNum(Math.abs(v), Math.abs(v) >= 1000 ? 0 : 2)}`;
 // An hourly price keeps its third digit.
 const rate = v => `$${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 3 })}`;
 const money = v => (isNum(v) ? mono(usd(v)) : kit.dash());
@@ -34,7 +34,7 @@ export function costTile(c, { tag = null } = {}) {
     sub: [figures([fig('today', usd(c.today.total_usd), 'today'), fig('idle', usd(c.today.idle_usd), 'idle'), fig('month', usd(c.month.total_usd), 'month')]),
       l ? line(mono(usd(l.usd)), ' of ', mono(usd(l.usd_per_day)), ' limit') : null,
       c.runs_today ? line(mono(usd(c.today.total_usd / c.runs_today)), ' a CI run today') : null,
-      n.no_price ? h('div', { class: 'stat-line warn' }, icon('warn'), h('span', null, mono(fmtNum(n.no_price)), ' without a price')) : null],
+      c.today.unpriced ? h('div', { class: 'stat-line warn' }, icon('warn'), h('span', null, mono(fmtNum(c.today.unpriced)), ' without a price')) : null],
     info: [ESTIMATE, facts([
       row('compute', `Machines on (${fmtNum(n.on)})`, mono(`${usd(n.compute_usd_per_hour)}/h`)),
       row('fixed', 'Disks, addresses, owned hardware', mono(`${usd(n.fixed_usd_per_hour)}/h`)),
@@ -46,8 +46,8 @@ export function costTile(c, { tag = null } = {}) {
   });
 }
 
-const stateWord = on => h('span', { class: 'nowrap' }, icon(on ? 'pass' : 'offline'), on ? ' On' : ' Off');
-const machineLink = m => h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.name);
+const stateWord = m => h('span', { class: 'nowrap' }, icon(m.on ? 'pass' : 'offline'), m.removed ? ' Removed' : m.on ? ' On' : ' Off');
+const machineLink = m => (m.removed ? m.name : h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.name));
 const panel = (title, tip, right, body) => h('section', { class: 'panel', 'data-scope': `panel:${title}` },
   h('div', { class: 'panel-head' }, h('h2', null, title), kit.infoTip(tip.filter(Boolean), { label: `About ${title.toLowerCase()}`, key: `costs:${title}` }), h('span', { class: 'spacer' }), right),
   h('div', { class: 'panel-body flush' }, body));
@@ -63,7 +63,7 @@ function machinesPanel(c, tag) {
   [tag, kit.action({ label: 'Prices', href: PRICES_HREF, small: true })],
   [ui.table([
     { label: 'Machine', cell: m => (m.all ? h('strong', null, 'All') : machineLink(m)) },
-    { label: 'State', cell: m => (m.all ? h('span', { class: 'nowrap' }, `${fmtNum(c.now.on)} on, ${fmtNum(c.now.off)} off`) : stateWord(m.on)) },
+    { label: 'State', cell: m => (m.all ? h('span', { class: 'nowrap' }, `${fmtNum(c.now.on)} on, ${fmtNum(c.now.off)} off`) : stateWord(m)) },
     { label: 'Per hour on', num: true, cell: m => (m.all ? mono(usd(c.now.compute_usd_per_hour)) : m.price && isNum(m.price.compute_usd_per_hour) ? mono(rate(m.price.compute_usd_per_hour)) : h('span', { class: 'muted' }, 'no price')) },
     { label: 'Hours on today', num: true, opt: true, cell: m => mono(fmtNum(m.today.on_hours, 1)) },
     { label: 'Idle today', num: true, cell: m => (m.today.unpriced && !m.all ? kit.dash() : money(m.today.idle_usd)) },
@@ -79,7 +79,7 @@ const perOperation = d => /^standard\b/i.test(d.tier);
 function storagePanel(c, tag) {
   const disks = (list, more) => list.flatMap(m => ((m.price && m.price.disks) || []).map((d, i) => ({ m, d, key: `${m.id || m.name}:${i}`, ...more })));
   const cost = (a, b) => b.d.usd_per_month - a.d.usd_per_month;
-  const rows = [...disks(c.unattached, { loose: true }).sort(cost), ...disks(c.machines).sort(cost)];
+  const rows = [...disks(c.unattached, { loose: true }).sort(cost), ...disks(c.machines.filter(m => !m.removed)).sort(cost)];
   if (!rows.length) return null;
   const all = sum(rows, r => r.d.usd_per_month), off = sum(rows.filter(r => !r.loose && !r.m.on), r => r.d.usd_per_month), loose = sum(rows.filter(r => r.loose), r => r.d.usd_per_month);
   const part = (v, words) => (v > 0 ? [' · ', mono(usd(v)), ` ${words}`] : null);
@@ -87,7 +87,7 @@ function storagePanel(c, tag) {
     [tag, h('span', { class: 'muted small', 'data-scope': 'storage-sum' }, mono(usd(all)), ' a month', part(off, 'on machines that are off'), part(loose, 'attached to nothing'))],
     ui.table([
       { label: 'Machine', cell: r => (r.loose ? h('span', { class: 'flag warn' }, icon('warn'), ' attached to nothing') : machineLink(r.m)) },
-      { label: 'State', cell: r => (r.loose ? kit.dash() : stateWord(r.m.on)) },
+      { label: 'State', cell: r => (r.loose ? kit.dash() : stateWord(r.m)) },
       { label: 'Disk', cell: r => (r.loose ? [r.m.name, r.d.name].filter(Boolean).join(' · ') : r.d.name || null) },
       { label: 'Size', num: true, cell: r => mono(`${fmtNum(r.d.size_gb)} GB`) },
       { label: 'Tier', cell: r => r.d.tier },
@@ -118,7 +118,7 @@ let seq = 0;
 
 // A labelled input. get() is its text, or for a number its value, undefined
 // when empty; it throws on what is not a number.
-function field(label, value, { number = false, cls, ...attrs } = {}) {
+function field(label, value, { number = false, whole = false, cls, ...attrs } = {}) {
   const id = `cost-f${++seq}`;
   const input = h('input', { id, type: number ? 'number' : 'text', class: cls || null, value: value ?? '', autocomplete: 'off', spellcheck: 'false', ...(number ? { min: '0', step: 'any' } : {}), ...attrs });
   return { input, el: h('div', { class: 'field' }, h('label', { for: id }, label), input),
@@ -126,6 +126,7 @@ function field(label, value, { number = false, cls, ...attrs } = {}) {
       const v = input.value.trim();
       if (!number) return v;
       if (input.validity && input.validity.badInput) { input.focus(); throw new Error(`${label}: enter a number.`); }
+      if (whole && v !== '' && !Number.isInteger(Number(v))) { input.focus(); throw new Error(`${label}: enter a whole number.`); }
       return v === '' ? undefined : Number(v);
     } };
 }
@@ -136,7 +137,7 @@ const removeButton = (what, onClick) => {
 };
 
 function diskEditor(d, gone) {
-  const f = { tier: field('Tier', d.tier, { placeholder: 'Premium P10' }), size: field('Size, GB', d.size_gb, { number: true }),
+  const f = { tier: field('Tier', d.tier, { placeholder: 'Premium P10' }), size: field('Size, GB', d.size_gb, { number: true, whole: true }),
     price: field('US$ a month', d.usd_per_month, { number: true }), name: field('Name', d.name) };
   const el = h('div', { class: 'cost-disk' }, Object.values(f).map(x => x.el), removeButton('this disk', () => gone(el)));
   return { el, first: f.tier.input, get: () => {
@@ -154,7 +155,7 @@ function priceEditor(p, gone, open) {
     f.compute = field('US$ an hour, on', p.compute_usd_per_hour, { number: true });
     f.address = field('Address, US$ a month', p.address_usd_per_month, { number: true });
     f.purchase = field('Bought for, US$', p.purchase_usd, { number: true });
-    f.months = field('Lifetime, months', p.lifetime_months, { number: true });
+    f.months = field('Lifetime, months', p.lifetime_months, { number: true, whole: true });
   }
   const disks = [], list = h('div', { class: 'cost-disks' });
   const add = h('button', { class: 'btn small', type: 'button' }, withIcon('plus', 'Add disk'));

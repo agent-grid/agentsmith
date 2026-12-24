@@ -267,7 +267,8 @@ func lastPower(k *vmcost.Track) (last vmcost.Kind) {
 // MachineHoursSince is the first hour any machine has, or zero.
 func (s *Store) MachineHoursSince(ctx context.Context) (time.Time, error) {
 	var at sql.NullInt64
-	if err := s.DB.QueryRowContext(ctx, `SELECT MIN(hour) FROM machine_hours`).Scan(&at); err != nil || !at.Valid {
+	if err := s.DB.QueryRowContext(ctx, `SELECT MIN(at) FROM (
+		SELECT (SELECT MIN(hour) FROM machine_hours WHERE machine_id = m.id) AS at FROM machines m)`).Scan(&at); err != nil || !at.Valid {
 		return time.Time{}, err
 	}
 	return Time(at.Int64), nil
