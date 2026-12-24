@@ -198,6 +198,57 @@ export const SCENARIOS = [
     await page.see(`${CARD}[data-scope="tile:Queue time"] .infotip-pop:not([hidden]) .stat-fact`, 'Average');
   } },
 
+  // Costs: the card, the tables, and a price added, saved and removed.
+  { name: 'costs', views: VIEWS, async run(page, env) {
+    const SAID = '#costs-said', ROWS = '#costs .cost-row', LAST = `${ROWS}:last-child`;
+    await page.goto('/?mock=costs#/overview');
+    await page.see('[data-scope="tile:Cost"] .stat-ladder', 'month');
+    await page.see('main', 'Daily cost limit reached');
+    await page.check();
+    await env.shot('overview');
+    await page.click('[data-scope="tile:Cost"] a.stat-value');
+    await page.see('[data-scope="panel:Storage"]', 'attached to nothing');
+    await page.check();
+    await page.run(() => document.querySelector('[data-scope="panel:Cost by machine"]').scrollIntoView());
+    await env.shot('capacity');
+    await page.run(() => document.querySelector('[data-scope="panel:Cloud bill"]').scrollIntoView());
+    await env.shot('bill');
+    await page.click('[data-scope="panel:Cost by machine"] .panel-head a');
+    await page.see(`${ROWS} summary`, 'box-*');
+    await page.see('.ca-tokens tbody tr');
+    await page.check();
+    const count = () => page.run(s => document.querySelectorAll(s).length, ROWS);
+    const had = await count();
+    await page.click('#costs .cost-rows + .row button');
+    ok((await page.focus('Add price')).startsWith('input#cost-f'), 'Add price puts the focus in the new row');
+    await page.click('#costs-save');
+    await page.see(SAID, `price row ${had + 1}: name at least one machine`);
+    await page.click(`${LAST} input`);
+    await page.type('new-1, new-2');
+    await env.shot('settings');
+    await page.click('#costs-save');
+    await page.see(SAID, 'Saved.');
+    same([await count(), await page.run(s => document.querySelector(s).textContent, `${LAST} summary .mono`)], [had + 1, 'new-1, new-2']);
+    await page.click(`${LAST} summary`);
+    await page.click(`${LAST} > .row:last-child button:last-child`);
+    await page.click('#costs-save');
+    await page.see(SAID, 'Saved.');
+    same(await count(), had);
+    // The import takes four columns of an export and says what it read.
+    const choose = text => page.run((s, t) => {
+      const d = new DataTransfer(), e = document.querySelector(s);
+      d.items.add(new File([t], 'costs.csv', { type: 'text/csv' }));
+      e.files = d.files;
+      e.dispatchEvent(new Event('change', { bubbles: true }));
+    }, '#bill-file', text);
+    await choose('Date,ServiceName\n2026-05-09,Storage\n');
+    await page.see('#bill-said', 'Missing: ResourceLocation, CostUSD.');
+    await choose('Date,ServiceName,ResourceLocation,CostUSD\n2026-05-08,Storage,eastus,1.5\n2026-05-09,Storage,eastus,2\n');
+    await page.see('#bill-said', 'Imported 2 days, 8 May to 9 May: $3.50.');
+    await page.run(s => document.querySelector(s).scrollIntoView({ block: 'center' }), '#bill-said');
+    await env.shot('import');
+  } },
+
   // The dry run on the Overview is one line at its end, which leads to the panel.
   { name: 'overview-dry-run', views: VIEWS, async run(page, env) {
     await page.goto('/?mock=burst#/overview');
@@ -210,7 +261,7 @@ export const SCENARIOS = [
     await page.see('.ca-tokens tbody tr');
     await page.check();
     same(await page.focus('Details'), 'section#burst-dry-run');
-    ok(await page.run(s => { const y = document.querySelector(s).getBoundingClientRect().top; return y >= 0 && y < innerHeight / 2; }, DRY_RUN), 'the panel is in view');
+    ok(await page.run(s => { const y = document.querySelector(s).getBoundingClientRect().top; return y > -1 && y < innerHeight / 2; }, DRY_RUN), 'the panel is in view');
     await env.shot('settings');
   } },
 

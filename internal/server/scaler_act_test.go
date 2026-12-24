@@ -890,3 +890,85 @@ func TestScalerSharedList(t *testing.T) {
 	}
 	srv.Wait()
 }
+
+// mark is who marked machine i as stopped on purpose; "" for nobody.
+func (l *liveFixture) mark(i int) (by string) {
+	l.t.Helper()
+	if err := l.e.st.DB.QueryRow(`SELECT CASE WHEN stopped_at > 0 THEN stopped_by ELSE '' END FROM machines WHERE id = ?`, l.id[i]).Scan(&by); err != nil {
+		l.t.Fatal(err)
+	}
+	return by
+}
+
+// A stop marks the machine as stopped on purpose when Azure confirms it, and
+// only then. Neither a later look, one with an older row, nor a restart sets
+// the mark again.
+func TestScalerMarksAStop(t *testing.T) {
+	l := idling(t)
+	l.az.set(func() { l.az.quiet = true })
+	l.untilSent("deallocate 1")
+	if got := l.mark(0); got != "" {
+		t.Errorf("marked by %q before it was confirmed", got)
+	}
+	open, err := l.e.st.OpenScalerActions(t.Context(), l.e.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(open, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto })
+	if i < 0 {
+		t.Fatalf("no open stop: %+v", open)
+	}
+	l.off(0)
+	l.look()
+	if got := l.mark(0); got != api.StoppedByScaler {
+		t.Fatalf("marked by %q", got)
+	}
+	if err := l.e.st.ClearMachineStopped(t.Context(), l.id[0]); err != nil {
+		t.Fatal(err)
+	}
+	l.look()
+	l.restart()
+	l.e.srv.followAction(t.Context(), open[i])
+	if got := l.mark(0); got != "" {
+		t.Errorf("marked again by %q", got)
+	}
+}
+
+// A start clears the mark when it is sent, whoever set it, and a dry run
+// leaves it.
+func TestScalerStartClearsTheMark(t *testing.T) {
+	l := waiting(t)
+	for i, by := range []string{api.StoppedByScaler, api.StoppedByUser} {
+		if err := l.e.st.SetMachineStopped(t.Context(), l.id[i], by, l.e.now().Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.live(false, false)
+	l.minute()
+	if l.mark(0) == "" || l.mark(1) == "" {
+		t.Error("a dry run cleared a mark")
+	}
+	l.live(true, true)
+	l.az.set(func() { l.az.quiet = true }) // sent is enough
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	if l.mark(0) != "" || l.mark(1) != "" {
+		t.Errorf("marks %q and %q after the start", l.mark(0), l.mark(1))
+	}
+}
+
+// A mark that can't be written holds up neither the stop nor the start.
+func TestScalerMarkFails(t *testing.T) {
+	l := idling(t)
+	l.exec(`CREATE TRIGGER no_mark BEFORE UPDATE OF stopped_at ON machines BEGIN SELECT RAISE(ABORT, 'no mark'); END`)
+	l.untilSent("deallocate 1")
+	l.off(0)
+	l.look()
+	if a := l.auto()[0]; a.Ended != "off" {
+		t.Errorf("%+v", a)
+	}
+	l = waiting(t)
+	l.exec(`CREATE TRIGGER no_mark BEFORE UPDATE OF stopped_at ON machines BEGIN SELECT RAISE(ABORT, 'no mark'); END`)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+}

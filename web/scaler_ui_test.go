@@ -11,6 +11,8 @@ import (
 const scalerHarness = confirmDOM + `
 globalThis.HTMLTableCellElement = class extends Node {};
 Node.prototype.focus = function () { document.activeElement = this; };
+// On the page: every parent up to the body still holds it. The fake DOM's own answer is always yes.
+Object.defineProperty(Node.prototype, "isConnected", { get() { for (let x = this; x !== document.body; x = x.parent) if (!x.parent || !x.parent.kids.includes(x)) return false; return true; } });
 const { scalerCard } = await import("./js/scaler.js");
 const { ApiError } = await import("./js/api.js");
 const ms = await import("./js/mock_scaler.js");
@@ -37,7 +39,7 @@ async function mount(scene, x = {}) {
 const all = (root, pred, out = []) => { if (pred(root)) out.push(root); for (const k of root.kids || []) all(k, pred, out); return out; };
 const shown = n => { for (let p = n; p; p = p.parent) if (p.hidden) return false; return true; };
 const buttons = el => all(el, n => n.tag === "button" && n.attrs && /^scaler-/.test(n.attrs.id || "")).map(b => text(b) + (b.disabled ? " (disabled)" : "")).join(", ") || "no buttons";
-const scope = (el, name) => { const n = find(el, k => k.attrs && k.attrs["data-scope"] === name); return n ? text(n).replace(/ Try again Status .*$/, "") : ""; };
+const scope = (el, name) => { const n = find(el, k => k.attrs && k.attrs["data-scope"] === name); return n ? text(n).replace(/ Try again Status .*$/, "").replace(/ Last decision .*$/, "") : ""; };
 const said = el => text(find(el, n => n.attrs && n.attrs.id === "scaler-said"));
 const press = async (el, label) => { fire(button(el, label), "click"); await tick(20); };
 `
@@ -71,9 +73,12 @@ func TestScalerSwitchOff(t *testing.T) {
 	t.Parallel()
 	got := runConnectJS(t, scalerHarness+`
 let { el, store } = await mount("scalerboth");
+console.log("on: " + scope(el, "scaler-off-help"));
+console.log("dry run: " + scope((await mount("scalerdry")).el, "scaler-off-help"));
+document.activeElement = button(el, "Switch off");
 await press(el, "Switch off");
 console.log("sent " + sent.splice(0).join(" "));
-console.log(said(el));
+console.log(said(el) + " | focus on the message: " + (document.activeElement === find(el, n => n.attrs && n.attrs.id === "scaler-said")));
 console.log(scope(el, "scaler-state") + " | " + buttons(el) + " | dialog " + !!byId("confirm-password"));
 
 // The state can't be read: the button is there from what was stored.
@@ -102,8 +107,10 @@ api.patchSettings = (real => async p => (p.scaler ? real(p) : new Promise(r => {
 await press(el, "Switch off");
 console.log("during another save: " + store.st.scaler.mode + " " + store.st.scaler.stop_enabled);`)
 	want := strings.Join([]string{
+		"on: Nothing new is started or stopped. What was already sent to Azure finishes. This also ends the dry run and its log of what it would start and stop.",
+		"dry run: This ends the dry run and its log of what it would start and stop. Nothing is started or stopped now either.",
 		`sent {"scaler":{"mode":"off"}}`,
-		"Switched off. Nothing new is started or stopped. What was already sent to Azure finishes.",
+		"Switched off. Nothing new is started or stopped. What was already sent to Azure finishes. | focus on the message: true",
 		"Off · 2 of 3 machines on | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled) | dialog false",
 		"On · starts and stops Can't read the state now. What is shown is what was stored when the page was loaded. | Try again, Switch off, Turn off stops, Turn off starts",
 		`sent {"scaler":{"mode":"off"}} | off false false`,
@@ -152,8 +159,8 @@ console.log("sent " + sent.splice(0).join(" ") + " | " + buttons(el));`)
 		"dialog true, sent 0",
 		"wrong password: 1 sent, on false, dialog open true",
 		`sent {"scaler":{"stop_enabled":true},"password":"…"}`,
-		"Not turned on: GitHub is read with a personal login or token. Set up the GitHub App token source first.",
-		"GitHub is read with a personal login or token. Set up the GitHub App token source first. (the server, time) | on false | Switch off, Turn on stops…, Turn on starts…",
+		"Not turned on: GitHub is read with a personal login or token. Set up the GitHub App token source first. Connect the GitHub App in the GitHub card above, then try again.",
+		"GitHub is read with a personal login or token. Set up the GitHub App token source first. Connect the GitHub App in the GitHub card above, then try again. (the server, time) | on false | Switch off, Turn on stops…, Turn on starts…",
 		`sent {"scaler":{"start_enabled":true},"password":"…"}`,
 		"Turned on starts. | On · starts only · 3 of 3 machines on | Switch off, Turn on stops…, Turn off starts",
 		`sent {"scaler":{"start_enabled":false}} | Dry run · nothing is started or stopped · 3 of 3 machines on`,
@@ -197,7 +204,7 @@ console.log(said(el) + " | " + buttons(el));`)
 func TestScalerDetailsAndNoIDs(t *testing.T) {
 	t.Parallel()
 	got := runConnectJS(t, scalerHarness+`
-const { actionResult, scalerGates } = await import("./js/scaler.js");
+const { actionResult, scalerGates, refusalWords } = await import("./js/scaler.js");
 const { el } = await mount("scalerboth");
 const whole = text(el);
 for (const figure of ["scaler-wait", "scaler-idle", "scaler-step", "scaler-max", "scaler-limit", "scaler-today"]) console.log(scope(el, figure));
@@ -206,6 +213,12 @@ console.log(all(el, n => n.tag === "tr" && n.attrs && /^scaler-machine:/.test(n.
 console.log(["build-1", "build-3", "Stopping", "keep-on", "Confirmed", "$0.46"].map(w => whole.includes(w)).join(","));
 console.log("ids: " + ["00000000", "subscriptions", "resourceGroups", "example-rg", ".pem", "/home", "tenant", "client", "m-scaler"].filter(w => whole.includes(w)).join(",") + ".");
 console.log([{ refused: "limit" }, { lost_job: "acme/web#812" }, { error: "conflict" }, { ended: "off" }, { kind: "dry_run" }, { kind: "auto", stage: "sent" }, { kind: "auto" }].map(actionResult).join(" | "));
+console.log(text(find(el, k => k.attrs && k.attrs["data-scope"] === "scaler-read")).replace(/\d[^·]*/g, "TIME ").trim());
+// Every refusal code of the server has words for what to do.
+for (const code of ["no_machines", "no_tag", "no_limit", "github", "github_login", "history", "azure", "azure_id", "azure_read", "changed", "action_open", "new_one"])
+  console.log(code + ": " + refusalWords({ code: "scaler_" + code, message: "The server's sentence" }).replace("The server's sentence. ", ""));
+const odd = await mount("scalerboth", { status: { no_price: ["build-2"], not_recorded: ["build-3"], clock_set_back_at: "2026-01-02T21:00:00Z", dry_run_usd_today: 3.1, github_as_of: undefined } });
+console.log(scope(odd.el, "scaler-notes").replace(/go on from .*$/, "go on from TIME") + " | " + scope(odd.el, "scaler-dry-usd"));
 console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { machine_id: "b", azure_id: "x" }], tag: "t", azure: { tenant_id: "x", client_id: "x", cert_file: "x", key_file: "x" } }, 5, { a: "build-1" }).join(" "));`)
 	want := strings.Join([]string{
 		"2 min Wait before a start", "10 min Idle before a stop", "2 At a time", "3 Most on", "$100.00 Daily limit", "$41.20 Today, estimate",
@@ -213,7 +226,21 @@ console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { mac
 		"4 machine rows, fold: Numbers, machines and last actions",
 		"true,true,true,true,true,true",
 		"ids: .",
-		"Not done: limit | Job lost: acme/web#812 | Failed: conflict | off | Dry run | sent | Decided",
+		"Not done: limit | Job lost: acme/web#812 | Failed: conflict | Went off | Dry run | Sent | Decided",
+		"Last decision TIME · GitHub's list of TIME",
+		"no_machines: List the machines on the dashboard machine with “agentsmith server scaler set”.",
+		"no_tag: Set the tag on the dashboard machine with “agentsmith server scaler set”.",
+		"no_limit: Set a daily limit in the “Machine costs” card below.",
+		"github: See the GitHub card above, and try again when GitHub can be read.",
+		"github_login: Connect the GitHub App in the GitHub card above, then try again.",
+		"history: The server's log says why. Try again later.",
+		"azure: Fix that Azure setting on the dashboard machine with “agentsmith server scaler set”. The certificate and key are described in docs/azure-power.md.",
+		"azure_id: Give it its Azure resource id on the dashboard machine with “agentsmith server scaler set”.",
+		"azure_read: Check in Azure that the role is assigned on that machine and that the certificate is still valid, then try again.",
+		"changed: Reload the page, look at the settings and try again.",
+		"action_open: Wait until that start or stop is over, then try again.",
+		"new_one: Try again; if it stays, the server's log says more.",
+		"Without a price, so not in today's cost and never started: build-2. Hours are missing for build-3: today's cost may be too low. The server's clock was set back; decisions go on from TIME | $3.10 Dry run today, counts too",
 		"build-1 has no Azure id.",
 	}, "\n")
 	if got != want {

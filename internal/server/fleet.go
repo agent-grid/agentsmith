@@ -66,7 +66,11 @@ func (s *Server) initFleet() error {
 	m.HandleFunc("POST /api/ui/machines/{id}/revoke", s.requireSession(s.handleMachineRevoke))
 	m.HandleFunc("PUT /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainPut))
 	m.HandleFunc("DELETE /api/ui/machines/{id}/drain", s.requireSession(s.handleDrainDelete))
+	m.HandleFunc("POST /api/ui/machines/{id}/stop-mark", s.requireSession(s.handleStopMark))
+	m.HandleFunc("DELETE /api/ui/machines/{id}/stop-mark", s.requireSession(s.handleStopMark))
 	m.HandleFunc("GET /api/ui/costs", s.requireSession(s.handleCosts))
+	m.HandleFunc("GET /api/ui/cloud-costs", s.requireSession(s.handleCloudCosts))
+	m.HandleFunc("PUT /api/ui/cloud-costs", s.requireSession(s.handleCloudCostsPut))
 	m.HandleFunc("GET /api/ui/settings", s.requireSession(s.handleSettingsGet))
 	m.HandleFunc("PUT /api/ui/settings", s.requireSession(s.handleSettingsPut))
 	m.HandleFunc("PATCH /api/ui/settings", s.requireSession(s.handleSettingsPatch))
@@ -85,6 +89,7 @@ func (s *Server) startFleet(ctx context.Context) {
 	if rows, err := s.Store.ListMachines(ctx); err == nil {
 		s.logOutOfWindow(rows)
 	}
+	s.goBackground(func() { s.keepStopMarks(ctx) })
 	s.goBackground(func() { s.rollMachineHours(ctx) })
 	s.goBackground(func() {
 		t := time.NewTicker(janitorEvery)
@@ -220,6 +225,7 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 		}
 	}
 	out.Runners.Stopped = rc.Stopped
+	out.Stopped = m.StopMark(now)
 	out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped
 	latest, err := s.Store.LatestSample(ctx, m.ID)
 	if err != nil {

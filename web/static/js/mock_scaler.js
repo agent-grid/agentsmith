@@ -51,7 +51,7 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
     { id: 38, at: ago(now, 300), machine_id: machineID('build-4'), action: 'start', kind, refused: 'limit', demand: ['acme/api#77'], takes: [], steps: [], waited_s: 200 },
   ];
   return {
-    mode: set.mode, ...(off ? {} : { as_of: ago(now, 0.5) }), stale: name === 'scalerstale',
+    mode: set.mode, ...(off ? {} : { as_of: ago(now, 0.5), github_as_of: ago(now, name === 'scalerstale' ? 4 : 0.7) }), stale: name === 'scalerstale',
     on: machines.filter(m => m.state !== 'off').length, max_on: set.max_on,
     usd_today: reached ? 100.4 : 41.2, usd_limit: limit.usd_per_day, dry_run_usd_today: live ? 0 : 3.1,
     no_price: [], not_recorded: [], tag_checked: live, stop_enabled: set.stop_enabled, start_enabled: set.start_enabled,

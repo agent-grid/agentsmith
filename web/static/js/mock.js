@@ -6,6 +6,7 @@ import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
 import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
+import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { scalerLimit, scalerPatch, scalerSettings, scalerStatus } from './mock_scaler.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -549,8 +550,10 @@ const state = {
     provider_rules: [],
     vm_prices: [],
     vm_limit: scalerLimit(SCENARIO),
-    burst: burstSettings(SCENARIO),
     scaler: scalerSettings(SCENARIO),
+    // ?mock=costs lists two machines of its own; the rest of the scaler is the default.
+    ...(SCENARIO === 'costs' ? { ...COST_SETTINGS, scaler: { ...scalerSettings(''), ...COST_SETTINGS.scaler } } : {}),
+    burst: burstSettings(SCENARIO),
     github_token_set: true,
     provision_token_set: false,
     ...burstCredentials(SCENARIO),
@@ -558,6 +561,7 @@ const state = {
     public_url: PUBLIC_URL,
   },
 };
+if (SCENARIO === 'costs') seedBill(Date.now());
 // The empty scenario has its own settings, so setup can leave the empty state.
 state.emptySettings = { ...state.settings, watched_repos: [], github_token_set: false, provision_token_set: false };
 
@@ -896,6 +900,7 @@ function overview(q, mode) {
   for (const m of machines) {
     const st = status(m);
     if (hasDrain(m)) mc.draining++;
+    else if (st === 'offline' && STOP_MARKS.has(m.id)) mc.stopped = (mc.stopped || 0) + 1;
     else if (st === 'offline') mc.offline++;
     else { mc.online++; if (st === 'busy') mc.busy++; }
   }
@@ -1169,6 +1174,9 @@ function drainSummary(m, d) {
 
 const hasDrain = m => DRAINS.has(m.id);
 
+// Stop marks set in this tab (POST and DELETE …/stop-mark).
+const STOP_MARKS = new Map();
+
 function machineView(data, m, now) {
   const online = machineOnline(m, now);
   const lastSeen = lastCheckIn(m, now);
@@ -1207,6 +1215,7 @@ function machineView(data, m, now) {
     status: machineStatus(data, m, now),
     created_at: iso(m.created_at),
     last_seen_at: iso(lastSeen),
+    stopped: machineStatus(data, m, now) === 'offline' ? STOP_MARKS.get(m.id) : undefined,
     latest: {
       t: iso(lastSeen),
       cpu_pct: round1(cpu),
@@ -2492,6 +2501,13 @@ export async function handle(method, path, body, mode) {
   if (m && method === 'PATCH') return renameMachine(decodeURIComponent(m[1]), body, mode);
   m = p.match(/^\/api\/ui\/machines\/([^/]+)\/revoke$/);
   if (m && method === 'POST') return revokeMachine(decodeURIComponent(m[1]), body, mode);
+  m = p.match(/^\/api\/ui\/machines\/([^/]+)\/stop-mark$/);
+  if (m && (method === 'POST' || method === 'DELETE')) {
+    const id = decodeURIComponent(m[1]);
+    if (method === 'POST') STOP_MARKS.set(id, { at: new Date().toISOString(), by: 'user' });
+    else STOP_MARKS.delete(id);
+    return {};
+  }
   m = p.match(/^\/api\/ui\/machines\/([^/]+)\/drain$/);
   if (m && method === 'PUT') return drainMachine(decodeURIComponent(m[1]), body, mode);
   if (m && method === 'DELETE') return undrainMachine(decodeURIComponent(m[1]), mode);
@@ -2505,6 +2521,15 @@ export async function handle(method, path, body, mode) {
   if (m && method === 'GET') return (await import('./mock_routing.js')).routing(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`, mode);
   m = p.match(/^\/api\/ui\/jobs\/(\d+)\/placement$/);
   if (m && method === 'GET') return (await import('./mock_routing.js')).placement(await jobDetail(m[1], mode));
+  if (route === 'GET /api/ui/costs') {
+    const c = costs(state.cur, (await handle('GET', '/api/ui/machines', null, mode)).items, Date.now());
+    if (SCENARIO !== 'costs') return c;
+    // Over the limit at any time of the day.
+    const limit = c.limit && { ...c.limit, usd: Math.max(c.limit.usd, 27.4), reached: true };
+    return { ...c, runs_today: 86, ...(limit ? { limit } : {}) };
+  }
+  if (route === 'PUT /api/ui/cloud-costs') putBill(body.rows);
+  if (route === 'PUT /api/ui/cloud-costs' || route === 'GET /api/ui/cloud-costs') return cloudCosts(SCENARIO === 'costs' ? 12.8 : null);
   if (route === 'GET /api/ui/settings') return getSettings();
   const refuse = (status, code, msg) => { throw new ApiError(status, code, msg); };
   if (route === 'GET /api/ui/scaler') return scalerStatus(state.cur.scaler || scalerSettings(''), SCENARIO, state.cur.vm_limit || scalerLimit(''), Date.now(), refuse);
@@ -2529,7 +2554,7 @@ export async function handle(method, path, body, mode) {
     }
     const t = b.merges_per_day_target;
     const { poll_interval_s: every, github_requests_per_hour: hourly, github_app_requests_per_hour: appHourly } = b;
-    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules or burst');
+    if (t === undefined && !b.watch && !b.provider_rules && !b.burst && !b.vm_prices && !b.vm_limit && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules, vm_prices, vm_limit or burst');
     if (every !== undefined && !(every >= 30 && every <= 3600)) throw new ApiError(400, 'bad_request', 'poll_interval_s must be 30–3600');
     if (hourly !== undefined) checkRequests(hourly);
     if (appHourly !== undefined) checkAppRequests(appHourly);
@@ -2564,7 +2589,11 @@ export async function handle(method, path, body, mode) {
       }
       if (!b.watch.watch && has) state.cur.watched_repos = cur.filter(r => r !== repo);
     }
+    const row = (b.vm_prices || []).findIndex(x => !x.names.length);
+    if (row >= 0) throw new ApiError(400, 'bad_request', `price row ${row + 1}: name at least one machine`);
     if (rules) state.cur.provider_rules = rules;
+    if (b.vm_prices) state.cur.vm_prices = b.vm_prices;
+    if (b.vm_limit) state.cur.vm_limit = b.vm_limit;
     if (every !== undefined) state.cur.poll_interval_s = every;
     if (hourly !== undefined) state.cur.github_requests_per_hour = hourly;
     if (appHourly !== undefined) state.cur.github_app_requests_per_hour = appHourly;

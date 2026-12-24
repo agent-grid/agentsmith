@@ -48,19 +48,41 @@ export function scalerGates(set, limit, names = {}) {
   return out;
 }
 
+// TO_DO is what to do about each refusal of the server (SPEC.md §3.10,
+// "Turning it on and off"). The server's own sentence says what is wrong.
+const SET = 'on the dashboard machine with “agentsmith server scaler set”';
+const TO_DO = {
+  scaler_no_machines: `List the machines ${SET}.`,
+  scaler_no_tag: `Set the tag ${SET}.`,
+  scaler_no_limit: 'Set a daily limit in the “Machine costs” card below.',
+  scaler_github: 'See the GitHub card above, and try again when GitHub can be read.',
+  scaler_github_login: 'Connect the GitHub App in the GitHub card above, then try again.',
+  scaler_history: 'The server\'s log says why. Try again later.',
+  scaler_azure: `Fix that Azure setting ${SET}. The certificate and key are described in docs/azure-power.md.`,
+  scaler_azure_id: `Give it its Azure resource id ${SET}.`,
+  scaler_azure_read: 'Check in Azure that the role is assigned on that machine and that the certificate is still valid, then try again.',
+  scaler_changed: 'Reload the page, look at the settings and try again.',
+  scaler_action_open: 'Wait until that start or stop is over, then try again.',
+};
+// refusalWords is the server's reason for a refusal with what to do about it.
+export const refusalWords = err => `${String(err.message || 'The server refused.').replace(/\.?$/, '.')} ${TO_DO[err.code] || 'Try again; if it stays, the server\'s log says more.'}`;
+
 const MACHINE_STATE = {
   off: 'Off', starting: 'Starting', stopping: 'Stopping', would_start: 'Would start', would_stop: 'Would stop', idle: 'Idle', busy: 'Busy',
   draining: 'Draining', busy_unknown: 'Can\'t read, never stopped', power_unknown: 'Power not known',
 };
+
+const ENDED = { on: 'Came on', done: 'Done', failed: 'Failed', off: 'Went off', work: 'Worked again', dropped: 'Not sent again' };
+const STAGE = { sent: 'Sent', stopping: 'Stopping', confirmed: 'Confirmed' };
 
 // actionResult is how a recorded decision went, in a word or two.
 export function actionResult(a) {
   if (a.refused) return `Not done: ${a.refused}`;
   if (a.lost_job) return `Job lost: ${a.lost_job}`;
   if (a.error) return `Failed: ${a.error}`;
-  if (a.ended) return a.ended;
+  if (a.ended) return ENDED[a.ended] || a.ended;
   if (a.kind === 'dry_run') return 'Dry run';
-  return a.stage || 'Decided';
+  return STAGE[a.stage] || a.stage || 'Decided';
 }
 
 const time = t => (t ? clockOrStamp(t) : na());
@@ -74,7 +96,14 @@ function details(set, st, limit) {
     fig('scaler-max', String(set.max_on), 'Most on'),
     fig('scaler-limit', limit > 0 ? usd(limit) : null, 'Daily limit'),
     fig('scaler-today', st ? usd(st.usd_today) : null, 'Today, estimate', st && limit > 0 && st.usd_today >= limit ? 'high' : null),
+    st && st.dry_run_usd_today > 0 ? fig('scaler-dry-usd', usd(st.dry_run_usd_today), 'Dry run today, counts too') : null,
   ]);
+  // What today's figure leaves out, and a clock that was set back.
+  const notes = !st ? [] : [
+    st.no_price.length ? `Without a price, so not in today's cost and never started: ${st.no_price.join(', ')}.` : null,
+    st.not_recorded.length ? `Hours are missing for ${st.not_recorded.join(', ')}: today's cost may be too low.` : null,
+    st.clock_set_back_at ? `The server's clock was set back; decisions go on from ${clockOrStamp(st.clock_set_back_at)}.` : null,
+  ].filter(Boolean);
   const machines = st && st.machines.length ? ui.table([
     { label: 'Machine', cell: m => m.name },
     { label: 'State', cell: m => MACHINE_STATE[m.state] || m.state },
@@ -92,17 +121,21 @@ function details(set, st, limit) {
     { label: 'Result', cell: actionResult },
   ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}` }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
   const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
-  return [numbers, h('h3', null, 'Machines'), machines,
+  return [numbers, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), machines,
     h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
     h('h3', null, 'Last actions'), actions];
 }
 
 // An answer that is no ScalerStatus, such as a proxy's page, is a failed read.
-const usable = s => !!s && typeof s.mode === 'string' && [s.machines, s.actions, s.alerts].every(Array.isArray);
+const usable = s => !!s && typeof s.mode === 'string' && [s.machines, s.actions, s.alerts, s.no_price, s.not_recorded].every(Array.isArray);
 // noSession: the server does not take this browser for an admin.
 const noSession = err => !!err && (err.status === 401 || err.status === 403) && err.code !== 'wrong_password';
 
 const OFF_HELP = 'Nothing new is started or stopped. What was already sent to Azure finishes.';
+// Switching off sets the mode to off, so the dry run ends with it.
+const OFF_DRY = 'This also ends the dry run and its log of what it would start and stop.';
+// offHelp is what "Switch off" does in this state, said next to it.
+export const offHelp = s => (live(s) ? `${OFF_HELP} ${OFF_DRY}` : 'This ends the dry run and its log of what it would start and stop. Nothing is started or stopped now either.');
 const OFF_FAILED = 'Machines may still be started and stopped. Try again. If it keeps failing, run this on the dashboard machine: echo \'{"mode":"off"}\' | agentsmith server scaler set';
 const WHY = 'Asked again so a signed-in browser alone cannot start or stop machines.';
 
@@ -110,11 +143,11 @@ const WHY = 'Asked again so a signed-in browser alone cannot start or stop machi
 // changed.
 export function scalerCard(store, ctx, { demo = false } = {}) {
   // One message element for good: a screen reader announces a change in it.
-  const msg = h('div', { class: 'msg', id: 'scaler-said', role: 'status', 'aria-live': 'polite' });
+  const msg = h('div', { class: 'msg', id: 'scaler-said', role: 'status', 'aria-live': 'polite', tabindex: '-1' });
   const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
   const head = h('div', { 'data-scope': 'scaler-state' }), off = h('div', { 'data-scope': 'scaler-off' });
   const turnOn = h('div', { 'data-scope': 'scaler-turn-on' }), more = h('div');
-  let st = null, readErr = null, turn = 0, locked = demo;
+  let st = null, readErr = null, turn = 0, locked = demo, acting = false;
   // refused: what the server said when it was last asked to turn one on.
   let refused = null;
   const set = () => store.st.scaler;
@@ -122,7 +155,10 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
 
   const button = (id, label, cls, onClick) => {
     const b = h('button', { class: `btn ${cls}`, type: 'button', id }, label);
-    b.addEventListener('click', () => onClick(b));
+    b.addEventListener('click', async () => {
+      acting = true;
+      try { await onClick(b); } finally { acting = false; }
+    });
     return b;
   };
 
@@ -184,9 +220,9 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
       } });
     if (!done) {
       if (last && /^scaler_/.test(last.code || '')) {
-        refused = { text: last.message, at: Date.now() };
+        refused = { text: refusalWords(last), at: Date.now() };
         draw();
-        say('err', `Not turned on: ${last.message}`);
+        say('err', `Not turned on: ${refused.text}`);
       }
       return;
     }
@@ -196,12 +232,23 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
     refresh();
   }
 
+  // draw shows what is known. A button that was pressed may be gone after it:
+  // the focus then goes to the message, never to nowhere.
   function draw() {
+    const was = document.activeElement, inside = !!was && [head, off, turnOn, more].some(x => x.contains(was));
+    paint();
+    const now = document.activeElement;
+    // acting: a button of the card was pressed. Disabled meanwhile, it has lost the focus already.
+    if (inside && !was.isConnected || acting && (!now || now === document.body || !now.isConnected)) msg.focus();
+  }
+
+  function paint() {
     const s = set(), shown = scalerState(s, st), names = Object.fromEntries((st ? st.machines : []).map(m => [m.machine_id, m.name]));
     put(head,
       h('p', { class: 'scaler-line', tabindex: '-1' }, dots([h('strong', null, shown.word), ...shown.parts])),
       st && st.stale ? h('div', { class: 'banner warn small', 'data-scope': 'scaler-stale' }, `${STALE}.`) : null,
       st && st.alerts.length ? h('ul', { class: 'small', 'data-scope': 'scaler-alerts' }, st.alerts.map(a => h('li', null, a.machine ? h('strong', null, `${a.machine}: `) : null, a.text))) : null,
+      st && st.as_of ? h('p', { class: 'small muted', 'data-scope': 'scaler-read' }, dots([`Last decision ${clockOrStamp(st.as_of)}`, st.github_as_of ? `GitHub's list of ${clockOrStamp(st.github_as_of)}` : 'GitHub\'s list: age not known'])) : null,
       readErr ? h('div', { class: 'row small' }, h('span', { class: 'msg err' }, readErr.status === 0 ? 'Can\'t reach the server, so the state below may be old.' : 'Can\'t read the state now. What is shown is what was stored when the page was loaded.'),
         locked ? null : button('scaler-retry', 'Try again', 'small', () => refresh()), kit.errorTip(readErr)) : null);
 
@@ -209,7 +256,7 @@ export function scalerCard(store, ctx, { demo = false } = {}) {
       put(off,h('p', { class: 'small muted', 'data-scope': 'scaler-locked' }, demo ? 'A demo server: nothing can be changed here.' : 'Sign in as the admin to change this.'));
       put(turnOn,);
     } else {
-      put(off,...(anythingOn(s) ? [h('div', { class: 'row' }, button('scaler-off', 'Switch off', 'danger', switchOff), h('span', { class: 'small muted' }, OFF_HELP))] : []));
+      put(off,...(anythingOn(s) ? [h('div', { class: 'row' }, button('scaler-off', 'Switch off', 'danger', switchOff), h('span', { class: 'small muted', 'data-scope': 'scaler-off-help' }, offHelp(s)))] : []));
       const gates = scalerGates(s, limit(), names);
       const one = (key, what) => {
         if (s[key]) return h('div', { class: 'row' }, h('span', null, h('strong', null, what[0].toUpperCase() + what.slice(1)), ': on'),
