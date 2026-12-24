@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -174,6 +175,9 @@ class ProofTest(unittest.TestCase):
         self.assertWrong("govulncheck: exit code 1")
 
 
+COMMIT = "a" * 40
+
+
 class DraftTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -184,24 +188,36 @@ class DraftTest(unittest.TestCase):
         self.asset = {"name": "a", "digest": "sha256:" + hashlib.sha256(b"a").hexdigest()}
         self.releases = [{"id": 1, "tag_name": "v0.1.2", "draft": False, "assets": []}]
         self.calls = []
+        self.tag = {"type": "tag", "sha": "1" * 40}
+        self.tag_objects = {"1" * 40: {"type": "commit", "sha": COMMIT}}
 
     def draft(self, **more):
         return dict({"id": 2, "tag_name": "v0.1.3", "draft": True, "assets": [self.asset]}, **more)
 
     def call(self, method, path, body=None):
         self.calls.append((method, path.split("?")[0], body))
-        return self.releases if method == "GET" else None
+        if method != "GET":
+            return None
+        if "/git/ref/tags/" in path:
+            self.assertTrue(path.endswith("/v0.1.3"))
+            if not self.tag:
+                sys.exit("HTTP 404")
+            return {"object": self.tag}
+        if "/git/tags/" in path:
+            return {"object": self.tag_objects[path.rsplit("/", 1)[1]]}
+        number = int(re.search(r"[?&]page=(\d+)", path).group(1))
+        return self.releases[(number - 1) * 100 : number * 100]
 
     def run_draft(self, *arguments):
         """The calls that change something, and whether it ended well."""
         self.calls = []
-        env = {"GITHUB_TOKEN": "FAKETOKEN", "GITHUB_REPOSITORY": "acme/web", "RELEASE_TAG": "v0.1.3"}
+        env = {"GITHUB_TOKEN": "FAKETOKEN", "GITHUB_REPOSITORY": "acme/web", "RELEASE_TAG": "v0.1.3", "RELEASE_COMMIT": COMMIT}
         with mock.patch.dict(os.environ, env), mock.patch.object(draft, "call", self.call), redirect_stdout(io.StringIO()):
             with mock.patch.object(sys, "argv", ["release-draft.py", *arguments]):
                 try:
                     draft.main()
                     ok = True
-                except SystemExit:
+                except (SystemExit, KeyError):
                     ok = False
         return ok, [c for c in self.calls if c[0] != "GET"]
 
@@ -216,7 +232,41 @@ class DraftTest(unittest.TestCase):
 
     def test_publish(self):
         self.releases.append(self.draft())
-        self.assertEqual(self.run_draft("publish", self.files), (True, [("PATCH", "/repos/acme/web/releases/2", {"draft": False})]))
+        self.assertEqual(self.run_draft("publish", self.files), (True, [("PATCH", "/repos/acme/web/releases/2", {"draft": False, "make_latest": "true"})]))
+
+    def test_tag_changed_on_github(self):
+        self.releases.append(self.draft())
+        again = "2" * 40
+        self.tag_objects[again] = {"type": "tag", "sha": "1" * 40}
+        self.tag = {"type": "tag", "sha": again}  # a tag of the tag
+        self.assertTrue(self.run_draft("publish", self.files)[0])
+        moved, loop = "3" * 40, "4" * 40
+        self.tag_objects[moved] = {"type": "commit", "sha": "c" * 40}
+        self.tag_objects[loop] = {"type": "tag", "sha": loop}
+        for why, tag in {
+            "deleted": None,
+            "moved": {"type": "tag", "sha": moved},
+            "not annotated": {"type": "commit", "sha": COMMIT},
+            "endless": {"type": "tag", "sha": loop},
+            "no answer that makes sense": {"type": "tag"},
+        }.items():
+            with self.subTest(why):
+                self.tag = tag
+                self.assertEqual(self.run_draft("publish", self.files), (False, [("DELETE", "/repos/acme/web/releases/2", None)]))
+
+    def test_all_pages_are_read(self):
+        self.releases = [{"id": n, "tag_name": f"v0.0.{n}", "draft": False, "assets": []} for n in range(1000, 1250)]
+        self.releases.append(self.draft())
+        self.assertEqual(self.run_draft("clear"), (True, [("DELETE", "/repos/acme/web/releases/2", None)]))
+        self.releases[-1] = self.draft(draft=False)
+        self.assertEqual(self.run_draft("clear"), (False, []))
+
+    def test_only_the_highest_version_is_latest(self):
+        public = [{"tag_name": t, "draft": False} for t in ("v0.1.9", "v0.2.0", "odd")]
+        public += [{"tag_name": "v0.3.0", "draft": True}, {"tag_name": "v0.4.0", "draft": False, "prerelease": True}]
+        want = {"v0.1.10": False, "v0.2.1": True, "v0.10.0": True, "v0.3.0-rc.1": False}
+        self.assertEqual({t: draft.is_latest(t, public) for t in want}, want)
+        self.assertTrue(draft.is_latest("v0.1.0", []))
 
     def test_publish_refuses(self):
         other = {"name": "b", "digest": self.asset["digest"]}

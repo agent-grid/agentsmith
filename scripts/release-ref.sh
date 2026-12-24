@@ -12,8 +12,9 @@
 #
 # Everything else is refused. A tag must be annotated, look like v1.2.3 or
 # v1.2.3-rc.1 and resolve to the given full commit. A v0.1.* tag must be on
-# release/v0.1 and any other tag on main, so a commit of main can't be released
-# as v0.1.3 by mistake. Without a tag the commit must be on one of the two.
+# release/v0.1 and not on main, any other tag on main. So no commit of main can
+# be released as v0.1.3 by mistake, those from before the line was cut included.
+# Without a tag the commit must be on one of the two.
 #
 # No input chooses the branches. Every ref is named in full, so no tag or
 # branch of a similar name can stand in for another. A branch that is not there
@@ -73,7 +74,11 @@ echo "$tag" | grep -Eq "^v$number\.$number\.$number(-[0-9A-Za-z.-]+)?\$" || no "
 [ "$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" = "$commit" ] || no "the tag resolves to another commit"
 
 case "$tag" in
-v0.1.*) branch=$line ;;
+v0.1.*)
+	branch=$line
+	git show-ref --verify --quiet refs/remotes/origin/main || no "there is no main to compare with"
+	! on main || no "the commit of $tag is on main, not on $line alone"
+	;;
 *) branch=main ;;
 esac
 on "$branch" || no "the commit of $tag is not on $branch"

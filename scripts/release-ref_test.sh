@@ -25,7 +25,7 @@ on_line=$(branch release/v0.1)
 git checkout -q main
 
 tag() { git tag -a "$1" -m x "$2"; }
-tag v0.1.2 "$base" # on both branches
+tag v0.1.2 "$base" # on both branches: from before the line was cut
 tag v0.1.3 "$on_line"
 tag v0.1.3-rc.1 "$on_line"
 tag v0.1.4 "$on_main"
@@ -79,7 +79,7 @@ clone
 for publish in true false; do
 	expect ok "line-$publish" v0.1.3 "$on_line" $publish
 	expect ok "line-prerelease-$publish" v0.1.3-rc.1 "$on_line" $publish
-	expect ok "line-on-both-$publish" v0.1.2 "$base" $publish
+	expect fail "line-from-before-it-was-cut-$publish" v0.1.2 "$base" $publish
 	expect ok "main-$publish" v0.2.0 "$on_main" $publish
 	expect ok "main-on-both-$publish" v0.2.4 "$base" $publish
 	expect ok "main-longer-number-$publish" v0.10.0 "$on_main" $publish
@@ -129,6 +129,25 @@ expect fail publish-without-tag '' "$on_main" true
 expect fail publish-nothing '' '' true
 expect fail publish-unset v0.2.0 "$on_main" ''
 expect fail publish-unset-nothing '' '' ''
+
+# A pull request into the line, merged as GitHub does. Its commits count too,
+# as long as main does not have them.
+cd "$origin"
+git checkout -q -b change "$on_line"
+change=$(commit change)
+git checkout -q release/v0.1
+git merge -q --no-ff -m "Merge change" change
+merge=$(git rev-parse HEAD)
+git checkout -q main
+tag v0.1.8 "$merge"
+tag v0.1.9 "$change"
+clone
+expect ok line-merge-commit v0.1.8 "$merge"
+expect ok line-merged-commit v0.1.9 "$change"
+expect ok trial-line-merge-commit '' "$merge" false
+# Without main nobody can tell what is on the line alone.
+git update-ref -d refs/remotes/origin/main
+expect fail line-without-main v0.1.8 "$merge"
 
 # Without the release branch nothing of its line is allowed, and main still is.
 git -C "$origin" branch -q -D release/v0.1

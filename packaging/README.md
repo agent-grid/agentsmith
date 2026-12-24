@@ -35,7 +35,7 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
 ## Cut a release
 
-The `v0.1.*` versions are released from the branch `release/v0.1`, all others from `main`. The workflow refuses a tag on the wrong one.
+The `v0.1.*` versions are released from the branch `release/v0.1`, all others from `main`. The workflow refuses a tag on the wrong one, and a `v0.1.*` tag on a commit that is also on `main`, such as any from before the branch was made.
 
 Two people's rights are needed: organization admin for the runner registration, and repository admin for the tag. `CONF` is your settings file ([Release VMs](#release-vms)), `VM` stands for `python3 scripts/release-vm/release_vm.py --config "$CONF"`, and `TOKEN` for a command that prints the token, so that it is in no argument.
 
@@ -53,7 +53,7 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
 
    ```sh
    gh workflow enable release.yml
-   gh workflow run release.yml --ref main -f release_commit=FULL_SHA
+   gh workflow run release.yml --ref main -f release_commit='<sha>'
    gh run list --workflow release.yml --limit 1          # the RUN_ID
    TOKEN | VM run build --run RUN_ID
    ```
@@ -70,27 +70,26 @@ The order matters. A tag push runs the `release.yml` of the *tagged* commit, and
 
    ```sh
    gh workflow disable release.yml
-   git tag -a v0.1.3 -m "v0.1.3" FULL_SHA
-   git push origin refs/tags/v0.1.3
-   gh run list --commit FULL_SHA --event push             # no Release run
+   git tag -a '<new version>' -m '<new version>' '<sha>' && git push origin '<new version>'
+   gh run list --commit '<sha>' --event push             # no Release run
    ```
 
-   `releases/latest` (the README's one-line install) skips pre-releases such as `v0.2.0-rc.1`.
+   Tag and push in one line, so that a failed tag pushes nothing, such as one left from an earlier try.
 5. **Publish.** Start the second VM only once the test job has passed; the script refuses before that.
 
    ```sh
    gh workflow enable release.yml
-   gh workflow run release.yml --ref main -f release_tag=v0.1.3 -f release_commit=FULL_SHA -f publish=true
+   gh workflow run release.yml --ref main -f release_tag='<new version>' -f release_commit='<sha>' -f publish=true
    gh run list --workflow release.yml --limit 1
    TOKEN | VM run build --run RUN_ID
    TOKEN | VM run publish --run RUN_ID
    gh workflow disable release.yml
    ```
 
-   The publishing job uploads a draft, proves its files, compares them with what GitHub holds, and then makes it public. If anything fails, it deletes the draft. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
+   The publishing job uploads a draft, proves its files, compares them with what GitHub holds, reads the tag from GitHub once more, and then makes it public. If anything fails, it deletes the draft. `releases/latest` (the README's one-line install) moves only to the highest version, and never to a pre-release such as `v0.2.0-rc.1`. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
 
    ```sh
-   GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG=v0.1.3 python3 scripts/release-draft.py delete
+   GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG='<new version>' python3 scripts/release-draft.py delete
    ```
 
 6. **After.** `VM status` exits 0. If not, `VM sweep`, and `TOKEN | VM sweep --registrations` after a killed run.
@@ -124,7 +123,7 @@ goreleaser release --snapshot --clean    # output in dist/
 
 | Command | What it does |
 |---|---|
-| `run build --run ID`, `run publish --run ID` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. |
+| `run build --run ID`, `run publish --run ID` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. A disk that is left without our tag is named, for you to delete by hand. |
 | `run --upgrade --run ID --checksums SHA256` | The upgrade test. No runner, no secret on the VM. |
 | `run --probe` | Sends a harmless marker the way the registration is sent, and reports where the VM can still find it. Run it after every change to the script or the Azure setup, and look for the marker in the activity log and the deployment history yourself. |
 | `sweep` | Deletes what is past its end time, for when `run` was killed. `--all` takes running VMs too, `--registrations` also removes runners without a VM from GitHub. |

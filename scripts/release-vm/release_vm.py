@@ -50,11 +50,13 @@ import json
 import math
 import os
 import re
+import resource
 import secrets
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -120,6 +122,7 @@ SETTINGS = {
 }
 
 MAX_ANSWER = 16 << 20
+GITHUB_WAIT = 30  # seconds that the clean-up gives GitHub before it deletes the VM
 SCRIPT_HEAD = "#!/bin/bash\n# agentsmith release VM: scripts/release-vm/boot.sh\n"
 
 clock = time.time
@@ -141,7 +144,25 @@ class Stopped(BaseException):
 
 
 def say(text):
-    print(text, flush=True)
+    """Prints, and never raises: a closed terminal, or a pipe that nobody reads
+    any more, must not keep anything from being deleted."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            print(text, file=stream, flush=True)
+            return
+        except (OSError, ValueError):
+            pass
+
+
+def reason(error):
+    """What can be printed of any exception: the text of others than ours could
+    hold what was sent."""
+    if isinstance(error, Fail):
+        return str(error)
+    line = error.__traceback__
+    while line.tb_next:
+        line = line.tb_next
+    return f"{type(error).__name__} at line {line.tb_lineno}"
 
 
 def minutes(seconds):
@@ -161,6 +182,22 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
+def read_in_time(answer):
+    """The whole answer. The timeout of a request is for each piece of it, so
+    one that comes in drops needs another."""
+    data, end = b"", time.monotonic() + 120
+    while True:
+        piece = answer.read1(1 << 16)
+        if not piece:
+            break
+        data += piece
+        if len(data) > MAX_ANSWER or time.monotonic() > end:
+            raise OSError("too long")
+    if answer.length:
+        raise OSError("cut off")
+    return data
+
+
 def http_call(what, method, url, bearer=None, body=None, headers=None, want_link=False):
     """Sends one request and returns the answer's bytes, or raises HTTPFail.
     With want_link the answer is the address that it redirects to."""
@@ -173,21 +210,19 @@ def http_call(what, method, url, bearer=None, body=None, headers=None, want_link
         request.add_header("Content-Type", "application/json")
     try:
         with OPENER.open(request, timeout=60) as answer:
-            data = answer.read(MAX_ANSWER + 1)
+            data = read_in_time(answer)
     except urllib.error.HTTPError as e:
         if want_link and e.code == 302:
             return e.headers.get("Location") or ""
         code = ""
         try:
-            code = str(json.loads(e.read(MAX_ANSWER))["error"]["code"])
+            code = str(json.loads(read_in_time(e))["error"]["code"])
         except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
             pass
         # Only Azure's own short codes: nothing that could repeat what was sent.
         raise HTTPFail(what, e.code, code if re.fullmatch(r"[A-Za-z]{1,60}", code) else "") from None
     except (OSError, ValueError, http.client.HTTPException):
         raise HTTPFail(what, 0) from None
-    if len(data) > MAX_ANSWER:
-        raise HTTPFail(what, 0)
     return "" if want_link else data
 
 
@@ -249,7 +284,9 @@ class Azure:
         command += ["--resource", ARM + "/", "--query", "accessToken", "--output", "tsv"]
         quiet = dict(os.environ, AZURE_LOGGING_ENABLE_LOG_FILE="false")
         try:
-            done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, env=quiet)
+            # In a session of its own: Ctrl-C and a closed terminal are for this
+            # process, which may need the token to clean up.
+            done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, env=quiet, start_new_session=True)
         except (OSError, subprocess.SubprocessError):
             raise Fail("az did not run") from None
         self.token = done.stdout.strip()
@@ -431,20 +468,37 @@ class Azure:
         codes = [s.get("code") for s in (properties.get("instanceView") or {}).get("statuses") or []]
         return "stopped" if {"PowerState/stopped", "PowerState/deallocated"} & set(codes) else "running"
 
-    def purge(self, mine, limit, settled=2):
-        """Deletes what mine() picks, and reads the lists until they show none
-        of it `settled` times in a row. Returns what is left at the end, or
-        None when that could not be read."""
-        end, clear, last = clock() + limit, 0, ""
+    def delete_vm(self, name):
+        """Deletes a VM without the lists, for when one of them can't be read."""
+        path = self.vm_path(name)
+        if tag(self.call("reading the VM", "GET", path, COMPUTE).get("tags"), VM_TAG) == name:
+            self.call(f"deleting {name}", "DELETE", path, COMPUTE)
+
+    def purge(self, mine, limit, settled=2, vm=None):
+        """Deletes what mine() picks and has our tag, and reads the lists until
+        they show nothing that mine() picks `settled` times in a row. Returns
+        what is left at the end, or None when that could not be read. vm is a
+        VM to delete first, and even then. Nothing in here may raise."""
+        end, clear, last, last_vm, stuck, left = clock() + limit, 0, "", "", 0, None
         while True:
+            if left is None and vm:
+                try:
+                    self.delete_vm(vm)
+                except Exception as e:
+                    if getattr(e, "status", 0) != 404:
+                        last_vm = note(e, last_vm)
             left = None
             try:
                 left = [r for r in self.inventory() if mine(r)]
-            except Fail as e:
+            except Exception as e:
                 last = note(e, last)
             clear = clear + 1 if left == [] else 0
             if clear == settled:
                 return []
+            # What has no tag of ours can only go by itself, soon after its VM.
+            stuck = (stuck or clock()) if left and not any(map(owner, left)) else 0
+            if stuck and clock() - stuck >= 2 * MINUTE:
+                return left
             # A VM holds the rest, which goes with it.
             vms = [r for r in left or [] if r.kind == VMS]
             for r in vms or left or []:
@@ -453,8 +507,8 @@ class Azure:
                     # Only the four kinds that `run` makes; owner() has seen the tag.
                     if version and owner(r):
                         self.call(f"deleting {r.name}", "DELETE", r.id, version)
-                except HTTPFail as e:
-                    if e.status != 404:
+                except Exception as e:  # `az` can fail here too, when the token has expired
+                    if getattr(e, "status", 0) != 404:
                         last = note(e, last)
             if clock() >= end:
                 return left
@@ -477,9 +531,10 @@ class Azure:
 
 
 def note(error, last):
-    if str(error) != last:
-        say(f"{error} (trying again)")
-    return str(error)
+    text = reason(error)
+    if text != last:
+        say(f"{text} (trying again)")
+    return text
 
 
 def public_key():
@@ -622,10 +677,9 @@ def upgrade_script(sums, power_off):
 
 def boot_script(mode, secret, power_off):
     functions = read_script("boot.sh")
-    # Base64 of the first whole groups of three bytes, which is how the script
-    # begins in every copy that Azure keeps encoded.
-    head = SCRIPT_HEAD.encode()
-    sent_as = base64.b64encode(head[: len(head) // 3 * 3]).decode()
+    # How the script begins in every copy that Azure keeps encoded. 60
+    # characters, so that it is found in base64 with lines of 64 or 76 too.
+    sent_as = base64.b64encode(SCRIPT_HEAD.encode()[:45]).decode()
     values = {
         "MODE": mode,
         "POWER_OFF_AT": int(power_off),
@@ -639,11 +693,14 @@ def boot_script(mode, secret, power_off):
 
 
 def forms(text):
-    """How text looks inside base64, at each of the three alignments."""
+    """How text looks inside base64, at each of the three alignments, each in
+    two halves: a line break in the base64 can only be in one of them. True
+    for a text whose base64 is shorter than a line."""
     out = []
     for shift in range(3):
         encoded = base64.b64encode(b"\0" * shift + text.encode()).decode()
-        out.append(encoded[(shift * 8 + 5) // 6 : (shift + len(text)) * 8 // 6])
+        whole = encoded[(shift * 8 + 5) // 6 : (shift + len(text)) * 8 // 6]
+        out += [whole[: len(whole) // 2], whole[len(whole) // 2 :]]
     return out
 
 
@@ -755,79 +812,96 @@ def run(config, args):
 
     name = f"release-{role}-{secrets.token_hex(6)}"
     ok, sent, taken = False, 0, False
+    # Two layers: a signal raises once at most (stop), but can do so anywhere,
+    # also between the end of the inner one and settle().
     try:
-        if github:
-            secret = github.register(name, group, role)
-        elif reader:
-            secret = ""
-        else:
-            secret = "release-vm-probe-" + secrets.token_hex(16)
-        sent = clock()
-        off = sent + LIFE[role] - POWER_OFF
-        if reader:
-            script = upgrade_script(args.checksums, off)
-        else:
-            script, sent_as = boot_script("run" if github else "probe", secret, off)
-        if args.probe:
-            say("the marker, plain and as it can look inside base64. Look for each of these:")
-            needles = [secret, *forms(secret), sent_as]
-            for needle in needles:
-                say("  " + needle)
-        del secret
-        end = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sent + LIFE[role]))
-        say(f"creating {name}, which ends by {end}")
-        azure.create(name, script, end, probe=not github)
-        del script
-        azure.tag_disk(name)
-        if len([r for r in azure.inventory() if r.kind == VMS]) > MAX_VMS:
-            raise Fail(f"another VM was made at the same time, and {MAX_VMS} is the limit")
-        if github:
-            job = wait_for_job(azure, github, name, args.run, role, sent, sent + LIFE[role] - DELETE)
-            taken = bool(job)
-            ok = taken and job.get("conclusion") == "success"
-            if job:
-                say(f"the job ended: {job.get('conclusion')}")
-        elif reader:
-            ok = wait_for_upgrade(azure, reader, name, sent + LIFE[role] - DELETE, artifact)
-        else:
-            ok = wait_for_probe(azure, name, sent + LIFE[role] - DELETE, needles)
-    except Fail as e:
-        say(str(e))
+        try:
+            if github:
+                secret = github.register(name, group, role)
+            elif reader:
+                secret = ""
+            else:
+                secret = "release-vm-probe-" + secrets.token_hex(16)
+            sent = clock()
+            off = sent + LIFE[role] - POWER_OFF
+            if reader:
+                script = upgrade_script(args.checksums, off)
+            else:
+                script, sent_as = boot_script("run" if github else "probe", secret, off)
+            if args.probe:
+                say("the marker, plain and as it can look inside base64. Look for each of these:")
+                needles = [secret, *forms(secret), sent_as]
+                for needle in needles:
+                    say("  " + needle)
+            del secret
+            end = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sent + LIFE[role]))
+            say(f"creating {name}, which ends by {end}")
+            azure.create(name, script, end, probe=not github)
+            del script
+            azure.tag_disk(name)
+            if len([r for r in azure.inventory() if r.kind == VMS]) > MAX_VMS:
+                raise Fail(f"another VM was made at the same time, and {MAX_VMS} is the limit")
+            if github:
+                job = wait_for_job(azure, github, name, args.run, role, sent, sent + LIFE[role] - DELETE)
+                taken = bool(job)
+                ok = taken and job.get("conclusion") == "success"
+                if job:
+                    say(f"the job ended: {job.get('conclusion')}")
+            elif reader:
+                ok = wait_for_upgrade(azure, reader, name, sent + LIFE[role] - DELETE, artifact)
+            else:
+                ok = wait_for_probe(azure, name, sent + LIFE[role] - DELETE, needles)
+        except Stopped:
+            say("stopped by a signal")
+        except Exception as e:
+            say(reason(e))
+        finally:
+            settle()
     except Stopped:
         say("stopped by a signal")
     finally:
-        # Not even a second Ctrl-C ends the clean-up. What does is `kill -9`,
-        # and `sweep` is for that.
-        for number in SIGNALS:
-            signal.signal(number, signal.SIG_IGN)
         clean = clean_up(azure, github, name, sent, taken)
     return 0 if ok and clean else 1
 
 
+def try_to_forget(github, name):
+    """Names still registered, as far as known. Does not raise."""
+    try:
+        return github.forget(lambda n: n == name)
+    except Exception as e:
+        say(reason(e))
+        return [name]
+
+
 def clean_up(azure, github, name, sent, taken):
+    """Nothing in here may raise before purge() has ended."""
     if github and not taken:  # so that no job starts on a VM that is about to go
+        # Beside the rest, so that a slow GitHub can't hold up the deletion.
+        first = threading.Thread(target=try_to_forget, args=(github, name), daemon=True)
         try:
-            github.forget(lambda n: n == name)
-        except Fail as e:
-            say(str(e))
+            first.start()
+            first.join(GITHUB_WAIT)
+        except RuntimeError as e:
+            say(reason(e))
     left = []
     if sent:
         say(f"deleting {name}")
+        # By name too: the disk has no tag until tag_disk() has run.
+        parts = {name, *(name + end for end in ("-nic", "-ip", "-os"))}
         # A minute of empty lists: Azure can still be busy with a request that
         # got no answer.
-        left = azure.purge(lambda r: owner(r) == name, 20 * 60, settled=6)
+        left = azure.purge(lambda r: owner(r) == name or r.name.lower() in parts, 20 * 60, settled=6, vm=name)
         say(f"VM-minutes used: {minutes(clock() - sent)}")
     if left is None:
         say("NOT KNOWN TO BE GONE: the resource group could not be read. Run sweep")
     for r in left or []:
-        say(f"STILL THERE: {r.kind} {r.name}. Run sweep")
+        if owner(r):
+            say(f"STILL THERE: {r.kind} {r.name}. Run sweep")
+        else:
+            say(f"STILL THERE: {r.kind} {r.name}. It has no tag of ours, so sweep leaves it too. Delete it by hand")
     registered = []
     for _ in range(30 if github else 0):
-        try:
-            registered = github.forget(lambda n: n == name)
-        except Fail as e:
-            say(str(e))
-            registered = [name]
+        registered = try_to_forget(github, name)
         if not registered:
             break
         sleep(POLL)
@@ -926,11 +1000,25 @@ def read_token(descriptor):
     return token
 
 
-SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+stopping = False
+
+
+def settle():
+    """From here on no signal of SIGNALS ends the clean-up, and neither does
+    Ctrl-Z hold it. `kill -9` still ends it, and `sweep` is for that."""
+    global stopping
+    stopping = True
+    signal.signal(signal.SIGTSTP, signal.SIG_IGN)
 
 
 def stop(*_):
-    raise Stopped()
+    """Raises for the first signal only, so that no later one can interrupt what
+    the first one started."""
+    global stopping
+    if not stopping:
+        stopping = True
+        raise Stopped()
 
 
 def main(argv=None):
@@ -954,19 +1042,16 @@ def main(argv=None):
 
     os.umask(0o077)
     os.environ.pop("SSLKEYLOGFILE", None)  # Python would write the TLS keys there
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a core file would hold the secrets
+    signal.signal(signal.SIGTTOU, signal.SIG_IGN)  # printing from the background must not stop it
     for number in SIGNALS:
         signal.signal(number, stop)
     try:
         return {"run": run, "sweep": sweep, "status": status}[args.command](read_config(args.config), args)
-    except Fail as e:
-        print(f"release_vm: {e}", file=sys.stderr)
     except Stopped:
-        print("release_vm: stopped by a signal", file=sys.stderr)
-    except Exception as e:  # its text and the trace could hold what was sent
-        line = e.__traceback__
-        while line.tb_next:
-            line = line.tb_next
-        print(f"release_vm: {type(e).__name__} at line {line.tb_lineno}", file=sys.stderr)
+        say("release_vm: stopped by a signal")
+    except Exception as e:
+        say("release_vm: " + reason(e))
     return 1
 
 

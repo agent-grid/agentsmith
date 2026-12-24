@@ -4,7 +4,7 @@ name: Release
 # only, on main. See packaging/README.md.
 #
 #   a release  an annotated tag, its full commit SHA, and publish. A v0.1.* tag
-#              must be on release/v0.1, any other on main (release-ref.sh).
+#              must be on release/v0.1 alone, any other on main (release-ref.sh).
 #   a trial    without publish: the tests and a snapshot, of a commit on one of
 #              those branches, with or without a tag. Leave both empty for this
 #              main commit. The built files are kept as an artifact for a day.
@@ -147,7 +147,10 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: python3 -I "$RUNNER_TEMP/bin/release-proof.py" dist "$RUNNER_TEMP/files" --tag "$RELEASE_TAG" --govulncheck "$RUNNER_TEMP/bin/govulncheck"
       - name: publish the draft
-        env: *github
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_COMMIT: ${{ inputs.release_commit }}
         run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" publish "$RUNNER_TEMP/files"
       - name: delete the draft of a failed release
         if: (failure() || cancelled()) && steps.upload.outcome != 'skipped'

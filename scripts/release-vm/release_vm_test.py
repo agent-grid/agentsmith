@@ -4,14 +4,17 @@ the script runs as its own process against a fake of both on localhost, with a
 fake az and ssh-keygen, and a clock that jumps instead of waiting."""
 
 import base64
+import fcntl
 import http.server
 import json
 import os
 import re
+import resource
 import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 import unittest
@@ -38,6 +41,7 @@ sys.dont_write_bytecode = True
 base, sys.argv = sys.argv[1], sys.argv[2:]
 sys.path.insert(0, sys.argv[0])
 import release_vm as m
+m.GITHUB_WAIT = 0.2
 m.ARM, m.GITHUB = base + "/arm", base + "/github"
 skipped = [0]
 def sleep(s):
@@ -51,8 +55,9 @@ sys.exit(m.main())
 
 FAKE_TOOL = """#!/bin/sh
 echo "$0 $*" >>"$FAKE_LOG"
+echo "core files: $(ulimit -c)" >>"$FAKE_LOG"
 case "$0" in
-*/az) echo azure-token ;;
+*/az) if rm "$HOME/az-fails-once" 2>/dev/null; then exit 1; fi; echo azure-token ;;
 *) for file; do :; done; echo private >"$file"; echo "ssh-rsa AAAA" >"$file.pub" ;;
 esac
 """
@@ -92,6 +97,7 @@ class Cloud:
         self.log = []  # (method, path, headers, body)
         self.kill_at = None  # (request number, "before" or "after" it is answered)
         self.victim = None
+        self.stall = self.stalled = None  # a part of the path that is slow
         self.ready = threading.Event()
         self.lock = threading.Lock()
 
@@ -222,6 +228,14 @@ def serve(cloud):
     class Handler(http.server.BaseHTTPRequestHandler):
         def handle_one(self):
             cloud.ready.wait(10)
+            if cloud.stall and cloud.stall in self.path and len(cloud.names()) > 2:
+                cloud.stalled = True
+                for _ in range(1000):  # until the VM is gone
+                    if len(cloud.names()) == 2:
+                        break
+                    time.sleep(0.01)
+                else:
+                    cloud.error = AssertionError("nothing was deleted during a slow request")
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else None
             with cloud.lock:
@@ -407,6 +421,7 @@ class ScriptTest(unittest.TestCase):
         code, output = self.run_build(send_signal=(signal.SIGTERM, broken))
         self.assertEqual(code, 1)
         self.assertIn("NOT KNOWN TO BE GONE", output)
+        self.assertEmpty()  # the VM is deleted all the same, and the rest with it
 
     def test_create_refused(self):
         self.cloud.fail[("PUT", "")] = [400, 1, {"error": {"code": "QuotaExceeded", "message": JIT}}]
@@ -417,7 +432,7 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.cloud.runners, {})
 
     def test_signals_clean_up(self):
-        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
             with self.subTest(number):
                 self.use(Cloud())
                 self.cloud.vm_comes_online = False
@@ -425,6 +440,122 @@ class ScriptTest(unittest.TestCase):
                 self.assertEqual(code, 1, output)
                 self.assertEmpty()
                 self.assertEqual(self.cloud.runners, {})
+
+    def start(self, **more):
+        """Starts a build whose job never comes, and waits for its VM."""
+        self.use(Cloud())
+        self.cloud.vm_comes_online = False
+        self.cloud.ready.set()
+        base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        env = {"PATH": self.dir + "/bin:/usr/bin:/bin", "HOME": self.dir, "TMPDIR": self.dir + "/tmp", "FAKE_LOG": self.dir + "/arguments", "NO_PROXY": "*"}
+        command = [sys.executable, "-c", WRAPPER, base, HERE, "--config", self.config, "run", "build", "--run", str(RUN)]
+        process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, **more)
+        self.addCleanup(process.kill)
+        process.stdin.write(TOKEN.encode())
+        process.stdin.close()
+        return process
+
+    def wait_for_vm(self):
+        for _ in range(5000):
+            if len(self.cloud.names()) > 2:
+                return
+            time.sleep(0.001)
+        self.fail("no VM came")
+
+    def assertCleanedUp(self, process):
+        self.assertNotEqual(process.wait(60), 0)
+        self.assertIsNone(self.cloud.error)
+        self.assertEmpty()
+        self.assertEqual(self.cloud.runners, {})
+
+    def test_terminal_is_closed(self):
+        ours, theirs = os.openpty()
+
+        def take_terminal():
+            os.setsid()
+            fcntl.ioctl(1, termios.TIOCSCTTY, 0)  # so that closing it sends SIGHUP
+
+        process = self.start(stdout=theirs, stderr=theirs, preexec_fn=take_terminal)
+        os.close(theirs)
+        self.wait_for_vm()
+        os.close(ours)
+        self.assertCleanedUp(process)
+
+    def test_pipe_is_closed(self):
+        for number in (signal.SIGINT, None):
+            for stderr in (subprocess.STDOUT, subprocess.PIPE):
+                with self.subTest(number=number, stderr=stderr):
+                    process = self.start(stdout=subprocess.PIPE, stderr=stderr)
+                    self.wait_for_vm()
+                    process.stdout.close()
+                    if number:
+                        process.send_signal(number)
+                    said = process.stderr.read().decode() if process.stderr else ""
+                    self.assertCleanedUp(process)
+                    if process.stderr:  # what stdout can't take is said there
+                        self.assertIn("all of it is gone", said)
+                        process.stderr.close()
+
+    def test_many_signals(self):
+        process = self.start(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.wait_for_vm()
+        turn = 0
+        while process.poll() is None:
+            process.send_signal(release_vm.SIGNALS[turn % 4])
+            turn += 1
+            time.sleep(0.0005)
+        self.assertGreater(turn, 20)
+        self.assertCleanedUp(process)
+
+    def test_only_the_first_signal_raises(self):
+        self.addCleanup(setattr, release_vm, "stopping", False)
+        self.addCleanup(signal.signal, signal.SIGTSTP, signal.getsignal(signal.SIGTSTP))
+        with self.assertRaises(release_vm.Stopped):
+            release_vm.stop()
+        release_vm.stop()
+        release_vm.stopping = False
+        release_vm.settle()
+        release_vm.stop()
+
+    def test_login_fails_during_the_clean_up(self):
+        self.cloud.vm_comes_online = False
+        self.cloud.fail[("DELETE", "/virtualMachines/")] = [401, 2, {}]
+
+        def broken():
+            if len(self.cloud.names()) > 2:
+                open(self.dir + "/az-fails-once", "w").close()
+                return True
+
+        _, output = self.run_build(send_signal=(signal.SIGTERM, broken))
+        self.assertIn("az gave no access", output)
+        self.assertEmpty()
+
+    def test_slow_github_does_not_hold_up_the_deletion(self):
+        self.cloud.vm_comes_online = False
+        self.cloud.stall = "/orgs/acme/actions/runners"
+        code, output = self.run_build(send_signal=(signal.SIGTERM, lambda: len(self.cloud.names()) > 2))
+        self.assertTrue(self.cloud.stalled)
+        self.assertEmpty()
+        self.assertEqual(self.cloud.runners, {}, output)
+
+    def test_disk_without_our_tag_remains(self):
+        self.cloud.keep_parts = True
+        self.cloud.fail[("PATCH", "/disks/")] = [403, 10**6, {}]
+        code, output = self.run_build()
+        self.assertEqual(code, 1)
+        disk = self.cloud.created["properties"]["osProfile"]["computerName"]
+        self.assertEmpty(disk + "-os")
+        self.assertIn(f"STILL THERE: Microsoft.Compute/disks {disk}-os. It has no tag of ours", output)
+        self.assertNotIn("all of it is gone", output)
+
+    def test_no_core_files(self):
+        hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+        process = self.start(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (hard, hard)))
+        self.wait_for_vm()
+        process.send_signal(signal.SIGTERM)
+        self.assertCleanedUp(process)
+        with open(self.dir + "/arguments") as f:
+            self.assertEqual({line for line in f if line.startswith("core")}, {"core files: 0\n"})
 
     def test_killed_at_each_stage_then_swept(self):
         self.run_build()
@@ -621,12 +752,21 @@ class ScriptTest(unittest.TestCase):
 
 class PartsTest(unittest.TestCase):
     def test_forms_are_found_in_base64(self):
-        for text in ("marker", "marker1", "marker12", JIT):
-            for before in range(7):
-                for after in range(4):
-                    encoded = base64.b64encode(b"a" * before + text.encode() + b"z" * after).decode()
-                    self.assertTrue(any(f in encoded for f in release_vm.forms(text)), (text, before, after))
-            self.assertTrue(all(len(f) > len(text) for f in release_vm.forms(text)))
+        marker = "release-vm-probe-" + "0123456789abcdef" * 2
+        found = release_vm.forms(marker)
+        self.assertEqual(len(found), 6)
+        self.assertTrue(all(len(f) >= 30 for f in found))
+        for before in range(120):
+            for after in range(4):
+                data = b"a" * before + marker.encode() + b"z" * after
+                encoded = base64.b64encode(data).decode()
+                self.assertTrue(any(f in encoded for f in found), before)
+                for width in (64, 76):
+                    lines = [encoded[n : n + width] for n in range(0, len(encoded), width)]
+                    self.assertTrue(any(f in line for f in found for line in lines), (before, width))
+        # The same length, other digits: not found.
+        other = base64.b64encode(("release-vm-probe-" + "f" * 32).encode()).decode()
+        self.assertFalse(any(f in other for f in found))
 
     def test_lives_fit_the_workflow(self):
         with open(os.path.join(HERE, "../../.github/workflows/release.yml")) as f:
@@ -715,7 +855,8 @@ class PartsTest(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout), (0, "clean\n"), done.stderr)
             self.assertTrue(os.path.exists(root + "/var/log/cloud-init.log"))
             # A copy in a place nobody thought of is found, in either form.
-            for text in (script, encoded):
+            wrapped = ["\n".join(encoded[n : n + width] for n in range(0, len(encoded), width)) for width in (64, 76)]
+            for text in (script, encoded, *wrapped):
                 with open(root + "/var/log/elsewhere", "w") as f:
                     f.write(text)
                 done = self.bash(functions + '\nset -euo pipefail; forget_copies "$1"; no_copies "$1"; echo clean', root)
