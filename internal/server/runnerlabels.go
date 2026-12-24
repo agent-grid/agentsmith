@@ -239,9 +239,15 @@ func runnerLabelInventory(fleet []filterRunner, repos, labels []string, selected
 				out.Matching.Reserved++
 			}
 		}
-		if runner.Stopped && !unknown {
+		online := runner.Serving && runner.Current && runner.Listener
+		switch {
+		case unknown || online:
+		case runner.Stopped:
 			counts.Stopped++
 			out.Matching.Stopped++
+		case runner.Draining:
+			counts.Draining++
+			out.Matching.Draining++
 		}
 		out.ByMachine[runner.MachineID] = counts
 	}

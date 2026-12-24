@@ -37,6 +37,10 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		// them (SPEC.md §6 "Re-run copies").
 		IncludeCopies: true,
 	}
+	// The Overview's Running and likely done: its counts' own rules.
+	if q.Status == api.JobsRunning || q.Status == api.JobsLikelyDone {
+		q.Status, q.Open = "in_progress", q.Status
+	}
 	limit := 50
 	if raw := params.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)

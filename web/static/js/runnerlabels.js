@@ -6,6 +6,7 @@ import { lucide } from './icons/lucide.js';
 import { filterPicker, filteredWords } from './filterpicker.js';
 import { isCurrent, replaceCurrent } from './navstate.js';
 import { panel } from './ui.js';
+import { icon } from './status.js';
 
 const MAX = 20;
 const INVENTORY_TIMEOUT_MS = 10000;
@@ -248,15 +249,50 @@ export function matchInventory(sel) {
   return sel.matching;
 }
 
+// What the runner filter picks, after "runners": "in this group", "with these
+// labels". Runners are never called "matching": that read as jobs (#649).
+export function scopeWords(sel) {
+  const g = sel.groups.length, l = sel.selected.length;
+  return [g ? (g === 1 ? 'in this group' : 'in these groups') : null, l ? (l === 1 ? 'with this label' : 'with these labels') : null].filter(Boolean).join(' ') || 'in this filter';
+}
+
+// The runners of counts that are not online, in two kinds (SPEC §7 "Held on
+// purpose"). Held: service stopped on purpose, or on a machine that is
+// draining or was stopped on purpose (stoppedMachines: counts of those
+// machines, whose runners that are down are held). Offline: the rest, the
+// only ones that are a fault.
+export function notOnline(counts, stoppedMachines = []) {
+  const down = c => Math.max(0, c.total - c.online - (c.stopped || 0) - (c.draining || 0) - (c.unknown || 0));
+  const machine = stoppedMachines.reduce((a, c) => a + down(c), 0);
+  const why = [[counts.stopped || 0, 'service stopped'], [counts.draining || 0, 'machine draining'], [machine, 'machine stopped']].filter(([n]) => n > 0);
+  const held = why.reduce((a, [n]) => a + n, 0);
+  return { held, offline: down(counts) - machine, why: why.length === 1 ? why[0][1] : why.map(([n, w]) => `${fmtNum(n)} ${w}`).join(', ') };
+}
+
+// The line of counts: "65 runners in this group · 60 online · 47 busy · 3
+// held on purpose (service stopped) · 2 offline". Held is neutral; only
+// offline has the warning colour, a shape and its word.
+function countsLine(sel, counts, stoppedMachines) {
+  const { held, offline, why } = notOnline(counts, stoppedMachines);
+  const parts = [`${fmtNum(counts.total)} ${counts.total === 1 ? 'runner' : 'runners'} ${scopeWords(sel)}`, `${fmtNum(counts.online)} online`, `${fmtNum(counts.busy)} busy`,
+    counts.reserved ? `${fmtNum(counts.reserved)} reserved` : null,
+    held ? h('span', { class: 'runners-held', 'data-scope': 'runners-held' }, `${fmtNum(held)} held on purpose `, h('span', { class: 'muted' }, `(${why})`)) : null,
+    offline ? h('span', { class: 'flag warn', 'data-scope': 'runners-offline' }, icon('warn'), ` ${fmtNum(offline)} offline`) : held ? h('span', { 'data-scope': 'runners-offline' }, '0 offline') : null,
+    counts.unknown ? `${fmtNum(counts.unknown)} status unknown` : null];
+  return h('div', { class: 'runners-line', 'data-scope': 'runners-line' }, parts.filter(Boolean).flatMap((p, i) => (i ? [' · ', p] : [p])));
+}
+
 // note: what the page's other figures cover (Overview: its runner scope).
-export function summary(sel, waiting, note = 'Other figures keep their project or fleet scope.') {
+// machines: the page's machine list when it has one, for those stopped on
+// purpose (Machine.stopped).
+export function summary(sel, waiting, note = 'Other figures keep their project or fleet scope.', machines = []) {
   if (!active(sel)) return null;
   const counts = matchInventory(sel);
   const groups = (waiting && waiting.groups || []).filter(g => requested(g.labels, sel.selected));
   const jobs = groups.reduce((sum, g) => sum + g.jobs, 0);
-  let result = sel.pending && !sel.loaded ? 'Loading matching runners…' : 'Matching runner counts unavailable.';
+  let result = sel.pending && !sel.loaded ? 'Loading runners…' : 'Runner counts unavailable.';
   if (counts?.total) {
-    result = `${fmtNum(counts.total)} matching · ${fmtNum(counts.online)} online · ${fmtNum(counts.busy)} busy · ${fmtNum(counts.reserved)} reserved${counts.unknown ? ` · ${fmtNum(counts.unknown)} status unknown` : ''}`;
+    result = countsLine(sel, counts, (machines || []).filter(m => m.stopped && Object.hasOwn(sel.byMachine || {}, m.id)).map(m => sel.byMachine[m.id]));
   } else if (counts && complete(sel)) {
     result = sel.groups.length ? 'No runners match the selected filters.' : 'No runners match all selected labels and projects.';
   }
@@ -270,7 +306,7 @@ export function summary(sel, waiting, note = 'Other figures keep their project o
   const line = !old ? `${fmtNum(jobs)} waiting ${jobs === 1 ? 'job requests' : 'jobs request'} all selected labels.`
     : waiting.as_of ? `${fmtNum(jobs)} ${jobs === 1 ? 'job' : 'jobs'} waiting ${asOf(waiting.as_of)}, requested all selected labels; GitHub sync is not current.`
       : 'Waiting jobs that request these labels are not known: GitHub has not synced yet.';
-  return panel('Matching runners now', h('div', null, h('div', null, result),
+  return panel(`Runners ${scopeWords(sel)} now`, h('div', null, typeof result === 'string' ? h('div', null, result) : result,
     counts?.total ? h('div', { class: 'small muted', 'data-scope': 'labels-source' }, `Runner states are live, from the agents.${kept ? ` ${kept === counts.total ? 'Runner group membership is' : `For ${fmtNum(kept)} of them, runner group membership is`} as GitHub last verified it${sel.membershipAsOf ? `, ${asOf(sel.membershipAsOf)}` : ''}.` : ''}`) : null,
     n ? h('div', { class: 'small' }, `${fmtNum(n)}${counts.total ? ' more' : ''} might match: ${n === 1 ? 'its' : 'their'} labels are not known.`) : null,
     waiting && sel.selected.length ? h('div', { class: 'small', 'data-scope': 'labels-waiting' }, line) : null,

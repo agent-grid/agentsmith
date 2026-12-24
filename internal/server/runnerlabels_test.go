@@ -8,6 +8,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 func TestRunnerLabelFilter(t *testing.T) {
@@ -129,5 +130,19 @@ func TestRunnerLabelFilterOutOfOrderSameSecond(t *testing.T) {
 	send(f.e.now(), "current-ci")
 	if got := get("current-ci"); got != (api.RunnerLabelCounts{Total: 1, Online: 1, Busy: 1}) {
 		t.Errorf("newer scan should restore live counts: %+v", got)
+	}
+}
+
+// A runner that is down on a machine with a drain is counted as draining, not
+// left to read as offline; one whose service is stopped stays stopped.
+func TestRunnerLabelCountsDraining(t *testing.T) {
+	r := func(name string, draining, listener, stopped bool) filterRunner {
+		return filterRunner{RunnerLabelSnapshot: store.RunnerLabelSnapshot{MachineID: "m_1", Name: name, Scope: "acme/web", Labels: []string{"linux"}, LabelsRead: true,
+			Serving: true, Current: true, Draining: draining, Listener: listener, Stopped: stopped}}
+	}
+	fleet := []filterRunner{r("a", true, true, false), r("b", true, false, false), r("c", true, false, true), r("d", false, false, false)}
+	got := runnerLabelInventory(fleet, nil, []string{"linux"}, nil, runnerGroupsInventory{}).Matching
+	if want := (api.RunnerLabelCounts{Total: 4, Online: 1, Stopped: 1, Draining: 1}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

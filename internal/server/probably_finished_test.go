@@ -60,6 +60,18 @@ func TestProbablyFinishedDuringAPause(t *testing.T) {
 				t.Errorf("%s: %s lists %d of the 2 jobs", when, where, seen)
 			}
 		}
+		// Each count has a list of exactly its jobs.
+		for status, want := range map[string]int{api.JobsRunning: ov.Live.Running, api.JobsLikelyDone: ov.Live.ProbablyFinished} {
+			items := decode[api.JobList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/jobs?window=7d&status="+status, nil)).Items
+			if len(items) != want {
+				t.Errorf("%s: status=%s lists %d jobs, the Overview counts %d", when, status, len(items), want)
+			}
+			for _, j := range items {
+				if j.Status != "in_progress" || (j.ProbablyFinishedAt != nil) != (status == api.JobsLikelyDone) {
+					t.Errorf("%s: status=%s lists %+v", when, status, j)
+				}
+			}
+		}
 		same("overview", ov.Running)
 		same("jobs", decode[api.JobList](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/jobs?status=in_progress", nil)).Items)
 

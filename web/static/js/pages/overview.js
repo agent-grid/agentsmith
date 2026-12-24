@@ -358,9 +358,9 @@ function capabilityPanel(d, win, st) {
   const cols = [
     { label: 'Jobs ask for', cell: labelChips },
     { label: 'State', cell: c => pill(...(st ? staleCapability(c, capabilityState(c, d.waiting, at)) : capabilityState(c, d.waiting, at))) },
-    // Matching runners of every repo that asks; while jobs wait, how many of
+    // The runners with the labels, of every repo that asks; while jobs wait, how many of
     // them serve those jobs' repos, when that is fewer.
-    { label: 'Matching', full: 'Matching runners', num: true, cell: c => {
+    { label: 'Runners', full: 'Runners with these labels', num: true, cell: c => {
       const n = matchingCells(c);
       return [String(n.match), under(n.noAgent.match),
         c.waiting > 0 && n.waiting < n.match ? under(`(${n.waiting} for the waiting ${c.waiting === 1 ? 'job' : 'jobs'})`) : null,
@@ -380,7 +380,7 @@ function capabilityPanel(d, win, st) {
     d.waiting?.scoped ? 'Only the runners the filter selects are counted here; the jobs are every waiting job, whichever runners can take it.' : null,
     `One row per set of labels that jobs ask for: the jobs waiting now and the jobs that ran on your runners in the ${words}.`,
     `${TAKE_RULE} A runner can be counted in more than one row.`,
-    'Matching runners serve any repo that asks for the labels. While jobs wait, the state is about the runners that serve those jobs\' repos.',
+    'The runners with these labels serve any repo that asks for them. While jobs wait, the state is about the runners that serve those jobs\' repos.',
     'Not verified: an org runner that has the labels, but GitHub\'s runner group list is missing or out of date, the runner is not matched to one group member, or the repo is not on its group\'s list. It might take the job, so it is counted apart, never as able.',
     LABELS_RULE,
     'Still unknown: which runner group a job asks for (GitHub gives only its labels, so a job that names only a group is in no row), whether a group is limited to some workflows, and access through groups inherited from an enterprise.',
@@ -725,7 +725,7 @@ export function view(ctx, data) {
   const labelStatus = labels.status(ctx, labelSel, { groupNotice: false });
   if (labelStatus) main.appendChild(labelStatus);
   const matching = labels.summary(labelSel, d.waiting, d.runner_scope?.scoped
-    ? 'The machine, runner and utilization figures and the runners chart cover these runners, and waiting jobs are matched with these only; job figures keep their project or fleet scope.' : undefined);
+    ? 'The machine, runner and utilization figures and the runners chart cover these runners, and waiting jobs are matched with these only; job figures keep their project or fleet scope.' : undefined, d.machines);
   if (matching) main.appendChild(matching);
 
   // First run: nothing to show yet, so one line and the next step.

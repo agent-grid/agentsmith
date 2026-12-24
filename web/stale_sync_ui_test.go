@@ -106,7 +106,7 @@ process.exit(0);`)
 	}
 }
 
-// Jobs, Machines and "Matching runners now" mark last known jobs too; the
+// Jobs, Machines and "Runners in this group now" mark last known jobs too; the
 // runner counts are the agents' and never turn unknown with GitHub's groups.
 func TestStaleSyncOtherPages(t *testing.T) {
 	t.Parallel()
@@ -144,9 +144,9 @@ process.exit(0);`)
 	for _, want := range []string{
 		"jobs: 133 open jobs below last known As of ", "They may have started or finished since.",
 		"No matching jobs. Open jobs are last known, as of ",
-		"12 matching · 12 online · 12 busy · 0 reserved Runner states are live, from the agents. Runner group membership is as GitHub last verified it.",
+		"12 runners in this group with this label · 12 online · 12 busy Runner states are live, from the agents. Runner group membership is as GitHub last verified it.",
 		"106 jobs waiting as of ", "GitHub sync is not current.",
-		"scoped: true Matching runners now ",
+		"scoped: true Runners with this label now ",
 		"machines: true",
 		"frozen overview: true", "frozen scoped overview: true", "frozen jobs: true", "rows: true", "current: false",
 	} {
@@ -194,7 +194,7 @@ process.exit(0);`)
 	if len(lines) != 4 {
 		t.Fatalf("output:\n%s", got)
 	}
-	for _, want := range []string{"6 matching 6 busy · 6 online group membership as of ", "5 matching 4 busy · 5 online group membership as of "} {
+	for _, want := range []string{"6 in this group 6 busy · 6 online group membership as of ", "5 in this group 4 busy · 5 online group membership as of "} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("lacks %q in %q", want, lines[0])
 		}

@@ -553,6 +553,14 @@ type OverviewRunnerScope struct {
 	SharedMachines int `json:"shared_machines"`
 }
 
+// Two values of GET /api/ui/jobs?status= beside GitHub's own statuses: the jobs
+// that OpenTotals counts as Running and as ProbablyFinished, so that each of
+// those numbers has a list of exactly its jobs.
+const (
+	JobsRunning    = "running"     // in progress and confirmed, not probably finished
+	JobsLikelyDone = "likely_done" // Job.ProbablyFinishedAt is set
+)
+
 // Counts: Online includes Busy (busy is a subset of online). In the
 // Overview, machines with a drain and their runners count as Draining and
 // nowhere else, so Total = Online + Offline + Draining + Stopped (under a

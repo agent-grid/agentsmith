@@ -116,7 +116,7 @@ not known which, Machines online: 2 of 3 | (1 offline: All machines #/machines)
 no machine, Machines online: 0 of 0
 no machine, Busy runners: 0 of 0 | 0 idle | 0 offline | 0 jobs no runner
 none online, Busy runners: 0 of 0 | 0 idle | 4 offline [high] | 0 jobs no runner
-kept back, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Stopped on purpose = 2 / Draining = 1 / Only for release jobs acme-release = 3
+kept back, Busy runners: 32 of 50 | 18 idle | 15 offline | 3 held on purpose [muted] | 0 jobs no runner … Stopped on purpose = 2 / Draining = 1 / Only for release jobs acme-release = 3
 no runner fits one, Busy runners: 32 of 50 | 18 idle | 15 offline | 1 job no runner [high] … Idle, other labels = 18
 no runner fits one, Waiting for a runner: 2 [warn] | Oldest long wait: 23m [warn] … gpu = 1 job · oldest · no runner fits / macOS = 1 job · 3m · 2 fit, both busy
 busy runners fit, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner

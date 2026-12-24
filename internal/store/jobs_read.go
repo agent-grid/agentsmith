@@ -46,6 +46,9 @@ type JobQuery struct {
 	// IncludeSkipped keeps skipped jobs: for the page of one job only, which
 	// an open page asks for again after GitHub skipped the job.
 	IncludeSkipped bool
+	// Open, when set, keeps the jobs of one count of OpenJobTotals, by its
+	// rule: api.JobsRunning or api.JobsLikelyDone. Never a re-run copy.
+	Open string
 }
 
 type JobRecord struct {
@@ -232,6 +235,12 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	}
 	if q.ActiveOnly {
 		query += " AND " + jobActive
+	}
+	switch q.Open {
+	case api.JobsRunning:
+		query += " AND j.status='in_progress' AND " + notCopied("j.") + " AND " + fresh.known("j") + " AND " + probablyFinishedAt(fresh.now) + " IS NULL"
+	case api.JobsLikelyDone:
+		query += " AND " + notCopied("j.") + " AND " + probablyFinishedAt(fresh.now) + " IS NOT NULL"
 	}
 	if q.CompletedNewestFirst {
 		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"

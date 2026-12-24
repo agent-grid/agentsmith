@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
-import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -43,7 +43,10 @@ const T0 = Date.now();
 // ?mock=healthy: the same fleet with every machine and runner up and no
 // backlog. Read once, because the history is simulated at load.
 // ?mock=stopped is healthy plus build-1, one of whose runners is stopped on purpose.
-const HEALTHY = (() => { try { return ['healthy', 'stopped'].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
+// ?mock=stopped, heldall, heldmixed: build-1 and its five observed runners. on:
+// the runners whose service is disabled; off: those that are down without it.
+const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], off: [] }, heldmixed: { on: [1, 2], off: [3] } };
+const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
@@ -129,7 +132,7 @@ const MACHINES = [
     agent: { protocol_version: 2 },
     offlineSince: null,
   }] : []),
-  ...(SCENARIO === 'stopped' ? [{
+  ...(HELD[SCENARIO] ? [{
     id: 'm-1c5e9a37', display_name: 'build-1', perf: 1.0, idle: 4, disk_total: 476 * GiB, disk_used: 190 * GiB,
     host: { swap_total: 8 * GiB, hostname: 'build-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 16, mem_total: 64 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
     agent: { protocol_version: 2 },
@@ -183,8 +186,8 @@ const RUNNERS = [
   { machine: 'box-3', root_hash: '8e9fa0b1c2d3', name: 'box-3-8e9f', scope: 'acme', github_runner_id: 108, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
   { machine: 'box-4', root_hash: '2a3b4c5d6e7f', name: 'box-4-2a3b', scope: 'acme', github_runner_id: 109, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
   // ?mock=stopped: five observed runners, the last one's service disabled.
-  ...(SCENARIO === 'stopped' ? [1, 2, 3, 4, 5].map(n => ({ machine: 'build-1', root_hash: `b1d0c0de000${n}`, name: `build-1-${n}`,
-    scope: 'acme/web', github_runner_id: 200 + n, managed: false, github_labels: [...LNX], ...(n === 5 ? { stoppedAt: DATA_START, disabled: true } : {}) })) : []),
+  ...(HELD[SCENARIO] ? [1, 2, 3, 4, 5].map(n => ({ machine: 'build-1', root_hash: `b1d0c0de000${n}`, name: `build-1-${n}`,
+    scope: 'acme/web', github_runner_id: 200 + n, managed: false, github_labels: [...LNX], ...(HELD[SCENARIO].on.includes(n) ? { stoppedAt: DATA_START, disabled: true } : HELD[SCENARIO].off.includes(n) ? { stoppedAt: DATA_START } : {}) })) : []),
 ];
 
 const RUNNER_GROUPS = [
@@ -1377,6 +1380,7 @@ function runnerLabels(q, mode, waiting = false) {
       counts.total++;
       if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
       if (r.service_state === 'disabled') counts.stopped = (counts.stopped || 0) + 1;
+      else if (m.drain && !r.listener) counts.draining = (counts.draining || 0) + 1;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;
@@ -1598,7 +1602,7 @@ function jobsList(q, mode) {
     if (want.machine && v.machine_id !== want.machine) continue;
     if (want.ran_on && v.ran_on !== want.ran_on) continue;
     if (want.provider && v.provider !== want.provider) continue;
-    if (want.status && v.status !== want.status) continue;
+    if (want.status && !statusFits(v, want.status)) continue;
     if (want.conclusion && v.conclusion !== want.conclusion) continue;
     if (want.branch && v.branch !== want.branch) continue;
     rows.push(v);
