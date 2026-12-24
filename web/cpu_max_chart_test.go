@@ -52,6 +52,7 @@ console.log("header " + text(find(cpu, "chart-latest")[0]));
 console.log("legend " + find(cpu, "legend")[0].kids.map(text).join(",") + " | " + find(mem, "legend").length);
 console.log("info " + text(find(cpu, "infotip-pop")[0]));
 for (const p of [cpu, mem]) {
+  find(p, "chart-data")[0].hidden = true; // the fake DOM does not reflect the attribute
   all(p).find(n => n.attrs && /:toggle$/.test(n.attrs["data-key"] || "")).listeners.click[0]();
   console.log(all(p).filter(n => n.tag === "th" || n.tagName === "TH").map(text).join(","));
 }
