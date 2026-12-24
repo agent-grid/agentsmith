@@ -155,6 +155,9 @@ export const api = {
   // changes until, or drains again after a local undrain; DELETE undrains.
   drainMachine: (id, until) => call('PUT', `/api/ui/machines/${enc(id)}/drain`, { until }),
   undrainMachine: id => call('DELETE', `/api/ui/machines/${enc(id)}/drain`, {}),
+  // Stopped on purpose (SPEC.md §3.2): a user's mark, or its removal.
+  markStopped: id => call('POST', `/api/ui/machines/${enc(id)}/stop-mark`, {}),
+  clearStopped: id => call('DELETE', `/api/ui/machines/${enc(id)}/stop-mark`, {}),
   jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),
   job: id => call('GET', `/api/ui/jobs/${enc(id)}`),
   repos: (window, repos = []) => call('GET', `/api/ui/repos${qs({ window, repos: repos.join(',') })}`),

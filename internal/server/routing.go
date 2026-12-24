@@ -59,6 +59,8 @@ type routeRunner struct {
 	// unknown: why its labels could not be read (api.Labels*), "" when
 	// they are known. They are never guessed (routing.Fits).
 	unknown string
+	// ghLabels are labels when GitHub gave them, else nil.
+	ghLabels []string
 }
 
 // routing is the runner as the matcher sees it.
@@ -217,6 +219,10 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 					repos = g.repos
 				}
 			}
+			var ghLabels []string
+			if known {
+				ghLabels = labels
+			}
 			unknown := ""
 			if !known {
 				labels = slices.Clone(r.Labels) // what the agent reports is true, not all
@@ -227,7 +233,7 @@ func (s *Server) loadFleet(ctx context.Context, ghRepos []string) ([]routeMachin
 				}
 			}
 			rm.runners = append(rm.runners, routeRunner{rootHash: r.RootHash, name: r.Name, scope: r.Scope, reported: reg.reported[i], managed: r.Managed,
-				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id})
+				listener: r.Listener, busy: r.Busy, stopped: r.Stopped, labels: labels, unknown: unknown, repos: repos, hinted: hinted[i], githubID: ids[i].id, ghLabels: ghLabels})
 		}
 		out = append(out, rm)
 	}

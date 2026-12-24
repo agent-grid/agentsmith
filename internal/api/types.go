@@ -532,8 +532,9 @@ type Counts struct {
 	Busy     int `json:"busy"`
 	Offline  int `json:"offline"`
 	Draining int `json:"draining"`
-	// Stopped (runners only): stopped on purpose, their service is disabled
-	// (RunnerState.StoppedOnPurpose). Not in Offline.
+	// Stopped: stopped on purpose, not in Offline. A runner whose service is
+	// disabled (RunnerState.StoppedOnPurpose), or a machine with a stop mark
+	// (Machine.Stopped).
 	Stopped int `json:"stopped,omitempty"`
 	// Reserved (runners only): online runners with a reserved label, such
 	// as a release-only runner (SPEC.md §7 "Waiting jobs"). They are part
@@ -1379,7 +1380,9 @@ type Machine struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	LastSeenAt  *time.Time `json:"last_seen_at"`
 	Latest      *Sample    `json:"latest"`
-	Runners     Counts     `json:"runners"`
+	// Stopped is set on an offline machine marked as stopped on purpose.
+	Stopped *MachineStop `json:"stopped,omitempty"`
+	Runners Counts       `json:"runners"`
 	// IdleCantTake: this machine's idle runners that can take none of the
 	// jobs waiting now (WaitingNow.IdleCantTake, reserved ones left out:
 	// they are in Runners.Reserved).
@@ -1414,6 +1417,20 @@ type Machine struct {
 	CPUSpark  []float64   `json:"cpu_spark"`
 	MemSpark  []float64   `json:"mem_spark"`
 	DiskSpark []float64   `json:"disk_spark"`
+}
+
+// MachineStop.By: who marked the machine.
+const (
+	StoppedByUser    = "user"
+	StoppedByRunners = "runners" // every runner it reported is stopped or held
+	StoppedByScaler  = "scaler"
+)
+
+// MachineStop is a machine's mark as stopped on purpose (SPEC.md §3.2). Any
+// accepted heartbeat ends it.
+type MachineStop struct {
+	At time.Time `json:"at"`
+	By string    `json:"by"`
 }
 
 // RunnerOrders states (RunnerOrders.State).

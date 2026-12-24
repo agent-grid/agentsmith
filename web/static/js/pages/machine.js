@@ -5,7 +5,7 @@ import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabe
 import { api } from '../api.js';
 import { stamp, zoneCaption } from '../clock.js';
 import { lineChart, chartSlot, dataToggle } from '../charts.js';
-import { machinePill, runnerPill, icon, pill } from '../status.js';
+import { machinePill, stoppedPill, runnerPill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
 import * as kit from '../kit/index.js';
 import { lucide, withIcon } from '../icons/lucide.js';
@@ -90,7 +90,7 @@ function header(ctx, m, win) {
     h('li', null, 'Check the machine has power and network.'),
     h('li', null, 'On the machine, run ', h('code', null, 'agentsmith status'), '.'));
   let trouble = null;
-  if (offline && !ag.isRefused(m)) {
+  if (offline && !m.stopped && !ag.isRefused(m)) {
     trouble = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'aria-controls': 'trouble-steps' }, withIcon('terminal', 'Troubleshoot'));
     trouble.addEventListener('click', () => {
       steps.hidden = !steps.hidden;
@@ -101,7 +101,7 @@ function header(ctx, m, win) {
     ui.crumbs([['Machines', '#/machines']]),
     h('div', { class: 'mhead-row' },
       h('h1', { 'data-crumb-current': '1' }, m.display_name),
-      ag.isRefused(m) ? ag.refusedPill(m) : machinePill(m.status),
+      ag.isRefused(m) ? ag.refusedPill(m) : m.stopped ? stoppedPill(m.stopped) : machinePill(m.status),
       offline && !ag.isRefused(m) ? h('span', { class: 'muted small', title: m.last_seen_at ? fmtISO(m.last_seen_at) : null },
         m.last_seen_at ? `last seen ${fmtAgo(m.last_seen_at)}` : 'never checked in') : null,
       trouble,
@@ -563,6 +563,24 @@ function undrainDialog(ctx, m) {
 }
 
 // Manage menu: Rename, Host details, Drain or Undrain, Disconnect (D20, §7).
+// Mark an offline machine as stopped on purpose, or take any mark back. A
+// refused machine's agent still calls, so it takes no mark.
+function stopMarkItems(ctx, m) {
+  if (m.status !== 'offline' || ag.isRefused(m)) return [];
+  const on = !m.stopped;
+  const run = async () => {
+    try {
+      await (on ? api.markStopped(m.id) : api.clearStopped(m.id));
+      ctx.reload();
+    } catch (err) {
+      const close = h('button', { type: 'button', class: 'btn' }, 'Close');
+      const d = dialog(ctx, 'Stopped mark not changed', h('p', { class: 'msg err', role: 'status' }, err.message), [close]);
+      close.addEventListener('click', () => d.close());
+    }
+  };
+  return [on ? ['circle-pause', 'Mark as stopped', run] : ['circle-play', 'Clear stopped mark', run]];
+}
+
 function manageMenu(ctx, m) {
   const dm = m.drain;
   const drainItems = !dm
@@ -581,6 +599,7 @@ function manageMenu(ctx, m) {
       close.addEventListener('click', () => d.close());
     }],
     ...drainItems,
+    ...stopMarkItems(ctx, m),
     ['ban', 'Disconnect machine…', () => disconnectDialog(ctx, m), 'danger'],
   ];
   const menu = h('div', { class: 'menu-pop', role: 'menu', hidden: true });

@@ -90,6 +90,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		return out, err
 	}
 
+	// A report ends every stop mark (SPEC.md §3.2).
+	if _, err := tx.ExecContext(ctx, `UPDATE machines SET stopped_at = 0, stopped_by = '' WHERE id = ? AND stopped_by <> ''`, machineID); err != nil {
+		return out, err
+	}
+
 	if len(hb.Samples) > 0 {
 		stmt, err := tx.PrepareContext(ctx,
 			`INSERT OR IGNORE INTO samples (machine_id, t, cpu_pct, load1, load5, load15, mem_used, swap_used,
