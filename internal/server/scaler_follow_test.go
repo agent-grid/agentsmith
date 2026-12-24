@@ -534,6 +534,17 @@ func TestScalerSettingsUnderAnAction(t *testing.T) {
 // The hour of rest counts from when it failed. A row can be open for hours.
 func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	l := waiting(t)
+	// The App token lasts an hour. The server renews it by itself, a test does
+	// not: GitHub would then be read with the login, for which no list counts.
+	renew := func() {
+		t.Helper()
+		// A new token counts only when it can read the watched repo.
+		l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 4200} })
+		l.e.srv.renewAppToken(t.Context())
+		if _, ok, err := l.e.srv.scalerCredential(t.Context()); !ok || err != nil {
+			t.Fatalf("no App token: %v", err)
+		}
+	}
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines = s.Machines[:1] })
 	l.minute()
 	l.wantSent("start 1")
@@ -543,6 +554,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	if a := l.auto()[0]; a.Ended != "failed" || a.EndedAt.Sub(a.At) < 2*time.Hour {
 		t.Fatalf("row %+v", a)
 	}
+	renew()
 	for range 2 {
 		l.minute()
 		l.wantSent("start 1")
@@ -550,6 +562,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 			t.Errorf("refusal %q", got)
 		}
 		l.e.advance(55 * time.Minute)
+		renew()
 	}
 	l.minute()
 	l.wantSent("start 1", "start 1")
@@ -565,6 +578,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	if a := l.auto()[0]; a.Ended != "failed" {
 		t.Fatalf("row %+v", a)
 	}
+	renew()
 	for range 2 {
 		l.minute()
 		l.minute()
@@ -573,6 +587,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 			t.Errorf("refusal %q", got)
 		}
 		l.quiet(50 * time.Minute)
+		renew()
 	}
 	for i := 0; i < 3 && len(l.az.calls()) < 2; i++ {
 		l.minute()
@@ -1064,7 +1079,11 @@ func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
 	l.live(false, false)
 	patch(200, "", lower, two)
 
-	l = idling(t) // both were on today
+	l = idling(t)
+	// 1 was on today: these agents send no samples, so its hours are written here.
+	for _, hour := range []time.Time{l.e.now(), l.e.now().Add(time.Hour)} { // it may be about to change
+		l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 600, 600)`, l.id[0], hour.Truncate(time.Hour).Unix())
+	}
 	l.off(0)
 	l.live(false, false)
 	l.minute()
@@ -1077,7 +1096,7 @@ func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
 	l.minute()
 	l.wantSent()
 	st := l.read()
-	if !slices.Contains(st.NoPrice, l.id[0]) || !slices.ContainsFunc(st.Refusals, func(r api.ScalerRefusal) bool { return r.Action == "start" && r.Reason == "price_unknown" }) {
+	if !slices.Contains(st.NoPrice, l.id[0]) || !slices.ContainsFunc(st.Refusals, func(r api.ScalerRefusal) bool { return r.Action == "start" && r.Reason == "spend_unknown" }) {
 		t.Errorf("no price %q, refusals %+v", st.NoPrice, st.Refusals)
 	}
 }
