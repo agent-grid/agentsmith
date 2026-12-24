@@ -535,7 +535,8 @@ const (
 	KindGitHubSyncStale = "github_sync_stale"
 	// KindQueueReadStale: the waiting and running jobs were read more than
 	// 90 seconds ago while GitHub is connected (SPEC.md §3.1 "Queue read"):
-	// nothing acts on them. Not listed beside github_sync_stale, which says it.
+	// nothing acts on them; or the fast read fails and stops are held for it,
+	// however new a full sync is. Not listed beside github_sync_stale, which says it.
 	KindQueueReadStale = "queue_read_stale"
 	// KindRunUnread: GitHub has not given the jobs of an open run for 15
 	// minutes, and no machine is stopped meanwhile (SPEC.md §3.1 "Queue read").

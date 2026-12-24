@@ -439,7 +439,7 @@ const maxSyncTime = 15 * time.Minute
 const QueueStaleAfter = 90 * time.Second
 
 // QueueDisplayStaleAfter: the page marks the waiting figures as stale when
-// the queue read is older than this, or the last attempt failed. It is also
+// the queue read is older than this, or the last fast read failed. It is also
 // how old a job's own read may be at the queue read for it to count as seen.
 const QueueDisplayStaleAfter = 3 * time.Minute
 
@@ -457,8 +457,17 @@ func QueueStale(q *api.QueueRead, now time.Time) bool {
 // before a stop. q is one from the store (QueueRead, JobGitHubStatus): any
 // other lacks Oldest, and holds.
 // Every caller that stops something asks here. It gives no count, so the words
-// stay the same while the reason does.
+// stay the same while the reason does. While the fast read fails, that is the
+// reason of every hold, whatever full syncs bring meanwhile; it is none itself.
 func QueueHoldsStops(q *api.QueueRead, now time.Time) string {
+	why := queueHolds(q, now)
+	if why != "" && q != nil && q.ReadAt != nil && !q.NeverSynced && q.Failed {
+		return "the last queue read failed"
+	}
+	return why
+}
+
+func queueHolds(q *api.QueueRead, now time.Time) string {
 	switch {
 	case q == nil || q.ReadAt == nil:
 		return "the waiting jobs were never read from GitHub"
