@@ -16,7 +16,9 @@
 # Reusable workflow calls (jobs with `uses:`) are refused because they route
 # through selectors in the called workflow.
 #
-# The manual Linux fleet benchmark shares the heavy selector.
+# The manual Linux fleet benchmark and the deploy build share the heavy
+# selector. deploy-build.yml must run on pushes to main only: a deploy takes its
+# files, so no other event may produce them.
 #
 # This is a cost and hygiene guard, not a security boundary: a PR can edit
 # it. Set YQ to a yq binary to skip the download.
@@ -55,6 +57,13 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 				bad=1
 			fi
 			;;
+		deploy-build.yml)
+			if ! events=$("$yq" -o=json -I=0 '.on' "$f" 2>/dev/null) ||
+				[ "$events" != '{"push":{"branches":["main"]}}' ]; then
+				echo "$f: the deploy build must run on pushes to main only" >&2
+				bad=1
+			fi
+			;;
 	esac
 	# Convert only literal string labels. Check the length below so that
 	# a selector containing a non-string value cannot pass after filtering.
@@ -68,7 +77,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| strenv(WORKFLOW_FILE) as $file
 		| (($file == "ci.yml" and (.key == "race-server-first"
 			or .key == "race-server-rest" or .key == "race-server-third"))
-			or ($file == "bench-self-hosted.yml" and .key == "benchmark")) as $heavy
+			or ($file == "bench-self-hosted.yml" and .key == "benchmark")
+			or ($file == "deploy-build.yml" and .key == "build")) as $heavy
 		| (($file == "ci.yml" and (.key == "changes" or .key == "policy" or .key == "test"
 			or .key == "ui"))
 			or ($file == "pages.yml" and (.key == "build" or .key == "deploy"))) as $light

@@ -273,6 +273,30 @@ for job in build deploy; do
 done
 expect fail pages-other-job "jobs: {test: {runs-on: $light_selector}}" pages.yml
 
+# The deploy build: one heavy job, on pushes to main and nothing else.
+main_only='on: {push: {branches: [main]}}'
+deploy_job="jobs: {build: {runs-on: $heavy_selector}}"
+expect ok deploy-build "$main_only
+$deploy_job" deploy-build.yml
+expect fail deploy-build-light "$main_only
+jobs: {build: {runs-on: $light_selector}}" deploy-build.yml
+expect fail deploy-build-group-only "$main_only
+jobs: {build: {runs-on: $any_selector}}" deploy-build.yml
+expect fail deploy-build-other-job "$main_only
+jobs: {deploy: {runs-on: $heavy_selector}}" deploy-build.yml
+expect fail deploy-build-renamed "$main_only
+$deploy_job" deploy-build.yaml
+n=0
+for on in push '[push]' '{push: {}}' '{push: {branches: [main, dev]}}' "{push: {branches: ['**']}}" \
+	'{push: {branches: main}}' "{push: {branches: [main], tags: ['*']}}" '{push: {tags: [main]}}' \
+	'{push: {branches: [main]}, workflow_dispatch: {}}' '{push: {branches: [main]}, pull_request: {}}' \
+	'{push: {branches: [main]}, schedule: [{cron: "7 7 * * *"}]}' workflow_dispatch; do
+	n=$((n + 1))
+	expect fail "deploy-build-trigger-$n" "on: $on
+$deploy_job" deploy-build.yml
+done
+expect fail deploy-build-no-trigger "$deploy_job" deploy-build.yml
+
 # agentsmith-release and release.yml go together: neither works without the other.
 release_selector='{group: agentsmith-ci, labels: [agentsmith-release]}'
 for job in test release; do
@@ -285,7 +309,7 @@ expect fail release-two-labels 'jobs: {release: {runs-on: {group: agentsmith-ci,
 expect fail release-wrong-group 'jobs: {release: {runs-on: {group: another-group, labels: [agentsmith-release]}}}' release.yml
 expect fail release-one-bad-job "jobs: {test: {runs-on: $light_selector}, release: {runs-on: $release_selector}}" release.yml
 for target in ci.yml:policy ci.yml:race-server-first pages.yml:deploy bench-self-hosted.yml:benchmark \
-	release.yaml:release Release.yml:release w.yml:release; do
+	deploy-build.yml:build release.yaml:release Release.yml:release w.yml:release; do
 	expect fail "release-label-in-$target" "on: workflow_dispatch
 jobs: {${target#*:}: {runs-on: $release_selector}}" "${target%:*}"
 done
