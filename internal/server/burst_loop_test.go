@@ -294,7 +294,11 @@ func TestBurstOneWayOut(t *testing.T) {
 		"burst/azure internal/server/burst_clients.go":     {"Config", "New"},
 		"burst/azure internal/server/burst.go":             {"Config", "DefaultVMSize"},
 		"burst/ghrunners internal/server/burst_clients.go": {"New"},
+		// azurepower (start and deallocate of existing VMs) has no entry:
+		// nothing may import it until the file that does is listed here.
 	}
+	// Besides internal/burst/azure/, the one file that may name Azure's hosts.
+	const powerHosts = "internal/azurepower/azurepower.go"
 	// Who may name an organization's path, and how often. The poller's reads of
 	// runner groups are older than burst and have their own functions.
 	const orgFile, groupFile = "internal/github/orgrunners.go", "internal/github/runnergroups.go"
@@ -335,12 +339,12 @@ func TestBurstOneWayOut(t *testing.T) {
 		for _, im := range f.Imports {
 			p, _ := strconv.Unquote(im.Path.Value)
 			pkg, ours := strings.CutPrefix(p, module)
-			if !ours || pkg != "burst/azure" && pkg != "burst/ghrunners" {
+			if !ours || pkg != "burst/azure" && pkg != "burst/ghrunners" && pkg != "azurepower" {
 				continue
 			}
 			may := allowed[pkg+" "+rel]
 			if may == nil || im.Name != nil {
-				t.Errorf("%s imports %s: only openBurst makes the clients", rel, pkg)
+				t.Errorf("%s imports %s: only the files listed in allowed may, under its own name", rel, pkg)
 			}
 			uses[filepath.Base(pkg)] = may
 		}
@@ -357,7 +361,7 @@ func TestBurstOneWayOut(t *testing.T) {
 					t.Errorf("%s calls %s", rel, x.Sel.Name)
 				}
 			case *ast.BasicLit:
-				if (strings.Contains(x.Value, "management.azure.com") || strings.Contains(x.Value, "login.microsoftonline.com")) && !strings.HasPrefix(rel, "internal/burst/azure/") {
+				if (strings.Contains(x.Value, "management.azure.com") || strings.Contains(x.Value, "login.microsoftonline.com")) && !strings.HasPrefix(rel, "internal/burst/azure/") && rel != powerHosts {
 					t.Errorf("%s names Azure's host", rel)
 				}
 				if x.Kind == token.STRING && strings.Contains(x.Value, "orgs/") {
