@@ -389,6 +389,8 @@ export const SCENARIOS = [
     same(await page.run(s => [...document.querySelectorAll(`${s} button[id^=scaler-]`)].filter(b => b.checkVisibility()).map(b => b.textContent + (b.disabled ? ' (off)' : '')), SCALER), buttons);
     await page.click(`${SCALER} .fold-toggle`);
     await page.see(`${SCALER} [data-scope=scaler-wait]`, 'Wait before a start');
+    // No table is cut off at the side: on a phone its rows stack.
+    same(await page.run(s => [...document.querySelectorAll(`${s} .table-wrap`)].filter(w => w.scrollWidth > w.clientWidth + 1).length, SCALER), 0);
     await env.shot('settings');
   } })),
 

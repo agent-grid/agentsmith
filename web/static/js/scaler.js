@@ -158,11 +158,14 @@ function details(set, st, limit) {
   ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
   const held = st && Array.isArray(st.refusals) ? st.refusals.slice(0, 10) : [];
   const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
-  return [numbers, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), machines,
+  // stat-sub lays the figures out in a row; ca-list is what lets a table stack
+  // in a narrow card (settings.css).
+  const stack = t => (t.classList.contains('table-wrap') ? h('div', { class: 'ca-list' }, t) : t);
+  return [numbers ? h('div', { class: 'stat-sub' }, numbers) : null, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), stack(machines),
     h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
     held.length ? h('h3', null, 'Not done now') : null,
     held.length ? h('ul', { class: 'small', 'data-scope': 'scaler-refusals' }, held.map(r => h('li', null, `${r.action === 'stop' ? 'Stop' : 'Start'}${names[r.machine_id] ? ` of ${names[r.machine_id]}` : ''}: ${reasonWords(r.reason)}`))) : null,
-    h('h3', null, 'Last actions'), actions];
+    h('h3', null, 'Last actions'), stack(actions)];
 }
 
 // An answer that is no ScalerStatus, such as a proxy's page, is a failed read.
