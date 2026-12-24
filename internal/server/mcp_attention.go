@@ -578,7 +578,7 @@ func mcpWaitWhy(g api.WaitingGroup, ev *mcp.Evidence) {
 	ev.NoAgentRead = mcpNoAgent(g.NoAgentRead)
 	for _, it := range g.Idle {
 		ev.Idle = append(ev.Idle, mcp.WaitIdle{Reason: it.Reason, Runners: it.Runners, OS: it.OS, Arch: it.Arch, Scope: mcp.Clean(it.Scope),
-			Missing: cleanLabels(it.Missing), ReservedLabel: mcp.Clean(it.ReservedLabel)})
+			Missing: cleanLabels(it.Missing), Lacks: cleanLabels(it.Lacks), ReservedLabel: mcp.Clean(it.ReservedLabel)})
 	}
 	for _, r := range g.ReservedPossible {
 		ev.ReservedPossible = append(ev.ReservedPossible, mcp.WaitReserved{MachineID: r.MachineID, Runners: r.Runners, LabelsUnknown: r.LabelsUnknown, Labels: nonNil(cleanLabels(r.Labels))})

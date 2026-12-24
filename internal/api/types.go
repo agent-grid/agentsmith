@@ -936,7 +936,9 @@ type WaitingReserved struct {
 // (a known label word, else ""),
 // with the repo or org they are registered to (other_repo), the labels
 // they lack (missing_labels) or their reserved label (release_only, or a
-// proven one with labels_unknown).
+// proven one with labels_unknown). Lacks, for every reason but missing_labels:
+// the group's labels that each of these runners is known to lack; absent when
+// there is none, as when the labels of one of them are not known.
 type WaitingIdle struct {
 	Reason        string   `json:"reason"`
 	Runners       int      `json:"runners"`
@@ -944,6 +946,7 @@ type WaitingIdle struct {
 	Arch          string   `json:"arch"`
 	Scope         string   `json:"scope,omitempty"`
 	Missing       []string `json:"missing,omitempty"`
+	Lacks         []string `json:"lacks,omitempty"`
 	ReservedLabel string   `json:"reserved_label,omitempty"`
 }
 

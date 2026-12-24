@@ -624,6 +624,9 @@ func knownWord(w string, words []string) string {
 func idleOf(why routing.Why, r routing.Runner, m routeMachine) api.WaitingIdle {
 	it := api.WaitingIdle{Reason: why.Reason, Runners: 1, OS: knownWord(runnerOSLabel(m.row.Host.OS), routing.OSWords),
 		Arch: knownWord(runnerArchLabel(m.row.Host.Arch), routing.ArchWords)}
+	if why.Reason != routing.WhyLabels {
+		it.Lacks = why.Missing
+	}
 	switch why.Reason {
 	case routing.WhyScope:
 		it.Scope = r.Scope
@@ -638,11 +641,15 @@ func idleOf(why routing.Why, r routing.Runner, m routeMachine) api.WaitingIdle {
 }
 
 // addIdle counts it into list, merged with an entry of the same reason and
-// facts.
+// facts. Lacks is no such fact: the entry keeps the labels all its runners lack.
 func addIdle(list *[]api.WaitingIdle, index map[string]int, it api.WaitingIdle) {
 	k := strings.Join([]string{it.Reason, it.OS, it.Arch, strings.ToLower(it.Scope), strings.ToLower(strings.Join(it.Missing, ",")), strings.ToLower(it.ReservedLabel)}, "\x00")
 	if i, ok := index[k]; ok {
-		(*list)[i].Runners++
+		e := &(*list)[i]
+		e.Runners++
+		e.Lacks = slices.DeleteFunc(e.Lacks, func(l string) bool {
+			return !slices.ContainsFunc(it.Lacks, func(x string) bool { return strings.EqualFold(x, l) })
+		})
 		return
 	}
 	index[k] = len(*list)
