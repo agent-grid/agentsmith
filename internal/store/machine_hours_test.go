@@ -136,6 +136,34 @@ func TestMachineHoursAgentClockBehind(t *testing.T) {
 	}
 }
 
+// A clock far ahead right after a boot, corrected a minute later: neither that
+// night nor the next one counts.
+func TestMachineHoursAgentClockAhead(t *testing.T) {
+	for _, ahead := range []int64{0, 2 * 3600, 365 * 86400} {
+		e := newHoursEnv(t, "build-1")
+		beat := func(at, bootedAt, ahead int64) {
+			t.Helper()
+			busy, sent := 1, Time(costH0+at+ahead)
+			if _, err := e.ApplyHeartbeat(t.Context(), "m_build-1", Time(costH0+at), api.Heartbeat{SentAt: sent, Host: api.Host{Hostname: "build-1", UptimeS: uint64(at - bootedAt)},
+				Samples: []api.Sample{{T: sent, RunnersBusy: &busy}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		beat(0, -50, 0)
+		beat(300, -50, 0)
+		beat(36030, 36000, ahead)
+		beat(36060, 36000, 0)
+		beat(36100, 36000, 0)
+		beat(72060, 72000, 0)
+		beat(72100, 72000, 0)
+		e.roll()
+		var on int64
+		if err := e.DB.QueryRow(`SELECT SUM(on_s) FROM machine_hours`).Scan(&on); err != nil || on != 500 {
+			t.Errorf("%d s ahead: on for %d s, want 500 (%v)", ahead, on, err)
+		}
+	}
+}
+
 func TestRecordMachinePower(t *testing.T) {
 	e := newHoursEnv(t, "build-1")
 	power := func(on bool, at int64) {

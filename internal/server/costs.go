@@ -136,8 +136,8 @@ func shownPrice(p api.VMPrice) api.VMCostPrice {
 	return out
 }
 
-// limitUsed is what counts against the daily limit, nil when it covers no
-// machine.
+// limitUsed is what counts against the daily limit, nil when none is set or it
+// covers no machine.
 func limitUsed(limit api.VMLimit, today []store.MachineOn, prices vmcost.Prices) *api.VMLimitUsed {
 	var ids []string
 	names := map[string]string{}
@@ -148,7 +148,7 @@ func limitUsed(limit api.VMLimit, today []store.MachineOn, prices vmcost.Prices)
 			}
 		}
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 || limit.USDPerDay == 0 {
 		return nil
 	}
 	spend := store.SpendOf(today, prices, ids)
@@ -219,8 +219,8 @@ func cleanCostSettings(in api.SettingsPatch) (map[string]any, error) {
 		out[store.SettingVMPrices] = rows
 	}
 	if l := in.VMLimit; l != nil {
-		if !(l.USDPerDay >= 1 && l.USDPerDay <= 100000) {
-			return nil, inputErrorf("vm_limit: usd_per_day must be 1–100000")
+		if l.USDPerDay != 0 && !(l.USDPerDay >= 1 && l.USDPerDay <= 100000) {
+			return nil, inputErrorf("vm_limit: usd_per_day must be 1–100000, or 0 for none")
 		}
 		names, err := cleanVMNames(l.Names, map[string]bool{})
 		if err != nil {

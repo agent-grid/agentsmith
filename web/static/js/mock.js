@@ -547,7 +547,7 @@ const state = {
     merges_per_day_target: 0,
     provider_rules: [],
     vm_prices: [],
-    vm_limit: { usd_per_day: 100, names: [] },
+    vm_limit: { usd_per_day: 0, names: [] },
     burst: burstSettings(SCENARIO),
     github_token_set: true,
     provision_token_set: false,
