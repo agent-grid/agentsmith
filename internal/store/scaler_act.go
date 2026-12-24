@@ -15,12 +15,13 @@ import (
 // ScalerAction.Stage.
 const (
 	ScalerSent      = "sent"
+	ScalerStarting  = "starting"
 	ScalerStopping  = "stopping"
 	ScalerConfirmed = "confirmed"
 )
 
 // ErrScalerSwitchedOff: starts or stops were turned off, the machine left the
-// list, or another start or stop of it is under way.
+// list or got another azure_id, or another start or stop of it is under way.
 var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
@@ -40,7 +41,7 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	if a.Action == "stop" {
 		on = set.StopEnabled
 	}
-	if !on || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID }) {
+	if !on || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID && m.AzureID == a.AzureID }) {
 		return ErrScalerSwitchedOff
 	}
 	// No other one of this machine.
@@ -70,22 +71,28 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 }
 
 // ConfirmScalerAction: Azure says that the machine is on, or off since at the
-// latest at. It records that power change once per row, and ends a stop.
-func (s *Store) ConfirmScalerAction(ctx context.Context, a api.ScalerAction, at time.Time) (first bool, err error) {
+// latest at. It records that power change once per row, and ends a stop. The
+// first time a stop is confirmed also marks the machine as stopped on purpose,
+// in the same transaction; unmarked is why that could not be written, and undoes
+// nothing.
+func (s *Store) ConfirmScalerAction(ctx context.Context, a api.ScalerAction, at time.Time) (first bool, unmarked, err error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if first, err = scalerPowerTx(ctx, tx, a.ID, a.Action == "start", at); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if a.Action == "stop" {
-		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = 'off' WHERE id = ? AND ended_at = 0`, Unix(at), a.ID); err != nil {
-			return false, err
+		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?1, ended = 'off', off_at = ?1 WHERE id = ?2 AND ended_at = 0`, Unix(at), a.ID); err != nil {
+			return false, nil, err
+		}
+		if first {
+			_, unmarked = tx.ExecContext(ctx, setStoppedSQL, setStoppedArgs(a.MachineID, api.StoppedByScaler, Unix(at))...)
 		}
 	}
-	return first, tx.Commit()
+	return first, unmarked, tx.Commit()
 }
 
 // scalerPowerTx confirms a row that was sent and records its power change. A
@@ -98,7 +105,7 @@ func scalerPowerTx(ctx context.Context, tx *sql.Tx, id int64, on bool, at time.T
 	}
 	var machine string
 	var sent int64
-	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET stage = 'confirmed', confirmed_at = ? WHERE id = ? AND stage IN ('sent', 'stopping') AND action = ? RETURNING machine_id, tried_at`,
+	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET stage = 'confirmed', confirmed_at = ? WHERE id = ? AND stage IN ('sent', 'starting', 'stopping') AND action = ? RETURNING machine_id, tried_at`,
 		Unix(at), id, action).Scan(&machine, &sent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil // recorded already, or a dry run
@@ -115,14 +122,72 @@ func scalerPowerTx(ctx context.Context, tx *sql.Tx, id int64, on bool, at time.T
 
 // EndScalerAction ends a real start or stop that did not work out. why is a
 // code: of the error, or of the check that refused to send it again.
-func (s *Store) EndScalerAction(ctx context.Context, id int64, now time.Time, how, why string) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ?, error = ? WHERE id = ? AND ended_at = 0`, Unix(now), how, why, id)
-	return err
+// off: Azure says that the machine is off; what a confirmed start costs ends
+// then.
+func (s *Store) EndScalerAction(ctx context.Context, id int64, now time.Time, how, why string, off bool) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	at := int64(0)
+	if off {
+		at = Unix(now)
+	}
+	var machine, stage string
+	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ?, error = ?, off_at = ? WHERE id = ? AND ended_at = 0 RETURNING machine_id, stage`,
+		Unix(now), how, why, at, id).Scan(&machine, &stage)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // over already
+	}
+	if err != nil {
+		return err
+	}
+	if off && stage == ScalerConfirmed {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO machine_power (machine_id, at, kind) VALUES (?, ?, 'off')`, machine, at); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
-// SetScalerActionStopping: Azure says that the machine is on its way off.
-func (s *Store) SetScalerActionStopping(ctx context.Context, id int64) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage = 'stopping', error = '' WHERE id = ? AND ended_at = 0 AND stage = 'sent'`, id)
+// ScalerPower is what the scaler last knows of a machine's power: when Azure
+// last said that it is off, and when it was last asked to start it.
+type ScalerPower struct{ OffAt, StartedAt time.Time }
+
+// ScalerPowers is that per machine. A time after now is left out: the clock was
+// set back, and nothing could ever be newer.
+func (s *Store) ScalerPowers(ctx context.Context, now time.Time) (map[string]ScalerPower, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, MAX(CASE WHEN off_at <= ?1 THEN off_at ELSE 0 END),
+		MAX(CASE WHEN action = 'start' AND tried_at <= ?1 THEN tried_at ELSE 0 END)
+		FROM scaler_actions WHERE kind = 'auto' AND stage <> '' GROUP BY machine_id`, Unix(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ScalerPower{}
+	for rows.Next() {
+		var id string
+		var off, started int64
+		if err := rows.Scan(&id, &off, &started); err != nil {
+			return nil, err
+		}
+		var p ScalerPower
+		if off > 0 {
+			p.OffAt = Time(off)
+		}
+		if started > 0 {
+			p.StartedAt = Time(started)
+		}
+		out[id] = p
+	}
+	return out, rows.Err()
+}
+
+// SetScalerActionStage: Azure says that the machine is on its way: stage is
+// ScalerStarting or ScalerStopping.
+func (s *Store) SetScalerActionStage(ctx context.Context, id int64, stage string) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage = ?, error = '' WHERE id = ? AND ended_at = 0 AND stage = 'sent'`, stage, id)
 	return err
 }
 

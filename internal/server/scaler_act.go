@@ -26,7 +26,7 @@ const (
 	scalerTries    = 3
 	scalerStops    = 20               // stops that are checked and sent at once
 	scalerShare    = 2 * time.Second  // how old a list of GitHub's another machine may still use
-	stopTimeout    = 15 * time.Minute // Azure can't say whether a stop worked: it has failed
+	stopTimeout    = 15 * time.Minute // a stop that takes longer is said to be slow
 	scalerJobReads = 5                // jobs asked about per start
 	refusedPause   = 2 * time.Minute  // before a machine that was refused is tried again
 	refusedKept    = 5 * time.Minute  // how long a refusal stands when it is not tried again
@@ -44,6 +44,10 @@ const (
 	refusedJobGone  = "job_gone" // none of the jobs behind a start still waits for a runner
 	refusedInternal = "server_error"
 )
+
+// refusedFellBack is the error of a start after which Azure turned the machine
+// off again: it had no room for it.
+const refusedFellBack = "fell_back"
 
 // refusedOnce are not about the machine or can be over at once: the next
 // decision tries again.
@@ -115,7 +119,8 @@ func (s *Server) act(rows []api.ScalerAction) {
 }
 
 // followActions looks at every start and stop that is under way, also those
-// from before a restart.
+// from before a restart. A start that is confirmed is under way until its
+// machine is seen: Azure may turn it off again, and until then it costs money.
 func (s *Server) followActions(ctx context.Context) {
 	open, err := s.Store.OpenScalerActions(ctx, s.Now())
 	if err != nil {
@@ -125,17 +130,34 @@ func (s *Server) followActions(ctx context.Context) {
 		return
 	}
 	for _, row := range open {
-		if row.Kind == api.ScalerAuto && row.EndedAt == nil && row.Stage != store.ScalerConfirmed {
+		if row.Kind == api.ScalerAuto && row.EndedAt == nil {
 			s.onMachine(row.MachineID, func(ctx context.Context) { s.followAction(ctx, row) })
 		}
 	}
 }
 
-// followAction asks Azure whether row had its effect. Only when Azure says that
-// it had none is it sent again, after every check.
+// slowAction: row takes longer than a start or stop should. That is said, and
+// ends nothing by itself.
+func slowAction(row api.ScalerAction, now time.Time) bool {
+	limit := scaler.StartTimeout
+	if row.Action == "stop" {
+		limit = stopTimeout
+	}
+	from := *row.SentAt
+	if row.ConfirmedAt != nil {
+		from = *row.ConfirmedAt
+	}
+	return now.Sub(from) >= limit
+}
+
+// followAction asks Azure whether row had its effect. Only a power state that
+// Azure reports ends it, never a failed read or its age: while Azure can't be
+// read or says that the machine is on its way, it is asked again. Only when
+// Azure says that nothing happened is it sent again, after every check.
 func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
+	stop := row.Action == "stop"
 	end := func(how, why string) {
-		if err := s.Store.EndScalerAction(ctx, row.ID, s.Now(), how, why); err != nil {
+		if err := s.Store.EndScalerAction(ctx, row.ID, s.Now(), how, why, !stop); err != nil {
 			s.Log.Warn("could not end a start or stop", "row", row.ID, "err", err)
 			return
 		}
@@ -145,28 +167,23 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	if ctx.Err() != nil {
 		return
 	}
-	now, stop, limit := s.Now(), row.Action == "stop", scaler.StartTimeout
-	if stop {
-		limit = stopTimeout
-	}
-	late := now.Sub(*row.SentAt) >= limit
 	if err != nil {
-		code := powerCode(err)
-		if row.Error = code; late {
-			end(scaler.EndFailed, code)
-		} else if err := s.Store.SetScalerActionError(ctx, row.ID, code); err != nil {
+		if err := s.Store.SetScalerActionError(ctx, row.ID, powerCode(err)); err != nil {
 			s.Log.Warn("could not store why a start or stop is not confirmed", "err", err)
 		}
 		return
 	}
-	done := vm.Power == vmRunning || vm.Power == vmStarting
-	none := vm.Power == vmDeallocated || vm.Power == vmStopped
+	now := s.Now()
+	// none: Azure says that the machine is as if it had never been asked. Only
+	// then may end be called.
+	done, none, way, stage := vm.Power == vmRunning, vm.Power == vmDeallocated || vm.Power == vmStopped, vm.Power == vmStarting, store.ScalerStarting
 	if stop {
-		done, none = vm.Power == vmDeallocated, vm.Power == vmRunning
+		done, none, way, stage = vm.Power == vmDeallocated, vm.Power == vmRunning, vm.Power == vmStopping, store.ScalerStopping
 	}
+	waited := row.TriedAt == nil || now.Sub(*row.TriedAt) >= scalerResend
 	switch {
 	case done:
-		first, err := s.Store.ConfirmScalerAction(ctx, row, now)
+		first, unmarked, err := s.Store.ConfirmScalerAction(ctx, row, now)
 		if err != nil {
 			s.Log.Warn("could not record that a machine was started or stopped", "row", row.ID, "err", err)
 			return
@@ -174,24 +191,26 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 		if !first { // row is from before: it may be on again by now
 			return
 		}
-		if stop {
-			if err := s.Store.SetMachineStopped(ctx, row.MachineID, api.StoppedByScaler, now.Unix()); err != nil {
-				s.Log.Warn("could not mark a machine as stopped on purpose", "machine_id", row.MachineID, "err", err)
-			}
+		if unmarked != nil {
+			s.Log.Warn("could not mark a machine as stopped on purpose", "machine_id", row.MachineID, "err", unmarked)
 		}
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", store.ScalerConfirmed,
 			"decided_at", row.At, "sent_at", *row.SentAt, "confirmed_at", now)
-	case stop && vm.Power == vmStopping: // on its way, however long that takes
-		if row.Stage != store.ScalerStopping {
-			if err := s.Store.SetScalerActionStopping(ctx, row.ID); err != nil {
-				s.Log.Warn("could not store that a machine is stopping", "row", row.ID, "err", err)
+	case way: // however long that takes
+		if row.Stage != stage {
+			if err := s.Store.SetScalerActionStage(ctx, row.ID, stage); err != nil {
+				s.Log.Warn("could not store that a machine is on its way", "row", row.ID, "err", err)
 			}
 		}
-	case late, none && row.Tries >= scalerTries && now.Sub(*row.TriedAt) >= scalerResend:
+	case !none:
+	case !stop && row.Stage != store.ScalerSent: // it began to start, or was on: Azure had no room, or someone turned it off
+		end(scaler.EndFailed, refusedFellBack)
+	case !waited:
+	case row.Tries >= scalerTries || slowAction(row, now):
 		end(scaler.EndFailed, cmp.Or(row.Error, "no_effect"))
-	case none && now.Sub(*row.TriedAt) >= scalerResend:
+	default:
 		switch why := s.sendAction(ctx, &row, now); why.Reason {
-		case "", refusedAzure, refusedGitHub, refusedInternal: // sent, or not known: asked again until it is late
+		case "", refusedPower, refusedAzure, refusedGitHub, refusedInternal: // sent, or not known: looked at again
 		case scaler.NotIdle:
 			end(scaler.EndWork, why.Reason)
 		default:
@@ -200,7 +219,8 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	}
 }
 
-// actionVM reads row's machine at Azure.
+// actionVM reads row's machine at Azure, by the id that it was sent with: the
+// machine may have left the settings since.
 func (s *Server) actionVM(ctx context.Context, row api.ScalerAction) (vm azureVM, err error) {
 	set, err := s.Store.ScalerSettings(ctx)
 	if err != nil {
@@ -210,11 +230,7 @@ func (s *Server) actionVM(ctx context.Context, row api.ScalerAction) (vm azureVM
 	if err != nil {
 		return vm, err
 	}
-	i := slices.IndexFunc(set.Machines, func(m api.ScalerMachine) bool { return m.MachineID == row.MachineID })
-	if i < 0 {
-		return vm, &azureError{Code: azureInvalid, Definite: true}
-	}
-	return s.scaler.readVM(ctx, power, set.Machines[i].AzureID)
+	return s.scaler.readVM(ctx, power, row.AzureID)
 }
 
 // sendAction checks once more everything that has to hold, writes the row and
@@ -244,6 +260,10 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		return no(scaler.NotListed, "")
 	}
 	vmID := set.Machines[i].AzureID
+	if row.ID != 0 && row.AzureID != vmID {
+		return no(scaler.NotListed, "") // another VM since
+	}
+	row.AzureID = vmID
 
 	power, err := s.scaler.azurePower(set.Azure)
 	if err != nil {
@@ -281,7 +301,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}
 
 	for range 3 {
-		sent, why, err := s.sendChecked(ctx, client, row, requires, decided)
+		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, decided)
 		if err != nil {
 			return broken(err)
 		}
@@ -293,6 +313,13 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			return why
 		}
 		if !sent { // GitHub's answer got too old on the way
+			continue
+		}
+		if s.scaler.written != nil {
+			s.scaler.written()
+		}
+		if age := s.Now().Sub(readAt); age < 0 || age > scalerSendAge { // writing the row took too long
+			row.Tries-- // that was none: Azure was not asked
 			continue
 		}
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", row.Stage, "try", row.Tries,
@@ -320,21 +347,21 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, decided time.Time) (sent bool, why scaler.Refusal, err error) {
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, decided time.Time) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	fresh, readAt, err := s.runnersNow(ctx, client, row.MachineID, decided)
 	if err != nil {
 		if ctx.Err() != nil {
-			return false, why, err
+			return false, readAt, why, err
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return false, why, nil // too slow: read again
+			return false, readAt, why, nil // too slow: read again
 		}
 		s.Log.Warn("GitHub's runners could not be read right before a start or stop", "machine_id", row.MachineID, "err", err)
-		return false, scaler.Refusal{Reason: refusedGitHub}, nil
+		return false, readAt, scaler.Refusal{Reason: refusedGitHub}, nil
 	}
 	in, p, err := s.inputNow(ctx, fresh, readAt)
 	if err != nil {
-		return false, why, err
+		return false, readAt, why, err
 	}
 	// Only from here one at a time: what others began since counts for this one.
 	if s.scaler.checking != nil {
@@ -342,38 +369,44 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	}
 	s.scaler.sendMu.Lock()
 	defer s.scaler.sendMu.Unlock()
-	if in.Open, err = s.scalerOpen(ctx, s.Now()); err != nil {
-		return false, why, err
+	if in.Open, in.Known, err = s.scalerOpen(ctx, s.Now()); err != nil {
+		return false, readAt, why, err
 	}
 	if why = scaler.Recheck(in, row.MachineID, row.Action == "stop", requires); why.Reason != "" {
-		return false, why, nil
+		return false, readAt, why, nil
 	}
 	now := s.Now()
 	if age := now.Sub(readAt); age < 0 || age > scalerSendAge {
-		return false, why, nil
+		return false, readAt, why, nil
 	}
 	if now.Sub(p.queue.ReadAt) > store.QueueStaleAfter { // it was not a moment ago
-		return false, scaler.Refusal{Reason: scaler.Stale}, nil
+		return false, readAt, scaler.Refusal{Reason: scaler.Stale}, nil
 	}
 	if s.scaler.checking != nil {
 		s.scaler.checking(true)
 	}
 	err = s.Store.SendScalerAction(ctx, now, row)
 	if errors.Is(err, store.ErrScalerSwitchedOff) {
-		return false, scaler.Refusal{Reason: refusedOff}, nil
+		return false, readAt, scaler.Refusal{Reason: refusedOff}, nil
 	}
-	return err == nil, why, err
+	return err == nil, readAt, why, err
 }
 
 // actionFailed is about a call that Azure did not accept, or not in time. What
-// can't get better by itself ends at once.
+// can't get better by itself ends at once, when Azure also says that nothing
+// happened.
 func (s *Server) actionFailed(ctx context.Context, row api.ScalerAction, err error) {
 	code := powerCode(err)
 	var e *azureError
 	definite := errors.As(err, &e) && e.Definite
 	s.Log.Warn("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "error", code, "definite", definite)
-	if definite && slices.Contains([]string{azureForbidden, azureNotFound, azureInvalid}, code) {
-		err = s.Store.EndScalerAction(ctx, row.ID, s.Now(), scaler.EndFailed, code)
+	over := false
+	if stop := row.Action == "stop"; definite && slices.Contains([]string{azureForbidden, azureNotFound, azureInvalid}, code) {
+		vm, err := s.actionVM(ctx, row)
+		over = err == nil && (stop && vm.Power == vmRunning || !stop && (vm.Power == vmDeallocated || vm.Power == vmStopped))
+	}
+	if over {
+		err = s.Store.EndScalerAction(ctx, row.ID, s.Now(), scaler.EndFailed, code, row.Action == "start")
 	} else {
 		err = s.Store.SetScalerActionError(ctx, row.ID, code)
 	}

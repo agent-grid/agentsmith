@@ -99,7 +99,7 @@ type ScalerStatus struct {
 }
 
 // ScalerAlert is something that needs a person. Code is job_lost, no_effect,
-// stop_slow, stop_late, limit_reached, azure_sign_in, certificate,
+// start_slow, stop_slow, stop_late, limit_reached, azure_sign_in, certificate,
 // cant_read, jobs_stale or runners_stale.
 type ScalerAlert struct {
 	Code      string     `json:"code"`
@@ -161,16 +161,17 @@ type ScalerAction struct {
 	// over. At is when it was decided.
 	IdleSince *time.Time `json:"idle_since,omitempty"`
 	DueAt     *time.Time `json:"due_at,omitempty"`
-	// Of kind auto. Stage: sent, stopping while Azure says so, or confirmed once
-	// Azure says that it is so.
+	// Of kind auto. Stage: sent, starting or stopping while Azure says so, or
+	// confirmed once Azure says running or deallocated.
 	Stage       string     `json:"stage,omitempty"`
 	SentAt      *time.Time `json:"sent_at,omitempty"`  // the first time
 	TriedAt     *time.Time `json:"tried_at,omitempty"` // the last time
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
 	Tries       int        `json:"tries,omitempty"` // at most 3
-	Error       string     `json:"error,omitempty"` // the last one: Azure's code, or no_effect
+	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect or fell_back
 	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
 	LostJob string `json:"lost_job,omitempty"`
+	AzureID string `json:"-"` // what Azure was asked about
 }
 
 // ScalerEstimate is what starting so many machines at a time would come to for

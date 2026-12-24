@@ -38,7 +38,7 @@ func TestScalerActionRecordedOnce(t *testing.T) {
 		t.Errorf("sent again while off: %+v, %v", a, err)
 	}
 	for i := range 3 {
-		if _, err := s.ConfirmScalerAction(ctx, a, now.Add(time.Duration(i+1)*time.Minute)); err != nil {
+		if _, _, err := s.ConfirmScalerAction(ctx, a, now.Add(time.Duration(i+1)*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}

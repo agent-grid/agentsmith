@@ -49,6 +49,16 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	if err != nil {
 		return nil, err
 	}
+	// One that is under way for long may be older than those.
+	open, err := s.Store.OpenScalerActions(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range slices.Backward(open) {
+		if !slices.ContainsFunc(rows, func(r api.ScalerAction) bool { return r.ID == a.ID }) {
+			rows = append(rows, a)
+		}
+	}
 	live := scalerLive(set)
 	if !live && !slices.ContainsFunc(rows, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto }) {
 		return nil, nil
@@ -88,6 +98,10 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		switch {
 		case ended && a.Ended == scaler.EndFailed:
 			why := ""
+			if a.Error == refusedFellBack {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, and Azure turned it off again. It may have no room for it. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
 			if a.Stage == store.ScalerConfirmed { // a start: only that can be confirmed and fail
 				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, but no runner of it came online. It is left alone for an hour.", name(a.MachineID))
 				continue
@@ -96,8 +110,24 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 				why = " (" + a.Error + ")"
 			}
 			add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "The %s of %s had no effect%s. It is left alone for an hour.", a.Action, name(a.MachineID), why)
-		case a.EndedAt == nil && a.Stage == store.ScalerStopping && now.Sub(*a.SentAt) >= stopTimeout:
-			add("stop_slow", mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been stopping for %s. Azure still counts it.", name(a.MachineID), humanDur(now.Sub(*a.SentAt)))
+		case a.EndedAt == nil && slowAction(a, now): // it stays open, and is looked at until Azure says how it ended
+			took, code, why := humanDur(now.Sub(*a.SentAt)), "start_slow", ""
+			if a.Action == "stop" {
+				code = "stop_slow"
+			}
+			if a.Error != "" {
+				why = " (" + a.Error + ")"
+			}
+			switch {
+			case a.Stage == store.ScalerConfirmed:
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s was started %s ago and no runner of it came online. Azure has it on, and it costs money.", name(a.MachineID), took)
+			case a.Stage == store.ScalerStarting:
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been starting for %s%s.", name(a.MachineID), took, why)
+			case a.Stage == store.ScalerStopping:
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been stopping for %s. Azure still counts it%s.", name(a.MachineID), took, why)
+			default:
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to %s %s %s ago and has not said what became of it%s. It counts as on.", a.Action, name(a.MachineID), took, why)
+			}
 		}
 		signIn = signIn || a.EndedAt == nil && a.Error == azureCredential
 	}
