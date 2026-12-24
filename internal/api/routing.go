@@ -14,6 +14,7 @@ const (
 	RoutingOffline       = "offline"        // matching runners, machine offline
 	RoutingDraining      = "draining"       // matching runners, machine draining
 	RoutingDrained       = "drained"        // matching runners, machine drained
+	RoutingStopped       = "stopped"        // matching runners, all stopped on purpose
 	RoutingOrgRunner     = "org_runner"     // only org runners match whose group access is not verified: possibly eligible
 	RoutingLabelsUnknown = "labels_unknown" // no runner is sure to match, and the labels of some are not known: possibly eligible
 )

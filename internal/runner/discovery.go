@@ -29,6 +29,7 @@ type Process struct {
 	// A Windows SCM registration carries fallback identity even without a listener.
 	registration bool
 	serviceName  string
+	serviceState string // api.Service* of that registration, "" unknown
 	// unknownKey is a non-path identity; never probe it or treat it as managed.
 	unknownKey      string
 	created         int64 // retained locally for future teardown verification
@@ -153,6 +154,7 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 		}
 	}
 	serviceIdentities := make(map[*Local]serviceIdentity)
+	registered := make(map[*Local]bool)
 	listeners := make(map[int]*Local)
 	for _, process := range processes {
 		if !process.Worker {
@@ -174,6 +176,11 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 				}
 			}
 			if process.registration {
+				if registered[local] {
+					local.ServiceState = mergeServiceState(local.ServiceState, process.serviceState)
+				} else {
+					registered[local], local.ServiceState = true, process.serviceState
+				}
 				continue
 			}
 			local.Listener = true
@@ -244,6 +251,9 @@ func snapshot(home string, cfg config.Config, processes []Process, inspectObserv
 	}
 	out := make([]Local, 0, len(byRoot))
 	for _, local := range byRoot {
+		if local.Managed || local.Listener {
+			local.ServiceState = "" // only for an observed runner that is down
+		}
 		out = append(out, *local)
 	}
 	sort.Slice(out, func(i, j int) bool {

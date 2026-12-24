@@ -155,12 +155,26 @@ type RunnerState struct {
 	Managed          bool     `json:"managed"`                      // created by agentsmith
 	Exposed          []string `json:"exposed,omitempty"`            // observed Windows runner: Exposed* codes (SPEC.md §3.6)
 	Failing          bool     `json:"failing,omitempty"`            // keeper gave up restarting
+	ServiceState     string   `json:"service_state,omitempty"`      // Service*: observed runner without a listener; empty when not known (SPEC.md §3.2)
 	Version          string   `json:"version,omitempty"`            // managed runners only
 	Labels           []string `json:"labels,omitempty"`             // managed runners only (agent knows what it set)
 	// Set only while the agent holds a drain instruction (SPEC.md §3.4).
 	Drain       string     `json:"drain,omitempty"`        // RunnerJob … RunnerWrapper
 	SignalledAt *time.Time `json:"signalled_at,omitempty"` // time of the stop reservation
 	Interrupted bool       `json:"interrupted,omitempty"`  // evidence of a job around that stop
+}
+
+// RunnerState.ServiceState values: whether the runner's own service is
+// disabled in launchd, systemd or the Windows service manager.
+const (
+	ServiceEnabled  = "enabled"
+	ServiceDisabled = "disabled"
+)
+
+// StoppedOnPurpose: no listener, and somebody disabled the runner's service.
+// Such a runner is neither online nor offline, and never a fault.
+func (r RunnerState) StoppedOnPurpose() bool {
+	return !r.Listener && r.ServiceState == ServiceDisabled
 }
 
 // RunnerState.Exposed codes for an observed Windows runner (SPEC.md §3.6),
@@ -500,15 +514,17 @@ type OverviewRunnerScope struct {
 
 // Counts: Online includes Busy (busy is a subset of online). In the
 // Overview, machines with a drain and their runners count as Draining and
-// nowhere else, so Total = Online + Offline + Draining (under a runner
-// scope too, SPEC.md §7.4). Elsewhere Draining is 0 and Offline = Total −
-// Online.
+// nowhere else, so Total = Online + Offline + Draining + Stopped (under a
+// runner scope too, SPEC.md §7.4). Elsewhere Draining is 0.
 type Counts struct {
 	Total    int `json:"total"`
 	Online   int `json:"online"`
 	Busy     int `json:"busy"`
 	Offline  int `json:"offline"`
 	Draining int `json:"draining"`
+	// Stopped (runners only): stopped on purpose, their service is disabled
+	// (RunnerState.StoppedOnPurpose). Not in Offline.
+	Stopped int `json:"stopped,omitempty"`
 	// Reserved (runners only): online runners with a reserved label, such
 	// as a release-only runner (SPEC.md §7 "Waiting jobs"). They are part
 	// of Online and Busy, but never free capacity for other jobs.

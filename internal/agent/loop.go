@@ -77,9 +77,11 @@ type agentLoop struct {
 	client        client
 	queued        []api.Sample
 	// usage measures what jobs use (SPEC.md §3.3); nil outside Linux.
-	usage   *jobusage.Meter
-	revoked bool
-	cfgFile os.FileInfo
+	usage *jobusage.Meter
+	// services reads whether a runner that is down was disabled; nil never asks.
+	services *runner.ServiceStates
+	revoked  bool
+	cfgFile  os.FileInfo
 
 	// state is what agent.state says; started is this process's start.
 	state   config.ServerState
@@ -190,6 +192,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		beat.Samples = []api.Sample{}
 	}
 	if beat.RunnersOK {
+		a.services.Fill(ctx, now, local)
 		for _, r := range local {
 			beat.Runners = append(beat.Runners, runnerForWire(r))
 		}
