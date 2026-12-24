@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -146,6 +147,9 @@ func classify(status int, body []byte) *Error {
 	case status == http.StatusNotFound && answer.Error.Code == "":
 		// Not Azure's own answer: nothing is known about the VM.
 		return &Error{Code: CodeUnavailable}
+	case status == http.StatusNotFound && strings.Contains(strings.ToLower(answer.Error.Code), "subscription"):
+		// The sign-in does not see the subscription: that says nothing about the VM.
+		return definite(CodeForbidden)
 	case status == http.StatusNotFound:
 		return definite(CodeNotFound)
 	case status == http.StatusConflict:
