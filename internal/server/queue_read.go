@@ -307,7 +307,7 @@ func (c *queueCycle) run(repos []string) bool {
 				c.cutLists = append(c.cutLists, name)
 			}
 		}
-		stored, err := st.QueueRuns(c.ctx, name, c.now.Add(-waitingHorizon))
+		stored, err := st.QueueRuns(c.ctx, name, c.now)
 		if err != nil {
 			return c.fail(name, "read open runs", err)
 		}
