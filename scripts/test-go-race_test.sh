@@ -14,7 +14,7 @@ mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
 # Fill third and rest past the first lane's allowance so TestListed lands first.
 cat >scripts/server-race-weights.json <<'EOF'
-{"weights_ms":{"TestListed":70000,"TestSecond":280000,"FuzzNew":215000,"Example":5000}}
+{"weights_ms":{"TestListed":110000,"TestSecond":280000,"FuzzNew":215000,"Example":5000}}
 EOF
 # Use the real module path, so excluding our packages from race instrumentation
 # also excludes the fixture and fails the planted-race check below.
