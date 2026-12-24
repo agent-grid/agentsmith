@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -449,22 +450,28 @@ func QueueStale(q *api.QueueRead, now time.Time) bool {
 	return q == nil || q.ReadAt == nil || q.NeverSynced || now.Sub(*q.ReadAt).Abs() > QueueStaleAfter
 }
 
-// QueueHoldsStops is why no machine may be stopped on what q says of the
-// queue, in words; "" when one may. nil: never read.
+// QueueHoldsStops is why no machine may be stopped at now on what q says of
+// the queue, in words; "" when one may. nil: never read. No stop rests on a
+// list of open runs, or on the jobs of an open run, read over QueueStaleAfter
+// before now. The ages are judged at now, so q may be asked about again right
+// before a stop. q is one from the store (QueueRead, JobGitHubStatus): any
+// other lacks Oldest, and holds.
 // Every caller that stops something asks here. It gives no count, so the words
 // stay the same while the reason does.
-func QueueHoldsStops(q *api.QueueRead) string {
+func QueueHoldsStops(q *api.QueueRead, now time.Time) string {
 	switch {
 	case q == nil || q.ReadAt == nil:
 		return "the waiting jobs were never read from GitHub"
 	case q.NeverSynced:
 		return "no full GitHub sync has succeeded yet with this credential"
-	case q.Stale:
+	case q.Stale || QueueStale(q, now):
 		return "the last read of the waiting jobs is too old"
 	case q.RunsUnread > 0:
 		return "the jobs of some open runs are not read yet"
 	case q.ListCapped:
 		return "a repository's list of open runs is not read in full"
+	case q.Oldest == nil || now.Sub(*q.Oldest) > QueueStaleAfter:
+		return "the jobs of an open run, or a repository's list of open runs, were read too long ago"
 	}
 	return ""
 }
@@ -553,21 +560,49 @@ func (s *Store) queueRead(ctx context.Context, lastSuccess *time.Time) (api.Queu
 		return q, err
 	}
 	q.NeverSynced = l.NeverSynced || lastSuccess == nil
+	watched, err := s.watchedRepos(ctx)
+	if err != nil {
+		return q, err
+	}
 	if l.ReadAt != nil && q.ReadAt != nil {
-		watched, err := s.watchedRepos(ctx)
-		if err != nil {
-			return q, err
-		}
 		// A full sync reads every list, so just after it none is missing.
 		q.ListCapped = slices.ContainsFunc(watched, func(r string) bool {
 			at, ok := l.ReadAt[r]
 			return !ok || q.ReadAt.Unix()-at > int64(QueueStaleAfter/time.Second)
 		})
 	}
+	if l.ReadAt != nil && len(watched) > 0 {
+		oldest, err := s.oldestJobsRead(ctx, watched)
+		if err != nil {
+			return q, err
+		}
+		for _, r := range watched {
+			oldest = min(oldest, l.ReadAt[r])
+		}
+		at := Time(oldest)
+		q.Oldest = &at
+	}
 	unread, err := s.UnreadRuns(ctx)
 	q.RunsUnread = len(unread)
 	setQueueStale(&q, s.now())
 	return q, err
+}
+
+// oldestJobsRead is when the jobs of the watched repositories' open runs were
+// read, the longest ago: 0 when one never was, math.MaxInt64 with none open.
+func (s *Store) oldestJobsRead(ctx context.Context, watched []string) (int64, error) {
+	args := []any{s.now().Add(-QueueHorizon).Unix()}
+	for _, r := range watched {
+		args = append(args, r)
+	}
+	var oldest sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, `SELECT MIN(COALESCE(jobs_read_at,0)) FROM runs
+		WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=?
+		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`)`, args...).Scan(&oldest)
+	if !oldest.Valid {
+		return math.MaxInt64, err
+	}
+	return oldest.Int64, err
 }
 
 // SaveQueueRead stores the times and errors of the queue read. What QueueRead
@@ -581,7 +616,7 @@ func (s *Store) SaveQueueRead(ctx context.Context, q api.QueueRead) error {
 // queue.
 const QueueHorizon = 72 * time.Hour
 
-// UnreadRun is an open run whose jobs were not read at its current state.
+// UnreadRun is an open run whose jobs are not known as of the queue read.
 type UnreadRun struct {
 	ID             int64
 	Repo, Workflow string
@@ -592,18 +627,29 @@ type UnreadRun struct {
 const runUnread = `(jobs_synced_updated_at IS NOT updated_at OR jobs_synced_attempt IS NOT run_attempt)`
 
 // UnreadRuns lists the unread runs of the watched repositories, the longest
-// unread first.
+// unread first: those not read at their updated_at and attempt, and those read
+// over QueueStaleAfter before the queue was. GitHub does not promise that
+// updated_at moves when a job is queued, so the jobs of the latter are not
+// known either, whatever confirmed them since.
 func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
 	watched, err := s.watchedRepos(ctx)
 	if err != nil || len(watched) == 0 {
 		return nil, err
 	}
-	args := []any{s.now().Add(-QueueHorizon).Unix()}
+	var q api.QueueRead
+	if _, err := s.GetState(ctx, stateQueueRead, &q); err != nil {
+		return nil, err
+	}
+	readSince := int64(0) // never read: the first rule alone
+	if q.ReadAt != nil {
+		readSince = q.ReadAt.Add(-QueueStaleAfter).Unix()
+	}
+	args := []any{s.now().Add(-QueueHorizon).Unix(), readSince}
 	for _, r := range watched {
 		args = append(args, r)
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,CASE WHEN jobs_read_at>0 THEN jobs_read_at ELSE created_at END AS since
-		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=? AND `+runUnread+`
+		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=? AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<?)
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`) ORDER BY since,id`, args...)
 	if err != nil {
 		return nil, err

@@ -1380,7 +1380,8 @@ type QueueRead struct {
 	// this one. Computed on every read.
 	DisplayStale bool `json:"display_stale,omitempty"`
 	// RunsUnread: open runs whose jobs were not read at the run's current
-	// state, so jobs may wait that nobody knows of. As of now, not of ReadAt:
+	// state, or over 90 seconds before ReadAt, so jobs may wait that nobody
+	// knows of. As of now, not of ReadAt:
 	// any read of those runs, fast or full, lowers it.
 	RunsUnread int `json:"runs_unread,omitempty"`
 	// ListCapped: a watched repository's list of open runs is not known in
@@ -1390,6 +1391,10 @@ type QueueRead struct {
 	// NeverSynced: no full sync has succeeded yet with this credential. The
 	// queue is then Stale however new ReadAt is, and RunsUnread says nothing.
 	NeverSynced bool `json:"never_synced,omitempty"`
+	// Oldest is the oldest read the queue rests on now: of a watched repository's
+	// list, or of an open run's jobs. Only the server's own decisions use it
+	// (store.QueueHoldsStops); nil: not known.
+	Oldest *time.Time `json:"-"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.

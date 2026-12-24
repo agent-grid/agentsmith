@@ -11,14 +11,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // holds is the reason no machine may be stopped now.
 func (e *queueEnv) holds() string {
 	e.Helper()
-	return store.QueueHoldsStops(e.status().Queue)
+	return store.QueueHoldsStops(e.status().Queue, e.now)
 }
 
 // appPace gives the fast read the App token's room: 3,000 requests an hour,
@@ -97,6 +100,179 @@ func TestUnreadRunsHoldStops(t *testing.T) {
 		e.read(2 * time.Minute)
 		if q := e.status().Queue; q.ListCapped || e.holds() != "" {
 			t.Fatalf("after a whole one: %+v, %q", q, e.holds())
+		}
+	})
+}
+
+// GitHub does not promise that a run's updated_at moves when one of its jobs
+// is queued. A run whose jobs were read over 90 s before the queue was may have
+// such a job, so it holds every stop until it is read, whatever it was that
+// left it out.
+func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
+	const jobs = "/repos/acme/web/actions/runs/1/jobs"
+	// start has run 1 get a queued job at 1 minute that its updated_at does
+	// not show, beside n runs that a full sync read at t0 as well.
+	start := func(t *testing.T, n int) (e *queueEnv, others []*hubRun) {
+		e = newQueueEnv(t, "acme/web")
+		hidden := e.hub.add("acme/web", 1, e.t0, "in_progress", selfHosted, "in_progress")
+		for i := range n {
+			others = append(others, e.hub.add("acme/web", int64(100+i), e.t0, "in_progress", selfHosted, "queued"))
+		}
+		e.full()
+		if q := e.status().Queue; q.RunsUnread != 0 || e.holds() != "" {
+			t.Fatalf("after the full sync: %+v, %q", q, e.holds())
+		}
+		e.hub.edit(func() {
+			hidden.jobs = append(hidden.jobs, github.Job{ID: 19, Attempt: 1, Name: "gpu", Status: "queued", Created: e.t0.Add(time.Minute), Labels: []string{"self-hosted", "gpu"}})
+			e.hub.paths = nil
+		})
+		return e, others
+	}
+	asked := func(e *queueEnv) (yes bool) {
+		e.hub.edit(func() {
+			yes = slices.ContainsFunc(e.hub.paths, func(p string) bool { return strings.HasPrefix(p, jobs) })
+		})
+		return yes
+	}
+	// held: the read at at is fresh and a success, run 1 alone is unread, and
+	// no stop is allowed.
+	held := func(t *testing.T, e *queueEnv, at time.Duration) {
+		t.Helper()
+		if q := e.status().Queue; q.Failed || q.Stale || q.ListCapped || !q.ReadAt.Equal(e.t0.Add(at)) || q.RunsUnread != 1 || e.holds() == "" {
+			t.Fatalf("a queued job nobody knows of: %+v, stops held: %q", q, e.holds())
+		}
+	}
+	read := func(t *testing.T, e *queueEnv) {
+		t.Helper()
+		known := slices.ContainsFunc(e.queue().Ready, func(j routing.Job) bool { return j.ID == 19 })
+		if q := e.status().Queue; q.RunsUnread != 0 || e.holds() != "" || !known {
+			t.Fatalf("once the run is read: %+v, stops held: %q, job known: %t", q, e.holds(), known)
+		}
+	}
+	t.Run("a fast read cut at its request cap", func(t *testing.T) {
+		// 13 requests a read: the two lists, and 11 runs that changed.
+		e, others := start(t, 11)
+		e.s.jobs.requestLimit = 400
+		for _, hr := range others {
+			e.hub.start(hr, 0, e.t0.Add(90*time.Second))
+		}
+		e.read(2 * time.Minute)
+		if asked(e) {
+			t.Fatal("the read got to run 1")
+		}
+		held(t, e, 2*time.Minute)
+		e.read(4 * time.Minute)
+		read(t, e)
+	})
+	t.Run("a fast read cut at its deadline", func(t *testing.T) {
+		e, others := start(t, 1)
+		e.hub.start(others[0], 0, e.t0.Add(90*time.Second))
+		e.hub.edit(func() {
+			e.hub.tick = func(path string) {
+				if strings.Contains(path, "/runs/100/jobs") {
+					e.now = e.now.Add(queueReadTime(2 * time.Minute))
+				}
+			}
+		})
+		e.read(2 * time.Minute)
+		if asked(e) {
+			t.Fatal("the read got to run 1")
+		}
+		held(t, e, 2*time.Minute)
+		e.hub.edit(func() { e.hub.tick = nil })
+		e.read(4 * time.Minute)
+		read(t, e)
+	})
+	t.Run("a full sync alone", func(t *testing.T) {
+		e, _ := start(t, 0)
+		e.hub.edit(func() { e.hub.remaining = 1500 }) // under the fast read's floor
+		e.now = e.t0.Add(2 * time.Minute)
+		e.full()
+		if asked(e) {
+			t.Fatal("the full sync read run 1")
+		}
+		held(t, e, 2*time.Minute)
+		e.read(3 * time.Minute)
+		if q := e.status().Queue; q.PauseReason == "" || asked(e) {
+			t.Fatalf("the fast read is not paused: %+v", q)
+		}
+		e.now = e.t0.Add(16 * time.Minute) // past jobsReread, with few requests left
+		e.full()
+		read(t, e)
+	})
+	t.Run("a 404 for the job list", func(t *testing.T) {
+		e, _ := start(t, 0)
+		e.hub.edit(func() { e.hub.missing = func(path string) bool { return path == jobs } })
+		e.read(2 * time.Minute)
+		if !asked(e) {
+			t.Fatal("the read did not ask for run 1")
+		}
+		held(t, e, 2*time.Minute)
+		e.hub.edit(func() { e.hub.missing = nil })
+		e.read(4 * time.Minute)
+		read(t, e)
+	})
+}
+
+// No machine is stopped on data over 90 s old at the moment of asking, however
+// new the queue read is, and the value read earlier says so when asked again.
+func TestStopsAreHeldOnDataOver90sOldNow(t *testing.T) {
+	// check: the read at 2 minutes left something out that was read at 1.
+	check := func(t *testing.T, e *queueEnv) {
+		t.Helper()
+		e.now = e.t0.Add(2*time.Minute + 28*time.Second)
+		q := e.status().Queue
+		if q.Failed || q.Stale || q.RunsUnread != 0 || q.ListCapped || !q.ReadAt.Equal(e.t0.Add(2*time.Minute)) {
+			t.Fatalf("the read at 2 minutes: %+v", q)
+		}
+		for _, tc := range []struct {
+			at   time.Duration
+			held bool
+		}{{88 * time.Second, false}, {90 * time.Second, false}, {91 * time.Second, true}, {140 * time.Second, true}} { // read_at is 80 s old at the last
+			if why := store.QueueHoldsStops(q, e.t0.Add(time.Minute+tc.at)); (why != "") != tc.held {
+				t.Errorf("asked %s after the older read: %q, want held %t", tc.at, why, tc.held)
+			}
+		}
+		e.now = e.t0.Add(2*time.Minute + 31*time.Second)
+		if e.holds() == "" {
+			t.Error("a value read later allows the stop")
+		}
+	}
+	t.Run("a list that waits its turn", func(t *testing.T) {
+		e := queueTest(t, "acme/web", "acme/api")
+		e.appPace()
+		e.read(time.Minute)
+		e.hub.edit(func() {
+			e.hub.tick = func(path string) {
+				if strings.Contains(path, "status=") {
+					e.now = e.now.Add(7 * time.Second) // one repository's lists take over half the read
+				}
+			}
+		})
+		e.read(2 * time.Minute)
+		check(t, e)
+	})
+	t.Run("a run not reached", func(t *testing.T) {
+		e := queueTest(t, "acme/web")
+		e.appPace()
+		e.hub.add("acme/web", 1, e.t0, "in_progress", selfHosted, "in_progress")
+		changed := e.hub.add("acme/web", 2, e.t0, "in_progress", selfHosted, "queued")
+		e.read(time.Minute)
+		e.hub.start(changed, 0, e.t0.Add(90*time.Second))
+		e.hub.edit(func() {
+			e.hub.tick = func(path string) {
+				if strings.Contains(path, "/runs/2/jobs") {
+					e.now = e.now.Add(queueReadTime(time.Minute))
+				}
+			}
+		})
+		e.read(2 * time.Minute)
+		check(t, e)
+	})
+	t.Run("unknown", func(t *testing.T) {
+		at := jobTestNow
+		if store.QueueHoldsStops(nil, at) == "" || store.QueueHoldsStops(&api.QueueRead{ReadAt: &at}, at) == "" {
+			t.Error("a value that says nothing of the reads behind it allows a stop")
 		}
 	})
 }
