@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -118,10 +119,19 @@ type request struct {
 
 // fake stands in for both Azure hosts. A path without a handler fails the
 // test, so a request nobody expected can't pass unseen.
+//
+// The server's goroutines and the test share everything below mu, so tests
+// use the methods and never a field. Those a test calls between requests
+// (on, setNow, sent, tokens, paused, tokenBodies) first wait until no
+// handler runs any more: a cut-off answer returns to the client before its
+// handler has ended.
 type fake struct {
-	t        *testing.T
-	url      string
+	t   *testing.T
+	url string // set once, before the first request
+
 	mu       sync.Mutex
+	idle     *sync.Cond // signalled when running reaches 0
+	running  int        // handlers at work
 	requests []request
 	handlers map[string]http.HandlerFunc // "METHOD path"
 	now      time.Time
@@ -135,6 +145,11 @@ type fake struct {
 func newFake(t *testing.T) (*fake, *Client) {
 	t.Helper()
 	f := &fake{t: t, handlers: map[string]http.HandlerFunc{}, now: testNow, jtis: map[string]bool{}}
+	f.idle = sync.NewCond(&f.mu)
+	f.handlers["POST "+tokenPath] = func(w http.ResponseWriter, r *http.Request) {
+		f.checkAssertion(r)
+		reply(200, tokenBody(f.nextToken(), 3600))(w, r)
+	}
 	srv := testutil.NewServer(t, f)
 	f.url = srv.URL
 	c, err := New(testFiles(t))
@@ -142,27 +157,75 @@ func newFake(t *testing.T) (*fake, *Client) {
 		t.Fatal(err)
 	}
 	c.login, c.management = srv.URL, srv.URL
-	c.now = func() time.Time { return f.now }
+	c.now = f.clock
 	c.sleep = func(_ context.Context, d time.Duration) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		f.pauses = append(f.pauses, d)
 		return true
 	}
-	f.on("POST", tokenPath, func(w http.ResponseWriter, r *http.Request) {
-		f.checkAssertion(r)
-		f.issued++
-		reply(200, tokenBody(fmt.Sprintf("%s-%d", testToken, f.issued), 3600))(w, r)
-	})
 	return f, c
 }
 
-func (f *fake) on(method, path string, h http.HandlerFunc) { f.handlers[method+" "+path] = h }
+// quiet takes the lock once no handler runs. The caller unlocks.
+func (f *fake) quiet() {
+	f.mu.Lock()
+	for f.running > 0 {
+		f.idle.Wait()
+	}
+}
+
+func (f *fake) on(method, path string, h http.HandlerFunc) {
+	f.quiet()
+	defer f.mu.Unlock()
+	f.handlers[method+" "+path] = h
+}
+
+func (f *fake) setNow(now time.Time) {
+	f.quiet()
+	defer f.mu.Unlock()
+	f.now = now
+}
+
+// clock is the client's clock. It does not wait: the client asks it while
+// an earlier handler may still be ending.
+func (f *fake) clock() time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.now
+}
+
+func (f *fake) nextToken() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.issued++
+	return fmt.Sprintf("%s-%d", testToken, f.issued)
+}
+
+// firstUse marks a jti as used and reports whether it was new.
+func (f *fake) firstUse(jti string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	used := f.jtis[jti]
+	f.jtis[jti] = true
+	return !used
+}
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
+	f.running++
 	f.requests = append(f.requests, request{r.Method, r.URL.Path, r.URL.RawQuery, r.Header.Get("Authorization"), string(body)})
-	f.mu.Unlock()
 	h := f.handlers[r.Method+" "+r.URL.Path]
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		if f.running--; f.running == 0 {
+			f.idle.Broadcast()
+		}
+		f.mu.Unlock()
+	}()
+	// The handler runs without the lock: it may take it itself.
 	if h == nil {
 		f.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusTeapot)
@@ -174,25 +237,36 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // sent is every request to the management host, in order.
 func (f *fake) sent() (out []request) {
-	f.mu.Lock()
+	f.quiet()
 	defer f.mu.Unlock()
-	return f.sentLocked()
-}
-
-// tokens is how often a token was asked for.
-func (f *fake) tokens() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.requests) - len(f.sentLocked())
-}
-
-func (f *fake) sentLocked() (out []request) {
 	for _, r := range f.requests {
 		if r.Path != tokenPath {
 			out = append(out, r)
 		}
 	}
 	return out
+}
+
+// tokenBodies is what every token request held: the assertions.
+func (f *fake) tokenBodies() (out []string) {
+	f.quiet()
+	defer f.mu.Unlock()
+	for _, r := range f.requests {
+		if r.Path == tokenPath {
+			out = append(out, r.Body)
+		}
+	}
+	return out
+}
+
+// tokens is how often a token was asked for.
+func (f *fake) tokens() int { return len(f.tokenBodies()) }
+
+// paused is every wait the client asked for.
+func (f *fake) paused() []time.Duration {
+	f.quiet()
+	defer f.mu.Unlock()
+	return slices.Clone(f.pauses)
 }
 
 // checkAssertion fails the test unless the token request is the certificate
@@ -252,7 +326,7 @@ func (f *fake) checkAssertion(r *http.Request) {
 		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) != nil {
 		t.Errorf("assertion signature does not verify as PS256")
 	}
-	now := f.now.Unix()
+	now := f.clock().Unix()
 	switch {
 	case claims.Aud != f.url+tokenPath:
 		t.Errorf("assertion aud is not the token endpoint")
@@ -260,10 +334,9 @@ func (f *fake) checkAssertion(r *http.Request) {
 		t.Errorf("assertion iss/sub = %q/%q", claims.Iss, claims.Sub)
 	case claims.Nbf > now || claims.Iat > now || claims.Exp <= now || claims.Exp > now+600:
 		t.Errorf("assertion times: nbf %d iat %d exp %d at %d", claims.Nbf, claims.Iat, claims.Exp, now)
-	case !guid4RE.MatchString(claims.Jti) || f.jtis[claims.Jti]:
+	case !guid4RE.MatchString(claims.Jti) || !f.firstUse(claims.Jti):
 		t.Errorf("assertion jti is no version 4 GUID, or used twice")
 	}
-	f.jtis[claims.Jti] = true
 }
 
 func reply(status int, body string) http.HandlerFunc {

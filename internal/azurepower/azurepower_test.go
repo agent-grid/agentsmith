@@ -256,8 +256,8 @@ func TestReadIsRetriedUntilAnAnswer(t *testing.T) {
 	if vm, err := c.Read(ctx, testVM); err != nil || vm.Power != Running {
 		t.Fatalf("read = %v, %v", vm, err)
 	}
-	if !reflect.DeepEqual(f.pauses, readPauses) || len(f.sent()) != 3 {
-		t.Fatalf("pauses %v, sent %d", f.pauses, len(f.sent()))
+	if !reflect.DeepEqual(f.paused(), readPauses) || len(f.sent()) != 3 {
+		t.Fatalf("pauses %v, sent %d", f.paused(), len(f.sent()))
 	}
 }
 
@@ -338,7 +338,7 @@ func TestActionFailures(t *testing.T) {
 				f.on("POST", testVM+a.suffix, tc.answer)
 				wantError(t, a.run(c), tc.code, tc.definite)
 				f.wantSent("POST " + testVM + a.suffix + "?" + postQuery)
-				if len(f.pauses) != 0 {
+				if len(f.paused()) != 0 {
 					t.Fatal("a POST waited to be sent again")
 				}
 			})
@@ -433,12 +433,12 @@ func TestTokenIsRenewedBeforeItsEnd(t *testing.T) {
 		}
 	}
 	read()
-	f.now = testNow.Add(time.Hour - tokenMargin - time.Second)
+	f.setNow(testNow.Add(time.Hour - tokenMargin - time.Second))
 	read()
 	if f.tokens() != 1 {
 		t.Fatalf("renewed too early: %d", f.tokens())
 	}
-	f.now = testNow.Add(time.Hour - tokenMargin)
+	f.setNow(testNow.Add(time.Hour - tokenMargin))
 	read()
 	if sent := f.sent(); f.tokens() != 2 || sent[2].Auth != "Bearer "+testToken+"-2" {
 		t.Fatalf("tokens %d, last auth is not the new token", f.tokens())
@@ -450,7 +450,7 @@ func TestShortTokenIsUsedHalfItsLife(t *testing.T) {
 	f.on("POST", tokenPath, reply(200, tokenBody(testToken, 60)))
 	f.on("GET", testVM, reply(200, vmBody(testVM, `{}`, "PowerState/running")))
 	for _, after := range []time.Duration{0, 29 * time.Second, 30 * time.Second} {
-		f.now = testNow.Add(after)
+		f.setNow(testNow.Add(after))
 		if _, err := c.Read(ctx, testVM); err != nil {
 			t.Fatal(err)
 		}
@@ -482,8 +482,8 @@ func TestRefusedTokenIsRenewedOnce(t *testing.T) {
 		if vm, err := c.Read(ctx, testVM); err != nil || vm.Power != Stopped {
 			t.Fatalf("read = %v, %v", vm, err)
 		}
-		if len(f.sent()) != 2 || f.tokens() != 2 || len(f.pauses) != 0 {
-			t.Fatalf("sent %d, tokens %d, pauses %v", len(f.sent()), f.tokens(), f.pauses)
+		if len(f.sent()) != 2 || f.tokens() != 2 || len(f.paused()) != 0 {
+			t.Fatalf("sent %d, tokens %d, pauses %v", len(f.sent()), f.tokens(), f.paused())
 		}
 	})
 }
@@ -544,7 +544,7 @@ func TestExpiredCertificateIsCredentialAndSendsNothing(t *testing.T) {
 		"after its end":  c.CertExpires().Add(time.Hour),
 		"before its day": testNow.Add(-25 * time.Hour),
 	} {
-		f.now = at
+		f.setNow(at)
 		_, err := c.Read(ctx, testVM)
 		wantError(t, err, CodeCredential, true)
 		wantError(t, c.Start(ctx, testVM), CodeCredential, true)
@@ -553,7 +553,7 @@ func TestExpiredCertificateIsCredentialAndSendsNothing(t *testing.T) {
 			t.Fatalf("%s: something was sent", name)
 		}
 	}
-	f.now = c.CertExpires().Add(-time.Second)
+	f.setNow(c.CertExpires().Add(-time.Second))
 	if _, err := c.Read(ctx, testVM); err != nil {
 		t.Fatalf("a second before its end: %v", err)
 	}
@@ -574,18 +574,14 @@ func TestNothingLeaks(t *testing.T) {
 		printed = append(printed, err.Error(), fmt.Sprintf("%v %+v %#v", err, err, err))
 	}
 	f.on("POST", tokenPath, reply(401, `{"error":"invalid_client","error_description":"FAKE-ENTRA-MESSAGE"}`))
-	f.now = testNow.Add(2 * time.Hour)
+	f.setNow(testNow.Add(2 * time.Hour))
 	printed = append(printed, c.Start(ctx, testVM).Error())
 	key := testKeys()[0]
 	secrets := []string{testToken, "eyJ", key.D.String(), key.Primes[0].String(), key.Primes[1].String(),
 		fmt.Sprintf("%x", key.D), fmt.Sprintf("%x", key.Primes[0]),
 		"FAKE-AZURE-MESSAGE", "FAKE-ENTRA-MESSAGE", "build-1", testSub, testTenant, testClient,
 		"oauth2", f.url, "key.pem", "example"}
-	for _, r := range f.requests {
-		if r.Path == tokenPath {
-			secrets = append(secrets, r.Body)
-		}
-	}
+	secrets = append(secrets, f.tokenBodies()...)
 	holds := func(p string, words []string) {
 		t.Helper()
 		for _, s := range words {
