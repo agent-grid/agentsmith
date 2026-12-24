@@ -118,7 +118,13 @@ export function machinePill(status) {
   return pill('neutral', status || 'unknown');
 }
 
+// No listener because someone disabled the runner's service (the server's
+// RunnerState.StoppedOnPurpose, SPEC.md §3.2): not offline, not a fault.
+export const stoppedOnPurpose = r => !r.listener && r.service_state === 'disabled';
+export const STOPPED_RULE = 'Stopped on purpose: the runner\'s service is turned off on its machine, so it takes no jobs until someone turns it on again.';
+
 export function runnerPill(r, machineOnline = true) {
+  if (stoppedOnPurpose(r)) return pill('neutral', 'Stopped on purpose', STOPPED_RULE);
   if (r.failing) return pill('fail', 'failing', 'the keeper gave up restarting this runner');
   if (!machineOnline || !r.listener) return pill('offline', 'offline');
   if (r.busy) return pill('running', 'busy');

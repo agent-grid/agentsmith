@@ -37,6 +37,7 @@ export function reasonText(m, repo) {
     case 'offline': return m.offline_since ? `offline since ${clock(m.offline_since)}` : 'offline';
     case 'draining': return 'draining';
     case 'drained': return 'drained';
+    case 'stopped': return 'its runners are stopped on purpose';
     case 'org_runner': return `org runner: group access not verified (possibly ${plural(m.possible_runners || 0, 'runner')})`;
     case 'labels_unknown': return `possibly ${plural(m.possible_runners || 0, 'runner')}: labels not known`;
     default: return '';

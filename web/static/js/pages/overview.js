@@ -13,7 +13,7 @@ import { dryRunLine } from '../burst.js';
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, fmtAgo, elapsed } from '../dom.js';
 import { api } from '../api.js';
 import { runnerStates, runnerSummary, waitingSummary, runnerChartHasData, legend, chartSlot, dataToggle } from '../charts.js';
-import { pill, icon, jobPill, unconfirmedCell } from '../status.js';
+import { pill, icon, jobPill, unconfirmedCell, stoppedOnPurpose, STOPPED_RULE } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as labels from '../runnerlabels.js';
@@ -159,14 +159,14 @@ function attentionItems(d, machines, details, ls) {
     for (const r of md.runner_list || []) {
       const name = h('span', { class: 'mono' }, r.name || 'unnamed runner');
       const on = [' on ', osIcon(md.host && md.host.os), md.display_name];
-      if (r.failing) {
+      if (r.failing && !stoppedOnPurpose(r)) {
         items.push({
           kind: 'fail', what: [name, ' failing', ...on], meta: 'Restarts stopped',
           key: `runner:${md.id}:${r.root_hash}`,
           info: 'The agent gave up restarting this runner after repeated crashes.',
           action: viewMachine(md.id),
         });
-      } else if (!r.listener) {
+      } else if (!r.listener && !stoppedOnPurpose(r)) {
         items.push({ key: `runner:${md.id}:${r.root_hash}`, kind: 'offline', what: [name, ' not listening', ...on], action: viewMachine(md.id) });
       }
     }
@@ -350,6 +350,7 @@ function liveRow(d, ls, fw = () => null) {
   // Under a runner scope waiting is about the same runners as the tile.
   const m = d.machines, r = d.runners, w = d.waiting;
   const offlineChip = (n, what) => (n > 0 ? pill('offline', `${n} ${what} offline`) : null);
+  const stoppedChip = n => (n > 0 ? pill('neutral', `${n} ${n > 1 ? 'runners' : 'runner'} stopped on purpose`, STOPPED_RULE) : null);
   const drainingChip = n => (n > 0 ? pill('running', `${n} draining`) : null);
   const idle = Math.max(0, r.online - r.busy);
   const oldestKind = waitKind(ls.oldest);
@@ -362,6 +363,7 @@ function liveRow(d, ls, fw = () => null) {
   // fine. Names, labels and breakdowns sit behind each tile's Details.
   let runnersSay;
   if (!r.total) runnersSay = null;
+  else if (r.stopped === r.total) runnersSay = { text: r.total === 1 ? 'The runner is stopped on purpose.' : 'All runners are stopped on purpose.' };
   else if (!r.online) runnersSay = { text: `No runner${d.runner_scope?.scoped ? ' in this filter' : ''} is online.`, tone: 'warn' };
   // Idle runners are "idle" and fine only while no job waits; else whether
   // one of them can take the waiting jobs, with the wait's severity.
@@ -400,7 +402,7 @@ function liveRow(d, ls, fw = () => null) {
         // one's wait follow, quieter.
         say: runnersSay,
         sub: [runnersSay && runnersSay.more ? h('span', { class: 'stat-sub-line', 'data-scope': 'runners-more' }, runnersSay.more) : null,
-          offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), drainingChip(r.draining)],
+          offlineChip(r.offline, r.offline > 1 ? 'runners' : 'runner'), stoppedChip(r.stopped), drainingChip(r.draining)],
         more: [r.reserved > 0 ? h('span', { class: 'stat-note', 'data-scope': 'runners-reserved' }, reservedWords(r.reserved, w && w.reserved_labels)) : null,
           st && (tileWords(w) || tileIdleWords(w)) ? h('span', { class: 'stat-note' }, staleLine(st)) : null,
           tileWords(w) ? h('span', { class: 'stat-note', 'data-scope': 'runners-free' }, tileWords(w)) : null,

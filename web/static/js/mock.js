@@ -42,7 +42,8 @@ const GiB = 1024 ** 3;
 const T0 = Date.now();
 // ?mock=healthy: the same fleet with every machine and runner up and no
 // backlog. Read once, because the history is simulated at load.
-const HEALTHY = (() => { try { return sessionStorage.getItem('agentsmith.mock') === 'healthy'; } catch { return false; } })();
+// ?mock=stopped is healthy plus build-1, one of whose runners is stopped on purpose.
+const HEALTHY = (() => { try { return ['healthy', 'stopped'].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
@@ -126,6 +127,12 @@ const MACHINES = [
     agent: { protocol_version: 2 },
     offlineSince: null,
   }] : []),
+  ...(SCENARIO === 'stopped' ? [{
+    id: 'm-1c5e9a37', display_name: 'build-1', perf: 1.0, idle: 4, disk_total: 476 * GiB, disk_used: 190 * GiB,
+    host: { swap_total: 8 * GiB, hostname: 'build-1', os: 'linux', arch: 'amd64', cpu_model: 'AMD EPYC 7B13', cores: 16, mem_total: 64 * GiB, kernel: '6.8.0-49-generic', uptime_s: 0, agent_version: 'v0.4.0' },
+    agent: { protocol_version: 2 },
+    offlineSince: null,
+  }] : []),
 ].map((m, i) => ({ ...m, created_at: DATA_START - (2 + i) * HOUR, revoked: false }));
 
 // Load averages as the agent reports them: null on Windows (none there).
@@ -173,6 +180,9 @@ const RUNNERS = [
   { machine: 'mini-3', root_hash: '4c5d6e7f8091', name: 'mini-3-4c5d', scope: 'acme', github_runner_id: 107, managed: true, version: '2.321.0', labels: [...MAC, 'mac-fleet', 'self-hosted-ci'] },
   { machine: 'box-3', root_hash: '8e9fa0b1c2d3', name: 'box-3-8e9f', scope: 'acme', github_runner_id: 108, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
   { machine: 'box-4', root_hash: '2a3b4c5d6e7f', name: 'box-4-2a3b', scope: 'acme', github_runner_id: 109, managed: true, version: '2.321.0', labels: [...LNX, 'linux-fleet'] },
+  // ?mock=stopped: five observed runners, the last one's service disabled.
+  ...(SCENARIO === 'stopped' ? [1, 2, 3, 4, 5].map(n => ({ machine: 'build-1', root_hash: `b1d0c0de000${n}`, name: `build-1-${n}`,
+    scope: 'acme/web', github_runner_id: 200 + n, managed: false, github_labels: [...LNX], ...(n === 5 ? { stoppedAt: DATA_START, disabled: true } : {}) })) : []),
 ];
 
 const RUNNER_GROUPS = [
@@ -885,6 +895,7 @@ function overview(q, mode) {
   const rc = { total: data.runners.length, online: 0, busy: 0, offline: 0, draining: 0 };
   for (const r of data.runners) {
     if (hasDrain(runnerMachine(r))) rc.draining++;
+    else if (r.disabled) rc.stopped = (rc.stopped || 0) + 1;
     else if (runnerListening(r, now)) {
       rc.online++;
       if (runnerBusy(data, r, now)) rc.busy++;
@@ -1160,6 +1171,8 @@ function machineView(data, m, now) {
   const rOnline = rs.filter(r => runnerListening(r, at)).length;
   const rBusy = rs.filter(r => runnerListening(r, at) && runnerBusy(data, r, at)).length;
   const counts = { total: rs.length, online: online ? rOnline : 0, busy: online ? rBusy : 0, offline: rs.length - (online ? rOnline : 0) };
+  const stopped = rs.filter(r => r.disabled).length;
+  if (stopped) { counts.stopped = stopped; counts.offline -= stopped; }
   // last 24 h, hourly: one entry per clock hour with samples (spark_t is
   // the hour's start), so all three series stay aligned and null-free.
   const hours = buckets('24h', now, HOUR);
@@ -1339,6 +1352,7 @@ function runnerLabels(q, mode, waiting = false) {
       if (!fit) { counts.labels_unknown = (counts.labels_unknown || 0) + 1; continue; }
       counts.total++;
       if (groupKeys.size && waiting && waitingGroupsStatus() === 'stale') counts.membership_last_known = (counts.membership_last_known || 0) + 1;
+      if (r.service_state === 'disabled') counts.stopped = (counts.stopped || 0) + 1;
       if (m.status !== 'offline' && !m.drain && r.listener) {
         counts.online++;
         if (r.busy) counts.busy++;
@@ -1429,6 +1443,7 @@ function machineDetail(id, q, mode) {
     if (r.scope) st.scope = r.scope;
     if (r.github_runner_id) st.github_runner_id = r.github_runner_id;
     if (r.failingSince && now >= r.failingSince) st.failing = true;
+    if (r.disabled) st.service_state = 'disabled';
     if (r.managed) { st.version = r.version; st.labels = r.labels; }
     const out = { ...st, machine_id: m.id, last_seen_at: iso(lastSeen) };
     if (r.name && r.github_runner_id) {

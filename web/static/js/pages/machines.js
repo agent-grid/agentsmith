@@ -4,7 +4,7 @@ import { replaceCurrent } from '../navstate.js';
 import { h, fmtPct, fmtBytes, isNum, na, fmtAgo, fmtISO, osLabel } from '../dom.js';
 import { api } from '../api.js';
 import { sparkTrend } from '../charts.js';
-import { machinePill, icon, pill } from '../status.js';
+import { machinePill, icon, pill, STOPPED_RULE } from '../status.js';
 import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as labels from '../runnerlabels.js';
@@ -139,13 +139,16 @@ function runnersCell(m) {
   // Its runners are live; the waiting jobs may be last known only (#507).
   const old = m.waiting && m.waiting.stale && m.waiting.as_of ? asOf(m.waiting.as_of) : '';
   if (waiting && old) waiting += ` (jobs ${old})`;
+  const stopped = m.runners.stopped || 0;
   const notes = [
+    stopped > 0 ? `${stopped} stopped on purpose` : null,
     m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
     waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : null),
   ].filter(Boolean);
   if (!notes.length) return count;
   const mw = m.waiting;
   const tip = [
+    stopped > 0 ? `${m.runners.total} runners in total. ${STOPPED_RULE}` : null,
     m.runners.reserved > 0 ? `${reservedWords(m.runners.reserved, m.reserved_labels)}. ${RESERVED_RULE}` : null,
     old ? `The waiting jobs are last known, ${old}: GitHub sync is not current. The runners are live, from the agent.` : null,
     ...machineWaitingTip(mw, fullestDisk(m.latest)),
@@ -229,6 +232,7 @@ export function view(ctx, data) {
       return h('div', null, runnersCell(m), h('div', { class: 'machine-label-match muted small' },
         `${counts?.total || 0} matching`,
         counts?.total ? h('div', null, `${counts.busy} busy · ${counts.online} online`) : null,
+        counts?.stopped ? h('div', null, `${counts.stopped} stopped on purpose`) : null,
         counts?.reserved ? h('div', null, `${counts.reserved} reserved`) : null,
         labels.membershipWords(labelSel, counts) ? h('div', { 'data-scope': 'membership-as-of' }, labels.membershipWords(labelSel, counts)) : null,
         counts?.unknown ? h('div', { title: 'The agent\'s last runner scan failed.' }, `${counts.unknown} status unknown`) : null,
