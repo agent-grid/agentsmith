@@ -257,7 +257,7 @@ func (p *waitPicture) classify() (routing.Waiting, error) {
 // scoped is the picture for the runners a runner filter selects (SPEC.md
 // §7.4): the same waiting jobs, matched against those runners only. Each
 // group keeps the fleet's consent suggestions, which are about its machines,
-// and says how many runners outside the selection can take it. Only now,
+// and says how many runners outside the selection can or might take it. Only now,
 // runners and jobs are the selection's: the per-machine facts are left out.
 func (p waitPicture) scoped(sc *overviewScope) (waitPicture, error) {
 	in := map[[2]string]bool{}
@@ -279,6 +279,8 @@ func (p waitPicture) scoped(sc *overviewScope) (waitPicture, error) {
 	for i := range out.now.Groups {
 		g, fleet := &out.now.Groups[i], p.now.Groups[i]
 		g.EligibleOutside, g.Consent = fleet.Eligible-g.Eligible, fleet.Consent
+		g.Outside = &api.WaitingOutside{EligibleNoAgent: fleet.EligibleNoAgent - g.EligibleNoAgent, Possible: fleet.Possible - g.Possible,
+			ListUnknown: len(fleet.NoAgentUnknown) > 0 || (fleet.NoAgentStale && fleet.NoAgentAsOf != nil)}
 	}
 	return out, nil
 }

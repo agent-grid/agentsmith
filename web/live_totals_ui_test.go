@@ -38,8 +38,8 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, wants := range [][]string{
-		{" 218 The oldest has waited ", " 30 All on your own runners.", "live-cut: Showing the first 200 of 248", "30 running · 218 waiting Showing the first 200 of 248 View in Jobs", "link: #/jobs?window=7d\n", "rows: 201", "chart: 218 waiting now", "plus: false"},
-		{" 218 As of ", " 30 As of ", "218 jobs were waiting as of ", "Showing the first 200 of 248"},
+		{" 218 Oldest ", " 30 All with agent", "live-cut: Showing the first 200 of 248", "30 running · 218 waiting Showing the first 200 of 248 View in Jobs", "link: #/jobs?window=7d\n", "rows: 201", "chart: 218 waiting now", "plus: false"},
+		{" 218 As of ", " 30 As of ", "Showing the first 200 of 248"},
 		{" 133 As of ", " 16 As of ", "live-cut: \n", "link: \n"},
 	} {
 		for _, want := range wants {

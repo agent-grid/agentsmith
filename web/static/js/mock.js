@@ -48,6 +48,8 @@ const HEALTHY = (() => { try { return ['healthy', 'stopped'].includes(sessionSto
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
 const SCENARIO = (() => { try { return sessionStorage.getItem('agentsmith.mock') || ''; } catch { return ''; } })();
+// The state 'offline' (set by scripts/ui-check, no ?mock= name): no machine
+// drains, so those that are down count as offline.
 // ?mock=ownrunners: every job without an agent ran on the operator's own
 // self-hosted runners: no GitHub-hosted, no third party, nothing unknown.
 const OWN_ONLY = SCENARIO === 'ownrunners';
@@ -141,7 +143,7 @@ const loadOf = (m, v) => (m.host.os === 'windows' ? null : round1(v));
 // Drains by machine id (SPEC.md §3.4). from: the request; kind picks the
 // scenario drainView renders. ?mock=healthy has none. Mutated by PUT and
 // DELETE /drain.
-const DRAINS = new Map(HEALTHY ? [] : [
+const DRAINS = new Map(HEALTHY || SCENARIO === 'offline' ? [] : [
   ['m-7f3a1c20', { kind: 'draining', from: T0 - 18 * MIN, until: 'reboot', by: 'dashboard' }],
   ['m-c41d8e09', { kind: 'idle', from: T0 - 25 * MIN, until: 'undrain', by: 'cli' }],
   ['m-5e0f6a3b', { kind: 'drained', from: T0 - 4 * HOUR, until: 'undrain', by: 'dashboard', drainedAt: T0 - 3 * HOUR - 40 * MIN }],

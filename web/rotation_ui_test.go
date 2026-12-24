@@ -11,23 +11,19 @@ import (
 func TestRotationNote(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
-const say = main => console.log(["tile:Waiting for a runner", "waiting-earlier", "tile:Running", "running-earlier", "stale"].map(k => k + ": " + scopeText(main, k)).join("\n") + "\n" + livePanel(main).slice(0, 160));
+const say = main => console.log(["tile:Waiting for a runner", "tile:Running", "stale"].map(k => k + ": " + scopeText(main, k)).join("\n") + "\n" + livePanel(main).slice(0, 160));
 say(await overview("rotation"));
 console.log("--");
 say(await overview("backlog"));
 process.exit(0);`)
 	const note = `last read \d\d:\d\d \S+`
-	want := regexp.MustCompile(`(?s)^tile:Waiting for a runner: .*167 The oldest has waited .*
-waiting-earlier: 92 ` + note + `
-tile:Running: .*30 All on your own runners\..*
-running-earlier: 8 ` + note + `
+	want := regexp.MustCompile(`(?s)^tile:Waiting for a runner: .*Read earlier 92 ` + note + ` .*167 Oldest .*
+tile:Running: .*Read earlier 8 ` + note + ` .*30 All with agent
 stale: 
 Live jobs 30 running · 8 ` + note + ` · 167 waiting · 92 ` + note + ` .*
 --
-.*
-waiting-earlier: 
-.*
-running-earlier: 
+[^\n]*
+[^\n]*
 stale: 
 Live jobs 30 running · 218 waiting Showing`)
 	if !want.MatchString(got) {

@@ -37,7 +37,7 @@ async function scoped(rs, repos) {
     text(main, "chart-runner-scope") || text(main, "chart-fleet-wide"), text(main, "runners-summary"),
     "idle why tagged: " + (() => { let why = null; walk(main, n => { if (!why && n.attrs && /^queue:.*:why$/.test(n.attrs["data-scope"] || "")) why = n; });
       return !why ? "no row" : has(why, n => n.classList && n.classList.contains("fleet-wide")) ? "yes" : "no"; })(),
-    "waiting lines: " + (text(main, "runners-free") || text(main, "runners-idle-why") ? "shown" : "none"),
+    "waiting lines: " + (text(main, "fact-idle_cant_take_scope") ? "shown" : "none"),
     "cant legend: " + (has(main, n => n.classList && n.classList.contains("swatch") && n.classList.contains("cant")) ? "shown" : "none")].join("\n");
 }
 const ci = { labels: [], groups: [{ key: "acme:1", owner: "acme", id: 1, name: "self-hosted-ci" }], groups_status: "available", scoped: true, shared_machines: 1 };
@@ -69,7 +69,7 @@ process.exit(0);`)
 		t.Errorf("stale membership:\n%s", stale)
 	}
 	// Said once for the row, never again on its cards.
-	if strings.Contains(ci, "in self-hosted-ci 4 of 10 online") || strings.Contains(ci, "in self-hosted-ci 3 of 3") {
+	if strings.Contains(ci, "in self-hosted-ci 4 of 10") || strings.Contains(ci, "in self-hosted-ci 3 of 3") {
 		t.Errorf("scope repeated on the Live now cards:\n%s", ci)
 	}
 	if !strings.Contains(unavailable, "head: Live now Machines and runners: fleet-wide · groups unavailable\n") || strings.Contains(unavailable, "by current membership") {
@@ -120,14 +120,14 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, wants := range [][]string{
-		{"2 of 4 online", "6 jobs are waiting for a runner. None of the online runners in this filter can take them, but runners outside the filter can.",
+		{"2 of 4 ", "0 jobs no runner",
 			"waiting-plain: None of the online runners in this filter can take them, but 2 runners outside the filter can.", "in linux",
 			"Waiting jobs need other runners"},
-		{"4 of 5 online", "5 jobs are waiting for a runner, 3 of them for runners in this filter. 1 runner in this filter is idle, but it does not have the macOS or mac-ci label. The oldest of those 3 has waited T: a long wait. The 2 runners in this filter that can take them are both busy, on mac-1. 2 other jobs are waiting, and none of the online runners in this filter can take them.",
+		{"4 of 5 ", "Idle, other labels 1", "Jobs, fit unknown 2", "0 jobs no runner",
 			"waiting-plain: Both runners in this filter that can take them are busy.", "in ci",
 			"Jobs are waiting now"},
 		// Paused (#507): the selected runners are live, the jobs last known.
-		{"4 of 5 online", "1 runner in this filter is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since. None of the online runners in this filter can take 106 of them, but runners outside the filter can.",
+		{"4 of 5 ", "0 jobs had no runner",
 			"waiting-stale: As of ", "Jobs waited at the last sync"},
 	} {
 		for _, want := range append(wants, "panel: Runners by what jobs ask for", "says not known here: false", "says no online runner: false", "adds up: true") {

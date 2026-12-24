@@ -27,7 +27,7 @@ const parts = main => ["tile:Waiting for a runner", "tile:Running", "tile:Busy r
 `
 
 // Words only a current sync may say.
-var currentOnly = []string{"No job is waiting", "Nothing is running", "Nothing running or waiting", "should start", "waiting now"}
+var currentOnly = []string{"jobs no runner", "Nothing running or waiting", "should start", "waiting now"}
 
 // #507: while GitHub sync is paused, the Overview keeps the last sync's 133
 // waiting and 16 running, each said with its time, age and why, and says what
@@ -38,10 +38,10 @@ func TestPausedSyncOverview(t *testing.T) {
 console.log(parts(await overview("paused")));
 process.exit(0);`)
 	for _, want := range []string{
-		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "The oldest had waited 57m 00s as of ", ": far too long.",
+		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "Oldest far too long: 57m 00s",
 		"Had waited 2m 00s , as of ", "Had run ",
 		"tile:Running: Running", " 16 As of ",
-		"1 runner is idle (live, from the agents). 133 jobs were waiting as of ", "so they may have started since",
+		"1 idle 0 offline 0 jobs had no runner",
 		"The limit is that user's, shared with every other tool",
 		"capability-stale: Waiting jobs: As of ", "Runners and machines are live: the agents report them.",
 		"waiting-stale: As of ", "Some may have started since.",
@@ -80,9 +80,9 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, wants := range [][]string{
-		{"No job was waiting then.", "Nothing was running then.", "GitHub sync paused until", "Nothing was running or waiting as of "},
-		{"GitHub sync is failing", "No job was waiting then."},
-		{"Not known: GitHub is not connected, and no sync has succeeded yet.", "Waiting jobs are not known.", "Running and waiting jobs are not known"},
+		{" 0 As of ", "GitHub sync paused until", "Nothing was running or waiting as of "},
+		{"GitHub sync is failing", " 0 As of "},
+		{"Not known: GitHub is not connected, and no sync has succeeded yet.", "– not available jobs had no runner", "Running and waiting jobs are not known"},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(p[i], want) {
@@ -99,7 +99,7 @@ process.exit(0);`)
 		t.Errorf("never synced shows a number:\n%s", p[2])
 	}
 	// A current sync still says it plainly.
-	for _, want := range []string{"No job is waiting.", "Nothing is running.", "Nothing running or waiting."} {
+	for _, want := range []string{" 0 jobs no runner", "Nothing running or waiting."} {
 		if !strings.Contains(p[3], want) {
 			t.Errorf("a current sync lacks %q in\n%s", want, p[3])
 		}
@@ -246,7 +246,7 @@ for (const [name, min] of [["short", 8], ["long", 12]]) {
   const now = await page(min, 0), later = await page(min, 5);
   const text = now.replace(/<[^>]*>/g, "").replace(/\s+/g, " ");
   console.log(name + ": same " + (now === later) + ", waits " + new Set(text.match(/[Hh]ad waited \d+m \d+s/g)).has("had waited " + min + "m 00s") +
-    ", long " + /a long wait|far too long/.test(text) + ", row " + /Oldest had waited 12m 00s as of/.test(text) + ", clock " + /had waited \d+m 00s as of \d\d:\d\d PT/.test(text));
+    ", long " + /long wait|far too long/.test(text) + ", row " + /Oldest had waited 12m 00s as of/.test(text) + ", clock " + /had waited \d+m 00s as of \d\d:\d\d PT/.test(text));
   if (now !== later) { let i = 0; while (now[i] === later[i]) i++; console.log(now.slice(Math.max(0, i - 200), i + 100) + "\n=>\n" + later.slice(Math.max(0, i - 200), i + 100)); }
 }
 process.exit(0);`)

@@ -392,7 +392,7 @@ const ov = await import`, 1)
 const text = n => (n ? n.textContent.replace(/\s+/g, " ").replace(/ ([,.])/g, "$1").trim() : "");
 const main = new Node("main");
 const ctx = { main, query: new URLSearchParams("window=7d"), reload() {} };
-const say = m => { let s = null; walk(m, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Running") walk(n, k => { if (k.classList && k.classList.contains("stat-say")) s = k; }); }); return text(s); };
+const say = m => { let s = null; walk(m, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Running") s = n; }); return text(s).replace(/^.*Not in the number\. /, ""); };
 const d = await ov.load(ctx);
 ov.view(ctx, d);
 const rows = [], heads = [], legends = [], cells = [];
@@ -424,13 +424,13 @@ Your runners without an agent · last 7 days
 N without agent · N%
 true false
 true true false false
-3 on machines with an agent, 4 on your runners without one.
-All on your runners without an agent.
-It runs on your runner without an agent.
-3 on machines with an agent, 4 on your runners without one, 1 elsewhere.
-4 on your runners without an agent, 1 elsewhere.
-3 on your own runners, 4 elsewhere.
-All on your own runners.`
+7 3 with agent 4 without
+4 All without agent
+1 Without agent
+8 3 with agent 4 without 1 elsewhere
+5 0 with agent 4 without 1 elsewhere
+7 3 with agent 0 without 4 elsewhere
+3 All with agent`
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
