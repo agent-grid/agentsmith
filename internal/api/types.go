@@ -2008,6 +2008,8 @@ type Settings struct {
 	PublicURL          string             `json:"public_url"`            // read-only
 	GitHubApp          *GitHubConnection  `json:"github_app,omitempty"`  // read-only; the app connection and effective sources
 	ProviderRules      []ProviderRule     `json:"provider_rules"`        // user-defined, checked before the maintained mapping
+	VMPrices           []VMPrice          `json:"vm_prices"`             // what machines cost (SPEC.md §3.9); changed only with PATCH
+	VMLimit            VMLimit            `json:"vm_limit"`              // daily limit on compute; changed only with PATCH
 	Burst              BurstSettings      `json:"burst"`                 // on-demand cloud VMs (SPEC.md §3.7); changed only with PATCH
 	// Whether the two credentials of on-demand VMs are stored (SPEC.md §3.8);
 	// read-only. Only `agentsmith server burst` changes them.
@@ -2057,6 +2059,9 @@ type SettingsPatch struct {
 	Watch *WatchChange `json:"watch,omitempty"`
 	// ProviderRules replaces the whole rule list; [] clears it.
 	ProviderRules *[]ProviderRule `json:"provider_rules,omitempty"`
+	// VMPrices replaces the whole price list; [] clears it.
+	VMPrices *[]VMPrice `json:"vm_prices,omitempty"`
+	VMLimit  *VMLimit   `json:"vm_limit,omitempty"`
 	// Burst replaces the whole object, but for a missing azure, which keeps
 	// the stored one. With only a mode it changes the mode alone.
 	Burst *BurstSettings `json:"burst,omitempty"`

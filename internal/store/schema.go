@@ -568,4 +568,31 @@ CREATE TABLE dropped_runners (
 	`
 ALTER TABLE runners ADD COLUMN service_state TEXT NOT NULL DEFAULT '';
 `,
+	// v30: when each machine was on (SPEC.md §3.9), kept after its samples are
+	// gone. machine_hours: seconds on, and of those with no busy runner, per
+	// UTC hour. machine_tracks: how far a machine's samples are counted, and
+	// its vmcost.State then. machine_power: boots, starts and stops. The last
+	// boot is known from the stored uptime.
+	`
+CREATE TABLE machine_hours (
+  machine_id TEXT NOT NULL,
+  hour       INTEGER NOT NULL,
+  on_s       INTEGER NOT NULL,
+  idle_s     INTEGER NOT NULL,
+  PRIMARY KEY (machine_id, hour)
+) WITHOUT ROWID;
+CREATE TABLE machine_tracks (
+  machine_id TEXT PRIMARY KEY,
+  through    INTEGER NOT NULL,
+  state      INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE machine_power (
+  machine_id TEXT NOT NULL,
+  at         INTEGER NOT NULL,
+  kind       TEXT NOT NULL,               -- boot | on | off
+  PRIMARY KEY (machine_id, at, kind)
+) WITHOUT ROWID;
+INSERT INTO machine_power (machine_id, at, kind)
+  SELECT id, last_seen_at - uptime_s, 'boot' FROM machines WHERE uptime_s > 0 AND last_seen_at > uptime_s;
+`,
 }
