@@ -82,7 +82,8 @@ type BurstState struct {
 	MaxUSDPerDay float64      `json:"max_usd_per_day"`
 	VMUSDPerHour float64      `json:"vm_usd_per_hour"`
 	Groups       []BurstGroup `json:"groups"` // waiting label sets, oldest first
-	// EarlierRead: of the jobs in Groups, those a sync before the last read.
+	// EarlierRead: of the jobs in Groups, those the last read of the queue did
+	// not see. They count as waiting, and Wanted leaves them out.
 	EarlierRead *EarlierRead `json:"earlier_read,omitempty"`
 	Day         BurstUsage   `json:"day"`
 	// ExistingNoAgent: online runners without an agent that carry a pool's

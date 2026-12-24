@@ -161,12 +161,16 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	out := &api.BurstState{Mode: st.Burst.Mode, AsOf: now, MaxUSDPerDay: st.Burst.MaxUSDPerDay, VMUSDPerHour: st.Burst.VMUSDPerHour, Groups: []api.BurstGroup{},
 		Day: burstUsage(samples, queueSampleSpan(st.PollIntervalS), now)}
 	out.Day.USD = math.Round(out.Day.VMHours*st.Burst.VMUSDPerHour*100) / 100
-	created, earlier := map[string][]time.Time{}, map[string][]time.Time{}
+	created, earlier, unseen := map[string][]time.Time{}, map[string][]time.Time{}, map[string]map[time.Time]int{}
 	for _, j := range jobs {
 		k := routing.GroupKey(j.Repo, j.Labels)
 		created[k] = append(created[k], j.CreatedAt)
 		if j.EarlierRead {
 			earlier[k] = append(earlier[k], j.ReadAt)
+			if unseen[k] == nil {
+				unseen[k] = map[time.Time]int{}
+			}
+			unseen[k][j.CreatedAt]++
 		}
 	}
 	idle, existing, read := listed.burstNoAgent(st.Burst.Pools)
@@ -179,7 +183,7 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	public := s.publicRepos(ctx, now)
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
-			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle, Public: public[strings.ToLower(g.Repo)]})
+			Jobs: created[routing.GroupKey(g.Repo, g.Labels)], Unseen: unseen[routing.GroupKey(g.Repo, g.Labels)], Idle: g.Idle, Public: public[strings.ToLower(g.Repo)]})
 	}
 	d := burst.Decide(in)
 	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason

@@ -31,6 +31,7 @@ type queueHub struct {
 	paths     []string // every request, path and query
 	fail      func(path string) bool
 	remaining int
+	reset     time.Time // zero: no header
 	tick      func(path string) // on every request, before its answer
 }
 
@@ -47,6 +48,9 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.tick(h.paths[len(h.paths)-1])
 	}
 	w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(h.remaining))
+	if !h.reset.IsZero() {
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(h.reset.Unix(), 10))
+	}
 	if h.fail != nil && h.fail(r.URL.Path) {
 		http.Error(w, "down", http.StatusInternalServerError)
 		return
@@ -370,23 +374,23 @@ func TestLongWaitIsConfirmedByOneRead(t *testing.T) {
 }
 
 // Case 3, in the full sync: it confirms an unchanged run without reading its
-// jobs again, but a wait is not carried on from jobs last read more than 3
-// minutes ago: they are an earlier read until the next fast read has seen them.
+// jobs again, but nothing starts on jobs last read more than 90 seconds ago,
+// and none is warned about after 3 minutes, until a fast read has seen them.
 func TestFullSyncCarriesNoWaitOn(t *testing.T) {
 	e := queueTest(t, "acme/web")
 	e.hub.add("acme/web", 1, e.t0.Add(-12*time.Minute), "queued", selfHosted, "queued")
 	e.full()
 	for _, tc := range []struct {
-		at      time.Duration
-		earlier bool
-	}{{2 * time.Minute, false}, {4 * time.Minute, true}} {
+		at             time.Duration
+		earlier, warns bool // no start on it; still a warning
+	}{{80 * time.Second, false, true}, {2 * time.Minute, true, true}, {4 * time.Minute, true, false}} {
 		e.hub.edit(func() { e.hub.paths = nil })
 		e.now = e.t0.Add(tc.at)
 		e.full()
 		if n := e.hub.jobReads(); n != 0 {
 			t.Fatalf("%s after the last read of the jobs: %d job reads", tc.at, n)
 		}
-		if q := e.queue(); len(q.Waiting) != 1 || q.Waiting[0].EarlierRead != tc.earlier || !q.ReadAt.Equal(e.now) || (len(e.warned()) == 0) != tc.earlier {
+		if q := e.queue(); len(q.Waiting) != 1 || q.Waiting[0].EarlierRead != tc.earlier || !q.ReadAt.Equal(e.now) || (len(e.warned()) == 1) != tc.warns {
 			t.Fatalf("%s after the last read of the jobs: %+v, warnings %q", tc.at, q, e.warned())
 		}
 	}
@@ -584,6 +588,200 @@ func TestFastReadDuringAFullSync(t *testing.T) {
 	if time.Since(e.s.jobs.queueStart) > time.Minute {
 		t.Fatal("the next fast read is not counted from the one in the sync")
 	}
+}
+
+// slowFull runs a full sync at start in which one fast read comes due after the
+// first listing. on is called for every request from that read on.
+func (e *queueEnv) slowFull(start time.Time, on func(path string)) {
+	e.Helper()
+	e.now = start
+	due := false
+	e.hub.edit(func() {
+		e.hub.tick = func(path string) {
+			e.now = e.now.Add(time.Second)
+			switch {
+			case !due && strings.Contains(path, "created="):
+				due, e.s.jobs.queueStart = true, time.Now().Add(-time.Hour)
+			case due:
+				on(path)
+			}
+		}
+	})
+	e.full()
+	e.hub.edit(func() { e.hub.tick = nil })
+}
+
+// A fast read in a full sync is cut before it reaches a run that was cancelled
+// after the sync listed it. The sync then confirms the run as listed: that is
+// as old as the sync, not as the fast read, so nothing may start for its job.
+func TestCutReadInAFullSyncConfirmsNothing(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	run := e.hub.add("acme/web", 1, e.t0.Add(-time.Hour), "queued", selfHosted, "queued")
+	e.full()
+	start := e.t0.Add(20 * time.Second)
+	cut := false
+	e.slowFull(start, func(path string) {
+		if !strings.Contains(path, "status=") {
+			return
+		}
+		if !cut {
+			cut = true
+			run.run.Status, run.run.Conclusion, run.run.Updated = "completed", "cancelled", e.now
+			run.jobs[0].Status, run.jobs[0].Conclusion = "completed", "cancelled"
+		}
+		e.now = e.now.Add(14 * time.Second) // the two listings use up the read's time
+	})
+	q := e.queue()
+	if !cut || !q.ReadAt.After(start) || q.Stale || len(q.Ready) != 1 {
+		t.Fatalf("not a sync with a cut read: %+v", q)
+	}
+	if !q.Ready[0].EarlierRead || !q.Ready[0].ReadAt.Equal(start) {
+		t.Fatalf("a job the read did not reach counts as seen by it: %+v, read at %s", q.Ready[0], q.ReadAt)
+	}
+	settings, err := e.s.Store.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.s.waitingPicture(t.Context(), e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := e.s.scalerInput(t.Context(), e.now, p, settings)
+	if err != nil || len(in.Demand) != 1 || !in.Demand[0].StopOnly {
+		t.Fatalf("scaler demand %+v: %v", in.Demand, err)
+	}
+	// The next read reaches it.
+	e.read(2 * time.Minute)
+	if q := e.queue(); len(q.Waiting) != 0 {
+		t.Fatalf("after the next read: %+v", q)
+	}
+}
+
+// A fast read in a full sync fails after it reached a run. The sync began
+// before that read: it must not date the run's jobs back, which would hide
+// them (known: read since, and not in it).
+func TestFailedReadInAFullSyncHidesNoJob(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.hub.add("acme/web", 1, e.t0.Add(-time.Minute), "queued", selfHosted, "queued")
+	e.hub.add("acme/web", 2, e.t0.Add(-time.Minute), "queued", selfHosted, "queued")
+	e.full()
+	start, reached := e.t0.Add(20*time.Second), 0
+	e.hub.edit(func() {
+		e.hub.fail = func(path string) bool { // the second job list of the fast read
+			if strings.HasSuffix(path, "/jobs") {
+				reached++
+			}
+			return reached == 2 && strings.HasSuffix(path, "/jobs")
+		}
+	})
+	e.slowFull(start, func(string) {})
+	gh := e.status()
+	if reached != 2 || !gh.Queue.ReadAt.Equal(start) || !gh.LastSuccessAt.Equal(start) {
+		t.Fatalf("%d job lists asked for; %+v", reached, gh.Queue)
+	}
+	q := e.queue()
+	if len(q.Waiting) != 2 {
+		t.Fatalf("%d jobs wait, want 2: %+v", len(q.Waiting), q)
+	}
+	later := 0
+	for _, j := range q.Waiting {
+		if j.ReadAt.Before(start) {
+			t.Errorf("job %d was read at %s, before the sync", j.ID, j.ReadAt)
+		}
+		if j.ReadAt.After(start) {
+			later++
+		}
+	}
+	if later != 1 {
+		t.Errorf("%d jobs keep the time of the fast read, want 1: %+v", later, q.Waiting)
+	}
+}
+
+// On-demand VMs, like the scaler, are wanted only for jobs the last read saw.
+func TestBurstWantsOnlyJobsTheReadSaw(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	b := burstDryRun()
+	b.Pools = []api.BurstPool{{Repos: []string{"acme/web"}, Group: "ci", Labels: []string{"self-hosted", "linux", "big"}}}
+	if err := e.s.Store.PutSetting(t.Context(), store.SettingBurst, b); err != nil {
+		t.Fatal(err)
+	}
+	old := e.t0.Add(-20 * time.Minute)
+	e.hub.add("acme/web", 1, old, "waiting", b.Pools[0].Labels, "queued")
+	e.hub.add("acme/web", 2, old, "waiting", b.Pools[0].Labels, "queued")
+	e.full()
+	want := func(wanted int, earlier bool) {
+		t.Helper()
+		ov, err := e.s.computeOverview(t.Context(), "1h", time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ov.Burst; got.Wanted+got.Unserved != wanted || (got.EarlierRead != nil) != earlier || len(got.Groups) != 1 || got.Groups[0].Waiting != 2 || got.Groups[0].Overdue != 2 {
+			t.Fatalf("burst %+v, want %d called for", got, wanted)
+		}
+	}
+	want(2, false)
+	e.hub.edit(func() { e.hub.fail = func(path string) bool { return strings.HasSuffix(path, "/runs/2/jobs") } })
+	e.read(2 * time.Minute)
+	want(1, true)
+}
+
+// A sync on request without "full" is the fast read only while the full sync is
+// healthy. After a failed one, and in a pause, it is the full sync's retry: the
+// error goes away, and the allowance is read again.
+func TestSyncOnRequestRetriesTheFullSync(t *testing.T) {
+	post := func(e *queueEnv) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		e.s.handleGitHubRetry(rec, httptest.NewRequest("POST", "/api/ui/github/sync", strings.NewReader("{}")))
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("POST: %d %s", rec.Code, rec.Body)
+		}
+	}
+	t.Run("failed", func(t *testing.T) {
+		e := queueTest(t, "acme/web")
+		e.hub.edit(func() { e.hub.fail = func(string) bool { return true } })
+		e.now = e.t0.Add(6 * time.Minute)
+		e.full()
+		if e.status().LastError == "" {
+			t.Fatal("the full sync did not fail")
+		}
+		e.hub.edit(func() { e.hub.fail = nil })
+		e.now = e.now.Add(time.Minute)
+		if post(e); !e.s.jobs.retry.wantsFull() {
+			t.Fatal("a retry after a failed full sync is a fast read")
+		}
+		e.full()
+		if gh := e.status(); gh.LastError != "" || !gh.LastSuccessAt.Equal(e.now) {
+			t.Fatalf("after the retry: %+v", gh)
+		}
+		e.now = e.now.Add(time.Minute)
+		if post(e); e.s.jobs.retry.wantsFull() {
+			t.Fatal("a request while the full sync is healthy is a full one")
+		}
+	})
+	t.Run("paused", func(t *testing.T) {
+		e := queueTest(t, "acme/web")
+		var key string
+		if _, err := e.s.Store.GetState(t.Context(), "github_poll_budget_key", &key); err != nil {
+			t.Fatal(err)
+		}
+		left := githubRateReserve - 1
+		e.hub.edit(func() { e.hub.reset = e.now.Add(2 * time.Hour) })
+		if err := e.s.editGitHubBudget(t.Context(), key, func(b *githubBudget) error {
+			b.Remaining, b.Reset = &left, e.now.Add(time.Hour)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		e.now = e.now.Add(time.Minute)
+		if post(e); !e.s.jobs.retry.wantsFull() {
+			t.Fatal("a request in a pause is a fast read, which is paused too")
+		}
+		e.full() // reads the allowance, 4200 again, and syncs
+		if gh := e.status(); gh.PauseReason != "" || !gh.LastSuccessAt.Equal(e.now) {
+			t.Fatalf("after the retry: %+v", gh)
+		}
+	})
 }
 
 // Agents are told how old the read is: past 90 seconds the replies say not to

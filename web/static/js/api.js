@@ -211,7 +211,8 @@ export const api = {
   githubSync: () => call('GET', '/api/ui/github/sync'),
   // Starts a sync now. The server reads no body yet; a later {full: true} asks
   // for the full sync once a faster read is the default.
-  retryGitHubSync: () => call('POST', '/api/ui/github/sync', {}),
+  // full: the full sync; else the fast read of the queue, unless the full one failed or is paused.
+  retryGitHubSync: (full = false) => call('POST', '/api/ui/github/sync', full ? { full: true } : {}),
   githubConnection: () => call('GET', '/api/ui/github/connection'),
   githubDisconnect: () => call('DELETE', '/api/ui/github/connection', {}),
   // body: { client_id } or { app_url } (SPEC §4.1, Set up GitHub)

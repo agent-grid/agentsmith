@@ -94,7 +94,8 @@ func TestGitHubSyncTokenRetry(t *testing.T) {
 	runCardWithAPI(t, "token", syncCardJS+`
 let status = { ...paused, pause_reason: "budget" };
 api.githubSync = async () => status;
-api.retryGitHubSync = async () => {
+api.retryGitHubSync = async full => {
+  assert.equal(full, true, "Retry sync asks for the full sync");
   if (++posts === 1) throw Object.assign(new Error("Wait a minute."), { status: 429 });
 };
 `, `

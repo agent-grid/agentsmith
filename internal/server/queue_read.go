@@ -389,7 +389,10 @@ func (s *Server) queue(ctx context.Context, now time.Time, gh api.GitHubStatus, 
 		if j.ConfirmedAt != nil {
 			job.ReadAt = *j.ConfirmedAt
 		}
-		if !out.ReadAt.IsZero() && !seenByQueueRead(j, out.ReadAt) {
+		// Nor is anything started on a job GitHub was last asked for longer ago
+		// than any reader may act on, whatever confirmed it since.
+		if !out.ReadAt.IsZero() && (!seenByQueueRead(j, out.ReadAt) ||
+			!out.Stale && j.JobsReadAt != nil && now.Sub(*j.JobsReadAt) > store.QueueStaleAfter) {
 			job.EarlierRead = true
 		}
 		out.Waiting = append(out.Waiting, job)

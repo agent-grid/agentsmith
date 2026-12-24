@@ -70,7 +70,7 @@ func TestGitHubSyncStatus(t *testing.T) {
 	}
 }
 
-// Start a real poll loop. Park an ordinary cycle, queue a full Retry, then park
+// Start a real poll loop. Park an ordinary cycle, queue Retry, then park
 // the retry too. Neither a new tab nor the request ending starts a second
 // poller. The second listing proves we actually retried the watched repo.
 func TestGitHubSyncRetry(t *testing.T) {
@@ -116,7 +116,7 @@ func TestGitHubSyncRetry(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("listing %d did not start", n)
 		}
-		e.mustStatus(http.StatusAccepted, "POST", syncPath, syncRequest{Full: true})
+		e.mustStatus(http.StatusAccepted, "POST", syncPath, nil)
 		if !e.syncStatus().RetryPending {
 			t.Fatal("lost pending retry")
 		}
