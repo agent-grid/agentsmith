@@ -393,7 +393,8 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%d runs an hour, always %t", tc.perHour, tc.always), func(t *testing.T) {
 			// The cases that check nothing take most of the time: ordinary CI
-			// leaves them to the daily run (scripts/test-go-race.sh).
+			// leaves them to the daily run (scripts/test-go-race.sh) and to the
+			// release tests (release.yml).
 			if tc.atLeast == 0 && os.Getenv("CI") == "true" && os.Getenv("AGENTSMITH_RACE_SQLITE") != "true" {
 				t.Skip("measured only: runs daily")
 			}

@@ -11,7 +11,8 @@
 # expression) and reusable workflow calls included, must carry exactly the
 # job-level guard below. Only the required ci.yml test job may use always()
 # with the same fork check. The three race jobs may add the docs-only condition,
-# and the ui job the one for what it shows.
+# and the ui job the one for what it shows. The release.yml jobs must carry
+# their own stricter guard: a manual run on main, and nothing else.
 # GUARD lets push, workflow_dispatch and
 # schedule through, and a pull request only when its head branch is in this
 # repository. Only someone with write access can push
@@ -33,7 +34,9 @@ GUARD_WITH_CANCEL="\${{ !cancelled() && (github.event_name != 'pull_request' || 
 GUARD_WITH_ALWAYS="\${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}"
 GUARD_WITH_PATHS="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.docs_only != 'true') }}"
 GUARD_WITH_UI="\${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false') }}"
-export GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS GUARD_WITH_PATHS GUARD_WITH_UI
+RELEASE_TEST="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}"
+RELEASE_PUBLISH="\${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish }}"
+export RELEASE_TEST RELEASE_PUBLISH GUARD GUARD_WITH_CANCEL GUARD_WITH_ALWAYS GUARD_WITH_PATHS GUARD_WITH_UI
 
 dir=${1:-.github/workflows}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -79,7 +82,10 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 	# a reusable workflow call can land on a self-hosted runner too.
 	jobs=$(WORKFLOW_FILE="${f##*/}" "$yq" -r '
 		(.jobs // {}) | to_entries | .[]
-		| select(.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL))
+		| (strenv(WORKFLOW_FILE) == "release.yml") as $release
+		| select((($release and .key == "test" and .value.if == strenv(RELEASE_TEST))
+			or ($release and .key == "release" and .value.if == strenv(RELEASE_PUBLISH))) | not)
+		| select($release or (.value.if != strenv(GUARD) and .value.if != strenv(GUARD_WITH_CANCEL)))
 		| select((strenv(WORKFLOW_FILE) == "ci.yml" and .key == "test"
 			and .value.if == strenv(GUARD_WITH_ALWAYS)) | not)
 		| select((strenv(WORKFLOW_FILE) == "ci.yml"
