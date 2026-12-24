@@ -345,8 +345,12 @@ function drainingRows(d, machines) {
   const listed = sum => sum.state === 'overridden' && byId.has(sum.machine_id) && offlineFault(byId.get(sum.machine_id));
   const list = (d.draining || []).filter(sum => !listed(sum));
   if (!list.length) return null;
-  return h('section', { class: 'attention draining', 'aria-label': 'Draining', 'data-scope': 'draining' },
-    h('h2', { class: 'draining-head' }, `Draining · ${list.length}`),
+  // Two numbers, a zero left out: the first is the machines card's "N
+  // draining", which leaves out a drain undone on the machine.
+  const undone = list.filter(sum => sum.state === 'overridden').length, drains = list.length - undone;
+  const head = [drains ? `Draining · ${drains}` : '', undone ? `Undrained locally · ${undone}` : ''].filter(Boolean).join(' · ');
+  return h('section', { class: 'attention draining', 'aria-label': drains ? 'Draining' : 'Undrained locally', 'data-scope': 'draining' },
+    h('h2', { class: 'draining-head' }, head),
     list.map(sum => {
       const m = byId.get(sum.machine_id);
       return h('div', { class: 'attention-item', 'data-scope': `drain:${sum.machine_id}` },
