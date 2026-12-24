@@ -69,7 +69,7 @@ func TestSettingsValidation(t *testing.T) {
 
 	// The removed price table: an old client's field is ignored, never returned.
 	old := `{"watched_repos":["acme/web"],"poll_interval_s":60,"backfill_hours":72,"merges_per_day_target":0,"price_per_minute_usd":{"linux":-1}}`
-	if out := e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", old); strings.Contains(string(out), "price") {
+	if out := e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", old); strings.Contains(string(out), "price_per_minute") {
 		t.Fatalf("settings still carry a price: %s", out)
 	}
 }

@@ -1,0 +1,329 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/vmcost"
+)
+
+const (
+	rollHoursEvery = 30 * time.Second
+
+	maxVMPrices     = 200
+	maxVMNames      = 200
+	maxVMDisks      = 32
+	maxVMNameLength = 100
+)
+
+// rollMachineHours keeps machine_hours current until ctx ends.
+func (s *Server) rollMachineHours(ctx context.Context) {
+	t := time.NewTicker(rollHoursEvery)
+	defer t.Stop()
+	for {
+		if err := s.Store.RollMachineHours(ctx); err != nil && ctx.Err() == nil {
+			s.Log.Error("counting machine hours failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// handleCosts: GET /api/ui/costs (SPEC.md §3.9).
+func (s *Server) handleCosts(w http.ResponseWriter, r *http.Request) {
+	out, err := s.costs(r.Context(), s.Now().UTC().Truncate(time.Second))
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error) {
+	prices, err := s.Store.VMPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := s.Store.VMLimit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	covered, err := s.Store.ScalerSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	since, err := s.Store.MachineHoursSince(ctx)
+	if err != nil {
+		return nil, err
+	}
+	day, month := vmcost.DayStart(now), vmcost.MonthStart(now)
+	today, err := s.Store.MachinesOn(ctx, day, now)
+	if err != nil {
+		return nil, err
+	}
+	thisMonth, err := s.Store.MachinesOn(ctx, month, now)
+	if err != nil {
+		return nil, err
+	}
+	out := &api.VMCosts{AsOf: now, DayStart: day, MonthStart: month, Machines: []api.VMCostMachine{}, NoAgent: []api.VMCostNoAgent{}}
+	if since.IsZero() {
+		since = now
+	} else {
+		at := since.UTC()
+		out.Since = &at
+	}
+	byID := map[string]store.MachineOn{}
+	for _, m := range today {
+		byID[m.ID] = m
+	}
+	names := map[string]bool{}
+	for _, m := range thisMonth {
+		gone := m.RevokedAt != 0
+		if gone && m.OnS == 0 && m.RevokedAt < month.Unix() {
+			continue
+		}
+		p, found := prices.For(m.Name)
+		row := api.VMCostMachine{ID: m.ID, Name: m.Name, On: m.OnNow, Behind: m.Missing,
+			Today: periodCost(byID[m.ID], p, laterOf(day, since), now), Month: periodCost(m, p, laterOf(month, since), now)}
+		if found {
+			shown := shownPrice(p)
+			row.Price = &shown
+		}
+		addTotals(&out.Today, row.Today)
+		addTotals(&out.Month, row.Month)
+		out.Machines = append(out.Machines, row)
+		names[strings.ToLower(m.Name)] = true
+		if gone {
+			continue
+		}
+		out.Now.FixedUSDPerHour += (vmcost.DiskUSDPerMonth(p) + value(p.AddressUSDPerMonth) + vmcost.OwnedUSDPerMonth(p)) / vmcost.HoursPerMonth
+		switch {
+		case !m.OnNow:
+			out.Now.Off++
+			continue
+		case p.ComputeUSDPerHour == nil:
+			out.Now.NoPrice++
+		default:
+			out.Now.ComputeUSDPerHour += *p.ComputeUSDPerHour
+		}
+		out.Now.On++
+	}
+	for _, p := range prices {
+		for _, n := range p.Names {
+			if !strings.Contains(n, "*") && !names[strings.ToLower(n)] {
+				out.NoAgent = append(out.NoAgent, api.VMCostNoAgent{Name: n, Price: shownPrice(p)})
+			}
+		}
+	}
+	out.Limit = limitUsed(limit, covered.Machines, today, prices)
+	return out, nil
+}
+
+func shownPrice(p api.VMPrice) api.VMCostPrice {
+	out := api.VMCostPrice{ComputeUSDPerHour: p.ComputeUSDPerHour, Disks: p.Disks, AddressUSDPerMonth: p.AddressUSDPerMonth}
+	if out.Disks == nil {
+		out.Disks = []api.VMDisk{}
+	}
+	if p.PurchaseUSD != nil {
+		owned := vmcost.OwnedUSDPerMonth(p)
+		out.OwnedUSDPerMonth = &owned
+	}
+	return out
+}
+
+// limitUsed is what counts against the daily limit, nil when none is set or it
+// covers no machine. It covers the machines the scaler may start and stop.
+func limitUsed(limit api.VMLimit, covered []api.ScalerMachine, today []store.MachineOn, prices vmcost.Prices) *api.VMLimitUsed {
+	var ids []string
+	names := map[string]string{}
+	for _, m := range today {
+		if m.RevokedAt == 0 || m.OnS > 0 {
+			if slices.ContainsFunc(covered, func(c api.ScalerMachine) bool { return c.MachineID == m.ID }) {
+				ids, names[m.ID] = append(ids, m.ID), m.Name
+			}
+		}
+	}
+	if len(ids) == 0 || limit.USDPerDay == 0 {
+		return nil
+	}
+	spend := store.SpendOf(today, prices, ids)
+	out := &api.VMLimitUsed{USDPerDay: limit.USDPerDay, USD: spend.USD, Machines: len(ids), Reached: spend.USD >= limit.USDPerDay}
+	for _, id := range spend.NoPrice {
+		out.NoPrice = append(out.NoPrice, names[id])
+	}
+	for _, id := range spend.NotRecorded {
+		out.NotRecorded = append(out.NotRecorded, names[id])
+	}
+	return out
+}
+
+// periodCost is a machine's cost from from until now. Disks, addresses and
+// owned hardware count every hour it was enrolled, on or off.
+func periodCost(m store.MachineOn, p api.VMPrice, from, now time.Time) api.VMCostTotals {
+	t := api.VMCostTotals{OnHours: float64(m.OnS) / 3600, IdleHours: float64(m.IdleS) / 3600}
+	if p.ComputeUSDPerHour != nil {
+		t.ComputeUSD, t.IdleUSD = t.OnHours**p.ComputeUSDPerHour, t.IdleHours**p.ComputeUSDPerHour
+	} else if m.OnS > 0 || m.OnNow {
+		t.Unpriced = 1
+	}
+	end := now.Unix()
+	if m.RevokedAt != 0 {
+		end = min(end, m.RevokedAt)
+	}
+	months := float64(max(end-max(from.Unix(), m.CreatedAt), 0)) / 3600 / vmcost.HoursPerMonth
+	t.DiskUSD, t.AddressUSD, t.OwnedUSD = months*vmcost.DiskUSDPerMonth(p), months*value(p.AddressUSDPerMonth), months*vmcost.OwnedUSDPerMonth(p)
+	t.TotalUSD = t.ComputeUSD + t.DiskUSD + t.AddressUSD + t.OwnedUSD
+	return t
+}
+
+func addTotals(sum *api.VMCostTotals, t api.VMCostTotals) {
+	sum.ComputeUSD += t.ComputeUSD
+	sum.IdleUSD += t.IdleUSD
+	sum.DiskUSD += t.DiskUSD
+	sum.AddressUSD += t.AddressUSD
+	sum.OwnedUSD += t.OwnedUSD
+	sum.TotalUSD += t.TotalUSD
+	sum.OnHours += t.OnHours
+	sum.IdleHours += t.IdleHours
+	sum.Unpriced += t.Unpriced
+}
+
+func value(p *float64) float64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// cleanCostSettings validates the price list and the limit of a settings
+// change and returns what to store, by setting key.
+func cleanCostSettings(in api.SettingsPatch) (map[string]any, error) {
+	out := map[string]any{}
+	if in.VMPrices != nil {
+		rows, err := cleanVMPrices(*in.VMPrices)
+		if err != nil {
+			return nil, err
+		}
+		out[store.SettingVMPrices] = rows
+	}
+	if l := in.VMLimit; l != nil {
+		if l.USDPerDay != 0 && !(l.USDPerDay >= 1 && l.USDPerDay <= 100000) {
+			return nil, inputErrorf("vm_limit: usd_per_day must be 1–100000, or 0 for none")
+		}
+		out[store.SettingVMLimit] = *l
+	}
+	return out, nil
+}
+
+func cleanVMPrices(in []api.VMPrice) ([]api.VMPrice, error) {
+	if len(in) > maxVMPrices {
+		return nil, inputErrorf("at most %d price rows", maxVMPrices)
+	}
+	out, seen := make([]api.VMPrice, 0, len(in)), map[string]bool{}
+	for i, p := range in {
+		n := i + 1
+		names, err := cleanVMNames(p.Names, seen)
+		if err != nil {
+			return nil, inputErrorf("price row %d: %s", n, err)
+		}
+		if len(names) == 0 {
+			return nil, inputErrorf("price row %d: name at least one machine", n)
+		}
+		p.Names = names
+		if p.Disks, err = cleanVMDisks(p.Disks); err != nil {
+			return nil, inputErrorf("price row %d: %s", n, err)
+		}
+		known := len(p.Disks) > 0
+		for _, f := range []struct {
+			name string
+			v    *float64
+			max  float64
+		}{
+			{"compute_usd_per_hour", p.ComputeUSDPerHour, 1000},
+			{"address_usd_per_month", p.AddressUSDPerMonth, 100000},
+			{"purchase_usd", p.PurchaseUSD, 1000000},
+		} {
+			if f.v == nil {
+				continue
+			}
+			known = true
+			if !(*f.v >= 0 && *f.v <= f.max) {
+				return nil, inputErrorf("price row %d: %s must be 0–%d", n, f.name, int(f.max))
+			}
+		}
+		switch {
+		case !known:
+			return nil, inputErrorf("price row %d: enter at least one price", n)
+		case (p.PurchaseUSD != nil) != (p.LifetimeMonths != 0), p.LifetimeMonths < 0 || p.LifetimeMonths > 240:
+			return nil, inputErrorf("price row %d: a purchase price needs lifetime_months, 1–240", n)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func cleanVMDisks(in []api.VMDisk) ([]api.VMDisk, error) {
+	if len(in) > maxVMDisks {
+		return nil, inputErrorf("at most %d disks", maxVMDisks)
+	}
+	out := make([]api.VMDisk, 0, len(in))
+	for i, d := range in {
+		d.Name, d.Tier = strings.TrimSpace(d.Name), strings.TrimSpace(d.Tier)
+		switch {
+		case !printable(d.Name) || !printable(d.Tier) || utf8.RuneCountInString(d.Name) > maxVMNameLength || utf8.RuneCountInString(d.Tier) > maxVMNameLength:
+			return nil, inputErrorf("disk %d: name and tier must be at most %d characters, none of them control characters", i+1, maxVMNameLength)
+		case d.Tier == "":
+			return nil, inputErrorf("disk %d: tier is missing", i+1)
+		case d.SizeGB < 1 || d.SizeGB > 1<<20:
+			return nil, inputErrorf("disk %d: size_gb must be 1–%d", i+1, 1<<20)
+		case d.USDPerMonth == nil || !(*d.USDPerMonth >= 0 && *d.USDPerMonth <= 100000):
+			return nil, inputErrorf("disk %d: usd_per_month must be 0–100000", i+1)
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func printable(s string) bool {
+	return strings.IndexFunc(s, func(c rune) bool { return !unicode.IsPrint(c) }) < 0
+}
+
+// cleanVMNames trims machine names and patterns. seen, in lower case, holds
+// those already used.
+func cleanVMNames(in []string, seen map[string]bool) ([]string, error) {
+	if len(in) > maxVMNames {
+		return nil, inputErrorf("at most %d names", maxVMNames)
+	}
+	out := make([]string, 0, len(in))
+	for _, n := range in {
+		n = strings.TrimSpace(n)
+		switch {
+		case n == "" || utf8.RuneCountInString(n) > maxVMNameLength:
+			return nil, inputErrorf("a name must be 1–%d characters", maxVMNameLength)
+		case !printable(n):
+			return nil, inputErrorf("a name must not contain control characters")
+		case seen[strings.ToLower(n)]:
+			return nil, inputErrorf("%q is there twice", n)
+		}
+		seen[strings.ToLower(n)] = true
+		out = append(out, n)
+	}
+	return out, nil
+}

@@ -11,11 +11,11 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// v30 adds the CPU each second to a v29 database. A sample from before, or
+// v32 adds the CPU each second to a v31 database. A sample from before, or
 // from an older agent, has none: its max is its 10 s average, its saturated
 // share is unknown, never 0.
 func TestCPUStatsStored(t *testing.T) {
-	const version = 30
+	const version = 32
 	if len(migrations) < version || !strings.Contains(migrations[version-1], "ADD COLUMN cpu_seconds ") {
 		t.Fatalf("migration %d does not add cpu_seconds", version)
 	}

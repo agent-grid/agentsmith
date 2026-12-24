@@ -37,6 +37,9 @@ const (
 	SettingMergesTarget             = "merges_per_day_target" // float64
 	SettingProviderRules            = "provider_rules"        // []api.ProviderRule
 	SettingBurst                    = "burst"                 // api.BurstSettings
+	SettingVMPrices                 = "vm_prices"             // []api.VMPrice
+	SettingVMLimit                  = "vm_limit"              // api.VMLimit
+	SettingScaler                   = "scaler"                // api.ScalerSettings
 	SettingMCPOperate               = "mcp_operate"           // bool, defaults to false
 	SettingAdminPassword            = "admin_password_bcrypt" // string (a hash, not a secret value)
 	// SettingGitHubAppCandidate is a GitHub App Client ID pasted in Settings
@@ -176,10 +179,19 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 		return out, err
 	}
 	out.ProviderRules = rules
+	if out.VMPrices, err = s.VMPrices(ctx); err != nil {
+		return out, err
+	}
+	if out.VMLimit, err = s.VMLimit(ctx); err != nil {
+		return out, err
+	}
 	if out.MCPOperate, err = s.MCPOperateEnabled(ctx); err != nil {
 		return out, err
 	}
 	if out.Burst, err = s.BurstSettings(ctx); err != nil {
+		return out, err
+	}
+	if out.Scaler, err = s.ScalerSettings(ctx); err != nil {
 		return out, err
 	}
 	if out.WatchedRepos == nil {
