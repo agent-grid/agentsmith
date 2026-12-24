@@ -231,4 +231,22 @@ EOF
 grep -q '"cached": true' cached.json
 grep -q '"tests": \[\]' cached.json
 grep -q '(cached)' cached-log
+# Go leaves parallel subtests out of their parent's elapsed time. The report
+# takes the clock's then, but not for a test that itself waited for others.
+go run "$here/race-test-timings.go" "$tmp/parallel.json" 0 >parallel-log <<'EOF'
+{"Time":"2026-05-10T10:00:00Z","Action":"run","Package":"example.com/server","Test":"TestCases"}
+{"Time":"2026-05-10T10:00:00Z","Action":"run","Package":"example.com/server","Test":"TestCases/a"}
+{"Time":"2026-05-10T10:00:00Z","Action":"pause","Package":"example.com/server","Test":"TestCases/a"}
+{"Time":"2026-05-10T10:00:00Z","Action":"cont","Package":"example.com/server","Test":"TestCases/a"}
+{"Time":"2026-05-10T10:00:07Z","Action":"pass","Package":"example.com/server","Test":"TestCases/a","Elapsed":7}
+{"Time":"2026-05-10T10:00:07.5Z","Action":"pass","Package":"example.com/server","Test":"TestCases","Elapsed":0}
+{"Time":"2026-05-10T10:00:08Z","Action":"run","Package":"example.com/server","Test":"TestWaits"}
+{"Time":"2026-05-10T10:00:08Z","Action":"pause","Package":"example.com/server","Test":"TestWaits"}
+{"Time":"2026-05-10T10:00:20Z","Action":"cont","Package":"example.com/server","Test":"TestWaits"}
+{"Time":"2026-05-10T10:00:21Z","Action":"pass","Package":"example.com/server","Test":"TestWaits","Elapsed":1}
+{"Time":"2026-05-10T10:00:21Z","Action":"pass","Package":"example.com/server","Elapsed":21}
+EOF
+grep -A2 '"test": "TestCases"' "$tmp/parallel.json" | grep -q '"seconds": 7.5$'
+grep -A2 '"test": "TestWaits"' "$tmp/parallel.json" | grep -q '"seconds": 1$'
+
 echo "race lane routing and timings: ok"

@@ -12,9 +12,11 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 )
 
 type event struct {
+	Time    time.Time
 	Action  string
 	Package string
 	Test    string
@@ -51,6 +53,7 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 	decoder := json.NewDecoder(input)
 	result := report{Tests: []timing{}}
 	failedTests := make(map[string]bool)
+	started, paused := make(map[string]time.Time), make(map[string]bool)
 	for {
 		var e event
 		if err := decoder.Decode(&e); errors.Is(err, io.EOF) {
@@ -77,14 +80,28 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 			}
 			continue
 		}
+		if e.Action == "pause" {
+			paused[e.Test] = true
+			if parent, _, sub := strings.Cut(e.Test, "/"); sub {
+				paused[parent+"/"] = true
+			}
+		}
 		// Subtest names may contain arbitrary strings. Record only source-level
 		// names and use their inclusive timings to account for their subtests.
 		if !token.IsIdentifier(e.Test) {
 			continue
 		}
 		switch e.Action {
+		case "run":
+			started[e.Test] = e.Time
 		case "pass", "fail", "skip":
-			result.Tests = append(result.Tests, timing{e.Test, e.Action, e.Elapsed})
+			seconds := e.Elapsed
+			// Go's elapsed time leaves out subtests that run in parallel. Take
+			// the clock's, unless the test itself waited for others.
+			if from, ok := started[e.Test]; ok && paused[e.Test+"/"] && !paused[e.Test] {
+				seconds = max(seconds, e.Time.Sub(from).Round(10*time.Millisecond).Seconds())
+			}
+			result.Tests = append(result.Tests, timing{e.Test, e.Action, seconds})
 		}
 	}
 	if failed {

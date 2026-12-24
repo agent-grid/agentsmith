@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -387,9 +388,15 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 		// 90 s before the queue counts as unread, so one that has finished and
 		// waits for its confirming read, for want of requests, counts too.
 		{300, false, 45}, {300, true, 45},
+		// Measured only, for SPEC.md §3.1's figures.
 		{360, true, 0}, {420, true, 0}, {480, true, 0},
 	} {
 		t.Run(fmt.Sprintf("%d runs an hour, always %t", tc.perHour, tc.always), func(t *testing.T) {
+			// The cases that check nothing take most of the time: ordinary CI
+			// leaves them to the daily run (scripts/test-go-race.sh).
+			if tc.atLeast == 0 && os.Getenv("CI") == "true" && os.Getenv("AGENTSMITH_RACE_SQLITE") != "true" {
+				t.Skip("measured only: runs daily")
+			}
 			t.Parallel() // each case has its own server, GitHub and clock
 			e := queueTest(t, "acme/web", "acme/api")
 			e.appPace()
