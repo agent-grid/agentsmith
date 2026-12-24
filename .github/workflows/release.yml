@@ -40,8 +40,9 @@ jobs:
     runs-on:
       group: agentsmith-release
       labels: [agentsmith-release-build]
-    # Keep the existing 25-minute per-package race-test limit.
-    timeout-minutes: 40
+    # The VM lives as long as this and 20 minutes: JOB_LIMIT and LIFE in
+    # scripts/release-vm/release_vm.py.
+    timeout-minutes: 60
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,7 +75,10 @@ jobs:
           go-version: "1.27.4"
           cache: false
       - name: test
-        run: go test -race -timeout 25m ./...
+        env:
+          # Also run the cases that ordinary CI leaves to its daily run.
+          AGENTSMITH_RACE_SQLITE: "true"
+        run: go test -race -timeout 40m ./...
       - name: check a snapshot of the release
         if: ${{ !inputs.publish }}
         run: |
@@ -90,7 +94,7 @@ jobs:
     runs-on:
       group: agentsmith-release
       labels: [agentsmith-release-publish]
-    timeout-minutes: 20
+    timeout-minutes: 20 # JOB_LIMIT in scripts/release-vm/release_vm.py
     permissions:
       contents: write
     steps:

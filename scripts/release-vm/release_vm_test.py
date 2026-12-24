@@ -1,0 +1,649 @@
+#!/usr/bin/env python3
+"""Tests of release_vm.py and boot.sh. Nothing here reaches Azure or GitHub:
+the script runs as its own process against a fake of both on localhost, with a
+fake az and ssh-keygen, and a clock that jumps instead of waiting."""
+
+import base64
+import http.server
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.parse
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import release_vm  # noqa: E402
+
+TOKEN = "FAKETOKEN"
+JIT = base64.b64encode(b'{"fake": "registration"}' * 8).decode()
+RUN = 7
+REPO = "acme/web"
+SUB = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-release"
+NET = SUB + "/providers/Microsoft.Network/virtualNetworks/example-net"
+NSG = SUB + "/providers/Microsoft.Network/networkSecurityGroups/example-nsg"
+
+# Runs release_vm.py with its addresses and its clock replaced.
+WRAPPER = """
+import sys, time
+sys.dont_write_bytecode = True
+base, sys.argv = sys.argv[1], sys.argv[2:]
+sys.path.insert(0, sys.argv[0])
+import release_vm as m
+m.ARM, m.GITHUB = base + "/arm", base + "/github"
+skipped = [0]
+def sleep(s):
+    skipped[0] += s
+    time.sleep(0.001)
+m.sleep, m.clock = sleep, lambda: time.time() + skipped[0]
+call = m.http_call
+m.http_call = lambda what, method, url, *a, **k: call(what, method, url.replace("https://console.example.com", base), *a, **k)
+sys.exit(m.main())
+"""
+
+FAKE_TOOL = """#!/bin/sh
+echo "$0 $*" >>"$FAKE_LOG"
+case "$0" in
+*/az) echo azure-token ;;
+*) for file; do :; done; echo private >"$file"; echo "ssh-rsa AAAA" >"$file.pub" ;;
+esac
+"""
+
+
+def vm_name(role="build"):
+    return f"release-{role}-0123456789ab"
+
+
+class Cloud:
+    """The fake Azure and GitHub."""
+
+    def __init__(self):
+        self.resources = {}  # lower-case id: resource
+        self.add("Microsoft.Network/virtualNetworks", "example-net")
+        self.add("Microsoft.Network/networkSecurityGroups", "example-nsg")
+        self.group_tags = {"agentsmith-role": "release"}
+        deny = {"direction": "Inbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*"}
+        deny.update(sourcePortRange="*", destinationAddressPrefix="*", destinationPortRange="*")
+        self.rules = [{"properties": deny}]
+        self.runner_group = {"id": 3, "name": "agentsmith-release", "visibility": "selected", "allows_public_repositories": True}
+        self.runner_group.update(restricted_to_workflows=True, selected_workflows=[REPO + "/.github/workflows/release.yml@refs/heads/main"])
+        self.group_repos = [REPO]
+        self.runners = {}  # name: id
+        self.latest_runner = "v" + release_vm.RUNNER_VERSION
+        self.other_runs = []
+        self.test_job = {"name": "test", "status": "queued", "conclusion": None, "runner_name": ""}
+        self.release_job = {"name": "release", "status": "queued", "conclusion": None, "runner_name": ""}
+        self.vm_comes_online = True
+        self.conclusion = "success"
+        self.keep_parts = False  # deleting a VM leaves its parts
+        self.fail = {}  # (method, part of the path): [status, times, body]
+        self.console = "boot\nrelease-vm: started\nrelease-vm: probe ok\n"
+        self.vm_answer_extra = {}
+        self.polls = 0
+        self.log = []  # (method, path, headers, body)
+        self.kill_at = None  # (request number, "before" or "after" it is answered)
+        self.victim = None
+        self.ready = threading.Event()
+        self.lock = threading.Lock()
+
+    def add(self, kind, name, tags=None, **more):
+        path = f"{SUB}/providers/{kind}/{name}"
+        self.resources[path.lower()] = dict({"id": path, "type": kind, "name": name, "tags": tags or {}}, **more)
+
+    def names(self):
+        return sorted(r["name"] for r in self.resources.values())
+
+    def answer(self, method, path, headers, body):
+        for (m, part), failure in self.fail.items():
+            if m == method and part in path and failure[1] > 0:
+                failure[1] -= 1
+                return failure[0], failure[2]
+        parsed = urllib.parse.urlparse(path)
+        if parsed.path == "/console":
+            assert "Authorization" not in headers, "the console log needs no token"
+            return 200, self.console
+        side, path = parsed.path[1:].split("/", 1)
+        want = {"arm": "Bearer azure-token", "github": "Bearer " + TOKEN}[side]
+        assert headers.get("Authorization") == want, "the wrong token, or none"
+        return getattr(self, side)(method, "/" + path, body)
+
+    # Azure
+
+    def arm(self, method, path, body):
+        key = path.lower()
+        if path == SUB:
+            return 200, {"tags": self.group_tags}
+        if path == NET + "/subnets/example-subnet":
+            return 200, {"properties": {"networkSecurityGroup": {"id": NSG}}}
+        if key == NSG.lower():
+            return 200, {"properties": {"securityRules": self.rules}}
+        if path == SUB + "/resources":
+            return 200, {"value": list(self.resources.values())}
+        if path.endswith("/retrieveBootDiagnosticsData"):
+            return 200, {"serialConsoleLogBlobUri": "https://console.example.com/console?signature"}
+        if path.count("/") == 7:  # a list
+            kind = path.split("/providers/")[1].lower()
+            return 200, {"value": [r for r in self.resources.values() if r["type"].lower() == kind]}
+        if method == "PUT":
+            return self.create(path, body)
+        found = self.resources.get(key)
+        if not found:
+            return 404, {"error": {"code": "ResourceNotFound"}}
+        if method == "PATCH":
+            found["tags"] = body["tags"]
+        if method == "DELETE":
+            holder = [r for r in self.resources.values() if r["type"].endswith("virtualMachines") and r["name"] in found["name"] and r is not found]
+            if holder:
+                return 409, {"error": {"code": "InUse", "message": JIT}}
+            del self.resources[key]
+            if found["type"].endswith("virtualMachines") and not self.keep_parts:
+                self.resources = {k: r for k, r in self.resources.items() if not r["name"].startswith(found["name"] + "-")}
+        if method == "GET" and found["type"].endswith("virtualMachines"):
+            done = "completed" in (self.job(found["name"])["status"], self.polls > 3 and "probe" in found["name"] and "completed")
+            code = "PowerState/stopped" if done else "PowerState/running"
+            return 200, dict(found, properties={"provisioningState": "Succeeded", "instanceView": {"statuses": [{"code": code}]}}, **self.vm_answer_extra)
+        return 200, found
+
+    def create(self, path, body):
+        name = path.rsplit("/", 1)[1]
+        kinds = dict(release_vm.KINDS)
+        assert "Microsoft.Compute/virtualMachines" in kinds
+        self.add("Microsoft.Compute/virtualMachines", name, body["tags"])
+        nic = body["properties"]["networkProfile"]["networkInterfaceConfigurations"][0]
+        ip = nic["properties"]["ipConfigurations"][0]["properties"]["publicIPAddressConfiguration"]
+        self.add("Microsoft.Network/networkInterfaces", nic["name"], nic["tags"])
+        self.add("Microsoft.Network/publicIPAddresses", ip["name"], ip["tags"])
+        self.add("Microsoft.Compute/disks", body["properties"]["storageProfile"]["osDisk"]["name"])  # untagged, as in Azure
+        self.created = body
+        return 201, {}
+
+    # GitHub
+
+    def job(self, vm):
+        return self.release_job if "publish" in vm else self.test_job
+
+    def github(self, method, path, body):
+        actions = f"/repos/{REPO}/actions"
+        if path == "/repos/actions/runner/releases/latest":
+            return 200, {"tag_name": self.latest_runner}
+        if path == f"{actions}/runs/{RUN}":
+            return 200, {"path": ".github/workflows/release.yml", "event": "workflow_dispatch", "head_branch": "main"}
+        if path == actions + "/workflows/release.yml/runs":
+            runs = [{"id": RUN, "status": "in_progress"}] + self.other_runs
+            return 200, {"total_count": len(runs), "workflow_runs": runs}
+        if path == f"{actions}/runs/{RUN}/jobs":
+            self.advance()
+            return 200, {"total_count": 2, "jobs": [self.test_job, self.release_job]}
+        group = "/orgs/acme/actions/runner-groups"
+        if path == group:
+            return 200, {"total_count": 1, "runner_groups": [self.runner_group]}
+        if path == group + "/3/repositories":
+            return 200, {"total_count": len(self.group_repos), "repositories": [{"full_name": r} for r in self.group_repos]}
+        if path in (group + "/3/runners", "/orgs/acme/actions/runners"):
+            return 200, {"total_count": len(self.runners), "runners": [{"id": i, "name": n} for n, i in self.runners.items()]}
+        if path.endswith("/generate-jitconfig"):
+            assert body["runner_group_id"] == 3 and len(body["labels"]) == 1
+            self.runners[body["name"]] = 40 + len(self.runners)
+            self.labels = body["labels"]
+            return 201, {"encoded_jit_config": JIT}
+        if method == "DELETE" and path.startswith("/orgs/acme/actions/runners/"):
+            self.runners = {n: i for n, i in self.runners.items() if str(i) != path.rsplit("/", 1)[1]}
+            return 204, None
+        raise AssertionError("unexpected request: " + method + " " + path)
+
+    def advance(self):
+        """The job starts on the VM, then ends, as it is asked about."""
+        vm = next((r["name"] for r in self.resources.values() if r["type"].endswith("virtualMachines") and release_vm.NAME.fullmatch(r["name"])), None)
+        if not vm or not self.vm_comes_online or vm not in self.runners and self.polls < 2:
+            return
+        self.polls += 1
+        job = self.job(vm)
+        if self.polls == 2:
+            job.update(status="in_progress", runner_name=vm)
+        if self.polls == 5:
+            job.update(status="completed", conclusion=self.conclusion)
+            self.runners.pop(vm, None)
+
+
+def serve(cloud):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def handle_one(self):
+            cloud.ready.wait(10)
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length)) if length else None
+            with cloud.lock:
+                number = len(cloud.log)
+                cloud.log.append((self.command, self.path, dict(self.headers), body))
+                if "virtualMachines/" in self.path and "probe" in self.path:
+                    cloud.polls += 1
+                kill = cloud.kill_at and cloud.kill_at[0] == number and cloud.kill_at[1]
+                if kill == "before":
+                    return cloud.victim.kill()
+                try:
+                    status, answer = cloud.answer(self.command, self.path, dict(self.headers), body)
+                except AssertionError as e:
+                    cloud.error = e
+                    status, answer = 599, None
+                if kill == "after":
+                    return cloud.victim.kill()
+            data = b"" if answer is None else answer.encode() if isinstance(answer, str) else json.dumps(answer).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = do_PUT = do_POST = do_PATCH = do_DELETE = handle_one
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class ScriptTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = directory.name
+        os.mkdir(self.dir + "/bin")
+        os.mkdir(self.dir + "/tmp")
+        for tool in ("az", "ssh-keygen"):
+            with open(f"{self.dir}/bin/{tool}", "w") as f:
+                f.write(FAKE_TOOL)
+            os.chmod(f"{self.dir}/bin/{tool}", 0o755)
+        self.config = self.dir + "/release.env"
+        with open(HERE + "/example.env") as f, open(self.config, "w") as out:
+            out.write(f.read())
+        self.use(Cloud())
+
+    def use(self, cloud):
+        self.cloud = cloud
+        cloud.error = None
+        self.server = serve(cloud)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def script(self, *arguments, token=TOKEN, send_signal=None):
+        """Runs release_vm.py and returns its exit code and all of its output."""
+        base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        env = {"PATH": self.dir + "/bin:/usr/bin:/bin", "HOME": self.dir, "TMPDIR": self.dir + "/tmp", "FAKE_LOG": self.dir + "/arguments", "NO_PROXY": "*"}
+        command = [sys.executable, "-c", WRAPPER, base, HERE, "--config", self.config, *arguments]
+        process = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.cloud.victim = process
+        self.cloud.ready.set()
+        if send_signal:
+            threading.Thread(target=self.signal_when, args=(process, *send_signal), daemon=True).start()
+        output, _ = process.communicate(token, timeout=60)
+        self.assertIsNone(self.cloud.error, output)
+        self.check_secrets(output)
+        return process.returncode, output
+
+    def signal_when(self, process, number, condition):
+        for _ in range(5000):
+            if condition():
+                return process.send_signal(number)
+            time.sleep(0.001)
+
+    def check_secrets(self, output):
+        """The registration and the token are only where they have to be."""
+        secret = [JIT, *release_vm.forms(JIT)]
+        places = {"the output": output}
+        for root, _, files in os.walk(self.dir):
+            for name in files:
+                with open(os.path.join(root, name), errors="replace") as f:
+                    places[name] = f.read()
+        for method, path, headers, body in self.cloud.log:
+            sent = json.dumps(body)
+            if method == "PUT":
+                sent = re.sub(r'"customData": "[^"]*"', "", sent)
+            places[f"{method} {path}"] = path + sent
+            if path.startswith("/arm"):
+                self.assertNotIn(TOKEN, json.dumps(headers))
+        for where, text in places.items():
+            for form in [*secret, TOKEN]:
+                self.assertNotIn(form, text, where)
+
+    def run_build(self, **more):
+        return self.script("run", "build", "--run", str(RUN), **more)
+
+    def assertEmpty(self, *besides):
+        self.assertEqual(self.cloud.names(), sorted(["example-net", "example-nsg", *besides]))
+
+    def test_build(self):
+        code, output = self.run_build()
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, r"VM-minutes used: \d+")
+        self.assertEmpty()
+        self.assertEqual(self.cloud.runners, {})
+        self.assertEqual(self.cloud.labels, ["agentsmith-release-build"])
+        vm = self.cloud.created
+        custom = base64.b64decode(vm["properties"]["osProfile"]["customData"]).decode()
+        self.assertTrue(custom.startswith("#!/bin/bash\n"))
+        self.assertEqual(custom.count(JIT), 1)
+        self.assertNotIn("userData", json.dumps(vm))
+        self.assertNotIn("identity", vm)
+        self.assertFalse(vm["properties"]["osProfile"]["allowExtensionOperations"])
+        self.assertFalse(vm["properties"]["diagnosticsProfile"]["bootDiagnostics"]["enabled"])
+        self.assertEqual(json.dumps(vm).count('"deleteOption": "Delete"'), 3)
+
+    def test_disk_gets_the_tags(self):
+        self.run_build()
+        patched = [body for method, path, _, body in self.cloud.log if method == "PATCH"]
+        self.assertEqual([sorted(b["tags"]) for b in patched], [[release_vm.EXPIRES_TAG, release_vm.VM_TAG]])
+
+    def test_publish(self):
+        self.cloud.test_job.update(status="completed", conclusion="success")
+        code, output = self.script("run", "publish", "--run", str(RUN))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.cloud.labels, ["agentsmith-release-publish"])
+        self.assertEmpty()
+
+    def test_publish_waits_for_the_tests(self):
+        for conclusion in (None, "failure", "cancelled"):
+            self.cloud.test_job.update(conclusion=conclusion)
+            code, output = self.script("run", "publish", "--run", str(RUN))
+            self.assertEqual((code, self.cloud.runners), (1, {}), output)
+            self.assertIn("has not passed", output)
+
+    def test_failed_job(self):
+        self.cloud.conclusion = "failure"
+        code, output = self.run_build()
+        self.assertEqual(code, 1, output)
+        self.assertEmpty()
+
+    def test_vm_never_comes_online(self):
+        self.cloud.vm_comes_online = False
+        code, output = self.run_build()
+        self.assertEqual(code, 1)
+        self.assertIn("no job came", output)
+        self.assertEmpty()
+        self.assertEqual(self.cloud.runners, {})
+
+    def test_delete_fails_once(self):
+        for part in ("/virtualMachines/", "/disks/", "/networkInterfaces/", "/publicIPAddresses/", "/actions/runners/"):
+            with self.subTest(part):
+                self.use(Cloud())
+                self.cloud.keep_parts = True
+                self.cloud.vm_comes_online = False
+                self.cloud.fail[("DELETE", part)] = [500, 1, {"error": {"code": JIT, "message": JIT}}]
+                self.run_build()
+                self.assertEqual(self.cloud.fail[("DELETE", part)][1], 0)
+                self.assertEmpty()
+                self.assertEqual(self.cloud.runners, {})
+
+    def test_delete_never_works(self):
+        self.cloud.fail[("DELETE", "/virtualMachines/")] = [409, 10**6, {}]
+        code, output = self.run_build()
+        self.assertEqual(code, 1)
+        self.assertIn("STILL THERE", output)
+        self.assertNotIn("all of it is gone", output)
+
+    def test_group_can_not_be_read_afterwards(self):
+        def broken():
+            if self.cloud.test_job["status"] == "completed":
+                self.cloud.fail[("GET", "/disks?")] = [500, 10**6, {}]
+            return False
+
+        code, output = self.run_build(send_signal=(signal.SIGTERM, broken))
+        self.assertEqual(code, 1)
+        self.assertIn("NOT KNOWN TO BE GONE", output)
+
+    def test_create_refused(self):
+        self.cloud.fail[("PUT", "")] = [400, 1, {"error": {"code": "QuotaExceeded", "message": JIT}}]
+        code, output = self.run_build()
+        self.assertEqual(code, 1)
+        self.assertIn("HTTP 400 QuotaExceeded", output)
+        self.assertEmpty()
+        self.assertEqual(self.cloud.runners, {})
+
+    def test_signals_clean_up(self):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(number):
+                self.use(Cloud())
+                self.cloud.vm_comes_online = False
+                code, output = self.run_build(send_signal=(number, lambda: len(self.cloud.names()) > 2))
+                self.assertEqual(code, 1, output)
+                self.assertEmpty()
+                self.assertEqual(self.cloud.runners, {})
+
+    def test_killed_at_each_stage_then_swept(self):
+        self.run_build()
+        stages, seen = [], set()
+        for number, (method, path, _, _) in enumerate(self.cloud.log):
+            stage = method + re.sub(r"[0-9a-f]{12}|\d+$|\?.*", "", path)
+            if stage not in seen or method != "GET":
+                seen.add(stage)
+                stages += [(number, "before"), (number, "after")]
+        self.assertGreater(len(stages), 30)
+        for keep_parts in (False, True):
+            for stage in stages:
+                with self.subTest(stage=stage, keep_parts=keep_parts):
+                    self.use(Cloud())
+                    self.cloud.kill_at, self.cloud.keep_parts = stage, keep_parts
+                    code, _ = self.run_build()
+                    self.assertEqual(code, -signal.SIGKILL)
+                    self.cloud.kill_at = None
+                    disk = [r for r in self.cloud.resources.values() if r["type"].endswith("disks") and not r["tags"]]
+                    code, output = self.script("sweep", "--all", "--registrations")
+                    self.assertEqual(self.cloud.runners, {}, output)
+                    if keep_parts and disk:
+                        # Azure would have deleted it with the VM. Without our
+                        # tag it is only named.
+                        self.assertEqual(code, 1)
+                        self.assertEmpty(disk[0]["name"])
+                        self.assertIn("foreign  Microsoft.Compute/disks " + disk[0]["name"], output)
+                    else:
+                        self.assertEqual(code, 0, output)
+                        self.assertEmpty()
+
+    def leftovers(self, name, minutes_left):
+        end = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + minutes_left * 60))
+        tags = {release_vm.VM_TAG: name, release_vm.EXPIRES_TAG: end}
+        for kind, suffix in zip([k for k, _ in release_vm.KINDS], ("", "-nic", "-ip", "-os")):
+            self.cloud.add(kind, name + suffix, tags)
+
+    def test_sweep_by_age(self):
+        self.leftovers("release-build-aaaaaaaaaaaa", -1)
+        self.leftovers("release-publish-bbbbbbbbbbbb", 30)
+        code, output = self.script("sweep")
+        self.assertEqual(code, 1)  # one is left
+        self.assertEqual(len([n for n in self.cloud.names() if "bbbb" in n]), 4)
+        self.assertEqual(len([n for n in self.cloud.names() if "aaaa" in n]), 0)
+        self.assertIn("release  Microsoft.Compute/virtualMachines release-publish-bbbbbbbbbbbb", output)
+        code, _ = self.script("sweep", "--older-than", "11")  # it is 10 minutes old
+        self.assertEqual(code, 1)
+        code, output = self.script("sweep", "--older-than", "9")
+        self.assertEqual(code, 0, output)
+        self.assertEmpty()
+
+    def test_sweep_leaves_what_is_not_ours(self):
+        other = {"agentsmith-burst": "x", "owner": "someone"}
+        for kind, _ in release_vm.KINDS:
+            self.cloud.add(kind, "foreign-" + kind[-5:], other)
+            self.cloud.add(kind, "release-build-cccccccccccc-" + kind[-5:])  # our name, not our tag
+            self.cloud.add(kind, "odd-" + kind[-5:], {release_vm.VM_TAG: "something"})
+        self.cloud.add("Microsoft.Storage/storageAccounts", "store", {release_vm.VM_TAG: vm_name()})
+        before = self.cloud.names()
+        self.leftovers(vm_name(), -1)
+        code, output = self.script("sweep", "--all")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.cloud.names(), before)
+        for name in before:
+            self.assertIn(name, output)
+
+    def test_sweep_can_not_read(self):
+        self.leftovers(vm_name(), -1)
+        self.cloud.fail[("GET", "/publicIPAddresses")] = [403, 10**6, {}]
+        code, _ = self.script("sweep")
+        self.assertEqual(code, 1)
+
+    def test_status(self):
+        code, output = self.script("status")
+        self.assertEqual(code, 0, output)
+        self.assertIn("virtualNetworks example-net", output)
+        self.assertIn("networkSecurityGroups example-nsg", output)
+        self.cloud.add("Microsoft.Compute/snapshots", "x")
+        self.assertEqual(self.script("status")[0], 1)
+
+    def refused(self, why, *command):
+        code, output = self.script(*(command or ("run", "build", "--run", str(RUN))))
+        self.assertEqual(code, 1)
+        self.assertIn(why, output)
+        self.assertEqual([m for m, _, _, _ in self.cloud.log if m != "GET"], [], "nothing may be changed")
+
+    def test_refuses_another_resource_group(self):
+        self.cloud.group_tags = {"agentsmith-role": "ci"}
+        self.leftovers(vm_name(), -1)
+        self.refused("refusing to touch it")
+        self.refused("refusing to touch it", "sweep", "--all")
+        self.refused("refusing to touch it", "status")
+
+    def test_refuses_a_third_vm(self):
+        self.leftovers(vm_name(), 30)
+        self.cloud.add(release_vm.VMS, "foreign")
+        self.refused("2 is the limit")
+
+    def test_refuses_an_open_network(self):
+        deny = self.cloud.rules
+        self.cloud.rules = []
+        self.refused("must deny all inbound")
+        self.cloud.rules = deny + [{"properties": {"direction": "Inbound", "access": "Allow"}}]
+        self.refused("must deny all inbound")
+
+    def test_refuses_an_open_runner_group(self):
+        good = dict(self.cloud.runner_group)
+        for change in (
+            {"restricted_to_workflows": False},
+            {"selected_workflows": []},
+            {"selected_workflows": good["selected_workflows"] + [REPO + "/.github/workflows/ci.yml@refs/heads/main"]},
+            {"selected_workflows": [REPO + "/.github/workflows/release.yml@refs/heads/dev"]},
+            {"visibility": "all"},
+            {"allows_public_repositories": False},
+            {"name": "another"},
+        ):
+            self.cloud.runner_group = dict(good, **change)
+            self.refused("runner group")
+        self.cloud.runner_group = good
+        self.cloud.group_repos.append("acme/other")
+        self.refused("this one repository")
+        self.cloud.group_repos.pop()
+        self.cloud.runners["build-1"] = 1
+        self.refused("not made here")
+
+    def test_refuses_an_old_runner(self):
+        self.cloud.latest_runner = "v999.0.0"
+        self.refused("newer GitHub runner")
+
+    def test_refuses_when_another_run_is_active(self):
+        self.cloud.other_runs = [{"id": 8, "status": "queued"}]
+        self.refused("another run of release.yml is active: 8")
+        self.cloud.other_runs = []
+        self.cloud.test_job["status"] = "in_progress"
+        self.refused("not waiting for a runner")
+
+    def test_probe(self):
+        self.cloud.vm_comes_online = False
+        code, output = self.script("run", "--probe", token="")
+        self.assertEqual(code, 0, output)
+        self.assertRegex(output, r"release-vm-probe-[0-9a-f]{32}")
+        self.assertIn("VM: probe ok", output)
+        self.assertEqual([p for _, p, _, _ in self.cloud.log if p.startswith("/github")], [])
+        self.assertTrue(self.cloud.created["properties"]["diagnosticsProfile"]["bootDiagnostics"]["enabled"])
+        self.assertEmpty()
+
+    def test_probe_fails(self):
+        self.cloud.console = "release-vm: failed: a reason\n"
+        code, output = self.script("run", "--probe", token="")
+        self.assertEqual(code, 1)
+        self.assertIn("VM: failed: a reason", output)
+        self.assertEmpty()
+
+    def test_probe_finds_the_marker(self):
+        head = base64.b64encode(release_vm.SCRIPT_HEAD.encode()).decode()
+        self.cloud.vm_answer_extra = {"customData": head}
+        code, output = self.script("run", "--probe", token="")
+        self.assertEqual(code, 1)
+        self.assertIn("THE MARKER IS READABLE", output)
+
+    def test_no_token(self):
+        self.assertEqual(self.script("run", "build", "--run", str(RUN), token="")[0], 1)
+        self.assertEqual(self.cloud.log, [])
+
+
+class PartsTest(unittest.TestCase):
+    def test_forms_are_found_in_base64(self):
+        for text in ("marker", "marker1", "marker12", JIT):
+            for before in range(7):
+                for after in range(4):
+                    encoded = base64.b64encode(b"a" * before + text.encode() + b"z" * after).decode()
+                    self.assertTrue(any(f in encoded for f in release_vm.forms(text)), (text, before, after))
+            self.assertTrue(all(len(f) > len(text) for f in release_vm.forms(text)))
+
+    def test_lives_fit_the_workflow(self):
+        with open(os.path.join(HERE, "../../.github/workflows/release.yml")) as f:
+            workflow = f.read()
+        for role, (job, label) in release_vm.JOBS.items():
+            text = re.search(rf"\n  {job}:\n(.*?)(?=\n  \w+:\n|\Z)", workflow, re.S).group(1)
+            limit = int(re.search(r"timeout-minutes: (\d+)", text).group(1)) * 60
+            self.assertEqual(release_vm.JOB_LIMIT[role], limit)
+            self.assertGreaterEqual(release_vm.LIFE[role], limit + 15 * 60)
+            self.assertIn(f"labels: [{label}]", text)
+        self.assertEqual(release_vm.LIFE["build"], 80 * 60)
+        self.assertEqual(release_vm.LIFE["publish"], 40 * 60)
+
+    def bash(self, text, *arguments):
+        return subprocess.run(["bash", "-c", text, "bash", *arguments], capture_output=True, text=True, timeout=60)
+
+    def test_boot_script_is_valid(self):
+        script, sent_as = release_vm.boot_script("run", JIT, 1)
+        self.assertEqual(self.bash("bash -n <<'END'\n" + script + "END").stderr, "")
+        self.assertTrue(base64.b64encode(script.encode()).decode().startswith(sent_as))
+        self.assertNotIn(sent_as, script)
+        self.assertLess(len(script) + 8000, 65535)  # Azure's limit; a real registration is longer
+
+    def test_boot_removes_the_copies(self):
+        script, _ = release_vm.boot_script("run", JIT, 1)
+        functions = script.rsplit("main\n", 1)[0]
+        encoded = base64.b64encode(script.encode()).decode()
+        with tempfile.TemporaryDirectory() as root:
+            copies = {
+                "var/lib/waagent/ovf-env.xml": f"<CustomData>{encoded}</CustomData>",
+                "var/lib/waagent/CustomData": encoded,
+                "var/lib/cloud/instances/i/user-data.txt": script,
+                "var/lib/cloud/instances/i/user-data.txt.i": script,
+                "var/lib/cloud/instances/i/scripts/part-001": script,
+                "var/lib/cloud/instances/i/obj.pkl": script,
+                "run/cloud-init/instance-data-sensitive.json": json.dumps(script),
+            }
+            for name, text in dict(copies, **{"var/log/cloud-init.log": "nothing"}).items():
+                os.makedirs(os.path.dirname(f"{root}/{name}"), exist_ok=True)
+                with open(f"{root}/{name}", "w") as f:
+                    f.write(text)
+            done = self.bash(functions + '\nno_copies "$1"', root)
+            self.assertEqual(done.returncode, 1)
+            self.assertEqual(sum(name in done.stdout for name in copies), len(copies), done.stdout)
+            done = self.bash(functions + '\nset -euo pipefail; forget_copies "$1"; no_copies "$1"; echo clean', root)
+            self.assertEqual((done.returncode, done.stdout), (0, "clean\n"), done.stderr)
+            self.assertTrue(os.path.exists(root + "/var/log/cloud-init.log"))
+            # A copy in a place nobody thought of is found, in either form.
+            for text in (script, encoded):
+                with open(root + "/var/log/elsewhere", "w") as f:
+                    f.write(text)
+                done = self.bash(functions + '\nset -euo pipefail; forget_copies "$1"; no_copies "$1"; echo clean', root)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn("/var/log/elsewhere", done.stdout)
+                self.assertNotIn(JIT, done.stdout + done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
