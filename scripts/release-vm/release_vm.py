@@ -3,6 +3,7 @@
 
   release_vm.py --config FILE run build|publish --run RUN_ID   < token
   release_vm.py --config FILE run --probe
+  release_vm.py --config FILE run --upgrade --run RUN_ID --checksums SHA256   < token
   release_vm.py --config FILE sweep [--older-than MINUTES | --all] [--registrations < token]
   release_vm.py --config FILE status
 
@@ -12,7 +13,11 @@ does the deleting by itself, for when `run` was killed. `status` lists what is
 in the resource group. How to use them: packaging/README.md. The settings are
 in example.env.
 
-The token registers the runner. It is a fine-grained token with only the
+`run --upgrade` tests the upgrade from the last release to the files of a trial
+run of release.yml, on a VM without a runner or a secret (upgrade.sh). Its token
+only has to read the repository's Actions artifacts.
+
+The token of the other runs registers the runner. It is a fine-grained token with only the
 organization permission "Self-hosted runners: read and write", read from
 standard input or from the descriptor given with --token-fd. It never leaves
 this process except to GitHub. Azure is reached with the login of `az`.
@@ -61,6 +66,8 @@ import urllib.request
 RUNNER_VERSION = "2.339.1"
 RUNNER_SHA256 = "54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f"
 
+UPGRADE_FROM = "v0.1.2"
+
 GROUP = "agentsmith-release"  # the runner group
 JOBS = {  # role: (job in release.yml, its label)
     "build": ("test", "agentsmith-release-build"),
@@ -71,11 +78,11 @@ WORKFLOW = ".github/workflows/release.yml"
 ROLE_TAG, ROLE = "agentsmith-role", "release"  # on the resource group
 VM_TAG = "agentsmith-release-vm"  # on everything made here: the VM's name
 EXPIRES_TAG = "agentsmith-release-expires"
-NAME = re.compile(r"release-(?:build|publish|probe)-[0-9a-f]{12}")
+NAME = re.compile(r"release-(?:build|publish|probe|upgrade)-[0-9a-f]{12}")
 
 MINUTE = 60
-JOB_LIMIT = {"build": 60 * MINUTE, "publish": 20 * MINUTE, "probe": 0}  # timeout-minutes in release.yml
-LIFE = {"build": 80 * MINUTE, "publish": 40 * MINUTE, "probe": 40 * MINUTE}  # all of a VM's life
+JOB_LIMIT = {"build": 60 * MINUTE, "publish": 20 * MINUTE, "probe": 0, "upgrade": 0}  # timeout-minutes in release.yml
+LIFE = {"build": 80 * MINUTE, "publish": 40 * MINUTE, "probe": 40 * MINUTE, "upgrade": 40 * MINUTE}  # all of a VM's life
 AROUND = 15 * MINUTE  # at least, for what comes before and after the job
 if any(LIFE[role] < JOB_LIMIT[role] + AROUND for role in LIFE):
     raise SystemExit("release_vm: LIFE is too short for JOB_LIMIT")
@@ -154,8 +161,9 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(NoRedirect)
 
 
-def http_call(what, method, url, bearer=None, body=None, headers=None):
-    """Sends one request and returns the answer's bytes, or raises HTTPFail."""
+def http_call(what, method, url, bearer=None, body=None, headers=None, want_link=False):
+    """Sends one request and returns the answer's bytes, or raises HTTPFail.
+    With want_link the answer is the address that it redirects to."""
     request = urllib.request.Request(url, method=method, headers=headers or {})
     request.add_header("User-Agent", "agentsmith-release-vm")
     if bearer:
@@ -167,6 +175,8 @@ def http_call(what, method, url, bearer=None, body=None, headers=None):
         with OPENER.open(request, timeout=60) as answer:
             data = answer.read(MAX_ANSWER + 1)
     except urllib.error.HTTPError as e:
+        if want_link and e.code == 302:
+            return e.headers.get("Location") or ""
         code = ""
         try:
             code = str(json.loads(e.read(MAX_ANSWER))["error"]["code"])
@@ -178,7 +188,7 @@ def http_call(what, method, url, bearer=None, body=None, headers=None):
         raise HTTPFail(what, 0) from None
     if len(data) > MAX_ANSWER:
         raise HTTPFail(what, 0)
-    return data
+    return "" if want_link else data
 
 
 def http_json(what, method, *args, **more):
@@ -375,7 +385,8 @@ class Azure:
                     },
                 },
                 "networkProfile": {"networkApiVersion": NIC_IN_VM, "networkInterfaceConfigurations": [interface]},
-                # The probe reports over the serial console. A real run has none.
+                # Without a runner the VM reports over the serial console. With one
+                # there is no console log.
                 "diagnosticsProfile": {"bootDiagnostics": {"enabled": probe}},
             },
         }
@@ -400,6 +411,11 @@ class Azure:
                 if e.status not in (0, 404, 409, 429) and e.status < 500:
                     raise
             sleep(POLL)
+
+    def give_link(self, name, link):
+        """Puts a link in the VM's user data, which the VM can read."""
+        body = {"properties": {"userData": base64.b64encode(link.encode()).decode()}}
+        self.call("passing the download link", "PATCH", self.vm_path(name), COMPUTE, body=body)
 
     def state(self, name):
         """"running", "stopped", "failed" or "gone"."""
@@ -550,6 +566,23 @@ class GitHub:
                 "to its version without the v, and RUNNER_SHA256 to the SHA-256 that the page gives for actions-runner-linux-x64"
             )
 
+    def trial_files(self, run):
+        """The id of the artifact with a trial's files."""
+        path = f"/repos/{self.repo}/actions/runs/{run}/artifacts"
+        found = [a for a in self.pages("reading the run's artifacts", path, "artifacts") if str(a.get("name")).startswith("release-trial-") and not a.get("expired")]
+        if not found:
+            raise Fail("that run has no trial files, or they have expired")
+        return max(found, key=lambda a: a["id"])["id"]
+
+    def download_link(self, artifact):
+        """GitHub's own link to an artifact. It works without a token, for
+        minutes, so it is not printed."""
+        path = f"/repos/{self.repo}/actions/artifacts/{artifact}/zip"
+        link = http_call("asking for the download link", "GET", GITHUB + path, bearer=self.token, want_link=True)
+        if not link.startswith("https://"):
+            raise Fail("asking for the download link: GitHub gave none")
+        return link
+
     def register(self, name, group, role):
         body = {"name": name, "runner_group_id": group, "labels": [JOBS[role][1]], "work_folder": "_work"}
         answer = self.call("registering the runner", "POST", f"/orgs/{self.org}/actions/runners/generate-jitconfig", body=body)
@@ -577,9 +610,18 @@ class GitHub:
 # --- Commands ---
 
 
+def read_script(name):
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name)) as f:
+        return f.read()
+
+
+def upgrade_script(sums, power_off):
+    values = f"POWER_OFF_AT={int(power_off)}\nFROM={UPGRADE_FROM}\nSUMS_SHA256={sums}\n"
+    return f"{SCRIPT_HEAD}{values}{read_script('boot.sh')}\n{read_script('upgrade.sh')}\nupgrade_main\n"
+
+
 def boot_script(mode, secret, power_off):
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "boot.sh")) as f:
-        functions = f.read()
+    functions = read_script("boot.sh")
     # Base64 of the first whole groups of three bytes, which is how the script
     # begins in every copy that Azure keeps encoded.
     head = SCRIPT_HEAD.encode()
@@ -632,13 +674,20 @@ def wait_for_job(azure, github, name, run, role, start, end):
     return None
 
 
-def wait_for_probe(azure, name, end, needles):
-    """Whether the VM reported that all is well, and Azure shows no marker."""
-    log, last = "", ""
+PROBE_OK, UPGRADE_OK = "release-vm: probe ok", "release-vm: upgrade ok"
+
+
+def wait_for_report(azure, name, end, good, meanwhile=None):
+    """The VM's console log once it is off, or once its time is up. Prints
+    what the VM reported. good is the last line of a VM that did well."""
+    log, last, turn = "", "", 0
     while clock() < end:
         try:
             if azure.state(name) != "running":
                 break
+            if meanwhile and turn % 6 == 0:  # each minute
+                meanwhile()
+            turn += 1
         except HTTPFail as e:
             last = note(e, last)
         sleep(POLL)
@@ -649,26 +698,45 @@ def wait_for_probe(azure, name, end, needles):
             log = azure.console(name)
         except Fail as e:
             last = note(e, last)
-        if "release-vm: probe ok" in log or "release-vm: failed" in log:
+        if good in log or "release-vm: failed" in log:
             break
         sleep(POLL)
     for line in log.splitlines():
-        if "release-vm: " in line and not any(n in line for n in needles):
+        if "release-vm: " in line:
             say("  VM: " + line[line.index("release-vm: ") + 12 :].strip())
+    return log
+
+
+def wait_for_probe(azure, name, end, needles):
+    """Whether the VM reported that all is well, and Azure shows no marker."""
+    log = wait_for_report(azure, name, end, PROBE_OK)
     shown = log + azure.answers(name)
     if any(n in shown for n in needles):
         say("THE MARKER IS READABLE in the VM's console log or in what Azure answers about the VM")
         return False
     say("the marker is neither in the console log nor in what Azure answers about the VM")
-    return "release-vm: probe ok" in log
+    return PROBE_OK in log
+
+
+def wait_for_upgrade(azure, github, name, end, artifact):
+    """Whether the VM reported a good upgrade. The link lasts for minutes, and
+    the VM needs it at a time that this can't know: so it gets a new one."""
+    log = wait_for_report(azure, name, end, UPGRADE_OK, lambda: azure.give_link(name, github.download_link(artifact)))
+    return UPGRADE_OK in log
 
 
 def run(config, args):
-    role = "probe" if args.probe else args.role
-    github = None
-    if not args.probe:
-        if not args.role or not args.run:
-            raise Fail("run needs build or publish, and --run RUN_ID")
+    role = "probe" if args.probe else "upgrade" if args.upgrade else args.role
+    if [bool(args.role), args.probe, args.upgrade].count(True) != 1:
+        raise Fail("run needs one of: build, publish, --probe, --upgrade")
+    if not args.probe and not args.run:
+        raise Fail("run needs --run RUN_ID")
+    if args.upgrade and not re.fullmatch(r"[0-9a-f]{64}", args.checksums or ""):
+        raise Fail("--upgrade needs --checksums, the SHA-256 of checksums.txt in the trial's log")
+    reader = github = None  # github only when a runner is registered
+    if args.upgrade:
+        reader = GitHub(config["GITHUB_REPO"], read_token(args.token_fd))
+    elif not args.probe:
         github = GitHub(config["GITHUB_REPO"], read_token(args.token_fd))
     azure = Azure(config)
     azure.check_group()
@@ -680,17 +748,26 @@ def run(config, args):
         github.check_runner_version()
         group = github.check_group()
         github.check_run(args.run, role)
+    if reader:
+        artifact = reader.trial_files(args.run)
+        reader.download_link(artifact)  # it may read it
 
     name = f"release-{role}-{secrets.token_hex(6)}"
     ok, sent, taken = False, 0, False
     try:
         if github:
             secret = github.register(name, group, role)
+        elif reader:
+            secret = ""
         else:
             secret = "release-vm-probe-" + secrets.token_hex(16)
         sent = clock()
-        script, sent_as = boot_script("run" if github else "probe", secret, sent + LIFE[role] - POWER_OFF)
-        if not github:
+        off = sent + LIFE[role] - POWER_OFF
+        if reader:
+            script = upgrade_script(args.checksums, off)
+        else:
+            script, sent_as = boot_script("run" if github else "probe", secret, off)
+        if args.probe:
             say("the marker, plain and as it can look inside base64. Look for each of these:")
             needles = [secret, *forms(secret), sent_as]
             for needle in needles:
@@ -709,6 +786,8 @@ def run(config, args):
             ok = taken and job.get("conclusion") == "success"
             if job:
                 say(f"the job ended: {job.get('conclusion')}")
+        elif reader:
+            ok = wait_for_upgrade(azure, reader, name, sent + LIFE[role] - DELETE, artifact)
         else:
             ok = wait_for_probe(azure, name, sent + LIFE[role] - DELETE, needles)
     except Fail as e:
@@ -859,8 +938,10 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     one = commands.add_parser("run", help="make a VM for one waiting job, and delete it afterwards")
     one.add_argument("role", nargs="?", choices=list(JOBS))
-    one.add_argument("--run", type=int, metavar="RUN_ID", help="the run of release.yml whose job is waiting")
+    one.add_argument("--run", type=int, metavar="RUN_ID", help="the run of release.yml whose job is waiting, or the trial of --upgrade")
     one.add_argument("--probe", action="store_true", help="send a harmless marker, and start no runner")
+    one.add_argument("--upgrade", action="store_true", help=f"test the upgrade from {UPGRADE_FROM} to the files of the trial --run, without a runner")
+    one.add_argument("--checksums", metavar="SHA256", help="with --upgrade: of checksums.txt, from the trial's log")
     many = commands.add_parser("sweep", help="delete what an earlier run left")
     many.add_argument("--older-than", type=int, metavar="MINUTES", help="by age; without this, what is past its expiry time")
     many.add_argument("--all", action="store_true", help="whatever its age, running jobs included")

@@ -129,11 +129,12 @@ jobs:
       - *switch
       - *setup_go
       - *govulncheck
-      - name: check that the tag has no release yet
+      # A run that died after its upload left a draft, which nobody saw.
+      - name: refuse a released tag, and remove an old draft
         env: &github
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" unused
+        run: python3 -I "$RUNNER_TEMP/bin/release-draft.py" clear
       # To a draft, which nobody without write access sees.
       - name: goreleaser release
         id: upload

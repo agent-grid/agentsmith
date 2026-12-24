@@ -24,6 +24,7 @@ import release_vm  # noqa: E402
 
 TOKEN = "FAKETOKEN"
 JIT = base64.b64encode(b'{"fake": "registration"}' * 8).decode()
+LINK = "https://files.example.com/trial.zip?signature=FAKELINK"
 RUN = 7
 REPO = "acme/web"
 SUB = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-release"
@@ -86,6 +87,7 @@ class Cloud:
         self.fail = {}  # (method, part of the path): [status, times, body]
         self.console = "boot\nrelease-vm: started\nrelease-vm: probe ok\n"
         self.vm_answer_extra = {}
+        self.artifacts = [{"id": 5, "name": "release-trial-1"}, {"id": 6, "name": "release-trial-2"}, {"id": 7, "name": "other"}]
         self.polls = 0
         self.log = []  # (method, path, headers, body)
         self.kill_at = None  # (request number, "before" or "after" it is answered)
@@ -136,7 +138,7 @@ class Cloud:
         found = self.resources.get(key)
         if not found:
             return 404, {"error": {"code": "ResourceNotFound"}}
-        if method == "PATCH":
+        if method == "PATCH" and "tags" in body:
             found["tags"] = body["tags"]
         if method == "DELETE":
             holder = [r for r in self.resources.values() if r["type"].endswith("virtualMachines") and r["name"] in found["name"] and r is not found]
@@ -146,7 +148,7 @@ class Cloud:
             if found["type"].endswith("virtualMachines") and not self.keep_parts:
                 self.resources = {k: r for k, r in self.resources.items() if not r["name"].startswith(found["name"] + "-")}
         if method == "GET" and found["type"].endswith("virtualMachines"):
-            done = "completed" in (self.job(found["name"])["status"], self.polls > 3 and "probe" in found["name"] and "completed")
+            done = "completed" in (self.job(found["name"])["status"], self.polls > 12 and re.search("probe|upgrade", found["name"]) and "completed")
             code = "PowerState/stopped" if done else "PowerState/running"
             return 200, dict(found, properties={"provisioningState": "Succeeded", "instanceView": {"statuses": [{"code": code}]}}, **self.vm_answer_extra)
         return 200, found
@@ -181,6 +183,10 @@ class Cloud:
         if path == f"{actions}/runs/{RUN}/jobs":
             self.advance()
             return 200, {"total_count": 2, "jobs": [self.test_job, self.release_job]}
+        if path == f"{actions}/runs/{RUN}/artifacts":
+            return 200, {"total_count": len(self.artifacts), "artifacts": self.artifacts}
+        if path == actions + "/artifacts/6/zip":
+            return 302, None
         group = "/orgs/acme/actions/runner-groups"
         if path == group:
             return 200, {"total_count": 1, "runner_groups": [self.runner_group]}
@@ -221,7 +227,7 @@ def serve(cloud):
             with cloud.lock:
                 number = len(cloud.log)
                 cloud.log.append((self.command, self.path, dict(self.headers), body))
-                if "virtualMachines/" in self.path and "probe" in self.path:
+                if re.search("virtualMachines/release-(probe|upgrade)", self.path):
                     cloud.polls += 1
                 kill = cloud.kill_at and cloud.kill_at[0] == number and cloud.kill_at[1]
                 if kill == "before":
@@ -235,6 +241,8 @@ def serve(cloud):
                     return cloud.victim.kill()
             data = b"" if answer is None else answer.encode() if isinstance(answer, str) else json.dumps(answer).encode()
             self.send_response(status)
+            if status == 302:
+                self.send_header("Location", LINK)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -296,7 +304,7 @@ class ScriptTest(unittest.TestCase):
 
     def check_secrets(self, output):
         """The registration and the token are only where they have to be."""
-        secret = [JIT, *release_vm.forms(JIT)]
+        secret = [JIT, *release_vm.forms(JIT), LINK, *release_vm.forms(LINK)]
         places = {"the output": output}
         for root, _, files in os.walk(self.dir):
             for name in files:
@@ -306,6 +314,8 @@ class ScriptTest(unittest.TestCase):
             sent = json.dumps(body)
             if method == "PUT":
                 sent = re.sub(r'"customData": "[^"]*"', "", sent)
+            if method == "PATCH":
+                sent = re.sub(r'"userData": "[^"]*"', "", sent)
             places[f"{method} {path}"] = path + sent
             if path.startswith("/arm"):
                 self.assertNotIn(TOKEN, json.dumps(headers))
@@ -576,6 +586,32 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("THE MARKER IS READABLE", output)
 
+    def test_upgrade(self):
+        self.cloud.console = "release-vm: ok: upgraded the agent\nrelease-vm: upgrade ok\n"
+        code, output = self.script("run", "--upgrade", "--run", str(RUN), "--checksums", "a" * 64)
+        self.assertEqual(code, 0, output)
+        self.assertIn("VM: ok: upgraded the agent", output)
+        links = [b["properties"]["userData"] for m, _, _, b in self.cloud.log if m == "PATCH" and "properties" in b]
+        self.assertEqual({base64.b64decode(link).decode() for link in links}, {LINK})
+        custom = base64.b64decode(self.cloud.created["properties"]["osProfile"]["customData"]).decode()
+        self.assertIn("SUMS_SHA256=" + "a" * 64 + "\n", custom)
+        self.assertEqual([p for m, p, _, _ in self.cloud.log if p.startswith("/github") and m != "GET"], [])
+        self.assertEmpty()
+
+    def test_upgrade_fails(self):
+        self.cloud.console = "release-vm: failed: upgraded the agent\n"
+        code, _ = self.script("run", "--upgrade", "--run", str(RUN), "--checksums", "a" * 64)
+        self.assertEqual(code, 1)
+        self.assertEmpty()
+
+    def test_upgrade_refuses(self):
+        self.refused("--checksums", "run", "--upgrade", "--run", str(RUN))
+        self.refused("--checksums", "run", "--upgrade", "--run", str(RUN), "--checksums", "a; b")
+        self.refused("--run", "run", "--upgrade", "--checksums", "a" * 64)
+        self.refused("one of", "run", "build", "--upgrade", "--run", str(RUN), "--checksums", "a" * 64)
+        self.cloud.artifacts = [dict(a, expired=True) for a in self.cloud.artifacts]
+        self.refused("no trial files", "run", "--upgrade", "--run", str(RUN), "--checksums", "a" * 64)
+
     def test_no_token(self):
         self.assertEqual(self.script("run", "build", "--run", str(RUN), token="")[0], 1)
         self.assertEqual(self.cloud.log, [])
@@ -611,6 +647,11 @@ class PartsTest(unittest.TestCase):
         self.assertTrue(base64.b64encode(script.encode()).decode().startswith(sent_as))
         self.assertNotIn(sent_as, script)
         self.assertLess(len(script) + 8000, 65535)  # Azure's limit; a real registration is longer
+
+    def test_upgrade_script_is_valid(self):
+        script = release_vm.upgrade_script("a" * 64, 1)
+        self.assertEqual(self.bash("bash -n <<'EOS'\n" + script + "EOS").stderr, "")
+        self.assertLess(len(script), 65535)
 
     def test_boot_removes_the_copies(self):
         script, _ = release_vm.boot_script("run", JIT, 1)

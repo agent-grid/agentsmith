@@ -205,11 +205,14 @@ class DraftTest(unittest.TestCase):
                     ok = False
         return ok, [c for c in self.calls if c[0] != "GET"]
 
-    def test_unused(self):
-        self.assertEqual(self.run_draft("unused"), (True, []))
-        for other in (self.draft(), self.draft(draft=False)):
-            self.releases = [other]
-            self.assertEqual(self.run_draft("unused"), (False, []))
+    def test_clear(self):
+        self.assertEqual(self.run_draft("clear"), (True, []))
+        self.releases += [self.draft(), self.draft(id=3)]
+        gone = [("DELETE", f"/repos/acme/web/releases/{n}", None) for n in (2, 3)]
+        self.assertEqual(self.run_draft("clear"), (True, gone))
+        # With a release nothing is touched, a draft beside it included.
+        self.releases.append(self.draft(id=4, draft=False))
+        self.assertEqual(self.run_draft("clear"), (False, []))
 
     def test_publish(self):
         self.releases.append(self.draft())

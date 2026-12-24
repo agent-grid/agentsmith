@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Publishes the draft that GoReleaser made, once its files are proven.
 
-  release-draft.py unused            fail if the tag has a release or a draft
+  release-draft.py clear             fail if the tag has a release; delete the
+                                     drafts that an earlier run left
   release-draft.py publish FILES     publish the tag's draft, if it holds
                                      exactly the files in FILES
   release-draft.py delete            delete the tag's drafts, never a release
@@ -9,7 +10,8 @@
 For release.yml. GoReleaser builds and uploads in one go, and its free version
 has no step in between. So it uploads to a draft, which only people who can
 write to the repository see, and this makes the draft public after
-release-proof.py has passed. Reads GITHUB_TOKEN, GITHUB_REPOSITORY and
+release-proof.py has passed. A run that dies in between leaves only a draft.
+The next run for the tag removes it, or an operator does with `delete`. Reads GITHUB_TOKEN, GITHUB_REPOSITORY and
 RELEASE_TAG.
 """
 
@@ -47,14 +49,13 @@ def main():
     drafts = [r for r in releases if r["draft"]]
 
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command == "unused" and len(sys.argv) == 2:
-        if releases:
-            sys.exit(f"release-draft: {tag} already has a release or a draft")
-        print(f"release-draft: {tag} has no release yet")
-    elif command == "delete" and len(sys.argv) == 2:
+    if command in ("clear", "delete") and len(sys.argv) == 2:
+        if command == "clear" and len(releases) > len(drafts):
+            sys.exit(f"release-draft: {tag} is released already")
         for draft in drafts:
             call("DELETE", f"/repos/{repo}/releases/{draft['id']}")
             print(f"release-draft: deleted a draft of {tag}")
+        print(f"release-draft: {tag} has no draft")
     elif command == "publish" and len(sys.argv) == 3:
         if len(releases) != 1 or len(drafts) != 1:
             sys.exit(f"release-draft: {tag} should have one draft and no release")
@@ -70,7 +71,7 @@ def main():
         call("PATCH", f"/repos/{repo}/releases/{drafts[0]['id']}", {"draft": False})
         print(f"release-draft: published {tag} with {len(proven)} files")
     else:
-        sys.exit("usage: release-draft.py unused | publish FILES | delete")
+        sys.exit("usage: release-draft.py clear | publish FILES | delete")
 
 
 if __name__ == "__main__":

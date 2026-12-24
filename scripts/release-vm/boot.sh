@@ -3,7 +3,8 @@
 # data: it puts the interpreter line and the values below in front, and
 # SECRET and the call of `main` after it. This file only defines functions.
 #
-#   MODE            run, or probe (SECRET is then a harmless marker)
+#   MODE            run, or probe (SECRET is then a harmless marker). The third
+#                   kind of VM runs upgrade.sh instead of `main`
 #   POWER_OFF_AT    when the VM powers itself off, in seconds since the epoch
 #   RUNNER_VERSION, RUNNER_SHA256
 #   SENT_AS         how this script begins once it is base64, as Azure keeps it
@@ -134,10 +135,9 @@ start_runner() {
 	exec setpriv --reuid runner --regid runner --clear-groups --no-new-privs --inh-caps=-all ./run.sh
 }
 
-main() {
-	set +x
-	set -euo pipefail
-	umask 077
+# limit_life: the VM ends at its time, and as soon as this script does. Nobody
+# signs in, and Azure can run nothing on it.
+limit_life() {
 	trap 'systemctl poweroff' EXIT
 	local unit left=$((POWER_OFF_AT - $(date +%s)))
 	[ "$left" -gt 0 ] || die "it is past the end time"
@@ -148,6 +148,13 @@ main() {
 		systemctl mask --now --quiet "$unit" 2>/dev/null || :
 		! systemctl is-active --quiet "$unit" || die "$unit still runs"
 	done
+}
+
+main() {
+	set +x
+	set -euo pipefail
+	umask 077
+	limit_life
 	drop_cd
 	forget_copies ""
 	no_copies /dev/shm /etc /home /opt /root /run /srv /tmp /usr/local /var
