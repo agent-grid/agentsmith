@@ -145,6 +145,7 @@ export const api = {
   drainMachine: (id, until) => call('PUT', `/api/ui/machines/${enc(id)}/drain`, { until }),
   undrainMachine: id => call('DELETE', `/api/ui/machines/${enc(id)}/drain`, {}),
   jobs: params => call('GET', `/api/ui/jobs${qs(params)}`),
+  job: id => call('GET', `/api/ui/jobs/${enc(id)}`),
   repos: (window, repos = []) => call('GET', `/api/ui/repos${qs({ window, repos: repos.join(',') })}`),
   benchmarks: (repo, workflow, window, repos = [], scheduled = false) =>
     call('GET', `/api/ui/benchmarks${qs({ repo, workflow, window, repos: repos.join(','), scheduled: scheduled ? 1 : null })}`),

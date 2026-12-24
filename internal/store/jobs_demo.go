@@ -218,9 +218,9 @@ func seedDemoJobs(ctx context.Context, tx *sql.Tx, plan []demoRunPlan, now time.
 	for _, p := range plan {
 		run := p.run
 		if _, err := tx.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_name,event,head_branch,head_sha,status,conclusion,
-			run_attempt,html_url,created_at,run_started_at,updated_at,jobs_synced_updated_at,jobs_synced_attempt)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, run.ID, p.repo, run.Name, run.Event, run.Branch, run.SHA, run.Status, run.Conclusion,
-			run.Attempt, run.URL, run.Created.Unix(), run.Started.Unix(), run.Updated.Unix(), run.Updated.Unix(), run.Attempt); err != nil {
+			run_attempt,actor,html_url,created_at,run_started_at,updated_at,jobs_synced_updated_at,jobs_synced_attempt)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, run.ID, p.repo, run.Name, run.Event, run.Branch, run.SHA, run.Status, run.Conclusion,
+			run.Attempt, []string{"alice", "bob"}[run.ID%2], run.URL, run.Created.Unix(), run.Started.Unix(), run.Updated.Unix(), run.Updated.Unix(), run.Attempt); err != nil {
 			return err
 		}
 		for _, j := range p.jobs {

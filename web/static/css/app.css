@@ -201,6 +201,16 @@ table.t tbody tr:hover td { background: var(--as-surface-2); }
 table.t td.trunc { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 table.t td.wide { max-width: 360px; }
 table.t tr.clickable { cursor: pointer; }
+/* A job's name and the small link to GitHub, which a long name never cuts off. */
+.job-link { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.job-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+table.t a.job-gh { flex: none; padding: 2px 4px; border-bottom: 0; color: var(--as-text-muted); }
+table.t a.job-gh:hover { color: var(--as-link); }
+.job-gh .ico { width: 12px; height: 12px; }
+/* A job's page (#/jobs/<id>): the facts are words, only names and ids are mono. */
+.kv.job-facts dd { font-family: inherit; }
+.job-facts .why-here { font-size: 12px; }
+.job-page h1 { overflow-wrap: anywhere; min-width: 0; }
 
 /* Status pills: shape + word */
 .pill { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 12px; }

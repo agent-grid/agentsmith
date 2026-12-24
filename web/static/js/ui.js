@@ -1,9 +1,10 @@
 // Shared view pieces: page header, window picker, cards, tables, states.
-import { h, na, ago, fmtDur, elapsed, ghLink, shortSHA, fmtAgo, isNum } from './dom.js';
+import { h, na, ago, fmtDur, elapsed, ghLink, isGitHubURL, shortSHA, fmtAgo, isNum } from './dom.js';
 import { jobPill, ranOnWord, unknownRunner, icon, unconfirmedCell } from './status.js';
 import { api } from './api.js';
 import { osIcon, osOf } from './icons/platform.js';
 import * as kit from './kit/index.js';
+import { lucide } from './icons/lucide.js';
 
 export const WINDOWS = ['1h', '24h', '7d', '14d', '30d'];
 
@@ -134,7 +135,9 @@ export function panel(title, body, { right, flush } = {}) {
 
 // Generic table. cols: [{label, num, cell: row => node|string}]. rowKey(row)
 // gives each row a stable scope (e.g. job:<id>) so focus on a link in it
-// survives a refresh (kit/preserve.js).
+// survives a refresh (kit/preserve.js). rowHref(row): a click on the row goes
+// there, but not one on a control, with a modifier key or that ends a text
+// selection; the keyboard has the link in the row.
 export function table(cols, rows, { onRow, rowHref, rowClass, rowKey, cls } = {}) {
   // cls: a class of the table, whose cells then name their column for CSS.
   // c.opt: a less important column, hidden on narrow screens (app.css .opt).
@@ -149,7 +152,8 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey, cls } = {}
       }));
     if (rowHref) {
       tr.addEventListener('click', e => {
-        if (e.target.closest('a,button')) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.target.closest('a,button,details,.infotip')) return;
+        if (getSelection()?.isCollapsed === false) return;
         location.hash = rowHref(r);
       });
     }
@@ -186,10 +190,22 @@ export function ranOnCell(job) {
   return h('span', { class: 'faint nowrap' }, unknownRunner(job) ? 'Unknown runner' : 'not started');
 }
 
+export const jobHref = job => `#/jobs/${encodeURIComponent(job.id)}`;
+
+// The job's name leads to its page (pages/job.js); the icon beside it to GitHub.
 export function jobNameCell(job, compactResult = false) {
   return h('td', { class: 'trunc', title: `${job.name} · run ${job.run_id}${job.run_attempt ? ' attempt ' + job.run_attempt : ''}` },
-    ghLink(job.html_url, job.name),
+    h('span', { class: 'job-link' }, h('a', { class: 'job-name', href: jobHref(job) }, job.name), ghIcon(job)),
     compactResult ? h('span', { class: 'machine-job-compact-result' }, jobPill(job)) : null);
+}
+
+function ghIcon(job) {
+  if (!isGitHubURL(job.html_url)) return null;
+  const a = ghLink(job.html_url, lucide('external-link'));
+  a.setAttribute('class', 'job-gh');
+  a.setAttribute('aria-label', `Open ${job.name} on GitHub`);
+  a.setAttribute('title', 'Open on GitHub');
+  return a;
 }
 
 // Standard jobs table used by Overview, Jobs and Machine detail.
@@ -207,7 +223,7 @@ export function jobsTable(jobs, { compact = false, machine = false } = {}) {
     ...(machine ? [] : [duration]),
     { label: compact ? 'Created' : 'Started', num: true, cell: j => compact ? ago(j.created_at) : ago(j.started_at) },
   ];
-  const wrap = table(cols, jobs, { rowKey: j => `job:${j.id}` });
+  const wrap = table(cols, jobs, { rowKey: j => `job:${j.id}`, rowHref: jobHref });
   if (machine) wrap.classList.add('machine-jobs-table');
   return wrap;
 }

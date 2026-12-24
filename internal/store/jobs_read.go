@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -249,6 +250,17 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// RunActor is the login GitHub names for a run, of a re-run who started it
+// first; "" when the run or its actor is not known.
+func (s *Store) RunActor(ctx context.Context, runID int64) (string, error) {
+	var actor string
+	err := s.DB.QueryRowContext(ctx, `SELECT actor FROM runs WHERE id=?`, runID).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return actor, err
 }
 
 // OpenJobTotals counts the open jobs created in [from, to] in the database:

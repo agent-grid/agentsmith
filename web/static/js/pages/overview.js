@@ -995,7 +995,7 @@ function liveTable(jobs) {
     { label: 'Ran on', cell: j => ui.ranOnCell(j) },
     { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : j.unconfirmed ? unconfirmedCell(j) : elapsedCell(j.created_at, 'Waiting so far')) },
     { label: 'Running for', num: true, cell: j => (j.status !== 'in_progress' ? null : j.unconfirmed || j.probably_finished_at ? unconfirmedCell(j) : elapsedCell(j.started_at, 'Running so far')) },
-  ], jobs, { rowKey: j => `job:${j.id}` });
+  ], jobs, { rowKey: j => `job:${j.id}`, rowHref: ui.jobHref });
 }
 
 function recentTable(jobs) {
@@ -1008,7 +1008,7 @@ function recentTable(jobs) {
     { label: 'Queue', num: true, title: ui.QUEUE_HELP, cell: j => ui.queueCell(j) },
     { label: 'Duration', num: true, cell: j => ui.durCell(j) },
     { label: 'Finished', num: true, cell: j => ago(j.completed_at) },
-  ], jobs, { rowKey: j => `job:${j.id}` });
+  ], jobs, { rowKey: j => `job:${j.id}`, rowHref: ui.jobHref });
 }
 
 const SCOPE_STATUS = { partial: 'incomplete', stale: 'stale' };

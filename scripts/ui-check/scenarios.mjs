@@ -172,6 +172,46 @@ export const SCENARIOS = [
     await env.shot('settings');
   } },
 
+  // A job's page, by a click on its row, and back to the list as it was.
+  { name: 'job-details', views: VIEWS, async run(page, env) {
+    const ROW = '[data-scope^="job:"]', FACTS = '.job-facts';
+    const hash = () => page.run(() => location.hash);
+    const job = async (list, words) => {
+      await page.goto('about:blank'); // only the hash would change
+      await page.goto(`/?mock=1${list}`);
+      await page.see(`${ROW} .job-name`);
+      await page.check();
+      same(await page.run(s => { const a = document.querySelector(s).getBoundingClientRect(), td = document.querySelector(s).closest('td').getBoundingClientRect(); return a.width > 0 && a.right <= td.right + 1; }, `${ROW} .job-gh`), true, 'the link to GitHub is not cut off');
+      const name = await page.run(s => document.querySelector(s).textContent, `${ROW} .job-name`);
+      await page.click(`${ROW} td:nth-child(${list.includes('#/overview') ? 1 : 4})`); // no link there
+      await page.see('.mhead h1', name);
+      for (const w of words) await page.see(FACTS, w);
+      await page.check();
+    };
+    await job('#/jobs?status=queued&window=7d', ['No runner yet: it waits for one with its labels.', 'Not started yet']);
+    await env.shot('waiting');
+    await page.run(() => history.back());
+    await page.see(`${ROW} .job-name`);
+    same(await hash(), '#/jobs?status=queued&window=7d');
+    await job('#/jobs?conclusion=success&provider=fleet&window=7d', ['Started by', 'Finished', 'Duration']);
+    await page.click('.why-here summary');
+    await page.see('.why-body', '.');
+    await page.run(() => { // what the 30 s refresh does, at once
+      document.querySelector('.why-here').old = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.wait('the refresh', () => !document.querySelector('.why-here').old);
+    await page.see('.why-body', '.');
+    same(await page.run(() => document.activeElement.textContent), 'Why here?', 'a refresh keeps the focus');
+    await env.shot('finished');
+    await job('#/overview', ['Labels asked for']);
+    for (const [id, words] of [[7, 'did not run again'], [10, 'GitHub sync paused'], [99, 'Job not found.']]) {
+      await page.run(i => { location.hash = `#/jobs/${i}`; }, id);
+      await page.see('#main', words);
+      await env.shot(`job-${id}`);
+    }
+  } },
+
   // The real server: a save that asks for the password, and "on" refused. The
   // button turns operate on in the first view and off again in the second.
   { name: 'password', server: true, views: only('desktop-light', 'phone-dark'), async run(page, env) {

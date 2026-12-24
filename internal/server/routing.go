@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -471,21 +470,11 @@ func (s *Server) handleRouting(w http.ResponseWriter, r *http.Request) {
 
 // handlePlacement: GET /api/ui/jobs/{id}/placement.
 func (s *Server) handlePlacement(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		notFound(w)
+	job, ok := s.pathJob(w, r)
+	if !ok {
 		return
 	}
-	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{ID: id, Limit: 1, IncludeCopies: true})
-	if err != nil {
-		s.internalError(w, r, err)
-		return
-	}
-	if len(jobs) == 0 {
-		notFound(w)
-		return
-	}
-	p, err := s.placementFor(r.Context(), jobs[0])
+	p, err := s.placementFor(r.Context(), job)
 	if errors.Is(err, store.ErrNotFound) {
 		notFound(w)
 		return
