@@ -1,7 +1,7 @@
 #!/bin/sh
-# ci-warm-cache.sh: fill a new CI machine's Go caches before its runner takes
-# jobs. On an empty cache, the race jobs spend minutes compiling what they
-# otherwise reuse.
+# ci-warm-cache.sh [--release-builds]: fill a new CI machine's Go caches before
+# its runner takes jobs. On an empty cache, the race jobs spend minutes compiling
+# what they otherwise reuse.
 #
 # Run it from a checkout of main, as the account the runner runs as, with the
 # runner's own GOCACHE, GOMODCACHE and HOME if its environment sets them.
@@ -9,8 +9,14 @@
 # the same directory, so the runner's own workspace
 # (_work/agentsmith/agentsmith) is the best place for the checkout.
 #
-# It never blocks a machine's setup: it stops after 10 minutes, and any failure
-# prints a warning and exits 0. What it built until then is still reused. It is
+# --release-builds adds the builds of the release snapshot. They take minutes and
+# help only the first race-server-rest job that makes one: on pushes to main, and
+# on the few pull requests that touch release files.
+#
+# It never blocks a machine's setup: it stops after 15 minutes (20 with the
+# release builds), and any failure prints a warning and exits 0. What it built
+# until then is still reused. From an empty cache it took 6 and 7 minutes on two
+# busy 8-core machines (GOMAXPROCS=3, without the release builds). It is
 # safe to run twice; the second run is quick. It needs no secrets, runs no tests
 # and leaves the checkout as it was. It downloads only public files: the modules
 # in go.sum and, if no Go is installed, Go itself, all checked against checksums
@@ -18,12 +24,18 @@
 # and checks it against Go's public checksum database.
 set -eu
 
-limit=600
+limit=900
 warn() { echo "ci-warm-cache: warning: $*; the first jobs here will compile more" >&2; }
 
 if [ "${1:-}" != --within-limit ]; then
+	release=
+	if [ "$#" -eq 1 ] && [ "$1" = --release-builds ]; then
+		release=yes
+		limit=1200
+		shift
+	fi
 	if [ "$#" -ne 0 ]; then
-		warn "nothing done: it takes no arguments"
+		warn "nothing done: its only argument is --release-builds"
 	elif [ "$(id -u)" -eq 0 ]; then
 		warn "nothing done: run it as the runner's account, not root, since the caches are per account"
 	elif ! command -v timeout >/dev/null 2>&1; then
@@ -55,7 +67,7 @@ if [ "${1:-}" != --within-limit ]; then
 		trap 'stop 130' INT
 		trap 'stop 143' TERM
 		status=0
-		timeout -k 15 "$limit" sh "$0" --within-limit "$tmp" &
+		timeout -k 15 "$limit" sh "$0" --within-limit "$tmp" "$release" &
 		job=$!
 		wait "$job" || status=$?
 		case $status in
@@ -68,6 +80,7 @@ if [ "${1:-}" != --within-limit ]; then
 fi
 
 tmp=$2
+release=$3
 # Go and ci-tool.sh leave their work files behind when they are stopped, so
 # those go where the outer part removes them.
 TMPDIR=$tmp
@@ -128,5 +141,5 @@ step "vet" go vet ./...
 step "race test builds" race_tests
 step "cross-builds" cross_builds
 step "Windows builds and vet" windows
-step "release builds" release_builds
+[ -z "$release" ] || step "release builds" release_builds
 echo "ci-warm-cache: done in $(($(now) - begun)) s"
