@@ -277,3 +277,33 @@ console.log((await call("GET", "scaler", null)).mode);`)
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// The page takes each scene's name from ?mock=: a name it does not know becomes the
+// plain mock, and the card would then show "Off" in every scene.
+func TestMockScalerNames(t *testing.T) {
+	t.Parallel()
+	got := runJS(t, `
+const store = new Map();
+globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+globalThis.location = { search: "" };
+const { mockMode } = await import("./js/api.js");
+const { scalerSettings } = await import("./js/mock_scaler.js");
+for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalergate", "scalerlimit", "scalerstale", "scalerfail"]) {
+  location.search = "?mock=" + name;
+  const set = scalerSettings(mockMode());
+  console.log(mockMode(), set.mode, set.stop_enabled, set.start_enabled, set.machines.length);
+}`)
+	want := strings.Join([]string{
+		"scaleroff off false false 4",
+		"scalerdry dry_run false false 4",
+		"scaleron dry_run true false 4",
+		"scalerboth dry_run true true 4",
+		"scalergate dry_run false false 4",
+		"scalerlimit dry_run true true 4",
+		"scalerstale dry_run true false 4",
+		"scalerfail dry_run true true 4",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}

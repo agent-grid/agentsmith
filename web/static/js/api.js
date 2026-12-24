@@ -18,6 +18,7 @@ const MOCK_KEY = 'agentsmith.mock';
 // createtoken: Settings opens with the Create token form filled in;
 // created: Settings opens on Create token's Created view;
 // costs: made-up prices, mock_costs.js;
+// scaleroff to scalerfail: the states of the scaler's Settings card, mock_scaler.js;
 // burston to burstfail: the states of the on-demand VMs, mock_burst.js;
 // windows: the fleet plus a Windows machine, which has no load average;
 // ownrunners: every job without an agent ran on the operator's own runners;
@@ -39,7 +40,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'newversion', 'syncing', 'syncrefused', 'synclow', 'costs'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'newversion', 'syncing', 'syncrefused', 'synclow', 'costs', 'scaleroff', 'scalerdry', 'scaleron', 'scalerboth', 'scalergate', 'scalerlimit', 'scalerstale', 'scalerfail'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {
