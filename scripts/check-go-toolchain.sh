@@ -5,7 +5,8 @@
 # (go1.X.Y, optionally with GOEXPERIMENT flags) fails closed.
 #
 # usage: scripts/check-go-toolchain.sh <binary>...
-# tests: sh scripts/check-go-toolchain_test.sh
+#   GO  the go command that reads the binaries (default: go), as in the Makefile
+# tests: sh scripts/check-go-toolchain_test.sh, sh scripts/make-dist-go_test.sh
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -24,7 +25,7 @@ esac
 for bin in "$@"; do
 	# The first line of `go version -m` is "<path>: go1.X.Y". The path may hold
 	# spaces or even ": go1.9.9", so match the version at the end of the line.
-	line=$(go version -m -- "$bin" | sed -n '1p')
+	line=$("${GO:-go}" version -m -- "$bin" | sed -n '1p')
 	got=$(printf '%s\n' "$line" | sed -n 's/^.*: go\([0-9][0-9]*\.[0-9][0-9]*\(\.[0-9][0-9]*\)\{0,1\}\)\( X:[^ ]*\)\{0,1\}$/\1/p')
 	if [ -z "$got" ]; then
 		echo "check-go-toolchain: unrecognized Go version for $bin: $line" >&2

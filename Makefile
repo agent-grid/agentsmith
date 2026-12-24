@@ -3,7 +3,8 @@
 #   make build   bin/agentsmith for this machine
 #   make test    go test -race ./...
 #   make lint    gofmt check + go vet
-#   make dist    six standalone binaries (no cgo), checksums.txt and installers in dist/
+#   make dist    six standalone binaries (no cgo), checksums.txt and installers in dist/;
+#                fails, and leaves no dist/, when Go is older than go.mod's toolchain
 #
 # VERSION defaults to `git describe`; override with `make dist VERSION=v1.2.3`.
 
@@ -36,6 +37,10 @@ notices:
 
 # umask 022: install.sh --server --from-dist refuses group-writable files
 # (Ubuntu's default umask is 002).
+# Every binary is checked against go.mod's toolchain as soon as it is built
+# (with GOTOOLCHAIN=local an older Go builds without a warning). A failure
+# removes dist/, so that no half-built directory is installed from.
+# tests: sh scripts/make-dist-go_test.sh
 dist:
 	rm -rf dist
 	umask 022 && mkdir -p dist
@@ -45,6 +50,7 @@ dist:
 		echo "build dist/$$name"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath \
 			-ldflags "$(LDFLAGS)" -o dist/$$name ./cmd/agentsmith; \
+		GO="$(GO)" sh scripts/check-go-toolchain.sh dist/$$name || { rm -rf dist; exit 1; }; \
 	done
 	umask 022 && cp scripts/install.sh scripts/install.ps1 dist/
 	chmod 0755 dist/install.sh
