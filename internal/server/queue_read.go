@@ -125,6 +125,13 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 		return delay, err
 	}
 	q.IntervalS, q.PauseReason, q.PausedUntil = interval, "", nil
+	// The clock was set back: unless this read succeeds, there is none.
+	if q.ReadAt != nil && store.Ahead(*q.ReadAt, now) {
+		q.ReadAt = nil
+	}
+	if err := s.Store.ForgetReadsAhead(ctx); err != nil {
+		return delay, err
+	}
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
 	var key string
 	if _, err := s.Store.GetState(ctx, "github_poll_budget_key", &key); err != nil {
@@ -196,7 +203,7 @@ func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.Queu
 		if err != nil {
 			return
 		}
-		if stored.ReadAt != nil && stored.ReadAt.After(readAt) {
+		if stored.ReadAt != nil && stored.ReadAt.After(readAt) && !store.Ahead(*stored.ReadAt, s.Now()) {
 			return
 		}
 		q = &stored
@@ -476,7 +483,7 @@ func (s *Server) queue(ctx context.Context, now time.Time, gh api.GitHubStatus, 
 		job.Unseen = !out.ReadAt.IsZero() && !seenByQueueRead(j, out.ReadAt)
 		// Nor is anything started on a job GitHub was last asked for longer ago
 		// than any reader may act on, whatever confirmed it since.
-		if job.Unseen || !out.ReadAt.IsZero() && (!out.Stale && j.JobsReadAt != nil && now.Sub(*j.JobsReadAt) > store.QueueStaleAfter) {
+		if job.Unseen || !out.ReadAt.IsZero() && (!out.Stale && j.JobsReadAt != nil && store.ReadTooOld(*j.JobsReadAt, now, store.QueueStaleAfter)) {
 			job.EarlierRead = true
 		}
 		out.Waiting = append(out.Waiting, job)

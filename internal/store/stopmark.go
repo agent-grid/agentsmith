@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -17,8 +16,8 @@ const (
 	ActionMachineStopClear = "machine_stop_clear"
 )
 
-// currentAt4 is CurrentSQL with its parameter numbered.
-var currentAt4 = strings.Replace(CurrentSQL, "?", "?4", 1)
+// currentAt4: machine m was current at ?4 + OnlineAfter, or reported later.
+const currentAt4 = `(m.last_seen_at >= ?4 AND (m.rejected_last_at IS NULL OR m.rejected_last_at < m.last_seen_at))`
 
 // setStoppedSQL applies who replaces whom. A user replaces the others and is
 // never replaced by them; the scaler replaces the runner rule and also a

@@ -688,7 +688,7 @@ func (s *Store) JobFleetCounts(ctx context.Context, now time.Time) (api.Counts, 
 	const serving = `NOT ` + drainHoldsSQL
 	// A machine with a stop mark that applies: its runners are held, whatever
 	// their services say.
-	const marked = `(NOT COALESCE(` + CurrentSQL + `, 0) AND ` + stoppedSQL + `)`
+	marked := `(NOT COALESCE(` + CurrentSQL + `, 0) AND ` + stoppedSQL + `)`
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` THEN 1 END),
 		COUNT(CASE WHEN `+serving+` AND `+CurrentSQL+` AND EXISTS(SELECT 1 FROM runners r WHERE r.machine_id=m.id AND r.listener=1 AND r.busy=1) THEN 1 END),
 		COUNT(CASE WHEN NOT (`+serving+`) THEN 1 END),

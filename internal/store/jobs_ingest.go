@@ -445,10 +445,10 @@ const QueueStaleAfter = 90 * time.Second
 const QueueDisplayStaleAfter = 3 * time.Minute
 
 // QueueStale: nothing may act on q at now, by QueueStaleAfter. nil: not read.
-// A read from as far in the future is none either: the clock was set back. Nor
+// A read from the future is none either (ClockSlack): the clock was set back. Nor
 // is one before a full sync succeeded with the credential in use.
 func QueueStale(q *api.QueueRead, now time.Time) bool {
-	return q == nil || q.ReadAt == nil || q.NeverSynced || now.Sub(*q.ReadAt).Abs() > QueueStaleAfter
+	return q == nil || q.ReadAt == nil || q.NeverSynced || ReadTooOld(*q.ReadAt, now, QueueStaleAfter)
 }
 
 // QueueHoldsStops is why no machine may be stopped at now on what q says of
@@ -480,7 +480,7 @@ func queueHolds(q *api.QueueRead, now time.Time) string {
 		return "the jobs of some open runs are not read yet"
 	case q.ListCapped:
 		return "a repository's list of open runs is not read in full"
-	case q.Oldest == nil || now.Sub(*q.Oldest) > QueueStaleAfter:
+	case q.Oldest == nil || ReadTooOld(*q.Oldest, now, QueueStaleAfter):
 		return "the jobs of an open run, or a repository's list of open runs, were read too long ago"
 	}
 	return ""
@@ -489,7 +489,7 @@ func queueHolds(q *api.QueueRead, now time.Time) string {
 // setQueueStale computes both marks of q at now.
 func setQueueStale(q *api.QueueRead, now time.Time) {
 	q.Stale = QueueStale(q, now)
-	q.DisplayStale = q.Failed || q.ReadAt == nil || q.NeverSynced || now.Sub(*q.ReadAt) > QueueDisplayStaleAfter
+	q.DisplayStale = q.Failed || q.ReadAt == nil || q.NeverSynced || ReadTooOld(*q.ReadAt, now, QueueDisplayStaleAfter)
 }
 
 // LongWait: a wait over this is confirmed by one more read of its run before
@@ -530,6 +530,7 @@ func (s *Store) SaveQueueLists(ctx context.Context, readAt time.Time, full bool,
 	if err != nil {
 		return err
 	}
+	l.forgetAhead(s.now().Add(ClockSlack).Unix())
 	next := map[string]int64{}
 	for _, r := range watched {
 		if at, ok := l.ReadAt[r]; ok {
@@ -668,7 +669,7 @@ const runUnread = `(jobs_synced_updated_at IS NOT updated_at OR jobs_synced_atte
 
 // UnreadRuns lists the unread runs of the watched repositories, the longest
 // unread first: those not read at their updated_at and attempt, and those read
-// over QueueStaleAfter before the queue was. GitHub does not promise that
+// over QueueStaleAfter before the queue was, or in the future. GitHub does not promise that
 // updated_at moves when a job is queued, so the jobs of the latter are not
 // known either, whatever confirmed them since.
 func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
@@ -684,12 +685,12 @@ func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
 	if q.ReadAt != nil {
 		readSince = q.ReadAt.Add(-QueueStaleAfter).Unix()
 	}
-	args := []any{readSince}
+	args := []any{readSince, s.now().Add(ClockSlack).Unix()}
 	for _, r := range watched {
 		args = append(args, r)
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,MAX(COALESCE(jobs_read_at,0),`+runOpenedAt+`) AS since
-		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(s.now())+` AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<?)
+		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(s.now())+` AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<? OR jobs_read_at>?)
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`) ORDER BY since,id`, args...)
 	if err != nil {
 		return nil, err

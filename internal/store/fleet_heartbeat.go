@@ -51,13 +51,17 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// last_seen_at before this heartbeat: the end of a silence (§3.4).
+	// last_seen_at before this heartbeat: the end of a silence (§3.4). Not one
+	// that ForgetReadsAhead wrote: the server saw no silence then.
 	var prevSeen sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT last_seen_at FROM machines WHERE id = ?`, machineID).Scan(&prevSeen); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN heartbeat_received_ns IS NOT NULL THEN last_seen_at END FROM machines WHERE id = ?`, machineID).Scan(&prevSeen); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return out, err
 	}
 	// Liveness and host facts come from the newest receipt: a heartbeat that
-	// commits after a later one never moves last_seen_at backwards.
+	// commits after a later one never moves last_seen_at backwards. One ahead
+	// of the clock itself, not only of this receipt, is from before the clock was
+	// set back, and no later one.
+	clock := s.now()
 	h := hb.Host
 	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
@@ -65,10 +69,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?, swap_total = ?,
 		        heartbeat_received_ns = ?, runner_snapshot_current = 0
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
-		   AND (last_seen_at IS NULL OR last_seen_at <= ?)
-		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ?)`,
+		   AND (last_seen_at IS NULL OR last_seen_at <= ? OR last_seen_at > ?)
+		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ? OR heartbeat_received_ns > ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), nullU64(h.SwapTotal), now.UnixNano(), machineID, Unix(now), now.UnixNano())
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), nullU64(h.SwapTotal), now.UnixNano(), machineID,
+		Unix(now), Unix(clock.Add(ClockSlack)), now.UnixNano(), clock.Add(ClockSlack).UnixNano())
 	latest := oneRow(res, err)
 	if errors.Is(latest, ErrNotFound) {
 		var live int
@@ -144,7 +149,10 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 			Scan(&storedSent, &storedSubsec); err != nil {
 			return out, err
 		}
-		if !storedSent.Valid || !hb.SentAt.Before(time.Unix(storedSent.Int64, storedSubsec)) {
+		// One further ahead than a sent_at may be was stored before the server's
+		// clock was set back: it orders nothing.
+		stored := time.Unix(storedSent.Int64, storedSubsec)
+		if !storedSent.Valid || !hb.SentAt.Before(stored) || stored.After(clock.Add(SampleMaxFuture)) {
 			changed, err := replaceRunners(ctx, tx, machineID, now, hb.Runners, h.OS == "windows", h.UptimeS)
 			if err != nil {
 				return out, err

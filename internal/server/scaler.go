@@ -411,7 +411,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	}
 
 	f := scalerFacts{now: now, set: set, lists: p.listing.lists, idle: nil}
-	if f.idle, err = s.Store.RunnerIdleSince(ctx); err != nil {
+	if f.idle, err = s.Store.RunnerIdleSince(ctx, now); err != nil {
 		return in, err
 	}
 	if f.work, err = s.Store.RunnerWork(ctx, now, now.Add(-in.Settings.Idle)); err != nil {
