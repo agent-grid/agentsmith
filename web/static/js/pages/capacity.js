@@ -9,6 +9,7 @@ import * as ui from '../ui.js';
 import * as projects from '../projects.js';
 import * as labels from '../runnerlabels.js';
 import * as kit from '../kit/index.js';
+import { NO_AGENT_RULE, noAgentUnknownWords, oldListWords } from '../waiting.js';
 import { osIcon } from '../icons/platform.js';
 import { withIcon } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, ADD_MACHINE_HREF } from '../ghstate.js';
@@ -369,7 +370,10 @@ function poolsTable(c) {
     },
     { label: 'Machines', num: true, cell: p => h('span', { class: 'nowrap' }, num(String(p.machines)),
       p.machines_draining > 0 ? h('span', { class: 'muted small' }, ` · ${p.machines_draining} draining`) : null) },
-    { label: 'Runners online', num: true, cell: p => num(n1(p.runners_online_avg)) },
+    // Beside the average, never in it: no load or time online is known for them.
+    { label: 'Runners online', num: true, cell: p => h('span', { class: 'nowrap' }, num(n1(p.runners_online_avg)),
+      p.runners_no_agent > 0 ? h('span', { class: 'muted small' }, ` · +${p.runners_no_agent} without an agent ${c.no_agent_stale ? 'at the last read' : 'now'}`)
+        : p.name === 'fleet' && oldListWords(c) ? h('span', { class: 'muted small' }, ' · runner list is old, maybe more') : null) },
     {
       label: 'Load at target', num: true,
       cell: p => h('span', { class: 'cap-load' },
@@ -388,7 +392,10 @@ function poolsTable(c) {
   return panelWith([h('h2', null, 'By pool'), fw(), kit.infoTip([
     'Load at target and headroom are forecasts; utilization and busiest hour are measured.',
     'Min/merge: fleet job minutes per default-branch push.',
-  ], { label: 'About pools', key: 'capacity:pools' })], table);
+    pools.some(p => p.runners_no_agent > 0) ? `${NO_AGENT_RULE} They are in no other number here.` : null,
+    c.no_agent_unknown?.length ? `${noAgentUnknownWords(c.no_agent_unknown)}.` : null,
+    oldListWords(c) ? `${oldListWords(c)}.` : null,
+  ].filter(Boolean), { label: 'About pools', key: 'capacity:pools' })], table);
 }
 
 function queueTable(ctx, c, win, selected) {

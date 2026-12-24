@@ -16,10 +16,20 @@ type RunnerGroup struct {
 	// Names are the members' runner names, for fleet runners whose agent
 	// reports no GitHub runner id. Absent in snapshots saved before #261.
 	Names map[int64]string `json:",omitempty"`
+	// States are what GitHub said of each member in the same answer. Absent
+	// in snapshots saved before #561: then not known.
+	States map[int64]RunnerState `json:",omitempty"`
 	// VerifiedAt is when GitHub gave this membership: SaveRunnerGroups sets
 	// it, and a later failed attempt leaves it. Absent in snapshots saved
 	// before #507.
 	VerifiedAt *time.Time `json:",omitempty"`
+}
+
+// RunnerState is GitHub's word on a runner when its list was read.
+type RunnerState struct {
+	OS     string `json:",omitempty"`
+	Online bool   `json:",omitempty"`
+	Busy   bool   `json:",omitempty"`
 }
 
 type RunnerGroupSnapshot struct {

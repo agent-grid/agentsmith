@@ -241,11 +241,13 @@ type GitHubRunnerRow struct {
 	Status string
 	Busy   bool
 	Labels []string
+	OS     string // GitHub's word: "Linux", "macOS", "Windows"
+	SeenAt time.Time
 }
 
 // GitHubRunners returns GitHub's last runner list for repo.
 func (s *Store) GitHubRunners(ctx context.Context, repo string) ([]GitHubRunnerRow, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, status, busy, labels_json FROM gh_runners WHERE repo = ? COLLATE NOCASE ORDER BY name`, repo)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, status, busy, labels_json, os, seen_at FROM gh_runners WHERE repo = ? COLLATE NOCASE ORDER BY name`, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -254,9 +256,11 @@ func (s *Store) GitHubRunners(ctx context.Context, repo string) ([]GitHubRunnerR
 	for rows.Next() {
 		var r GitHubRunnerRow
 		var labels string
-		if err := rows.Scan(&r.ID, &r.Name, &r.Status, &r.Busy, &labels); err != nil {
+		var seen int64
+		if err := rows.Scan(&r.ID, &r.Name, &r.Status, &r.Busy, &labels, &r.OS, &seen); err != nil {
 			return nil, err
 		}
+		r.SeenAt = Time(seen)
 		_ = json.Unmarshal([]byte(labels), &r.Labels)
 		out = append(out, r)
 	}
