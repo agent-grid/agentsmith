@@ -1,6 +1,6 @@
 # Packaging and releases
 
-Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml`. An operator dispatches `release.yml` on main after pushing an annotated, protected `v*` tag. Tests run on the dedicated read-only build registration. Only the separate publishing job can write to the repository.
+Releases are built by [GoReleaser](https://goreleaser.com) from `.goreleaser.yaml`. An operator starts `release.yml` on `main` by hand; pushing a tag starts nothing. Its tests and its publishing job each run on a new Azure VM that is made for that one job and deleted afterwards. Only the publishing job can write to the repository.
 
 ## What a release contains
 
@@ -35,17 +35,66 @@ cp dist/agentsmith-* dist/checksums.txt dist/install.sh dist/install.ps1 ~/.agen
 
 ## Cut a release
 
-1. Make sure `main` is green in CI.
-2. Tag and push:
+The `v0.1.*` versions are released from the branch `release/v0.1`, all others from `main`. The workflow refuses a tag on the wrong one.
+
+Two people's rights are needed: organization admin for the runner registration, and repository admin for the tag. `CONF` is your settings file ([Release VMs](#release-vms)), `VM` stands for `python3 scripts/release-vm/release_vm.py --config "$CONF"`, and `TOKEN` for a command that prints the token, so that it is in no argument.
+
+The order matters. A tag push runs the `release.yml` of the *tagged* commit, and older commits have one that starts on tag pushes. So **the Release workflow stays disabled except while you use it**, and the tag is pushed while it is disabled.
+
+1. **Before.** The commit is green in CI. `VM status` exits 0. The runner group `agentsmith-release` admits only this repository, and only `release.yml` at `refs/heads/main`. Read that list again after every change to the group, because a change can clear it:
 
    ```sh
-   git tag -a v0.1.0 -m "v0.1.0"
-   git push origin v0.1.0
+   gh api orgs/ORG/actions/runner-groups/GROUP_ID \
+     --jq '{visibility, allows_public_repositories, restricted_to_workflows, selected_workflows}'
+   gh api orgs/ORG/actions/runner-groups/GROUP_ID/repositories --jq '.repositories[].full_name'
    ```
 
-   `releases/latest` (the README's one-line install) skips pre-releases, so the first tag must be a release such as `v0.1.0`, not an `-rc`.
-3. Run **Release** from the Actions tab. Select `main`, enter the tag as `release_tag` and the full SHA from `git rev-parse 'v0.1.0^{commit}'` as `release_commit`, and select `publish`. Leave `publish` disabled for a read-only test and GoReleaser snapshot validation. With both tag inputs empty the snapshot validates the selected main commit. The Release workflow runs the tests, then GoReleaser builds everything and creates the GitHub release with the artifacts above. Tags with a pre-release suffix (`v0.2.0-rc.1`) are marked as pre-releases.
-4. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
+2. **Trial**, before there is a tag:
+
+   ```sh
+   gh workflow enable release.yml
+   gh workflow run release.yml --ref main -f release_commit=FULL_SHA
+   gh run list --workflow release.yml --limit 1          # the RUN_ID
+   TOKEN | VM run build --run RUN_ID
+   ```
+
+   It runs the tests, builds a snapshot, and prints the proof for each binary. The snapshot has the release's configuration, targets and flags. Only the version differs: the binaries say what `git describe` says (`v0.1.2-4-g…`), and the packages have the next patch version with `-snapshot`. The files stay a day as the artifact `release-trial-…`. On a public repository anyone signed in to GitHub can download them. Start the workflow with no inputs to try the current commit of `main`.
+3. **Upgrade test** with the files of that trial. `SHA256` is the last line under `checksums.txt` in the trial's log. The token here is an ordinary one that can read the repository:
+
+   ```sh
+   gh auth token | VM run --upgrade --run RUN_ID --checksums SHA256
+   ```
+
+   A new VM installs the previous release with the public installer, as a dashboard and an agent, upgrades both to the trial's files, and checks the version, the services and the database.
+4. **Tag**, while the workflow is disabled:
+
+   ```sh
+   gh workflow disable release.yml
+   git tag -a v0.1.3 -m "v0.1.3" FULL_SHA
+   git push origin refs/tags/v0.1.3
+   gh run list --commit FULL_SHA --event push             # no Release run
+   ```
+
+   `releases/latest` (the README's one-line install) skips pre-releases such as `v0.2.0-rc.1`.
+5. **Publish.** Start the second VM only once the test job has passed; the script refuses before that.
+
+   ```sh
+   gh workflow enable release.yml
+   gh workflow run release.yml --ref main -f release_tag=v0.1.3 -f release_commit=FULL_SHA -f publish=true
+   gh run list --workflow release.yml --limit 1
+   TOKEN | VM run build --run RUN_ID
+   TOKEN | VM run publish --run RUN_ID
+   gh workflow disable release.yml
+   ```
+
+   The publishing job uploads a draft, proves its files, compares them with what GitHub holds, and then makes it public. If anything fails, it deletes the draft. If the VM dies in between, the draft stays: only people with write access see it, and the next run for the tag deletes it. To delete it by hand (this never deletes a published release):
+
+   ```sh
+   GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=ORG/REPO RELEASE_TAG=v0.1.3 python3 scripts/release-draft.py delete
+   ```
+
+6. **After.** `VM status` exits 0. If not, `VM sweep`, and `TOKEN | VM sweep --registrations` after a killed run.
+7. Check the exact tag you cut, not "latest" (which skips pre-releases). Download it as above, verify it, and install from it on a scratch machine through a local server:
 
    ```sh
    (cd dist && sha256sum -c --ignore-missing checksums.txt)   # shasum -a 256 on macOS
@@ -68,6 +117,24 @@ To build the same artifacts locally without publishing:
 goreleaser check
 goreleaser release --snapshot --clean    # output in dist/
 ```
+
+### Release VMs
+
+[`release_vm.py`](../scripts/release-vm/release_vm.py) makes one VM for one job. SPEC.md §11 (Releases) has the rules it keeps.
+
+| Command | What it does |
+|---|---|
+| `run build --run ID`, `run publish --run ID` | One VM for the job that waits in that run. Deletes it, prints the VM-minutes used, and exits 0 only if the job succeeded and everything is gone. |
+| `run --upgrade --run ID --checksums SHA256` | The upgrade test. No runner, no secret on the VM. |
+| `run --probe` | Sends a harmless marker the way the registration is sent, and reports where the VM can still find it. Run it after every change to the script or the Azure setup, and look for the marker in the activity log and the deployment history yourself. |
+| `sweep` | Deletes what is past its end time, for when `run` was killed. `--all` takes running VMs too, `--registrations` also removes runners without a VM from GitHub. |
+| `status` | Lists the resource group. Exits 0 only when nothing but the fixed network is there. |
+
+**Settings.** Copy [`example.env`](../scripts/release-vm/example.env) to a place outside the repository. The resource group holds nothing else, is tagged `agentsmith-role=release`, and has one virtual network whose subnet has a security group with a rule that denies all inbound traffic. The script checks both.
+
+**Tokens.** `run build`, `run publish` and `sweep --registrations` need a fine-grained token with only the organization permission *Self-hosted runners: read and write*. Pass it on standard input or with `--token-fd N`. Azure access is the login of `az`.
+
+**A newer runner.** `run` refuses to start when GitHub has released a newer runner than the pinned one, and says which two lines to change.
 
 ## Switch on the Homebrew tap
 
