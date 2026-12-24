@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentSmith Cloud · Offline history</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f7f8; --paper: #fff; --well: #eceef1; --line: #d5d9df;
+  --ink: #0b0c0e; --muted: #555a63; --link: #2b45f0; --mark: #0b0c0e;
+  --ok: #0b7a55; --warn: #795e00; --tint: #fff9e5;
+}
+@media screen and (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #121418; --paper: #1a1d23; --well: #0d0f12; --line: #363c47;
+    --ink: #eceef1; --muted: #adb3be; --link: #8c9bff; --mark: #f6f7f8;
+    --ok: #3ccb95; --warn: #ddbe45; --tint: #282418;
+  }
+}
+* { box-sizing: border-box }
+body {
+  margin: auto; padding: 0 clamp(1rem, 4vw, 3rem) 3rem; max-width: 78rem;
+  background: var(--bg); color: var(--ink); overflow-wrap: anywhere;
+  font: 1rem/1.5 "IBM Plex Sans", system-ui, sans-serif; font-variant-numeric: tabular-nums;
+}
+h1, h2, h3, p, dl, dd { margin: 0 }
+h1 { font: 700 clamp(2rem, 5vw, 3.2rem)/1.1 "Bricolage Grotesque", system-ui, sans-serif; letter-spacing: -.04em; margin: 1.6rem 0 .5rem }
+h2 { margin: 1.8rem 0 .7rem; font-size: 1.3rem; letter-spacing: -.02em }
+h3 { font-size: 1.1rem }
+p, dt, li, summary { font-size: .9rem }
+p, dt { color: var(--muted) }
+code { font: .9em "IBM Plex Mono", ui-monospace, monospace }
+.row, .brand { display: flex; align-items: center; gap: .35rem 1rem; flex-wrap: wrap }
+.row { justify-content: space-between }
+.mast { border-bottom: 1px solid var(--line); padding: 1.1rem 0 }
+.brand { font-weight: 700; letter-spacing: -.02em }
+.brand svg { color: var(--mark); width: 2.5rem; height: 1.1rem }
+.brand span { color: var(--muted); font-weight: 500; border-left: 1px solid var(--line); padding-left: 1rem }
+dl, article, section, aside { background: var(--paper); border: 1px solid var(--line); border-radius: .75rem }
+dl { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 1.3rem; overflow: hidden; gap: 1px; background: var(--line) }
+dl div { padding: .85rem 1.2rem; background: var(--paper) }
+dd { font-size: 1.75rem; font-weight: 650; line-height: 1.3 }
+aside { margin-top: 1rem; padding: .9rem 1.2rem; border-color: var(--warn); background: var(--tint) }
+aside strong { color: var(--warn) }
+aside strong::before { content: "⚠︎"; margin-right: .5rem }
+aside p { margin-top: .2rem; color: var(--ink) }
+.devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: 1rem; align-items: start }
+article, section { min-width: 0; padding: 1.2rem }
+article h3 { font-family: "IBM Plex Mono", ui-monospace, monospace }
+.status { font-size: .85rem; font-weight: 650; color: var(--muted) }
+.status::before { content: "−"; display: inline-grid; place-content: center; width: 1em; height: 1em; border: 1.5px solid; margin-right: .45em; vertical-align: -.05em }
+.online { color: var(--ok) }
+.online::before { content: "✓"; border-radius: 50% }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: .85rem; margin: 1rem 0; font-size: .9rem; font-weight: 600 }
+meter { display: block; width: 100%; height: .4rem; margin-top: .4rem; appearance: none; background: var(--well); border: none; border-radius: 1rem }
+meter::-webkit-meter-bar { background: var(--well); border: none }
+meter::-webkit-meter-optimum-value { background: var(--muted) }
+meter::-moz-meter-bar { background: var(--muted) }
+article > p, section > p { margin-top: .25rem }
+article details, article .empty, section h3 { border-top: 1px solid var(--line); margin-top: .9rem; padding-top: .8rem }
+summary { cursor: pointer; color: var(--link); font-weight: 600; width: fit-content }
+summary:hover { text-decoration: underline }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 3px }
+ul { margin: .6rem 0 0; padding-left: 1.25rem }
+.scroll { overflow: auto; max-height: 32rem; margin-top: .8rem; border: 1px solid var(--line); border-radius: .45rem }
+table { width: 100%; border-collapse: collapse; text-align: left; font-size: .84rem; white-space: nowrap }
+th, td { padding: .6rem .8rem; border-bottom: 1px solid var(--line) }
+th { position: sticky; top: 0; background: var(--well); font-weight: 600 }
+tr:last-child td { border: 0 }
+tbody tr:nth-child(even) { background: var(--bg) }
+@media screen and (max-width: 64rem) {
+  /* Keep a single copy of each job. Stack its fields when the eight
+     columns would otherwise put timestamps off screen. */
+  section table, section tbody { display: block; white-space: normal }
+  section thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  section tbody tr { display: block; padding: .65rem .85rem; border-bottom: 1px solid var(--line) }
+  section tbody tr:last-child { border: 0 }
+  section tbody td { display: grid; grid-template-columns: 6rem 1fr; border: 0; padding: .1rem 0 }
+  section td::before { color: var(--muted) }
+  section td:nth-child(1)::before { content: "Repository" }
+  section td:nth-child(2)::before { content: "Job ID" }
+  section td:nth-child(3)::before { content: "Status" }
+  section td:nth-child(4)::before { content: "Conclusion" }
+  section td:nth-child(5)::before { content: "Queued" }
+  section td:nth-child(6)::before { content: "Started" }
+  section td:nth-child(7)::before { content: "Completed" }
+  section td:nth-child(8)::before { content: "Runner ID" }
+}
+@media (max-width: 42rem) {
+  .brand { gap: .35rem .8rem; font-size: .9rem }
+  .brand span { padding-left: .8rem }
+  dl { grid-template-columns: repeat(2, 1fr) }
+  dl div, article, section, aside { padding: .85rem }
+  .metrics { gap: .5rem; font-size: .8rem }
+  th, td { padding: .55rem }
+  article td:first-child { white-space: normal }
+}
+@media print {
+  body { padding: 0; background: white }
+  article, aside { break-inside: avoid }
+  .devices { display: block }
+  article { margin-bottom: 1rem }
+  .scroll { overflow: visible; max-height: none }
+  th { position: static }
+  th, td { padding: 3pt }
+  table { font-size: 8pt; white-space: normal; table-layout: fixed }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="row mast">
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 18 64 27"><path fill="currentColor" d="M32 24.5 L2.5 21 L3.8 32.5 C4.4 38.4 8 42 13.5 42 H22 C26 42 27.6 39.4 28.8 36.2 C29.6 34.1 30.6 32.6 32 32.6 C33.4 32.6 34.4 34.1 35.2 36.2 C36.4 39.4 38 42 42 42 H50.5 C56 42 59.6 38.4 60.2 32.5 L61.5 21 Z"/></svg>
+      AgentSmith Cloud <span>Offline history</span>
+    </div>
+    <p>Exported {{utc .ExportedAt}} UTC</p>
+  </div>
+  <h1><bdi>{{.Workspace}}</bdi></h1>
+  <p>This snapshot does not update. All times are UTC. A dash (—) means unavailable.</p>
+  <dl>
+    <div><dt>Devices</dt><dd>{{len .Devices}}</dd></div>
+    <div><dt>Online at export</dt><dd>{{.OnlineCount}}</dd></div>
+    <div><dt>Repositories</dt><dd>{{if .GitHub.Connected}}{{len .GitHub.Repos}}{{else}}—{{end}}</dd></div>
+    <div><dt>Jobs</dt><dd>{{if .GitHub.Connected}}{{len .GitHub.Jobs}}{{else}}—{{end}}</dd></div>
+  </dl>
+</header>
+<main>
+{{with .GitHub}}
+  {{if .Unavailable}}
+  <aside>
+    <div class="row"><strong>GitHub unavailable at export</strong>{{if .Problem}}<code>{{.Problem}}</code>{{end}}</div>
+    <p>Repository access could not be verified. This file includes fleet history only. Check GitHub access and export again.</p>
+  </aside>
+  {{else if or .Stale .Problem}}
+  <aside>
+    <div class="row"><strong>GitHub data was stale at export</strong>{{if .Problem}}<code>{{.Problem}}</code>{{end}}</div>
+    <p>Repository and job totals reflect the saved history. Recent changes may be missing.</p>
+  </aside>
+  {{end}}
+{{end}}
+  <h2>Devices</h2>
+  <div class="devices">
+  {{range .Devices}}
+    <article>
+      <div class="row">
+        <h3>{{.Alias}}</h3>
+        {{if .Online}}<span class="status online">Online at export</span>{{else}}<span class="status">Offline at export</span>{{end}}
+      </div>
+      <p>{{if eq .Mode "ci"}}CI{{else}}Personal{{end}} · {{.OS}} / {{.Arch}}{{if eq .Mode "ci"}} · Busy runners {{if .RunnerCount}}{{.BusyCount}} of {{.RunnerCount}}{{else}}—{{end}}{{end}}</p>
+      <div class="metrics">
+        <div>CPU {{pct .CPU}}{{if .CPU}}<meter aria-hidden="true" max="100" value="{{.CPU}}"></meter>{{end}}</div>
+        <div>Memory {{pct .Memory}}{{if .Memory}}<meter aria-hidden="true" max="100" value="{{.Memory}}"></meter>{{end}}</div>
+        <div>Disk {{pct .Disk}}{{if .Disk}}<meter aria-hidden="true" max="100" value="{{.Disk}}"></meter>{{end}}</div>
+      </div>
+      <p>Last seen {{utc .LastSeen}}</p>
+      <p>Device ID <code>{{.ID}}</code></p>
+      {{if .SampleCount}}
+      <details>
+        <summary>Metric samples ({{.SampleCount}})</summary>
+        <div class="scroll" tabindex="0" role="region" aria-label="Metric samples for {{.Alias}}">
+          <table>
+            <thead><tr><th>Observed</th><th>CPU</th><th>Memory</th><th>Disk</th></tr></thead>
+            <tbody>{{range .Samples}}<tr><td>{{utc .At}}</td><td>{{pct .CPU}}</td><td>{{pct .Memory}}</td><td>{{pct .Disk}}</td></tr>
+{{end}}</tbody>
+          </table>
+        </div>
+      </details>
+      {{else}}<p class="empty">No retained samples.</p>{{end}}
+    </article>
+  {{else}}<p>No devices in this export.</p>{{end}}
+  </div>
+{{with .GitHub}}{{if not .Unavailable}}
+  <h2>GitHub</h2>
+  <section>
+    <div class="row">
+      {{if .Repos}}
+      <details>
+        <summary>Selected repositories ({{len .Repos}})</summary>
+        <ul>{{range .Repos}}<li>{{.Name}} · ID {{.ID}}</li>{{end}}</ul>
+      </details>
+      {{end}}
+      <p>{{if .Connected}}{{if or .Stale .Problem}}Stale · {{end}}Last sync {{utc .LastSync}}{{else}}Disconnected at export{{end}}</p>
+    </div>
+    <h3>Jobs</h3>
+    {{if .Jobs}}
+    <p>Runner IDs identify registrations. The export omits device mappings.</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="GitHub jobs">
+      <table>
+        <thead><tr><th>Repository</th><th>Job ID</th><th>Status</th><th>Conclusion</th><th>Queued</th><th>Started</th><th>Completed</th><th>Runner ID</th></tr></thead>
+        <tbody>{{range .Jobs}}<tr><td>{{.Repo}}</td><td>{{.ID}}</td><td>{{.Status}}</td><td>{{or .Conclusion "—"}}</td><td>{{utc .Queued}}</td><td>{{utc .Started}}</td><td>{{utc .Completed}}</td><td>{{or .RunnerID "—"}}</td></tr>
+{{end}}</tbody>
+      </table>
+    </div>
+    {{else}}<p>No jobs in this export.</p>{{end}}
+  </section>
+{{end}}{{end}}
+</main>
+</body>
+</html>

@@ -51,6 +51,8 @@ jobs:
           echo "$RUNNER_TEMP/node-bin" >> "$GITHUB_PATH"
       - name: test
         run: go test -race -timeout 25m ./...
+      - name: test Cloud release and installer offline
+        run: python3 -I -B scripts/cloud-install_test.py
 
   release:
     # No CI for outsiders: scripts/check-workflows-outsiders.sh.
@@ -62,6 +64,8 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +81,10 @@ jobs:
       # credentials.
       - name: tag is on main
         run: |
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "release: refusing to publish outside a version tag push." >&2
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
             echo "release: $GITHUB_REF_NAME is not on main; refusing to publish." >&2
             exit 1
@@ -91,6 +99,17 @@ jobs:
         run: |
           sh scripts/ci-tool.sh goreleaser "$RUNNER_TEMP/bin"
           "$RUNNER_TEMP/bin/goreleaser" release --clean
+      # Attest the local build, never bytes fetched back from a release.
+      # Cloud installs fail closed until GitHub has the signed statement.
+      - name: check Cloud release subjects
+        run: python3 -I scripts/cloud-release.py
+      - name: attest the six standalone agents and checksums
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/cloud-subjects.txt
+          # Skip optional package metadata. The signed attestation is uploaded independently.
+          create-storage-record: false
       - name: clean the workspace
         if: always()
         run: rm -rf dist
