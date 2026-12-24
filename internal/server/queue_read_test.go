@@ -31,7 +31,7 @@ type queueHub struct {
 	paths     []string // every request, path and query
 	fail      func(path string) bool
 	remaining int
-	reset     time.Time // zero: no header
+	reset     time.Time         // zero: no header
 	tick      func(path string) // on every request, before its answer
 }
 
