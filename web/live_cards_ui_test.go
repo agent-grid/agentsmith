@@ -72,6 +72,10 @@ await live("all fine", () => {}, ...IDS);
 await live("down", (o, _, d) => { o.machines = { total: 28, online: 25, busy: 9, offline: 2, draining: 1 };
   const m = (id, status, more) => ({ id, display_name: id, status, runners: { total: 1, online: 0, offline: 0, busy: 0 }, host: {}, ...more });
   d.machines = [m("build-1", "offline"), m("build-2", "offline"), m("build-3", "online"), m("build-4", "draining", { drain: { state: "draining" } })]; }, M);
+// Undrained on the machine itself: named as offline when it is, never as draining.
+await live("undrained locally", (o, _, d) => { o.machines = { total: 5, online: 2, busy: 0, offline: 2, draining: 1 };
+  const m = (id, status, state) => ({ id, display_name: id, status, runners: { total: 1, online: 0, offline: 0, busy: 0 }, host: {}, ...(state ? { drain: { state } } : {}) });
+  d.machines = [m("build-1", "offline"), m("build-2", "offline", "overridden"), m("build-3", "online", "overridden"), m("build-4", "offline", "drained"), m("build-5", "online")]; }, M);
 await live("not known which", o => { o.machines = { total: 3, online: 2, busy: 0, offline: 1, draining: 0 }; }, M);
 await live("no machine", o => { o.machines = { total: 0, online: 0, busy: 0, offline: 0, draining: 0 }; o.runners = { total: 0, online: 0, busy: 0, offline: 0 }; }, M, B);
 await live("none online", o => { o.runners = { total: 4, online: 0, busy: 0, offline: 4 }; }, B);
@@ -115,6 +119,7 @@ all fine, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
 all fine, Waiting for a runner: 0
 all fine, Running: 0
 down, Machines online: 25 of 28 | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
+undrained locally, Machines online: 2 of 5 | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
 not known which, Machines online: 2 of 3 | (1 offline: All machines #/machines)
 no machine, Machines online: 0 of 0
 no machine, Busy runners: 0 of 0 | 0 idle | 0 offline | 0 jobs no runner

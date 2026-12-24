@@ -56,7 +56,10 @@ const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], of
   // and is up; one of its five runners is down, or all are.
   // ?mock=undraineddown: the same machine, then itself offline.
   undrainedsome: { on: [], off: [3], undrained: true }, undrainedall: { on: [], off: [1, 2, 3, 4, 5], undrained: true },
-  undraineddown: { on: [], off: [], undrained: true, down: true }, heldmachine: { on: [], off: [], marked: true } };
+  undraineddown: { on: [], off: [], undrained: true, down: true },
+  // ?mock=undrainedexposed: build-1, undrained the same way and up, has runners
+  // for a repo that turned public.
+  undrainedexposed: { on: [], off: [], undrained: true, exposed: true }, heldmachine: { on: [], off: [], marked: true } };
 const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
@@ -1014,7 +1017,8 @@ function overview(q, mode) {
     draining: machines.filter(hasDrain).map(m => drainSummary(m, drainView(data, m, now)))
       .sort((a, b) => a.machine_name.localeCompare(b.machine_name)),
     setup: setupFor(mode),
-    exposed: exposedFor(mode),
+    exposed: HELD[SCENARIO]?.exposed ? machines.filter(m => m.id === 'm-1c5e9a37').map(m => ({ repo: 'acme/web', state: 'public', checked_at: iso(now - 20 * MIN),
+      machines: [{ id: m.id, name: m.display_name, draining: drainHeld(m) }] })) : exposedFor(mode),
     waiting: pic.waiting,
     ...capabilities(pic.runners, pic.jobs, all.filter(j => j.ran_on === 'fleet')),
     machine_alerts: diskAlerts(machines.map(m => machineView(data, m, now))),
