@@ -637,8 +637,7 @@ ALTER TABLE samples ADD COLUMN run_queue_max     INTEGER;
 ALTER TABLE machines ADD COLUMN cpu_cores   BLOB;
 ALTER TABLE machines ADD COLUMN cpu_cores_t INTEGER;
 `,
-	// Machines marked as stopped on purpose (SPEC.md §3.2). Its number is the
-	// next free one once this change is rebased on the migrations before it.
+	// v33: machines marked as stopped on purpose (SPEC.md §3.2).
 	// stopped_at 0 is not marked; stopped_by is then '', or 'user' once a user
 	// cleared a mark, which keeps the runner rule from setting it again.
 	`
