@@ -383,6 +383,14 @@ func TestMCPAttention(t *testing.T) {
 		}
 	}
 	e.advance(time.Second)
+	// A second later nothing new is known: a wait counts to the read that saw
+	// it (#648). The next read sees the job wait on.
+	for id := range kinds() {
+		if strings.HasPrefix(id, mcp.KindQueueRising+":wait:") {
+			t.Fatal("a wait grew over 10 minutes without a read")
+		}
+	}
+	seedRun(t, s, "acme/web", run, github.Job{ID: 501, Name: "build", Created: created, Status: "queued", Labels: []string{"self-hosted", "linux"}})
 	var wait map[string]any
 	for id, it := range kinds() {
 		if strings.HasPrefix(id, mcp.KindQueueRising+":wait:") {

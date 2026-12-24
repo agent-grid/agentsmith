@@ -180,6 +180,10 @@ func JobNotStarted(status string) bool {
 // reports false, changing nothing, when any of that does not hold: the
 // caller reads the jobs instead. The read itself stays as old as it was
 // (runs.jobs_read_at, JobRecord.JobsReadAt).
+//
+// now is when the sync that lists run began, never the time of a queue read
+// made during it: that read may not have reached the run, and what the
+// listing showed is as old as the listing.
 func (s *Store) ConfirmUnchangedRunJobs(ctx context.Context, repo string, run github.Run, readSince, now time.Time) (bool, error) {
 	if run.Status == "completed" {
 		return false, nil
@@ -198,6 +202,12 @@ func (s *Store) ConfirmUnchangedRunJobs(ctx context.Context, repo string, run gi
 	}
 	if err != nil {
 		return false, err
+	}
+	// A fast queue read during this sync may have read them after now: they are
+	// confirmed at that read already, and a read time never goes back. From
+	// further ahead than a sync takes, the clock was set back: read them again.
+	if readAt > now.Unix() {
+		return readAt <= now.Add(maxSyncTime).Unix(), nil
 	}
 	// Only jobs that read returned (or a later confirmation kept): an open
 	// job GitHub left out of it stays as unconfirmed as it was.
@@ -417,6 +427,9 @@ func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	}
 	return status, nil
 }
+
+// maxSyncTime is longer than any sync takes.
+const maxSyncTime = 15 * time.Minute
 
 // QueueStaleAfter: nothing acts on a queue read older than this (SPEC.md §3.1
 // "Queue read"): no machine is started or stopped, no VM is called for, and

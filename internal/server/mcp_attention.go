@@ -502,7 +502,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		if g, ok := why[w.group]; ok {
 			mcpWaitWhy(g, &ev)
 		}
-		summary := fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(now.Sub(w.oldest)))
+		summary := fmt.Sprintf("%d job(s) have waited more than 10 minutes for a self-hosted runner; the longest %s.", w.n, humanDur(at.Sub(w.oldest)))
 		if status.Stale && status.LastSuccessAt != nil {
 			ev.Stale, ev.AsOf = true, mcp.TimePtr(status.LastSuccessAt)
 			summary = fmt.Sprintf("%d job(s) had waited more than 10 minutes for a self-hosted runner as of the last GitHub sync, %s ago; the longest %s by then. They may have started since: GitHub sync is not current.",

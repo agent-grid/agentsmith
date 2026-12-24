@@ -541,6 +541,45 @@ func (c pollCredential) queueIntervalS(setting int) int {
 // floor of the full sync.
 func (c pollCredential) queueFloor() int { return max(syncNowFloor, c.rateFloor()) }
 
+// queueLimit is the fast read's own hourly cap for the full sync's, limit. On a
+// credential with an allowance of its own (an App installation has 5,000 or
+// more an hour) it leaves room for the full sync above queueFloor.
+func (c pollCredential) queueLimit(limit int) int {
+	if c.userLogin() {
+		return limit
+	}
+	return min(limit, queueRequestsOwn)
+}
+
+const queueRequestsOwn = 3000
+
+// queueRoomDelay keeps the full sync out of what the fast read may still need:
+// the next cycle, about as large as the last (spent), waits until GitHub's
+// remaining count covers floor and the fast read at its cap until the reset.
+// What the fast read does not use, at its pace of the last 10 minutes, becomes
+// free for it. 0 at floor or under: the fast read is paused then, and the full
+// sync alone still reads the queue.
+func queueRoomDelay(spent int, b githubBudget, queueLimit, floor int, now time.Time) time.Duration {
+	if b.Remaining == nil || *b.Remaining <= floor || !b.Reset.After(now) {
+		return 0
+	}
+	left := b.Reset.Sub(now)
+	short := float64(floor+spent-*b.Remaining) + float64(queueLimit)*left.Hours()
+	if short <= 0 {
+		return 0
+	}
+	pace := 0
+	for minute, n := range b.FastMinutes {
+		if time.Unix(minute, 0).After(now.Add(-10 * time.Minute)) {
+			pace += 6 * n
+		}
+	}
+	if pace >= queueLimit {
+		return left
+	}
+	return min(left, time.Duration(short/float64(queueLimit-pace)*float64(time.Hour)))
+}
+
 // queuePerRead is how many counted requests one fast read may make, so that
 // reads at intervalS stay within limit an hour. Runs with waiting jobs are
 // read first (queueCycle.run).

@@ -62,7 +62,8 @@ type syncRefusal struct {
 }
 
 // startGitHubSync asks the poll loop for a read now, for the dashboard and for
-// MCP alike: the fast queue read, or with full the full sync. One limiter
+// MCP alike: the fast queue read, or the full sync with full or when that one
+// needs the retry (fullSyncNeeded). One limiter
 // (syncRetryInterval) covers both. A nil refusal means a read is on its way:
 // this one, or the one already asked for (a full one asked for while a fast
 // one is pending makes that one full). paused: polling is paused, so that
@@ -87,6 +88,11 @@ func (s *Server) startGitHubSync(ctx context.Context, full bool) (no *syncRefusa
 	if err != nil {
 		return nil, false, err
 	}
+	if !full {
+		if full, err = s.fullSyncNeeded(ctx, cred); err != nil {
+			return nil, false, err
+		}
+	}
 	r := &s.jobs.retry
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -94,6 +100,7 @@ func (s *Server) startGitHubSync(ctx context.Context, full bool) (no *syncRefusa
 	wait := func(until time.Time) int { return int((until.Sub(now) + time.Second - 1) / time.Second) }
 	low := budget.Remaining != nil && budget.Reset.After(now) && *budget.Remaining < syncNowFloor && *budget.Remaining > cred.rateFloor()
 	paused = budget.limitPause(now, cred.rateFloor()) != nil
+	full = full || paused // only the full sync's cycle reads the allowance again
 	switch {
 	case r.key == cred.GroupKey:
 		// The same request is already queued or in progress.
@@ -118,6 +125,18 @@ func (s *Server) startGitHubSync(ctx context.Context, full bool) (no *syncRefusa
 	return nil, paused, nil
 }
 
+// fullSyncNeeded: a sync on request must be the full one, asked for or not. The
+// last one failed, is paused or waits for its retry, none succeeded yet, or the
+// credential changed since. A fast read would mend none of these.
+func (s *Server) fullSyncNeeded(ctx context.Context, cred pollCredential) (bool, error) {
+	var key string
+	if _, err := s.Store.GetState(ctx, "github_poll_budget_key", &key); err != nil {
+		return false, err
+	}
+	st, err := s.Store.JobGitHubStatus(ctx)
+	return key != cred.BudgetKey || st.LastSuccessAt == nil || st.LastError != "" || st.PauseReason != "" || st.NextRetryAt != nil, err
+}
+
 // syncRequest is the body of POST /api/ui/github/sync and the arguments of
 // sync_github_now; both may be empty.
 type syncRequest struct {
@@ -126,7 +145,8 @@ type syncRequest struct {
 }
 
 // handleGitHubRetry: POST /api/ui/github/sync. Without a body, or without
-// "full": true in it, the fast queue read runs.
+// "full": true in it, the fast queue read runs, or the full sync when that one
+// needs the retry (fullSyncNeeded).
 func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var in syncRequest
@@ -179,7 +199,7 @@ func (s *Server) toolSyncGitHubNow(ctx context.Context, raw json.RawMessage) (an
 func (s *Server) mcpSyncTool() mcp.Tool {
 	return mcp.Tool{
 		Access: mcp.OperateWriteTool, Name: "sync_github_now", Title: "Sync GitHub now",
-		Description:  "Ask for a fresh read of the waiting and running jobs from GitHub now, ahead of the regular read. With full: true the full sync runs instead, which also reads history and costs many more requests. At most one start every 30 seconds for both, and none while the GitHub allowance is low: a refusal says how long to wait. The read takes a moment; call fleet_summary or list_jobs afterwards.",
+		Description:  "Ask for a fresh read of the waiting and running jobs from GitHub now, ahead of the regular read. With full: true the full sync runs instead, which also reads history and costs many more requests; it also runs without full when the last full sync failed or is paused. At most one start every 30 seconds for both, and none while the GitHub allowance is low: a refusal says how long to wait. The read takes a moment; call fleet_summary or list_jobs afterwards.",
 		InputSchema:  mcp.Obj(map[string]mcp.Schema{"full": mcp.Bool("Run the full sync instead of the fast read of waiting and running jobs.")}),
 		OutputSchema: mcp.SyncStartSchema,
 		Call:         s.toolSyncGitHubNow,

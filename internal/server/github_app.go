@@ -471,7 +471,10 @@ func (s *Server) newFastClient(cred pollCredential, onRequest func(int)) (*githu
 	if err != nil {
 		return nil, err
 	}
-	s.configureFastBudget(client, cred.BudgetKey, func(ctx context.Context) (int, error) { return s.hourlyLimit(ctx, cred) }, cred.queueFloor(), onRequest)
+	s.configureFastBudget(client, cred.BudgetKey, func(ctx context.Context) (int, error) {
+		limit, err := s.hourlyLimit(ctx, cred)
+		return cred.queueLimit(limit), err
+	}, cred.queueFloor(), onRequest)
 	return client, nil
 }
 

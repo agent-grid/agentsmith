@@ -123,6 +123,7 @@ func (s *Server) fastRead(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return delay, err
 	}
+	limit = cred.queueLimit(limit)
 	now := s.Now().UTC().Truncate(time.Second)
 	c := queueCycle{server: s, ctx: ctx, now: now, perRead: queuePerRead(limit, interval), until: now.Add(queueReadTime(delay))}
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
@@ -389,7 +390,10 @@ func (s *Server) queue(ctx context.Context, now time.Time, gh api.GitHubStatus, 
 		if j.ConfirmedAt != nil {
 			job.ReadAt = *j.ConfirmedAt
 		}
-		if !out.ReadAt.IsZero() && !seenByQueueRead(j, out.ReadAt) {
+		// Nor is anything started on a job GitHub was last asked for longer ago
+		// than any reader may act on, whatever confirmed it since.
+		if !out.ReadAt.IsZero() && (!seenByQueueRead(j, out.ReadAt) ||
+			!out.Stale && j.JobsReadAt != nil && now.Sub(*j.JobsReadAt) > store.QueueStaleAfter) {
 			job.EarlierRead = true
 		}
 		out.Waiting = append(out.Waiting, job)

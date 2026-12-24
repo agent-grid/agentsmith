@@ -100,7 +100,7 @@ type pollCycle struct {
 	ctx       context.Context
 	client    *github.Client
 	now       time.Time
-	readAt    time.Time // stamps the jobs it reads: now, or its last fast read (queueTurn)
+	readAt    time.Time // stamps the jobs it asks GitHub for: now, or the start of its last fast read (queueTurn)
 	status    api.GitHubStatus
 	budgetKey string
 	requests  int
@@ -142,22 +142,20 @@ func (p *pollCycle) roomForLists() bool { return p.share >= 0.5 }
 
 // queueTurn makes the fast queue read that came due during this full sync,
 // between two of its requests: a sync of many runs takes longer than the queue
-// may go unread (store.QueueStaleAfter). What the sync reads after it is no
-// older than that read, and is stored so.
+// may go unread (store.QueueStaleAfter). A job list the sync asks for after it
+// is no older than that read, and is stored so. A run it confirms without a
+// request is not: the read may have been cut before that run.
 func (p *pollCycle) queueTurn() {
 	s := p.server
 	if s.jobs.queueStart.IsZero() || p.ctx.Err() != nil || time.Now().Before(queueDue(s.jobs.queueStart, p.queueInterval)) {
 		return
 	}
 	s.jobs.queueStart = time.Now()
-	_, err := s.fastRead(p.ctx)
-	if err != nil && p.ctx.Err() == nil {
+	// Also when it fails: the jobs it reached are stored with this time, and
+	// what the sync asks for from here on is no older.
+	p.readAt = maxTime(p.readAt, s.Now().UTC().Truncate(time.Second))
+	if _, err := s.fastRead(p.ctx); err != nil && p.ctx.Err() == nil {
 		s.Log.Warn("could not run GitHub queue read")
-	}
-	// Only a read that succeeded: it stored every run that changed since the
-	// listing, so an unchanged one is as GitHub had it then.
-	if q, err := s.Store.QueueRead(p.ctx); err == nil && q.ReadAt != nil {
-		p.readAt = maxTime(p.readAt, *q.ReadAt)
 	}
 }
 
@@ -355,6 +353,9 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		}
 		end := s.Now().UTC()
 		paced, quota := pacedDelay(delay, cycle.requests, limit), quotaDelay(cycle.requests, budget, cred.rateFloor(), end)
+		if !cred.userLogin() {
+			quota = max(quota, queueRoomDelay(cycle.requests, budget, cred.queueLimit(limit), cred.queueFloor(), end))
+		}
 		if delay = max(paced, quota); delay > time.Duration(interval)*time.Second {
 			// Later than the interval in effect: say so now, not only once the
 			// numbers have become last known.
@@ -846,7 +847,7 @@ func (p *pollCycle) syncRun(repo *repoCycle, work runPollWork) bool {
 		}
 	}
 	if work.failures.Count == 0 {
-		confirmed, err := st.ConfirmUnchangedRunJobs(p.ctx, repo.name, run, p.now.Add(-p.jobsReread), p.readAt)
+		confirmed, err := st.ConfirmUnchangedRunJobs(p.ctx, repo.name, run, p.now.Add(-p.jobsReread), p.now)
 		if err != nil {
 			return p.failRun(repo, work, "confirm workflow jobs", err)
 		}
