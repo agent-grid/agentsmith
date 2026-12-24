@@ -78,8 +78,7 @@ type scalerLast struct {
 	WrongPool []api.ScalerWrongPool `json:"wrong_pool"`
 	// Unsent is unsentStops.
 	Unsent map[string]time.Time `json:"unsent"`
-	// ReadAt is when the jobs were read, StaleSince since when that is too old.
-	ReadAt     *time.Time `json:"read_at,omitempty"`
+	// StaleSince is since when the jobs were read too long ago.
 	StaleSince *time.Time `json:"stale_since,omitempty"`
 }
 
@@ -161,9 +160,6 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 	if now.Before(last.At) {
 		next.ClockBackAt = &next.At
-	}
-	if at := p.queue.ReadAt.UTC(); !at.IsZero() {
-		next.ReadAt = &at
 	}
 	for _, st := range d.States {
 		next.Machines = append(next.Machines, api.ScalerMachineStatus{MachineID: st.Machine, State: st.State, IdleS: int64(st.Idled / time.Second)})
@@ -534,7 +530,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		online = online || current && r.ghOnline
 		atWork = atWork || r.listed && r.ghBusy
 		working = working || r.busy
-		m.OffersUnknown = m.OffersUnknown || !current || r.unknown != "" || !strings.Contains(r.scope, "/") && len(r.repos) == 0
+		m.OffersUnknown = m.OffersUnknown || !current || list.noAccess || r.unknown != "" || !strings.Contains(r.scope, "/") && len(r.repos) == 0
 		m.Reserved = m.Reserved || routing.Reserved(r.labels)
 		for _, l := range r.labels {
 			if slices.ContainsFunc(f.set.HoldLabels, func(h string) bool { return strings.EqualFold(h, l) }) {
@@ -624,8 +620,21 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 	}
 	var last scalerLast
 	prev, err := s.Store.ScalerState(ctx, &last)
-	if err != nil || prev == "" || set.Mode == api.ScalerOff {
+	if err != nil || set.Mode == api.ScalerOff {
 		return out, err
+	}
+	// The queue as it is read now: a decision made on a read since grown old
+	// no longer stands.
+	gh, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return out, err
+	}
+	now := s.Now()
+	if out.Stale = store.QueueStale(gh.Queue, now); gh.Queue != nil && gh.Queue.ReadAt != nil {
+		out.QueueReadAt, out.QueueAgeS = gh.Queue.ReadAt, secondsSince(now, *gh.Queue.ReadAt)
+	}
+	if prev == "" {
+		return out, nil
 	}
 	rows, err := s.Store.ListMachines(ctx)
 	if err != nil {
@@ -635,8 +644,7 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 	for _, r := range rows {
 		names[r.ID] = r.DisplayName
 	}
-	out.GitHubAsOf = last.ReadAt
-	out.AsOf, out.Stale, out.On, out.USDToday, out.Refusals = &last.At, last.Stale, last.On, last.USDToday, last.Refusals
+	out.AsOf, out.Stale, out.On, out.USDToday, out.Refusals = &last.At, out.Stale || last.Stale, last.On, last.USDToday, last.Refusals
 	if last.WrongPool != nil {
 		out.WrongPool = last.WrongPool
 	}

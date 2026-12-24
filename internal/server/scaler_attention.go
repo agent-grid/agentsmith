@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -122,10 +123,11 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			add("limit_reached", mcp.SeverityWarning, "", nil, "Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.")
 		}
 	}
-	q, err := s.Store.QueueRead(ctx)
+	gh, err := s.Store.JobGitHubStatus(ctx)
 	if err != nil {
 		return nil, err
 	}
+	q := cmp.Or(gh.Queue, &api.QueueRead{Stale: true}) // nil: GitHub is not connected
 	if blind := last.StaleSince != nil && now.Sub(*last.StaleSince) >= scalerBlind; q.Stale && (blind || len(waits) > 0) {
 		age := "were never read"
 		if q.ReadAt != nil {

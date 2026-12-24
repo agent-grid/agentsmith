@@ -203,7 +203,7 @@ func TestScalerJobsStale(t *testing.T) {
 				if !live {
 					l.wantAlerts() // nothing would have been done anyway
 				}
-				if st := l.read(); !st.Stale || st.GitHubAsOf == nil || !st.AsOf.After(st.GitHubAsOf.Add(c.age-time.Second)) || st.DryRunUSD != 0 {
+				if st := l.read(); !st.Stale || st.QueueReadAt == nil || st.QueueAgeS == nil || *st.QueueAgeS < int64(c.age/time.Second) || st.DryRunUSD != 0 {
 					t.Errorf("status %+v", st)
 				}
 			}
@@ -230,9 +230,7 @@ func TestScalerJobsStale(t *testing.T) {
 	}
 	l.wantAlerts("jobs_stale")
 	at := l.e.now().Add(-7 * time.Minute)
-	if err := l.e.st.SaveQueueRead(t.Context(), api.QueueRead{ReadAt: &at, Failed: true, LastError: "acme/web: list queued runs: HTTP 403"}); err != nil {
-		t.Fatal(err)
-	}
+	l.queueState(api.QueueRead{ReadAt: &at, Failed: true, LastError: "acme/web: list queued runs: HTTP 403"})
 	if text := l.read().Alerts[0].Text; !strings.Contains(text, "7 minutes") || !strings.Contains(text, "for acme/web.") || !strings.Contains(text, "1 machine.") {
 		t.Errorf("alert %q", text)
 	}
@@ -265,10 +263,7 @@ func TestScalerJobsStaleBeforeTheStop(t *testing.T) {
 	l := idling(t)
 	l.az.set(func() {
 		l.az.during = func(string) {
-			at := l.e.now().Add(-store.QueueStaleAfter - time.Second)
-			if err := l.e.st.SaveQueueRead(t.Context(), api.QueueRead{ReadAt: &at}); err != nil {
-				t.Error(err)
-			}
+			l.queueRead(l.e.now().Add(-store.QueueStaleAfter - time.Second))
 		}
 	})
 	for range 3 {
@@ -701,5 +696,132 @@ func TestScalerDecideLoop(t *testing.T) {
 		decided()
 		cancel()
 		<-done
+	}
+}
+
+// The full sync is paused, and the fast reads go on: what it last read of the
+// runners is read again, or nothing is done.
+func TestScalerWhileTheSyncIsPaused(t *testing.T) {
+	paused := func() *liveFixture {
+		l := idling(t)
+		l.status(func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseBudget })
+		l.e.advance(2 * time.Minute)
+		l.beat()
+		l.queueRead(l.e.now())
+		if gh, err := l.e.st.JobGitHubStatus(t.Context()); err != nil || !gh.Stale || gh.Queue.Stale {
+			t.Fatalf("%+v %v", gh, err)
+		}
+		return l
+	}
+	l := paused()
+	before := l.reads()
+	l.decideNow()
+	l.wantSent("deallocate 1")
+	if l.reads() == before {
+		t.Error("stopped on the sync's runner list")
+	}
+
+	l = paused()
+	l.hub(func() { l.gh.busy[101] = true }) // since the sync's list
+	l.decideNow()
+	l.wantSent()
+
+	l = paused()
+	l.hub(func() { l.gh.down = true })
+	l.decideNow()
+	l.wantSent()
+	if _, n := l.refusedRow("runners_stale"); n == 0 {
+		t.Errorf("rows %q", l.rows())
+	}
+
+	// A job starts a machine on a fresh read of the list and of the job.
+	l = waiting(t)
+	l.status(func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseBudget })
+	l.hub(func() { l.gh.job[l.jobs] = "in_progress" })
+	l.pass(true)
+	l.pass(true)
+	l.wantSent()
+	l.hub(func() { delete(l.gh.job, l.jobs) })
+	l.pass(true)
+	l.wantSent("start 1", "start 2")
+
+	// So long that nobody knows any more whom the runner groups allow.
+	l = idling(t)
+	l.status(func(g *api.GitHubStatus) { g.PauseReason = api.GitHubPauseBudget })
+	l.az.set(func() { l.az.quiet = true })
+	l.live(false, false)
+	for range 30 {
+		l.pass(true)
+	}
+	l.live(true, true)
+	l.pass(true)
+	l.wantSent()
+	if got := l.refusal(0, "stop"); got != "offers_unknown" {
+		t.Errorf("refusal %q", got)
+	}
+}
+
+// A fast read whose run listing is cut fails as a whole. The read before it
+// counts for its 90 seconds, then nothing is done.
+func TestScalerFastReadFails(t *testing.T) {
+	l := idling(t)
+	hub := &queueHub{runs: map[string][]*hubRun{}, remaining: 4200}
+	l.hub(func() { l.runs = hub })
+	if _, err := l.e.srv.pollCycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	l.live(false, false) // the machine gets due meanwhile
+	hub.edit(func() { hub.fail = func(path string) bool { return strings.HasSuffix(path, "/actions/runs") } })
+	for i := range 3 {
+		l.pass(false)
+		if _, err := l.e.srv.queueCycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		gh, err := l.e.st.JobGitHubStatus(t.Context())
+		if err != nil || !gh.Queue.Failed || gh.Queue.Stale != (i > 0) {
+			t.Fatalf("read %d: %+v %v", i, gh.Queue, err)
+		}
+	}
+	l.live(true, true)
+	l.e.advance(time.Second)
+	l.decideNow()
+	l.wantSent()
+	if a, n := l.refusedRow("jobs_stale"); n == 0 || a.Action != "stop" {
+		t.Errorf("rows %q", l.rows())
+	}
+	for _, a := range l.read().Alerts {
+		if a.Code == "jobs_stale" && !strings.Contains(a.Text, "for acme/web.") {
+			t.Errorf("alert %q", a.Text)
+		}
+	}
+}
+
+// The last read did not get to the job: only one before saw it. It starts
+// nothing until a read has seen it again, and holds back the stop.
+func TestScalerJobTheReadDidNotReach(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		l := waiting(t)
+		if stop {
+			l = idling(t)
+			l.hub(func() { l.agent[1], l.runner[1].Busy = true, true }) // so it can only go to 1
+			l.job("queued", "", time.Hour)
+		}
+		l.exec(`UPDATE jobs SET synced_at = synced_at - 60`)
+		for range 3 { // the list itself is current
+			for range 3 {
+				l.e.advance(20 * time.Second)
+				l.beat()
+			}
+			l.queueRead(l.e.now())
+			l.decideNow()
+		}
+		l.wantSent()
+		if st := l.read(); st.Stale {
+			t.Error("the queue is stale")
+		}
+		if !stop {
+			l.pass(true)
+			l.wantSent("start 1", "start 2")
+		}
 	}
 }

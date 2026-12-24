@@ -65,10 +65,15 @@ func DefaultScalerSettings() ScalerSettings {
 type ScalerStatus struct {
 	Mode string     `json:"mode"`
 	AsOf *time.Time `json:"as_of,omitempty"` // of the last decision; absent before the first
-	// Stale: GitHub was not read recently enough then, so nothing was decided.
-	Stale bool `json:"stale"`
-	On    int  `json:"on"` // machines on, or not known to be off, and those being started
-	MaxOn int  `json:"max_on"`
+	// Stale: the waiting jobs were read from GitHub more than 90 seconds
+	// before the last decision, so nothing was decided, or more than 90
+	// seconds ago now (GitHubStatus.queue.stale). QueueReadAt is that read and
+	// QueueAgeS its age now; absent before the first.
+	Stale       bool       `json:"stale"`
+	QueueReadAt *time.Time `json:"queue_read_at,omitempty"`
+	QueueAgeS   *int64     `json:"queue_age_s,omitempty"`
+	On          int        `json:"on"` // machines on, or not known to be off, and those being started
+	MaxOn       int        `json:"max_on"`
 	// USDToday is the compute of the machines since 00:00 UTC, an estimate, and
 	// USDLimit the limit for it; 0: not set. NoPrice were on today without a
 	// price and are not in it. Of NotRecorded hours are missing: it may be too low.
@@ -79,8 +84,6 @@ type ScalerStatus struct {
 	DryRunUSD float64 `json:"dry_run_usd_today"`
 	// ClockBackAt is the last decision made after the server's clock was set back.
 	ClockBackAt *time.Time `json:"clock_set_back_at,omitempty"`
-	// GitHubAsOf is when the waiting jobs behind that decision were read.
-	GitHubAsOf  *time.Time `json:"github_as_of,omitempty"`
 	NoPrice     []string   `json:"no_price"`
 	NotRecorded []string   `json:"not_recorded"`
 	// TagChecked: the tag is read before each start and stop. False in a dry run.

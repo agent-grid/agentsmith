@@ -574,6 +574,43 @@ func TestAppTokenLimits(t *testing.T) {
 	}
 }
 
+// The App token takes over from the login: the fast queue read goes from every
+// 120 s to every 60 s and its cap from 400 to 4,000, with nothing restarted
+// or set, and the next read uses the token.
+func TestQueueIntervalFollowsTheCredential(t *testing.T) {
+	e, f, _ := appEnv(t, true)
+	f.set(signerDown)
+	check := func(source, token string, interval time.Duration, limit int) {
+		t.Helper()
+		e.cycle()
+		f.usedNow()
+		delay, err := e.srv.queueCycle(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred, err := e.srv.pollingCredential(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		hourly, err := e.srv.hourlyLimit(t.Context(), cred)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gh, err := e.st.JobGitHubStatus(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cred.Source != source || delay != interval || hourly != limit || e.srv.queueInterval(t.Context()) != interval ||
+			gh.Queue.IntervalS != int(interval.Seconds()) || gh.Queue.Failed || gh.Queue.PauseReason != "" || !slices.Equal(f.usedNow(), []string{token}) {
+			t.Fatalf("%s: every %s, %d an hour, %+v", cred.Source, delay, hourly, gh.Queue)
+		}
+	}
+	check(api.SourcePollToken, testLoginToken, 2*time.Minute, 400)
+	f.set(nil)
+	e.advance(tokenRetryMax)
+	check(api.SourceAppToken, testAppToken(1), time.Minute, 4000)
+}
+
 // childPID reads the PID a script wrote with `echo $!`.
 func childPID(t *testing.T, file string) int {
 	t.Helper()

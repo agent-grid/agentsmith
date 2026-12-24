@@ -1368,9 +1368,14 @@ type QueueRead struct {
 	// its own pause (GitHubStatus.PauseReason) and still refreshes ReadAt.
 	PauseReason string     `json:"pause_reason,omitempty"`
 	PausedUntil *time.Time `json:"paused_until,omitempty"`
-	// Stale: the last attempt failed, or ReadAt is older than 3 minutes
-	// (store.QueueStaleAfter). Computed on every read.
+	// Stale: there is no read, or ReadAt is older than 90 seconds
+	// (store.QueueStaleAfter). Nothing acts on the waiting and running jobs
+	// then: no machine is started or stopped. Computed on every read.
 	Stale bool `json:"stale,omitempty"`
+	// DisplayStale: the last attempt failed, or ReadAt is older than 3 minutes
+	// (store.QueueDisplayStaleAfter). The page marks the waiting figures by
+	// this one. Computed on every read.
+	DisplayStale bool `json:"display_stale,omitempty"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.

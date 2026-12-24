@@ -268,7 +268,9 @@ func (s *Server) newestLists(now time.Time, p *waitPicture, strict bool) {
 
 // useList replaces what p says of the runners in scope.
 func (p *waitPicture) useList(scope string, list []runnerNow, at time.Time) {
-	read := listRead{at: at, fresh: true}
+	was := p.listing.lists[scope]
+	// The list has no groups: whom they allow is as the full sync last read it.
+	read := listRead{at: at, fresh: true, noAccess: !strings.Contains(scope, "/") && (was.noAccess || !was.fresh)}
 	if p.listing.lists == nil {
 		p.listing.lists = map[string]listRead{}
 	}
