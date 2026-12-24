@@ -19,10 +19,11 @@ async function busyCard(mode, filter = "", tweak = () => {}) {
   d.machines = null; d.details = [];
   tweak(d.ov);
   ov.view(ctx, d);
-  let tile = null;
+  let tile = null, waiting = "";
   walk(main, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Busy runners") tile = n; });
+  walk(main, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Waiting for a runner") walk(n, k => { if (k.classList && k.classList.contains("stat-value")) waiting = txt(k); }); });
   const pick = f => { const out = []; walk(tile, n => { if (f(n)) out.push(txt(n)); }); return out; };
-  return { say: pick(n => n.classList && n.classList.contains("stat-say")).join(""), more: pick(n => n.attrs && n.attrs["data-scope"] === "runners-more").join(""),
+  return { waiting, say: pick(n => n.classList && n.classList.contains("stat-say")).join(""), more: pick(n => n.attrs && n.attrs["data-scope"] === "runners-more").join(""),
     details: pick(n => n.classList && n.classList.contains("stat-note")), scope: d.ov.runner_scope };
 }
 `
@@ -42,9 +43,71 @@ process.exit(0);`)
 		"acme/web's 7 waiting need macOS · chromium · pr-storybook: 3 match, all busy, on mac-1, which is overloaded (+2 other groups)",
 		"9 idle runners can't take them: 9 are Linux X64",
 		"75 jobs are waiting for a runner. 9 runners in this filter are idle, but none of them has the chromium label.",
-		rest,
+		strings.Replace(rest, "3 runners with", "3 runners in this filter with", 1),
 		"acme/web's 7 waiting need macOS · chromium · pr-storybook: 3 runners in this filter match, all busy, on mac-1, which is overloaded (+2 other groups)",
 		"9 idle runners in this filter can't take them: 9 are Linux X64",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The two cards side by side never disagree (#605 review): jobs that ask for
+// GitHub-hosted runners, or name no labels, are in both numbers, however fresh,
+// and the card says how many of them it is about.
+func TestBusyRunnersCardCountsLikeTheWaitingCard(t *testing.T) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+sentencePage+`
+const { openTotals } = await import("./js/mock_waiting.js");
+const at = s => new Date(Date.now() - s * 1000).toISOString();
+const g = (jobs, labels, more) => ({ repo: "acme/web", labels, jobs, oldest_created_at: at(60), hosted: false, eligible: 0, eligible_busy: 0, possible: 0, ...more });
+const hosted = g(30, ["ubuntu-latest"], { hosted: true, cause: "hosted" });
+const gpu = g(2, ["self-hosted", "gpu"], { cause: "busy", eligible: 2, eligible_busy: 2, matching: [{ machine: "build-1", runners: 2, busy: 2, pressure: [] }], idle: [{ reason: "missing_labels", runners: 3, missing: ["gpu"] }] });
+const show = async (name, groups, live, more = {}) => {
+  const jobs = Array.from({ length: live }, (_, i) => ({ id: i + 1, repo: "acme/web", name: "unit", workflow: "CI", status: "queued", created_at: at(60) }));
+  const c = await busyCard("waiting", "", o => { o.running = jobs; o.live = openTotals(jobs); o.runners = { total: 5, online: 5, busy: 2, offline: 0, draining: 0 };
+    o.waiting = { jobs: live, idle_runners: 3, idle_can_take: 0, idle_possible: 0, groups, ...more }; if (more.scoped) o.runner_scope = { labels: ["linux"], groups: [], scoped: true, shared_machines: 0 }; });
+  console.log(name + ": " + c.waiting + " | " + c.say + (c.more ? " / " + c.more : ""));
+};
+await show("hosted beside", [gpu, hosted], 32);
+await show("one of three", [{ ...gpu, jobs: 1 }, g(2, [], { cause: "labels_unknown" })], 3);
+await show("filter", [gpu, hosted, g(4, ["self-hosted", "macOS"], { cause: "no_match", eligible_outside: 2 })], 36, { scoped: true });
+await show("filter, only others", [hosted, g(4, ["self-hosted", "macOS"], { cause: "no_match" })], 34, { scoped: true });
+await show("read at another moment", [gpu, hosted], 33);
+await show("none left", [gpu], 0);
+process.exit(0);`)
+	want := strings.Join([]string{
+		"hosted beside: 32 | 32 jobs are waiting for a runner, 2 of them for your own runners. 3 runners are idle, but none of them has the gpu label. / Those 2 ask for gpu. The 2 runners that can take them are both busy, on build-1. 30 other jobs ask for GitHub-hosted runners.",
+		"one of three: 3 | 3 jobs are waiting for a runner, 1 of them for your own runners. 3 runners are idle, but none of them has the gpu label. / That one asks for gpu. The 2 runners that can take it are both busy, on build-1. 2 other jobs name no labels, so what they ask for is not known.",
+		"filter: 36 | 36 jobs are waiting for a runner, 2 of them for runners in this filter. 3 runners in this filter are idle, but none of them has the gpu label. / The 2 runners in this filter that can take them are both busy, on build-1. 30 other jobs ask for GitHub-hosted runners. 4 other jobs are waiting, and none of the online runners in this filter can take them, but runners outside the filter can.",
+		"filter, only others: 34 | 34 jobs are waiting for a runner. 30 ask for GitHub-hosted runners. / 4 other jobs are waiting, and none of the online runners in this filter can take them.",
+		"read at another moment: 33 | Jobs are waiting for a runner, 2 of them for your own runners. 3 runners are idle, but none of them has the gpu label. / Those 2 ask for gpu. The 2 runners that can take them are both busy, on build-1. 30 other jobs ask for GitHub-hosted runners.",
+		"none left: 0 | 3 runners are idle.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Under a filter a claim about runners never reads as about the fleet: one
+// outside it may have the label and be idle (#605 review).
+func TestBusyRunnersCardNamesTheFilter(t *testing.T) {
+	got := runJS(t, `const w = await import("./js/waiting.js");
+const now = Date.parse("2026-01-02T12:00:00Z");
+const g = (labels, more) => ({ repo: "acme/web", labels, jobs: 2, cause: "busy", hosted: false, eligible: 2, eligible_busy: 2, possible: 0, eligible_outside: 1,
+  oldest_created_at: new Date(now - 60e3).toISOString(), matching: [{ machine: "build-1", runners: 2, busy: 2, pressure: [] }], idle: [{ reason: "missing_labels", runners: 1, missing: ["gpu"] }], ...more });
+const say = (groups, idle, more = {}) => { const s = w.runnersSentence({ scoped: true, idle_runners: idle, idle_can_take: 0, idle_possible: 0, groups, ...more }, { idle, busy: 2, waiting: true, now }); console.log(s.text + " / " + s.more); };
+const gpu = ["self-hosted", "gpu"], big = ["self-hosted", "big"];
+say([g(gpu)], 1);
+say([g(gpu), g(big, { oldest_created_at: new Date(now - 30e3).toISOString() })], 1);
+say([g(gpu), g(big)], 0);
+// Without a filter: a release runner of another repo may have the label too.
+const s = w.runnersSentence({ idle_runners: 1, idle_can_take: 0, idle_possible: 0, groups: [g(gpu, { eligible_outside: 0, idle: [{ reason: "release_only", runners: 1, reserved_label: "acme-release" }] })] }, { idle: 1, busy: 2, waiting: true, now });
+console.log(s.text + " / " + s.more);`)
+	want := strings.Join([]string{
+		"2 jobs are waiting for a runner. 1 runner in this filter is idle, but it does not have the gpu label. / The jobs ask for gpu. The 2 runners in this filter with that label are both busy, on build-1.",
+		"4 jobs are waiting for a runner. 1 runner in this filter is idle, but it can't take these jobs. / 2 of the jobs ask for gpu; 2 more are in 1 other label set. The oldest job asks for gpu, and the 2 runners in this filter with that label are both busy, on build-1.",
+		"4 jobs are waiting for a runner. No runner in this filter that can take them is idle. / The 2 runners in this filter that can take the oldest job are both busy, on build-1.",
+		"2 jobs are waiting for a runner. 1 runner is idle, but it can't take these jobs. / The jobs ask for gpu. The 2 runners that can take them are both busy, on build-1.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -98,26 +161,40 @@ say("no labelled job", [bare, { ...bare, repo: "acme/api", oldest_created_at: ho
 		"overloaded: 2 jobs are waiting for a runner. The one runner that can take them is busy, on mac-1, which is overloaded.",
 		"disk, swap and load: 2 jobs are waiting for a runner. The one runner that can take them is busy, on mac-1, which is 94% disk-full, swapping and overloaded.",
 		"three machines, one overloaded: 2 jobs are waiting for a runner. The 3 runners that can take them are all busy, on mac-1, mac-2 and 1 more; some of these machines are short of disk or memory, or overloaded.",
-		"one more kind: 2 jobs are waiting for a runner. 9 runners are idle, but none of them has the gpu label. / The oldest job has waited 12m 00s: a long wait. The 2 runners that can take them are both busy, on build-1. 1 other job names no labels, so what it asks for is not known.",
-		"every kind: 2 jobs are waiting for a runner. 9 runners in this filter are idle, but none of them has the gpu label. / The oldest of these jobs has waited 12m 00s: a long wait. 1 other job names no labels, so what it asks for is not known. 2 other jobs ask for GitHub-hosted runners, and the oldest of those has waited 40m 00s: far too long; 3 other jobs are waiting, and none of these online runners can take them.",
-		"no labelled job: 4 jobs are waiting for a runner. 2 name no labels, so what they ask for is not known: they may ask for a runner group. / The oldest of those has waited 40m 00s: far too long. 2 ask for GitHub-hosted runners. The oldest of those has waited 40m 00s: far too long; 3 other jobs are waiting, and none of the online runners in this filter can take them.",
+		"one more kind: 3 jobs are waiting for a runner, 2 of them for your own runners. 9 runners are idle, but none of them has the gpu label. / The oldest job has waited 12m 00s: a long wait. The 2 runners that can take them are both busy, on build-1. 1 other job names no labels, so what it asks for is not known.",
+		"every kind: 8 jobs are waiting for a runner, 2 of them for runners in this filter. 9 runners in this filter are idle, but none of them has the gpu label. / The oldest of those 2 has waited 12m 00s: a long wait. 1 other job names no labels, so what it asks for is not known. 2 other jobs ask for GitHub-hosted runners, and the oldest of those has waited 40m 00s: far too long; 3 other jobs are waiting, and none of the online runners in this filter can take them.",
+		"no labelled job: 7 jobs are waiting for a runner. 2 name no labels, so what they ask for is not known: they may ask for a runner group. / The oldest of those has waited 40m 00s: far too long. 2 ask for GitHub-hosted runners. The oldest of those has waited 40m 00s: far too long; 3 other jobs are waiting, and none of the online runners in this filter can take them.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
 
-// Every mock state, without and with each runner filter it offers: whole
-// sentences, five at most, each with one full stop, the filter named once and
-// nothing called "selected".
+// A scenario the mock server reads once, when it loads, needs a page of its own:
+// this sets it before the modules load.
+func mockScenario(scenario string) string {
+	return `globalThis.sessionStorage = { v: { "agentsmith.mock": "` + scenario + `" }, getItem(k) { return this.v[k] ?? null; }, setItem(k, v) { this.v[k] = v; }, removeItem(k) { delete this.v[k]; } };
+const modes = all => ("` + scenario + `" !== "1" ? ["` + scenario + `"] : ["", "healthy", ...all]);
+`
+}
+
+// Every mock state, without and with each runner filter it offers: the number
+// is the Waiting card's, whole sentences, five at most, each with one full
+// stop, every claim about runners names the filter, and nothing is "selected".
 func TestBusyRunnersCardSentences(t *testing.T) {
-	got := runJS(t, mockPrelude+`
+	for _, scenario := range []string{"1", "slowed", "windows"} {
+		t.Run("scenario "+scenario, func(t *testing.T) { testBusyRunnersCardSentences(t, scenario) })
+	}
+}
+
+func testBusyRunnersCardSentences(t *testing.T, scenario string) {
+	got := runJS(t, mockScenario(scenario)+strings.Replace(mockPrelude, "globalThis.sessionStorage =", "const unused =", 1)+`
 const w = await import("./js/waiting.js");
 const { staleSync, staleRunnersSentence } = await import("./js/stale.js");
 const { WAITING_MODES } = await import("./js/mock_waiting.js");
-let cards = 0, scoped = 0, long = 0;
+let cards = 0, scoped = 0, long = 0, slowed = false;
 const bad = [];
-for (const mode of ["", "healthy", "slowed", "windows", ...WAITING_MODES]) {
+for (const mode of modes(WAITING_MODES)) {
   const inv = await handle("GET", "/api/ui/runner-labels", null, mode);
   const filters = ["", ...(inv.group_options || []).map(g => "runner_groups=" + g.key), ...(inv.options || []).map(o => "runner_labels=" + encodeURIComponent(o.label || o))];
   const pages = await Promise.all(filters.map(f => handle("GET", "/api/ui/overview?window=1h&" + f, null, mode)));
@@ -128,7 +205,7 @@ for (const mode of ["", "healthy", "slowed", "windows", ...WAITING_MODES]) {
       if (!idle) { o.runners.busy = o.runners.online; Object.assign(o.waiting, { idle_runners: 0, idle_can_take: 0, idle_possible: 0, idle_cant_take: 0 }); }
       const st = staleSync(o.github), free = o.runners.online - o.runners.busy;
       const c = st ? staleRunnersSentence(st, o.waiting, { idle: free, waiting: o.live.waiting })
-        : w.runnersSentence(o.waiting, { idle: free, busy: o.runners.busy, waiting: o.live.waiting > 0 });
+        : w.runnersSentence(o.waiting, { idle: free, busy: o.runners.busy, waiting: o.live.waiting > 0, count: o.live.waiting });
       const details = [w.tileWords(o.waiting), w.tileIdleWords(o.waiting)].filter(Boolean), inFilter = !!o.waiting.scoped;
       const text = [c.text, c.more].filter(Boolean).join(" "), at = mode + " " + f + ": ";
       cards++; if (inFilter) scoped++; if (c.more) long++;
@@ -138,13 +215,18 @@ for (const mode of ["", "healthy", "slowed", "windows", ...WAITING_MODES]) {
       if (n > 5) bad.push(at + n + " sentences: " + text);
       if (c.text.split(/\.(?= |$)/).length > 3) bad.push(at + "a long headline: " + c.text);
       if ([text, ...details].some(s => /selected|selection|undefined|null|NaN/.test(s))) bad.push(at + "words: " + text + details.join());
-      if (inFilter ? text.split("in this filter").length !== 2 : /filter/.test(text)) bad.push(at + "the filter: " + text);
+      if (inFilter ? !text.includes("in this filter") || /\b(the one runner|the \d+ runners|no runner) (with|that|is)\b/i.test(text) : /filter/.test(text)) bad.push(at + "the filter: " + text);
+      const said = /^(\d+) jobs? (is|are) waiting/.exec(text);
+      if (said && +said[1] !== o.live.waiting) bad.push(at + "not the Waiting card's " + o.live.waiting + ": " + text);
+      if (o.live.waiting && !st && !said) bad.push(at + "no number: " + text);
+      if (o.github.slowed_by) slowed = true;
     }
   }
 }
-console.log(bad.join("\n") || "ok", cards > 60 && scoped > 40 && long > 20 ? "enough" : [cards, scoped, long].join());
+const windows = (await handle("GET", "/api/ui/machines", null, modes([])[0])).items.some(m => m.host.os === "windows");
+console.log(bad.join("\n") || "ok", (modes([]).length === 1 ? cards : cards > 60 && scoped > 40 && long > 20) ? "enough" : [cards, scoped, long].join(), slowed ? "slowed" : windows ? "windows" : "");
 process.exit(0);`)
-	if got != "ok enough" {
+	if got != strings.TrimSuffix("ok enough "+scenario, " 1") {
 		t.Fatal(got)
 	}
 }
@@ -153,7 +235,13 @@ process.exit(0);`)
 // with …", in any mock state, without and with each runner filter: the rows
 // above the card, their Why lines and tips, the panel and the chart's notes.
 func TestOverviewNeverSaysSelectedRunner(t *testing.T) {
-	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+`
+	for _, scenario := range []string{"1", "slowed", "windows"} {
+		t.Run("scenario "+scenario, func(t *testing.T) { testOverviewNeverSaysSelectedRunner(t, scenario) })
+	}
+}
+
+func testOverviewNeverSaysSelectedRunner(t *testing.T, scenario string) {
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+strings.Replace(cardHarness, `const ov = await import`, mockScenario(scenario)+`const ov = await import`, 1)+`
 const { handle } = await import("./js/mock.js");
 const { WAITING_MODES } = await import("./js/mock_waiting.js");
 const w = await import("./js/waiting.js");
@@ -164,7 +252,7 @@ const check = (at, t) => { const m = words.exec(t); if (m) bad.add(at + "…" + 
 const ctx = { main: null, query: new URLSearchParams("window=24h"), reload() {}, repaint() {} };
 ctx.main = new Node("main");
 const loaded = await ov.load(ctx);
-for (const mode of ["", "healthy", "slowed", "windows", ...WAITING_MODES]) {
+for (const mode of modes(WAITING_MODES)) {
   const inv = await handle("GET", "/api/ui/runner-labels", null, mode);
   const filters = ["", ...(inv.group_options || []).map(g => "runner_groups=" + g.key), ...(inv.options || []).map(o => "runner_labels=" + encodeURIComponent(o))];
   const got = await Promise.all(filters.map(f => handle("GET", "/api/ui/overview?window=24h&" + f, null, mode)));
@@ -186,7 +274,7 @@ for (const mode of ["", "healthy", "slowed", "windows", ...WAITING_MODES]) {
     }
   }
 }
-console.log([...bad].join("\n") || "ok", pages > 60 && rows > 60 && filtered > 40 ? "enough" : [pages, rows, filtered].join());
+console.log([...bad].join("\n") || "ok", (modes([]).length === 1 ? pages : pages > 60 && rows > 60 && filtered > 40) ? "enough" : [pages, rows, filtered].join());
 process.exit(0);`)
 	if got != "ok enough" {
 		t.Fatal(got)

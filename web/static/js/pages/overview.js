@@ -366,7 +366,7 @@ function liveRow(d, ls, fw = () => null) {
   // Idle runners are "idle" and fine only while no job waits; else whether
   // one of them can take the waiting jobs, with the wait's severity.
   else if (st) runnersSay = { ...staleRunnersSentence(st, w, { idle, waiting: ls.waiting }), tone: runnersTone(w, ls.at) };
-  else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting > 0 });
+  else runnersSay = runnersSentence(w, { idle, busy: r.busy, waiting: ls.waiting > 0, count: ls.waiting });
   let runningSay = null;
   if (unknown) runningSay = null;
   else if (!ls.running && ls.finished) runningSay = allFinishedSentence(ls.finished, st);
