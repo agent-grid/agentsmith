@@ -390,6 +390,7 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 		{360, true, 0}, {420, true, 0}, {480, true, 0},
 	} {
 		t.Run(fmt.Sprintf("%d runs an hour, always %t", tc.perHour, tc.always), func(t *testing.T) {
+			t.Parallel() // each case has its own server, GitHub and clock
 			e := queueTest(t, "acme/web", "acme/api")
 			e.appPace()
 			type live struct {
