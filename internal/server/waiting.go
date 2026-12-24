@@ -92,7 +92,7 @@ func (s *Server) waitingJobs(ctx context.Context, now time.Time, gh api.GitHubSt
 		if (j.Unconfirmed && !j.LastKnown) || j.Status == "in_progress" {
 			continue
 		}
-		job := routing.Job{Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt, EarlierRead: j.EarlierRead}
+		job := routing.Job{ID: j.ID, Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt, EarlierRead: j.EarlierRead}
 		if j.ConfirmedAt != nil {
 			job.ReadAt = *j.ConfirmedAt
 		}
@@ -395,7 +395,11 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 			q.BurstWanted, q.BurstUnserved = &b.Wanted, b.Unserved
 		}
 	}
-	return s.Store.AddQueueSample(ctx, q, perRepo)
+	if err := s.Store.AddQueueSample(ctx, q, perRepo); err != nil {
+		return err
+	}
+	s.scale(ctx, now, p, settings) // a failure there is no failure of the sample
+	return nil
 }
 
 // queueSampleSpan is how long one queue sample stands for.

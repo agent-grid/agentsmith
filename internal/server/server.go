@@ -64,7 +64,7 @@ type Server struct {
 	Log   *slog.Logger
 	Now   func() time.Time // injectable clock for tests
 
-	mux *http.ServeMux
+	mux *routeMux
 
 	fleet *fleetState // owned by the fleet half (fleet.go)
 	dist  *distState  // what /dl offers (dist.go)
@@ -76,6 +76,7 @@ type Server struct {
 	mcp    *mcpState   // the MCP endpoint (mcp.go)
 	prov   *provState  // run a repo on the fleet (provision.go)
 	burst  *burstState // on-demand VMs (burst_loop.go)
+	scaler scalerState // start and stop of existing machines (scaler.go)
 
 	joinLimit *joinLimiter // /join/<code> and asc_ enrolls (join.go)
 	premints  premintStore // registration tokens minted with a one-time runner token (premint.go)
@@ -96,7 +97,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: http.NewServeMux(), started: time.Now(), joinLimit: newJoinLimiter(), tokens: newTokenSource(cfg)}
+	s := &Server{Cfg: cfg, Store: st, Log: log, Now: time.Now, mux: newRouteMux(), started: time.Now(), joinLimit: newJoinLimiter(), tokens: newTokenSource(cfg)}
 	if st != nil {
 		st.Clock = func() time.Time { return s.Now() }
 		st.GitHubUsable = s.githubUsable
@@ -113,6 +114,7 @@ func New(cfg Config, st *store.Store, log *slog.Logger) (*Server, error) {
 	s.initProvisionMatches()
 	s.initRouting()
 	s.initBurst()
+	s.initScaler()
 	return s, nil
 }
 
