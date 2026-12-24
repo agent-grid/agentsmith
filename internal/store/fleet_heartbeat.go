@@ -57,7 +57,8 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		return out, err
 	}
 	// Liveness and host facts come from the newest receipt: a heartbeat that
-	// commits after a later one never moves last_seen_at backwards.
+	// commits after a later one never moves last_seen_at backwards. One from the
+	// future is from before the clock was set back, and no later one.
 	h := hb.Host
 	protocol := max(hb.ProtocolVersion, 1)
 	res, err := tx.ExecContext(ctx,
@@ -65,10 +66,11 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 		        uptime_s = ?, agent_version = ?, last_seen_at = ?, protocol_version = ?, runs_as_root = ?, swap_total = ?,
 		        heartbeat_received_ns = ?, runner_snapshot_current = 0
 		 WHERE id = ? AND revoked_at IS NULL AND token_hash IS NOT NULL
-		   AND (last_seen_at IS NULL OR last_seen_at <= ?)
-		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns <= ?)`,
+		   AND (last_seen_at IS NULL OR last_seen_at NOT BETWEEN ? AND ?)
+		   AND (heartbeat_received_ns IS NULL OR heartbeat_received_ns NOT BETWEEN ? AND ?)`,
 		h.Hostname, h.OS, h.Arch, h.CPUModel, h.Cores, clampU64(h.MemTotal), h.Kernel,
-		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), nullU64(h.SwapTotal), now.UnixNano(), machineID, Unix(now), now.UnixNano())
+		clampU64(h.UptimeS), h.AgentVersion, Unix(now), protocol, boolInt(h.RunsAsRoot), nullU64(h.SwapTotal), now.UnixNano(), machineID,
+		Unix(now)+1, Unix(now.Add(ClockSlack)), now.UnixNano()+1, now.Add(ClockSlack).UnixNano())
 	latest := oneRow(res, err)
 	if errors.Is(latest, ErrNotFound) {
 		var live int

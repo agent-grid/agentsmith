@@ -488,7 +488,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	if age := now.Sub(readAt); age < 0 || age > scalerSendAge {
 		return false, readAt, why, nil
 	}
-	if now.Sub(p.queue.ReadAt) > store.QueueStaleAfter { // it was not a moment ago
+	if store.ReadTooOld(p.queue.ReadAt, now, store.QueueStaleAfter) { // it was not a moment ago
 		return false, readAt, scaler.Refusal{Reason: scaler.Stale}, nil
 	}
 	if held := p.stopsHeld(now); held != "" && row.Action == "stop" { // nor was this

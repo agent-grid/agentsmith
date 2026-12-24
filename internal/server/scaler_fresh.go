@@ -294,7 +294,8 @@ func (s *Server) scalerClient(ctx context.Context) (client *github.Client, login
 	return client, !ok && cred.Source != api.SourceAppToken
 }
 
-func recent(a, b time.Time) bool { return a.Sub(b).Abs() <= scalerListAge }
+// recent: a list read at at may be concluded from at now.
+func recent(now, at time.Time) bool { return !store.ReadTooOld(at, now, scalerListAge) }
 
 // newestLists puts what the scaler read of GitHub's runners over the stored
 // lists, where it is newer. With strict every list older than scalerListAge is
@@ -305,7 +306,8 @@ func (s *Server) newestLists(now time.Time, p *waitPicture, strict bool) {
 	for scope, l := range s.scaler.lists {
 		select {
 		case <-l.done:
-			if l.err == nil && recent(now, l.at) && l.at.After(p.listing.lists[scope].at) {
+			// One stored before the clock was set back is not newer.
+			if at := p.listing.lists[scope].at; l.err == nil && recent(now, l.at) && (l.at.After(at) || store.Ahead(at, now)) {
 				p.useList(scope, l.runners, l.at)
 			}
 		default:
