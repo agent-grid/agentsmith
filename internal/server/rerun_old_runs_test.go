@@ -100,6 +100,14 @@ func TestFullSyncReadsAnOldRunStartedAgain(t *testing.T) {
 	if q := e.status().Queue; q.RunsUnread != 0 {
 		t.Fatalf("after a full sync: %+v, want no unread run", q)
 	}
+	// The fast reads after it go on reading the run: the job is not left as
+	// one that only an earlier read saw.
+	e.hub.edit(func() { e.hub.paths = nil })
+	e.read(4 * time.Minute)
+	if q := e.queue(); len(q.Waiting) != 1 || q.Waiting[0].EarlierRead || e.hub.runReads("7") == 0 || e.holds() != "" {
+		t.Fatalf("the fast read after the full sync: waiting %+v, %d requests for the run, stops held: %q; want the job read by this read",
+			q.Waiting, e.hub.runReads("7"), e.holds())
+	}
 }
 
 // A run created 5 days ago that GitHub still shows as queued, and one that is
