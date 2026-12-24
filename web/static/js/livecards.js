@@ -10,6 +10,7 @@ import { fleetGroups, waitKind, waitedS, oldList } from './waiting.js';
 import { staleMark } from './stale.js';
 import { lastRead } from './clock.js';
 import { OWN_NO_AGENT } from './providers.js';
+import { drainHolds } from './drain.js';
 
 // Where the figures lead (SPEC.md §7 "Figures are links"). Runners have no
 // list of their own: they are on the Machines page, by machine.
@@ -124,7 +125,7 @@ function machinesTile(d, { machines, inScope }) {
     label: 'Machines online', value: m.online, of: `of ${m.total}`, href: `${MACHINES}?status=online`,
     // The list has no filter that leaves draining machines out.
     hrefNote: m.draining ? `opens the ${fmtNum(m.online + m.draining)} machines that are not offline: draining ones are listed too` : null, tone: up ? 'ok' : null,
-    sub: [machinesButton(m.offline, 'offline', pick(m.offline, x => x.status === 'offline' && !x.drain && !x.stopped)), machinesButton(m.draining, 'draining', pick(m.draining, x => !!x.drain))],
+    sub: [machinesButton(m.offline, 'offline', pick(m.offline, x => x.status === 'offline' && !drainHolds(x) && !x.stopped)), machinesButton(m.draining, 'draining', pick(m.draining, drainHolds))],
     info: ['Online: a heartbeat in the last 30 s.', 'A draining machine counts only as draining.'],
   });
 }
