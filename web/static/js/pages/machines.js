@@ -141,7 +141,7 @@ function runnersCell(m) {
   if (waiting && old) waiting += ` (jobs ${old})`;
   const stopped = m.runners.stopped || 0;
   const notes = [
-    stopped > 0 ? `${stopped} stopped on purpose` : null,
+    stopped > 0 ? `${m.runners.online} online · ${stopped} stopped on purpose` : null,
     m.runners.reserved > 0 && !(m.waiting && m.waiting.idle || []).some(it => it.reason === 'release_only') ? `${m.runners.reserved} reserved for releases` : null,
     waiting || (m.idle_cant_take > 0 ? `${m.idle_cant_take} idle can't take the waiting jobs` : null),
   ].filter(Boolean);

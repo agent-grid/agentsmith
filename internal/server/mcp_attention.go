@@ -165,7 +165,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 			fresh(mcp.KindObservedRunnerExposed, m.LastSeenAt)
 		}
 		for _, r := range mm.runners {
-			if r.Managed || len(r.Exposed) == 0 || r.StoppedOnPurpose() {
+			if r.Managed || len(r.Exposed) == 0 {
 				continue
 			}
 			add(mcp.AttentionItem{ID: mcp.KindObservedRunnerExposed + ":" + m.ID + ":" + r.RootHash, Kind: mcp.KindObservedRunnerExposed,

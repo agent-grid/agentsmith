@@ -60,7 +60,7 @@ const { reasonText } = await import("./js/routing.js");
 console.log("routing", reasonText({ reason: "stopped" }, "acme/web"));
 process.exit(0);`)
 	want := `counts 5 4 0 1
-row 1 stopped on purpose
+row 4 online · 1 stopped on purpose
 page 1 0
 pill offline|offline|Stopped on purpose|idle
 overview 1 0 true false

@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,5 +114,25 @@ func TestRouteLineStopped(t *testing.T) {
 	}
 	if l := line(routeRunner{labels: []string{"ci"}, stopped: true}); l.Reason != api.RoutingLabelMismatch {
 		t.Errorf("a stopped one without the label: %+v", l)
+	}
+}
+
+// Stopped on purpose is no answer to an exposed folder: the security item stays.
+func TestStoppedRunnerStaysExposed(t *testing.T) {
+	e := newTestEnv(t)
+	e.freeze()
+	er := e.mustEnroll()
+	host := testHost("build-1")
+	host.OS = "windows"
+	hb := api.Heartbeat{SentAt: e.now(), Host: host, RunnersOK: true, Runners: []api.RunnerState{
+		{RootHash: "00000000000a", Name: "build-1-a", Scope: "acme/web", ServiceState: api.ServiceDisabled, Exposed: []string{api.ExposedWrite}},
+	}}
+	if code, out := e.heartbeat(er.AgentToken, hb); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	got := items(structured(t, callTool(t, e.srv, "what_needs_attention", nil)), "items")
+	want := mcp.KindObservedRunnerExposed + ":" + er.MachineID + ":00000000000a"
+	if !slices.ContainsFunc(got, func(it any) bool { return it.(map[string]any)["id"] == want }) {
+		t.Fatalf("items %v, want %s among them", got, want)
 	}
 }
