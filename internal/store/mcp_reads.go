@@ -14,6 +14,7 @@ import (
 type SeriesPoint struct {
 	T           time.Time
 	CPUPct      float64
+	CPUMaxPct   float64  // highest sample in the bucket
 	MemPct      *float64 // nil when the machine's memory total is unknown
 	DiskPct     *float64 // nil when no sample in the bucket has a disk total
 	Load1       *float64 // nil when no sample in the bucket has a load (Windows)
@@ -25,7 +26,7 @@ type SeriesPoint struct {
 func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.Time, bucket time.Duration, memTotal uint64) ([]SeriesPoint, error) {
 	b := max(int64(bucket/time.Second), 1)
 	rows, err := s.DB.QueryContext(ctx,
-		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), AVG(mem_used), AVG(load1), AVG(runners_busy),
+		`SELECT (t / ?) * ? AS bt, AVG(cpu_pct), MAX(cpu_pct), AVG(mem_used), AVG(load1), AVG(runners_busy),
 		        AVG(CASE WHEN disk_total > 0 THEN MIN(100.0, disk_used * 100.0 / disk_total) END)
 		 FROM samples WHERE machine_id = ? AND t >= ? GROUP BY bt ORDER BY bt`,
 		b, b, machineID, Unix(since))
@@ -39,7 +40,7 @@ func (s *Store) MachineSeries(ctx context.Context, machineID string, since time.
 		var bt int64
 		var mem float64
 		var busy, disk sql.NullFloat64
-		if err := rows.Scan(&bt, &p.CPUPct, &mem, &p.Load1, &busy, &disk); err != nil {
+		if err := rows.Scan(&bt, &p.CPUPct, &p.CPUMaxPct, &mem, &p.Load1, &busy, &disk); err != nil {
 			return nil, err
 		}
 		p.T = Time(bt)

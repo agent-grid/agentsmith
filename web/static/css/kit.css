@@ -192,6 +192,10 @@ a.stat-value:hover { color: var(--as-link); }
   .chart .line, .chart .outside { stroke: CanvasText; }
   .legend .swatch.outside { border-top-color: CanvasText; }
   .chart .area { fill: Highlight; }
+  .chart .peak-band { fill: Highlight; opacity: 0.4; }
+  .chart .peak-line { stroke: CanvasText; stroke-dasharray: 3 2; }
+  .chart .peak-dot { fill: CanvasText; }
+  .legend .swatch.peak { background: Highlight; border-top: 1px dashed CanvasText; }
 }
 
 /* Copy: one line of text that scrolls sideways, and a fixed-size icon

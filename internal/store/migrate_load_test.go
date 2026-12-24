@@ -109,4 +109,8 @@ func TestMigrateSamplesNullableLoad(t *testing.T) {
 	if err != nil || len(mp) != 1 || mp[0].Load1 != nil {
 		t.Fatalf("MCP series: %+v %v", mp, err)
 	}
+	mp, err = s.MachineSeries(ctx, "m_1", time.Unix(150, 0), time.Minute, 0)
+	if err != nil || len(mp) != 1 || mp[0].CPUPct != 25 || mp[0].CPUMaxPct != 30 {
+		t.Fatalf("MCP series max: %+v %v", mp, err)
+	}
 }
