@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -9,31 +10,111 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
-// The dry run's two sentences (SPEC.md §3.7): what would
-// run now, what holds it down, and the last 24 hours with how much of them
-// was recorded.
+// The dry run's panel in sentences (SPEC.md §3.7): how many VMs would start,
+// what holds the rest back and which setting that is, and what the last 24
+// hours would have cost, with how much of them was recorded. The limits are
+// those of the saved settings.
 func TestBurstWords(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, `const b = await import("./js/burst.js");
+const set = { wait_s: 600, max_vms: 6, max_vm_hours_per_day: 48, max_usd_per_day: 10 };
 const day = (peak_vms, vm_hours, hours_covered, peak_unserved = 0) => ({ peak_vms, vm_hours, usd: vm_hours / 2, hours_covered, peak_unserved });
-const say = x => console.log(b.burstWords({ max_usd_per_day: 10, ...x }).join(" "));
-say({ wanted: 0, groups: [], day: day(0, 0, 0) });
-say({ wanted: 1, groups: [], day: day(1, 0.5, 3) });
-say({ wanted: 6, unserved: 1, reason: "max_vms", groups: [], day: day(6, 41.25, 24, 29) });
-say({ wanted: 0, unserved: 3, reason: "hours_cap", groups: [], day: day(0, 0, 24, 1) });
+const say = (x, more) => console.log(b.burstWords({ max_usd_per_day: 10, unserved: 0, groups: [], ...x }, { ...set, ...more }).join(" / ").replace(" This is a dry run: nothing is started and nothing is spent.", " DRY."));
+say({ wanted: 0, day: day(0, 0, 0) });
+say({ wanted: 1, day: day(1, 0.5, 3) }, { wait_s: 90 });
+say({ wanted: 6, unserved: 1, reason: "max_vms", day: day(6, 41.25, 24, 29) });
+say({ wanted: 0, unserved: 1, reason: "max_vms", existing_no_agent: 1, day: day(1, 1, 24) }, { max_vms: 1 });
+say({ wanted: 0, unserved: 3, reason: "hours_cap", existing_no_agent: 2, day: day(0, 0, 24, 1) });
+say({ wanted: 0, unserved: 3, reason: "spend_cap", day: day(2, 30, 24) });
+say({ wanted: 0, reason: "stale", day: day(2, 1, 24) });
 const read_at = new Date().toISOString(), hm = new Date(read_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-for (const jobs of [1, 92]) console.log(b.burstWords({ wanted: 5, groups: [], day: day(0, 0, 0), earlier_read: { jobs, read_at } })[0].replace(hm, "HH:MM").replace(/ [^ ]+\.$/, " ZONE."));
-say({ wanted: 0, reason: "stale", groups: [], day: day(2, 1, 24) });
-console.log(["not_overdue", "public_repo", "no_pool", "idle_runner", "max_vms", "hours_cap", "spend_cap", "stale", undefined].map(b.burstReason).join("|"));`)
+for (const jobs of [1, 92]) console.log(b.burstWords({ wanted: 5, as_of: read_at, day: day(0, 0, 0), earlier_read: { jobs, read_at } }, set).join(" / ").replaceAll(hm, "HH:MM").replace(/(HH:MM) [^ .]+/g, "$1 ZONE"));`)
 	want := strings.Join([]string{
-		"Would run no cloud VM now. Nothing recorded yet for the last 24 hours.",
-		"Would run 1 cloud VM now. Last 24 hours: at most 1 VM at once, about 0.5 VM-hours, from the 3.0 h recorded, about $0.25 of the $10.00 a day allowed.",
-		"Would run 6 cloud VMs now (VM limit reached). 1 more job would still wait. Last 24 hours: at most 6 VMs at once, about 41.3 VM-hours, about $20.63 of the $10.00 a day allowed. At the worst moment 29 more jobs would still have waited.",
-		"Would run no cloud VM now (the day's VM-hours are used). 3 jobs would still wait. Last 24 hours: at most 0 VMs at once, about 0.0 VM-hours, about $0.00 of the $10.00 a day allowed. At the worst moment 1 job would still have waited.",
-		"Would run 5 cloud VMs now. 1 of the waiting jobs was last read HH:MM ZONE.",
-		"Would run 5 cloud VMs now. 92 of the waiting jobs were last read HH:MM ZONE.",
-		"Would run no cloud VM now (GitHub was not read recently). Last 24 hours: at most 2 VMs at once, about 1.0 VM-hours, about $0.50 of the $10.00 a day allowed.",
-		"Not waiting long enough yet|Public repositories get no on-demand VMs|Not allowed in Settings|Left to your free runners|VM limit reached|The day's VM-hours are used|The day's spend limit is reached|GitHub was not read recently|",
+		"If cloud VMs were turned on, none would start now. DRY. / Nothing was recorded in the last 24 hours, so there is no cost to show.",
+		"If cloud VMs were turned on, 1 would start now for a job that has waited over 1.5 min. DRY. / The last 24 hours would have cost about $0.25; your limit is $10.00 a day. That is 0.5 VM-hours (the hours of all VMs added up), with at most 1 VM at once. Only 3.0 of the 24 hours were recorded, so the real numbers may be higher.",
+		"If cloud VMs were turned on, 6 would start now for jobs that have waited over 10 min. DRY. / 1 more job would keep waiting, because your limit is 6 VMs at once. To change it, see “VMs at once, at most” above. / The last 24 hours would have cost about $20.63; your limit is $10.00 a day. That is 41.3 VM-hours (the hours of all VMs added up), with at most 6 VMs at once. Your limits would have kept up to 29 jobs waiting at a time.",
+		"If cloud VMs were turned on, none would start now. DRY. / 1 job would keep waiting, because your limit is 1 VM at once. To change it, see “VMs at once, at most” above. / 1 runner has the labels of your cloud VMs but no AgentSmith agent. It counts toward your limit of 1 VM at once. / The last 24 hours would have cost about $0.50; your limit is $10.00 a day. That is 1.0 VM-hours (the hours of all VMs added up), with at most 1 VM at once.",
+		"If cloud VMs were turned on, none would start now. DRY. / 3 jobs would keep waiting, because your limit is 48 VM-hours a day and the last 24 hours would have used it up. To change it, see “VM-hours a day, at most”, under “More limits” above. / 2 runners have the labels of your cloud VMs but no AgentSmith agent. They count toward your limit of 6 VMs at once. / In the last 24 hours no cloud VM would have started. Your limits would have kept up to 1 job waiting at a time.",
+		"If cloud VMs were turned on, none would start now. DRY. / 3 jobs would keep waiting, because your limit is $10.00 a day and the last 24 hours would have used it up. To change it, see “Spend a day, at most, US$” above. / The last 24 hours would have cost about $15.00; your limit is $10.00 a day. That is 30.0 VM-hours (the hours of all VMs added up), with at most 2 VMs at once.",
+		"How many cloud VMs would start now is not known: the list of waiting jobs is not up to date. DRY. / The last 24 hours would have cost about $0.50; your limit is $10.00 a day. That is 1.0 VM-hours (the hours of all VMs added up), with at most 2 VMs at once.",
+		"If cloud VMs were turned on, 5 would start now for jobs that have waited over 10 min. This is a dry run: nothing is started and nothing is spent. Read at HH:MM ZONE. / Nothing was recorded in the last 24 hours, so there is no cost to show. / 1 of the waiting jobs was last seen on GitHub at HH:MM ZONE and may have started since.",
+		"If cloud VMs were turned on, 5 would start now for jobs that have waited over 10 min. This is a dry run: nothing is started and nothing is spent. Read at HH:MM ZONE. / Nothing was recorded in the last 24 hours, so there is no cost to show. / 92 of the waiting jobs were last seen on GitHub at HH:MM ZONE and may have started since.",
+	}, "\n")
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Each reason that the decision gives a row, taken from its source, has a
+// sentence, with the saved limits.
+func TestBurstReasonsHaveWords(t *testing.T) {
+	t.Parallel()
+	read := func(file, re string) [][]string {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return regexp.MustCompile(re).FindAllStringSubmatch(string(b), -1)
+	}
+	code := map[string]string{}
+	for _, m := range read("../internal/api/burst.go", `(BurstReason\w+)\s+= "(\w+)"`) {
+		code[m[1]] = m[2]
+	}
+	want := map[string]string{
+		"":            "One for each job that waited that long.",
+		"not_overdue": "No job has waited over 10 min yet.",
+		"public_repo": "Public repositories get no cloud VMs.",
+		"no_pool":     "This repository with these labels is not in the list “Jobs that may use them” above.",
+		"idle_runner": "Free runners of yours can take 2 of these jobs.",
+		"max_vms":     "Your limit of 6 VMs at once allows no more.",
+		"hours_cap":   "Your limit of 48 VM-hours a day would be used up.",
+		"spend_cap":   "Your limit of $10.00 a day would be used up.",
+		"stale":       "GitHub was not read recently.",
+	}
+	used := map[string]bool{"": true}
+	for _, m := range read("../internal/burst/burst.go", `api\.(BurstReason\w+)`) {
+		if used[code[m[1]]] = true; code[m[1]] == "" || want[code[m[1]]] == "" {
+			t.Errorf("%s (%q) has no sentence here", m[1], code[m[1]])
+		}
+	}
+	if len(used) != len(want) {
+		t.Errorf("the decision has %d reasons, this test %d", len(used), len(want))
+	}
+	in, _ := json.Marshal(want)
+	got := runJS(t, `const { burstReason } = await import("./js/burst.js");
+const set = { wait_s: 600, max_vms: 6, max_vm_hours_per_day: 48, max_usd_per_day: 10 };
+for (const [reason, want] of Object.entries(`+string(in)+`)) { const got = burstReason({ overdue: 5, wanted: 3, reason }, set); if (got !== want) console.log(reason, got); }
+console.log(burstReason({ overdue: 1, wanted: 1 }, set), burstReason({ overdue: 3, wanted: 2, reason: "idle_runner" }, set));`)
+	if got != "One for the job that waited that long. A free runner of yours can take 1 of these jobs." {
+		t.Error(got)
+	}
+}
+
+// The table: for which jobs, how many of them waited that long, how many VMs
+// would start and why. A number that may be too high says so, one that is not
+// known is no 0, and without a job to serve it says that.
+func TestBurstDetailRows(t *testing.T) {
+	t.Parallel()
+	got := runJS(t, cardHarness+staleHarness+`
+const { burstDetail } = await import("./js/burst.js");
+const set = { wait_s: 600, max_vms: 6, max_vm_hours_per_day: 48, max_usd_per_day: 10 };
+const g = (overdue, wanted, reason, waiting = 5) => ({ repo: "acme/web", labels: ["linux", "large"], waiting, overdue, wanted, reason });
+const show = (x, st) => { const kids = burstDetail({ wanted: 3, unserved: 0, max_usd_per_day: 10, day: null, groups: [], ...x }, set, st); console.log(squash(kids[1])); let labels = []; walk(kids[1], n => { if (n.tag === "td") labels.push(n.attrs["data-label"]); }); return labels; };
+const groups = [g(3, 2, "idle_runner"), g(1, 1, undefined, 1), g(0, 0, "not_overdue")];
+console.log(show({ groups }).slice(0, 4).join("|"));
+show({ groups, no_agent_unknown: [{ scope: "acme/web", reason: "list_refused" }] });
+show({ groups: [g(3, 0, "stale")], wanted: 0, reason: "stale" });
+show({ groups: [], wanted: 0 });
+show({ groups: [], wanted: 0, reason: "stale" });
+process.exit(0);`)
+	const head = "Repository and labels Waited over 10 min Would start Why acme/web linux large "
+	want := strings.Join([]string{
+		head + "3 of 5 jobs 2 VMs A free runner of yours can take 1 of these jobs. acme/web linux large 1 of 1 job 1 VM One for the job that waited that long. acme/web linux large 0 of 5 jobs No VM No job has waited over 10 min yet.",
+		"Repository and labels|Waited over 10 min|Would start|Why",
+		head + "3 of 5 jobs up to 2 VMs A free runner of yours can take 1 of these jobs. acme/web linux large 1 of 1 job at most 1 VM One for the job that waited that long. acme/web linux large 0 of 5 jobs No VM No job has waited over 10 min yet.",
+		head + "3 of 5 jobs Not known GitHub was not read recently.",
+		"No waiting job could use a cloud VM.",
+		"Nothing was recorded in the last 24 hours, so there is no cost to show.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -90,8 +171,8 @@ say(await call("POST", "/resume", { password: "demo" }));`)
 	}
 }
 
-// #507: from a paused sync the panel says its jobs are last known, and their
-// waits stop at that sync.
+// #507: from a paused sync the panel says its jobs are last known, and since
+// when.
 func TestBurstDetailLastKnown(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
@@ -100,17 +181,15 @@ const { overviewBurst, BURST_DEMO } = await import("./js/mock_burst.js");
 const { staleSync } = await import("./js/stale.js");
 const now = Date.now(), ago = m => new Date(now - m * 60e3).toISOString();
 const groups = [{ repo: "acme/web", labels: ["self-hosted", "large"], jobs: 2, eligible: 0, eligible_busy: 0, oldest_created_at: ago(22) }];
-const b = overviewBurst({ ...BURST_DEMO, wait_s: 600 }, { groups, stale: true, as_of: ago(20) }, now);
+const set = { ...BURST_DEMO, wait_s: 600 };
+const b = overviewBurst(set, { groups, stale: true, as_of: ago(20) }, now);
 console.log(b.wanted, b.reason, b.groups[0].overdue);
-console.log(burstDetail(b, staleSync({ configured: true, stale: true, last_success_at: ago(20), pause_reason: "github_reserve", next_retry_at: ago(-30) })).map(squash).join(" "));
+console.log(burstDetail(b, set, staleSync({ configured: true, stale: true, last_success_at: ago(20), pause_reason: "github_reserve", next_retry_at: ago(-30) })).map(squash).join(" "));
 process.exit(0);`)
-	for _, want := range []string{"0 stale 0\n", "Waiting, last known", "Oldest wait, last known", " 2m 00s ", "Waiting jobs: As of ", "GitHub sync paused until ", "Would run no cloud VM now (GitHub was not read recently)."} {
+	for _, want := range []string{"0 stale 0\n", "Waited over 10 min, last known", " 0 of 2 jobs Not known GitHub was not read recently.", "Waiting jobs: As of ", "GitHub sync paused until ", "How many cloud VMs would start now is not known: "} {
 		if !strings.Contains(got, want) {
 			t.Errorf("lacks %q in\n%s", want, got)
 		}
-	}
-	if strings.Contains(got, "22m 00s") {
-		t.Errorf("the wait grew:\n%s", got)
 	}
 }
 
@@ -250,6 +329,7 @@ api.overview = (...a) => new Promise((ok, no) => { reads.push({ ok, no, a }); })
 const group = { repo: "acme/web", labels: ["linux"], waiting: 3, overdue: 2, wanted: 2, oldest_created_at: new Date().toISOString() };
 const ov = (wanted, x) => ({ github: { stale: false }, burst: { mode: "dry_run", wanted, unserved: 0, max_usd_per_day: 10, groups: [group], day: { hours_covered: 0 }, ...x } });
 const store = makeStore({ burst: { ...BURST_DEMO, mode: "off" } });
+api.settings = async () => ({ burst: { ...BURST_DEMO, max_vms: 7, wait_s: 720 } }); // as changed elsewhere
 api.patchSettings = async p => ({ burst: { ...store.st.burst, ...p.burst } });
 const mode = new Node("select");
 const { el } = dryRunPanel(store, () => mode.focus()), body = () => text(el.kids[1]);
@@ -290,7 +370,7 @@ stale.github = { configured: true, stale: true, last_success_at: old };
 stale.burst.groups = [{ ...group, wanted: 0, reason: "stale", oldest_created_at: new Date(Date.parse(old) - 120e3).toISOString() }];
 reads.shift().ok(stale);
 await tick(5);
-console.log("stale: " + ["Waiting, last known", "Oldest wait, last known", " 2m 00s ", "Waiting jobs: As of ", "Would run no cloud VM now (GitHub was not read recently)."].filter(x => !body().includes(x)).join() + "|");
+console.log("stale: " + ["Waited over 12 min, last known", "Not known", "Waiting jobs: As of ", "would start now is not known"].filter(x => !body().includes(x)).join() + "|");
 await store.burst({ max_vms: 6 });
 find(el, n => n.classList.contains("panel-head")).focus();
 await store.burst({ mode: "off" });
@@ -307,7 +387,7 @@ await store.burst({ mode: "off" });
 console.log("focus left alone: " + (document.activeElement === null));
 `)
 	table := func(n string) string {
-		return "Jobs ask for Repository Waiting Too long Oldest wait VMs Why not more linux acme/web 3 2 0s 2 – not available Would run " + n + " cloud VMs now. Nothing recorded yet for the last 24 hours. | 0 open"
+		return "If cloud VMs were turned on, " + n + " would start now for jobs that have waited over 12 min. This is a dry run: nothing is started and nothing is spent. Repository and labels Waited over 12 min Would start Why acme/web linux 2 of 3 jobs 2 VMs One for each job that waited that long. Nothing was recorded in the last 24 hours, so there is no cost to show. | 0 open"
 	}
 	want := strings.Join([]string{
 		"off: hidden | 0 open",
@@ -357,6 +437,7 @@ Node.prototype.scrollIntoView = function () { log.push(this.attrs.id); };
 api.overview = () => new Promise(r => { answer = r; });
 api.burst = async () => null;
 const st = await api.settings();
+api.settings = async () => st; // the panel's own read, without the mock's delay
 const open = async (query, mode) => {
   log = []; document.activeElement = null; window.scrollY = 700;
   view({ ...ctx, main: new Node("main"), query: new URLSearchParams(query) }, { ...st, burst: { ...BURST_DEMO, mode } });

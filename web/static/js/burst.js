@@ -2,7 +2,7 @@
 // it with what a dry run would do, and the Overview's line about that. The
 // server decides and matches; this only puts it in words. This version has the
 // dry run only: nothing here can start a VM.
-import { h, fmtDur, fmtNum } from './dom.js';
+import { h, fmtNum } from './dom.js';
 import * as kit from './kit/index.js';
 import * as ui from './ui.js';
 import { api } from './api.js';
@@ -11,86 +11,97 @@ import { azureFold, azureLabel } from './burstazure.js';
 import { burstStatus } from './burststatus.js';
 import { confirmPassword } from './confirmpw.js';
 import { clockOrStamp } from './clock.js';
-import { asOfClock, staleLine, staleSync, waitsTo } from './stale.js';
+import { staleLine, staleSync } from './stale.js';
 import { noAgentUnknownWords, oldListWords } from './waiting.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-// Why a label set gets fewer VMs than it has overdue jobs, in words.
-const REASONS = {
-  not_overdue: 'Not waiting long enough yet',
-  public_repo: 'Public repositories get no on-demand VMs',
-  no_pool: 'Not allowed in Settings',
-  idle_runner: 'Left to your free runners',
-  max_vms: 'VM limit reached',
-  hours_cap: 'The day\'s VM-hours are used',
-  spend_cap: 'The day\'s spend limit is reached',
-  stale: 'GitHub was not read recently',
-};
-export const burstReason = code => (code ? REASONS[code] || code : '');
-
-// Jobs left waiting: "more" only beside jobs that would get a VM.
-const left = (n, served) => (served ? plural(n, 'more job', 'more jobs') : plural(n, 'job', 'jobs'));
-
 const usd = v => `$${Number(v).toFixed(2)}`;
+const minutes = s => `${+(s / 60).toFixed(2)} min`;
 
-// The dry run's notes: now, the last 24 hours, and what the count can't see.
-export function burstWords(b) {
-  const now = `${b.wanted ? `Would run ${plural(b.wanted, 'cloud VM', 'cloud VMs')} now` : 'Would run no cloud VM now'}${
-    b.reason ? ` (${burstReason(b.reason).replace(/^(?!GitHub|VM)[A-Z]/, c => c.toLowerCase())})` : ''}.${
-    b.unserved ? ` ${left(b.unserved, b.wanted)} would still wait.` : ''}${
-    b.earlier_read ? ` ${b.earlier_read.jobs} of the waiting jobs ${b.earlier_read.jobs === 1 ? 'was' : 'were'} last read ${clockOrStamp(b.earlier_read.read_at)}.` : ''}`;
+// Each limit as a reader knows it, and the field of the card that sets it.
+const LIMIT = {
+  max_vms: b => [`${plural(b.max_vms, 'VM', 'VMs')} at once`, '“VMs at once, at most”'],
+  hours_cap: b => [`${plural(b.max_vm_hours_per_day, 'VM-hour', 'VM-hours')} a day`, '“VM-hours a day, at most”, under “More limits”'],
+  spend_cap: b => [`${usd(b.max_usd_per_day)} a day`, '“Spend a day, at most, US$”'],
+};
+
+// burstReason is what a row (BurstGroup) says about its number of VMs. set:
+// the saved settings.
+export function burstReason(g, set) {
+  const free = g.overdue - g.wanted;
+  switch (g.reason) {
+    case undefined: case '': return g.wanted === 1 ? 'One for the job that waited that long.' : 'One for each job that waited that long.';
+    case 'not_overdue': return `No job has waited over ${minutes(set.wait_s)} yet.`;
+    case 'public_repo': return 'Public repositories get no cloud VMs.';
+    case 'no_pool': return 'This repository with these labels is not in the list “Jobs that may use them” above.';
+    case 'idle_runner': return free === 1 ? 'A free runner of yours can take 1 of these jobs.' : `Free runners of yours can take ${free} of these jobs.`;
+    case 'max_vms': return `Your limit of ${LIMIT.max_vms(set)[0]} allows no more.`;
+    case 'hours_cap': case 'spend_cap': return `Your limit of ${LIMIT[g.reason](set)[0]} would be used up.`;
+    case 'stale': return 'GitHub was not read recently.';
+    default: return g.reason;
+  }
+}
+
+// atMost goes before n VMs when they may be too many: runners without an agent
+// can be missing from the count (burstWords says why).
+const atMost = (b, n) => (n && (noAgentUnknownWords(b.no_agent_unknown) || oldListWords(b)) ? (n === 1 ? 'at most ' : 'up to ') : '');
+
+// startNow: how many VMs would start, for jobs that waited so long.
+const startNow = (b, st, long) => (st || b.reason === 'stale' ? 'How many cloud VMs would start now is not known: the list of waiting jobs is not up to date.'
+  : `If cloud VMs were turned on, ${b.wanted ? `${atMost(b, b.wanted)}${b.wanted} would start now for ${b.wanted === 1 ? 'a job that has' : 'jobs that have'} waited ${long}` : 'none would start now'}.`);
+
+// burstWords is the panel in sentences: how many VMs would start, which goes
+// above the table, then what holds the rest back, what the last 24 hours would
+// have cost, and what the numbers can't see. set: the saved settings.
+export function burstWords(b, set, st = null) {
+  const out = [`${startNow(b, st, `over ${minutes(set.wait_s)}`)} This is a dry run: nothing is started and nothing is spent.${b.as_of ? ` Read at ${clockOrStamp(b.as_of)}.` : ''}`];
+  const [limit, field] = LIMIT[b.reason]?.(set) || [];
+  if (b.unserved && limit) out.push(`${plural(b.unserved, b.wanted ? 'more job' : 'job', b.wanted ? 'more jobs' : 'jobs')} would keep waiting, because your limit is ${limit}${b.reason === 'max_vms' ? '' : ' and the last 24 hours would have used it up'}. To change it, see ${field} above.`);
   const n = b.existing_no_agent || 0;
-  const exist = n ? ` ${plural(n, 'runner', 'runners')} without an agent already ${n === 1 ? 'has' : 'have'} these labels: counted as ${n === 1 ? 'a VM that exists' : 'VMs that exist'}, within your VM limit.` : '';
-  const unread = noAgentUnknownWords(b.no_agent_unknown), old = oldListWords(b);
-  const unseen = [unread ? `${unread}. So this may ask for more VMs than you need.` : null,
-    old && b.reason !== 'stale' ? `${old}, and those on it are not counted here. So this may ask for more VMs than you need.` : null].filter(Boolean);
+  if (n) out.push(`${n === 1 ? '1 runner has the labels of your cloud VMs but no AgentSmith agent. It counts' : `${n} runners have the labels of your cloud VMs but no AgentSmith agent. They count`} toward your limit of ${LIMIT.max_vms(set)[0]}.`);
   const d = b.day;
-  if (!d || !d.hours_covered) return [now + exist, 'Nothing recorded yet for the last 24 hours.', ...unseen];
-  const part = d.hours_covered < 23.5 ? `, from the ${fmtNum(d.hours_covered, 1)} h recorded` : '';
-  return [now + exist, `Last 24 hours: at most ${plural(d.peak_vms, 'VM', 'VMs')} at once, about ${fmtNum(d.vm_hours, 1)} VM-hours${part}, about ${usd(d.usd)} of the ${usd(b.max_usd_per_day)} a day allowed.${
-    d.peak_unserved ? ` At the worst moment ${left(d.peak_unserved, d.peak_vms)} would still have waited.` : ''}`, ...unseen];
+  if (!d || !d.hours_covered) out.push('Nothing was recorded in the last 24 hours, so there is no cost to show.');
+  else out.push(`${d.peak_vms ? `The last 24 hours would have cost about ${usd(d.usd)}; your limit is ${usd(b.max_usd_per_day)} a day. That is ${fmtNum(d.vm_hours, 1)} VM-hours (the hours of all VMs added up), with at most ${plural(d.peak_vms, 'VM', 'VMs')} at once.` : 'In the last 24 hours no cloud VM would have started.'}${
+    d.peak_unserved ? ` Your limits would have kept up to ${plural(d.peak_unserved, 'job', 'jobs')} waiting at a time.` : ''}${
+    d.hours_covered < 23.5 ? ` Only ${fmtNum(d.hours_covered, 1)} of the 24 hours were recorded, so the real numbers may be higher.` : ''}`);
+  if (b.earlier_read) out.push(`${b.earlier_read.jobs} of the waiting jobs ${b.earlier_read.jobs === 1 ? 'was' : 'were'} last seen on GitHub at ${clockOrStamp(b.earlier_read.read_at)} and may have started since.`);
+  const unread = noAgentUnknownWords(b.no_agent_unknown), old = oldListWords(b);
+  if (unread) out.push(`${unread}. So fewer VMs may be enough.`);
+  if (old && b.reason !== 'stale') out.push(`${old}, and those on it are not counted here. So fewer VMs may be enough.`);
+  return out;
 }
 
 // dryRunLine is the last line of the Overview, for somebody who does not know
 // the feature; null while there is no dry run. st: staleSync. filtered: a
-// project or runner filter is on, which never narrows the decision. The number
-// is a most when burstWords says that it may be too high.
+// project or runner filter is on, which never narrows the decision.
 export function dryRunLine(b, st = null, filtered = false) {
   if (!b || b.mode !== 'dry_run') return null;
-  const most = noAgentUnknownWords(b.no_agent_unknown) || oldListWords(b) ? (b.wanted === 1 ? 'at most ' : 'up to ') : '';
-  const now = st || b.reason === 'stale' ? 'How many cloud VMs would start now is not known: the list of waiting jobs is not up to date.'
-    : `If cloud VMs were turned on, ${b.wanted ? `${most}${b.wanted} would start now for ${b.wanted === 1 ? 'a job that has' : 'jobs that have'} waited too long` : 'none would start now'}.`;
-  return h('p', { class: 'small muted', 'data-scope': 'on-demand-line' }, `${now}${filtered ? ' This is for the whole fleet, whatever the filter.' : ''} Dry run: nothing is started. `,
+  return h('p', { class: 'small muted', 'data-scope': 'on-demand-line' }, `${startNow(b, st, 'too long')}${filtered ? ' This is for the whole fleet, whatever the filter.' : ''} Dry run: nothing is started. `,
     h('a', { href: '#/settings?burst=dry_run' }, 'Details'));
 }
 
-// burstDetail is what the dry run would do: the table and the notes.
-// st: staleSync, while the waiting jobs are only last known; waits are then as
-// they were at the last sync.
-export function burstDetail(b, st = null) {
-  const at = waitsTo(st);
-  const chips = labels => h('span', { class: 'cap-labels', title: labels.join(', ') }, labels.slice(0, 8).map(l => h('span', { class: 'chip' }, l)),
-    labels.length > 8 ? h('span', { class: 'muted small' }, `and ${labels.length - 8} more`) : null);
+// burstDetail is what the dry run would do: how many VMs would start, for which
+// jobs, and the notes. set: the saved settings. st: staleSync, while the waiting
+// jobs are only last known; how long they waited is then as of the last sync.
+export function burstDetail(b, set, st = null) {
+  const unknown = st || b.reason === 'stale';
   const cols = [
-    { label: 'Jobs ask for', cell: g => chips(g.labels) },
-    { label: 'Repository', cell: g => h('span', { class: 'mono' }, g.repo) },
-    { label: st ? 'Waiting, last known' : 'Waiting', num: true, cell: g => String(g.waiting) },
-    { label: 'Too long', full: 'Waiting too long', num: true, cell: g => String(g.overdue) },
-    { label: st ? 'Oldest wait, last known' : 'Oldest wait', num: true, cell: g => {
-      const wait = fmtDur(Math.max(0, (at - Date.parse(g.oldest_created_at)) / 1000));
-      return st ? h('span', { title: `Had waited ${wait} ${asOfClock(st)}` }, wait) : wait;
-    } },
-    { label: 'VMs', full: 'Cloud VMs it would run', num: true, cell: g => String(g.wanted) },
-    { label: 'Why not more', cell: g => burstReason(g.reason) || kit.dash() },
+    { label: 'Repository and labels', cell: g => [h('div', { class: 'mono' }, g.repo),
+      h('span', { class: 'cap-labels', title: g.labels.join(', ') }, g.labels.slice(0, 8).map(l => h('span', { class: 'chip' }, l)),
+        g.labels.length > 8 ? h('span', { class: 'muted small' }, `and ${g.labels.length - 8} more`) : null)] },
+    { label: `Waited over ${minutes(set.wait_s)}${st ? ', last known' : ''}`, cell: g => `${g.overdue} of ${plural(g.waiting, 'job', 'jobs')}` },
+    { label: 'Would start', cell: g => (unknown ? 'Not known' : g.wanted ? `${atMost(b, g.wanted)}${plural(g.wanted, 'VM', 'VMs')}` : 'No VM') },
+    { label: 'Why', cls: 'burst-why', cell: g => burstReason(g, set) },
   ];
+  const note = scope => t => h('div', { class: 'small cap-note', 'data-scope': scope }, t);
+  const [now, ...rest] = burstWords(b, set, st).map(note('burst-note'));
   let table = null;
   if (b.groups.length) {
-    table = ui.table(cols, b.groups, { rowKey: g => `burst:${g.repo}:${g.labels.join(',')}`.toLowerCase() });
+    table = ui.table(cols, b.groups, { rowKey: g => `burst:${g.repo}:${g.labels.join(',')}`.toLowerCase(), cls: 'burst-vms' });
     for (const [k, v] of [['tabindex', '0'], ['role', 'region'], ['aria-label', 'What would start, table']]) table.setAttribute(k, v);
-  }
-  return [table, st ? h('div', { class: 'small cap-note', 'data-scope': 'burst-stale' }, `Waiting jobs: ${staleLine(st)}`) : null,
-    ...burstWords(b).map(t => h('div', { class: 'small cap-note', 'data-scope': 'burst-note' }, t))].filter(Boolean);
+  } else if (!unknown) table = note('burst-none')('No waiting job could use a cloud VM.');
+  return [now, table, st ? note('burst-stale')(`Waiting jobs: ${staleLine(st)}`) : null, ...rest].filter(Boolean);
 }
 
 // dryRunPanel is the Settings panel below the card, hidden unless the saved
@@ -102,10 +113,10 @@ export function dryRunPanel(store, leave = () => {}) {
   const el = h('section', { class: 'panel capability-panel', id: 'burst-dry-run', tabindex: '-1', 'data-scope': 'panel:What would start' },
     h('div', { class: 'panel-head' }, h('h2', null, 'What would start'), h('span', { class: 'tag' }, 'Dry run'),
       kit.infoTip([
-        'What would start for the jobs waiting now. No VM is created and nothing is spent.',
-        'One VM per job that has waited too long, oldest first, up to your limits. Each of your free runners that can take one of these jobs saves one VM.',
-        'Online runners that GitHub lists and no agent reports count too: an idle one takes a job, and one with the labels of an allowed set counts as a VM that exists.',
-        'VM-hours and money are estimates: the number of VMs over time, at the hourly price in Settings. Not a bill. Jobs on GitHub-hosted labels and jobs that name no label are left out.',
+        'One cloud VM for each job that has waited too long, oldest first, up to your limits. A free runner of yours that can take one of these jobs saves a VM.',
+        'Online runners that GitHub lists and no AgentSmith agent reports count too: a free one takes a job, and one with the labels of your cloud VMs counts as one of them.',
+        'The cost is an estimate, not a bill: the hours VMs would have run, at “Price of a VM an hour” under “More limits”.',
+        'Jobs on GitHub-hosted labels and jobs that name no label are left out.',
       ], { label: 'About on-demand runners', key: 'burst' })),
     body);
   let turn = 0, saved = '';
@@ -126,8 +137,10 @@ export function dryRunPanel(store, leave = () => {}) {
     show([kit.emptyState({ text: 'Reading what would start…', inline: true })]);
     let kids = null;
     try {
-      const { burst, github } = await api.overview('1h'); // the decision is the same for each window
-      if (burst && burst.mode === 'dry_run') kids = burstDetail(burst, staleSync(github)); // else: changed elsewhere
+      // The decision is the same for each window. The settings are read with it:
+      // those of the page may be older, when somebody else changed them.
+      const [{ burst, github }, set] = await Promise.all([api.overview('1h'), api.settings()]);
+      if (burst && burst.mode === 'dry_run') kids = burstDetail(burst, set.burst, staleSync(github)); // else: changed elsewhere
     } catch (err) {
       kids = [kit.errorState({ what: 'what would start', err, retry: read, inline: true })];
     }
