@@ -48,20 +48,47 @@ const jobsRereadAfterLow = 15 * time.Minute
 // the fourth comes about 21 minutes after the first.
 const goneAfterNotFound = 4
 
+// pollLoop runs the full sync and, between two of them, the fast queue read
+// (queue_read.go), one at a time. A wake runs the full sync, unless it is a
+// sync on request that asked for the fast read.
 func (s *Server) pollLoop(ctx context.Context) {
+	var nextFull, nextQueue time.Time // zero: due now
+	woken := true
 	for ctx.Err() == nil {
-		delay, err := s.pollCycle(ctx)
-		if err != nil && ctx.Err() == nil {
-			s.Log.Warn("could not run GitHub poll cycle")
+		start := time.Now()
+		switch {
+		case woken && s.jobs.retry.pending() != "" && !s.jobs.retry.wantsFull(), !woken && start.Before(nextFull):
+			delay, err := s.queueCycle(ctx)
+			if err != nil && ctx.Err() == nil {
+				s.Log.Warn("could not run GitHub queue read")
+			}
+			nextQueue = time.Now().Add(delay)
+		default:
+			delay, err := s.pollCycle(ctx)
+			if err != nil && ctx.Err() == nil {
+				s.Log.Warn("could not run GitHub poll cycle")
+			}
+			// A full sync read the queue too: the fast read is due an interval on.
+			end := time.Now()
+			nextFull, nextQueue = end.Add(delay), end.Add(s.queueInterval(ctx))
 		}
-		timer := time.NewTimer(delay)
+		timer := time.NewTimer(max(0, time.Until(minTime(nextFull, nextQueue))))
 		select {
 		case <-ctx.Done():
 		case <-s.jobs.wake:
+			woken = true
 		case <-timer.C:
+			woken = false
 		}
 		timer.Stop()
 	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }
 
 type pollCycle struct {
@@ -138,7 +165,7 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return delay, err
 	}
-	status.Stale = false // computed on every read, never stored
+	status.Stale, status.Queue = false, nil // computed on every read, never stored
 	now := s.Now().UTC().Truncate(time.Second)
 	repos := store.CanonicalJobRepos(settings.WatchedRepos)
 	status.Configured, status.WatchedRepos = cred.usable(), len(repos) // as githubStatus says it
@@ -276,6 +303,8 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	// jobs it read count as confirmed, so only now is the queue known
 	// (#170 review: sampling before the status was saved stored a false 0).
 	if cycle.liveOK {
+		// It read every open run it lists: a queue read as well.
+		s.queueWasRead(ctx, now, nil)
 		at := s.Now().UTC().Truncate(time.Second)
 		if err := s.recordQueueSample(ctx, at); err == nil {
 			s.offerBurstSample(ctx, at)

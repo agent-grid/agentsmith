@@ -447,6 +447,11 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		if (q.Unconfirmed && !q.LastKnown) || !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
 			continue
 		}
+		// A wait over the limit counts only when the read it is measured to
+		// saw the job waiting (SPEC.md §3.1 "Queue read").
+		if status.Queue != nil && status.Queue.ReadAt != nil && (q.ConfirmedAt == nil || q.ConfirmedAt.Unix() < status.Queue.ReadAt.Unix()) {
+			continue
+		}
 		labels := cleanLabels(q.Labels)
 		slices.Sort(labels)
 		k := key{strings.ToLower(q.Repo), strings.Join(labels, ",")}

@@ -83,8 +83,8 @@ func TestLiveTotalsPastTheListCap(t *testing.T) {
 			oldest      time.Duration
 			listed      int
 		}{
-			{"", "", api.OpenTotals{Total: 250, Waiting: 218, Queued: 217, Running: 30, RunningFleet: 21, RunningOwnNoAgent: 3, Unconfirmed: 2}, 218 * time.Second, 200},
-			{"&repos=acme/web", "acme/web", api.OpenTotals{Total: 232, Waiting: 200, Queued: 199, Running: 30, RunningFleet: 21, RunningOwnNoAgent: 3, Unconfirmed: 2}, 200 * time.Second, 200},
+			{"", "", api.OpenTotals{Total: 250, Waiting: 217, Queued: 217, Pending: 1, Running: 30, RunningFleet: 21, RunningOwnNoAgent: 3, Unconfirmed: 2}, 218 * time.Second, 200},
+			{"&repos=acme/web", "acme/web", api.OpenTotals{Total: 232, Waiting: 199, Queued: 199, Pending: 1, Running: 30, RunningFleet: 21, RunningOwnNoAgent: 3, Unconfirmed: 2}, 200 * time.Second, 200},
 			{"&repos=acme/api", "acme/api", api.OpenTotals{Total: 18, Waiting: 18, Queued: 18}, 218 * time.Second, 18},
 		} {
 			ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h"+c.query, nil))

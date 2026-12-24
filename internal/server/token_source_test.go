@@ -552,7 +552,7 @@ func TestAppTokenLimits(t *testing.T) {
 		return decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
 	}
 	st := get()
-	want := api.GitHubSyncLimits{PollIntervalS: 60, MinPollIntervalS: 1, RequestsPerHour: 4000, DefaultRequestsPerHour: 400, AppRequestsPerHour: 4000, DefaultAppRequestsPerHour: 4000}
+	want := api.GitHubSyncLimits{PollIntervalS: 60, MinPollIntervalS: 1, RequestsPerHour: 4000, DefaultRequestsPerHour: 400, AppRequestsPerHour: 4000, DefaultAppRequestsPerHour: 4000, QueueIntervalS: 60, DefaultQueueIntervalS: 60}
 	if *st.GitHubSync != want || st.GitHubTokenSource == nil || !st.GitHubTokenSource.InUse {
 		t.Fatalf("limits %+v, want %+v; source %+v", *st.GitHubSync, want, st.GitHubTokenSource)
 	}

@@ -995,8 +995,9 @@ func TestBurstSampleFromSync(t *testing.T) {
 			e.synced(func(g *api.GitHubStatus) { g.RecentSyncs, g.PauseReason = []time.Time{*g.LastSuccessAt, began}, pause })
 			gh, err := e.st.JobGitHubStatus(t.Context())
 			e.ok(err)
-			_, queued, err := e.srv.waitingJobs(t.Context(), e.now(), gh)
+			q, err := e.srv.queue(t.Context(), e.now(), gh)
 			e.ok(err)
+			queued := q.Ready
 			smp, err = e.srv.burstSample(t.Context(), e.now())
 			e.ok(err)
 			if gh.Stale != (pause != "") || len(queued) != 1 || queued[0].EarlierRead == gh.Stale || !queued[0].ReadAt.Equal(began) || len(smp.Overdue) != 0 {

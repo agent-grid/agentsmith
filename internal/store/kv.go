@@ -27,7 +27,10 @@ const (
 const (
 	SettingWatchedRepos  = "watched_repos"   // []string of "owner/repo"
 	SettingPollIntervalS = "poll_interval_s" // int
-	SettingBackfillHours = "backfill_hours"  // int
+	// SettingQueueIntervalS is the fast queue read's interval; 0 or absent:
+	// the default for the polling credential.
+	SettingQueueIntervalS = "queue_interval_s" // int
+	SettingBackfillHours  = "backfill_hours"   // int
 	// SettingGitHubRequestsPerHour is the poller's hourly request cap; 0 or
 	// unset = the polling credential's default.
 	SettingGitHubRequestsPerHour = "github_requests_per_hour"
@@ -160,6 +163,9 @@ func (s *Store) Settings(ctx context.Context) (api.Settings, error) {
 		return out, err
 	}
 	if _, err := s.GetSetting(ctx, SettingPollIntervalS, &out.PollIntervalS); err != nil {
+		return out, err
+	}
+	if _, err := s.GetSetting(ctx, SettingQueueIntervalS, &out.QueueIntervalS); err != nil {
 		return out, err
 	}
 	if _, err := s.GetSetting(ctx, SettingBackfillHours, &out.BackfillHours); err != nil {

@@ -204,6 +204,10 @@ func (s *Server) jobAsks(ctx context.Context, now time.Time) ([]store.JobAsk, er
 	return append(slices.Clone(c.asked), recent...), err
 }
 
+// scalerReadLimit is how old the read of the queue may be that a decision is
+// made on. An older one decides nothing: no start, no stop.
+const scalerReadLimit = store.QueueStaleAfter
+
 // scalerInput is the demand and the capacity now. Demand is only what the last
 // sync read from GitHub.
 func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, settings api.Settings) (in scaler.Input, err error) {
@@ -218,9 +222,18 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
 	needs := map[string]need{}
 	add := func(n need) string { needs[n.String()] = n; return n.String() }
+	// Never on a read of the queue older than scalerReadLimit.
+	if q := gh.Queue; q != nil && q.ReadAt != nil && now.Sub(*q.ReadAt) > scalerReadLimit {
+		in.Stale = true
+	}
+	// A wait is as long as it was at that read: it is not counted on to now.
+	since := max(now.Sub(p.queueAt), 0)
+	if p.queueAt.IsZero() {
+		since = 0
+	}
 	for _, j := range p.queued {
 		if !routing.Hosted(j.Labels) {
-			in.Demand = append(in.Demand, scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: j.CreatedAt, Requires: add(newNeed(j.Repo, j.Labels)),
+			in.Demand = append(in.Demand, scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: j.CreatedAt.Add(since), Requires: add(newNeed(j.Repo, j.Labels)),
 				// Without labels every runner fits, but it may be meant for a group of others.
 				StopOnly: j.EarlierRead || len(j.Labels) == 0})
 		}
