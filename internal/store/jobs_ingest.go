@@ -607,7 +607,7 @@ func (s *Store) oldestJobsRead(ctx context.Context, watched []string) (int64, er
 	}
 	var oldest sql.NullInt64
 	err := s.DB.QueryRowContext(ctx, `SELECT MIN(COALESCE(jobs_read_at,0)) FROM runs
-		WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=?
+		WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runOpenedAt+`>=?
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`)`, args...).Scan(&oldest)
 	if !oldest.Valid {
 		return math.MaxInt64, err
@@ -622,15 +622,22 @@ func (s *Store) SaveQueueRead(ctx context.Context, q api.QueueRead) error {
 	return s.PutState(ctx, stateQueueRead, q)
 }
 
-// QueueHorizon is how long ago a run may have been created to be read with the
-// queue.
+// QueueHorizon is how long ago a run may have been created, or started again,
+// to be read with the queue.
 const QueueHorizon = 72 * time.Hour
+
+// runOpenedAt is when a run's current attempt began: GitHub keeps created_at
+// when a run is started again and moves run_started_at (#653). A run that
+// GitHub lists as queued for good has neither within QueueHorizon, so it is
+// not read again and again.
+const runOpenedAt = `MAX(created_at,COALESCE(run_started_at,0))`
 
 // UnreadRun is an open run whose jobs are not known as of the queue read.
 type UnreadRun struct {
 	ID             int64
 	Repo, Workflow string
-	// Since is when its jobs were last read, or its creation if never.
+	// Since is when its jobs were last read, or when its current attempt
+	// began if that is later or they never were.
 	Since time.Time
 }
 
@@ -658,8 +665,8 @@ func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
 	for _, r := range watched {
 		args = append(args, r)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,CASE WHEN jobs_read_at>0 THEN jobs_read_at ELSE created_at END AS since
-		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=? AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<?)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,MAX(COALESCE(jobs_read_at,0),`+runOpenedAt+`) AS since
+		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runOpenedAt+`>=? AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<?)
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`) ORDER BY since,id`, args...)
 	if err != nil {
 		return nil, err
@@ -696,12 +703,12 @@ type QueueRun struct {
 }
 
 // QueueRuns lists repo's stored runs that are queued or in progress and were
-// created since from, newest first.
+// created or started again (runOpenedAt) since from, newest first.
 func (s *Store) QueueRuns(ctx context.Context, repo string, from time.Time) ([]QueueRun, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,updated_at,
 		EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status IN ('queued','waiting','pending','requested')),
-		`+runUnread+`,COALESCE(jobs_read_at,0)
-		FROM runs WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=?
+		`+runUnread+`,COALESCE(jobs_read_at,0),COALESCE(run_started_at,0)
+		FROM runs WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runOpenedAt+`>=?
 		ORDER BY created_at DESC,id DESC`, strings.ToLower(repo), from.Unix())
 	if err != nil {
 		return nil, err
@@ -710,10 +717,14 @@ func (s *Store) QueueRuns(ctx context.Context, repo string, from time.Time) ([]Q
 	var out []QueueRun
 	for rows.Next() {
 		var q QueueRun
-		var created, updated, read int64
+		var created, updated, read, started int64
 		if err := rows.Scan(&q.Run.ID, &q.Run.Name, &q.Run.Event, &q.Run.Branch, &q.Run.SHA, &q.Run.Status, &q.Run.Conclusion,
-			&q.Run.Attempt, &created, &updated, &q.Waiting, &q.Unread, &read); err != nil {
+			&q.Run.Attempt, &created, &updated, &q.Waiting, &q.Unread, &read, &started); err != nil {
 			return nil, err
+		}
+		if started > 0 {
+			at := Time(started)
+			q.Run.Started = &at
 		}
 		if q.Run.Created, q.Run.Updated = Time(created), Time(updated); read > 0 {
 			q.JobsReadAt = Time(read)

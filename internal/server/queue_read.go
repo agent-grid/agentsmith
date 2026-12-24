@@ -244,8 +244,15 @@ type openRun struct {
 	failed bool       // the last read could not read its jobs
 }
 
-// lastRead is when its jobs were read last; its creation when they never were.
-func (o openRun) lastRead() time.Time { return maxTime(o.stored.JobsReadAt, o.stored.Run.Created) }
+// lastRead is when its jobs were read last, or when its current attempt began
+// if that is later or they never were: a run started again keeps its creation.
+func (o openRun) lastRead() time.Time {
+	at := maxTime(o.stored.JobsReadAt, o.stored.Run.Created)
+	if o.stored.Run.Started != nil {
+		at = maxTime(at, *o.stored.Run.Started)
+	}
+	return at
+}
 
 // rank orders the job reads. Runs not read at their state come first: nobody
 // knows what waits in them, and no machine is stopped until all are read. Then
