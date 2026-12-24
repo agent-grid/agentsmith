@@ -1305,6 +1305,20 @@ type JobList struct {
 	GitHub GitHubStatus `json:"github"`
 }
 
+// JobDetail is GET /api/ui/jobs/{id}: one stored job, with what its run says
+// about who started it, and the sync state an open job is as current as.
+type JobDetail struct {
+	// JobsFrozenSince: GitHubStatus.JobsFrozenSince; first, absent while current.
+	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"`
+	Job
+	// StartedBy is the login GitHub names for the run ("dependabot[bot]").
+	// Of a re-run it is who started the run first. Absent when not known.
+	StartedBy string `json:"started_by,omitempty"`
+	// Fork: the run is a pull request from a fork. False when not known.
+	Fork   bool         `json:"fork,omitempty"`
+	GitHub GitHubStatus `json:"github"`
+}
+
 // GitHubSync is the Settings view of GitHubStatus. RetryPending includes
 // both a queued manual retry and the cycle servicing it.
 type GitHubSync struct {

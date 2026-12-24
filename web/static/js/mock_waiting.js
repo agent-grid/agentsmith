@@ -522,6 +522,12 @@ export function waitingJobs(q, only) {
   return { ...frozenSince(g), items: rows.slice(from, from + limit), ...(rows.length > from + limit ? { next_cursor: String(from + limit) } : {}), github: g };
 }
 
+// One open job of these fixtures; undefined for another id.
+export function waitingJob(id) {
+  const g = fixtureGitHub(Date.now()), j = LIVE.find(x => x.id === id);
+  return j && { ...(g.stale ? staleJob(j, g.last_success_at) : j), github: g };
+}
+
 const FIXTURES = {
   finished: () => {
     const fx = FIXTURES.paused();

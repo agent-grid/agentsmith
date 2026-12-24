@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -42,13 +43,16 @@ type JobQuery struct {
 	// and lookups of one job only. Every statistic reads without them
 	// (SPEC.md §6 "Re-run copies").
 	IncludeCopies bool
+	// IncludeSkipped keeps skipped jobs: for the page of one job only, which
+	// an open page asks for again after GitHub skipped the job.
+	IncludeSkipped bool
 }
 
 type JobRecord struct {
 	api.Job
 	OS string
 	// ForkPR: the job's run is a pull request from a fork (false when
-	// unknown). Read by the MCP tools only; not in api.Job.
+	// unknown). Not in api.Job: the MCP tools and api.JobDetail say it.
 	ForkPR bool
 	// AskedOwn: a job that never started may have asked for one of the
 	// operator's own runners (provider.MayAskOwn; Store.Waits adds those a
@@ -165,7 +169,12 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	} else if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.ActiveOnly || q.CompletedNewestFirst) {
 		query += " INDEXED BY jobs_by_created"
 	}
-	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE " + jobsNotSkipped
+	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE "
+	if q.IncludeSkipped {
+		query += "1"
+	} else {
+		query += jobsNotSkipped
+	}
 	if !q.IncludeCopies {
 		query += " AND " + notCopied("j.")
 	}
@@ -249,6 +258,17 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// RunActor is the login GitHub names for a run, of a re-run who started it
+// first; "" when the run or its actor is not known.
+func (s *Store) RunActor(ctx context.Context, runID int64) (string, error) {
+	var actor string
+	err := s.DB.QueryRowContext(ctx, `SELECT actor FROM runs WHERE id=?`, runID).Scan(&actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return actor, err
 }
 
 // OpenJobTotals counts the open jobs created in [from, to] in the database:
