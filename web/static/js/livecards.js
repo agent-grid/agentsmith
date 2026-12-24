@@ -151,15 +151,18 @@ function runnersTile(d, ls, kinds, known, queueHref) {
 }
 
 // Jobs are last known while ls.stale is set (stale.js); without any sync
-// nothing is known of them.
+// nothing is known of them. ls.staleWaits: only the queue read is behind.
+// ls.pending: jobs held by their concurrency group, in no other figure here.
 // The Jobs status filter takes one value: jobs that wait in another state too
 // are in the list of all jobs.
 function waitingTile(ls, kinds, known, queueHref, jobsHref) {
+  const old = ls.stale || ls.staleWaits;
   return kit.statTile({
     label: 'Waiting for a runner', value: known ? ls.waiting : null, tone: known && ls.waiting ? toneOf(ls.oldest) : null,
     href: ls.allQueued || !ls.waiting ? queueHref : jobsHref, hrefNote: ls.allQueued || !ls.waiting ? null : 'opens all jobs of the last 7 days: some wait in another state',
-    stale: ls.stale ? staleMark(ls.stale) : null,
-    sub: known && ls.waiting ? line('Oldest ', waited(ls.oldest)) : null,
+    stale: old ? staleMark(old) : null,
+    sub: !known ? null : [ls.waiting ? line('Oldest ', waited(ls.oldest)) : null,
+      ls.pending > 0 ? h('div', { class: 'stat-line muted', 'data-scope': 'pending' }, mono(fmtNum(ls.pending)), ' waiting their turn') : null],
     info: ['Jobs of the last 72 h that no runner has started.', facts([...kindRows(kinds, ls), ls.waitingEarlier ? row('earlier', 'Read earlier', lastRead(ls.waitingEarlier)) : null]), kinds.length ? FITS : null].filter(Boolean),
   });
 }
