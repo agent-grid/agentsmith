@@ -19,6 +19,7 @@ import { cardState } from '../ghstate.js';
 import { githubCard } from './github.js';
 import { connectCard } from './connect.js';
 import { burstCard, dryRunPanel } from '../burst.js';
+import { scalerCard } from '../scaler.js';
 import { makeStore } from '../settingsstore.js';
 
 export const refreshMs = 0; // forms: no auto-refresh
@@ -65,6 +66,7 @@ export function view(ctx, st) {
     dryRun = dryRunPanel(store, () => card.querySelector('#burst-mode').focus());
     col.appendChild(dryRun.el);
   }
+  if (st.scaler) col.appendChild(scalerCard(store, ctx, { demo: cardState(st) === 'demo' }));
   col.appendChild(connectCard(ctx, store, { demo: cardState(st) === 'demo', create, created }));
 
   // ?connect=1 when already connected means "add repos": the picker.

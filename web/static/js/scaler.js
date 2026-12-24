@@ -1,0 +1,250 @@
+// Start and stop of machines that exist (SPEC.md §3.10): the Settings card.
+// One job: see whether machines are started and stopped by themselves, and
+// switch that off in one click. The server decides and checks; this shows it.
+import { h, fmtDur, na } from './dom.js';
+import * as kit from './kit/index.js';
+import * as ui from './ui.js';
+import { api } from './api.js';
+import { confirmPassword } from './confirmpw.js';
+import { clockOrStamp } from './clock.js';
+import { dots, fig, figures } from './cardparts.js';
+
+const usd = v => `$${Number(v).toFixed(2)}`;
+const minutes = s => `${+(s / 60).toFixed(2)} min`;
+
+// live: machines are really started or stopped.
+const live = s => !!(s.stop_enabled || s.start_enabled);
+// anythingOn: there is something for "Switch off" to end, the dry run too.
+export const anythingOn = s => s.mode !== 'off' || live(s);
+
+export const STALE = 'GitHub\'s list is too old, nothing is started or stopped';
+
+// scalerState is the first line: the word, what is on, and the machines on
+// now of the most allowed. s: the settings, or the status. st: the status,
+// null while it is not known.
+export function scalerState(s, st = null) {
+  const word = live(s) ? 'On' : s.mode === 'dry_run' ? 'Dry run' : 'Off';
+  const what = !live(s) ? (s.mode === 'dry_run' ? 'nothing is started or stopped' : null)
+    : s.stop_enabled && s.start_enabled ? 'starts and stops' : s.stop_enabled ? 'stops only' : 'starts only';
+  const on = st ? `${st.on} of ${st.max_on} machines on` : null;
+  return { word, parts: [what, on].filter(Boolean) };
+}
+
+// scalerGates is what the card itself can see that keeps starts and stops
+// off, in the server's own words. The server checks more (Azure, GitHub, the
+// job history) and says so when asked. names: machine id → name.
+export function scalerGates(set, limit, names = {}) {
+  const out = [];
+  if (set.mode !== 'dry_run') out.push('The dry run is not on.');
+  if (!set.machines.length) out.push('No machines are listed.');
+  if (!set.tag) out.push('No tag is set. A machine without the tag is never started or stopped.');
+  if (!(limit > 0)) out.push('No daily limit is set.');
+  const a = set.azure || {};
+  if (!a.tenant_id || !a.client_id || !a.cert_file || !a.key_file) out.push('Azure is not set up.');
+  for (const m of set.machines) if (!m.azure_id) out.push(`${names[m.machine_id] || 'A machine'} has no Azure id.`);
+  return out;
+}
+
+const MACHINE_STATE = {
+  off: 'Off', starting: 'Starting', stopping: 'Stopping', would_start: 'Would start', would_stop: 'Would stop', idle: 'Idle', busy: 'Busy',
+  draining: 'Draining', busy_unknown: 'Can\'t read, never stopped', power_unknown: 'Power not known',
+};
+
+// actionResult is how a recorded decision went, in a word or two.
+export function actionResult(a) {
+  if (a.refused) return `Not done: ${a.refused}`;
+  if (a.lost_job) return `Job lost: ${a.lost_job}`;
+  if (a.error) return `Failed: ${a.error}`;
+  if (a.ended) return a.ended;
+  if (a.kind === 'dry_run') return 'Dry run';
+  return a.stage || 'Decided';
+}
+
+const time = t => (t ? clockOrStamp(t) : na());
+
+function details(set, st, limit) {
+  const names = Object.fromEntries((st ? st.machines : []).map(m => [m.machine_id, m.name]));
+  const numbers = figures([
+    fig('scaler-wait', minutes(set.wait_s), 'Wait before a start'),
+    fig('scaler-idle', minutes(set.idle_s), 'Idle before a stop'),
+    fig('scaler-step', String(set.step), 'At a time'),
+    fig('scaler-max', String(set.max_on), 'Most on'),
+    fig('scaler-limit', limit > 0 ? usd(limit) : null, 'Daily limit'),
+    fig('scaler-today', st ? usd(st.usd_today) : null, 'Today, estimate', st && limit > 0 && st.usd_today >= limit ? 'high' : null),
+  ]);
+  const machines = st && st.machines.length ? ui.table([
+    { label: 'Machine', cell: m => m.name },
+    { label: 'State', cell: m => MACHINE_STATE[m.state] || m.state },
+    { label: 'Idle', num: true, cell: m => (m.idle_s ? fmtDur(m.idle_s) : na()) },
+    { label: '$ an hour', num: true, cell: m => (typeof m.usd_per_hour === 'number' ? usd(m.usd_per_hour) : na()) },
+  ], st.machines, { rowKey: m => `scaler-machine:${m.machine_id}` })
+    : h('p', { class: 'small muted' }, set.machines.length ? `${set.machines.length} listed. Their state is not known.` : 'No machines are listed.');
+  const actions = st && st.actions.length ? ui.table([
+    { label: 'Machine', cell: a => names[a.machine_id] || na() },
+    { label: 'Action', cell: a => (a.action === 'stop' ? 'Stop' : 'Start') },
+    { label: 'Due', num: true, cell: a => time(a.due_at) },
+    { label: 'Decided', num: true, cell: a => time(a.at) },
+    { label: 'Sent', num: true, cell: a => time(a.sent_at) },
+    { label: 'Confirmed', num: true, cell: a => time(a.confirmed_at) },
+    { label: 'Result', cell: actionResult },
+  ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}` }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
+  const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
+  return [numbers, h('h3', null, 'Machines'), machines,
+    h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
+    h('h3', null, 'Last actions'), actions];
+}
+
+// An answer that is no ScalerStatus, such as a proxy's page, is a failed read.
+const usable = s => !!s && typeof s.mode === 'string' && [s.machines, s.actions, s.alerts].every(Array.isArray);
+// noSession: the server does not take this browser for an admin.
+const noSession = err => !!err && (err.status === 401 || err.status === 403) && err.code !== 'wrong_password';
+
+const OFF_HELP = 'Nothing new is started or stopped. What was already sent to Azure finishes.';
+const OFF_FAILED = 'Machines may still be started and stopped. Try again. If it keeps failing, run this on the dashboard machine: echo \'{"mode":"off"}\' | agentsmith server scaler set';
+const WHY = 'Asked again so a signed-in browser alone cannot start or stop machines.';
+
+// scalerCard is the Settings card. demo: a demo server, where nothing can be
+// changed.
+export function scalerCard(store, ctx, { demo = false } = {}) {
+  // One message element for good: a screen reader announces a change in it.
+  const msg = h('div', { class: 'msg', id: 'scaler-said', role: 'status', 'aria-live': 'polite' });
+  const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
+  const head = h('div', { 'data-scope': 'scaler-state' }), off = h('div', { 'data-scope': 'scaler-off' });
+  const turnOn = h('div', { 'data-scope': 'scaler-turn-on' }), more = h('div');
+  let st = null, readErr = null, turn = 0, locked = demo;
+  // refused: what the server said when it was last asked to turn one on.
+  let refused = null;
+  const set = () => store.st.scaler;
+  const limit = () => (st ? st.usd_limit : (store.st.vm_limit || {}).usd_per_day) || 0;
+
+  const button = (id, label, cls, onClick) => {
+    const b = h('button', { class: `btn ${cls}`, type: 'button', id }, label);
+    b.addEventListener('click', () => onClick(b));
+    return b;
+  };
+
+  // patch sends one change of the scaler and takes the answer as what is
+  // stored. Not through the store's one-save-at-a-time guard: switching off
+  // must never wait for another card's save.
+  async function patch(value, extra = {}) {
+    const out = await api.patchSettings({ scaler: value, ...extra });
+    if (!out || !out.scaler) throw new Error('The answer could not be read.');
+    store.st.scaler = out.scaler;
+    if (out.vm_limit) store.st.vm_limit = out.vm_limit;
+  }
+
+  async function switchOff(b) {
+    b.disabled = true;
+    say('', 'Switching off…');
+    try {
+      await patch({ mode: 'off' }); // the mode alone: no password, no look at Azure or GitHub
+    } catch (err) {
+      if (noSession(err)) locked = true;
+      b.disabled = false;
+      draw();
+      say('err', noSession(err) ? 'Not switched off: you are signed out. Sign in again, then switch off.' : `Not switched off: ${String(err.message || 'no answer').replace(/\.?$/, '.')} ${OFF_FAILED}`);
+      return;
+    }
+    refused = null;
+    draw();
+    say('ok', `Switched off. ${OFF_HELP}`);
+    refresh();
+  }
+
+  // A change that needs no password: to the dry run, or one of the two off.
+  async function plain(b, value, done) {
+    b.disabled = true;
+    try {
+      await patch(value);
+    } catch (err) {
+      if (noSession(err)) locked = true;
+      b.disabled = false;
+      draw();
+      say('err', err.message || 'Not saved.');
+      return;
+    }
+    draw();
+    say('ok', done);
+    refresh();
+  }
+
+  // enable asks for the password; the server then checks every gate.
+  async function enable(b, key, what) {
+    let last = null;
+    say('', '');
+    const done = await confirmPassword({ ctx, opener: b, confirmLabel: `Turn on ${what}`, why: WHY,
+      detail: key === 'stop_enabled' ? 'Listed machines that are idle long enough are deallocated in Azure by themselves, within the limits set.'
+        : 'Listed machines are started in Azure by themselves when jobs wait long enough, within the limits set.',
+      action: async password => {
+        last = null;
+        try { await patch({ [key]: true }, { password }); } catch (err) { last = err; throw err; }
+      } });
+    if (!done) {
+      if (last && /^scaler_/.test(last.code || '')) {
+        refused = { text: last.message, at: Date.now() };
+        draw();
+        say('err', `Not turned on: ${last.message}`);
+      }
+      return;
+    }
+    refused = null;
+    draw();
+    say('ok', `Turned on ${what}.`);
+    refresh();
+  }
+
+  function draw() {
+    const s = set(), shown = scalerState(s, st), names = Object.fromEntries((st ? st.machines : []).map(m => [m.machine_id, m.name]));
+    head.replaceChildren(
+      h('p', { class: 'scaler-line', tabindex: '-1' }, dots([h('strong', null, shown.word), ...shown.parts])),
+      st && st.stale ? h('div', { class: 'banner warn small', 'data-scope': 'scaler-stale' }, `${STALE}.`) : null,
+      st && st.alerts.length ? h('ul', { class: 'small', 'data-scope': 'scaler-alerts' }, st.alerts.map(a => h('li', null, a.machine ? h('strong', null, `${a.machine}: `) : null, a.text))) : null,
+      readErr ? h('div', { class: 'row small' }, h('span', { class: 'msg err' }, readErr.status === 0 ? 'Can\'t reach the server, so the state below may be old.' : 'Can\'t read the state now. What is shown is what was stored when the page was loaded.'),
+        locked ? null : button('scaler-retry', 'Try again', 'small', () => refresh()), kit.errorTip(readErr)) : null);
+
+    if (locked) {
+      off.replaceChildren(h('p', { class: 'small muted', 'data-scope': 'scaler-locked' }, demo ? 'A demo server: nothing can be changed here.' : 'Sign in as the admin to change this.'));
+      turnOn.replaceChildren();
+    } else {
+      off.replaceChildren(...(anythingOn(s) ? [h('div', { class: 'row' }, button('scaler-off', 'Switch off', 'danger', switchOff), h('span', { class: 'small muted' }, OFF_HELP))] : []));
+      const gates = scalerGates(s, limit(), names);
+      const one = (key, what) => {
+        if (s[key]) return h('div', { class: 'row' }, h('span', null, h('strong', null, what[0].toUpperCase() + what.slice(1)), ': on'),
+          button(`scaler-${what}-off`, `Turn off ${what}`, 'small', b => plain(b, { [key]: false }, `Turned off ${what}.`)));
+        const b = button(`scaler-${what}-on`, `Turn on ${what}…`, 'small', x => enable(x, key, what));
+        b.disabled = gates.length > 0;
+        return h('div', { class: 'row' }, h('span', null, h('strong', null, what[0].toUpperCase() + what.slice(1)), ': off'), b);
+      };
+      turnOn.replaceChildren(
+        s.mode === 'off' ? h('div', { class: 'row' }, button('scaler-dry', 'Start the dry run', 'small', b => plain(b, { mode: 'dry_run' }, 'The dry run is on: it only records what it would do.')),
+          h('span', { class: 'small muted' }, 'Records what it would start and stop. Nothing is started or stopped.')) : null,
+        one('stop_enabled', 'stops'), one('start_enabled', 'starts'),
+        gates.length || refused ? h('ul', { class: 'small', 'data-scope': 'scaler-gates' },
+          gates.map(g => h('li', null, g)),
+          refused ? h('li', null, `${refused.text} (the server, ${clockOrStamp(refused.at)})`) : null) : null,
+        gates.length ? h('p', { class: 'small muted' }, 'Starts and stops can be turned on once these hold.') : null);
+    }
+    more.replaceChildren(kit.fold({ key: 'settings:scaler-details', label: 'Numbers, machines and last actions', body: details(s, st, limit()) }));
+  }
+
+  async function refresh() {
+    const mine = ++turn;
+    const [s, err] = await api.scaler().then(x => (usable(x) ? [x] : [null, new Error('The answer is not the state of the machines.')]), e => [null, e]);
+    if (mine !== turn) return; // something newer is shown
+    readErr = err || null;
+    if (s) {
+      st = s;
+      // What is on is the server's word, also when it was changed elsewhere.
+      Object.assign(store.st.scaler, { mode: s.mode, stop_enabled: s.stop_enabled, start_enabled: s.start_enabled, max_on: s.max_on });
+    } else if (noSession(err)) locked = true;
+    draw();
+  }
+
+  draw();
+  const first = refresh();
+  const el = h('section', { class: 'panel', id: 'scaler', 'data-scope': 'panel:Start and stop machines' },
+    h('div', { class: 'panel-head' }, h('h2', null, 'Start and stop machines')),
+    h('div', { class: 'panel-body' }, head, off, msg, turnOn, more));
+  el.first = first; // for tests: the first read is done
+  return el;
+}

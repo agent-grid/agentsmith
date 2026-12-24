@@ -1,0 +1,83 @@
+// Mock answers for the start and stop of existing machines (SPEC.md §3.10).
+// One ?mock= each: scaleroff, scalerdry, scaleron (stops on), scalerboth,
+// scalergate (a gate refuses to turn anything on), scalerlimit (the daily
+// limit is reached), scalerstale (GitHub's list is too old) and scalerfail
+// (the state can't be read; switching off still works). Every name and id is
+// made up.
+const ID = '00000000-0000-0000-0000-000000000000';
+const vmID = name => `/subscriptions/${ID}/resourceGroups/example-rg/providers/Microsoft.Compute/virtualMachines/${name}`;
+const NAMES = ['build-1', 'build-2', 'build-3', 'build-4'];
+const machineID = name => `m-scaler-${name.slice(-1)}`;
+
+export const SCALER_DEFAULT = { mode: 'off', stop_enabled: false, start_enabled: false, azure: { tenant_id: '', client_id: '', cert_file: '', key_file: '' },
+  machines: [], tag: '', wait_s: 120, idle_s: 600, max_on: 0, step: 2, hold_labels: [], min_on: [], assumed_start_s: 0 };
+
+const LISTED = { ...SCALER_DEFAULT, mode: 'dry_run', tag: 'autoscale=on', max_on: 3, hold_labels: ['keep-on'],
+  azure: { tenant_id: ID, client_id: ID, cert_file: '/home/agentsmith/azure-power/cert.pem', key_file: '/home/agentsmith/azure-power/key.pem' },
+  machines: NAMES.map(n => ({ machine_id: machineID(n), azure_id: vmID(n), region: 'westeurope', os: 'linux' })) };
+
+const SCENES = {
+  scaleroff: { ...LISTED, mode: 'off' },
+  scalerdry: LISTED,
+  scaleron: { ...LISTED, stop_enabled: true },
+  scalerboth: { ...LISTED, stop_enabled: true, start_enabled: true },
+  scalergate: LISTED,
+  scalerlimit: { ...LISTED, stop_enabled: true, start_enabled: true },
+  scalerstale: { ...LISTED, stop_enabled: true },
+  scalerfail: { ...LISTED, stop_enabled: true, start_enabled: true },
+};
+
+export const scalerSettings = name => structuredClone(SCENES[name] || SCALER_DEFAULT);
+// The daily limit is Settings.vm_limit; without a scene none is set.
+export const scalerLimit = name => ({ usd_per_day: SCENES[name] ? 100 : 0 });
+
+const ago = (now, min) => new Date(now - min * 60e3).toISOString();
+
+// scalerStatus is GET /api/ui/scaler for the stored settings.
+export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
+  if (name === 'scalerfail' && fail) fail(500, 'internal', 'internal error');
+  const live = set.stop_enabled || set.start_enabled, off = set.mode === 'off', reached = name === 'scalerlimit';
+  const kind = live ? 'auto' : 'dry_run';
+  const states = off ? ['idle', 'busy', 'off', 'off'] : live ? ['busy', 'idle', 'stopping', 'off'] : ['busy', 'would_stop', 'idle', 'off'];
+  const machines = set.machines.map((m, i) => ({ machine_id: m.machine_id, name: NAMES[i] || m.machine_id, region: m.region, os: m.os,
+    state: states[i % states.length], ...(states[i % states.length] === 'idle' ? { idle_s: 260 } : {}), usd_per_hour: 0.456 }));
+  const stop = (id, min, x) => ({ id, at: ago(now, min), machine_id: machineID('build-3'), action: 'stop', kind, demand: [], takes: [], steps: [], idle_s: 600,
+    usd_per_hour: 0.456, idle_since: ago(now, min + 10), due_at: ago(now, min), ...x });
+  const actions = off || !machines.length ? [] : [
+    stop(41, 2, live ? { stage: 'stopping', sent_at: ago(now, 2), tried_at: ago(now, 2), tries: 1 } : {}),
+    { id: 40, at: ago(now, 55), machine_id: machineID('build-1'), action: 'start', kind: set.start_enabled ? 'auto' : 'dry_run', demand: ['acme/web#812'], takes: ['acme/web#812'], steps: [], waited_s: 131,
+      usd_per_hour: 0.456, ...(set.start_enabled ? { stage: 'confirmed', sent_at: ago(now, 55), tried_at: ago(now, 55), confirmed_at: ago(now, 53), tries: 1, ended_at: ago(now, 53), ended: 'on' } : {}) },
+    stop(39, 190, live ? { stage: 'confirmed', sent_at: ago(now, 190), tried_at: ago(now, 190), confirmed_at: ago(now, 188), tries: 1, ended_at: ago(now, 188), ended: 'off' } : {}),
+    { id: 38, at: ago(now, 300), machine_id: machineID('build-4'), action: 'start', kind, refused: 'limit', demand: ['acme/api#77'], takes: [], steps: [], waited_s: 200 },
+  ];
+  return {
+    mode: set.mode, ...(off ? {} : { as_of: ago(now, 0.5) }), stale: name === 'scalerstale',
+    on: machines.filter(m => m.state !== 'off').length, max_on: set.max_on,
+    usd_today: reached ? 100.4 : 41.2, usd_limit: limit.usd_per_day, dry_run_usd_today: live ? 0 : 3.1,
+    no_price: [], not_recorded: [], tag_checked: live, stop_enabled: set.stop_enabled, start_enabled: set.start_enabled,
+    wrong_pool: [], machines, actions,
+    alerts: reached ? [{ code: 'limit_reached', severity: 'warning', since: ago(now, 40), text: 'The daily limit is reached: no machine is started until 00:00 UTC. 2 jobs wait.' }] : [],
+    refusals: reached ? [{ action: 'start', reason: 'limit', requires: 'acme/web: self-hosted, linux' }] : [],
+  };
+}
+
+// scalerPatch is PATCH {scaler}: the stored settings after it. fail throws.
+export function scalerPatch(cur, sent, password, name, limit, fail) {
+  const next = { ...cur, ...sent };
+  // A mode alone is the way back: off, or to the dry run.
+  if ('mode' in sent) {
+    if (!('stop_enabled' in sent)) next.stop_enabled = false;
+    if (!('start_enabled' in sent)) next.start_enabled = false;
+  }
+  if (!['off', 'dry_run'].includes(next.mode)) fail(400, 'bad_request', 'scaler mode must be off or dry_run');
+  const widens = next.stop_enabled && !cur.stop_enabled || next.start_enabled && !cur.start_enabled;
+  if (widens) {
+    if (!password) fail(400, 'bad_request', 'Enter the admin password.');
+    if (password === 'wrong') fail(401, 'wrong_password', 'Wrong admin password.');
+    if (!next.machines.length) fail(409, 'scaler_no_machines', 'No machines are listed.');
+    if (!next.tag) fail(409, 'scaler_no_tag', 'No tag is set. A machine without the tag is never started or stopped.');
+    if (!(limit.usd_per_day > 0)) fail(409, 'scaler_no_limit', 'No daily limit is set.');
+    if (name === 'scalergate') fail(409, 'scaler_github_login', 'GitHub is read with a personal login or token. Set up the GitHub App token source first.');
+  }
+  return next;
+}
