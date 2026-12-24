@@ -14,6 +14,10 @@
 //   danger            style the confirm button as destructive.
 //   opener            focus returns here when the dialog closes.
 //   ctx               page context; refreshes pause while it is open.
+//   closeWhileBusy    Cancel (then "Close") and Esc also work while the
+//                     request runs: the promise gives null and the request
+//                     goes on, so action must say itself how it ended.
+//                     For a caller whose page must stay in reach.
 //
 // A 401 wrong_password shows the error next to the field, clears and
 // refocuses it, and keeps the dialog open; any other error shows in the
@@ -56,7 +60,7 @@ function errorNode(err) {
 
 let seq = 0;
 
-export function confirmPassword({ action, confirmLabel = 'Confirm', why = '', detail = '', danger = false, opener = null, ctx = null } = {}) {
+export function confirmPassword({ action, confirmLabel = 'Confirm', why = '', detail = '', danger = false, opener = null, ctx = null, closeWhileBusy = false } = {}) {
   const id = `cpw-${++seq}`;
   const pw = h('input', { id: `${id}-password`, type: 'password', autocomplete: 'current-password', required: true,
     'aria-describedby': `${id}-why ${id}-err` });
@@ -76,7 +80,7 @@ export function confirmPassword({ action, confirmLabel = 'Confirm', why = '', de
     h('h2', { id: `${id}-title` }, "Confirm it's you"), form);
 
   const wasPaused = ctx ? ctx.paused : undefined;
-  let busy = false;
+  let busy = false, closed = false;
   let result = null;
   let settle;
   const done = new Promise(r => { settle = r; });
@@ -84,7 +88,8 @@ export function confirmPassword({ action, confirmLabel = 'Confirm', why = '', de
   function setBusy(on) {
     busy = on;
     ok.disabled = on;
-    cancel.disabled = on;
+    cancel.disabled = on && !closeWhileBusy;
+    if (closeWhileBusy) cancel.textContent = on ? 'Close' : 'Cancel';
     pw.disabled = on;
     form.setAttribute('aria-busy', on ? 'true' : 'false');
     ok.textContent = on ? `${confirmLabel}…` : confirmLabel;
@@ -94,12 +99,14 @@ export function confirmPassword({ action, confirmLabel = 'Confirm', why = '', de
     err.replaceChildren(...[].concat(errorNode(e)));
   }
 
-  cancel.addEventListener('click', () => { if (!busy) d.close(); });
+  // held: the dialog stays until its request is over.
+  const held = () => busy && !closeWhileBusy;
+  cancel.addEventListener('click', () => { if (!held()) d.close(); });
   // Leaving the page closes it, like the dialogs it sits on.
-  const onNav = () => { if (!busy) d.close(); };
+  const onNav = () => { if (!held()) d.close(); };
   window.addEventListener('hashchange', onNav);
   // Esc: the browser's cancel. Ignored while the request runs.
-  d.addEventListener('cancel', e => { e.preventDefault(); if (!busy) d.close(); });
+  d.addEventListener('cancel', e => { e.preventDefault(); if (!held()) d.close(); });
   // Keep Tab inside the dialog.
   d.addEventListener('keydown', e => {
     if (e.key !== 'Tab') return;
@@ -118,16 +125,20 @@ export function confirmPassword({ action, confirmLabel = 'Confirm', why = '', de
     pw.value = '';
     setBusy(true);
     try {
-      result = { value: await action(password) };
+      const value = await action(password);
       setBusy(false);
+      if (closed) return; // closed meanwhile (closeWhileBusy): the caller was told null
+      result = { value };
       d.close();
     } catch (e2) {
       setBusy(false);
+      if (closed) return;
       showError(e2);
       pw.focus();
     }
   });
   d.addEventListener('close', () => {
+    closed = true;
     window.removeEventListener('hashchange', onNav);
     pw.value = '';
     d.remove();

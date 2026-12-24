@@ -8,6 +8,7 @@ import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoA
 import { mockDemand } from './mock_demand.js';
 import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
+import { scalerLimit, scalerPatch, scalerSettings, scalerStatus } from './mock_scaler.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
 import { TS_SUFFIX } from './reach.js';
 import { fullestDisk } from './pressure.js';
@@ -553,9 +554,10 @@ const state = {
     merges_per_day_target: 0,
     provider_rules: [],
     vm_prices: [],
-    vm_limit: { usd_per_day: 0 },
-    scaler: { mode: 'off', machines: [] },
-    ...(SCENARIO === 'costs' ? COST_SETTINGS : {}),
+    vm_limit: scalerLimit(SCENARIO),
+    scaler: scalerSettings(SCENARIO),
+    // ?mock=costs lists two machines of its own; the rest of the scaler is the default.
+    ...(SCENARIO === 'costs' ? { ...COST_SETTINGS, scaler: { ...scalerSettings(''), ...COST_SETTINGS.scaler } } : {}),
     burst: burstSettings(SCENARIO),
     github_token_set: true,
     provision_token_set: false,
@@ -2542,6 +2544,8 @@ export async function handle(method, path, body, mode) {
   if (route === 'PUT /api/ui/cloud-costs') putBill(body.rows);
   if (route === 'PUT /api/ui/cloud-costs' || route === 'GET /api/ui/cloud-costs') return cloudCosts(SCENARIO === 'costs' ? 12.8 : null);
   if (route === 'GET /api/ui/settings') return getSettings();
+  const refuse = (status, code, msg) => { throw new ApiError(status, code, msg); };
+  if (route === 'GET /api/ui/scaler') return scalerStatus(state.cur.scaler || scalerSettings(''), SCENARIO, state.cur.vm_limit || scalerLimit(''), Date.now(), refuse);
   if (p.startsWith('/api/ui/burst')) state.burst ||= burstScene(SCENARIO, Date.now());
   if (route === 'GET /api/ui/burst') {
     if (SCENARIO === 'burstfail') throw new ApiError(500, 'internal', 'internal error');
@@ -2556,6 +2560,11 @@ export async function handle(method, path, body, mode) {
   if (route === 'PUT /api/ui/settings') return putSettings(body);
   if (route === 'PATCH /api/ui/settings') {
     const b = body || {};
+    // The scaler is sent on its own (SPEC.md §3.10).
+    if (b.scaler) {
+      state.cur.scaler = scalerPatch(state.cur.scaler || scalerSettings(''), b.scaler, b.password, SCENARIO, state.cur.vm_limit || scalerLimit(''), refuse);
+      return getSettings();
+    }
     const t = b.merges_per_day_target;
     const { poll_interval_s: every, github_requests_per_hour: hourly, github_app_requests_per_hour: appHourly } = b;
     if (t === undefined && !b.watch && !b.provider_rules && !b.burst && !b.vm_prices && !b.vm_limit && every === undefined && hourly === undefined && appHourly === undefined) throw new ApiError(400, 'bad_request', 'nothing to change: send poll_interval_s, github_requests_per_hour, github_app_requests_per_hour, merges_per_day_target, watch, provider_rules, vm_prices, vm_limit or burst');

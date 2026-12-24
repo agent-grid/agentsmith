@@ -344,6 +344,11 @@ async function route() {
             what: mod.title ? mod.title(ctx) : undefined,
             notFound: mod.notFound ? mod.notFound(ctx) : NOT_FOUND[r.key],
           }));
+          // A page may export loadFailed(ctx, e) → a node for what must
+          // stay in reach without its data (Settings: switching the start
+          // and stop of machines off).
+          const rest = mod.loadFailed ? mod.loadFailed(ctx, e) : null;
+          if (rest) main.appendChild(rest);
         });
       }
     },
