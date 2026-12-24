@@ -62,3 +62,20 @@ process.exit(0);`)
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// The Overview's "1 offline" names the offline machine when another one is
+// marked as stopped, which the count leaves out.
+func TestOfflineListSkipsStopped(t *testing.T) {
+	if got := runJS(t, fakeDOM+`
+const { liveTiles } = await import('./js/livecards.js');
+const machine = (name, extra) => ({ id: 'm_' + name, display_name: name, status: 'offline', ...extra });
+const d = { machines: { total: 2, online: 0, offline: 1, draining: 0, stopped: 1 }, runners: { total: 0, online: 0, busy: 0, offline: 0 }, waiting: { total: 0, groups: [] } };
+const tiles = liveTiles(d, { at: new Date().toISOString(), waiting: 0, running: 0 }, { machines: [machine('build-1'), machine('build-2', { stopped: { by: 'runners', at: new Date().toISOString() } })], inScope: () => true });
+const links = [];
+const walk = n => { if (n.tag === 'a') links.push(n.attrs.href); (n.kids || []).forEach(walk); };
+tiles.forEach(walk);
+console.log(links.filter(h => h && h.startsWith('#/machines/')).join(' '));
+process.exit(0);`); got != "#/machines/m_build-1" {
+		t.Fatal(got)
+	}
+}

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 )
@@ -15,12 +17,23 @@ const (
 	ActionMachineStopClear = "machine_stop_clear"
 )
 
-// setStoppedSQL applies who replaces whom: a user replaces the others and is
-// never replaced by them, the scaler replaces the runner rule. Parameters:
-// at, by, machine id, by, by.
-const setStoppedSQL = `UPDATE machines SET stopped_at = ?, stopped_by = ? WHERE id = ? AND revoked_at IS NULL
-	AND (stopped_by = '' OR (? = 'user' AND stopped_at = 0) OR (? IN ('user', 'scaler') AND stopped_by = 'runners')
-	     OR (? = 'user' AND stopped_by = 'scaler'))`
+// currentAt4 is CurrentSQL with its parameter numbered.
+var currentAt4 = strings.Replace(CurrentSQL, "?", "?4", 1)
+
+// setStoppedSQL applies who replaces whom. A user replaces the others and is
+// never replaced by them; the scaler replaces the runner rule and also a
+// user's removal of a mark, since a machine it stopped will not report. The
+// runner rule writes only while the machine is not current at at, so a report
+// accepted after the rule read the machine wins. Parameters: at, by, machine
+// id, the current cutoff (at − OnlineAfter).
+var setStoppedSQL = `UPDATE machines AS m SET stopped_at = ?1, stopped_by = ?2 WHERE m.id = ?3 AND m.revoked_at IS NULL
+	AND (m.stopped_by = '' OR (?2 IN ('user', 'scaler') AND (m.stopped_by = 'runners' OR m.stopped_at = 0))
+	     OR (?2 = 'user' AND m.stopped_by = 'scaler'))
+	AND (?2 <> 'runners' OR NOT COALESCE(` + currentAt4 + `, 0))`
+
+func setStoppedArgs(id, by string, at int64) []any {
+	return []any{at, by, id, at - int64(OnlineAfter/time.Second)}
+}
 
 // SetMachineStopped marks a machine as stopped on purpose at at (unix
 // seconds) by api.StoppedByUser, StoppedByRunners or StoppedByScaler. A mark
@@ -29,7 +42,7 @@ func (s *Store) SetMachineStopped(ctx context.Context, id, by string, at int64) 
 	if by != api.StoppedByUser && by != api.StoppedByRunners && by != api.StoppedByScaler {
 		return fmt.Errorf("unknown stop mark source %q", by)
 	}
-	res, err := s.DB.ExecContext(ctx, setStoppedSQL, at, by, id, by, by, by)
+	res, err := s.DB.ExecContext(ctx, setStoppedSQL, setStoppedArgs(id, by, at)...)
 	if err != nil {
 		return err
 	}
@@ -48,8 +61,8 @@ func (s *Store) ClearMachineStopped(ctx context.Context, id string) error {
 }
 
 // UserStopMark is the dashboard's mark (on) or its removal of any mark, with
-// one audit row when something changed. After a removal the runner rule and
-// the scaler leave the machine alone until it reports.
+// one audit row when something changed. After a removal the runner rule leaves
+// the machine alone until it reports.
 func (s *Store) UserStopMark(ctx context.Context, id string, on bool, actor DrainActor) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -68,7 +81,7 @@ func (s *Store) UserStopMark(ctx context.Context, id string, on bool, actor Drai
 	action := ActionMachineStopClear
 	if on {
 		action = ActionMachineStopMark
-		res, err = tx.ExecContext(ctx, setStoppedSQL, Unix(s.now()), api.StoppedByUser, id, api.StoppedByUser, api.StoppedByUser, api.StoppedByUser)
+		res, err = tx.ExecContext(ctx, setStoppedSQL, setStoppedArgs(id, api.StoppedByUser, Unix(s.now()))...)
 	} else {
 		res, err = tx.ExecContext(ctx, `UPDATE machines SET stopped_at = 0, stopped_by = 'user' WHERE id = ? AND stopped_at > 0`, id)
 	}

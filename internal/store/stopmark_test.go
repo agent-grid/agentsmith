@@ -36,23 +36,28 @@ func TestMachineStopMark(t *testing.T) {
 		do   func() error
 		want string
 	}{
-		{set(api.StoppedByRunners, 10), "10 runners"},
-		{set(api.StoppedByRunners, 11), "10 runners"},
-		{set(api.StoppedByScaler, 20), "20 scaler"},
-		{set(api.StoppedByRunners, 21), "20 scaler"},
+		{set(api.StoppedByRunners, 1000), "1000 runners"},
+		{set(api.StoppedByRunners, 1001), "1000 runners"},
+		{set(api.StoppedByScaler, 2000), "2000 scaler"},
+		{set(api.StoppedByRunners, 2001), "2000 scaler"},
 		{user(true), "50 user"},
-		{set(api.StoppedByScaler, 60), "50 user"},
-		{set(api.StoppedByRunners, 61), "50 user"},
+		{set(api.StoppedByScaler, 3000), "50 user"},
+		{set(api.StoppedByRunners, 3001), "50 user"},
 		{user(false), "0 user"},
-		{set(api.StoppedByRunners, 70), "0 user"},
-		{set(api.StoppedByScaler, 71), "0 user"},
+		{set(api.StoppedByRunners, 4000), "0 user"},
+		// The scaler's machine will not report, so a removal does not block it.
+		{set(api.StoppedByScaler, 4001), "4001 scaler"},
 		{user(true), "50 user"},
 		{func() error { return s.ClearMachineStopped(ctx, "m_1") }, "0 "},
-		{set(api.StoppedByRunners, 80), "80 runners"},
+		{set(api.StoppedByRunners, 5000), "5000 runners"},
 		{func() error {
-			_, err := s.ApplyHeartbeat(ctx, "m_1", time.Unix(100, 0), api.Heartbeat{SentAt: time.Unix(100, 0)})
+			_, err := s.ApplyHeartbeat(ctx, "m_1", time.Unix(6000, 0), api.Heartbeat{SentAt: time.Unix(6000, 0)})
 			return err
 		}, "0 "},
+		// The rule read the machine as offline before this report: it loses.
+		{set(api.StoppedByRunners, 5999), "0 "},
+		{set(api.StoppedByRunners, 6030), "0 "},
+		{set(api.StoppedByRunners, 6031), "6031 runners"},
 	} {
 		if err := step.do(); err != nil {
 			t.Fatal(i, err)

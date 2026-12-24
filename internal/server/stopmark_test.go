@@ -97,5 +97,16 @@ func TestMachineStopMarks(t *testing.T) {
 	}
 	e.advance(store.OnlineAfter + time.Second)
 	mark(api.StoppedByRunners, "stopped service")
+
+	// Every runner, not any: one stopped and one not is no mark.
+	other := api.RunnerState{RootHash: "b00000000002", Name: "build-1-s", Scope: "acme/web", GitHubRunnerID: 302, Listener: true}
+	f.beat(t, r, other)
+	e.advance(store.OnlineAfter + time.Second)
+	hold("hold")
+	list("self-hosted")
+	f.listRepo(t, e.now(), "301 build-1-r offline self-hosted", "302 build-1-s offline self-hosted")
+	mark("", "one of two runners stopped")
+	f.listRepo(t, e.now(), "301 build-1-r offline self-hosted", "302 build-1-s offline self-hosted,hold")
+	mark(api.StoppedByRunners, "one stopped, one held")
 	e.mustStatus(http.StatusNotFound, "POST", "/api/ui/machines/m_none/stop-mark", map[string]any{})
 }
