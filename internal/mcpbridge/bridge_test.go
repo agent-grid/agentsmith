@@ -38,7 +38,7 @@ func newDashboard(t *testing.T) *fakeDashboard {
 		d.body = append(d.body, string(b))
 		d.mu.Unlock()
 		if r.URL.Path == "/elsewhere/mcp" {
-			http.Redirect(w, r, "/mcp", http.StatusFound)
+			http.Redirect(w, r, testutil.FakeURL(r)+"/mcp", http.StatusFound)
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer "+testToken {

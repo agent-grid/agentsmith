@@ -16,8 +16,8 @@ func TestRunnerGroupPaginationRejectsIncompleteAccess(t *testing.T) {
 		{"missing list", "", `{"total_count":0}`},
 		{"missing count", "", `{"runner_groups":[]}`},
 		{"truncated list", "", `{"total_count":1,"runner_groups":[]}`},
-		{"changed repository", `</orgs/acme/actions/runner-groups?visible_to_repository=other&page=2>; rel="next"`, `{"total_count":1,"runner_groups":[]}`},
-		{"changed endpoint", `</orgs/other/actions/runner-groups?visible_to_repository=web&page=2>; rel="next"`, `{"total_count":1,"runner_groups":[]}`},
+		{"changed repository", `/orgs/acme/actions/runner-groups?visible_to_repository=other&page=2>; rel="next"`, `{"total_count":1,"runner_groups":[]}`},
+		{"changed endpoint", `/orgs/other/actions/runner-groups?visible_to_repository=web&page=2>; rel="next"`, `{"total_count":1,"runner_groups":[]}`},
 		{"bound", "", `{"total_count":10001,"runner_groups":[]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -26,7 +26,7 @@ func TestRunnerGroupPaginationRejectsIncompleteAccess(t *testing.T) {
 					t.Error("client followed a link outside the requested listing")
 				}
 				if tc.link != "" {
-					w.Header().Set("Link", tc.link)
+					w.Header().Set("Link", "<"+testutil.FakeURL(r)+tc.link)
 				}
 				fmt.Fprint(w, tc.body)
 			}))

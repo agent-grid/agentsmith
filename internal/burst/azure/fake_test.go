@@ -163,7 +163,7 @@ func cutOff(status int) http.HandlerFunc {
 }
 
 func redirect(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
+	http.Redirect(w, r, testutil.FakeURL(r)+"/elsewhere", http.StatusTemporaryRedirect)
 }
 
 func oversized(w http.ResponseWriter, _ *http.Request) {

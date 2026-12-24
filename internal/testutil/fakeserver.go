@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -17,7 +18,9 @@ import (
 //
 // A client that drops the path of its base URL gets the 404 too. To change the
 // handler later use SetHandler, not Config.Handler, which would let every
-// request in. A link in an answer starts with FakeURL.
+// request in. A link or redirect to this server starts with FakeURL: a client
+// that follows one without the random part would only get the 404, and a test
+// that must catch it following would pass. Such an answer fails the test.
 func NewServer(t testing.TB, h http.Handler) *httptest.Server {
 	t.Helper()
 	f := &fake{t: t, prefix: "/fake-" + rand.Text(), h: h}
@@ -30,11 +33,14 @@ func NewServer(t testing.TB, h http.Handler) *httptest.Server {
 
 // SetHandler replaces the handler of a server made by NewServer.
 func SetHandler(s *httptest.Server, h http.Handler) {
-	s.Config.Handler = s.Config.Handler.(*fake).with(h)
+	f := s.Config.Handler.(*fake)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.h = h
 }
 
 // Handler is the handler of a server made by NewServer.
-func Handler(s *httptest.Server) http.Handler { return s.Config.Handler.(*fake).h }
+func Handler(s *httptest.Server) http.Handler { return s.Config.Handler.(*fake).handler() }
 
 // FakeURL is the URL of the NewServer server that r came to.
 func FakeURL(r *http.Request) string { return r.Context().Value(fakeURL{}).(string) }
@@ -44,13 +50,15 @@ type fakeURL struct{}
 type fake struct {
 	t           testing.TB
 	prefix, url string
-	h           http.Handler
+
+	mu sync.Mutex
+	h  http.Handler
 }
 
-func (f *fake) with(h http.Handler) *fake {
-	g := *f
-	g.h = h
-	return &g
+func (f *fake) handler() http.Handler {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.h
 }
 
 func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -71,5 +79,17 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawPath != "" {
 		r.URL.RawPath = root(r.URL.RawPath)
 	}
-	f.h.ServeHTTP(w, r)
+	f.handler().ServeHTTP(w, r)
+	for _, v := range append(w.Header().Values("Location"), w.Header().Values("Link")...) {
+		if f.losesPrefix(v) {
+			f.t.Errorf("the fake server sent the link %q: start it with testutil.FakeURL(r)", v)
+		}
+	}
+}
+
+// losesPrefix reports whether a Location or Link names a path of this server
+// without the random part.
+func (f *fake) losesPrefix(v string) bool {
+	v = strings.ReplaceAll(v, f.url, "FAKE")
+	return strings.HasPrefix(v, "/") || strings.Contains(v, "</") || strings.Contains(v, strings.TrimSuffix(f.url, f.prefix))
 }

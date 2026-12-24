@@ -139,7 +139,7 @@ func TestBootstrapFirstHopHTTP(t *testing.T) {
 	// A same-origin redirect is refused too: the command follows none.
 	self := scriptServer(t, false, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/install.sh" {
-			http.Redirect(w, r, "/elsewhere/install.sh", http.StatusMovedPermanently)
+			http.Redirect(w, r, testutil.FakeURL(r)+"/elsewhere/install.sh", http.StatusMovedPermanently)
 			return
 		}
 		_, _ = w.Write([]byte(markerScript))
