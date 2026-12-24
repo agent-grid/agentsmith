@@ -31,6 +31,7 @@ func (s *Server) mcpTools() []mcp.Tool {
 	tools := append(s.mcpFleetTools(), append(s.mcpJobTools(), s.mcpAttentionTool(), s.mcpBurstTool())...)
 	tools = append(tools, s.mcpDrainTools()...)
 	tools = append(tools, s.mcpJoinTools()...)
+	tools = append(tools, s.mcpSyncTool())
 	for i := range tools {
 		if props, _ := tools[i].OutputSchema["properties"].(map[string]any); props[mcp.JobsFrozenField] != nil {
 			tools[i].Description += mcp.FrozenHint
@@ -242,7 +243,7 @@ func mcpCounts(c api.Counts) mcp.Counts {
 
 // mcpLive is fleet_summary.live.
 func mcpLive(l api.OpenTotals, at time.Time) mcp.LiveJobs {
-	out := mcp.LiveJobs{Waiting: l.Waiting, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished,
+	out := mcp.LiveJobs{Waiting: l.Waiting, Pending: l.Pending, Running: l.Running, RunningFleet: l.RunningFleet, RunningOwnNoAgent: l.RunningOwnNoAgent, Unconfirmed: l.Unconfirmed, ProbablyFinished: l.ProbablyFinished,
 		WaitingEarlierRead: mcpEarlierRead(l.WaitingEarlierRead), RunningEarlierRead: mcpEarlierRead(l.RunningEarlierRead)}
 	if l.OldestCreatedAt != nil {
 		out.OldestWaitS = ptr(int64(max(at.Sub(*l.OldestCreatedAt), 0) / time.Second))
@@ -370,6 +371,9 @@ func mcpSync(g api.GitHubStatus) mcp.SyncState {
 		out.Error, out.PauseReason = mcp.SyncErrRateLimited, g.PauseReason
 	}
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && !g.Stale
+	if q := g.Queue; q != nil {
+		out.QueueReadAt, out.QueueStale, out.QueuePauseReason = mcp.TimePtr(q.ReadAt), q.Stale, q.PauseReason
+	}
 	return out
 }
 
@@ -615,7 +619,7 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	for _, p := range series {
 		out.Series = append(out.Series, mcp.SeriesPt{
-			T: mcp.Time(p.T), CPUPct: mcp.Pct(p.CPUPct), CPUMaxPct: mcp.Pct(p.CPUMaxPct), MemPct: mcp.PctPtr(p.MemPct), DiskPct: mcp.PctPtr(p.DiskPct),
+			T: mcp.Time(p.T), CPUPct: mcp.Pct(p.CPUPct), CPUMaxPct: mcp.Pct(p.CPUMaxPct), CPUSaturatedPct: mcp.PctPtr(p.CPUSaturatedPct), MemPct: mcp.PctPtr(p.MemPct), DiskPct: mcp.PctPtr(p.DiskPct),
 			Load1: mcp.PctPtr(p.Load1), BusyRunners: mcp.PctPtr(p.BusyRunners),
 		})
 	}

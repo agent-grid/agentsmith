@@ -167,7 +167,8 @@ func TestSanitizeDisks(t *testing.T) {
 
 // An older server decodes a new heartbeat with its own types, which have
 // neither field: everything it knows reads the same. A full queue of full
-// disk lists also fits its body limit.
+// disk lists also fits its body limit, with the CPU of each second and, in the
+// newest sample as the agent sends it, the most cores.
 func TestNewHeartbeatOnOlderServer(t *testing.T) {
 	sm := api.Sample{T: time.Unix(100, 0).UTC(), SwapUsed: 3, DiskTotal: 100, DiskUsed: 50}
 	for i := range api.MaxDisks {
@@ -177,7 +178,11 @@ func TestNewHeartbeatOnOlderServer(t *testing.T) {
 	h.SwapTotal = new(4 * gib)
 	hb := api.Heartbeat{Host: h}
 	for range 60 {
+		sm.CPU = &api.CPUStats{Seconds: 10, MaxPct: 99.9, SaturatedPct: 99.9, UserPct: 99.9, SystemPct: 99.9, IOWaitPct: new(99.9), StealPct: new(99.9), RunQueueMax: new(1000)}
 		hb.Samples = append(hb.Samples, sm)
+	}
+	for range api.MaxCores {
+		sm.CPU.CoresAvg, sm.CPU.CoresMax = append(sm.CPU.CoresAvg, 100), append(sm.CPU.CoresMax, 100)
 	}
 	b, err := json.Marshal(hb)
 	if err != nil || len(b) > maxHeartbeatBody {

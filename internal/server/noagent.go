@@ -34,6 +34,7 @@ type fleetListing struct {
 type listRead struct {
 	at    time.Time
 	fresh bool
+	old   bool // too old for the scaler (newestLists)
 }
 
 // listedRunner is one online runner GitHub lists that no agent reports.

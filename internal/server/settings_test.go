@@ -348,7 +348,7 @@ func TestSettingsSyncLimits(t *testing.T) {
 	put := validSettings()
 	put.GitHubRequestsPerHour = 900
 	got := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", put))
-	want := api.GitHubSyncLimits{UserLogin: true, PollIntervalS: 120, MinPollIntervalS: 120, RequestsPerHour: 900, DefaultRequestsPerHour: 400}
+	want := api.GitHubSyncLimits{UserLogin: true, PollIntervalS: 120, MinPollIntervalS: 120, RequestsPerHour: 900, DefaultRequestsPerHour: 400, QueueIntervalS: 120, DefaultQueueIntervalS: 120}
 	if got.GitHubSync == nil || *got.GitHubSync != want || got.GitHubRequestsPerHour != 900 || got.PollIntervalS != 60 {
 		t.Fatalf("after PUT: %+v, limits %+v", got, got.GitHubSync)
 	}

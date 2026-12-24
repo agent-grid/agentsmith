@@ -79,6 +79,8 @@ type ScalerStatus struct {
 	DryRunUSD float64 `json:"dry_run_usd_today"`
 	// ClockBackAt is the last decision made after the server's clock was set back.
 	ClockBackAt *time.Time `json:"clock_set_back_at,omitempty"`
+	// GitHubAsOf is when the waiting jobs behind that decision were read.
+	GitHubAsOf  *time.Time `json:"github_as_of,omitempty"`
 	NoPrice     []string   `json:"no_price"`
 	NotRecorded []string   `json:"not_recorded"`
 	// TagChecked: the tag is read before each start and stop. False in a dry run.
@@ -94,7 +96,8 @@ type ScalerStatus struct {
 }
 
 // ScalerAlert is something that needs a person. Code is job_lost, no_effect,
-// stop_slow, stop_late, limit_reached, azure_sign_in, certificate or cant_read.
+// stop_slow, stop_late, limit_reached, azure_sign_in, certificate,
+// cant_read, jobs_stale or runners_stale.
 type ScalerAlert struct {
 	Code      string     `json:"code"`
 	Severity  string     `json:"severity"` // critical or warning

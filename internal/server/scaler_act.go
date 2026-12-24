@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +56,7 @@ func (s *Server) startScaler(ctx context.Context) {
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return
 	}
+	s.goBackground(func() { s.decideLoop(ctx) })
 	s.goBackground(func() {
 		tick := time.NewTicker(scalerTick)
 		defer tick.Stop()
@@ -260,7 +260,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	case !ok:
 		return no(refusedGitHub, "")
 	}
-	client, err := s.newGitHubClient(cred, nil)
+	client, err := s.newFastClient(cred, func(int) {})
 	if err != nil {
 		return broken(err)
 	}
@@ -320,11 +320,14 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		s.Log.Warn("GitHub's runners could not be read right before a start or stop", "machine_id", row.MachineID, "err", err)
 		return false, scaler.Refusal{Reason: refusedGitHub}, nil
 	}
-	in, _, err := s.inputNow(ctx, fresh, readAt)
+	in, p, err := s.inputNow(ctx, fresh, readAt)
 	if err != nil {
 		return false, why, err
 	}
 	// Only from here one at a time: what others began since counts for this one.
+	if s.scaler.checking != nil {
+		s.scaler.checking()
+	}
 	s.scaler.sendMu.Lock()
 	defer s.scaler.sendMu.Unlock()
 	if in.Open, err = s.scalerOpen(ctx, s.Now()); err != nil {
@@ -336,6 +339,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	now := s.Now()
 	if age := now.Sub(readAt); age < 0 || age > scalerSendAge {
 		return false, why, nil
+	}
+	if now.Sub(p.queue.ReadAt) > store.QueueStaleAfter { // it was not a moment ago
+		return false, scaler.Refusal{Reason: scaler.Stale}, nil
 	}
 	err = s.Store.SendScalerAction(ctx, now, row)
 	if errors.Is(err, store.ErrScalerSwitchedOff) {
@@ -368,27 +374,10 @@ func (s *Server) inputNow(ctx context.Context, fresh map[string][]runnerNow, rea
 	if p, err = s.waitingPicture(ctx, now); err != nil {
 		return in, p, err
 	}
-	for scope := range fresh {
-		if p.listing.lists == nil {
-			p.listing.lists = map[string]listRead{}
-		}
-		p.listing.lists[scope] = listRead{at: readAt, fresh: true}
+	for scope, list := range fresh {
+		p.useList(scope, list, readAt)
 	}
-	for _, m := range p.machines {
-		for i := range m.runners {
-			r := &m.runners[i]
-			list, read := fresh[strings.ToLower(r.scope)]
-			if !read {
-				continue
-			}
-			at := slices.IndexFunc(list, func(n runnerNow) bool {
-				return r.githubID != 0 && n.id == r.githubID || r.githubID == 0 && strings.EqualFold(n.name, r.name)
-			})
-			if r.listed = at >= 0; r.listed {
-				r.ghOnline, r.ghBusy, r.labels, r.unknown = list[at].online, list[at].busy, list[at].labels, ""
-			}
-		}
-	}
+	s.newestLists(now, &p, true)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return in, p, err
@@ -532,22 +521,15 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 		if i < 0 || !slices.ContainsFunc(in.Machines[i].Slots, func(s scaler.Slot) bool { return s.Serves[w.Requires] }) {
 			continue
 		}
-		id, _ := strconv.ParseInt(w.ID, 10, 64)
-		var repo string
-		for _, j := range p.queued {
-			if j.ID == id {
-				repo = j.Repo
-			}
-		}
 		read++
-		ok, err := s.jobWaits(ctx, client, repo, id, w.Requires)
+		state, err := s.askJob(ctx, client, p, w)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", refusedInternal
 			}
-			s.Log.Warn("GitHub could not say whether a job still waits", "job", id, "err", err)
+			s.Log.Warn("GitHub could not say whether a job still waits", "job", w.ID, "err", err)
 			failed = true
-		} else if ok {
+		} else if state == jobReady {
 			return w.Requires, ""
 		}
 	}
@@ -557,25 +539,32 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 	return "", refusedJobGone
 }
 
-// jobWaits: the job is ready for a runner right now and has none. "queued" is
+// jobWaits: jobReady when the job is ready for a runner right now and has none. "queued" is
 // the only such status, of the job and of its run: a run that waits for its
 // concurrency group or an approval has jobs no runner may take.
-func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo string, id int64, requires string) (bool, error) {
+func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo string, id int64, requires string) (jobState, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	job, err := client.WaitingJob(ctx, repo, id)
 	var gone *github.HTTPError
 	if errors.As(err, &gone) && gone.Status == 404 {
-		return false, nil
+		return jobGone, nil
 	}
 	if err != nil {
-		return false, err
+		return jobGone, err
 	}
 	if job.ID != id || job.Status != "queued" || job.RunnerID != nil && *job.RunnerID != 0 || newNeed(repo, job.Labels).String() != requires {
-		return false, nil
+		return jobGone, nil
 	}
-	run, err := client.Run(ctx, repo, job.RunID)
-	return err == nil && (run.Status == "queued" || run.Status == "in_progress"), err
+	switch run, err := client.Run(ctx, repo, job.RunID); {
+	case err != nil:
+		return jobGone, err
+	case run.Status == "queued" || run.Status == "in_progress":
+		return jobReady, nil
+	case run.Status == "completed":
+		return jobGone, nil
+	}
+	return jobHeld, nil
 }
 
 // refusedKey names a start or stop of one machine that a check refused.

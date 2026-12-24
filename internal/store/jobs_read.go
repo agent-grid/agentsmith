@@ -283,14 +283,15 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	// A probably finished job is in no other count.
 	args := []any{}
 	counts := `SELECT COUNT(*),
-		COUNT(CASE WHEN known AND status<>'in_progress' THEN 1 END),
+		COUNT(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
-		MIN(CASE WHEN known AND status<>'in_progress' THEN created_at END),
+		COUNT(CASE WHEN known AND status='pending' THEN 1 END),
+		MIN(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN created_at END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END),
 		COUNT(CASE WHEN finished THEN 1 END),
-		COUNT(CASE WHEN earlier AND status<>'in_progress' THEN 1 END),
-		MIN(CASE WHEN earlier AND status<>'in_progress' THEN synced_at END),
+		COUNT(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN 1 END),
+		MIN(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN synced_at END),
 		COUNT(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN 1 END),
 		MIN(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN synced_at END)`
 	query := ` FROM (SELECT j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` +
@@ -305,13 +306,13 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	}
 	var oldest, waitingRead, runningRead sql.NullInt64
 	var waitingEarlier, runningEarlier int
-	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished,
+	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &out.Pending, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished,
 		&waitingEarlier, &waitingRead, &runningEarlier, &runningRead); err != nil {
 		return out, err
 	}
 	out.WaitingEarlierRead, out.RunningEarlierRead = earlierRead(waitingEarlier, waitingRead), earlierRead(runningEarlier, runningRead)
 	out.OldestCreatedAt = NullTime(oldest)
-	out.Unconfirmed = out.Total - out.Waiting - out.Running - out.ProbablyFinished
+	out.Unconfirmed = out.Total - out.Waiting - out.Pending - out.Running - out.ProbablyFinished
 	own, err := s.runningOwnNoAgent(ctx, query, args)
 	// The two reads are not one snapshot: never more than the first one saw.
 	out.RunningOwnNoAgent = min(own, out.Running-out.RunningFleet)

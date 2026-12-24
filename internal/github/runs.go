@@ -20,6 +20,37 @@ type RunSlice struct {
 	Count    int
 }
 
+// RunsWithStatus lists repo's runs GitHub shows with status (queued,
+// in_progress), newest first, with conditional requests: an unchanged page
+// answers 304. complete is false when there are more than maxPages pages.
+func (c *Client) RunsWithStatus(ctx context.Context, repo, status string, maxPages int) (runs []Run, complete bool, err error) {
+	u := c.endpoint(repo, "/actions/runs")
+	if u == nil {
+		return nil, false, ErrPagination
+	}
+	u.RawQuery = url.Values{"per_page": {"100"}, "status": {status}}.Encode()
+	seen := map[string]bool{}
+	for page := 0; u != nil; page++ {
+		if page == maxPages {
+			return runs, false, nil
+		}
+		if seen[u.String()] {
+			return nil, false, ErrPagination
+		}
+		seen[u.String()] = true
+		var body struct {
+			Runs []Run `json:"workflow_runs"`
+		}
+		next, err := c.conditional(ctx, u, &body)
+		if err != nil {
+			return nil, false, err
+		}
+		runs = append(runs, body.Runs...)
+		u = next
+	}
+	return runs, true, nil
+}
+
 func NewRunListing(from, to time.Time) RunListing {
 	if from.After(to) {
 		return RunListing{}

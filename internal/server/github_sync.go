@@ -1,7 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -9,6 +13,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -17,7 +22,14 @@ import (
 type syncRetry struct {
 	mu    sync.Mutex
 	key   string // credential group, empty when idle
+	full  bool   // the pending request is for the full sync, not the fast queue read
 	after time.Time
+}
+
+func (r *syncRetry) wantsFull() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.full
 }
 
 const syncRetryInterval = 30 * time.Second
@@ -31,48 +43,147 @@ func (r *syncRetry) pending() string {
 func (r *syncRetry) finish() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.key = ""
+	r.key, r.full = "", false
 }
 
-func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
+// syncNowFloor is GitHub's remaining count under which a sync on request is
+// refused. One costs about 100 requests, and under githubRateEase the poller is
+// already saving them; this keeps a person or an agent who asks every 30
+// seconds from spending the rest. At the poller's own floor (rateFloor) the
+// request is taken again: there it starts no sync, only the one request that
+// reads the allowance afresh (retryReserve).
+const syncNowFloor = 1600
+
+// syncRefusal is why a sync on request did not start.
+type syncRefusal struct {
+	Status      int // of the HTTP answer
+	Code, Msg   string
+	RetryAfterS int // 0 when no number of seconds is known
+}
+
+// startGitHubSync asks the poll loop for a read now, for the dashboard and for
+// MCP alike: the fast queue read, or with full the full sync. One limiter
+// (syncRetryInterval) covers both. A nil refusal means a read is on its way:
+// this one, or the one already asked for (a full one asked for while a fast
+// one is pending makes that one full). paused: polling is paused, so that
+// cycle only reads the allowance again and syncs nothing unless the pause is
+// over.
+func (s *Server) startGitHubSync(ctx context.Context, full bool) (no *syncRefusal, paused bool, err error) {
 	if s.Cfg.Dev {
-		writeError(w, http.StatusForbidden, "forbidden", "GitHub polling is disabled in development mode.")
-		return
+		return &syncRefusal{Status: http.StatusForbidden, Code: "forbidden", Msg: "GitHub polling is disabled in development mode."}, false, nil
 	}
-	cred, err := s.pollingCredential(req.Context())
+	if s.Cfg.Demo {
+		return &syncRefusal{Status: http.StatusForbidden, Code: "forbidden", Msg: "GitHub is disabled in demo mode"}, false, nil
+	}
+	cred, err := s.pollingCredential(ctx)
 	if err != nil {
-		s.internalError(w, req, err)
-		return
+		return nil, false, err
 	}
 	noToken := cred.Source == api.SourceAppToken && cred.Problem != nil
 	if cred.Source == api.SourceNone || cred.Problem != nil && !noToken {
-		writeError(w, http.StatusConflict, "conflict", "Connect GitHub before retrying sync.")
-		return
+		return &syncRefusal{Status: http.StatusConflict, Code: "conflict", Msg: "Connect GitHub before retrying sync."}, false, nil
+	}
+	budget, err := s.readGitHubBudget(ctx, cred.BudgetKey)
+	if err != nil {
+		return nil, false, err
 	}
 	r := &s.jobs.retry
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := s.Now()
+	wait := func(until time.Time) int { return int((until.Sub(now) + time.Second - 1) / time.Second) }
+	low := budget.Remaining != nil && budget.Reset.After(now) && *budget.Remaining < syncNowFloor && *budget.Remaining > cred.rateFloor()
+	paused = budget.limitPause(now, cred.rateFloor()) != nil
 	switch {
 	case r.key == cred.GroupKey:
 		// The same request is already queued or in progress.
+		r.full = r.full || full
 	case r.key != "":
-		writeError(w, http.StatusConflict, "conflict", "The previous connection is still syncing.")
-		return
+		return &syncRefusal{Status: http.StatusConflict, Code: "conflict", Msg: "The previous connection is still syncing."}, false, nil
 	case now.Before(r.after):
-		seconds := int((r.after.Sub(now) + time.Second - 1) / time.Second)
-		w.Header().Set("Retry-After", strconv.Itoa(seconds))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", "Try again in "+strconv.Itoa(seconds)+" seconds.")
-		return
+		seconds := wait(r.after)
+		return &syncRefusal{http.StatusTooManyRequests, "rate_limited", "Try again in " + strconv.Itoa(seconds) + " seconds.", seconds}, false, nil
+	case low:
+		// No cooldown starts: nothing was spent.
+		return &syncRefusal{Status: http.StatusTooManyRequests, Code: "rate_limited", Msg: fmt.Sprintf(
+			"The GitHub allowance is low: %d requests are left and a sync on request needs %d. It refills in %s; the regular sync goes on.",
+			*budget.Remaining, syncNowFloor, retryWords(wait(budget.Reset)))}, false, nil
 	default:
-		r.key, r.after = cred.GroupKey, now.Add(syncRetryInterval)
+		r.key, r.full, r.after = cred.GroupKey, full, now.Add(syncRetryInterval)
 		if s.tokens != nil {
 			s.tokens.retryNow()
 		}
-		s.onSettingsChanged(req.Context())
+		s.onSettingsChanged(ctx)
+	}
+	return nil, paused, nil
+}
+
+// syncRequest is the body of POST /api/ui/github/sync and the arguments of
+// sync_github_now; both may be empty.
+type syncRequest struct {
+	// Full asks for the full sync instead of the fast queue read.
+	Full bool `json:"full"`
+}
+
+// handleGitHubRetry: POST /api/ui/github/sync. Without a body, or without
+// "full": true in it, the fast queue read runs.
+func (s *Server) handleGitHubRetry(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var in syncRequest
+	if raw, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 1<<10)); err != nil || len(bytes.TrimSpace(raw)) > 0 && json.Unmarshal(raw, &in) != nil {
+		badRequest(w, `the body is empty or {"full": true}`)
+		return
+	}
+	no, _, err := s.startGitHubSync(req.Context(), in.Full)
+	if err != nil {
+		s.internalError(w, req, err)
+		return
+	}
+	if no != nil {
+		if no.RetryAfterS > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(no.RetryAfterS))
+		}
+		writeError(w, no.Status, no.Code, no.Msg)
+		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// toolSyncGitHubNow: the same start for an agent with the operate grant.
+func (s *Server) toolSyncGitHubNow(ctx context.Context, raw json.RawMessage) (any, int, error) {
+	if _, tokenID := mcp.OperateActor(ctx); tokenID == "" {
+		return nil, 0, &mcp.ToolError{Refusal: "missing_actor", Msg: "operate token required"}
+	}
+	var in syncRequest
+	if len(bytes.TrimSpace(raw)) > 0 && json.Unmarshal(raw, &in) != nil {
+		return nil, 0, &mcp.ToolError{Refusal: "bad_input", Msg: "full must be true or false"}
+	}
+	no, paused, err := s.startGitHubSync(ctx, in.Full)
+	if err != nil {
+		return nil, 0, err
+	}
+	if no != nil {
+		refusal := map[int]string{http.StatusTooManyRequests: "sync_limit", http.StatusConflict: "sync_unavailable", http.StatusForbidden: "sync_unavailable"}[no.Status]
+		if no.Status == http.StatusTooManyRequests && no.RetryAfterS == 0 {
+			refusal = "github_allowance"
+		}
+		return nil, 0, &mcp.ToolError{Refusal: refusal, Msg: "GitHub sync not started. " + no.Msg}
+	}
+	out := &mcp.SyncStart{AsOf: mcp.Time(s.mcpNow()), Started: !paused}
+	if paused {
+		out.Reason = "paused: GitHub sync is paused, so only the GitHub allowance is being read again; no sync starts unless that ends the pause"
+	}
+	return out, 1, nil
+}
+
+func (s *Server) mcpSyncTool() mcp.Tool {
+	return mcp.Tool{
+		Access: mcp.OperateWriteTool, Name: "sync_github_now", Title: "Sync GitHub now",
+		Description:  "Ask for a fresh read of the waiting and running jobs from GitHub now, ahead of the regular read. With full: true the full sync runs instead, which also reads history and costs many more requests. At most one start every 30 seconds for both, and none while the GitHub allowance is low: a refusal says how long to wait. The read takes a moment; call fleet_summary or list_jobs afterwards.",
+		InputSchema:  mcp.Obj(map[string]mcp.Schema{"full": mcp.Bool("Run the full sync instead of the fast read of waiting and running jobs.")}),
+		OutputSchema: mcp.SyncStartSchema,
+		Call:         s.toolSyncGitHubNow,
+	}
 }
 
 func (s *Server) handleGitHubSync(w http.ResponseWriter, r *http.Request) {

@@ -176,9 +176,11 @@ func JobNotStarted(status string) bool {
 // until final"): when the stored run is still at run's updated_at, attempt
 // and status, its jobs were last read at exactly that updated_at and
 // attempt, and that read is no older than readSince, its open jobs that
-// read saw are confirmed at now without asking GitHub for them again. It
-// reports false, changing nothing, when any of that does not hold: the
-// caller reads the jobs instead.
+// read saw are confirmed at now without asking GitHub for them again. A run
+// with a job queued for longer than LongWait needs a read no older than
+// QueueStaleAfter: a long wait is never carried on from older data (§3.1
+// "Queue read"). It reports false, changing nothing, when any of that does
+// not hold: the caller reads the jobs instead.
 func (s *Store) ConfirmUnchangedRunJobs(ctx context.Context, repo string, run github.Run, readSince, now time.Time) (bool, error) {
 	if run.Status == "completed" {
 		return false, nil
@@ -190,8 +192,10 @@ func (s *Store) ConfirmUnchangedRunJobs(ctx context.Context, repo string, run gi
 	defer tx.Rollback()
 	var readAt int64
 	err = tx.QueryRowContext(ctx, `SELECT jobs_read_at FROM runs WHERE id=? AND repo=? AND updated_at=? AND run_attempt=? AND status=?
-		AND jobs_synced_updated_at=updated_at AND jobs_synced_attempt=run_attempt AND jobs_read_at>=?`,
-		run.ID, strings.ToLower(repo), run.Updated.Unix(), max(run.Attempt, 1), run.Status, readSince.Unix()).Scan(&readAt)
+		AND jobs_synced_updated_at=updated_at AND jobs_synced_attempt=run_attempt AND jobs_read_at>=?
+		AND (jobs_read_at>=? OR NOT EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status='queued' AND j.created_at<?))`,
+		run.ID, strings.ToLower(repo), run.Updated.Unix(), max(run.Attempt, 1), run.Status, readSince.Unix(),
+		now.Add(-QueueStaleAfter).Unix(), now.Add(-LongWait).Unix()).Scan(&readAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -221,9 +225,16 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 	if job.Created.IsZero() {
 		return ErrInvalidPollJob
 	}
+	firstSeen := func(seen bool) any {
+		if seen {
+			return now.Unix()
+		}
+		return nil
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_name,name,head_branch,
-	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url,synced_at)
-	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url,synced_at,
+	first_waiting_at,first_started_seen_at)
+	VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET run_attempt=CASE WHEN ? THEN jobs.run_attempt ELSE excluded.run_attempt END,
 	repo=excluded.repo,workflow_name=excluded.workflow_name,name=excluded.name,
 	head_branch=excluded.head_branch,head_sha=excluded.head_sha,event=excluded.event,status=excluded.status,
@@ -231,10 +242,12 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 	ran_on=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.ran_on ELSE '' END,
 	machine_id=CASE WHEN jobs.runner_id IS excluded.runner_id AND jobs.runner_name=excluded.runner_name THEN jobs.machine_id END,
 	runner_id=excluded.runner_id,runner_name=excluded.runner_name,runner_group_name=excluded.runner_group_name,
-	labels_json=excluded.labels_json,html_url=excluded.html_url,synced_at=excluded.synced_at`,
+	labels_json=excluded.labels_json,html_url=excluded.html_url,synced_at=excluded.synced_at,
+	first_waiting_at=COALESCE(jobs.first_waiting_at,excluded.first_waiting_at),
+	first_started_seen_at=COALESCE(jobs.first_started_seen_at,excluded.first_started_seen_at)`,
 		job.ID, run.ID, job.Attempt, repo, firstText(job.Workflow, run.Name), job.Name, firstText(job.Branch, run.Branch),
 		firstText(job.SHA, run.SHA), firstText(job.Event, run.Event), job.Status, job.Conclusion, job.Created.Unix(),
-		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, now.Unix(), missingAttempt)
+		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, now.Unix(), firstSeen(job.Status == "queued"), firstSeen(job.Started != nil), missingAttempt)
 	return err
 }
 
@@ -391,7 +404,115 @@ func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	status.Stale = SyncStale(status, s.now(), interval)
 	// A credential removed since the last cycle is not in the status yet.
 	status.Stale = status.Stale || s.GitHubUsable != nil && !s.GitHubUsable(ctx)
+	status.Queue = nil // never stored with the status
+	if status.Configured {
+		q, err := s.QueueRead(ctx)
+		if err != nil {
+			return status, err
+		}
+		status.Queue = &q
+	}
 	return status, nil
+}
+
+// QueueStaleAfter: a queue read older than this is stale (SPEC.md §3.1 "Queue
+// read"): the page marks the waiting figures, and nothing is decided on them.
+const QueueStaleAfter = 3 * time.Minute
+
+// LongWait: a wait over this is confirmed by one more read of its run before
+// it counts in a sample, a warning or a decision.
+const LongWait = 5 * time.Minute
+
+const stateQueueRead = "github_queue"
+
+// QueueRead is the stored state of the queue read, with Stale as of now.
+func (s *Store) QueueRead(ctx context.Context) (api.QueueRead, error) {
+	var q api.QueueRead
+	if _, err := s.GetState(ctx, stateQueueRead, &q); err != nil {
+		return q, err
+	}
+	q.Stale = q.Failed || q.ReadAt == nil || s.now().Sub(*q.ReadAt) > QueueStaleAfter
+	return q, nil
+}
+
+// SaveQueueRead stores the state of the queue read. Stale is never stored.
+func (s *Store) SaveQueueRead(ctx context.Context, q api.QueueRead) error {
+	q.Stale = false
+	return s.PutState(ctx, stateQueueRead, q)
+}
+
+// QueueRun is an open run as the store has it, for the fast queue read.
+type QueueRun struct {
+	Run github.Run
+	// Waiting: one of its stored jobs has not started. Unread: its jobs were
+	// not read at the run's updated_at and attempt.
+	Waiting, Unread bool
+}
+
+// QueueRuns lists repo's stored runs that are queued or in progress and were
+// created since from, newest first.
+func (s *Store) QueueRuns(ctx context.Context, repo string, from time.Time) ([]QueueRun, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,updated_at,
+		EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status IN ('queued','waiting','pending','requested')),
+		jobs_synced_updated_at IS NOT updated_at OR jobs_synced_attempt IS NOT run_attempt
+		FROM runs WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=?
+		ORDER BY created_at DESC,id DESC`, strings.ToLower(repo), from.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []QueueRun
+	for rows.Next() {
+		var q QueueRun
+		var created, updated int64
+		if err := rows.Scan(&q.Run.ID, &q.Run.Name, &q.Run.Event, &q.Run.Branch, &q.Run.SHA, &q.Run.Status, &q.Run.Conclusion,
+			&q.Run.Attempt, &created, &updated, &q.Waiting, &q.Unread); err != nil {
+			return nil, err
+		}
+		q.Run.Created, q.Run.Updated = Time(created), Time(updated)
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+// LongWaitRun is a run with a job that reads as waiting longer than LongWait
+// and that the last queue read did not see.
+type LongWaitRun struct {
+	Repo string
+	Run  github.Run
+}
+
+// LongWaitRuns lists, oldest job first and at most limit, the runs with a
+// queued job created before createdBefore that no read since readSince saw.
+func (s *Store) LongWaitRuns(ctx context.Context, from, createdBefore, readSince time.Time, limit int) ([]LongWaitRun, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT r.repo,r.id,r.workflow_name,r.event,r.head_branch,r.head_sha,r.status,r.conclusion,r.run_attempt,r.created_at,r.updated_at
+		FROM runs r JOIN (SELECT run_id, MIN(created_at) AS oldest FROM jobs
+			WHERE status='queued' AND created_at>=? AND created_at<? AND COALESCE(synced_at,0)<? GROUP BY run_id) j ON j.run_id=r.id
+		WHERE r.conclusion<>'gone' ORDER BY j.oldest,r.id LIMIT ?`, from.Unix(), createdBefore.Unix(), readSince.Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LongWaitRun
+	for rows.Next() {
+		var l LongWaitRun
+		var created, updated int64
+		if err := rows.Scan(&l.Repo, &l.Run.ID, &l.Run.Name, &l.Run.Event, &l.Run.Branch, &l.Run.SHA, &l.Run.Status, &l.Run.Conclusion,
+			&l.Run.Attempt, &created, &updated); err != nil {
+			return nil, err
+		}
+		l.Run.Created, l.Run.Updated = Time(created), Time(updated)
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+// JobFirstSeen is when a read first saw job id waiting for a runner and first
+// saw it started; nil where none did.
+func (s *Store) JobFirstSeen(ctx context.Context, id int64) (waiting, started *time.Time, err error) {
+	var w, st sql.NullInt64
+	err = s.DB.QueryRowContext(ctx, `SELECT first_waiting_at,first_started_seen_at FROM jobs WHERE id=?`, id).Scan(&w, &st)
+	return NullTime(w), NullTime(st), err
 }
 
 // pollInterval is the poll interval in Settings, in seconds.

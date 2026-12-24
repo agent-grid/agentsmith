@@ -65,6 +65,7 @@ agentsmith server api-token create --name claude-laptop --expires 90d
 | `create_join_command` | Issue a single-use command to add one machine without a runner |
 | `get_join_command` | Check a short invitation by ID and see which machine joined |
 | `revoke_join_command` | Cancel a short invitation by ID before anyone uses it |
+| `sync_github_now` | Ask for a fresh read of waiting and running jobs from GitHub now, or with `full` for a full sync: at most once every 30 seconds for both, and not while the GitHub allowance is low |
 
 **Review existing grants when upgrading.** Previously saved join grants work as soon as the dashboard supports them and operate is on.
 

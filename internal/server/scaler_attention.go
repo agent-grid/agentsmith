@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ const (
 	scalerAlertKept = 24 * time.Hour   // a failure or a lost job
 	scalerOdd       = 10 * time.Minute // a machine can't be read for so long
 	scalerUnsent    = 3 * time.Minute  // a stop that is due and not sent
+	scalerBlind     = 10 * time.Minute // what waits is not known for so long
 	scalerCertEnds  = 14 * 24 * time.Hour
 	scalerAlertRows = 500
 )
@@ -106,13 +108,43 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	if _, err := s.Store.ScalerState(ctx, &last); err != nil {
 		return nil, err
 	}
-	money := false
+	money, waits, unread := false, map[string]bool{}, map[string]bool{}
 	for _, r := range last.Refusals {
+		switch real := r.Action == "stop" && set.StopEnabled || r.Action == "start" && set.StartEnabled; {
+		case real && r.Reason == scaler.Stale:
+			waits[r.MachineID] = true
+		case real && r.Reason == refusedLists:
+			unread[r.MachineID] = true
+		}
 		signIn = signIn || r.Reason == refusedAzure && r.Detail == azureCredential
 		if r.Reason == scaler.MaxUSD && !money && set.StartEnabled {
 			money = true
 			add("limit_reached", mcp.SeverityWarning, "", nil, "Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.")
 		}
+	}
+	q, err := s.Store.QueueRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if blind := last.StaleSince != nil && now.Sub(*last.StaleSince) >= scalerBlind; q.Stale && (blind || len(waits) > 0) {
+		age := "were never read"
+		if q.ReadAt != nil {
+			age = "were read " + humanDur(now.Sub(*q.ReadAt)) + " ago"
+		}
+		held := ""
+		if n := len(waits); n > 0 {
+			held = fmt.Sprintf(" It holds back %s.", machineCount(n))
+		}
+		// The read says "owner/repo: what: why" when one repo is the reason.
+		if repo, _, _ := strings.Cut(q.LastError, ": "); q.Failed && strings.Contains(repo, "/") {
+			held += " GitHub could not be read for " + repo + "."
+		}
+		add("jobs_stale", mcp.SeverityWarning, "", last.StaleSince, "The waiting jobs %s, so no machine is started or stopped.%s", age, held)
+	}
+	if ids := slices.Sorted(maps.Keys(unread)); len(ids) == 1 {
+		add(refusedLists, mcp.SeverityWarning, ids[0], nil, "GitHub's runner list for %s is too old and could not be read again, so it is left as it is.", name(ids[0]))
+	} else if len(ids) > 1 {
+		add(refusedLists, mcp.SeverityWarning, "", nil, "GitHub's runner lists for %d machines are too old and could not be read again, so they are left as they are.", len(ids))
 	}
 	power, err := s.scaler.azurePower(set.Azure)
 	switch {
@@ -196,4 +228,11 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 		add(it)
 	}
 	return nil
+}
+
+func machineCount(n int) string {
+	if n == 1 {
+		return "1 machine"
+	}
+	return fmt.Sprintf("%d machines", n)
 }

@@ -759,7 +759,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"burst_pause":   Enum("burst_paused: why.", "failures", "quota", "credential", "delete_all"),
 			"burst_blocked": Arr(Str(""), "burst_unreachable and burst_blind: codes as in burst_status's blocked."),
 			"burst_trouble": Enum("burst_cleanup: what fails. sweep: the look for leftover disks and network parts; part_delete: one of those.", "vm_delete", "vm_list", "runner_delete", "runner_list", "sweep", "part_delete"),
-			"scaler_code":   Enum("scaler: what is wrong.", "job_lost", "no_effect", "stop_slow", "stop_late", "limit_reached", "azure_sign_in", "certificate", "cant_read"),
+			"scaler_code":   Enum("scaler: what is wrong.", "job_lost", "no_effect", "stop_slow", "stop_late", "limit_reached", "azure_sign_in", "certificate", "cant_read", "jobs_stale", "runners_stale"),
 			"list_age_s":    Int("burst_unreachable: how old the list of the cloud is that counted the VMs."),
 			"cause":         Enum("Waiting item: why its jobs wait. labels_unknown: the jobs name no labels; runner_labels_unknown: no runner is known to match and the labels of some are not known.", WaitCauses...),
 			"matching": Arr(Obj(map[string]Schema{

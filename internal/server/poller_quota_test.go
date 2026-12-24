@@ -406,10 +406,9 @@ func TestSlowedCycleIsCurrentForAtMost15Minutes(t *testing.T) {
 				if sync.OK == stale || !strings.HasPrefix(sync.Note, "Sync slowed to save GitHub requests: next at "+last.Add(c.next).Format("15:04")) {
 					t.Fatalf("%s: MCP sync %+v", after, sync)
 				}
-				wait := after + 2*time.Minute
-				if stale {
-					wait = 2 * time.Minute
-				}
+				// #648: a wait is as old as the read that saw it, while that
+				// read is current and when it is last known.
+				wait := 2 * time.Minute
 				if got := mcpLive(ov.Live, openJobsAt(*now, ov.GitHub)).OldestWaitS; got == nil || *got != int64(wait.Seconds()) {
 					t.Fatalf("%s: oldest wait %v, want %s", after, got, wait)
 				}

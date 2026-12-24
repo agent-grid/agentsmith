@@ -501,6 +501,7 @@ func TestSchemasMatchTypes(t *testing.T) {
 		"create_join_command": {JoinCommandSchema, JoinCommand{}},
 		"get_join_command":    {JoinStatusSchema, JoinStatus{}},
 		"revoke_join_command": {JoinRevocationSchema, JoinRevocation{}},
+		"sync_github_now":     {SyncStartSchema, SyncStart{}},
 		"get_machine":         {MachineDetailSchema, MachineDetail{}},
 		"job":                 {JobRowSchema, JobRow{}},
 		"get_job":             {JobDetailSchema, JobDetail{}},
