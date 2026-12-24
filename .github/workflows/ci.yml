@@ -271,9 +271,10 @@ jobs:
                              home_disk_free_bytes=fs.f_bavail * fs.f_frsize)
               cache = os.environ.get("GOCACHE") or str(
                   Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "go-build")
-              # A cache too big to measure in time stays null. du also fails when
-              # a file goes away under it, but still prints the total.
-              du = subprocess.run(["du", "-s", "-B1", "--", cache], stdin=subprocess.DEVNULL,
+              # A cache too big to measure in time stays null. -D follows a cache
+              # that is a link. du also fails when a file goes away under it, but
+              # still prints the total.
+              du = subprocess.run(["du", "-s", "-D", "-B1", "--", cache], stdin=subprocess.DEVNULL,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
               if du.stdout:
                   metrics["go_cache_bytes"] = int(du.stdout.split(b"\t", 1)[0])
@@ -290,7 +291,7 @@ jobs:
                                 "in the workspace and runner temp, including existing files. "
                                 "Samples can miss short peaks. Persistent home caches are excluded there. "
                                 "Home disk is the one with the runner's home, at the end of the job; "
-                                "go_cache is null when measuring it takes over 3 seconds.\n\n")
+                                "go_cache_bytes is null without a cache or when measuring it takes over 3 seconds.\n\n")
                   summary.write(f"    {line}\n")
           except OSError:
               pass
