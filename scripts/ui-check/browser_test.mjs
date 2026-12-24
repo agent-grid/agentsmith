@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VIEWS, allowed, lanes, launch, problem, unsettled, until } from './browser.mjs';
 import { SCENARIOS } from './scenarios.mjs';
-import { freePort, serve, trap } from './server.mjs';
+import { anyPort, serve, trap } from './server.mjs';
 
 const own = 'http://127.0.0.1:4000';
 
@@ -57,11 +57,15 @@ test('a browser that dies ends every call at once, also later ones', { timeout: 
   await once(s, 'listening');
   const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), exitCode: null });
   const starting = launch('', '', own, () => child);
-  child.stderr.emit('data', `DevTools listening on ws://127.0.0.1:${s.address().port}/x\n`);
+  child.stderr.emit('data', 'DevTools listening on ws://127.0.0.1:'); // half an address is none
+  await new Promise(r => { setTimeout(r, 150); });
+  child.stderr.emit('data', `${s.address().port}/x\n`);
   const browser = await starting;
   await assert.rejects(browser.open(VIEWS[0]), /the browser is gone/);
   assert.ok(browser.dead);
   await assert.rejects(browser.open(VIEWS[0]), /the browser is gone/);
+  child.emit('close', null, 'SIGSEGV');
+  assert.match(await browser.ended, /^the browser ended with SIGSEGV: DevTools listening on /);
   s.close();
 });
 
@@ -91,12 +95,14 @@ test('scenario names are unique, as the screenshots are named after them', () =>
 });
 
 // Stands in for our binary: as the real one, it says that it listens once it
-// has the port, and ends when it can't have it. FAKE: what goes wrong.
+// has the port, ends when it can't have it, and sets up a data directory again
+// only with --force. FAKE: what goes wrong.
 const FAKE = `#!${process.execPath}
-const { readFileSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const [, cmd, ...args] = process.argv.slice(2), arg = n => args[args.indexOf(n) + 1], file = arg('--data-dir') + '.json';
 const die = text => { process.stderr.write(text + '\\n', () => process.exit(3)); };
-if (cmd === 'init') {
+if (cmd === 'init' && existsSync(file) && !args.includes('--force')) die('error: server.json already exists; pass --force to overwrite it');
+else if (cmd === 'init') {
   const password = readFileSync(0, 'utf8');
   writeFileSync(file, JSON.stringify({ listen: arg('--listen'), password }));
   if (process.env.FAKE === 'init') process.stderr.write('got ' + password + '\\n', () => process.kill(process.pid, 'SIGKILL'));
@@ -105,7 +111,7 @@ if (cmd === 'init') {
   if (process.env.FAKE === 'mute') setInterval(() => {}, 1000);
   else require('node:http').createServer((q, r) => r.end('ours')).on('error', () => die('error: cannot listen on ' + listen + ': bind: address already in use')).listen(port, host, () => {
     process.stderr.write('level=INFO msg="agentsmith server listening" listen=' + listen + ' tls=false\\n');
-    if (process.env.FAKE === 'dies') setTimeout(die, 200, 'last words of ' + password);
+    if (process.env.FAKE === 'dies') setTimeout(die, 200, 'last words of ' + password + ' by ' + process.env.HTTP_PROXY);
   });
 }
 `;
@@ -114,11 +120,15 @@ const PASSWORD = 'made-up-password';
 // fakes is a temporary directory with the stand-in, and serve with it.
 async function fakes(t) {
   const dir = await mkdtemp(join(tmpdir(), 'ui-check-')), bin = join(dir, 'agentsmith'), children = [];
-  t.after(async () => { for (const c of children) c.kill('SIGKILL'); await rm(dir, { recursive: true, force: true }); });
+  t.after(async () => {
+    // SIGTERM: run.mjs then ends what it started.
+    await Promise.all(children.filter(c => c.exitCode === null && !c.signalCode).map(c => { c.kill('SIGTERM'); return once(c, 'close'); }));
+    await rm(dir, { recursive: true, force: true });
+  });
   await writeFile(bin, FAKE, { mode: 0o700 });
   const start = (cmd, args, env) => { const c = spawn(cmd, args, { env: { ...process.env, ...env } }); children.push(c); return c; };
   const ended = () => { throw new Error('the server ended'); };
-  return { dir, bin, children, serve: (fake, more) => serve({ start, bin, data: join(dir, 'data'), password: PASSWORD, env: { FAKE: fake }, mask: s => s.replaceAll(PASSWORD, '***'), ended, ...more }) };
+  return { dir, bin, children, serve: (fake, more) => serve({ start, bin, data: join(dir, 'data'), password: PASSWORD, env: { FAKE: fake, HTTP_PROXY: 'none' }, mask: s => s.replaceAll(PASSWORD, '***'), ended, ...more }) };
 }
 
 // foreigner is another job's server that got the port first.
@@ -131,35 +141,36 @@ async function foreigner(t) {
 
 test('another server on our port is not taken for ours: another port is tried, not forever', { timeout: 30_000 }, async t => {
   const f = await fakes(t), other = await foreigner(t), taken = other.address().port, ports = [taken, taken];
-  const origin = await f.serve('', { port: async () => ports.shift() ?? freePort() });
+  const origin = await f.serve('', { port: () => ports.shift() ?? anyPort() });
   assert.notEqual(origin, `http://127.0.0.1:${taken}`);
   assert.equal(await (await fetch(origin)).text(), 'ours');
   let tried = 0;
-  await assert.rejects(f.serve('', { port: async () => { tried++; return taken; }, tries: 2 }), /the server ended with 3: .*address already in use/);
+  await assert.rejects(f.serve('', { port: () => { tried++; return taken; }, tries: 2 }), /the server ended with 3: .*address already in use/);
   assert.equal(tried, 2);
-  await assert.rejects(f.serve('mute', { port: async () => taken, wait: 300 }), /does not say that it listens/);
+  await assert.rejects(f.serve('mute', { port: () => taken, wait: 300 }), /does not say that it listens/);
   assert.ok(!other.asked);
 });
 
 test('a server that ends later is reported at once, with its last words', { timeout: 30_000 }, async t => {
   const f = await fakes(t);
-  assert.equal(await new Promise((ok, no) => { f.serve('dies', { ended: ok }).catch(no); }).then(s => s.replace(/level=.*\n/, '')), 'the server ended with 3: last words of ***\n');
+  assert.equal(await new Promise((ok, no) => { f.serve('dies', { ended: ok }).catch(no); }).then(s => s.replace(/level=.*\n/, '')), 'the server ended with 3: last words of *** by none\n');
   const text = new Promise((ok, no) => { f.serve('', { ended: ok }).then(() => f.children.at(-1).kill('SIGTERM'), no); });
   assert.match(await text, /^the server ended with SIGTERM: /);
 });
 
-test('the run stops when our server or its init ends, and never prints the password', { timeout: 30_000 }, async t => {
+test('the run stops when our server, its init or the browser ends, and never prints a secret', { timeout: 30_000 }, async t => {
   const f = await fakes(t), chrome = join(f.dir, 'chrome');
-  await writeFile(chrome, `#!${process.execPath}\nsetInterval(() => {}, 1000);\n`, { mode: 0o700 }); // never ready: the run waits for it
-  for (const [fake, want] of [['dies', 'the server ended with 3: '], ['init', 'server init ended with SIGKILL: got ***']]) {
+  // Never ready, so the run waits for it.
+  await writeFile(chrome, `#!${process.execPath}\nif (process.env.FAKE === 'browser') process.stderr.write('no display\\n', () => process.exit(4)); else setInterval(() => {}, 1000);\n`, { mode: 0o700 });
+  for (const [fake, want] of [['dies', 'the server ended with 3: '], ['init', 'server init ended with SIGKILL: got ***'], ['browser', 'the browser ended with 4: no display\n']]) {
     const began = Date.now(), run = spawn(process.execPath, [fileURLToPath(new URL('run.mjs', import.meta.url)), f.bin, chrome, f.dir, join(f.dir, 'shots')], { env: { ...process.env, FAKE: fake } });
     f.children.push(run);
     let out = '';
     for (const s of [run.stdout, run.stderr]) s.on('data', d => { out += d; });
     const [code] = await once(run, 'close');
     assert.equal(code, 1, out);
-    assert.ok(out.startsWith(`FAIL ${want}`) && out.endsWith('ui-check: 1 problems\n'), out);
-    if (fake === 'dies') assert.match(out, /last words of \*\*\*\n/);
+    assert.ok(out.includes(`FAIL ${want}`) && out.endsWith('ui-check: 1 problems\n'), out);
+    if (fake === 'dies') assert.match(out, /last words of \*\*\* by http:\/\/ui-check:\*\*\*@127\.0\.0\.1:\d+\n/);
     assert.ok(Date.now() - began < 15_000, 'it waited for the browser');
   }
 });

@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { lanes, launch } from './browser.mjs';
 import { SCENARIOS } from './scenarios.mjs';
 import { finish, serve, trap } from './server.mjs';
@@ -16,7 +17,7 @@ const data = join(tmp, 'data');
 const children = [];
 const AT_ONCE = 3; // pages
 let failed = 0; // problems of the whole run
-const secrets = new Set(); // the password and the credentials made here: never printed
+const secrets = new Set(); // what is made here to sign in or to be stored: never printed
 const mask = text => [...secrets].reduce((t, s) => t.replaceAll(s, '***'), text);
 const fail = text => { failed++; console.log(`FAIL ${mask(text)}`); };
 
@@ -45,6 +46,7 @@ setTimeout(() => { for (const r of reports) r(); console.log('FAIL the check too
 // page would only wait for it until its time is up.
 async function ourServer(password) {
   const proxy = await trap(what => fail(`the server called another machine: ${what}`));
+  secrets.add(new URL(proxy).password);
   return serve({ start, bin, data, password, mask, env: { HTTP_PROXY: proxy, HTTPS_PROXY: proxy },
     ended: text => { fail(text); quit(); } });
 }
@@ -86,7 +88,7 @@ async function main() {
   const password = randomBytes(24).toString('base64url');
   secrets.add(password);
   const origin = await ourServer(password);
-  const browser = await launch(chrome, join(tmp, 'profile'), origin, start);
+  const browser = await launch(chrome, join(tmp, 'profile'), origin, start, mask);
   const all = SCENARIOS.flatMap(s => s.views.map(view => [s, view]));
   let waiting = all.length;
   const run = async ([s, view]) => { waiting--; await check(browser, s, view, { password, credential }); };
@@ -94,6 +96,7 @@ async function main() {
   // Those on the real server share its state: one after another, in one lane.
   const server = all.filter(([s]) => s.server), mock = all.filter(([s]) => !s.server);
   await lanes(AT_ONCE, [() => lanes(1, server.map(x => () => run(x)), alive), ...mock.map(x => () => run(x))], alive);
+  if (browser.dead) fail(await Promise.race([browser.ended, sleep(5000, 'the browser hung up, but did not end')]));
   if (waiting) fail(`the browser is gone, ${waiting} runs were not started`);
 }
 

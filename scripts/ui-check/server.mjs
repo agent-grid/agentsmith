@@ -1,13 +1,7 @@
 // Our own server for the check, and its other commands.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-
-// listen has s listen on a free loopback port, which it returns.
-const listen = async s => {
-  await once(s.listen(0, '127.0.0.1'), 'listening');
-  return s.address().port;
-};
 
 // trap stands in for a proxy that our server has no reason to use, and returns
 // its URL. used is called for each request that names the user and password made
@@ -17,20 +11,17 @@ export async function trap(used) {
   const key = randomBytes(24).toString('base64url'), auth = `Basic ${Buffer.from(`ui-check:${key}`).toString('base64')}`;
   const s = createServer(), seen = (req, end) => { if (req.headers['proxy-authorization'] === auth) used(`${req.method} ${req.url}`); end.destroy(); };
   s.on('request', (req, res) => seen(req, res)).on('connect', (req, socket) => seen(req, socket));
-  const port = await listen(s);
+  await once(s.listen(0, '127.0.0.1'), 'listening');
   s.unref();
-  return `http://ui-check:${key}@127.0.0.1:${port}`;
+  return `http://ui-check:${key}@127.0.0.1:${s.address().port}`;
 }
 
-// freePort is a port that was free a moment ago: another process can take it.
-export const freePort = async () => {
-  const s = createServer(), port = await listen(s);
-  await new Promise(done => { s.close(done); });
-  return port;
-};
+// anyPort is a port below those that the system hands out (on Linux from 32768
+// on), which the other jobs' servers and connections use all the time.
+export const anyPort = () => randomInt(20_000, 30_000);
 
 // lastWords collects the end of what child logs, without secrets.
-const lastWords = (child, mask) => {
+export const lastWords = (child, mask) => {
   let said = '';
   child.stderr.on('data', d => { said = mask(said + d).slice(-4000); });
   return () => said;
@@ -45,16 +36,15 @@ export async function finish(child, input, what, mask) {
   if (code !== 0) throw new Error(`${what} ended with ${code ?? signal}: ${said()}`);
 }
 
-// serve starts the server on a free port and returns its origin. The server
-// takes no port 0, so between freePort and its start another process can take
-// the port, also a server of this same code: jobs on one machine share the
-// loopback. So an answer on the port proves nothing. Only our child's own log
-// does, which says that it listens once it has the port. A port that is taken
-// means another one, a few times.
+// serve starts the server on a port of its own and returns its origin. The
+// server takes no port 0, so another process can have the port, also a server of
+// this same code: jobs on one machine share the loopback. So an answer on the
+// port proves nothing. Only our child's own log does, which says that it listens
+// once it has the port. A port that is taken means another one, a few times.
 // ended is called with a text when the server ends later on.
-export async function serve({ start, bin, data, password, env, mask, ended, port = freePort, tries = 5, wait = 20_000 }) {
+export async function serve({ start, bin, data, password, env, mask, ended, port = anyPort, tries = 5, wait = 20_000 }) {
   for (;;) {
-    const address = `127.0.0.1:${await port()}`;
+    const address = `127.0.0.1:${port()}`;
     await finish(start(bin, ['server', 'init', '--force', '--data-dir', data, '--listen', address, '--password-stdin']), password, 'server init', mask);
     const server = start(bin, ['server', 'run', '--data-dir', data], env), said = lastWords(server, mask);
     let ready = false;
