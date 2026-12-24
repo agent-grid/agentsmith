@@ -15,7 +15,7 @@ func TestPressureMeter(t *testing.T) {
 	now := time.Now()
 	m := newPressureMeter(func() pressureReading { return r }, now)
 
-	// Too early for a rate: only the level, and the next window starts there.
+	// Too early for a rate: only the level, and the window goes on.
 	if got := m.take(now.Add(time.Millisecond)); !reflect.DeepEqual(got, &api.Pressure{MemLevel: new(2)}) {
 		t.Fatalf("at once: %+v", got)
 	}

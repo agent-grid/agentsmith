@@ -8,8 +8,8 @@ import (
 )
 
 // The Pressure chart draws a line each for CPU, memory and disk, broken where
-// a value is missing. macOS has a panel of its levels instead, and an older
-// agent neither.
+// a value is missing. macOS has a panel of its levels instead; an older agent
+// and a Linux kernel without PSI, which gives only swap rates, have neither.
 func TestPressurePanel(t *testing.T) {
 	t.Parallel()
 	dom := filepath.Join(t.TempDir(), "dom.mjs")
@@ -59,6 +59,7 @@ show("linux", [linux(1, 0, 3), linux(2, 0.4, 4), linux(3, null, 5), linux(4, 0.5
 show("updated", [{}, {}, linux(1, 2, 3), linux(1, 2, 3)]);
 show("mac", [{ swap_in_bps: 4096, swap_out_bps: 0, mem_level: 2, thermal: 0 }], { swap_in_bps: 0, swap_out_bps: 1024, mem_level: 4, thermal: 1 });
 show("old", [{}, {}]);
+show("no psi", [{ swap_in_bps: 4096, swap_out_bps: 0 }], { swap_in_bps: 4096, swap_out_bps: 0 });
 process.exit(0);`)
 	want := strings.Join([]string{
 		"mock true",
@@ -70,6 +71,7 @@ process.exit(0);`)
 		"Memory pressure|critical|Thermal pressure|moderate|Swap in|0 B/s|Swap out|1.0 KiB/s",
 		"Time|Swap in|Swap out|Memory pressure|Thermal pressure : 4.0 KiB/s|0 B/s|high|none",
 		"old no panel",
+		"no psi no panel",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

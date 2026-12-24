@@ -315,7 +315,7 @@ function pressurePanel(grid, m, series, span) {
     });
     return;
   }
-  if (!others.length) return;
+  if (!has('mem_level') && !has('thermal')) return; // macOS only
   const now = (m.latest && m.latest.pressure) || {}, offline = m.status === 'offline';
   const facts = [['Memory pressure', MEM_LEVEL[now.mem_level]], ['Thermal pressure', THERMAL[now.thermal]],
     ['Swap in', isNum(now.swap_in_bps) ? rate(now.swap_in_bps) : null], ['Swap out', isNum(now.swap_out_bps) ? rate(now.swap_out_bps) : null]];

@@ -89,6 +89,53 @@ func TestMemPressureEvidence(t *testing.T) {
 	}
 }
 
+// A sample without stalls, as the first after an agent start, says nothing: it
+// neither ends nor extends a run, also as the latest, and never starts one.
+func TestMemPressureUnknownSample(t *testing.T) {
+	const total, start = 16 << 30, 1_800_000_000
+	// n samples 10 s apart with this stall share, but for the one at blank.
+	run := func(n, blank int, stall float64) (out []store.UtilSample) {
+		for i := range n {
+			s := store.UtilSample{T: int64(start + i*10), MemUsed: 8 << 30, MemStallPct: &stall}
+			if i == blank {
+				s.MemStallPct = nil
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	for name, c := range map[string]struct{ blank, last int }{"middle": {45, 89}, "latest": {89, 88}} {
+		since, last, ok := memPressureRun(total, run(90, c.blank, 40))
+		if !ok || !since.Equal(store.Time(start)) || last != c.last {
+			t.Errorf("%s: since %v, last %d, sustained %v", name, since, last, ok)
+		}
+	}
+	// 9m50s of stalls and a blank sample are not 10 minutes.
+	if _, _, ok := memPressureRun(total, run(61, 60, 40)); ok {
+		t.Error("a blank sample extended the run")
+	}
+	// Nor does old swap turn a blank sample into a shortage.
+	calm := run(90, 89, 0)
+	calm[89].MemUsed, calm[89].SwapUsed = 15<<30, 35<<30
+	if e, known := memEvidenceAt(calm, 89); known {
+		t.Errorf("blank sample judged: %+v", e)
+	}
+	// An agent put back to an older version: the old rule, after 10 minutes.
+	old := run(200, -1, 0)
+	for i := range old {
+		old[i].MemUsed, old[i].SwapUsed = 15<<30, 35<<30
+		if i > 20 {
+			old[i].MemStallPct = nil
+		}
+	}
+	if since, _, ok := memPressureRun(total, old); !ok || !since.Equal(store.Time(start+810)) {
+		t.Errorf("older agent: since %v, sustained %v", since, ok)
+	}
+	if _, _, ok := memPressureRun(total, nil); ok {
+		t.Error("no samples")
+	}
+}
+
 // The alert says what it rests on, on the Overview and in MCP, and needs no
 // memory total for it.
 func TestMemPressureAlertEvidence(t *testing.T) {

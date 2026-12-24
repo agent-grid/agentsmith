@@ -535,8 +535,8 @@ const (
 	// public, runs fork pull request workflows, or could not be checked
 	// (SPEC.md §3.5).
 	KindRepoExposed = "repo_exposed"
-	// Machine pressure (SPEC.md §6, #188): memory full and swapping for a
-	// while (agent-reported), and job p50 on one machine over twice its
+	// Machine pressure (SPEC.md §6, #188): short of memory for a while
+	// (agent-reported), and job p50 on one machine over twice its
 	// own baseline (GitHub job durations; a forged heartbeat can only move
 	// jobs onto its own machine or leave them unattributed).
 	KindMemoryPressure = "memory_pressure"

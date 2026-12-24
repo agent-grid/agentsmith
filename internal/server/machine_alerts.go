@@ -29,6 +29,9 @@ const (
 	// Tasks waited for memory in this share of the last memStallWindow.
 	memStallPct    = 10.0
 	memStallWindow = time.Minute
+	// A sample without stalls or a level is unknown, not calm, when an earlier
+	// one this close had them: the first after an agent start has none.
+	memUnknownWindow = 10 * time.Minute
 
 	// jobs_slow: p50 duration of the jobs that ran on the machine in the
 	// last slowWindow, against the slowBaseline before it, both with at
@@ -49,11 +52,20 @@ type memEvidence struct {
 }
 
 // memEvidenceAt reads samples[i]. One sample's stalls jump about, so a single
-// quiet one within a minute neither ends nor starts a run.
-func memEvidenceAt(samples []store.UtilSample, i int) memEvidence {
+// quiet one within a minute neither ends nor starts a run. known is false for a
+// sample that lacks the evidence its machine gave shortly before.
+func memEvidenceAt(samples []store.UtilSample, i int) (e memEvidence, known bool) {
 	s := samples[i]
+	if s.MemStallPct == nil && s.MemLevel == nil {
+		for i--; i >= 0 && s.T-samples[i].T <= int64(memUnknownWindow/time.Second); i-- {
+			if samples[i].MemStallPct != nil || samples[i].MemLevel != nil {
+				return memEvidence{}, false
+			}
+		}
+		return memEvidence{}, true
+	}
 	if s.MemStallPct == nil {
-		return memEvidence{level: s.MemLevel}
+		return memEvidence{level: s.MemLevel}, true
 	}
 	sum, n := 0.0, 0
 	for ; i >= 0 && s.T-samples[i].T < int64(memStallWindow/time.Second); i-- {
@@ -61,7 +73,7 @@ func memEvidenceAt(samples []store.UtilSample, i int) memEvidence {
 			sum, n = sum+*v, n+1
 		}
 	}
-	return memEvidence{stallPct: new(sum / float64(n))}
+	return memEvidence{stallPct: new(sum / float64(n))}, true
 }
 
 func (e memEvidence) underPressure(memTotal, memUsed, swap uint64) bool {
@@ -74,21 +86,26 @@ func (e memEvidence) underPressure(memTotal, memUsed, swap uint64) bool {
 	return memTotal > 0 && float64(memUsed)/float64(memTotal)*100 >= pressureMemPct && swap >= pressureSwapBytes
 }
 
-// memPressureRun is the trailing run of samples under memory pressure:
-// when it began, how many samples, and whether it is sustained.
-func memPressureRun(memTotal uint64, samples []store.UtilSample) (since time.Time, n int, sustained bool) {
+// memPressureRun is the trailing run of samples under memory pressure: when it
+// began, the index of the sample it ends with, and whether it is sustained.
+// Unknown samples neither end nor extend it.
+func memPressureRun(memTotal uint64, samples []store.UtilSample) (since time.Time, last int, sustained bool) {
+	n := 0
 	for i := len(samples) - 1; i >= 0; i-- {
 		s := samples[i]
-		if !memEvidenceAt(samples, i).underPressure(memTotal, s.MemUsed, s.SwapUsed) {
+		e, known := memEvidenceAt(samples, i)
+		if !known {
+			continue
+		}
+		if !e.underPressure(memTotal, s.MemUsed, s.SwapUsed) {
 			break
+		}
+		if n == 0 {
+			last = i
 		}
 		since, n = store.Time(s.T), n+1
 	}
-	if n == 0 {
-		return since, 0, false
-	}
-	last := store.Time(samples[len(samples)-1].T)
-	return since, n, n >= memPressureMinSamples && last.Sub(since) >= memPressureSustain
+	return since, last, n >= memPressureMinSamples && store.Time(samples[last].T).Sub(since) >= memPressureSustain
 }
 
 // slowJobs compares one machine's recent job p50 with its own baseline,
@@ -174,18 +191,20 @@ func (s *Server) computeMachineAlerts(ctx context.Context, now time.Time) (alert
 			}
 			alerts = append(alerts, a)
 		}
-		// memory_pressure: short of memory, sustained.
-		if since, _, ok := memPressureRun(m.Host.MemTotal, samples); ok && fresh {
+		// memory_pressure: short of memory, sustained. It rests on the last
+		// sample that could be judged, which must be fresh too.
+		if since, i, ok := memPressureRun(m.Host.MemTotal, samples); ok && now.Sub(store.Time(samples[i].T)) < attnOfflineAfter {
+			last := samples[i]
+			at := store.Time(last.T)
 			var mem *float64
 			if m.Host.MemTotal > 0 {
-				mem = new(min(100, float64(latest.MemUsed)/float64(m.Host.MemTotal)*100))
+				mem = new(min(100, float64(last.MemUsed)/float64(m.Host.MemTotal)*100))
 			}
-			swap := latest.SwapUsed
 			a := base
-			e := memEvidenceAt(samples, len(samples)-1)
+			e, _ := memEvidenceAt(samples, i)
 			a.MemStallPct, a.MemLevel = e.stallPct, e.level
-			a.Kind, a.Severity, a.Since, a.LastAt, a.MemPct, a.SwapUsed, a.Hint = api.AlertMemoryPressure, "warning", &since, lastAt, mem, &swap, api.HintMemoryPressure
-			if latest.T.Sub(since) >= memPressureCrit {
+			a.Kind, a.Severity, a.Since, a.LastAt, a.MemPct, a.SwapUsed, a.Hint = api.AlertMemoryPressure, "warning", &since, &at, mem, &last.SwapUsed, api.HintMemoryPressure
+			if at.Sub(since) >= memPressureCrit {
 				a.Severity = "critical"
 			}
 			alerts = append(alerts, a)
