@@ -28,8 +28,24 @@ export const refreshMs = 0; // forms: no auto-refresh
 
 export const title = () => 'Settings';
 
-export async function load() {
-  return api.settings();
+// While the settings take long, the page has nothing but "loading". After
+// slowMs the off switch of the start and stop of machines is put there, and
+// taken away when the answer or the error comes: the page then shows its own.
+// Not over a page that is already shown (a reload after a save).
+export async function load(ctx, slowMs = 5000) {
+  let panel = null;
+  const main = ctx && ctx.main;
+  const timer = setTimeout(() => {
+    if (!main || (main.querySelector && main.querySelector('#scaler'))) return;
+    panel = scalerOffPanel({ loading: true });
+    main.appendChild(panel);
+  }, slowMs);
+  try {
+    return await api.settings();
+  } finally {
+    clearTimeout(timer);
+    if (panel) panel.remove();
+  }
 }
 
 export { makeStore };
@@ -37,6 +53,8 @@ export { makeStore };
 // The settings can't be loaded, so no card can be shown. Switching the start
 // and stop of machines off must not depend on that. Not for a session that
 // is gone: the login page comes then.
+// Also for a 404: an old server, or something in front of it, and the
+// machines may be started and stopped all the same.
 export const loadFailed = (ctx, err) => (err && err.status === 401 ? null : scalerOffPanel());
 
 let mockCreateShown = false;

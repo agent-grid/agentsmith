@@ -190,7 +190,7 @@ export const api = {
   patchSettings: p => call('PATCH', '/api/ui/settings', p),
   // The on-demand VMs that exist, and the two actions on them (SPEC.md §3.8).
   burst: () => call('GET', '/api/ui/burst'),
-  scaler: () => call('GET', '/api/ui/scaler'),
+  scaler: signal => call('GET', '/api/ui/scaler', undefined, signal),
   burstResume: password => call('POST', '/api/ui/burst/resume', { password }),
   burstDeleteAll: password => call('POST', '/api/ui/burst/delete-all', { password }),
   // kind: 'poll' (the poller's read token) or 'provision' (optional, only

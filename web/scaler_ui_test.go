@@ -24,17 +24,20 @@ async function mount(scene, x = {}) {
   const store = makeStore(structuredClone(st));
   // server: what the mock has stored, and how it answers. A test may put its
   // own read or patch there (one that hangs, or fails after the change).
-  const server = { st, reads: 0,
+  // now: the mock's clock, which its last decision is 30 seconds behind.
+  const server = { st, reads: 0, signals: [], now: Date.parse("2026-01-02T22:00:00Z"),
     read: async () => {
       if (x.fail) throw x.fail;
-      return { ...ms.scalerStatus(st.scaler, scene, st.vm_limit, Date.parse("2026-01-02T22:00:00Z"), refuse), ...x.status };
+      return { ...ms.scalerStatus(st.scaler, scene, st.vm_limit, server.now, refuse), ...x.status };
     },
     save(p) { st.scaler = ms.scalerPatch(st.scaler, p.scaler, p.password, scene, st.vm_limit, refuse); return { scaler: st.scaler, vm_limit: st.vm_limit }; },
     patch: async p => { if (x.patchFail) throw x.patchFail; return server.save(p); } };
-  api.scaler = () => { server.reads++; return server.read(); };
+  // open: the reads that are out and were not given up.
+  server.open = () => server.signals.filter(x => !x.done && !x.signal.aborted).length;
+  api.scaler = signal => { const x = { signal, done: false }; server.reads++; server.signals.push(x); return server.read().finally(() => { x.done = true; }); };
   api.patchSettings = p => { sent.push(JSON.stringify(p)); return server.patch(p); };
   // No timer in a test unless it asks for one: it reads with el.read().
-  const el = scalerCard(store, { paused: false }, { demo: !!x.demo, everyMs: x.everyMs || 0, offLimitMs: x.offLimitMs || 10000 });
+  const el = scalerCard(store, { paused: false }, { demo: !!x.demo, everyMs: x.everyMs || 0, offLimitMs: x.offLimitMs || 10000, readLimitMs: x.readLimitMs || 10000 });
   document.body.append(el);
   await el.first;
   return { el, store, server };
@@ -45,7 +48,7 @@ const T = s => s.replace(/\d\d:\d\d PT/g, "TIME").replace(/\d+s ago/g, "now");
 const all = (root, pred, out = []) => { if (pred(root)) out.push(root); for (const k of root.kids || []) all(k, pred, out); return out; };
 const shown = n => { for (let p = n; p; p = p.parent) if (p.hidden) return false; return true; };
 const buttons = el => all(el, n => n.tag === "button" && n.attrs && /^scaler-/.test(n.attrs.id || "")).map(b => text(b) + (b.disabled ? " (disabled)" : "")).join(", ") || "no buttons";
-const scope = (el, name) => { const n = find(el, k => k.attrs && k.attrs["data-scope"] === name); return n ? text(n).replace(/ Try again Status .*$/, "").replace(/ (Last decision|No decision yet) .*$/, "") : ""; };
+const scope = (el, name) => { const n = find(el, k => k.attrs && k.attrs["data-scope"] === name); return n ? text(n).replace(/ Try again (Status|Message) .*$/, "").replace(/ (Last decision|No decision yet) .*$/, "") : ""; };
 const said = el => text(find(el, n => n.attrs && n.attrs.id === "scaler-said"));
 const press = async (el, label) => { fire(button(el, label), "click"); await tick(20); };
 `
@@ -228,7 +231,7 @@ console.log(scope((await mount("scalerlimit")).el, "scaler-refusals"));
 // Every refusal code of the server has words for what to do.
 for (const code of ["no_machines", "no_tag", "no_limit", "github", "github_login", "history", "azure", "azure_id", "azure_read", "changed", "action_open", "new_one"])
   console.log(code + ": " + refusalWords({ code: "scaler_" + code, message: "The server's sentence" }).replace("The server's sentence. ", ""));
-const odd = await mount("scalerboth", { status: { no_price: ["build-2"], not_recorded: ["build-3"], clock_set_back_at: "2026-01-02T21:00:00Z", dry_run_usd_today: 3.1 } });
+const odd = await mount("scalerboth", { status: { no_price: ["m-scaler-2"], not_recorded: ["m-scaler-3"], clock_set_back_at: "2026-01-02T21:00:00Z", dry_run_usd_today: 3.1 } });
 console.log(scope(odd.el, "scaler-notes").replace(/go on from .*$/, "go on from TIME") + " | " + scope(odd.el, "scaler-dry-usd"));
 console.log(scalerGates({ mode: "dry_run", machines: [{ machine_id: "a" }, { machine_id: "b", azure_id: "x" }], tag: "t", azure: { tenant_id: "x", client_id: "x", cert_file: "x", key_file: "x" } }, 5, { a: "build-1" }).join(" "));`)
 	want := strings.Join([]string{
@@ -291,7 +294,19 @@ console.log(scope(el, "scaler-state") + " | " + text(line).replace(/read .*,/, "
 
 // The server's own sentence about an old list stands in for the card's, once.
 ({ el, store, server } = await mount("scalerstale", { status: { alerts: [{ code: "jobs_stale", severity: "warning", text: "The waiting jobs were read 4 min ago, so no machine is started or stopped. It holds back 1 machine." }] } }));
-console.log(scope(el, "scaler-stale") + " | other alerts: " + (scope(el, "scaler-alerts") || "none"));`)
+console.log(scope(el, "scaler-stale") + " | other alerts: " + (scope(el, "scaler-alerts") || "none"));
+
+// Switched off and the dry run started again: the server still has the decision from before. Not shown as of now.
+({ el, store, server } = await mount("scalerboth"));
+await press(el, "Switch off");
+await press(el, "Start the dry run");
+console.log("the old decision: " + scope(el, "scaler-state") + " | " + scope(el, "scaler-today"));
+server.now = Date.now() + 60000;
+await el.read();
+console.log("a new one: " + scope(el, "scaler-state") + " | " + scope(el, "scaler-today"));
+// Machines without a price come as ids, and are shown by name; one that left the list keeps its id.
+({ el, store, server } = await mount("scalerboth", { status: { no_price: ["m-scaler-2"], not_recorded: ["m-scaler-3", "m-left"] } }));
+console.log(scope(el, "scaler-notes"));`)
 	want := strings.Join([]string{
 		"the mock, off:  0 0 0 0 ",
 		"Off | – not available Today, estimate | $100.00 Daily limit | 4 listed. Nothing looks at them while this is off, so their state is not known here.",
@@ -301,6 +316,9 @@ console.log(scope(el, "scaler-stale") + " | other alerts: " + (scope(el, "scaler
 		"last actions keep their names: 4",
 		"Dry run · nothing is started or stopped | No decision yet · GitHub's list read TIME, 12s old | – not available Today, estimate | 4 listed. Their state is not known yet. | Switch off, Turn on stops…, Turn on starts…",
 		"The waiting jobs were read 4 min ago, so no machine is started or stopped. It holds back 1 machine. | other alerts: none",
+		"the old decision: Dry run · nothing is started or stopped | – not available Today, estimate",
+		"a new one: Dry run · nothing is started or stopped · 3 machines on, at most 3 | $41.20 Today, estimate",
+		"Without a price, so not in today's cost and never started: build-2. Hours are missing for build-3, m-left: today's cost may be too low.",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -384,12 +402,38 @@ console.log("read: " + scope(el, "scaler-state"));
 console.log(buttons(el) + " | " + scope(el, "scaler-gates"));
 api.patchSettings = async () => ({ vm_prices: [], vm_limit: { usd_per_day: 50 } });
 await store.costs({ vm_limit: { usd_per_day: 50 } });
-console.log(buttons(el) + " | " + scope(el, "scaler-gates"));`)
+console.log(buttons(el) + " | " + scope(el, "scaler-gates"));
+
+// Reads that never answer, with the timer on: one at a time, each given up after its limit, and the card says so.
+({ el, store, server } = await mount("scaleron", { everyMs: 20, readLimitMs: 50 }));
+server.read = never;
+let most = 0;
+const watch = setInterval(() => { most = Math.max(most, server.open()); }, 5);
+await tick(200);
+clearInterval(watch);
+console.log("reads hang: " + T(scope(el, "scaler-state")) + " | " + buttons(el) + " | open at once: " + most + " | more than one read: " + (server.reads > 2));
+console.log("folded: " + T(scope(el, "scaler-age")));
+// "Switch off" ends the read that is out before it sends, and sends at once.
+let openThen = -1;
+server.patch = (save => p => { openThen = server.open(); return save(p); })(server.patch);
+sent.splice(0);
+fire(button(el, "Switch off"), "click");
+console.log("sent " + sent.splice(0).join(" ") + " | reads open then: " + openThen);
+await tick(20);
+el.stop();
+
+// "Switched off." goes when a read finds it on again.
+({ el, store, server } = await mount("scalerboth"));
+await press(el, "Switch off");
+console.log(said(el).slice(0, 13) + " | " + scope(el, "scaler-state"));
+server.st.scaler = { ...server.st.scaler, mode: "dry_run", stop_enabled: true };
+await el.read();
+console.log("on again elsewhere: [" + said(el) + "] " + scope(el, "scaler-state") + " | " + buttons(el));`)
 	want := strings.Join([]string{
 		"Off | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled)",
-		"by the timer: On · stops only · 3 machines on, at most 3 | Switch off, Turn off stops, Turn on starts…",
+		"by the timer: On · stops only | Switch off, Turn off stops, Turn on starts…",
 		"hidden: 0 reads",
-		"visible again: On · starts and stops · 3 machines on, at most 3",
+		"visible again: On · starts and stops",
 		"stopped: 0 reads",
 		"On · starts and stops · 3 machines on, at most 3 Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.",
 		"Not known now · last read TIME, now: On, starts and stops Can't read the state: Request failed (502). | Try again, Switch off, Turn off stops, Turn off starts",
@@ -400,7 +444,12 @@ console.log(buttons(el) + " | " + scope(el, "scaler-gates"));`)
 		"after a change: On · stops only",
 		"read: On · stops only · 3 machines on, at most 3",
 		"Switch off, Turn on stops… (disabled), Turn on starts… (disabled) | No daily limit is set.",
-		"Switch off, Turn on stops…, Turn on starts… |",
+		"Switch off, Turn on stops…, Turn on starts… | ",
+		"reads hang: Not known now · last read TIME, now: On, stops only Can't read the state: No answer in 0.05 seconds. | Try again, Switch off, Turn off stops, Turn on starts… | open at once: 1 | more than one read: true",
+		"folded: Not known now. What follows is from TIME, now.",
+		`sent {"scaler":{"mode":"off"}} | reads open then: 0`,
+		"Switched off. | Off",
+		"on again elsewhere: [] On · stops only | Switch off, Turn off stops, Turn on starts…",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -475,7 +524,22 @@ await tick(20);
 console.log("dialog " + !!byId("confirm-password") + " | " + said(el) + " | " + T(scope(el, "scaler-state")));
 sent.splice(0);
 await press(el, "Switch off");
-console.log("sent " + sent.splice(0).join(" ") + " | " + said(el).slice(0, 13) + " | " + scope(el, "scaler-state"));`)
+console.log("sent " + sent.splice(0).join(" ") + " | " + said(el).slice(0, 13) + " | " + scope(el, "scaler-state"));
+
+// The dialog was closed, "Switch off" pressed, and then the server's late yes to "turn on" comes: no "Turned on" stays.
+({ el, store, server } = await mount("scaleron"));
+let yes;
+server.patch = (save => p => (p.password ? new Promise(r => { yes = () => r({ scaler: { ...server.st.scaler, start_enabled: true } }); }) : save(p)))(server.patch);
+await press(el, "Turn on starts…");
+pwInput().value = "demo";
+fire(byTag(byId("confirm-password"), "form"), "submit");
+await tick(20);
+fire(button(byId("confirm-password"), "Close"), "click");
+await tick(20);
+await press(el, "Switch off");
+yes();
+await tick(20);
+console.log("a late yes: [" + said(el) + "] " + scope(el, "scaler-state") + " | " + buttons(el));`)
 	want := strings.Join([]string{
 		"two clicks: 1 sent | Switching off… | Switch off (disabled), Turn off stops, Turn off starts",
 		`No answer after 0.04 seconds. Whether it is switched off is not known until the state is read again. Machines may still be started and stopped. Try again. If it keeps failing, run this on the dashboard machine: echo '{"mode":"off"}' | agentsmith server scaler set`,
@@ -488,6 +552,7 @@ console.log("sent " + sent.splice(0).join(" ") + " | " + said(el).slice(0, 13) +
 		"while it waits: Close, no Cancel: true",
 		"dialog false | The server has not answered yet. Whether starts are on is not known until the state is read again. “Switch off” works meanwhile. | Not known now · last read TIME, now: On, stops only",
 		`sent {"scaler":{"mode":"off"}} | Switched off. | Off`,
+		"a late yes: [] Off | Start the dry run, Turn on stops… (disabled), Turn on starts… (disabled)",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -553,7 +618,16 @@ n = server.reads;
 await press(el, "Turn on stops…");
 await confirm("wrong");
 console.log("wrong password: " + (server.reads - n) + " reads");
-fire(button(byId("confirm-password"), "Cancel"), "click");`)
+fire(button(byId("confirm-password"), "Cancel"), "click");
+
+// Too many attempts, then Cancel: it is said in the card, and the focus is on the button again.
+({ el, store, server } = await mount("scalerdry"));
+server.patch = async () => { throw new ApiError(429, "rate_limited", "Too many attempts."); };
+await press(el, "Turn on stops…");
+await confirm("demo");
+fire(button(byId("confirm-password"), "Cancel"), "click");
+await tick(20);
+console.log(said(el) + " | focus on the button: " + (document.activeElement === button(el, "Turn on stops…")));`)
 	want := strings.Join([]string{
 		"dialog: Request failed (504). Whether stops are on is not known until the state is read again. Close this to see it.",
 		"behind it: Not known now · last read TIME, now: Dry run, nothing is started or stopped | Switch off, Turn on stops…, Turn on starts…",
@@ -565,6 +639,7 @@ fire(button(byId("confirm-password"), "Cancel"), "click");`)
 		"The state was read again at TIME: On, stops only.",
 		"Not turned on: The settings changed meanwhile. Look at them and try again. | 1 read | Off",
 		"wrong password: 0 reads",
+		"Not turned on: too many attempts. Wait a few minutes and try again. | focus on the button: true",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
@@ -577,8 +652,21 @@ func TestScalerOffWithoutSettings(t *testing.T) {
 	t.Parallel()
 	got := runConnectJS(t, scalerHarness+`
 const { scalerOffPanel } = await import("./js/scaler.js");
-const { loadFailed } = await import("./js/pages/settings.js");
-console.log("signed out: " + loadFailed({}, new ApiError(401, "unauthorized", "Sign in.")) + " | else: " + loadFailed({}, new ApiError(500, "internal", "internal error")).attrs.id);
+const { load, loadFailed } = await import("./js/pages/settings.js");
+console.log("signed out: " + loadFailed({}, new ApiError(401, "unauthorized", "Sign in.")) + " | else: " + loadFailed({}, new ApiError(500, "internal", "internal error")).attrs.id + " | 404: " + loadFailed({}, new ApiError(404, "not_found", "Not found.")).attrs.id);
+// The settings take long: the off switch is there meanwhile, and goes when they come.
+const main = document.createElement("main");
+let arrive;
+api.settings = () => new Promise(r => { arrive = r; });
+const loading = load({ main }, 20);
+await tick(40);
+console.log("slow: " + text(main).slice(0, 78));
+arrive({ ok: true });
+console.log("arrived: " + JSON.stringify(await loading) + " [" + text(main) + "]");
+api.settings = async () => ({ ok: true });
+await load({ main }, 20);
+await tick(40);
+console.log("fast: [" + text(main) + "]");
 let el = scalerOffPanel({ offLimitMs: 30 });
 document.body.append(el);
 console.log(text(el));
@@ -590,7 +678,10 @@ fire(button(el, "Switch off"), "click");
 await tick(60);
 console.log(said(el).slice(0, 29) + " | " + buttons(el));`)
 	want := strings.Join([]string{
-		"signed out: null | else: scaler",
+		"signed out: null | else: scaler | 404: scaler",
+		"slow: Start and stop machines Not known now · the settings are still loading Switch ",
+		`arrived: {"ok":true} []`,
+		"fast: []",
 		`Start and stop machines Not known now · the settings can't be loaded Switch off This switches the start and stop of machines off, whatever its state is. No password. On the dashboard machine the same is: echo '{"mode":"off"}' | agentsmith server scaler set`,
 		`sent {"scaler":{"mode":"off"}} | Switched off. Nothing new is started or stopped. What was already sent to Azure finishes.`,
 		"No answer after 0.03 seconds. | Switch off",

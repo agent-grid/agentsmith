@@ -26,16 +26,19 @@ export const STALE = 'GitHub\'s list is too old, nothing is started or stopped';
 // and while the mode is off, it sends no machines on, no cost and no machine
 // list (scalerStatus in internal/server/scaler.go): the zeros and the empty
 // list it sends then are not figures.
-export const decided = st => !!st && !!st.as_of;
+// since: when the mode last changed, as far as the page knows. A
+// decision from before that is of another mode: after switching off and
+// starting the dry run again, the server still has the old one.
+export const decided = (st, since = 0) => !!st && !!st.as_of && !(Date.parse(st.as_of) < since);
 
 // scalerState is the first line: the word, what is on, and the machines on
 // with the most allowed (not the number listed). s: the settings. st: the
 // status, null while it is not known. The count is there only once decided.
-export function scalerState(s, st = null) {
+export function scalerState(s, st = null, since = 0) {
   const word = live(s) ? 'On' : s.mode === 'dry_run' ? 'Dry run' : 'Off';
   const what = !live(s) ? (s.mode === 'dry_run' ? 'nothing is started or stopped' : null)
     : s.stop_enabled && s.start_enabled ? 'starts and stops' : s.stop_enabled ? 'stops only' : 'starts only';
-  const on = decided(st) ? `${st.on} ${st.on === 1 ? 'machine' : 'machines'} on, at most ${st.max_on}` : null;
+  const on = decided(st, since) ? `${st.on} ${st.on === 1 ? 'machine' : 'machines'} on, at most ${st.max_on}` : null;
   return { word, parts: [what, on].filter(Boolean) };
 }
 
@@ -155,9 +158,10 @@ export const listAge = st => (st.queue_read_at ? `GitHub's list read ${clockOrSt
 const time = t => (t ? clockOrStamp(t) : na());
 
 // details is the folded part. st: null while the state is not known. names:
-// machine id → name, as far as the card has seen them.
-function details(set, st, limit, names) {
-  const known = decided(st);
+// machine id → name, as far as the card has seen them. age: a sentence on how
+// old all of it is, when it is.
+function details(set, st, limit, names, since, age) {
+  const known = decided(st, since), name = id => names[id] || id;
   const numbers = figures([
     fig('scaler-wait', minutes(set.wait_s), 'Wait before a start'),
     fig('scaler-idle', minutes(set.idle_s), 'Idle before a stop'),
@@ -169,8 +173,8 @@ function details(set, st, limit, names) {
   ]);
   // What today's figure leaves out, and a clock that was set back.
   const notes = !known ? [] : [
-    st.no_price.length ? `Without a price, so not in today's cost and never started: ${st.no_price.join(', ')}.` : null,
-    st.not_recorded.length ? `Hours are missing for ${st.not_recorded.join(', ')}: today's cost may be too low.` : null,
+    st.no_price.length ? `Without a price, so not in today's cost and never started: ${st.no_price.map(name).join(', ')}.` : null,
+    st.not_recorded.length ? `Hours are missing for ${st.not_recorded.map(name).join(', ')}: today's cost may be too low.` : null,
     st.clock_set_back_at ? `The server's clock was set back; decisions go on from ${clockOrStamp(st.clock_set_back_at)}.` : null,
   ].filter(Boolean);
   const machines = known && st.machines.length ? ui.table([
@@ -195,7 +199,7 @@ function details(set, st, limit, names) {
   // stat-sub lays the figures out in a row; ca-list is what lets a table stack
   // in a narrow card (settings.css).
   const stack = t => (t.classList.contains('table-wrap') ? h('div', { class: 'ca-list' }, t) : t);
-  return [numbers ? h('div', { class: 'stat-sub' }, numbers) : null, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), stack(machines),
+  return [age ? h('p', { class: 'small', 'data-scope': 'scaler-age' }, age) : null, numbers ? h('div', { class: 'stat-sub' }, numbers) : null, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), stack(machines),
     h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
     held.length ? h('h3', null, 'Not done now') : null,
     held.length ? h('ul', { class: 'small', 'data-scope': 'scaler-refusals' }, held.map(r => h('li', null, `${r.action === 'stop' ? 'Stop' : 'Start'}${names[r.machine_id] ? ` of ${names[r.machine_id]}` : ''}: ${reasonWords(r.reason)}`))) : null,
@@ -227,6 +231,7 @@ const NOT_KNOWN = 'Whether it is switched off is not known until the state is re
 const WHY = 'Asked again so a signed-in browser alone cannot start or stop machines.';
 const EVERY_MS = 15e3; // between two reads of the state while the page is visible
 const OFF_LIMIT_MS = 10e3; // how long "Switch off" waits for its answer
+const READ_LIMIT_MS = 10e3; // and a read of the state; then it is a failed read
 
 // sendOff sends the mode off, alone: no password, and the server looks at
 // neither Azure nor GitHub for it. It waits limitMs at most. → ['ok', the
@@ -255,8 +260,9 @@ function offWords(how, x, limitMs) {
 }
 
 // scalerOffPanel stands in for the card when the settings can't be loaded at
-// all: the state is not known, and switching off must still be possible.
-export function scalerOffPanel({ offLimitMs = OFF_LIMIT_MS } = {}) {
+// all, or take long (loading): the state is not known, and switching off
+// must still be possible.
+export function scalerOffPanel({ offLimitMs = OFF_LIMIT_MS, loading = false } = {}) {
   const msg = h('div', { class: 'msg', id: 'scaler-said', role: 'status', 'aria-live': 'polite', tabindex: '-1' });
   const b = h('button', { class: 'btn danger', type: 'button', id: 'scaler-off' }, 'Switch off');
   b.addEventListener('click', async () => {
@@ -272,7 +278,7 @@ export function scalerOffPanel({ offLimitMs = OFF_LIMIT_MS } = {}) {
   return h('section', { class: 'panel', id: 'scaler', 'data-scope': 'panel:Start and stop machines' },
     h('div', { class: 'panel-head' }, h('h2', null, 'Start and stop machines')),
     h('div', { class: 'panel-body' },
-      h('p', { 'data-scope': 'scaler-state' }, dots([h('strong', null, 'Not known now'), 'the settings can\'t be loaded'])),
+      h('p', { 'data-scope': 'scaler-state' }, dots([h('strong', null, 'Not known now'), loading ? 'the settings are still loading' : 'the settings can\'t be loaded'])),
       h('div', { class: 'burst-state' }, msg,
         h('div', { class: 'row' }, b, h('span', { class: 'small muted', 'data-scope': 'scaler-off-help' }, 'This switches the start and stop of machines off, whatever its state is. No password.')),
         h('p', { class: 'small muted' }, 'On the dashboard machine the same is: ', h('code', null, OFF_CMD)))));
@@ -280,10 +286,15 @@ export function scalerOffPanel({ offLimitMs = OFF_LIMIT_MS } = {}) {
 
 // scalerCard is the Settings card. demo: a demo server, where nothing can be
 // changed. everyMs: how often the state is read again, 0 for never (tests).
-export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLimitMs = OFF_LIMIT_MS } = {}) {
+export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLimitMs = OFF_LIMIT_MS, readLimitMs = READ_LIMIT_MS } = {}) {
   // One message element for good: a screen reader announces a change in it.
   const msg = h('div', { class: 'msg', id: 'scaler-said', role: 'status', 'aria-live': 'polite', tabindex: '-1' });
-  const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; };
+  // okFor: what was on when the last good news was said. A read that finds
+  // something else takes the message away: "Switched off." must not stand
+  // under a card that another tab turned on again.
+  let okFor = '';
+  const onNow = () => { const s = store.st.scaler; return JSON.stringify([s.mode, s.stop_enabled, s.start_enabled]); };
+  const say = (kind, text) => { msg.className = `msg ${kind}`; msg.textContent = text; okFor = kind === 'ok' ? onNow() : ''; };
   // rows: Switch off and the two switches. With the message they are in a
   // burst-state, which gives them the spacing of the on-demand card. The
   // folded part is made once and only filled again, so its button stays.
@@ -304,6 +315,8 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
   // done. Until they end, no read can say how it went.
   let waiting = 0;
   let buttons = {}, drawn = '';
+  // reading: the one read that is out. since: when the mode last changed.
+  let reading = null, since = 0, errRow = null, errKey = '';
   const set = () => store.st.scaler;
   // The limit is a setting. The status has it only as of the last decision.
   const limit = () => (store.st.vm_limit || {}).usd_per_day || 0;
@@ -331,7 +344,9 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
     return out.scaler;
   }
   function took(out) {
+    const was = store.st.scaler.mode;
     store.st.scaler = out.scaler;
+    if (out.scaler.mode !== was) since = Date.now(); // the last decision is of the old mode
     if (out.vm_limit) store.st.vm_limit = out.vm_limit;
   }
   // failed is for every change that did not go through: what the card knows now.
@@ -343,7 +358,7 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
   async function switchOff(b) {
     if (offRunning) return; // a second click while the first is on its way
     offRunning = true;
-    turn++; // a read on its way is from before this
+    stopRead(); // a read on its way is from before this, and must not hold a connection
     b.disabled = true;
     say('', 'Switching off…');
     const [how, x] = await sendOff(offLimitMs);
@@ -364,7 +379,7 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
 
   // A change that needs no password: to the dry run, or one of the two off.
   async function plain(b, value, done) {
-    turn++;
+    stopRead();
     b.disabled = true;
     let err = null;
     await patch(value).catch(e => { err = e; });
@@ -399,18 +414,20 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
       if (!typo && !locked) read();
     };
     const said = err => {
-      if (!err) say('ok', `Turned on ${what}.`);
+      // A late yes after "Switch off" is no news: they are off again.
+      if (!err) { if (set()[key]) say('ok', `Turned on ${what}.`); }
       else if (err.code === 'wrong_password') say('err', 'Not turned on: wrong admin password.');
+      else if (err.status === 429) say('err', 'Not turned on: too many attempts. Wait a few minutes and try again.');
       else if (lost(err)) { if (unsure) say('err', `${sentence(err, 'No answer')} ${unknown}`); }
       else say('err', `Not turned on: ${refusalWords(err)}`);
-      draw(true);
+      draw(true, b.getAttribute('id'));
     };
     say('', '');
     const done = await confirmPassword({ ctx, opener: b, confirmLabel: `Turn on ${what}`, why: WHY, closeWhileBusy: true,
       detail: key === 'stop_enabled' ? 'Listed machines that are idle long enough are deallocated in Azure by themselves, within the limits set.'
         : 'Listed machines are started in Azure by themselves when jobs wait long enough, within the limits set.',
       action: async password => {
-        turn++;
+        stopRead();
         running = true;
         try {
           const out = await patch({ [key]: true }, { password });
@@ -432,7 +449,8 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
       draw(true);
       read();
     } else if (done) said(null);
-    else if (last && last.status !== 429) said(last);
+    else if (last) said(last);
+    else draw(false, b.getAttribute('id')); // cancelled: the button it was opened with may be gone
   }
 
   // draw shows what is known. The first lines are written anew every time;
@@ -440,7 +458,8 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
   // that a read that lands does not take a button from under a finger. A
   // button that had the focus and is replaced gives it to its successor, and
   // to the message when there is none: never to nowhere.
-  function draw(force = false) {
+  // home: the id of the button to go back to when the focus is nowhere (after a dialog).
+  function draw(force = false, home = '') {
     const was = document.activeElement, inside = !!was && [head, rows].some(x => x.contains(was)), id = inside ? was.getAttribute('id') : '';
     paintHead();
     const s = set(), key = JSON.stringify([s.mode, s.stop_enabled, s.start_enabled, scalerGates(s, limit(), names), locked, old()]);
@@ -448,34 +467,41 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
       drawn = key;
       paintRows();
     }
-    put(box, ...details(s, view(), limit(), names));
+    const at = readAt || loadedAt;
+    put(box, ...details(s, view(), limit(), names, since, old() && st ? `Not known now. What follows is from ${clockOrStamp(new Date(at).toISOString())}, ${fmtDur(Math.max(0, Date.now() - at) / 1000)} ago.` : ''));
     // Put back in the same place, it still lost the focus.
     if (inside && was.isConnected && document.activeElement !== was) was.focus();
     const now = document.activeElement;
     if (!(inside && !was.isConnected || acting && (!now || now === document.body || !now.isConnected))) return;
-    const next = buttons[id];
+    const next = buttons[id || home];
     // An empty message is not shown (.msg:empty) and could not take it.
     (next && !next.disabled && next.isConnected ? next : msg.textContent ? msg : head.firstChild).focus();
   }
 
   function paintHead() {
-    const s = set(), isOld = old(), v = isOld ? null : view(), shown = scalerState(s, v), since = readAt || loadedAt;
+    const s = set(), isOld = old(), v = isOld ? null : view(), shown = scalerState(s, v, since), from = readAt || loadedAt;
     // Old: no "Off" or "On" stands alone. It says since when, and nothing of
     // what the last read said about machines, alerts or GitHub's list.
     const line = isOld ? dots([h('strong', null, 'Not known now'),
-      `${readAt ? 'last read' : 'the page was loaded'} ${clockOrStamp(new Date(since).toISOString())}, ${fmtDur(Math.max(0, Date.now() - since) / 1000)} ago: ${[shown.word, ...shown.parts].join(', ')}`])
+      `${readAt ? 'last read' : 'the page was loaded'} ${clockOrStamp(new Date(from).toISOString())}, ${fmtDur(Math.max(0, Date.now() - from) / 1000)} ago: ${[shown.word, ...shown.parts].join(', ')}`])
       : dots([h('strong', null, shown.word), ...shown.parts]);
-    // The same button as long as reads fail: it may be the one in use.
-    if (!readErr || locked) delete buttons['scaler-retry'];
-    const retry = readErr && !locked ? buttons['scaler-retry'] || button('scaler-retry', 'Try again', 'small', () => read()) : null;
+    // The same row as long as reads fail the same way: its button may be the
+    // one in use, and its tip may be open.
+    const k = readErr ? `${readErr.status}|${readErr.message}|${locked}` : '';
+    if (k !== errKey) {
+      errKey = k;
+      delete buttons['scaler-retry'];
+      errRow = !readErr ? null : h('div', { class: 'row small', 'data-scope': 'scaler-read-failed' },
+        h('span', { class: 'msg err' }, readErr.status === 0 ? 'Can\'t reach the server.' : `Can't read the state: ${sentence(readErr, 'no answer')}`),
+        locked ? null : button('scaler-retry', 'Try again', 'small', () => read()), kit.errorTip(readErr));
+    }
     put(head,
       h('p', { class: 'scaler-line', tabindex: '-1' }, line),
       // The server's own sentence about the old list says more, when it has one.
       v && v.stale ? h('div', { class: 'banner warn small', 'data-scope': 'scaler-stale' }, (v.alerts.find(a => a.code === 'jobs_stale') || {}).text || `${STALE}.`) : null,
       v && alerts(v).length ? h('ul', { class: 'small', 'data-scope': 'scaler-alerts' }, alerts(v).map(a => h('li', null, a.machine ? h('strong', null, `${a.machine}: `) : null, a.text))) : null,
       v && (v.as_of || listAge(v)) ? h('p', { class: 'small muted', 'data-scope': 'scaler-read' }, dots([v.as_of ? `Last decision ${clockOrStamp(v.as_of)}` : 'No decision yet', listAge(v)])) : null,
-      readErr ? h('div', { class: 'row small', 'data-scope': 'scaler-read-failed' }, h('span', { class: 'msg err' }, readErr.status === 0 ? 'Can\'t reach the server.' : `Can't read the state: ${sentence(readErr, 'no answer')}`),
-        retry, kit.errorTip(readErr)) : null);
+      errRow);
   }
 
   function paintRows() {
@@ -503,24 +529,46 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
       gates.length ? h('p', { class: 'small muted' }, 'Starts and stops can be turned on once these hold.') : null);
   }
 
-  // read asks the server for the state. An answer that was overtaken by a
-  // newer read or by a change is dropped.
+  // stopRead ends the read that is out, if any: its answer would be dropped
+  // anyway, and its connection is needed.
+  function stopRead() {
+    turn++;
+    if (!reading) return;
+    clearTimeout(reading.timer);
+    reading.ctl.abort();
+    reading = null;
+  }
+
+  // read asks the server for the state: one read at a time, and readLimitMs
+  // at most, after which it is a read that failed. An answer that was
+  // overtaken by a newer read or by a change is dropped.
   async function read() {
-    const mine = ++turn;
-    const [s, err] = await api.scaler().then(x => (usable(x) ? [x] : [null, new Error('The answer is not the state of the machines.')]), e => [null, e]);
+    stopRead();
+    const mine = turn, me = { ctl: new AbortController(), timer: 0 };
+    reading = me;
+    const late = new Promise(r => { me.timer = setTimeout(() => r([null, new Error(`No answer in ${readLimitMs / 1000} seconds`)]), readLimitMs); });
+    const [s, err] = await Promise.race([late,
+      api.scaler(me.ctl.signal).then(x => (usable(x) ? [x] : [null, new Error('The answer is not the state of the machines.')]), e => [null, e])]);
+    if (reading === me) {
+      clearTimeout(me.timer);
+      me.ctl.abort(); // over, or too late: nothing is left open
+      reading = null;
+    }
     if (mine !== turn) return;
     if (s) {
       // With a request still out, this read may be from before it is done.
-      const was = waiting ? '' : unsure;
+      const was = waiting ? '' : unsure, before = store.st.scaler.mode;
       [st, readAt, readErr, unsure, changed] = [s, Date.now(), null, waiting ? unsure : '', false];
       for (const m of s.machines) names[m.machine_id] = m.name;
       // What is on is the server's word, also when it was changed elsewhere.
       Object.assign(store.st.scaler, { mode: s.mode, stop_enabled: s.stop_enabled, start_enabled: s.start_enabled, max_on: s.max_on });
+      if (s.mode !== before) since = Date.now(); // changed elsewhere: the last decision may be of the old mode
       // What was not known is known now, and said.
       const now = scalerState(set()), words = [now.word, ...now.parts].join(', '), at = clockOrStamp(new Date(readAt).toISOString());
       if (was === 'off' && !anythingOn(set())) say('ok', `Switched off: the state was read again at ${at}. ${OFF_HELP}`);
       else if (was === 'off') say('err', `Not switched off: the state was read again at ${at} and it is “${words}”. ${OFF_FAILED}`);
       else if (was) say('', `The state was read again at ${at}: ${words}.`);
+      else if (okFor && okFor !== onNow()) say('', ''); // good news of another state
       draw();
       return;
     }
@@ -541,9 +589,10 @@ export function scalerCard(store, ctx, { demo = false, everyMs = EVERY_MS, offLi
   let timer = 0;
   const tick = () => {
     if (!el.isConnected) { el.stop(); return; }
-    if (!document.hidden && (demo || !locked)) read(); // not once signed out
+    // Not once signed out, and not while a read is out: that one ends by itself.
+    if (!document.hidden && (demo || !locked) && !reading) read();
   };
-  el.stop = () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  el.stop = () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); stopRead(); };
   if (everyMs > 0) {
     timer = setInterval(tick, everyMs);
     document.addEventListener('visibilitychange', tick);

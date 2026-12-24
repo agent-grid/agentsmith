@@ -347,7 +347,7 @@ async function route() {
           // A page may export loadFailed(ctx, e) → a node for what must
           // stay in reach without its data (Settings: switching the start
           // and stop of machines off).
-          const rest = mod.loadFailed && !kit.isNotFound(e) ? mod.loadFailed(ctx, e) : null;
+          const rest = mod.loadFailed ? mod.loadFailed(ctx, e) : null;
           if (rest) main.appendChild(rest);
         });
       }
