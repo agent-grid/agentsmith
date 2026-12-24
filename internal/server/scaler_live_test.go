@@ -103,10 +103,11 @@ type liveFixture struct {
 		reads  int // of the runner list
 		asked  int // all requests
 		during func()
-		noJobs bool                  // a job can't be read
-		noRuns bool                  // a run can't be read
-		stuck  bool                  // a job is never answered
-		hang   map[int]chan struct{} // reads that wait, by number
+		noJobs bool                                     // a job can't be read
+		noRuns bool                                     // a run can't be read
+		stuck  bool                                     // a job is never answered
+		hang   map[int]chan struct{}                    // reads that wait, by number
+		groups func(http.ResponseWriter, *http.Request) // answers for the runner groups
 	}
 }
 
@@ -226,6 +227,10 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		testJSON(l.t, w, map[string]any{"id": 1, "status": l.gh.runs})
+	case l.gh.groups != nil && p == "/repos/acme/web":
+		testJSON(l.t, w, map[string]any{"id": 1, "full_name": "acme/web", "default_branch": "main", "owner": map[string]string{"type": "Organization"}})
+	case l.gh.groups != nil && strings.HasPrefix(p, "/orgs/acme/actions/runner-groups"):
+		l.gh.groups(w, r)
 	case l.runs != nil && (p == "/repos/acme/web" || strings.HasPrefix(p, "/repos/acme/web/actions/")):
 		l.runs.ServeHTTP(w, r)
 	default:
