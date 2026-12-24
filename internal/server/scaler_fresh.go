@@ -21,12 +21,16 @@ import (
 const (
 	scalerEvery    = time.Minute
 	scalerListAge  = 90 * time.Second // an older runner list says nothing
-	scalerAsks     = 20               // jobs asked about in one decision
+	scalerAsks     = 5                // jobs asked about in scalerAskAge, by however many decisions
+	scalerAskAge   = time.Minute      // so long an answer serves decisions, never the last check
 	scalerReadTime = 20 * time.Second // for all reads of one decision
 )
 
 const (
 	refusedLists = "runners_stale"
+	// refusedNotAsked: scalerAsks were used up before a job behind the start was
+	// found to wait. A later decision goes on.
+	refusedNotAsked = "job_not_checked"
 	// notCheckedAgain is the detail of a dry run's row while GitHub is read with
 	// a person's login: then no read is made for it.
 	notCheckedAgain = "not_checked_again"
@@ -129,7 +133,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		return
 	}
 	may, any := couldBeDue(sure)
-	if len(d.Actions)+len(d.Holding) == 0 && !any {
+	if len(d.Actions) == 0 && !any {
 		return
 	}
 
@@ -144,18 +148,27 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	if err = again(p); err != nil {
 		return
 	}
-	proven, lost := map[string]bool{}, map[string]scaler.Action{}
+	proven, lost := map[string]bool{}, map[string]notDone{}
 	isProven := func(a scaler.Action) bool {
 		return a.Stop || slices.ContainsFunc(a.Demand, func(id string) bool { return proven[id] })
 	}
-	for asked := 0; client != nil && asked < scalerAsks; {
-		changed, n := false, asked
+	// Only for starts that the rules allow now is a job asked for: one for each
+	// kind of work that waits, and another for each that turns out to be gone.
+	for client != nil {
+		changed, n := false, 0
 		ask := func(id string) (ok bool) {
 			i := slices.IndexFunc(in.Demand, func(w scaler.Demand) bool { return w.ID == id })
-			if i < 0 || proven[id] || failed[id] || asked >= scalerAsks {
+			if i < 0 || proven[id] || failed[id] {
 				return false
 			}
-			asked++
+			if s.jobSaidReady(id) {
+				proven[id] = true
+				return true
+			}
+			if !s.mayAsk() {
+				return false
+			}
+			n++
 			state, err := s.askJob(readCtx, client, p, in.Demand[i])
 			if err != nil {
 				s.Log.Warn("GitHub could not say whether a job still waits", "job", id, "err", err)
@@ -179,23 +192,22 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 				}
 			}
 			if slices.ContainsFunc(ids, func(id string) bool { return failed[id] }) {
-				lost[a.Machine] = a
+				lost[a.Machine] = notDone{a, refusedGitHub}
 			}
-		}
-		for _, id := range d.Holding {
-			ask(id)
 		}
 		if changed {
 			if err = again(p); err != nil {
 				return
 			}
-		} else if n == asked {
+		} else if n == 0 {
 			break
 		}
 	}
 	d.Actions = slices.DeleteFunc(d.Actions, func(a scaler.Action) bool {
 		if client != nil && !isProven(a) {
-			lost[a.Machine] = a
+			if lost[a.Machine].Machine == "" {
+				lost[a.Machine] = notDone{a, refusedNotAsked}
+			}
 			return true
 		}
 		return false
@@ -206,7 +218,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	}
 	for _, id := range slices.Sorted(maps.Keys(lost)) {
 		if !decided(id, false) {
-			not = append(not, notDone{lost[id], refusedGitHub})
+			not = append(not, lost[id])
 		}
 	}
 	for _, a := range first {
@@ -401,14 +413,40 @@ const (
 	jobReady                 // it can be given to a runner right now
 )
 
-// jobSaid is an answer that takes a job out of the demand. It counts until the
-// job is on a list that was read later.
+// jobSaid is what GitHub said of a job. One that is gone is no demand until it is
+// on a list that was read later; one that is held only starts nothing until
+// then, and still holds back the one machine it needs. That it is ready serves
+// decisions for scalerAskAge.
 type jobSaid struct {
-	at   time.Time
-	held bool // only starts nothing: it still holds back the one machine it needs
+	at    time.Time
+	state jobState
 }
 
-// askJob asks GitHub for w, and remembers when it does not wait.
+// jobSaidReady: GitHub said within scalerAskAge that the job waits.
+func (s *Server) jobSaidReady(id string) bool {
+	n, _ := strconv.ParseInt(id, 10, 64)
+	a, ok := s.jobsSaid()[n]
+	age := s.Now().Sub(a.at)
+	return ok && a.state == jobReady && age >= 0 && age < scalerAskAge
+}
+
+// mayAsk counts one more job that a decision asks for, unless scalerAsks were
+// asked for in the last scalerAskAge. The allowance is shared with the read of
+// the queue, which needs it most when many jobs wait. The last check before a
+// start asks in any case.
+func (s *Server) mayAsk() bool {
+	s.scaler.actMu.Lock()
+	defer s.scaler.actMu.Unlock()
+	now := s.Now()
+	s.scaler.asks = slices.DeleteFunc(s.scaler.asks, func(at time.Time) bool { return now.Sub(at) >= scalerAskAge || at.After(now) })
+	if len(s.scaler.asks) >= scalerAsks {
+		return false
+	}
+	s.scaler.asks = append(s.scaler.asks, now)
+	return true
+}
+
+// askJob asks GitHub for w, and remembers what it said.
 func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPicture, w scaler.Demand) (jobState, error) {
 	id, _ := strconv.ParseInt(w.ID, 10, 64)
 	repo := ""
@@ -419,13 +457,13 @@ func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPictur
 	}
 	at := s.Now()
 	state, err := s.jobWaits(ctx, client, repo, id, w.Requires)
-	if err != nil || state == jobReady {
+	if err != nil {
 		return state, err
 	}
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	maps.DeleteFunc(s.scaler.said, func(_ int64, a jobSaid) bool { return at.Sub(a.at) > waitingHorizon })
-	s.scaler.said[id] = jobSaid{at, state == jobHeld}
+	s.scaler.said[id] = jobSaid{at, state}
 	return state, nil
 }
 

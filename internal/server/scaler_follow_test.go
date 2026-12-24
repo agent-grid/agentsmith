@@ -522,3 +522,86 @@ func TestScalerSettingsUnderAnAction(t *testing.T) {
 		t.Errorf("%d checks, rows %+v", n, a)
 	}
 }
+
+// Fifty jobs wait and nothing can be started for them: GitHub is asked for
+// nothing, so the read of the queue keeps its allowance.
+func TestScalerNothingStartableAsksNothing(t *testing.T) {
+	for name, change := range map[string]func(*liveFixture, *api.ScalerSettings){
+		"all are on": func(l *liveFixture, _ *api.ScalerSettings) {
+			for i := range 2 {
+				l.on(i)
+				l.az.power(i, vmRunning)
+				l.agent[i], l.runner[i].Busy = true, true
+			}
+		},
+		"most are on": func(_ *liveFixture, s *api.ScalerSettings) { s.MaxOn = 0 },
+		"the limit":   func(l *liveFixture, _ *api.ScalerSettings) { l.limit(0.001) },
+		"none fits": func(l *liveFixture, _ *api.ScalerSettings) {
+			l.labels[0], l.labels[1] = []string{"self-hosted"}, []string{"self-hosted"}
+		},
+		"none may": func(_ *liveFixture, s *api.ScalerSettings) { s.Machines = nil },
+	} {
+		for _, live := range []bool{true, false} {
+			l := waiting(t)
+			l.live(false, false)
+			for range 49 {
+				l.job("queued", "", time.Hour)
+			}
+			l.set(func(s *api.ScalerSettings) {
+				l.setUp(s)
+				change(l, s)
+				s.StopEnabled, s.StartEnabled = live, live
+			})
+			l.beat()
+			before := l.asked()
+			for range 5 {
+				l.minute() // with lists that are recent
+			}
+			if n := l.asked() - before; n != 0 {
+				t.Errorf("%s, live %v: %d requests", name, live, n)
+			}
+			l.wantSent()
+		}
+	}
+}
+
+// Fifty jobs wait and one start follows: one of them is asked for, its answer
+// serves the next decision of the same minute, and the last check asks anew.
+func TestScalerAsksWhatAStartNeeds(t *testing.T) {
+	l := waiting(t)
+	l.live(false, false)
+	for range 49 {
+		l.job("queued", "", time.Hour)
+	}
+	jobs := func(f func()) int {
+		before, lists := l.asked(), l.reads()
+		f()
+		return l.asked() - before - (l.reads() - lists)
+	}
+	again := func(after time.Duration) func() {
+		return func() {
+			l.exec(`DELETE FROM scaler_actions`)
+			l.e.advance(after)
+			l.exec(`UPDATE jobs SET synced_at = ?`, l.e.now().Unix())
+			l.queueRead(l.e.now())
+			l.decideNow()
+			if !slices.Contains(l.rows(), "start 1") || !slices.Contains(l.rows(), "start 2") {
+				t.Errorf("rows %q", l.rows())
+			}
+		}
+	}
+	for _, c := range []struct {
+		after time.Duration
+		want  int // the job and its run
+	}{{time.Second, 2}, {59 * time.Second, 0}, {time.Second, 2}} {
+		if n := jobs(again(c.after)); n != c.want {
+			t.Errorf("%s later: %d requests, want %d", c.after, n, c.want)
+		}
+	}
+	l.live(true, true)
+	row := api.ScalerAction{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Requires: requiresS}
+	if n := jobs(func() { l.e.srv.act([]api.ScalerAction{row}); l.e.srv.Wait() }); n != 2 {
+		t.Errorf("%d requests right before a start, want 2", n)
+	}
+	l.wantSent("start 1")
+}

@@ -48,6 +48,7 @@ type scalerState struct {
 	every    time.Duration          // scalerEvery, but for tests
 	readTime time.Duration          // scalerReadTime, but for tests
 	said     map[int64]jobSaid      // under actMu, by job id
+	asks     []time.Time            // under actMu: when decisions asked for a job (mayAsk)
 	wake     chan struct{}          // the queue was read
 }
 
@@ -332,8 +333,8 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	said := s.jobsSaid()
 	for _, j := range p.queued {
 		a, asked := said[j.ID]
-		asked = asked && !j.ReadAt.After(a.at)
-		if routing.Hosted(j.Labels) || asked && !a.held {
+		asked = asked && a.state != jobReady && !j.ReadAt.After(a.at)
+		if routing.Hosted(j.Labels) || asked && a.state != jobHeld {
 			continue
 		}
 		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),

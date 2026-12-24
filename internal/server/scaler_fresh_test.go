@@ -118,8 +118,8 @@ func TestScalerStartsOnItsOwnTimer(t *testing.T) {
 }
 
 // The list still says queued, the job itself says otherwise: nothing starts,
-// nobody is asked again before a later read lists it again, and it holds back
-// no stop. In a dry run too.
+// nobody is asked again before a later read lists it again. A stop asks for no
+// job: it goes once the queue is read without it. In a dry run too.
 func TestScalerFalseWait(t *testing.T) {
 	for _, live := range []bool{true, false} {
 		l := waiting(t)
@@ -140,9 +140,16 @@ func TestScalerFalseWait(t *testing.T) {
 		l.hub(func() { l.agent[1], l.runner[1].Busy = true, true })
 		id := l.job("queued", "", time.Hour)
 		l.hub(func() { l.gh.job[id] = "completed" })
+		before, lists := l.asked(), l.reads()
 		for range 3 {
 			l.pass(true)
 		}
+		if n := l.asked() - before - (l.reads() - lists); n != 0 {
+			t.Errorf("live %v: %d requests for a job that starts nothing", live, n)
+		}
+		l.wantSent()
+		l.exec(`UPDATE jobs SET status = 'completed' WHERE id = ?`, id)
+		l.pass(true)
 		if live {
 			l.wantSent("deallocate 1")
 		} else if l.wantRows("stop 1"); len(l.az.calls()) != 0 {
@@ -585,7 +592,8 @@ func TestScalerJobUnreadable(t *testing.T) {
 	}
 }
 
-// At most 20 jobs are asked for in one decision, however many wait.
+// At most 5 jobs are asked for in a minute, however many wait and however many
+// decisions there are.
 func TestScalerAsksForFewJobs(t *testing.T) {
 	l := waiting(t)
 	l.live(false, false)
@@ -600,8 +608,20 @@ func TestScalerAsksForFewJobs(t *testing.T) {
 	if n := l.asked() - before - (l.reads() - lists); n != scalerAsks {
 		t.Errorf("asked for %d jobs, want %d", n, scalerAsks)
 	}
-	if slices.Contains(l.rows(), "start 1") {
+	if a, n := l.refusedRow("job_not_checked"); n == 0 || a.Action != "start" || slices.Contains(l.rows(), "start 1") {
 		t.Errorf("started for a job nobody confirmed: %q", l.rows())
+	}
+	l.e.advance(30 * time.Second)
+	before = l.asked()
+	l.decideNow()
+	if n := l.asked() - before; n != 0 {
+		t.Errorf("%d requests more in the same minute", n)
+	}
+	l.e.advance(31 * time.Second)
+	before, lists = l.asked(), l.reads()
+	l.decideNow()
+	if n := l.asked() - before - (l.reads() - lists); n != scalerAsks {
+		t.Errorf("asked for %d jobs a minute later, want %d", n, scalerAsks)
 	}
 }
 
@@ -641,7 +661,7 @@ func TestScalerHeldRunIsNotJustReady(t *testing.T) {
 	if n := stops(); n != 0 {
 		t.Errorf("%d stops while the job may be handed out", n)
 	}
-	l.e.srv.scaler.said[l.jobs] = jobSaid{l.e.now(), true}
+	l.e.srv.scaler.said[l.jobs] = jobSaid{l.e.now(), jobHeld}
 	if n := stops(); n != 1 {
 		t.Errorf("%d stops with the run held back, want 1", n)
 	}
