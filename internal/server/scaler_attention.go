@@ -170,11 +170,12 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	q := cmp.Or(gh.Queue, &api.QueueRead{Stale: true}) // nil: GitHub is not connected
 	// The read says "owner/repo: what: why" when one repo is the reason.
 	unreadable := ""
-	if repo, _, _ := strings.Cut(q.LastError, ": "); q.Failed && strings.Contains(repo, "/") {
+	// Not while the read is paused: the failure before the pause is not why.
+	if repo, _, _ := strings.Cut(q.LastError, ": "); q.Failed && q.PauseReason == "" && strings.Contains(repo, "/") {
 		unreadable = " GitHub could not be read for " + repo + "."
 	}
-	// A read that fails goes stale between full syncs: this one stays then.
-	notRead := last.UnreadSince != nil && now.Sub(*last.UnreadSince) >= scalerBlind && (!q.Stale || q.Failed)
+	// A read that fails or is paused goes stale between full syncs: this one stays then.
+	notRead := last.UnreadSince != nil && now.Sub(*last.UnreadSince) >= scalerBlind && (!q.Stale || q.Failed || q.PauseReason != "")
 	if blind := last.StaleSince != nil && now.Sub(*last.StaleSince) >= scalerBlind; q.Stale && (blind && !notRead || len(waits) > 0) {
 		age := "were never read"
 		if q.ReadAt != nil {

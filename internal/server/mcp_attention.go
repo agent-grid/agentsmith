@@ -278,8 +278,11 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 	if status.Queue != nil {
 		fresh(mcp.KindQueueReadStale, status.Queue.ReadAt)
 		fresh(mcp.KindRunUnread, status.Queue.ReadAt)
-		// While the read is stale or fails that item says it, and every run is unread.
-		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && !store.QueueStale(status.Queue, now) && queueReadStale(status, now) == nil {
+		// While the read is stale or paused that item says it, and every run is
+		// unread. While it fails, the runs are named too: GitHub may fail to give
+		// just their jobs, and the item for the read does not say which (#673).
+		failing := status.Queue.Failed && status.Queue.PauseReason == "" && !status.Queue.NeverSynced
+		if status.Queue.RunsUnread > 0 && !s.Cfg.Demo && (failing || !store.QueueStale(status.Queue, now) && queueReadStale(status, now) == nil) {
 			unread, err := s.Store.UnreadRuns(ctx)
 			if err != nil {
 				return out, err
@@ -748,8 +751,8 @@ func runUnread(r store.UnreadRun, now time.Time) mcp.AttentionItem {
 
 // queueReadStale is the queue_read_stale item: the waiting and running jobs
 // were read longer ago than anything may act on (store.QueueStale) while the
-// sync itself is not stale, or the fast read fails and stops are held for it,
-// however new a full sync is. nil while the read is current. A warning when the
+// sync itself is not stale, or the fast read fails or is paused and stops are
+// held for it, however new a full sync is. nil while the read is current. A warning when the
 // read is overdue, failed or paused; info when the fast read's interval is
 // simply longer than that limit, as on a personal login.
 func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
@@ -758,7 +761,9 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 		return nil
 	}
 	stale := store.QueueStale(q, now)
-	if !stale && !(q.Failed && q.PauseReason == "" && store.QueueHoldsStops(q, now) != "") {
+	// A pause holds every stop at once (waitPicture.stopsHeld).
+	paused := q.PauseReason != "" && !q.NeverSynced
+	if !stale && !paused && !(q.Failed && store.QueueHoldsStops(q, now) != "") {
 		return nil
 	}
 	age := now.Sub(*q.ReadAt)
@@ -773,6 +778,8 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 	}
 	switch {
 	case q.NeverSynced:
+	case q.PauseReason != "" && !stale:
+		it.Summary = "The fast read of the waiting and running jobs is paused (" + q.PauseReason + "): no machine is stopped until it runs again. Full syncs do not read all that it does."
 	case q.PauseReason != "":
 		it.Summary += " The fast read between syncs is paused (" + q.PauseReason + ")."
 	case q.Failed:

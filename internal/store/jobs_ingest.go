@@ -640,12 +640,15 @@ const RunLimit = 35 * 24 * time.Hour
 // runInQueue is the SQL condition for the open runs that are read with the
 // queue at now: a run can get a waiting job long after it began (#686).
 //   - Its current attempt began within QueueHorizon.
-//   - GitHub changed it within QueueHorizon (updated_at, which moves when one
-//     of its jobs starts).
-//   - It is in progress and began within RunLimit: when the job that runs
-//     ends, the next one waits, and updated_at does not move for that.
+//   - GitHub changed it within QueueHorizon (updated_at). GitHub moves it
+//     when a job of the run starts, and often when one is queued: the job
+//     after a long job then shows as a queued run with a new updated_at.
+//   - It is in progress and began within RunLimit: GitHub does not move
+//     updated_at for every job that is queued, and the run may stay in
+//     progress while the next job waits.
 //
-// A run that GitHub lists as queued for good is none of these.
+// A run that GitHub lists as queued for good is none of these, except for
+// QueueHorizon after GitHub touches it, as it does with such runs in bulk.
 func runInQueue(now time.Time) string {
 	from := now.Add(-QueueHorizon).Unix()
 	return fmt.Sprintf(`(%s>=%d OR updated_at>=%d OR (status='in_progress' AND %s>=%d))`,
@@ -722,14 +725,22 @@ type QueueRun struct {
 	JobsReadAt time.Time
 }
 
+// queueRunsSQL is QueueRuns' query for one repository. It goes by the status:
+// open runs are few, and a repository's stored runs only become more (41 ms
+// at 100,000 runs by runs_by_repo_created, which SQLite takes by itself).
+// runs_by_status is in the first schema, so every database has it.
+func queueRunsSQL(now time.Time) string {
+	return `SELECT id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,updated_at,
+		EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status IN ('queued','waiting','pending','requested')),
+		` + runUnread + `,COALESCE(jobs_read_at,0),COALESCE(run_started_at,0)
+		FROM runs INDEXED BY runs_by_status WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND ` + runInQueue(now) + `
+		ORDER BY created_at DESC,id DESC`
+}
+
 // QueueRuns lists repo's stored runs that are queued or in progress and are
 // read with the queue at now (runInQueue), newest first.
 func (s *Store) QueueRuns(ctx context.Context, repo string, now time.Time) ([]QueueRun, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,updated_at,
-		EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status IN ('queued','waiting','pending','requested')),
-		`+runUnread+`,COALESCE(jobs_read_at,0),COALESCE(run_started_at,0)
-		FROM runs WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(now)+`
-		ORDER BY +created_at DESC,id DESC`, strings.ToLower(repo))
+	rows, err := s.DB.QueryContext(ctx, queueRunsSQL(now), strings.ToLower(repo))
 	if err != nil {
 		return nil, err
 	}
