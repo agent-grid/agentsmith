@@ -46,6 +46,16 @@ func (r *syncRetry) finish() {
 	r.key, r.full = "", false
 }
 
+// finishFast ends a request a fast read served. One for the full sync, made
+// while it ran, stays.
+func (r *syncRetry) finishFast() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.full {
+		r.key = ""
+	}
+}
+
 // syncNowFloor is GitHub's remaining count under which a sync on request is
 // refused. One costs about 100 requests, and under githubRateEase the poller is
 // already saving them; this keeps a person or an agent who asks every 30

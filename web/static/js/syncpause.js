@@ -38,6 +38,7 @@ export function slowedWords(g, now = Date.now()) {
 // Whose requests they are, for the tip.
 export const slowedWhy = g => (g.slowed_by === 'budget'
   ? 'AgentSmith is near its own hourly request cap (Settings).'
+  : g.source === 'app_token' && g.queue && g.queue.read_at && !g.queue.pause_reason ? 'The GitHub App\'s requests are shared: the queue read comes first, and full syncs are spread over what is left this hour.'
   : g.source === 'app_token' ? 'GitHub has few requests left this hour for the GitHub App AgentSmith polls with.'
   : 'GitHub has few requests left this hour for the account AgentSmith uses, and other tools share them.');
 

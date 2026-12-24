@@ -18,6 +18,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/analytics"
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -589,8 +590,20 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	out.QueuedNow, out.QueuedEarlierRead = queued.Jobs, mcpEarlierRead(queued.EarlierRead)
 	if queued.Jobs > 0 {
-		w, id := int64(max(openJobsAt(now, status).Sub(queued.Oldest), 0).Seconds()), queued.OldestID
-		out.LongestWaitS, out.LongestJob = &w, &id
+		q, err := s.queue(ctx, now, status, repos...)
+		if err != nil {
+			return nil, 0, err
+		}
+		var longest *routing.Job // that the last read of the queue saw
+		for i, j := range q.Ready {
+			if !j.Unseen && (a.Repo == "" || strings.EqualFold(a.Repo, j.Repo)) && (a.Workflow == "" || a.Workflow == q.workflow[j.ID]) &&
+				(longest == nil || j.CreatedAt.Before(longest.CreatedAt)) {
+				longest = &q.Ready[i]
+			}
+		}
+		if longest != nil {
+			out.LongestWaitS, out.LongestJob = longestWait([]routing.Job{*longest}, openJobsAt(now, status)), &longest.ID
+		}
 	}
 	return &out, len(out.Groups), nil
 }

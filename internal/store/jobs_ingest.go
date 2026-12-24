@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -413,7 +414,7 @@ func (s *Store) JobGitHubStatus(ctx context.Context) (api.GitHubStatus, error) {
 	status.Stale = status.Stale || s.GitHubUsable != nil && !s.GitHubUsable(ctx)
 	status.Queue = nil // never stored with the status
 	if status.Configured {
-		q, err := s.QueueRead(ctx)
+		q, err := s.queueRead(ctx, status.LastSuccessAt)
 		if err != nil {
 			return status, err
 		}
@@ -442,15 +443,36 @@ const QueueStaleAfter = 90 * time.Second
 const QueueDisplayStaleAfter = 3 * time.Minute
 
 // QueueStale: nothing may act on q at now, by QueueStaleAfter. nil: not read.
-// A read from as far in the future is none either: the clock was set back.
+// A read from as far in the future is none either: the clock was set back. Nor
+// is one before a full sync succeeded with the credential in use.
 func QueueStale(q *api.QueueRead, now time.Time) bool {
-	return q == nil || q.ReadAt == nil || now.Sub(*q.ReadAt).Abs() > QueueStaleAfter
+	return q == nil || q.ReadAt == nil || q.NeverSynced || now.Sub(*q.ReadAt).Abs() > QueueStaleAfter
+}
+
+// QueueHoldsStops is why no machine may be stopped on what q says of the
+// queue, in words; "" when one may. nil: never read.
+// Every caller that stops something asks here. It gives no count, so the words
+// stay the same while the reason does.
+func QueueHoldsStops(q *api.QueueRead) string {
+	switch {
+	case q == nil || q.ReadAt == nil:
+		return "the waiting jobs were never read from GitHub"
+	case q.NeverSynced:
+		return "no full GitHub sync has succeeded yet with this credential"
+	case q.Stale:
+		return "the last read of the waiting jobs is too old"
+	case q.RunsUnread > 0:
+		return "the jobs of some open runs are not read yet"
+	case q.ListCapped:
+		return "a repository's list of open runs is not read in full"
+	}
+	return ""
 }
 
 // setQueueStale computes both marks of q at now.
 func setQueueStale(q *api.QueueRead, now time.Time) {
 	q.Stale = QueueStale(q, now)
-	q.DisplayStale = q.Failed || q.ReadAt == nil || now.Sub(*q.ReadAt) > QueueDisplayStaleAfter
+	q.DisplayStale = q.Failed || q.ReadAt == nil || q.NeverSynced || now.Sub(*q.ReadAt) > QueueDisplayStaleAfter
 }
 
 // LongWait: a wait over this is confirmed by one more read of its run before
@@ -459,23 +481,152 @@ const LongWait = 5 * time.Minute
 
 const stateQueueRead = "github_queue"
 
-// QueueRead is the stored state of the queue read, with Stale and
-// DisplayStale as of now. JobGitHubStatus gives it with a full sync that no
-// queue read recorded (GitHubStatus.Queue): read that one to decide.
+// stateQueueLists is what the open runs are known from (queueLists).
+const stateQueueLists = "github_queue_lists"
+
+type queueLists struct {
+	// NeverSynced: the credential is new, and no full sync has succeeded.
+	NeverSynced bool `json:"never_synced,omitempty"`
+	// ReadAt is, per watched repository, when the last list of its open runs
+	// that was read in full began, in Unix seconds; 0 when the one after it
+	// was cut. nil: none recorded yet.
+	ReadAt map[string]int64 `json:"read_at,omitempty"`
+}
+
+// QueueNewCredential notes that polling goes on with another credential:
+// nothing acts on the queue until a full sync has succeeded with it.
+func (s *Store) QueueNewCredential(ctx context.Context) error {
+	return s.PutState(ctx, stateQueueLists, queueLists{NeverSynced: true, ReadAt: map[string]int64{}})
+}
+
+// SaveQueueLists notes which lists of open runs a read that began at readAt
+// got: read in full, and cut. full: the read is a full sync that succeeded,
+// which reads every list. Only the poll loop writes them.
+func (s *Store) SaveQueueLists(ctx context.Context, readAt time.Time, full bool, read, cut []string) error {
+	var l queueLists
+	if _, err := s.GetState(ctx, stateQueueLists, &l); err != nil {
+		return err
+	}
+	watched, err := s.watchedRepos(ctx)
+	if err != nil {
+		return err
+	}
+	next := map[string]int64{}
+	for _, r := range watched {
+		if at, ok := l.ReadAt[r]; ok {
+			next[r] = at
+		}
+		switch {
+		case slices.Contains(cut, r):
+			next[r] = 0
+		case slices.Contains(read, r):
+			next[r] = max(next[r], readAt.Unix())
+		}
+	}
+	return s.PutState(ctx, stateQueueLists, queueLists{NeverSynced: l.NeverSynced && !full, ReadAt: next})
+}
+
+func (s *Store) watchedRepos(ctx context.Context) ([]string, error) {
+	var repos []string
+	_, err := s.GetSetting(ctx, SettingWatchedRepos, &repos)
+	return CanonicalJobRepos(repos), err
+}
+
+// QueueRead is the state of the queue read, all but its times and errors as
+// of now. JobGitHubStatus gives it with a full sync that no queue read
+// recorded (GitHubStatus.Queue): read that one to decide.
 func (s *Store) QueueRead(ctx context.Context) (api.QueueRead, error) {
+	var status api.GitHubStatus
+	if _, err := s.GetState(ctx, "github_status", &status); err != nil {
+		return api.QueueRead{}, err
+	}
+	return s.queueRead(ctx, status.LastSuccessAt)
+}
+
+func (s *Store) queueRead(ctx context.Context, lastSuccess *time.Time) (api.QueueRead, error) {
 	var q api.QueueRead
 	if _, err := s.GetState(ctx, stateQueueRead, &q); err != nil {
 		return q, err
 	}
+	var l queueLists
+	if _, err := s.GetState(ctx, stateQueueLists, &l); err != nil {
+		return q, err
+	}
+	q.NeverSynced = l.NeverSynced || lastSuccess == nil
+	if l.ReadAt != nil && q.ReadAt != nil {
+		watched, err := s.watchedRepos(ctx)
+		if err != nil {
+			return q, err
+		}
+		// A full sync reads every list, so just after it none is missing.
+		q.ListCapped = slices.ContainsFunc(watched, func(r string) bool {
+			at, ok := l.ReadAt[r]
+			return !ok || q.ReadAt.Unix()-at > int64(QueueStaleAfter/time.Second)
+		})
+	}
+	unread, err := s.UnreadRuns(ctx)
+	q.RunsUnread = len(unread)
 	setQueueStale(&q, s.now())
-	return q, nil
+	return q, err
 }
 
-// SaveQueueRead stores the state of the queue read. The stale marks are
-// never stored.
+// SaveQueueRead stores the times and errors of the queue read. What QueueRead
+// computes is never stored.
 func (s *Store) SaveQueueRead(ctx context.Context, q api.QueueRead) error {
-	q.Stale, q.DisplayStale = false, false
+	q.Stale, q.DisplayStale, q.NeverSynced, q.ListCapped, q.RunsUnread = false, false, false, false, 0
 	return s.PutState(ctx, stateQueueRead, q)
+}
+
+// QueueHorizon is how long ago a run may have been created to be read with the
+// queue.
+const QueueHorizon = 72 * time.Hour
+
+// UnreadRun is an open run whose jobs were not read at its current state.
+type UnreadRun struct {
+	ID             int64
+	Repo, Workflow string
+	// Since is when its jobs were last read, or its creation if never.
+	Since time.Time
+}
+
+const runUnread = `(jobs_synced_updated_at IS NOT updated_at OR jobs_synced_attempt IS NOT run_attempt)`
+
+// UnreadRuns lists the unread runs of the watched repositories, the longest
+// unread first.
+func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
+	watched, err := s.watchedRepos(ctx)
+	if err != nil || len(watched) == 0 {
+		return nil, err
+	}
+	args := []any{s.now().Add(-QueueHorizon).Unix()}
+	for _, r := range watched {
+		args = append(args, r)
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,CASE WHEN jobs_read_at>0 THEN jobs_read_at ELSE created_at END AS since
+		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=? AND `+runUnread+`
+		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`) ORDER BY since,id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UnreadRun
+	for rows.Next() {
+		var r UnreadRun
+		var since int64
+		if err := rows.Scan(&r.ID, &r.Repo, &r.Workflow, &since); err != nil {
+			return nil, err
+		}
+		r.Since = Time(since)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// MarkRunUnread makes an open run count as unread: GitHub did not give its
+// jobs, so what is stored of them says nothing of now.
+func (s *Store) MarkRunUnread(ctx context.Context, repo string, runID int64) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=NULL WHERE id=? AND repo=? AND status<>'completed'`, runID, strings.ToLower(repo))
+	return err
 }
 
 // QueueRun is an open run as the store has it, for the fast queue read.
@@ -493,7 +644,7 @@ type QueueRun struct {
 func (s *Store) QueueRuns(ctx context.Context, repo string, from time.Time) ([]QueueRun, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,updated_at,
 		EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=runs.id AND j.status IN ('queued','waiting','pending','requested')),
-		jobs_synced_updated_at IS NOT updated_at OR jobs_synced_attempt IS NOT run_attempt,COALESCE(jobs_read_at,0)
+		`+runUnread+`,COALESCE(jobs_read_at,0)
 		FROM runs WHERE repo=? AND status IN ('queued','in_progress') AND conclusion<>'gone' AND created_at>=?
 		ORDER BY created_at DESC,id DESC`, strings.ToLower(repo), from.Unix())
 	if err != nil {

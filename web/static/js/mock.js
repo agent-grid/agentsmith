@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
-import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, QUEUE_UNREAD_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
@@ -2466,7 +2466,7 @@ export async function handle(method, path, body, mode) {
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q), q.get('no_agent') === '1' ? runnerFilter(q) : null);
     if (route === 'GET /api/ui/capacity' && mode === NO_AGENT_MODE) return capacityNoAgent(capacity(q, mode), waitingNoAgent());
-    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE || mode === ROTATION_MODE || mode === QUEUE_STALE_MODE || mode === QUEUE_PENDING_MODE)) return waitingJobs(q, repoFilter(q));
+    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE || mode === ROTATION_MODE || mode === QUEUE_STALE_MODE || mode === QUEUE_PENDING_MODE || mode === QUEUE_UNREAD_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {

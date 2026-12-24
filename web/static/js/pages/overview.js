@@ -23,7 +23,7 @@ import * as dr from '../drain.js';
 import { CONNECT_HREF, ADD_MACHINE_HREF, WATCH_HREF } from '../ghstate.js';
 import { providerName, outsideLabel, outsideTitle, OWN_NO_AGENT, OWN_NO_AGENT_HELP, OWN_NO_AGENT_LIMITS, OTHER_HELP } from '../providers.js';
 import { setupChecklist, exposureItems } from '../fleetflow.js';
-import { groupWords, TAKE_RULE, LABELS_RULE, askWords, whyLines, waitKind, causeText, queueRowsPlan, plainWhy, reservedMatchWords, capabilityState, capabilityNotes, possibleCells, matchingCells } from '../waiting.js';
+import { groupWords, TAKE_RULE, LABELS_RULE, askWords, whyLines, waitKind, waitedS, causeText, queueRowsPlan, plainWhy, reservedMatchWords, capabilityState, capabilityNotes, possibleCells, matchingCells } from '../waiting.js';
 import { alertWords, alertKind } from '../pressure.js';
 import { consentLines } from '../consent.js';
 import { lucide } from '../icons/lucide.js';
@@ -31,7 +31,7 @@ import * as warnings from '../warnings.js';
 import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { syncNow } from '../syncnow.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
-import { staleSync, staleQueue, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
+import { staleSync, staleQueue, unreadRuns, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
 import { liveTiles } from '../livecards.js';
 import { costTile, costWarning } from '../costs.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
@@ -104,8 +104,8 @@ export function liveState(d) {
   // Waits are measured to at: the last queue read, or the last sync while that
   // is all that is known.
   const stale = staleSync(d.github), staleWaits = staleQueue(d.github), at = waitsTo(stale, d.github);
-  const oldest = created ? Math.max(0, (at - Date.parse(created)) / 1000) : 0;
-  return { rows: d.running || [], stale, staleWaits, at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
+  const oldest = created ? waitedS(d.live, at) : 0;
+  return { rows: d.running || [], stale, staleWaits, unread: unreadRuns(d.github), at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
 const SCALER_WORDS = {
@@ -120,6 +120,7 @@ const SCALER_WORDS = {
   certificate: 'Certificate for Azure ends soon',
   cant_read: "can't be read, never started or stopped",
   jobs_stale: 'Waiting jobs were read too long ago: no machine starts or stops',
+  queue_not_read: 'Not every waiting job is known: no machine stops',
   runners_stale: "GitHub's runner list is too old: no start, no stop",
   starts_held: 'No GitHub request left for a start: jobs wait',
 };
@@ -404,8 +405,9 @@ function capabilityPanel(d, win, st) {
     { label: 'Idle', num: true, cell: c => [String(matchingCells(c).idle), under(matchingCells(c).noAgent.idle), might(c, 'idle')] },
     { label: st ? 'Waiting, last known' : 'Waiting', full: 'Jobs waiting', num: true, cell: c => String(c.waiting) },
     { label: st ? 'Oldest wait, last known' : 'Oldest wait', num: true, cell: c => {
-      if (!c.waiting || !c.oldest_created_at) return kit.dash();
-      const wait = fmtDur(Math.max(0, (at - Date.parse(c.oldest_created_at)) / 1000));
+      const longest = c.waiting ? waitedS(c, at) : null;
+      if (longest === null) return kit.dash();
+      const wait = fmtDur(longest);
       return st ? h('span', { title: `Had waited ${wait} ${asOfClock(st)}` }, wait) : wait;
     } },
     { label: `Jobs, ${win}`, full: `Jobs, ${words}`, num: true, cell: c => fmtNum(c.jobs) },

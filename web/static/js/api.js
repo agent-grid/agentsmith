@@ -27,6 +27,7 @@ const MOCK_KEY = 'agentsmith.mock';
 // jobs were last read earlier;
 // queuestale: the last queue read failed while the full sync is current;
 // queuepending: 12 jobs wait their turn in a concurrency group, #648;
+// queueunread: the queue read did not get to 3 open runs, #648;
 // labelsets: 75 jobs wait in three label sets beside idle runners that all
 // lack one of their labels, #602;
 // mixedidle: 15 jobs wait beside idle runners that all lack the macOS label,
@@ -41,7 +42,7 @@ export function mockMode() {
     if (q.has('mock')) {
       const v = q.get('mock');
       if (v === '0' || v === 'off') sessionStorage.removeItem(MOCK_KEY);
-      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'queuestale', 'queuepending', 'newversion', 'syncing', 'syncrefused', 'synclow', 'costs'].includes(v) ? v : '1');
+      else sessionStorage.setItem(MOCK_KEY, ['empty', 'error', 'healthy', 'toonew', 'nocmd', 'oldinstaller', 'tailnet', 'rootagent', 'fleet0', 'fleet', 'fleetlive', 'fleetdone', 'createtoken', 'created', 'waiting', 'saturated', 'labels', 'orgbusy', 'idlematch', 'orgfleet', 'unknownlabels', 'labelsets', 'mixedidle', 'noagent', 'burst', 'burston', 'burstheld', 'burstblocked', 'burstpaused', 'burstrefused', 'burststuck', 'burstleft', 'burstoff', 'burstfail', 'windows', 'stopped', 'ownrunners', 'paused', 'finished', 'slowed', 'backlog', 'rotation', 'queuestale', 'queuepending', 'queueunread', 'newversion', 'syncing', 'syncrefused', 'synclow', 'costs'].includes(v) ? v : '1');
     }
     return sessionStorage.getItem(MOCK_KEY) || '';
   } catch {

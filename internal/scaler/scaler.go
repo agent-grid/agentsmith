@@ -53,6 +53,7 @@ const (
 	SpendUnknown   = "spend_unknown"   // what the day cost so far has no upper bound; Detail names the machines
 	MinOn          = "min_on"          // the set minimum for a requirement
 	HistoryUnknown = "history_unknown" // what work asked for lately could not be read
+	QueueNotRead   = "queue_not_read"  // jobs may wait that are not known of; Detail says why
 	LastOn         = "last_on"         // the last one on for a requirement, and none could be started again
 )
 
@@ -252,10 +253,13 @@ type Input struct {
 	Demand   []Demand
 	// HistoryUnknown: Covers may be short, so no machine is stopped.
 	HistoryUnknown bool
-	Machines       []Machine
-	Open           []Open
-	Known          map[string]Known // by machine id
-	Spend          Spend
+	// StopsHeld is why no machine is stopped although the queue is current
+	// (store.QueueHoldsStops): jobs may wait that Demand lacks. "" for none.
+	StopsHeld string
+	Machines  []Machine
+	Open      []Open
+	Known     map[string]Known // by machine id
+	Spend     Spend
 	// DryRunUSD is what the starts of the dry run would have cost today, an
 	// estimate. It counts against the limit, or a dry run would never reach it.
 	DryRunUSD float64
@@ -374,7 +378,7 @@ func Recheck(in Input, id string, stop bool, req string) Refusal {
 			return no(NotIdle, "")
 		}
 		if why, what := d.keep(m); why != "" {
-			return Refusal{Machine: id, Stop: true, Reason: why, Requires: what}
+			return Refusal{Machine: id, Stop: true, Reason: why, Requires: what, Detail: d.keepDetail(why)}
 		}
 		return Refusal{}
 	}
@@ -803,7 +807,7 @@ func (d *decider) stop() {
 			continue
 		}
 		if why = cmp.Or(why, m.CantStop); why != "" {
-			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Requires: req})
+			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Requires: req, Detail: d.keepDetail(why)})
 			continue
 		}
 		a := Action{Machine: m.ID, Stop: true, Idled: d.in.Now.Sub(m.IdleFrom), USDPerHour: m.USDPerHour}
@@ -907,10 +911,20 @@ func (d *decider) keep(m Machine) (why, req string) {
 		return WorkWaits, ""
 	case d.stopFailed[m.ID]:
 		return StopFailed, ""
+	case d.in.StopsHeld != "":
+		return QueueNotRead, ""
 	case d.in.HistoryUnknown:
 		return HistoryUnknown, ""
 	}
 	return d.needed(m)
+}
+
+// keepDetail is the detail of a refusal with keep's why.
+func (d *decider) keepDetail(why string) string {
+	if why == QueueNotRead {
+		return d.in.StopsHeld
+	}
+	return ""
 }
 
 // needed is why the others can't do without m, and for which requirement.

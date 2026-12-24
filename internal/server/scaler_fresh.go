@@ -128,7 +128,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	d.Ended = ended
 	if in.Stale { // what it would do, for the record only
 		would := in
-		would.Stale = false
+		would.Stale, would.StopsHeld = false, ""
 		for _, a := range scaler.Decide(would).Actions {
 			not = append(not, notDone{a, scaler.Stale})
 		}

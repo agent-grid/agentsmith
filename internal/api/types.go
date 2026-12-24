@@ -670,8 +670,12 @@ type OpenTotals struct {
 	Pending int `json:"pending"`
 	// OldestCreatedAt is when the oldest waiting job was created, null with none.
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
-	Running         int        `json:"running"`
-	RunningFleet    int        `json:"running_fleet"` // of Running, on the fleet's runners
+	// LongestWaitS is the longest wait the last read of the queue saw, up to
+	// that read. A job it did not see may have started: it is left out here
+	// and in every other longest_wait_s, which is null when it saw none.
+	LongestWaitS *int64 `json:"longest_wait_s"`
+	Running      int    `json:"running"`
+	RunningFleet int    `json:"running_fleet"` // of Running, on the fleet's runners
 	// RunningOwnNoAgent: of Running, on the operator's own runners without
 	// an agent (ProviderOwnNoAgent).
 	RunningOwnNoAgent int `json:"running_own_no_agent"`
@@ -715,6 +719,7 @@ type LabelCapability struct {
 	// creation, null with none.
 	Waiting         int        `json:"waiting"`
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
+	LongestWaitS    *int64     `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
 	// WaitingRunners: of Runners, those that serve a repo whose jobs wait,
 	// the only ones that can take a waiting job; Runners also counts those of
 	// repos that only asked for the set in the window. WaitingPossible:
@@ -729,8 +734,8 @@ type LabelCapability struct {
 	WaitingLabelsUnknown     int `json:"waiting_labels_unknown,omitempty"`
 	WaitingLabelsUnknownBusy int `json:"waiting_labels_unknown_busy,omitempty"`
 	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is when
-	// the oldest waiting job one of them can take was created, null when
-	// IdleCanTake is 0.
+	// the oldest waiting job one of them can take was created, of those the
+	// last read of the queue saw; null when there is none.
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
 	Jobs          int        `json:"jobs"` // fleet jobs in the window that asked for it
@@ -909,7 +914,8 @@ type WaitingGroup struct {
 	Labels          []string  `json:"labels"`
 	Jobs            int       `json:"jobs"`
 	OldestCreatedAt time.Time `json:"oldest_created_at"`
-	Hosted          bool      `json:"hosted"` // GitHub-hosted labels: no fleet runner takes it
+	LongestWaitS    *int64    `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
+	Hosted          bool      `json:"hosted"`         // GitHub-hosted labels: no fleet runner takes it
 	// Online runners that can take it and how many are busy; those that only
 	// might (matching org runners whose group access is not verified, and
 	// PossibleLabelsUnknown whose labels are not known) and how many of those
@@ -1376,6 +1382,17 @@ type QueueRead struct {
 	// (store.QueueDisplayStaleAfter). The page marks the waiting figures by
 	// this one. Computed on every read.
 	DisplayStale bool `json:"display_stale,omitempty"`
+	// RunsUnread: open runs whose jobs were not read at the run's current
+	// state, so jobs may wait that nobody knows of. As of now, not of ReadAt:
+	// any read of those runs, fast or full, lowers it.
+	RunsUnread int `json:"runs_unread,omitempty"`
+	// ListCapped: a watched repository's list of open runs is not known in
+	// full: it was cut at the page limit, not read in this turn for want of
+	// requests, or never read since the repository was added.
+	ListCapped bool `json:"list_capped,omitempty"`
+	// NeverSynced: no full sync has succeeded yet with this credential. The
+	// queue is then Stale however new ReadAt is, and RunsUnread says nothing.
+	NeverSynced bool `json:"never_synced,omitempty"`
 }
 
 // NeverSynced is jobs_frozen_since when no GitHub sync has succeeded yet.

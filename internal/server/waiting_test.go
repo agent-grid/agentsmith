@@ -219,7 +219,7 @@ func TestFleetSummaryWaiting(t *testing.T) {
 	fs := out.(*mcp.FleetSummary)
 	w := fs.Waiting
 	if w.Jobs != 3 || w.IdleCantTake != 4 || w.IdleCantTakeReserved != 1 || len(w.Groups) != 1 || w.Groups[0].Eligible != 2 ||
-		w.Groups[0].OldestWaitS != 720 || fs.Runners.Reserved != 1 {
+		w.Groups[0].OldestWaitS == nil || *w.Groups[0].OldestWaitS != 720 || fs.Runners.Reserved != 1 {
 		t.Fatalf("fleet_summary.waiting: %+v runners %+v", w, fs.Runners)
 	}
 }

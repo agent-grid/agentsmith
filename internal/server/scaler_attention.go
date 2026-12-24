@@ -173,6 +173,9 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		if q.ReadAt != nil {
 			age = "were read " + humanDur(now.Sub(*q.ReadAt)) + " ago"
 		}
+		if q.NeverSynced {
+			age = "are not known before the first full GitHub sync with this credential"
+		}
 		held := ""
 		if n := len(waits); n > 0 {
 			held = fmt.Sprintf(" It holds back %s.", machineCount(n))
@@ -182,6 +185,15 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			held += " GitHub could not be read for " + repo + "."
 		}
 		add("jobs_stale", mcp.SeverityWarning, "", last.StaleSince, "The waiting jobs %s, so no machine is started or stopped.%s", age, held)
+	}
+	if since := last.UnreadSince; since != nil && !q.Stale && now.Sub(*since) >= scalerBlind {
+		n, why := 0, ""
+		for _, r := range last.Refusals {
+			if r.Action == "stop" && r.Reason == scaler.QueueNotRead {
+				n, why = n+1, r.Detail
+			}
+		}
+		add(scaler.QueueNotRead, mcp.SeverityWarning, "", since, "Not every waiting job is known, so no machine is stopped: %s. It holds back %s.", why, machineCount(n))
 	}
 	if n := len(unasked); n > 0 && last.HeldSince != nil && now.Sub(*last.HeldSince) >= scalerHeld {
 		add("starts_held", mcp.SeverityWarning, "", last.HeldSince, "Jobs wait over the limit, and AgentSmith's limit on GitHub requests has held back the start of %s for %s: none was left to ask whether the jobs still wait. It goes on by itself once there is room.", machineCount(n), humanDur(now.Sub(*last.HeldSince)))
