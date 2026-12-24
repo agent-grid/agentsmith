@@ -508,6 +508,7 @@ type Disk struct {
 type SeriesPt struct {
 	T           Time `json:"t"`
 	CPUPct      Pct  `json:"cpu_pct"`
+	CPUMaxPct   Pct  `json:"cpu_max_pct"` // highest 10 s average in the bucket
 	MemPct      *Pct `json:"mem_pct,omitempty"`
 	DiskPct     *Pct `json:"disk_pct,omitempty"`
 	Load1       *Pct `json:"load1,omitempty"` // one decimal, like a percentage; absent without a load average (Windows)
@@ -856,9 +857,9 @@ var MachineDetailSchema = Obj(map[string]Schema{
 		"mount": Untrusted("Mount point."), "total": Int("Bytes."), "used": Int("Bytes."),
 	}, "mount", "total", "used"), "Every data filesystem at the latest sample, agent-reported. Absent when the agent does not report them."),
 	"series": Arr(Obj(map[string]Schema{
-		"t": timeS("Bucket start."), "cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
+		"t": timeS("Bucket start."), "cpu_pct": Num(""), "cpu_max_pct": Num("Highest 10 s CPU average in the bucket."), "mem_pct": Num(""), "disk_pct": Num(""),
 		"load1": Num("1-minute load average; absent on Windows, which has none."), "busy_runners": Num(""),
-	}, "t", "cpu_pct"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
+	}, "t", "cpu_pct", "cpu_max_pct"), "1h: 1-minute buckets; 24h: 15-minute; 7d: 1-hour."),
 	"runners": Arr(Obj(map[string]Schema{
 		"name": Untrusted(""), "root_hash": Str(""), "managed": Bool(""), "listener": Bool(""),
 		"busy": Bool(""), "failing": Bool(""), "labels": Arr(Untrusted(""), "From the agent and GitHub; not all of them when labels_unknown is set."), "github_status": Str(""),

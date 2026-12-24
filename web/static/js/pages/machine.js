@@ -44,19 +44,35 @@ function lastNum(points) {
 }
 
 // One chart card: its name, the latest bucket average beside it (D21), an
-// aria-live line for the keyboard cursor, and #76's View data table.
+// aria-live line for the keyboard cursor, and #76's View data table. With
+// opts.peak the chart and table add each bucket's max, the header gives the
+// window's average and max instead, and opts.info explains the max.
 function chartPanel(grid, label, points, opts) {
   const box = h('div');
   const tip = h('div', { class: 'chart-tip', 'aria-live': 'polite' }, ' ');
   const zone = points.length ? h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(points[0].t, points[points.length - 1].t)) : null;
   const last = lastNum(points);
-  const latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
+  let latest = last ? h('span', { class: 'chart-latest', title: fmtISO(last.t) },
     h('span', { class: 'muted' }, `last ${opts.bucket} avg `), opts.latest(last.v)) : null;
+  let legend = null;
+  if (opts.peak && last) {
+    // Buckets are equally long, so their mean stands for the window.
+    const avgs = points.map(p => p.v).filter(isNum);
+    latest = h('span', { class: 'chart-latest', 'data-scope': 'chart-window' },
+      h('span', { class: 'muted' }, 'avg '), opts.latest(avgs.reduce((a, v) => a + v, 0) / avgs.length),
+      h('span', { class: 'muted' }, ' · max '), opts.latest(Math.max(...points.map(p => p.max).filter(isNum))));
+    legend = h('div', { class: 'chart-key' },
+      h('span', { class: 'legend' },
+        h('span', null, h('i', { class: 'swatch line' }), 'average'),
+        h('span', null, h('i', { class: 'swatch peak' }), 'max')),
+      kit.infoTip(opts.info, { label: `About ${label} max`, key: `machine-chart:${label}` }));
+  }
   const data = dataToggle(points, [
     { label: 'Time', cell: pt => stamp(pt.t) },
     { label, num: true, cell: pt => (isNum(pt.v) ? opts.cell(pt.v) : kit.dash()) },
+    ...(opts.peak ? [{ label: 'Max', num: true, cell: pt => (isNum(pt.max) ? opts.cell(pt.max) : kit.dash()) }] : []),
   ], { name: label, key: `machine-chart:${label}` });
-  grid.appendChild(ui.panel(label, [box, zone, tip, data.box], { right: [latest, data.button] }));
+  grid.appendChild(ui.panel(label, [legend, box, zone, tip, data.box], { right: [latest, data.button] }));
   chartSlot(box, b => b.appendChild(lineChart(b, points, {
     height: 130,
     ...opts,
@@ -245,6 +261,7 @@ function charts(ctx, main, m, win) {
   const bucket = WIN_BUCKET[win] || '5-min';
   chartPanel(grid, 'CPU %', series.map(p => ({ t: p.t, v: p.cpu_pct, max: p.cpu_max_pct })), {
     from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `cpu ${fmtPct(p.v, 0)}  max ${fmtPct(p.max, 0)}`,
+    peak: true, info: 'Max of 10 s averages: shorter spikes are smoothed.',
   });
   chartPanel(grid, 'Memory %', series.map(p => ({ t: p.t, v: p.mem_pct })), {
     from, to, max: 100, fmt: v => v.toFixed(0), bucket, latest: pct, cell: pct, tip: p => `memory ${fmtPct(p.v, 0)}`,

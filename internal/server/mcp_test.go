@@ -365,7 +365,7 @@ func TestMCPFleetTools(t *testing.T) {
 		if len(series) == 0 || len(series) > 60 {
 			t.Fatalf("series: %d points", len(series))
 		}
-		if p := series[0].(map[string]any); p["disk_pct"] != 10.0 || p["busy_runners"] != 1.0 {
+		if p := series[0].(map[string]any); p["disk_pct"] != 10.0 || p["busy_runners"] != 1.0 || p["cpu_pct"] != 50.0 || p["cpu_max_pct"] != 50.0 {
 			t.Fatalf("series point: %v", p)
 		}
 	}

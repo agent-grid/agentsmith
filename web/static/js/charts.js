@@ -336,13 +336,16 @@ function waitingLane(svg, points, { xAt, bw, left, right, width, laneTop, laneH,
 // null. The line breaks where samples are missing (a gap of more than 2.5
 // buckets), so an offline machine shows a gap, not a zero.
 // integer: true for counts (busy runners): whole-number ticks only.
-export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label, integer = false } = {}) {
+// peak: true also draws each point's max above v: a max line, and the gap
+// between the two shaded (instead of the area under v). Where max equals v
+// the line covers it and nothing else shows.
+export function lineChart(container, points, { height = 140, max, fmt = v => v.toFixed(0), area = true, onHover, from, to, label, integer = false, peak = false } = {}) {
   const width = Math.max(260, container.clientWidth || 400);
   const left = 34, right = 6, top = 8, bottom = 20;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
   const svg = frame(width, height);
-  const vals = points.map(p => p.v).filter(isNum);
+  const vals = points.flatMap(p => (peak ? [p.v, p.max] : [p.v])).filter(isNum);
   let maxV = isNum(max) ? Math.max(max, ...vals) : niceMax(Math.max(0.001, ...vals));
   let yTicks = 4;
   if (integer) {
@@ -367,12 +370,21 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
   points.forEach((p, i) => {
     const gap = i > 0 && ts[i] - ts[i - 1] > step * 2.5;
     if (!isNum(p.v) || gap) { if (cur.length) segs.push(cur); cur = []; }
-    if (isNum(p.v)) cur.push([xAt(ts[i]), yAt(p.v)]);
+    if (isNum(p.v)) cur.push([xAt(ts[i]), yAt(p.v), peak && isNum(p.max) ? yAt(Math.max(p.v, p.max)) : yAt(p.v)]);
   });
   if (cur.length) segs.push(cur);
   const base = top + plotH;
+  const path = (a, k) => a.map((pt, i) => `${i ? 'L' : 'M'}${pt[0].toFixed(1)} ${pt[k].toFixed(1)}`).join(' ');
   for (const a of segs) {
-    if (area && a.length > 1) {
+    if (peak) {
+      if (a.length === 1) {
+        svg.appendChild(s('circle', { class: 'peak-dot', cx: a[0][0].toFixed(1), cy: a[0][2].toFixed(1), r: 1.5 }));
+      } else {
+        const back = a.slice().reverse().map(([x, y]) => `L${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');
+        svg.appendChild(s('path', { class: 'peak-band', d: `${path(a, 2)} ${back} Z` }));
+        svg.appendChild(s('path', { class: 'peak-line', d: path(a, 2) }));
+      }
+    } else if (area && a.length > 1) {
       const ad = `M${a[0][0].toFixed(1)} ${base} ` + a.map(([x, y]) => `L${x.toFixed(1)} ${y.toFixed(1)}`).join(' ') + ` L${a[a.length - 1][0].toFixed(1)} ${base} Z`;
       svg.appendChild(s('path', { class: 'area', d: ad }));
     }
