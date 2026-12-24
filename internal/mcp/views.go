@@ -19,8 +19,11 @@ type Counts struct {
 	Busy     int `json:"busy"`
 	Offline  int `json:"offline"`
 	Draining int `json:"draining"`
-	Stopped  int `json:"stopped,omitempty"`  // runners only: stopped on purpose, not in Offline
+	Stopped  int `json:"stopped,omitempty"`  // stopped on purpose, not in Offline
 	Reserved int `json:"reserved,omitempty"` // runners only: online with a reserved label
+	// MachineStopped: runners only, on a machine marked as stopped; not in
+	// Offline or Stopped.
+	MachineStopped int `json:"machine_stopped,omitempty"`
 }
 
 // MachineRef names a machine.
@@ -433,6 +436,8 @@ type RunnerTally struct {
 	Total   int `json:"total"`
 	Failing int `json:"failing"`
 	Stopped int `json:"stopped,omitempty"` // on purpose
+	// MachineStopped: all of them, when the machine is marked as stopped.
+	MachineStopped int `json:"machine_stopped,omitempty"`
 }
 
 // AgentState is a machine's agent.
@@ -623,8 +628,9 @@ func timeS(desc string) Schema { return Str(strings.TrimSpace(desc + " ISO 8601 
 var (
 	countsSchema = Obj(map[string]Schema{
 		"total": Int(""), "online": Int(""), "busy": Int(""), "offline": Int(""), "draining": Int(""),
-		"stopped":  Int("Stopped on purpose, not in offline: runners whose service is disabled, or machines marked as stopped. Absent when 0."),
-		"reserved": Int("Runners only: online runners with a reserved label (a release-only runner); never free capacity."),
+		"stopped":         Int("Stopped on purpose, not in offline: runners whose service is disabled, or machines marked as stopped. Absent when 0."),
+		"reserved":        Int("Runners only: online runners with a reserved label (a release-only runner); never free capacity."),
+		"machine_stopped": Int("Runners only: runners of a machine marked as stopped on purpose. Held, not a fault: not in offline, nor in stopped. Absent when 0."),
 	}, "total", "online", "busy", "offline", "draining")
 	machineRefSchema = Obj(map[string]Schema{
 		"id":   Str("Machine id (m_…)."),
@@ -815,7 +821,8 @@ var MachineRowSchema = Obj(map[string]Schema{
 	"last_seen_at":     timeS(""),
 	"runners": Obj(map[string]Schema{
 		"online": Int(""), "busy": Int(""), "total": Int(""), "failing": Int(""),
-		"stopped": Int("Stopped on purpose: not running, and their service is disabled on the machine. Absent when 0."),
+		"stopped":         Int("Stopped on purpose: not running, and their service is disabled on the machine. Absent when 0."),
+		"machine_stopped": Int("The machine is marked as stopped on purpose: all its runners, held with it. Absent when 0."),
 	}, "online", "busy", "total", "failing"),
 	"cpu_pct": Num(""), "mem_pct": Num(""), "disk_pct": Num(""),
 	"utilization_24h_pct": Num(""),

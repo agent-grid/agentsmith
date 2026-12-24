@@ -55,7 +55,7 @@ sel.refresh();
 requests[1].reply(snapshot("stale", 1));
 await flush();
 assert.match(status(ctx, sel), /inventory is stale/);
-assert.match(filters.summary(sel).textContent, /1 matching/);
+assert.match(filters.summary(sel).textContent, /1 runner in these groups with this label/);
 assert.equal(filters.complete(sel), false);
 
 sel.refresh();

@@ -73,6 +73,7 @@ await live("down", (o, _, d) => { o.machines = { total: 28, online: 25, busy: 9,
 await live("not known which", o => { o.machines = { total: 3, online: 2, busy: 0, offline: 1, draining: 0 }; }, M);
 await live("no machine", o => { o.machines = { total: 0, online: 0, busy: 0, offline: 0, draining: 0 }; o.runners = { total: 0, online: 0, busy: 0, offline: 0 }; }, M, B);
 await live("none online", o => { o.runners = { total: 4, online: 0, busy: 0, offline: 4 }; }, B);
+await live("machine stopped", o => { o.runners = { total: 3, online: 0, busy: 0, offline: 0, draining: 0, machine_stopped: 3 }; }, B);
 await live("kept back", o => { Object.assign(o.runners, { stopped: 2, draining: 1, reserved: 3 }); o.waiting = { jobs: 0, groups: [], reserved_labels: ["acme-release"] }; }, B);
 await live("no runner fits one", (o, jobs) => jobs(23.8, [group(gpu, 1, 23.8), group(mac, 1, 3, { eligible: 2, eligible_busy: 2 })], { idle_cant_take_labels: 18 }), B, W);
 await live("busy runners fit", (o, jobs) => jobs(5, [group(mac, 2, 5, { eligible: 1, eligible_busy: 1 })]), B, W);
@@ -116,7 +117,8 @@ not known which, Machines online: 2 of 3 | (1 offline: All machines #/machines)
 no machine, Machines online: 0 of 0
 no machine, Busy runners: 0 of 0 | 0 idle | 0 offline | 0 jobs no runner
 none online, Busy runners: 0 of 0 | 0 idle | 4 offline [high] | 0 jobs no runner
-kept back, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner … Stopped on purpose = 2 / Draining = 1 / Only for release jobs acme-release = 3
+machine stopped, Busy runners: 0 of 0 | 0 idle | 0 offline | 3 held on purpose [muted] | 0 jobs no runner … Machine stopped on purpose = 3
+kept back, Busy runners: 32 of 50 | 18 idle | 15 offline | 3 held on purpose [muted] | 0 jobs no runner … Stopped on purpose = 2 / Draining = 1 / Only for release jobs acme-release = 3
 no runner fits one, Busy runners: 32 of 50 | 18 idle | 15 offline | 1 job no runner [high] … Idle, other labels = 18
 no runner fits one, Waiting for a runner: 2 [warn] | Oldest long wait: 23m [warn] … gpu = 1 job · oldest · no runner fits / macOS = 1 job · 3m · 2 fit, both busy
 busy runners fit, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
