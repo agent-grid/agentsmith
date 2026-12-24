@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
-	"strconv"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -232,11 +231,13 @@ func scalerActions(ctx context.Context, db queryer, q string, args ...any) ([]ap
 // RunnerIdleSince is, per machine id and root hash, since when a runner is idle,
 // for those whose last report shows them idle. A time without reports, as while
 // the agent or the server is upgraded, is no end of it; a boot is. Nor is one
-// known while the machine's last report did not renew its runners, as while the
-// agent's clock is behind the time of its last list.
-func (s *Store) RunnerIdleSince(ctx context.Context) (map[[2]string]time.Time, error) {
+// known while the last report at now of a machine that still reports did not
+// renew its runners, as while the agent's clock is behind the time of its last
+// list. One that is silent is not idle, whatever this says, and may be off.
+func (s *Store) RunnerIdleSince(ctx context.Context, now time.Time) (map[[2]string]time.Time, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.machine_id, r.root_hash, r.quiet_since FROM runners r JOIN machines m ON m.id = r.machine_id
-		WHERE r.listener = 1 AND r.busy = 0 AND r.quiet_since IS NOT NULL AND r.idle_at = r.last_seen_at AND ABS(m.last_seen_at - r.last_seen_at) <= `+strconv.Itoa(int(ClockSlack/time.Second)))
+		WHERE r.listener = 1 AND r.busy = 0 AND r.quiet_since IS NOT NULL AND r.idle_at = r.last_seen_at 
+		AND (ABS(m.last_seen_at - r.last_seen_at) <= ? OR m.last_seen_at < ?)`, int64(ClockSlack/time.Second), Unix(now.Add(-OnlineAfter)))
 	if err != nil {
 		return nil, err
 	}

@@ -1,10 +1,13 @@
 package server
 
 import (
+	"net/http"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
@@ -175,7 +178,7 @@ func TestAHeartbeatInTheFutureIsNotCurrent(t *testing.T) {
 		if c, _, err := f.e.st.JobFleetCounts(t.Context(), now); err != nil || c.Online != online {
 			t.Errorf("%s: %d online, want %d, %v", when, c.Online, online, err)
 		}
-		if got, err := f.e.st.RunnerIdleSince(t.Context()); err != nil || len(got) != idle {
+		if got, err := f.e.st.RunnerIdleSince(t.Context(), now); err != nil || len(got) != idle {
 			t.Errorf("%s: %d idle, want %d, %v", when, len(got), idle, err)
 		}
 	}
@@ -195,6 +198,39 @@ func TestAHeartbeatInTheFutureIsNotCurrent(t *testing.T) {
 	f.ahead -= 10 * time.Minute
 	f.beat()
 	check("ten more minutes back", n, n)
+}
+
+// A machine that went off is known to be off, so it can be started: also when
+// its last heartbeat had no list of its runners, and when the clock was set back
+// after it. It does not come back once the clock gets to that heartbeat.
+func TestAMachineThatWentOffIsKnownToBeOff(t *testing.T) {
+	f := newScalerFixture(t)
+	f.e.advance(20 * time.Second)
+	if code, out := f.e.heartbeat(f.token[0], api.Heartbeat{SentAt: f.e.now(), Host: testHost(buildN(0))}); code != http.StatusOK {
+		t.Fatalf("heartbeat: %d %s", code, out)
+	}
+	f.off(0)
+	f.minute()
+	f.minute()
+	if got := f.state(0); got != scaler.StateOff {
+		t.Errorf("after a report without its runners: %q", got)
+	}
+
+	f = newScalerFixture(t)
+	last := f.e.now()
+	f.off(0)
+	f.e.advance(-10 * time.Minute)
+	if err := f.e.st.ForgetReadsAhead(t.Context()); err != nil { // as each fast read does
+		t.Fatal(err)
+	}
+	f.minute()
+	f.minute()
+	if got := f.state(0); got != scaler.StateOff {
+		t.Errorf("ten minutes back: %q", got)
+	}
+	if m, err := f.e.st.GetMachine(t.Context(), f.id[0]); err != nil || m.Current(last) {
+		t.Errorf("current again at the time of its old heartbeat: %+v, %v", m.LastSeenAt, err)
+	}
 }
 
 // A list stored before the clock was set back does not hide one read since.
