@@ -72,8 +72,8 @@ func (s *Server) pollLoop(ctx context.Context) {
 			if err != nil && ctx.Err() == nil {
 				s.Log.Warn("could not run GitHub poll cycle")
 			}
-			// From the last read it made, or its own start if it read the queue.
-			// One that did not leaves the fast read due when it was.
+			// From the last fast read, before this sync or within it: a full sync
+			// never puts one off.
 			nextFull, nextQueue = time.Now().Add(delay), queueDue(s.jobs.queueStart, s.queueInterval(ctx))
 		}
 		if s.jobs.retry.wantsFull() {
@@ -177,7 +177,6 @@ func (p *pollCycle) queueTurn() {
 }
 
 func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
-	began := time.Now()
 	retry := s.jobs.retry.pending()
 	if retry != "" {
 		defer s.jobs.retry.finish()
@@ -353,14 +352,14 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 	// jobs it read count as confirmed, so only now is the queue known
 	// (#170 review: sampling before the status was saved stored a false 0).
 	if cycle.liveOK {
-		// It read every open run it lists: a queue read as well.
+		// It read or confirmed every open run it lists: a queue read as well.
+		// The next fast read stays due when it was: a run confirmed without a
+		// request is only as new as its last read, and holds every stop once
+		// that is over store.QueueStaleAfter old.
 		if err := s.Store.SaveQueueLists(ctx, now, true, repos, nil); err != nil {
 			return delay, err
 		}
 		s.queueWasRead(ctx, now, nil)
-		if !s.jobs.queueStart.IsZero() {
-			s.jobs.queueStart = maxTime(s.jobs.queueStart, began)
-		}
 		at := s.Now().UTC().Truncate(time.Second)
 		if err := s.recordQueueSample(ctx, at); err == nil {
 			s.offerBurstSample(ctx, at)

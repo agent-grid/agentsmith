@@ -18,8 +18,9 @@ type jobsState struct {
 	retry      syncRetry
 	githubBase string
 	cycles     int
-	// queueStart is when the last read of the queue began, fast or a full
-	// sync's. Zero: none yet, or no poll loop. Only pollLoop's goroutine uses it.
+	// queueStart is when the last fast queue read began, or the poll loop. A
+	// full sync does not move it. Zero: no poll loop. Only pollLoop's goroutine
+	// uses it.
 	queueStart time.Time
 	// queueNext is the repository whose list the next fast read asks for
 	// first, and queueFailed the runs whose jobs GitHub failed to give in the

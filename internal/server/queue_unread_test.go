@@ -277,6 +277,36 @@ func TestStopsAreHeldOnDataOver90sOldNow(t *testing.T) {
 	})
 }
 
+// A full sync confirms an unchanged run without reading its jobs, so it does
+// not put off the next fast read: that run would pass 90 s until then (#659).
+func TestAFullSyncDoesNotPostponeTheFastRead(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.appPace()
+	e.hub.add("acme/web", 1, e.t0, "in_progress", selfHosted, "in_progress")
+	e.read(time.Minute)
+	last := time.Now().Add(-30 * time.Second) // that read's start, on the poll loop's clock
+	e.s.jobs.queueStart = last
+	e.now = e.t0.Add(90 * time.Second)
+	e.full()
+	if !e.status().Queue.ReadAt.Equal(e.now) {
+		t.Fatal("the full sync is no queue read")
+	}
+	next := time.Minute + queueDue(e.s.jobs.queueStart, time.Minute).Sub(last)
+	if next != 2*time.Minute {
+		t.Errorf("the fast read after the one at 1m0s comes at %s, want 2m0s", next.Round(time.Second))
+	}
+	for at := 91 * time.Second; at < 3*time.Minute; at += time.Second {
+		if at >= next {
+			e.read(at)
+			next = at + time.Minute
+		}
+		e.now = e.t0.Add(at)
+		if why := e.holds(); why != "" {
+			t.Fatalf("stops held at %s: %s", at, why)
+		}
+	}
+}
+
 // The App token's pace: 120 runs at once are all read by the third read, while
 // runs read before them go on changing.
 func TestUnreadRunsFallToZeroAfterABurst(t *testing.T) {
