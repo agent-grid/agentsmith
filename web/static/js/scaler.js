@@ -76,7 +76,7 @@ const MACHINE_STATE = {
 };
 
 // REASON is why a machine was not started or not stopped (internal/scaler),
-// and runners_stale of the server. A code without words is shown as it is.
+// and the server's own codes. A code without words is shown as it is.
 const REASON = {
   jobs_stale: 'GitHub\'s list of waiting jobs is too old',
   runners_stale: 'GitHub\'s list of runners is too old',
@@ -101,17 +101,28 @@ const REASON = {
   min_on: 'kept on as the minimum',
   history_unknown: 'can\'t read what jobs asked for',
   last_on: 'the last one on for its jobs',
+  // The server's last check before it sends (internal/server/scaler_act.go).
+  switched_off: 'switched off meanwhile',
+  azure_unreadable: 'Azure can\'t be read',
+  tag_missing: 'the machine lacks the tag in Azure',
+  power_changed: 'its power state changed meanwhile',
+  github_login: 'GitHub is read with a personal login',
+  github_unreadable: 'GitHub can\'t be read',
+  job_gone: 'the job no longer waits',
+  server_error: 'the server failed; its log says more',
 };
 export const reasonWords = code => REASON[code] || code;
 
 const ENDED = { on: 'Came on', done: 'Done', failed: 'Failed', off: 'Went off', work: 'Worked again', dropped: 'Not sent again' };
-const STAGE = { sent: 'Sent', stopping: 'Stopping', confirmed: 'Confirmed' };
+const STAGE = { sent: 'Sent', starting: 'Starting', stopping: 'Stopping', confirmed: 'Confirmed' };
+// The two errors of the server's own; any other is Azure's code, shown as it is.
+const ERROR = { no_effect: 'it had no effect', fell_back: 'Azure turned it off again' };
 
 // actionResult is how a recorded decision went, in a word or two.
 export function actionResult(a) {
   if (a.refused) return `Not done: ${reasonWords(a.refused)}`;
   if (a.lost_job) return `Job lost: ${a.lost_job}`;
-  if (a.error) return `Failed: ${a.error}`;
+  if (a.error) return `Failed: ${ERROR[a.error] || a.error}`;
   if (a.ended) return ENDED[a.ended] || a.ended;
   if (a.kind === 'dry_run') return 'Dry run';
   return STAGE[a.stage] || a.stage || 'Decided';
