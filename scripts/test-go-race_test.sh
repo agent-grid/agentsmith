@@ -197,9 +197,12 @@ check_arguments() {
 usual='-gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc=-race=false'
 usual="$usual -gcflags=modernc.org/memory=-race=false -gcflags=modernc.org/mathutil=-race=false"
 check_arguments false "$usual" '' ''
-# CI sets a timings path, which takes the -json branch. The daily run ignores it.
+# CI sets a timings path, which takes the -json branch. The daily run keeps no
+# timings there.
 check_arguments false "$usual" "$tmp/stub-timings.json" '-json '
-check_arguments true -count=1 "$tmp/stub-timings.json" ''
+check_arguments true -count=1 '' ''
+check_arguments true -count=1 "$tmp/stub-timings.json" '-json '
+test ! -e "$tmp/stub-timings.json"
 if GOFLAGS='-gcflags=./internal/server=-race=false' sh scripts/test-go-race.sh first >/dev/null 2>&1; then
 	echo "the race lanes accepted gcflags from GOFLAGS" >&2
 	exit 1
@@ -231,4 +234,42 @@ EOF
 grep -q '"cached": true' cached.json
 grep -q '"tests": \[\]' cached.json
 grep -q '(cached)' cached-log
+# Go leaves parallel subtests out of their parent's elapsed time. The report
+# takes the clock's then, but not for a test that itself waited for others.
+go run "$here/race-test-timings.go" "$tmp/parallel.json" 0 >parallel-log <<'EOF'
+{"Time":"2026-05-10T10:00:00Z","Action":"run","Package":"example.com/server","Test":"TestCases"}
+{"Time":"2026-05-10T10:00:00Z","Action":"run","Package":"example.com/server","Test":"TestCases/a"}
+{"Time":"2026-05-10T10:00:00Z","Action":"pause","Package":"example.com/server","Test":"TestCases/a"}
+{"Time":"2026-05-10T10:00:00Z","Action":"cont","Package":"example.com/server","Test":"TestCases/a"}
+{"Time":"2026-05-10T10:00:07Z","Action":"pass","Package":"example.com/server","Test":"TestCases/a","Elapsed":7}
+{"Time":"2026-05-10T10:00:07.5Z","Action":"pass","Package":"example.com/server","Test":"TestCases","Elapsed":0}
+{"Time":"2026-05-10T10:00:08Z","Action":"run","Package":"example.com/server","Test":"TestWaits"}
+{"Time":"2026-05-10T10:00:08Z","Action":"pause","Package":"example.com/server","Test":"TestWaits"}
+{"Time":"2026-05-10T10:00:20Z","Action":"cont","Package":"example.com/server","Test":"TestWaits"}
+{"Time":"2026-05-10T10:00:20Z","Action":"run","Package":"example.com/server","Test":"TestWaits/a"}
+{"Time":"2026-05-10T10:00:20Z","Action":"pause","Package":"example.com/server","Test":"TestWaits/a"}
+{"Time":"2026-05-10T10:00:20Z","Action":"cont","Package":"example.com/server","Test":"TestWaits/a"}
+{"Time":"2026-05-10T10:00:21Z","Action":"pass","Package":"example.com/server","Test":"TestWaits/a","Elapsed":1}
+{"Time":"2026-05-10T10:00:21Z","Action":"pass","Package":"example.com/server","Test":"TestWaits","Elapsed":1}
+{"Time":"2026-05-10T10:00:21Z","Action":"pass","Package":"example.com/server","Elapsed":21}
+EOF
+grep -A2 '"test": "TestCases"' "$tmp/parallel.json" | grep -q '"seconds": 7.5$'
+grep -A2 '"test": "TestWaits"' "$tmp/parallel.json" | grep -q '"seconds": 1$'
+if grep -q 'Skipped tests' parallel-log; then
+	echo "the log lists skipped tests where none was skipped" >&2
+	exit 1
+fi
+# The log names each skipped case and its reason. The daily run's report goes to
+# /dev/null.
+go run "$here/race-test-timings.go" /dev/null 0 >skipped-log <<'EOF'
+{"Action":"run","Package":"example.com/server","Test":"TestCases"}
+{"Action":"output","Package":"example.com/server","Test":"TestCases/b","Output":"=== RUN   TestCases/b\n"}
+{"Action":"output","Package":"example.com/server","Test":"TestCases/b","Output":"    cases_test.go:3: measured only: runs daily\n"}
+{"Action":"output","Package":"example.com/server","Test":"TestCases/b","Output":"--- SKIP: TestCases/b (0.00s)\n"}
+{"Action":"skip","Package":"example.com/server","Test":"TestCases/b","Elapsed":0}
+{"Action":"pass","Package":"example.com/server","Test":"TestCases","Elapsed":1}
+{"Action":"pass","Package":"example.com/server","Elapsed":1}
+EOF
+grep -qx '  TestCases/b: cases_test.go:3: measured only: runs daily' skipped-log
+
 echo "race lane routing and timings: ok"

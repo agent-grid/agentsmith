@@ -12,9 +12,11 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 )
 
 type event struct {
+	Time    time.Time
 	Action  string
 	Package string
 	Test    string
@@ -51,6 +53,9 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 	decoder := json.NewDecoder(input)
 	result := report{Tests: []timing{}}
 	failedTests := make(map[string]bool)
+	started, paused := make(map[string]time.Time), make(map[string]bool)
+	last := make(map[string]string) // each test's latest log line
+	var skipped []string
 	for {
 		var e event
 		if err := decoder.Decode(&e); errors.Is(err, io.EOF) {
@@ -77,14 +82,35 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 			}
 			continue
 		}
+		switch e.Action {
+		case "output":
+			if line := strings.TrimSpace(e.Output); line != "" && !strings.HasPrefix(line, "=== ") && !strings.HasPrefix(line, "--- ") {
+				last[e.Test] = line
+			}
+		case "skip":
+			skipped = append(skipped, e.Test+": "+last[e.Test])
+		case "pause":
+			paused[e.Test] = true
+			if parent, _, sub := strings.Cut(e.Test, "/"); sub {
+				paused[parent+"/"] = true
+			}
+		}
 		// Subtest names may contain arbitrary strings. Record only source-level
 		// names and use their inclusive timings to account for their subtests.
 		if !token.IsIdentifier(e.Test) {
 			continue
 		}
 		switch e.Action {
+		case "run":
+			started[e.Test] = e.Time
 		case "pass", "fail", "skip":
-			result.Tests = append(result.Tests, timing{e.Test, e.Action, e.Elapsed})
+			seconds := e.Elapsed
+			// Go's elapsed time leaves out subtests that run in parallel. Take
+			// the clock's, unless the test itself waited for others.
+			if from, ok := started[e.Test]; ok && paused[e.Test+"/"] && !paused[e.Test] {
+				seconds = max(seconds, e.Time.Sub(from).Round(10*time.Millisecond).Seconds())
+			}
+			result.Tests = append(result.Tests, timing{e.Test, e.Action, seconds})
 		}
 	}
 	if failed {
@@ -108,6 +134,13 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 		fmt.Println("Slowest top-level tests (including subtests)")
 		for _, test := range result.Tests[:min(20, len(result.Tests))] {
 			fmt.Printf("%8.3fs  %s (%s)\n", test.Seconds, test.Test, test.Outcome)
+		}
+	}
+	// Nothing is left out silently: name each skipped test and case, and why.
+	if len(skipped) != 0 {
+		fmt.Println("Skipped tests")
+		for _, test := range skipped {
+			fmt.Printf("  %s\n", test)
 		}
 	}
 	data, err := json.MarshalIndent(result, "", "  ")

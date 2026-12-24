@@ -1047,6 +1047,7 @@ func TestQueueReadRequestsPerHour(t *testing.T) {
 		{"busy hour, 60 s", 300, 1500, 60, 3000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // each case has its own server, GitHub and clock
 			e := queueTest(t, "acme/web", "acme/api")
 			// No cap, and an allowance that never gets low.
 			e.s.jobs.requestLimit = 1 << 20
