@@ -12,8 +12,10 @@
 # It never blocks a machine's setup: it stops after 10 minutes, and any failure
 # prints a warning and exits 0. What it built until then is still reused. It is
 # safe to run twice; the second run is quick. It needs no secrets, runs no tests
-# and leaves the checkout as it was. It downloads only public files (Go, if none
-# is installed, and the modules in go.sum), checked against pinned checksums.
+# and leaves the checkout as it was. It downloads only public files: the modules
+# in go.sum and, if no Go is installed, Go itself, all checked against checksums
+# pinned here. If another Go version is installed, that Go fetches the right one
+# and checks it against Go's public checksum database.
 set -eu
 
 limit=600
@@ -29,12 +31,33 @@ if [ "${1:-}" != --within-limit ]; then
 	elif ! tmp=$(mktemp -d); then
 		warn "nothing done: no temporary directory"
 	else
-		trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
-		trap 'exit 129' HUP
-		trap 'exit 130' INT
-		trap 'exit 143' TERM
+		job=
+		# A build that is just being stopped may still write there: try twice, and
+		# never let the cleanup decide the exit status.
+		# shellcheck disable=SC2329 # the traps call it
+		clean() {
+			chmod -R u+w "$tmp" 2>/dev/null || :
+			rm -rf "$tmp" 2>/dev/null || { sleep 1 && rm -rf "$tmp"; } || :
+		}
+		# timeout gives the builds a process group of their own, which a signal to
+		# this script does not reach. timeout passes it on.
+		# shellcheck disable=SC2329 # the traps call it
+		stop() {
+			trap '' HUP INT TERM
+			if [ -n "$job" ]; then
+				kill "$job" 2>/dev/null || :
+				wait "$job" || :
+			fi
+			exit "$1"
+		}
+		trap clean EXIT
+		trap 'stop 129' HUP
+		trap 'stop 130' INT
+		trap 'stop 143' TERM
 		status=0
-		timeout -k 15 "$limit" sh "$0" --within-limit "$tmp" || status=$?
+		timeout -k 15 "$limit" sh "$0" --within-limit "$tmp" &
+		job=$!
+		wait "$job" || status=$?
 		case $status in
 		0) ;;
 		124 | 137) warn "stopped after $limit s" ;;
@@ -45,6 +68,11 @@ if [ "${1:-}" != --within-limit ]; then
 fi
 
 tmp=$2
+# Go and ci-tool.sh leave their work files behind when they are stopped, so
+# those go where the outer part removes them.
+TMPDIR=$tmp
+GOTMPDIR=$tmp
+export TMPDIR GOTMPDIR
 cd "$(dirname "$0")/.."
 
 now() { date +%s; }

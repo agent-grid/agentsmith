@@ -66,6 +66,7 @@ func (f *appFake) sign(w http.ResponseWriter, r *http.Request) {
 	// Jobs share a machine: a request meant for a server that had this port
 	// before can arrive here. Only this test knows the path.
 	if r.URL.Path != f.path {
+		f.t.Logf("the signer ignored a stray %s %s", r.Method, r.URL.Path)
 		http.NotFound(w, r)
 		return
 	}
