@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -279,6 +280,83 @@ func (s *Store) VMPrices(ctx context.Context) (vmcost.Prices, error) {
 	p := vmcost.Prices{}
 	_, err := s.GetSetting(ctx, SettingVMPrices, &p)
 	return p, err
+}
+
+// VMCostChange is what a change of the price list, of the daily limit or of a
+// machine's name, which its price goes by, is judged by, as stored in its transaction.
+type VMCostChange struct {
+	Prices vmcost.Prices
+	Limit  api.VMLimit
+	Scaler api.ScalerSettings
+	Names  map[string]string // display name by machine id
+}
+
+// UpdateVMCosts stores prices and limit, nil for no change, unless check
+// refuses them, or passwordHash, "" for none, is no longer the admin password's.
+func (s *Store) UpdateVMCosts(ctx context.Context, passwordHash string, prices *[]api.VMPrice, limit *api.VMLimit, check func(cur VMCostChange) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if passwordHash != "" {
+		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
+			return err
+		}
+	}
+	cur, err := vmCosts(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := check(cur); err != nil {
+		return err
+	}
+	put := func(key string, v any) error {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		return putSettingTx(ctx, tx, key, raw)
+	}
+	if prices != nil {
+		if err := put(SettingVMPrices, *prices); err != nil {
+			return err
+		}
+	}
+	if limit != nil {
+		if err := put(SettingVMLimit, *limit); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func vmCosts(ctx context.Context, tx *sql.Tx) (cur VMCostChange, err error) {
+	cur.Names = map[string]string{}
+	for key, dst := range map[string]any{SettingVMPrices: &cur.Prices, SettingVMLimit: &cur.Limit} {
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT value_json FROM settings WHERE key = ?`, key).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(raw), dst)
+		}
+		if err != nil {
+			return cur, err
+		}
+	}
+	if cur.Scaler, err = scalerSettings(ctx, tx); err != nil {
+		return cur, err
+	}
+	for _, m := range cur.Scaler.Machines {
+		var name string
+		if err := tx.QueryRowContext(ctx, `SELECT display_name FROM machines WHERE id = ?`, m.MachineID).Scan(&name); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return cur, err
+		}
+		cur.Names[m.MachineID] = name
+	}
+	return cur, nil
 }
 
 // VMLimit is the daily compute limit of Settings, 0 when unset.

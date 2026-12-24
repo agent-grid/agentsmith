@@ -2,8 +2,7 @@ package api
 
 import "time"
 
-// Start and stop of machines that exist (SPEC.md §3.10). This version decides,
-// records and shows; it starts and stops nothing.
+// Start and stop of machines that exist (SPEC.md §3.10).
 
 // ScalerSettings.Mode.
 const (
@@ -11,15 +10,20 @@ const (
 	ScalerDryRun = "dry_run"
 )
 
+// ScalerAction.Kind.
+const ScalerAuto = "auto" // really done; ScalerDryRun: only decided
+
 // ScalerSettings is Settings.scaler.
 type ScalerSettings struct {
 	Mode string `json:"mode"`
-	// StopEnabled and StartEnabled allow the real thing, each on its own. True
-	// is always refused so far (409 scaler_unavailable).
+	// StopEnabled and StartEnabled make it act, each on its own; without them it
+	// is a dry run. Turning one on needs the admin password and every gate
+	// (409 scaler_*). A mode sent without them turns both off.
 	StopEnabled  bool            `json:"stop_enabled"`
 	StartEnabled bool            `json:"start_enabled"`
+	Azure        ScalerAzure     `json:"azure"`
 	Machines     []ScalerMachine `json:"machines"`        // at most 200; no other is ever started or stopped
-	Tag          string          `json:"tag"`             // what a machine must carry in its cloud; not read yet
+	Tag          string          `json:"tag"`             // what a machine must carry in Azure to be acted on: "name" or "name=value"
 	WaitS        int             `json:"wait_s"`          // 30–21600
 	IdleS        int             `json:"idle_s"`          // 120–86400
 	MaxOn        int             `json:"max_on"`          // 0–200; 0 starts none
@@ -32,8 +36,18 @@ type ScalerSettings struct {
 // ScalerMachine is one machine that may be started and stopped.
 type ScalerMachine struct {
 	MachineID string `json:"machine_id"`
+	AzureID   string `json:"azure_id,omitempty"` // the full resource id of its VM
 	Region    string `json:"region,omitempty"`
 	OS        string `json:"os,omitempty"` // linux, windows or macos
+}
+
+// ScalerAzure is how the server signs in to Azure. The two files stay on the
+// server, and only their paths are here.
+type ScalerAzure struct {
+	TenantID string `json:"tenant_id"`
+	ClientID string `json:"client_id"`
+	CertFile string `json:"cert_file"`
+	KeyFile  string `json:"key_file"`
 }
 
 // ScalerMinOn: so many machines stay on for jobs that ask for these labels.
@@ -72,11 +86,37 @@ type ScalerStatus struct {
 	ClockBackAt *time.Time `json:"clock_set_back_at,omitempty"`
 	NoPrice     []string   `json:"no_price"`
 	NotRecorded []string   `json:"not_recorded"`
-	// TagChecked: the tag was read before each decision. Always false so far.
-	TagChecked bool                  `json:"tag_checked"`
-	Machines   []ScalerMachineStatus `json:"machines"`
-	Refusals   []ScalerRefusal       `json:"refusals"` // in force at the last decision
-	Actions    []ScalerAction        `json:"actions"`  // newest first, at most 100
+	// TagChecked: the tag is read before each start and stop. False in a dry run.
+	TagChecked bool `json:"tag_checked"`
+	// StopEnabled and StartEnabled as set now. Neither: a dry run.
+	StopEnabled  bool                  `json:"stop_enabled"`
+	StartEnabled bool                  `json:"start_enabled"`
+	WrongPool    []ScalerWrongPool     `json:"wrong_pool"` // at the last decision
+	Alerts       []ScalerAlert         `json:"alerts"`
+	Machines     []ScalerMachineStatus `json:"machines"`
+	Refusals     []ScalerRefusal       `json:"refusals"` // in force at the last decision
+	Actions      []ScalerAction        `json:"actions"`  // newest first, at most 100
+}
+
+// ScalerAlert is something that needs a person. Code is job_lost, no_effect,
+// vm_gone, start_slow, stop_slow, stop_late, limit_reached, azure_sign_in,
+// certificate, cant_read, jobs_stale, queue_not_read, runners_stale or
+// starts_held.
+type ScalerAlert struct {
+	Code      string     `json:"code"`
+	Severity  string     `json:"severity"` // critical or warning
+	MachineID string     `json:"machine_id,omitempty"`
+	Machine   string     `json:"machine,omitempty"`
+	Since     *time.Time `json:"since,omitempty"`
+	Text      string     `json:"text"`
+}
+
+// ScalerWrongPool: jobs wait although machines that are on have an idle runner
+// for their repo, only without one of the labels.
+type ScalerWrongPool struct {
+	Requires string   `json:"requires"`
+	Jobs     []string `json:"jobs"`
+	Machines []string `json:"machines"` // ids
 }
 
 // ScalerMachineStatus is a listed machine at the last decision.
@@ -85,7 +125,7 @@ type ScalerMachineStatus struct {
 	Name       string   `json:"name"`
 	Region     string   `json:"region,omitempty"`
 	OS         string   `json:"os,omitempty"`
-	State      string   `json:"state"` // off, starting, would_start, would_stop, idle, busy, draining, busy_unknown or power_unknown
+	State      string   `json:"state"` // off, starting, stopping, would_start, would_stop, idle, busy, draining, busy_unknown or power_unknown
 	IdleS      int64    `json:"idle_s,omitempty"`
 	USDPerHour *float64 `json:"usd_per_hour,omitempty"`
 }
@@ -105,7 +145,7 @@ type ScalerAction struct {
 	At        time.Time `json:"at"`
 	MachineID string    `json:"machine_id,omitempty"`
 	Action    string    `json:"action"` // start or stop
-	Kind      string    `json:"kind"`   // dry_run; manual and auto are for later
+	Kind      string    `json:"kind"`   // dry_run, or auto: really done
 	// Refused: not done, and why. held: would have been done without the hold.
 	Refused    string           `json:"refused,omitempty"`
 	Detail     string           `json:"detail,omitempty"`
@@ -117,7 +157,22 @@ type ScalerAction struct {
 	USDPerHour *float64         `json:"usd_per_hour,omitempty"`
 	Steps      []ScalerEstimate `json:"steps"` // start: one and two machines at a time
 	EndedAt    *time.Time       `json:"ended_at,omitempty"`
-	Ended      string           `json:"ended,omitempty"` // on, done, failed, off or work
+	Ended      string           `json:"ended,omitempty"` // on, done, failed, off, work, gone (Azure has no such VM) or dropped (not sent again)
+	// Of a stop: since when the machine is idle, and when the idle limit was
+	// over. At is when it was decided.
+	IdleSince *time.Time `json:"idle_since,omitempty"`
+	DueAt     *time.Time `json:"due_at,omitempty"`
+	// Of kind auto. Stage: sent, starting or stopping while Azure says so, or
+	// confirmed once Azure says running or deallocated.
+	Stage       string     `json:"stage,omitempty"`
+	SentAt      *time.Time `json:"sent_at,omitempty"`  // the first time
+	TriedAt     *time.Time `json:"tried_at,omitempty"` // the last time
+	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+	Tries       int        `json:"tries,omitempty"` // at most 3
+	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, fell_back or turned_off
+	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
+	LostJob string `json:"lost_job,omitempty"`
+	AzureID string `json:"-"` // what Azure was asked about
 }
 
 // ScalerEstimate is what starting so many machines at a time would come to for

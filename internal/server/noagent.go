@@ -34,6 +34,10 @@ type fleetListing struct {
 type listRead struct {
 	at    time.Time
 	fresh bool
+	old   bool // too old for the scaler (newestLists)
+	// noAccess: read by the scaler since (useList), and which repos the
+	// organization's groups allow is not current.
+	noAccess bool
 }
 
 // listedRunner is one online runner GitHub lists that no agent reports.

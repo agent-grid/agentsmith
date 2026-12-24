@@ -174,11 +174,12 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	in := body.SettingsPatch
 	if jsonSent(body.Scaler) {
 		in.Scaler = nil // decoded from the raw body
+		in.Password = ""
 		if jsonSent(body.Burst) || !reflect.DeepEqual(in, api.SettingsPatch{}) {
 			badRequest(w, "send scaler in a request of its own")
 			return
 		}
-		s.patchScaler(w, r, body.Scaler)
+		s.patchScaler(w, r, body.Scaler, body.Password)
 		return
 	}
 	change, err := parseBurstChange(body.Burst, in)
@@ -195,6 +196,10 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	if change != nil && in.Watch != nil {
 		// Each can still be refused when it is written, after the other was.
 		badRequest(w, "send watch and burst in two requests")
+		return
+	}
+	if change != nil && (in.VMLimit != nil || in.VMPrices != nil) {
+		badRequest(w, "send vm_prices, vm_limit and burst in two requests")
 		return
 	}
 	if change != nil && change.set.Mode == api.BurstOn && s.Cfg.Demo {
@@ -234,9 +239,13 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	costs, err := cleanCostSettings(in)
+	prices, err := cleanCostSettings(in)
 	if err != nil {
 		s.writeInputOrInternal(w, r, err)
+		return
+	}
+	// So can the costs, without the password they may need.
+	if (prices != nil || in.VMLimit != nil) && !s.patchVMCosts(w, r, prices, in.VMLimit, in.Password) {
 		return
 	}
 	// Burst goes first: it can be refused for what is stored, and then
@@ -288,12 +297,6 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.ProviderRules != nil {
 		if err := s.Store.PutSetting(ctx, store.SettingProviderRules, rules); err != nil {
-			s.internalError(w, r, err)
-			return
-		}
-	}
-	for key, v := range costs {
-		if err := s.Store.PutSetting(ctx, key, v); err != nil {
 			s.internalError(w, r, err)
 			return
 		}

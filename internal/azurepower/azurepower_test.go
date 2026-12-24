@@ -223,6 +223,7 @@ func TestReadFailures(t *testing.T) {
 	}{
 		{"forbidden", reply(403, azureError("AuthorizationFailed")), CodeForbidden, 1},
 		{"not found", reply(404, azureError("ResourceNotFound")), CodeNotFound, 1},
+		{"subscription not seen", reply(404, azureError("SubscriptionNotFound")), CodeForbidden, 1},
 		{"group not found", reply(404, azureError("ResourceGroupNotFound")), CodeNotFound, 1},
 		{"404 that is not Azure's", reply(404, `<html>not found</html>`), CodeUnavailable, 3},
 		{"rate limited", reply(429, azureError("TooManyRequests")), CodeRateLimited, 1},
