@@ -4755,6 +4755,7 @@ internal/vmcost/           what machines cost and when they were on (§3.9)
 internal/burst/            on-demand cloud VMs: how many the waiting jobs call for (§3.7), the life of one (§3.8)
 internal/burst/azure/      the Azure client behind it (§3.8)
 internal/scaler/           which existing machines to start and stop (§3.10)
+internal/azurepower/       reads, starts and deallocates Azure VMs that already exist; signs in with a certificate (docs/azure-power.md)
 internal/agent/            agent loop, heartbeat client, join, status, doctor, config file
 internal/cliutil/          exit codes, one-line errors, --json output, secret files
 internal/runner/           discovery, add/remove/observe, keeper
