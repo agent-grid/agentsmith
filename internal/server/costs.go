@@ -70,7 +70,7 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 	if err != nil {
 		return nil, err
 	}
-	out := &api.VMCosts{AsOf: now, DayStart: day, MonthStart: month, Machines: []api.VMCostMachine{}, NoAgent: []api.VMCostNoAgent{}}
+	out := &api.VMCosts{AsOf: now, DayStart: day, MonthStart: month, Machines: []api.VMCostMachine{}, Unattached: []api.VMCostRow{}, NoAgent: []api.VMCostRow{}}
 	if since.IsZero() {
 		since = now
 	} else {
@@ -115,8 +115,15 @@ func (s *Server) costs(ctx context.Context, now time.Time) (*api.VMCosts, error)
 	}
 	for _, p := range prices {
 		for _, n := range p.Names {
-			if !strings.Contains(n, "*") && !names[strings.ToLower(n)] {
-				out.NoAgent = append(out.NoAgent, api.VMCostNoAgent{Name: n, Price: shownPrice(p)})
+			row := api.VMCostRow{Name: n, Price: shownPrice(p)}
+			switch {
+			case p.Unattached:
+				out.Unattached = append(out.Unattached, row)
+				out.Now.FixedUSDPerHour += vmcost.DiskUSDPerMonth(p) / vmcost.HoursPerMonth
+				addTotals(&out.Today, periodCost(store.MachineOn{}, p, laterOf(day, since), now))
+				addTotals(&out.Month, periodCost(store.MachineOn{}, p, laterOf(month, since), now))
+			case !strings.Contains(n, "*") && !names[strings.ToLower(n)]:
+				out.NoAgent = append(out.NoAgent, row)
 			}
 		}
 	}
@@ -268,6 +275,8 @@ func cleanVMPrices(in []api.VMPrice) ([]api.VMPrice, error) {
 			}
 		}
 		switch {
+		case p.Unattached && (len(p.Disks) == 0 || p.ComputeUSDPerHour != nil || p.AddressUSDPerMonth != nil || p.PurchaseUSD != nil || strings.Contains(strings.Join(names, ""), "*")):
+			return nil, inputErrorf("price row %d: storage attached to nothing has disks, no other price and no * in its name", n)
 		case !known:
 			return nil, inputErrorf("price row %d: enter at least one price", n)
 		case (p.PurchaseUSD != nil) != (p.LifetimeMonths != 0), p.LifetimeMonths < 0 || p.LifetimeMonths > 240:
@@ -316,6 +325,8 @@ func cleanVMNames(in []string, seen map[string]bool) ([]string, error) {
 		switch {
 		case n == "" || utf8.RuneCountInString(n) > maxVMNameLength:
 			return nil, inputErrorf("a name must be 1–%d characters", maxVMNameLength)
+		case strings.Contains(n, ","):
+			return nil, inputErrorf("a name must not contain a comma")
 		case !printable(n):
 			return nil, inputErrorf("a name must not contain control characters")
 		case seen[strings.ToLower(n)]:

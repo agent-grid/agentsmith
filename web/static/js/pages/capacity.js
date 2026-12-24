@@ -14,6 +14,7 @@ import { osIcon } from '../icons/platform.js';
 import { withIcon } from '../icons/lucide.js';
 import { githubReady, CONNECT_HREF, ADD_MACHINE_HREF } from '../ghstate.js';
 import { appendDemand } from './capacity_demand.js';
+import { costPanels } from '../costs.js';
 
 export const refreshMs = 30000;
 export const title = () => 'Capacity';
@@ -31,10 +32,10 @@ export async function load(ctx) {
   // or automatic. Capacity still renders when they fail to load.
   const sel = await projects.selection(ctx);
   const labelSel = labels.selection(ctx, sel.repos);
-  const [cap, settings] = await Promise.all([
-    api.capacity(win, sel.repos), api.settings().catch(() => null),
+  const [cap, settings, costs] = await Promise.all([
+    api.capacity(win, sel.repos), api.settings().catch(() => null), api.costs().catch(() => null),
   ]);
-  return { cap, settings, sel, labelSel };
+  return { cap, settings, costs, sel, labelSel };
 }
 
 // With a filter on, everything but the queue rows and the project row is
@@ -442,6 +443,7 @@ export function view(ctx, data) {
     main.appendChild(h('section', { class: 'panel' }, emptyPage(ctx, c, settings, win)));
     // The target can be set before there is data to forecast with.
     if (settings) main.appendChild(targetRow(ctx, settings));
+    if (data.costs) main.append(...costPanels(data.costs, fw));
     return;
   }
   const status = statusRow(ctx, c, settings, win);
@@ -454,5 +456,6 @@ export function view(ctx, data) {
   main.appendChild(checks(c, win));
   main.appendChild(poolsTable(c));
   main.appendChild(queueTable(ctx, c, win, labelSel?.selected || []));
+  if (data.costs !== undefined) main.append(...costPanels(data.costs, fw));
   appendDemand(main, c, { win, words: WINDOW_WORDS[win] || win, right: fw(), onWider: () => ctx.setQuery({ window: '7d' }) });
 }

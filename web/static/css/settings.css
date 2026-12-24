@@ -325,3 +325,18 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .burst-pool { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px 12px; align-items: end; padding: 10px; border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); }
 .burst-pool .field { margin: 0; min-width: 0; }
 .burst-pool .btn { justify-self: start; }
+
+/* Machine costs: a price is one line until it is opened. */
+.cost-rows { display: grid; gap: 6px; margin-bottom: 8px; }
+.cost-rows:empty { display: none; }
+.cost-row { border: 1px solid var(--as-border); border-radius: var(--as-radius-sm); padding: 0 10px; min-width: 0; }
+.cost-row summary { padding: 8px 0; cursor: pointer; overflow-wrap: anywhere; }
+.cost-row summary .small { margin-left: 8px; }
+.cost-row[open] { padding-bottom: 10px; }
+.cost-disks { display: grid; gap: 8px; margin-bottom: 8px; }
+.cost-disks:empty { display: none; }
+.cost-disk { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px 12px; align-items: end; }
+.cost-disk .field { margin: 0; min-width: 0; }
+.cost-row input, .cost-disk input { width: 100%; }
+.cost-disk .btn { justify-self: start; }
+#costs form > .burst-nums { margin-top: 12px; }

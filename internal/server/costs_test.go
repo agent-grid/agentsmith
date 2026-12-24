@@ -62,10 +62,11 @@ func TestCosts(t *testing.T) {
 		{Names: []string{"build-*"}, ComputeUSDPerHour: usd(0.5), Disks: disk(73), AddressUSDPerMonth: usd(7.3)},
 		{Names: []string{"mac-1"}, ComputeUSDPerHour: usd(0), PurchaseUSD: usd(1460), LifetimeMonths: 20},
 		{Names: []string{"spare-1"}, Disks: disk(20)},
+		{Names: []string{"old disk"}, Disks: disk(36.5), Unattached: true},
 	}
 	st := decode[api.Settings](t, e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings",
 		api.SettingsPatch{VMPrices: &prices, VMLimit: &api.VMLimit{USDPerDay: 1, Names: []string{"build-*", "new-1"}}}))
-	if len(st.VMPrices) != 3 || st.VMLimit.USDPerDay != 1 {
+	if len(st.VMPrices) != 4 || st.VMLimit.USDPerDay != 1 {
 		t.Fatalf("settings: %+v %+v", st.VMPrices, st.VMLimit)
 	}
 	got = decode[api.VMCosts](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/costs", nil))
@@ -73,16 +74,17 @@ func TestCosts(t *testing.T) {
 	if got.Since == nil || !got.Since.Equal(now.Add(-73*time.Hour)) {
 		t.Errorf("since %v", got.Since)
 	}
-	// Two build machines at 80.3 a month, stopped or not, and 73 for the Mac.
-	if n := got.Now; !sameUSD(n.ComputeUSDPerHour, 0.5) || !sameUSD(n.FixedUSDPerHour, (2*80.3+73)/730) || n.On != 3 || n.Off != 1 || n.NoPrice != 1 {
+	// Two build machines at 80.3 a month, stopped or not, 73 for the Mac and 36.5
+	// for the disk attached to nothing.
+	if n := got.Now; !sameUSD(n.ComputeUSDPerHour, 0.5) || !sameUSD(n.FixedUSDPerHour, (2*80.3+73+36.5)/730) || n.On != 3 || n.Off != 1 || n.NoPrice != 1 {
 		t.Errorf("now %+v", n)
 	}
-	if d := got.Today; !sameUSD(d.ComputeUSD, 0.5) || !sameUSD(d.IdleUSD, 0.25) || !sameUSD(d.DiskUSD, 2*73*12.0/730) || !sameUSD(d.AddressUSD, 2*7.3*12/730) ||
+	if d := got.Today; !sameUSD(d.ComputeUSD, 0.5) || !sameUSD(d.IdleUSD, 0.25) || !sameUSD(d.DiskUSD, (2*73+36.5)*12/730) || !sameUSD(d.AddressUSD, 2*7.3*12/730) ||
 		!sameUSD(d.OwnedUSD, 73*12.0/730) || !sameUSD(d.TotalUSD, d.ComputeUSD+d.DiskUSD+d.AddressUSD+d.OwnedUSD) || d.Unpriced != 1 {
 		t.Errorf("today %+v", d)
 	}
 	// The month counts from the first known hour, disks as well.
-	if m := got.Month; !sameUSD(m.ComputeUSD, 1.5) || !sameUSD(m.DiskUSD, 2*73*73.0/730) {
+	if m := got.Month; !sameUSD(m.ComputeUSD, 1.5) || !sameUSD(m.DiskUSD, (2*73+36.5)*73/730) {
 		t.Errorf("month %+v", m)
 	}
 	stopped := got.Machines[1]
@@ -92,6 +94,9 @@ func TestCosts(t *testing.T) {
 	if len(got.NoAgent) != 1 || got.NoAgent[0].Name != "spare-1" || !sameUSD(*got.NoAgent[0].Price.Disks[0].USDPerMonth, 20) {
 		t.Errorf("no agent %+v", got.NoAgent)
 	}
+	if len(got.Unattached) != 1 || got.Unattached[0].Name != "old disk" {
+		t.Errorf("unattached %+v", got.Unattached)
+	}
 	if l := got.Limit; l == nil || !sameUSD(l.USD, 0.5) || l.Machines != 3 || l.Reached || !slices.Equal(l.NoPrice, []string{"new-1"}) || l.NotRecorded != nil {
 		t.Errorf("limit %+v", l)
 	}
@@ -100,7 +105,7 @@ func TestCosts(t *testing.T) {
 	st.VMPrices, st.VMLimit = nil, api.VMLimit{}
 	e.mustStatus(http.StatusOK, "PUT", "/api/ui/settings", st)
 	st = decode[api.Settings](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/settings", nil))
-	if len(st.VMPrices) != 3 || st.VMLimit.USDPerDay != 1 {
+	if len(st.VMPrices) != 4 || st.VMLimit.USDPerDay != 1 {
 		t.Errorf("after PUT: %+v %+v", st.VMPrices, st.VMLimit)
 	}
 }
@@ -113,19 +118,22 @@ func TestCostSettingsValidation(t *testing.T) {
 		t.Errorf("defaults: %+v %+v", st.VMPrices, st.VMLimit)
 	}
 	for body, want := range map[string]string{
-		`{"vm_prices":[{"names":["build-1"]}]}`:                                                             "at least one price",
-		`{"vm_prices":[{"names":[],"compute_usd_per_hour":1}]}`:                                             "at least one machine",
-		`{"vm_prices":[{"names":[" "],"compute_usd_per_hour":1}]}`:                                          "1–100",
-		`{"vm_prices":[{"names":["a\u0007"],"compute_usd_per_hour":1}]}`:                                    "control",
-		`{"vm_prices":[{"names":["a"],"compute_usd_per_hour":1},{"names":["A"],"compute_usd_per_hour":2}]}`: "row 2: \"A\" is there twice",
-		`{"vm_prices":[{"names":["a"],"compute_usd_per_hour":-1}]}`:                                         "compute_usd_per_hour must be 0–1000",
-		`{"vm_prices":[{"names":["a"],"purchase_usd":500}]}`:                                                "lifetime_months",
-		`{"vm_prices":[{"names":["a"],"compute_usd_per_hour":1,"lifetime_months":12}]}`:                     "lifetime_months",
-		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":128,"tier":"P10"}]}]}`:                            "disk 1: usd_per_month",
-		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":0,"tier":"P10","usd_per_month":1}]}]}`:            "disk 1: size_gb",
-		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":128,"tier":" ","usd_per_month":1}]}]}`:            "disk 1: tier",
-		`{"vm_limit":{"usd_per_day":0,"names":["a"]}}`:                                                      "usd_per_day must be 1",
-		`{"vm_limit":{"usd_per_day":5,"names":["a","a"]}}`:                                                  "twice",
+		`{"vm_prices":[{"names":["build-1"]}]}`:                                                                                             "at least one price",
+		`{"vm_prices":[{"names":[],"compute_usd_per_hour":1}]}`:                                                                             "at least one machine",
+		`{"vm_prices":[{"names":[" "],"compute_usd_per_hour":1}]}`:                                                                          "1–100",
+		`{"vm_prices":[{"names":["a\u0007"],"compute_usd_per_hour":1}]}`:                                                                    "control",
+		`{"vm_prices":[{"names":["a"],"compute_usd_per_hour":1},{"names":["A"],"compute_usd_per_hour":2}]}`:                                 "row 2: \"A\" is there twice",
+		`{"vm_prices":[{"names":["a"],"compute_usd_per_hour":-1}]}`:                                                                         "compute_usd_per_hour must be 0–1000",
+		`{"vm_prices":[{"names":["a"],"purchase_usd":500}]}`:                                                                                "lifetime_months",
+		`{"vm_prices":[{"names":["a"],"compute_usd_per_hour":1,"lifetime_months":12}]}`:                                                     "lifetime_months",
+		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":128,"tier":"P10"}]}]}`:                                                            "disk 1: usd_per_month",
+		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":0,"tier":"P10","usd_per_month":1}]}]}`:                                            "disk 1: size_gb",
+		`{"vm_prices":[{"names":["a"],"disks":[{"size_gb":128,"tier":" ","usd_per_month":1}]}]}`:                                            "disk 1: tier",
+		`{"vm_prices":[{"names":["a, b"],"compute_usd_per_hour":1}]}`:                                                                       "comma",
+		`{"vm_prices":[{"names":["a"],"unattached":true,"compute_usd_per_hour":1,"disks":[{"size_gb":1,"tier":"P10","usd_per_month":1}]}]}`: "attached to nothing",
+		`{"vm_prices":[{"names":["a*"],"unattached":true,"disks":[{"size_gb":1,"tier":"P10","usd_per_month":1}]}]}`:                         "attached to nothing",
+		`{"vm_limit":{"usd_per_day":0,"names":["a"]}}`:                                                                                      "usd_per_day must be 1",
+		`{"vm_limit":{"usd_per_day":5,"names":["a","a"]}}`:                                                                                  "twice",
 	} {
 		if out := string(e.mustStatus(http.StatusBadRequest, "PATCH", "/api/ui/settings", body)); !strings.Contains(strings.ReplaceAll(out, `\"`, `"`), want) {
 			t.Errorf("%s: %s, want %q", body, out, want)

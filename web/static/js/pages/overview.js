@@ -32,6 +32,7 @@ import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
 import { liveTiles } from '../livecards.js';
+import { costTile } from '../costs.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
 import { clock, lastRead, stamp, zoneCaption } from '../clock.js';
 import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
@@ -69,15 +70,16 @@ const MAX_DETAIL_FETCHES = 8;
 export async function load(ctx) {
   const sel = await projects.selection(ctx);
   const labelSel = labels.selection(ctx, sel.repos);
-  const [ov, machines] = await Promise.all([
+  const [ov, machines, costs] = await Promise.all([
     api.overview(ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS), sel.repos, labelSel.selected, labelSel.groups),
     api.machines().then(r => r.items || [], () => null),
+    api.costs().catch(() => null),
   ]);
   // A machine with a drain has its own Draining row: its stopped runners
   // are expected, not a problem to name here.
   const suspects = (machines || []).filter(m => !m.drain && m.status !== 'offline' && m.runners.offline > 0).slice(0, MAX_DETAIL_FETCHES);
   const details = await Promise.all(suspects.map(m => api.machine(m.id, '1h').catch(() => null)));
-  return { ov, machines, details: details.filter(Boolean), sel, labelSel };
+  return { ov, machines, costs, details: details.filter(Boolean), sel, labelSel };
 }
 
 const machineHref = id => `#/machines/${encodeURIComponent(id)}`;
@@ -322,12 +324,14 @@ function drainingRows(d, machines) {
 const EARLIER_RULE = 'With many open runs, GitHub is asked about them in turns to save requests. These jobs are counted; one that finished since leaves the count on its turn.';
 
 function liveRow(d, ls, fw, opts) {
+  // Costs are of the whole fleet: a project or runner filter does not split them.
+  const cost = opts.costs === undefined ? null : costTile(opts.costs, { tag: fw() ? projects.fleetWide() : null });
   return kit.statRow({
-    title: 'Live now', stack: true,
+    title: 'Live now', stack: !cost, five: !!cost,
     // Said once for the row, not on every tile, and naming the two tiles
     // it is about: Waiting and Running keep the project filter.
     note: fw() ? h('span', { class: 'row-note', 'data-scope': 'live-scope' }, 'Machines and runners: ', fw()) : null,
-    tiles: liveTiles(d, ls, { ...opts, queueHref: QUEUE_HREF }),
+    tiles: [...liveTiles(d, ls, { ...opts, queueHref: QUEUE_HREF }), cost].filter(Boolean),
   });
 }
 
@@ -765,7 +769,7 @@ export function view(ctx, data) {
   const draining = drainingRows(d, machines);
   if (draining) main.appendChild(draining);
 
-  main.appendChild(liveRow(d, ls, fw, { machines,
+  main.appendChild(liveRow(d, ls, fw, { machines, costs: data.costs,
     // The counts are of the runner filter's machines, by the matching inventory.
     inScope: m => !d.runner_scope?.scoped || (labelSel?.byMachine?.[m.id]?.total || 0) > 0 }));
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));

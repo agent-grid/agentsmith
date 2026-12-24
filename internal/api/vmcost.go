@@ -15,6 +15,9 @@ type VMPrice struct {
 	// PurchaseUSD, for owned hardware, is spread over LifetimeMonths.
 	PurchaseUSD    *float64 `json:"purchase_usd,omitempty"`
 	LifetimeMonths int      `json:"lifetime_months,omitempty"`
+	// Unattached: Names are not machines but storage attached to nothing. Only
+	// Disks may be set, and they count in every total.
+	Unattached bool `json:"unattached,omitempty"`
 }
 
 // VMDisk is one disk as its cloud bills it. The agent sees only mounted
@@ -48,15 +51,16 @@ type VMCosts struct {
 	Today      VMCostTotals    `json:"today"`
 	Month      VMCostTotals    `json:"month"`
 	Machines   []VMCostMachine `json:"machines"` // by name
-	// NoAgent are the exact names in the price list that no machine has: a
-	// machine without an agent, or storage of no machine. Their cost is in no
-	// figure here.
-	NoAgent []VMCostNoAgent `json:"no_agent"`
-	Limit   *VMLimitUsed    `json:"limit,omitempty"` // absent when it covers no machine
+	// Unattached is the storage attached to nothing. It is in every total.
+	Unattached []VMCostRow `json:"unattached"`
+	// NoAgent are the exact names in the price list that no machine has. Their
+	// cost is in no figure here.
+	NoAgent []VMCostRow  `json:"no_agent"`
+	Limit   *VMLimitUsed `json:"limit,omitempty"` // absent when it covers no machine
 }
 
-// VMCostNoAgent is a price row's name without a machine.
-type VMCostNoAgent struct {
+// VMCostRow is one name of a price row, without a machine.
+type VMCostRow struct {
 	Name  string      `json:"name"`
 	Price VMCostPrice `json:"price"`
 }

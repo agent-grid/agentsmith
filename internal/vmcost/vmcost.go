@@ -26,10 +26,14 @@ func (p Prices) ComputeUSDPerHour(machine string) (usd float64, ok bool) {
 }
 
 // For is the row for machine: an exact name beats a pattern, then the pattern
-// with the most characters besides * wins, then the first row.
+// with the most characters besides * wins, then the first row. Unattached
+// storage is for no machine.
 func (p Prices) For(machine string) (api.VMPrice, bool) {
 	best, at := 0, -1
 	for i, r := range p {
+		if r.Unattached {
+			continue
+		}
 		if n := rank(r.Names, machine); n > best {
 			best, at = n, i
 		}
