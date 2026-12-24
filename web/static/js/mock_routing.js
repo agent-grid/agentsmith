@@ -43,13 +43,10 @@ export function routing(repo, mode) {
   };
 }
 
-// placement varies by job id so every reason shows in the mock Jobs list.
-export function placement(id) {
-  const base = { job_id: id, labels: ['self-hosted', 'Linux', 'X64', 'ci'], eligible: 4, idle_approximate: true };
-  switch (id % 4) {
-    case 0: return { ...base, reason: 'matched', idle: 3, runner: 'linux-x64-1', runner_id: 11, machine: 'build-1', machine_id: 'm_mock000000000001', queue_s: 4, ran_on: 'fleet' };
-    case 1: return { ...base, reason: 'waited_busy', idle: 0, runner: 'linux-x64-4', machine: 'build-2', machine_id: 'm_mock000000000002', queue_s: 360, ran_on: 'fleet' };
-    case 2: return { ...base, labels: ['ubuntu-latest'], eligible: 0, reason: 'hosted', ran_on: 'hosted', queue_s: 8 };
-    default: return { ...base, reason: 'observed', runner: 'ci-old', machine: 'mac-1', machine_id: 'm_mock000000000003', queue_s: 2, ran_on: 'fleet' };
-  }
+// placement says why the mock job j ran where its own data says.
+export function placement(j) {
+  const own = { job_id: j.id, labels: j.labels || [], queue_s: j.queue_s, ran_on: j.ran_on, runner: j.runner_name, runner_id: j.runner_id, machine: j.machine_name, machine_id: j.machine_id, idle_approximate: true };
+  if (j.ran_on === 'hosted') return { ...own, eligible: 0, reason: 'hosted' };
+  if (j.ran_on !== 'fleet') return { ...own, eligible: 0, reason: 'unknown' };
+  return j.queue_s >= 60 ? { ...own, eligible: 4, idle: 0, reason: 'waited_busy' } : { ...own, eligible: 4, idle: 3, reason: 'matched' };
 }

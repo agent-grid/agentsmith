@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
-import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, classify, capabilities, queueFields, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { fmtDur } from './dom.js'; // hint text uses the UI's duration format
@@ -1570,6 +1570,17 @@ function jobsList(q, mode) {
   return out;
 }
 
+async function jobDetail(id, mode) {
+  const { jobStates, startedBy } = await import('./mock_job.js');
+  const now = Date.now(), n = Number(id), github = githubStatus(now);
+  const listed = scenarioData(mode).jobs.find(j => j.id === n && !j.skipped), v = listed && jobAt(listed, now);
+  const job = (WAITING_MODES.includes(mode) && waitingJob(n)) || (v && { ...(github.stale ? staleJob(v, github.last_success_at) : v), github });
+  if (job) return { ...frozenSince(job.github), started_by: startedBy(job), ...job };
+  const state = jobStates(now).find(j => j.id === n);
+  if (!state) throw new ApiError(404, 'not_found', 'not found');
+  return { ...frozenSince(state.github), ...state };
+}
+
 function rollupStats(jobs, waits) {
   const done = jobs.filter(j => j.status === 'completed');
   return {
@@ -2440,13 +2451,15 @@ export async function handle(method, path, body, mode) {
   if (m && method === 'PUT') return drainMachine(decodeURIComponent(m[1]), body, mode);
   if (m && method === 'DELETE') return undrainMachine(decodeURIComponent(m[1]), mode);
   if (route === 'GET /api/ui/jobs') return jobsList(q, mode);
+  m = p.match(/^\/api\/ui\/jobs\/([^/]+)$/);
+  if (m && method === 'GET') return jobDetail(m[1], mode);
   if (route === 'GET /api/ui/repos') return repos(q, mode);
   if (route === 'GET /api/ui/benchmarks') return benchmarks(q, mode);
   if (route === 'GET /api/ui/capacity') return capacity(q, mode);
   m = p.match(/^\/api\/ui\/repos\/([^/]+)\/([^/]+)\/routing$/);
   if (m && method === 'GET') return (await import('./mock_routing.js')).routing(`${decodeURIComponent(m[1])}/${decodeURIComponent(m[2])}`, mode);
   m = p.match(/^\/api\/ui\/jobs\/(\d+)\/placement$/);
-  if (m && method === 'GET') return (await import('./mock_routing.js')).placement(Number(m[1]), mode);
+  if (m && method === 'GET') return (await import('./mock_routing.js')).placement(await jobDetail(m[1], mode));
   if (route === 'GET /api/ui/settings') return getSettings();
   if (p.startsWith('/api/ui/burst')) state.burst ||= burstScene(SCENARIO, Date.now());
   if (route === 'GET /api/ui/burst') {

@@ -119,7 +119,7 @@ export async function load(ctx) {
 
 // ---- cells ---------------------------------------------------------------
 
-const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
 const OPEN = new Set([...WAITING, 'in_progress']);
 
 function statusWord(job) {
@@ -187,7 +187,7 @@ function runnerWhyCell(job) {
   return why ? h('div', { class: 'runner-why' }, runnerCell(job), why) : runnerCell(job);
 }
 
-function queueTimeCell(job) {
+export function queueTimeCell(job) {
   if (job.unconfirmed && WAITING.has(job.status)) return unconfirmedCell(job);
   if (WAITING.has(job.status)) {
     const s = elapsed(job.created_at);
@@ -196,7 +196,7 @@ function queueTimeCell(job) {
   return isNum(job.queue_s) ? fmtDur(job.queue_s) : kit.dash();
 }
 
-function durationCell(job) {
+export function durationCell(job) {
   if ((job.unconfirmed || job.probably_finished_at) && job.status === 'in_progress') return unconfirmedCell(job);
   if (job.status === 'in_progress' && job.started_at) {
     const s = elapsed(job.started_at);
@@ -239,7 +239,7 @@ function jobsTable(jobs) {
     { label: queueHead(), num: true, cell: queueTimeCell },
     { label: 'Duration', num: true, cell: durationCell },
     { label: 'Started', num: true, cell: j => ago(j.started_at) },
-  ], jobs, { rowKey: j => `job:${j.id}` }); // per-row focus scope for repeated links
+  ], jobs, { rowKey: j => `job:${j.id}`, rowHref: ui.jobHref }); // per-row focus scope for repeated links
 }
 
 // ---- filters -------------------------------------------------------------

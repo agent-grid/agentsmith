@@ -27,6 +27,7 @@ const PAGES = {
   machines: () => import('./pages/machines.js'),
   machine: () => import('./pages/machine.js'),
   jobs: () => import('./pages/jobs.js'),
+  job: () => import('./pages/job.js'),
   repos: () => import('./pages/repos.js'),
   benchmarks: () => import('./pages/benchmarks.js'),
   capacity: () => import('./pages/capacity.js'),
@@ -40,6 +41,7 @@ const PAGES = {
 const back = (label, href) => ({ label: `Back to ${label}`, href, icon: 'arrow-left' });
 const NOT_FOUND = {
   machine: { text: 'Machine not found.', action: back('Machines', '#/machines') },
+  job: { text: 'Job not found.', action: back('Jobs', '#/jobs') },
   repos: { text: 'Not found.', action: back('Repos', '#/repos') },
 };
 
@@ -67,7 +69,9 @@ function resolve({ parts }) {
     case 'machines':
       if (rest.length) return { key: 'machine', nav: 'machines', params: { id: rest[0] } };
       return { key: 'machines', nav: 'machines', params: {} };
-    case 'jobs': return { key: 'jobs', nav: 'jobs', params: {} };
+    case 'jobs':
+      if (rest.length) return { key: 'job', nav: 'jobs', params: { id: rest[0] } };
+      return { key: 'jobs', nav: 'jobs', params: {} };
     case 'repos': return { key: 'repos', nav: 'repos', params: { owner: rest[0], repo: rest[1], workflow: rest[2] } };
     case 'benchmarks': return { key: 'benchmarks', nav: 'benchmarks', params: {} };
     case 'capacity': return { key: 'capacity', nav: 'capacity', params: {} };
@@ -302,6 +306,9 @@ async function route() {
           settled();
           ctx.data = null; // of the filter before: never shown as this one's
         }
+        // What the page shows was removed: it says so, unless the user is busy.
+        const gone = kit.isNotFound(e) && !(pressed || ctx.paused || isTyping(main));
+        if (quiet && ctx.data && gone) ctx.data = null;
         if (quiet && ctx.data) {
           ui.flashStale(main, e);
           return;

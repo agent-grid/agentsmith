@@ -86,6 +86,50 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// pathJob is the stored job {id} names, also a skipped one. Without one it has
+// answered 404.
+func (s *Server) pathJob(w http.ResponseWriter, r *http.Request) (store.JobRecord, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		notFound(w)
+		return store.JobRecord{}, false
+	}
+	jobs, err := s.Store.QueryJobs(r.Context(), store.JobQuery{ID: id, Limit: 1, IncludeCopies: true, IncludeSkipped: true})
+	if err != nil {
+		s.internalError(w, r, err)
+		return store.JobRecord{}, false
+	}
+	if len(jobs) == 0 {
+		notFound(w)
+		return store.JobRecord{}, false
+	}
+	return jobs[0], true
+}
+
+// jobDetail: GET /api/ui/jobs/{id}. It reads the database only, never GitHub.
+func (s *Server) jobDetail(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.pathJob(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.withUsage(r.Context(), []api.Job{job.Job})
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	actor, err := s.Store.RunActor(r.Context(), job.RunID)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	status, err := s.githubStatus(r.Context())
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, api.JobDetail{JobsFrozenSince: status.JobsFrozenSince(), Job: items[0], StartedBy: actor, Fork: job.ForkPR, GitHub: status})
+}
+
 // githubUsable is store.Store.GitHubUsable. The demo has no credential; its
 // simulated jobs are kept current. A credential that can't be read is not
 // usable: the poller can't use it either, and the fleet pages go on without.
