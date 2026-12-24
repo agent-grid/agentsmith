@@ -874,13 +874,8 @@ func TestScalerFastReadFails(t *testing.T) {
 	l.e.advance(time.Second)
 	l.decideNow()
 	l.wantSent()
-	if a, n := l.refusedRow("jobs_stale"); n == 0 || a.Action != "stop" {
+	if a, n := l.refusedRow("queue_not_read"); n == 0 || a.Action != "stop" || a.Detail != "the last queue read failed" {
 		t.Errorf("rows %q", l.rows())
-	}
-	for _, a := range l.read().Alerts {
-		if a.Code == "jobs_stale" && !strings.Contains(a.Text, "for acme/web.") {
-			t.Errorf("alert %q", a.Text)
-		}
 	}
 }
 

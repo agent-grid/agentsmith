@@ -107,8 +107,8 @@ func (s *Server) queueCycle(ctx context.Context) (time.Duration, error) {
 	return s.fastRead(ctx, s.Now().UTC().Truncate(time.Second))
 }
 
-// fastRead makes one fast queue read, begun at now, and gives the interval in effect. It
-// never touches the full sync's status, budget count or listing progress.
+// fastRead makes one fast queue read, begun at now, and gives the interval in
+// effect. It never touches the full sync's status, budget count or listing progress.
 func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, error) {
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
@@ -162,6 +162,9 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 		// full sync goes on reading the queue at its own pace.
 		q.PauseReason, q.PausedUntil = c.pause.kind, &c.pause.at
 	case !ok:
+		if !q.Failed || q.FailedSince == nil {
+			q.FailedSince = &now
+		}
 		q.Failed, q.LastError = true, c.err
 	}
 	if !ok || ctx.Err() != nil {
@@ -181,7 +184,8 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 
 // queueWasRead stores the time of a read of the queue that began at readAt,
 // a fast one or a full sync's. q is the fast read's state so far; nil keeps
-// what is stored. A full sync reads no job twice for it: a job it did not
+// what is stored, also that the last fast read failed: a full sync does not
+// make up for it (SaveQueueLists). A full sync reads no job twice for it: a job it did not
 // read is an earlier read (queueNow), until the next fast read confirms it.
 func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.QueueRead) {
 	if q == nil {
@@ -193,8 +197,10 @@ func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.Queu
 			return
 		}
 		q = &stored
+	} else {
+		q.Failed, q.LastError, q.FailedSince = false, "", nil
 	}
-	q.ReadAt, q.Failed, q.LastError = &readAt, false, ""
+	q.ReadAt = &readAt
 	if err := s.Store.SaveQueueRead(ctx, *q); err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not store the queue read")
 	}

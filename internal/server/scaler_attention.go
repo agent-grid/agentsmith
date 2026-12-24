@@ -168,7 +168,14 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		return nil, err
 	}
 	q := cmp.Or(gh.Queue, &api.QueueRead{Stale: true}) // nil: GitHub is not connected
-	if blind := last.StaleSince != nil && now.Sub(*last.StaleSince) >= scalerBlind; q.Stale && (blind || len(waits) > 0) {
+	// The read says "owner/repo: what: why" when one repo is the reason.
+	unreadable := ""
+	if repo, _, _ := strings.Cut(q.LastError, ": "); q.Failed && strings.Contains(repo, "/") {
+		unreadable = " GitHub could not be read for " + repo + "."
+	}
+	// A read that fails goes stale between full syncs: this one stays then.
+	notRead := last.UnreadSince != nil && now.Sub(*last.UnreadSince) >= scalerBlind && (!q.Stale || q.Failed)
+	if blind := last.StaleSince != nil && now.Sub(*last.StaleSince) >= scalerBlind; q.Stale && (blind && !notRead || len(waits) > 0) {
 		age := "were never read"
 		if q.ReadAt != nil {
 			age = "were read " + humanDur(now.Sub(*q.ReadAt)) + " ago"
@@ -180,20 +187,20 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		if n := len(waits); n > 0 {
 			held = fmt.Sprintf(" It holds back %s.", machineCount(n))
 		}
-		// The read says "owner/repo: what: why" when one repo is the reason.
-		if repo, _, _ := strings.Cut(q.LastError, ": "); q.Failed && strings.Contains(repo, "/") {
-			held += " GitHub could not be read for " + repo + "."
-		}
+		held += unreadable
 		add("jobs_stale", mcp.SeverityWarning, "", last.StaleSince, "The waiting jobs %s, so no machine is started or stopped.%s", age, held)
 	}
-	if since := last.UnreadSince; since != nil && !q.Stale && now.Sub(*since) >= scalerBlind {
+	if notRead {
 		n, why := 0, ""
 		for _, r := range last.Refusals {
 			if r.Action == "stop" && r.Reason == scaler.QueueNotRead {
 				n, why = n+1, r.Detail
 			}
 		}
-		add(scaler.QueueNotRead, mcp.SeverityWarning, "", since, "Not every waiting job is known, so no machine is stopped: %s. It holds back %s.", why, machineCount(n))
+		if q.Stale {
+			unreadable += " Nor is one started now: the last read is over 90 seconds old."
+		}
+		add(scaler.QueueNotRead, mcp.SeverityWarning, "", last.UnreadSince, "Not every waiting job is known, so no machine is stopped: %s. It holds back %s.%s", why, machineCount(n), unreadable)
 	}
 	if n := len(unasked); n > 0 && last.HeldSince != nil && now.Sub(*last.HeldSince) >= scalerHeld {
 		add("starts_held", mcp.SeverityWarning, "", last.HeldSince, "Jobs wait over the limit, and AgentSmith's limit on GitHub requests has held back the start of %s for %s: none was left to ask whether the jobs still wait. It goes on by itself once there is room.", machineCount(n), humanDur(now.Sub(*last.HeldSince)))

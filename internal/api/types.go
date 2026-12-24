@@ -1413,10 +1413,13 @@ type QueueRead struct {
 	// ReadAt is when the last read that succeeded began. No wait is measured
 	// past it. Absent before the first one.
 	ReadAt *time.Time `json:"read_at,omitempty"`
-	// Failed: the last attempt failed; ReadAt and the figures are those of
-	// the read before it.
+	// Failed: the last fast read that was tried failed, for LastError. A full
+	// sync moves ReadAt but reads less, so only a fast read that succeeds
+	// clears it. It is a word for people and decides nothing.
 	Failed    bool   `json:"failed,omitempty"`
 	LastError string `json:"last_error,omitempty"`
+	// FailedSince is when the first of the fast reads that failed in a row began.
+	FailedSince *time.Time `json:"failed_since,omitempty"`
 	// PauseReason says why the fast read is not running, until PausedUntil:
 	// GitHubPauseReserve (GitHub's remaining count is under the floor of a
 	// sync on request), GitHubPauseRetry (GitHub asked to wait) or
@@ -1428,7 +1431,7 @@ type QueueRead struct {
 	// (store.QueueStaleAfter). Nothing acts on the waiting and running jobs
 	// then: no machine is started or stopped. Computed on every read.
 	Stale bool `json:"stale,omitempty"`
-	// DisplayStale: the last attempt failed, or ReadAt is older than 3 minutes
+	// DisplayStale: the last fast read failed, or ReadAt is older than 3 minutes
 	// (store.QueueDisplayStaleAfter). The page marks the waiting figures by
 	// this one. Computed on every read.
 	DisplayStale bool `json:"display_stale,omitempty"`
