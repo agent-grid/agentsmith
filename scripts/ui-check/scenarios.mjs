@@ -391,6 +391,24 @@ export const SCENARIOS = [
     await page.see(`${SCALER} [data-scope=scaler-wait]`, 'Wait before a start');
     // No table is cut off at the side: on a phone its rows stack.
     same(await page.run(s => [...document.querySelectorAll(`${s} .table-wrap`)].filter(w => w.scrollWidth > w.clientWidth + 1).length, SCALER), 0);
+    // Actions from yesterday show their date and stay inside the table box.
+    if (!['scaleroff', 'scalerfail'].includes(mock)) {
+      same(await page.run(s => {
+        const table = document.querySelector(`${s} .scaler-actions`);
+        if (!table) return false;
+        const d = new Date();
+        d.setDate(d.getDate() - 1);
+        const day = d.toLocaleDateString('en-GB', { month: 'short', day: 'numeric' });
+        if (!table.textContent.includes(day)) return false;
+        const box = table.parentElement.getBoundingClientRect(), right = Math.min(box.right, innerWidth) + 1;
+        return [...table.querySelectorAll('td')].every(td => {
+          const r = document.createRange();
+          r.selectNodeContents(td);
+          const rect = r.getBoundingClientRect();
+          return rect.left >= box.left - 1 && rect.right <= right;
+        });
+      }, SCALER), true);
+    }
     await env.shot('settings');
   } })),
 

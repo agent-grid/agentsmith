@@ -189,6 +189,15 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .ca-scope code { display: block; font-size: 11px; }
 .ca-tokens tr.ca-dim td { color: var(--as-text-muted); }
 .ca-name { font-family: var(--as-font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+/* Start and stop of machines (scaler.js): seven columns fit inside the
+   Settings column by placing an earlier day's date above its clock time. */
+@container (min-width: 641px) {
+  .scaler-actions th, .scaler-actions td { padding-inline: 7px; }
+  .scaler-actions th:first-child, .scaler-actions td:first-child { padding-left: 10px; }
+  .scaler-actions th:last-child, .scaler-actions td:last-child { padding-right: 10px; }
+  .scaler-time { white-space: normal; }
+  .scaler-day { display: block; white-space: nowrap; }
+}
 /* Keep grants and Revoke together when the six columns no longer fit. The
    tables of on-demand VMs (burststatus.js, burst.js) stack the same way. */
 @container (max-width: 640px) {

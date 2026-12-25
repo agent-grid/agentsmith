@@ -157,7 +157,15 @@ export function actionResult(a) {
 // at the decision; null before the first read and while the mode is off.
 export const listAge = st => (st.queue_read_at ? `GitHub's list read ${clockOrStamp(st.queue_read_at)}${typeof st.queue_age_s === 'number' ? `, ${fmtDur(st.queue_age_s)} old` : ''}` : null);
 
-const time = t => (t ? clockOrStamp(t) : na());
+// time formats a timestamp for the actions table. Earlier-day timestamps wrap
+// between the date and the clock time on desktop so four timestamp columns fit
+// inside the Settings column without overflowing.
+function time(t) {
+  if (!t) return na();
+  const s = clockOrStamp(t), i = s.indexOf(', ');
+  if (i < 0) return s;
+  return h('span', { class: 'scaler-time' }, h('span', { class: 'scaler-day' }, s.slice(0, i + 1)), ' ', h('span', { class: 'nowrap' }, s.slice(i + 2)));
+}
 
 // details is the folded part. st: null while the state is not known. names:
 // machine id → name, as far as the card has seen them. age: a sentence on how
@@ -195,7 +203,7 @@ function details(set, st, limit, names, since, age) {
     { label: 'Sent', num: true, cell: a => time(a.sent_at) },
     { label: 'Confirmed', num: true, cell: a => time(a.confirmed_at) },
     { label: 'Result', cell: actionResult },
-  ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
+  ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms scaler-actions' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
   const held = known && Array.isArray(st.refusals) ? st.refusals.slice(0, 10) : [];
   const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
   // stat-sub lays the figures out in a row; ca-list is what lets a table stack
