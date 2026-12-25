@@ -12,11 +12,11 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
-# The big tests fill one lane each, lightest allowance first: rest, third, first,
-# fourth. Their totals then leave Example to the first lane. The gaps are wide,
-# so a corrected allowance does not move them.
+# The big tests fill one lane each, lightest allowance first: rest, first, third,
+# fourth. Their totals then leave Example to the third lane. If a correction
+# changes the order of the allowances, reorder these weights too.
 cat >scripts/server-race-weights.json <<'EOF'
-{"weights_ms":{"TestSecond":500000,"FuzzNew":400000,"TestListed":230000,"TestHeavy":220000,"Example":5000}}
+{"weights_ms":{"TestSecond":500000,"TestListed":400000,"FuzzNew":230000,"TestHeavy":220000,"Example":5000}}
 EOF
 # Use the real module path, so excluding our packages from race instrumentation
 # also excludes the fixture and fails the planted-race check below.
@@ -82,9 +82,9 @@ check_coverage() {
 	diff -u discovered executed
 }
 # These assignments are independent expectations for known weights and hashes.
-check first TestMain TestRaceTag TestListed TestListed/child Example
+check first TestMain TestRaceTag TestListed TestListed/child
 check rest TestMain TestSecond
-check third TestMain TestExternal TestListedNew FuzzNew FuzzNew/seed#0
+check third TestMain TestExternal TestListedNew FuzzNew FuzzNew/seed#0 Example
 check fourth TestMain TestUnlisted TestHeavy
 check_coverage
 check other TestChild
@@ -96,9 +96,9 @@ import "testing"
 
 func TestAdded(t *testing.T) {}
 EOF
-check first TestMain TestRaceTag TestListed TestListed/child Example
+check first TestMain TestRaceTag TestListed TestListed/child
 check rest TestMain TestAdded TestSecond
-check third TestMain TestExternal TestListedNew FuzzNew FuzzNew/seed#0
+check third TestMain TestExternal TestListedNew FuzzNew FuzzNew/seed#0 Example
 check fourth TestMain TestUnlisted TestHeavy
 check_coverage
 # Timing mode still runs the selected tests and uploads no test output or

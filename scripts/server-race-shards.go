@@ -134,12 +134,15 @@ func partition(input io.Reader, weights map[string]int) ([]weightedTests, error)
 		}
 		return known[i].names[0] < known[j].names[0]
 	})
-	// Reserve measured incremental work before assigning server tests.
-	// The first lane also has the Go checks, the second the release snapshot, the
-	// third this planner's own tests, the fourth the other packages' race tests. The
-	// allowances estimate what each job takes besides its server shard with
-	// nothing cached, from the CI runs for #599. Values are milliseconds.
-	shards := []weightedTests{{weight: 95_000}, {weight: 40_000}, {weight: 55_000}, {weight: 195_000}}
+	// Reserve each job's other work before assigning server tests. The first lane
+	// also has the Go checks, the second the release snapshot, the third this
+	// planner's own tests, the fourth the other packages' race tests. Each
+	// allowance is the job's time minus its server test binary's, in milliseconds:
+	// the median of up to four CI runs for #584 with Go 1.27.5 on warm machines.
+	// Go took most of the other packages' results from its cache in those runs, so
+	// the fourth job takes longer when a change reaches more of them. The second
+	// job is shorter on pull requests that skip the snapshot.
+	shards := []weightedTests{{weight: 95_000}, {weight: 60_000}, {weight: 105_000}, {weight: 220_000}}
 	for _, tests := range known {
 		best := 0
 		for i := 1; i < len(shards); i++ {
