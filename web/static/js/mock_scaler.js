@@ -32,6 +32,14 @@ export const scalerSettings = name => structuredClone(SCENES[name] || SCALER_DEF
 export const scalerLimit = name => ({ usd_per_day: SCENES[name] ? 100 : 0 });
 
 const ago = (now, min) => new Date(now - min * 60e3).toISOString();
+// yesterdayAt is a local clock time on yesterday's calendar day, so rows 39
+// and 38 are from yesterday at any hour without fixing the mock's clock.
+function yesterdayAt(now, hour, min) {
+  const d = new Date(now);
+  d.setDate(d.getDate() - 1);
+  d.setHours(hour, min, 0, 0);
+  return d.getTime();
+}
 
 // scalerStatus is GET /api/ui/scaler for the stored settings, as scalerStatus
 // in internal/server/scaler.go answers. With the mode off that is the mode,
@@ -46,15 +54,16 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
   const states = live ? ['busy', 'idle', 'stopping', 'off'] : ['busy', 'would_stop', 'idle', 'off'];
   const machines = off ? [] : set.machines.map((m, i) => ({ machine_id: m.machine_id, name: NAMES[i] || m.machine_id, region: m.region, os: m.os,
     state: states[i % states.length], ...(states[i % states.length] === 'idle' ? { idle_s: 260 } : {}), usd_per_hour: 0.456 }));
-  const stop = (id, min, x) => ({ id, at: ago(now, min), machine_id: machineID('build-3'), action: 'stop', kind, demand: [], takes: [], steps: [], idle_s: 600,
-    usd_per_hour: 0.456, idle_since: ago(now, min + 10), due_at: ago(now, min), ...x });
+  const stop = (id, t, x) => ({ id, at: ago(t, 0), machine_id: machineID('build-3'), action: 'stop', kind, demand: [], takes: [], steps: [], idle_s: 600,
+    usd_per_hour: 0.456, idle_since: ago(t, 10), due_at: ago(t, 0), ...x });
+  const y1 = yesterdayAt(now, 20, 0), y2 = yesterdayAt(now, 18, 10);
   const actions = began.mode === 'off' || !began.machines.length ? [] : [
-    stop(41, 2, real ? { stage: 'stopping', sent_at: ago(now, 2), tried_at: ago(now, 2), tries: 1 } : {}),
+    stop(41, now - 2 * 60e3, real ? { stage: 'stopping', sent_at: ago(now, 2), tried_at: ago(now, 2), tries: 1 } : {}),
     { id: 40, at: ago(now, 55), machine_id: machineID('build-1'), action: 'start', kind: began.start_enabled ? 'auto' : 'dry_run', demand: ['acme/web#812'], takes: ['acme/web#812'], steps: [], waited_s: 131,
       usd_per_hour: 0.456, ...(began.start_enabled ? { stage: 'confirmed', sent_at: ago(now, 55), tried_at: ago(now, 55), confirmed_at: ago(now, 53), tries: 1, ended_at: ago(now, 53), ended: 'on' } : {}) },
     // Its first answer was unclear, and then Azure confirmed it: the error stays on the row.
-    stop(39, 190, real ? { stage: 'confirmed', sent_at: ago(now, 190), tried_at: ago(now, 189), confirmed_at: ago(now, 188), tries: 2, error: 'unavailable', ended_at: ago(now, 188), ended: 'off' } : {}),
-    { id: 38, at: ago(now, 300), machine_id: machineID('build-4'), action: 'start', kind, refused: 'max_usd', demand: ['acme/api#77'], takes: [], steps: [], waited_s: 200 },
+    stop(39, y1, real ? { stage: 'confirmed', sent_at: ago(y1, 0), tried_at: ago(y1, -1), confirmed_at: ago(y1, -2), tries: 2, error: 'unavailable', ended_at: ago(y1, -2), ended: 'off' } : {}),
+    { id: 38, at: ago(y2, 0), machine_id: machineID('build-4'), action: 'start', kind, refused: 'max_usd', demand: ['acme/api#77'], takes: [], steps: [], waited_s: 200 },
   ];
   const none = { mode: set.mode, stale: false, on: 0, max_on: set.max_on, usd_today: 0, usd_limit: 0, dry_run_usd_today: 0, no_price: [], not_recorded: [], tag_checked: live,
     stop_enabled: set.stop_enabled, start_enabled: set.start_enabled, wrong_pool: [], alerts: [], machines: [], refusals: [], actions };

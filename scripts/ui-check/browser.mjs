@@ -145,6 +145,7 @@ export async function launch(bin, dir, origin, start = spawn, mask = s => s) {
       return r.result.value;
     };
     page.goto = path => cdp('Page.navigate', { url: path.startsWith('about:') ? path : origin + path });
+    page.tz = timezoneId => cdp('Emulation.setTimezoneOverride', { timezoneId });
     page.wait = (what, fn, ...args) => until(() => page.run(fn, ...args).catch(e => { if (dead) throw e; }), what);
     page.see = (sel, text = '') => page.wait(`${sel} with "${text}"`, (s, t) => [...document.querySelectorAll(s)].some(e => e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && e.textContent.includes(t)), sel, text);
     page.click = async sel => {
