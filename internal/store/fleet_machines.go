@@ -36,10 +36,10 @@ func (m MachineRow) StopMark(now time.Time) *api.MachineStop {
 }
 
 // Current is the one rule for "current" (SPEC.md §9.1): the last accepted
-// heartbeat is at most OnlineAfter old and no refusal was recorded at or
+// heartbeat is at most OnlineAfter old, not in the future (ClockSlack), and no refusal was recorded at or
 // after it. CurrentSQL is the same rule for queries over machines m.
 func (m MachineRow) Current(now time.Time) bool {
-	if m.LastSeenAt == nil || now.Sub(*m.LastSeenAt) > OnlineAfter {
+	if m.LastSeenAt == nil || ReadTooOld(*m.LastSeenAt, now, OnlineAfter) {
 		return false
 	}
 	return m.Rejected == nil || m.Rejected.LastAt.Before(*m.LastSeenAt)
@@ -47,7 +47,7 @@ func (m MachineRow) Current(now time.Time) bool {
 
 // CurrentSQL is MachineRow.Current as a predicate over machines m; its one
 // parameter is the cutoff (now − OnlineAfter) in unix seconds.
-const CurrentSQL = `(m.last_seen_at >= ? AND (m.rejected_last_at IS NULL OR m.rejected_last_at < m.last_seen_at))`
+var CurrentSQL = `(m.last_seen_at - ? BETWEEN 0 AND ` + currentSpanS + ` AND (m.rejected_last_at IS NULL OR m.rejected_last_at < m.last_seen_at))`
 
 const machineCols = `id, display_name, hostname, os, arch, cpu_model, cores, mem_total, kernel, uptime_s, agent_version, created_at, last_seen_at,
 	protocol_version, rejected_reason, rejected_since, rejected_last_at, runs_as_root, swap_total, stopped_at, stopped_by`

@@ -79,3 +79,19 @@ func TestRunsOpenForGoodAreNotRead(t *testing.T) {
 		t.Errorf("waiting %+v, unread runs %d, stops held: %q; want none", q.Waiting, e.status().Queue.RunsUnread, e.holds())
 	}
 }
+
+// The other form GitHub shows for the job after a long job (#686): the run
+// is listed as queued, and its updated_at is when the new job was queued.
+func TestAJobQueuedInAnOldRunThatGitHubMovedCounts(t *testing.T) {
+	for _, age := range []time.Duration{5 * 24 * time.Hour, 30 * 24 * time.Hour} {
+		e, hr := longRun(t, age)
+		e.read(2 * time.Minute)
+		at := e.t0.Add(3 * time.Minute)
+		e.hub.next(hr, at)
+		e.hub.edit(func() { hr.run.Status, hr.run.Updated = "queued", at })
+		e.read(4 * time.Minute)
+		if q := e.queue(); len(q.Waiting) != 1 || q.Waiting[0].ID != 71 || q.Waiting[0].EarlierRead || e.holds() != "" {
+			t.Errorf("a run of %s, queued and changed now: waiting %+v, stops held: %q; want its new job, read by this read", age, q.Waiting, e.holds())
+		}
+	}
+}

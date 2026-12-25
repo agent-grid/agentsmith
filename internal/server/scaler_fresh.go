@@ -11,6 +11,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // When the scaler decides, and how old what it decides on may be (SPEC.md §3.10
@@ -129,9 +130,9 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	if in.Stale { // what it would do, for the record only
 		would := in
 		would.Stale = false
-		// A failing fast read holds stops between full syncs and right after one
-		// for the same reason, so it is said in the same words.
-		if !p.readFails() {
+		// A fast read that fails or is paused holds stops between full syncs and
+		// right after one for the same reason, so it is said in the same words.
+		if !p.readDown() {
 			would.StopsHeld = ""
 		}
 		wd := scaler.Decide(would)
@@ -294,7 +295,8 @@ func (s *Server) scalerClient(ctx context.Context) (client *github.Client, login
 	return client, !ok && cred.Source != api.SourceAppToken
 }
 
-func recent(a, b time.Time) bool { return a.Sub(b).Abs() <= scalerListAge }
+// recent: a list read at at may be concluded from at now.
+func recent(now, at time.Time) bool { return !store.ReadTooOld(at, now, scalerListAge) }
 
 // newestLists puts what the scaler read of GitHub's runners over the stored
 // lists, where it is newer. With strict every list older than scalerListAge is
@@ -305,7 +307,8 @@ func (s *Server) newestLists(now time.Time, p *waitPicture, strict bool) {
 	for scope, l := range s.scaler.lists {
 		select {
 		case <-l.done:
-			if l.err == nil && recent(now, l.at) && l.at.After(p.listing.lists[scope].at) {
+			// One stored before the clock was set back is not newer.
+			if at := p.listing.lists[scope].at; l.err == nil && recent(now, l.at) && (l.at.After(at) || store.Ahead(at, now)) {
 				p.useList(scope, l.runners, l.at)
 			}
 		default:
