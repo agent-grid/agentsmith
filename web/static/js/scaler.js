@@ -157,14 +157,14 @@ export function actionResult(a) {
 // at the decision; null before the first read and while the mode is off.
 export const listAge = st => (st.queue_read_at ? `GitHub's list read ${clockOrStamp(st.queue_read_at)}${typeof st.queue_age_s === 'number' ? `, ${fmtDur(st.queue_age_s)} old` : ''}` : null);
 
-// time formats a timestamp for the actions table. Earlier-day timestamps wrap
-// between the date and the clock time on desktop so four timestamp columns fit
-// inside the Settings column without overflowing.
+// time formats a timestamp for the actions table. Every part (date, clock,
+// zone) stays unbroken while wrapping at spaces, so dated and long offset
+// zones fit inside the Settings column without overflowing.
 function time(t) {
   if (!t) return na();
-  const s = clockOrStamp(t), i = s.indexOf(', ');
-  if (i < 0) return s;
-  return h('span', { class: 'scaler-time' }, h('span', { class: 'scaler-day' }, s.slice(0, i + 1)), ' ', h('span', { class: 'nowrap' }, s.slice(i + 2)));
+  const s = clockOrStamp(t), i = s.indexOf(', '), rest = i < 0 ? s : s.slice(i + 2), j = rest.indexOf(' ');
+  const clock = j < 0 ? rest : [h('span', { class: 'nowrap' }, rest.slice(0, j)), ' ', h('span', { class: 'nowrap' }, rest.slice(j + 1))];
+  return h('span', { class: 'scaler-time' }, ...(i < 0 ? [] : [h('span', { class: 'scaler-day' }, s.slice(0, i + 1)), ' ']), ...(Array.isArray(clock) ? clock : [clock]));
 }
 
 // details is the folded part. st: null while the state is not known. names:
