@@ -12,9 +12,11 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
-# Fill third and rest past the first lane's allowance so TestListed lands first.
+# The big tests fill one lane each, lightest allowance first: rest, first, third,
+# fourth. Their totals then leave Example to the third lane. If a correction
+# changes the order of the allowances, reorder these weights too.
 cat >scripts/server-race-weights.json <<'EOF'
-{"weights_ms":{"TestListed":110000,"TestSecond":280000,"FuzzNew":215000,"Example":5000}}
+{"weights_ms":{"TestSecond":500000,"TestListed":400000,"FuzzNew":230000,"TestHeavy":220000,"Example":5000}}
 EOF
 # Use the real module path, so excluding our packages from race instrumentation
 # also excludes the fixture and fails the planted-race check below.
@@ -27,7 +29,9 @@ func TestListed(t *testing.T) {
 	t.Run("child", func(t *testing.T) { t.Log("passing fixture marker") })
 }
 func TestSecond(t *testing.T) {}
+func TestHeavy(t *testing.T) {}
 func TestListedNew(t *testing.T) {}
+func TestUnlisted(t *testing.T) {}
 func FuzzNew(f *testing.F) { f.Add(1); f.Fuzz(func(t *testing.T, i int) {}) }
 func Example() {
 	fmt.Println("example")
@@ -48,7 +52,7 @@ package server
 
 import "testing"
 
-func TestRaceOnly(t *testing.T) {}
+func TestRaceTag(t *testing.T) {}
 EOF
 cat >internal/server/child/child_test.go <<'EOF'
 //go:build race
@@ -72,15 +76,16 @@ check() {
 check_coverage() {
 	# Compare the sorted multiset of executed parent names with the Go suite
 	# listing. A missing or duplicated test fails the same comparison.
-	cat executed-first executed-rest executed-third | sort >executed
+	cat executed-first executed-rest executed-third executed-fourth | sort >executed
 	go test -race -list '^(Test|Fuzz|Example)' ./internal/server >listed
 	awk '$0 != "TestMain" && /^(Test|Fuzz|Example)[[:alnum:]_]*$/' listed | sort >discovered
 	diff -u discovered executed
 }
 # These assignments are independent expectations for known weights and hashes.
-check first TestMain TestListed TestListed/child
-check rest TestMain TestListedNew TestSecond
-check third TestMain TestExternal TestRaceOnly FuzzNew FuzzNew/seed#0 Example
+check first TestMain TestRaceTag TestListed TestListed/child
+check rest TestMain TestSecond
+check third TestMain TestExternal TestListedNew FuzzNew FuzzNew/seed#0 Example
+check fourth TestMain TestUnlisted TestHeavy
 check_coverage
 check other TestChild
 
@@ -91,9 +96,10 @@ import "testing"
 
 func TestAdded(t *testing.T) {}
 EOF
-check first TestMain TestAdded TestListed TestListed/child
-check rest TestMain TestListedNew TestSecond
-check third TestMain TestExternal TestRaceOnly FuzzNew FuzzNew/seed#0 Example
+check first TestMain TestRaceTag TestListed TestListed/child
+check rest TestMain TestAdded TestSecond
+check third TestMain TestExternal TestListedNew FuzzNew FuzzNew/seed#0 Example
+check fourth TestMain TestUnlisted TestHeavy
 check_coverage
 # Timing mode still runs the selected tests and uploads no test output or
 # arbitrary subtest names. Force fresh timing for this small fixture only.
@@ -112,16 +118,16 @@ package server
 
 import "testing"
 
-func TestPrivacyFailure(t *testing.T) { t.Fatal("intentional fixture failure") }
+func TestFailureOutput(t *testing.T) { t.Fatal("intentional fixture failure") }
 EOF
-# TestPrivacyFailure routes to the first lane.
+# TestFailureOutput routes to the first lane, next to the passing TestListed.
 if GOFLAGS=-count=1 AGENTSMITH_RACE_TIMINGS="$tmp/failed.json" \
 	sh scripts/test-go-race.sh first >failure-log; then
 	echo "timing mode concealed a failing test" >&2
 	exit 1
 fi
 grep -q 'intentional fixture failure' failure-log
-grep -q '"test": "TestPrivacyFailure"' failed.json
+grep -q '"test": "TestFailureOutput"' failed.json
 grep -q '"outcome": "fail"' failed.json
 if grep -Eq 'passing fixture marker|TestListed/child' failure-log; then
 	echo "failure log replayed unrelated passing test output" >&2
@@ -152,7 +158,7 @@ func TestPlantedRace(t *testing.T) {
 EOF
 done
 raced=0
-for lane in first rest third; do
+for lane in first rest third fourth; do
 	GOFLAGS=-count=1 sh scripts/test-go-race.sh "$lane" >>race-log 2>&1 || raced=$((raced + 1))
 done
 if [ "$raced" != 1 ] || ! grep -q 'WARNING: DATA RACE' race-log; then
@@ -182,13 +188,13 @@ chmod +x stub/go
 # check_arguments DAILY SCOPE TIMINGS JSON: JSON is what a server lane adds.
 check_arguments() {
 	: >"$tmp/arguments"
-	for lane in other first rest third compile; do
+	for lane in other first rest third fourth compile; do
 		PATH="$tmp/stub:$PATH" STUB_LOG="$tmp/arguments" GOFLAGS='' AGENTSMITH_RACE_SQLITE=$1 \
 			AGENTSMITH_RACE_TIMINGS=$3 sh scripts/test-go-race.sh "$lane"
 	done
 	{
 		echo "test -race $2 -timeout 25m store"
-		for lane in first rest third; do
+		for lane in first rest third fourth; do
 			echo "test -race $2 -list ^(Test|Fuzz|Example) ./internal/server"
 			echo "test $4-race $2 -timeout 25m -run ^(TestX)\$ ./internal/server"
 		done

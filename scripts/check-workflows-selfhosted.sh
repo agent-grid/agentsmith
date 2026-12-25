@@ -76,7 +76,8 @@ for f in "$dir"/*.yml "$dir"/*.yaml "$dir"/.*.yml "$dir"/.*.yaml; do
 		| ($labels | length) as $count
 		| strenv(WORKFLOW_FILE) as $file
 		| (($file == "ci.yml" and (.key == "race-server-first"
-			or .key == "race-server-rest" or .key == "race-server-third"))
+			or .key == "race-server-rest" or .key == "race-server-third"
+			or .key == "race-server-fourth"))
 			or ($file == "bench-self-hosted.yml" and .key == "benchmark")
 			or ($file == "deploy-build.yml" and .key == "build")) as $heavy
 		| (($file == "ci.yml" and (.key == "changes" or .key == "policy" or .key == "test"

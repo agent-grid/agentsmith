@@ -105,7 +105,7 @@ expect fail ui-guard-loose "on: pull_request
 jobs:
   ui:
     if: \${{ github.event_name != 'pull_request' || needs.changes.outputs.ui != 'false' }}" ci.yml
-for job in race-server-first race-server-rest race-server-third; do
+for job in race-server-first race-server-rest race-server-third race-server-fourth; do
 	fixture="on: pull_request
 jobs:
   $job:
@@ -113,6 +113,10 @@ jobs:
 	expect ok "docs-guard-$job" "$fixture" ci.yml
 	expect fail "docs-guard-other-workflow-$job" "$fixture" w.yml
 done
+expect fail docs-guard-on-extra-lane "on: pull_request
+jobs:
+  race-server-extra:
+    if: $paths_guard" ci.yml
 expect fail docs-guard-on-policy "on: pull_request
 jobs:
   policy:
@@ -125,7 +129,7 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 	.jobs.test as $job | ($job.steps[] | select(.id == "aggregate")) as $gate | $gate.env as $env
 	| [
 		($job.if == strenv(ALWAYS_GUARD)),
-		(($job.needs | join(" ")) == "changes race-server-first race-server-rest race-server-third policy"),
+		(($job.needs | join(" ")) == "changes race-server-first race-server-rest race-server-third race-server-fourth policy"),
 		(($job.steps | map(select(.id == "aggregate")) | length) == 1),
 		($env.CLASSIFICATION == "${{ needs.changes.result }}"),
 		($env.DOCS_ONLY == "${{ needs.changes.outputs.docs_only }}"),
@@ -133,13 +137,15 @@ if ! ALWAYS_GUARD="$always_guard" "$YQ" -e '
 		($env.FIRST == "${{ needs.race-server-first.result }}"),
 		($env.REST == "${{ needs.race-server-rest.result }}"),
 		($env.THIRD == "${{ needs.race-server-third.result }}"),
+		($env.FOURTH == "${{ needs.race-server-fourth.result }}"),
 		($env.POLICY == "${{ needs.policy.result }}")
 	] | all
 ' "$ci" >/dev/null; then
 	echo "FAIL required test dependencies or guard"
 	fail=1
 fi
-for mapping in race-server-first:other race-server-first:first race-server-rest:rest race-server-third:third; do
+for mapping in race-server-first:first race-server-rest:rest race-server-third:third \
+	race-server-fourth:other race-server-fourth:fourth; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	if ! JOB="$job" LANE="$lane" "$YQ" -e '
@@ -150,10 +156,10 @@ for mapping in race-server-first:other race-server-first:first race-server-rest:
 		fail=1
 	fi
 done
-# Folded jobs retain the formerly separate checks and use only three heavy
+# Folded jobs retain the formerly separate checks and use only four heavy
 # slots. A race step can run even after an earlier check in that job failed.
 if ! "$YQ" -e '
-	((.jobs | keys | sort | join(" ")) == "changes policy race-server-first race-server-rest race-server-third test ui")
+	((.jobs | keys | sort | join(" ")) == "changes policy race-server-first race-server-fourth race-server-rest race-server-third test ui")
 	and (.jobs."race-server-first".steps | any_c(.name == "build all targets"))
 	and (.jobs."race-server-first".steps | any_c(.name == "windows build and vet"))
 	and (.jobs."race-server-rest".steps | any_c(.name == "goreleaser snapshot"))
@@ -162,7 +168,7 @@ if ! "$YQ" -e '
 	echo "FAIL folded jobs or preserved build checks"
 	fail=1
 fi
-for mapping in race-server-first:first race-server-rest:rest race-server-third:third; do
+for mapping in race-server-first:first race-server-rest:rest race-server-third:third race-server-fourth:fourth; do
 	job=${mapping%:*}
 	lane=${mapping#*:}
 	race_guard="\${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}"
@@ -180,7 +186,7 @@ for mode in full docs; do
 		full) docs_only=false; expected=success ;;
 		docs) docs_only=true; expected=skipped ;;
 	esac
-	for lane in CLASSIFICATION FIRST REST THIRD POLICY; do
+	for lane in CLASSIFICATION FIRST REST THIRD FOURTH POLICY; do
 		for result in success failure skipped cancelled ''; do
 			want=failure
 			case "$lane" in
@@ -189,7 +195,7 @@ for mode in full docs; do
 			esac
 			if env GITHUB_EVENT_NAME=pull_request DOCS_ONLY="$docs_only" \
 				CLASSIFICATION=success FIRST="$expected" REST="$expected" \
-				THIRD="$expected" POLICY=success "$lane=$result" sh -ec "$run"; then
+				THIRD="$expected" FOURTH="$expected" POLICY=success "$lane=$result" sh -ec "$run"; then
 				got=success
 			else
 				got=failure
@@ -203,7 +209,7 @@ for mode in full docs; do
 done
 for mode in 'push:true' 'workflow_dispatch:true' 'pull_request:' 'pull_request:unknown'; do
 	if env GITHUB_EVENT_NAME="${mode%:*}" DOCS_ONLY="${mode#*:}" CLASSIFICATION=success \
-		FIRST=skipped REST=skipped THIRD=skipped POLICY=success sh -ec "$run"; then
+		FIRST=skipped REST=skipped THIRD=skipped FOURTH=skipped POLICY=success sh -ec "$run"; then
 		echo "FAIL required test accepted skipped lanes for $mode"
 		fail=1
 	fi
