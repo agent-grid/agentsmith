@@ -846,9 +846,11 @@ function hasSamples(m, b0) {
 // overridden drain ended when the machine undrained locally. Ended drains
 // keep their closed interval, so history does not change on undrain.
 function inDrain(m, t) {
+  // Buckets and the server's drain intervals use whole Unix seconds.
+  const covers = (from, to) => t >= Math.floor(from / S) * S && (!to || t < Math.floor(to / S) * S);
   const d = DRAINS.get(m.id);
-  if (d && t >= d.from && !(d.overriddenAt && t >= d.overriddenAt)) return true;
-  return (DRAIN_HISTORY.get(m.id) || []).some(iv => t >= iv.from && t < iv.to);
+  if (d && covers(d.from, d.overriddenAt)) return true;
+  return (DRAIN_HISTORY.get(m.id) || []).some(iv => covers(iv.from, iv.to));
 }
 
 // Machines whose runner samples count at b0: sampled and not draining.

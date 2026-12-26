@@ -123,5 +123,20 @@ assert.ok(outage.timeseries.every(p => p.busy_runners === null && p.online_runne
 assert.equal(outage.utilization_pct, null);
 clock += 30 * minute;
 assert.deepEqual((await period("waiting")).timeseries, earlier.timeseries);
+// Drain changes near the end of a second take effect in that same
+// second, including when the interval is later read from history.
+clock = end + 999;
+const machines = await handle("GET", "/api/ui/machines", null, "1");
+const drain = method => Promise.all(machines.items.map(m =>
+  handle(method, "/api/ui/machines/" + m.id + "/drain", { until: "undrain" }, "1")));
+await drain("PUT");
+clock += minute;
+const drained = await get("1", "window=1h");
+assert.equal(drained.timeseries.at(-1).online_runners, null);
+await drain("DELETE");
+clock += minute;
+const restored = await zoom("1", end, end + 2 * minute);
+assert.ok(restored.timeseries.slice(0, 6).every(p => p.online_runners === null));
+assert.ok(restored.timeseries.slice(6).every(p => p.online_runners !== null));
 process.exit(0);`)
 }
