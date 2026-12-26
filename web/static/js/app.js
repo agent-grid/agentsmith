@@ -5,7 +5,7 @@ import { api, ApiError } from './api.js';
 import * as ui from './ui.js';
 import { themeSwitch, wordmark } from './theme.js';
 import { lucide } from './icons/lucide.js';
-import { redrawCharts } from './charts.js';
+import { hideSparkTip, redrawCharts } from './charts.js';
 import * as kit from './kit/index.js';
 import { forgetWatched } from './projects.js';
 import { announce, renderAround } from './filterpicker.js';
@@ -143,6 +143,8 @@ function loginShell() {
 
 function isTyping(main) {
   const active = document.activeElement;
+  // A keyboard range selection lives in the chart until Enter or Escape.
+  if (active?.matches?.('svg[data-selecting]')) return true;
   // An open filter menu stays mounted through a refresh (renderAround).
   return !!active && main.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName) && !active.closest('.proj-pop');
 }
@@ -194,13 +196,15 @@ document.addEventListener('visibilitychange', () => {
 // began on. unchanged is the URL of such an entry while it is the current one.
 let unchanged = null;
 const noteEntry = () => { unchanged = history.state?.from === location.hash ? location.hash : null; };
-function writeFilterURL(url, replace) {
+// Retain the page's zoom trail across filter changes and reloads. Shared
+// links need only the current interval, which lives in the URL itself.
+function writeFilterURL(url, replace, zoom) {
   if (replace || unchanged === location.hash) {
-    history.replaceState({ from: history.state?.from }, '', url);
+    history.replaceState({ from: history.state?.from, zoom }, '', url);
   } else {
     const from = location.hash || '#/overview';
     history.replaceState({ ...history.state, start: true }, '', from);
-    history.pushState({ from }, '', url);
+    history.pushState({ from, zoom }, '', url);
   }
   noteEntry();
 }
@@ -239,6 +243,9 @@ async function route() {
     const kept = keep ? kit.snapshot(main) : null;
     if (kept && ctx.openFilter?.node.contains(document.activeElement)) kept.focus = null; // it stays where it is
     const horizontal = keep ? [...main.querySelectorAll('.table-wrap')].map(e => e.scrollLeft) : [];
+    // The floating chart tip belongs to the outgoing data, even if
+    // the replacement has no chart (expired samples or a load error).
+    hideSparkTip();
     renderAround(ctx, main, () => mod.view(ctx, data));
     if (keep) {
       window.scrollTo(0, y);
@@ -335,6 +342,7 @@ async function route() {
           ui.flashStale(main, e);
           return;
         }
+        hideSparkTip();
         renderAround(ctx, main, () => {
           // No freshness stamp: nothing was loaded.
           if (mod.title) main.appendChild(ui.pageHead({ ...ctx, page_refresh: false }, mod.title(ctx)));
@@ -361,15 +369,16 @@ async function route() {
     // until the new data is here, and so does an open filter menu. Each call
     // is a navigation of its own, so the load of an earlier one draws and
     // writes nothing: the last filter picked wins, however slow the loads.
-    async setFilter(next, { replace = false, said = '' } = {}) {
+    async setFilter(next, { replace = false, said = '', zoom = history.state?.zoom } = {}) {
       if (!isCurrent(ctx.nav)) return;
       const url = withQuery(next);
       for (const [k, v] of Object.entries(next)) {
         if (v) ctx.query.set(k, v); else ctx.query.delete(k);
       }
-      if (url !== location.hash) writeFilterURL(url, replace);
+      if (url !== location.hash) writeFilterURL(url, replace, zoom);
       const asked = ctx.nav = nextNavigation();
       filtering = true;
+      hideSparkTip();
       main.setAttribute('aria-busy', 'true');
       clearTimeout(timer);
       await ctx.reload({ quiet: true, force: true, filter: true });

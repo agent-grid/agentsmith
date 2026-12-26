@@ -102,11 +102,13 @@ function waitingWords(d) {
 }
 
 function utilizationTile(d, props) {
-  const v = d.utilization_pct, cov = d.coverage_pct, known = isNum(v), full = known && v > UTIL_THRESHOLD, partial = known && isNum(cov) && cov < LOW_COVERAGE;
-  const words = !known ? ['No runner data'] : [full ? 'Close to full' : null, partial ? [mono(fmtPct(cov, 0)), ' telemetry'] : null, full || partial ? null : waitingWords(d)];
+  const expired = d.range && !d.range.sample_from;
+  const clipped = d.range && Date.parse(d.range.sample_from) > Date.parse(d.range.from);
+  const v = d.utilization_pct, cov = expired ? null : d.coverage_pct, known = isNum(v), full = known && v > UTIL_THRESHOLD, partial = known && isNum(cov) && cov < LOW_COVERAGE;
+  const words = expired ? ['Samples expired'] : !known ? ['No runner data'] : [full ? 'Close to full' : null, partial ? [mono(fmtPct(cov, 0)), ' telemetry'] : null, clipped ? 'Retained samples only' : full || partial || d.range ? null : waitingWords(d)];
   return kit.statTile({
     label: 'Utilization', value: known ? fmtNum(v, 0) : null, unit: '%', ...props,
-    bar: kit.gauge({ value: v, threshold: UTIL_THRESHOLD, label: 'Utilization' }),
+    bar: expired ? null : kit.gauge({ value: v, threshold: UTIL_THRESHOLD, label: 'Utilization' }),
     sub: words.some(Boolean) ? h('div', { class: ['stat-line', full || partial ? 'warn' : null] }, full || partial ? icon('warn') : null, h('span', null, dots(words))) : null,
     info: ['Busy ÷ online runner time, from machine samples. Samples are kept 7 days.',
       facts([row('coverage', 'Time with samples', isNum(cov) ? mono(fmtPct(cov, 0)) : na())]), `Above the mark, ${UTIL_THRESHOLD}%, jobs start to queue.`],
@@ -199,4 +201,11 @@ function minutesTile(d, providerHref) {
 
 // The five cards. jobs, utilization: the page's own parts of those tiles
 // (label, link, scope tag).
-export const windowTiles = (d, { jobs, utilization, providerHref } = {}) => [jobsTile(d.jobs, jobs), lengthTile(d.jobs), queueTile(d.jobs), utilizationTile(d, utilization), minutesTile(d, providerHref)];
+export function windowTiles(d, { jobs, utilization, providerHref } = {}) {
+  const usage = utilizationTile(d, utilization);
+  if (d.range && Date.parse(d.history_start) >= Date.parse(d.range.to)) {
+    const missing = label => kit.statTile({ label, value: null, sub: line('Before job history') });
+    return [missing(jobs?.label || 'Jobs'), missing('Job length'), missing('Queue time'), usage, missing('Minutes')];
+  }
+  return [jobsTile(d.jobs, jobs), lengthTile(d.jobs), queueTile(d.jobs), usage, minutesTile(d, providerHref)];
+}

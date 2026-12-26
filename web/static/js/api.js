@@ -147,8 +147,8 @@ export const api = {
     return typeof me?.version === 'string' ? me.version : '';
   },
   // runner_labels and runner_groups scope the runner numbers (Overview.runner_scope).
-  overview: (window, repos = [], labels = [], groups = []) => call('GET', `/api/ui/overview${qs({
-    window, repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),
+  overview: (window, repos = [], labels = [], groups = [], range = null) => call('GET', `/api/ui/overview${qs({
+    ...(range ? { from: range.from, to: range.to } : { window }), repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),
   })}`),
   runnerLabels: (repos, labels, groups, signal) => call('GET', `/api/ui/runner-labels${qs({
     repos: repos.join(','), runner_labels: labels.join(','), runner_groups: groups.join(','),

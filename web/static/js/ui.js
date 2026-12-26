@@ -17,14 +17,14 @@ export function windowOf(ctx, def = '24h', windows = WINDOWS) {
 // the server keeps samples for 7 days.
 export const SAMPLE_WINDOWS = ['1h', '24h', '7d'];
 
-export function windowPicker(ctx, current, windows = WINDOWS) {
+export function windowPicker(ctx, current, windows = WINDOWS, pick = w => ctx.setQuery({ window: w })) {
   return h('div', { class: 'seg', role: 'group', 'aria-label': 'Time window' },
     windows.map(w => h('button', {
       type: 'button',
       class: w === current ? 'on' : null,
       'aria-pressed': w === current ? 'true' : 'false',
       'data-key': `window:${w}`,
-      onclick: () => ctx.setQuery({ window: w }),
+      onclick: () => pick(w),
     }, w)));
 }
 
