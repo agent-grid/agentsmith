@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
-import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, overviewBins, selectedRunners, runnerScope, waitingOverview, waitingTrend, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, QUEUE_UNREAD_MODE, classify, capabilities, queueFields, queueSamples, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, overviewBins, selectedRunners, runnerScope, waitingOverview, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, QUEUE_UNREAD_MODE, classify, capabilities, queueFields, queueSamples, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
@@ -809,13 +809,6 @@ function offeredWindows(oldest, now) {
   return out;
 }
 
-// A fixture's job tiles for count jobs: minutes in proportion, rates and
-// percentiles as they are.
-function scaleJobs(j, count) {
-  if (!j.count) return j;
-  return { ...j, count, minutes: Math.round(j.minutes * count / j.count) };
-}
-
 // Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
 // n and the percentiles from the queue tile's waits, by the day each ended; a
 // day with none is a gap (null). starts: fleet jobs (any creation time) that
@@ -933,17 +926,16 @@ const OVERVIEW_FLEET_WIDE = ['machines', 'runners', 'utilization_pct', 'coverage
 // Those a runner filter narrows (the server's overviewRunnerScoped).
 const OVERVIEW_RUNNER_SCOPED = /^(machines|runners|utilization_pct|coverage_pct|timeseries\..*|waiting\..*)$/;
 
-// Both demos use the same completed job records as job detail. The waiting
-// fixtures supply their own open jobs and have a shorter recorded history.
-function overviewJobs(data, jobFrom, now, only, custom, open) {
-  const since = open ? Date.parse(waitingHistoryStart(T0)) : -Infinity;
-  const rows = jobsInWindow(data, custom ? Math.max(since, jobFrom - 3 * DAY) : jobFrom, now);
-  const records = (open ? rows.filter(j => j.completed_at).concat(open) : rows).filter(j => inFilter(only, j.repo));
-  const all = custom ? records.filter(j => j.created_at >= custom.range.from && j.created_at < custom.range.to) : records;
+// Both demos use the same job records before and after a zoom.
+function overviewJobs(data, jobFrom, now, only, custom, fixture) {
+  const rows = fixture || jobsInWindow(data, custom ? jobFrom - 3 * DAY : jobFrom, now);
+  const records = rows.filter(j => inFilter(only, j.repo));
+  const to = custom ? custom.to : Math.floor(now / S) * S;
+  const all = custom || fixture ? records.filter(j => Date.parse(j.created_at) >= jobFrom && Date.parse(j.created_at) < to) : records;
   const fleet = all.filter(j => j.ran_on === 'fleet' && j.conclusion !== 'skipped');
-  const waits = waitsIn(data, jobFrom, now, only, custom ? records : undefined).filter(j => !custom || j.ended < custom.to);
+  const waits = waitsIn(data, jobFrom, now, only, (custom || fixture) ? records : undefined).filter(j => !(custom || fixture) || j.ended < to);
   const minutesOn = kind => round1(all.filter(j => j.ran_on === kind && j.status === 'completed').reduce((a, j) => a + (j.duration_s || 0), 0) / 60);
-  const recent = custom ? all.filter(j => j.completed_at && j.conclusion !== 'skipped')
+  const recent = custom || fixture ? all.filter(j => j.completed_at && j.conclusion !== 'skipped')
     .sort((a, b) => b.completed_at.localeCompare(a.completed_at) || b.id - a.id).slice(0, 20) : data.jobs
     .filter(j => !j.skipped && j.end <= now && j.end >= now - 30 * DAY && inFilter(only, j.repo))
     .sort((a, b) => b.end - a.end)
@@ -978,7 +970,7 @@ function overview(q, mode, now, custom) {
   const data = scenarioData(mode);
   const only = repoFilter(q);
   const filter = runnerFilter(q);
-  const scope = custom && selectedRunners(filter, only, data.runners, r =>
+  const scope = selectedRunners(filter, only, data.runners, r =>
     RUNNER_GROUPS.find(g => g.owner === r.scope && g.members.includes(r.github_runner_id)));
   const machines = scope ? data.machines.filter(m => scope.some(r => runnerMachine(r) === m)) : data.machines;
   const selected = scope ? { ...data, machines, runners: scope } : data;
@@ -1039,6 +1031,7 @@ function overview(q, mode, now, custom) {
     }
     const queue = custom ? queueSamples(b0, Math.min(b1, queueUntil), queueJobs, queueSince, github.queue?.interval_s || 60)
       : queueFields(b0, b1, queueJobs, queueSince, now, fleetPic.waiting.idle_cant_take, fleetQueueJobs);
+    if (scope) queue.idle_cant_take = null;
     return { b0, b1, online, busy: scope && busy !== null ? Math.min(online, busy) : busy, started, cpu, outside: outside_busy_runners, queue };
   });
   const { util, coverage } = utilFrom(series, machines);
@@ -2556,16 +2549,18 @@ export async function handle(method, path, body, mode) {
     if (route === 'GET /api/ui/overview') {
       const only = repoFilter(q);
       const w = custom ? 'custom' : overviewWindowOf(q);
-      const base = waitingOverview(sampleWindow(w), now, only, runnerFilter(q), custom, open => {
-        const history = overviewJobs(scenarioData(mode), custom.from, now, only, custom, open);
+      const end = Math.floor(now / S) * S;
+      const from = custom ? custom.from : end - OVERVIEW_WIN[w] * S;
+      let trend = [];
+      const base = waitingOverview(sampleWindow(w), now, only, runnerFilter(q), custom, records => {
+        const history = overviewJobs(null, from, now, only, custom, records);
+        if (OVERVIEW_WIN[w] >= 14 * 86400) {
+          trend = queueTrend(history.waits, from, now, history.fleet.map(j => Date.parse(j.started_at)));
+        }
         return { ...history, activity: chartJobs(history.records, now) };
       });
-      const trend = custom ? [] : waitingTrend(OVERVIEW_WIN[w] * S, now, only);
-      // Past 7 days the job tiles follow the trend: the same fleet jobs,
-      // minutes in proportion (the fixture's tiles stand for 7 days).
-      const jobs = trend.length ? scaleJobs(base.jobs, trend.reduce((a, d) => a + d.n, 0)) : base.jobs;
-      return withBurst({ ...markStale(base), jobs, window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
-        history_start: waitingHistoryStart(custom ? T0 : now), queue_trend: trend,
+      return withBurst({ ...markStale(base), window: w, sample_window: sampleWindow(w), windows: offeredWindows(null, 0),
+        history_start: waitingHistoryStart(), queue_trend: trend,
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
       () => waitingOverview('1h', now).waiting, () => waitingOverview('1h', now).live.waiting_earlier_read);
     }

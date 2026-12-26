@@ -92,6 +92,10 @@ export function loadFailed(ctx) {
 // response can paint. Keep parent intervals in this history entry. A link
 // opened in a new tab can always return to the preset.
 async function zoomTo(ctx, range, next) {
+  // The outgoing chart and both return buttons still exist while its
+  // replacement loads. None of them owns the new history entry.
+  if (ctx.main.getAttribute('aria-busy') || (range?.from || null) !== ctx.query.get('from') ||
+      (range?.to || null) !== ctx.query.get('to')) return;
   const zoom = [...(history.state?.zoom || [])];
   const window = ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS);
   if (next) {
@@ -495,7 +499,7 @@ function capabilityPanel(d, win, st) {
   }
   const panel = panelWith(head, null, [
     st ? h('div', { class: 'muted small cap-note', 'data-scope': 'capability-stale' }, 'Waiting jobs: ', staleMark(st), ` ${LIVE_NOTE}`) : null,
-    d.range ? h('div', { class: 'muted small cap-note' }, 'Runner and waiting counts are current. Jobs in range counts the selected period.') : null,
+    d.range ? h('div', { class: 'muted small cap-note' }, 'Only the Jobs in range column follows the selection.') : null,
     table,
     notes.map(t => h('div', { class: 'muted small cap-note', 'data-scope': 'capability-note' }, t)),
   ], true);
@@ -533,6 +537,7 @@ function providersPanel(d, win) {
   ];
   const panel = panelWith([h('h2', null, `${outsideTitle(providers)} · ${(WINDOW_WORDS[win] || win).toLowerCase()}`)], null,
     ui.table(cols, providers, { rowKey: p => `provider:${p.provider}` }), true);
+  panel.classList.add('providers-panel');
   return panel;
 }
 
@@ -650,14 +655,14 @@ function runnersChart(ctx, d, win, fw = () => null) {
   // Under the header, so the header (legend, View data) stays one line.
   const partial = r && r.sample_from && Date.parse(r.sample_from) > Date.parse(r.from);
   const keptNote = partial ? h('div', { class: 'muted small samples-kept-line' },
-    `Runner and queue samples are kept for 7 days. Earlier samples have expired. This chart and utilization cover ${timeSlot(r.sample_from, r.to)}.`) : short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
+    `Earlier samples have expired after 7 days · Chart and utilization cover ${timeSlot(r.sample_from, r.to)}.`) : short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
     `The last 7 days: ${SAMPLES_KEPT}.`) : null;
   const head = [h('h2', null, `Runners · ${words}`), filterNote,
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', `${outsideTitle(outsideProviders(d))} (dashed): jobs running on them, from GitHub job times.`, rs?.scoped
       ? 'How many idle runners couldn\'t take the waiting jobs is recorded for the whole fleet only, so the chart can\'t say it for the runners in this filter. The Busy runners card says it for now.'
       : 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (r && !r.sample_from) {
-    return panelWith(head, null, kit.emptyState({ text: 'Runner and queue samples for this range have expired. Samples are kept for 7 days.', inline: true }), true);
+    return panelWith(head, null, kit.emptyState({ text: 'Runner and queue samples for this range have expired after 7 days.', inline: true }), true);
   }
   if (!has && r) {
     return panelWith(head, null, [keptNote, kit.emptyState({ text: 'No runner or queue samples recorded in this range.', inline: true })], true);
@@ -933,7 +938,7 @@ export function view(ctx, data) {
   else recentBody = kit.emptyState({ text: 'No completed jobs yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true });
   main.appendChild(panelWith([h('h2', null, d.range ? 'Recent completed jobs · selected range' : 'Recent completed jobs')], recent.length ? allJobs : null, recentBody, true));
   // The wide table of runners by label set: detail behind the cards above.
-  const capability = capabilityPanel(d, win, ls.stale);
+  const capability = capabilityPanel(d, win, ls.stale || ls.staleWaits);
   if (capability) main.appendChild(capability);
   // A detail of a setting, so last, whatever is above it.
   const dryRun = dryRunLine(d.burst, ls.stale, !!(d.runner_scope || (sel && sel.repos.length)));

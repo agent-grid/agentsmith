@@ -3,10 +3,10 @@
 import { s } from './dom.js';
 import { timeSlot } from './clock.js';
 
-export function selectTime(svg, { left, top, width, height, start, end, step, preview, reset, select }) {
+export function selectTime(svg, { left, top, width, height, start, end, step, minSpan, preview, reset, select }) {
   const span = end - start;
   const last = Math.ceil(span / step) - 1;
-  if (last < 1) return;
+  if (last < 1 || span < minSpan) return;
   const at = i => Math.min(end, start + i * step);
   const x = t => left + width * (t - start) / span;
   const index = dx => Math.max(0, Math.min(last, Math.floor((dx - left) * span / width / step)));
@@ -38,7 +38,10 @@ export function selectTime(svg, { left, top, width, height, start, end, step, pr
 
   function extend(i) {
     edge = i;
-    const from = at(Math.min(anchor, edge)), to = at(Math.max(anchor, edge) + 1);
+    // A clipped last bucket can be shorter than a legal selection.
+    // Show the same minimum interval that release or Enter will apply.
+    const to = at(Math.max(anchor, edge) + 1);
+    const from = Math.min(at(Math.min(anchor, edge)), to - minSpan);
     bounds = { from, to };
     svg.setAttribute('data-selecting', '');
     band.setAttribute('x', x(from));
@@ -53,11 +56,11 @@ export function selectTime(svg, { left, top, width, height, start, end, step, pr
     const pointer = !!drag;
     cancel();
     if (pointer && range) svg.blur();
-    if (range && range.to - range.from >= 10000) select(range);
+    if (range) select(range);
   }
 
   svg.addEventListener('pointerdown', e => {
-    if (!e.isPrimary || e.button !== 0) return;
+    if (!e.isPrimary || e.button !== 0 || svg.closest?.('main[aria-busy]')) return;
     const p = point(e);
     if (p.x < left || p.x > left + width || p.y < top || p.y > top + height) return;
     svg.focus({ preventScroll: true });
@@ -86,6 +89,7 @@ export function selectTime(svg, { left, top, width, height, start, end, step, pr
   }
   svg.addEventListener('blur', cancel);
   svg.addEventListener('keydown', e => {
+    if (svg.closest?.('main[aria-busy]')) return;
     if (e.key === 'Escape' && events) cancel();
     else if (drag) return;
     else if (e.key === 'Enter' && bounds) commit();

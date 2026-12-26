@@ -280,7 +280,7 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
     label += '. Shift plus Left or Right selects a range. Enter zooms. Escape cancels';
     svg.setAttribute('data-key', 'runners-chart');
     selectTime(svg, {
-      left, top, width: plotW, height: hitH, start: t0, end: t0 + span, step: stepMs, select: onSelect, reset,
+      left, top, width: plotW, height: hitH, start: t0, end: t0 + span, step: stepMs, minSpan: 10000, select: onSelect, reset,
       preview(x, text) {
         if (cur) cur.setAttribute('width', 0);
         const p = new DOMPoint(x, top).matrixTransform(svg.getScreenCTM());
@@ -462,11 +462,12 @@ export function lineChart(container, points, { height = 140, max, fmt = v => v.t
 //   fmt     v → text (default "42%"). step: bucket length in ms (1 h).
 //   muted   draw the line in the offline grey (last-known data).
 let sparkTip = null, sparkOwner = null;
-function hideSparkTip() {
+export function hideSparkTip() {
   if (sparkTip) sparkTip.hidden = true;
   sparkOwner = null;
 }
 function showSparkTip(owner, x, y, lines) {
+  if (owner.closest?.('main[aria-busy]')) return;
   if (!sparkTip) {
     sparkTip = h('div', { class: 'spark-tip', role: 'status', hidden: true });
     document.body.appendChild(sparkTip);

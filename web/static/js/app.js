@@ -5,7 +5,7 @@ import { api, ApiError } from './api.js';
 import * as ui from './ui.js';
 import { themeSwitch, wordmark } from './theme.js';
 import { lucide } from './icons/lucide.js';
-import { redrawCharts } from './charts.js';
+import { hideSparkTip, redrawCharts } from './charts.js';
 import * as kit from './kit/index.js';
 import { forgetWatched } from './projects.js';
 import { announce, renderAround } from './filterpicker.js';
@@ -243,6 +243,9 @@ async function route() {
     const kept = keep ? kit.snapshot(main) : null;
     if (kept && ctx.openFilter?.node.contains(document.activeElement)) kept.focus = null; // it stays where it is
     const horizontal = keep ? [...main.querySelectorAll('.table-wrap')].map(e => e.scrollLeft) : [];
+    // The floating chart tip belongs to the outgoing data, even if
+    // the replacement has no chart (expired samples or a load error).
+    hideSparkTip();
     renderAround(ctx, main, () => mod.view(ctx, data));
     if (keep) {
       window.scrollTo(0, y);
@@ -339,6 +342,7 @@ async function route() {
           ui.flashStale(main, e);
           return;
         }
+        hideSparkTip();
         renderAround(ctx, main, () => {
           // No freshness stamp: nothing was loaded.
           if (mod.title) main.appendChild(ui.pageHead({ ...ctx, page_refresh: false }, mod.title(ctx)));
@@ -374,6 +378,7 @@ async function route() {
       if (url !== location.hash) writeFilterURL(url, replace, zoom);
       const asked = ctx.nav = nextNavigation();
       filtering = true;
+      hideSparkTip();
       main.setAttribute('aria-busy', 'true');
       clearTimeout(timer);
       await ctx.reload({ quiet: true, force: true, filter: true });

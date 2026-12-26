@@ -53,6 +53,13 @@ for (const mode of ["1", "waiting"]) {
     assert.ok(d.timeseries.every((p, i) => p.t === iso(a + i * step * 1000)));
     assert.deepEqual(d.queue_trend, []);
   }
+  const week = await get(mode, "window=7d&runner_labels=linux");
+  const same = await zoom(mode, end - 7 * day, end, "&runner_labels=linux");
+  for (const k of ["machines", "runners", "runner_scope", "jobs", "runner_minutes", "providers"]) {
+    assert.deepEqual(week[k], same[k], mode + " preset vs custom " + k);
+  }
+  assert.ok((await zoom(mode, end - 140 * 3600000, end)).jobs.count <= week.jobs.count);
+  assert.ok(week.timeseries.every(p => p.idle_cant_take === null));
   const cutoff = end - 7 * day;
   const old = await zoom(mode, cutoff - day, cutoff);
   assert.equal(old.range.sample_from, null);
@@ -97,6 +104,8 @@ for (const mode of ["1", "waiting"]) {
   const group = mode === "1" ? "&runner_groups=acme:11" : "&runner_labels=macos";
   const selected = await zoom(mode, a, b, "&repos=acme/web" + group);
   assert.ok(selected.runner_scope.scoped && selected.runners.total > 0 && selected.runners.total < whole.runners.total);
+  const scopedPreset = await get(mode, "window=24h&repos=acme/web" + group);
+  assert.deepEqual(scopedPreset.runners, selected.runners);
   assert.deepEqual(selected.jobs, whole.jobs);
   assert.deepEqual(selected.machine_alerts, whole.machine_alerts);
   assert.ok(selected.timeseries.every(p => p.online_runners <= selected.runners.total && p.idle_cant_take === null));
@@ -123,6 +132,9 @@ assert.ok(outage.timeseries.every(p => p.busy_runners === null && p.online_runne
 assert.equal(outage.utilization_pct, null);
 clock += 30 * minute;
 assert.deepEqual((await period("waiting")).timeseries, earlier.timeseries);
+const shifted = await get("waiting", "window=24h");
+const bucket = shifted.timeseries.find(p => p.t === earlier.range.from);
+assert.equal(bucket.waiting_jobs, Math.max(...earlier.timeseries.map(p => p.waiting_jobs)));
 // Drain changes near the end of a second take effect in that same
 // second, including when the interval is later read from history.
 clock = end + 999;

@@ -269,6 +269,9 @@ table.t .pbar { width: 44px; }
 .chart-back { display: none; }
 @media (max-width: 900px) {
   .chart-back { display: inline-flex; }
+  .chart-back .btn, .stat-row.custom .stat-row-head > .btn { min-height: 44px; }
+  .providers-panel table.t th { white-space: normal; }
+  .providers-panel table.t :is(th, td) { padding-inline: 6px; }
 }
 .chart-footer { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; color: var(--as-text-muted); font-size: 11px; }
 .chart-footer .chart-zone { margin-left: auto; }

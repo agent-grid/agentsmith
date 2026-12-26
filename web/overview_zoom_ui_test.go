@@ -52,6 +52,15 @@ key('Home'); key('ArrowRight'); assert.equal(svg.cursorIndex, 1);
 key('ArrowRight', true); key('Escape'); key('Enter'); assert.equal(ranges.length, 0);
 key('ArrowRight', true); key('Enter');
 assert.deepEqual(ranges.pop(), { from: start + 10000, to: start + 30000 });
+// A short tail alone cannot satisfy the ten-second API minimum.
+key('End'); key('ArrowRight', true);
+assert.equal(+band.attrs.width, 100);
+key('Enter');
+assert.deepEqual(ranges.pop(), { from: end - 10000, to: end });
+pointer('pointerdown', 172); pointer('pointermove', 190);
+assert.equal(+band.attrs.width, 100);
+pointer('pointerup', 190);
+assert.deepEqual(ranges.pop(), { from: end - 10000, to: end });
 const gaps = pts.map(p => ({ t: p.t }));
 assert.equal(ch.runnerSummary(gaps, 10, end).noDataS, 35);
 assert.equal(ch.waitingSummary(gaps, 10, end).noDataS, 35);
@@ -77,12 +86,12 @@ async function draw() {
   ov.view(ctx, d);
   return d.ov;
 }
-function zoom() {
+function zoom(whole = false) {
   const chart = find(n => n.classList?.contains('runner-states'));
   chart.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 218 });
   chart.getScreenCTM = () => ({});
   globalThis.DOMPoint = class { matrixTransform() { return { x: 100, y: 100 }; } };
-  for (const [index, key] of ['Home', 'ArrowRight', 'ArrowRight', 'Enter'].entries()) {
+  for (const [index, key] of ['Home', whole ? 'Home' : 'ArrowRight', whole ? 'End' : 'ArrowRight', 'Enter'].entries()) {
     for (const f of chart.listeners.keydown) f({ key, shiftKey: index === 2, preventDefault() { this.defaultPrevented = true; } });
   }
 }
@@ -95,6 +104,10 @@ assert.equal(Date.parse(first.range.to) - Date.parse(first.range.from), 7200000)
 assert.match(main.textContent, /Custom · .* to .* (P[TSD]+|UTC)/);
 assert.equal(query.get('runner_labels'), 'linux');
 const original = query.toString();
+const initialState = history.state;
+zoom(true);
+assert.equal(history.state, initialState);
+assert.equal(query.toString(), original);
 assert.deepEqual((await draw()).range.to, first.range.to);
 zoom();
 const inner = await draw();
@@ -104,6 +117,16 @@ click('Zoom out');
 assert.equal(query.toString(), original);
 await draw(); click('Back to 7d'); assert.equal(query.has('from'), false);
 assert.equal((await draw()).window, '7d');
+const { handle } = await import("./js/mock.js");
+for (const mode of ['paused', 'queuestale']) {
+  const d = await ov.load(ctx);
+  d.ov = await handle("GET", "/api/ui/overview?from=" + first.range.from + "&to=" + first.range.to, null, mode);
+  main.replaceChildren();
+  ov.view(ctx, d);
+  const panel = find(n => n.classList?.contains('capability-panel'));
+  assert.match(panel.textContent, /Waiting, last known/);
+  assert.doesNotMatch(panel.textContent, /waiting counts are current/);
+}
 const daysAgo = n => new Date(Math.floor(Date.now()/1000)*1000 - n * 86400e3).toISOString().replace('.000Z', 'Z');
 change({ from: daysAgo(9), to: daysAgo(6) });
 await draw(); assert.match(main.textContent, /Earlier samples have expired/);

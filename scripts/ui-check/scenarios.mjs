@@ -195,6 +195,93 @@ export const SCENARIOS = [
     const [count, listed] = await page.run(s => [parseInt(document.querySelector(s).textContent, 10), document.querySelectorAll('[data-scope="tile:Machines online"] .tip-list')[0].children.length], OFFLINE);
     same(listed, count);
   } },
+  { name: 'overview-zoom', views: only('desktop-light', 'phone-dark'), async run(page) {
+    const chart = 'main:not([aria-busy]) .runner-states', undo = '.custom .stat-row-head > button';
+    const zoom = (start = 'Home') => page.run(start => {
+      const svg = document.querySelector('.runner-states');
+      svg.focus();
+      for (const key of [start, start === 'Home' ? 'ArrowRight' : 'ArrowLeft', 'Enter']) {
+        svg.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey: key.startsWith('Arrow'), cancelable: true }));
+      }
+    }, start);
+    const hidden = () => page.run(() => !document.querySelector('.spark-tip:not([hidden])'));
+    await page.goto('/?mock=waiting#/overview?window=7d');
+    await page.see(chart);
+    await zoom();
+    await page.see(undo, 'Back to 7d');
+    const parent = await page.run(() => location.hash);
+    // Hold the inner zoom. Another selection and either return button on
+    // the old view cannot add or remove a level before the new one renders.
+    await page.run(async () => {
+      const { api } = await import('/js/api.js');
+      const load = api.overview;
+      api.overview = async (...args) => {
+        api.overview = load;
+        await new Promise(done => { window.releaseZoom = done; });
+        return load(...args);
+      };
+    });
+    await zoom();
+    await page.wait('pending zoom', () => !!window.releaseZoom);
+    await zoom('End');
+    same(await page.run(() => history.state.zoom.length), 1);
+    for (const button of [undo, '.chart-back button']) {
+      await page.run(s => document.querySelector(s).click(), button);
+      same(await page.run(() => history.state.zoom.length), 1);
+    }
+    ok(await hidden());
+    await page.run(() => window.releaseZoom());
+    await page.see(undo, 'Zoom out');
+    await page.click(undo);
+    await page.see(chart);
+    same(await page.run(() => location.hash), parent);
+    // A failed zoom drops the old plot and tip. Retry the exact child.
+    await page.run(async () => {
+      const { api, ApiError } = await import('/js/api.js');
+      const load = api.overview;
+      api.overview = async () => { api.overview = load; throw new ApiError(500); };
+    });
+    await zoom();
+    await page.see('main button', 'Retry');
+    const failed = await page.run(() => location.hash);
+    ok(await hidden());
+    await page.run(() => [...document.querySelectorAll('main button')].find(b => b.textContent.includes('Retry')).click());
+    await page.see(undo, 'Zoom out');
+    same(await page.run(() => location.hash), failed);
+    await page.click(undo);
+    await page.see(undo, 'Back to 7d');
+    await page.click(undo);
+    await page.see('main:not([aria-busy]) .seg button.on', '7d');
+    same(await page.run(() => location.hash), '#/overview?window=7d');
+  } },
+
+  // Let the retained tail of one fixed URL expire with a tooltip open.
+  { name: 'overview-zoom-expiry', views: only('desktop-dark'), async run(page) {
+    await page.goto('/?mock=waiting#/overview');
+    await page.see('.runner-states');
+    const hash = await page.run(() => {
+      const cutoff = Math.floor(Date.now() / 1000) * 1000 - 7 * 86400000;
+      const iso = t => new Date(t).toISOString().replace('.000Z', 'Z');
+      location.hash = '#/overview?' + new URLSearchParams({ window: '7d', from: iso(cutoff - 3600000), to: iso(cutoff + 60000) });
+      return location.hash;
+    });
+    await page.see('.samples-kept-line');
+    const jobs = () => page.run(() => document.querySelector('.custom .stat-value').textContent);
+    const before = await jobs();
+    ok(parseInt(before, 10) > 0);
+    await page.run(() => document.querySelector('.runner-states').showPoint(0));
+    await page.see('.spark-tip');
+    await page.run(() => {
+      const now = Date.now();
+      Date.now = () => now + 120000;
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.see('main', 'Samples expired');
+    same(await page.run(() => location.hash), hash);
+    same(await jobs(), before);
+    ok(await page.run(() => !document.querySelector('.spark-tip:not([hidden])')));
+  } },
+
   { name: 'overview-window-cards', views: VIEWS, async run(page, env) {
     const CARD = '.stat-grid.five > .stat';
     const level = () => page.run(s => {
