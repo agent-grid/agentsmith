@@ -938,7 +938,8 @@ export function view(ctx, data) {
   else recentBody = kit.emptyState({ text: 'No completed jobs yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true });
   main.appendChild(panelWith([h('h2', null, d.range ? 'Recent completed jobs · selected range' : 'Recent completed jobs')], recent.length ? allJobs : null, recentBody, true));
   // The wide table of runners by label set: detail behind the cards above.
-  const capability = capabilityPanel(d, win, ls.stale || ls.staleWaits);
+  // A fixed view labels the last known queue count next to Jobs in range.
+  const capability = capabilityPanel(d, win, ls.stale || (d.range && ls.staleWaits));
   if (capability) main.appendChild(capability);
   // A detail of a setting, so last, whatever is above it.
   const dryRun = dryRunLine(d.burst, ls.stale, !!(d.runner_scope || (sel && sel.repos.length)));

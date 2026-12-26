@@ -1207,10 +1207,14 @@ export function waitingOverview(win, now, only = null, filter = null, custom = n
   const scope = selectedRunners(filter, only), pic = picture(now, only, scope, history?.fleet), runners = scope || RUNNERS;
   const online = runners.length, busy = runners.filter(r => r.busy).length;
   const hosts = scope ? new Set(scope.map(r => r.machine)).size : MACHINES.length;
-  // Past buckets clipped to the runners in scope; can't take is fleet-wide only.
+  // The fixture simulates one fleet curve. Scale its busy average by
+  // the selected share of runners instead of assigning them all the work.
   const bins = overviewBins(win, now, custom);
-  const points = series(bins, now, only, history).map(p => (!scope ? p : { ...p, online_runners: online ? Math.min(p.online_runners, online) : null,
-    busy_runners: online ? Math.min(p.busy_runners, online) : null, cpu_pct: online ? p.cpu_pct : null, idle_cant_take: null }));
+  const points = series(bins, now, only, history).map(p => ({
+    ...p, online_runners: online || null,
+    busy_runners: online ? Math.round(Math.min(1, p.busy_runners / RUNNERS.length) * online * 100) / 100 : null,
+    cpu_pct: online ? p.cpu_pct : null, idle_cant_take: scope ? null : p.idle_cant_take,
+  }));
   const sampled = online && points.length;
   const used = sampled && points.reduce((sum, p, i) => sum + p.busy_runners * (bins[i][1] - bins[i][0]), 0);
   return {
