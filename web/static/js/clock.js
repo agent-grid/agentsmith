@@ -66,8 +66,8 @@ const valid = t => t !== null && t !== undefined && t !== '' && !Number.isNaN(ne
 
 // "14:42", without the zone: only for a chart's ticks and the first end of a
 // range that names the zone at its other end.
-export function bareTime(t) {
-  return valid(t) ? new Date(t).toLocaleTimeString('en-GB', HM) : '';
+export function bareTime(t, seconds = false) {
+  return valid(t) ? new Date(t).toLocaleTimeString('en-GB', seconds ? { ...HM, second: '2-digit' } : HM) : '';
 }
 
 // "14:42 PT"; '' without a time.
@@ -81,8 +81,22 @@ export function clockRange(from, to) {
 }
 
 // "02 Dec, 14:42 PT": the day in two digits, so table cells line up.
-export function stamp(t, day = '2-digit') {
-  return valid(t) ? `${new Date(t).toLocaleString('en-GB', { month: 'short', day, ...HM })} ${zoneName(t)}` : '';
+export function stamp(t, day = '2-digit', seconds = false) {
+  const opts = { month: 'short', day, ...HM, second: seconds ? '2-digit' : undefined };
+  return valid(t) ? `${new Date(t).toLocaleString('en-GB', opts)} ${zoneName(t)}` : '';
+}
+
+// Use the chart's zone, naming both offsets across a clock change. Include
+// seconds when a boundary would otherwise name a different instant.
+export function timeSlot(from, to) {
+  const a = new Date(from), b = new Date(to);
+  const date = { month: 'short', day: 'numeric' };
+  if (a.getFullYear() !== b.getFullYear() || a.getFullYear() !== new Date().getFullYear()) date.year = 'numeric';
+  const seconds = !!(a.getSeconds() || b.getSeconds());
+  const changes = a.getTimezoneOffset() !== b.getTimezoneOffset();
+  const start = `${a.toLocaleDateString('en-GB', date)} ${bareTime(a, seconds)}`;
+  const end = a.toDateString() === b.toDateString() ? '' : b.toLocaleDateString('en-GB', date) + ' ';
+  return `${start}${changes ? ' ' + zoneWithOffset(a) : ''} to ${end}${bareTime(b, seconds)} ${changes ? zoneWithOffset(b) : zoneName(b)}`;
 }
 
 // "92 last read 14:42 PT": of a count, the jobs an earlier sync read

@@ -619,6 +619,15 @@ type Counts struct {
 	Reserved int `json:"reserved,omitempty"`
 }
 
+// OverviewRange describes a fixed selection [From, To). SampleFrom is the
+// first retained second, or null when the whole selection has expired.
+type OverviewRange struct {
+	From       time.Time  `json:"from"`
+	To         time.Time  `json:"to"`
+	StepS      int        `json:"step_s"`
+	SampleFrom *time.Time `json:"sample_from"`
+}
+
 type Overview struct {
 	// JobsFrozenSince: GitHubStatus.JobsFrozenSince; first, absent while current.
 	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"`
@@ -630,6 +639,8 @@ type Overview struct {
 	// coverage and the timeseries. Machine samples are kept 7 days, so for
 	// a longer window it is "7d" (the last 7 days), else the window itself.
 	SampleWindow string `json:"sample_window"`
+	// Range is present only when Window and SampleWindow are both "custom".
+	Range *OverviewRange `json:"range,omitempty"`
 	// HistoryStart is when the oldest job record was created (under a
 	// project filter, the oldest of those repos); null with no jobs. A
 	// window that starts before it holds less job history than its name.

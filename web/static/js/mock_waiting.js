@@ -466,6 +466,20 @@ export function queueFields(bt, b1, jobs, since, now, idleCantTake = 0, fleetJob
   return { waiting_jobs: n, waiting_oldest_s: n ? Math.round(oldest / S) : 0, idle_cant_take: fleetWaited ? idleCantTake : 0 };
 }
 
+// Regroup the same simulated reads at every zoom. Between reads the
+// previous sample holds. The simulator has no recorded idle-runner band.
+export function queueSamples(a, b, jobs, since, interval) {
+  const out = { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null };
+  if (a >= b || b <= since) return out;
+  const step = interval * S;
+  for (let t = since + Math.max(0, Math.floor((a - since) / step)) * step; t < b; t += step) {
+    const read = queueFields(t, t + 1, jobs, since, t);
+    out.waiting_jobs = Math.max(out.waiting_jobs, read.waiting_jobs);
+    out.waiting_oldest_s = Math.max(out.waiting_oldest_s, read.waiting_oldest_s);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Fixtures: ?mock=waiting and ?mock=saturated share every function below;
 // useFixture(mode) picks the data.
@@ -1024,12 +1038,12 @@ const inFilter = (only, repo) => !only || only.has(repo.toLowerCase());
 // The runners a runner filter selects (the server's runnersInScope), or null
 // without one. filter: { labels: [label], groups: Set of "owner:id" }, lower
 // case. A runner whose labels are not known counts for its proven ones.
-function selectedRunners(filter, only) {
+export function selectedRunners(filter, only, runners = RUNNERS, group = groupOf) {
   if (!filter || (!filter.labels.length && !filter.groups.size)) return null;
-  return RUNNERS.filter(r => {
-    const g = groupOf(r), viaGroup = !!g && (!only || g.repos.some(x => only.has(x)));
+  return runners.filter(r => {
+    const g = group(r), viaGroup = !!g && (!only || g.repos.some(x => only.has(x)));
     if (filter.groups.size ? !(g && filter.groups.has(`${g.owner}:${g.id}`) && viaGroup) : !viaGroup && !inFilter(only, r.scope || '')) return false;
-    return hasAll(r.labels, filter.labels);
+    return hasAll(r.labels || r.github_labels || [], filter.labels);
   });
 }
 
@@ -1053,7 +1067,7 @@ function noAgentNamed(now, only, filter) {
 
 // scope: a runner filter's runners, or null. The same jobs are then matched
 // against those only (the server's waitPicture.scoped).
-function picture(now, only = null, scope = null) {
+function picture(now, only = null, scope = null, history = null) {
   const view = list => list.map(r => {
     const m = MACHINES[r.machine];
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope, labels: r.labels, unknown: r.unknown, busy: r.busy, repos: r.repos,
@@ -1064,7 +1078,7 @@ function picture(now, only = null, scope = null) {
   const runners = view(RUNNERS), pic = classify(runners, jobs, now, listing);
   pic.waiting = staleWaiting(pic.waiting, fixtureGitHub(now));
   // Window demand: each repo's jobs, spread over what its workflows ask for.
-  const demand = Object.keys(JOBS).filter(repo => inFilter(only, repo)).flatMap(repo => {
+  const demand = history || Object.keys(JOBS).filter(repo => inFilter(only, repo)).flatMap(repo => {
     const rows = FX.ROUTING(repo);
     return rows.map(([, , labels]) => ({ repo, labels, n: Math.round(JOBS[repo].count / rows.length) }));
   });
@@ -1091,33 +1105,50 @@ const WIN = { '1h': 3600, '24h': 86400, '7d': 7 * 86400 };
 const STEP = { '1h': 60, '24h': 300, '7d': 3600 };
 const QUEUE_SINCE = T0 - 18 * HOUR;
 
+// Both Overview charts end at the last whole second or at the selected
+// upper bound. Neither edge extends to an aligned minute or hour.
+export function overviewBins(win, now, custom) {
+  const to = custom ? custom.to : Math.floor(now / S) * S;
+  const from = custom ? custom.sampleFrom : to - WIN[win] * S;
+  const step = (custom ? custom.range.step_s : STEP[win]) * S;
+  const bins = [];
+  for (let t = from; t < to; t += step) bins.push([t, Math.min(t + step, to)]);
+  return bins;
+}
+
 // Stretches where jobs waited (FX.EPISODES): [start ago, end ago, most
 // waiting, idle that couldn't take them], newest last; the last one is now.
 
 // Every waiting stretch is acme/web's: a filter without it has none, while
 // the can't-take band (a runner band) stays fleet-wide.
-function series(win, now, only = null) {
+function series(bins, now, only, history) {
   const lane = inFilter(only, FX.LANE_REPO);
-  const step = STEP[win] * S;
-  const from = now - WIN[win] * S;
+  // Episodes are relative to fixture load. Zooming must not move an
+  // episode from the present to the right edge of a historical selection.
+  const origin = history ? T0 : now;
+  const queue = history && FX.QUEUE?.(T0);
+  const until = queue?.stale ? Date.parse(queue.read_at) : FX.PAUSED ? PAUSED_SINCE : now;
   const pts = [];
-  for (let bt = from; bt < now - 1; bt += step) {
-    const b1 = bt + step;
+  for (const [bt, b1] of bins) {
     const x = bt / HOUR;
     // Busy 2–4 of 8: the chart's headroom the waiting jobs can't use.
     const busy = Math.round((3 + Math.sin(x * 0.9) * 0.8 + Math.sin(x * 2.3) * 0.4) * 100) / 100;
     const p = { t: iso(bt), jobs_started: Math.max(0, Math.round(2 + Math.sin(x * 1.7) * 2)), busy_runners: busy, online_runners: RUNNERS.length, cpu_pct: Math.round(busy * 9 + 8), outside_busy_runners: 0 };
+    if (history) Object.assign(p, history.activity(bt, b1));
     // No queue sample while sync is paused: no data, never 0.
-    if (b1 <= QUEUE_SINCE || (FX.PAUSED && bt >= PAUSED_SINCE)) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
+    if (b1 <= QUEUE_SINCE || bt >= until) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
     else {
       let n = 0, oldest = 0, cant = 0;
+      const last = Math.min(b1, until);
+      const read = history ? origin + Math.floor((last - 1 - origin) / MIN) * MIN : last;
       for (const [s, e, most, idle] of EPISODES) {
-        const s0 = now - s, e0 = now - e;
-        if (bt < e0 && b1 > s0) {
+        const s0 = origin - s, e0 = origin - e;
+        const end = Math.min(read, e0);
+        if (bt < e0 && end > Math.max(s0, QUEUE_SINCE)) {
           // Rises to the most at the end of the stretch.
-          const frac = Math.min(1, (Math.min(b1, e0) - s0) / Math.max(step, e0 - s0));
+          const frac = Math.min(1, (end - s0) / (history ? e0 - s0 : Math.max(b1 - bt, e0 - s0)));
           n = Math.max(n, Math.max(1, Math.round(most * frac)));
-          oldest = Math.max(oldest, Math.round((Math.min(b1, e0) - s0) / S));
+          oldest = Math.max(oldest, Math.round((end - s0) / S));
           cant = Math.max(cant, idle);
         }
       }
@@ -1170,29 +1201,33 @@ export function waitingTrend(winMs, now, only = null) {
 }
 
 // Overview.runner_scope for a runner filter's runners (scope).
-function runnerScope(filter, scope) {
+export function runnerScope(filter, scope, runners = RUNNERS, groups = FX.GROUPS || []) {
   const hosts = new Set(scope.map(r => r.machine));
   return {
     labels: [...filter.labels].sort(),
     groups: [...filter.groups].sort().map(key => {
-      const [owner, id] = key.split(':'), g = (FX.GROUPS || []).find(x => x.owner === owner && x.id === Number(id));
+      const [owner, id] = key.split(':'), g = groups.find(x => x.owner === owner && x.id === Number(id));
       return { key, owner, id: Number(id), name: g ? g.name : '' };
     }),
     ...(filter.groups.size ? { groups_status: 'available' } : {}),
     scoped: true,
-    shared_machines: [...hosts].filter(m => RUNNERS.some(r => r.machine === m && !scope.includes(r))).length,
+    shared_machines: [...hosts].filter(m => runners.some(r => r.machine === m && !scope.includes(r))).length,
   };
 }
 
 // filter: the request's runner filter (selectedRunners), or null.
-export function waitingOverview(win, now, only = null, filter = null) {
+export function waitingOverview(win, now, only = null, filter = null, custom = null, readHistory) {
   const open = LIVE.filter(j => inFilter(only, j.repo)).sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const scope = selectedRunners(filter, only), pic = picture(now, only, scope), runners = scope || RUNNERS;
+  const history = custom && readHistory(open);
+  const scope = selectedRunners(filter, only), pic = picture(now, only, scope, history?.fleet), runners = scope || RUNNERS;
   const online = runners.length, busy = runners.filter(r => r.busy).length;
   const hosts = scope ? new Set(scope.map(r => r.machine)).size : MACHINES.length;
   // Past buckets clipped to the runners in scope; can't take is fleet-wide only.
-  const points = series(win, now, only).map(p => (!scope ? p : { ...p, online_runners: online ? Math.min(p.online_runners, online) : null,
+  const bins = overviewBins(win, now, custom);
+  const points = series(bins, now, only, history).map(p => (!scope ? p : { ...p, online_runners: online ? Math.min(p.online_runners, online) : null,
     busy_runners: online ? Math.min(p.busy_runners, online) : null, cpu_pct: online ? p.cpu_pct : null, idle_cant_take: null }));
+  const sampled = custom && online && points.length;
+  const used = sampled && points.reduce((sum, p, i) => sum + p.busy_runners * (bins[i][1] - bins[i][0]), 0);
   return {
     window: win,
     ...(scope ? { runner_scope: runnerScope(filter, scope) } : {}),
@@ -1202,6 +1237,8 @@ export function waitingOverview(win, now, only = null, filter = null) {
     utilization_pct: 41, coverage_pct: 100, hosted_minutes: 0, other_minutes: 0, providers: [],
     running: open.slice(0, LIVE_CAP), live: openTotals(open),
     recent: [],
+    ...(custom && { range: custom.range, ...history.fields, coverage_pct: sampled ? 100 : 0,
+      utilization_pct: sampled ? Math.round(1000 * used / (online * (custom.to - custom.sampleFrom))) / 10 : null }),
     timeseries: points,
     github: fixtureGitHub(now),
     agents: { behind: 0, ahead: 0, rejected: 0 },

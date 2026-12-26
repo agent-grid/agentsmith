@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -107,18 +108,96 @@ func offeredWindows(oldest *time.Time, now time.Time) []string {
 	return out
 }
 
-// parseOverviewWindow is parseWindow for the Overview's windows.
-func parseOverviewWindow(w http.ResponseWriter, r *http.Request, def string) (string, time.Duration, bool) {
-	name := r.URL.Query().Get("window")
-	if name == "" {
-		name = def
+// The store reads through last (inclusive). Durations, drains and bucket
+// overlaps use to instead. Only a preset includes events at to itself.
+type overviewWindow struct {
+	name, sampleWindow    string
+	from, to, last        time.Time
+	sampleFrom, queueFrom time.Time
+	bucket                time.Duration
+	custom                *api.OverviewRange
+}
+
+func presetOverviewWindow(name string, d time.Duration, now time.Time) overviewWindow {
+	sampleWindow, sd := sampleSpan(name, d)
+	from := now.Add(-sd)
+	return overviewWindow{name: name, sampleWindow: sampleWindow, from: now.Add(-d), to: now, last: now,
+		sampleFrom: from, queueFrom: from.Add(-queueSampleSpanMax), bucket: bucketFor(sd)}
+}
+
+func parseOverviewWindow(w http.ResponseWriter, r *http.Request, now time.Time) (overviewWindow, bool) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		badRequest(w, "invalid overview query")
+		return overviewWindow{}, false
 	}
-	d, ok := overviewWindows[name]
-	if !ok {
-		badRequest(w, "window must be one of 1h, 24h, 7d, 14d, 30d, 90d")
-		return "", 0, false
+	if !q.Has("from") && !q.Has("to") {
+		name := q.Get("window")
+		if name == "" {
+			name = "24h"
+		}
+		d, ok := overviewWindows[name]
+		if !ok {
+			badRequest(w, "window must be one of 1h, 24h, 7d, 14d, 30d, 90d")
+			return overviewWindow{}, false
+		}
+		return presetOverviewWindow(name, d, now), true
 	}
-	return name, d, true
+	if q.Has("window") || len(q["from"]) != 1 || len(q["to"]) != 1 {
+		badRequest(w, "provide from and to once each, without window")
+		return overviewWindow{}, false
+	}
+	// Parse alone also accepts fractional seconds and non-UTC offsets.
+	parse := func(v string) (time.Time, bool) {
+		t, err := time.Parse(time.RFC3339, v)
+		return t, err == nil && t.UTC().Format(time.RFC3339) == v
+	}
+	from, fromOK := parse(q.Get("from"))
+	to, toOK := parse(q.Get("to"))
+	// The store uses Go's zero time for an open bound. Dashboard history
+	// uses Unix timestamps and can never predate the epoch.
+	if !fromOK || !toOK || from.Unix() < 0 {
+		badRequest(w, "use whole-second RFC 3339 UTC times ending in Z from 1970 onward")
+		return overviewWindow{}, false
+	}
+	d := to.Sub(from)
+	if d < 10*time.Second || d > 7*24*time.Hour || to.After(now) {
+		badRequest(w, "range must last 10 seconds to 7 days and end no later than now")
+		return overviewWindow{}, false
+	}
+	bucket := customOverviewBucket(d)
+	retained := now.Truncate(time.Second).Add(-store.SampleRetention)
+	start := from
+	if start.Before(retained) {
+		start = retained
+	}
+	// A queue reading before the selection can still cover its start,
+	// but never read expired rows waiting for the next janitor run.
+	queueFrom := start.Add(-queueSampleSpanMax)
+	if queueFrom.Before(retained) {
+		queueFrom = retained
+	}
+	bounds := &api.OverviewRange{From: from, To: to, StepS: int(bucket / time.Second)}
+	if start.Before(to) {
+		bounds.SampleFrom = &start
+	}
+	return overviewWindow{name: "custom", sampleWindow: "custom", from: from, to: to, last: to.Add(-time.Second),
+		sampleFrom: start, queueFrom: queueFrom, bucket: bucket, custom: bounds}, true
+}
+
+func customOverviewBucket(d time.Duration) time.Duration {
+	switch {
+	case d <= 30*time.Minute:
+		return 10 * time.Second
+	case d <= 4*time.Hour:
+		return time.Minute
+	case d <= 24*time.Hour:
+		return 5 * time.Minute
+	case d <= 3*24*time.Hour:
+		return 15 * time.Minute
+	default:
+		return 30 * time.Minute
+	}
 }
 
 // sampleSpan is the span an answer built from machine samples (kept 7

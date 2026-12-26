@@ -1,0 +1,117 @@
+package web
+
+import "testing"
+
+// Drive the real chart handlers, including hit testing under SVG scaling.
+func TestRunnerZoom(t *testing.T) {
+	t.Parallel()
+	runJS(t, cardHarness+`
+import assert from 'node:assert/strict';
+const ch = await import('./js/charts.js');
+globalThis.addEventListener = () => {};
+Node.prototype.removeChild = n => n.remove();
+globalThis.DOMPoint = class {
+  constructor(x, y) { this.x = x; this.y = y; }
+  matrixTransform(scale) { return new DOMPoint(this.x * scale, this.y * scale); }
+};
+const start = Date.parse('2026-11-01T08:59:40Z'), end = start + 35000;
+const pts = [0, 1, 2, 3].map(i => ({ t: new Date(start + i * 10000).toISOString(), busy_runners: 1, online_runners: 2, waiting_jobs: 2 }));
+const ranges = [];
+const svg = ch.runnerStates({ clientWidth: 390 }, pts, {
+  stepMs: 10000, endMs: end, waiting: true, height: 218, tip: () => ['Bucket'], label: 'Runners', onSelect: r => ranges.push(r),
+});
+svg.getScreenCTM = () => ({ inverse: () => 2 });
+svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 195, height: 109 });
+let capture;
+svg.setPointerCapture = id => capture = id;
+svg.releasePointerCapture = () => capture = null;
+svg.hasPointerCapture = id => capture === id;
+const fire = (name, e) => { for (const f of svg.listeners[name]) f(e); };
+const pointer = (type, x, y = 60) => fire(type, { clientX: x, clientY: y, pointerId: 1, button: 0, isPrimary: true });
+const key = (key, shiftKey = false) => fire('keydown', { key, shiftKey, preventDefault() { this.defaultPrevented = true; } });
+const band = svg.kids.find(n => n.attrs?.class === 'chart-selection');
+const tip = () => document.body.kids.at(-1).textContent;
+pointer('pointerdown', 30); pointer('pointerup', 32);
+assert.match(tip(), /Bucket/);
+for (const event of ['Escape', 'pointercancel', 'lostpointercapture', 'blur']) {
+  pointer('pointerdown', 25); pointer('pointermove', 138);
+  assert.equal(+band.attrs.width, 300);
+  assert.match(tip(), /00:00:10|01:00:10/);
+  assert.match(tip(), /UTC.*7.*to.*UTC.*8/);
+  if (event === 'Escape') key(event); else pointer(event, 138);
+  pointer('pointerup', 138);
+  assert.equal(+band.attrs.width, 0);
+}
+pointer('pointerdown', 70); pointer('pointermove', 72, 135); pointer('pointercancel', 72, 135);
+assert.equal(ranges.length, 0);
+pointer('pointerdown', 186, 93); pointer('pointermove', 80, 93); pointer('pointerup', 80, 93);
+assert.deepEqual(ranges.pop(), { from: start + 10000, to: end });
+pointer('pointerdown', 90); pointer('pointerup', -10);
+assert.deepEqual(ranges.pop(), { from: start, to: start + 20000 });
+key('Home'); key('ArrowRight'); assert.equal(svg.cursorIndex, 1);
+key('ArrowRight', true); key('Escape'); key('Enter'); assert.equal(ranges.length, 0);
+key('ArrowRight', true); key('Enter');
+assert.deepEqual(ranges.pop(), { from: start + 10000, to: start + 30000 });
+const gaps = pts.map(p => ({ t: p.t }));
+assert.equal(ch.runnerSummary(gaps, 10, end).noDataS, 35);
+assert.equal(ch.waitingSummary(gaps, 10, end).noDataS, 35);
+assert.ok(!svg.textContent.includes('waiting now'));
+process.exit(0);`)
+}
+
+// Follow the Overview load path and operate the picker and SVG as a reader.
+func TestOverviewFixedRange(t *testing.T) {
+	t.Parallel()
+	runJS(t, `globalThis.GH_STATE = 'connected';`+cardHarness+`
+import assert from 'node:assert/strict';
+globalThis.addEventListener = () => {};
+Node.prototype.removeChild = n => n.remove();
+const main = new Node('main'), query = new URLSearchParams('window=7d&runner_labels=linux');
+const change = next => { for (const [k,v] of Object.entries(next)) if (v) query.set(k,v); else query.delete(k); };
+const ctx = { main, query, setQuery: change, setFilter(next, state) { change(next); history.state = state; } };
+function find(test) { let hit; walk(main, n => { if (!hit && test(n)) hit = n; }); assert.ok(hit); return hit; }
+function click(text) { find(n => n.tag === 'button' && n.textContent.trim() === text).listeners.click[0](); }
+async function draw() {
+  const d = await ov.load(ctx);
+  main.replaceChildren();
+  ov.view(ctx, d);
+  return d.ov;
+}
+function zoom() {
+  const chart = find(n => n.classList?.contains('runner-states'));
+  chart.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 218 });
+  chart.getScreenCTM = () => ({});
+  globalThis.DOMPoint = class { matrixTransform() { return { x: 100, y: 100 }; } };
+  for (const [index, key] of ['Home', 'ArrowRight', 'ArrowRight', 'Enter'].entries()) {
+    for (const f of chart.listeners.keydown) f({ key, shiftKey: index === 2, preventDefault() { this.defaultPrevented = true; } });
+  }
+}
+await draw();
+zoom();
+const first = await draw();
+assert.equal(first.window, 'custom');
+assert.equal(first.range.step_s, 60);
+assert.equal(Date.parse(first.range.to) - Date.parse(first.range.from), 7200000);
+assert.match(main.textContent, /Custom · .* to .* (P[TSD]+|UTC)/);
+assert.equal(query.get('runner_labels'), 'linux');
+const original = query.toString();
+assert.deepEqual((await draw()).range.to, first.range.to);
+zoom();
+const inner = await draw();
+assert.equal(inner.range.step_s, 10);
+assert.equal(Date.parse(inner.range.to) - Date.parse(inner.range.from), 120000);
+click('Zoom out');
+assert.equal(query.toString(), original);
+await draw(); click('Back to 7d'); assert.equal(query.has('from'), false);
+assert.equal((await draw()).window, '7d');
+const daysAgo = n => new Date(Math.floor(Date.now()/1000)*1000 - n * 86400e3).toISOString().replace('.000Z', 'Z');
+change({ from: daysAgo(9), to: daysAgo(6) });
+await draw(); assert.match(main.textContent, /Earlier samples have expired/);
+change({ to: daysAgo(8) });
+await draw(); assert.match(main.textContent, /Samples expired/); assert.match(main.textContent, /samples for this range have expired/);
+assert.doesNotMatch(main.textContent, /Busy in/);
+click('1h'); assert.equal(query.has('to'), false); assert.equal(query.has('from'), false);
+assert.equal((await draw()).window, '1h');
+query.append('to', daysAgo(1)); await assert.rejects(ov.load(ctx), /start and one end/);
+process.exit(0);`)
+}

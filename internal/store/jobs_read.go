@@ -795,9 +795,21 @@ func (s *Store) JobWorkflowAttempts(ctx context.Context, from, to time.Time) ([]
 	return out, rows.Err()
 }
 
+// JobStarts keeps the preset chart's population: jobs created and started
+// in the sample window.
 func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.Duration, repos ...string) (map[int]int, error) {
+	return s.jobStarts(ctx, from, from, to, bucket, repos...)
+}
+
+// JobStartsByTime includes jobs that were already waiting at the left
+// edge of a selection. Bound the indexed creation scan as for Waits.
+func (s *Store) JobStartsByTime(ctx context.Context, from, to time.Time, bucket time.Duration, repos ...string) (map[int]int, error) {
+	return s.jobStarts(ctx, from.Add(-maxWait), from, to, bucket, repos...)
+}
+
+func (s *Store) jobStarts(ctx context.Context, createdFrom, from, to time.Time, bucket time.Duration, repos ...string) (map[int]int, error) {
 	filter := ""
-	args := []any{from.Unix(), int64(bucket / time.Second), from.Unix(), to.Unix(), from.Unix(), to.Unix()}
+	args := []any{from.Unix(), int64(bucket / time.Second), createdFrom.Unix(), to.Unix(), from.Unix(), to.Unix()}
 	if len(repos) > 0 {
 		filter = " AND repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
 		for _, r := range repos {

@@ -1,7 +1,8 @@
 // Inline SVG charts built with DOM APIs. Sizes come from the container width at
 // render time; the app re-renders on resize.
 import { h, s, isNum } from './dom.js';
-import { bareTime, clockRange } from './clock.js';
+import { bareTime, clockRange, timeSlot } from './clock.js';
+import { selectTime } from './chartselect.js';
 
 function niceMax(v) {
   if (!isNum(v) || v <= 0) return 1;
@@ -17,7 +18,7 @@ function niceMax(v) {
 function tickLabel(t, spanMs, prevT) {
   const d = new Date(t);
   if (spanMs <= 36 * 3600 * 1000) {
-    const time = bareTime(t);
+    const time = bareTime(t, spanMs < 10 * 60e3);
     const newDay = prevT === undefined || new Date(prevT).toDateString() !== d.toDateString();
     return newDay ? `${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} ${time}` : time;
   }
@@ -47,6 +48,7 @@ function keyNav(svg, n, { label, onPoint, cursorAt }) {
     onPoint(i);
   };
   svg.addEventListener('keydown', e => {
+    if (e.defaultPrevented || svg.getAttribute('data-selecting') != null) return;
     const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
     if (step) show(i < 0 ? (step > 0 ? 0 : n - 1) : i + step);
     else if (e.key === 'Home') show(0);
@@ -96,7 +98,7 @@ export function wholeTicks(max) {
 //   peak     highest busy average rounded up: a lower bound on runners busy
 //            at once (an average above k means k + 1 were busy at some time)
 //   noDataS  seconds of the window without data; stepS: the bucket length
-export function runnerSummary(points, stepS) {
+export function runnerSummary(points, stepS, end) {
   const has = (points || []).filter(p => isNum(p.busy_runners));
   const busy = has.filter(p => p.busy_runners > 0).length;
   const maxBusy = has.reduce((a, p) => Math.max(a, p.busy_runners), 0);
@@ -105,8 +107,14 @@ export function runnerSummary(points, stepS) {
     busyPct: has.length ? (100 * busy) / has.length : null,
     peak: Math.max(0, Math.ceil(maxBusy - 1e-6)),
     maxOnline: has.reduce((a, p) => Math.max(a, isNum(p.online_runners) ? p.online_runners : 0), 0),
-    noDataS: ((points || []).length - has.length) * stepS,
+    noDataS: missingSeconds(points, 'busy_runners', stepS, end),
   };
+}
+
+// The final bucket may be shorter than one step in a custom range.
+function missingSeconds(points, key, stepS, end) {
+  return (points || []).reduce((sum, p) => sum + (isNum(p[key]) ? 0
+    : end ? Math.min(stepS, (end - Date.parse(p.t)) / 1000) : stepS), 0);
 }
 
 // Waiting-job facts for the Overview summary line, from queue samples.
@@ -117,7 +125,7 @@ export function runnerSummary(points, stepS) {
 //   longestS  the longest wait seen (null without any)
 //   peak      most jobs waiting at once
 //   noDataS   seconds of the window without queue data
-export function waitingSummary(points, stepS) {
+export function waitingSummary(points, stepS, end) {
   const has = (points || []).filter(p => isNum(p.waiting_jobs));
   const waited = has.filter(p => p.waiting_jobs > 0);
   return {
@@ -125,7 +133,7 @@ export function waitingSummary(points, stepS) {
     waitedPct: has.length ? (100 * waited.length) / has.length : null,
     longestS: waited.length ? waited.reduce((a, p) => Math.max(a, isNum(p.waiting_oldest_s) ? p.waiting_oldest_s : 0), 0) : null,
     peak: has.reduce((a, p) => Math.max(a, p.waiting_jobs), 0),
-    noDataS: ((points || []).length - has.length) * stepS,
+    noDataS: missingSeconds(points, 'waiting_jobs', stepS, end),
   };
 }
 
@@ -133,7 +141,7 @@ export function waitingSummary(points, stepS) {
 // samples, or jobs running outside the fleet. A dashboard whose only jobs
 // ran on a provider (no machines yet) still gets the chart.
 export function runnerChartHasData(points) {
-  return (points || []).some(p => isNum(p.online_runners) || isNum(p.cpu_pct) || p.outside_busy_runners > 0);
+  return (points || []).some(p => isNum(p.online_runners) || isNum(p.cpu_pct) || p.outside_busy_runners > 0 || isNum(p.waiting_jobs));
 }
 
 let hatchSeq = 0;
@@ -152,7 +160,7 @@ let hatchSeq = 0;
 // points: OverviewPt[] oldest first; stepMs: the bucket length; max: the
 // fleet's runner count (the y axis tops out at it, in whole runners).
 // tip(p) → [line, sub] for the hover and keyboard tip; label names the chart.
-export function runnerStates(container, points, { height = 170, stepMs, max = 1, tip, label, yLabel, waiting = false, waitingNow = null, filtered = false } = {}) {
+export function runnerStates(container, points, { height = 170, stepMs, max = 1, tip, label, yLabel, waiting = false, waitingNow = null, filtered = false, endMs, onSelect } = {}) {
   if (sparkOwner && !sparkOwner.isConnected) hideSparkTip();
   const width = Math.max(320, container.clientWidth || 800);
   const left = 34, right = 6, top = yLabel ? 20 : 8, bottom = 20;
@@ -173,8 +181,10 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
   if (yLabel) svg.appendChild(s('text', { class: 'axis-label', x: 0, y: 10 }, yLabel));
   const n = points.length;
   if (n === 0) return svg;
-  const bw = plotW / n;
-  const xAt = i => left + i * bw;
+  const t0 = Math.floor(Date.parse(points[0].t) / 1000) * 1000;
+  const span = endMs ? endMs - t0 : n * stepMs;
+  const xAt = i => left + plotW * Math.min(1, i * stepMs / span);
+  const widthAt = i => xAt(i + 1) - xAt(i);
   const known = p => isNum(p.online_runners) && isNum(p.busy_runners);
 
   // Runs of consecutive buckets with and without data.
@@ -235,7 +245,7 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
         if (!(p.idle_cant_take > 0) || (filtered && !(p.waiting_jobs > 0))) continue;
         const lo = Math.min(p.busy_runners, p.online_runners), hi = Math.min(lo + p.idle_cant_take, p.online_runners);
         if (hi <= lo) continue;
-        svg.appendChild(s('rect', { class: 'cant', x: xAt(i).toFixed(2), y: yAt(hi).toFixed(1), width: Math.max(1, bw).toFixed(2), height: (yAt(lo) - yAt(hi)).toFixed(1), fill: `url(#${cantId})` }));
+        svg.appendChild(s('rect', { class: 'cant', x: xAt(i).toFixed(2), y: yAt(hi).toFixed(1), width: widthAt(i).toFixed(2), height: (yAt(lo) - yAt(hi)).toFixed(1), fill: `url(#${cantId})` }));
       }
     }
     // Idle reads as a visible baseline wherever there is data.
@@ -252,31 +262,43 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
   });
   if (od.trim()) svg.appendChild(s('path', { class: 'outside', d: od.trim().replace(/\s+/g, ' ') }));
 
-  if (waiting) waitingLane(svg, points, { xAt, bw, left, right, width, laneTop: base + laneGap, laneH, hatch: id, waitingNow });
+  if (waiting) waitingLane(svg, points, { xAt, widthAt, left, right, width, laneTop: base + laneGap, laneH, hatch: id, waitingNow, live: !endMs });
 
   const tipAt = i => {
     if (!tip) return;
     const r = svg.getBoundingClientRect();
     const [line, sub] = tip(points[i]);
-    const t = Date.parse(points[i].t);
-    showSparkTip(svg, r.left + ((xAt(i) + bw / 2) / width) * r.width, r.top + (top / height) * r.height,
-      [line, `${clockRange(t, t + stepMs)}${sub ? ` · ${sub}` : ''}`]);
+    const t = t0 + i * stepMs;
+    const times = endMs ? timeSlot(t, Math.min(t + stepMs, endMs)) : clockRange(t, t + stepMs);
+    showSparkTip(svg, r.left + ((xAt(i) + widthAt(i) / 2) / width) * r.width, r.top + (top / height) * r.height,
+      [line, `${times}${sub ? ` · ${sub}` : ''}`]);
   };
   const hitH = plotH + laneGap + laneH;
-  const show = keyNav(svg, n, { label, onPoint: tipAt, cursorAt: i => [xAt(i), top, bw, hitH] });
+  let cur;
+  const reset = () => { if (cur) cur.setAttribute('width', 0); hideSparkTip(); };
+  if (onSelect && n > 1) {
+    label += '. Shift plus Left or Right selects a range. Enter zooms. Escape cancels';
+    svg.setAttribute('data-key', 'runners-chart');
+    selectTime(svg, {
+      left, top, width: plotW, height: hitH, start: t0, end: t0 + span, step: stepMs, select: onSelect, reset,
+      preview(x, text) {
+        if (cur) cur.setAttribute('width', 0);
+        const p = new DOMPoint(x, top).matrixTransform(svg.getScreenCTM());
+        showSparkTip(svg, p.x, p.y, [text]);
+      },
+    });
+  }
+  const show = keyNav(svg, n, { label, onPoint: tipAt, cursorAt: i => [xAt(i), top, widthAt(i), hitH] });
   points.forEach((p, i) => {
-    const hit = s('rect', { x: xAt(i).toFixed(2), y: top, width: Math.max(1, bw).toFixed(2), height: hitH, fill: 'transparent' });
-    hit.addEventListener('mouseenter', () => show(i));
+    const hit = s('rect', { x: xAt(i).toFixed(2), y: top, width: widthAt(i).toFixed(2), height: hitH, fill: 'transparent' });
+    hit.addEventListener('mouseenter', () => { if (svg.getAttribute('data-selecting') == null) show(i); });
     svg.appendChild(hit);
   });
-  const cur = svg.querySelector('.cursor');
+  cur = svg.querySelector('.cursor');
   if (cur) svg.appendChild(cur);
-  const reset = () => { if (cur) cur.setAttribute('width', 0); hideSparkTip(); };
   svg.addEventListener('mouseleave', () => { if (document.activeElement !== svg) reset(); });
   svg.addEventListener('blur', reset);
 
-  const t0 = Date.parse(points[0].t);
-  const span = Math.max(1, n * stepMs);
   const count = Math.max(2, Math.min(8, Math.floor(plotW / 120)));
   let prevT;
   for (let k = 0; k < count; k++) {
@@ -292,7 +314,7 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
 // waited, a baseline where none did, hatching where there is no data.
 // waitingNow: the live waiting count (the Waiting card's), never a bucket's
 // peak: the last bucket may hold 6 at its start and 0 now.
-function waitingLane(svg, points, { xAt, bw, left, right, width, laneTop, laneH, hatch, waitingNow }) {
+function waitingLane(svg, points, { xAt, widthAt, left, right, width, laneTop, laneH, hatch, waitingNow, live }) {
   const laneBase = laneTop + laneH;
   const peak = Math.max(1, ...points.map(p => (isNum(p.waiting_jobs) ? p.waiting_jobs : 0)));
   const g = s('g', { class: 'waiting-lane' });
@@ -319,9 +341,9 @@ function waitingLane(svg, points, { xAt, bw, left, right, width, laneTop, laneH,
     g.appendChild(s('line', { class: 'baseline', x1: xAt(i).toFixed(1), x2: xAt(i + 1).toFixed(1), y1: laneBase - 0.75, y2: laneBase - 0.75 }));
     if (p.waiting_jobs > 0) {
       const hgt = Math.max(3, (laneH * p.waiting_jobs) / peak);
-      const pad = bw > 4 ? 0.5 : 0;
+      const bw = widthAt(i), pad = bw > 4 ? 0.5 : 0;
       // The last bucket is now: at least 4 px wide, against the right edge.
-      const now = i === points.length - 1;
+      const now = live && i === points.length - 1;
       const w = now ? Math.max(4, bw - 2 * pad) : Math.max(1, bw - 2 * pad);
       const x = now ? xAt(i + 1) - pad - w : xAt(i) + pad;
       g.appendChild(s('rect', { class: now ? 'waiting now' : 'waiting', x: x.toFixed(2), y: (laneBase - hgt).toFixed(1), width: w.toFixed(2), height: hgt.toFixed(1) }));
