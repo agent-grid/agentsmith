@@ -3,7 +3,7 @@
 import { s } from './dom.js';
 import { timeSlot } from './clock.js';
 
-export function selectTime(svg, { left, top, width, height, start, end, step, minSpan, preview, reset, select }) {
+export function selectTime(svg, { left, top, width, height, start, end, step, minSpan = 0, preview, reset, select }) {
   const span = end - start;
   const last = Math.ceil(span / step) - 1;
   if (last < 1 || span < minSpan) return;
@@ -40,7 +40,7 @@ export function selectTime(svg, { left, top, width, height, start, end, step, mi
     edge = i;
     // A clipped last bucket can be shorter than a legal selection.
     // Show the same minimum interval that release or Enter will apply.
-    const to = at(Math.max(anchor, edge) + 1);
+    const to = Math.max(start + minSpan, at(Math.max(anchor, edge) + 1));
     const from = Math.min(at(Math.min(anchor, edge)), to - minSpan);
     bounds = { from, to };
     svg.setAttribute('data-selecting', '');

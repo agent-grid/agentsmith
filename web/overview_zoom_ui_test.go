@@ -65,6 +65,17 @@ const gaps = pts.map(p => ({ t: p.t }));
 assert.equal(ch.runnerSummary(gaps, 10, end).noDataS, 35);
 assert.equal(ch.waitingSummary(gaps, 10, end).noDataS, 35);
 assert.ok(!svg.textContent.includes('waiting now'));
+// Callers can omit the minimum or ask for more than a single bucket.
+const { selectTime } = await import('./js/chartselect.js');
+for (const minSpan of [undefined, 15000]) {
+  const plot = new Node('svg'); plot.cursorIndex = 0;
+  selectTime(plot, { left: 0, top: 0, width: 350, height: 50, start, end, step: 10000,
+    minSpan, preview() {}, reset() {}, select: r => ranges.push(r) });
+  for (const key of ['Home', 'Enter']) {
+    for (const f of plot.listeners.keydown) f({ key, shiftKey: key === 'Home', preventDefault() {} });
+  }
+  assert.deepEqual(ranges.pop(), { from: start, to: start + (minSpan || 10000) });
+}
 process.exit(0);`)
 }
 

@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
-import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, overviewBins, selectedRunners, runnerScope, waitingOverview, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, PAUSED_MODE, FINISHED_MODE, BACKLOG_MODE, ROTATION_MODE, QUEUE_STALE_MODE, QUEUE_PENDING_MODE, QUEUE_UNREAD_MODE, classify, capabilities, queueFields, queueSamples, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, overviewBins, selectedRunners, runnerScope, waitingOverview, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, classify, capabilities, queueFields, queueSamples, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
@@ -1679,8 +1679,8 @@ function repoFilter(q) {
 const inFilter = (set, repo) => !set || set.has(String(repo).toLowerCase());
 
 function jobsList(q, mode) {
-  const data = scenarioData(mode);
   const now = Date.now();
+  const fixture = WAITING_MODES.includes(mode) ? waitingJobs(now) : null;
   const limit = Math.min(200, Math.max(1, parseInt(q.get('limit') || '50', 10) || 50));
   const w = q.get('window');
   if (w && !(w in WIN)) throw new ApiError(400, 'bad_request', 'window must be one of 1h, 24h, 7d, 14d, 30d');
@@ -1692,11 +1692,9 @@ function jobsList(q, mode) {
     ran_on: f('ran_on'), provider: f('provider'), status: f('status'), conclusion: f('conclusion'), branch: f('branch'),
   };
   const rows = [];
-  for (const j of data.jobs) {
-    if (j.skipped || j.created < from) continue; // skipped jobs are excluded everywhere (SPEC §6)
-    const v = jobAt(j, now);
-    if (!v) continue;
-    if (!inFilter(want.repos, v.repo)) continue;
+  const views = fixture ? fixture.jobs.filter(j => Date.parse(j.created_at) >= from) : jobsInWindow(scenarioData(mode), from, now);
+  for (const v of views) {
+    if (v.conclusion === 'skipped' || !inFilter(want.repos, v.repo)) continue;
     if (want.workflow && v.workflow !== want.workflow) continue;
     if (want.name && v.name !== want.name) continue;
     if (want.machine && v.machine_id !== want.machine) continue;
@@ -1708,7 +1706,7 @@ function jobsList(q, mode) {
     rows.push(v);
   }
   rows.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
-  const github = githubStatus(now);
+  const github = fixture?.github || githubStatus(now);
   const items = rows.slice(offset, offset + limit).map(j => (github.stale ? staleJob(j, github.last_success_at) : j));
   const out = { ...frozenSince(github), items, github };
   if (offset + limit < rows.length) out.next_cursor = encodeCursor(offset + limit);
@@ -2566,7 +2564,6 @@ export async function handle(method, path, body, mode) {
     }
     if (route === 'GET /api/ui/machines') return waitingMachines(Date.now(), repoFilter(q), q.get('no_agent') === '1' ? runnerFilter(q) : null);
     if (route === 'GET /api/ui/capacity' && mode === NO_AGENT_MODE) return capacityNoAgent(capacity(q, mode), waitingNoAgent());
-    if (route === 'GET /api/ui/jobs' && (mode === PAUSED_MODE || mode === FINISHED_MODE || mode === BACKLOG_MODE || mode === ROTATION_MODE || mode === QUEUE_STALE_MODE || mode === QUEUE_PENDING_MODE || mode === QUEUE_UNREAD_MODE)) return waitingJobs(q, repoFilter(q));
     const wm = p.match(/^\/api\/ui\/machines\/([^/]+)$/);
     const detail = wm && method === 'GET' ? waitingMachineDetail(decodeURIComponent(wm[1]), Date.now()) : undefined;
     if (detail) {

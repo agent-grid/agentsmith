@@ -2,11 +2,7 @@ package web
 
 import "testing"
 
-// Exercise the mock endpoint directly, including the selections made from
-// the outermost preset buckets with a clock close to the next second.
-func TestMockOverviewZoom(t *testing.T) {
-	t.Parallel()
-	runJS(t, `
+const mockOverviewClock = `
 import assert from "node:assert/strict";
 const store = new Map();
 globalThis.window = globalThis;
@@ -23,6 +19,13 @@ const iso = t => new Date(t).toISOString().replace(".000Z", "Z");
 const get = (mode, q) => handle("GET", "/api/ui/overview?" + q, undefined, mode);
 const bounds = (a, b) => "from=" + iso(a) + "&to=" + iso(b);
 const zoom = (mode, a, b, filters = "") => get(mode, bounds(a, b) + filters);
+`
+
+// Exercise the mock endpoint directly, including the selections made from
+// the outermost preset buckets with a clock close to the next second.
+func TestMockOverviewZoom(t *testing.T) {
+	t.Parallel()
+	runJS(t, mockOverviewClock+`
 const reject = { status: 400, code: "bad_request" };
 for (const mode of ["1", "waiting"]) {
   for (const [win, step, count] of [["1h", 60, 60], ["24h", 300, 288], ["7d", 3600, 168], ["14d", 3600, 168]]) {
@@ -150,5 +153,88 @@ clock += minute;
 const restored = await zoom("1", end, end + 2 * minute);
 assert.ok(restored.timeseries.slice(0, 6).every(p => p.online_runners === null));
 assert.ok(restored.timeseries.slice(6).every(p => p.online_runners !== null));
+process.exit(0);`)
+}
+
+func TestMockWaitingRefresh(t *testing.T) {
+	t.Parallel()
+	runJS(t, mockOverviewClock+`
+const { WAITING_MODES } = await import("./js/mock_waiting.js");
+for (const mode of WAITING_MODES) {
+  clock = end + 999;
+  const before = await zoom(mode, end - 3 * 3600000, end);
+  clock += 121000;
+  assert.deepEqual((await zoom(mode, end - 3 * 3600000, end)).timeseries, before.timeseries, mode);
+  if (mode === "queuestale") {
+    const after = await get(mode, "window=1h");
+    assert.equal(after.github.queue.read_at, before.github.queue.read_at);
+  }
+  const paused = ["paused", "finished", "queuestale"].includes(mode);
+  // A wide bucket and its six smaller parts see the same peak, even
+  // across the load time and the end of a previous episode.
+  for (const offset of [0, 120 * minute]) {
+    const mid = end - offset;
+    const wide = await zoom(mode, mid - 31 * minute - 30000, mid + 30000);
+    const parts = await zoom(mode, mid - 30000, mid + 30000);
+    for (const field of ["waiting_jobs", "waiting_oldest_s", "idle_cant_take"]) {
+      const values = parts.timeseries.map(p => p[field]).filter(v => v !== null);
+      assert.equal(wide.timeseries.at(-1)[field], values.length ? Math.max(...values) : null, mode + " " + field);
+    }
+  }
+  for (const scope of ["", "&repos=acme/web", "&repos=acme/api"]) {
+    const preset = await get(mode, "window=1h" + scope);
+    const latest = await zoom(mode, end + 61000, end + 121000, scope);
+    const expected = paused ? null : preset.live.waiting;
+    assert.equal(preset.timeseries.at(-1).waiting_jobs, expected, mode + scope);
+    assert.equal(latest.timeseries.length, 6);
+    for (const p of latest.timeseries) assert.equal(p.waiting_jobs, expected, mode + scope);
+    if (expected) {
+      const oldest = Date.parse(preset.live.oldest_created_at);
+      assert.equal(latest.timeseries.at(-1).waiting_oldest_s, (end + 120000 - oldest) / 1000, mode);
+    }
+    if (!scope && mode === "queuepending") assert.equal(expected, 206);
+  }
+}
+process.exit(0);`)
+}
+
+func TestMockWaitingJobLinks(t *testing.T) {
+	t.Parallel()
+	runJS(t, mockOverviewClock+`
+const { WAITING_MODES } = await import("./js/mock_waiting.js");
+for (const mode of WAITING_MODES) {
+  const jobs = path => handle("GET", "/api/ui/jobs" + path, null, mode);
+  const preset = await get(mode, "window=24h");
+  const earlier = await zoom(mode, end - 3 * day, end - 2 * day, "&repos=acme/api");
+  const rows = new Map();
+  let cursor = "";
+  do {
+    const page = await jobs("?window=30d&limit=200&cursor=" + encodeURIComponent(cursor));
+    assert.equal(page.jobs_frozen_since, preset.jobs_frozen_since);
+    assert.ok(page.items.length && page.items.length <= 200);
+    for (const job of page.items) {
+      assert.ok(!rows.has(job.id), mode + " duplicate");
+      rows.set(job.id, job);
+    }
+    cursor = page.next_cursor;
+  } while (cursor);
+  for (const view of [preset, earlier]) {
+    assert.equal(view.recent.length, 20);
+    for (const j of view.recent) {
+      assert.deepEqual(rows.get(j.id), j, mode + " recent completion in Jobs");
+      const detail = await jobs("/" + j.id);
+      for (const k of Object.keys(j)) assert.deepEqual(detail[k], j[k], mode + " detail " + k);
+      assert.ok(j.runner_id || j.runner_name);
+      assert.ok(j.duration_s > 0 && j.queue_s > 0);
+    }
+  }
+  const all = [...rows.values()];
+  assert.equal(all.filter(j => j.status !== "completed").length, preset.live.total);
+  const filtered = await jobs("?window=1h&repos=acme/web&provider=fleet&status=completed&limit=200");
+  const expected = all.filter(j => Date.parse(j.created_at) >= clock - 60 * minute
+    && j.repo === "acme/web" && j.provider === "fleet" && j.status === "completed");
+  assert.deepEqual(filtered.items, expected, mode + " Jobs filters");
+  assert.ok(all.every((j, i) => !i || all[i - 1].created_at >= j.created_at), mode + " newest first");
+}
 process.exit(0);`)
 }

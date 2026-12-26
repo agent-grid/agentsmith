@@ -535,7 +535,6 @@ const fixtureGitHub = now => (FX.PAUSED
   ? { configured: true, watched_repos: 2, last_success_at: iso(PAUSED_SINCE), next_retry_at: iso(PAUSED_UNTIL), pause_reason: 'github_reserve', rate_remaining: 0, source: 'app', connection: 'connected', stale: true }
   : { configured: true, watched_repos: 2, last_success_at: iso(now - 20 * S), rate_remaining: 4800, source: 'app', connection: 'connected', ...(FX.QUEUE ? { queue: FX.QUEUE(now) } : {}) });
 
-// GET /api/ui/jobs in ?mock=paused, ?mock=finished, ?mock=backlog and ?mock=rotation: the open jobs, newest first.
 // GET /api/ui/jobs?status=: GitHub's own status, or one of the Overview's two
 // counts (api.JobsRunning, api.JobsLikelyDone).
 export function statusFits(j, want) {
@@ -544,18 +543,13 @@ export function statusFits(j, want) {
   return j.status === want;
 }
 
-export function waitingJobs(q, only) {
-  const limit = Math.min(200, Number(q.get('limit')) || 50), from = Number(q.get('cursor')) || 0;
-  const g = fixtureGitHub(Date.now());
-  const rows = LIVE.filter(j => inFilter(only, j.repo) && ['workflow', 'name', 'branch', 'provider', 'conclusion'].every(k => !q.get(k) || (j[k] || '') === q.get(k)) && (!q.get('status') || statusFits(j, q.get('status')))
-    && (!q.get('machine') || j.machine_id === q.get('machine')))
-    .sort((a, b) => b.created_at.localeCompare(a.created_at)).map(j => (g.stale ? staleJob(j, g.last_success_at) : j));
-  return { ...frozenSince(g), items: rows.slice(from, from + limit), ...(rows.length > from + limit ? { next_cursor: String(from + limit) } : {}), github: g };
+// Overview, the Jobs list and its detail pages share one set of records.
+export function waitingJobs(now) {
+  return { jobs: JOBS, github: fixtureGitHub(now) };
 }
 
-// One open job of these fixtures; undefined for another id.
 export function waitingJob(id) {
-  const g = fixtureGitHub(Date.now()), j = LIVE.find(x => x.id === id) || COMPLETED.find(x => x.id === id);
+  const g = fixtureGitHub(Date.now()), j = JOBS.find(x => x.id === id);
   return j && { ...(g.stale ? staleJob(j, g.last_success_at) : j), github: g };
 }
 
@@ -597,7 +591,7 @@ const FIXTURES = {
       ROUTING: () => [['CI', 'test (1)', SMALL], ['CI', 'build', BIG]],
     };
   },
-  queuestale: () => ({ ...FIXTURES.backlog(), QUEUE: now => ({ interval_s: 60, read_at: iso(now - 250 * S), failed: true, last_error: 'GitHub answered 502', stale: true, display_stale: true }) }),
+  queuestale: () => ({ ...FIXTURES.backlog(), QUEUE: () => ({ interval_s: 60, read_at: iso(T0 - 250 * S), failed: true, last_error: 'GitHub answered 502', stale: true, display_stale: true }) }),
   queuepending: () => ({ ...FIXTURES.backlog(), PENDING: 12, QUEUE: now => ({ interval_s: 60, read_at: iso(now - 45 * S) }) }),
   queueunread: () => ({ ...FIXTURES.backlog(), QUEUE: now => ({ interval_s: 60, read_at: iso(now - 45 * S), runs_unread: 3 }) }),
   rotation: () => {
@@ -926,7 +920,7 @@ const FIXTURES = {
   },
 };
 
-let FX, MACHINES, RUNNERS, LIVE, COMPLETED, EPISODES, WANT, current = '';
+let FX, MACHINES, RUNNERS, LIVE, JOBS, EPISODES, WANT, current = '';
 
 // useFixture: the data for mode (waiting or saturated); a no-op when it
 // is already the current one.
@@ -994,13 +988,13 @@ export function useFixture(mode) {
     ...(FX.WAITING || []).map(([age, n, labels, repo = 'acme/web']) => job(repo, 'CI', n, labels, age, null)),
     ...(FX.WAITING_AGES_S || []).map((age, i) => job('acme/web', 'CI', FX.WAITING_NAMES ? FX.WAITING_NAMES[i % FX.WAITING_NAMES.length] : i % 2 ? 'unit (macos)' : 'e2e (safari)', WANT, age, null)),
   ];
-  COMPLETED = completedJobs();
   for (const [i, ago] of FX.FINISHED || []) LIVE[i].probably_finished_at = iso(T0 - ago * S);
   if (FX.PENDING) for (const j of LIVE.slice(-FX.PENDING)) j.status = 'pending';
   if (FX.EARLIER) {
     const early = [...LIVE.slice(0, FX.RUNNING.length).slice(-FX.EARLIER.running), ...LIVE.slice(-FX.EARLIER.waiting)];
     for (const j of early) j.confirmed_at = iso(T0 - FX.EARLIER.ago);
   }
+  JOBS = [...LIVE, ...completedJobs()];
 }
 
 const groupOf = r => (FX.GROUPS || []).find(g => g.id === r.group);
@@ -1113,17 +1107,13 @@ export function overviewBins(win, now, custom) {
   return bins;
 }
 
-// Stretches where jobs waited (FX.EPISODES): [start ago, end ago, most
-// waiting, idle that couldn't take them], newest last; the last one is now.
-
-// Every waiting stretch is acme/web's: a filter without it has none, while
-// the can't-take band (a runner band) stays fleet-wide.
-function series(bins, now, only, history) {
+// Each historical episode gives start and end ages, peak waiting and idle
+// runners that could not take those jobs. From fixture load onward, sample
+// the open jobs instead. Zooming and polling never move an earlier read.
+function series(bins, now, only, history, live) {
   const lane = inFilter(only, FX.LANE_REPO);
-  // Episodes are relative to fixture load. Zooming must not move an
-  // episode from the present to the right edge of a historical selection.
-  const origin = T0;
-  const queue = FX.QUEUE?.(T0);
+  const readBefore = t => T0 + Math.floor((t - 1 - T0) / MIN) * MIN;
+  const queue = FX.QUEUE?.(now);
   const until = queue?.stale ? Date.parse(queue.read_at) : FX.PAUSED ? PAUSED_SINCE : now;
   const pts = [];
   for (const [bt, b1] of bins) {
@@ -1136,21 +1126,29 @@ function series(bins, now, only, history) {
     if (b1 <= QUEUE_SINCE || bt >= until) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
     else {
       let n = 0, oldest = 0, cant = 0;
-      const last = Math.min(b1, until);
-      const read = origin + Math.floor((last - 1 - origin) / MIN) * MIN;
+      const read = readBefore(Math.min(b1, until));
       for (const [s, e, most, idle] of EPISODES) {
-        const s0 = origin - s, e0 = origin - e;
-        const end = Math.min(read, e0);
+        const s0 = T0 - s, e0 = T0 - e;
+        // Episodes are half-open too. A bucket spanning the end must
+        // see the same maximum as its smaller parts.
+        const end = Math.min(read, readBefore(e0));
         if (bt < e0 && end > Math.max(s0, QUEUE_SINCE)) {
-          // Rises to the most at the end of the stretch.
-          const frac = Math.min(1, (end - s0) / (e0 - s0));
+          const frac = (end - s0) / (e0 - s0);
           n = Math.max(n, Math.max(1, Math.round(most * frac)));
           oldest = Math.max(oldest, Math.round((end - s0) / S));
           cant = Math.max(cant, idle);
         }
       }
-      if (n) p.busy_runners = 4;
-      Object.assign(p, { waiting_jobs: lane ? n : 0, waiting_oldest_s: lane ? oldest : 0, idle_cant_take: cant });
+      // Recorded episodes belong to the fixture's lane repo. Open
+      // totals already follow the project filter and exclude pending jobs.
+      if (n || read >= T0) p.busy_runners = 4;
+      if (!lane) n = oldest = 0;
+      if (read >= T0) {
+        n = Math.max(n, live.waiting);
+        if (live.waiting) oldest = Math.max(oldest, (read - Date.parse(live.oldest_created_at)) / S);
+        cant = Math.max(cant, EPISODES.at(-1)[3]);
+      }
+      Object.assign(p, { waiting_jobs: n, waiting_oldest_s: oldest, idle_cant_take: cant });
     }
     pts.push(p);
   }
@@ -1174,10 +1172,14 @@ function completedJobs() {
       const active = running.findIndex(j => eq(j.labels, labels));
       if (active >= 0) { running.splice(active, 1); continue; }
       const age = Math.floor((i + 0.75) * DAY / count / S);
+      if (age < 3) continue; // leave room for a wait, a run and a completion
+      const queue = Math.min(age - 2, i % 17 ? 5 + i % 35 : 310 + i % 210);
       const j = job(repo, wf, name, labels, age, null);
-      const queue = i % 17 ? 5 + i % 35 : 310 + i % 210;
       const duration = Math.min(age - queue - 1, 90 + (i * 173) % 820);
       out.push({ ...j, status: 'completed', conclusion: i % 23 ? 'success' : 'failure', provider: 'fleet', ran_on: 'fleet',
+        // Past runners need not be in the current inventory. A job with
+        // neither a runner name nor an ID would count as never started.
+        runner_name: `build-history-${i % 12 + 1}`,
         started_at: iso(T0 - (age - queue) * S), completed_at: iso(T0 - (age - queue - duration) * S),
         queue_s: queue, duration_s: duration });
     }
@@ -1203,14 +1205,15 @@ export function runnerScope(filter, scope, runners = RUNNERS, groups = FX.GROUPS
 // filter: the request's runner filter (selectedRunners), or null.
 export function waitingOverview(win, now, only = null, filter = null, custom = null, readHistory) {
   const open = LIVE.filter(j => inFilter(only, j.repo)).sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const history = readHistory?.([...COMPLETED, ...open]);
+  const live = openTotals(open);
+  const history = readHistory?.(JOBS);
   const scope = selectedRunners(filter, only), pic = picture(now, only, scope, history?.fleet), runners = scope || RUNNERS;
   const online = runners.length, busy = runners.filter(r => r.busy).length;
   const hosts = scope ? new Set(scope.map(r => r.machine)).size : MACHINES.length;
   // The fixture simulates one fleet curve. Scale its busy average by
   // the selected share of runners instead of assigning them all the work.
   const bins = overviewBins(win, now, custom);
-  const points = series(bins, now, only, history).map(p => ({
+  const points = series(bins, now, only, history, live).map(p => ({
     ...p, online_runners: online || null,
     busy_runners: online ? Math.round(Math.min(1, p.busy_runners / RUNNERS.length) * online * 100) / 100 : null,
     cpu_pct: online ? p.cpu_pct : null, idle_cant_take: scope ? null : p.idle_cant_take,
@@ -1225,7 +1228,7 @@ export function waitingOverview(win, now, only = null, filter = null, custom = n
     ...history?.fields,
     coverage_pct: sampled ? 100 : 0,
     utilization_pct: sampled ? Math.round(1000 * used / (online * (bins.at(-1)[1] - bins[0][0]))) / 10 : null,
-    running: open.slice(0, LIVE_CAP), live: openTotals(open),
+    running: open.slice(0, LIVE_CAP), live,
     ...(custom && { range: custom.range }),
     timeseries: points,
     github: fixtureGitHub(now),
