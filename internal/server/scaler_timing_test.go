@@ -88,7 +88,7 @@ func TestScalerTimingBoundaries(t *testing.T) {
 	l.exec(`INSERT INTO machine_power(machine_id,at,kind) VALUES(?,?,'off')`, l.id[0], sent+10)
 	observe()
 	l.exec(`DELETE FROM machine_power WHERE kind='off'`)
-	l.exec(`INSERT INTO scaler_actions(at,machine_id,action,kind,called_at) VALUES(?,?,'stop','auto',?)`, sent+5, l.id[0], sent+20)
+	l.exec(`INSERT INTO scaler_actions(at,machine_id,action,kind,stage,tries,called_at) VALUES(?,?,'stop','auto','sent',1,?)`, sent+5, l.id[0], sent+20)
 	observe()
 	l.exec(`DELETE FROM scaler_actions WHERE action='stop'`)
 	l.exec(`INSERT INTO machine_power(machine_id,at,kind) VALUES(?,?,'boot'),(?,?,'boot')`, l.id[0], sent+1, l.id[0], sent+20)

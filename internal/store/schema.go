@@ -730,8 +730,8 @@ ALTER TABLE scaler_actions ADD COLUMN running_at INTEGER;
 ALTER TABLE scaler_actions ADD COLUMN ready_at INTEGER;
 ALTER TABLE scaler_actions ADD COLUMN matching_at INTEGER;
 UPDATE scaler_actions SET called_at = sent_at WHERE kind = 'auto' AND refused = '' AND stage <> '' AND sent_at > 0;
-CREATE INDEX scaler_calls ON scaler_actions(called_at) WHERE called_at IS NOT NULL;
+CREATE INDEX scaler_calls ON scaler_actions(COALESCE(called_at,sent_at)) WHERE kind='auto' AND stage<>'';
 CREATE INDEX scaler_waiting ON scaler_actions(machine_id) WHERE trigger_json IS NOT NULL AND matching_at IS NULL;
-CREATE INDEX scaler_machine_calls ON scaler_actions(machine_id, id) WHERE called_at IS NOT NULL;
+CREATE INDEX scaler_machine_calls ON scaler_actions(machine_id, id) WHERE kind='auto' AND stage<>'';
 `,
 }

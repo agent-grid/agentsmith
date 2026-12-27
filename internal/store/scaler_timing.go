@@ -61,7 +61,8 @@ type WaitingStart struct {
 // listed. Another power cycle must not supply the missing endpoint.
 const waitingStart = `a.action='start' AND a.kind='auto' AND a.refused='' AND a.trigger_json IS NOT NULL AND a.matching_at IS NULL
 	AND a.ended IN ('','on','done') AND a.called_at IS NOT NULL AND a.tried_at>=a.sent_at
-	AND NOT EXISTS (SELECT 1 FROM scaler_actions n WHERE n.machine_id=a.machine_id AND n.called_at IS NOT NULL AND n.id>a.id)
+	AND NOT EXISTS (SELECT 1 FROM scaler_actions n WHERE n.machine_id=a.machine_id AND n.id>a.id
+		AND n.kind='auto' AND n.stage<>'' AND n.tries>n.skipped_tries)
 	AND NOT EXISTS (SELECT 1 FROM machine_power p WHERE p.machine_id=a.machine_id AND p.at>a.called_at AND p.kind='off')
 	AND NOT EXISTS (SELECT 1 FROM machine_power p WHERE p.machine_id=a.machine_id AND p.at>a.called_at AND p.kind='boot' LIMIT 1 OFFSET 1)`
 
