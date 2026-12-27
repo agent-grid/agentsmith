@@ -669,6 +669,20 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		if current {
 			slot.ListAt = list.at.Truncate(time.Second)
 		}
+		// A full list from after the agent's last word on a listener that no
+		// longer has it: GitHub can give it nothing. Only the peer check of a
+		// shared start asks this. A stop still needs the registration itself.
+		absent := read && list.fresh && !list.old && !r.listed
+		switch {
+		case r.stopped:
+			slot.Gone = true
+		case !rm.current:
+			slot.Gone = absent && list.at.After(called)
+		case r.listener:
+			slot.Gone = absent && idle && list.at.After(idleSince)
+		default:
+			slot.Gone = absent
+		}
 		m.Slots = append(m.Slots, slot)
 		if at := list.at.Truncate(time.Second); r.listed && r.ghOnline && at.After(m.OnlineAt) {
 			m.OnlineAt = at

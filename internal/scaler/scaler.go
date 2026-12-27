@@ -113,6 +113,7 @@ type Slot struct {
 	Free     bool            // as far as known it could take work now
 	Disabled bool            // positively stopped on purpose
 	Offline  bool            // confirmed offline on a current registration list
+	Gone     bool            // no work can reach it: stopped on purpose, or no longer registered. For peerHoldAfter only
 	Working  bool            // the list at ListAt says so
 	ListAt   time.Time       // when the list that says so was read
 }
@@ -788,7 +789,7 @@ func (d *decider) peerHoldAfter(candidate Machine, req, stopping string) string 
 			continue
 		}
 		for _, s := range m.Slots {
-			if !s.Serves[req] || s.Disabled || s.Working {
+			if !s.Serves[req] || s.Disabled || s.Working || s.Gone {
 				continue
 			}
 			if stopping == "" && m.Power == On && s.Free {
