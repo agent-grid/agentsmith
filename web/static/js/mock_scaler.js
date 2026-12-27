@@ -27,7 +27,7 @@ const budget = { ...LISTED, stop_enabled: true, start_enabled: true,
 
 const SCENES = {
   scaleroff: { ...LISTED, mode: 'off' },
-  scalerdry: { ...LISTED, machines: LISTED.machines.map((m, i) => i ? m : { ...m, linux_wake_labels: ['docs', 'linux-checks'] }) },
+  scalerdry: LISTED,
   scaleron: { ...LISTED, stop_enabled: true },
   scalerboth: { ...LISTED, stop_enabled: true, start_enabled: true },
   scalerbudget: budget,

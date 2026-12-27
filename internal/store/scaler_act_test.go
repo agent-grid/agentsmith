@@ -77,3 +77,38 @@ func TestScalerActionRecordedOnce(t *testing.T) {
 		t.Errorf("%+v, %v", rows, err)
 	}
 }
+
+func TestSharedDisabledRegistration(t *testing.T) {
+	s := openTokens(t)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := s.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO machines (id,display_name,created_at,last_seen_at) VALUES ('m','build-1',1,2)")
+	exec(`INSERT INTO runners (machine_id,root_hash,name,github_runner_id,listener,service_state,first_seen_at,last_seen_at,quiet_since,idle_at)
+	VALUES ('m','a','build-a',10,1,'enabled',1,2,1,2),('m','b','build-b',11,0,'disabled',1,2,0,0)`)
+	c := ScalerCheck{Listeners: []StopListener{
+		{ID: 10, Root: "a", Name: "build-a"},
+		{ID: 11, Root: "b", Name: "build-b", Disabled: true, Repos: []string{"acme/web"}},
+	}}
+	check := func() error { return c.recheckStop(t.Context(), s.DB, "m", time.Unix(1000, 0), 420) }
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.HoldsStop("acme/web", 11, "", nil) {
+		t.Fatal("ignored an assignment on a disabled registration")
+	}
+	for _, field := range []string{"service_state=''", "service_state='enabled'", "listener=1", "managed=1", "busy=1", "github_runner_id=12"} {
+		exec("UPDATE runners SET " + field + " WHERE root_hash='b'")
+		if err := check(); !errors.Is(err, ErrScalerWork) {
+			t.Errorf("%s: %v", field, err)
+		}
+		exec("UPDATE runners SET service_state='disabled',listener=0,managed=0,busy=0,github_runner_id=11 WHERE root_hash='b'")
+	}
+	exec("DELETE FROM runners WHERE root_hash='b'")
+	if err := check(); !errors.Is(err, ErrScalerWork) {
+		t.Fatal("missing registration", err)
+	}
+}

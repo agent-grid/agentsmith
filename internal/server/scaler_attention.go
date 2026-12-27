@@ -281,8 +281,16 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 // Bind the refusal to the rules that produced it. Only fingerprint the
 // decision inputs here, never the Azure settings or credential paths.
 func lastOnRules(s api.ScalerSettings) string {
+	wake := map[string][]string{}
+	for _, m := range s.Machines {
+		if m.LinuxWakeLabels != nil {
+			labels := slices.Clone(m.LinuxWakeLabels)
+			slices.Sort(labels)
+			wake[m.MachineID] = labels
+		}
+	}
 	b, _ := json.Marshal([]any{s.Mode, s.StopEnabled, s.StartEnabled, s.WaitS, s.IdleS,
-		s.MaxOn, s.Step, s.HoldLabels, s.MinOn, s.AssumedStart})
+		s.MaxOn, s.Step, s.HoldLabels, s.MinOn, s.AssumedStart, wake})
 	return fmt.Sprintf("%x", sha256.Sum256(b))
 }
 

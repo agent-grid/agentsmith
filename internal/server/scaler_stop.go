@@ -188,7 +188,7 @@ func (jobs stopJobs) check(id string, p waitPicture, fresh map[string][]runnerNo
 			var matched int64
 			for _, n := range fresh[strings.ToLower(r.scope)] {
 				if strings.EqualFold(n.name, r.name) {
-					if matched != 0 || n.id <= 0 || r.githubID != 0 && r.githubID != n.id || !n.online || n.busy {
+					if matched != 0 || n.id <= 0 || r.githubID != 0 && r.githubID != n.id || n.online == r.stopped || n.busy {
 						return scaler.BusyUnknown
 					}
 					matched = n.id
@@ -197,7 +197,7 @@ func (jobs stopJobs) check(id string, p waitPicture, fresh map[string][]runnerNo
 			if matched == 0 {
 				return scaler.BusyUnknown
 			}
-			check.Listeners = append(check.Listeners, store.StopListener{ID: matched, Root: r.rootHash, Name: r.name, Repos: repos, Labels: r.labels})
+			check.Listeners = append(check.Listeners, store.StopListener{ID: matched, Disabled: r.stopped, Root: r.rootHash, Name: r.name, Repos: repos, Labels: r.labels})
 		}
 	}
 	if len(check.Listeners) == 0 {

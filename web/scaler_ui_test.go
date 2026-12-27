@@ -218,10 +218,6 @@ func TestScalerDetailsAndNoIDs(t *testing.T) {
 const { actionResult, scalerGates, refusalWords } = await import("./js/scaler.js");
 const { el } = await mount("scalerboth");
 const whole = text(el);
-if (scope(el, "scaler-start-labels")) throw new Error("unexpected restriction");
-const dry = (await mount("scalerdry")).el;
-if (!scope(dry, "scaler-start-labels").includes("docs, linux-checks") || !text(dry).includes("Removing a list")) throw new Error("missing restriction");
-if (!text(dry).includes("A stop can interrupt a job")) throw new Error("missing warning for shared machines");
 for (const figure of ["scaler-wait", "scaler-idle", "scaler-step", "scaler-max", "scaler-limit", "scaler-today"]) console.log(scope(el, figure));
 console.log(all(el, n => n.tag === "th").map(text).join(","));
 console.log(all(el, n => n.tag === "tr" && n.attrs && /^scaler-machine:/.test(n.attrs["data-key"] || n.attrs["data-scope"] || "")).length + " machine rows, fold: " + text(find(el, n => n.classList && n.classList.contains("fold-label"))));

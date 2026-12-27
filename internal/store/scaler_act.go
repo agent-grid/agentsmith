@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 	"time"
 
@@ -36,6 +37,9 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	set, err := scalerSettings(ctx, tx)
 	if err != nil {
 		return err
+	}
+	if check.Policy != nil && !reflect.DeepEqual(*check.Policy, set) {
+		return ErrScalerSwitchedOff
 	}
 	on := set.StartEnabled
 	if a.Action == "stop" {
@@ -75,6 +79,19 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	}
 	*a = row
 	return nil
+}
+
+// CancelUnsentStop runs only when the caller still knows it did not make
+// the call. Never erase a previous attempt or overwrite a later transition.
+// Keep the first row as a refusal so the action history has no gap.
+func (s *Store) CancelUnsentStop(ctx context.Context, now time.Time, sent, before api.ScalerAction, reason string) error {
+	const match = " WHERE id=? AND kind='auto' AND action='stop' AND stage='sent' AND ended_at=0 AND tries=? AND tried_at=?"
+	if before.ID == 0 {
+		return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage='',sent_at=0,tried_at=0,tries=0,
+			ended_at=?,refused=?,detail='slow'`+match, Unix(now), reason, sent.ID, sent.Tries, nullZero(sent.TriedAt)))
+	}
+	return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage=?,tried_at=?,tries=?,error=?`+match,
+		before.Stage, nullZero(before.TriedAt), before.Tries, before.Error, before.ID, sent.Tries, nullZero(sent.TriedAt)))
 }
 
 // ConfirmScalerAction: Azure says that the machine is on, or off since at the

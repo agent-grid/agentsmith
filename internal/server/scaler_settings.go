@@ -266,7 +266,10 @@ func changeScaler(ctx context.Context, st *store.Store, passwordHash, actor stri
 				continue
 			}
 			if next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
-				return m.MachineID == a.MachineID && (m.AzureID != a.AzureID && otherVM(cur, m) || moreWakeLabels(cur, m))
+				// Once removed, there is no earlier label list to prove
+				// that re-entry is at least as restrictive.
+				return m.MachineID == a.MachineID && (m.AzureID != a.AzureID && otherVM(cur, m) || moreWakeLabels(cur, m) ||
+					!slices.ContainsFunc(cur.Machines, func(old api.ScalerMachine) bool { return old.MachineID == m.MachineID }))
 			}) {
 				return cur, &conflictError{"scaler_action_open", "A machine is being started or stopped. Turn starts and stops off, and change this when it is over."}
 			}

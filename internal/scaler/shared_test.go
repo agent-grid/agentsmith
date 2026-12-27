@@ -107,3 +107,88 @@ func TestSharedStartPreservesSlot(t *testing.T) {
 		t.Fatalf("cancelled job kept its slot: %v", got)
 	}
 }
+
+func TestSharedRestart(t *testing.T) {
+	for _, scenario := range []string{"unknown peer power", "unknown peer busy", "earlier refusal"} {
+		t.Run(scenario, func(t *testing.T) {
+			in := Input{Now: t0, Settings: rules(), Machines: []Machine{shared(idle("a", 1, time.Hour), false), shared(off("b", 1), true)}}
+			in.Settings.Starts, in.Settings.Stops = true, true
+			peer := off("c", 1)
+			switch scenario {
+			case "unknown peer power":
+				peer.Power = PowerNotKnown
+				in.Machines = append(in.Machines, peer)
+			case "unknown peer busy":
+				peer.Power, peer.Busy = On, BusyNotKnown
+				in.Machines = append(in.Machines, peer)
+			case "earlier refusal":
+				in.Machines[1].CantStart = "tag_missing"
+			}
+			stop := Recheck(in, "a", true, "")
+			before := Decide(in)
+			in.Machines[0] = shared(off("a", 1), false)
+			in.Demand = []Demand{waits("1", time.Hour)}
+			after := Decide(in)
+
+			if len(after.Actions) != 0 || len(before.Actions) != 0 || stop.Reason != LastOn || !slices.ContainsFunc(before.Refusals, func(r Refusal) bool { return r.Reason == LastOn }) {
+				t.Error("counted an impossible restart")
+			}
+		})
+	}
+}
+
+func TestSharedPeers(t *testing.T) {
+	for _, tc := range []string{"working peer", "different wake with matching spare", "unlisted unknown", "busy without agent", "offline registration", "one affordable machine"} {
+		t.Run(tc, func(t *testing.T) {
+			in := Input{Now: t0, Settings: rules(), Demand: []Demand{waits("1", time.Hour)}}
+			in.Settings.Starts = true
+			a, b := shared(off("a", 1), true), shared(off("b", 1), true)
+			switch tc {
+			case "working peer", "different wake with matching spare":
+				a.Slots = append(a.Slots, Slot{Serves: map[string]bool{"other": true}})
+				in.Open = []Open{{ID: 7, Machine: "a", Requires: "other", At: t0.Add(-time.Minute), Takes: []string{"2"}}}
+				if tc == "working peer" {
+					a.Power = On
+					a.Busy = Working
+					a.Slots[0].Online, a.Slots[0].Working = true, true
+				}
+			case "unlisted unknown", "busy without agent", "offline registration":
+				a.Listed = false
+				a.WakeLabels = nil
+				a.Power, a.Busy = On, BusyNotKnown
+				if tc == "busy without agent" {
+					a.ID = ""
+					a.Slots[0].Online, a.Slots[0].Working = true, true
+				}
+				if tc == "offline registration" {
+					a.Power = PowerNotKnown
+					a.Slots[0].Offline = true
+				}
+			case "one affordable machine":
+				in.Spend.USD = 99
+			}
+			in.Machines = []Machine{a, b}
+			got := Decide(in)
+			re := Recheck(in, "b", false, ci)
+
+			switch tc {
+			case "working peer", "busy without agent", "offline registration":
+				if len(got.Actions) != 1 || got.Actions[0].Machine != "b" || re.Reason != "" {
+					t.Error("working listener treated as spare")
+				}
+			case "different wake with matching spare":
+				if len(got.Actions) != 0 || re.Reason != RouteCovered {
+					t.Error("spare on the way not counted consistently")
+				}
+			case "unlisted unknown":
+				if len(got.Actions) != 0 || re.Reason != BusyUnknown {
+					t.Error("unlisted peer with unknown busy state ignored")
+				}
+			case "one affordable machine":
+				if len(got.Actions) != 1 || len(got.Refusals) != 0 {
+					t.Error("spurious refusal")
+				}
+			}
+		})
+	}
+}

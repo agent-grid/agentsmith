@@ -7,17 +7,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/routing"
 )
 
 // ScalerCheck is the policy from the last recheck. A restricted stop also
 // names each registration and the repositories checked for new work.
 type ScalerCheck struct {
+	Policy     *api.ScalerSettings // when the decision involved shared routes
 	WakeLabels []string
 	Listeners  []StopListener
 }
 
 type StopListener struct {
+	Disabled      bool
 	ID            int64
 	Name, Root    string
 	Repos, Labels []string
@@ -62,8 +65,10 @@ func (c ScalerCheck) recheckStop(ctx context.Context, tx queryer, machine string
 	for _, r := range c.Listeners {
 		var ok bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runners WHERE machine_id=? AND root_hash=? AND name=?
-			AND (github_runner_id IS NULL OR github_runner_id=?) AND busy=0 AND listener=1 AND quiet_since<=? AND idle_at=last_seen_at)`,
-			machine, r.Root, r.Name, r.ID, since).Scan(&ok); err != nil {
+			AND (github_runner_id IS NULL OR github_runner_id=?) AND busy=0 AND
+			((?=1 AND listener=0 AND managed=0 AND service_state=?) OR
+			 (?=0 AND listener=1 AND quiet_since<=? AND idle_at=last_seen_at)))`,
+			machine, r.Root, r.Name, r.ID, r.Disabled, api.ServiceDisabled, r.Disabled, since).Scan(&ok); err != nil {
 			return err
 		}
 		if !ok {

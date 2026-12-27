@@ -385,7 +385,7 @@ func (s *Server) readOldLists(ctx context.Context, client *github.Client, now ti
 		for _, r := range m.runners {
 			scope := strings.ToLower(r.scope)
 			if scope != "" && reads[scope] == nil && !recent(now, p.listing.lists[scope].at) && !s.triedList(scope, now) {
-				reads[scope] = s.sharedList(client, scope, now)
+				reads[scope] = s.sharedList(client, scope, now, false)
 			}
 		}
 	}

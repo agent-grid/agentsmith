@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -319,6 +320,9 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 		end(scaler.EndFailed, cmp.Or(row.Error, "no_effect"))
 	default:
 		why := s.sendAction(ctx, &row, now)
+		if why.KeepOpen || stop && why.Reason == "" {
+			s.setRefused(row, why)
+		}
 		if why.KeepOpen {
 			// Work can refuse this retry without disproving the previous
 			// request. Follow the same action until Azure resolves it.
@@ -394,16 +398,20 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		return no(refusedPower, string(vm.Power))
 	}
 
+	restricted := stop && set.Machines[i].LinuxWakeLabels != nil
 	cred, ok, err := s.scalerCredential(ctx)
 	switch {
 	case err != nil:
 		return broken(err)
 	case !ok && cred.Source != api.SourceAppToken:
-		return no(refusedLogin, "")
+		// After a restart the App credential may still be unavailable.
+		// Refuse the retry but keep tracking the original restricted stop.
+		why := no(refusedLogin, "")
+		why.KeepOpen = restricted && row.ID != 0
+		return why
 	case !ok:
 		return no(refusedGitHub, "")
 	}
-	restricted := stop && set.Machines[i].LinuxWakeLabels != nil
 	keep := 0
 	if restricted {
 		if !s.beginStopCheck() {
@@ -425,7 +433,8 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}
 
 	for range 3 {
-		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, decided, restricted)
+		before := *row
+		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, decided, set, restricted)
 		if err != nil {
 			return broken(err)
 		}
@@ -439,7 +448,9 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		}
 		if !sent { // GitHub's answer got too old on the way
 			if restricted {
-				return no(refusedGitHub, "slow")
+				why := no(refusedGitHub, "slow")
+				why.KeepOpen = row.ID != 0
+				return why
 			}
 			continue
 		}
@@ -447,10 +458,16 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			s.scaler.written()
 		}
 		if age := s.Now().Sub(readAt); age < 0 || age > scalerSendAge { // writing the row took too long
-			row.Tries-- // that was none: Azure was not asked
 			if restricted {
-				return no(refusedGitHub, "slow")
+				if err := s.Store.CancelUnsentStop(ctx, s.Now(), *row, before, refusedGitHub); err != nil {
+					return broken(err)
+				}
+				*row = before
+				why := no(refusedGitHub, "slow")
+				why.KeepOpen = before.ID != 0
+				return why
 			}
+			row.Tries-- // that was none: Azure was not asked
 			continue
 		}
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", row.Stage, "try", row.Tries,
@@ -478,7 +495,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, decided time.Time, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
 	var listAt time.Time
@@ -502,10 +519,13 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		case timedOut || s.Now().Sub(readAt) > scalerSendAge-1500*time.Millisecond:
 			return false, readAt, scaler.Refusal{Reason: refusedGitHub, Detail: "slow"}, nil
 		case err == nil:
-			fresh, listAt, err = s.runnersNow(bounded, client, row.MachineID, s.Now())
+			fresh, listAt, err = s.runnersNow(bounded, client, row.MachineID, s.Now(), true)
 		}
 	} else {
-		fresh, readAt, err = s.runnersNow(ctx, client, row.MachineID, decided)
+		checked := slices.ContainsFunc(original.Machines, func(m api.ScalerMachine) bool {
+			return m.MachineID == row.MachineID && m.LinuxWakeLabels != nil
+		})
+		fresh, readAt, err = s.runnersNow(ctx, client, row.MachineID, decided, checked)
 		listAt = readAt
 	}
 	if err != nil {
@@ -518,7 +538,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		s.Log.Warn("GitHub could not be read right before a start or stop", "machine_id", row.MachineID, "err", err)
 		return false, readAt, scaler.Refusal{Reason: refusedGitHub}, nil
 	}
-	in, p, err := s.inputNow(ctx, fresh, listAt)
+	in, p, policy, err := s.inputNow(ctx, fresh, listAt)
 	if err != nil {
 		return false, readAt, why, err
 	}
@@ -531,11 +551,25 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	if in.Open, in.Known, err = s.scalerOpen(ctx, s.Now()); err != nil {
 		return false, readAt, why, err
 	}
+	// The initial check selected the VM and the type of GitHub proof.
+	// The decision and its transaction must use the same policy, including
+	// other machines that are the only fallback for a route.
+	shared := func(m api.ScalerMachine) bool { return m.LinuxWakeLabels != nil }
+	check := store.ScalerCheck{}
+	if slices.ContainsFunc(original.Machines, shared) || slices.ContainsFunc(policy.Machines, shared) {
+		if !reflect.DeepEqual(original, policy) {
+			return false, readAt, scaler.Refusal{Reason: refusedOff}, nil
+		}
+		check.Policy = &policy
+		if row.Action == "stop" {
+			s.refusedTries(&in, s.Now())
+		}
+	}
 	if why = scaler.Recheck(in, row.MachineID, row.Action == "stop", requires); why.Reason != "" {
 		return false, readAt, why, nil
 	}
 	i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID && m.Listed })
-	check := store.ScalerCheck{WakeLabels: in.Machines[i].WakeLabels}
+	check.WakeLabels = in.Machines[i].WakeLabels
 	if row.Action == "stop" && check.WakeLabels != nil {
 		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
@@ -591,10 +625,10 @@ func (s *Server) actionFailed(ctx context.Context, row api.ScalerAction, err err
 
 // inputNow is the input of a decision made now. fresh replaces what the stored
 // lists say of the runners in its scopes.
-func (s *Server) inputNow(ctx context.Context, fresh map[string][]runnerNow, readAt time.Time) (in scaler.Input, p waitPicture, err error) {
+func (s *Server) inputNow(ctx context.Context, fresh map[string][]runnerNow, readAt time.Time) (in scaler.Input, p waitPicture, policy api.ScalerSettings, err error) {
 	now := s.Now()
 	if p, err = s.waitingPicture(ctx, now); err != nil {
-		return in, p, err
+		return in, p, policy, err
 	}
 	for scope, list := range fresh {
 		p.useList(scope, list, readAt)
@@ -602,14 +636,15 @@ func (s *Server) inputNow(ctx context.Context, fresh map[string][]runnerNow, rea
 	s.newestLists(now, &p, true)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
-		return in, p, err
+		return in, p, policy, err
 	}
 	var last scalerLast
 	if _, err = s.Store.ScalerState(ctx, &last); err != nil {
-		return in, p, err
+		return in, p, policy, err
 	}
+	policy = settings.Scaler
 	in, err = s.scalerInput(ctx, now, p, settings, last)
-	return in, p, err
+	return in, p, policy, err
 }
 
 // runnerNow is a runner as GitHub lists it right now.
@@ -623,6 +658,7 @@ type runnerNow struct {
 // sharedList is one read of GitHub's runners of a scope, for every machine that
 // has one there.
 type sharedList struct {
+	checked bool      // complete registration fields required by shared machines
 	at      time.Time // when it began
 	done    chan struct{}
 	runners []runnerNow
@@ -633,7 +669,7 @@ type sharedList struct {
 // when the oldest began. An organization's list has the runners of all its
 // groups. Machines checked at the same time share a read that began after each
 // was decided.
-func (s *Server) runnersNow(ctx context.Context, client *github.Client, machineID string, decided time.Time) (map[string][]runnerNow, time.Time, error) {
+func (s *Server) runnersNow(ctx context.Context, client *github.Client, machineID string, decided time.Time, checked bool) (map[string][]runnerNow, time.Time, error) {
 	at := s.Now()
 	machines, _, err := s.loadFleet(ctx, nil)
 	if err != nil {
@@ -649,7 +685,7 @@ func (s *Server) runnersNow(ctx context.Context, client *github.Client, machineI
 			if _, read := out[scope]; read {
 				continue
 			}
-			l := s.sharedList(client, scope, decided)
+			l := s.sharedList(client, scope, decided, checked)
 			select {
 			case <-l.done:
 			case <-ctx.Done():
@@ -667,17 +703,18 @@ func (s *Server) runnersNow(ctx context.Context, client *github.Client, machineI
 	return out, at, nil
 }
 
-func (s *Server) sharedList(client *github.Client, scope string, decided time.Time) *sharedList {
+func (s *Server) sharedList(client *github.Client, scope string, decided time.Time, checked bool) *sharedList {
+	checked = checked || !strings.Contains(scope, "/") // organization reads always require complete fields
 	c := &s.scaler
 	c.listsMu.Lock()
 	defer c.listsMu.Unlock()
 	now := s.Now()
-	if l := c.lists[scope]; l != nil && !l.at.Before(decided) {
+	if l := c.lists[scope]; l != nil && (!checked || l.checked) && !l.at.Before(decided) {
 		if age := now.Sub(l.at); age >= 0 && age <= scalerShare {
 			return l
 		}
 	}
-	l := &sharedList{at: now, done: make(chan struct{})}
+	l := &sharedList{at: now, checked: checked, done: make(chan struct{})}
 	c.lists[scope] = l
 	c.actMu.Lock()
 	base := c.base // no one machine's: others wait for it too
@@ -689,29 +726,41 @@ func (s *Server) sharedList(client *github.Client, scope string, decided time.Ti
 		defer close(l.done)
 		ctx, cancel := context.WithTimeout(base, c.listMax) // a later answer is too old
 		defer cancel()
-		if l.runners, l.err = listRunners(ctx, &own, scope); l.err != nil && ctx.Err() != nil {
+		if !checked && strings.Contains(scope, "/") {
+			l.runners, l.err = ordinaryRepoRunners(ctx, &own, scope)
+		} else {
+			l.runners, l.err = listRunners(ctx, &own, scope)
+		}
+		if l.err != nil && ctx.Err() != nil {
 			l.err = ctx.Err()
 		}
 	})
 	return l
 }
 
+func ordinaryRepoRunners(ctx context.Context, client *github.Client, scope string) ([]runnerNow, error) {
+	list := []runnerNow{}
+	rs, err := client.Runners(ctx, scope)
+	for _, r := range rs {
+		n := runnerNow{id: r.ID, name: r.Name, online: r.Status == "online", busy: r.Busy}
+		for _, l := range r.Labels {
+			n.labels = append(n.labels, l.Name)
+		}
+		list = append(list, n)
+	}
+	return list, err
+}
+
 func listRunners(ctx context.Context, client *github.Client, scope string) ([]runnerNow, error) {
 	list := []runnerNow{}
-	if strings.Contains(scope, "/") {
-		rs, err := client.Runners(ctx, scope)
-		for _, r := range rs {
-			n := runnerNow{id: r.ID, name: r.Name, online: r.Status == "online", busy: r.Busy}
-			for _, l := range r.Labels {
-				n.labels = append(n.labels, l.Name)
-			}
-			list = append(list, n)
-		}
-		return list, err
+	read := client.OrgRunners
+	repo := strings.Contains(scope, "/")
+	if repo {
+		read = client.CheckedRepoRunners
 	}
-	rs, err := client.OrgRunners(ctx, scope)
+	rs, err := read(ctx, scope)
 	for _, r := range rs {
-		if r.Status == nil || r.Busy == nil {
+		if r.Status == nil || r.Busy == nil || repo && *r.Status != "online" && *r.Status != "offline" {
 			return nil, errors.New("GitHub did not say whether a runner is online or busy")
 		}
 		n := runnerNow{id: r.ID, name: r.Name, online: *r.Status == "online", busy: *r.Busy}
@@ -727,7 +776,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 // a runner, long enough and for what the machine offers, and returns what that
 // one requires. One is enough: step says how many machines a job may start.
 func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.ScalerAction) (requires, why string) {
-	in, p, err := s.inputNow(ctx, nil, time.Time{})
+	in, p, _, err := s.inputNow(ctx, nil, time.Time{})
 	if err != nil {
 		if ctx.Err() == nil {
 			s.Log.Warn("a start could not be checked", "machine_id", row.MachineID, "err", err)
@@ -845,9 +894,19 @@ func (s *Server) refusedTries(in *scaler.Input, now time.Time) {
 }
 
 // refusedNow is the refusals that stand while their machine is tried again.
-func (s *Server) refusedNow(tried []scaler.Action) (out []scaler.Refusal) {
+func (s *Server) refusedNow(tried []scaler.Action, open []scaler.Open) (out []scaler.Refusal) {
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
+	// A slow retry still has an earlier request outstanding, so there
+	// is no new action in this decision to carry its warning.
+	for _, o := range open {
+		if o.Stop && !o.Failed && !o.DryRun {
+			r := s.scaler.refused[refusedKey{o.Machine, true}]
+			if r.why.KeepOpen && r.why.Reason == refusedGitHub && r.why.Detail == "slow" {
+				out = append(out, r.why)
+			}
+		}
+	}
 	for _, a := range tried {
 		if r, ok := s.scaler.refused[refusedKey{a.Machine, a.Stop}]; ok {
 			r.why.Requires = a.Requires

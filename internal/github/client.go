@@ -285,6 +285,25 @@ func (c *Client) Runners(ctx context.Context, repo string) ([]Runner, error) {
 	}, func(runner Runner) int64 { return runner.ID })
 }
 
+// CheckedRepoRunners keeps the presence of each status field for the
+// shared send gate, with the same pagination checks as an organization.
+func (c *Client) CheckedRepoRunners(ctx context.Context, repo string) ([]OrgRunner, error) {
+	return c.checkedRunners(ctx, c.endpoint(repo, "/actions/runners"))
+}
+
+func (c *Client) checkedRunners(ctx context.Context, u *url.URL) ([]OrgRunner, error) {
+	if u == nil {
+		return nil, ErrDecode
+	}
+	u.RawQuery = "per_page=100"
+	return readPages(ctx, c, u, false, func(body struct {
+		Items []OrgRunner `json:"runners"`
+		Total *int        `json:"total_count"`
+	}) ([]OrgRunner, *int) {
+		return body.Items, body.Total
+	}, func(r OrgRunner) int64 { return r.ID }, true)
+}
+
 func pages[T, B any](ctx context.Context, c *Client, u *url.URL, cached bool, items func(B) ([]T, *int), id func(T) int64) ([]T, error) {
 	return readPages(ctx, c, u, cached, items, id, false)
 }

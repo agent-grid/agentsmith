@@ -214,7 +214,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 			rows = append(rows, row)
 		}
 	}
-	for _, r := range append(d.Refusals, s.refusedNow(d.Actions)...) {
+	for _, r := range append(d.Refusals, s.refusedNow(d.Actions, in.Open)...) {
 		// A previous last check can't say what a restart would cost now.
 		if r.Reason != scaler.LastOn {
 			r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
@@ -470,7 +470,15 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			if rm.row.Host.OS == "linux" {
 				m.Wake = map[string]bool{}
 			}
-			m.MissingListener = m.Wake == nil || len(m.Slots) == 0 || slices.ContainsFunc(m.Slots, func(s scaler.Slot) bool { return !s.Online })
+			m.MissingListener = m.Wake == nil || len(m.Slots) == 0
+			for j, r := range rm.runners {
+				slot := &m.Slots[j]
+				slot.Disabled = r.stopped
+				slot.Working = slot.Working || rm.current && r.busy
+				if !slot.Online && !(slot.Disabled && slot.Offline && !slot.Working) {
+					m.MissingListener = true
+				}
+			}
 		}
 		if m.Listed {
 			ids = append(ids, m.ID)
@@ -524,6 +532,9 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		for j := range m.Slots {
 			m.Slots[j].Kind = newNeed("", runners[m.ID][j].Labels).String()
 			m.Slots[j].Serves, m.Slots[j].Near = map[string]bool{}, map[string]bool{}
+			if m.Slots[j].Disabled {
+				continue // still in the roster and every stop check, but cannot take work
+			}
 			for k, n := range needs {
 				if r := runners[m.ID][j]; !n.meets(r) {
 					if n.repo != "" && routing.Explain(r, routing.Group{Repo: n.repo, Labels: n.labels}).Reason == routing.WhyLabels {
@@ -653,7 +664,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		idleSince, idle := f.idle[[2]string{rm.row.ID, r.rootHash}]
 		// A list read before the runner was up says nothing about it now.
 		notYet := idle && !list.at.After(idleSince)
-		slot := scaler.Slot{Online: current && r.ghOnline && up, Working: current && r.ghBusy,
+		slot := scaler.Slot{Online: current && r.ghOnline && up, Working: current && r.ghBusy, Offline: current && !r.ghOnline,
 			Free: up && !r.busy && !(current && (r.ghBusy || !r.ghOnline && !notYet))}
 		if current {
 			slot.ListAt = list.at.Truncate(time.Second)
