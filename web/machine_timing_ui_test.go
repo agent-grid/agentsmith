@@ -56,6 +56,11 @@ const single = await range(sent, sent + 10000);
 assert.equal(single.machine_timing.starts.retried, 1);
 assert.equal(single.machine_timing.stops.p50_s, undefined);
 assert.equal((await range(sent + 10000, sent + 90000)).machine_timing, undefined);
+// One slow start among a few is not a p95.
+const few = n => text(all(renderTiming(ov, {...data, ov: {...data.ov, machine_timing: {...data.ov.machine_timing,
+  starts: {...data.ov.machine_timing.starts, measured: n}}}}), "timing-row")[0]);
+assert.match(few(19), /1m 15s p50 – needs 20 measured starts p95/);
+assert.match(few(20), /1m 15s p50 1m 30s p95/);
 const empty = all(renderTiming(ov, {...data, ov: single}), "timing-row")[1];
 assert.match(text(empty), /not available p50 .*not available p95 0 of 0 measured/);
 const pending = {...detail.machine_timing[0], duration_s: undefined, outcome: "pending", wait_s: 0, ready_at: undefined};

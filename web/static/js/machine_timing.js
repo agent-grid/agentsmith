@@ -2,7 +2,7 @@
 import { h, fmtDur, fmtNum, isNum, na } from './dom.js';
 import { stamp, clockOrStamp } from './clock.js';
 import { fig, mono } from './cardparts.js';
-import { pctl } from './pctl.js';
+import { pctl, samplesFor, tooFew } from './pctl.js';
 import { panel } from './ui.js';
 import { pill } from './status.js';
 import { infoTip, fold } from './kit/index.js';
@@ -11,7 +11,8 @@ const duration = s => isNum(s) ? fmtDur(s) : na();
 
 export function timingPanel(t, period) {
   function row(name, end, n) {
-    const time = (p, s) => fig(name + p, isNum(s) ? fmtDur(s) : null, pctl(p, 'measured ' + name.toLowerCase()));
+    const noun = 'measured ' + name.toLowerCase();
+    const time = (p, s) => fig(name + p, !isNum(s) ? null : n.measured < samplesFor(p) ? tooFew(p, noun) : fmtDur(s), pctl(p, noun));
     const count = (k, tone) => h('span', { class: ['nowrap', n[k] && tone] }, mono(fmtNum(n[k])), ' ' + k);
     return h('div', { class: 'timing-row' },
       h('div', null, h('strong', null, name), h('div', { class: 'small muted' }, 'Sent → ' + end)),
