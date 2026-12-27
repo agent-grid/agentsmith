@@ -59,6 +59,7 @@ async function live(name, edit, ...ids) {
   d.machines = [];
   // The waits below are made as of now, so now is what they are measured to.
   delete d.ov.github.queue;
+  delete d.ov.live_runners; // live_now_sources_ui_test.go has it
   Object.assign(d.ov, { machines: { total: 28, online: 28, busy: 9, offline: 0, draining: 0 }, runners: { total: 65, online: 50, busy: 32, offline: 15, draining: 0, stopped: 0, reserved: 0 },
     waiting: null, running: [], live: { total: 0, waiting: 0, queued: 0, running: 0, running_fleet: 0, running_own_no_agent: 0, unconfirmed: 0, probably_finished: 0 } });
   // jobs(min, groups): the waiting jobs and their picture.
@@ -115,13 +116,13 @@ process.exit(0);`)
 }
 
 const liveCardsWant = `
-all fine, Machines online: 28 of 28 [ok] | 9 with busy runners | 19 without
+all fine, Machines online: 28 of 28 [ok] | 9 with busy runners
 all fine, Busy runners: 32 of 50 | 18 idle | 15 offline | 0 jobs no runner
 all fine, Waiting for a runner: 0 | GitHub read Ns ago
 all fine, Running: 0 | GitHub read Ns ago
-down, Machines online: 25 of 28 | 9 with busy runners | 16 without | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
-undrained locally, Machines online: 2 of 5 | 0 with busy runners | 2 without | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
-not known which, Machines online: 2 of 3 | 0 with busy runners | 2 without | (1 offline: All machines #/machines)
+down, Machines online: 25 of 28 | 9 with busy runners | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
+undrained locally, Machines online: 2 of 5 | 0 with busy runners | (2 offline: build-1 #/machines/build-1, build-2 #/machines/build-2) | (1 draining: build-4 #/machines/build-4)
+not known which, Machines online: 2 of 3 | 0 with busy runners | (1 offline: All machines #/machines)
 no machine, Machines online: 0 of 0
 no machine, Busy runners: 0 of 0 | 0 idle | 0 offline | 0 jobs no runner
 none online, Busy runners: 0 of 0 | 0 idle | 4 offline [high] | 0 jobs no runner

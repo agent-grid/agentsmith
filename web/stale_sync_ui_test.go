@@ -74,7 +74,7 @@ console.log(parts(await overview("paused", o => { none(o); o.github = { configur
 console.log("--");
 console.log(parts(await overview("paused", o => { none(o); o.github = { configured: false, stale: true }; delete o.waiting.as_of; })));
 console.log("--");
-console.log(parts(await overview("paused", o => { none(o); o.github = { configured: true, last_success_at: new Date().toISOString() }; delete o.waiting.stale; o.runners.busy = 0; })));
+console.log(parts(await overview("paused", o => { none(o); o.github = { configured: true, last_success_at: new Date().toISOString() }; delete o.waiting.stale; o.runners.busy = 0; delete o.live_runners; })));
 process.exit(0);`)
 	p := strings.Split(got, "\n--\n")
 	if len(p) != 4 {

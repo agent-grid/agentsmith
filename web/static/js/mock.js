@@ -1579,6 +1579,27 @@ function runnerLabels(q, mode, waiting = false) {
   return { options: [...options].sort(), matching, by_machine, ...(matching.membership_last_known ? { membership_as_of: waitingGroupsAsOf() } : {}), group_options, groups_status: waiting ? waitingGroupsStatus() : 'available' };
 }
 
+// Overview.live_runners, by the server's rules (live_runners.go). inPage: the
+// machines a runner filter leaves on the page, null without one.
+function liveRunners(q, mode, waiting) {
+  const now = Date.now(), only = repoFilter(q), filter = runnerFilter(q);
+  const inPage = filter.labels.length || filter.groups.size ? runnerLabels(q, mode, waiting).by_machine : null;
+  const groups = waiting ? waitingRunnerGroups() : RUNNER_GROUPS, out = { busy: 0, idle_machines: 0 };
+  for (const m of (waiting ? waitingMachines(now) : machinesList(new URLSearchParams(), mode)).items) {
+    if (m.status === 'offline' || m.drain && m.drain.state !== 'overridden') continue;
+    const list = (waiting ? waitingMachineDetail(m.id, now) : machineDetail(m.id, new URLSearchParams(), mode)).runner_list || [];
+    if ((!inPage || inPage[m.id]?.total) && list.some(r => r.listener) && !list.some(r => r.busy)) out.idle_machines++;
+    for (const r of list) {
+      if (!r.listener || !r.busy) continue;
+      const scope = (r.github_scope || r.scope || '').toLowerCase(), group = groups.find(g => g.owner === scope && g.members.includes(r.github_runner_id));
+      const repos = scope.includes('/') ? [scope] : group && (!waiting || waitingGroupsStatus() === 'available') ? group.repos : null;
+      if (!only || repos && repos.every(x => only.has(x))) out.busy++;
+      else if (!repos || repos.some(x => only.has(x))) out.busy_maybe = (out.busy_maybe || 0) + 1;
+    }
+  }
+  return out;
+}
+
 // A machine joins about 8 s after an Add machine command is made, in every
 // scenario (an empty fleet too). Its first heartbeat lands about 5 s later.
 // ?mock=rootagent: its agent runs as root (observe-only). The list and the
@@ -2632,7 +2653,7 @@ export async function handle(method, path, body, mode) {
       const only = repoFilter(q);
       const history = overviewJobs(null, period, now, only, waitingJobs(now));
       const base = waitingOverview(period.win, now, only, runnerFilter(q), period, history);
-      return withBurst({ ...markStale(base), sample_window: sampleWindow(period.win), windows: offeredWindows(null, 0),
+      return withBurst({ ...markStale(base), live_runners: liveRunners(q, mode, true), sample_window: sampleWindow(period.win), windows: offeredWindows(null, 0),
         ...(only ? { repos: [...only].sort(), fleet_wide: OVERVIEW_FLEET_WIDE.filter(f => !base.runner_scope || !OVERVIEW_RUNNER_SCOPED.test(f)) } : {}) },
       () => waitingOverview('1h', now).waiting, () => waitingOverview('1h', now).live.waiting_earlier_read);
     }
@@ -2661,6 +2682,7 @@ export async function handle(method, path, body, mode) {
     if (SCENARIO === 'scalerbudget' || SCENARIO === 'scalerrecovered') {
       d.scaler_alerts = scalerStatus(state.cur.scaler, SCENARIO, state.cur.vm_limit, now).alerts;
     }
+    d.live_runners = liveRunners(q, mode, false);
     return withBurst(d, () => waitingPicture(scenarioData(mode), now).waiting);
   }
   if (route === 'GET /api/ui/machines') return machinesList(q, mode);

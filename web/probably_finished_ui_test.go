@@ -45,7 +45,7 @@ process.exit(0);`)
 func TestAllRunningProbablyFinished(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+`
-const all = n => o => { Object.assign(o.live, { total: o.live.waiting + n, running: 0, running_fleet: 0, running_own_no_agent: 0, probably_finished: n }); };
+const all = n => o => { Object.assign(o.live, { total: o.live.waiting + n, running: 0, running_fleet: 0, running_own_no_agent: 0, probably_finished: n }); o.live_runners.busy = 0; };
 const current = n => o => { all(n)(o); o.github = { configured: true, last_success_at: new Date().toISOString() }; delete o.waiting.stale; };
 for (const tweak of [all(16), all(1), current(16), current(1)]) console.log(scopeText(await overview("finished", tweak), "tile:Running"));
 process.exit(0);`)

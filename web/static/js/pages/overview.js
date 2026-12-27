@@ -152,7 +152,12 @@ export function liveState(d) {
   // is all that is known.
   const stale = staleSync(d.github), staleWaits = staleQueue(d.github), at = waitsTo(stale, d.github);
   const oldest = created ? waitedS(d.live, at) : 0;
-  return { rows: d.running || [], stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
+  // The runners the agents report busy, against GitHub's running count. sure:
+  // they can only be on these jobs; maybe: some could be other projects'.
+  const { busy: sure = 0, busy_maybe: maybe = 0 } = d.live_runners || {};
+  const known = !stale || !!stale.asOf;
+  const behind = !known ? null : sure > running ? (maybe ? 'some' : 'all') : sure + maybe > running ? 'maybe' : null;
+  return { rows: d.running || [], scoped: !!d.runner_scope?.scoped, sure, maybe, behind, stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
 const SCALER_WORDS = {
@@ -432,7 +437,7 @@ function liveRow(d, ls, fw, opts) {
 // The Live jobs table without a row. It says that nothing runs or waits only
 // when the read is current and complete and no runner is busy either.
 function noLiveJobs(d, ls) {
-  const old = ls.stale || ls.staleWaits, busy = d.runners.busy || 0;
+  const old = ls.stale || ls.staleWaits, busy = d.live_runners ? ls.sure + ls.maybe : d.runners.busy || 0;
   if (old) return old.asOf ? `Nothing was running or waiting ${asOf(old.asOf)}.` : 'Running and waiting jobs are not known: GitHub has not synced yet.';
   if (!busy && !ls.unread) return 'Nothing running or waiting.';
   return [`No running or waiting jobs at the last GitHub read${ls.readAt ? `, ${fmtAgo(ls.readAt)}` : ''}`,
@@ -899,7 +904,7 @@ export function view(ctx, data) {
   const old = ls.stale || ls.staleWaits;
   const liveHead = [h('h2', null, 'Live jobs'),
     old ? staleMark(old) : null,
-    ls.total && (!ls.stale || ls.stale.asOf) ? h('span', { class: 'muted small' }, `${ls.running} running${note(ls.runningEarlier)} · ${ls.waiting} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${ls.finished} probably finished` : ''}${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
+    ls.total && (!ls.stale || ls.stale.asOf) ? h('span', { class: 'muted small' }, `${ls.behind ? 'GitHub showed ' : ''}${ls.running} running${note(ls.runningEarlier)} · ${ls.waiting} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${ls.finished} probably finished` : ''}${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
     cut ? h('span', { class: 'muted small', 'data-scope': 'live-cut' }, `Showing the first ${ls.rows.length} of ${ls.total}`) : null];
   main.appendChild(panelWith(liveHead, cut ? kit.action({ label: 'View in Jobs', href: OPEN_JOBS_HREF, icon: 'arrow-right', small: true }) : null,
     ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: noLiveJobs(d, ls), action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),

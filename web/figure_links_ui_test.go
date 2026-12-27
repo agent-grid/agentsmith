@@ -16,7 +16,7 @@ const main = new Node("main"), ctx = { main, query: new URLSearchParams("window=
 const d = await ov.load(ctx);
 d.machines = [];
 const group = { repo: "acme/web", labels: ["self-hosted", "gpu"], jobs: 3, oldest_created_at: new Date(Date.now() - 6e5).toISOString(), matching: [], idle: [], cause: "x" };
-Object.assign(d.ov, { machines: { total: 28, online: 25, busy: 9, offline: 2, draining: 1 }, runners: { total: 65, online: 50, busy: 32, offline: 15 },
+Object.assign(d.ov, { live_runners: { busy: 0, idle_machines: 16 }, machines: { total: 28, online: 25, busy: 9, offline: 2, draining: 1 }, runners: { total: 65, online: 50, busy: 32, offline: 15 },
   waiting: { jobs: 3, groups: [group], idle_runners: 18 }, running: [],
   live: { total: 12, waiting: 3, queued: 3, oldest_created_at: group.oldest_created_at, running: 9, running_fleet: 5, running_own_no_agent: 2, unconfirmed: 0, probably_finished: 1 },
   runner_minutes: { fleet: 70 }, providers: [{ provider: OWN_NO_AGENT, minutes: 10, jobs: 2 }, { provider: "github", name: "GitHub-hosted", minutes: 20, jobs: 3 }] });
@@ -38,7 +38,7 @@ walk(main, tile => {
 process.exit(0);`)
 	want := `Machines online: 25 of 28 -> #/machines?status=online
 Machines online: 9 with busy runners -> none
-Machines online: 16 without -> none
+Machines online: 16 all idle -> none
 Busy runners: 32 of 50 -> #/machines
 Busy runners: 18 idle -> #/machines
 Busy runners: 15 offline -> #/machines
