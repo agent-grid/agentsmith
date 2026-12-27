@@ -724,6 +724,7 @@ CREATE TABLE queue_hours (
 	// the original first attempt. A new row has no call until it was made.
 	`
 ALTER TABLE scaler_actions ADD COLUMN called_at INTEGER;
+ALTER TABLE scaler_actions ADD COLUMN vm_size TEXT NOT NULL DEFAULT '';
 ALTER TABLE scaler_actions ADD COLUMN skipped_tries INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE scaler_actions ADD COLUMN trigger_json TEXT;
 ALTER TABLE scaler_actions ADD COLUMN running_at INTEGER;

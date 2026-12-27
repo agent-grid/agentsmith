@@ -49,6 +49,24 @@ func TestScalerTimingRunnerEvidence(t *testing.T) {
 	}
 }
 
+func TestScalerTimingStop(t *testing.T) {
+	l := idling(t)
+	l.az.set(func() {
+		v := l.az.vm[testVM(0)]
+		v.Size = "Standard_X4_v2"
+		l.az.vm[testVM(0)] = v
+	})
+	l.untilSent("deallocate 1")
+	l.minute()
+	var size string
+	var due, decided, sent, off int64
+	err := l.e.st.DB.QueryRow(`SELECT vm_size,due_at,at,called_at,confirmed_at FROM scaler_actions
+		WHERE kind='auto' AND action='stop' AND ended='off'`).Scan(&size, &due, &decided, &sent, &off)
+	if err != nil || size != "Standard_X4_v2" || due == 0 || due > decided || decided > sent || sent > off {
+		t.Fatalf("stop: size %q, due %d, decision %d, send %d, off %d: %v", size, due, decided, sent, off, err)
+	}
+}
+
 func TestScalerTimingAttempts(t *testing.T) {
 	l := waiting(t)
 	l.one()

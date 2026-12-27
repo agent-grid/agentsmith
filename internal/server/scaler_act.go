@@ -466,7 +466,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		err = call(callCtx, vmID)
 		cancel()
 		skipped = false
-		if e := s.Store.ObserveCall(ctx, row.ID, called, trigger); e != nil {
+		if e := s.Store.ObserveCall(ctx, row.ID, called, vm.Size, trigger); e != nil {
 			s.Log.Warn("could not record the first power call", "row", row.ID, "err", e)
 		}
 		if err != nil && ctx.Err() == nil {

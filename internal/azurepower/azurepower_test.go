@@ -188,6 +188,20 @@ func TestReadTwoPowerStatesIsUnknown(t *testing.T) {
 	}
 }
 
+func TestReadOptionalSize(t *testing.T) {
+	for profile, want := range map[string]string{
+		`{"vmSize":"Standard_X4_v2"}`: "Standard_X4_v2",
+		`{"vmSize":7}`:                "", `{"vmSize":"invalid/size"}`: "", `[]`: "",
+	} {
+		f, c := newFake(t)
+		body := strings.Replace(vmBody(testVM, `{}`, "PowerState/running"), `"vmId":"FAKE"`, `"hardwareProfile":`+profile, 1)
+		f.on("GET", testVM, reply(200, body))
+		if vm, err := c.Read(ctx, testVM); err != nil || vm.Power != Running || vm.Size != want {
+			t.Fatalf("profile %s: read = %v, %v", profile, vm, err)
+		}
+	}
+}
+
 func TestReadTags(t *testing.T) {
 	f, c := newFake(t)
 	f.on("GET", testVM, reply(200, vmBody(testVM, `{"agentsmith":"scaler","pool":"linux"}`, "PowerState/deallocated")))

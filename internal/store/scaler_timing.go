@@ -25,7 +25,7 @@ func (s *Store) ObserveSkippedTry(ctx context.Context, id int64, tries int) erro
 
 // ObserveCall is deliberately after the cloud call. Writing the action alone
 // does not establish that a call followed: the final list can have aged out.
-func (s *Store) ObserveCall(ctx context.Context, id int64, at time.Time, trigger ScalerTrigger) error {
+func (s *Store) ObserveCall(ctx context.Context, id int64, at time.Time, size string, trigger ScalerTrigger) error {
 	var job any
 	if trigger.ID != 0 {
 		raw, err := json.Marshal(trigger)
@@ -34,9 +34,9 @@ func (s *Store) ObserveCall(ctx context.Context, id int64, at time.Time, trigger
 		}
 		job = string(raw)
 	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET called_at=?, trigger_json=?
+	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET called_at=?, vm_size=?, trigger_json=?
 		WHERE id=? AND kind='auto' AND refused='' AND called_at IS NULL AND tries=skipped_tries+1 AND sent_at>0 AND sent_at<=?`,
-		Unix(at), job, id, Unix(at))
+		Unix(at), size, job, id, Unix(at))
 	return err
 }
 
