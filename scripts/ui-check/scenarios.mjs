@@ -195,6 +195,50 @@ export const SCENARIOS = [
     const [count, listed] = await page.run(s => [parseInt(document.querySelector(s).textContent, 10), document.querySelectorAll('[data-scope="tile:Machines online"] .tip-list')[0].children.length], OFFLINE);
     same(listed, count);
   } },
+  // A real browser refuses focus inside a hidden tip. Exercise the same
+  // snapshot and restore as a quiet refresh, without racing the page timer.
+  { name: 'overview-machine-lists', views: only('desktop-light', 'phone-dark'), async run(page) {
+    await page.goto('/?mock=heldmachine#/overview');
+    await page.see('[data-tip-key="machines:stopped"]');
+    const problems = await page.run(async () => {
+      const { liveTiles } = await import('/js/livecards.js');
+      const { snapshot, restore } = await import('/js/kit/preserve.js');
+      const root = document.querySelector('[data-scope="row:Live now"] .stat-grid');
+      const kinds = ['offline', 'draining', 'stopped'], errors = [];
+      const machines = kinds.flatMap(kind => Array.from({ length: 16 }, (_, i) => ({
+        id: kind + i, display_name: 'build-' + i, status: 'offline',
+        drain: kind === 'draining' && { state: 'drained' },
+        stopped: kind === 'stopped' && { by: 'user', at: new Date().toISOString() },
+      })));
+      const data = { machines: { online: 0, total: 48, offline: 16, draining: 16, stopped: 16 }, runners: { online: 0, busy: 0, offline: 0 } };
+      const draw = items => root.replaceChildren(liveTiles(data, { waiting: 0, running: 0 }, { machines: items })[0]);
+      draw(machines);
+      const boxes = [...root.querySelectorAll('.infotip-btn.text')].map(b => b.getBoundingClientRect());
+      if (innerWidth <= 600 && boxes.some((r, i) => r.height < 44 || (i && r.top < boxes[i - 1].bottom))) errors.push('mobile targets');
+      for (const items of [machines, null]) for (const kind of kinds) {
+        const tip = () => root.querySelector(`[data-tip-key="machines:${kind}"]`);
+        draw(items);
+        tip().querySelector('button').click();
+        const link = () => tip().querySelector(items ? 'li:nth-last-child(3) a' : 'a');
+        link().focus({ preventScroll: true });
+        const list = tip().querySelector('ul');
+        if (list) list.scrollTop = list.scrollHeight;
+        const top = list?.scrollTop;
+        const state = snapshot(root);
+        draw(items);
+        restore(root, state);
+        const name = items ? kind : kind + ' fallback';
+        if (document.activeElement !== link() || !link().checkVisibility()) errors.push(name + ' focus');
+        if (items && (!top || tip().querySelector('ul').scrollTop !== top)) errors.push(name + ' scroll');
+        const change = snapshot(root);
+        draw(items ? null : machines);
+        restore(root, change);
+        if (document.activeElement !== tip().querySelector('button')) errors.push(name + ' replacement');
+      }
+      return errors;
+    });
+    same(problems, []);
+  } },
   { name: 'overview-zoom', views: only('desktop-light', 'phone-dark'), async run(page) {
     const chart = 'main:not([aria-busy]) .runner-states', undo = '.custom .stat-row-head > button';
     const zoom = (start = 'Home') => page.run(start => {

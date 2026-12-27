@@ -11,6 +11,9 @@
 /* A count that opens its list. */
 .infotip-btn.text { width: auto; height: auto; padding: 2px 0; border-radius: var(--as-radius-sm); gap: 4px; font-size: 13px; color: var(--as-text); text-decoration: underline; text-decoration-color: var(--as-border-strong); text-underline-offset: 3px; }
 .infotip-btn.text svg { color: var(--as-warn); }
+@media (max-width: 600px) {
+  [data-tip-key^="machines:"] .infotip-btn.text { min-height: 44px; margin: 0; }
+}
 .tip-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; max-height: 240px; overflow-y: auto; overflow-wrap: anywhere; }
 .infotip-btn .ico { width: 14px; height: 14px; }
 .infotip-btn:hover, .infotip.open .infotip-btn { color: var(--as-text); }
