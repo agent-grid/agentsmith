@@ -68,6 +68,57 @@ func listedAt(m Machine, at time.Time) Machine {
 
 func waits(id string, d time.Duration) Demand { return Demand{ID: id, Since: t0.Add(-d), Requires: ci} }
 
+// The decision and the check right before a stop must agree on why the last
+// machine stays on. Only an otherwise possible restart counts against the limit.
+func TestLastOnBudget(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*Input)
+		reason string
+		detail string
+	}{
+		"not enough for an hour": {nil, LastOn, MaxUSD},
+		"already spent":          {func(in *Input) { in.Spend.USD = 100 }, LastOn, MaxUSD},
+		"exactly enough":         {func(in *Input) { in.Spend.USD = 99 }, "", ""},
+		"cheaper restart":        {func(in *Input) { in.Machines = append(in.Machines, off("b2", 0.5)) }, "", ""},
+		"another on":             {func(in *Input) { in.Machines = append(in.Machines, busy("b2", 1)) }, "", ""},
+		"starts off":             {func(in *Input) { in.Settings.Starts = false }, LastOn, ""},
+		"no limit":               {func(in *Input) { in.Settings.MaxUSDPerDay = 0 }, LastOn, ""},
+		"max on":                 {func(in *Input) { in.Settings.MaxOn = 0 }, LastOn, ""},
+		"no price":               {func(in *Input) { in.Machines[0].USDPerHour = nil }, LastOn, ""},
+		"unknown spend":          {func(in *Input) { in.Spend.Failed = true }, LastOn, ""},
+		"start blocked":          {func(in *Input) { in.Machines[0].CantStart = "tag_missing" }, LastOn, ""},
+		"stop blocked":           {func(in *Input) { in.Machines[0].CantStop = "tag_missing" }, LastOn, ""},
+		"history unavailable":    {func(in *Input) { in.HistoryUnknown = true }, HistoryUnknown, ""},
+		"queue incomplete":       {func(in *Input) { in.StopsHeld = "incomplete" }, QueueNotRead, "incomplete"},
+		"start failed": {func(in *Input) {
+			in.Open = []Open{{Machine: "b1", Failed: true, Ended: t0.Add(-time.Minute)}}
+		}, LastOn, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := Input{Now: t0, Settings: rules(), Machines: []Machine{idle("b1", 1, time.Hour)}, Spend: Spend{USD: 99.5}}
+			in.Settings.Starts, in.Settings.Stops = true, true
+			if c.change != nil {
+				c.change(&in)
+			}
+			d := Decide(in)
+			r := Recheck(in, "b1", true, "")
+			if c.reason == "" {
+				if !slices.Equal(did(d), []string{"stop b1"}) || r.Reason != "" {
+					t.Fatalf("decision %v, recheck %+v", did(d), r)
+				}
+				return
+			}
+			want := Refusal{Machine: "b1", Stop: true, Reason: c.reason, Detail: c.detail}
+			if c.reason == LastOn {
+				want.Requires = ci
+			}
+			if len(d.Actions) != 0 || !slices.Equal(d.Refusals, []Refusal{want}) || r != want {
+				t.Errorf("decision %v %+v, recheck %+v, want %+v", did(d), d.Refusals, r, want)
+			}
+		})
+	}
+}
+
 // did is a decision in short: "start b1", "stop b2 held", "no start b1 price_unknown".
 func did(d Decision) []string {
 	out := []string{}
@@ -84,6 +135,32 @@ func did(d Decision) []string {
 		out = append(out, strings.Join(strings.Fields("no "+word(r.Stop)+" "+r.Machine+" "+r.Reason+" "+r.Detail), " "))
 	}
 	return out
+}
+
+func TestLastOnBudgetAllRequirements(t *testing.T) {
+	const other = "acme/web: small"
+	for _, order := range [][]string{{ci, other}, {other, ci}} {
+		m := idle("b1", 1, time.Hour)
+		m.Covers, m.Slots[0].Serves[other] = order, true
+		alt := off("b2", 1)
+		in := Input{Now: t0, Settings: rules(), Machines: []Machine{m, alt}, Spend: Spend{USD: 100},
+			Open: []Open{{Machine: m.ID, Failed: true, Ended: t0.Add(-time.Minute)}}}
+		in.Settings.Starts, in.Settings.Stops = true, true
+		check := func(req, detail string) {
+			t.Helper()
+			want := Refusal{Machine: m.ID, Stop: true, Reason: LastOn, Requires: req, Detail: detail}
+			d, r := Decide(in), Recheck(in, m.ID, true, "")
+			if len(d.Actions) != 0 || !slices.Equal(d.Refusals, []Refusal{want}) || r != want {
+				t.Errorf("order %q: decision %+v, recheck %+v, want %+v", order, d.Refusals, r, want)
+			}
+		}
+		check(order[0], "") // more money cannot cover the other requirement
+		in.Settings.MaxUSDPerDay = 1000
+		check(other, "")
+		in.Settings.MaxUSDPerDay = 100
+		alt.Slots[0].Serves[other] = true
+		check(order[0], MaxUSD)
+	}
 }
 
 func TestDecide(t *testing.T) {
@@ -168,7 +245,7 @@ func TestDecide(t *testing.T) {
 		{name: "last, held, another can be started", set: starts, machines: []Machine{with(idle("b1", 1, long), func(m *Machine) { m.Hold = "keep" }), off("b2", 1)}, want: []string{"stop b1 held"}},
 		{name: "last, no price", set: starts, machines: []Machine{with(idle("b1", 1, long), func(m *Machine) { m.USDPerHour = nil })}, want: []string{"no stop b1 last_on"}},
 		{name: "last, no limit set", set: func(s *Settings) { starts(s); s.MaxUSDPerDay = 0 }, machines: []Machine{idle("b1", 1, long)}, want: []string{"no stop b1 last_on"}},
-		{name: "last, the money is used up", set: starts, spend: Spend{USD: 99.5}, machines: []Machine{idle("b1", 1, long)}, want: []string{"no stop b1 last_on"}},
+		{name: "last, the money is used up", set: starts, spend: Spend{USD: 99.5}, machines: []Machine{idle("b1", 1, long)}, want: []string{"no stop b1 last_on max_usd"}},
 		{name: "last, an hour of it still fits", set: starts, spend: Spend{USD: 99}, machines: []Machine{idle("b1", 1, long)}, want: []string{"stop b1"}},
 		{name: "last, none may be on", set: func(s *Settings) { starts(s); s.MaxOn = 0 }, machines: []Machine{idle("b1", 1, long)}, want: []string{"no stop b1 last_on"}},
 		{name: "last, did not come on lately", set: func(s *Settings) { starts(s); s.Starts = true }, machines: []Machine{idle("b1", 1, long)},

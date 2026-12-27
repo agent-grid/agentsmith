@@ -63,7 +63,7 @@ const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], of
   // ?mock=undrainedexposed: build-1, undrained the same way and up, has runners
   // for a repo that turned public.
   undrainedexposed: { on: [], off: [], undrained: true, exposed: true }, heldmachine: { on: [], off: [], marked: true } };
-const HEALTHY = (() => { try { return ['healthy', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
+const HEALTHY = (() => { try { return ['healthy', 'scalerbudget', 'scalerrecovered', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
@@ -2636,6 +2636,9 @@ export async function handle(method, path, body, mode) {
 
   if (route === 'GET /api/ui/overview') {
     const d = overview(q, mode, now, period);
+    if (SCENARIO === 'scalerbudget' || SCENARIO === 'scalerrecovered') {
+      d.scaler_alerts = scalerStatus(state.cur.scaler, SCENARIO, state.cur.vm_limit, now).alerts;
+    }
     return withBurst(d, () => waitingPicture(scenarioData(mode), now).waiting);
   }
   if (route === 'GET /api/ui/machines') return machinesList(q, mode);

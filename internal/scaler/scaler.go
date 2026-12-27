@@ -313,9 +313,10 @@ type Mismatch struct {
 
 // State is one listed machine after the decision.
 type State struct {
-	Machine string
-	State   string
-	Idled   time.Duration
+	Machine    string
+	State      string
+	Idled      time.Duration
+	USDPerHour *float64
 }
 
 // Decision is what to do now.
@@ -377,8 +378,8 @@ func Recheck(in Input, id string, stop bool, req string) Refusal {
 		} else if !due {
 			return no(NotIdle, "")
 		}
-		if why, what := d.keep(m); why != "" {
-			return Refusal{Machine: id, Stop: true, Reason: why, Requires: what, Detail: d.keepDetail(why)}
+		if why, what, detail := d.keep(m); why != "" {
+			return Refusal{Machine: id, Stop: true, Reason: why, Requires: what, Detail: detail}
 		}
 		return Refusal{}
 	}
@@ -802,12 +803,12 @@ func (d *decider) stop() {
 		if !due {
 			continue
 		}
-		why, req := d.keep(m)
+		why, req, detail := d.keep(m)
 		if why == WorkWaits {
 			continue
 		}
 		if why = cmp.Or(why, m.CantStop); why != "" {
-			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Requires: req, Detail: d.keepDetail(why)})
+			d.refuse(Refusal{Machine: m.ID, Stop: true, Reason: why, Requires: req, Detail: detail})
 			continue
 		}
 		a := Action{Machine: m.ID, Stop: true, Idled: d.in.Now.Sub(m.IdleFrom), USDPerHour: m.USDPerHour}
@@ -905,30 +906,22 @@ func (d *decider) hold() {
 }
 
 // keep is why m, idle and free to stop, stays on, and for which requirement.
-func (d *decider) keep(m Machine) (why, req string) {
+func (d *decider) keep(m Machine) (why, req, detail string) {
 	switch {
 	case d.held[m.ID]:
-		return WorkWaits, ""
+		return WorkWaits, "", ""
 	case d.stopFailed[m.ID]:
-		return StopFailed, ""
+		return StopFailed, "", ""
 	case d.in.StopsHeld != "":
-		return QueueNotRead, ""
+		return QueueNotRead, "", d.in.StopsHeld
 	case d.in.HistoryUnknown:
-		return HistoryUnknown, ""
+		return HistoryUnknown, "", ""
 	}
 	return d.needed(m)
 }
 
-// keepDetail is the detail of a refusal with keep's why.
-func (d *decider) keepDetail(why string) string {
-	if why == QueueNotRead {
-		return d.in.StopsHeld
-	}
-	return ""
-}
-
 // needed is why the others can't do without m, and for which requirement.
-func (d *decider) needed(m Machine) (why, req string) {
+func (d *decider) needed(m Machine) (why, req, detail string) {
 	on := func(req string) (n int) {
 		for _, o := range d.in.Machines {
 			if o.ID != m.ID && !d.stopped[o.ID] && o.serving(req) {
@@ -944,37 +937,57 @@ func (d *decider) needed(m Machine) (why, req string) {
 	slices.Sort(reqs)
 	for _, req := range reqs {
 		if m.serving(req) && on(req) < d.in.Settings.MinOn[req] {
-			return MinOn, req
+			return MinOn, req, ""
 		}
 	}
-	for _, req := range m.Covers {
-		if on(req) == 0 && !d.startable(m, req) {
-			return LastOn, req
+	// Keep the first refusal, but only blame the limit if raising it
+	// would make a restart possible for every uncovered requirement.
+	for _, need := range m.Covers {
+		if on(need) != 0 {
+			continue
+		}
+		if ok, reason := d.startable(m, need); !ok {
+			if why == "" {
+				why, req, detail = LastOn, need, reason
+			}
+			if reason != MaxUSD {
+				return LastOn, req, ""
+			}
 		}
 	}
-	return "", ""
+	return why, req, detail
 }
 
 // startable: once m is off, a listed machine could be started for req, m itself
-// included.
-func (d *decider) startable(m Machine, req string) bool {
+// included. MaxUSD only when at least one could start but for the daily limit.
+func (d *decider) startable(m Machine, req string) (ok bool, detail string) {
 	set := d.in.Settings
 	if !set.Starts || d.noStart.Reason != "" || d.out.On-1 >= set.MaxOn {
-		return false
+		return false, ""
 	}
 	hourly := d.hourly
 	if m.USDPerHour != nil {
 		hourly -= *m.USDPerHour
 	}
-	return slices.ContainsFunc(d.in.Machines, func(o Machine) bool {
+	for _, o := range d.in.Machines {
 		if !o.Listed || o.Hold != "" || d.started[o.ID].Machine != "" {
-			return false
+			continue
 		}
 		if o.ID == m.ID || d.stopped[o.ID] {
 			o.Power = Off
 		}
-		return d.cantStart(o, req) == "" && d.spent+hourly+*o.USDPerHour <= set.MaxUSDPerDay
-	})
+		if d.cantStart(o, req) != "" {
+			continue
+		}
+		if d.spent+hourly+*o.USDPerHour <= set.MaxUSDPerDay {
+			return true, ""
+		}
+		// A refusal on the last try can itself still hold the machine back.
+		if (o.CantStart == "" || o.CantStart == MaxUSD) && (m.CantStop == "" || m.CantStop == LastOn) {
+			detail = MaxUSD
+		}
+	}
+	return false, detail
 }
 
 func (d *decider) states() {
@@ -982,7 +995,7 @@ func (d *decider) states() {
 		if !m.Listed {
 			continue
 		}
-		s := State{Machine: m.ID}
+		s := State{Machine: m.ID, USDPerHour: m.USDPerHour}
 		o, started := d.started[m.ID]
 		switch {
 		case started && o.DryRun && m.Power != On:

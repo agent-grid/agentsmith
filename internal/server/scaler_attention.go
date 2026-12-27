@@ -3,6 +3,8 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,6 +16,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/vmcost"
 )
 
 // What needs a person in the start and stop of machines (SPEC.md §3.10). One
@@ -27,6 +30,7 @@ const (
 	scalerHeld      = 5 * time.Minute  // starts wait for a request for so long
 	scalerCertEnds  = 14 * 24 * time.Hour
 	scalerAlertRows = 500
+	lastOnBudget    = "last_on_budget"
 )
 
 // cantRead are the refusals that keep a machine from ever being started or
@@ -148,6 +152,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		return nil, err
 	}
 	money, waits, unread, unasked := false, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var kept []api.ScalerRefusal
 	for _, r := range last.Refusals {
 		switch real := r.Action == "stop" && set.StopEnabled || r.Action == "start" && set.StartEnabled; {
 		case real && r.Reason == scaler.Stale:
@@ -156,6 +161,8 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			unread[r.MachineID] = true
 		case real && r.Reason == refusedNotAsked:
 			unasked[r.MachineID] = true
+		case r.Action == "stop" && r.Reason == scaler.LastOn && r.Detail == scaler.MaxUSD && r.Requires != "":
+			kept = append(kept, r)
 		}
 		signIn = signIn || r.Reason == refusedAzure && r.Detail == azureCredential
 		if r.Reason == scaler.MaxUSD && !money && set.StartEnabled {
@@ -168,6 +175,16 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		return nil, err
 	}
 	q := cmp.Or(gh.Queue, &api.QueueRead{Stale: true}) // nil: GitHub is not connected
+	// A stale decision carries old refusals forward. Neither those nor
+	// yesterday's limit say what keeps an idle machine on now.
+	if len(kept) > 0 && set.StopEnabled && set.StartEnabled && !last.Stale && recent(now, last.At) &&
+		vmcost.DayStart(last.At) == vmcost.DayStart(now) && (waitPicture{read: q}).stopsHeld(now) == "" {
+		alerts, err := s.lastOnAlerts(ctx, set, last, names, kept)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, alerts...)
+	}
 	// The read says "owner/repo: what: why" when one repo is the reason.
 	unreadable := ""
 	// Not while the read is paused: the failure before the pause is not why.
@@ -254,6 +271,69 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	return out, nil
 }
 
+// Bind the refusal to the rules that produced it. Only fingerprint the
+// decision inputs here, never the Azure settings or credential paths.
+func lastOnRules(s api.ScalerSettings) string {
+	b, _ := json.Marshal([]any{s.Mode, s.StopEnabled, s.StartEnabled, s.WaitS, s.IdleS,
+		s.MaxOn, s.Step, s.HoldLabels, s.MinOn, s.AssumedStart})
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+// lastOnAlerts uses the decision's reason. If the rules, list or prices changed,
+// leave it to the next decision to say whether a restart fits.
+func (s *Server) lastOnAlerts(ctx context.Context, set api.ScalerSettings, last scalerLast, names map[string]string, kept []api.ScalerRefusal) ([]api.ScalerAlert, error) {
+	if last.LastOnRules != lastOnRules(set) {
+		return nil, nil
+	}
+	limit, err := s.Store.VMLimit(ctx)
+	if err != nil || limit.USDPerDay != last.USDLimit {
+		return nil, err
+	}
+	prices, err := s.Store.VMPrices(ctx)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]*float64{}
+	for _, m := range last.Machines {
+		price, ok := prices.ComputeUSDPerHour(names[m.MachineID])
+		if ok != (m.USDPerHour != nil) || ok && price != *m.USDPerHour {
+			return nil, nil
+		}
+		byID[m.MachineID] = m.USDPerHour
+	}
+	// A disconnected machine stays in settings but leaves the next decision.
+	active := 0
+	for _, m := range set.Machines {
+		if _, connected := names[m.MachineID]; !connected {
+			continue
+		}
+		active++
+		if _, listed := byID[m.MachineID]; !listed {
+			return nil, nil
+		}
+	}
+	if active != len(byID) {
+		return nil, nil
+	}
+	day := vmcost.DayStart(last.At)
+	var out []api.ScalerAlert
+	for _, r := range kept {
+		id := r.MachineID
+		if usd := byID[id]; usd != nil && names[id] != "" {
+			need := r.Requires
+			if repo, labels, ok := strings.Cut(need, ": "); ok && labels == "" {
+				need = repo + " (labels unknown)"
+			}
+			out = append(out, api.ScalerAlert{
+				Code: lastOnBudget, Severity: mcp.SeverityWarning, MachineID: id, Machine: names[id],
+				Requires: r.Requires, USDPerHour: usd, DayStart: &day,
+				Text: fmt.Sprintf("Last machine for %s at %v USD per hour. Use another machine or raise the daily limit for a restart (00:00 UTC reset).", need, *usd),
+			})
+		}
+	}
+	return out, nil
+}
+
 // unsentStops is since when each stop that is decided now, and that no check
 // refused, is decided again and again without being sent.
 func (s *Server) unsentStops(last scalerLast, now time.Time, act []api.ScalerAction) map[string]time.Time {
@@ -289,6 +369,12 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
 		if a.MachineID != "" {
 			it.Subject.Machine = &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}
+		}
+		if a.Code == lastOnBudget {
+			// Names from GitHub belong in the subject, never the summary (§5.5).
+			repo, labels, _ := strings.Cut(a.Requires, ": ")
+			it.Subject.Repo, it.Subject.Labels = mcp.Clean(repo), cleanLabels(strings.Split(labels, ", "))
+			it.Summary = fmt.Sprintf("The last machine stays on at %v USD per hour. A restart would exceed the daily limit. Reset at 00:00 UTC.", *a.USDPerHour)
 		}
 		add(it)
 	}

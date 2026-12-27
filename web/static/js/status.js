@@ -114,8 +114,9 @@ export function jobPill(job) {
 // A machine marked as stopped on purpose (Machine.stopped, SPEC.md §3.2):
 // neutral, its tip says who marked it and when.
 const STOPPED_BY = { user: 'by a user', runners: 'because every runner is stopped or held', scaler: 'by the scaler' };
+export const stopMarkDetail = st => `${STOPPED_BY[st.by] || `by ${st.by}`}, ${clockOrStamp(st.at)}`;
 export const stoppedPill = st => pill('neutral', 'stopped',
-  `Stopped on purpose: marked ${STOPPED_BY[st.by] || `by ${st.by}`}, ${clockOrStamp(st.at)}.`);
+  `Stopped on purpose: marked ${stopMarkDetail(st)}.`);
 
 export function machinePill(status) {
   if (status === 'busy') return pill('running', 'busy');

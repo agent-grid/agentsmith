@@ -163,6 +163,7 @@ const SCALER_WORDS = {
   stop_slow: 'is stopping for long',
   stop_late: 'is not stopped, though due',
   limit_reached: 'Daily limit reached: no machine starts',
+  last_on_budget: 'stays on · daily limit blocks restart',
   azure_sign_in: "Can't sign in to Azure",
   certificate: 'Certificate for Azure ends soon',
   cant_read: "can't be read, never started or stopped",
@@ -242,6 +243,7 @@ function attentionItems(d, machines, details, ls) {
     const m = byId.get(a.machine_id);
     items.push({
       key: `scaler:${a.code}:${a.machine_id || ''}`,
+      sig: a.code === 'last_on_budget' ? JSON.stringify([a.severity, a.day_start, a.requires, a.usd_per_hour]) : undefined,
       kind: a.severity === 'critical' ? 'fail' : 'warn',
       what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : null, a.machine ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],
       meta: a.since ? `${fmtDur(elapsed(a.since))} ago` : null,
