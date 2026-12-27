@@ -104,20 +104,21 @@ type liveFixture struct {
 	// runs answers for the runs that the poller reads; nil: there are none.
 	runs *queueHub
 	gh   struct {
-		down   bool
-		job    map[int64]string // status at the fresh read, else as stored
-		runs   string           // status of every run
-		labels map[int64][]string
-		busy   map[int64]bool
-		gone   map[int64]bool
-		reads  int // of the runner list
-		asked  int // all requests
-		during func()
-		noJobs bool                                     // a job can't be read
-		noRuns bool                                     // a run can't be read
-		stuck  bool                                     // a job is never answered
-		hang   map[int]chan struct{}                    // reads that wait, by number
-		groups func(http.ResponseWriter, *http.Request) // answers for the runner groups
+		down     bool
+		job      map[int64]string // status at the fresh read, else as stored
+		runs     string           // status of every run
+		labels   map[int64][]string
+		busy     map[int64]bool
+		gone     map[int64]bool
+		reads    int // of the runner list
+		asked    int // all requests
+		during   func()
+		stopRead func(http.ResponseWriter, *http.Request)
+		noJobs   bool                                     // a job can't be read
+		noRuns   bool                                     // a run can't be read
+		stuck    bool                                     // a job is never answered
+		hang     map[int]chan struct{}                    // reads that wait, by number
+		groups   func(http.ResponseWriter, *http.Request) // answers for the runner groups
 	}
 }
 
@@ -175,6 +176,8 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p := r.URL.Path; {
+	case l.gh.stopRead != nil && (p == "/repos/acme/web/actions/runs" || p == "/repos/acme/web/actions/runs/1/jobs"):
+		l.gh.stopRead(w, r)
 	case p == "/orgs/acme/actions/runners":
 		l.gh.reads++
 		if hang := l.gh.hang[l.gh.reads]; hang != nil {

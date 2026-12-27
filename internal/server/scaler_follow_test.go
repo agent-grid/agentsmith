@@ -383,7 +383,7 @@ func (l *liveFixture) limitForOne() {
 	l.t.Helper()
 	for usd := 0.005; usd < 10; usd += 0.005 {
 		l.limit(usd)
-		in, _, err := l.e.srv.inputNow(l.t.Context(), nil, time.Time{})
+		in, _, _, err := l.e.srv.inputNow(l.t.Context(), nil, time.Time{})
 		if err != nil {
 			l.t.Fatal(err)
 		}

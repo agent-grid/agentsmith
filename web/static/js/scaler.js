@@ -91,6 +91,8 @@ const REASON = {
   queue_not_read: 'not every waiting job is known',
   runners_stale: 'GitHub\'s list of runners is too old',
   offers_unknown: 'can\'t read what it offers, so it is left alone',
+  wake_labels: 'the requested labels cannot start this machine',
+  route_covered: 'a matching runner is free or starting',
   held: 'held by a label',
   reserved: 'kept for one kind of work',
   draining: 'being taken out of service',

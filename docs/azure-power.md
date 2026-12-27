@@ -96,6 +96,16 @@ Checked against Azure with a read-only run: the certificate sign-in is accepted,
 
 Don't use `Virtual Machine Contributor`: it can also delete and reconfigure. A machine without the assignment can be listed in the settings, but the dashboard can't read it and so never stops or starts it.
 
+## Limit starts on a shared Linux machine
+
+In its entry in the scaler's `machines` list, set `"os":"linux"` and add a nonempty list such as `"linux_wake_labels":["docs","linux-checks"]`. A matching runner must have access to the repository and every requested label. Platform labels can narrow a match. They cannot start the machine on their own. Read them back from the scaler settings in the API.
+
+An observed service disabled on purpose cannot start a shared machine. Keep its registration available for the final offline and assignment checks. An unexplained missing listener prevents a stop.
+
+Leaving out the field lets any matching job request a start under the ordinary rules. Removing it or adding labels requires the admin password while either switch is on. An empty array is rejected. To prevent all starts for one machine, take it off the list. Do this before rolling back to a server that predates this setting. See SPEC.md §3.10 for the checks before sending and after a start.
+
+The scaler checks jobs and runners again before stopping. If these checks take too long, the machine stays on and the warning shows how long it has waited. A job assigned after the final read can still be interrupted. Use the job ID in the alert to check the run before retrying it.
+
 ## What can go wrong
 
 | The dashboard says | Meaning |
