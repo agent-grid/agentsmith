@@ -697,4 +697,27 @@ ALTER TABLE samples ADD COLUMN swap_out_bps  INTEGER;
 ALTER TABLE samples ADD COLUMN mem_level     INTEGER;
 ALTER TABLE samples ADD COLUMN thermal_level INTEGER;
 `,
+	// v38: Overview history (§6). The histogram keeps the runner counts
+	// available for clipping to the current group on a shared machine.
+	`
+CREATE TABLE runner_hours (
+  hour       INTEGER NOT NULL,
+  machine_id TEXT NOT NULL,
+  online     INTEGER NOT NULL,
+  busy       INTEGER NOT NULL,
+  seconds    INTEGER NOT NULL,
+  PRIMARY KEY (hour, machine_id, online, busy)
+) WITHOUT ROWID;
+CREATE TABLE runner_hour_cursors (
+  machine_id TEXT PRIMARY KEY,
+  t          INTEGER NOT NULL       -- last known runner reading, even in a drain
+) WITHOUT ROWID;
+CREATE TABLE queue_hours (
+  hour           INTEGER PRIMARY KEY,
+  waiting        INTEGER NOT NULL,
+  oldest_wait_s  INTEGER,
+  idle_cant_take INTEGER NOT NULL,
+  projects       TEXT NOT NULL      -- JSON: simultaneous counts and longest waits
+) WITHOUT ROWID;
+`,
 }

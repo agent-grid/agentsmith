@@ -181,7 +181,7 @@ type JanitorResult struct {
 	Samples, QueueSamples, DroppedRunners, JobUsage, ScalerActions, Sessions, JoinTokens int64
 }
 
-// Janitor deletes machine and queue samples and dropped runners older than SampleRetention, job
+// Janitor archives expiring samples and deletes dropped runners older than SampleRetention, job
 // usage no job matched within JobUsageUnmatchedRetention,
 // scaler rows decided and over for ScalerRetention, expired sessions and join tokens that expired or have no uses left.
 func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, error) {
@@ -191,8 +191,6 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 		arg int64
 		n   *int64
 	}{
-		{`DELETE FROM samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.Samples},
-		{`DELETE FROM queue_samples WHERE t < ?`, Unix(now.Add(-SampleRetention)), &out.QueueSamples},
 		{`DELETE FROM dropped_runners WHERE dropped_at < ?`, Unix(now.Add(-SampleRetention)), &out.DroppedRunners},
 		{`DELETE FROM job_usage WHERE job_id IS NULL AND ended_ms < ?*1000`, Unix(now.Add(-JobUsageUnmatchedRetention)), &out.JobUsage},
 		{`DELETE FROM scaler_actions WHERE at < ?1 AND ended_at < ?1 AND NOT (kind = 'auto' AND ended_at = 0)`, Unix(now.Add(-ScalerRetention)), &out.ScalerActions},
@@ -208,7 +206,8 @@ func (s *Store) Janitor(ctx context.Context, now time.Time) (JanitorResult, erro
 		}
 		*st.n, _ = res.RowsAffected()
 	}
-	return out, nil
+	err := s.archiveOverview(ctx, now, &out)
+	return out, err
 }
 
 // SampleNear returns the runner counts of the machine's sample nearest t
