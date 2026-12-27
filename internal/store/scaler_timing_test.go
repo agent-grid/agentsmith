@@ -156,6 +156,28 @@ func TestScalerTimingRollback(t *testing.T) {
 	}
 }
 
+// Ordinary time sync moves a clock by less than ClockSlack. That is not a reset.
+func TestScalerTimingClockSlack(t *testing.T) {
+	for _, tc := range []struct {
+		back  time.Duration
+		reset bool
+	}{{ClockSlack, false}, {ClockSlack + time.Second, true}} {
+		t.Run(tc.back.String(), func(t *testing.T) {
+			e := timingStart(t)
+			e.exec(`UPDATE scaler_actions SET confirmed_at=?`, costH0+130)
+			now := Time(costH0 + 130).Add(-tc.back)
+			e.Clock = func() time.Time { return now }
+			if err := e.RecordScaler(t.Context(), now, "", struct{}{}, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			var reset bool
+			if err := e.DB.QueryRow(`SELECT timing_reset FROM scaler_actions WHERE id=1`).Scan(&reset); err != nil || reset != tc.reset {
+				t.Fatalf("confirmed %v ahead of the clock: reset %v, %v", tc.back, reset, err)
+			}
+		})
+	}
+}
+
 func TestScalerTimingBoot(t *testing.T) {
 	e := timingStart(t)
 	e.beat("build-1", 110, 0, 100)
