@@ -174,7 +174,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		next.ClockBackAt = &next.At
 	}
 	for _, st := range d.States {
-		next.Machines = append(next.Machines, api.ScalerMachineStatus{MachineID: st.Machine, State: st.State, IdleS: int64(st.Idled / time.Second)})
+		next.Machines = append(next.Machines, api.ScalerMachineStatus{MachineID: st.Machine, State: st.State, IdleS: int64(st.Idled / time.Second), USDPerHour: st.USDPerHour})
 	}
 	action := map[bool]string{false: "start", true: "stop"}
 	var rows, act []api.ScalerAction
@@ -208,7 +208,10 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		}
 	}
 	for _, r := range append(d.Refusals, s.refusedNow(d.Actions)...) {
-		r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
+		// A previous last check can't say what a restart would cost now.
+		if r.Reason != scaler.LastOn {
+			r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
+		}
 		refuse(api.ScalerRefusal{MachineID: r.Machine, Action: action[r.Stop], Reason: r.Reason, Requires: r.Requires, Detail: r.Detail},
 			api.ScalerAction{At: now, MachineID: r.Machine, Action: action[r.Stop], Kind: kind(r.Stop), Requires: r.Requires})
 	}
@@ -749,6 +752,7 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 			continue // left the list since
 		}
 		m.Name, m.Region, m.OS = names[m.MachineID], set.Machines[i].Region, set.Machines[i].OS
+		m.USDPerHour = nil // show the current price, even if removed since the decision
 		if usd, ok := prices.ComputeUSDPerHour(m.Name); ok {
 			m.USDPerHour = &usd
 		}
