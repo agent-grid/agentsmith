@@ -108,7 +108,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 				continue
 			}
 			if a.Stage == store.ScalerConfirmed { // a start: only that can be confirmed and fail
-				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, but no runner of it came online. It is left alone for an hour.", name(a.MachineID))
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but the expected runner did not come online. It is left alone for an hour.", name(a.MachineID))
 				continue
 			}
 			if a.Error != "" {
@@ -128,7 +128,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			}
 			switch {
 			case a.Stage == store.ScalerConfirmed:
-				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s was started %s ago and no runner of it came online. Azure has it on, and it costs money.", name(a.MachineID), took)
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s started %s ago. The expected runner has yet to come online. Azure has it on, and it costs money.", name(a.MachineID), took)
 			case a.Stage == store.ScalerStarting:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been starting for %s%s.", name(a.MachineID), took, why)
 			case a.Stage == store.ScalerStopping:
@@ -230,6 +230,13 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 
 	odd := map[string]bool{}
 	for _, r := range last.Refusals {
+		if since, slow := last.SlowStops[r.MachineID]; slow && set.StopEnabled && r.Action == "stop" && r.Detail == "slow" {
+			if !odd[r.MachineID] {
+				odd[r.MachineID] = true
+				add("stop_check_slow", mcp.SeverityWarning, r.MachineID, &since, "%s has stayed on for %s because its jobs could not be checked in time.", name(r.MachineID), humanDur(max(0, now.Sub(since))))
+			}
+			continue
+		}
 		why, ok := cantRead[r.Reason]
 		if !ok || r.MachineID == "" || odd[r.MachineID] || signIn && r.Reason == refusedAzure {
 			continue

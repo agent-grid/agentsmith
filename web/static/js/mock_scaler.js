@@ -18,7 +18,7 @@ const LISTED = { ...SCALER_DEFAULT, mode: 'dry_run', tag: 'autoscale=on', max_on
 
 const SCENES = {
   scaleroff: { ...LISTED, mode: 'off' },
-  scalerdry: LISTED,
+  scalerdry: { ...LISTED, machines: LISTED.machines.map((m, i) => i ? m : { ...m, linux_wake_labels: ['docs', 'linux-checks'] }) },
   scaleron: { ...LISTED, stop_enabled: true },
   scalerboth: { ...LISTED, stop_enabled: true, start_enabled: true },
   scalergate: LISTED,

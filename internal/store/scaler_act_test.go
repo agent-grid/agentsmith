@@ -8,6 +8,31 @@ import (
 	"github.com/agent-grid/agentsmith/internal/api"
 )
 
+func TestLinuxWakePermissionAtSend(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
+	set := api.DefaultScalerSettings()
+	set.Mode, set.StartEnabled = api.ScalerDryRun, true
+	set.Machines = []api.ScalerMachine{{MachineID: "m1", OS: "linux", LinuxWakeLabels: []string{"docs"}}}
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	a := api.ScalerAction{MachineID: "m1", Action: "start"}
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) || a.ID != 0 {
+		t.Fatal(err, a)
+	}
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{WakeLabels: []string{"docs"}}); err != nil {
+		t.Fatal(err)
+	}
+	set.Machines[0].LinuxWakeLabels = []string{"check"}
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{WakeLabels: []string{"docs"}}); !errors.Is(err, ErrScalerSwitchedOff) || a.Tries != 1 {
+		t.Fatal(err, a)
+	}
+}
+
 // A stop is recorded once, at its first confirmation, and sent only while
 // the switch is on and nothing else of the machine is under way.
 func TestScalerActionRecordedOnce(t *testing.T) {
@@ -24,17 +49,17 @@ func TestScalerActionRecordedOnce(t *testing.T) {
 	}
 	put()
 	a := api.ScalerAction{MachineID: "m1", Action: "stop"}
-	if err := s.SendScalerAction(ctx, now, &a); err != nil || a.ID == 0 || a.Tries != 1 {
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); err != nil || a.ID == 0 || a.Tries != 1 {
 		t.Fatalf("%+v, %v", a, err)
 	}
 	for _, other := range []api.ScalerAction{{MachineID: "m1", Action: "stop"}, {MachineID: "m2", Action: "start"}, {MachineID: "m3", Action: "stop"}} {
-		if err := s.SendScalerAction(ctx, now, &other); !errors.Is(err, ErrScalerSwitchedOff) {
+		if err := s.SendScalerAction(ctx, now, &other, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) {
 			t.Errorf("%+v was sent: %v", other, err)
 		}
 	}
 	set.StopEnabled = false
 	put()
-	if err := s.SendScalerAction(ctx, now, &a); !errors.Is(err, ErrScalerSwitchedOff) || a.Tries != 1 {
+	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) || a.Tries != 1 {
 		t.Errorf("sent again while off: %+v, %v", a, err)
 	}
 	for i := range 3 {

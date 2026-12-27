@@ -184,7 +184,7 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 		how := ended[a.ID]
 		if how == "" && slowAction(a, now) {
 			how = scaler.EndFailed
-			if slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == a.MachineID && m.Power == scaler.On }) {
+			if slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == a.MachineID && m.Power == scaler.On && m.WakeLabels == nil }) {
 				how = scaler.EndDone
 			}
 		}
@@ -318,7 +318,13 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	case row.Tries >= scalerTries || slowAction(row, now):
 		end(scaler.EndFailed, cmp.Or(row.Error, "no_effect"))
 	default:
-		switch why := s.sendAction(ctx, &row, now); why.Reason {
+		why := s.sendAction(ctx, &row, now)
+		if why.KeepOpen {
+			// Work can refuse this retry without disproving the previous
+			// request. Follow the same action until Azure resolves it.
+			return
+		}
+		switch why.Reason {
 		case "", refusedPower, refusedAzure, refusedGitHub, refusedInternal: // sent, or not known: looked at again
 		case scaler.NotIdle:
 			end(scaler.EndWork, why.Reason)
@@ -345,7 +351,7 @@ func (s *Server) actionVM(ctx context.Context, row api.ScalerAction) (vm azureVM
 // sendAction checks once more everything that has to hold, writes the row and
 // asks Azure. Reason is "" when Azure was asked, whatever it said. decided is
 // when it was decided: nothing read before that counts.
-func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided time.Time) scaler.Refusal {
+func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided time.Time) (result scaler.Refusal) {
 	stop := row.Action == "stop"
 	no := func(reason, detail string) scaler.Refusal {
 		return scaler.Refusal{Machine: row.MachineID, Stop: stop, Reason: reason, Requires: row.Requires, Detail: detail}
@@ -397,7 +403,16 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	case !ok:
 		return no(refusedGitHub, "")
 	}
-	client, err := s.newFastClient(cred, func(int) {})
+	restricted := stop && set.Machines[i].LinuxWakeLabels != nil
+	keep := 0
+	if restricted {
+		if !s.beginStopCheck() {
+			return scaler.Refusal{Machine: row.MachineID, Stop: true, Reason: refusedGitHub, Detail: "slow", KeepOpen: row.ID != 0}
+		}
+		defer func() { s.finishStopCheck(result.Reason == refusedGitHub && result.Detail == "slow") }()
+		keep = queueRequestsOwn / 10
+	}
+	client, err := s.fastClientKeeping(cred, func(int) {}, keep)
 	if err != nil {
 		return broken(err)
 	}
@@ -410,18 +425,22 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}
 
 	for range 3 {
-		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, decided)
+		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, decided, restricted)
 		if err != nil {
 			return broken(err)
 		}
 		if why.Reason != "" {
 			why.Machine, why.Stop = row.MachineID, stop // a reason about no one machine as well
+			why.KeepOpen = row.ID != 0 && restricted
 			if !stop {
 				why.Requires = row.Requires
 			}
 			return why
 		}
 		if !sent { // GitHub's answer got too old on the way
+			if restricted {
+				return no(refusedGitHub, "slow")
+			}
 			continue
 		}
 		if s.scaler.written != nil {
@@ -429,6 +448,9 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		}
 		if age := s.Now().Sub(readAt); age < 0 || age > scalerSendAge { // writing the row took too long
 			row.Tries-- // that was none: Azure was not asked
+			if restricted {
+				return no(refusedGitHub, "slow")
+			}
 			continue
 		}
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", row.Stage, "try", row.Tries,
@@ -456,8 +478,36 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, decided time.Time) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
-	fresh, readAt, err := s.runnersNow(ctx, client, row.MachineID, decided)
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, decided time.Time, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+	var jobs stopJobs
+	var fresh map[string][]runnerNow
+	var listAt time.Time
+	if restrictedStop {
+		// Start the clock before the first job read. Even a shared runner
+		// listing must be newer than the last jobs response.
+		readAt = s.Now()
+		bounded, cancel := context.WithTimeout(ctx, scalerSendAge)
+		defer cancel()
+		// Leave 1.5 seconds for runners, the row and the call. Spending
+		// three full batches on a saturated queue only delays other reads.
+		jobCtx, done := context.WithTimeout(bounded, scalerSendAge-1500*time.Millisecond)
+		jobs, err = s.jobsBeforeStop(jobCtx, client, row.MachineID)
+		timedOut := jobCtx.Err() != nil
+		done()
+		switch {
+		case ctx.Err() != nil:
+			return false, readAt, why, ctx.Err()
+		case errors.Is(err, errNewRun):
+			return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
+		case timedOut || s.Now().Sub(readAt) > scalerSendAge-1500*time.Millisecond:
+			return false, readAt, scaler.Refusal{Reason: refusedGitHub, Detail: "slow"}, nil
+		case err == nil:
+			fresh, listAt, err = s.runnersNow(bounded, client, row.MachineID, s.Now())
+		}
+	} else {
+		fresh, readAt, err = s.runnersNow(ctx, client, row.MachineID, decided)
+		listAt = readAt
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, readAt, why, err
@@ -465,10 +515,10 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		if errors.Is(err, context.DeadlineExceeded) {
 			return false, readAt, why, nil // too slow: read again
 		}
-		s.Log.Warn("GitHub's runners could not be read right before a start or stop", "machine_id", row.MachineID, "err", err)
+		s.Log.Warn("GitHub could not be read right before a start or stop", "machine_id", row.MachineID, "err", err)
 		return false, readAt, scaler.Refusal{Reason: refusedGitHub}, nil
 	}
-	in, p, err := s.inputNow(ctx, fresh, readAt)
+	in, p, err := s.inputNow(ctx, fresh, listAt)
 	if err != nil {
 		return false, readAt, why, err
 	}
@@ -484,6 +534,13 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	if why = scaler.Recheck(in, row.MachineID, row.Action == "stop", requires); why.Reason != "" {
 		return false, readAt, why, nil
 	}
+	i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID && m.Listed })
+	check := store.ScalerCheck{WakeLabels: in.Machines[i].WakeLabels}
+	if row.Action == "stop" && check.WakeLabels != nil {
+		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
+			return false, readAt, scaler.Refusal{Reason: reason}, nil
+		}
+	}
 	now := s.Now()
 	if age := now.Sub(readAt); age < 0 || age > scalerSendAge {
 		return false, readAt, why, nil
@@ -497,7 +554,12 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	if s.scaler.checking != nil {
 		s.scaler.checking(true)
 	}
-	err = s.Store.SendScalerAction(ctx, now, row)
+	// Recheck found this listed machine. Bind the transaction to the same
+	// policy even if the operator changes it between this read and the write.
+	err = s.Store.SendScalerAction(ctx, now, row, check)
+	if errors.Is(err, store.ErrScalerWork) {
+		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
+	}
 	if errors.Is(err, store.ErrScalerSwitchedOff) {
 		return false, readAt, scaler.Refusal{Reason: refusedOff}, nil
 	}
@@ -681,6 +743,9 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 			continue
 		}
 		i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID })
+		if i >= 0 && in.Machines[i].WakeLabels != nil && (w.Requires != row.Requires || !in.Machines[i].MayWake(w.Requires)) {
+			continue
+		}
 		if i < 0 || !slices.ContainsFunc(in.Machines[i].Slots, func(s scaler.Slot) bool { return s.Serves[w.Requires] }) {
 			continue
 		}

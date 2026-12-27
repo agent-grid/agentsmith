@@ -35,6 +35,8 @@ const (
 	Stale          = "jobs_stale"     // the demand was not read recently: nothing is decided
 	Held           = "held"           // someone holds the machine
 	Reserved       = "reserved"       // kept for one kind of work
+	WakeLabels     = "wake_labels"    // not a requirement that may start this machine
+	RouteCovered   = "route_covered"  // a matching listener is free or on its way
 	Draining       = "draining"       // someone is taking it out of service
 	BusyUnknown    = "busy_unknown"   // nobody can say that it is idle
 	PowerUnknown   = "power_unknown"  // nobody can say that it is off
@@ -138,9 +140,15 @@ type Machine struct {
 	CantStart, CantStop string
 	// OffersUnknown: Slots leave out something that could not be read.
 	OffersUnknown bool
-	Slots         []Slot
-	Covers        []string // what work asked for lately and this machine serves: it must stay possible
-	USDPerHour    *float64 // nil: not known
+	// WakeLabels nil leaves starts unrestricted. Otherwise Wake lists the
+	// requirements authorized by those labels, in addition to normal fit.
+	WakeLabels      []string
+	Wake            map[string]bool
+	Heartbeat       time.Time // latest accepted, current heartbeat on a restricted machine
+	MissingListener bool      // an expected listener on a restricted machine is missing
+	Slots           []Slot
+	Covers          []string // what work asked for lately and this machine serves: it must stay possible
+	USDPerHour      *float64 // nil: not known
 }
 
 // Known is what the cloud last said, or was asked, of a machine's power: Off
@@ -193,6 +201,10 @@ func (m Machine) serves(req string) bool {
 	return slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Serves[req] })
 }
 
+func (m Machine) MayWake(req string) bool {
+	return m.WakeLabels == nil || m.Wake[req]
+}
+
 // serving: work for req would reach it now.
 func (m Machine) serving(req string) bool {
 	return m.Power == On && !m.Draining && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online && s.Serves[req] })
@@ -200,15 +212,17 @@ func (m Machine) serving(req string) bool {
 
 // Open is a start or stop decided earlier that is not over.
 type Open struct {
-	ID      int64
-	Machine string
-	Stop    bool
-	DryRun  bool
-	At      time.Time
-	Demand  []string  // what caused the start
-	Takes   []string  // what the machine would have done of it
-	Failed  bool      // it had no effect; kept for FailedHold
-	Ended   time.Time // of a failed one: At can be hours before
+	ID       int64
+	Requires string // the route for which the machine was started
+	Sent     time.Time
+	Machine  string
+	Stop     bool
+	DryRun   bool
+	At       time.Time
+	Demand   []string  // what caused the start
+	Takes    []string  // what the machine would have done of it
+	Failed   bool      // it had no effect; kept for FailedHold
+	Ended    time.Time // of a failed one: At can be hours before
 	// Confirmed is when the cloud said that a real start worked. Until then
 	// nothing here says that it failed.
 	Confirmed time.Time
@@ -282,6 +296,7 @@ type Action struct {
 
 // Refusal is what was not done and why. Machine is "" where it is about none.
 type Refusal struct {
+	KeepOpen bool   `json:"-"` // a refused retry still has an earlier request to reconcile
 	Machine  string `json:"machine_id,omitempty"`
 	Stop     bool   `json:"stop,omitempty"`
 	Reason   string `json:"reason"`
@@ -391,6 +406,9 @@ func Recheck(in Input, id string, stop bool, req string) Refusal {
 	if why := d.cantStart(m, req); why != "" {
 		return no(why, "")
 	}
+	if why := d.peerHold(m, req); why != "" {
+		return no(why, "")
+	}
 	if m.Hold != "" {
 		return no(Held, "")
 	}
@@ -457,7 +475,7 @@ func (d *decider) settle() {
 			case !listed && !o.Confirmed.IsZero():
 				how = EndDone
 			case !listed || m.Power != On:
-			case m.AgentBusy || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online || s.Working }):
+			case m.returned(o):
 				how = EndOn
 			case !o.Confirmed.IsZero() && o.Late(d.in.Now) && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
 				how, d.failed[o.Machine] = EndFailed, true
@@ -478,7 +496,13 @@ func (d *decider) settle() {
 			if m.OnFrom.After(since) {
 				since = m.OnFrom
 			}
-			if m.Busy == Working || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online }) || d.in.Now.Sub(since) >= StartTimeout {
+			if m.WakeLabels != nil {
+				if m.returned(o) {
+					how = EndOn
+				} else if d.in.Now.Sub(since) >= StartTimeout {
+					how = EndFailed
+				}
+			} else if m.Busy == Working || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online }) || d.in.Now.Sub(since) >= StartTimeout {
 				how = EndOn
 			}
 		case !d.in.Stale && d.in.Now.Sub(o.At) >= d.window()+d.in.Settings.Idle && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }):
@@ -498,6 +522,18 @@ func (d *decider) settle() {
 			}
 		}
 	}
+}
+
+// The cloud can be running and a different listener busy before the one
+// wanted has come back. Its route survives job reassignment and restarts.
+func (m Machine) returned(o Open) bool {
+	if m.WakeLabels == nil {
+		return m.AgentBusy || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online || s.Working })
+	}
+	after := cmp.Or(o.Sent, o.At)
+	return m.Heartbeat.After(after) && slices.ContainsFunc(m.Slots, func(s Slot) bool {
+		return s.Online && s.ListAt.After(after) && s.Serves[o.Requires]
+	})
 }
 
 // window is how long demand waits for a machine being started.
@@ -537,6 +573,24 @@ func (d *decider) start() {
 	for _, m := range d.in.Machines {
 		if o, ok := d.started[m.ID]; ok && m.Listed {
 			if o.Late(d.in.Now) {
+				continue
+			}
+			if m.WakeLabels != nil {
+				// A count alone loses which slots are spoken for when they
+				// serve different labels. Replay the assignments still waiting.
+				var slots []*spare
+				for _, s := range m.Slots {
+					slots = append(slots, &spare{Slot: s})
+				}
+				for _, id := range o.Takes {
+					for _, w := range d.in.Demand {
+						if w.ID == id && take(slots, w.Requires) {
+							covered[id] = true
+							break
+						}
+					}
+				}
+				free = append(free, slots...)
 				continue
 			}
 			for _, id := range o.Takes {
@@ -644,6 +698,11 @@ func (d *decider) trigger(need []Demand) []Demand {
 		d.refuse(Refusal{Reason: limit, Requires: req})
 	}
 	chosen := cands[:min(room, set.Step)]
+	// Restricted hosts wake one at a time. A single request must not wake
+	// a second shared host just because the ordinary pool uses a larger step.
+	if i := slices.IndexFunc(chosen, func(m Machine) bool { return m.WakeLabels != nil }); i >= 0 {
+		chosen = chosen[:max(1, i)]
+	}
 	if len(chosen) == 0 {
 		return others
 	}
@@ -655,6 +714,11 @@ func (d *decider) trigger(need []Demand) []Demand {
 		} else {
 			others = append(others, w)
 		}
+	}
+	// The job which proves the need to start must match the very route
+	// recorded for the return check, even on a machine with other slots.
+	if chosen[0].WakeLabels != nil {
+		mine = slices.DeleteFunc(mine, func(w Demand) bool { return w.Requires != req })
 	}
 	ids := make([]string, len(mine))
 	for i, w := range mine {
@@ -669,7 +733,7 @@ func (d *decider) trigger(need []Demand) []Demand {
 		}
 		a.Takes, left = fill(m, left)
 		d.out.Actions = append(d.out.Actions, a)
-		d.started[m.ID] = Open{Machine: m.ID, DryRun: !set.Starts, At: d.in.Now, Demand: ids, Takes: a.Takes}
+		d.started[m.ID] = Open{Machine: m.ID, Requires: req, DryRun: !set.Starts, At: d.in.Now, Demand: ids, Takes: a.Takes}
 		d.out.On++
 		d.hourly += *m.USDPerHour
 	}
@@ -690,6 +754,29 @@ func fill(m Machine, demand []Demand) (takes []string, left []Demand) {
 		}
 	}
 	return takes, left
+}
+
+// A shared pool waits until an available listener actually becomes busy.
+// Recheck uses the same rule if a peer freed up after planning.
+func (d *decider) peerHold(candidate Machine, req string) string {
+	if candidate.WakeLabels == nil {
+		return ""
+	}
+	for _, m := range d.in.Machines {
+		if m.ID == candidate.ID || m.Draining || d.stopping[m.ID] || !m.serves(req) {
+			continue
+		}
+		if o, ok := d.started[m.ID]; ok && !o.Late(d.in.Now) && o.Requires == req {
+			return RouteCovered
+		}
+		if m.Power == On && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Free && s.Serves[req] }) {
+			return RouteCovered
+		}
+		if m.Power == PowerNotKnown || m.Listed && m.Power == On && m.Busy == BusyNotKnown {
+			return BusyUnknown
+		}
+	}
+	return ""
 }
 
 // candidates are the machines to start for req, in order: the cheapest first,
@@ -714,6 +801,8 @@ func (d *decider) candidates(req string) []Machine {
 		why := d.cantStart(m, req)
 		if d.stopping[m.ID] {
 			why = Stopping
+		} else if why == "" {
+			why = d.peerHold(m, req)
 		}
 		if why != "" {
 			refused = true
@@ -755,6 +844,8 @@ func (d *decider) cantStart(m Machine, req string) string {
 		return OffersUnknown
 	case m.Reserved:
 		return Reserved
+	case !m.MayWake(req):
+		return WakeLabels
 	case d.failed[m.ID]:
 		return StartFailed
 	case m.USDPerHour == nil:
@@ -778,7 +869,7 @@ func CantStop(m Machine, set Settings, now time.Time) (due bool, why string) {
 		return false, BusyUnknown
 	case now.Sub(m.IdleFrom) < set.Idle:
 		return false, ""
-	case m.OffersUnknown:
+	case m.OffersUnknown || m.MissingListener:
 		return false, OffersUnknown
 	case m.Reserved:
 		return false, Reserved

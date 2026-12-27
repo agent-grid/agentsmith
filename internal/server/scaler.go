@@ -47,6 +47,8 @@ type scalerState struct {
 	lists     map[string]*sharedList // the last fresh read, by scope
 	listMax   time.Duration          // scalerSendAge, but for tests
 	stops     chan struct{}          // scalerStops at once
+	jobReads  chan struct{}          // across all shared Linux stop checks
+	stopPause stopPause              // under actMu, shared by opt-in stops
 	every     time.Duration          // scalerEvery, but for tests
 	readTime  time.Duration          // scalerReadTime, but for tests
 	said      map[int64]jobSaid      // under actMu, by job id
@@ -59,6 +61,7 @@ func (s *Server) initScaler() {
 	s.scaler.acting, s.scaler.refused = map[string]bool{}, map[refusedKey]refusedTry{}
 	s.scaler.missing = map[int64]missingVM{}
 	s.scaler.lists, s.scaler.stops = map[string]*sharedList{}, make(chan struct{}, scalerStops)
+	s.scaler.jobReads = make(chan struct{}, 4)
 	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime
 	s.scaler.said, s.scaler.wake = map[int64]jobSaid{}, make(chan struct{}, 1)
 	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
@@ -92,6 +95,8 @@ type scalerLast struct {
 	// HeldSince is since when real starts are held back because no request is left
 	// to ask for their jobs (refusedNotAsked).
 	HeldSince *time.Time `json:"held_since,omitempty"`
+	// Continuous refusals of a shared stop because its final read was slow.
+	SlowStops map[string]time.Time `json:"slow_stops,omitempty"`
 }
 
 // readySince is since when each queued job is ready for a runner: from when it
@@ -237,6 +242,9 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 			next.HeldSince = &next.At
 		}
 	}
+	if in.Settings.Stops {
+		next.SlowStops = slowStopTimes(last, next, settings.Scaler)
+	}
 	ended := map[int64]string{}
 	for _, e := range d.Ended {
 		ended[e.ID] = e.How
@@ -371,7 +379,17 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
 	needs := map[string]need{}
-	add := func(n need) string { needs[n.String()] = n; return n.String() }
+	ambiguous := map[string]bool{}
+	add := func(n need) string {
+		key := n.String()
+		// A single label containing the separator must never grant a
+		// shared start by looking like two approved labels.
+		if strings.Contains(n.repo, ": ") || slices.ContainsFunc(n.labels, func(l string) bool { return strings.Contains(l, ", ") }) {
+			ambiguous[key] = true
+		}
+		needs[key] = n
+		return key
+	}
 	ready := readySince(last, now, in.Stale, p.queued)
 	said := s.jobsSaid()
 	for _, j := range p.queued {
@@ -422,12 +440,33 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	}
 	var ids, silent []string
 	listed := map[string]bool{}
+	wake := map[string][]string{}
 	for _, m := range set.Machines {
 		listed[m.MachineID] = true
+		wake[m.MachineID] = m.LinuxWakeLabels
+	}
+	// The triggering job may have left the queue before the first heartbeat.
+	// Restricted routes have no commas or colons in their work labels.
+	for _, o := range in.Open {
+		if wake[o.Machine] != nil && !o.Stop && !o.Failed {
+			if repo, labels, ok := strings.Cut(o.Requires, ": "); ok {
+				add(newNeed(repo, strings.Split(labels, ", ")))
+			}
+		}
 	}
 	runners := map[string][]routing.Runner{} // machine id → runners, as its Slots
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
+		m.WakeLabels = wake[m.ID]
+		if m.WakeLabels != nil {
+			if rm.current && rm.row.LastSeenAt != nil {
+				m.Heartbeat = rm.row.LastSeenAt.Truncate(time.Second)
+			}
+			if rm.row.Host.OS == "linux" {
+				m.Wake = map[string]bool{}
+			}
+			m.MissingListener = m.Wake == nil || len(m.Slots) == 0 || slices.ContainsFunc(m.Slots, func(s scaler.Slot) bool { return !s.Online })
+		}
 		if m.Listed {
 			ids = append(ids, m.ID)
 			if usd, ok := vmcost.Prices(settings.VMPrices).ComputeUSDPerHour(rm.row.DisplayName); ok {
@@ -452,8 +491,14 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		return in, err
 	}
 	for _, m := range in.Machines {
+		repos := short
+		if m.WakeLabels != nil {
+			// Each listener on a shared host may be the last of its kind,
+			// including those that haven't had a job in the history window.
+			repos = settings.WatchedRepos
+		}
 		for i, r := range runners[m.ID] {
-			for _, repo := range short {
+			for _, repo := range repos {
 				if n := newNeed(repo, r.Labels); m.Listed && m.Slots[i].Online && n.meets(r) {
 					asked[add(n)] = true
 				}
@@ -482,6 +527,9 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 					continue
 				}
 				m.Slots[j].Serves[k] = true
+				if m.Wake != nil && !ambiguous[k] && n.linuxWake(m.WakeLabels) {
+					m.Wake[k] = true
+				}
 				if asked[k] && m.Listed && m.Slots[j].Online && !slices.Contains(m.Covers, k) {
 					m.Covers = append(m.Covers, k)
 				}
@@ -525,7 +573,10 @@ func (s *Server) scalerOpen(ctx context.Context, now time.Time) (out []scaler.Op
 			continue
 		}
 		o := scaler.Open{ID: a.ID, Machine: a.MachineID, Stop: a.Action == "stop", DryRun: a.Kind == api.ScalerDryRun,
-			At: a.At, Demand: a.Demand, Takes: a.Takes, Failed: a.EndedAt != nil}
+			At: a.At, Requires: a.Requires, Demand: a.Demand, Takes: a.Takes, Failed: a.EndedAt != nil}
+		if a.SentAt != nil {
+			o.Sent = *a.SentAt
+		}
 		if a.ConfirmedAt != nil {
 			o.Confirmed = *a.ConfirmedAt
 		}

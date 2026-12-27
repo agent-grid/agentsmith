@@ -91,6 +91,8 @@ const REASON = {
   queue_not_read: 'not every waiting job is known',
   runners_stale: 'GitHub\'s list of runners is too old',
   offers_unknown: 'can\'t read what it offers, so it is left alone',
+  wake_labels: 'the requested labels cannot start this machine',
+  route_covered: 'a matching runner is free or starting',
   held: 'held by a label',
   reserved: 'kept for one kind of work',
   draining: 'being taken out of service',
@@ -205,11 +207,16 @@ function details(set, st, limit, names, since, age) {
     { label: 'Result', cell: actionResult },
   ], st.actions.slice(0, 10), { rowKey: a => `scaler-action:${a.id}`, cls: 'burst-vms scaler-actions' }) : h('p', { class: 'small muted' }, st ? 'None yet.' : 'Not known.');
   const held = known && Array.isArray(st.refusals) ? st.refusals.slice(0, 10) : [];
+  const restricted = set.machines.filter(m => m.linux_wake_labels?.length);
   const hold = set.hold_labels.length ? h('span', { class: 'cap-labels' }, set.hold_labels.map(l => h('span', { class: 'chip' }, l))) : h('span', { class: 'small muted' }, 'None.');
   // stat-sub lays the figures out in a row; ca-list is what lets a table stack
   // in a narrow card (settings.css).
   const stack = t => (t.classList.contains('table-wrap') ? h('div', { class: 'ca-list' }, t) : t);
   return [age ? h('p', { class: 'small', 'data-scope': 'scaler-age' }, age) : null, numbers ? h('div', { class: 'stat-sub' }, numbers) : null, notes.length ? h('ul', { class: 'small', 'data-scope': 'scaler-notes' }, notes.map(t => h('li', null, t))) : null, h('h3', null, 'Machines'), stack(machines),
+    restricted.length ? h('h3', null, 'Labels that can start a machine') : null,
+    restricted.length ? h('ul', { class: 'small', 'data-scope': 'scaler-start-labels' }, restricted.map(m => h('li', null, names[m.machine_id] || 'Listed machine', ' — ', m.linux_wake_labels.join(', ')))) : null,
+    restricted.length ? h('p', { class: 'small muted' }, 'Other machines have no extra label restriction. Removing a list allows any matching job to start that machine.') : null,
+    restricted.length ? h('p', { class: 'small' }, 'A stop can interrupt a job that GitHub assigns after the last check.') : null,
     h('h3', null, 'Hold labels'), h('p', { class: 'small' }, hold, ' ', h('span', { class: 'muted' }, 'A machine whose runner has one of these labels is left alone.')),
     held.length ? h('h3', null, 'Not done now') : null,
     held.length ? h('ul', { class: 'small', 'data-scope': 'scaler-refusals' }, held.map(r => h('li', null, `${r.action === 'stop' ? 'Stop' : 'Start'}${names[r.machine_id] ? ` of ${names[r.machine_id]}` : ''}: ${reasonWith(r.reason, r.detail)}`))) : null,

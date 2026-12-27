@@ -27,7 +27,7 @@ var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
 // its machine at now: a new row, or one more try of its row. The settings must
 // still allow it in the same transaction.
-func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction) error {
+func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction, check ScalerCheck) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -41,8 +41,15 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	if a.Action == "stop" {
 		on = set.StopEnabled
 	}
-	if !on || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool { return m.MachineID == a.MachineID && m.AzureID == a.AzureID }) {
+	if !on || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool {
+		return m.MachineID == a.MachineID && m.AzureID == a.AzureID && slices.Equal(m.LinuxWakeLabels, check.WakeLabels)
+	}) {
 		return ErrScalerSwitchedOff
+	}
+	if a.Action == "stop" && check.WakeLabels != nil {
+		if err := check.recheckStop(ctx, tx, a.MachineID, now, set.IdleS); err != nil {
+			return err
+		}
 	}
 	// No other one of this machine.
 	var others int

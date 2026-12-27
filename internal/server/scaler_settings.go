@@ -36,8 +36,13 @@ func scalerChange(cur api.ScalerSettings, raw []byte) (api.ScalerSettings, error
 		"hold_labels": func() { next.HoldLabels = nil },
 		"min_on":      func() { next.MinOn = nil },
 	} {
-		if _, ok := sent[key]; ok {
-			list()
+		// JSON decoding also matches case variants. Never decode an
+		// incoming list into the backing array used to check widening.
+		for field := range sent {
+			if strings.EqualFold(field, key) {
+				list()
+				break
+			}
 		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -76,7 +81,7 @@ func scalerWidens(cur, next api.ScalerSettings) bool {
 		return true
 	}
 	return scalerLive(next) && (next.Azure != cur.Azure || next.Tag != cur.Tag || next.MaxOn > cur.MaxOn ||
-		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return otherVM(cur, m) }) ||
+		slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool { return otherVM(cur, m) || moreWakeLabels(cur, m) }) ||
 		slices.ContainsFunc(cur.HoldLabels, func(l string) bool {
 			return !slices.ContainsFunc(next.HoldLabels, func(n string) bool { return strings.EqualFold(n, l) })
 		}))
@@ -85,6 +90,17 @@ func scalerWidens(cur, next api.ScalerSettings) bool {
 // otherVM: m is not on cur's list, or with another azure_id.
 func otherVM(cur api.ScalerSettings, m api.ScalerMachine) bool {
 	return !slices.ContainsFunc(cur.Machines, func(c api.ScalerMachine) bool { return c.MachineID == m.MachineID && c.AzureID == m.AzureID })
+}
+
+// Sending the old machine list from a client unaware of the field also
+// removes the restriction. Adding a restriction only narrows permission.
+func moreWakeLabels(cur api.ScalerSettings, m api.ScalerMachine) bool {
+	for _, old := range cur.Machines {
+		if old.MachineID == m.MachineID && old.LinuxWakeLabels != nil {
+			return m.LinuxWakeLabels == nil || slices.ContainsFunc(m.LinuxWakeLabels, func(l string) bool { return !slices.Contains(old.LinuxWakeLabels, l) })
+		}
+	}
+	return false
 }
 
 func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
@@ -178,6 +194,22 @@ func cleanScalerSettings(in api.ScalerSettings) (api.ScalerSettings, error) {
 		if m.OS = strings.ToLower(strings.TrimSpace(m.OS)); !slices.Contains([]string{"", "linux", "windows", "macos"}, m.OS) {
 			return in, inputErrorf("scaler machine %d: os must be linux, windows or macos", i+1)
 		}
+		if m.LinuxWakeLabels != nil {
+			if m.OS != "linux" || len(m.LinuxWakeLabels) < 1 || len(m.LinuxWakeLabels) > 50 {
+				return in, inputErrorf("scaler machine %d: linux_wake_labels needs os linux and 1–50 labels", i+1)
+			}
+			if m.LinuxWakeLabels, err = labels("linux_wake_labels", m.LinuxWakeLabels); err != nil {
+				return in, err
+			}
+			for j, label := range m.LinuxWakeLabels {
+				label = strings.ToLower(label)
+				if !linuxWorkLabel(label) {
+					return in, inputErrorf("scaler machine %d: use only ordinary work labels in linux_wake_labels", i+1)
+				}
+				m.LinuxWakeLabels[j] = label
+			}
+			slices.Sort(m.LinuxWakeLabels)
+		}
 		machines = append(machines, m)
 	}
 	in.Machines = machines
@@ -234,7 +266,7 @@ func changeScaler(ctx context.Context, st *store.Store, passwordHash, actor stri
 				continue
 			}
 			if next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
-				return m.MachineID == a.MachineID && m.AzureID != a.AzureID && otherVM(cur, m)
+				return m.MachineID == a.MachineID && (m.AzureID != a.AzureID && otherVM(cur, m) || moreWakeLabels(cur, m))
 			}) {
 				return cur, &conflictError{"scaler_action_open", "A machine is being started or stopped. Turn starts and stops off, and change this when it is over."}
 			}
@@ -318,7 +350,7 @@ func (c *cli) scaler(args []string) error {
 	defer st.Close()
 	set, err := changeScaler(context.Background(), st, "", store.ActorCLI, time.Now(), []byte(raw), nil)
 	if errors.Is(err, errScalerConfirm) {
-		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on, remove a hold label or change Azure or the tag; turn them off first")
+		return errors.New("only the dashboard can turn starts or stops on, or, while they are on, add a machine, raise max_on, remove a hold label, widen start labels or change Azure or the tag. Turn them off first")
 	}
 	if err != nil {
 		return err
