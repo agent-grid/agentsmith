@@ -233,7 +233,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		if since, slow := last.SlowStops[r.MachineID]; slow && set.StopEnabled && r.Action == "stop" && r.Detail == "slow" {
 			if !odd[r.MachineID] {
 				odd[r.MachineID] = true
-				add("stop_check_slow", mcp.SeverityWarning, r.MachineID, &since, "%s has stayed on for %s because its jobs could not be checked in time.", name(r.MachineID), humanDur(max(0, now.Sub(since))))
+				add("stop_check_slow", mcp.SeverityWarning, r.MachineID, &since, "Kept on for %s because jobs could not be checked in time.", humanDur(max(0, now.Sub(since))))
 			}
 			continue
 		}
