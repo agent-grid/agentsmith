@@ -181,6 +181,8 @@ export const SCENARIOS = [
     const toggles = () => page.run(s => document.querySelectorAll(`${s} .fold`).length, CARD);
     await page.goto('/?mock=waiting#/overview');
     await page.see('[data-scope="tile:Busy runners"] .stat-ladder', 'no runner');
+    await page.see('[data-scope="tile:Machines online"] .stat-ladder', 'with busy runners');
+    await page.see('[data-scope="tile:Running"] [data-scope="job-read"]', 'GitHub read');
     await page.check();
     same([await tall(), await toggles()], [[4, true], 0]);
     await env.shot('cards');

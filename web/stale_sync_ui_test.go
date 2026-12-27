@@ -39,9 +39,9 @@ func TestPausedSyncOverview(t *testing.T) {
 console.log(parts(await overview("paused")));
 process.exit(0);`)
 	for _, want := range []string{
-		"tile:Waiting for a runner: Waiting for a runner", " 133 As of ", "; GitHub sync paused until ", "Oldest far too long: 57m 00s",
+		"tile:Waiting for a runner: Jobs waiting", " 133 As of ", "; GitHub sync paused until ", "Oldest far too long: 57m 00s",
 		"Had waited 2m 00s , as of ", "Had run ",
-		"tile:Running: Running", " 16 As of ",
+		"tile:Running: Jobs running", " 16 As of ",
 		"1 idle 0 offline 0 jobs had no runner",
 		"The limit is that user's, shared with every other tool",
 		"capability-stale: Waiting jobs: As of ", "Runners and machines are live: the agents report them.",
@@ -52,7 +52,7 @@ process.exit(0);`)
 			t.Errorf("lacks %q", want)
 		}
 	}
-	for _, bad := range append(currentOnly, "not confirmed", "runner 0 ", "Running 0 ") {
+	for _, bad := range append(currentOnly, "not confirmed", "runner 0 ", "Jobs running 0 ") {
 		if strings.Contains(got, bad) {
 			t.Errorf("a paused sync says %q", bad)
 		}
@@ -74,7 +74,7 @@ console.log(parts(await overview("paused", o => { none(o); o.github = { configur
 console.log("--");
 console.log(parts(await overview("paused", o => { none(o); o.github = { configured: false, stale: true }; delete o.waiting.as_of; })));
 console.log("--");
-console.log(parts(await overview("paused", o => { none(o); o.github = { configured: true, last_success_at: new Date().toISOString() }; delete o.waiting.stale; })));
+console.log(parts(await overview("paused", o => { none(o); o.github = { configured: true, last_success_at: new Date().toISOString() }; delete o.waiting.stale; o.runners.busy = 0; })));
 process.exit(0);`)
 	p := strings.Split(got, "\n--\n")
 	if len(p) != 4 {
@@ -96,7 +96,7 @@ process.exit(0);`)
 			}
 		}
 	}
-	if strings.Contains(p[2], "runner 0") || strings.Contains(p[2], "Running 0") {
+	if strings.Contains(p[2], "runner 0") || strings.Contains(p[2], "Jobs running 0") {
 		t.Errorf("never synced shows a number:\n%s", p[2])
 	}
 	// A current sync still says it plainly.

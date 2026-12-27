@@ -152,7 +152,7 @@ export function liveState(d) {
   // is all that is known.
   const stale = staleSync(d.github), staleWaits = staleQueue(d.github), at = waitsTo(stale, d.github);
   const oldest = created ? waitedS(d.live, at) : 0;
-  return { rows: d.running || [], stale, staleWaits, unread: unreadRuns(d.github), at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
+  return { rows: d.running || [], stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
 const SCALER_WORDS = {
@@ -423,10 +423,20 @@ function liveRow(d, ls, fw, opts) {
   return kit.statRow({
     title: 'Live now', stack: !cost, five: !!cost,
     // Said once for the row, not on every tile, and naming the two tiles
-    // it is about: Waiting and Running keep the project filter.
-    note: fw() ? h('span', { class: 'row-note', 'data-scope': 'live-scope' }, 'Machines and runners: ', fw()) : null,
+    // it is about: the job cards keep the project filter and name their read.
+    note: h('span', { class: 'row-note', 'data-scope': 'live-scope' }, 'Machines and runners: ', fw() ? [fw(), ' · '] : null, 'live from agents'),
     tiles: [...liveTiles(d, ls, { ...opts, jobsHref: OPEN_JOBS_HREF }), cost].filter(Boolean),
   });
+}
+
+// The Live jobs table without a row. It says that nothing runs or waits only
+// when the read is current and complete and no runner is busy either.
+function noLiveJobs(d, ls) {
+  const old = ls.stale || ls.staleWaits, busy = d.runners.busy || 0;
+  if (old) return old.asOf ? `Nothing was running or waiting ${asOf(old.asOf)}.` : 'Running and waiting jobs are not known: GitHub has not synced yet.';
+  if (!busy && !ls.unread) return 'Nothing running or waiting.';
+  return [`No running or waiting jobs at the last GitHub read${ls.readAt ? `, ${fmtAgo(ls.readAt)}` : ''}`,
+    ls.unread, busy ? `${fmtNum(busy)} busy ${busy === 1 ? 'runner' : 'runners'} reported by agents` : null].filter(Boolean).join(' · ');
 }
 
 // Runners by what jobs ask for (SPEC §7, Overview.capability): one row per
@@ -886,12 +896,13 @@ export function view(ctx, data) {
   // The counts are of every open job; only the table stops at the newest 200.
   const cut = ls.rows.length > 0 && ls.total > ls.rows.length;
   const note = e => (e ? ` · ${lastRead(e)}` : '');
+  const old = ls.stale || ls.staleWaits;
   const liveHead = [h('h2', null, 'Live jobs'),
-    ls.stale ? staleMark(ls.stale) : null,
-    ls.total ? h('span', { class: 'muted small' }, `${ls.running} running${note(ls.runningEarlier)} · ${ls.waiting} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${ls.finished} probably finished` : ''}${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
+    old ? staleMark(old) : null,
+    ls.total && (!ls.stale || ls.stale.asOf) ? h('span', { class: 'muted small' }, `${ls.running} running${note(ls.runningEarlier)} · ${ls.waiting} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${ls.finished} probably finished` : ''}${ls.unconfirmed ? ` · ${ls.unconfirmed} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
     cut ? h('span', { class: 'muted small', 'data-scope': 'live-cut' }, `Showing the first ${ls.rows.length} of ${ls.total}`) : null];
   main.appendChild(panelWith(liveHead, cut ? kit.action({ label: 'View in Jobs', href: OPEN_JOBS_HREF, icon: 'arrow-right', small: true }) : null,
-    ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: !ls.stale ? 'Nothing running or waiting.' : ls.stale.asOf ? `Nothing was running or waiting ${asOf(ls.stale.asOf)}.` : 'Running and waiting jobs are not known: GitHub has not synced yet.', action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
+    ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: noLiveJobs(d, ls), action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
     true));
 
   // The Jobs page goes back 30 days.

@@ -392,7 +392,7 @@ const ov = await import`, 1)
 const text = n => (n ? n.textContent.replace(/\s+/g, " ").replace(/ ([,.])/g, "$1").trim() : "");
 const main = new Node("main");
 const ctx = { main, query: new URLSearchParams("window=7d"), reload() {} };
-const say = m => { let s = null; walk(m, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Running") s = n; }); return text(s).replace(/^.*Not in the number\. /, ""); };
+const say = m => { let s = null; walk(m, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Running") s = n; }); return text(s).replace(/^.*Not in the number\. /, "").replace(/ GitHub read \d+s ago$/, ""); };
 const d = await ov.load(ctx);
 ov.view(ctx, d);
 const rows = [], heads = [], legends = [], cells = [];

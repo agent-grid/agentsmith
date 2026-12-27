@@ -37,6 +37,8 @@ walk(main, tile => {
 });
 process.exit(0);`)
 	want := `Machines online: 25 of 28 -> #/machines?status=online
+Machines online: 9 with busy runners -> none
+Machines online: 16 without -> none
 Busy runners: 32 of 50 -> #/machines
 Busy runners: 18 idle -> #/machines
 Busy runners: 15 offline -> #/machines

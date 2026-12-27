@@ -54,7 +54,7 @@ process.exit(0);`)
 		t.Fatalf("output:\n%s", got)
 	}
 	ci, stale, unavailable, unscoped := parts[0], parts[1], parts[2], parts[3]
-	for _, want := range []string{"head: Live now Machines and runners: in self-hosted-ci\n", "in self-hosted-ci 14 %", "Runners and CPU: in self-hosted-ci · by current membership · 1 machine also hosts other runners", "peak 10 of 10",
+	for _, want := range []string{"head: Live now Machines and runners: in self-hosted-ci · live from agents\n", "in self-hosted-ci 14 %", "Runners and CPU: in self-hosted-ci · by current membership · 1 machine also hosts other runners", "peak 10 of 10",
 		// The scoped card has its waiting lines, about the selected runners;
 		// the chart leaves out the band, which is recorded fleet-wide only.
 		"waiting lines: shown", "cant legend: none", "idle why tagged: no"} {
@@ -72,7 +72,7 @@ process.exit(0);`)
 	if strings.Contains(ci, "in self-hosted-ci 4 of 10") || strings.Contains(ci, "in self-hosted-ci 3 of 3") {
 		t.Errorf("scope repeated on the Live now cards:\n%s", ci)
 	}
-	if !strings.Contains(unavailable, "head: Live now Machines and runners: fleet-wide · groups unavailable\n") || strings.Contains(unavailable, "by current membership") {
+	if !strings.Contains(unavailable, "head: Live now Machines and runners: fleet-wide · groups unavailable · live from agents\n") || strings.Contains(unavailable, "by current membership") {
 		t.Errorf("unavailable inventory:\n%s", unavailable)
 	}
 	// Unscoped and fleet-wide pages keep the waiting lines and the band.

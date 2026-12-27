@@ -1,0 +1,77 @@
+package web
+
+import (
+	"strings"
+	"testing"
+)
+
+// #733: Live now has two sources. The agents report machines and runners; the
+// job counts are GitHub's as of its last read. Six runners are busy on four of
+// eight online machines (2+2+1+1) while that read still says nothing runs: the
+// row shows the busy work, and the zero with its source, age and gaps.
+const liveNowSources = `
+const ago = s => new Date(Date.now() - s * 1000).toISOString();
+const busyOn = [2, 2, 1, 1, 0, 0, 0, 0];
+const lag = (edit = () => {}) => (o, d) => {
+  d.machines = busyOn.map((busy, i) => ({ id: "build-" + (i + 1), display_name: "build-" + (i + 1), status: "online", host: { os: "linux" }, runners: { total: 3, online: 3, offline: 0, busy } }));
+  Object.assign(o, { running: [], capability: [], waiting: null,
+    machines: { total: 8, online: 8, busy: busyOn.filter(Boolean).length, offline: 0, draining: 0 },
+    runners: { total: 22, online: 22, busy: busyOn.reduce((a, b) => a + b, 0), offline: 0, draining: 0, stopped: 0 },
+    live: { total: 0, waiting: 0, queued: 0, pending: 0, oldest_created_at: null, running: 0, running_fleet: 0, running_own_no_agent: 0, unconfirmed: 0, probably_finished: 0 },
+    github: { configured: true, watched_repos: 2, last_success_at: ago(200), queue: { interval_s: 60, read_at: ago(45) } } });
+  edit(o, d);
+};
+const face = (main, id) => { let t = null; walk(main, n => { if (n.attrs && n.attrs["data-scope"] === "tile:" + id) t = n; });
+  const tip = new Set(); walk(t, n => { if (n.classList && n.classList.contains("infotip-pop")) walk(n, x => tip.add(x)); });
+  const say = n => tip.has(n) ? "" : n.kids && n.kids.length ? n.kids.map(k => k ? say(k) : "").join(" ") : n.textContent || "";
+  return say(t).replace(/\s+/g, " ").trim(); };
+const page = async (name, edit) => { const main = await overview("backlog", lag(edit));
+  console.log("== " + name + "\nnote: " + scopeText(main, "live-scope"));
+  for (const id of ["Machines online", "Busy runners", "Waiting for a runner", "Running"]) console.log(face(main, id));
+  console.log("panel: " + livePanel(main)); };
+`
+
+func TestLiveNowTellsItsSourcesApart(t *testing.T) {
+	t.Parallel()
+	got := runJS(t, `globalThis.GH_STATE = "connected";`+cardHarness+staleHarness+liveNowSources+`
+await page("lagged", o => { o.live.probably_finished = 1; });
+await page("idle", o => { o.machines.busy = 0; o.runners.busy = 0; });
+await page("partial", o => { o.github.queue.runs_unread = 3; });
+await page("earlier", o => { Object.assign(o.live, { total: 9, running: 5, running_fleet: 5, unconfirmed: 2, running_earlier_read: { jobs: 4, read_at: ago(400) } }); });
+await page("queue late", o => { Object.assign(o.github.queue, { read_at: ago(250), failed: true, display_stale: true }); });
+await page("never", o => { Object.assign(o.live, { total: 1, unconfirmed: 1 }); o.github = { configured: true, stale: true }; });
+await page("group", o => { o.runner_scope = { scoped: true, groups: ["linux-build"], groups_status: "ok" }; });
+process.exit(0);`)
+	pages := map[string]string{}
+	for _, p := range strings.Split(got, "== ")[1:] {
+		name, body, _ := strings.Cut(p, "\n")
+		pages[name] = body
+	}
+	const split = "8 of 8 4 with busy runners 4 without"
+	for name, wants := range map[string][]string{
+		"lagged": {"note: Machines and runners: live from agents\n", split, "6 of 22 16 idle", "Jobs waiting 0 GitHub read 45s ago", "Jobs running 0 1 likely done GitHub read 45s ago",
+			"No running or waiting jobs at the last GitHub read, 45s ago · 6 busy runners reported by agents"},
+		"idle":       {"8 of 8 0 with busy runners 8 without", "Jobs running 0 GitHub read 45s ago", "Nothing running or waiting."},
+		"partial":    {"Jobs waiting 0 GitHub read 45s ago 3 runs not read yet", "Jobs running 0 GitHub read 45s ago 3 runs not read yet", "last GitHub read, 45s ago · 3 runs not read yet · 6 busy"},
+		"earlier":    {"Jobs waiting 0 GitHub read 45s ago · 2 not confirmed", "GitHub read 45s ago · 4 read earlier · 2 not confirmed"},
+		"queue late": {split, "Jobs waiting 0 As of", "Jobs running 0 As of", "Nothing was running or waiting as of"},
+		"never":      {split, "Jobs waiting – not available Not known:", "Jobs running – not available Not known:", "Running and waiting jobs are not known"},
+		"group":      {"note: Machines and runners: in ", "live from agents\n", split},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(pages[name], want) {
+				t.Errorf("%s lacks %q in\n%s", name, want, pages[name])
+			}
+		}
+	}
+	for _, name := range []string{"lagged", "partial", "queue late", "never", "group"} {
+		if strings.Contains(pages[name], "Nothing running or waiting.") {
+			t.Errorf("%s says the fleet is idle:\n%s", name, pages[name])
+		}
+	}
+	for _, name := range []string{"queue late", "never"} {
+		if strings.Contains(pages[name], "GitHub read ") || strings.Contains(pages[name], "0 running") {
+			t.Errorf("%s states an old or unknown count as current:\n%s", name, pages[name])
+		}
+	}
+}

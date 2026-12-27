@@ -51,13 +51,13 @@ for (const tweak of [all(16), all(1), current(16), current(1)]) console.log(scop
 process.exit(0);`)
 	lines := strings.Split(strings.TrimSpace(got), "\n")
 	wants := []string{
-		" 0 As of ", " 0 As of ", " 0 16 likely done", " 0 1 likely done",
+		" 0 As of ", " 0 As of ", " 0 16 likely done GitHub read just now", " 0 1 likely done GitHub read just now",
 	}
 	if len(lines) != len(wants) {
 		t.Fatalf("output:\n%s", got)
 	}
 	for i, want := range wants {
-		if !strings.Contains(lines[i], want) || !strings.HasSuffix(lines[i], []string{" 16 likely done", " 1 likely done"}[i%2]) {
+		if !strings.Contains(lines[i], want) || !strings.HasSuffix(strings.TrimSuffix(lines[i], " GitHub read just now"), []string{" 16 likely done", " 1 likely done"}[i%2]) {
 			t.Errorf("lacks %q or the likely done in\n%s", want, lines[i])
 		}
 		for _, bad := range []string{"Nothing", " more "} {
