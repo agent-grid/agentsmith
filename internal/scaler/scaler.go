@@ -940,15 +940,22 @@ func (d *decider) needed(m Machine) (why, req, detail string) {
 			return MinOn, req, ""
 		}
 	}
-	for _, req := range m.Covers {
-		if on(req) != 0 {
+	// Keep the first refusal, but only blame the limit if raising it
+	// would make a restart possible for every uncovered requirement.
+	for _, need := range m.Covers {
+		if on(need) != 0 {
 			continue
 		}
-		if ok, detail := d.startable(m, req); !ok {
-			return LastOn, req, detail
+		if ok, reason := d.startable(m, need); !ok {
+			if why == "" {
+				why, req, detail = LastOn, need, reason
+			}
+			if reason != MaxUSD {
+				return LastOn, req, ""
+			}
 		}
 	}
-	return "", "", ""
+	return why, req, detail
 }
 
 // startable: once m is off, a listed machine could be started for req, m itself

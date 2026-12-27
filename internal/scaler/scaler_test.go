@@ -137,6 +137,32 @@ func did(d Decision) []string {
 	return out
 }
 
+func TestLastOnBudgetAllRequirements(t *testing.T) {
+	const other = "acme/web: small"
+	for _, order := range [][]string{{ci, other}, {other, ci}} {
+		m := idle("b1", 1, time.Hour)
+		m.Covers, m.Slots[0].Serves[other] = order, true
+		alt := off("b2", 1)
+		in := Input{Now: t0, Settings: rules(), Machines: []Machine{m, alt}, Spend: Spend{USD: 100},
+			Open: []Open{{Machine: m.ID, Failed: true, Ended: t0.Add(-time.Minute)}}}
+		in.Settings.Starts, in.Settings.Stops = true, true
+		check := func(req, detail string) {
+			t.Helper()
+			want := Refusal{Machine: m.ID, Stop: true, Reason: LastOn, Requires: req, Detail: detail}
+			d, r := Decide(in), Recheck(in, m.ID, true, "")
+			if len(d.Actions) != 0 || !slices.Equal(d.Refusals, []Refusal{want}) || r != want {
+				t.Errorf("order %q: decision %+v, recheck %+v, want %+v", order, d.Refusals, r, want)
+			}
+		}
+		check(order[0], "") // more money cannot cover the other requirement
+		in.Settings.MaxUSDPerDay = 1000
+		check(other, "")
+		in.Settings.MaxUSDPerDay = 100
+		alt.Slots[0].Serves[other] = true
+		check(order[0], MaxUSD)
+	}
+}
+
 func TestDecide(t *testing.T) {
 	old := waits("1", 3*time.Minute)
 	long := 11 * time.Minute

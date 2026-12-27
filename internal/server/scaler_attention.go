@@ -3,6 +3,8 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -269,11 +271,22 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	return out, nil
 }
 
-// lastOnAlerts uses the decision's reason. If the limit, list or prices changed,
+// Bind the refusal to the rules that produced it. Only fingerprint the
+// decision inputs here, never the Azure settings or credential paths.
+func lastOnRules(s api.ScalerSettings) string {
+	b, _ := json.Marshal([]any{s.Mode, s.StopEnabled, s.StartEnabled, s.WaitS, s.IdleS,
+		s.MaxOn, s.Step, s.HoldLabels, s.MinOn, s.AssumedStart})
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+// lastOnAlerts uses the decision's reason. If the rules, list or prices changed,
 // leave it to the next decision to say whether a restart fits.
 func (s *Server) lastOnAlerts(ctx context.Context, set api.ScalerSettings, last scalerLast, names map[string]string, kept []api.ScalerRefusal) ([]api.ScalerAlert, error) {
+	if last.LastOnRules != lastOnRules(set) {
+		return nil, nil
+	}
 	limit, err := s.Store.VMLimit(ctx)
-	if err != nil || limit.USDPerDay != last.USDLimit || len(set.Machines) != len(last.Machines) {
+	if err != nil || limit.USDPerDay != last.USDLimit {
 		return nil, err
 	}
 	prices, err := s.Store.VMPrices(ctx)
@@ -288,18 +301,33 @@ func (s *Server) lastOnAlerts(ctx context.Context, set api.ScalerSettings, last 
 		}
 		byID[m.MachineID] = m.USDPerHour
 	}
+	// A disconnected machine stays in settings but leaves the next decision.
+	active := 0
 	for _, m := range set.Machines {
+		if _, connected := names[m.MachineID]; !connected {
+			continue
+		}
+		active++
 		if _, listed := byID[m.MachineID]; !listed {
 			return nil, nil
 		}
 	}
+	if active != len(byID) {
+		return nil, nil
+	}
+	day := vmcost.DayStart(last.At)
 	var out []api.ScalerAlert
 	for _, r := range kept {
 		id := r.MachineID
 		if usd := byID[id]; usd != nil && names[id] != "" {
+			need := r.Requires
+			if repo, labels, ok := strings.Cut(need, ": "); ok && labels == "" {
+				need = repo + " (labels unknown)"
+			}
 			out = append(out, api.ScalerAlert{
-				Code: lastOnBudget, Severity: mcp.SeverityWarning, MachineID: id, Machine: names[id], Requires: r.Requires, USDPerHour: usd,
-				Text: fmt.Sprintf("The last machine serving %s stays on at %v USD per hour. A restart would exceed the daily limit. Cover these labels on another machine or wait for the reset at 00:00 UTC.", r.Requires, *usd),
+				Code: lastOnBudget, Severity: mcp.SeverityWarning, MachineID: id, Machine: names[id],
+				Requires: r.Requires, USDPerHour: usd, DayStart: &day,
+				Text: fmt.Sprintf("Last machine for %s at %v USD per hour. Use another machine or raise the daily limit for a restart (00:00 UTC reset).", need, *usd),
 			})
 		}
 	}

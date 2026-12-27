@@ -111,6 +111,7 @@ type ScalerAlert struct {
 	Text       string     `json:"text"`
 	Requires   string     `json:"requires,omitempty"`     // last_on_budget: repo and labels
 	USDPerHour *float64   `json:"usd_per_hour,omitempty"` // last_on_budget: the machine kept on
+	DayStart   *time.Time `json:"day_start,omitempty"`    // last_on_budget: start of the UTC budget day
 }
 
 // ScalerWrongPool: jobs wait although machines that are on have an idle runner

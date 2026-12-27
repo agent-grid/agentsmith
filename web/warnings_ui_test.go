@@ -5,6 +5,34 @@ import (
 	"testing"
 )
 
+func TestLastOnBudgetDismissal(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = { code: "last_on_budget", severity: "warning", machine_id: "m1", machine: "build-1", text: "test",
+  requires: "acme/web: linux", usd_per_hour: 0.125, day_start: "2026-01-02T00:00:00Z" };
+function show(alerts) {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = alerts;
+  ov.view(ctx, d);
+  let button;
+  walk(ctx.main, n => { if (n.attrs?.["data-key"] === "warnings:dismiss:scaler:last_on_budget:m1") button = n; });
+  return button;
+}
+for (const change of [{}, { requires: "acme/web: other" }, { usd_per_hour: 0.126 }, { day_start: "2026-01-03T00:00:00Z" }]) {
+  local.clear();
+  show([a]).listeners.click[0]();
+  show([]); // short gap between decisions, including across midnight
+  console.log(show([{ ...a, ...change }]) ? "visible" : "dismissed");
+}
+process.exit(0);`)
+	if got != "dismissed\nvisible\nvisible\nvisible" {
+		t.Errorf("same, new requirement, price, UTC day: %q", got)
+	}
+}
+
 // The Overview Warnings section (SPEC.md §7): a count and severity summary,
 // per-row dismissal kept in localStorage by key and signature across
 // refreshes, a changed row (worse severity) shows again, a row gone for two
