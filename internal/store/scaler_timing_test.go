@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScalerTimingUpgrade(t *testing.T) {
@@ -34,13 +35,147 @@ func TestScalerTimingUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	// A dispatch observer cannot turn a simulation or refusal into a sample.
+	if _, err := db.DB.Exec(`UPDATE scaler_actions SET tries=1,tried_at=90,sent_at=90 WHERE id IN (3,4)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{3, 4} {
+		if err := db.ObserveCall(t.Context(), id, Time(100), "", ScalerTrigger{ID: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var calls, endpoints, first, last int
 	err = db.DB.QueryRow(`SELECT COUNT(called_at),COUNT(running_at)+COUNT(ready_at)+COUNT(matching_at),
-		MIN(NULLIF(sent_at,0)),MAX(sent_at) FROM scaler_actions`).Scan(&calls, &endpoints, &first, &last)
+		MIN(NULLIF(sent_at,0)),MAX(CASE WHEN id<=2 THEN sent_at END) FROM scaler_actions`).Scan(&calls, &endpoints, &first, &last)
 	if err != nil || calls != 0 || endpoints != 0 || first != 11 || last != 81 {
 		t.Fatalf("calls %d, inferred %d, range %d to %d, %v", calls, endpoints, first, last, err)
 	}
 	if starts, err := db.WaitingStarts(t.Context()); err != nil || len(starts) > 0 {
 		t.Fatalf("cannot assign today's runners to an old start: %v %v", starts, err)
+	}
+}
+
+func timingStart(t *testing.T) hoursEnv {
+	t.Helper()
+	e := newHoursEnv(t, "build-1")
+	e.exec(`INSERT INTO scaler_actions(id,at,machine_id,action,kind,stage,sent_at,tried_at,tries)
+		VALUES (1,?1,'m_build-1','start','auto','sent',?1,?1,1)`, costH0+100)
+	if err := e.ObserveCall(t.Context(), 1, Time(costH0+100), "small", ScalerTrigger{ID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func (e hoursEnv) see(ready, matching int64) {
+	e.t.Helper()
+	var match time.Time
+	if matching > 0 {
+		match = Time(costH0 + matching)
+	}
+	if err := e.ObserveRunners(e.t.Context(), 1, Time(costH0+ready), match); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e hoursEnv) wantTimes(call, running, ready, matching int64) {
+	e.t.Helper()
+	var got [4]int64
+	if err := e.DB.QueryRow(`SELECT COALESCE(called_at-?1,0),COALESCE(running_at-?1,0),
+		COALESCE(ready_at-?1,0),COALESCE(matching_at-?1,0) FROM scaler_actions WHERE id=1`, costH0).
+		Scan(&got[0], &got[1], &got[2], &got[3]); err != nil {
+		e.t.Fatal(err)
+	}
+	if want := [4]int64{call, running, ready, matching}; got != want {
+		e.t.Errorf("call, running, ready, matching %v, want %v", got, want)
+	}
+}
+
+func TestScalerTimingOverlap(t *testing.T) {
+	e := timingStart(t)
+	e.see(150, 0)
+	e.see(142, 0)
+	e.wantTimes(100, 0, 142, 0)
+	e.see(150, 150)
+	e.see(130, 135)
+	e.see(125, 0)
+	e.wantTimes(100, 0, 125, 135)
+	// A job confirmed it before a direct read returned.
+	e.exec(`UPDATE scaler_actions SET confirmed_at=?,stage='confirmed',ended='on'`, costH0+140)
+	for _, at := range []int64{151, 144} {
+		if err := e.ObserveRunning(t.Context(), 1, Time(costH0+at)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.wantTimes(100, 144, 125, 135)
+	e.exec(`INSERT INTO machine_power(machine_id,at,kind) VALUES('m_build-1',?,'off')`, costH0+141)
+	if err := e.ObserveRunning(t.Context(), 1, Time(costH0+142)); err != nil {
+		t.Fatal(err)
+	}
+	e.wantTimes(100, 144, 125, 135)
+}
+
+func TestScalerTimingRetry(t *testing.T) {
+	e := timingStart(t)
+	e.see(123, 0)
+	e.exec(`UPDATE scaler_actions SET tries=2,tried_at=?`, costH0+200)
+	if err := e.ObserveCall(t.Context(), 1, Time(costH0+201), "large", ScalerTrigger{ID: 2}); err != nil {
+		t.Fatal(err)
+	}
+	e.see(130, 150)
+	e.wantTimes(100, 0, 123, 0)
+	e.see(235, 235)
+	e.wantTimes(100, 0, 123, 235)
+	var n int
+	if err := e.DB.QueryRow(`SELECT COUNT(*) FROM scaler_actions WHERE vm_size='small' AND json_extract(trigger_json,'$.id')=1`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("first trigger or size replaced: %d %v", n, err)
+	}
+}
+
+func TestScalerTimingRollback(t *testing.T) {
+	e := timingStart(t)
+	e.exec(`UPDATE scaler_actions SET tries=2,tried_at=?,confirmed_at=?`, costH0+180, costH0+185)
+	e.exec(`INSERT INTO scaler_actions(at,machine_id,action,kind,stage,sent_at,tried_at,tries,called_at)
+		VALUES (?1,'m_build-2','stop','auto','sent',?1,?1,1,?1)`, costH0+160)
+	e.see(190, 0)
+	if err := e.RecordScaler(t.Context(), Time(costH0+130), "", struct{}{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.see(150, 155)
+	if err := e.ObserveCall(t.Context(), 1, Time(costH0+155), "small", ScalerTrigger{ID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if starts, err := e.WaitingStarts(t.Context()); err != nil || len(starts) != 0 {
+		t.Errorf("waiting after rollback: %v %v", starts, err)
+	}
+	var n int
+	if err := e.DB.QueryRow(`SELECT COUNT(*) FROM scaler_actions WHERE timing_reset=0`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("cross-clock calls: %d %v", n, err)
+	}
+}
+
+func TestScalerTimingBoot(t *testing.T) {
+	e := timingStart(t)
+	e.beat("build-1", 110, 0, 100)
+	e.beat("build-1", 510, 0, 500)
+	e.see(530, 530)
+	e.wantTimes(100, 0, 0, 0)
+}
+
+func TestScalerTimingLate(t *testing.T) {
+	e := timingStart(t)
+	e.exec(`UPDATE scaler_actions SET confirmed_at=?1,running_at=?1,stage='confirmed',ended='failed',ended_at=?2`, costH0+120, costH0+720)
+	for _, how := range []string{"gone", "failed"} {
+		e.exec(`UPDATE scaler_actions SET ended=?,off_at=?`, how, costH0+720)
+		e.see(730, 730)
+		e.wantTimes(100, 120, 0, 0)
+	}
+	e.exec(`UPDATE scaler_actions SET off_at=0`)
+	if got, err := e.WaitingStarts(t.Context()); err != nil || len(got) != 1 {
+		t.Errorf("waiting after timeout: %v, %v", got, err)
+	}
+	e.see(750, 760)
+	e.wantTimes(100, 120, 750, 760)
+	if res, err := e.Janitor(t.Context(), Time(costH0+721).Add(ScalerRetention)); err != nil || res.ScalerActions != 1 {
+		t.Fatalf("expired actions: %v %v", res, err)
 	}
 }

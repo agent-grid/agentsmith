@@ -120,8 +120,9 @@ func TestVMIDRefusedBeforeAnyRequest(t *testing.T) {
 		f, c := newFake(t)
 		_, err := c.Read(ctx, id)
 		wantError(t, err, CodeInvalid, true)
-		wantError(t, c.Start(ctx, id), CodeInvalid, true)
-		wantError(t, c.Deallocate(ctx, id), CodeInvalid, true)
+		unexpected := func() { t.Error("invalid VM counted as a management POST") }
+		wantError(t, c.Start(ctx, id, unexpected), CodeInvalid, true)
+		wantError(t, c.Deallocate(ctx, id, unexpected), CodeInvalid, true)
 		if f.tokens() != 0 || len(f.sent()) != 0 {
 			t.Fatalf("%q: something was sent", id)
 		}
@@ -307,8 +308,8 @@ type action struct {
 }
 
 var actions = []action{
-	{"start", "/start", func(c *Client) error { return c.Start(ctx, testVM) }},
-	{"deallocate", "/deallocate", func(c *Client) error { return c.Deallocate(ctx, testVM) }},
+	{"start", "/start", func(c *Client) error { return c.Start(ctx, testVM, nil) }},
+	{"deallocate", "/deallocate", func(c *Client) error { return c.Deallocate(ctx, testVM, nil) }},
 }
 
 func TestActionAccepted(t *testing.T) {
@@ -384,9 +385,10 @@ func TestActionWithEndedContext(t *testing.T) {
 			f, c := newFake(t)
 			ended, cancel := context.WithCancel(ctx)
 			cancel()
-			err := c.Start(ended, testVM)
+			unexpected := func() { t.Error("canceled call counted as a management POST") }
+			err := c.Start(ended, testVM, unexpected)
 			if a.name == "deallocate" {
-				err = c.Deallocate(ended, testVM)
+				err = c.Deallocate(ended, testVM, unexpected)
 			}
 			wantError(t, err, CodeUnavailable, true) // no token, so nothing was sent
 			if len(f.sent()) != 0 {
@@ -430,7 +432,7 @@ func TestTokenIsCached(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := c.Start(ctx, testVM); err != nil {
+	if err := c.Start(ctx, testVM, nil); err != nil {
 		t.Fatal(err)
 	}
 	if f.tokens() != 1 {
@@ -506,9 +508,50 @@ func TestRefusedTokenIsRenewedOnce(t *testing.T) {
 func TestTokenRefusedTwiceIsCredential(t *testing.T) {
 	f, c := newFake(t)
 	f.on("POST", testVM+"/deallocate", reply(401, azureError("InvalidAuthenticationToken")))
-	wantError(t, c.Deallocate(ctx, testVM), CodeCredential, true)
+	observed := 0
+	err := c.Deallocate(ctx, testVM, func() {
+		observed++
+		if f.tokens() != 1 || len(f.sent()) != 0 {
+			t.Error("expected dispatch between sign-in and the first POST")
+		}
+	})
+	wantError(t, err, CodeCredential, true)
+	if observed != 1 {
+		t.Fatalf("observed %d dispatches, want only the first", observed)
+	}
 	if len(f.sent()) != 2 || f.tokens() != 2 {
 		t.Fatalf("sent %d, tokens %d", len(f.sent()), f.tokens())
+	}
+}
+
+func TestManagementDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		answer     http.HandlerFunc
+		code       string
+		definite   bool
+		wantTokens int
+		wantPosts  int
+	}{
+		{"build failure", nil, CodeInvalid, true, 1, 0},
+		{"no response", cut, CodeUnavailable, false, 1, 1},
+		{"renewal refused", reply(401, ``), CodeCredential, true, 2, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := newFake(t)
+			f.on("POST", tokenPath, inTurn(reply(200, tokenBody(testToken, 3600)), reply(401, ``)))
+			if tc.answer == nil {
+				c.management = "://"
+			} else {
+				f.on("POST", testVM+"/start", tc.answer)
+			}
+			observed := 0
+			err := c.Start(ctx, testVM, func() { observed++ })
+			wantError(t, err, tc.code, tc.definite)
+			if f.tokens() != tc.wantTokens || len(f.sent()) != tc.wantPosts || observed != tc.wantPosts {
+				t.Fatalf("sign-ins %d, POSTs %d, observed %d", f.tokens(), len(f.sent()), observed)
+			}
+		})
 	}
 }
 
@@ -536,8 +579,9 @@ func TestSignInFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f, c := newFake(t)
 			f.on("POST", tokenPath, tc.answer)
-			wantError(t, c.Start(ctx, testVM), tc.code, true)
-			wantError(t, c.Deallocate(ctx, testVM), tc.code, true)
+			unexpected := func() { t.Error("sign-in counted as a management POST") }
+			wantError(t, c.Start(ctx, testVM, unexpected), tc.code, true)
+			wantError(t, c.Deallocate(ctx, testVM, unexpected), tc.code, true)
 			if len(f.sent()) != 0 || f.tokens() != 2 {
 				t.Fatalf("management got %d requests, tokens %d", len(f.sent()), f.tokens())
 			}
@@ -562,8 +606,9 @@ func TestExpiredCertificateIsCredentialAndSendsNothing(t *testing.T) {
 		f.setNow(at)
 		_, err := c.Read(ctx, testVM)
 		wantError(t, err, CodeCredential, true)
-		wantError(t, c.Start(ctx, testVM), CodeCredential, true)
-		wantError(t, c.Deallocate(ctx, testVM), CodeCredential, true)
+		unexpected := func() { t.Error("expired certificate counted as a management POST") }
+		wantError(t, c.Start(ctx, testVM, unexpected), CodeCredential, true)
+		wantError(t, c.Deallocate(ctx, testVM, unexpected), CodeCredential, true)
 		if len(f.sent()) != 1 || f.tokens() != 1 {
 			t.Fatalf("%s: something was sent", name)
 		}
@@ -585,12 +630,12 @@ func TestNothingLeaks(t *testing.T) {
 	f.on("POST", testVM+"/deallocate", cut)
 	_, readErr := c.Read(ctx, testVM)
 	var printed []string
-	for _, err := range []error{readErr, c.Start(ctx, testVM), c.Deallocate(ctx, testVM)} {
+	for _, err := range []error{readErr, c.Start(ctx, testVM, nil), c.Deallocate(ctx, testVM, nil)} {
 		printed = append(printed, err.Error(), fmt.Sprintf("%v %+v %#v", err, err, err))
 	}
 	f.on("POST", tokenPath, reply(401, `{"error":"invalid_client","error_description":"FAKE-ENTRA-MESSAGE"}`))
 	f.setNow(testNow.Add(2 * time.Hour))
-	printed = append(printed, c.Start(ctx, testVM).Error())
+	printed = append(printed, c.Start(ctx, testVM, nil).Error())
 	key := testKeys()[0]
 	secrets := []string{testToken, "eyJ", key.D.String(), key.Primes[0].String(), key.Primes[1].String(),
 		fmt.Sprintf("%x", key.D), fmt.Sprintf("%x", key.Primes[0]),

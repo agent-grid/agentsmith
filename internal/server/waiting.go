@@ -385,7 +385,7 @@ func (s *Server) recordQueueSample(ctx context.Context, now time.Time) error {
 	if settings.Scaler.Mode == api.ScalerOff {
 		// A start can end before a matching runner appears. The scaler
 		// no longer makes decisions, but the queue still has its lists.
-		s.observeStarts(ctx, p)
+		s.observeStarts(ctx)
 	}
 	return nil
 }

@@ -176,7 +176,7 @@ func (c *Client) Read(ctx context.Context, vmID string) (VM, error) {
 			} `json:"instanceView"`
 		} `json:"properties"`
 	}
-	if err := c.do(ctx, opRead, vmID, &answer); err != nil {
+	if err := c.do(ctx, opRead, vmID, &answer, nil); err != nil {
 		return VM{}, err
 	}
 	// Azure writes ids in more than one case. Another VM's answer is none.
@@ -228,16 +228,16 @@ func powerOf(state string) Power {
 }
 
 // Start asks Azure to start the VM. nil means accepted, not done: confirm
-// with Read. It is sent once and never repeated here.
-func (c *Client) Start(ctx context.Context, vmID string) error {
-	return orNil(c.do(ctx, opStart, vmID, nil))
+// with Read. If non-nil, dispatched runs synchronously just before the first
+// management POST, even if that request fails or gets a 401.
+func (c *Client) Start(ctx context.Context, vmID string, dispatched func()) error {
+	return orNil(c.do(ctx, opStart, vmID, nil, dispatched))
 }
 
 // Deallocate asks Azure to stop the VM and give up its hardware, which ends
-// the compute bill. nil means accepted, not done: confirm with Read. It is
-// sent once and never repeated here.
-func (c *Client) Deallocate(ctx context.Context, vmID string) error {
-	return orNil(c.do(ctx, opDeallocate, vmID, nil))
+// the compute bill. The result and dispatched have the same meaning as for Start.
+func (c *Client) Deallocate(ctx context.Context, vmID string, dispatched func()) error {
+	return orNil(c.do(ctx, opDeallocate, vmID, nil, dispatched))
 }
 
 // orNil keeps a nil *Error from becoming an error that is not nil.

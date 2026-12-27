@@ -179,7 +179,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 				return false
 			}
 			n++
-			state, err := s.askJob(readCtx, client, p, in.Demand[i])
+			state, _, err := s.askJob(readCtx, client, p, in.Demand[i])
 			if err != nil {
 				s.Log.Warn("GitHub could not say whether a job still waits", "job", id, "err", err)
 				failed[id] = true
@@ -523,24 +523,25 @@ func (s *Server) askShare(ctx context.Context) (int, error) {
 }
 
 // askJob asks GitHub for w, and remembers what it said.
-func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPicture, w scaler.Demand) (jobState, error) {
+func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPicture, w scaler.Demand) (jobState, store.ScalerTrigger, error) {
 	id, _ := strconv.ParseInt(w.ID, 10, 64)
-	repo := ""
+	var job store.ScalerTrigger
 	for _, j := range p.queued {
 		if j.ID == id {
-			repo = j.Repo
+			job = store.ScalerTrigger{ID: j.ID, Repo: j.Repo, Labels: j.Labels}
+			break
 		}
 	}
 	at := s.Now()
-	state, err := s.jobWaits(ctx, client, repo, id, w.Requires)
+	state, err := s.jobWaits(ctx, client, job.Repo, id, w.Requires)
 	if err != nil {
-		return state, err
+		return state, job, err
 	}
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	maps.DeleteFunc(s.scaler.said, func(_ int64, a jobSaid) bool { return at.Sub(a.at) > waitingHorizon })
 	s.scaler.said[id] = jobSaid{at, state}
-	return state, nil
+	return state, job, nil
 }
 
 // jobsSaid is what askJob remembers.

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -167,7 +166,7 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 		return nil, err
 	}
 	s.newestLists(now, &p, false)
-	defer s.observeStarts(ctx, p)
+	defer s.observeStarts(ctx)
 	var last scalerLast
 	if _, err = s.Store.ScalerState(ctx, &last); err != nil {
 		return nil, err
@@ -293,14 +292,10 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	switch {
 	case done:
 		first, unmarked, err := s.Store.ConfirmScalerAction(ctx, row, now)
+		s.observeRunning(ctx, row, vm, now)
 		if err != nil {
 			s.Log.Warn("could not record that a machine was started or stopped", "row", row.ID, "err", err)
 			return
-		}
-		if !stop && first {
-			if err := s.Store.ObserveRunning(ctx, row.ID, now); err != nil {
-				s.Log.Warn("could not record when Azure saw the machine running", "row", row.ID, "err", err)
-			}
 		}
 		if !first { // row is from before: it may be on again by now
 			return
@@ -386,6 +381,9 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		return no(refusedAzure, "")
 	}
 	vm, err := s.scaler.readVM(ctx, power, vmID)
+	if err == nil && row.ID != 0 && !stop && vm.Power == vmRunning {
+		s.observeRunning(ctx, *row, vm, s.Now())
+	}
 	switch {
 	case err != nil:
 		return no(refusedAzure, powerCode(err))
@@ -462,11 +460,15 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			}
 		}
 		callCtx, cancel := context.WithTimeout(ctx, azureCall)
-		called := s.Now()
-		err = call(callCtx, vmID)
+		var called time.Time
+		err = call(callCtx, vmID, func() { called = s.Now() })
 		cancel()
 		skipped = false
-		if e := s.Store.ObserveCall(ctx, row.ID, called, vm.Size, trigger); e != nil {
+		if called.IsZero() {
+			if e := s.Store.ObserveUnsent(ctx, row.ID, row.Tries); e != nil {
+				s.Log.Warn("could not record an unsent power call", "row", row.ID, "err", e)
+			}
+		} else if e := s.Store.ObserveCall(ctx, row.ID, called, vm.Size, trigger); e != nil {
 			s.Log.Warn("could not record the first power call", "row", row.ID, "err", e)
 		}
 		if err != nil && ctx.Err() == nil {
@@ -539,6 +541,9 @@ func (s *Server) actionFailed(ctx context.Context, row api.ScalerAction, err err
 	over := false
 	if stop := row.Action == "stop"; definite && slices.Contains([]string{azureForbidden, azureNotFound, azureInvalid}, code) {
 		vm, err := s.actionVM(ctx, row)
+		if err == nil {
+			s.observeRunning(ctx, row, vm, s.Now())
+		}
 		over = err == nil && (stop && vm.Power == vmRunning || !stop && (vm.Power == vmDeallocated || vm.Power == vmStopped))
 	}
 	if over {
@@ -709,7 +714,7 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 			continue
 		}
 		read++
-		state, err := s.askJob(ctx, client, p, w)
+		state, job, err := s.askJob(ctx, client, p, w)
 		if err != nil {
 			if ctx.Err() != nil {
 				return "", refusedInternal
@@ -717,12 +722,7 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 			s.Log.Warn("GitHub could not say whether a job still waits", "job", w.ID, "err", err)
 			failed = true
 		} else if state == jobReady {
-			for _, j := range p.queued {
-				if strconv.FormatInt(j.ID, 10) == w.ID {
-					*trigger = store.ScalerTrigger{ID: j.ID, Repo: j.Repo, Labels: j.Labels}
-					break
-				}
-			}
+			*trigger = job
 			return w.Requires, ""
 		}
 	}
