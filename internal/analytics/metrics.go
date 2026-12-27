@@ -192,12 +192,12 @@ func WindowWeights(samples []store.JobSample, drains Drains, from time.Time) []W
 	previousRunner := make(map[string]time.Time)
 	out := make([]WeightedSample, 0, len(samples))
 	for _, sample := range samples {
-		host := sampleSeconds(previous[sample.MachineID], sample.T)
+		host := store.SampleSeconds(previous[sample.MachineID], sample.T)
 		observed := windowSpan(previous[sample.MachineID], sample.T, from)
-		weighted := WeightedSample{JobSample: sample, HostSeconds: host, ObservedSeconds: drains.eligible(sample.MachineID, sample.T, observed)}
+		weighted := WeightedSample{JobSample: sample, HostSeconds: host, ObservedSeconds: drains.Eligible(sample.MachineID, sample.T, observed)}
 		previous[sample.MachineID] = sample.T
 		if sample.Online != nil && sample.Busy != nil {
-			weighted.RunnerSeconds = drains.eligible(sample.MachineID, sample.T, windowSpan(previousRunner[sample.MachineID], sample.T, from))
+			weighted.RunnerSeconds = drains.Eligible(sample.MachineID, sample.T, windowSpan(previousRunner[sample.MachineID], sample.T, from))
 			previousRunner[sample.MachineID] = sample.T
 		}
 		out = append(out, weighted)
@@ -205,20 +205,13 @@ func WindowWeights(samples []store.JobSample, drains Drains, from time.Time) []W
 	return out
 }
 
-// windowSpan is sampleSeconds with a first span clipped to the window start.
+// windowSpan is store.SampleSeconds with a first span clipped to the window start.
 func windowSpan(previous, current, from time.Time) float64 {
-	span := sampleSeconds(previous, current)
+	span := store.SampleSeconds(previous, current)
 	if previous.IsZero() && !from.IsZero() {
 		span = min(span, max(0, current.Sub(from).Seconds()))
 	}
 	return span
-}
-
-func sampleSeconds(previous, current time.Time) float64 {
-	if previous.IsZero() {
-		return 10
-	}
-	return min(30, max(0, current.Sub(previous).Seconds()))
 }
 
 func Totals(samples []WeightedSample) SampleTotals {

@@ -16,11 +16,22 @@ const LISTED = { ...SCALER_DEFAULT, mode: 'dry_run', tag: 'autoscale=on', max_on
   azure: { tenant_id: ID, client_id: ID, cert_file: '/home/agentsmith/azure-power/cert.pem', key_file: '/home/agentsmith/azure-power/key.pem' },
   machines: NAMES.map(n => ({ machine_id: machineID(n), azure_id: vmID(n), region: 'westeurope', os: 'linux' })) };
 
+// The same three idle machines before and after raising the limit.
+const BUDGET = [
+  ['m-c41d8e09', 'box-1', 'acme/web: linux, self-hosted, x64', 0.125],
+  ['m-5e0f6a3b', 'box-2', 'acme/api: ', 0.375],
+  ['m-3e8a5f60', 'box-3', 'acme/web: arm64, linux', 0.25],
+];
+const budget = { ...LISTED, stop_enabled: true, start_enabled: true,
+  machines: BUDGET.map(([machine_id, name]) => ({ machine_id, azure_id: vmID(name), region: 'westeurope', os: 'linux' })) };
+
 const SCENES = {
   scaleroff: { ...LISTED, mode: 'off' },
   scalerdry: { ...LISTED, machines: LISTED.machines.map((m, i) => i ? m : { ...m, linux_wake_labels: ['docs', 'linux-checks'] }) },
   scaleron: { ...LISTED, stop_enabled: true },
   scalerboth: { ...LISTED, stop_enabled: true, start_enabled: true },
+  scalerbudget: budget,
+  scalerrecovered: budget,
   scalergate: LISTED,
   scalerlimit: { ...LISTED, stop_enabled: true, start_enabled: true },
   scalerstale: { ...LISTED, stop_enabled: true },
@@ -29,7 +40,7 @@ const SCENES = {
 
 export const scalerSettings = name => structuredClone(SCENES[name] || SCALER_DEFAULT);
 // The daily limit is Settings.vm_limit; without a scene none is set.
-export const scalerLimit = name => ({ usd_per_day: SCENES[name] ? 100 : 0 });
+export const scalerLimit = name => ({ usd_per_day: name === 'scalerbudget' ? 10 : SCENES[name] ? 100 : 0 });
 
 const ago = (now, min) => new Date(now - min * 60e3).toISOString();
 // yesterdayAt is a local clock time on yesterday's calendar day, so rows 39
@@ -68,6 +79,19 @@ export function scalerStatus(set, name, limit, now = Date.now(), fail = null) {
   const none = { mode: set.mode, stale: false, on: 0, max_on: set.max_on, usd_today: 0, usd_limit: 0, dry_run_usd_today: 0, no_price: [], not_recorded: [], tag_checked: live,
     stop_enabled: set.stop_enabled, start_enabled: set.start_enabled, wrong_pool: [], alerts: [], machines: [], refusals: [], actions };
   if (off) return none;
+  if (began === budget) {
+    const day_start = ago(now, 0).slice(0, 10) + 'T00:00:00Z';
+    const blocked = set.start_enabled && set.stop_enabled && name === 'scalerbudget';
+    const rows = blocked ? BUDGET : [];
+    return { ...none, actions: [], as_of: ago(now, 0), queue_read_at: ago(now, 0), queue_age_s: 0,
+      on: BUDGET.length, usd_today: 9.85, usd_limit: limit.usd_per_day,
+      machines: BUDGET.map(([machine_id, name, , usd_per_hour]) => ({ machine_id, name, usd_per_hour, state: 'idle', idle_s: 720 })),
+      refusals: rows.map(([machine_id, , requires]) => ({ machine_id, requires, action: 'stop', reason: 'last_on', detail: 'max_usd' })),
+      alerts: rows.map(([machine_id, machine, requires, usd_per_hour]) => ({
+        code: 'last_on_budget', severity: 'warning', machine_id, machine, requires, usd_per_hour, day_start,
+        text: `Last machine for ${requires.replace(/: $/, ' (labels unknown)')} at ${usd_per_hour} USD per hour. Use another machine or raise the daily limit for a restart (00:00 UTC reset).`,
+      })) };
+  }
   return { ...none,
     as_of: ago(now, 0.5), queue_read_at: ago(now, name === 'scalerstale' ? 4 : 0.7), queue_age_s: name === 'scalerstale' ? 210 : 12, stale: name === 'scalerstale',
     on: machines.filter(m => m.state !== 'off').length,

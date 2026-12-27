@@ -745,6 +745,20 @@ console.log((await call("GET", "scaler", null)).mode);`)
 	}
 }
 
+func TestLastOnBudgetScenes(t *testing.T) {
+	for scene, want := range map[string]string{"scalerbudget": "3 3 true", "scalerrecovered": "0 0 true"} {
+		got := runJS(t, mockScenario(scene)+`
+Date.now = () => Date.parse("2026-01-02T22:00:00Z");
+globalThis.location = { search: "?mock=" + sessionStorage.getItem("agentsmith.mock") };
+const { api } = await import("./js/api.js");
+const a = (await api.overview("24h")).scaler_alerts || [], b = (await api.scaler()).alerts;
+console.log(a.length, new Set(b.map(x => x.machine_id)).size, JSON.stringify(a) === JSON.stringify(b));`)
+		if got != want {
+			t.Errorf("%s: Overview, distinct machines, same alerts: %q, want %q", scene, got, want)
+		}
+	}
+}
+
 // The page takes each scene's name from ?mock=: a name it does not know becomes the
 // plain mock, and the card would then show "Off" in every scene.
 func TestMockScalerNames(t *testing.T) {
@@ -755,7 +769,7 @@ globalThis.sessionStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v
 globalThis.location = { search: "" };
 const { mockMode } = await import("./js/api.js");
 const { scalerSettings } = await import("./js/mock_scaler.js");
-for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalergate", "scalerlimit", "scalerstale", "scalerfail"]) {
+for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalerbudget", "scalerrecovered", "scalergate", "scalerlimit", "scalerstale", "scalerfail"]) {
   location.search = "?mock=" + name;
   const set = scalerSettings(mockMode());
   console.log(mockMode(), set.mode, set.stop_enabled, set.start_enabled, set.machines.length);
@@ -765,6 +779,8 @@ for (const name of ["scaleroff", "scalerdry", "scaleron", "scalerboth", "scalerg
 		"scalerdry dry_run false false 4",
 		"scaleron dry_run true false 4",
 		"scalerboth dry_run true true 4",
+		"scalerbudget dry_run true true 3",
+		"scalerrecovered dry_run true true 3",
 		"scalergate dry_run false false 4",
 		"scalerlimit dry_run true true 4",
 		"scalerstale dry_run true false 4",

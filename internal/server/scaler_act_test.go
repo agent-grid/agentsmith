@@ -409,6 +409,11 @@ func TestScalerRechecksAStop(t *testing.T) {
 		"a job waits":     {change: func(l *liveFixture) { l.job("queued", "", 0) }, want: "work_waits"},
 		"job in progress": {change: func(l *liveFixture) { l.job("in_progress", "build-1-a", 0) }, want: "not_idle"},
 		"agent says busy": {change: func(l *liveFixture) { l.agent[0] = true; l.beat() }, want: "not_idle"},
+		"last restart over budget": {change: func(l *liveFixture) {
+			l.job("completed", "", time.Hour)
+			l.limit(0.001)
+			l.hub(func() { l.gh.labels[102] = []string{"self-hosted", "linux", "size-m", "keep-off"} })
+		}, want: "last_on max_usd"},
 		"minimum": {change: func(l *liveFixture) {
 			l.set(func(s *api.ScalerSettings) {
 				l.liveSet(s)

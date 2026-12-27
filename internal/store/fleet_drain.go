@@ -1031,8 +1031,18 @@ type DrainInterval struct {
 
 // DrainIntervals returns every drain interval that overlaps [from, to).
 func (s *Store) DrainIntervals(ctx context.Context, from, to time.Time) ([]DrainInterval, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, requested_at, ended_at FROM drains
-		WHERE requested_at < ? AND (ended_at IS NULL OR ended_at > ?) ORDER BY machine_id, requested_at`, Unix(to), Unix(from))
+	return drainIntervals(ctx, s.DB, from, to, "")
+}
+
+func drainIntervals(ctx context.Context, db queryer, from, to time.Time, machine string) ([]DrainInterval, error) {
+	q := `SELECT machine_id, requested_at, ended_at FROM drains
+        WHERE requested_at < ? AND (ended_at IS NULL OR ended_at > ?)`
+	args := []any{Unix(to), Unix(from)}
+	if machine != "" {
+		q += " AND machine_id = ?"
+		args = append(args, machine)
+	}
+	rows, err := db.QueryContext(ctx, q+" ORDER BY machine_id, requested_at", args...)
 	if err != nil {
 		return nil, err
 	}
