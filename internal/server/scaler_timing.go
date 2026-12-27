@@ -25,7 +25,8 @@ func (s *Server) observeRunning(ctx context.Context, row api.ScalerAction, vm az
 // picture. The only provider reads are the ones already made for scaling
 // and inventory.
 func (s *Server) observeStarts(ctx context.Context) {
-	starts, err := s.Store.WaitingStarts(ctx)
+	now := s.Now()
+	starts, err := s.Store.WaitingStarts(ctx, now.Add(-scalerListAge))
 	if err != nil {
 		s.Log.Warn("could not look up starts waiting for runners", "err", err)
 		return
@@ -33,7 +34,6 @@ func (s *Server) observeStarts(ctx context.Context) {
 	if len(starts) == 0 {
 		return
 	}
-	now := s.Now()
 	reg, err := s.registeredRunners(ctx, now)
 	if err != nil {
 		s.Log.Warn("could not read registrations for start times", "err", err)
@@ -44,18 +44,22 @@ func (s *Server) observeStarts(ctx context.Context) {
 		s.Log.Warn("could not check service registrations for start times", "err", err)
 		return
 	}
+	ids := reg.ids
 	for i, r := range reg.rows {
 		if r.ServiceHint != "" {
-			reg.ids[i].owner = resolved[[2]string{r.MachineID, r.RootHash}]
+			// Keep the original name claim even if the service can be
+			// resolved to a repo, or cannot be resolved at all.
+			ids = append(ids, ids[i])
+			ids[i].owner = resolved[[2]string{r.MachineID, r.RootHash}]
 		}
 	}
 	// Compare name-only claims without regard to case, as the repo
 	// matcher does. A duplicated registration cannot identify a machine.
 	claims := map[runnerIdentity]int{}
-	for _, id := range reg.ids {
+	for _, id := range ids {
 		claims[timingClaim(id)]++
 	}
-	match := reg.groups.matcher(reg.ids)
+	match := reg.groups.matcher(ids)
 	shared := map[string]*sharedList{}
 	s.scaler.listsMu.Lock()
 	for scope, list := range s.scaler.lists {
@@ -74,7 +78,7 @@ func (s *Server) observeStarts(ctx context.Context) {
 		var ready, matching time.Time
 		need := newNeed(a.Trigger.Repo, a.Trigger.Labels)
 		for i, r := range reg.rows {
-			id := reg.ids[i]
+			id := ids[i]
 			if r.MachineID != a.Machine || id.owner == "" || claims[timingClaim(id)] != 1 {
 				continue
 			}
@@ -84,6 +88,9 @@ func (s *Server) observeStarts(ctx context.Context) {
 				if !recent(now, at) || at.After(now) {
 					return
 				}
+				// A newer group refresh cannot grant an older fast list
+				// access, even within the same second.
+				verified := repo || g.fresh && g.id == runnerID && !g.verifiedAt.IsZero() && !g.verifiedAt.After(at)
 				at = at.Truncate(time.Second)
 				if !at.After(a.After) || at.Before(a.Boot) {
 					return
@@ -97,7 +104,7 @@ func (s *Server) observeStarts(ctx context.Context) {
 				if ready.IsZero() || at.Before(ready) {
 					ready = at
 				}
-				if labels == nil || !repo && (!g.fresh || g.id != runnerID) {
+				if labels == nil || !verified {
 					return
 				}
 				if need.meets(routing.Runner{Scope: id.owner, Labels: labels, Repos: g.repos}) && (matching.IsZero() || at.Before(matching)) {

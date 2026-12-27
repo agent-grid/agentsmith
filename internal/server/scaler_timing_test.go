@@ -122,6 +122,7 @@ func TestScalerTimingBoundaries(t *testing.T) {
 	observe()
 	l.groups(l.e.now())
 	l.exec(`INSERT INTO machine_power(machine_id,at,kind) VALUES(?,?,'off')`, l.id[0], sent-1)
+	observe() // no heartbeat yet to distinguish this runner from the previous boot
 	l.e.advance(20 * time.Second)
 	l.uptime = 10 * time.Second
 	l.beat() // a later boot cannot vouch for this cached list
@@ -330,5 +331,87 @@ func TestScalerTimingAzureReads(t *testing.T) {
 				t.Fatalf("lost running read: %+v", got)
 			}
 		})
+	}
+}
+
+func TestScalerTimingExpiredAccess(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.minute()
+	l.e.advance(24 * time.Hour)
+	l.freshTimingList("acme", 101, l.names[0])
+	l.e.srv.observeStarts(t.Context())
+	if x := l.times(); x.ready.Int64 != l.e.now().Unix() || x.matching.Valid {
+		t.Fatalf("fresh list but expired group access: %+v", x)
+	}
+}
+
+func TestScalerTimingAccessChange(t *testing.T) {
+	for _, online := range []bool{false, true} {
+		l := waiting(t)
+		l.one()
+		l.minute()
+		l.e.advance(30 * time.Second)
+		l.groups(l.e.now())
+		l.exec(`UPDATE github_runner_groups SET groups_json=json_set(groups_json,'$[0].Repos',NULL)`)
+		l.freshTimingList("acme", 101, l.names[0])
+		l.e.srv.observeStarts(t.Context())
+		first := l.e.now().Unix()
+		if x := l.times(); x.ready.Int64 != first || x.matching.Valid {
+			t.Fatalf("without access: %+v", x)
+		}
+		l.e.advance(500 * time.Millisecond)
+		if online {
+			l.e.advance(30 * time.Second)
+			l.on(0)
+		}
+		l.groups(l.e.now())
+		l.e.srv.observeStarts(t.Context())
+		x := l.times()
+		if x.ready.Int64 != first || x.matching.Valid != online || online && x.matching.Int64 != l.e.now().Unix() {
+			t.Errorf("access granted with online=%t: %+v", online, x)
+		}
+	}
+}
+
+func TestScalerTimingServiceClaim(t *testing.T) {
+	for _, list := range []string{"fast", "group"} {
+		l := waiting(t)
+		l.one()
+		l.minute()
+		l.e.advance(time.Minute)
+		l.exec(`UPDATE runners SET github_runner_id=NULL`)
+		l.exec(`UPDATE machines SET os='windows' WHERE id=?`, l.id[1])
+		l.exec(`UPDATE runners SET scope='',name=?,identity_source='service',service_scope_hint='acme',managed=0,last_seen_at=? WHERE machine_id=?`, l.names[0], l.e.now().Unix(), l.id[1])
+		if list == "fast" {
+			l.freshTimingList("acme", 101, l.names[0])
+		} else {
+			l.on(0)
+			l.groups(l.e.now())
+		}
+		l.e.srv.observeStarts(t.Context())
+		if x := l.times(); x.ready.Valid || x.matching.Valid {
+			t.Errorf("%s list assigned a shared name: %+v", list, x)
+		}
+	}
+}
+
+func TestScalerTimingDelayedPublication(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.minute()
+	l.e.advance(30 * time.Second)
+	earlier := l.e.now()
+	l.e.advance(20 * time.Second)
+	l.freshTimingList("acme", 101, l.names[0])
+	l.e.srv.observeStarts(t.Context())
+	if x := l.times(); x.matching.Int64 != l.e.now().Unix() {
+		t.Fatalf("fast list did not match: %+v", x)
+	}
+	l.on(0)
+	l.groups(earlier)
+	l.e.srv.observeStarts(t.Context())
+	if x := l.times(); x.ready.Int64 != earlier.Unix() || x.matching.Int64 != earlier.Unix() {
+		t.Fatalf("missed earlier group observation: %+v", x)
 	}
 }

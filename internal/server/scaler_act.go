@@ -381,7 +381,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		return no(refusedAzure, "")
 	}
 	vm, err := s.scaler.readVM(ctx, power, vmID)
-	if err == nil && row.ID != 0 && !stop && vm.Power == vmRunning {
+	if err == nil {
 		s.observeRunning(ctx, *row, vm, s.Now())
 	}
 	switch {

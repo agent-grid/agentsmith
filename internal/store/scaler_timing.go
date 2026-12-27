@@ -81,12 +81,14 @@ const sameStart = `a.action='start' AND a.kind='auto' AND a.refused='' AND a.tim
 const waitingStart = sameStart + ` AND a.trigger_json IS NOT NULL AND (a.ended<>'failed' OR a.running_at IS NOT NULL)`
 const afterSend = `MAX(a.called_at,a.tried_at)`
 
-func (s *Store) WaitingStarts(ctx context.Context) ([]WaitingStart, error) {
+// A recently matched start can still gain an earlier observation when
+// two fresh lists finish publishing out of order.
+func (s *Store) WaitingStarts(ctx context.Context, since time.Time) ([]WaitingStart, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT a.id, a.machine_id, `+afterSend+`, a.trigger_json,
 		(SELECT MAX(at) FROM machine_power WHERE machine_id=a.machine_id AND kind='off' AND at<=a.called_at),
 		(SELECT MAX(at) FROM machine_power WHERE machine_id=a.machine_id AND kind='boot' AND at>=a.called_at),
 		(SELECT last_seen_at FROM machines WHERE id=a.machine_id)
-		FROM scaler_actions a WHERE a.matching_at IS NULL AND `+waitingStart)
+		FROM scaler_actions a WHERE (a.matching_at IS NULL OR a.matching_at>?) AND `+waitingStart, Unix(since))
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +130,8 @@ func (s *Store) ObserveRunners(ctx context.Context, id int64, ready, matching ti
 	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions AS a SET
 		ready_at=MIN(COALESCE(ready_at,?1),?1),
 		matching_at=CASE WHEN matching_at IS NULL OR matching_at>?2 THEN ?2 ELSE matching_at END
-		WHERE id=?3 AND ?1>`+afterSend+` AND `+waitingStart+`
+		WHERE id=?3 AND (ready_at IS NULL OR ready_at>?1 OR (?2 IS NOT NULL AND (matching_at IS NULL OR matching_at>?2)))
+		AND ?1>`+afterSend+` AND `+waitingStart+`
 		AND NOT EXISTS (SELECT 1 FROM machine_power p WHERE p.machine_id=a.machine_id AND p.kind='boot'
 			AND p.at>MIN(?1,COALESCE(a.ready_at,?1)))`, Unix(ready), match, id)
 	return err

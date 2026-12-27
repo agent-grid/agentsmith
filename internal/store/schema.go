@@ -734,7 +734,7 @@ ALTER TABLE scaler_actions ADD COLUMN ready_at INTEGER;
 ALTER TABLE scaler_actions ADD COLUMN matching_at INTEGER;
 -- The Overview window uses the first dispatch, falling back to the first attempt for unknowns.
 CREATE INDEX scaler_calls ON scaler_actions(COALESCE(CASE WHEN timing_reset=0 THEN called_at END,sent_at)) WHERE kind='auto' AND stage<>'';
-CREATE INDEX scaler_waiting ON scaler_actions(machine_id) WHERE trigger_json IS NOT NULL AND matching_at IS NULL;
+CREATE INDEX scaler_waiting ON scaler_actions(matching_at) WHERE trigger_json IS NOT NULL;
 CREATE INDEX scaler_machine_calls ON scaler_actions(machine_id, id) WHERE kind='auto' AND stage<>'';
 `,
 }

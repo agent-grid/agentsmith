@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
 )
 
 func TestScalerTimingUpgrade(t *testing.T) {
@@ -50,7 +52,7 @@ func TestScalerTimingUpgrade(t *testing.T) {
 	if err != nil || calls != 0 || endpoints != 0 || first != 11 || last != 81 {
 		t.Fatalf("calls %d, inferred %d, range %d to %d, %v", calls, endpoints, first, last, err)
 	}
-	if starts, err := db.WaitingStarts(t.Context()); err != nil || len(starts) > 0 {
+	if starts, err := db.WaitingStarts(t.Context(), time.Time{}); err != nil || len(starts) > 0 {
 		t.Fatalf("cannot assign today's runners to an old start: %v %v", starts, err)
 	}
 }
@@ -133,6 +135,7 @@ func TestScalerTimingRetry(t *testing.T) {
 
 func TestScalerTimingRollback(t *testing.T) {
 	e := timingStart(t)
+	e.Clock = func() time.Time { return Time(costH0 + 130) }
 	e.exec(`UPDATE scaler_actions SET tries=2,tried_at=?,confirmed_at=?`, costH0+180, costH0+185)
 	e.exec(`INSERT INTO scaler_actions(at,machine_id,action,kind,stage,sent_at,tried_at,tries,called_at)
 		VALUES (?1,'m_build-2','stop','auto','sent',?1,?1,1,?1)`, costH0+160)
@@ -144,12 +147,12 @@ func TestScalerTimingRollback(t *testing.T) {
 	if err := e.ObserveCall(t.Context(), 1, Time(costH0+155), "small", ScalerTrigger{ID: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if starts, err := e.WaitingStarts(t.Context()); err != nil || len(starts) != 0 {
+	if starts, err := e.WaitingStarts(t.Context(), time.Time{}); err != nil || len(starts) != 0 {
 		t.Errorf("waiting after rollback: %v %v", starts, err)
 	}
 	var n int
-	if err := e.DB.QueryRow(`SELECT COUNT(*) FROM scaler_actions WHERE timing_reset=0`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("cross-clock calls: %d %v", n, err)
+	if err := e.DB.QueryRow(`SELECT COUNT(*) FROM scaler_actions WHERE timing_reset=1`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("actions retained with invalid timing: %d %v", n, err)
 	}
 }
 
@@ -170,12 +173,48 @@ func TestScalerTimingLate(t *testing.T) {
 		e.wantTimes(100, 120, 0, 0)
 	}
 	e.exec(`UPDATE scaler_actions SET off_at=0`)
-	if got, err := e.WaitingStarts(t.Context()); err != nil || len(got) != 1 {
+	if got, err := e.WaitingStarts(t.Context(), time.Time{}); err != nil || len(got) != 1 {
 		t.Errorf("waiting after timeout: %v, %v", got, err)
 	}
 	e.see(750, 760)
 	e.wantTimes(100, 120, 750, 760)
+	var ended string
+	var end int64
+	if err := e.DB.QueryRow(`SELECT ended,ended_at FROM scaler_actions WHERE id=1`).Scan(&ended, &end); err != nil || ended != "failed" || end != costH0+720 {
+		t.Fatalf("timeout changed on late readiness: %q %d %v", ended, end, err)
+	}
 	if res, err := e.Janitor(t.Context(), Time(costH0+721).Add(ScalerRetention)); err != nil || res.ScalerActions != 1 {
 		t.Fatalf("expired actions: %v %v", res, err)
+	}
+}
+
+func TestScalerTimingConcurrentDecision(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		e := timingStart(t)
+		decision := Time(costH0 + 130)
+		e.Clock = func() time.Time { return Time(costH0 + 135) }
+		// The follower confirms or fails the start while the decision
+		// reads the fleet, before RecordScaler takes the write lock.
+		finished := Time(costH0 + 131)
+		if failed {
+			if err := e.EndScalerAction(t.Context(), 1, finished, "failed", "no_effect", true); err != nil {
+				t.Fatal(err)
+			}
+		} else if first, _, err := e.ConfirmScalerAction(t.Context(), api.ScalerAction{ID: 1, Action: "start"}, finished); err != nil || !first {
+			t.Fatalf("confirmation: %t %v", first, err)
+		}
+		if err := e.RecordScaler(t.Context(), decision, "", struct{}{}, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		var reset bool
+		if err := e.DB.QueryRow(`SELECT timing_reset FROM scaler_actions WHERE id=1`).Scan(&reset); err != nil || reset {
+			t.Errorf("spurious clock reset after failure=%t: %v", failed, err)
+		}
+		e.see(170, 175)
+		if failed {
+			e.wantTimes(100, 0, 0, 0)
+		} else {
+			e.wantTimes(100, 0, 170, 175)
+		}
 	}
 }
