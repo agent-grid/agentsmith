@@ -1,14 +1,9 @@
 // Overview: is the fleet healthy, how busy is it, are jobs waiting.
 // Layout: the Warnings section (only when something is wrong or was
 // dismissed; collapsible, each row dismissible), a "Live now" tile
-// row, a tile row for the picked window, the daily queue time (windows of
-// 14 days and more), the runners chart, the live jobs table and recent
-// completed jobs. Definitions sit behind InfoTips.
-//
-// Windows past 7 days (SPEC.md §7): job numbers cover the whole window;
-// utilization, coverage and the runners chart cover the last 7 days (machine
-// samples are kept 7 days) and say so; a window that starts before job
-// history says where history starts.
+// row, a tile row for the picked window, one timeline for runners,
+// waiting jobs and queue time, then live and recent jobs. Only utilization
+// and coverage stop at the seven-day raw sample limit.
 import { dryRunLine } from '../burst.js';
 import { h, fmtPct, fmtDur, fmtNum, isNum, ago, fmtAgo, elapsed } from '../dom.js';
 import { api, ApiError } from '../api.js';
@@ -36,12 +31,10 @@ import { liveTiles } from '../livecards.js';
 import { costTile, costWarning } from '../costs.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
 import { clock, lastRead, stamp, timeSlot, zoneCaption } from '../clock.js';
-import { trendSummary, trendChart, trendData, daysBeforeHistory, TREND_SERIES } from '../queuetrend.js';
 
 // The Overview's windows; the server says which it offers now (90d once job
 // history reaches back 60 days, Overview.windows).
 const OVERVIEW_WINDOWS = ['1h', '24h', '7d', '14d', '30d', '90d'];
-const WINDOW_DAYS = { '7d': 7, '14d': 14, '30d': 30, '90d': 90 };
 // Drill-downs to the Jobs page carry the Overview's window; Jobs goes back
 // 30 days, so past that they open its last 30 days and say so.
 function jobsLink(win) {
@@ -107,8 +100,7 @@ async function zoomTo(ctx, range, next) {
     next = zoom.pop() || { from: null, to: null };
   }
   const said = next.from ? timeSlot(next.from, next.to) : WINDOW_WORDS[window];
-  // The daily trend above this chart disappears when zooming from a long
-  // preset. Keep the plot in view unless the reader scrolled away.
+  // Keep the plot in view when the history note or summary changes height.
   const before = ctx.main.querySelector('.runner-states')?.getBoundingClientRect();
   const y = globalThis.scrollY;
   const load = ctx.setFilter({ window, ...next }, { zoom, said });
@@ -171,6 +163,7 @@ const SCALER_WORDS = {
   stop_slow: 'is stopping for long',
   stop_late: 'is not stopped, though due',
   limit_reached: 'Daily limit reached: no machine starts',
+  last_on_budget: 'stays on · daily limit blocks restart',
   azure_sign_in: "Can't sign in to Azure",
   certificate: 'Certificate for Azure ends soon',
   cant_read: "can't be read, never started or stopped",
@@ -250,6 +243,7 @@ function attentionItems(d, machines, details, ls) {
     const m = byId.get(a.machine_id);
     items.push({
       key: `scaler:${a.code}:${a.machine_id || ''}`,
+      sig: a.code === 'last_on_budget' ? JSON.stringify([a.severity, a.day_start, a.requires, a.usd_per_hour]) : undefined,
       kind: a.severity === 'critical' ? 'fail' : 'warn',
       what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : null, a.machine ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],
       meta: a.since ? `${fmtDur(elapsed(a.since))} ago` : null,
@@ -591,15 +585,17 @@ function avgWords(v) {
 function runnersSummary(sum, total, stepS, ws) {
   const pct = sum.busyPct;
   const pctText = !isNum(pct) ? kit.dash() : pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
-  const unit = stepS >= 3600 ? 'hours' : `${durWords(stepS)} intervals`;
+  const unit = stepS === 3600 ? 'hours' : `${durWords(stepS)} intervals`;
   const peakOf = total <= 0 ? null
     : sum.peak > total ? [' (fleet now ', h('span', { class: 'mono' }, String(total)), ')']
       : [' of ', h('span', { class: 'mono' }, String(total))];
   return h('div', { class: 'chart-summary', 'data-scope': 'runners-summary' },
-    h('span', null, 'Busy in ', h('span', { class: 'mono' }, pctText), ` of sampled ${unit}`),
-    h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
-    sum.buckets ? h('span', null, 'peak ', h('span', { class: 'mono' }, String(sum.peak)), peakOf) : h('span', null, 'No runner samples'),
-    sum.noDataS > 0 ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
+    sum.buckets ? [
+      h('span', null, 'Busy in ', h('span', { class: 'mono' }, pctText), ` of sampled ${unit}`),
+      h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
+      h('span', null, 'peak ', h('span', { class: 'mono' }, String(sum.peak)), peakOf),
+    ] : h('span', null, 'No runner samples'),
+    sum.buckets && sum.noDataS > 0 ? [h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
       h('span', null, 'no runner data for ', h('span', { class: 'mono' }, fmtDur(sum.noDataS)))] : null,
     h('span', { class: 'sep', 'aria-hidden': 'true' }, '·'),
     waitingWords(ws, unit),
@@ -609,37 +605,30 @@ function runnersSummary(sum, total, stepS, ws) {
       'Peak: most runners busy at once, at least (from interval averages).',
       'No runner data: no runner samples. Before a machine was added, or while machines were offline or draining.',
       `Jobs waited: ${unit} with queue data in which at least one job waited for a runner. Longest wait: the longest any job had waited at a sync.`,
-      'Queue data is recorded after each GitHub sync, from when this version started; time before that reads "no queue data", never zero.',
+      'Waiting counts come from queue reads. Queue times come from job records and can go further back.',
     ], { label: 'About the busy share', key: 'runners-summary' }));
 }
 
-// "jobs waited in 20% of 5 min intervals · longest wait 11m 58s · no queue
-// data for 5h 55m", or "no queue data yet" before the first queue sample.
+// "jobs waited in 20% of 5 min intervals · longest wait 11m 58s · no waiting
+// samples for 5h 55m", or "no waiting samples" before the first queue sample.
 // Durations use fmtDur, and "no … data for" is the one no-data phrasing.
 function waitingWords(ws, unit) {
-  if (!ws.buckets) return h('span', { 'data-scope': 'waiting-summary' }, 'no queue data yet');
+  if (!ws.buckets) return h('span', { 'data-scope': 'waiting-summary' }, 'no waiting samples');
   const pct = ws.waitedPct;
   const pctText = pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
   const sep = () => h('span', { class: 'sep', 'aria-hidden': 'true' }, '·');
   return h('span', { class: 'chart-summary-part', 'data-scope': 'waiting-summary' },
-    h('span', null, 'jobs waited in ', h('span', { class: 'mono' }, pctText), ` of ${unit}`),
+    h('span', null, 'jobs waited in ', h('span', { class: 'mono' }, pctText), ` of sampled ${unit}`),
     isNum(ws.longestS) ? [sep(), h('span', null, 'longest wait ', h('span', { class: 'mono' }, fmtDur(ws.longestS)))] : null,
-    ws.noDataS > 0 ? [sep(), h('span', null, 'no queue data for ', h('span', { class: 'mono' }, fmtDur(ws.noDataS)))] : null);
+    ws.noDataS > 0 ? [sep(), h('span', null, 'no waiting samples for ', h('span', { class: 'mono' }, fmtDur(ws.noDataS)))] : null);
 }
 
-function runnersChart(ctx, d, win, fw = () => null) {
-  // Past 7 days the chart is the last 7 days: samples go no further back.
-  const short = shortSamples(d, win);
+function runnersChart(ctx, d, win, fw, ls) {
   const r = d.range;
-  const end = r ? Date.parse(r.to) : undefined;
-  const words = r ? timeSlot(r.from, r.to) : (WINDOW_WORDS[short ? d.sample_window : win] || win).toLowerCase();
-  const pts = d.timeseries || [];
-  // Draw the chart if any bucket has runner data or a CPU reading (a
-  // sampled fleet with zero runners online is a real zero series), or jobs
-  // ran outside the fleet: that series stands on its own without fleet
-  // telemetry. Null buckets are "no data", never 0 (SPEC §5.2).
-  const has = runnerChartHasData(pts);
-  const stepS = r?.step_s || bucketSeconds(pts, win);
+  const end = Date.parse(d.chart_end || r?.to);
+  const words = r ? timeSlot(r.from, r.to) : (WINDOW_WORDS[win] || win).toLowerCase();
+  const pts = d.timeseries || [], waits = d.queue_times || [];
+  const stepS = d.chart_step_s || r?.step_s || bucketSeconds(pts, win);
   const bucket = durWords(stepS);
   const box = h('div');
   const rs = d.runner_scope;
@@ -652,86 +641,97 @@ function runnersChart(ctx, d, win, fw = () => null) {
   } else if (fw()) {
     filterNote = h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered');
   }
-  // Under the header, so the header (legend, View data) stays one line.
-  const partial = r && r.sample_from && Date.parse(r.sample_from) > Date.parse(r.from);
-  const keptNote = partial ? h('div', { class: 'muted small samples-kept-line' },
-    `Earlier samples have expired after 7 days · Chart and utilization cover ${timeSlot(r.sample_from, r.to)}.`) : short ? h('div', { class: 'muted small samples-kept-line', 'data-scope': 'chart-samples-7d' },
-    `The last 7 days: ${SAMPLES_KEPT}.`) : null;
+  let note = null;
+  if (r && !r.sample_from) note = 'Raw samples for this range have expired.';
+  else if (r && Date.parse(r.sample_from) > Date.parse(r.from)) {
+    note = `Earlier samples have expired. Utilization covers ${timeSlot(r.sample_from, r.to)}.`;
+  } else if (shortSamples(d, win)) note = 'Raw samples expire after 7 days.';
+  const keptNote = note ? h('span', { class: 'samples-kept-line' }, note, ' Older counts are hourly where available.') : null;
   const head = [h('h2', null, `Runners · ${words}`), filterNote,
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', `${outsideTitle(outsideProviders(d))} (dashed): jobs running on them, from GitHub job times.`, rs?.scoped
       ? 'How many idle runners couldn\'t take the waiting jobs is recorded for the whole fleet only, so the chart can\'t say it for the runners in this filter. The Busy runners card says it for now.'
-      : 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched: no data, not zero.'], { label: 'About the runners chart', key: 'runners-chart' })];
-  if (r && !r.sample_from) {
-    return panelWith(head, null, kit.emptyState({ text: 'Runner and queue samples for this range have expired after 7 days.', inline: true }), true);
-  }
-  if (!has && r) {
-    return panelWith(head, null, [keptNote, kit.emptyState({ text: 'No runner or queue samples recorded in this range.', inline: true })], true);
-  }
-  if (!has && noRunnersInScope(d)) {
-    return panelWith(head, null, kit.emptyState({ text: `No runners in ${scopeWords(d.runner_scope)}.`, inline: true }), true);
-  }
-  if (!has) {
-    const act = d.machines.total === 0
-      ? { label: 'Add machine', href: ADD_MACHINE_HREF, icon: 'plus', small: true }
-      : win !== '7d' && !short ? { label: 'Show 7 days', onClick: () => preset(ctx, '7d'), small: true }
-        : { label: 'View machines', href: '#/machines', small: true };
-    return panelWith(head, null, kit.emptyState({ text: `No runner samples in the ${words}.`, action: act, inline: true }), true);
-  }
+      : 'Falling stripes show idle runners that can\'t take any of the waiting jobs.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Rising stripes mean no data.',
+      'Queue time groups jobs by when their wait ended. Median needs 3 jobs, p95 needs 20. View data also shows p99 with 100 jobs. Gaps mean too few jobs.',
+      'The queue time scale is logarithmic so seconds and hours stay readable.'], { label: 'About the runners chart', key: 'runners-chart' })];
+  if (!pts.length) return panelWith(head, null, keptNote || 'No readings.', true);
+  const waitS = Math.max(...waits.map((q, i) => (Date.parse(waits[i + 1]?.t || d.chart_end) - Date.parse(q.t)) / 1000));
   const sum = runnerSummary(pts, stepS, end);
   const ws = waitingSummary(pts, stepS, end);
   const total = d.runners.total || 0;
   const state = p => (!isNum(p.busy_runners) ? 'No data' : p.busy_runners > 0 ? 'Busy' : 'Idle');
-  const data = dataToggle(pts, [
-    { label: 'Bucket start', cell: p => stamp(p.t, '2-digit', !!r) },
+  const historyStart = Date.parse(d.history_start);
+  const withEnds = rows => rows.map((p, i) => ({ ...p, end: rows[i + 1] ? Date.parse(rows[i + 1].t) : end }));
+  const jobCount = (p, n) => n || p.end > historyStart ? fmtNum(n) : kit.dash();
+  const queueTable = {
+    name: 'Queue time',
+    // The most recent intervals come first, as in the old daily table.
+    rows: withEnds(waits).reverse(),
+    cols: [
+      { label: 'Interval', cell: q => timeSlot(q.t, q.end) },
+      { label: 'Waits', num: true, cell: q => jobCount(q, q.n) },
+      { label: 'Median', num: true, cell: q => fmtDur(q.p50_s) },
+      { label: 'p95', num: true, cell: q => fmtDur(q.p95_s) },
+      { label: 'p99', num: true, cell: q => fmtDur(q.p99_s) },
+      { label: 'Fleet jobs started', num: true, cell: q => jobCount(q, q.jobs_started) },
+    ],
+  };
+  const data = dataToggle(withEnds(pts).reverse(), [
+    { label: 'Bucket start', cell: p => stamp(p.t, '2-digit', !!new Date(p.t).getSeconds()) },
     { label: 'State', cell: state },
     { label: 'Online (avg)', num: true, cell: p => (isNum(p.online_runners) ? fmtNum(p.online_runners, 1) : kit.dash()) },
     { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : kit.dash()) },
     { label: `${outsideTitle(outsideProviders(d))}: busy (avg)`, num: true, cell: p => (isNum(p.outside_busy_runners) ? avgWords(p.outside_busy_runners) : kit.dash()) },
-    { label: 'Jobs started', num: true, cell: p => String(p.jobs_started) },
+    { label: 'Jobs started', num: true, cell: p => jobCount(p, p.jobs_started) },
     { label: 'Jobs waiting (most)', num: true, cell: p => (isNum(p.waiting_jobs) ? String(p.waiting_jobs) : kit.dash()) },
     { label: 'Longest wait', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.waiting_oldest_s) ? fmtDur(p.waiting_oldest_s) : kit.dash()) },
     // Fleet-wide data only: left out under a runner scope (idle_cant_take is null).
     d.runner_scope?.scoped ? null : { label: 'Idle, can\'t take them', num: true, cell: p => (isNum(p.waiting_jobs) && p.waiting_jobs > 0 && isNum(p.idle_cant_take) ? String(p.idle_cant_take) : kit.dash()) },
     { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
-  ].filter(Boolean), { name: 'Runners chart', key: 'runners-chart' });
+  ].filter(Boolean), { name: 'Runners chart', key: 'runners-chart', before: queueTable });
+  data.box.classList.add('runner-data');
+  data.button.classList.add('runner-data-toggle');
   const tip = p => {
     const jobs = p.jobs_started ? `${p.jobs_started} job${p.jobs_started > 1 ? 's' : ''} started` : null;
     const outside = p.outside_busy_runners > 0 ? `${lowerFirst(outsideTitle(outsideProviders(d)))}: ${avgWords(p.outside_busy_runners)}` : null;
     let waited = null;
-    if (!isNum(p.waiting_jobs)) waited = 'no queue data';
+    if (!isNum(p.waiting_jobs)) waited = 'no waiting samples';
+    else if (p.waiting_jobs === 0) waited = '0 waiting';
     else if (p.waiting_jobs > 0) {
       waited = `${p.waiting_jobs} waiting${isNum(p.waiting_oldest_s) ? `, up to ${fmtDur(p.waiting_oldest_s)}` : ''}`;
       if (p.idle_cant_take > 0) waited += ` · ${p.idle_cant_take} idle couldn't take them`;
     }
     const sub = [waited, jobs, outside].filter(Boolean).join(' · ') || null;
-    if (!isNum(p.busy_runners)) return ['No data · no runner samples', sub];
+    if (!isNum(p.busy_runners)) return ['No runner data', sub];
     const online = `of ${fmtNum(p.online_runners, 1)} online`;
     return [p.busy_runners > 0 ? `Busy ${avgWords(p.busy_runners)} ${online}` : `Idle · 0 ${online}`, sub];
   };
   // Drawn once the panel is on the page, so the chart takes its real width.
+  const live = !r && !ls.stale && !ls.staleWaits;
   const draw = () => chartSlot(box, b => b.appendChild(runnerStates(b, pts, {
     height: 218,
-    waiting: true,
+    waiting: true, queueTimes: waits, live,
     // Under a project filter the can't-take band (fleet-wide data) is drawn
     // only where the filtered lane shows waits.
     filtered: !!(d.repos && d.repos.length),
     // "N waiting now": the Waiting card's live number, not the bucket peak.
-    waitingNow: r ? null : (() => { const ls = liveState(d); return ls.waiting && !ls.stale ? ls.waiting : null; })(),
+    waitingNow: live ? ls.waiting : null,
     stepMs: stepS * 1000, endMs: end,
     onSelect: range => zoomTo(ctx, r, range),
     max: Math.max(total, sum.maxOnline, ...pts.map(p => (isNum(p.outside_busy_runners) ? Math.ceil(p.outside_busy_runners) : 0))),
     yLabel: 'Runners',
-    label: `Busy and online fleet runners, busy runners without an agent, and jobs waiting for a runner, ${words}, ${bucket} buckets; hatched spans have no data`,
+    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets. Rising stripes mean no data${rs?.scoped ? '' : ". Falling stripes show idle runners that can't take waiting jobs"}`,
     tip,
   })));
   // Under a runner scope idle_cant_take is null (fleet-wide data only).
   const cant = d.runner_scope?.scoped ? [] : [['cant', 'Idle, can\'t take waiting jobs']];
   const legendRow = legend([['online', 'Online'], ['busy', 'Busy'], ['idle', 'Idle'], ...cant, ['outside', outsideLabel(outsideProviders(d))], ['waiting', 'Jobs waiting'], ['nodata', 'No data']]);
-  const panel = panelWith(head, [legendRow, data.button, r ? h('span', { class: 'chart-back' }, zoomBack(ctx, r)) : null], [keptNote, runnersSummary(sum, total, stepS, ws), box,
+  const panel = panelWith(head, [legendRow, data.button, r ? h('span', { class: 'chart-back' }, zoomBack(ctx, r)) : null], [
+    runnerChartHasData(pts) ? runnersSummary(sum, total, stepS, ws) : null, box,
     h('div', { class: 'chart-footer' },
-      pts.length > 1 ? h('span', null, 'Drag to zoom · Shift + ←/→ then Enter') : null,
-      r ? h('span', null, `${stepS === 10 ? 'Finest detail · ' : ''}${bucket} buckets · Queue readings only at syncs`) : null,
-      h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(pts[0].t, end || pts[pts.length - 1].t))), data.box]);
+      pts.length > 1 || waits.length > 1 ? h('span', null, 'Drag to zoom · Shift + ←/→ then Enter') : null,
+      h('span', null, `${stepS === 10 ? 'Finest detail · ' : ''}${bucket} buckets`, waitS > 0 && waitS !== stepS ? ` · Queue time ${durWords(waitS)}` : null),
+      keptNote, historyNote(d, win),
+      h('div', { class: 'chart-zone', 'data-scope': 'chart-zone' }, zoneCaption(pts[0].t, end))), data.box]);
   panel.draw = draw;
   return panel;
 }
@@ -741,36 +741,10 @@ function runnersChart(ctx, d, win, fw = () => null) {
 function historyNote(d, win) {
   if (!d.history_start || (!d.range && !WINDOW_MS[win])) return null;
   const start = Date.parse(d.history_start);
-  const now = Date.now();
-  if (!isNum(start) || start <= (d.range ? Date.parse(d.range.from) : now - WINDOW_MS[win])) return null;
+  const from = d.range ? Date.parse(d.range.from) : Date.parse(d.chart_end) - WINDOW_MS[win];
+  if (!isNum(start) || start <= from) return null;
   const date = new Date(start).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  const held = Math.max(0, (now - start) / 86400e3);
-  const days = WINDOW_DAYS[win];
-  const span = days ? ` This window holds ${held < 1 ? 'less than a day' : `${Math.round(held)} of its ${days} days`} of jobs.` : '';
-  return h('div', { class: 'statusline history-note', role: 'note', 'data-scope': 'history-note' },
-    lucide('info', { size: 14 }), h('span', null, h('strong', null, `Job history starts ${date}.`), span));
-}
-
-// Queue time per day: the main view at 14 days and more (Overview.queue_trend).
-function queueTrendPanel(d, win) {
-  const days = d.queue_trend || [];
-  if (!days.length) return null;
-  const words = (WINDOW_WORDS[win] || win).toLowerCase();
-  const box = h('div', { class: 'trend-box' });
-  const data = trendData(days);
-  const before = daysBeforeHistory(days, d.history_start);
-  const legendRow = legend([...TREND_SERIES].reverse().map(sr => [`trend-${sr.cls}`, sr.label]).concat([['trend-n', 'Jobs per day']]));
-  const head = [h('h2', null, `Queue time per day · ${words}`), kit.infoTip([
-    'Queue time: from GitHub creating a job to a runner starting it, for the same jobs as the queue tile, by the UTC day each wait ended: when a runner took the job, or when it was cancelled.',
-    'The slowest day is the whole day (not today) with at least 20 jobs whose p95 was highest.',
-    'Median, p95 and p99 per day (95% and 99% of that day\'s jobs waited that long or less), on a log scale (1s, 10s, 1m, 10m, 1h): seconds and minutes both stay readable. The bars below are how many jobs stopped waiting each day.',
-    'A day without jobs is a gap, never zero. The first and last days are partial.',
-    before ? 'Shaded: before job history starts, no records.' : 'Job records are kept indefinitely; machine samples 7 days.',
-  ], { label: 'About queue time per day', key: 'queue-trend' })];
-  const panel = panelWith(head, [legendRow, data.button], [trendSummary(days, d.jobs), box, data.box]);
-  panel.classList.add('trend-panel');
-  panel.draw = () => chartSlot(box, b => b.appendChild(trendChart(b, days, { historyStart: d.history_start })));
-  return panel;
+  return h('span', { 'data-scope': 'history-note' }, `Job history starts ${date}.`);
 }
 
 // A panel whose header holds nodes (title + InfoTip) rather than a string.
@@ -867,7 +841,7 @@ export function view(ctx, data) {
   const setup = setupChecklist(d.setup, { onDismiss: () => ctx.reload({ quiet: true, force: true }) });
   if (setup) main.appendChild(setup);
 
-  if (!d.range && d.machines.total === 0 && !d.runner_scope?.scoped && !ls.total && !recent.length && !outsideProviders(d).length) {
+  if (!d.range && !d.history_start && d.machines.total === 0 && !d.runner_scope?.scoped && !ls.total && !recent.length && !outsideProviders(d).length) {
     // No Warnings section on this page: the inventory notice stays a line.
     const notice = labels.groupNoticeItem(labelSel);
     if (notice) main.appendChild(h('div', { class: 'statusline', role: 'status' }, notice.what));
@@ -903,14 +877,7 @@ export function view(ctx, data) {
     // The counts are of the runner filter's machines, by the matching inventory.
     inScope: m => !d.runner_scope?.scoped || (labelSel?.byMachine?.[m.id]?.total || 0) > 0 }));
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
-  const history = historyNote(d, win);
-  if (history) main.appendChild(history);
-  const trend = queueTrendPanel(d, win);
-  if (trend) {
-    main.appendChild(trend);
-    trend.draw();
-  }
-  const chart = main.appendChild(runnersChart(ctx, d, win, fw));
+  const chart = main.appendChild(runnersChart(ctx, d, win, fw, ls));
   if (chart.draw) chart.draw();
   const byProvider = providersPanel(d, win);
   if (byProvider) main.appendChild(byProvider);

@@ -159,10 +159,10 @@ func TestJobsDashboardContract(t *testing.T) {
 	if len(overview.Running) != 6 || overview.Running[5].ID != 43 {
 		t.Fatal("active jobs did not use the independent 72-hour window")
 	}
-	// 30d is answered for 30 days of jobs; the sample-based series covers
-	// the last 7 days (samples are kept 7 days) and says so.
+	// The 30d chart has 240 three-hour periods plus one clipped edge
+	// (this clock is 16:00 UTC). Raw samples still cover seven days.
 	decodeEndpoint(t, request("/api/ui/overview?window=30d"), &overview)
-	if overview.Window != "30d" || overview.SampleWindow != "7d" || len(overview.Timeseries) != 168 || len(overview.Running) != 6 {
+	if overview.Window != "30d" || overview.SampleWindow != "7d" || len(overview.Timeseries) != 241 || len(overview.Running) != 6 {
 		t.Fatalf("overview 30d: window %q, sample_window %q, %d buckets", overview.Window, overview.SampleWindow, len(overview.Timeseries))
 	}
 	var wide, narrow api.Capacity

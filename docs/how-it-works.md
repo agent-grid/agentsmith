@@ -259,7 +259,8 @@ flowchart LR
 
 | Data | Kept for | Removed by |
 |---|---|---|
-| `samples` | 7 days | hourly janitor; heartbeats drop older samples |
+| `samples`, `queue_samples` | 7 days | hourly cleanup saves runner and waiting counts before deleting the readings |
+| `runner_hours`, `queue_hours` | 90 days including the raw week | hourly cleanup |
 | `sessions` | 14 days | janitor (expired), logout, `server passwd`, `server init --force` |
 | `join_tokens` | until expired or used up | janitor |
 | `runs`, `jobs`, `repos` | forever (no cleanup in the code) | |
@@ -593,6 +594,6 @@ flowchart LR
 | `runners_ok: false` | when `ps` fails | also when more than 128 runners or the heartbeat would exceed 256 KiB |
 | Revoke | agent gets 401 and stops sending | agent keeps sampling and supervising managed runners and skips the POST; it resumes only when `agent.json` brings a new token, machine id or server URL |
 | Logs redaction | a redactor masks tokens | only the server logger uses `internal/redact`; the agent logs short messages and error text with `log.Print`, and no token is passed to it |
-| Retention | raw samples 7 days | samples 7 days; runs, jobs, repos and machine rows are never cleaned up; logs are never rotated |
+| Retention | raw samples 7 days, hourly runner and waiting counts 90 days | hourly cleanup keeps these windows. Runs, jobs, repos and machine rows are never cleaned up. Logs are never rotated |
 | Constant-time comparisons | "Constant-time comparisons" | no `crypto/subtle`; session, join and agent tokens are matched by SHA-256 hash lookup in SQLite, and the password by bcrypt |
 | Version drift and agent upgrade | §5.4 and §9.1: protocol window, 426 `upgrade_required`, `agentsmith upgrade`, in-place installer upgrade | built (#77); the four live canary tests have not been run yet; see [Version drift](#4-multiple-machines) |

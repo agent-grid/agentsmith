@@ -99,16 +99,19 @@ type ScalerStatus struct {
 }
 
 // ScalerAlert is something that needs a person. Code is job_lost, no_effect,
-// vm_gone, start_slow, stop_slow, stop_late, limit_reached, azure_sign_in,
+// vm_gone, start_slow, stop_slow, stop_late, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale or
 // starts_held.
 type ScalerAlert struct {
-	Code      string     `json:"code"`
-	Severity  string     `json:"severity"` // critical or warning
-	MachineID string     `json:"machine_id,omitempty"`
-	Machine   string     `json:"machine,omitempty"`
-	Since     *time.Time `json:"since,omitempty"`
-	Text      string     `json:"text"`
+	Code       string     `json:"code"`
+	Severity   string     `json:"severity"` // critical or warning
+	MachineID  string     `json:"machine_id,omitempty"`
+	Machine    string     `json:"machine,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
+	Text       string     `json:"text"`
+	Requires   string     `json:"requires,omitempty"`     // last_on_budget: repo and labels
+	USDPerHour *float64   `json:"usd_per_hour,omitempty"` // last_on_budget: the machine kept on
+	DayStart   *time.Time `json:"day_start,omitempty"`    // last_on_budget: start of the UTC budget day
 }
 
 // ScalerWrongPool: jobs wait although machines that are on have an idle runner

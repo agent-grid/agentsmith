@@ -6,6 +6,7 @@ import { h, fmtDur, fmtNum, fmtPct, isNum, na } from './dom.js';
 import { icon } from './status.js';
 import * as kit from './kit/index.js';
 import { mono, dots, line, fig, figures, row, facts } from './cardparts.js';
+import { staleQueue } from './stale.js';
 import { pctl, PCTL_ABOUT } from './pctl.js';
 import { providerName, OWN_NO_AGENT, OWN_NO_AGENT_HELP } from './providers.js';
 import { fleetGroups, outOfReach, unlabelledGroups, WAIT_WARN_S } from './waiting.js';
@@ -95,6 +96,7 @@ function queueTile(j) {
 // null: under a runner filter that none of those runners can take them, else
 // that some wait.
 function waitingWords(d) {
+  if (staleQueue(d.github)) return null;
   const fleet = fleetGroups(d.waiting), away = outOfReach(d.waiting), bare = unlabelledGroups(d.waiting), old = d.github.stale;
   if (away.length && away.length === fleet.length && !bare.length) return old ? 'Waiting jobs needed other runners' : 'Waiting jobs need other runners';
   if (!bare.length && !fleet.some(g => g.cause !== 'idle_match')) return null;

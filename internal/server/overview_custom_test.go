@@ -33,7 +33,7 @@ func TestOverviewCustomBounds(t *testing.T) {
 		"from=" + from[:19] + ".000Z&to=" + to, "from=" + from + "&to=" + to[:19] + ".1Z",
 		"from=" + from[:19] + "%2B01:00&to=" + to, "from=" + to + "&to=" + from,
 		"from=" + to + "&to=" + to, "from=" + now.Add(-9*time.Second).Format(time.RFC3339) + "&to=" + to,
-		"from=" + now.Add(-7*24*time.Hour-time.Second).Format(time.RFC3339) + "&to=" + to,
+		"from=" + now.Add(-90*24*time.Hour-time.Second).Format(time.RFC3339) + "&to=" + to,
 		"from=" + from + "&to=" + now.Add(time.Second).Format(time.RFC3339),
 	} {
 		res := get("/api/ui/overview?" + query)
@@ -106,6 +106,9 @@ func TestOverviewCustomJobs(t *testing.T) {
 		return decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", path+"&repos=acme/web&runner_labels=linux", nil))
 	}
 	ov := get(customOverviewURL(from, to))
+	if len(ov.QueueTimes) != 1 || ov.QueueTimes[0].N != 3 || ov.QueueTimes[0].JobsStarted != 2 || deref(ov.QueueTimes[0].P50S) != 40.0 {
+		t.Fatalf("waits (including cancellation) and fleet starts: %+v", ov.QueueTimes)
+	}
 	j := ov.Jobs
 	if j.Count != 1 || deref(j.SuccessPct) != 100.0 || j.DurationJobs != 1 || deref(j.DurationMeanS) != 25.0 || !near(j.Minutes, 25.0/60) ||
 		j.QueueJobs != 3 || j.CancelledWaiting.Count != 1 || deref(j.QueueP50S) != 40.0 || deref(j.QueueMeanS) != (5.0+40+79)/3 {
@@ -242,28 +245,39 @@ func TestOverviewCustomExpiry(t *testing.T) {
 	decodeEndpoint(t, get(path), &partial)
 	r := partial.Range
 	if r == nil || r.SampleFrom == nil || !r.SampleFrom.Equal(cut) || !r.From.Equal(from) || !r.To.Equal(to) ||
-		r.StepS != 60 || len(partial.Timeseries) != 1 || partial.Jobs.Count != 2 || partial.Jobs.QueueJobs != 2 ||
+		r.StepS != 60 || len(partial.Timeseries) != 32 || partial.Jobs.Count != 2 || partial.Jobs.QueueJobs != 2 ||
 		len(partial.Recent) != 3 || deref(partial.UtilizationPct) != 0.0 || partial.CoveragePct != 40 {
 		t.Fatalf("partial: range %+v, %d points, %d jobs, %d waits, %d recent, utilization %v, coverage %v", r,
 			len(partial.Timeseries), partial.Jobs.Count, partial.Jobs.QueueJobs, len(partial.Recent), deref(partial.UtilizationPct), partial.CoveragePct)
 	}
-	p := partial.Timeseries[0]
+	for i, p := range partial.Timeseries[:31] {
+		if !p.T.Equal(from.Add(time.Duration(i)*time.Minute)) || p.CPUPct != nil || p.BusyRunners != nil || p.OnlineRunners != nil ||
+			p.WaitingJobs != nil || p.WaitingOldestS != nil || p.IdleCantTake != nil {
+			t.Fatalf("expired raw readings in bucket %d: %+v", i, p)
+		}
+	}
+	p := partial.Timeseries[31]
 	if !p.T.Equal(cut) || p.WaitingJobs != nil || p.WaitingOldestS != nil || p.IdleCantTake != nil ||
 		deref(p.CPUPct) != 20.0 || deref(p.BusyRunners) != 0.0 || deref(p.OutsideBusyRunners) != 2.0 || p.JobsStarted != 1 {
 		t.Fatalf("retained bucket %+v, outside %v", p, deref(p.OutsideBusyRunners))
 	}
-	// Same link, now exactly at expiry. With no retained seconds even
-	// the last bucket disappears. The jobs and their results are intact.
+	// Same link, now exactly at expiry. Only the last raw readings
+	// disappear. The jobs and their results are intact.
 	now = now.Add(15 * time.Second)
 	res := get(path)
 	var expired api.Overview
 	decodeEndpoint(t, res, &expired)
 	if expired.Range == nil || expired.Range.SampleFrom != nil || !bytes.Contains(res.Body.Bytes(), []byte(`"sample_from":null`)) ||
 		!expired.Range.From.Equal(from) || !expired.Range.To.Equal(to) || expired.Range.StepS != 60 ||
-		expired.Timeseries == nil || len(expired.Timeseries) != 0 || expired.UtilizationPct != nil || expired.CoveragePct != 0 ||
+		len(expired.Timeseries) != 32 || expired.UtilizationPct != nil || expired.CoveragePct != 0 ||
+		!sameJSON(t, expired.QueueTimes, partial.QueueTimes) ||
 		!sameJSON(t, expired.Jobs, partial.Jobs) || !sameJSON(t, expired.Recent, partial.Recent) ||
 		!sameJSON(t, expired.Capability, partial.Capability) || !sameJSON(t, expired.Providers, partial.Providers) ||
 		expired.RunnerMinutes != partial.RunnerMinutes {
 		t.Fatalf("expired range %+v, %d points, %d jobs", expired.Range, len(expired.Timeseries), expired.Jobs.Count)
+	}
+	partial.Timeseries[31].CPUPct, partial.Timeseries[31].BusyRunners, partial.Timeseries[31].OnlineRunners = nil, nil, nil
+	if !sameJSON(t, expired.Timeseries, partial.Timeseries) {
+		t.Fatal("expiry changed the chart beyond removing raw readings")
 	}
 }

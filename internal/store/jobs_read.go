@@ -795,28 +795,33 @@ func (s *Store) JobWorkflowAttempts(ctx context.Context, from, to time.Time) ([]
 	return out, rows.Err()
 }
 
-// JobStarts keeps the preset chart's population: jobs created and started
-// in the sample window.
+// JobStarts counts jobs created and started in the window.
 func (s *Store) JobStarts(ctx context.Context, from, to time.Time, bucket time.Duration, repos ...string) (map[int]int, error) {
-	return s.jobStarts(ctx, from, from, to, bucket, repos...)
+	return s.OverviewJobStarts(ctx, from, from, to, bucket, false, repos...)
 }
 
-// JobStartsByTime includes jobs that were already waiting at the left
-// edge of a selection. Bound the indexed creation scan as for Waits.
+// JobStartsByTime includes jobs that were already waiting at from.
 func (s *Store) JobStartsByTime(ctx context.Context, from, to time.Time, bucket time.Duration, repos ...string) (map[int]int, error) {
-	return s.jobStarts(ctx, from.Add(-maxWait), from, to, bucket, repos...)
+	return s.OverviewJobStarts(ctx, from, from, to, bucket, true, repos...)
 }
 
-func (s *Store) jobStarts(ctx context.Context, createdFrom, from, to time.Time, bucket time.Duration, repos ...string) (map[int]int, error) {
+// OverviewJobStarts counts all providers. Custom selections include jobs
+// already waiting at from, with the same indexed lookback as Waits.
+// Only the grouping uses origin, which may precede from.
+func (s *Store) OverviewJobStarts(ctx context.Context, origin, from, to time.Time, bucket time.Duration, custom bool, repos ...string) (map[int]int, error) {
+	createdFrom := from
+	if custom {
+		createdFrom = from.Add(-maxWait)
+	}
 	filter := ""
-	args := []any{from.Unix(), int64(bucket / time.Second), createdFrom.Unix(), to.Unix(), from.Unix(), to.Unix()}
+	args := []any{origin.Unix(), int64(bucket / time.Second), createdFrom.Unix(), to.Unix(), from.Unix(), to.Unix()}
 	if len(repos) > 0 {
 		filter = " AND repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
 		for _, r := range repos {
 			args = append(args, strings.ToLower(r))
 		}
 	}
-	args = append(args, int(to.Sub(from)/bucket)+1)
+	args = append(args, int(to.Sub(origin)/bucket)+1)
 	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/?, COUNT(*) FROM jobs INDEXED BY jobs_by_created
 	WHERE created_at BETWEEN ? AND ? AND started_at BETWEEN ? AND ? AND `+countedJob("")+` AND `+startedJob("")+filter+` GROUP BY 1 LIMIT ?`, args...)
 	if err != nil {
@@ -946,15 +951,30 @@ func (s *Store) OldestJob(ctx context.Context, repos ...string) (*time.Time, err
 // starts inside it counts (SPEC.md §5.2, Overview.queue_trend
 // jobs_started). repos: the project filter, canonical names.
 func (s *Store) FleetStartsByDay(ctx context.Context, origin, from, to time.Time, repos ...string) (map[int]int, error) {
+	return s.FleetStarts(ctx, origin, from, to, 24*time.Hour, repos...)
+}
+
+// FleetStarts uses the same population for the daily trend and queue
+// buckets. Seek each distinct machine key in jobs_by_machine (including
+// the final NULL for unattributed rows), then its start-time range. This
+// needs no creation cutoff and includes machines no longer in the fleet.
+func (s *Store) FleetStarts(ctx context.Context, origin, from, to time.Time, bucket time.Duration, repos ...string) (map[int]int, error) {
 	filter := ""
-	args := []any{origin.Unix(), from.Unix(), to.Unix()}
+	args := []any{origin.Unix(), int64(bucket / time.Second), from.Unix(), to.Unix()}
 	if len(repos) > 0 {
 		filter = " AND repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
 		for _, r := range repos {
 			args = append(args, strings.ToLower(r))
 		}
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT (started_at-?)/86400, COUNT(*) FROM jobs
+	rows, err := s.DB.QueryContext(ctx, `WITH RECURSIVE ids(machine) AS (
+		SELECT MIN(machine_id) FROM jobs
+		UNION ALL
+		SELECT (SELECT MIN(machine_id) FROM jobs WHERE machine_id > ids.machine)
+		FROM ids WHERE machine IS NOT NULL
+	)
+	SELECT (started_at-?)/?, COUNT(*) FROM ids
+	CROSS JOIN jobs INDEXED BY jobs_by_machine ON machine_id IS ids.machine
 	WHERE started_at BETWEEN ? AND ? AND `+countedJob("")+` AND ran_on='fleet'`+filter+` GROUP BY 1`, args...)
 	if err != nil {
 		return nil, err

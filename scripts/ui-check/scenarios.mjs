@@ -195,18 +195,128 @@ export const SCENARIOS = [
     const [count, listed] = await page.run(s => [parseInt(document.querySelector(s).textContent, 10), document.querySelectorAll('[data-scope="tile:Machines online"] .tip-list')[0].children.length], OFFLINE);
     same(listed, count);
   } },
+  { name: 'overview-lanes', views: only('desktop-light', 'phone-dark'), async run(page) {
+    for (const period of ['7d', '14d', '1h', '24h', '30d', '90d']) {
+      await page.goto('/?mock=1#/overview?window=' + period);
+      await page.see('main:not([aria-busy]) h2', 'Runners · last ' + (period === '1h' ? 'hour' : period.replace('d', ' days')));
+      await page.see('.runner-states .queue-time-lane', 'Queue time');
+      await page.check();
+      same(await page.run(() => {
+        const chart = document.querySelector('.runner-states');
+        const waiting = chart.querySelector('.waiting-lane').getBoundingClientRect();
+        const queue = chart.querySelector('.queue-time-lane').getBoundingClientRect();
+        chart.showPoint(0);
+        return [waiting.bottom <= queue.top, !!document.querySelector('.queue-trend'),
+          document.querySelector('.spark-tip').textContent.includes('Queue time')];
+      }), [true, false, true]);
+    }
+    ok(await page.run(() => innerWidth > 600 || document.querySelector('[data-key="runners-chart:toggle"]').getBoundingClientRect().height >= 44));
+    await page.click('[data-key="runners-chart:toggle"]');
+    await page.see('.runner-data table caption', 'Queue time');
+    await page.check();
+    same(await page.run(() => {
+      const data = document.querySelector('.runner-data');
+      const [queue, runners] = data.querySelectorAll('table');
+      // Read the rightmost runner column, then scroll straight back up.
+      // The narrower queue table must still be on screen.
+      const box = data.getBoundingClientRect();
+      data.scrollTop = runners.offsetTop;
+      data.scrollLeft = data.scrollWidth;
+      const last = runners.querySelector('tbody td:last-child').getBoundingClientRect();
+      data.scrollTop = 0;
+      const q = queue.getBoundingClientRect();
+      return [last.right <= box.right + 1, q.left >= box.left - 1 && q.right <= box.right + 1, document.documentElement.scrollWidth <= innerWidth];
+    }), [true, true, true]);
+  } },
+
+  // A real browser refuses focus inside a hidden tip. Exercise the same
+  // snapshot and restore as a quiet refresh, without racing the page timer.
+  { name: 'overview-machine-lists', views: only('desktop-light', 'phone-dark'), async run(page) {
+    await page.goto('/?mock=heldmachine#/overview');
+    await page.see('[data-tip-key="machines:stopped"]');
+    const problems = await page.run(async () => {
+      const { liveTiles } = await import('/js/livecards.js');
+      const { snapshot, restore } = await import('/js/kit/preserve.js');
+      const root = document.querySelector('[data-scope="row:Live now"] .stat-grid');
+      const kinds = ['offline', 'draining', 'stopped'], errors = [];
+      const machines = kinds.flatMap(kind => Array.from({ length: 16 }, (_, i) => ({
+        id: kind + i, display_name: 'build-' + i, status: 'offline',
+        drain: kind === 'draining' && { state: 'drained' },
+        stopped: kind === 'stopped' && { by: 'user', at: new Date().toISOString() },
+      })));
+      const data = { machines: { online: 0, total: 48, offline: 16, draining: 16, stopped: 16 }, runners: { online: 0, busy: 0, offline: 0 } };
+      const draw = items => root.replaceChildren(liveTiles(data, { waiting: 0, running: 0 }, { machines: items })[0]);
+      draw(machines);
+      const boxes = [...root.querySelectorAll('.infotip-btn.text')].map(b => b.getBoundingClientRect());
+      if (innerWidth <= 600 && boxes.some((r, i) => r.height < 44 || (i && r.top < boxes[i - 1].bottom))) errors.push('mobile targets');
+      for (const items of [machines, null]) for (const kind of kinds) {
+        const tip = () => root.querySelector(`[data-tip-key="machines:${kind}"]`);
+        draw(items);
+        tip().querySelector('button').click();
+        const link = () => tip().querySelector(items ? 'li:nth-last-child(3) a' : 'a');
+        link().focus({ preventScroll: true });
+        const list = tip().querySelector('ul');
+        if (list) list.scrollTop = list.scrollHeight;
+        const top = list?.scrollTop;
+        const state = snapshot(root);
+        draw(items);
+        restore(root, state);
+        const name = items ? kind : kind + ' fallback';
+        if (document.activeElement !== link() || !link().checkVisibility()) errors.push(name + ' focus');
+        if (items && (!top || tip().querySelector('ul').scrollTop !== top)) errors.push(name + ' scroll');
+        const change = snapshot(root);
+        draw(items ? null : machines);
+        restore(root, change);
+        if (document.activeElement !== tip().querySelector('button')) errors.push(name + ' replacement');
+      }
+      return errors;
+    });
+    same(problems, []);
+  } },
   { name: 'overview-zoom', views: only('desktop-light', 'phone-dark'), async run(page) {
     const chart = 'main:not([aria-busy]) .runner-states', undo = '.custom .stat-row-head > button';
-    const zoom = (start = 'Home') => page.run(start => {
+    const zoom = (start = 'Home', commit = true) => page.run((start, commit) => {
       const svg = document.querySelector('.runner-states');
       svg.focus();
-      for (const key of [start, start === 'Home' ? 'ArrowRight' : 'ArrowLeft', 'Enter']) {
+      const keys = [start, start === 'Home' ? 'ArrowRight' : 'ArrowLeft'];
+      if (commit) keys.push('Enter');
+      for (const key of keys) {
         svg.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey: key.startsWith('Arrow'), cancelable: true }));
       }
-    }, start);
+    }, start, commit);
     const hidden = () => page.run(() => !document.querySelector('.spark-tip:not([hidden])'));
     await page.goto('/?mock=waiting#/overview?window=7d');
     await page.see(chart);
+    // Focus scrolls the chart into view. Let that scroll finish before the
+    // selection keys show a tooltip, since scrolling dismisses the tooltip.
+    await page.run(s => document.querySelector(s).focus(), chart);
+    await page.check();
+    await page.focus('focusing the Runners chart');
+    // A refresh requested before the selection must not replace its scale
+    // or dismiss its readout when the answer arrives. Resize cancels it.
+    await page.run(async () => {
+      const { api } = await import('/js/api.js');
+      const load = api.overview;
+      api.overview = async (...args) => {
+        api.overview = load;
+        const data = await load(...args);
+        await new Promise(done => { window.resumeRefresh = done; });
+        return data;
+      };
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.wait('pending refresh', () => !!window.resumeRefresh);
+    await zoom('Home', false);
+    const selected = () => page.run(() => document.querySelector('.runner-states[data-selecting]') &&
+      document.querySelector('.spark-tip:not([hidden])')?.textContent);
+    const range = await selected();
+    ok(range);
+    await page.run(() => window.resumeRefresh());
+    await page.check();
+    same(await selected(), range);
+    await page.run(() => window.dispatchEvent(new Event('resize')));
+    same(await selected(), null);
+    same(await page.run(() => location.hash), '#/overview?window=7d');
     await zoom();
     await page.see(undo, 'Back to 7d');
     const parent = await page.run(() => location.hash);

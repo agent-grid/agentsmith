@@ -400,42 +400,41 @@ func queueSampleSpan(pollIntervalS int) time.Duration {
 // never past now; a bucket it overlaps takes the most of each value. A
 // bucket no sample covers keeps nulls: no data, never 0.
 func queueSeries(points []api.OverviewPt, samples []store.QueueSample, bucket, span time.Duration, now time.Time) {
+	if len(points) == 0 {
+		return
+	}
 	for i, q := range samples {
-		end := q.T.Add(span)
-		if i+1 < len(samples) && samples[i+1].T.Before(end) {
-			end = samples[i+1].T
-		}
-		if end.After(now) {
-			end = now
-		}
-		if !end.After(q.T) {
-			end = q.T.Add(time.Second) // a sample at now still counts for its bucket
-		}
-		if len(points) == 0 {
+		if !q.T.Before(now) {
+			// Only presets include a reading exactly at the last edge.
+			if q.T.Equal(now) {
+				queuePeak(&points[len(points)-1], q)
+			}
 			return
+		}
+		end := minTime(q.T.Add(span), now)
+		if i+1 < len(samples) {
+			end = minTime(end, samples[i+1].T)
 		}
 		first := max(int(q.T.Sub(points[0].T)/bucket), 0)
 		for pi := first; pi < len(points) && points[pi].T.Before(end); pi++ {
-			p := &points[pi]
-			if !p.T.Add(bucket).After(q.T) {
-				continue
-			}
-			if p.WaitingJobs == nil || q.Waiting > *p.WaitingJobs {
-				v := q.Waiting
-				p.WaitingJobs = &v
-			}
-			if p.IdleCantTake == nil || q.IdleCantTake > *p.IdleCantTake {
-				v := q.IdleCantTake
-				p.IdleCantTake = &v
-			}
-			oldest := 0.0
-			if q.OldestWaitS != nil {
-				oldest = float64(*q.OldestWaitS)
-			}
-			if p.WaitingOldestS == nil || oldest > *p.WaitingOldestS {
-				p.WaitingOldestS = &oldest
-			}
+			queuePeak(&points[pi], q)
 		}
+	}
+}
+
+func queuePeak(p *api.OverviewPt, q store.QueueSample) {
+	if p.WaitingJobs == nil || q.Waiting > *p.WaitingJobs {
+		p.WaitingJobs = new(q.Waiting)
+	}
+	if p.IdleCantTake == nil || q.IdleCantTake > *p.IdleCantTake {
+		p.IdleCantTake = new(q.IdleCantTake)
+	}
+	oldest := 0.0
+	if q.OldestWaitS != nil {
+		oldest = float64(*q.OldestWaitS)
+	}
+	if p.WaitingOldestS == nil || oldest > *p.WaitingOldestS {
+		p.WaitingOldestS = &oldest
 	}
 }
 
