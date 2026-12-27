@@ -12,11 +12,11 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir -p internal/server/child scripts
 cp "$here/test-go-race.sh" "$here/server-race-shards.go" "$here/race-test-timings.go" scripts/
-# The big tests fill one lane each, lightest allowance first: rest, first, third,
+# The big tests fill one lane each, lightest allowance first: rest, third, first,
 # fourth. Their totals then leave Example to the third lane. If a correction
 # changes the order of the allowances, reorder these weights too.
 cat >scripts/server-race-weights.json <<'EOF'
-{"weights_ms":{"TestSecond":500000,"TestListed":400000,"FuzzNew":230000,"TestHeavy":220000,"Example":5000}}
+{"weights_ms":{"TestSecond":500000,"FuzzNew":300000,"TestListed":295000,"TestHeavy":220000,"Example":5000}}
 EOF
 # Use the real module path, so excluding our packages from race instrumentation
 # also excludes the fixture and fails the planted-race check below.
