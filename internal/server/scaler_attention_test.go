@@ -96,9 +96,12 @@ func TestScalerAlerts(t *testing.T) {
 func TestScalerLastOnBudget(t *testing.T) {
 	l := newLiveFixture(t)
 	// Leave 30 seconds before midnight after twelve passes of 61 seconds each.
+	// The jump there is always over a day: the App token of the start is then
+	// due, whatever the time of day. After a jump of under 55 minutes it was not
+	// yet, and expired during the passes, which no token loop runs beside here.
 	now := l.e.now().UTC()
 	until := 12*61*time.Second + 30*time.Second
-	midnight := now.Add(until).Truncate(24 * time.Hour).Add(24 * time.Hour)
+	midnight := now.Add(until).Truncate(24 * time.Hour).Add(48 * time.Hour)
 	l.e.advance(midnight.Sub(now) - until)
 	l.e.srv.renewAppToken(t.Context())
 	l.hub(func() { l.labels[1] = []string{"self-hosted", "linux", "size-m", "keep-off"} })
