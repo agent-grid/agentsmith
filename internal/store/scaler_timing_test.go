@@ -36,8 +36,8 @@ func TestScalerTimingUpgrade(t *testing.T) {
 	defer db.Close()
 	var calls, endpoints, first, last int
 	err = db.DB.QueryRow(`SELECT COUNT(called_at),COUNT(running_at)+COUNT(ready_at)+COUNT(matching_at),
-		MIN(called_at),MAX(called_at) FROM scaler_actions`).Scan(&calls, &endpoints, &first, &last)
-	if err != nil || calls != 2 || endpoints != 0 || first != 11 || last != 81 {
+		MIN(NULLIF(sent_at,0)),MAX(sent_at) FROM scaler_actions`).Scan(&calls, &endpoints, &first, &last)
+	if err != nil || calls != 0 || endpoints != 0 || first != 11 || last != 81 {
 		t.Fatalf("calls %d, inferred %d, range %d to %d, %v", calls, endpoints, first, last, err)
 	}
 	if starts, err := db.WaitingStarts(t.Context()); err != nil || len(starts) > 0 {
