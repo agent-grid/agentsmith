@@ -87,6 +87,7 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 		s.Log.Warn("could not read the GitHub request limit")
 		return
 	}
+	refreshed := false
 	requests := 0
 	groupClient.BeforeRequest = func(ctx context.Context, path string) error {
 		if requests >= runnerGroupRequestLimit {
@@ -126,10 +127,12 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 				s.jobs.groupsTried = map[string]time.Time{}
 			}
 			s.jobs.groupsTried[owner] = now
-		} else if err := s.Store.SaveRunnerGroups(ctx, owner, store.RunnerGroupSnapshot{
+		} else if saveErr := s.Store.SaveRunnerGroups(ctx, owner, store.RunnerGroupSnapshot{
 			AttemptAt: now, Watched: watch[owner], Credential: cred.GroupKey, LastOK: err == nil, Groups: groups,
-		}); err != nil {
+		}); saveErr != nil {
 			s.Log.Warn("could not save runner group refresh")
+		} else if err == nil {
+			refreshed = true
 		}
 		// A shared quota pause applies to all owners. The last complete
 		// snapshots for owners we didn't reach will age out normally.
@@ -142,6 +145,10 @@ func (s *Server) refreshRunnerGroups(ctx context.Context, client *github.Client,
 		if err != nil || pause != nil {
 			break
 		}
+	}
+	// Read the fleet once after publication, outside the refresh budget.
+	if refreshed {
+		s.observeStarts(ctx)
 	}
 }
 

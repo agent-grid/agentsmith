@@ -632,15 +632,21 @@ type Overview struct {
 	// JobsFrozenSince: GitHubStatus.JobsFrozenSince; first, absent while current.
 	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"`
 	Window          string `json:"window"`
+	// Fleet-wide, even when a project or runner filter is active.
+	MachineTiming *MachineTimingSummary `json:"machine_timing,omitempty"`
 	// Windows are the windows the Overview offers now (SPEC.md §7): 1h,
 	// 24h, 7d, 14d and 30d, and 90d once job history reaches back 60 days.
 	Windows []string `json:"windows"`
-	// SampleWindow is the span the sample-based fields cover: utilization,
-	// coverage and the timeseries. Machine samples are kept 7 days, so for
-	// a longer window it is "7d" (the last 7 days), else the window itself.
+	// SampleWindow is the span used for utilization and coverage.
+	// For presets longer than raw retention it is "7d" (the last 7 days).
 	SampleWindow string `json:"sample_window"`
 	// Range is present only when Window and SampleWindow are both "custom".
 	Range *OverviewRange `json:"range,omitempty"`
+	// Both series cover the selection. Each bucket ends at the next T
+	// or ChartEnd. ChartStepS is the nominal step of Timeseries only.
+	ChartEnd   time.Time     `json:"chart_end"`
+	ChartStepS int           `json:"chart_step_s"`
+	QueueTimes []QueueTimePt `json:"queue_times"`
 	// HistoryStart is when the oldest job record was created (under a
 	// project filter, the oldest of those repos); null with no jobs. A
 	// window that starts before it holds less job history than its name.
@@ -1332,16 +1338,22 @@ type JobSummary struct {
 	Cancelled int `json:"cancelled"`
 }
 
-// OverviewPt is one time bucket (1 min for 1h, 5 min for 24h, 1 h for 7d).
-// BusyRunners and OnlineRunners are null when no machine has an eligible
-// runner sample in the bucket (none added yet, all offline, drained or with
-// unknown counts); 0 means sampled and nothing busy or online. Unknown is
-// null, never 0.
+// QueueTimePt counts the queue tile's waits by end time and fleet starts
+// by start time. Percentiles need at least 3, 20 and 100 waits respectively.
+type QueueTimePt struct {
+	T           time.Time `json:"t"`
+	N           int       `json:"n"`
+	P50S        *float64  `json:"p50_s"`
+	P95S        *float64  `json:"p95_s"`
+	P99S        *float64  `json:"p99_s"`
+	JobsStarted int       `json:"jobs_started"`
+}
+
 // QueueDay is one UTC day of Overview.queue_trend. N, P50S, P95S and P99S:
 // the waits that ended that day (the Overview queue tile's set);
 // the percentiles are null when N is 0, a gap, never 0. JobsStarted: the
 // fleet jobs that started that day, whenever created. Partial: the day is
-// cut by the window's start or is today.
+// cut by either end of the window or is today.
 type QueueDay struct {
 	Day         string   `json:"day"` // YYYY-MM-DD, UTC
 	JobsStarted int      `json:"jobs_started"`
@@ -1354,6 +1366,8 @@ type QueueDay struct {
 	Partial     bool     `json:"partial,omitempty"`
 }
 
+// OverviewPt is one time bucket. BusyRunners and OnlineRunners are null
+// without eligible runner readings. Zero means sampled and none.
 type OverviewPt struct {
 	T             time.Time `json:"t"`
 	JobsStarted   int       `json:"jobs_started"`
@@ -1361,7 +1375,7 @@ type OverviewPt struct {
 	OnlineRunners *float64  `json:"online_runners"` // average; null without runner samples
 	CPUPct        *float64  `json:"cpu_pct"`        // fleet average
 	// OutsideBusyRunners is the average number of jobs running outside the
-	// fleet (any provider but fleet), from job times; null without GitHub.
+	// fleet (any provider but fleet), null without GitHub or before job history.
 	OutsideBusyRunners *float64 `json:"outside_busy_runners"`
 	// From queue samples (SPEC.md §6 "Waiting jobs"); all three are null
 	// for a bucket no queue sample covers (before recording began, or while
@@ -1751,6 +1765,8 @@ type MachineDetail struct {
 	RunnerList []Runner        `json:"runner_list"`
 	RecentJobs []Job           `json:"recent_jobs"`
 	JobStats   MachineJobStats `json:"job_stats"`
+	// Recent actions are independent of the sample window.
+	MachineTiming []MachineTiming `json:"machine_timing,omitempty"`
 }
 
 // MachineJobStats covers attributed jobs that started in the selected window.

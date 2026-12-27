@@ -12,7 +12,7 @@ Three requests, each for one VM named by its full resource id, and one sign-in:
 
 | Request | Why |
 |---|---|
-| `GET` the VM with its instance view | power state and tags |
+| `GET` the VM with its instance view | power state, tags and optional VM size for timing history |
 | `POST …/start` | start it |
 | `POST …/deallocate` | stop it and give up its hardware, which ends the compute bill |
 

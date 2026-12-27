@@ -20,6 +20,43 @@ func wholeHours(from, to time.Time) (int64, int64) {
 	return Unix(first), Unix(to.Truncate(time.Hour))
 }
 
+// OverviewHours reads the archive and the expired readings still awaiting
+// cleanup in one snapshot. A janitor batch moves rows atomically, so each
+// reading contributes once even if cleanup is running during the request.
+func (s *Store) OverviewHours(ctx context.Context, from, to, now time.Time, repos ...string) ([]RunnerHour, []QueueSample, error) {
+	floor := Unix(now.Add(-OverviewRetention).Truncate(time.Hour))
+	start, end := wholeHours(from, to)
+	start = max(start, floor)
+	stop := min(end, Unix(now.Add(-SampleRetention)))
+	if start >= stop {
+		return nil, nil, nil
+	}
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	hours, err := runnerHours(ctx, tx, start, end)
+	if err != nil {
+		return nil, nil, err
+	}
+	hours, err = pendingRunnerHours(ctx, tx, hours, floor, start, stop)
+	if err != nil {
+		return nil, nil, err
+	}
+	peaks, err := queueHours(ctx, tx, start, end, repos...)
+	if err != nil {
+		return nil, nil, err
+	}
+	// An expired queue reading is a peak in its own hour only. Never
+	// carry its polling span into another hour or the retained window.
+	pending, err := queueSamples(ctx, tx, Time(start), Time(stop-1), repos...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return hours, append(peaks, pending...), nil
+}
+
 // Archive only on expiry. Until then a heartbeat can arrive out of order
 // and a queue read can replace an earlier read in the same second.
 func (s *Store) archiveOverview(ctx context.Context, now time.Time, out *JanitorResult) error {

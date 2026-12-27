@@ -449,8 +449,14 @@ func (s *Server) handleMachineDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	step(ctx, "machine_jobs")
+	timing, err := s.recentMachineTiming(ctx, m.ID, now)
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, api.MachineDetail{
-		Machine: m, Window: win, Series: series, RunnerList: runners,
+		MachineTiming: timing,
+		Machine:       m, Window: win, Series: series, RunnerList: runners,
 		RecentJobs: recent, JobStats: stats,
 	})
 }
