@@ -906,13 +906,18 @@ func TestScalerSharedList(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := l.e.now()
-	first := srv.sharedList(client, "acme", now)
-	if srv.sharedList(client, "acme", now) != first {
+	first := srv.sharedList(client, "acme", now, false)
+	if srv.sharedList(client, "acme", now, false) != first {
 		t.Error("read twice for one pass")
 	}
 	l.e.advance(time.Second)
-	if srv.sharedList(client, "acme", l.e.now()) == first {
+	if srv.sharedList(client, "acme", l.e.now(), false) == first {
 		t.Error("a list from before the decision was used")
+	}
+	ordinary := srv.sharedList(client, "acme/web", l.e.now(), false)
+	checked := srv.sharedList(client, "acme/web", l.e.now(), true)
+	if checked == ordinary || srv.sharedList(client, "acme/web", l.e.now(), true) != checked {
+		t.Error("only a fully checked read can satisfy a shared machine")
 	}
 	srv.Wait()
 }

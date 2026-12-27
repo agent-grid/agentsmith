@@ -172,6 +172,7 @@ const SCALER_WORDS = {
   start_slow: 'was started, no runner online yet',
   stop_slow: 'is stopping for long',
   stop_late: 'is not stopped, though due',
+  stop_check_slow: 'stays on · job check too slow',
   limit_reached: 'Daily limit reached: no machine starts',
   last_on_budget: 'stays on · daily limit blocks restart',
   azure_sign_in: "Can't sign in to Azure",
