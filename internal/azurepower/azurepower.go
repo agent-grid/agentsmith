@@ -6,6 +6,7 @@ package azurepower
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +47,7 @@ const (
 // VM is one answer of Read.
 type VM struct {
 	Power Power
+	Size  string            // optional VM size
 	Tags  map[string]string // never nil
 }
 
@@ -158,20 +160,23 @@ func New(cfg Config) (*Client, error) {
 // CertExpires is the end of the certificate's validity.
 func (c *Client) CertExpires() time.Time { return c.cert.notAfter }
 
-// Read is the VM's power state and tags, as of now.
+var vmSize = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
+
+// Read is the VM's power state, size and tags, as of now.
 func (c *Client) Read(ctx context.Context, vmID string) (VM, error) {
 	var answer struct {
 		ID         string            `json:"id"`
 		Tags       map[string]string `json:"tags"`
 		Properties struct {
-			InstanceView struct {
+			HardwareProfile json.RawMessage `json:"hardwareProfile"`
+			InstanceView    struct {
 				Statuses []struct {
 					Code string `json:"code"`
 				} `json:"statuses"`
 			} `json:"instanceView"`
 		} `json:"properties"`
 	}
-	if err := c.do(ctx, opRead, vmID, &answer); err != nil {
+	if err := c.do(ctx, opRead, vmID, &answer, nil); err != nil {
 		return VM{}, err
 	}
 	// Azure writes ids in more than one case. Another VM's answer is none.
@@ -179,6 +184,13 @@ func (c *Client) Read(ctx context.Context, vmID string) (VM, error) {
 		return VM{}, &Error{Code: CodeUnavailable, Definite: true}
 	}
 	vm := VM{Power: Unknown, Tags: answer.Tags}
+	// An absent or malformed size must never invalidate the power read.
+	var profile struct {
+		Size string `json:"vmSize"`
+	}
+	if json.Unmarshal(answer.Properties.HardwareProfile, &profile) == nil && vmSize.MatchString(profile.Size) {
+		vm.Size = profile.Size
+	}
 	if vm.Tags == nil {
 		vm.Tags = map[string]string{}
 	}
@@ -216,16 +228,16 @@ func powerOf(state string) Power {
 }
 
 // Start asks Azure to start the VM. nil means accepted, not done: confirm
-// with Read. It is sent once and never repeated here.
-func (c *Client) Start(ctx context.Context, vmID string) error {
-	return orNil(c.do(ctx, opStart, vmID, nil))
+// with Read. If non-nil, dispatched runs synchronously just before the first
+// management POST, even if that request fails or gets a 401.
+func (c *Client) Start(ctx context.Context, vmID string, dispatched func()) error {
+	return orNil(c.do(ctx, opStart, vmID, nil, dispatched))
 }
 
 // Deallocate asks Azure to stop the VM and give up its hardware, which ends
-// the compute bill. nil means accepted, not done: confirm with Read. It is
-// sent once and never repeated here.
-func (c *Client) Deallocate(ctx context.Context, vmID string) error {
-	return orNil(c.do(ctx, opDeallocate, vmID, nil))
+// the compute bill. The result and dispatched have the same meaning as for Start.
+func (c *Client) Deallocate(ctx context.Context, vmID string, dispatched func()) error {
+	return orNil(c.do(ctx, opDeallocate, vmID, nil, dispatched))
 }
 
 // orNil keeps a nil *Error from becoming an error that is not nil.

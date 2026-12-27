@@ -38,11 +38,12 @@ const (
 
 // machinePower reads, starts and deallocates one VM, named by its full resource
 // id. A nil error of Start and Deallocate means accepted, not done: Read says
-// when it is.
+// when it is. Both call dispatched synchronously once at the first management
+// POST, never for sign-in or a failure before that POST.
 type machinePower interface {
 	Read(ctx context.Context, vmID string) (azureVM, error)
-	Start(ctx context.Context, vmID string) error
-	Deallocate(ctx context.Context, vmID string) error
+	Start(ctx context.Context, vmID string, dispatched func()) error
+	Deallocate(ctx context.Context, vmID string, dispatched func()) error
 	CertExpires() time.Time
 }
 

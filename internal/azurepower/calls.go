@@ -44,7 +44,7 @@ var readPauses = []time.Duration{500 * time.Millisecond, 2 * time.Second}
 
 // do sends one call for one VM. Only a read is sent again when there was no
 // usable answer; a start or deallocate goes out once.
-func (c *Client) do(ctx context.Context, o op, vmID string, dst any) *Error {
+func (c *Client) do(ctx context.Context, o op, vmID string, dst any, dispatched func()) *Error {
 	k, known := calls[o]
 	if !known || !validVMID(vmID) {
 		return &Error{Code: CodeInvalid, Definite: true}
@@ -54,11 +54,11 @@ func (c *Client) do(ctx context.Context, o op, vmID string, dst any) *Error {
 	}
 	address := c.management + vmID + k.suffix + "?api-version=" + computeVersion + k.query
 	if k.method != http.MethodGet {
-		return c.once(ctx, k.method, address, dst)
+		return c.once(ctx, k.method, address, dst, dispatched)
 	}
 	var failure *Error
 	for i := 0; ; i++ {
-		failure = c.once(ctx, k.method, address, dst)
+		failure = c.once(ctx, k.method, address, dst, nil)
 		if failure != nil {
 			// A read changes nothing, whatever became of it.
 			failure = &Error{Code: failure.Code, Definite: true}
@@ -72,7 +72,7 @@ func (c *Client) do(ctx context.Context, o op, vmID string, dst any) *Error {
 // once sends a request to the management host and decodes a 200 answer into
 // dst, unless dst is nil: then the status alone is the answer. A 401 means
 // nothing was done, so it is sent once more with a new token.
-func (c *Client) once(ctx context.Context, method, address string, dst any) *Error {
+func (c *Client) once(ctx context.Context, method, address string, dst any, dispatched func()) *Error {
 	unavailable := &Error{Code: CodeUnavailable}
 	var status int
 	var answer []byte
@@ -80,7 +80,7 @@ func (c *Client) once(ctx context.Context, method, address string, dst any) *Err
 	for range 2 {
 		bearer, failure := c.bearer(ctx, used)
 		if failure != nil {
-			return failure // without a token the request itself was never sent
+			return failure
 		}
 		used = bearer
 		req, err := http.NewRequestWithContext(ctx, method, address, http.NoBody)
@@ -88,6 +88,10 @@ func (c *Client) once(ctx context.Context, method, address string, dst any) *Err
 			return &Error{Code: CodeInvalid, Definite: true}
 		}
 		req.Header.Set("Authorization", "Bearer "+bearer)
+		if dispatched != nil && ctx.Err() == nil {
+			dispatched()
+			dispatched = nil // a 401 can cause a second POST
+		}
 		var ok bool
 		status, answer, ok = c.roundTrip(req)
 		// What was accepted stays so when its body is cut off.

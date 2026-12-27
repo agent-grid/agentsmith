@@ -29,6 +29,8 @@ type fakePower struct {
 	sent   []string          // "start 1", "deallocate 2"
 	quiet  bool              // a start or stop is accepted and does nothing
 	during func(call string) // while a call runs
+
+	beforePost func() error // sign-in after a successful power read
 }
 
 func (p *fakePower) name(id string) string { return id[strings.LastIndex(id, "vm-")+3:] }
@@ -44,9 +46,17 @@ func (p *fakePower) Read(ctx context.Context, id string) (azureVM, error) {
 	return vm, err
 }
 
-func (p *fakePower) act(call, id string, power azurePowerState) error {
+func (p *fakePower) act(call, id string, power azurePowerState, dispatched func()) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.beforePost != nil {
+		if err := p.beforePost(); err != nil {
+			return err
+		}
+	}
+	if dispatched != nil {
+		dispatched()
+	}
 	p.sent = append(p.sent, call+" "+p.name(id))
 	err := p.fail[call]
 	var pe *azureError
@@ -58,11 +68,11 @@ func (p *fakePower) act(call, id string, power azurePowerState) error {
 	return err
 }
 
-func (p *fakePower) Start(_ context.Context, id string) error {
-	return p.act("start", id, vmRunning)
+func (p *fakePower) Start(_ context.Context, id string, dispatched func()) error {
+	return p.act("start", id, vmRunning, dispatched)
 }
-func (p *fakePower) Deallocate(_ context.Context, id string) error {
-	return p.act("deallocate", id, vmDeallocated)
+func (p *fakePower) Deallocate(_ context.Context, id string, dispatched func()) error {
+	return p.act("deallocate", id, vmDeallocated, dispatched)
 }
 func (p *fakePower) CertExpires() (ends time.Time) {
 	p.set(func() { ends = p.ends })

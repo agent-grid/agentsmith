@@ -6,6 +6,7 @@ import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
 import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, selectedRunners, runnerScope, waitingOverview, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, classify, capabilities, queueSamples, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
+import { timingSummary, timingRows } from './mock_timing.js';
 import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
 import { scalerLimit, scalerPatch, scalerSettings, scalerStatus } from './mock_scaler.js';
@@ -63,7 +64,7 @@ const HELD = { stopped: { on: [5], off: [] }, heldall: { on: [1, 2, 3, 4, 5], of
   // ?mock=undrainedexposed: build-1, undrained the same way and up, has runners
   // for a repo that turned public.
   undrainedexposed: { on: [], off: [], undrained: true, exposed: true }, heldmachine: { on: [], off: [], marked: true } };
-const HEALTHY = (() => { try { return ['healthy', 'scalerbudget', 'scalerrecovered', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
+const HEALTHY = (() => { try { return ['healthy', 'timing', 'scalerbudget', 'scalerrecovered', ...Object.keys(HELD)].includes(sessionStorage.getItem('agentsmith.mock')); } catch { return false; } })();
 // ?mock=toonew: the only agent that needs action is refused as too new, so
 // no upgrade command applies. ?mock=nocmd: dist current and installer ok,
 // but the server built no upgrade command (an unusable public_url).
@@ -1137,6 +1138,7 @@ function overview(q, mode, now, period) {
   const allOldest = data.jobs.length ? Math.min(...data.jobs.map(j => j.created)) : null;
   const out = {
     window: jobWin,
+    ...(mode === 'timing' && timingSummary(T0, period.from, period.to, pctl)),
     ...(scope && { runner_scope: runnerScope(filter, scope, data.runners, RUNNER_GROUPS) }),
     windows: offeredWindows(allOldest, now),
     sample_window: win,
@@ -1651,6 +1653,7 @@ function machineDetail(id, q, mode) {
   }
   const { data, m } = findMachine(mode, id);
   const base = machineView(data, m, now);
+  if (mode === 'timing') base.machine_timing = timingRows(T0, m.host.hostname).slice(0, 12);
   const ids = new Set([m.id]);
   const size = win === '1h' ? MIN : win === '24h' ? 5 * MIN : HOUR;
   const series = [];

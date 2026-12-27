@@ -391,6 +391,12 @@ func (s *Server) computeOverviewScoped(ctx context.Context, window overviewWindo
 	}
 	setCapability(&out, wait, records, usage)
 	step(ctx, "capability")
+	if out.MachineTiming, err = s.machineTimingSummary(ctx, from, last, now); err != nil {
+		return out, err
+	}
+	if out.MachineTiming != nil && len(repos) > 0 {
+		out.FleetWide = append(slices.Clone(out.FleetWide), "machine_timing")
+	}
 	// Burst is decided for the whole fleet: a project or runner filter
 	// narrows the view, never the decision.
 	if settings.Burst.Mode != api.BurstOff {
