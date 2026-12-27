@@ -124,9 +124,13 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 		return err
 	}
 	// The clock was set back: what is open began now at the latest, or it would
-	// stay open until that time comes again.
-	if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET at = MIN(at, ?1), sent_at = MIN(sent_at, ?1), tried_at = MIN(tried_at, ?1), confirmed_at = MIN(confirmed_at, ?1), idle_since = MIN(idle_since, ?1), due_at = MIN(due_at, ?1), ended_at = MIN(ended_at, ?1)
-		WHERE (at > ?1 OR confirmed_at > ?1 OR ended_at > ?1) AND (ended_at = 0 OR ended = 'failed')`, Unix(at)); err != nil {
+	// stay open until that time comes again. A follower can also have
+	// finished since the decision began. Invalidate observations only for
+	// dates still in the future under the write lock.
+	if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET
+		timing_reset = timing_reset OR MAX(at, confirmed_at, ended_at) > ?2,
+		at = MIN(at, ?1), sent_at = MIN(sent_at, ?1), tried_at = MIN(tried_at, ?1), confirmed_at = MIN(confirmed_at, ?1), idle_since = MIN(idle_since, ?1), due_at = MIN(due_at, ?1), ended_at = MIN(ended_at, ?1)
+		WHERE (at > ?1 OR confirmed_at > ?1 OR ended_at > ?1) AND (ended_at = 0 OR ended = 'failed')`, Unix(at), Unix(s.now())); err != nil {
 		return err
 	}
 	for id, how := range ended {
