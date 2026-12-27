@@ -632,6 +632,8 @@ type Overview struct {
 	// JobsFrozenSince: GitHubStatus.JobsFrozenSince; first, absent while current.
 	JobsFrozenSince string `json:"jobs_frozen_since,omitempty"`
 	Window          string `json:"window"`
+	// Fleet-wide, even when a project or runner filter is active.
+	MachineTiming *MachineTimingSummary `json:"machine_timing,omitempty"`
 	// Windows are the windows the Overview offers now (SPEC.md §7): 1h,
 	// 24h, 7d, 14d and 30d, and 90d once job history reaches back 60 days.
 	Windows []string `json:"windows"`
@@ -1763,6 +1765,8 @@ type MachineDetail struct {
 	RunnerList []Runner        `json:"runner_list"`
 	RecentJobs []Job           `json:"recent_jobs"`
 	JobStats   MachineJobStats `json:"job_stats"`
+	// Recent actions are independent of the sample window.
+	MachineTiming []MachineTiming `json:"machine_timing,omitempty"`
 }
 
 // MachineJobStats covers attributed jobs that started in the selected window.
