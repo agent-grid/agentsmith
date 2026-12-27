@@ -62,8 +62,9 @@ func liveRunnersOf(fleet []filterRunner, repos []string, scope *overviewScope) *
 }
 
 // runsFor: whether a runner can run jobs of the repos (all of them without a
-// project filter), and whether it can run no others. An org runner's repos are
-// its runner group's; without fresh evidence of them it only might.
+// project filter), and whether it can run no others. An org runner never can be
+// sure: GitHub is asked only which watched repos may use its runner group, so
+// others may too. Without fresh evidence of the group it might run any.
 func runsFor(r filterRunner, repos []string) (in, sure bool) {
 	if len(repos) == 0 {
 		return true, true
@@ -74,7 +75,5 @@ func runsFor(r filterRunner, repos []string) (in, sure bool) {
 	if r.owner == "" || !r.member.fresh {
 		return true, false
 	}
-	in = slices.ContainsFunc(r.member.repos, func(repo string) bool { return slices.Contains(repos, repo) })
-	others := slices.ContainsFunc(r.member.repos, func(repo string) bool { return !slices.Contains(repos, repo) })
-	return in, !others
+	return slices.ContainsFunc(r.member.repos, func(repo string) bool { return slices.Contains(repos, repo) }), false
 }

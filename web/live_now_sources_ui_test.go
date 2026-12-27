@@ -29,7 +29,9 @@ const face = (main, id) => { let t = null; walk(main, n => { if (n.attrs && n.at
 const page = async (name, edit) => { const main = await overview("backlog", lag(edit));
   console.log("== " + name + "\nnote: " + scopeText(main, "live-scope"));
   for (const id of ["Machines online", "Busy runners", "Waiting for a runner", "Running"]) console.log(face(main, id));
-  console.log("panel: " + livePanel(main)); };
+  console.log("panel: " + livePanel(main));
+  walk(main, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Running") walk(n, a => { if (a.attrs && a.attrs.href) console.log("link: " + a.textContent.trim() + " " + a.attrs.href); }); });
+  walk(main, n => { if (n.attrs && n.attrs["data-scope"] === "tile:Machines online" && n.textContent.includes("safe to turn off")) console.log("idle is explained"); }); };
 `
 
 func TestLiveNowTellsItsSourcesApart(t *testing.T) {
@@ -43,6 +45,13 @@ await page("queue late", o => { Object.assign(o.github.queue, { read_at: ago(250
 await page("never", o => { Object.assign(o.live, { total: 1, unconfirmed: 1 }); o.github = { configured: true, stale: true }; });
 await page("agree", o => { Object.assign(o.live, { total: 6, running: 6, running_fleet: 6 }); });
 await page("behind", o => { Object.assign(o.live, { total: 4, running: 4, running_fleet: 3, running_own_no_agent: 1 }); });
+const github = (running, fleet, own = 0) => o => Object.assign(o.live, { total: running, running, running_fleet: fleet, running_own_no_agent: own });
+await page("more elsewhere", github(3210, 0));
+await page("fewer elsewhere", github(5, 0));
+await page("agree, more elsewhere", github(8, 6));
+await page("a runner drains", o => { o.runners.draining = 1; });
+await page("idle, partial", o => { o.machines.busy = 0; o.runners.busy = 0; o.live_runners = { busy: 0, idle_machines: 8 }; o.github.queue.runs_unread = 3; });
+await page("project, one untied", (o, d) => { d.sel.repos = o.repos = ["acme/web"]; o.live_runners = { busy: 0, busy_maybe: 1, idle_machines: 4 }; });
 await page("project, some untied", (o, d) => { d.sel.repos = o.repos = ["acme/web"]; o.live_runners = { busy: 2, busy_maybe: 3, idle_machines: 4 }; });
 await page("project, none tied", (o, d) => { d.sel.repos = o.repos = ["acme/web"]; o.live_runners = { busy: 0, busy_maybe: 3, idle_machines: 4 }; });
 await page("other project busy", (o, d) => { d.sel.repos = o.repos = ["acme/api"]; o.live_runners = { busy: 0, idle_machines: 4 }; });
@@ -58,21 +67,27 @@ process.exit(0);`)
 	const split = "8 of 8 4 with busy runners 4 all idle"
 	const six = "Jobs running 6 From busy runners GitHub showed 0 , 45s ago"
 	for name, wants := range map[string][]string{
-		"lagged": {"note: Machines and runners: live from agents\n", split, "6 of 22 16 idle", "Jobs waiting 0 GitHub read 45s ago", six + " 1 likely done",
+		"lagged": {"note: Machines and runners: live from agents\n", split, "6 of 22 16 idle", "link: 6 #/machines", "&status=running\n", "idle is explained", "Jobs waiting 0 GitHub read 45s ago", six + " 1 likely done",
 			"No running or waiting jobs at the last GitHub read, 45s ago · 6 busy runners reported by agents"},
-		"idle":                 {"8 of 8 0 with busy runners 8 all idle", "Jobs running 0 GitHub read 45s ago", "Nothing running or waiting."},
-		"partial":              {"Jobs waiting 0 GitHub read 45s ago 3 runs not read yet", six + " 3 runs not read yet", "last GitHub read, 45s ago · 3 runs not read yet · 6 busy"},
-		"earlier":              {"Jobs waiting 0 GitHub read 45s ago · 2 not confirmed", "Jobs running 6 From busy runners GitHub showed 5 , 45s ago All with agent 4 read earlier · 2 not confirmed", "GitHub showed 5 running"},
-		"queue late":           {split, "Jobs waiting 0 As of", "Jobs running 6 From busy runners GitHub showed 0 As of", "Nothing was running or waiting as of"},
-		"never":                {split, "Jobs waiting – not available Not known:", "Jobs running – not available Not known:", "Running and waiting jobs are not known"},
-		"agree":                {"Jobs running 6 All with agent GitHub read 45s ago", "6 running · 0 waiting"},
-		"behind":               {"Jobs running 6 From busy runners GitHub showed 4 , 45s ago 3 with agent 1 without"},
-		"project, some untied": {"Jobs running GitHub hasn't caught up GitHub showed 0 , 45s ago"},
-		"project, none tied":   {"Jobs running 0 3 busy runners may be on these GitHub read 45s ago"},
-		"other project busy":   {"Jobs running 0 GitHub read 45s ago", "Nothing running or waiting."},
-		"not sure idle":        {"4 with busy runners 3 all idle 1 not confirmed idle"},
-		"older server":         {"8 of 8 4 with busy runners\n", "Jobs running 0 GitHub read 45s ago"},
-		"group":                {"6 From busy runners fleet-wide", "note: Machines and runners: in ", "live from agents\n", split},
+		"idle":                  {"8 of 8 0 with busy runners 8 all idle", "Jobs running 0 GitHub read 45s ago", "Nothing running or waiting."},
+		"partial":               {"Jobs waiting 0 GitHub read 45s ago 3 runs not read yet", six + " 3 runs not read yet", "last GitHub read, 45s ago · 3 runs not read yet · 6 busy"},
+		"earlier":               {"Jobs waiting 0 GitHub read 45s ago · 2 not confirmed", "Jobs running 6 From busy runners GitHub showed 5 , 45s ago All with agent 4 read earlier · 2 not confirmed", "GitHub showed 5 running"},
+		"queue late":            {split, "Jobs waiting 0 As of", "Jobs running 6 From busy runners GitHub showed 0 As of", "Nothing was running or waiting as of", " · 6 busy runners reported by agents"},
+		"never":                 {split, "Jobs waiting – not available Not known:", "Jobs running – not available Not known:", "Running and waiting jobs are not known"},
+		"agree":                 {"Jobs running 6 All with agent GitHub read 45s ago", "6 running · 0 waiting"},
+		"behind":                {"Jobs running More than GitHub showed 6 from busy runners GitHub showed 4 , 45s ago 3 with agent 1 without"},
+		"more elsewhere":        {"Jobs running More than GitHub showed 6 from busy runners GitHub showed 3,210 , 45s ago All elsewhere", "GitHub showed 3,210 running"},
+		"fewer elsewhere":       {"Jobs running More than GitHub showed 6 from busy runners GitHub showed 5 , 45s ago All elsewhere"},
+		"agree, more elsewhere": {"Jobs running 8 6 with agent 0 without 2 elsewhere GitHub read 45s ago"},
+		"a runner drains":       {"Jobs running More than GitHub showed 6 from busy runners GitHub showed 0 , 45s ago"},
+		"idle, partial":         {"Jobs running 0 GitHub read 45s ago 3 runs not read yet", "No running or waiting jobs at the last GitHub read, 45s ago · 3 runs not read yet"},
+		"project, one untied":   {"Jobs running 0 1 busy runner may be on these GitHub read 45s ago", "45s ago · 1 busy runner may be on these"},
+		"project, some untied":  {"Jobs running More than GitHub showed 2 from busy runners 3 more may be on these GitHub showed 0 , 45s ago", "· 2 busy runners reported by agents · 3 more may be on these"},
+		"project, none tied":    {"Jobs running 0 3 busy runners may be on these GitHub read 45s ago"},
+		"other project busy":    {"Jobs running 0 GitHub read 45s ago", "Nothing running or waiting."},
+		"not sure idle":         {"4 with busy runners 3 all idle 1 not confirmed idle"},
+		"older server":          {"8 of 8 4 with busy runners\n", "Jobs running 0 GitHub read 45s ago"},
+		"group":                 {"6 From busy runners fleet-wide", "note: Machines and runners: in ", "live from agents\n", split},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(pages[name], want) {
@@ -80,7 +95,7 @@ process.exit(0);`)
 			}
 		}
 	}
-	for _, name := range []string{"lagged", "partial", "queue late", "never", "group"} {
+	for _, name := range []string{"lagged", "partial", "idle, partial", "queue late", "never", "group"} {
 		if strings.Contains(pages[name], "Nothing running or waiting.") {
 			t.Errorf("%s says the fleet is idle:\n%s", name, pages[name])
 		}

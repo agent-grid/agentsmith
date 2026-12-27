@@ -414,6 +414,7 @@ const neverStarted = j => j.conclusion === "cancelled" && !j.started_at && !j.ru
 console.log(live.running_fleet + live.running_own_no_agent === live.running, [...running, ...d.ov.recent].every(j => j.ran_on || neverStarted(j)), cells.includes("not started") && !d.ov.live.waiting, cells.includes("Unknown runner"));
 for (const l of [[7, 3, 4], [4, 0, 4], [1, 0, 1], [8, 3, 4], [5, 0, 4], [7, 3, 0], [3, 3, 0]]) {
   Object.assign(d.ov.live, { running: l[0], running_fleet: l[1], running_own_no_agent: l[2] });
+  d.ov.live_runners = { busy: l[1], idle_machines: 0 }; // both sources agree
   const m = new Node("main");
   ov.view({ ...ctx, main: m }, d);
   console.log(say(m));

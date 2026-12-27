@@ -1593,7 +1593,7 @@ function liveRunners(q, mode, waiting) {
       if (!r.listener || !r.busy) continue;
       const scope = (r.github_scope || r.scope || '').toLowerCase(), group = groups.find(g => g.owner === scope && g.members.includes(r.github_runner_id));
       const repos = scope.includes('/') ? [scope] : group && (!waiting || waitingGroupsStatus() === 'available') ? group.repos : null;
-      if (!only || repos && repos.every(x => only.has(x))) out.busy++;
+      if (!only || scope.includes('/') && only.has(scope)) out.busy++;
       else if (!repos || repos.some(x => only.has(x))) out.busy_maybe = (out.busy_maybe || 0) + 1;
     }
   }

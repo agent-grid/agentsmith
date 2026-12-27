@@ -1544,11 +1544,12 @@ const (
 // LiveRunners is the agents' side of the Overview's live counts, so the page
 // can tell when GitHub's running count (OpenTotals.Running) is behind it.
 type LiveRunners struct {
-	// Busy: busy runners whose jobs can only be of the selected repos; every
-	// busy runner without a project filter. A runner filter does not narrow it.
+	// Busy: busy runners registered to one of the selected repos; every busy
+	// runner without a project filter, also one on a job of a repo that is not
+	// watched, which Live never counts. A runner filter does not narrow it.
 	Busy int `json:"busy"`
-	// BusyMaybe: busy runners that might also run jobs of other repos, or
-	// whose repos are not known.
+	// BusyMaybe: busy org runners that might be on a job of the selected
+	// repos, and those whose registration is not known.
 	BusyMaybe int `json:"busy_maybe,omitempty"`
 	// IdleMachines: of Machines.Online, those with a runner online and, over
 	// all their runners, none busy and none of unknown state.

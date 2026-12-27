@@ -209,6 +209,8 @@ function waitingTile(ls, kinds, known, queueHref, jobsHref) {
   });
 }
 
+// Busy runners that could be on these jobs or on other projects'.
+export const mayBe = ls => `${fmtNum(ls.maybe)} ${ls.sure ? 'more' : `busy ${ls.maybe === 1 ? 'runner' : 'runners'}`} may be on these`;
 const ONE = { agent: 'With agent', 'no-agent': 'Without agent', elsewhere: 'Elsewhere' };
 function runningTile(ls, known, jobsHref) {
   const { running: n, onFleet = 0, onOwn = 0, finished = 0 } = ls;
@@ -220,20 +222,20 @@ function runningTile(ls, known, jobsHref) {
   // All of them in one place: the number is on the card already.
   const all = n > 0 && parts.find(p => p[1] === n);
   const done = finished ? fig('finished', fmtNum(finished), 'likely done', 'muted', `${jobsHref}&status=likely_done`) : null;
-  // The agents report more busy runners than GitHub showed running jobs
-  // (liveState), so GitHub's lower number is not the headline. Theirs is, when
-  // all of them can only be on these jobs; else no number is known.
+  // The agents report more busy runners than GitHub showed jobs on them
+  // (liveState), so GitHub's number is not the headline. Theirs is, when they
+  // are all the jobs there are; else no total is known, only that it is more.
   const agents = ls.behind === 'all', some = ls.behind === 'some';
+  const from = ls.scoped ? 'busy runners fleet-wide' : 'busy runners';
   const showed = !agents && !some ? null : line(h('a', { class: 'stat-link', href: running }, 'GitHub showed ', mono(fmtNum(n))), !old && ls.readAt ? [', ', ago(ls.readAt)] : null);
   return kit.statTile({
-    id: 'Running', label: 'Jobs running', value: !known ? null : agents ? ls.sure : some ? h('span', { class: 'stat-words' }, 'GitHub hasn\'t caught up') : n,
+    id: 'Running', label: 'Jobs running', value: !known ? null : agents ? ls.sure : some ? h('span', { class: 'stat-words' }, 'More than GitHub showed') : n,
     href: agents ? MACHINES : running, hrefNote: agents ? BY_MACHINE : null, stale: old && !agents ? staleMark(old) : null,
-    sub: !known ? null : [agents ? line(ls.scoped ? 'From busy runners fleet-wide' : 'From busy runners') : null, showed, agents && old ? line(staleMark(old)) : null,
-      ls.behind === 'maybe' ? line(mono(fmtNum(ls.sure + ls.maybe)), ` busy ${ls.sure + ls.maybe === 1 ? 'runner' : 'runners'} may be on these`) : null,
+    sub: !known ? null : [agents ? line(`From ${from}`) : null, some ? line(h('a', { class: 'stat-link', href: MACHINES }, mono(fmtNum(ls.sure)), ` from ${from}`)) : null, ls.behind && ls.maybe ? line(mayBe(ls)) : null, showed, agents && old ? line(staleMark(old)) : null,
       all ? line(n === 1 ? ONE[all[0]] : `All ${ONE[all[0]].toLowerCase()}`) : null,
       figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2], null, p[3]))), done]),
       ...readLine(ls, ls.runningEarlier, !showed)],
-    info: ['Jobs in progress on any runner, as of GitHub\'s last read. When the agents\' busy runners outnumber them, the card shows that number instead.', JOBS_SCOPE, ls.unconfirmed ? UNCONFIRMED : null, ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
+    info: ['Jobs in progress on any runner, as of GitHub\'s last read. When the busy runners outnumber the jobs GitHub showed on them, the card says so. A busy runner can also be on a job of a repo that isn\'t watched, which GitHub\'s number leaves out.', JOBS_SCOPE, ls.unconfirmed ? UNCONFIRMED : null, ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
       'Likely done: its runner went idle, GitHub still shows it running. Not in the number.'].filter(Boolean),
   });
 }

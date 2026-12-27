@@ -41,7 +41,7 @@ func TestLiveRunners(t *testing.T) {
 		"spread":            {fleet: spread, want: api.LiveRunners{Busy: 6, IdleMachines: 4}},
 		"its project":       {fleet: spread, repos: web, want: api.LiveRunners{Busy: 6, IdleMachines: 4}},
 		"another project":   {fleet: spread, repos: []string{"acme/api"}, want: api.LiveRunners{IdleMachines: 4}},
-		"group, only these": {fleet: []filterRunner{runner("m", "acme", true, group(true, "acme/web"))}, repos: web, want: api.LiveRunners{Busy: 1}},
+		"group, only these": {fleet: []filterRunner{runner("m", "acme", true, group(true, "acme/web"))}, repos: web, want: api.LiveRunners{BusyMaybe: 1}}, // unwatched repos may use it too
 		"group, others too": {fleet: []filterRunner{runner("m", "acme", true, group(true, "acme/web", "acme/api"))}, repos: web, want: api.LiveRunners{BusyMaybe: 1}},
 		"group, not these":  {fleet: []filterRunner{runner("m", "acme", true, group(true, "acme/api"))}, repos: web, want: api.LiveRunners{}},
 		"group, old read":   {fleet: []filterRunner{runner("m", "acme", true, group(false, "acme/api"))}, repos: web, want: api.LiveRunners{BusyMaybe: 1}},
