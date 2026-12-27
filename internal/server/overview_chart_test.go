@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -85,10 +86,10 @@ func TestOverviewChartHistory(t *testing.T) {
 	s := jobTestServer(t, false)
 	st := s.Store
 	connectGitHub(t, st)
-	now := s.Now().Add(20 * time.Minute)
+	now := s.Now().Add(5 * time.Minute)
 	s.Now = func() time.Time { return now }
-	cut := now.Add(-store.SampleRetention) // 16:20 UTC
-	h := cut.Truncate(3 * time.Hour)       // 15:00 UTC
+	cut := now.Add(15*time.Minute - store.SampleRetention) // 16:20 UTC at read time
+	h := cut.Truncate(3 * time.Hour)                       // 15:00 UTC
 	old := h.Add(-48 * time.Hour)
 	if _, err := st.DB.Exec(`INSERT INTO machines(id,display_name,os,created_at,revoked_at)
 		VALUES ('build-1','Build','linux',0,NULL),('build-2','Retired','linux',0,?)`, now.Unix()); err != nil {
@@ -119,6 +120,9 @@ func TestOverviewChartHistory(t *testing.T) {
 	if _, err := st.Janitor(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
+	// Cleanup stopped at 16:05. The 16:19:59 readings have since
+	// expired but are still in the raw tables.
+	now = now.Add(15 * time.Minute)
 	chartJob(t, st, 1, "acme/web", "hosted", from.Add(-time.Minute), from, from.Add(15*time.Minute))
 	chartJob(t, st, 2, "acme/web", "hosted", old, to.Add(-30*time.Minute), to.Add(time.Hour))
 	chartJob(t, st, 3, "acme/web", "fleet", old, to.Add(-time.Second), to)
@@ -130,7 +134,8 @@ func TestOverviewChartHistory(t *testing.T) {
 		decodeEndpoint(t, request(path), &ov)
 		return ov
 	}
-	// Two archived 30 s readings and 5 s of raw data share a bucket.
+	// An archived 30 s reading, a pending 30 s reading and 5 s of
+	// retained data share a bucket.
 	// Use the highest simultaneous count on either side of the cutoff.
 	wide := get("/api/ui/overview?window=30d")
 	p := wide.Timeseries[len(wide.Timeseries)-57]
@@ -138,7 +143,7 @@ func TestOverviewChartHistory(t *testing.T) {
 		p.WaitingJobs == nil || *p.WaitingJobs != 7 || deref(p.WaitingOldestS) != 65.0 || p.IdleCantTake == nil || *p.IdleCantTake != 3 ||
 		deref(wide.UtilizationPct) != 0.0 || !near(wide.CoveragePct, 500/store.SampleRetention.Seconds()) ||
 		wide.Timeseries[0].OutsideBusyRunners != nil {
-		t.Fatalf("mixed hour: %+v, utilization %v coverage %v", p, deref(wide.UtilizationPct), wide.CoveragePct)
+		t.Errorf("mixed hour: online %v busy %v, utilization %v coverage %v", deref(p.OnlineRunners), deref(p.BusyRunners), deref(wide.UtilizationPct), wide.CoveragePct)
 	}
 	// A single full hour also sees both parts, without importing data
 	// from the adjacent hour. Zooming into its raw tail drops the peak.
@@ -146,12 +151,19 @@ func TestOverviewChartHistory(t *testing.T) {
 	mixed := get(customOverviewURL(at, at.Add(time.Hour)))
 	if len(mixed.Timeseries) != 1 || deref(mixed.Timeseries[0].BusyRunners) != 60.0/35 ||
 		mixed.Timeseries[0].WaitingJobs == nil || *mixed.Timeseries[0].WaitingJobs != 7 {
-		t.Fatalf("cutoff hour: %+v", mixed.Timeseries)
+		t.Errorf("cutoff hour: %+v", mixed.Timeseries)
 	}
 	tail := get(customOverviewURL(cut, cut.Add(time.Minute)))
 	if tail.ChartStepS != 10 || deref(tail.Timeseries[0].BusyRunners) != 0.0 ||
 		tail.Timeseries[0].WaitingJobs == nil || *tail.Timeseries[0].WaitingJobs != 2 {
 		t.Fatalf("raw tail: %+v", tail.Timeseries)
+	}
+	if _, err := st.Janitor(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if !sameJSON(t, wide.Timeseries, get("/api/ui/overview?window=30d").Timeseries) ||
+		!sameJSON(t, mixed.Timeseries, get(customOverviewURL(at, at.Add(time.Hour))).Timeseries) {
+		t.Error("cleanup changed the cutoff bucket")
 	}
 	ov := get(customOverviewURL(from, to))
 	if ov.Range.SampleFrom != nil || ov.UtilizationPct != nil || ov.CoveragePct != 0 || ov.ChartStepS != 3600 ||
@@ -195,6 +207,59 @@ func TestOverviewChartHistory(t *testing.T) {
 	}
 }
 
+func TestOverviewChartPendingHistory(t *testing.T) {
+	s := jobTestServer(t, false)
+	st, now := s.Store, s.Now()
+	h := now.Add(-store.SampleRetention - 2*time.Hour)
+	if _, err := st.DB.Exec(`INSERT INTO machines(id,display_name,os,created_at) VALUES ('build-1','Build','linux',0)`); err != nil {
+		t.Fatal(err)
+	}
+	// The preceding hour sets the gap but contributes no counts. The
+	// two readings weigh 15 s and 20 s (25 s less a 5 s drain).
+	overviewSample(t, st, "build-1", h.Add(-5*time.Second), 99, 99, 99)
+	overviewSample(t, st, "build-1", h.Add(10*time.Second), 2, 1, 80)
+	overviewSample(t, st, "build-1", h.Add(35*time.Second), 9, 8, 90)
+	if _, err := st.DB.Exec(`INSERT INTO drains(machine_id,rev,requested_at,until,ended_at)
+		VALUES ('build-1',1,?,'manual',?)`, h.Unix()+10, h.Unix()+15); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []store.QueueSample{
+		{T: h.Add(10 * time.Second), Waiting: 2, OldestWaitS: new(int64(60))},
+		{T: h.Add(time.Hour - time.Second), Waiting: 7, IdleCantTake: 3},
+	} {
+		if err := st.AddQueueSample(t.Context(), q, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(stage string) {
+		t.Helper()
+		ov, err := s.computeOverviewScoped(t.Context(), newOverviewWindow("custom", h, h.Add(2*time.Hour), now), runnerFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, gap := ov.Timeseries[0], ov.Timeseries[1]
+		raw, _ := json.Marshal(p)
+		t.Logf("%s: %s", stage, raw)
+		if deref(p.OnlineRunners) != 6.0 || deref(p.BusyRunners) != 5.0 ||
+			p.WaitingJobs == nil || *p.WaitingJobs != 7 || deref(p.WaitingOldestS) != 60.0 || p.IdleCantTake == nil || *p.IdleCantTake != 3 {
+			t.Errorf("%s: lost measured runner weights or queue peaks", stage)
+		}
+		if p.CPUPct != nil || ov.UtilizationPct != nil || ov.CoveragePct != 0 || ov.Range.SampleFrom != nil ||
+			gap.OnlineRunners != nil || gap.WaitingJobs != nil {
+			t.Errorf("%s: extended raw metrics or filled an empty hour", stage)
+		}
+	}
+	check("before cleanup")
+	if _, err := st.Janitor(t.Context(), h.Add(store.SampleRetention+20*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	check("partly archived")
+	if _, err := st.Janitor(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	check("after cleanup")
+}
+
 func TestOverviewChartFilters(t *testing.T) {
 	f := newWaitingFixture(t)
 	e := f.e
@@ -210,17 +275,21 @@ func TestOverviewChartFilters(t *testing.T) {
 		map[string]store.QueueSample{"acme/web": {Waiting: 2, OldestWaitS: new(int64(45))}, "acme/api": {Waiting: 5}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.st.Janitor(t.Context(), e.now()); err != nil {
-		t.Fatal(err)
-	}
 	get := func(filter string) api.Overview {
 		t.Helper()
 		path := customOverviewURL(from, from.Add(time.Hour)) + "&repos=acme/web&" + filter
 		return decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", path, nil))
 	}
+	pending := get("runner_labels=linux")
+	if _, err := e.st.Janitor(t.Context(), e.now()); err != nil {
+		t.Fatal(err)
+	}
 	// Only build-1 serves this repo on Linux. Clip (8,6) to (2,2)
 	// before averaging it with (1,0).
 	scoped := get("runner_labels=linux")
+	if !sameJSON(t, pending.Timeseries, scoped.Timeseries) {
+		t.Error("cleanup changed the filtered chart")
+	}
 	p := scoped.Timeseries[0]
 	if len(scoped.Timeseries) != 1 || deref(p.OnlineRunners) != 1.5 || deref(p.BusyRunners) != 1.0 || p.IdleCantTake != nil ||
 		p.WaitingJobs == nil || *p.WaitingJobs != 2 || deref(p.WaitingOldestS) != 45.0 || p.JobsStarted != 1 ||

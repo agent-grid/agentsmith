@@ -61,7 +61,11 @@ func (s *Store) AddQueueSample(ctx context.Context, fleet QueueSample, perRepo m
 // that time and OldestWaitS the longest; IdleCantTake stays fleet-wide.
 // The burst counts are BurstSamples'.
 func (s *Store) QueueSamples(ctx context.Context, from, to time.Time, repos ...string) ([]QueueSample, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT t, repo, waiting, oldest_wait_s, idle_cant_take FROM queue_samples
+	return queueSamples(ctx, s.DB, from, to, repos...)
+}
+
+func queueSamples(ctx context.Context, db queryer, from, to time.Time, repos ...string) ([]QueueSample, error) {
+	rows, err := db.QueryContext(ctx, `SELECT t, repo, waiting, oldest_wait_s, idle_cant_take FROM queue_samples
 		WHERE t >= ? AND t <= ? ORDER BY t`, Unix(from), Unix(to))
 	if err != nil {
 		return nil, err

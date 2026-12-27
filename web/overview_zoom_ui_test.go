@@ -8,7 +8,8 @@ func TestRunnerZoom(t *testing.T) {
 	runJS(t, cardHarness+`
 import assert from 'node:assert/strict';
 const ch = await import('./js/charts.js');
-globalThis.addEventListener = () => {};
+const events = new EventTarget();
+globalThis.addEventListener = events.addEventListener.bind(events);
 Node.prototype.removeChild = n => n.remove();
 globalThis.DOMPoint = class {
   constructor(x, y) { this.x = x; this.y = y; }
@@ -37,14 +38,17 @@ assert.match(tip(), /Bucket.*Queue time.*Median 3s.*p95 26s/);
 // Same drag from the third lane under SVG scaling as from the other two.
 pointer('pointerdown', 186, 139); pointer('pointermove', 80, 139); pointer('pointerup', 80, 139);
 assert.deepEqual(ranges.pop(), { from: start + 10000, to: end });
-for (const event of ['Escape', 'pointercancel', 'lostpointercapture', 'blur']) {
+for (const event of ['Escape', 'pointercancel', 'lostpointercapture', 'blur', 'resize', 'hashchange']) {
   pointer('pointerdown', 25); pointer('pointermove', 138);
   assert.equal(+band.attrs.width, 300);
   assert.match(tip(), /00:00:10|01:00:10/);
   assert.match(tip(), /UTC.*7.*to.*UTC.*8/);
-  if (event === 'Escape') key(event); else pointer(event, 138);
+  if (event === 'Escape') key(event);
+  else if (event === 'resize' || event === 'hashchange') events.dispatchEvent(new Event(event));
+  else pointer(event, 138);
   pointer('pointerup', 138);
   assert.equal(+band.attrs.width, 0);
+  assert.equal(capture, null);
 }
 pointer('pointerdown', 70); pointer('pointermove', 72, 135); pointer('pointercancel', 72, 135);
 assert.equal(ranges.length, 0);

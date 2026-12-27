@@ -45,6 +45,42 @@ const missing = p => ["busy_runners", "online_runners", "cpu_pct", "waiting_jobs
   .every(k => p[k] === null);
 `
 
+func TestMockOverviewQueueZoom(t *testing.T) {
+	t.Parallel()
+	runJS(t, mockOverviewClock+`
+for (const scope of ["", "&repos=acme/web", "&runner_labels=linux"]) {
+  const preset = await get("1", "window=1h" + scope);
+  const zoomed = await zoom("1", end - hour, end, scope);
+  // Only the preset includes the live read at the right endpoint.
+  for (const key of ["waiting_jobs", "waiting_oldest_s", "idle_cant_take"]) {
+    for (const [i, p] of preset.timeseries.slice(0, -1).entries()) {
+      assert.equal(p[key], zoomed.timeseries[i][key], [scope, p.t, key].join(" "));
+    }
+  }
+  const start = end - 4 * minute;
+  const fine = await zoom("1", start, start + minute, scope);
+  assert.equal(preset.timeseries.at(-4).waiting_jobs, Math.max(...fine.timeseries.map(p => p.waiting_jobs)));
+  assert.ok(preset.timeseries.at(-1).waiting_jobs >= preset.live.waiting);
+  const wide = await get("1", "window=24h" + scope);
+  for (const p of wide.timeseries.slice(-12, -1)) {
+    const start = Date.parse(p.t);
+    const reads = zoomed.timeseries.filter(q => Date.parse(q.t) >= start && Date.parse(q.t) < start + 5 * minute);
+    for (const key of ["waiting_jobs", "waiting_oldest_s"]) {
+      assert.equal(p[key], Math.max(...reads.map(q => q[key])), [scope, p.t, key].join(" "));
+    }
+  }
+  // The first hour with readings on the 14d chart starts before
+  // recording began. Empty minutes cannot add to its peak.
+  const fortnight = await get("1", "window=14d" + scope);
+  const first = fortnight.timeseries.find(p => p.waiting_jobs !== null);
+  const at = Date.parse(first.t);
+  const detail = await zoom("1", at, at + hour, scope);
+  const counts = detail.timeseries.map(p => p.waiting_jobs);
+  assert.ok(counts.includes(null));
+  assert.equal(first.waiting_jobs, Math.max(...counts.filter(Number.isFinite)));
+}`)
+}
+
 // Exercise the mock endpoint directly, including the selections made from
 // the outermost preset buckets with a clock close to the next second.
 func TestMockOverviewZoom(t *testing.T) {
@@ -286,6 +322,9 @@ assert.equal(clipped.jobs.queue_jobs, 2);
 const midnight = Math.floor(end / day) * day;
 const long = await zoom("waiting", midnight - 14 * day, midnight);
 assert.equal(long.queue_trend.length, 14);
+assert.ok(long.queue_trend.every(d => !d.partial));
+const clippedDays = await zoom("waiting", midnight - 14 * day + 1000, midnight + 1000);
+assert.deepEqual(clippedDays.queue_trend.filter(d => d.partial).map(d => d.day), ["2026-11-10", "2026-11-24"]);
 checkGrid(long, midnight - 14 * day, midnight, 3600, 21600, true);
 
 const before = await get("waiting", "window=1h");

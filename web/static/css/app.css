@@ -273,7 +273,7 @@ table.t .pbar { width: 44px; }
   .providers-panel table.t th { white-space: normal; }
   .providers-panel table.t :is(th, td) { padding-inline: 6px; }
 }
-.chart-footer { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; color: var(--as-text-muted); font-size: 11px; }
+.chart-footer { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; justify-content: space-between; color: var(--as-text-muted); font-size: 11px; }
 .chart-footer .chart-zone { margin-left: auto; }
 .stat-row.custom .stat-row-head { flex-wrap: wrap; }
 .stat-row.custom h2 { color: var(--as-text); text-transform: none; letter-spacing: normal; font-variant-numeric: tabular-nums; }
@@ -310,9 +310,9 @@ table.t .pbar { width: 44px; }
 .runner-states .waiting { fill: var(--as-queued); }
 .runner-states .cant-hatch line { stroke: var(--as-queued); stroke-width: 1.6; }
 .runner-states text.lane-now { fill: var(--as-queued); font-family: var(--as-font-sans); font-size: 11px; font-weight: 600; }
-.swatch.cant { background: repeating-linear-gradient(-45deg, var(--as-queued) 0 1.5px, var(--as-chart-online) 1.5px 4px); border: 1px solid var(--as-border-strong); }
+.swatch.cant { background: repeating-linear-gradient(45deg, var(--as-queued) 0 1.5px, var(--as-chart-online) 1.5px 4px); border: 1px solid var(--as-border-strong); }
 .swatch.waiting { background: var(--as-queued); }
-.swatch.nodata { background: repeating-linear-gradient(45deg, color-mix(in srgb, var(--as-muted) 55%, transparent) 0 1.5px, var(--as-sunken) 1.5px 4px); border: 1px solid var(--as-border); }
+.swatch.nodata { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--as-muted) 55%, transparent) 0 1.5px, var(--as-sunken) 1.5px 4px); border: 1px solid var(--as-border); }
 .chart-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--as-text-muted); font-size: 13px; }
 .chart-summary .mono { color: var(--as-text); }
 .chart-summary .sep { color: var(--as-text-faint); }
@@ -322,7 +322,7 @@ table.t .pbar { width: 44px; }
   .runner-states .waiting { fill: CanvasText; }
   .runner-states .cant-hatch line { stroke: CanvasText; }
   .runner-states text.lane-now { fill: CanvasText; }
-  .legend .swatch.cant { background: repeating-linear-gradient(-45deg, CanvasText 0 1.5px, Canvas 1.5px 4px); }
+  .legend .swatch.cant { background: repeating-linear-gradient(45deg, CanvasText 0 1.5px, Canvas 1.5px 4px); }
   .legend .swatch.waiting { background: CanvasText; }
 }
 
@@ -629,10 +629,15 @@ tr.not-serving:hover > td:not(.keep-contrast), tr.not-serving:focus-within > td:
 
 /* Overview history and queue time, below waiting jobs on the Runners axis. */
 .samples-kept { color: var(--as-text-muted); }
-/* Keep sticky table headers inside the horizontal scroll region. */
-.runner-data { position: relative; }
+.runner-states, .runner-data-toggle { --as-focus: 0 0 0 2px var(--as-bg), 0 0 0 4px var(--as-muted); }
+@media (max-width: 600px), (any-pointer: coarse) {
+  .runner-data-toggle { min-height: 44px; }
+}
+/* Scrolling across the wide runner rows must leave Queue time in view. */
+.runner-data { position: relative; container-type: inline-size; }
+.runner-data table:first-child { position: sticky; left: 0; }
 .runner-data caption { text-align: left; padding: 8px 0; color: var(--as-text); font-weight: 600; }
-@media (max-width: 600px) {
+@container (max-width: 540px) {
   /* Put the queue interval above the five values so a phone fits them all. */
   .runner-data table:first-child { table-layout: fixed; }
   .runner-data table:first-child thead { position: sticky; top: 0; }

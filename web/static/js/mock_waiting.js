@@ -447,36 +447,25 @@ export function capabilities(runners, waiting, demand, listing = NO_LISTING) {
   return { capability: rows.slice(0, 20), capability_more: Math.max(0, rows.length - 20), capability_unlabelled: unlabelled };
 }
 
-// Queue samples for a series of the other mock states: recording began
-// `since`; before it every bucket is null ("No data"), never 0.
-// jobs: [{ created, start }] ms; a job waits over [created, start).
-// fleetJobs: every repo's, for idle_cant_take, which stays fleet-wide
-// under a project filter (jobs: the filter's).
-export function queueFields(bt, b1, jobs, since, now, idleCantTake = 0, fleetJobs = jobs) {
-  if (bt >= b1 || b1 <= since || bt > now) return { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null };
-  const waits = j => j.created < b1 && j.start > Math.max(bt, since) && j.created <= now;
-  let n = 0, oldest = 0;
-  for (const j of jobs) {
-    if (waits(j)) {
-      n++;
-      oldest = Math.max(oldest, Math.min(j.start, b1, now) - j.created);
-    }
-  }
-  const fleetWaited = fleetJobs === jobs ? n > 0 : fleetJobs.some(waits);
-  return { waiting_jobs: n, waiting_oldest_s: n ? Math.round(oldest / S) : 0, idle_cant_take: fleetWaited ? idleCantTake : 0 };
-}
-
-// Regroup the same simulated reads at every zoom. Between reads the
-// previous sample holds. The simulator has no recorded idle-runner band.
-export function queueSamples(a, b, jobs, since, interval) {
+// Regroup the same simulated reads at every zoom. A reading holds until
+// the next one. Jobs wait over [created, start), in milliseconds.
+export function queueSamples(a, b, jobs, since, interval, liveAt) {
   const out = { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null };
   if (a >= b || b <= since) return out;
+  const read = t => {
+    let n = 0, oldest = 0;
+    for (const j of jobs) {
+      if (j.created <= t && t < j.start) {
+        n++;
+        oldest = Math.max(oldest, t - j.created);
+      }
+    }
+    out.waiting_jobs = Math.max(out.waiting_jobs, n);
+    out.waiting_oldest_s = Math.max(out.waiting_oldest_s, Math.round(oldest / S));
+  };
   const step = interval * S;
-  for (let t = since + Math.max(0, Math.floor((a - since) / step)) * step; t < b; t += step) {
-    const read = queueFields(t, t + 1, jobs, since, t);
-    out.waiting_jobs = Math.max(out.waiting_jobs, read.waiting_jobs);
-    out.waiting_oldest_s = Math.max(out.waiting_oldest_s, read.waiting_oldest_s);
-  }
+  for (let t = since + Math.max(0, Math.floor((a - since) / step)) * step; t < b; t += step) read(t);
+  if (liveAt !== undefined) read(liveAt);
   return out;
 }
 

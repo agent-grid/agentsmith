@@ -69,5 +69,7 @@ export function queueTimeTip(times, t, end) {
   const q = times[i];
   const slot = timeSlot(q.t, times[i + 1]?.t ?? end);
   const stats = series.slice().reverse().filter(k => isNum(q[k.key])).map(k => `${k.name} ${fmtDur(q[k.key])}`);
-  return [`Queue time · ${slot}`, stats.length ? `${stats.join(' · ')} · ${q.n} jobs` : q.n ? 'Too few jobs' : 'No recorded waits'];
+  const label = `Queue time · ${slot}`;
+  if (!stats.length) return [label, q.n ? 'Too few jobs' : 'No recorded waits'];
+  return [label, `${stats.join(' · ')} · ${q.n} jobs`];
 }

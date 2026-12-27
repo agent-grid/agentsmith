@@ -4,7 +4,7 @@ import { mockAdmission } from './admission.js';
 // Placeholder names only: mini-1, mini-2, box-1, box-2, acme/web, acme/api.
 import { handleFleet, setupFor, exposedFor } from './mock_fleet.js';
 import { BURST_DEFAULT, burstAct, burstCredentials, burstScene, burstSettings, burstStatus, overviewBurst } from './mock_burst.js';
-import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, selectedRunners, runnerScope, waitingOverview, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, classify, capabilities, queueFields, queueSamples, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
+import { statusFits, LIVE_CAP, openTotals, WAITING_MODES, useFixture, waitingNoAgent, waitingListing, NO_AGENT_MODE, osWord, archWord, selectedRunners, runnerScope, waitingOverview, waitingHistoryStart, waitingMachines, waitingMachineDetail, waitingRouting, waitingRepoRunners, waitingTestWorkflow, waitingRunnerGroups, waitingGroupsStatus, waitingGroupsAsOf, waitingJobs, waitingJob, markStale, frozenSince, staleJob, staleWaiting, classify, capabilities, queueSamples, addConsent, suggestionFor, withSuggestion } from './mock_waiting.js';
 import { mockDemand } from './mock_demand.js';
 import { COST_SETTINGS, costs, cloudCosts, putBill, seedBill } from './mock_costs.js';
 import { ApiError, OPERATE_TOOLS } from './api.js';
@@ -799,7 +799,31 @@ function overviewBins(from, to, step, aligned) {
 }
 
 function customRawStep(span) {
-  return span <= 30 * MIN ? 10 * S : span <= 4 * HOUR ? MIN : span <= DAY ? 5 * MIN : span <= 3 * DAY ? 15 * MIN : 30 * MIN;
+  if (span <= 30 * MIN) return 10 * S;
+  if (span <= 4 * HOUR) return MIN;
+  if (span <= DAY) return 5 * MIN;
+  if (span <= 3 * DAY) return 15 * MIN;
+  return 30 * MIN;
+}
+
+function runnerStep(win, span, aligned) {
+  if (span > 30 * DAY) return 6 * HOUR;
+  if (span > 14 * DAY) return 3 * HOUR;
+  if (aligned || span > 7 * DAY) return HOUR;
+  if (win === 'custom') return customRawStep(span);
+  if (win === '1h') return MIN;
+  return win === '24h' ? 5 * MIN : HOUR;
+}
+
+function queueTimeStep(span) {
+  if (span <= 30 * MIN) return MIN;
+  if (span <= HOUR) return 5 * MIN;
+  if (span <= 4 * HOUR) return 10 * MIN;
+  if (span <= DAY) return HOUR;
+  if (span <= 3 * DAY) return 3 * HOUR;
+  if (span <= 14 * DAY) return 6 * HOUR;
+  if (span <= 30 * DAY) return 12 * HOUR;
+  return DAY;
 }
 
 function overviewPeriod(q, now) {
@@ -817,11 +841,8 @@ function overviewPeriod(q, now) {
   }
   const aligned = Math.ceil(from / HOUR) * HOUR + HOUR <= Math.min(to, Math.ceil(cutoff / HOUR) * HOUR);
   const sampleFrom = Math.max(from, cutoff);
-  const rawStep = custom ? customRawStep(span) : win === '1h' ? MIN : win === '24h' ? 5 * MIN : HOUR;
-  const step = span > 30 * DAY ? 6 * HOUR : span > 14 * DAY ? 3 * HOUR
-    : aligned || span > 7 * DAY ? HOUR : rawStep;
-  const queueStep = span <= 30 * MIN ? MIN : span <= HOUR ? 5 * MIN : span <= 4 * HOUR ? 10 * MIN
-    : span <= DAY ? HOUR : span <= 3 * DAY ? 3 * HOUR : span <= 14 * DAY ? 6 * HOUR : span <= 30 * DAY ? 12 * HOUR : DAY;
+  const step = runnerStep(win, span, aligned);
+  const queueStep = queueTimeStep(span);
   const chart = overviewBins(from, to, step, aligned);
   // Calculate utilization and coverage just as for the retained range alone.
   const stats = sampleFrom === from ? chart.bins : overviewBins(sampleFrom, to, custom ? customRawStep(to - sampleFrom) : HOUR, false).bins;
@@ -838,19 +859,19 @@ function offeredWindows(oldest, now) {
 // Overview.queue_trend (SPEC.md §5.2): one entry per UTC day of the window.
 // n and the percentiles from the queue tile's waits, by the day each ended; a
 // day with none is a gap (null). starts: fleet jobs (any creation time) that
-// started in [from, now], by start day, as the server's FleetStartsByDay.
-function queueTrend(waits, from, now, starts = []) {
+// started in [from, last], by start day, as the server's FleetStarts.
+function queueTrend(waits, { from, last, to }, starts) {
   const dayOf = t => Math.floor(t / DAY) * DAY;
-  const first = dayOf(from), last = dayOf(now);
+  const first = dayOf(from), final = dayOf(last);
   const days = [];
-  for (let t = first; t <= last; t += DAY) days.push({ t, q: [], started: 0 });
+  for (let t = first; t <= final; t += DAY) days.push({ t, q: [], started: 0 });
   const at = t => days[Math.floor((t - first) / DAY)];
   for (const w of waits) at(w.ended).q.push(w.queue_s);
   for (const st of starts) at(st).started++;
-  return days.map((d, i) => {
+  return days.map(d => {
     const out = { day: new Date(d.t).toISOString().slice(0, 10), jobs_started: d.started, n: d.q.length,
       p50_s: pctl(d.q, 50), p95_s: pctl(d.q, 95), p99_s: pctl(d.q, 99), over_5m: over5m(d.q).n, over_5m_pct: over5m(d.q).pct };
-    if ((i === 0 && d.t < from) || i === days.length - 1) out.partial = true;
+    if (d.t < from || d.t + DAY > to) out.partial = true;
     return out;
   });
 }
@@ -981,7 +1002,7 @@ function overviewJobs(data, period, now, only, fixture) {
   const fields = {
     github, history_start: historyStart,
     chart_end: iso(to), chart_step_s: step / S, ...(range && { range }),
-    queue_times: times, queue_trend: to - from >= 14 * DAY ? queueTrend(waits, from, last, starts) : [],
+    queue_times: times, queue_trend: to - from >= 14 * DAY ? queueTrend(waits, period, starts) : [],
     jobs, recent, hosted_minutes: minutesOn('hosted'),
     other_minutes: round1(minutesOn('other') + minutesOn('own-no-agent')),
     providers, runner_minutes: runnerMinutes(jobs.minutes, providers),
@@ -1072,8 +1093,7 @@ function overview(q, mode, now, period) {
   const queueSince = github.configured ? firstRead + expiredReads * readStep : Infinity;
   const queueUntil = github.stale ? Date.parse(github.last_success_at) || 0 : now;
   // The lane follows a project filter; can't-take is a runner band, fleet-wide.
-  const fleetQueueJobs = data.jobs.filter(j => !j.skipped && j.start > queueSince && j.created <= now);
-  const queueJobs = only ? fleetQueueJobs.filter(j => only.has(j.repo)) : fleetQueueJobs;
+  const queueJobs = data.jobs.filter(j => !j.skipped && j.start > queueSince && j.created <= now && inFilter(only, j.repo));
   const pic = waitingPicture(selected, now, only);
   if (scope) pic.waiting.scoped = true;
   const fleetPic = only && !custom ? waitingPicture(data, now) : pic;
@@ -1101,9 +1121,11 @@ function overview(q, mode, now, period) {
         return a + cpuFor(m, on ? busyAvg(data, b0, b1, ids, now) / on : 0, b0);
       }, 0) / ms.length);
     }
-    const queue = custom ? queueSamples(b0, Math.min(b1, queueUntil), queueJobs, queueSince, interval)
-      : queueFields(b0, Math.min(b1, queueUntil), queueJobs, queueSince, now, fleetPic.waiting.idle_cant_take, fleetQueueJobs);
-    if (scope) queue.idle_cant_take = null;
+    // Only a preset includes the current read. The simulator has no
+    // historical measurements of idle runners unable to take a job.
+    const live = !custom && b1 === period.to && !github.stale && github.configured;
+    const queue = queueSamples(b0, Math.min(b1, queueUntil), queueJobs, queueSince, interval, live ? now : undefined);
+    if (live && !scope) queue.idle_cant_take = fleetPic.waiting.idle_cant_take;
     return { t: iso(t), ...activity[i],
       busy_runners: busy === null ? null : round2(busy), online_runners: round1(online), cpu_pct: cpu, ...queue };
   });

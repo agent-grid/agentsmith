@@ -453,20 +453,12 @@ func (s *Server) overviewChart(ctx context.Context, out *api.Overview, w overvie
 	var hours []store.RunnerHour
 	var peaks []store.QueueSample
 	if !w.archiveTo.IsZero() {
-		// Archive rows contain only readings already removed from the
-		// raw tables. A whole hour can span both sources.
-		floor := s.requestNow(ctx).Add(-store.OverviewRetention).Truncate(time.Hour)
-		from := maxTime(w.from, floor)
-		hours, err = s.Store.RunnerHours(ctx, from, w.archiveTo)
+		hours, peaks, err = s.Store.OverviewHours(ctx, w.from, w.archiveTo, s.requestNow(ctx), out.Repos...)
 		if err != nil {
 			return err
 		}
 		if scoped {
 			hours = scope.runnerHours(hours)
-		}
-		peaks, err = s.Store.QueueHours(ctx, from, w.archiveTo, out.Repos...)
-		if err != nil {
-			return err
 		}
 	}
 	origin := w.origin(w.bucket)

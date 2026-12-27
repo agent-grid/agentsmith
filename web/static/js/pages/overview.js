@@ -641,16 +641,16 @@ function runnersChart(ctx, d, win, fw, ls) {
   } else if (fw()) {
     filterNote = h('span', { class: 'muted small', 'data-scope': 'chart-fleet-wide' }, 'Runners and CPU: ', projects.fleetWide(), ' · jobs: filtered');
   }
-  const expired = r && !r.sample_from;
-  const partial = r && r.sample_from && Date.parse(r.sample_from) > Date.parse(r.from);
-  const note = expired ? 'Raw samples for this range have expired.'
-    : partial ? `Earlier samples have expired. Utilization covers ${timeSlot(r.sample_from, r.to)}.`
-      : shortSamples(d, win) ? 'Raw samples expire after 7 days.' : null;
+  let note = null;
+  if (r && !r.sample_from) note = 'Raw samples for this range have expired.';
+  else if (r && Date.parse(r.sample_from) > Date.parse(r.from)) {
+    note = `Earlier samples have expired. Utilization covers ${timeSlot(r.sample_from, r.to)}.`;
+  } else if (shortSamples(d, win)) note = 'Raw samples expire after 7 days.';
   const keptNote = note ? h('span', { class: 'samples-kept-line' }, note, ' Older counts are hourly where available.') : null;
   const head = [h('h2', null, `Runners · ${words}`), filterNote,
     kit.infoTip([`Averages over ${bucket} buckets.`, 'Online: runners with a listener up. Busy: runners running a job.', `${outsideTitle(outsideProviders(d))} (dashed): jobs running on them, from GitHub job times.`, rs?.scoped
       ? 'How many idle runners couldn\'t take the waiting jobs is recorded for the whole fleet only, so the chart can\'t say it for the runners in this filter. The Busy runners card says it for now.'
-      : 'Idle, can\'t take waiting jobs (hatched, over the online band): while jobs wait, idle runners that match none of them. Only the rest of the idle band is spare capacity for them.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Hatched areas have no data.',
+      : 'Falling stripes show idle runners that can\'t take any of the waiting jobs.', 'Jobs waiting (lane below, its own scale): most jobs waiting for a runner at once, from queue samples.', 'Rising stripes mean no data.',
       'Queue time groups jobs by when their wait ended. Median needs 3 jobs, p95 needs 20. View data also shows p99 with 100 jobs. Gaps mean too few jobs.',
       'The queue time scale is logarithmic so seconds and hours stay readable.'], { label: 'About the runners chart', key: 'runners-chart' })];
   if (!pts.length) return panelWith(head, null, keptNote || 'No readings.', true);
@@ -676,7 +676,7 @@ function runnersChart(ctx, d, win, fw, ls) {
     ],
   };
   const data = dataToggle(withEnds(pts).reverse(), [
-    { label: 'Bucket start', cell: p => stamp(p.t, '2-digit', !!r) },
+    { label: 'Bucket start', cell: p => stamp(p.t, '2-digit', !!new Date(p.t).getSeconds()) },
     { label: 'State', cell: state },
     { label: 'Online (avg)', num: true, cell: p => (isNum(p.online_runners) ? fmtNum(p.online_runners, 1) : kit.dash()) },
     { label: 'Busy (avg)', num: true, cell: p => (isNum(p.busy_runners) ? avgWords(p.busy_runners) : kit.dash()) },
@@ -689,6 +689,7 @@ function runnersChart(ctx, d, win, fw, ls) {
     { label: 'CPU', num: true, cell: p => (isNum(p.cpu_pct) ? fmtPct(p.cpu_pct, 0) : kit.dash()) },
   ].filter(Boolean), { name: 'Runners chart', key: 'runners-chart', before: queueTable });
   data.box.classList.add('runner-data');
+  data.button.classList.add('runner-data-toggle');
   const tip = p => {
     const jobs = p.jobs_started ? `${p.jobs_started} job${p.jobs_started > 1 ? 's' : ''} started` : null;
     const outside = p.outside_busy_runners > 0 ? `${lowerFirst(outsideTitle(outsideProviders(d)))}: ${avgWords(p.outside_busy_runners)}` : null;
@@ -718,7 +719,7 @@ function runnersChart(ctx, d, win, fw, ls) {
     onSelect: range => zoomTo(ctx, r, range),
     max: Math.max(total, sum.maxOnline, ...pts.map(p => (isNum(p.outside_busy_runners) ? Math.ceil(p.outside_busy_runners) : 0))),
     yLabel: 'Runners',
-    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets; hatched spans have no data`,
+    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets. Rising stripes mean no data.${rs?.scoped ? '' : " Falling stripes show idle runners that can't take waiting jobs."}`,
     tip,
   })));
   // Under a runner scope idle_cant_take is null (fleet-wide data only).

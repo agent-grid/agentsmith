@@ -130,11 +130,15 @@ func archiveQueueHour(ctx context.Context, tx *sql.Tx, from, to int64) error {
 // As in QueueSamples, a project filter leaves idle runners fleet-wide.
 func (s *Store) QueueHours(ctx context.Context, from, to time.Time, repos ...string) ([]QueueSample, error) {
 	start, end := wholeHours(from, to)
+	return queueHours(ctx, s.DB, start, end, repos...)
+}
+
+func queueHours(ctx context.Context, db queryer, start, end int64, repos ...string) ([]QueueSample, error) {
 	want := map[string]bool{}
 	for _, repo := range repos {
 		want[strings.ToLower(repo)] = true
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT hour, waiting, oldest_wait_s, idle_cant_take, CASE WHEN ? THEN projects END
+	rows, err := db.QueryContext(ctx, `SELECT hour, waiting, oldest_wait_s, idle_cant_take, CASE WHEN ? THEN projects END
 		FROM queue_hours WHERE hour >= ? AND hour < ? ORDER BY hour`, len(want) > 0, start, end)
 	if err != nil {
 		return nil, err
