@@ -28,6 +28,7 @@ import { syncNow } from '../syncnow.js';
 import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, staleQueue, unreadRuns, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
 import { liveTiles } from '../livecards.js';
+import { timingPanel } from '../machine_timing.js';
 import { costTile, costWarning } from '../costs.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
 import { clock, lastRead, stamp, timeSlot, zoneCaption } from '../clock.js';
@@ -841,7 +842,7 @@ export function view(ctx, data) {
   const setup = setupChecklist(d.setup, { onDismiss: () => ctx.reload({ quiet: true, force: true }) });
   if (setup) main.appendChild(setup);
 
-  if (!d.range && !d.history_start && d.machines.total === 0 && !d.runner_scope?.scoped && !ls.total && !recent.length && !outsideProviders(d).length) {
+  if (!d.range && !d.history_start && !d.machine_timing && d.machines.total === 0 && !d.runner_scope?.scoped && !ls.total && !recent.length && !outsideProviders(d).length) {
     // No Warnings section on this page: the inventory notice stays a line.
     const notice = labels.groupNoticeItem(labelSel);
     if (notice) main.appendChild(h('div', { class: 'statusline', role: 'status' }, notice.what));
@@ -877,6 +878,7 @@ export function view(ctx, data) {
     // The counts are of the runner filter's machines, by the matching inventory.
     inScope: m => !d.runner_scope?.scoped || (labelSel?.byMachine?.[m.id]?.total || 0) > 0 }));
   main.appendChild(windowRow(ctx, d, win, fw, sel && sel.repos.length ? projects.label(sel.repos) : ''));
+  if (d.machine_timing) main.appendChild(timingPanel(d.machine_timing, WINDOW_WORDS[win] || win));
   const chart = main.appendChild(runnersChart(ctx, d, win, fw, ls));
   if (chart.draw) chart.draw();
   const byProvider = providersPanel(d, win);

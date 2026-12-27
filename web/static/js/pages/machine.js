@@ -5,6 +5,7 @@ import { h, fmtPct, fmtBytes, fmtNum, fmtDur, isNum, ago, fmtAgo, fmtISO, osLabe
 import { api } from '../api.js';
 import { confirmPassword } from '../confirmpw.js';
 import { stamp, zoneCaption } from '../clock.js';
+import { recentTiming } from '../machine_timing.js';
 import { lineChart, chartSlot, dataToggle } from '../charts.js';
 import { machinePill, stoppedPill, runnerPill, icon, pill } from '../status.js';
 import * as ui from '../ui.js';
@@ -462,6 +463,7 @@ export function view(ctx, m) {
   if (drain) main.appendChild(drain);
   main.appendChild(agentPanel(m));
   main.appendChild(tiles(m));
+  if (m.machine_timing?.length) main.appendChild(recentTiming(m));
   const disks = disksPanel(m);
   if (disks) main.appendChild(disks);
   const cores = coresPanel(m);

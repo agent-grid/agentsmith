@@ -122,7 +122,7 @@ func (s *Server) mcpNow() time.Time { return s.Now().UTC().Truncate(time.Second)
 // fields fleet_summary doesn't have (timeseries.*, exposed, setup); only
 // these are reported, so every name in fleet_wide is one the reply carries.
 var fleetSummaryFields = map[string]bool{"machines": true, "runners": true, "utilization_pct": true, "coverage_pct": true, "agents": true, "draining": true,
-	"waiting.idle_runners": true, "burst": true}
+	"waiting.idle_runners": true, "burst": true, "machine_timing": true}
 
 func mcpFleetWide(names []string) []string {
 	var out []string
@@ -132,6 +132,11 @@ func mcpFleetWide(names []string) []string {
 		}
 	}
 	return out
+}
+
+func mcpTimingStats(t api.TimingStats) mcp.TimingStats {
+	return mcp.TimingStats{Total: t.Total, Measured: t.Measured, Failed: t.Failed, Unknown: t.Unknown,
+		Pending: t.Pending, Retried: t.Retried, Slow: t.Slow, P50S: t.P50S, P95S: t.P95S}
 }
 
 func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any, int, error) {
@@ -191,6 +196,9 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		FleetWide:     mcpFleetWide(ov.FleetWide),
 		SampleWindow:  ov.SampleWindow,
 		HistoryStart:  mcp.TimePtr(ov.HistoryStart),
+	}
+	if t := ov.MachineTiming; t != nil {
+		out.MachineTiming = &mcp.MachineTimingSummary{Starts: mcpTimingStats(t.Starts), Stops: mcpTimingStats(t.Stops)}
 	}
 	for _, q := range ov.QueueTrend {
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
@@ -623,6 +631,20 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		},
 		Series: make([]mcp.SeriesPt, 0, len(series)), Runners: make([]mcp.RunnerView, 0, len(m.runners)),
 		RecentJobs: make([]mcp.JobRow, 0, len(jobs)),
+	}
+	timing, err := s.recentMachineTiming(ctx, m.m.ID, now)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, r := range timing {
+		out.MachineTiming = append(out.MachineTiming, mcp.MachineTiming{
+			ID: r.ID, Action: r.Action, Source: r.Source, VMSize: mcp.Clean(r.VMSize), At: mcp.TimePtr(r.At),
+			AttemptAt: mcp.TimePtr(r.AttemptAt), SentAt: mcp.TimePtr(r.SentAt),
+			TriedAt: mcp.TimePtr(r.TriedAt), Tries: r.Tries, DueAt: mcp.TimePtr(r.DueAt),
+			AzureAt: mcp.TimePtr(r.AzureAt), ReadyAt: mcp.TimePtr(r.ReadyAt), MatchingAt: mcp.TimePtr(r.MatchingAt),
+			FirstJobAt: mcp.TimePtr(r.FirstJobAt), WaitS: r.WaitS, CancelledWaiting: r.CancelledWaiting,
+			DurationS: r.DurationS, Outcome: r.Outcome, Slow: r.Slow,
+		})
 	}
 	if m.m.Latest != nil {
 		for _, d := range m.m.Latest.Disks {
