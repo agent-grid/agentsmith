@@ -69,6 +69,12 @@ test('a browser that dies ends every call at once, also later ones', { timeout: 
   s.close();
 });
 
+test('the browser never opens a window, whichever Chrome it is', async () => {
+  let args;
+  await assert.rejects(launch('', '', own, (_, a) => { args = a; throw new Error('not started'); }), /not started/);
+  assert.deepEqual(args.filter(a => a.startsWith('--headless')), ['--headless=new']);
+});
+
 test('until waits, and says what did not come', async () => {
   let n = 0;
   assert.equal(await until(() => ++n > 1 && 'yes', 'two'), 'yes');
