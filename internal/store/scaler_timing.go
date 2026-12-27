@@ -15,6 +15,14 @@ type ScalerTrigger struct {
 	Labels []string `json:"labels"`
 }
 
+// ObserveSkippedTry marks a saved try whose final list expired and that
+// was never sent, even after checking again. The scaler keeps its own try
+// counter for recovery. A lost observation is never proof of a skipped call.
+func (s *Store) ObserveSkippedTry(ctx context.Context, id int64, tries int) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET skipped_tries=skipped_tries+1 WHERE id=? AND tries=?`, id, tries)
+	return err
+}
+
 // ObserveCall is deliberately after the cloud call. Writing the action alone
 // does not establish that a call followed: the final list can have aged out.
 func (s *Store) ObserveCall(ctx context.Context, id int64, at time.Time, trigger ScalerTrigger) error {
@@ -27,7 +35,7 @@ func (s *Store) ObserveCall(ctx context.Context, id int64, at time.Time, trigger
 		job = string(raw)
 	}
 	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET called_at=?, trigger_json=?
-		WHERE id=? AND kind='auto' AND refused='' AND called_at IS NULL AND sent_at>0 AND sent_at<=?`,
+		WHERE id=? AND kind='auto' AND refused='' AND called_at IS NULL AND tries=skipped_tries+1 AND sent_at>0 AND sent_at<=?`,
 		Unix(at), job, id, Unix(at))
 	return err
 }

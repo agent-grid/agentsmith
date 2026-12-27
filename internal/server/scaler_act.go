@@ -417,6 +417,16 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		}
 	}
 
+	// A too-old list can leave a saved try behind even when none of the
+	// checks reached the cloud. Observe that only after the checks finish.
+	skipped := false
+	defer func() {
+		if skipped {
+			if e := s.Store.ObserveSkippedTry(ctx, row.ID, row.Tries+1); e != nil {
+				s.Log.Warn("could not record a skipped power call", "row", row.ID, "err", e)
+			}
+		}
+	}()
 	for range 3 {
 		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, decided)
 		if err != nil {
@@ -436,6 +446,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			s.scaler.written()
 		}
 		if age := s.Now().Sub(readAt); age < 0 || age > scalerSendAge { // writing the row took too long
+			skipped = true
 			row.Tries-- // that was none: Azure was not asked
 			continue
 		}
@@ -454,10 +465,9 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		called := s.Now()
 		err = call(callCtx, vmID)
 		cancel()
-		if row.Tries == 1 {
-			if e := s.Store.ObserveCall(ctx, row.ID, called, trigger); e != nil {
-				s.Log.Warn("could not record the first power call", "row", row.ID, "err", e)
-			}
+		skipped = false
+		if e := s.Store.ObserveCall(ctx, row.ID, called, trigger); e != nil {
+			s.Log.Warn("could not record the first power call", "row", row.ID, "err", e)
 		}
 		if err != nil && ctx.Err() == nil {
 			s.actionFailed(ctx, *row, err)

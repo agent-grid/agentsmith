@@ -107,3 +107,34 @@ func TestScalerTimingWriteFailure(t *testing.T) {
 		t.Fatalf("observation changed the action: %+v", got)
 	}
 }
+
+func TestScalerTimingSlowWrite(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.e.srv.scaler.written = func() { l.e.advance(6 * time.Second) }
+	l.minute()
+	l.wantSent()
+	if l.times().sent.Valid {
+		t.Fatal("recorded a call before any was made")
+	}
+	l.e.srv.scaler.written = nil
+	l.minute()
+	l.wantSent("start 1")
+	if got := l.times(); got.sent.Int64 != l.e.now().Unix() || got.job.Int64 != 1 {
+		t.Fatalf("missing first call after slow checks: %+v", got)
+	}
+}
+
+func TestScalerTimingMissingFirstCall(t *testing.T) {
+	l := waiting(t)
+	l.one()
+	l.az.set(func() { l.az.quiet = true })
+	l.exec(`CREATE TRIGGER no_timing BEFORE UPDATE OF called_at ON scaler_actions BEGIN SELECT RAISE(ABORT,'no timing'); END`)
+	l.minute()
+	l.exec(`DROP TRIGGER no_timing`)
+	l.minute()
+	l.wantSent("start 1", "start 1")
+	if l.times().sent.Valid {
+		t.Fatal("used retry time for an unrecorded first call")
+	}
+}
