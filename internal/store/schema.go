@@ -720,4 +720,17 @@ CREATE TABLE queue_hours (
   projects       TEXT NOT NULL      -- JSON: simultaneous counts and longest waits
 ) WITHOUT ROWID;
 `,
+	// v39: observations for machine timing (§3.10). Older rows only have
+	// the original first attempt. A new row has no call until it was made.
+	`
+ALTER TABLE scaler_actions ADD COLUMN called_at INTEGER;
+ALTER TABLE scaler_actions ADD COLUMN trigger_json TEXT;
+ALTER TABLE scaler_actions ADD COLUMN running_at INTEGER;
+ALTER TABLE scaler_actions ADD COLUMN ready_at INTEGER;
+ALTER TABLE scaler_actions ADD COLUMN matching_at INTEGER;
+UPDATE scaler_actions SET called_at = sent_at WHERE kind = 'auto' AND refused = '' AND stage <> '' AND sent_at > 0;
+CREATE INDEX scaler_calls ON scaler_actions(called_at) WHERE called_at IS NOT NULL;
+CREATE INDEX scaler_waiting ON scaler_actions(machine_id) WHERE trigger_json IS NOT NULL AND matching_at IS NULL;
+CREATE INDEX scaler_machine_calls ON scaler_actions(machine_id, id) WHERE called_at IS NOT NULL;
+`,
 }

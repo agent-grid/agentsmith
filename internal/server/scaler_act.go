@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -166,6 +167,7 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 		return nil, err
 	}
 	s.newestLists(now, &p, false)
+	defer s.observeStarts(ctx, p)
 	var last scalerLast
 	if _, err = s.Store.ScalerState(ctx, &last); err != nil {
 		return nil, err
@@ -295,6 +297,11 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 			s.Log.Warn("could not record that a machine was started or stopped", "row", row.ID, "err", err)
 			return
 		}
+		if !stop && first {
+			if err := s.Store.ObserveRunning(ctx, row.ID, now); err != nil {
+				s.Log.Warn("could not record when Azure saw the machine running", "row", row.ID, "err", err)
+			}
+		}
 		if !first { // row is from before: it may be on again by now
 			return
 		}
@@ -401,10 +408,11 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	if err != nil {
 		return broken(err)
 	}
+	var trigger store.ScalerTrigger
 	requires := ""
 	if !stop {
 		var why string
-		if requires, why = s.stillWaits(ctx, client, *row); why != "" {
+		if requires, why = s.stillWaits(ctx, client, *row, &trigger); why != "" {
 			return no(why, "")
 		}
 	}
@@ -443,8 +451,14 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			}
 		}
 		callCtx, cancel := context.WithTimeout(ctx, azureCall)
+		called := s.Now()
 		err = call(callCtx, vmID)
 		cancel()
+		if row.Tries == 1 {
+			if e := s.Store.ObserveCall(ctx, row.ID, called, trigger); e != nil {
+				s.Log.Warn("could not record the first power call", "row", row.ID, "err", e)
+			}
+		}
 		if err != nil && ctx.Err() == nil {
 			s.actionFailed(ctx, *row, err)
 		}
@@ -664,7 +678,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 // stillWaits asks GitHub whether one of the jobs behind a start still waits for
 // a runner, long enough and for what the machine offers, and returns what that
 // one requires. One is enough: step says how many machines a job may start.
-func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.ScalerAction) (requires, why string) {
+func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.ScalerAction, trigger *store.ScalerTrigger) (requires, why string) {
 	in, p, err := s.inputNow(ctx, nil, time.Time{})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -693,6 +707,12 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 			s.Log.Warn("GitHub could not say whether a job still waits", "job", w.ID, "err", err)
 			failed = true
 		} else if state == jobReady {
+			for _, j := range p.queued {
+				if strconv.FormatInt(j.ID, 10) == w.ID {
+					*trigger = store.ScalerTrigger{ID: j.ID, Repo: j.Repo, Labels: j.Labels}
+					break
+				}
+			}
 			return w.Requires, ""
 		}
 	}

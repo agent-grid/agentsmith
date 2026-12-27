@@ -262,6 +262,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		s.Log.Warn("scaler: a job was lost at a stop", "stops", n)
 	}
 	s.act(act)
+	s.observeStarts(ctx, p)
 	return nil
 }
 
