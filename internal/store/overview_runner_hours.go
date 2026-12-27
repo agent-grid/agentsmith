@@ -80,6 +80,7 @@ func archiveRunnerHours(ctx context.Context, tx *sql.Tx, machine string, from, t
 
 // RunnerHours returns the histogram for non-revoked machines in whole UTC
 // hours contained in [from, to), ordered by hour, machine and runner counts.
+// The hour at the retention cutoff holds just its expired readings.
 func (s *Store) RunnerHours(ctx context.Context, from, to time.Time) ([]RunnerHour, error) {
 	start, end := wholeHours(from, to)
 	rows, err := s.DB.QueryContext(ctx, `SELECT h.hour, h.machine_id, h.online, h.busy, h.seconds

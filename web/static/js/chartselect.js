@@ -3,13 +3,18 @@
 import { s } from './dom.js';
 import { timeSlot } from './clock.js';
 
-export function selectTime(svg, { left, top, width, height, start, end, step, minSpan = 0, preview, reset, select }) {
+export function selectTime(svg, { left, top, width, height, start, end, step, edges, minSpan = 0, preview, reset, select }) {
   const span = end - start;
-  const last = Math.ceil(span / step) - 1;
+  // Explicit edges let a chart clip either end of clock-aligned buckets.
+  const last = edges ? edges.length - 2 : Math.ceil(span / step) - 1;
   if (last < 1 || span < minSpan) return;
-  const at = i => Math.min(end, start + i * step);
+  const at = i => edges ? edges[i] : Math.min(end, start + i * step);
   const x = t => left + width * (t - start) / span;
-  const index = dx => Math.max(0, Math.min(last, Math.floor((dx - left) * span / width / step)));
+  const index = dx => {
+    const offset = (dx - left) * span / width;
+    const i = edges ? edges.findLastIndex(t => t - start <= offset) : Math.floor(offset / step);
+    return Math.max(0, Math.min(last, i));
+  };
   // SVG user units, including when a narrow view scales the chart.
   const point = e => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
   const band = s('rect', { class: 'chart-selection', y: top, height, width: 0, 'aria-hidden': 'true' });

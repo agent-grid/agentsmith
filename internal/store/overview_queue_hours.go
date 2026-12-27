@@ -126,6 +126,7 @@ func archiveQueueHour(ctx context.Context, tx *sql.Tx, from, to int64) error {
 }
 
 // QueueHours returns measured peaks for whole UTC hours in [from, to).
+// The hour at the retention cutoff holds just its expired readings.
 // As in QueueSamples, a project filter leaves idle runners fleet-wide.
 func (s *Store) QueueHours(ctx context.Context, from, to time.Time, repos ...string) ([]QueueSample, error) {
 	start, end := wholeHours(from, to)

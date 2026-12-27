@@ -195,6 +195,30 @@ export const SCENARIOS = [
     const [count, listed] = await page.run(s => [parseInt(document.querySelector(s).textContent, 10), document.querySelectorAll('[data-scope="tile:Machines online"] .tip-list')[0].children.length], OFFLINE);
     same(listed, count);
   } },
+  { name: 'overview-lanes', views: only('desktop-light', 'phone-dark'), async run(page) {
+    for (const period of ['7d', '14d', '1h', '24h', '30d', '90d']) {
+      await page.goto('/?mock=1#/overview?window=' + period);
+      await page.see('main:not([aria-busy]) h2', 'Runners · last ' + (period === '1h' ? 'hour' : period.replace('d', ' days')));
+      await page.see('.runner-states .queue-time-lane', 'Queue time');
+      await page.check();
+      same(await page.run(() => {
+        const chart = document.querySelector('.runner-states');
+        const waiting = chart.querySelector('.waiting-lane').getBoundingClientRect();
+        const queue = chart.querySelector('.queue-time-lane').getBoundingClientRect();
+        chart.showPoint(0);
+        return [waiting.bottom <= queue.top, !!document.querySelector('.queue-trend'),
+          document.querySelector('.spark-tip').textContent.includes('Queue time')];
+      }), [true, false, true]);
+    }
+    await page.click('[data-key="runners-chart:toggle"]');
+    await page.see('.runner-data table caption', 'Queue time');
+    await page.check();
+    same(await page.run(() => {
+      const data = document.querySelector('.runner-data');
+      return [data.querySelectorAll('table').length, data.querySelector('table').scrollWidth <= data.clientWidth];
+    }), [2, true]);
+  } },
+
   { name: 'overview-zoom', views: only('desktop-light', 'phone-dark'), async run(page) {
     const chart = 'main:not([aria-busy]) .runner-states', undo = '.custom .stat-row-head > button';
     const zoom = (start = 'Home') => page.run(start => {

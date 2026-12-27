@@ -18,6 +18,7 @@ const start = Date.parse('2026-11-01T08:59:40Z'), end = start + 35000;
 const pts = [0, 1, 2, 3].map(i => ({ t: new Date(start + i * 10000).toISOString(), busy_runners: 1, online_runners: 2, waiting_jobs: 2 }));
 const ranges = [];
 const svg = ch.runnerStates({ clientWidth: 390 }, pts, {
+  queueTimes: [{ t: pts[0].t, n: 24, p50_s: 3, p95_s: 26 }, { t: pts[2].t, n: 1 }],
   stepMs: 10000, endMs: end, waiting: true, height: 218, tip: () => ['Bucket'], label: 'Runners', onSelect: r => ranges.push(r),
 });
 svg.getScreenCTM = () => ({ inverse: () => 2 });
@@ -32,7 +33,10 @@ const key = (key, shiftKey = false) => fire('keydown', { key, shiftKey, preventD
 const band = svg.kids.find(n => n.attrs?.class === 'chart-selection');
 const tip = () => document.body.kids.at(-1).textContent;
 pointer('pointerdown', 30); pointer('pointerup', 32);
-assert.match(tip(), /Bucket/);
+assert.match(tip(), /Bucket.*Queue time.*Median 3s.*p95 26s/);
+// Same drag from the third lane under SVG scaling as from the other two.
+pointer('pointerdown', 186, 139); pointer('pointermove', 80, 139); pointer('pointerup', 80, 139);
+assert.deepEqual(ranges.pop(), { from: start + 10000, to: end });
 for (const event of ['Escape', 'pointercancel', 'lostpointercapture', 'blur']) {
   pointer('pointerdown', 25); pointer('pointermove', 138);
   assert.equal(+band.attrs.width, 300);
@@ -65,6 +69,18 @@ const gaps = pts.map(p => ({ t: p.t }));
 assert.equal(ch.runnerSummary(gaps, 10, end).noDataS, 35);
 assert.equal(ch.waitingSummary(gaps, 10, end).noDataS, 35);
 assert.ok(!svg.textContent.includes('waiting now'));
+// A clipped first bucket and finer queue times inside an archived hour.
+const old = ch.runnerStates({ clientWidth: 390 }, [{ t: pts[0].t }, { t: pts[1].t }], {
+  stepMs: 25000, endMs: end, queueTimes: pts.map(({ t }) => ({ t, n: 0 })),
+  onSelect: r => ranges.push(r),
+});
+old.getScreenCTM = svg.getScreenCTM;
+old.cursorIndex = 1;
+for (const key of ['ArrowRight','Enter']) {
+  for (const f of old.listeners.keydown) f({ key, shiftKey: key==='ArrowRight', preventDefault() { this.defaultPrevented = true; } });
+}
+assert.deepEqual(ranges.pop(), { from: start + 10000, to: start + 30000 });
+assert.equal(ch.runnerSummary(pts.slice(0,2).map(p => ({t:p.t})),25,end).noDataS,35);
 // Callers can omit the minimum or ask for more than a single bucket.
 const { selectTime } = await import('./js/chartselect.js');
 for (const minSpan of [undefined, 15000]) {
@@ -107,6 +123,18 @@ function zoom(whole = false) {
   }
 }
 await draw();
+find(n => n.classList?.contains('queue-time-lane'));
+assert.doesNotMatch(main.textContent, /Queue time per day/);
+const tables = find(n => n.attrs['data-disclosure-key'] === 'runners-chart');
+tables.hidden = 'hidden' in tables.attrs; // The fake DOM doesn't reflect the attribute.
+assert.ok(tables.hidden);
+assert.equal(tables.firstChild, null);
+click('View data');
+assert.equal(tables.hidden, false);
+assert.equal(tables.kids.filter(n => n.tag === 'table').length, 2);
+assert.match(tables.textContent, /Queue time.*Interval.*Waits.*Median.*p95.*p99.*Fleet jobs started.*Runners chart/);
+click('Hide data');
+assert.equal(tables.hidden, true);
 zoom();
 const first = await draw();
 assert.equal(first.window, 'custom');
@@ -131,6 +159,11 @@ assert.equal((await draw()).window, '7d');
 const { handle } = await import("./js/mock.js");
 for (const mode of ['paused', 'queuestale']) {
   const d = await ov.load(ctx);
+  d.ov = await handle("GET", "/api/ui/overview?window=7d", null, mode);
+  main.replaceChildren();
+  ov.view(ctx, d);
+  assert.doesNotMatch(find(n => n.classList?.contains('waiting-lane')).textContent, /waiting now/);
+  assert.doesNotMatch(find(n => n.attrs['data-scope'] === 'tile:Utilization').textContent, /waiting now/);
   d.ov = await handle("GET", "/api/ui/overview?from=" + first.range.from + "&to=" + first.range.to, null, mode);
   main.replaceChildren();
   ov.view(ctx, d);
@@ -143,6 +176,8 @@ change({ from: daysAgo(9), to: daysAgo(6) });
 await draw(); assert.match(main.textContent, /Earlier samples have expired/);
 change({ to: daysAgo(8) });
 await draw(); assert.match(main.textContent, /Samples expired/); assert.match(main.textContent, /samples for this range have expired/);
+find(n => n.classList?.contains('queue-time-lane'));
+find(n => n.classList?.contains('waiting-lane'));
 assert.doesNotMatch(main.textContent, /Busy in/);
 click('1h'); assert.equal(query.has('to'), false); assert.equal(query.has('from'), false);
 assert.equal((await draw()).window, '1h');

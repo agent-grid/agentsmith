@@ -3,6 +3,7 @@
 import { h, s, isNum } from './dom.js';
 import { bareTime, clockRange, timeSlot } from './clock.js';
 import { selectTime } from './chartselect.js';
+import { queueTimeLane, queueTimeTip } from './queuetrend.js';
 
 function niceMax(v) {
   if (!isNum(v) || v <= 0) return 1;
@@ -15,9 +16,9 @@ function niceMax(v) {
 // Short spans show clock times; the first tick and the first tick of each new
 // day also carry the date, so an overnight range is never ambiguous. Bare
 // local times: the page says the zone once by the axis (clock.js zoneCaption).
-function tickLabel(t, spanMs, prevT) {
+function tickLabel(t, spanMs, prevT, spacing = spanMs) {
   const d = new Date(t);
-  if (spanMs <= 36 * 3600 * 1000) {
+  if (spanMs <= 36 * 3600 * 1000 || spacing < 86400e3) {
     const time = bareTime(t, spanMs < 10 * 60e3);
     const newDay = prevT === undefined || new Date(prevT).toDateString() !== d.toDateString();
     return newDay ? `${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} ${time}` : time;
@@ -111,10 +112,13 @@ export function runnerSummary(points, stepS, end) {
   };
 }
 
-// The final bucket may be shorter than one step in a custom range.
+// Both ends can be clipped on clock-aligned buckets.
 function missingSeconds(points, key, stepS, end) {
-  return (points || []).reduce((sum, p) => sum + (isNum(p[key]) ? 0
-    : end ? Math.min(stepS, (end - Date.parse(p.t)) / 1000) : stepS), 0);
+  return (points || []).reduce((sum, p, i) => {
+    if (isNum(p[key])) return sum;
+    const to = end && points[i + 1] ? Date.parse(points[i + 1].t) : end;
+    return sum + (isNum(to) ? (to - Date.parse(p.t)) / 1000 : stepS);
+  }, 0);
 }
 
 // Waiting-job facts for the Overview summary line, from queue samples.
@@ -160,13 +164,15 @@ let hatchSeq = 0;
 // points: OverviewPt[] oldest first; stepMs: the bucket length; max: the
 // fleet's runner count (the y axis tops out at it, in whole runners).
 // tip(p) → [line, sub] for the hover and keyboard tip; label names the chart.
-export function runnerStates(container, points, { height = 170, stepMs, max = 1, tip, label, yLabel, waiting = false, waitingNow = null, filtered = false, endMs, onSelect } = {}) {
+export function runnerStates(container, points, { height = 170, stepMs, max = 1, tip, label, yLabel, waiting = false, waitingNow = null, filtered = false, endMs, queueTimes, live = !endMs, onSelect } = {}) {
   if (sparkOwner && !sparkOwner.isConnected) hideSparkTip();
   const width = Math.max(320, container.clientWidth || 800);
   const left = 34, right = 6, top = yLabel ? 20 : 8, bottom = 20;
-  const laneH = waiting ? 36 : 0, laneGap = waiting ? 16 : 0;
+  const laneH = waiting ? 36 : 0, laneGap = waiting ? 22 : 0;
   const plotW = width - left - right;
+  const timeH = queueTimes ? 84 : 0, timeGap = queueTimes ? 30 : 0;
   const plotH = height - top - bottom - laneH - laneGap;
+  height += timeH + timeGap;
   const svg = frame(width, height);
   svg.classList.add('runner-states');
   const ticks = wholeTicks(max);
@@ -181,9 +187,12 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
   if (yLabel) svg.appendChild(s('text', { class: 'axis-label', x: 0, y: 10 }, yLabel));
   const n = points.length;
   if (n === 0) return svg;
-  const t0 = Math.floor(Date.parse(points[0].t) / 1000) * 1000;
-  const span = endMs ? endMs - t0 : n * stepMs;
-  const xAt = i => left + plotW * Math.min(1, i * stepMs / span);
+  const edges = points.map(p => Math.floor(Date.parse(p.t) / 1000) * 1000);
+  const t0 = edges[0], end = endMs || t0 + n * stepMs;
+  edges.push(end);
+  const span = end - t0;
+  const x = t => left + plotW * (t - t0) / span;
+  const xAt = i => x(edges[i]);
   const widthAt = i => xAt(i + 1) - xAt(i);
   const known = p => isNum(p.online_runners) && isNum(p.busy_runners);
 
@@ -262,25 +271,33 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
   });
   if (od.trim()) svg.appendChild(s('path', { class: 'outside', d: od.trim().replace(/\s+/g, ' ') }));
 
-  if (waiting) waitingLane(svg, points, { xAt, widthAt, left, right, width, laneTop: base + laneGap, laneH, hatch: id, waitingNow, live: !endMs });
+  if (waiting) waitingLane(svg, points, { xAt, widthAt, left, right, width, laneTop: base + laneGap, laneH, hatch: id, waitingNow, live });
+  if (queueTimes) queueTimeLane(svg, queueTimes, { left, right: width - right, top: height - bottom - timeH, height: timeH, x, end });
 
+  // A short zoom into archived hours can have finer queue times than
+  // runner data. Every visible interval must be reachable from any lane.
+  const bounds = queueTimes ? [...new Set([...edges, ...queueTimes.map(q => Date.parse(q.t))])].sort((a, b) => a - b) : edges;
+  const countX = bounds.length - 1;
+  const hitX = i => x(bounds[i]);
+  const hitWidth = i => hitX(i + 1) - hitX(i);
   const tipAt = i => {
     if (!tip) return;
     const r = svg.getBoundingClientRect();
-    const [line, sub] = tip(points[i]);
-    const t = t0 + i * stepMs;
-    const times = endMs ? timeSlot(t, Math.min(t + stepMs, endMs)) : clockRange(t, t + stepMs);
-    showSparkTip(svg, r.left + ((xAt(i) + widthAt(i) / 2) / width) * r.width, r.top + (top / height) * r.height,
-      [line, `${times}${sub ? ` · ${sub}` : ''}`]);
+    const j = edges.findLastIndex(t => t <= bounds[i]);
+    const [line, sub] = tip(points[j]);
+    const times = timeSlot(edges[j], edges[j + 1]);
+    const queue = queueTimes ? queueTimeTip(queueTimes, bounds[i], end) : [];
+    showSparkTip(svg, r.left + ((hitX(i) + hitWidth(i) / 2) / width) * r.width, r.top + (top / height) * r.height,
+      [line, times, ...(sub ? [sub] : []), ...queue]);
   };
-  const hitH = plotH + laneGap + laneH;
+  const hitH = height - top - bottom;
   let cur;
   const reset = () => { if (cur) cur.setAttribute('width', 0); hideSparkTip(); };
-  if (onSelect && n > 1) {
+  if (onSelect && countX > 1) {
     label += '. Shift plus Left or Right selects a range. Enter zooms. Escape cancels';
     svg.setAttribute('data-key', 'runners-chart');
     selectTime(svg, {
-      left, top, width: plotW, height: hitH, start: t0, end: t0 + span, step: stepMs, minSpan: 10000, select: onSelect, reset,
+      left, top, width: plotW, height: hitH, start: t0, end, edges: bounds, minSpan: 10000, select: onSelect, reset,
       preview(x, text) {
         if (cur) cur.setAttribute('width', 0);
         const p = new DOMPoint(x, top).matrixTransform(svg.getScreenCTM());
@@ -288,12 +305,12 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
       },
     });
   }
-  const show = keyNav(svg, n, { label, onPoint: tipAt, cursorAt: i => [xAt(i), top, widthAt(i), hitH] });
-  points.forEach((p, i) => {
-    const hit = s('rect', { x: xAt(i).toFixed(2), y: top, width: widthAt(i).toFixed(2), height: hitH, fill: 'transparent' });
+  const show = keyNav(svg, countX, { label, onPoint: tipAt, cursorAt: i => [hitX(i), top, hitWidth(i), hitH] });
+  for (let i = 0; i < countX; i++) {
+    const hit = s('rect', { x: hitX(i).toFixed(2), y: top, width: hitWidth(i).toFixed(2), height: hitH, fill: 'transparent' });
     hit.addEventListener('mouseenter', () => { if (svg.getAttribute('data-selecting') == null) show(i); });
     svg.appendChild(hit);
-  });
+  }
   cur = svg.querySelector('.cursor');
   if (cur) svg.appendChild(cur);
   svg.addEventListener('mouseleave', () => { if (document.activeElement !== svg) reset(); });
@@ -304,7 +321,7 @@ export function runnerStates(container, points, { height = 170, stepMs, max = 1,
   for (let k = 0; k < count; k++) {
     const t = t0 + (span * k) / (count - 1);
     const x = left + (plotW * k) / (count - 1);
-    svg.appendChild(s('text', { x: x.toFixed(1), y: height - 5, 'text-anchor': k === 0 ? 'start' : k === count - 1 ? 'end' : 'middle' }, tickLabel(t, span, prevT)));
+    svg.appendChild(s('text', { x: x.toFixed(1), y: height - 5, 'text-anchor': k === 0 ? 'start' : k === count - 1 ? 'end' : 'middle' }, tickLabel(t, span, prevT, span / (count - 1))));
     prevT = t;
   }
   return svg;
@@ -332,7 +349,7 @@ function waitingLane(svg, points, { xAt, widthAt, left, right, width, laneTop, l
     const x0 = xAt(start), x1 = xAt(end);
     g.appendChild(s('rect', { class: 'nodata-fill', x: x0.toFixed(1), y: laneTop, width: (x1 - x0).toFixed(1), height: laneH }));
     g.appendChild(s('rect', { x: x0.toFixed(1), y: laneTop, width: (x1 - x0).toFixed(1), height: laneH, fill: `url(#${hatch})` }));
-    if (x1 - x0 >= 96) g.appendChild(s('text', { class: 'nodata-label', x: ((x0 + x1) / 2).toFixed(1), y: (laneTop + laneH / 2 + 3).toFixed(1), 'text-anchor': 'middle' }, 'No queue data'));
+    if (x1 - x0 >= 52) g.appendChild(s('text', { class: 'nodata-label', x: ((x0 + x1) / 2).toFixed(1), y: (laneTop + laneH / 2 + 3).toFixed(1), 'text-anchor': 'middle' }, 'No data'));
     start = -1;
   };
   points.forEach((p, i) => {
@@ -577,18 +594,23 @@ export function legend(items) {
 // "<name> data" and is in the tab order, so arrow keys scroll it. key (default
 // name) lets kit/preserve.js keep it open and scrolled across refreshes.
 // Returns { button, box }; put the box under the chart.
-export function dataToggle(rows, cols, { label = 'View data', name = 'Chart', key } = {}) {
+export function dataToggle(rows, cols, { label = 'View data', name = 'Chart', key, before } = {}) {
   const k = key || name;
   const box = h('div', {
     class: 'chart-data', hidden: true, 'data-disclosure-key': k,
     tabindex: '0', role: 'region', 'aria-label': `${name} data`,
   });
   const button = h('button', { type: 'button', class: 'btn small', 'aria-expanded': 'false', 'data-key': `${k}:toggle` }, label);
+  // Lanes with different bucket widths need separate rows. Keep them
+  // together behind the same button, and build the tables only on demand.
+  const table = (items, columns, caption) => h('table', { class: 't' },
+    caption ? h('caption', null, caption) : null,
+    h('thead', null, h('tr', null, columns.map(c => h('th', { class: c.num ? 'num' : null, scope: 'col' }, c.label)))),
+    h('tbody', null, items.map(r => h('tr', null, columns.map(c => h('td', { class: c.num ? 'num' : null }, c.cell(r)))))));
   const set = open => {
     if (open && !box.firstChild) {
-      box.appendChild(h('table', { class: 't' },
-        h('thead', null, h('tr', null, cols.map(c => h('th', { class: c.num ? 'num' : null, scope: 'col' }, c.label)))),
-        h('tbody', null, rows.map(r => h('tr', null, cols.map(c => h('td', { class: c.num ? 'num' : null }, c.cell(r))))))));
+      if (before) box.appendChild(table(before.rows, before.cols, before.name));
+      box.appendChild(table(rows, cols, before ? name : null));
     }
     box.hidden = !open;
     button.setAttribute('aria-expanded', String(open));

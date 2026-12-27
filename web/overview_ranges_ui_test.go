@@ -2,63 +2,54 @@ package web
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// The daily queue time chart (SPEC.md §7): a day without jobs breaks every
-// line (a gap, never 0), days before job history are shaded, and each day's
-// tooltip carries its numbers.
-func TestQueueTrendChart(t *testing.T) {
+// Missing values break each series independently. A measured zero
+// stays visible and waits longer than a day keep their distinct heights.
+func TestQueueTimeLane(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	dom := filepath.Join(dir, "dom.mjs")
-	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
-const qt = await import("./js/queuetrend.js");
-const day = (d, n, p50, p95, p99, extra = {}) => ({ day: "2026-11-" + d, jobs_started: n, n, p50_s: p50, p95_s: p95, p99_s: p99, ...extra });
-const days = [
-  day("17", 0, null, null, null, { partial: true }), day("18", 0, null, null, null),
-  day("19", 40, 8, 60, 120), day("20", 52, 10, 90, 300), day("21", 0, null, null, null),
-  day("22", 61, 12, 100, 240), day("23", 5, 30, 200, 260, { partial: true }),
-];
-const svg = qt.trendChart(document.createElement("div"), days, { historyStart: "2026-11-19T09:30:00Z" });
-const all = []; const walk = n => { all.push(n); (n.kids || []).forEach(walk); }; walk(svg);
-const cls = n => (n.attrs && n.attrs.class) || "";
-const lines = k => all.filter(n => n.tag === "path" && cls(n).includes("trend-line") && cls(n).includes(k)).length;
-console.log("classes are space-separated: " + all.every(n => !cls(n).includes(",")));
-console.log("p50 segments " + lines("p50") + ", p95 " + lines("p95") + ", p99 " + lines("p99"));
-console.log("dots " + all.filter(n => n.tag === "circle").length);
-console.log("no history " + all.filter(n => cls(n) === "nohist").length + " " + all.some(n => n.tag === "text" && n.textContent === "no job history"));
-console.log("bars " + all.filter(n => n.tag === "rect" && cls(n).includes("trend-n")).length);
-console.log(qt.dayText(days[4]));
-console.log(qt.dayText(days[3]));
-console.log("before history " + qt.daysBeforeHistory(days, "2026-11-19T09:30:00Z"));
-console.log(qt.trendSummary(days, { queue_p50_s: 11, queue_p95_s: 95, queue_p99_s: 290 }).textContent.replace(/\s+/g, " ").replace(/ \)/g, ")").trim());
-console.log("utc on chart " + all.some(n => n.tag === "text" && /UTC/.test(n.textContent)));
+	runJS(t, fakeDOM+`
+import assert from 'node:assert/strict';
+const { runnerStates } = await import('./js/charts.js');
+const { queueTimeTip } = await import('./js/queuetrend.js');
+const start = Date.parse('2026-11-17T08:00:00Z'), hour = 3600e3;
+const at = i => new Date(start + i * hour).toISOString();
+const q = (i, n, p50_s = null, p95_s = null) => ({ t: at(i), n, p50_s, p95_s });
+const rows = [q(0, 2), q(1, 20, 0, 86400), q(2, 3, 30), q(3, 0), q(4, 40, 90, 172800), q(5, 5, 10)];
+const end = start + 6 * hour;
+const plot = queueTimes => runnerStates({ clientWidth: 640 }, rows.map(({t}) => ({t})), {
+  height: 218, stepMs: hour, endMs: end, waiting: true, queueTimes,
+});
+const svg = plot(rows);
+const lane = svg.kids.find(n => n.classList.contains('queue-time-lane'));
+assert.match(lane.textContent, /Queue time.*Median.*2d/);
+assert.doesNotMatch(lane.textContent, /UTC/);
+const median = lane.kids.find(n => n.tag === 'path' && n.classList.contains('p50'));
+assert.equal(median.attrs.d.match(/M/g).length, 2);
+assert.equal(median.attrs.d.match(/L/g).length, 2);
+const dots = lane.kids.filter(n => n.tag === 'circle' && n.classList.contains('p95'));
+assert.deepEqual(dots.map(n => +n.attrs.cx), [184, 484]);
+assert.ok(+dots[0].attrs.cy > +dots[1].attrs.cy);
+const tip = i => queueTimeTip(rows, start + i * hour, end).join(' ');
+assert.match(tip(0), /Too few jobs/);
+assert.match(tip(1), /17 Nov(?: 2026)? 01:00 to 02:00 PT.*Median 0s.*p95 1d/);
+assert.doesNotMatch(tip(2), /p95/);
+assert.match(tip(3), /No recorded waits/);
+assert.match(tip(5), /05:00 to 06:00 PT/);
+assert.match(plot([q(0, 1)]).textContent, /Too few jobs/);
+assert.match(plot([]).textContent, /No recorded waits/);
+// A two-day zoom can fit several ticks per date. Keep the times distinct.
+const zoom = runnerStates({ clientWidth: 1200 }, rows.map(({t}) => ({t})), { stepMs: hour, endMs: start + 48 * hour });
+const labels = zoom.kids.filter(n => n.tag === 'text' && n.attrs.y === '165').map(n => n.textContent);
+assert.equal(labels.length, 8);
+assert.ok(labels.every(t => t.includes(':')));
 process.exit(0);`)
-	want := strings.Join([]string{
-		"classes are space-separated: true",
-		"p50 segments 2, p95 2, p99 2",
-		"dots 12",
-		"no history 1 true",
-		"bars 4",
-		"21 Nov (UTC) · no jobs",
-		"20 Nov (UTC) · 52 jobs · median 10s · p95 1m 30s · p99 5m 00s",
-		"before history 2",
-		"Median 11s · p95 1m 35s · p99 4m 50s · over 158 jobs · slowest day 22 Nov (p95 1m 40s)",
-		"utc on chart true",
-	}, "\n")
-	if got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
-	}
 }
 
 // The mock answers longer windows like the server (SPEC.md §5.2): jobs over
-// the whole window, the sample-based fields exactly the 7-day answer, a
+// the whole window, only utilization and coverage limited to the raw week, a
 // daily trend over every day of the window, where job history starts, and
 // Capacity answering 30d for 7 days and saying so.
 func TestMockOverviewLongWindows(t *testing.T) {
@@ -76,7 +67,12 @@ const ov = w => handle("GET", "/api/ui/overview?window=" + w, undefined, "1");
 const week = await ov("7d"), month = await ov("30d"), quarter = await ov("90d");
 const same = k => JSON.stringify(week[k]) === JSON.stringify(month[k]);
 console.log("30d window " + month.window + " sample_window " + month.sample_window + " (7d: " + week.sample_window + ")");
-console.log("samples are the 7-day answer: " + ["timeseries", "utilization_pct", "coverage_pct"].every(same));
+console.log("samples are the 7-day answer: " + ["utilization_pct", "coverage_pct"].every(same));
+console.log("full axis: " + [week,month,quarter].every(o => {
+  const first = Date.parse(o.timeseries[0].t);
+  return first === Date.parse(o.queue_times[0].t) && Date.parse(o.chart_end) - first === parseInt(o.window) * 86400e3 &&
+    o.queue_times.reduce((n,q) => n + q.n, 0) === o.jobs.queue_jobs;
+}));
 console.log("jobs cover more: " + (month.jobs.count >= week.jobs.count));
 console.log("trend days 7d " + week.queue_trend.length + ", 30d " + month.queue_trend.length + ", 90d " + quarter.queue_trend.length);
 const hs = Date.parse(month.history_start);
@@ -92,6 +88,7 @@ process.exit(0);`)
 	want := strings.Join([]string{
 		"30d window 30d sample_window 7d (7d: 7d)",
 		"samples are the 7-day answer: true",
+		"full axis: true",
 		"jobs cover more: true",
 		"trend days 7d 0, 30d 31, 90d 91",
 		"history starts inside 30d, before 7d: true",
@@ -114,54 +111,14 @@ func TestOverviewLongWindowWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := string(src)
-	for _, want := range []string{"ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS)", "machine samples kept 7 days", "Job history starts", "queueTrendPanel(d, win)",
-		"[keptNote, runnersSummary("} {
+	for _, want := range []string{"ui.windowOf(ctx, '24h', OVERVIEW_WINDOWS)", "machine samples kept 7 days", "Job history starts", "d.queue_times",
+		"queueTimes: waits"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("overview.js: no %q", want)
 		}
 	}
 	if strings.Contains(s, "ui.windowPicker(ctx, win, ui.SAMPLE_WINDOWS)") {
 		t.Error("the Overview window picker still offers only the sample windows")
-	}
-}
-
-// The trend's scale reaches the data (Codex review of #214): waits of 24 h
-// and 48 h sit at different heights, and the top tick names the top.
-// Slowest day (slot 2): whole days with at least 20 jobs only.
-func TestQueueTrendScaleAndSlowestDay(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	dom := filepath.Join(dir, "dom.mjs")
-	if err := os.WriteFile(dom, []byte(fakeDOM), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
-const qt = await import("./js/queuetrend.js");
-const day = (d, n, p50, p95, p99, extra = {}) => ({ day: "2026-11-" + d, jobs_started: n, n, p50_s: p50, p95_s: p95, p99_s: p99, ...extra });
-const days = [day("20", 30, 60, 3600, 86400), day("21", 30, 120, 7200, 172800)];
-const svg = qt.trendChart(document.createElement("div"), days, {});
-const all = []; const walk = n => { all.push(n); (n.kids || []).forEach(walk); }; walk(svg);
-const p99 = all.filter(n => n.tag === "circle" && n.attrs.class === "trend-dot p99").map(n => n.attrs.cy);
-console.log("24h and 48h at different heights " + (p99.length === 2 && p99[0] !== p99[1]));
-const labels = all.filter(n => n.tag === "text").map(n => n.textContent);
-console.log("top tick " + qt.logTop(172800) + " labelled " + labels.includes("2d") + ", 1d too " + labels.includes("1d"));
-console.log("logTop 5 days " + qt.logTop(5 * 86400) + ", 100 days " + qt.logTop(100 * 86400));
-const slow = d => (qt.slowestDay(d) || { day: "none" }).day;
-console.log("slowest " + slow([
-  day("20", 25, 5, 100, 200), day("21", 19, 5, 900, 900),   // too few jobs
-  day("22", 40, 5, 300, 600), day("23", 50, 5, 999, 999, { partial: true }), // today
-]));
-console.log("none qualify " + slow([day("21", 3, 5, 900, 900), day("22", 50, 5, 100, 100, { partial: true })]));
-process.exit(0);`)
-	want := strings.Join([]string{
-		"24h and 48h at different heights true",
-		"top tick 172800 labelled true, 1d too true",
-		"logTop 5 days 604800, 100 days 8640000",
-		"slowest 2026-11-22",
-		"none qualify none",
-	}, "\n")
-	if got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
 
