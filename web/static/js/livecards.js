@@ -3,7 +3,7 @@
 // breakdowns are rows in its info button. No sentences, no toggles, and no
 // fact twice in one card.
 import { h, fmtDur, fmtNum, isNum } from './dom.js';
-import { icon } from './status.js';
+import { icon, stopMarkDetail } from './status.js';
 import * as kit from './kit/index.js';
 import { mono, dots, line, fig, figures, row, facts } from './cardparts.js';
 import { fleetGroups, waitKind, waitedS, oldList } from './waiting.js';
@@ -109,23 +109,39 @@ function pressureRows(w) {
 // "9 offline": the count, which opens the list of those machines. names: null
 // when the page does not know which ones they are.
 function machinesButton(n, word, names) {
-  if (!n) return null;
-  return line(kit.infoTip(names
-    ? h('ul', { class: 'tip-list' }, names.map(m => h('li', null, h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name))))
-    : h('a', { href: '#/machines' }, 'All machines'),
-  { label: `${fmtNum(n)} ${word}: list the machines`, key: `machines:${word}`, face: [word === 'offline' ? icon('warn') : null, mono(fmtNum(n)), ` ${word}`] }));
+  const stopped = word === 'stopped', label = stopped ? 'stopped on purpose' : word;
+  const list = names
+    ? h('ul', { class: 'tip-list' }, names.map(m => h('li', null,
+      h('a', { href: `#/machines/${encodeURIComponent(m.id)}` }, m.display_name),
+      stopped ? h('div', { class: 'muted' }, `Marked ${stopMarkDetail(m.stopped)}`) : null)))
+    : h('a', { href: MACHINES }, 'All machines');
+  return line(kit.infoTip(list, {
+    label: `${fmtNum(n)} ${label}: list the machines`, key: `machines:${word}`,
+    face: [word === 'offline' ? icon('warn') : null, mono(fmtNum(n)), ` ${label}`],
+  }));
 }
 
 // machines: the page's machine list, or null. inScope(m): whether a machine is
 // one the counts are of.
 function machinesTile(d, { machines, inScope }) {
   const m = d.machines, up = m.total > 0 && m.online === m.total;
-  const pick = (n, test) => { const l = (machines || []).filter(x => inScope(x) && test(x)); return l.length === n ? l : null; };
+  const down = x => x.status === 'offline' && !drainHolds(x);
+  const button = (word, test) => {
+    const n = m[word];
+    if (!n) return null;
+    // The list and counts load separately. Never replace the count with the list length.
+    const names = (machines || []).filter(x => inScope(x) && test(x));
+    return machinesButton(n, word, names.length === n ? names : null);
+  };
   return kit.statTile({
     label: 'Machines online', value: m.online, of: `of ${m.total}`, href: `${MACHINES}?status=online`,
     // The list has no filter that leaves draining machines out.
     hrefNote: m.draining ? `opens the ${fmtNum(m.online + m.draining)} machines that are not offline: draining ones are listed too` : null, tone: up ? 'ok' : null,
-    sub: [machinesButton(m.offline, 'offline', pick(m.offline, x => x.status === 'offline' && !drainHolds(x) && !x.stopped)), machinesButton(m.draining, 'draining', pick(m.draining, drainHolds))],
+    sub: [
+      button('offline', x => down(x) && !x.stopped),
+      button('draining', drainHolds),
+      button('stopped', x => down(x) && x.stopped),
+    ],
     info: ['Online: a heartbeat in the last 30 s.', 'A draining machine counts only as draining.'],
   });
 }

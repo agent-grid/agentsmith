@@ -63,19 +63,52 @@ process.exit(0);`)
 	}
 }
 
-// The Overview's "1 offline" names the offline machine when another one is
-// marked as stopped, which the count leaves out.
+// The card uses the server's counts. Each button names just its machines,
+// even when a drain and a stop overlap or the runner filter changes.
 func TestOfflineListSkipsStopped(t *testing.T) {
-	if got := runJS(t, fakeDOM+`
-const { liveTiles } = await import('./js/livecards.js');
-const machine = (name, extra) => ({ id: 'm_' + name, display_name: name, status: 'offline', ...extra });
-const d = { machines: { total: 2, online: 0, offline: 1, draining: 0, stopped: 1 }, runners: { total: 0, online: 0, busy: 0, offline: 0 }, waiting: { total: 0, groups: [] } };
-const tiles = liveTiles(d, { at: new Date().toISOString(), waiting: 0, running: 0 }, { machines: [machine('build-1'), machine('build-2', { stopped: { by: 'runners', at: new Date().toISOString() } })], inScope: () => true });
-const links = [];
-const walk = n => { if (n.tag === 'a') links.push(n.attrs.href); (n.kids || []).forEach(walk); };
-tiles.forEach(walk);
-console.log(links.filter(h => h && h.startsWith('#/machines/')).join(' '));
-process.exit(0);`); got != "#/machines/m_build-1" {
-		t.Fatal(got)
+	t.Parallel()
+	got := runJS(t, cardHarness+liveCards+`
+const ctx = { query: new URLSearchParams("window=24h"), reload() {}, repaint() {} };
+const d = await ov.load(ctx);
+const machine = (id, by, state) => ({ id, display_name: id, status: "offline", runners: {},
+  stopped: by && { by, at: "2026-01-02T03:04:00Z" }, drain: state && { state } });
+const spare = machine("build-2", "scaler", "overridden");
+d.machines = [machine("build-1"), spare, machine("build-3", "user", "drained"), machine("build-4", "runners"),
+  { ...machine("build-5"), status: "online" }];
+function draw(counts) {
+  d.ov.machines = counts;
+  ctx.main = new Node("main");
+  ov.view(ctx, d);
+  console.log(show(read(ctx.main, "Machines online")));
+}
+draw({ total: 5, online: 1, offline: 1, draining: 1, stopped: 2 });
+let tile;
+walk(ctx.main, n => { if (n.attrs["data-scope"] === "tile:Machines online") tile = n; });
+walk(tile, n => {
+  if (has(n, "infotip-btn") && has(n, "text") && n.kids.some(k => k.tag === "svg")) console.log("warn:", text(n));
+  if (n.attrs["data-tip-key"] === "machines:stopped") walk(n, x => { if (x.tag === "li") console.log(text(x)); });
+});
+d.ov.runner_scope = { scoped: true, labels: ["linux"] };
+d.labelSel.byMachine = { "build-2": { total: 1 } };
+draw({ total: 1, online: 0, offline: 0, stopped: 1 });
+delete spare.stopped;
+draw({ total: 1, online: 0, offline: 0, stopped: 1 }); // reads disagree
+draw({ total: 1, online: 0, offline: 1 }); // cleared, still down
+spare.status = "online";
+draw({ total: 1, online: 1, offline: 0 });
+d.machines = null;
+draw({ total: 3, online: 1, offline: 1, stopped: 1 });
+process.exit(0);`)
+	want := `1 of 5 | (1 offline: build-1 #/machines/build-1) | (1 draining: build-3 #/machines/build-3) | (2 stopped on purpose: build-2 #/machines/build-2, build-4 #/machines/build-4)
+warn: 1 offline
+build-2 Marked by the scaler, 1 Jan, 19:04 PT
+build-4 Marked because every runner is stopped or held, 1 Jan, 19:04 PT
+0 of 1 | (1 stopped on purpose: build-2 #/machines/build-2)
+0 of 1 | (1 stopped on purpose: All machines #/machines)
+0 of 1 | (1 offline: build-2 #/machines/build-2)
+1 of 1 [ok]
+1 of 3 | (1 offline: All machines #/machines) | (1 stopped on purpose: All machines #/machines)`
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
