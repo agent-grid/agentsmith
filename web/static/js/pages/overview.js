@@ -443,7 +443,7 @@ function liveRow(d, ls, fw, opts) {
 // when the read is current and complete and no runner is busy either.
 function noLiveJobs(d, ls) {
   const old = ls.stale || ls.staleWaits, sure = d.live_runners ? ls.sure : d.runners.busy || 0;
-  const busy = [sure ? `${fmtNum(sure)} busy ${sure === 1 ? 'runner' : 'runners'} reported by agents` : null, ls.maybe ? mayBe(ls) : null].filter(Boolean).join(' · ');
+  const busy = [sure ? `${fmtNum(sure)} busy ${sure === 1 ? 'runner' : 'runners'} reported by agents` : null, ls.maybe ? mayBe(ls.maybe, sure > 0) : null].filter(Boolean).join(' · ');
   if (old) return `${old.asOf ? `Nothing was running or waiting ${asOf(old.asOf)}` : 'Running and waiting jobs are not known: GitHub has not synced yet'}${busy ? ` · ${busy}` : '.'}`;
   if (!busy && !ls.unread) return 'Nothing running or waiting.';
   return [`No running or waiting jobs at the last GitHub read${ls.readAt ? `, ${fmtAgo(ls.readAt)}` : ''}`,
@@ -911,7 +911,7 @@ export function view(ctx, data) {
   const old = ls.stale || ls.staleWaits;
   const liveHead = [h('h2', null, 'Live jobs'),
     old ? staleMark(old) : null,
-    ls.total && (!ls.stale || ls.stale.asOf) ? h('span', { class: 'muted small' }, `${ls.behind ? 'GitHub showed ' : ''}${fmtNum(ls.running)} running${note(ls.runningEarlier)} · ${fmtNum(ls.waiting)} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${fmtNum(ls.finished)} probably finished` : ''}${ls.unconfirmed ? ` · ${fmtNum(ls.unconfirmed)} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
+    ls.total && (!ls.stale || ls.stale.asOf) ? h('span', { class: 'muted small' }, `${ls.behind && ls.behind !== 'maybe' ? 'GitHub showed ' : ''}${fmtNum(ls.running)} running${note(ls.runningEarlier)} · ${fmtNum(ls.waiting)} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${fmtNum(ls.finished)} probably finished` : ''}${ls.unconfirmed ? ` · ${fmtNum(ls.unconfirmed)} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
     cut ? h('span', { class: 'muted small', 'data-scope': 'live-cut' }, `Showing the first ${ls.rows.length} of ${ls.total}`) : null];
   main.appendChild(panelWith(liveHead, cut ? kit.action({ label: 'View in Jobs', href: OPEN_JOBS_HREF, icon: 'arrow-right', small: true }) : null,
     ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: noLiveJobs(d, ls), action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),

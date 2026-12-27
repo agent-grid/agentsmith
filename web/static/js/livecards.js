@@ -187,7 +187,7 @@ function readLine(ls, earlier, age = true) {
   return [parts.length ? h('div', { class: 'stat-line muted', 'data-scope': 'job-read' }, parts) : null,
     ls.unread ? h('div', { class: 'stat-line muted', 'data-scope': 'unread' }, ls.unread) : null];
 }
-const JOBS_SCOPE = 'Counts the watched repos, or the selected ones. A runner filter does not apply.';
+const JOBS_SCOPE = 'GitHub\'s number counts the watched repos, or the selected ones. A runner filter does not apply.';
 const UNCONFIRMED = 'Not confirmed: GitHub\'s last read did not show these jobs. They are in neither job count.';
 
 // Jobs are last known while ls.stale is set (stale.js); without any sync
@@ -209,8 +209,9 @@ function waitingTile(ls, kinds, known, queueHref, jobsHref) {
   });
 }
 
-// Busy runners that could be on these jobs or on other projects'.
-export const mayBe = ls => `${fmtNum(ls.maybe)} ${ls.sure ? 'more' : `busy ${ls.maybe === 1 ? 'runner' : 'runners'}`} may be on these`;
+// n busy runners that could be on these jobs. more: beside others that are;
+// next to GitHub's own number it would read as added to that one.
+export const mayBe = (n, more) => `${fmtNum(n)} ${more ? 'more' : `busy ${n === 1 ? 'runner' : 'runners'}`} may be on these`;
 const ONE = { agent: 'With agent', 'no-agent': 'Without agent', elsewhere: 'Elsewhere' };
 function runningTile(ls, known, jobsHref) {
   const { running: n, onFleet = 0, onOwn = 0, finished = 0 } = ls;
@@ -231,11 +232,11 @@ function runningTile(ls, known, jobsHref) {
   return kit.statTile({
     id: 'Running', label: 'Jobs running', value: !known ? null : agents ? ls.sure : some ? h('span', { class: 'stat-words' }, 'More than GitHub showed') : n,
     href: agents ? MACHINES : running, hrefNote: agents ? BY_MACHINE : null, stale: old && !agents ? staleMark(old) : null,
-    sub: !known ? null : [agents ? line(`From ${from}`) : null, some ? line(h('a', { class: 'stat-link', href: MACHINES }, mono(fmtNum(ls.sure)), ` from ${from}`)) : null, ls.behind && ls.maybe ? line(mayBe(ls)) : null, showed, agents && old ? line(staleMark(old)) : null,
+    sub: !known ? null : [agents ? line(`From ${from}`) : null, some ? line(h('a', { class: 'stat-link', href: MACHINES }, mono(fmtNum(ls.sure)), ` from ${from}`)) : null, some && ls.maybe ? line(mayBe(ls.maybe, true)) : ls.behind === 'maybe' ? line(mayBe(ls.sure + ls.maybe)) : null, showed, agents && old ? line(staleMark(old)) : null,
       all ? line(n === 1 ? ONE[all[0]] : `All ${ONE[all[0]].toLowerCase()}`) : null,
       figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2], null, p[3]))), done]),
       ...readLine(ls, ls.runningEarlier, !showed)],
-    info: ['Jobs in progress on any runner, as of GitHub\'s last read. When the busy runners outnumber the jobs GitHub showed on them, the card says so. A busy runner can also be on a job of a repo that isn\'t watched, which GitHub\'s number leaves out.', JOBS_SCOPE, ls.unconfirmed ? UNCONFIRMED : null, ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
+    info: ['Jobs in progress on any runner, as of GitHub\'s last read. When the busy runners outnumber the jobs GitHub showed on them, the card says so. A busy runner can also be on a job of a repo that isn\'t watched.', JOBS_SCOPE, ls.unconfirmed ? UNCONFIRMED : null, ls.runningEarlier ? facts([row('earlier', 'Read earlier', lastRead(ls.runningEarlier))]) : null,
       'Likely done: its runner went idle, GitHub still shows it running. Not in the number.'].filter(Boolean),
   });
 }
