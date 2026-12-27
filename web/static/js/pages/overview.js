@@ -719,7 +719,7 @@ function runnersChart(ctx, d, win, fw, ls) {
     onSelect: range => zoomTo(ctx, r, range),
     max: Math.max(total, sum.maxOnline, ...pts.map(p => (isNum(p.outside_busy_runners) ? Math.ceil(p.outside_busy_runners) : 0))),
     yLabel: 'Runners',
-    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets. Rising stripes mean no data.${rs?.scoped ? '' : " Falling stripes show idle runners that can't take waiting jobs."}`,
+    label: `Busy and online fleet runners, busy runners without an agent, waiting jobs, and median and p95 queue times, ${words}, ${bucket} buckets. Rising stripes mean no data${rs?.scoped ? '' : ". Falling stripes show idle runners that can't take waiting jobs"}`,
     tip,
   })));
   // Under a runner scope idle_cant_take is null (fleet-wide data only).
