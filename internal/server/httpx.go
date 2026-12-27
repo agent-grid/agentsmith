@@ -114,15 +114,56 @@ type overviewWindow struct {
 	name, sampleWindow    string
 	from, to, last        time.Time
 	sampleFrom, queueFrom time.Time
+	archiveTo             time.Time // zero unless the selection contains a whole UTC hour that starts before the raw cutoff
 	bucket                time.Duration
 	custom                *api.OverviewRange
 }
 
 func presetOverviewWindow(name string, d time.Duration, now time.Time) overviewWindow {
-	sampleWindow, sd := sampleSpan(name, d)
-	from := now.Add(-sd)
-	return overviewWindow{name: name, sampleWindow: sampleWindow, from: now.Add(-d), to: now, last: now,
-		sampleFrom: from, queueFrom: from.Add(-queueSampleSpanMax), bucket: bucketFor(sd)}
+	now = now.UTC().Truncate(time.Second)
+	return newOverviewWindow(name, now.Add(-d), now, now)
+}
+
+func newOverviewWindow(name string, from, to, now time.Time) overviewWindow {
+	d := to.Sub(from)
+	cut := now.Truncate(time.Second).Add(-store.SampleRetention)
+	// A retained queue reading just before from may still cover it.
+	w := overviewWindow{name: name, from: from, to: to, last: to, sampleFrom: maxTime(from, cut),
+		queueFrom: maxTime(from.Add(-queueSampleSpanMax), cut), bucket: bucketFor(d)}
+	w.sampleWindow, _ = sampleSpan(name, d)
+	// The janitor may already have archived part of the hour at cut.
+	// Read that part too when the entire hour fits in the selection.
+	afterCut := cut.Add(-time.Second).Truncate(time.Hour).Add(time.Hour)
+	if end := minTime(to, afterCut).Truncate(time.Hour); !end.Add(-time.Hour).Before(from) {
+		w.archiveTo = end
+	}
+	switch {
+	case d > 30*24*time.Hour:
+		w.bucket = 6 * time.Hour
+	case d > 14*24*time.Hour:
+		w.bucket = 3 * time.Hour
+	case d > store.SampleRetention || !w.archiveTo.IsZero():
+		w.bucket = time.Hour
+	case name == "custom":
+		w.bucket = customOverviewBucket(d)
+	}
+	if name == "custom" {
+		w.last, w.sampleWindow = to.Add(-time.Second), name
+		w.custom = &api.OverviewRange{From: from, To: to, StepS: int(w.bucket / time.Second)}
+		if w.sampleFrom.Before(to) {
+			w.custom.SampleFrom = new(w.sampleFrom)
+		}
+	}
+	return w
+}
+
+// Only the grid moves. Queries still start at from and the first bucket
+// is clipped there, even when the archive has no rows.
+func (w overviewWindow) origin(step time.Duration) time.Time {
+	if !w.archiveTo.IsZero() {
+		return w.from.Truncate(step)
+	}
+	return w.from
 }
 
 func parseOverviewWindow(w http.ResponseWriter, r *http.Request, now time.Time) (overviewWindow, bool) {
@@ -161,28 +202,11 @@ func parseOverviewWindow(w http.ResponseWriter, r *http.Request, now time.Time) 
 		return overviewWindow{}, false
 	}
 	d := to.Sub(from)
-	if d < 10*time.Second || d > 7*24*time.Hour || to.After(now) {
-		badRequest(w, "range must last 10 seconds to 7 days and end no later than now")
+	if d < 10*time.Second || d > store.OverviewRetention || to.After(now) {
+		badRequest(w, "range must last 10 seconds to 90 days and end no later than now")
 		return overviewWindow{}, false
 	}
-	bucket := customOverviewBucket(d)
-	retained := now.Truncate(time.Second).Add(-store.SampleRetention)
-	start := from
-	if start.Before(retained) {
-		start = retained
-	}
-	// A queue reading before the selection can still cover its start,
-	// but never read expired rows waiting for the next janitor run.
-	queueFrom := start.Add(-queueSampleSpanMax)
-	if queueFrom.Before(retained) {
-		queueFrom = retained
-	}
-	bounds := &api.OverviewRange{From: from, To: to, StepS: int(bucket / time.Second)}
-	if start.Before(to) {
-		bounds.SampleFrom = &start
-	}
-	return overviewWindow{name: "custom", sampleWindow: "custom", from: from, to: to, last: to.Add(-time.Second),
-		sampleFrom: start, queueFrom: queueFrom, bucket: bucket, custom: bounds}, true
+	return newOverviewWindow("custom", from, to, now), true
 }
 
 func customOverviewBucket(d time.Duration) time.Duration {

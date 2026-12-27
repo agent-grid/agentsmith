@@ -7,7 +7,7 @@
 //                  runner (reserved), build-1's two Linux runners and
 //                  laptop-1's mac runner without mac-ci. build-2's Linux
 //                  runners are busy with acme/api. Queue samples began 18 h
-//                  ago: before that the chart's lane reads "No queue data".
+//                  ago: before that the chart's lane reads "No data".
 //
 //   ?mock=saturated  #187: seven acme/web jobs have waited 49 minutes for
 //                  [self-hosted, macOS, mac-ci]. The two runners that match
@@ -447,36 +447,25 @@ export function capabilities(runners, waiting, demand, listing = NO_LISTING) {
   return { capability: rows.slice(0, 20), capability_more: Math.max(0, rows.length - 20), capability_unlabelled: unlabelled };
 }
 
-// Queue samples for a series of the other mock states: recording began
-// `since`; before it every bucket is null ("No queue data"), never 0.
-// jobs: [{ created, start }] ms; a job waits over [created, start).
-// fleetJobs: every repo's, for idle_cant_take, which stays fleet-wide
-// under a project filter (jobs: the filter's).
-export function queueFields(bt, b1, jobs, since, now, idleCantTake = 0, fleetJobs = jobs) {
-  if (b1 <= since || bt > now) return { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null };
-  const waits = j => j.created < b1 && j.start > Math.max(bt, since) && j.created <= now;
-  let n = 0, oldest = 0;
-  for (const j of jobs) {
-    if (waits(j)) {
-      n++;
-      oldest = Math.max(oldest, Math.min(j.start, b1, now) - j.created);
-    }
-  }
-  const fleetWaited = fleetJobs === jobs ? n > 0 : fleetJobs.some(waits);
-  return { waiting_jobs: n, waiting_oldest_s: n ? Math.round(oldest / S) : 0, idle_cant_take: fleetWaited ? idleCantTake : 0 };
-}
-
-// Regroup the same simulated reads at every zoom. Between reads the
-// previous sample holds. The simulator has no recorded idle-runner band.
-export function queueSamples(a, b, jobs, since, interval) {
+// Regroup the same simulated reads at every zoom. A reading holds until
+// the next one. Jobs wait over [created, start), in milliseconds.
+export function queueSamples(a, b, jobs, since, interval, liveAt) {
   const out = { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null };
   if (a >= b || b <= since) return out;
+  const read = t => {
+    let n = 0, oldest = 0;
+    for (const j of jobs) {
+      if (j.created <= t && t < j.start) {
+        n++;
+        oldest = Math.max(oldest, t - j.created);
+      }
+    }
+    out.waiting_jobs = Math.max(out.waiting_jobs, n);
+    out.waiting_oldest_s = Math.max(out.waiting_oldest_s, Math.round(oldest / S));
+  };
   const step = interval * S;
-  for (let t = since + Math.max(0, Math.floor((a - since) / step)) * step; t < b; t += step) {
-    const read = queueFields(t, t + 1, jobs, since, t);
-    out.waiting_jobs = Math.max(out.waiting_jobs, read.waiting_jobs);
-    out.waiting_oldest_s = Math.max(out.waiting_oldest_s, read.waiting_oldest_s);
-  }
+  for (let t = since + Math.max(0, Math.floor((a - since) / step)) * step; t < b; t += step) read(t);
+  if (liveAt !== undefined) read(liveAt);
   return out;
 }
 
@@ -1092,58 +1081,51 @@ function picture(now, only = null, scope = null, history = null) {
   return { ...own, waiting, capability: { ...pic.capability, capability, ...(left ? { capability_unmatched: left } : {}) } };
 }
 
-const WIN = { '1h': 3600, '24h': 86400, '7d': 7 * 86400 };
-const STEP = { '1h': 60, '24h': 300, '7d': 3600 };
 const QUEUE_SINCE = T0 - 18 * HOUR;
-
-// Both Overview charts end at the last whole second or at the selected
-// upper bound. Neither edge extends to an aligned minute or hour.
-export function overviewBins(win, now, custom) {
-  const to = custom ? custom.to : Math.floor(now / S) * S;
-  const from = custom ? custom.sampleFrom : to - WIN[win] * S;
-  const step = (custom ? custom.range.step_s : STEP[win]) * S;
-  const bins = [];
-  for (let t = from; t < to; t += step) bins.push([t, Math.min(t + step, to)]);
-  return bins;
-}
 
 // Each historical episode gives start and end ages, peak waiting and idle
 // runners that could not take those jobs. From fixture load onward, sample
 // the open jobs instead. Zooming and polling never move an earlier read.
-function series(bins, now, only, history, live) {
+function series(bins, now, only, period, live) {
   const lane = inFilter(only, FX.LANE_REPO);
   const readBefore = t => T0 + Math.floor((t - 1 - T0) / MIN) * MIN;
   const queue = FX.QUEUE?.(now);
-  const until = queue?.stale ? Date.parse(queue.read_at) : FX.PAUSED ? PAUSED_SINCE : now;
+  const until = queue?.stale ? Date.parse(queue.read_at) : FX.PAUSED ? PAUSED_SINCE : Infinity;
   const pts = [];
-  for (const [bt, b1] of bins) {
+  for (const [t, b1] of bins) {
+    const bt = Math.max(t, period.sampleFrom);
+    if (bt >= b1) {
+      pts.push({ t: iso(t), busy_runners: null, online_runners: null, cpu_pct: null, waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
+      continue;
+    }
     const x = bt / HOUR;
     // Busy 2–4 of 8: the chart's headroom the waiting jobs can't use.
     const busy = Math.round((3 + Math.sin(x * 0.9) * 0.8 + Math.sin(x * 2.3) * 0.4) * 100) / 100;
-    const p = { t: iso(bt), jobs_started: Math.max(0, Math.round(2 + Math.sin(x * 1.7) * 2)), busy_runners: busy, online_runners: RUNNERS.length, cpu_pct: Math.round(busy * 9 + 8), outside_busy_runners: 0 };
-    if (history) Object.assign(p, history.activity(bt, b1));
+    const p = { t: iso(t), busy_runners: busy, online_runners: RUNNERS.length, cpu_pct: Math.round(busy * 9 + 8) };
     // No queue sample while sync is paused: no data, never 0.
-    if (b1 <= QUEUE_SINCE || bt >= until) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
+    const read = readBefore(Math.min(!period.range && b1 === period.to ? b1 + S : b1, until));
+    if (read < Math.max(QUEUE_SINCE, period.cutoff) || bt >= until) Object.assign(p, { waiting_jobs: null, waiting_oldest_s: null, idle_cant_take: null });
     else {
       let n = 0, oldest = 0, cant = 0;
-      const read = readBefore(Math.min(b1, until));
       for (const [s, e, most, idle] of EPISODES) {
         const s0 = T0 - s, e0 = T0 - e;
         // Episodes are half-open too. A bucket spanning the end must
         // see the same maximum as its smaller parts.
         const end = Math.min(read, readBefore(e0));
         if (bt < e0 && end > Math.max(s0, QUEUE_SINCE)) {
+          p.busy_runners = 4;
           const frac = (end - s0) / (e0 - s0);
-          n = Math.max(n, Math.max(1, Math.round(most * frac)));
+          const peak = Math.max(1, Math.round(most * frac));
+          n = Math.max(n, e ? peak : Math.min(peak, live.waiting));
           oldest = Math.max(oldest, Math.round((end - s0) / S));
           cant = Math.max(cant, idle);
         }
       }
       // Recorded episodes belong to the fixture's lane repo. Open
       // totals already follow the project filter and exclude pending jobs.
-      if (n || read >= T0) p.busy_runners = 4;
-      if (!lane) n = oldest = 0;
+      if (!lane || !n) n = oldest = 0;
       if (read >= T0) {
+        p.busy_runners = 4;
         n = Math.max(n, live.waiting);
         if (live.waiting) oldest = Math.max(oldest, (read - Date.parse(live.oldest_created_at)) / S);
         cant = Math.max(cant, EPISODES.at(-1)[3]);
@@ -1159,7 +1141,10 @@ function series(bins, now, only, history, live) {
 // selections aggregate the same jobs, including each running job once.
 const DAILY = { 'acme/web': 150, 'acme/api': 62 };
 const HISTORY_DAYS = 9;
-export const waitingHistoryStart = () => iso(T0 - HISTORY_DAYS * DAY);
+export function waitingHistoryStart(jobs = JOBS) {
+  // Fixture timestamps are whole UTC seconds, already in sortable order.
+  return jobs.reduce((first, j) => !first || j.created_at < first ? j.created_at : first, null);
+}
 
 function completedJobs() {
   const out = [];
@@ -1173,6 +1158,9 @@ function completedJobs() {
       if (active >= 0) { running.splice(active, 1); continue; }
       const age = Math.floor((i + 0.75) * DAY / count / S);
       if (age < 3) continue; // leave room for a wait, a run and a completion
+      // A quiet half-day beyond raw retention. Leave one start per repo
+      // so the long chart has a real low-count gap inside job history.
+      if (i >= 7.25 * count && i < 7.75 * count && i !== Math.floor(7.5 * count)) continue;
       const queue = Math.min(age - 2, i % 17 ? 5 + i % 35 : 310 + i % 210);
       const j = job(repo, wf, name, labels, age, null);
       const duration = Math.min(age - queue - 1, 90 + (i * 173) % 820);
@@ -1203,35 +1191,36 @@ export function runnerScope(filter, scope, runners = RUNNERS, groups = FX.GROUPS
 }
 
 // filter: the request's runner filter (selectedRunners), or null.
-export function waitingOverview(win, now, only = null, filter = null, custom = null, readHistory) {
+export function waitingOverview(win, now, only = null, filter = null, period, history) {
   const open = LIVE.filter(j => inFilter(only, j.repo)).sort((a, b) => b.created_at.localeCompare(a.created_at));
   const live = openTotals(open);
-  const history = readHistory?.(JOBS);
   const scope = selectedRunners(filter, only), pic = picture(now, only, scope, history?.fleet), runners = scope || RUNNERS;
   const online = runners.length, busy = runners.filter(r => r.busy).length;
   const hosts = scope ? new Set(scope.map(r => r.machine)).size : MACHINES.length;
   // The fixture simulates one fleet curve. Scale its busy average by
   // the selected share of runners instead of assigning them all the work.
-  const bins = overviewBins(win, now, custom);
-  const points = series(bins, now, only, history, live).map(p => ({
-    ...p, online_runners: online || null,
-    busy_runners: online ? Math.round(Math.min(1, p.busy_runners / RUNNERS.length) * online * 100) / 100 : null,
+  const samples = bins => series(bins, now, only, period, live).map(p => ({
+    ...p, online_runners: p.online_runners === null ? null : online || null,
+    busy_runners: online && p.busy_runners !== null ? Math.round(Math.min(1, p.busy_runners / RUNNERS.length) * online * 100) / 100 : null,
     cpu_pct: online ? p.cpu_pct : null, idle_cant_take: scope ? null : p.idle_cant_take,
   }));
-  const sampled = online && points.length;
-  const used = sampled && points.reduce((sum, p, i) => sum + p.busy_runners * (bins[i][1] - bins[i][0]), 0);
+  const points = period ? samples(period.chart.bins) : [];
+  const sampled = period && online && period.sampleFrom < period.to;
+  const stats = sampled && (period.stats === period.chart.bins ? points : samples(period.stats));
+  const used = sampled && stats.reduce((sum, p, i) => {
+    const [a, b] = period.stats[i];
+    return sum + p.busy_runners * (b - a);
+  }, 0);
   return {
     window: win,
     ...(scope ? { runner_scope: runnerScope(filter, scope) } : {}),
     machines: { total: hosts, online: hosts, busy: new Set(runners.filter(r => r.busy).map(r => r.machine)).size, offline: 0, draining: 0 },
     runners: { total: online, online, busy, offline: 0, draining: 0, reserved: pic.reserved },
-    ...history?.fields,
+    ...(history?.fields || { github: fixtureGitHub(now) }),
     coverage_pct: sampled ? 100 : 0,
-    utilization_pct: sampled ? Math.round(1000 * used / (online * (bins.at(-1)[1] - bins[0][0]))) / 10 : null,
+    utilization_pct: sampled ? Math.round(1000 * used / (online * (period.to - period.sampleFrom))) / 10 : null,
     running: open.slice(0, LIVE_CAP), live,
-    ...(custom && { range: custom.range }),
-    timeseries: points,
-    github: fixtureGitHub(now),
+    timeseries: points.map((p, i) => ({ ...p, ...history.activity[i] })),
     agents: { behind: 0, ahead: 0, rejected: 0 },
     draining: [],
     exposed: [],

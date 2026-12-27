@@ -96,6 +96,19 @@ func (sc *overviewScope) samples(in []store.JobSample) []store.JobSample {
 	return out
 }
 
+// runnerHours clips each observed pair like samples, before weighting.
+// The archive rows belong to this request alone.
+func (sc *overviewScope) runnerHours(in []store.RunnerHour) []store.RunnerHour {
+	out := in[:0]
+	for _, h := range in {
+		if n, ok := sc.machines[h.MachineID]; ok {
+			h.Online, h.Busy = min(h.Online, n), min(h.Busy, n)
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 func (sc *overviewScope) machineIDs(in []string) []string {
 	return slices.DeleteFunc(slices.Clone(in), func(id string) bool { _, ok := sc.machines[id]; return !ok })
 }

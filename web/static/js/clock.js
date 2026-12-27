@@ -1,7 +1,7 @@
 // Clock times in the viewer's own time zone. Every clock time the dashboard
 // shows names its zone ("14:42 PT"), so a local time never reads as UTC;
 // charts keep bare tick labels and say the zone once (zoneCaption). UTC-day
-// views (queuetrend.js, capacity_demand.js) say UTC themselves.
+// views (capacity_demand.js) say UTC themselves.
 
 const HM = { hour: '2-digit', minute: '2-digit', hour12: false };
 
