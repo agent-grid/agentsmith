@@ -287,6 +287,11 @@ export const SCENARIOS = [
     const hidden = () => page.run(() => !document.querySelector('.spark-tip:not([hidden])'));
     await page.goto('/?mock=waiting#/overview?window=7d');
     await page.see(chart);
+    // Focus scrolls the chart into view. Let that scroll finish before the
+    // selection keys show a tooltip, since scrolling dismisses the tooltip.
+    await page.run(s => document.querySelector(s).focus(), chart);
+    await page.check();
+    await page.focus('focusing the Runners chart');
     // A refresh requested before the selection must not replace its scale
     // or dismiss its readout when the answer arrives. Resize cancels it.
     await page.run(async () => {
