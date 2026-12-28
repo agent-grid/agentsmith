@@ -112,7 +112,7 @@ func TestWindowsFleetListLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	for scenario, step0 := range map[string]string{"fleet0": "Still needed on: mini-1, mini-2, box-1", "fleet": "no step 0"} {
-		got := runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+		got := runJS(t, waitForJS+`await import("`+filepath.ToSlash(dom)+`");
 sessionStorage.setItem("agentsmith.mock", "`+scenario+`");
 sessionStorage.setItem("agentsmith.mock.authed", "1");
 globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
@@ -124,8 +124,7 @@ const d = f.openRunOnFleet({ paused: false, reload() {} }, "acme/web");
 const text = n => n.textContent.replace(/\s+/g, " ").trim();
 const all = n => [n, ...(n.kids || []).flatMap(all)];
 const machines = () => all(d).filter(n => n.tag === "li" && n.classList.contains("fleet-machine"));
-await new Promise(r => setTimeout(r, 800)); // the first render; the next poll is 3 s away
-for (let i = 0; i < 400 && !machines().length; i++) await new Promise(r => setTimeout(r, 25));
+await waitFor(() => machines().length, "the fleet machine list");
 const rows = machines();
 const win = rows.find(n => text(n).includes("win-1"));
 console.log([rows.length, text(win), win.classList.contains("ineligible"), all(win).filter(n => n.tag === "input").map(i => i.attrs.type + ":" + i.disabled).join(","),
