@@ -19,6 +19,9 @@ func (l *liveFixture) alerts() []string {
 	l.t.Helper()
 	out := []string{}
 	for _, a := range l.read().Alerts {
+		if a.Code == "guard_watch" {
+			continue // on the settings card only
+		}
 		out = append(out, strings.TrimSpace(a.Code+" "+map[string]string{l.id[0]: "1", l.id[1]: "2"}[a.MachineID]))
 		if a.Text == "" || a.Severity == "" || (a.MachineID != "") != (a.Machine != "") {
 			l.t.Errorf("alert %+v", a)
@@ -71,7 +74,8 @@ func TestScalerAlerts(t *testing.T) {
 		"no guard": {waiting, func(l *liveFixture) {
 			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
 			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden", Definite: true} })
-		}, 14, []string{"cant_read 1", "cant_read 2"}},
+			l.e.srv.readGuards(l.t.Context()) // the loop has begun
+		}, 14, []string{"guard_unread"}},
 		"never idle":       {waiting, func(l *liveFixture) { l.on(1); l.down[1] = true; l.az.power(1, vmRunning) }, 15, []string{"cant_read 2", "start_slow 1"}},
 		"limit":            {waiting, func(l *liveFixture) { l.limit(0.001) }, 2, []string{"limit_reached"}},
 		"certificate ends": {waiting, func(l *liveFixture) { l.az.set(func() { l.az.ends = l.e.now().Add(13 * 24 * time.Hour) }) }, 1, []string{"certificate"}},

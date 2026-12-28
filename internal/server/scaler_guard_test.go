@@ -439,26 +439,26 @@ func TestGuardAlerts(t *testing.T) {
 	}{
 		"renewed":                     {0, nil, nil},
 		"one renewal missed":          {30, nil, nil},
-		"loop is dead":                {45, nil, []string{"guard_ends 1"}},
+		"loop is dead":                {45, nil, []string{"guard_ends"}},
 		"no schedule":                 {0, func(l *liveFixture) { l.schedule(0, func(s *azureSchedule) { s.Enabled = false }) }, []string{"guard_missing 1"}},
 		"of another VM":               {0, func(l *liveFixture) { l.schedule(0, func(s *azureSchedule) { s.Clock = "" }) }, []string{"guard_missing 1"}},
-		"that of the one that is off": {0, func(l *liveFixture) { l.schedule(1, func(s *azureSchedule) { s.Enabled = false }) }, nil},
+		"that of the one that is off": {0, func(l *liveFixture) { l.schedule(1, func(s *azureSchedule) { s.Enabled = false }) }, []string{"guard_missing 2"}},
 		"unreadable once":             {0, func(l *liveFixture) { l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} }) }, nil},
 		"unreadable for 10 minutes": {0, func(l *liveFixture) {
 			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} })
 			l.e.srv.readGuards(l.t.Context())
 			l.e.advance(10 * time.Minute)
-		}, []string{"guard_missing 1"}},
+		}, []string{"guard_unread"}},
 		"unreadable for longer than a renewal may take": {0, func(l *liveFixture) {
 			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} })
 			for range 7 {
 				l.e.srv.readGuards(l.t.Context())
 				l.e.advance(5 * time.Minute)
 			}
-		}, []string{"guard_missing 1"}},
+		}, []string{"guard_unread"}},
 		"dead, then unreadable": {45, func(l *liveFixture) {
 			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} })
-		}, []string{"guard_ends 1"}},
+		}, []string{"guard_ends"}},
 		"moved back, more than half left": {0, func(l *liveFixture) { l.renew(40) }, nil},
 		"setting is 0":                    {45, func(l *liveFixture) { l.set(l.liveSet) }, nil},
 		"moved back, little left":         {0, func(l *liveFixture) { l.renew(29) }, []string{"guard_ends 1"}},
@@ -516,7 +516,7 @@ func TestGuardAlertsOfSeveral(t *testing.T) {
 	l.minute()
 	l.wantAlerts("guard_ends")
 	alerts, err := l.e.srv.scalerMessages(t.Context(), l.e.now())
-	if err != nil || len(alerts) != 1 || !strings.Contains(alerts[0].Text, "2 machines (") || !strings.Contains(alerts[0].Text, due+" UTC") {
+	if err != nil || len(alerts) != 2 || !strings.Contains(alerts[0].Text, "2 machines (") || !strings.Contains(alerts[0].Text, due+" UTC") {
 		t.Errorf("want 2 machines and %s: %v %v", due, alerts, err)
 	}
 	look(300, 300)
@@ -564,7 +564,7 @@ func TestGuardAlertsAfterAPause(t *testing.T) {
 				}
 				l.e.srv.renewAppToken(t.Context())
 				l.minute()
-				if found < 0 && slices.Contains(l.alerts(), "guard_ends 1") {
+				if found < 0 && slices.Contains(l.alerts(), "guard_ends") {
 					found = minute
 				}
 			}
@@ -590,11 +590,11 @@ func TestGuardAlertsOldRead(t *testing.T) {
 	}
 	l.e.srv.renewAppToken(t.Context())
 	l.minute()
-	l.wantAlerts("guard_ends 1")
+	l.wantAlerts("guard_ends")
 	l.e.advance(guardMoved)
 	l.e.srv.renewAppToken(t.Context())
 	l.minute()
-	l.wantAlerts()
+	l.wantAlerts("guard_ends") // an alert that is up stays until a read shows a new time
 	l.renew(100)
 	l.e.srv.readGuards(t.Context())
 	l.wantAlerts()
@@ -602,34 +602,32 @@ func TestGuardAlertsOldRead(t *testing.T) {
 
 // A fault is forgotten while the machine is not listed: when it comes back, one
 // failed read is not one of 10 minutes.
-func TestGuardForgetsFaults(t *testing.T) {
+func TestGuardForgetsRecords(t *testing.T) {
 	t.Parallel()
 	l := guarded(t)
-	l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} })
 	l.e.srv.readGuards(t.Context())
-	faults := func() int {
-		g := &l.e.srv.scaler.guard
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		return len(g.faults)
+	records := func() int {
+		var seen map[string]guardWatched
+		if _, err := l.e.st.GetState(t.Context(), stateGuardWatch, &seen); err != nil {
+			t.Fatal(err)
+		}
+		return len(seen)
 	}
-	if faults() != 2 {
-		t.Fatalf("%d faults, want 2", faults())
+	if records() != 2 {
+		t.Fatalf("%d records, want 2", records())
 	}
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600; s.Machines = s.Machines[:1] })
 	l.e.srv.readGuards(t.Context())
-	if faults() != 1 {
-		t.Errorf("%d faults with one machine listed", faults())
+	if records() != 1 {
+		t.Errorf("%d records with one machine listed", records())
 	}
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 0 })
 	l.e.srv.readGuards(t.Context())
-	if faults() != 0 {
-		t.Errorf("%d faults with the guard off", faults())
+	if records() != 0 {
+		t.Errorf("%d records with the guard off", records())
 	}
 }
 
-// One that the owner set aside is not renewed, and does not keep starts off for
-// the others. Given back, it needs its guard again.
 func TestGuardGateHandsOff(t *testing.T) {
 	l := guarded(t)
 	p := l.inventory()
@@ -678,7 +676,7 @@ func TestGuardAlertsHandsOff(t *testing.T) {
 		l.e.srv.renewAppToken(t.Context())
 		l.minute()
 		for _, a := range l.read().Alerts { // among notes about the inventory
-			if strings.HasPrefix(a.Code, "guard_") {
+			if strings.HasPrefix(a.Code, "guard_") && a.Code != "guard_watch" {
 				out = append(out, strings.TrimSpace(a.Code+" "+map[string]string{l.id[0]: "1", l.id[1]: "2"}[a.MachineID]))
 			}
 		}
@@ -689,24 +687,17 @@ func TestGuardAlertsHandsOff(t *testing.T) {
 	}
 	p.Machines[1].HandsOff, p.Machines[1].Reason = true, "maintenance"
 	l.publish(&p)
-	if got := guards(); !slices.Equal(got, []string{"guard_missing 1"}) {
-		t.Errorf("one set aside: %q", got)
+	if got := guards(); !slices.Equal(got, []string{"guard_missing"}) {
+		t.Errorf("one set aside, and the owner says its time protects it: %q", got)
 	}
 	l.renew(20)
-	if got := guards(); !slices.Equal(got, []string{"guard_ends 1"}) {
+	if got := guards(); !slices.Equal(got, []string{"guard_ends"}) {
 		t.Errorf("little time left, one set aside: %q", got)
 	}
 	l.exec(`UPDATE settings SET value_json = '{}' WHERE key = 'scaler_handsoff'`)
 	if got := guards(); !slices.Equal(got, []string{"guard_ends"}) {
-		t.Errorf("the owner's rules can't be read, so none is left out: %q", got)
+		t.Errorf("the owner's rules can't be read: %q", got)
 	}
 }
 
 // What was stored before there was Found is no false alarm.
-func TestGuardEndsWithoutFound(t *testing.T) {
-	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	g := guardSeen{Since: at, Moved: at.Add(50 * time.Minute), Read: at.Add(55 * time.Minute), Due: at.Add(150 * time.Minute)}
-	if g.ends(time.Hour) {
-		t.Error("renewed 5 minutes before the read")
-	}
-}

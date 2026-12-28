@@ -141,7 +141,20 @@ az role assignment create --assignee <client-id> --role "AgentSmith shutdown tim
 
 To undo it: set `guard_lead_s` to 0 first, or no machine is started any more, then run `az role assignment delete` with the same three arguments.
 
-If the renewals stop while a machine is on, the Overview says so at most about 50 minutes after the last one (`guard_ends`), or when less than half of `guard_lead_s` is left, with the time at which Azure turns the machine off. So keep the loop's lead well above 50 minutes. Repair the loop, or move the time on in Azure by hand. The dashboard does not do it.
+### The alarm when the loop stops
+
+As soon as `guard_lead_s` is set, also with starts off or the scaler in mode `off`, the dashboard watches the shutdown times of all listed machines, on or off. Settings shows how many are renewed.
+
+| The dashboard says | Meaning |
+|---|---|
+| `guard_ends` | Azure turns off a machine that is on: its time was not renewed for over 40 minutes, or too little is left. Repair the loop, or move the time on in Azure by hand. The dashboard does not do it |
+| `guard_silent` | the same for machines that are off now |
+| `guard_unread` | the times can't be read, so nobody knows here whether they are renewed. If it says that Azure does not let AgentSmith read them, check the right above |
+| `guard_missing` | a machine has no usable shutdown time |
+
+The alarm comes 40 to 50 minutes after the last renewal, so keep the loop's lead well above 50 minutes. Run the loop on another computer than the dashboard, or both go silent together.
+
+**A machine that you set aside** (`handsoff`) may be left out by the loop. Then whoever holds it moves its shutdown time on in Azure. If it is on, the alarm comes when less than half of `guard_lead_s`, or less than an hour, is left. If it is off, there is none. The dashboard knows only its own list: a machine that is left out by the loop alone raises the full alarm. So set it aside here too.
 
 **After you first set it, starts are refused for up to about 20 minutes** with "waiting to see its shutdown time in Azure renewed once". That is no fault: one look can't tell a time that is renewed from one that is left over. Turning starts on is refused until then as well. A restart of the dashboard does not begin the wait again.
 

@@ -104,7 +104,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		}
 	}
 	live := scalerLive(set)
-	if !live && !slices.ContainsFunc(rows, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto }) {
+	if !live && set.GuardLeadS == 0 && !slices.ContainsFunc(rows, func(a api.ScalerAction) bool { return a.Kind == api.ScalerAuto }) {
 		return nil, nil
 	}
 	machines, err := s.Store.ListMachines(ctx)
@@ -244,8 +244,53 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			}
 		}
 	}
+	guard, err := s.guardAlerts(ctx, set, now, name)
+	if err != nil {
+		return nil, err
+	}
+	signIn = signIn || guard.signIn
+	// Before starts are on too: without a sign-in the shutdown times are not watched.
+	azure := func() {
+		stops := []string{}
+		if live {
+			stops = append(stops, "No machine is started or stopped.")
+		}
+		if set.GuardLeadS > 0 {
+			stops = append(stops, "The shutdown times can't be checked.")
+		}
+		effect := strings.Join(stops, " ")
+		power, err := s.scaler.azurePower(set.Azure, s.Now())
+		switch {
+		case err != nil:
+			add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: %s. %s", strings.TrimPrefix(err.Error(), "azurepower: "), effect)
+			return
+		case signIn:
+			add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: it refuses the certificate. %s", effect)
+		}
+		ends := power.CertExpires()
+		if ends.Sub(now) >= scalerCertEnds {
+			return
+		}
+		sev, when := mcp.SeverityWarning, "ends in "+humanDur(ends.Sub(now))
+		if !ends.After(now) {
+			if signIn {
+				return // the same cause, told once
+			}
+			sev, when = mcp.SeverityCritical, "has ended"
+		}
+		if err := s.scaler.renewFault(); err != nil {
+			add("certificate", sev, "", nil, "The certificate for Azure %s. The files there now can't be used: %s.", when, strings.TrimPrefix(err.Error(), "azurepower: "))
+		} else if live {
+			add("certificate", sev, "", nil, "The certificate for Azure %s. Without a new one no machine is started or stopped.", when)
+		} else {
+			add("certificate", sev, "", nil, "The certificate for Azure %s. Without a new one the shutdown times can't be checked.", when)
+		}
+	}
 	if !live {
-		return out, nil
+		if set.GuardLeadS > 0 {
+			azure()
+		}
+		return append(out, guard.alerts...), nil
 	}
 
 	var last scalerLast
@@ -340,32 +385,8 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	} else if len(ids) > 1 {
 		add(refusedLists, mcp.SeverityWarning, "", nil, "GitHub's runner lists for %d machines are too old and could not be read again, so they are left as they are.", len(ids))
 	}
-	power, err := s.scaler.azurePower(set.Azure, s.Now())
-	switch {
-	case err != nil:
-		add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: %s. No machine is started or stopped.", strings.TrimPrefix(err.Error(), "azurepower: "))
-	case signIn:
-		add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: it refuses the certificate. No machine is started or stopped.")
-	}
-	if err == nil {
-		if ends := power.CertExpires(); ends.Sub(now) < scalerCertEnds {
-			sev, when := mcp.SeverityWarning, "ends in "+humanDur(ends.Sub(now))
-			if !ends.After(now) {
-				sev, when = mcp.SeverityCritical, "has ended"
-			}
-			if err := s.scaler.renewFault(); err != nil {
-				add("certificate", sev, "", nil, "The certificate for Azure %s. The files there now can't be used: %s.", when, strings.TrimPrefix(err.Error(), "azurepower: "))
-			} else {
-				add("certificate", sev, "", nil, "The certificate for Azure %s. Without a new one no machine is started or stopped.", when)
-			}
-		}
-	}
-
-	if live {
-		if err := s.guardAlerts(ctx, set, last.OnSince, now, name, add); err != nil {
-			return nil, err
-		}
-	}
+	azure()
+	out = append(out, guard.alerts...)
 
 	odd := map[string]bool{}
 	for _, r := range last.Refusals {
@@ -384,6 +405,9 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 				why += " (" + r.Detail + ")"
 			}
 			text = "%s can't be %s: %s."
+		}
+		if _, told := guardWords[r.Reason]; told && (guard.named[r.MachineID] || r.Reason == guardUnreadable && r.Detail == azureCredential) {
+			continue
 		}
 		if !ok || r.MachineID == "" || odd[r.MachineID] || signIn && r.Reason == refusedAzure {
 			continue
@@ -530,6 +554,9 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			repo, labels, _ := strings.Cut(a.Requires, ": ")
 			it.Subject.Repo, it.Subject.Labels = mcp.Clean(repo), cleanLabels(strings.Split(labels, ", "))
 			it.Summary = fmt.Sprintf("The last machine stays on at %v USD per hour. A restart would exceed the daily limit. Reset at 00:00 UTC.", *a.USDPerHour)
+		}
+		if len(a.Machines) > 0 {
+			it.Summary, it.Evidence.RunnersAffected = guardSummary(a, now), len(a.Machines)
 		}
 		add(it)
 	}

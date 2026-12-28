@@ -190,6 +190,8 @@ const SCALER_WORDS = {
   runners_stale: "GitHub's runner list is too old: no start, no stop",
   starts_held: 'No GitHub request left for a start: jobs wait',
   guard_ends: 'to be turned off by Azure soon, also during a job: shutdown time not renewed',
+  guard_silent: 'off, and the shutdown time in Azure is no longer renewed',
+  guard_unread: 'shutdown time in Azure not readable: nobody knows whether it is renewed',
   guard_missing: 'may not be turned off by Azure if AgentSmith stopped',
 };
 
@@ -266,8 +268,9 @@ function attentionItems(d, machines, details, ls) {
     items.push({
       key: `scaler:${a.code}:${a.machine_id || ''}${detail ? ':' + detail : ''}`,
       sig: a.code === 'last_on_budget' ? JSON.stringify([a.severity, a.day_start, a.requires, a.usd_per_hour])
-        // Shown again when another machine joins: the text names them.
-        : a.code.startsWith('guard_') ? a.text : undefined,
+        // Shown again when another machine joins and at the next outage, not
+        // when only the text changes: it holds times.
+        : a.code.startsWith('guard_') ? JSON.stringify([a.severity, (a.machines || []).map(x => x.id).sort(), a.since]) : undefined,
       kind: a.severity === 'critical' ? 'fail' : 'warn',
       what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : a.code.startsWith('guard_') ? 'Several machines' : null, a.machine || a.code.startsWith('guard_') ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],
       meta: a.since ? `${fmtDur(elapsed(a.since))} ago` : null,
