@@ -165,7 +165,7 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey, cls } = {}
   return h('div', { class: 'table-wrap' }, h('table', { class: ['t', cls || null] }, thead, tbody));
 }
 
-export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it. A job cancelled while waiting counts its wait up to the cancel. Any other finished job that never got a runner has no queue time. A job that still waits shows its wait when GitHub was last read for it.';
+export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it. A job cancelled while waiting counts its wait up to the cancel. Any other finished job that never got a runner has no queue time. A job that still waits shows its wait when GitHub was last read for it, without the time it was held for an approval or its concurrency group.';
 
 export function durCell(job) {
   if ((job.unconfirmed || job.probably_finished_at) && job.status !== 'completed') return unconfirmedCell(job);

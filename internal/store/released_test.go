@@ -90,3 +90,85 @@ func TestReleasedAt(t *testing.T) {
 		t.Errorf("never held: waits since %s", w)
 	}
 }
+
+// A run that is held or let go at the same updated_at has jobs that no read saw
+// since: none is confirmed without a read, and it is unread since it was let go,
+// however long ago its jobs were read.
+func TestARunHeldOrLetGoIsReadAgain(t *testing.T) {
+	st := openTokens(t)
+	ctx := t.Context()
+	t0 := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	now, created := t0, t0.Add(-5*24*time.Hour)
+	st.Clock = func() time.Time { return now }
+	if err := st.PutSetting(ctx, SettingWatchedRepos, []string{"acme/web"}); err != nil {
+		t.Fatal(err)
+	}
+	run := github.Run{ID: 1, Name: "CI", Event: "push", Created: created, Updated: created, Attempt: 1}
+	store := func(status string) {
+		t.Helper()
+		run.Status = status
+		if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(status string) {
+		t.Helper()
+		if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{{ID: 11, Name: "test", Created: created, Status: status}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirmed := func() bool {
+		t.Helper()
+		ok, err := st.ConfirmUnchangedRunJobs(ctx, "acme/web", run, now.Add(-5*time.Minute), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	releasedAt := func(table string) (at int64) {
+		t.Helper()
+		if err := st.DB.QueryRow(`SELECT COALESCE(released_at,0) FROM ` + table).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	store("in_progress")
+	read("in_progress")
+	if !confirmed() {
+		t.Fatal("unchanged: not confirmed")
+	}
+	now = t0.Add(time.Minute)
+	store("waiting")
+	if confirmed() {
+		t.Fatal("held: its jobs were confirmed as they were")
+	}
+	read("waiting")
+	now = t0.Add(time.Hour)
+	store("queued")
+	if confirmed() {
+		t.Fatal("let go: its jobs were confirmed as they were")
+	}
+	if u, err := st.UnreadRuns(ctx); err != nil || len(u) != 1 || !u[0].Since.Equal(now) {
+		t.Fatalf("let go: unread %+v, %v; want it since %s", u, err, now)
+	}
+	read("queued")
+	let := now.Unix()
+	// An older listing comes in late: the next read takes the run back, and the
+	// job waits since the same time all along.
+	now = now.Add(time.Minute)
+	store("waiting")
+	if run, job := releasedAt("runs"), releasedAt("jobs"); run != 0 || job != let {
+		t.Errorf("an older listing: run let go at %d, job at %d; want 0 and %d", run, job, let)
+	}
+	store("queued")
+	read("queued")
+	if run, job := releasedAt("runs"), releasedAt("jobs"); run != now.Unix() || job != let {
+		t.Errorf("the next read: run let go at %d, job at %d; want %d and %d", run, job, now.Unix(), let)
+	}
+	// Started again: a new attempt was not held.
+	run.Attempt, run.Updated = 2, now
+	store("queued")
+	if at := releasedAt("runs"); at != 0 {
+		t.Errorf("a new attempt: let go at %d, want never", at)
+	}
+}

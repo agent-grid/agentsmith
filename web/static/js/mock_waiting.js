@@ -494,7 +494,7 @@ export function openTotals(jobs, serving = () => true) {
   const finished = jobs.filter(j => j.probably_finished_at).length;
   const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress' && j.status !== 'pending');
   return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length, pending: jobs.filter(j => j.status === 'pending').length,
-    oldest_created_at: waiting.length ? waiting.map(j => j.created_at).sort()[0] : null,
+    oldest_created_at: waiting.length ? waiting.map(j => j.released_at || j.created_at).sort()[0] : null,
     running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length, running_serving: running.filter(j => j.ran_on === 'fleet' && serving(j)).length,
     running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished,
     ...earlierRead('waiting_earlier_read', waiting), ...earlierRead('running_earlier_read', running) };
@@ -1060,7 +1060,7 @@ function picture(now, only = null, scope = null, history = null) {
     return { machine_id: m.id, machine: m.display_name, os: osWord(m.host.os), arch: archWord(m.host.arch), scope: r.scope, labels: r.labels, unknown: r.unknown, busy: r.busy, repos: r.repos,
       pressure: machinePressure(m.host, latestOf(m, r.busy)) };
   });
-  const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.created_at) }));
+  const jobs = LIVE.filter(j => j.status === 'queued' && inFilter(only, j.repo)).map(j => ({ repo: j.repo, labels: j.labels, created: Date.parse(j.released_at || j.created_at) }));
   const listing = listingAt(now);
   const runners = view(RUNNERS), pic = classify(runners, jobs, now, listing);
   pic.waiting = staleWaiting(pic.waiting, fixtureGitHub(now));

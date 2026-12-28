@@ -99,28 +99,30 @@ func (s *Store) SaveRunPage(ctx context.Context, repo string, runs []github.Run)
 }
 
 // runHeld: the run of prefix waits for an approval or its turn in a concurrency
-// group. GitHub lists it as neither queued nor in progress.
+// group, or GitHub has not taken it up yet (requested). It lists such a run as
+// neither queued nor in progress.
 func runHeld(prefix string) string {
 	return `(` + prefix + `status IN ('waiting','pending','requested'))`
 }
 
 // upsertPollRun stores a run as GitHub showed it at now. GitHub does not promise
 // that updated_at moves when a run is held or let go, so an open run that went
-// from one to the other is taken at the same updated_at too (#686). One let go
-// has jobs that no read saw since: it is unread.
+// from one to the other is taken at the same updated_at too (#686). No read saw
+// its jobs since, either way: they are read again, not confirmed as they were.
+// While one let go is unread, it holds stops.
 func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run github.Run, now time.Time) error {
 	if run.ID <= 0 || run.Created.IsZero() || run.Updated.IsZero() {
 		return ErrInvalidPollRun
 	}
-	released := `runs.run_attempt=excluded.run_attempt AND ` + runHeld("runs.") + ` AND excluded.status IN ('queued','in_progress')`
+	turned := `runs.run_attempt=excluded.run_attempt AND ` + runHeld("runs.") + `<>` + runHeld("excluded.")
 	_, err := db.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_id,workflow_name,event,head_branch,head_sha,status,
 	conclusion,run_attempt,actor,html_url,created_at,run_started_at,updated_at,fork_pr) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,workflow_id=excluded.workflow_id,workflow_name=excluded.workflow_name,
 	event=excluded.event,head_branch=excluded.head_branch,head_sha=excluded.head_sha,status=excluded.status,
 	conclusion=excluded.conclusion,run_attempt=excluded.run_attempt,actor=excluded.actor,html_url=excluded.html_url,
 	created_at=excluded.created_at,run_started_at=excluded.run_started_at,updated_at=excluded.updated_at,fork_pr=excluded.fork_pr,
-	jobs_synced_updated_at=CASE WHEN runs.status<>'completed' AND excluded.status='completed' OR `+released+` THEN NULL ELSE runs.jobs_synced_updated_at END,
-	released_at=CASE WHEN `+released+` THEN ? WHEN runs.run_attempt=excluded.run_attempt AND NOT `+runHeld("excluded.")+` THEN runs.released_at END
+	jobs_synced_updated_at=CASE WHEN runs.status<>'completed' AND excluded.status='completed' OR `+turned+` THEN NULL ELSE runs.jobs_synced_updated_at END,
+	released_at=CASE WHEN `+turned+` AND excluded.status IN ('queued','in_progress') THEN ? WHEN runs.run_attempt=excluded.run_attempt AND NOT `+runHeld("excluded.")+` THEN runs.released_at END
 	WHERE excluded.run_attempt>runs.run_attempt OR (excluded.run_attempt=runs.run_attempt AND (
 	  excluded.updated_at>runs.updated_at OR (excluded.updated_at=runs.updated_at AND runs.status<>'completed'
 	  AND (excluded.status='completed' OR `+runHeld("runs.")+`<>`+runHeld("excluded.")+`))))`,
@@ -682,7 +684,7 @@ type UnreadRun struct {
 	ID             int64
 	Repo, Workflow string
 	// Since is when its jobs were last read, or when its current attempt
-	// began if that is later or they never were.
+	// began or a read saw it let go if that is later or they never were.
 	Since time.Time
 }
 
@@ -710,7 +712,7 @@ func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
 	for _, r := range watched {
 		args = append(args, r)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,MAX(COALESCE(jobs_read_at,0),`+runOpenedAt+`) AS since
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,MAX(COALESCE(jobs_read_at,0),COALESCE(released_at,0),`+runOpenedAt+`) AS since
 		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(s.now())+` AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<? OR jobs_read_at>?)
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`) ORDER BY since,id`, args...)
 	if err != nil {

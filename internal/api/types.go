@@ -787,8 +787,8 @@ type LabelCapability struct {
 	PossibleBusy              int `json:"possible_busy"`
 	PossibleLabelsUnknown     int `json:"possible_labels_unknown,omitempty"`
 	PossibleLabelsUnknownBusy int `json:"possible_labels_unknown_busy,omitempty"`
-	// Waiting jobs ask for the set now; OldestCreatedAt is the oldest's
-	// creation, null with none.
+	// Waiting jobs ask for the set now; OldestCreatedAt is since when
+	// the oldest waits (Job.WaitsSince), null with none.
 	Waiting         int        `json:"waiting"`
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
 	LongestWaitS    *int64     `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
@@ -805,8 +805,8 @@ type LabelCapability struct {
 	WaitingUnmatched         int `json:"waiting_unmatched"`
 	WaitingLabelsUnknown     int `json:"waiting_labels_unknown,omitempty"`
 	WaitingLabelsUnknownBusy int `json:"waiting_labels_unknown_busy,omitempty"`
-	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is when
-	// the oldest waiting job one of them can take was created, of those the
+	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is since
+	// when the oldest waiting job one of them can take waits, of those the
 	// last read of the queue saw; null when there is none.
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
