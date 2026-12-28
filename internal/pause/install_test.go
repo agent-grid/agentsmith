@@ -115,7 +115,7 @@ func TestCheckOfTheParts(t *testing.T) {
 		"in order":               {func(*site) {}, true, nil},
 		"nothing is there":       {(*site).bare, false, nil},
 		"after it was taken off": {func(s *site) { s.bare(); s.dir(stateDir, 0o700, 0) }, false, nil},
-		"a pause is on":          {func(s *site) { s.state = []byte(`{"v":1,"open":{"id":"x","state":"paused"}}`) }, true, nil},
+		"a pause is on":          {func(s *site) { s.on(statePaused) }, true, nil},
 
 		"no command":             {func(s *site) { delete(s.files, Path) }, true, []string{"not_installed " + rulePath, "not_installed " + Path}},
 		"another program":        {func(s *site) { s.add(Path, "x") }, true, []string{"not_installed " + rulePath}},
@@ -151,6 +151,22 @@ func TestCheckOfTheParts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// on begins a pause and leaves it in that state.
+func (s *site) on(state string) {
+	s.t.Helper()
+	s.locked = false
+	s.want(s.ask(doPause), statePaused, "")
+	switch state {
+	case stateSealed:
+		s.want(s.ask(doSeal), stateSealed, "")
+	case stateUndoing:
+		s.fail["Thaw"] = errors.New("no")
+		s.want(s.ask(doThaw), stateUndoing, codeThaw)
+		delete(s.fail, "Thaw")
+	}
+	s.locked = true
 }
 
 // changes are the steps of a run that change something.
@@ -203,11 +219,10 @@ func TestInstall(t *testing.T) {
 // What install and uninstall don't touch: a machine on which a pause is on, or
 // has left something that a person has to look at.
 func TestInstallAndUninstallWait(t *testing.T) {
-	open := func(state string) string { return `{"v":1,"open":{"id":"x","state":"` + state + `"}}` }
 	for name, plant := range map[string]func(*site){
-		"a pause is on":               func(s *site) { s.state = []byte(open(statePaused)) },
-		"one is not undone":           func(s *site) { s.state = []byte(open(stateUndoing)) },
-		"one is sealed":               func(s *site) { s.state, s.hold = []byte(open(statePaused)), true },
+		"a pause is on":               func(s *site) { s.on(statePaused) },
+		"one is not undone":           func(s *site) { s.on(stateUndoing) },
+		"one is sealed":               func(s *site) { s.on(stateSealed) },
 		"one is sealed, but no state": func(s *site) { s.state, s.hold = nil, true },
 		"the state is lost":           func(s *site) { s.state = nil },
 		"the state is damaged":        func(s *site) { s.state = []byte(`{`) },

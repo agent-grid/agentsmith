@@ -137,12 +137,12 @@ func (a *auditor) unread(what string, err error) {
 
 // who finds out which accounts all this is about, and what they may do anyway.
 func (a *auditor) who() bool {
-	seen, err := (&engine{sys: a.ground, log: slog.New(slog.DiscardHandler)}).look(a.o)
+	seen, err := (&engine{sys: a.ground, log: slog.New(slog.DiscardHandler)}).look(a.o, nil)
 	if err != nil {
 		a.unread("services and processes", err)
 		return false
 	}
-	switch codeOf(seen.stray) {
+	switch codeOf(seen.wrong) {
 	case codeRunnerUnknown:
 		a.add(codeRunnerUnknown, "runners", 0, "Name every runner of this machine in the owner's file, or remove the one that is not there.")
 	case codeAccountActive:

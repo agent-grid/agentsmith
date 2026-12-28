@@ -113,12 +113,24 @@ func parts(g ground, o owner) (installed bool, found []finding) {
 	if e.lost != nil {
 		a.add(codeOf(e.lost), stateDir, 0, "Look at the runners and have an operator release the last pause, as its state is lost.")
 	}
-	for _, r := range o.Runners {
-		if err := g.Condition(r.Service); err != nil {
-			a.add(codeCondition, r.Service, 0, "Run agentsmith pause install again, as systemd could start this runner during a pause: "+err.Error()+".")
-		}
+	bare, err := unguarded(g, o)
+	a.unread("systemd", err)
+	for _, service := range bare {
+		a.add(codeCondition, service, 0, "Run agentsmith pause install again, as systemd could start this runner during a pause.")
 	}
 	return true, a.found
+}
+
+// unguarded are the listed services that systemd, as it works now, would start
+// although the hold is there.
+func unguarded(g ground, o owner) (services []string, err error) {
+	units, err := g.Units(o.services()...)
+	for _, name := range o.services() {
+		if err == nil && !units[name].Guarded {
+			services = append(services, name)
+		}
+	}
+	return services, err
 }
 
 // idle makes sure that no pause is on and that the last one has left nothing.
@@ -172,10 +184,12 @@ func install(c changer) ([]finding, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", Path, err)
 	}
-	for _, r := range o.Runners {
-		if err := c.Condition(r.Service); err != nil {
-			return nil, fmt.Errorf("the sudo rule was not written, as systemd could start %s during a pause: %w", r.Service, err)
-		}
+	bare, err := unguarded(c, o)
+	if err == nil && len(bare) > 0 {
+		err = errors.New(strings.Join(bare, ", "))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the sudo rule was not written, as systemd could start a runner during a pause: %w", err)
 	}
 	if err := c.Allow(ruleFile(o.AgentUser, sum)); err != nil {
 		return nil, fmt.Errorf("%s: %w", rulePath, err)

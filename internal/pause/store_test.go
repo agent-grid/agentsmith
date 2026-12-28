@@ -20,7 +20,8 @@ func testStore(t *testing.T) store {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return store{dir: dir, trust: config.SystemTrust()}
+	run := filepath.Join(testutil.TrustedTempDir(t, config.SystemTrust().CheckPath), "run")
+	return store{dir: dir, run: run, trust: config.SystemTrust()}
 }
 
 func TestLock(t *testing.T) {
@@ -81,8 +82,8 @@ func TestStateFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	held(true)
-	for _, name := range []string{"state.json", holdName} {
-		if info, err := os.Stat(filepath.Join(s.dir, name)); err != nil || info.Mode().Perm() != 0o600 {
+	for _, name := range []string{filepath.Join(s.dir, "state.json"), filepath.Join(s.run, holdName)} {
+		if info, err := os.Stat(name); err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatalf("%s: %v, %v", name, info, err)
 		}
 	}
@@ -96,8 +97,8 @@ func TestStateFiles(t *testing.T) {
 	if err := os.WriteFile(other, []byte("kept"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"state.json.new", holdName + ".new", "audit.log"} {
-		testutil.Symlink(t, other, filepath.Join(s.dir, name))
+	for _, name := range []string{filepath.Join(s.dir, "state.json.new"), filepath.Join(s.dir, "audit.log"), filepath.Join(s.run, holdName+".new")} {
+		testutil.Symlink(t, other, name)
 	}
 	if s.Save([]byte("x")) == nil || s.Hold("x") == nil || s.Audit([]byte("x")) == nil {
 		t.Fatal("written through a link")
@@ -130,14 +131,11 @@ var spoil = map[string]func(t *testing.T, dir string) error{
 		return errors.Join(os.Remove(state), syscall.Mkfifo(state, 0o600))
 	},
 	"a folder that others can enter": func(_ *testing.T, dir string) error { return os.Chmod(dir, 0o750) },
-	"no folder": func(t *testing.T, dir string) error {
-		moved := filepath.Join(t.TempDir(), "moved")
-		return os.Rename(dir, moved)
-	},
+	// Moved to beside it: a temp folder may be on another disk.
+	"no folder": func(_ *testing.T, dir string) error { return os.Rename(dir, dir+"-moved") },
 	"a folder behind a link": func(t *testing.T, dir string) error {
-		moved := filepath.Join(t.TempDir(), "moved")
-		err := os.Rename(dir, moved)
-		testutil.Symlink(t, moved, dir)
+		err := os.Rename(dir, dir+"-moved")
+		testutil.Symlink(t, dir+"-moved", dir)
 		return err
 	},
 }
@@ -151,7 +149,7 @@ func TestNoStateIsRead(t *testing.T) {
 		if data, err := s.Load(); err == nil {
 			t.Errorf("%s: %q", name, data)
 		}
-		if strings.Contains(name, "folder") && (s.Save([]byte("x")) == nil || s.Hold("x") == nil || s.Audit([]byte("x")) == nil) {
+		if strings.Contains(name, "folder") && (s.Save([]byte("x")) == nil || s.Audit([]byte("x")) == nil) {
 			t.Errorf("%s: something was written", name)
 		}
 	}
@@ -169,7 +167,8 @@ func TestNoStateIsRead(t *testing.T) {
 }
 
 // Whatever has the name of the hold says sealed, also in a folder with other
-// rights. Only one that systemd would not see is an error besides.
+// rights. Only one that the start condition would not see is an error besides.
+// Each of them can be removed.
 func TestAnyHoldCounts(t *testing.T) {
 	for name, tc := range map[string]struct {
 		do     func(t *testing.T, dir, hold string) error
@@ -187,20 +186,16 @@ func TestAnyHoldCounts(t *testing.T) {
 			testutil.Symlink(t, filepath.Join(dir, "none"), hold)
 			return err
 		}, true},
-		"in a folder of everybody": {func(_ *testing.T, dir, _ string) error { return os.Chmod(dir, 0o777) }, false},
+		"in a folder of everybody":             {func(_ *testing.T, dir, _ string) error { return os.Chmod(dir, 0o777) }, false},
+		"in a folder that nobody can enter":    {func(_ *testing.T, dir, _ string) error { return os.Chmod(dir, 0o700) }, true},
+		"in one that only the group can enter": {func(_ *testing.T, dir, _ string) error { return os.Chmod(dir, 0o750) }, true},
 	} {
 		s := testStore(t)
-		if err := errors.Join(s.Hold("id"), tc.do(t, s.dir, filepath.Join(s.dir, holdName))); err != nil {
+		if err := errors.Join(s.Hold("id"), tc.do(t, s.run, filepath.Join(s.run, holdName))); err != nil {
 			t.Fatal(err)
 		}
 		if held, err := s.Held(); !held || tc.unseen != (err != nil) {
 			t.Errorf("%s: %v, %v", name, held, err)
-		}
-		if strings.Contains(name, "folder of everybody") && s.Unhold() == nil {
-			t.Errorf("%s: removed", name)
-		}
-		if err := os.Chmod(s.dir, 0o700); err != nil {
-			t.Fatal(err)
 		}
 		if err := s.Unhold(); err != nil {
 			t.Errorf("%s: not removed: %v", name, err)
@@ -213,15 +208,61 @@ func TestAnyHoldCounts(t *testing.T) {
 	// Without a folder there is none, and nothing to remove. A folder that can't
 	// be read says nothing.
 	s := testStore(t)
-	s.dir = filepath.Join(s.dir, "none")
 	if held, err := s.Held(); held || err != nil || s.Unhold() != nil {
 		t.Errorf("without a folder: %v, %v", held, err)
 	}
-	if err := os.WriteFile(s.dir, nil, 0o600); err != nil {
+	if err := os.WriteFile(s.run, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if held, err := s.Held(); held || err == nil || s.Unhold() == nil {
 		t.Errorf("a file in place of the folder: %v, %v", held, err)
+	}
+}
+
+// The start condition runs as the runner's account. So everybody can enter the
+// folder of the hold, whatever the umask is, and only its owner can change it.
+func TestTheFolderOfTheHold(t *testing.T) {
+	was := syscall.Umask(0o077)
+	defer syscall.Umask(was)
+	for name, make := range map[string]func(dir string) error{
+		"none":                  func(string) error { return nil },
+		"one with fewer rights": func(dir string) error { return os.Mkdir(dir, 0o700) },
+	} {
+		s := testStore(t)
+		if err := errors.Join(make(s.run), s.Hold("id")); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if info, err := os.Stat(s.run); err != nil || info.Mode().Perm() != 0o755 {
+			t.Errorf("%s: %v, %v", name, info, err)
+		}
+		if held, err := s.Held(); !held || err != nil {
+			t.Errorf("%s: %v, %v", name, held, err)
+		}
+	}
+	for name, make := range map[string]func(s *store) error{
+		"one that others can write to": func(s *store) error { return errors.Join(os.Mkdir(s.run, 0o755), os.Chmod(s.run, 0o775)) },
+		"one below such a folder":      func(s *store) error { return os.Chmod(filepath.Dir(s.run), 0o777) },
+		"a file":                       func(s *store) error { return os.WriteFile(s.run, nil, 0o600) },
+		"a link": func(s *store) error {
+			err := os.Mkdir(s.run+"-moved", 0o755)
+			testutil.Symlink(t, s.run+"-moved", s.run)
+			return err
+		},
+		"one of another account": func(s *store) error { s.trust.EUID++; return nil },
+	} {
+		if name == "one of another account" && os.Geteuid() == 0 {
+			continue
+		}
+		s := testStore(t)
+		if err := make(&s); err != nil {
+			t.Fatal(err)
+		}
+		if s.Hold("id") == nil {
+			t.Errorf("%s: written", name)
+		}
+		if held, _ := s.Held(); held {
+			t.Errorf("%s: a hold", name)
+		}
 	}
 }
 

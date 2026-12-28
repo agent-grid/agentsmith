@@ -206,6 +206,60 @@ func TestPin(t *testing.T) {
 	}
 }
 
+func TestKill(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "system.slice", serviceA, "cgroup.kill")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := kill(root, "/system.slice/"+serviceA); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "1" {
+		t.Fatalf("%q, %v", data, err)
+	}
+	// A kernel that can't do it, or a cgroup that is gone, is an error. Nothing is
+	// written then, and the error goes to the log without the name of a service.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []string{serviceA, serviceB} {
+		if err := kill(root, "/system.slice/"+service); !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "actions") {
+			t.Errorf("%v", err)
+		}
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Error("a file was made")
+	}
+}
+
+// If this machine runs systemd: it knows every property that is asked for, under
+// that name, and a service that isn't there is no error.
+func TestTheSystemdOfThisMachine(t *testing.T) {
+	v, err := linux{}.Version()
+	if err != nil {
+		t.Skip("no systemd here")
+	}
+	const none = "agentsmith-pause-test-none.service"
+	units, err := linux{}.Units(none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, there := units[none]; there || len(units) == 0 {
+		t.Fatalf("%d units, one that isn't there: %v", len(units), there)
+	}
+	out, err := run(systemctl, "show", "--all", "--property="+unitProperties, none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range strings.Split(unitProperties, ",") {
+		// A list of commands has a line for each, so an empty one has none.
+		if v >= minSystemd && name != "ExecConditionEx" && !strings.Contains("\n"+out, "\n"+name+"=") {
+			t.Errorf("systemd %d does not know %s", v, name)
+		}
+	}
+}
+
 // Not root is a clear answer, before anything is read or changed.
 func TestMainNeedsRoot(t *testing.T) {
 	if os.Geteuid() == 0 {

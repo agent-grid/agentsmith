@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func (f *fake) isLost() bool {
 // looked checks what a lost state has to end in once 10 minutes have passed,
 // and that a person can put it in order.
 //
-// With a hold: nothing has moved, and that is said. Without one: the timer has
+// With a hold: no runner is awake, and that is said. Without one: the timer has
 // ended the pause in time. Either way the state is as the fault left it and all
 // requests are refused but a release, after which everything works again.
 func (f *fake) looked(when string) {
@@ -47,7 +48,7 @@ func (f *fake) looked(when string) {
 	code, state := codeState, ""
 	if f.hold {
 		code, state = codeThaw, stateSealed
-		f.frozen(when)
+		f.asleep(when)
 	} else {
 		if f.longest >= 5*time.Minute || len(f.ice) > 0 || len(f.closed) > 0 || len(f.timers) > 0 {
 			f.t.Fatalf("%s: still for %v, frozen %v, gate closed %v, timers %v", when, f.longest, f.ice, f.closed, f.timers)
@@ -103,6 +104,14 @@ func TestCrashAndThenNoState(t *testing.T) {
 			arm()
 			f.ask(doThaw, outcome(outcomeFailed))
 		},
+		// The timer that is left is from before the seal, and knows nothing of it.
+		"thaw after half a seal": func(f *fake, arm func()) {
+			f.ask(doPause)
+			at("StopTimer", func(*fake) { panic(crash{}) })(f)
+			f.crashes(func() { f.ask(doSeal) })
+			arm()
+			f.ask(doThaw, outcome(outcomeNeverSent))
+		},
 		"timer": func(f *fake, arm func()) {
 			f.ask(doPause)
 			arm()
@@ -120,6 +129,25 @@ func TestCrashAndThenNoState(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// A state can be in order as a file and still name no whole pause.
+func TestAStateThatIsNotWhole(t *testing.T) {
+	for name, change := range map[string]func(p *pause){
+		"a runner without a record": func(p *pause) { p.Runners = p.Runners[:1] },
+		"a pause without an id":     func(p *pause) { p.ID = "" },
+		"a state that isn't known":  func(p *pause) { p.State = "frozen" },
+	} {
+		f := newFake(t)
+		f.ask(doPause)
+		var st state
+		if err := json.Unmarshal(f.state, &st); err != nil {
+			t.Fatal(err)
+		}
+		change(st.Open)
+		f.state, _ = json.Marshal(st)
+		f.looked(name)
 	}
 }
 
@@ -145,7 +173,7 @@ func TestNoStateFromAnyStepOn(t *testing.T) {
 					}
 					f.pass(10 * time.Minute)
 					if f.status().State == stateSealed {
-						f.frozen(when)
+						f.asleep(when)
 						f.ask(doThaw, outcome(outcomeFailed))
 					}
 					f.fire()
@@ -173,65 +201,65 @@ func TestTheTimerCrashesWithoutAState(t *testing.T) {
 			f.ask(doSeal)
 		}
 		faults["empty"](f)
-		f.reboot()
-		if seal {
-			f.want(f.status(), stateSealed, codeThaw)
-			if len(f.procs) != 1 {
-				t.Fatalf("a runner started: %v", f.procs)
-			}
-		} else {
-			f.want(f.status(), "", codeState)
-		}
+		f.reboot() // the hold is gone with it, and the runners are back
+		f.want(f.status(), "", codeState)
 		f.want(f.ask(doRelease, outcome(outcomeOff), func(r *request) { r.AzureID = "" }), stateIdle, "")
 		f.fire()
-		f.runs("released after a restart")
+		if f.runs("released after a restart"); len(f.started) > 0 {
+			t.Fatalf("started %v", f.started)
+		}
 	}
 }
 
-// Between the hold and the end of the timer there is no other step. A timer
-// that fires all the same sees the hold, says why it does not thaw, and goes on
-// saying so as long as the state is lost.
+// The timer is stopped only when the seal is complete. Whenever the command
+// crashes between the hold and that, the timer fires all the same. It sees the
+// hold, says why it does not thaw, and goes on saying so as long as the state is
+// lost.
 func TestTheTimerSeesTheSeal(t *testing.T) {
-	sealed := func() *fake {
+	sealed := func(until string) *fake {
 		f := newFake(t)
 		f.ask(doPause)
 		f.hook = func(_ int, call string) {
-			if call == "StopTimer" {
+			if f.hold && call == until {
 				panic(crash{})
 			}
 		}
-		if !f.crashes(func() { f.ask(doSeal) }) || f.steps[len(f.steps)-2] != "Hold" || len(f.timers) != 1 || !f.hold {
-			t.Fatalf("no crash right after the hold: %v", f.steps)
+		if !f.crashes(func() { f.ask(doSeal) }) || len(f.timers) != 1 || !f.hold {
+			t.Fatalf("no crash after the hold: %v", f.steps)
 		}
 		f.hook = nil
 		return f
 	}
-	f := sealed()
-	if bytes.Contains(f.state, []byte(stateSealed)) {
-		t.Fatalf("a second sign of the seal: %s", f.state)
-	}
-	f.want(f.status(), stateSealed, "")
-	f.pass(10 * time.Minute)
-	f.want(f.status(), stateSealed, "")
-	f.frozen("the state is there")
-	if len(f.timers) != 0 {
-		t.Fatal("the timer goes on for nothing")
-	}
+	for until, code := range map[string]string{"Frozen": codeKill, "Kill": codeKill, "Alive": codeKill, "Off": codeKill, "StopTimer": ""} {
+		f := sealed(until)
+		if bytes.Contains(f.state, []byte(stateSealed)) {
+			t.Fatalf("a second sign of the seal: %s", f.state)
+		}
+		f.want(f.status(), stateSealed, code)
+		f.pass(10 * time.Minute)
+		f.want(f.status(), stateSealed, code)
+		f.asleep("the state is there")
+		if len(f.timers) != 0 {
+			t.Fatal("the timer goes on for nothing")
+		}
+		f.want(f.ask(doThaw, outcome(outcomeNeverSent)), stateIdle, "")
+		f.runs("settled")
 
-	f = sealed()
-	faults["half written"](f)
-	f.pass(10 * time.Minute)
-	f.frozen("the state is lost")
-	said := regexp.MustCompile(`do=expire id=a{32} state=sealed frozen_for=[0-9]+ code=thaw_failed runner=0 cause="sealed, and the state is lost: `)
-	if n := len(said.FindAllString(f.out.String(), -1)); n < 60 {
-		t.Fatalf("said %d times:\n%s", n, f.out.String())
+		f = sealed(until)
+		faults["half written"](f)
+		f.pass(10 * time.Minute)
+		f.asleep("the state is lost")
+		said := regexp.MustCompile(`do=expire id=a{32} state=sealed (?:frozen_for=[0-9]+ )?code=thaw_failed runner=0 cause="sealed, and the state is lost: `)
+		if n := len(said.FindAllString(f.out.String(), -1)); n < 60 {
+			t.Fatalf("said %d times:\n%s", n, f.out.String())
+		}
 	}
 
 	// A hold that is damaged says sealed too. It can be settled as always.
-	f = sealed()
+	f := sealed("StopTimer")
 	f.fail["Held"] = errors.New("a link that leads nowhere")
 	f.pass(10 * time.Minute)
-	f.frozen("a damaged hold")
+	f.off("a damaged hold")
 	f.want(f.status(), stateSealed, codeState)
 	f.want(f.ask(doThaw), stateSealed, codeSealed)
 	f.hook = func(_ int, call string) {
@@ -249,7 +277,7 @@ func TestTheTimerSeesTheSeal(t *testing.T) {
 	f.want(f.ask(doThaw), stateUndoing, codeThaw)
 	delete(f.fail, "Thaw")
 	f.hold = true
-	f.want(f.expire(f.id), stateSealed, codeRunnerChanged)
+	f.want(f.expire(f.id), stateSealed, codeKill)
 	if len(f.ice) != 2 || len(f.timers) != 0 {
 		t.Fatalf("frozen %v, timers %v", f.ice, f.timers)
 	}
@@ -305,7 +333,7 @@ func TestNoStateFolder(t *testing.T) {
 		f.want(f.status(), "", codeState)
 		f.want(f.ask(doRelease), "", codeState)
 		if f.folder = nil; seal {
-			f.frozen("sealed")
+			f.off("sealed")
 			f.want(f.status(), stateSealed, "")
 			f.want(f.ask(doThaw, outcome(outcomeFailed)), stateIdle, "")
 		} else {
@@ -363,7 +391,7 @@ func TestAFullDisk(t *testing.T) {
 				}
 				f.pass(10 * time.Minute)
 				if f.hold {
-					f.frozen(when)
+					f.off(when)
 				} else if f.longest >= 5*time.Minute || len(f.ice) > 0 {
 					t.Fatalf("%s: frozen %v, for %v", when, f.ice, f.longest)
 				}
@@ -379,9 +407,9 @@ func TestAFullDisk(t *testing.T) {
 	}
 }
 
-// A seal whose hold is not safely on the disk is refused, and what is undone
-// first is the hold. If that is there and can't be removed, the pause is sealed
-// all the same. Every check was passed, so no job waits for its end.
+// A seal whose hold may not be there to stay is refused before a runner is
+// ended, and what is undone first is the hold. If that can't be removed, the
+// pause is sealed all the same, and the code says that nothing may be sent.
 func TestARefusedSeal(t *testing.T) {
 	refused := func(remove error) (*fake, answer) {
 		f := newFake(t)
@@ -400,17 +428,19 @@ func TestARefusedSeal(t *testing.T) {
 	f.runs("undone")
 
 	f, a = refused(errors.New("read-only"))
-	f.want(a, stateSealed, codeState)
+	f.want(a, stateSealed, codeStart)
 	f.pass(10 * time.Minute)
 	f.frozen("the timer has seen the hold")
-	f.want(f.status(), stateSealed, "")
+	f.want(f.status(), stateSealed, codeKill)
 	f.want(f.ask(doThaw), stateSealed, codeSealed)
-	f.want(f.ask(doThaw, outcome(outcomeNeverSent)), stateSealed, codeState)
+	f.want(f.ask(doThaw, outcome(outcomeNeverSent)), stateSealed, codeStart)
 	f.fire()
 	f.frozen("the hold is still there")
 	delete(f.fail, "Unhold")
 	f.want(f.ask(doThaw, outcome(outcomeNeverSent)), stateIdle, "")
-	f.runs("settled")
+	if f.runs("settled"); slices.Contains(f.steps, "Kill") || len(f.started) > 0 {
+		t.Fatalf("ended or started a runner: %v", f.steps)
+	}
 }
 
 // What a person has to do about a lost state, and what it does not allow.
@@ -427,11 +457,11 @@ func TestReleaseWithoutAState(t *testing.T) {
 	f := lost(true)
 	f.fail["Audit"] = errors.New("not as written")
 	f.want(f.ask(doRelease), stateSealed, codeAudit)
-	f.frozen("not written down, not released")
+	f.off("not written down, not released")
 	delete(f.fail, "Audit")
 	f.fail["Unhold"] = errors.New("read-only")
-	f.want(f.ask(doRelease), stateSealed, codeState)
-	f.frozen("the hold is there")
+	f.want(f.ask(doRelease), stateSealed, codeStart)
+	f.off("the hold is there")
 	delete(f.fail, "Unhold")
 	f.fileErr = errors.New("broken")
 	f.want(f.ask(doRelease), stateSealed, codeOwner)
@@ -444,9 +474,10 @@ func TestReleaseWithoutAState(t *testing.T) {
 		t.Fatalf("audit %q", f.audit)
 	}
 
-	// The machine is as it is: a listener whose file was replaced meanwhile goes
-	// on, a service that is off stays off, and the owner's program may be gone.
-	f = lost(true)
+	// Without a hold the machine is as it is: a listener whose file was replaced
+	// meanwhile goes on, a service that is off stays off, and the owner's program
+	// may be gone.
+	f = lost(false)
 	l := f.listener(serviceA)
 	l.Exe += " (deleted)"
 	f.procs[l.PID] = l
@@ -459,13 +490,35 @@ func TestReleaseWithoutAState(t *testing.T) {
 		t.Fatalf("%+v, started %v", f.procs[l.PID], f.started)
 	}
 
-	// What does not work at once is tried again, by a timer of its own.
-	f = lost(true)
-	f.fail["Thaw"] = errors.New("busy")
-	f.want(f.ask(doRelease), stateUndoing, codeThaw)
-	delete(f.fail, "Thaw")
-	f.fire()
-	f.runs("tried again")
+	// A listener that is no listed runner's stays as somebody has left it, also
+	// when a listed service is off and has no cgroup.
+	f = lost(false)
+	f.end(serviceA)
+	f.end(serviceB)
+	other := f.add(proc{Parent: 1, UIDs: []int{1500}, Exe: "/srv/r/bin/Runner.Listener", Cgroup: "/user.slice", Stopped: true})
+	if a := f.ask(doRelease); a.State != stateIdle || !f.procs[other.PID].Stopped {
+		t.Fatalf("%+v, %+v", a, f.procs[other.PID])
+	}
+
+	// What does not work at once is tried again, by a timer of its own. That one
+	// knows that the runners are to be started, also if the state is lost again.
+	for _, again := range []bool{false, true} {
+		f = lost(true)
+		f.fail["Start"] = errors.New("exit status 1")
+		f.want(f.ask(doRelease), stateUndoing, codeStart)
+		if again {
+			faults["missing"](f)
+		}
+		f.want(f.expire(f.id), stateUndoing, codeStart)
+		delete(f.fail, "Start")
+		if !again {
+			f.fire()
+			f.runs("tried again")
+			continue
+		}
+		f.want(f.expire(f.id), "", codeState)
+		f.looked("tried again without a state")
+	}
 
 	// Also when the first timer is over, and when only the kernel knows.
 	f = lost(false)
@@ -563,14 +616,17 @@ func TestTheTimerDoesNotCome(t *testing.T) {
 	f.want(f.ask(doThaw), stateIdle, "")
 	f.runs("thawed all the same")
 
-	// The same when somebody removes the hold of a sealed pause by hand.
+	// Nor does one come when somebody removes the hold of a sealed pause by hand.
+	// That is said at once, and a thaw starts the runners.
 	f.id = strings.Repeat("b", 32)
 	f.ask(doPause)
 	f.ask(doSeal)
 	f.hold = false
-	f.want(f.status(), statePaused, "")
-	f.pass(pauseFor + graceTime + time.Second)
-	f.want(f.status(), statePaused, codeThaw)
+	f.want(f.status(), statePaused, codeRunnerChanged)
+	f.want(f.ask(doThaw), stateIdle, "")
+	if f.runs("started all the same"); len(f.started) != 2 {
+		t.Fatalf("started %v", f.started)
+	}
 }
 
 // An answer on a full disk says what is so: the seal was refused, and nothing
@@ -638,13 +694,15 @@ func TestWhatTheTimerCarries(t *testing.T) {
 	for range maxRunners {
 		id := identity{1 << 22, 1 << 50}
 		many.Owner.Runners = append(many.Owner.Runners, listed{name, 1 << 50, strings.Repeat("a", 39) + "/" + strings.Repeat("b", 100)})
-		many.Runners = append(many.Runners, record{name, 1 << 50, "/system.slice/" + name, [3]identity{id, id, id}})
+		many.Runners = append(many.Runners, record{name, 1 << 50, "/system.slice/" + name, "4294967294", [3]identity{id, id, id}})
 	}
 	if n := len(many.forTimer()); n >= 128<<10 {
 		t.Fatalf("%d bytes", n)
 	}
 
-	for _, arg := range []string{"", "x", "e30", p.ID, "%"} {
+	fewer := p
+	fewer.Runners = p.Runners[:1]
+	for _, arg := range []string{"", "x", "e30", p.ID, "%", fewer.forTimer()} {
 		if p, err := fromTimer(arg); err == nil {
 			t.Errorf("%q: %+v", arg, p)
 		}

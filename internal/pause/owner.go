@@ -70,6 +70,14 @@ func parseOwner(data []byte) (owner, error) {
 	return o, nil
 }
 
+// services are those of the listed runners.
+func (o owner) services() (names []string) {
+	for _, r := range o.Runners {
+		names = append(names, r.Service)
+	}
+	return names
+}
+
 func (o owner) valid() error {
 	switch {
 	case o.V != 1:

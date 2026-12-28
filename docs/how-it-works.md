@@ -273,7 +273,7 @@ flowchart LR
 **What stays on the machine**
 
 - Runner paths (only `root_hash`), process command lines, users of other runners' processes.
-- `.credentials*`, `.env`, `.path`, `_diag` of any runner: never opened. One exception, only on a machine whose owner has installed the root command `agentsmith-pause`: it reads the end of a runner's own log in `_diag` to see whether that runner holds a job, and passes on nothing but yes, no or unknown ([SPEC.md §3.10](../SPEC.md)).
+- `.credentials*`, `.env`, `.path`, `_diag` of any runner: never opened.
 - Job logs and job contents: the agent never reads them.
 - GitHub tokens: sent only to GitHub, as a bearer token; no UI or API response returns them (Settings shows only "configured").
 - Logs: the server logger masks `asj_`, `asa_`, `gh[pousr]_`, `github_pat_`; registration tokens are never passed to a logger.

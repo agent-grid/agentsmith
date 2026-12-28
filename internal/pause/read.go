@@ -145,9 +145,13 @@ func readIDs(procfs fs.FS, dir string) (uids, groups []int, err error) {
 	return uids, groups, nil
 }
 
-// readFrozen asks the kernel, in /sys/fs/cgroup. A cgroup that is gone holds
-// nothing.
-func readFrozen(cgroupfs fs.FS, cgroup string) (bool, error) {
+// readEvent asks the kernel, in /sys/fs/cgroup, about a cgroup and all below
+// it: whether it is frozen, or populated, which means that something in it still
+// lives. One that is gone is neither, nor is the one of a service that has none.
+func readEvent(cgroupfs fs.FS, cgroup, what string) (bool, error) {
+	if cgroup == "" {
+		return false, nil
+	}
 	data, err := fs.ReadFile(cgroupfs, strings.TrimPrefix(cgroup, "/")+"/cgroup.events")
 	if ended(err) || errors.Is(err, syscall.ENODEV) {
 		return false, nil
@@ -156,11 +160,11 @@ func readFrozen(cgroupfs fs.FS, cgroup string) (bool, error) {
 		return false, err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if value, ok := strings.CutPrefix(line, "frozen "); ok {
+		if value, ok := strings.CutPrefix(line, what+" "); ok {
 			return value != "0", nil
 		}
 	}
-	return false, errors.New("the kernel can't freeze")
+	return false, errors.New("the kernel does not say " + what)
 }
 
 // readUptime reads /proc/uptime, which counts the time asleep too. The timer
@@ -170,17 +174,33 @@ func readUptime(data []byte) (float64, error) {
 	return strconv.ParseFloat(first, 64)
 }
 
-const unitProperties = "Id,LoadState,ActiveState,SubState,User,MainPID,ControlGroup,ConditionResult,ConditionTimestampMonotonic"
+// parseVersion reads the version of systemd that runs, as in
+// Version=255.4-1ubuntu8.
+func parseVersion(out string) (int, error) {
+	var v int
+	_, err := fmt.Sscanf(out, "Version=%d", &v)
+	return v, err
+}
+
+const unitProperties = "Id,LoadState,ActiveState,SubState,User,MainPID,ControlGroup,Job," +
+	"NeedDaemonReload,ExecConditionEx,Conflicts,ConflictedBy,StopPropagatedFrom,PartOf,BindsTo"
+
+// loadedCondition begins what systemctl show says of the start condition in
+// ExecConditionEx: the program, its arguments and no flags. One of those lets
+// the service start whatever the program says, another runs it as root.
+const loadedCondition = "{ path=/usr/bin/test ; argv[]=" + startCondition + " ; flags= ; "
 
 // parseUnits reads the output of systemctl show for unitProperties: lines of
-// name=value, and an empty one between two units.
+// name=value, and an empty one between two units. A service with several
+// conditions has a line for each and needs them all.
 func parseUnits(out []byte) (map[string]unit, error) {
 	units := map[string]unit{}
 	for _, block := range strings.Split(strings.TrimSpace(string(out)), "\n\n") {
-		v := map[string]string{}
+		v, guarded := map[string]string{}, false
 		for _, line := range strings.Split(block, "\n") {
 			name, value, _ := strings.Cut(line, "=")
 			v[name] = value
+			guarded = guarded || name == "ExecConditionEx" && strings.HasPrefix(value, loadedCondition)
 		}
 		if v["LoadState"] == "not-found" && v["ActiveState"] == "inactive" {
 			continue // only named by another unit
@@ -190,9 +210,21 @@ func parseUnits(out []byte) (map[string]unit, error) {
 			return nil, errors.New("systemctl show: not in the known form")
 		}
 		units[v["Id"]] = unit{Active: v["ActiveState"], Sub: v["SubState"], User: v["User"], Main: main, Cgroup: v["ControlGroup"],
-			Kept: v["ConditionResult"] == "no" && v["ConditionTimestampMonotonic"] != "" && v["ConditionTimestampMonotonic"] != "0"}
+			Job: v["Job"] != "", Guarded: guarded && v["NeedDaemonReload"] == "no", Tied: tied(v)}
 	}
 	return units, nil
+}
+
+// tied tells whether systemd would stop a service because another unit stops,
+// or because one starts. That it has to end with the machine is normal. What
+// systemctl show does not know is not taken for "none".
+func tied(v map[string]string) bool {
+	for _, link := range []string{"ConflictedBy", "StopPropagatedFrom", "PartOf", "BindsTo"} {
+		if names, known := v[link]; !known || names != "" {
+			return true
+		}
+	}
+	return v["Conflicts"] != "" && v["Conflicts"] != "shutdown.target"
 }
 
 // addInstalled adds the runner services that systemd has a unit file for but
@@ -204,28 +236,6 @@ func addInstalled(units map[string]unit, out string) {
 			units[name] = unit{Active: "inactive"}
 		}
 	}
-}
-
-// parseCondition reads what busctl says of a unit's properties
-// NeedDaemonReload and Conditions. It is nil if systemd, as it works now and
-// would after a restart, starts the unit only without the hold.
-func parseCondition(out []byte) error {
-	d := json.NewDecoder(bytes.NewReader(out))
-	var reload struct{ Data *bool }
-	var conditions struct{ Data [][]any }
-	if err := errors.Join(d.Decode(&reload), d.Decode(&conditions)); err != nil || reload.Data == nil {
-		return errors.New("busctl: not in the known form")
-	}
-	if *reload.Data {
-		return errors.New("systemd has not read its unit files again")
-	}
-	for _, c := range conditions.Data {
-		// Type, "one of these is enough", negated, parameter, last result.
-		if len(c) == 5 && c[0] == "ConditionPathExists" && c[1] == false && c[2] == true && c[3] == stateDir+"/"+holdName {
-			return nil
-		}
-	}
-	return errors.New("the unit does not have the start condition")
 }
 
 // parseUnitNames reads what systemd answers to ListUnits and ListUnitFiles, as

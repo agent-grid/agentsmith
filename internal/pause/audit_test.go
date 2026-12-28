@@ -18,15 +18,15 @@ import (
 // site is a fake with files, units and sockets, for the audit and for install.
 type site struct {
 	*fake
-	files   map[string]file
-	broken  map[string]error // what can't be read
-	systemd []sysUnit
-	sockets []string
-	program string // of the agent
-	home    string // its folder
-	self    string // the program that install copies
-	deaf    bool   // sudo does not read the folder with the rule
-	mine    bool   // install or uninstall holds the lock
+	files    map[string]file
+	broken   map[string]error // what can't be read
+	sysUnits []sysUnit
+	sockets  []string
+	program  string // of the agent
+	home     string // its folder
+	self     string // the program that install copies
+	deaf     bool   // sudo does not read the folder with the rule
+	mine     bool   // install or uninstall holds the lock
 }
 
 type file struct {
@@ -104,7 +104,7 @@ func newSite(t *testing.T) *site {
 	s.put("/etc/default/cron", 0o644, 0, "TZ=UTC\n")
 	s.put("/etc/systemd/system/app.service", 0o644, 0, "[Service]\nUser=app\nExecStart=/opt/app/run.sh /home/runner\n")
 	s.put("/run/systemd/generator/home.mount", 0o644, 0, "[Mount]\nWhere=/home/runner\n")
-	s.systemd = []sysUnit{
+	s.sysUnits = []sysUnit{
 		{Name: "multi-user.target", Files: []string{"/etc/systemd/system/multi-user.target"}, Starts: []string{"cron.service", serviceA, serviceB}},
 		{Name: "cron.service", Files: []string{"/usr/lib/systemd/system/cron.service", "/etc/default/cron"}, Commands: [][]string{{"/usr/sbin/cron", "-f"}}},
 		{Name: "app.service", User: "app", Files: []string{"/etc/systemd/system/app.service"}},
@@ -113,7 +113,7 @@ func newSite(t *testing.T) *site {
 	for _, service := range []string{serviceA, serviceB} {
 		name := "/etc/systemd/system/" + service
 		s.put(name, 0o644, 0, "[Service]\nUser=runner\nExecStart=/home/runner/runsvc.sh\n")
-		s.systemd = append(s.systemd, sysUnit{Name: service, User: "runner", Files: []string{name}, Restart: "no",
+		s.sysUnits = append(s.sysUnits, sysUnit{Name: service, User: "runner", Files: []string{name}, Restart: "no",
 			KillMode: "process", Stop: 300e6, Watchdog: 0, RunLimit: math.MaxUint64})
 	}
 
@@ -182,11 +182,11 @@ func (s *site) review(name string) {
 
 func (s *site) unit(name string, change func(*sysUnit)) {
 	s.t.Helper()
-	i := slices.IndexFunc(s.systemd, func(u sysUnit) bool { return u.Name == name })
+	i := slices.IndexFunc(s.sysUnits, func(u sysUnit) bool { return u.Name == name })
 	if i < 0 {
 		s.t.Fatalf("no unit %s", name)
 	}
-	change(&s.systemd[i])
+	change(&s.sysUnits[i])
 }
 
 // The machine as the audit reads it.
@@ -243,7 +243,7 @@ func (s *site) GateSum(name string) (string, error) {
 	return s.sum(name), s.broken["text "+name]
 }
 
-func (s *site) Systemd() ([]sysUnit, error) { return s.systemd, s.broken["systemd"] }
+func (s *site) Systemd() ([]sysUnit, error) { return s.sysUnits, s.broken["systemd"] }
 func (s *site) Sockets() ([]string, error)  { return s.sockets, s.broken["sockets"] }
 func (s *site) Agent(string) (string, string, error) {
 	return s.program, s.home, s.broken["agent"]
@@ -254,7 +254,7 @@ func (s *site) Agent(string) (string, string, error) {
 func TestAudit(t *testing.T) {
 	root := func(argv ...string) func(*site) {
 		return func(s *site) {
-			s.systemd = append(s.systemd, sysUnit{Name: "x.service", Commands: [][]string{argv}})
+			s.sysUnits = append(s.sysUnits, sysUnit{Name: "x.service", Commands: [][]string{argv}})
 		}
 	}
 	for name, c := range map[string]struct {
@@ -453,7 +453,7 @@ func TestAudit(t *testing.T) {
 			s.unit("app.service", func(u *sysUnit) { u.User = "1001" })
 		}, []string{"other_start app.service"}},
 		"a timer that starts a runner": {func(s *site) {
-			s.systemd = append(s.systemd, sysUnit{Name: "x.timer", Starts: []string{serviceB}})
+			s.sysUnits = append(s.sysUnits, sysUnit{Name: "x.timer", Starts: []string{serviceB}})
 		}, []string{"other_start x.timer"}},
 		"one runner that starts another": {func(s *site) {
 			s.unit(serviceA, func(u *sysUnit) { u.Starts = []string{"app.service", serviceB} })
