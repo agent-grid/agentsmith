@@ -123,6 +123,14 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure accepted the stop of %s and did not finish it. The machine may be partly off: check the VM in Azure. It is left alone for an hour.", name(a.MachineID))
 				continue
 			}
+			if a.Action == "stop" && a.Error == azureForbidden {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure refused to stop %s: the dashboard's role lacks the right Microsoft.Compute/virtualMachines/deallocate/action on this VM. The machine stays on. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
+			if a.Action == "stop" && a.Error == azureLocked {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure refused to stop %s: a read-only lock (ScopeLocked) is on the VM, its resource group or the subscription. The machine stays on. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
 			if a.Error != "" {
 				why = " (" + a.Error + ")"
 			}

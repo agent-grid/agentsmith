@@ -227,6 +227,44 @@ func TestStopRefusedByAzure(t *testing.T) {
 	}
 }
 
+// Azure Resource Manager turns a stop away before the VM service sees it, and
+// repeats no id. That ends this stop. The machine is left alone for an hour, with
+// one warning that says what is missing; the next stop is a new one.
+func TestStopTurnedAway(t *testing.T) {
+	for _, c := range []struct {
+		status             int
+		code, reason, text string
+	}{
+		{401, "InvalidAuthenticationToken", azureCredential, "credential"},
+		{403, "AuthorizationFailed", azureForbidden, "deallocate/action"},
+		{409, "ScopeLocked", azureLocked, "read-only lock"},
+	} {
+		l, w := onWire(t, azureSays(c.status, `{"error":{"code":"`+c.code+`"}}`, false))
+		l.minute()
+		for range 50 { // a lot of decisions, none of which asks Azure again
+			l.renewTestToken()
+			l.minute()
+		}
+		if state, reason := l.request(); state != store.StopRefused || reason != c.reason || len(w.stops) != 1 {
+			t.Fatalf("%s: request %s, %s, POSTs %q", c.code, state, reason, w.stops)
+		}
+		if got := l.refusal(0, "stop"); got != "stop_failed" {
+			t.Errorf("%s: refusal %q", c.code, got)
+		}
+		l.wantAlerts("no_effect 1")
+		if a := l.read().Alerts; len(a) != 1 || !strings.Contains(a[0].Text, c.text) {
+			t.Errorf("%s: alerts %+v", c.code, a)
+		}
+		for range 12 {
+			l.renewTestToken()
+			l.minute()
+		}
+		if len(w.stops) != 2 || w.stops[0] == w.stops[1] {
+			t.Errorf("%s: POSTs %q after an hour, want a second one with its own id", c.code, w.stops)
+		}
+	}
+}
+
 // What Azure says of the accepted operation counts for more than the power.
 func TestStopFollowsTheOperation(t *testing.T) {
 	for _, c := range []struct {

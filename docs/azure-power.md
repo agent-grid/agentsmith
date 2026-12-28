@@ -100,7 +100,7 @@ The dashboard also reads the operation that a deallocate began, at `/subscriptio
 Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate work with it too, tried on a throwaway VM:
 
 - Azure accepts a deallocate also while the VM starts, while another deallocate is under way, and when the VM is off already.
-- The VM service repeats our request id, in what it accepts and in what it refuses (`OperationNotAllowed`, `NotFound`). Azure Resource Manager in front of it does not: `AuthorizationFailed`, `InvalidAuthenticationToken` and `ScopeLocked` (a read-only lock) come without it.
+- The VM service repeats our request id, in what it accepts and in what it refuses (`OperationNotAllowed`, `NotFound`). Azure Resource Manager in front of it does not: `AuthorizationFailed`, `InvalidAuthenticationToken` and `ScopeLocked` (a read-only lock) come without it. The dashboard counts these three as refused too; any other refusal without the id leaves the stop open.
 
 `TestLive` in `internal/azurepower` asks these questions again. It is skipped unless its settings are given; use a throwaway VM only.
 
@@ -124,6 +124,7 @@ The scaler checks jobs and runners again before stopping. If these checks take t
 | `forbidden` | Signed in, but the role is not assigned on this VM |
 | `not_found` | No VM with this resource id |
 | `conflict` | The VM is busy with another operation, or in a state that does not allow this one |
+| `locked` | A read-only lock is on the VM, its resource group or the subscription, so a stop is refused |
 | `rate_limited` | Azure asks for fewer requests |
 | `unavailable` | No usable answer from Azure. A start or stop may have happened all the same: the dashboard reads the VM to find out |
 | `invalid` | Not the full resource id of one VM (`/subscriptions/…/resourceGroups/…/providers/Microsoft.Compute/virtualMachines/…`), so nothing was sent; or Azure called the request itself wrong |

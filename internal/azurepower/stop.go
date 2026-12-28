@@ -80,10 +80,25 @@ func (c *Client) DeallocateOnce(ctx context.Context, vmID, requestID string, loo
 	refused := classify(status, body)
 	answer.Code = refused.Code
 	// A proxy or a gateway can answer too, and an answer can be about another
-	// request. Azure's own says its code and repeats our id. A 429 does not say
-	// how far the request came.
-	answer.Refused = ok && status != http.StatusTooManyRequests && refused.Definite && errorCode(body) != "" && strings.EqualFold(header.Get("x-ms-client-request-id"), requestID)
+	// request. The VM service says its code and repeats our id; what stands in
+	// front of it says one of a few codes and no id. A 429 does not say how far
+	// the request came.
+	code, ids := errorCode(body), header.Values("x-ms-client-request-id")
+	ours := len(ids) == 1 && strings.EqualFold(ids[0], requestID)
+	if code == "ScopeLocked" && status == http.StatusConflict {
+		answer.Code = CodeLocked
+	}
+	answer.Refused = ok && status != http.StatusTooManyRequests && refused.Definite && code != "" && (ours || len(ids) == 0 && turnedAway[code] == status)
 	return answer
+}
+
+// turnedAway are the refusals of Azure Resource Manager, which looks at the
+// token, the role and the locks before it hands a request to the VM service. It
+// does not repeat our id (tried, docs/azure-power.md).
+var turnedAway = map[string]int{
+	"InvalidAuthenticationToken": http.StatusUnauthorized,
+	"AuthorizationFailed":        http.StatusForbidden,
+	"ScopeLocked":                http.StatusConflict,
 }
 
 // onlyOnce makes t send a request once: HTTP/2 sends one again by itself when

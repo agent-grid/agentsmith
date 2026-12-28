@@ -46,6 +46,14 @@ func echo(status int, body string) http.HandlerFunc {
 	}
 }
 
+// another is an answer that repeats the id of some other request.
+func another(status int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-ms-client-request-id", testSub)
+		reply(status, body)(w, r)
+	}
+}
+
 // Whatever Azure answers, one POST reaches it. Only its own refusal of this
 // request says that it has no effect.
 func TestStopIsSentOnce(t *testing.T) {
@@ -72,11 +80,26 @@ func TestStopIsSentOnce(t *testing.T) {
 			w.Header().Set("Location", testutil.FakeURL(r)+r.URL.Path)
 			w.WriteHeader(307)
 		}, open(CodeUnavailable)},
-		"lost answer": {cut, open(CodeUnavailable)},
-		"refusal of another request": {func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("x-ms-client-request-id", testSub)
-			reply(409, azureError("OperationNotAllowed"))(w, r)
-		}, open(CodeConflict)},
+		"lost answer":                {cut, open(CodeUnavailable)},
+		"refusal of another request": {another(409, azureError("OperationNotAllowed")), open(CodeConflict)},
+		// Azure Resource Manager repeats no id.
+		"bad token": {reply(401, azureError("InvalidAuthenticationToken")), refused(CodeCredential)},
+		"no role":   {reply(403, azureError("AuthorizationFailed")), refused(CodeForbidden)},
+		"locked":    {reply(409, azureError("ScopeLocked")), refused(CodeLocked)},
+		"no role, cut off": {func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "1000")
+			reply(403, azureError("AuthorizationFailed"))(w, r)
+			cut(w, r)
+		}, open(CodeForbidden)},
+		"no role, with an empty id": {func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("x-ms-client-request-id", "")
+			reply(403, azureError("AuthorizationFailed"))(w, r)
+		}, open(CodeForbidden)},
+		"no role, unreadable":                 {reply(403, `AuthorizationFailed`), open(CodeForbidden)},
+		"no role, for another request":        {another(403, azureError("AuthorizationFailed")), open(CodeForbidden)},
+		"that code with another status":       {reply(409, azureError("AuthorizationFailed")), open(CodeConflict)},
+		"another 403 without an id":           {reply(403, azureError("Example")), open(CodeForbidden)},
+		"the VM service's code without an id": {reply(409, azureError("OperationNotAllowed")), open(CodeConflict)},
 		"cut refusal": {func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Length", "1000")
 			echo(409, azureError("OperationNotAllowed"))(w, r)
