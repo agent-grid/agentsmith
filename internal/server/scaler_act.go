@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -451,7 +452,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}()
 	for range 3 {
 		before := *row
-		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, decided, set, restricted)
+		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, trigger.ID, decided, set, restricted)
 		if err != nil {
 			return broken(err)
 		}
@@ -522,7 +523,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
 	var listAt time.Time
@@ -592,6 +593,14 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 			s.refusedTries(&in, s.Now())
 		}
 	}
+	if row.Action == "start" {
+		id := strconv.FormatInt(jobID, 10)
+		if in.Woken[id] || !slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool {
+			return w.ID == id && w.Requires == requires && in.CanStart(w)
+		}) {
+			return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+		}
+	}
 	if why = scaler.Recheck(in, row.MachineID, row.Action == "stop", requires); why.Reason != "" {
 		return false, readAt, why, nil
 	}
@@ -618,6 +627,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	// Recheck found this listed machine. Bind the transaction to the same
 	// policy even if the operator changes it between this read and the write.
 	err = s.Store.SendScalerAction(ctx, now, row, check)
+	if errors.Is(err, store.ErrScalerClaimed) {
+		return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+	}
 	if errors.Is(err, store.ErrScalerWork) {
 		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 	}
@@ -804,7 +816,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 
 // stillWaits asks GitHub whether one of the jobs behind a start still waits for
 // a runner, long enough and for what the machine offers, and returns what that
-// one requires. One is enough: step says how many machines a job may start.
+// one requires. Only a job assigned to this machine can justify its start.
 func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.ScalerAction, trigger *store.ScalerTrigger) (requires, why string) {
 	in, p, _, err := s.inputNow(ctx, nil, time.Time{})
 	if err != nil {
@@ -818,7 +830,7 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 	}
 	read, failed := 0, false
 	for _, w := range in.Demand {
-		if w.StopOnly || in.Now.Sub(w.Since) <= in.Settings.Wait || !slices.Contains(row.Demand, w.ID) || read == scalerJobReads {
+		if !in.CanStart(w) || in.Woken[w.ID] || !slices.Contains(row.Takes, w.ID) || read == scalerJobReads {
 			continue
 		}
 		i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID })
@@ -861,12 +873,21 @@ func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo strin
 	if err != nil {
 		return jobGone, err
 	}
-	if job.ID != id || job.Status != "queued" || job.RunnerID != nil && *job.RunnerID != 0 || newNeed(repo, job.Labels).String() != requires {
+	// An incomplete direct read cannot release the hold on ordinary stops.
+	if job.ID != id || job.Status == "" {
+		return jobGone, errors.New("GitHub did not identify the waiting job and its status")
+	}
+	if job.Status != "queued" || job.RunnerID != nil && *job.RunnerID != 0 || job.RunnerName != "" {
 		return jobGone, nil
+	}
+	if job.RunID <= 0 || len(job.Labels) == 0 || newNeed(repo, job.Labels).String() != requires {
+		return jobGone, errors.New("GitHub did not confirm the queued job's run and labels")
 	}
 	switch run, err := client.Run(ctx, repo, job.RunID); {
 	case err != nil:
 		return jobGone, err
+	case run.ID != job.RunID || run.Status == "":
+		return jobGone, errors.New("GitHub did not identify the waiting run and its status")
 	case run.Status == "queued" || run.Status == "in_progress":
 		return jobReady, nil
 	case run.Status == "completed":

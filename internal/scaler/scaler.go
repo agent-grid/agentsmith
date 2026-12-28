@@ -99,6 +99,9 @@ type Demand struct {
 	// StopOnly: that it still waits is not confirmed, or what it requires is not
 	// known. It starts nothing, but no machine that serves it is stopped.
 	StopOnly bool
+	// Held indicates a positive answer that the run cannot be assigned.
+	// An earlier or failed read cannot make that claim.
+	Held bool
 	// Unknown: what it requires is not known. It then holds back one machine of
 	// each Kind that might do.
 	Unknown bool
@@ -268,6 +271,8 @@ type Input struct {
 	Stale    bool
 	Settings Settings
 	Demand   []Demand
+	// Woken names jobs covered by successful starts in the action history.
+	Woken map[string]bool
 	// HistoryUnknown: Covers may be short, so no machine is stopped.
 	HistoryUnknown bool
 	// StopsHeld is why no machine is stopped although the queue is current
@@ -280,6 +285,20 @@ type Input struct {
 	// DryRunUSD is what the starts of the dry run would have cost today, an
 	// estimate. It counts against the limit, or a dry run would never reach it.
 	DryRunUSD float64
+}
+
+// CanStart requires current demand with a known route past the wait limit.
+func (in Input) CanStart(w Demand) bool {
+	return w.ID != "" && !w.StopOnly && !w.Unknown && !w.Held && in.Now.Sub(w.Since) > in.Settings.Wait
+}
+
+// LongWait holds ordinary stops across the pool, even when a read
+// failed to confirm a previously seen job. A known held run is exempt.
+func (in Input) LongWait(w Demand) bool {
+	return !w.Held && !w.Unknown && in.Now.Sub(w.Since) > in.Settings.Wait &&
+		slices.ContainsFunc(in.Machines, func(m Machine) bool {
+			return m.Listed && m.WakeLabels == nil && m.serves(w.Requires)
+		})
 }
 
 // Action is one machine to start or stop. With Refused set to Held it is what
@@ -436,6 +455,7 @@ type decider struct {
 	hourly     float64         // what the machines on and being started cost an hour
 	spent      float64         // an upper bound of what the day cost so far
 	held       map[string]bool // machines kept for work that waits
+	claims     map[string]bool // assignments still pending or settled successfully now
 	noStart    Refusal         // why nothing at all is started; Reason "" when that is not so
 }
 
@@ -450,6 +470,7 @@ func (d *decider) machine(id string) (Machine, bool) {
 // settle ends what is over. While the demand is stale nothing is known to be
 // gone, so only what the machines say counts.
 func (d *decider) settle() {
+	d.claims = map[string]bool{}
 	waits := map[string]bool{}
 	for _, w := range d.in.Demand {
 		waits[w.ID] = true
@@ -512,6 +533,13 @@ func (d *decider) settle() {
 		case !d.in.Stale && d.in.Now.Sub(o.At) >= d.window()+d.in.Settings.Idle && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }):
 			how = EndDone
 		}
+		// A late request with an unknown outcome still owns its jobs.
+		// Include successes here until they enter the stored history.
+		if !o.Stop && !(o.DryRun && d.in.Settings.Starts) && how != EndFailed {
+			for _, id := range o.Takes {
+				d.claims[id] = true
+			}
+		}
 		if how != "" {
 			d.out.Ended = append(d.out.Ended, End{o.ID, how})
 		} else if !o.Stop {
@@ -572,7 +600,7 @@ func (d *decider) refuse(r Refusal) {
 
 func (d *decider) start() {
 	set := d.in.Settings
-	covered := map[string]bool{}
+	covered := d.claims
 	var free []*spare
 	for _, m := range d.in.Machines {
 		if o, ok := d.started[m.ID]; ok && m.Listed {
@@ -610,18 +638,28 @@ func (d *decider) start() {
 	}
 	var need []Demand
 	for _, w := range d.in.Demand {
-		if !w.StopOnly && d.in.Now.Sub(w.Since) > set.Wait && !covered[w.ID] {
+		if d.in.CanStart(w) && !covered[w.ID] && !d.in.Woken[w.ID] {
 			need = append(need, w)
+			covered[w.ID] = true
 		}
 	}
 	slices.SortStableFunc(need, func(a, b Demand) int { return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID)) })
-	need = slices.DeleteFunc(need, func(w Demand) bool { return take(free, w.Requires) })
+	// No speculative spare (online or still coming up) vetoes an
+	// ordinary wake after the wait limit. The caller checks the job
+	// directly. Shared routes retain their stricter spare rule.
+	need = slices.DeleteFunc(need, func(w Demand) bool {
+		ordinary := slices.ContainsFunc(d.in.Machines, func(m Machine) bool {
+			return m.Listed && m.WakeLabels == nil && m.Power != On && m.serves(w.Requires)
+		})
+		return !ordinary && take(free, w.Requires)
+	})
 	near := d.mismatch()
 	if !WrongPoolStarts {
 		need = slices.DeleteFunc(need, func(w Demand) bool { return near[w.Requires] })
 	}
-	for len(need) > 0 {
-		need = d.trigger(need)
+	// The step is one ceiling across all requirements in this decision.
+	for len(need) > 0 && len(d.out.Actions) < set.Step {
+		need = d.trigger(need, set.Step-len(d.out.Actions))
 	}
 }
 
@@ -640,7 +678,7 @@ func (d *decider) mismatch() map[string]bool {
 	near := map[string]bool{}
 	at := map[string]int{} // requirement → in d.out.Mismatch
 	for _, w := range d.in.Demand {
-		if w.StopOnly || d.in.Now.Sub(w.Since) <= d.in.Settings.Wait || take(free, w.Requires) {
+		if !d.in.CanStart(w) || take(free, w.Requires) {
 			continue
 		}
 		if i, seen := at[w.Requires]; seen {
@@ -664,7 +702,7 @@ func (d *decider) mismatch() map[string]bool {
 // trigger starts machines for what waited longest and returns the demand that
 // has nothing to do with it. What these don't take starts the next ones at the
 // next decision, whether or not these are on by then.
-func (d *decider) trigger(need []Demand) []Demand {
+func (d *decider) trigger(need []Demand, remaining int) []Demand {
 	set, req := d.in.Settings, need[0].Requires
 	if d.noStart.Reason != "" {
 		d.refuse(d.noStart)
@@ -691,11 +729,9 @@ func (d *decider) trigger(need []Demand) []Demand {
 			break
 		}
 	}
-	if room < min(set.Step, len(cands)) {
-		d.refuse(Refusal{Reason: limit, Requires: req})
-	}
-	chosen := cands[:min(room, set.Step)]
+	chosen := cands[:min(room, remaining)]
 	if len(chosen) == 0 {
+		d.refuse(Refusal{Reason: limit, Requires: req})
 		return others
 	}
 	var mine []Demand
@@ -714,15 +750,23 @@ func (d *decider) trigger(need []Demand) []Demand {
 	steps := []api.ScalerEstimate{d.estimate(1, cands[:room], mine), d.estimate(2, cands[:room], mine)}
 	left := mine
 	for _, m := range chosen {
-		a := Action{Machine: m.ID, Requires: req, Demand: ids, Waited: d.in.Now.Sub(need[0].Since), USDPerHour: m.USDPerHour, Steps: steps}
+		takes, rest := fill(m, left)
+		if len(takes) == 0 {
+			continue
+		}
+		first := left[slices.IndexFunc(left, func(w Demand) bool { return w.ID == takes[0] })]
+		a := Action{Machine: m.ID, Requires: first.Requires, Demand: ids, Takes: takes, Waited: d.in.Now.Sub(first.Since), USDPerHour: m.USDPerHour, Steps: steps}
 		if m.Hold != "" {
 			a.Refused = Held
 		}
-		a.Takes, left = fill(m, left)
+		left = rest
 		d.out.Actions = append(d.out.Actions, a)
-		d.started[m.ID] = Open{Machine: m.ID, Requires: req, DryRun: !set.Starts, At: d.in.Now, Demand: ids, Takes: a.Takes}
+		d.started[m.ID] = Open{Machine: m.ID, Requires: a.Requires, DryRun: !set.Starts, At: d.in.Now, Demand: ids, Takes: a.Takes}
 		d.out.On++
 		d.hourly += *m.USDPerHour
+	}
+	if room < min(remaining, len(cands)) && slices.ContainsFunc(left, func(w Demand) bool { return w.Requires == req }) {
+		d.refuse(Refusal{Reason: limit, Requires: req})
 	}
 	return others
 }
@@ -956,9 +1000,8 @@ func (d *decider) stopOrder() []Machine {
 	return order
 }
 
-// hold gives each piece of work that waits one free slot of a machine that is
-// on; those machines stay on, and no more of them than the work needs. Machines
-// that would not be stopped now anyway come first, then those stopped last.
+// hold normally keeps one free slot per job, preferring machines that
+// would stay on anyway. An overdue job can no longer rely on a spare.
 func (d *decider) hold() {
 	d.held = map[string]bool{}
 	type place struct {
@@ -999,6 +1042,14 @@ func (d *decider) hold() {
 			}
 		}
 		return false
+	}
+	// Even a job which already woke a machine can still be waiting.
+	if slices.ContainsFunc(d.in.Demand, d.in.LongWait) {
+		for _, m := range order {
+			if m.WakeLabels == nil {
+				d.held[m.ID] = true
+			}
+		}
 	}
 	for i, w := range d.in.Demand {
 		switch {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -24,6 +25,31 @@ const (
 // ErrScalerSwitchedOff: starts or stops were turned off, the machine left the
 // list or got another azure_id, or another start or stop of it is under way.
 var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
+
+// ScalerWoken returns jobs already assigned to successful starts. Look
+// back to job creation, even if the queue lost track of the wait for a
+// while. A dry run never spends a real wake.
+func (s *Store) ScalerWoken(ctx context.Context, since time.Time, live bool) (map[string]bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT j.value FROM scaler_actions a, json_each(a.takes_json) j
+		WHERE a.ended_at >= ? AND a.action='start' AND a.refused=''
+		AND ((a.kind='auto' AND a.ended IN ('on','done')) OR (? AND a.kind='dry_run' AND a.ended='on'))`, Unix(since), !live)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// ErrScalerClaimed means another machine has already taken this demand.
+var ErrScalerClaimed = errors.New("another start already covers the job")
 
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
 // its machine at now: a new row, or one more try of its row. The settings must
@@ -53,6 +79,28 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	if a.Action == "stop" && check.WakeLabels != nil {
 		if err := check.recheckStop(ctx, tx, a.MachineID, now, set.IdleS); err != nil {
 			return err
+		}
+	}
+	// Different machines can reach this transaction with overlapping
+	// decisions. Only a retry of the same row may reuse a job.
+	if a.Action == "start" {
+		if len(a.Takes) == 0 {
+			return ErrScalerClaimed
+		}
+		ids, err := json.Marshal(a.Takes)
+		if err != nil {
+			return err
+		}
+		var claimed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM scaler_actions a, json_each(a.takes_json) j
+			WHERE a.kind='auto' AND a.stage<>'' AND a.action='start' AND a.id<>?
+			AND (a.ended_at=0 OR a.ended IN ('on','done'))
+			AND j.value IN (SELECT value FROM json_each(?)))`, a.ID, string(ids)).Scan(&claimed); err != nil {
+			return err
+		}
+		if claimed {
+			return ErrScalerClaimed
 		}
 	}
 	// No other one of this machine.

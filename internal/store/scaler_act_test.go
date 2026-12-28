@@ -17,7 +17,7 @@ func TestLinuxWakePermissionAtSend(t *testing.T) {
 	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
-	a := api.ScalerAction{MachineID: "m1", Action: "start"}
+	a := api.ScalerAction{MachineID: "m1", Action: "start", Takes: []string{"1"}}
 	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) || a.ID != 0 {
 		t.Fatal(err, a)
 	}
@@ -30,6 +30,41 @@ func TestLinuxWakePermissionAtSend(t *testing.T) {
 	}
 	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{WakeLabels: []string{"docs"}}); !errors.Is(err, ErrScalerSwitchedOff) || a.Tries != 1 {
 		t.Fatal(err, a)
+	}
+}
+
+func TestScalerWakeClaim(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
+	set := api.DefaultScalerSettings()
+	set.Mode, set.StartEnabled = api.ScalerDryRun, true
+	set.Machines = []api.ScalerMachine{{MachineID: "a"}, {MachineID: "b"}}
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	a := api.ScalerAction{At: now, MachineID: "a", Action: "start", Takes: []string{"1"}}
+	b := api.ScalerAction{At: now, MachineID: "b", Action: "start", Takes: []string{"1", "2"}}
+	send := func(row *api.ScalerAction, want error) {
+		t.Helper()
+		if err := s.SendScalerAction(ctx, now, row, ScalerCheck{}); !errors.Is(err, want) {
+			t.Fatalf("%s: got %v, want %v", row.MachineID, err, want)
+		}
+	}
+	send(&a, nil)
+	send(&a, nil) // same action can retry
+	send(&b, ErrScalerClaimed)
+	if err := s.EndScalerAction(ctx, a.ID, now, "on", "", false); err != nil {
+		t.Fatal(err)
+	}
+	send(&b, ErrScalerClaimed)
+	b.Takes = []string{"2"}
+	send(&b, nil)
+	if err := s.EndScalerAction(ctx, b.ID, now, "failed", "", false); err != nil {
+		t.Fatal(err)
+	}
+	woken, err := s.ScalerWoken(ctx, now, true)
+	if err != nil || !woken["1"] || woken["2"] {
+		t.Fatalf("woken %v, %v", woken, err)
 	}
 }
 

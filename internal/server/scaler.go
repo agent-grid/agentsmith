@@ -398,6 +398,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	}
 	ready := readySince(last, now, in.Stale, p.queued)
 	said := s.jobsSaid()
+	var oldest time.Time
 	for _, j := range p.queued {
 		a, asked := said[j.ID]
 		asked = asked && a.state != jobReady && !j.ReadAt.After(a.at)
@@ -406,11 +407,20 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		}
 		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
 			// Without labels every runner fits, but it may be meant for a group of others.
-			StopOnly: j.EarlierRead || asked || len(j.Labels) == 0, Unknown: len(j.Labels) == 0}
+			StopOnly: j.EarlierRead || asked || len(j.Labels) == 0, Held: asked, Unknown: len(j.Labels) == 0}
 		if just := now.Add(-scaler.JustReady); asked && w.Since.After(just) {
 			w.Since = just // it is handed out to nobody right now
 		}
 		in.Demand = append(in.Demand, w)
+		if in.CanStart(w) {
+			from := j.CreatedAt
+			if from.IsZero() || from.After(w.Since) {
+				from = w.Since
+			}
+			if oldest.IsZero() || from.Before(oldest) {
+				oldest = from
+			}
+		}
 	}
 	for _, m := range set.MinOn {
 		k := add(newNeed("", m.Labels))
@@ -443,6 +453,13 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	}
 	if in.Open, in.Known, err = s.scalerOpen(ctx, now); err != nil {
 		return in, err
+	}
+	// Read completions after open actions so a concurrent confirmation
+	// cannot slip between the two reads.
+	if !oldest.IsZero() {
+		if in.Woken, err = s.Store.ScalerWoken(ctx, oldest, in.Settings.Starts); err != nil {
+			return in, err
+		}
 	}
 	var ids, silent []string
 	listed := map[string]bool{}

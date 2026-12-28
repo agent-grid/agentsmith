@@ -106,6 +106,7 @@ type liveFixture struct {
 	gh   struct {
 		down     bool
 		job      map[int64]string // status at the fresh read, else as stored
+		assigned string           // runner named at the direct read
 		runs     string           // status of every run
 		labels   map[int64][]string
 		busy     map[int64]bool
@@ -233,7 +234,7 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		if s, ok := l.gh.job[id]; ok {
 			status = s
 		}
-		testJSON(l.t, w, map[string]any{"id": id, "run_id": 1, "status": status, "labels": json.RawMessage(labels), "created_at": time.Unix(created, 0).UTC(), "runner_id": nil})
+		testJSON(l.t, w, map[string]any{"id": id, "run_id": 1, "status": status, "labels": json.RawMessage(labels), "created_at": time.Unix(created, 0).UTC(), "runner_id": nil, "runner_name": l.gh.assigned})
 	case p == "/repos/acme/web/actions/runs/1":
 		if l.gh.noRuns {
 			w.WriteHeader(http.StatusBadGateway)

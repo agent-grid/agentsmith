@@ -160,10 +160,10 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	}
 	proven, lost := map[string]bool{}, map[string]notDone{}
 	isProven := func(a scaler.Action) bool {
-		return a.Stop || slices.ContainsFunc(a.Demand, func(id string) bool { return proven[id] })
+		return a.Stop || slices.ContainsFunc(a.Takes, func(id string) bool { return proven[id] })
 	}
-	// Only for starts that the rules allow now is a job asked for: one for each
-	// kind of work that waits, and another for each that turns out to be gone.
+	// Each start needs its own job. A waiting job may also be the only
+	// reason an ordinary stop was withheld, even with no wake available.
 	for client != nil {
 		changed, n := false, 0
 		ask := func(id string) (ok bool) {
@@ -193,9 +193,6 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 				continue
 			}
 			ids := a.Takes
-			if len(ids) == 0 { // the second machine of a step
-				ids = a.Demand
-			}
 			for _, id := range ids {
 				if ask(id) { // one that waits is enough
 					break
@@ -203,6 +200,21 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 			}
 			if slices.ContainsFunc(ids, func(id string) bool { return failed[id] }) {
 				lost[a.Machine] = notDone{a, refusedGitHub}
+			}
+		}
+		// With all machines on there can be no start to prompt a job
+		// read. A run waiting for approval should not pin the whole pool.
+		if !changed && len(may) != 0 {
+			for _, w := range in.Demand {
+				if !in.CanStart(w) || !in.LongWait(w) {
+					continue
+				}
+				if !proven[w.ID] {
+					ask(w.ID)
+				}
+				if proven[w.ID] || !changed {
+					break
+				}
 			}
 		}
 		if changed {
@@ -260,7 +272,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 // A hold label or one for releases counts as last read.
 func couldBeDue(in scaler.Input) (stops map[string]bool, any bool) {
 	stops = map[string]bool{}
-	any = slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool { return !w.StopOnly && in.Now.Sub(w.Since) > in.Settings.Wait })
+	any = slices.ContainsFunc(in.Demand, in.CanStart)
 	open := map[string]bool{}
 	for _, o := range in.Open {
 		// One of the dry run is over at once when the real thing is on.

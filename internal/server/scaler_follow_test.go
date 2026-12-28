@@ -206,7 +206,7 @@ func TestScalerOldListSaysNothingIsDue(t *testing.T) {
 	l = waiting(t)
 	l.oldList(2*time.Minute, 0, false, false)
 	l.pass(true)
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 
 	// It shows a runner at work that has long been idle.
 	l = idling(t)
@@ -295,7 +295,7 @@ func TestScalerWronglyFreshJob(t *testing.T) {
 			t.Fatalf("the queue is not as fresh as it says: %+v", st)
 		}
 		// Right before the call as well, for a start that was decided already.
-		l.e.srv.act([]api.ScalerAction{{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}}})
+		l.e.srv.act([]api.ScalerAction{{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Takes: []string{"1"}}})
 		l.e.srv.Wait()
 		if got := l.az.calls(); len(got) != 0 || len(l.auto()) != 0 {
 			t.Errorf("%s: sent %q", name, got)
@@ -361,9 +361,11 @@ func TestScalerTwoStartsAtOnce(t *testing.T) {
 		} else {
 			l.limitForOne()
 		}
+		l.job("queued", "", time.Hour)
 		rows := []api.ScalerAction{}
-		for _, id := range l.id {
-			rows = append(rows, api.ScalerAction{At: l.e.now(), MachineID: id, Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Requires: requiresS})
+		jobs := []string{"1", "2"}
+		for i, id := range l.id {
+			rows = append(rows, api.ScalerAction{At: l.e.now(), MachineID: id, Action: "start", Kind: api.ScalerAuto, Demand: jobs, Takes: jobs[i : i+1], Requires: requiresS})
 		}
 		twoAtOnce(l, rows, want)
 	}
@@ -797,7 +799,7 @@ func TestScalerStartsInABusyHour(t *testing.T) {
 		}
 		l.spent(c.spent, -1, time.Hour)
 		l.pass(true)
-		l.wantSent("start 1", "start 2")
+		l.wantSent("start 1")
 	}
 }
 
@@ -967,7 +969,7 @@ func TestScalerQueueNotRead(t *testing.T) {
 	l = waiting(t)
 	unread(l)
 	l.minute()
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 
 	for _, start := range []func(*testing.T) *liveFixture{waiting, idling} {
 		l := start(t)
@@ -1162,7 +1164,7 @@ func TestScalerStopsNothingWhileTheQueueReadIsPaused(t *testing.T) {
 
 	l = waiting(t)
 	paused(l)
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 }
 
 // Without a request left, nothing starts. After 5 minutes a person is told, and
@@ -1179,7 +1181,7 @@ func TestScalerStartsHeldAlert(t *testing.T) {
 	l.wantAlerts("starts_held")
 	l.spent(0, -1, time.Hour)
 	l.minute()
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 	l.wantAlerts()
 }
 
@@ -1413,7 +1415,7 @@ func TestScalerNothingStartableAsksNothing(t *testing.T) {
 	}
 }
 
-// Fifty jobs wait and one start follows: one of them is asked for, its answer
+// Fifty jobs wait and two starts follow. Each needs its own job. Each answer
 // serves the next decision of the same minute, and the last check asks anew.
 func TestScalerAsksWhatAStartNeeds(t *testing.T) {
 	l := waiting(t)
@@ -1441,13 +1443,13 @@ func TestScalerAsksWhatAStartNeeds(t *testing.T) {
 	for _, c := range []struct {
 		after time.Duration
 		want  int // the job and its run
-	}{{time.Second, 2}, {59 * time.Second, 0}, {time.Second, 2}} {
+	}{{time.Second, 4}, {59 * time.Second, 0}, {time.Second, 4}} {
 		if n := jobs(again(c.after)); n != c.want {
 			t.Errorf("%s later: %d requests, want %d", c.after, n, c.want)
 		}
 	}
 	l.live(true, true)
-	row := api.ScalerAction{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Requires: requiresS}
+	row := api.ScalerAction{At: l.e.now(), MachineID: l.id[0], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Takes: []string{"1"}, Requires: requiresS}
 	if n := jobs(func() { l.e.srv.act([]api.ScalerAction{row}); l.e.srv.Wait() }); n != 2 {
 		t.Errorf("%d requests right before a start, want 2", n)
 	}
