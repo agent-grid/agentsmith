@@ -625,6 +625,28 @@ func TestSlowAnswersCountAsWaiting(t *testing.T) {
 	inTime(doThaw, stateUndoing, codeThaw)
 }
 
+// When systemd hangs in the middle of a pause, the listeners that are only
+// stopped go on before it is asked for anything else.
+func TestListenersDoNotWaitForSystemd(t *testing.T) {
+	f := newFake(t)
+	f.fail["Freeze"] = errors.New("no answer in time")
+	f.hook = func(_ int, call string) {
+		if call == "Thaw" {
+			for _, s := range []string{serviceA, serviceB} {
+				if f.listener(s).Stopped {
+					t.Fatalf("%s waits for systemd", s)
+				}
+			}
+		}
+	}
+	f.want(f.ask(doPause), stateIdle, codeFreeze)
+	if !slices.Contains(f.steps, "Thaw") {
+		t.Fatal("systemd was not asked to thaw: a freeze could still come")
+	}
+	f.hook = nil
+	f.runs("undone")
+}
+
 // A thaw that isn't confirmed is never called done; the timer goes on.
 func TestPartialThawIsTriedAgain(t *testing.T) {
 	for _, tc := range []struct {

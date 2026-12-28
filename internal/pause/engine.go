@@ -552,16 +552,17 @@ func (e *engine) end(byOperator bool) error {
 	return nil
 }
 
-// unfreeze thaws every service and lets the recorded listeners go on, until a
-// look at the machine confirms it.
+// unfreeze lets the recorded listeners go on and thaws every service, until a
+// look at the machine confirms it. The listeners come first, as that needs no
+// systemd: one that is only stopped need not wait while systemd hangs.
 func (e *engine) unfreeze(p pause) *refusal {
 	for end := e.sys.Now().Add(settleTime); ; e.sys.Sleep(pollEvery) {
+		for _, r := range p.Runners {
+			_ = e.signal(r, false) // whether it goes on is seen below
+		}
 		stuck := map[string]error{}
 		for _, r := range p.Runners {
 			stuck[r.Service] = e.sys.Thaw(r.Service)
-			if err := e.signal(r, false); err != nil && !errors.Is(err, errGone) {
-				stuck[r.Service] = err
-			}
 		}
 		units, err := e.sys.Units()
 		procs, err2 := e.sys.Procs()
