@@ -995,6 +995,7 @@ func (s *Server) scalerStatus(ctx context.Context) (api.ScalerStatus, error) {
 		return out, err
 	}
 	owner, ownerErr := s.Store.HandsOff(ctx)
+	out.Alerts = append(out.Alerts, s.exclusionAlerts(ctx, s.Now(), true)...)
 	out.Alerts = append(out.Alerts, s.handsOffAlerts(ctx, set, owner, ownerErr, true)...)
 	if out.Alerts == nil {
 		out.Alerts = []api.ScalerAlert{}

@@ -189,6 +189,8 @@ label:has(> input[type=checkbox]:disabled) { color: var(--as-text-faint); cursor
 .ca-scope code { display: block; font-size: 11px; }
 .ca-tokens tr.ca-dim td { color: var(--as-text-muted); }
 .ca-name { font-family: var(--as-font-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+/* A private account or reason code can be longer than the whole line. */
+[data-scope="scaler-alerts"] { overflow-wrap: anywhere; }
 /* Start and stop of machines (scaler.js): seven columns fit inside the
    Settings column by letting earlier dates sit on their own line and clock
    and zone wrap at their space when the zone is a wide offset. */

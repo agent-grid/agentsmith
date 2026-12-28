@@ -106,11 +106,11 @@ type ScalerStatus struct {
 // (making_room, in ScalerStatus only). Alert codes are job_lost, no_effect,
 // listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale,
-// starts_held, hands_off, hands_off_wait, start_unresolved, guard_ends or
+// starts_held, hands_off, hands_off_new, hands_off_wait, start_unresolved, guard_ends or
 // guard_missing.
 type ScalerAlert struct {
 	Code       string     `json:"code"`
-	EventID    string     `json:"event_id,omitempty"` // emergency release: public id of the ended exclusion
+	EventID    string     `json:"event_id,omitempty"` // public exclusion id for acquisition or emergency release, active-<id> for the current warning
 	Severity   string     `json:"severity"`           // critical, warning or info
 	MachineID  string     `json:"machine_id,omitempty"`
 	Machine    string     `json:"machine,omitempty"`

@@ -3,8 +3,6 @@
 package server
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -126,15 +124,6 @@ func (l *liveFixture) inventory() store.HandsOff {
 	l.live(true, true)
 	return p
 }
-func ownerExample(seed int) (string, string) {
-	var b [32]byte
-	for i := range b {
-		b[i] = byte(i + seed)
-	}
-	h := sha256.Sum256(b[:])
-	return hex.EncodeToString(b[:]), hex.EncodeToString(h[:])
-}
-
 func (l *liveFixture) releaseExample(p *store.HandsOff, i int) {
 	l.t.Helper()
 	r, err := l.e.st.ReadHandsOff(l.t.Context())

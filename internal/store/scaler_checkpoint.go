@@ -123,6 +123,10 @@ func handsOff(ctx context.Context, q queryer) (HandsOffRecord, error) {
 			(len(b.digest) != 0 && (len(b.digest) != 32 || len(b.request) != 32)) {
 			return HandsOffRecord{}, ErrHandsOffRead
 		}
+		if r.ActiveIDs == nil {
+			r.ActiveIDs = make(map[string]string, len(active))
+		}
+		r.ActiveIDs[m.MachineID] = b.ExclusionID
 		delete(active, m.MachineID)
 	}
 	if len(active) != 0 {

@@ -173,7 +173,7 @@ func TestExclusionAlert(t *testing.T) {
 		t.Fatal(err)
 	}
 	next = release.HandsOff
-	acquire(9, false)
+	active := "active-" + acquire(9, false).Status[0].ExclusionID
 	check := func(events ...string) {
 		t.Helper()
 		alerts := decode[api.Overview](t, l.e.mustStatus(200, "GET", "/api/ui/overview", nil)).ScalerAlerts
@@ -184,7 +184,7 @@ func TestExclusionAlert(t *testing.T) {
 			}
 			if a.Code == "hands_off" && a.MachineID == m.MachineID {
 				emergency := strings.Contains(a.Text, "Emergency release")
-				if emergency != (a.EventID != "") || emergency && (a.Severity != "warning" || a.Since == nil || a.Since.Unix() != at.Unix()) {
+				if emergency != (a.EventID != active) || emergency && (a.Severity != "warning" || a.Since == nil || a.Since.Unix() != at.Unix()) {
 					t.Fatal("lost emergency identity or warning time")
 				}
 				got = append(got, a.EventID)
@@ -215,10 +215,10 @@ func TestExclusionAlert(t *testing.T) {
 			t.Fatalf("MCP ids %v, want %v", ids, want)
 		}
 	}
-	check("", m.ExclusionID, id)
-	check("", m.ExclusionID, id)
+	check(active, m.ExclusionID, id)
+	check(active, m.ExclusionID, id)
 	l.e.advance(24 * time.Hour)
-	check("")
+	check(active)
 }
 
 func TestExclusionDowngrade(t *testing.T) {

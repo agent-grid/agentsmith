@@ -33,8 +33,9 @@ type Restriction struct {
 
 type HandsOffRecord struct {
 	HandsOff
-	Changed int64            `json:"changed"`
-	Since   map[string]int64 `json:"since"` // first exclusion, preserved across edits
+	Changed   int64             `json:"changed"`
+	ActiveIDs map[string]string `json:"-"`     // validated bindings for alert identities, never persisted in the inventory
+	Since     map[string]int64  `json:"since"` // first exclusion, preserved across edits
 }
 
 const (
@@ -411,6 +412,10 @@ func (s *Store) ChangeHandsOff(ctx context.Context, p HandsOff, opts HandsOffOpt
 	if !p.valid() {
 		return none, errors.New("invalid controller or machine rules")
 	}
+	var origin exclusionOrigin
+	if opts.Apply && len(proofs) > 0 {
+		origin = noticeOrigin(now)
+	}
 	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return none, err
@@ -493,7 +498,7 @@ func (s *Store) ChangeHandsOff(ctx context.Context, p HandsOff, opts HandsOffOpt
 			}
 		}
 	}
-	added, err := bindNew(ctx, tx, old, r, proofs, key, opts.Apply)
+	added, err := bindNew(ctx, tx, old, r, proofs, key, opts.Apply, origin)
 	if err != nil || !opts.Apply {
 		return none, err
 	}
@@ -574,6 +579,10 @@ func (s *Store) ReconcileHandsOff(ctx context.Context, version int64, apply bool
 
 func (s *Store) repairInventory(ctx context.Context, version int64, apply, rollback bool, now time.Time) (HandsOffStatus, error) {
 	var none HandsOffStatus
+	var origin exclusionOrigin
+	if apply {
+		origin = noticeOrigin(now)
+	}
 	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return none, err
@@ -685,7 +694,7 @@ func (s *Store) repairInventory(ctx context.Context, version int64, apply, rollb
 	}
 	for _, m := range r.Machines {
 		if _, known := active[m.MachineID]; m.HandsOff && (rollback || !known) {
-			if _, err := addBinding(ctx, tx, m, r.Since[m.MachineID], r.Version, nil, nil); err != nil {
+			if _, err := addBinding(ctx, tx, m, r.Since[m.MachineID], r.Version, nil, nil, origin); err != nil {
 				return none, err
 			}
 		}
