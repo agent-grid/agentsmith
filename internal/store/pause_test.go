@@ -267,6 +267,15 @@ func TestPauseBetweenTwoLooks(t *testing.T) {
 	if again := b.record("less", pause1); !reflect.DeepEqual(again, r) {
 		t.Fatalf("changed:\n%+v\n%+v", again, r)
 	}
+	// A "no" stays too: it is what the command knew.
+	idle(ended(pause2, func(e *api.PauseEnded) {
+		e.Killed, e.KilledAgo, e.KilledAtUnreliable = api.PauseKilledNo, 0, time.Time{}
+	}))
+	r = b.record("not ended", pause2)
+	idle(&api.PauseEnded{How: api.PauseHowUnknown, ID: pause2, Killed: api.PauseKilledUnknown})
+	if again := b.record("less about it", pause2); again.Killed != api.PauseKilledNo || !reflect.DeepEqual(again, r) {
+		t.Fatalf("changed:\n%+v\n%+v", again, r)
+	}
 }
 
 // After a restart there are no seconds. The machine's own time is kept to be
