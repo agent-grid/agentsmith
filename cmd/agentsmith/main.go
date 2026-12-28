@@ -43,13 +43,14 @@ Usage:
   agentsmith agent undrain                      # on the CI machine: back in service without the server
   agentsmith runner list [--json] | add [--json] | remove | observe | unobserve ROOT
   agentsmith service install|uninstall|status server|agent
+  agentsmith pause check [--json] | install | uninstall   # Linux, as root: may the server pause this machine's runners
   agentsmith status [--json]
   agentsmith doctor [--json]
   agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] | upgrade --rollback
   agentsmith version
 
 Exit codes: 0 ok, 1 error, 2 usage, 3 not configured, 4 server unreachable,
-5 auth refused, 6 doctor check failed. upgrade: 3 restored the old binary,
+5 auth refused, 6 doctor or pause check failed. upgrade: 3 restored the old binary,
 4 not confirmed (SPEC §9.1). server drain --wait: 3 still draining,
 4 pending or stale, 5 idle, 6 gave up (SPEC §8). No command prompts; secrets go in on
 stdin or by file.
@@ -136,6 +137,8 @@ func run(argv []string, stdout, stderr io.Writer) int {
 		}
 	case "service":
 		err = service.Main(args)
+	case "pause":
+		err = pause.Setup(args, stdout, stderr)
 	case "upgrade":
 		// upgrade has its own exit codes (SPEC §9.1): 3 restored, 4 not confirmed.
 		return upgrade.Main(args, stdout, stderr)

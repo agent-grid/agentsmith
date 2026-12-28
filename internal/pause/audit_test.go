@@ -5,6 +5,7 @@ package pause
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"math"
@@ -14,7 +15,7 @@ import (
 	"testing"
 )
 
-// site is a fake with files, units and sockets for the audit.
+// site is a fake with files, units and sockets, for the audit and for install.
 type site struct {
 	*fake
 	files   map[string]file
@@ -23,6 +24,9 @@ type site struct {
 	sockets []string
 	program string // of the agent
 	home    string // its folder
+	self    string // the program that install copies
+	deaf    bool   // sudo does not read the folder with the rule
+	mine    bool   // install or uninstall holds the lock
 }
 
 type file struct {
@@ -37,13 +41,14 @@ const (
 	compiled = "\x7fELF"
 )
 
-// newSite is a machine in good order. Nothing on it is a finding, though some
-// of it looks like one at first sight.
+// newSite is a machine in good order, with the pause installed. Nothing on it
+// is a finding, though some of it looks like one at first sight.
 func newSite(t *testing.T) *site {
 	s := &site{fake: newFake(t), files: map[string]file{}, broken: map[string]error{},
-		program: "/usr/local/bin/agentsmith", home: "/var/lib/agentsmith-agent/.agentsmith"}
-	s.locked = true // the audit needs no lock
+		program: "/usr/local/bin/agentsmith", home: "/var/lib/agentsmith-agent/.agentsmith", self: "\x7fELF, version 1"}
+	s.locked = true // the audit needs no lock; install and uninstall take that of site
 	s.accounts["runner"] = account{UID: runnerID, GIDs: []int{runnerID}, Groups: []string{"runner", "ci-cache"}}
+	s.accounts["agentsmith"] = account{UID: agentID, GIDs: []int{agentID}, Groups: []string{"agentsmith"}}
 	s.dir("/", 0o755, 0)
 	s.link("/bin", "usr/bin")
 	s.link("/var/run", "/run")
@@ -121,6 +126,15 @@ func newSite(t *testing.T) *site {
 	s.dir("/var/lib/waagent", 0o700, 0)
 	s.put("/etc/firewall.conf", 0o644, 0, "keep them out\n")
 	s.file.Reviewed = []reviewed{{Path: "/etc/firewall.conf", SHA256: s.sum("/etc/firewall.conf"), Metadata: true}}
+
+	text, err := json.MarshalIndent(s.file, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.put(ownerPath, 0o644, 0, string(text))
+	s.put(Path, 0o755, 0, s.self)
+	s.put(rulePath, 0o440, 0, ruleFile("agentsmith", s.sum(Path)))
+	s.dir(stateDir, 0o700, 0)
 	return s
 }
 
@@ -204,10 +218,27 @@ func (s *site) Text(name string) ([]byte, error) {
 	if !f.Mode.IsRegular() {
 		return nil, errors.New("not a plain file")
 	}
-	if f.text == compiled {
+	if strings.HasPrefix(f.text, compiled) {
 		return nil, nil
 	}
 	return []byte(f.text), s.broken["text "+name]
+}
+
+// Account goes by the rule that install writes, as sudo does.
+func (s *site) Account(name string, gids []int) (account, error) {
+	a, err := s.fake.Account(name, gids)
+	if rule, ok := strings.CutPrefix(s.files[rulePath].text, name+" ALL="); ok && !s.deaf {
+		a.Sudo, a.Rules = true, append(slices.Clone(a.Rules), strings.TrimSpace(rule))
+	}
+	return a, err
+}
+
+func (s *site) GateSum(name string) (string, error) {
+	f, ok := s.files[name]
+	if !ok || foreign(f.node) {
+		return "", errors.New("missing or not root's alone")
+	}
+	return s.sum(name), s.broken["text "+name]
 }
 
 func (s *site) Systemd() ([]sysUnit, error) { return s.systemd, s.broken["systemd"] }
@@ -253,6 +284,23 @@ func TestAudit(t *testing.T) {
 				s.units[name] = u
 			}
 		}, []string{"account_root root"}},
+		"the agent may do more with sudo": {func(s *site) {
+			a := s.accounts["agentsmith"]
+			a.Sudo, a.Rules = true, []string{"(ALL : ALL) ALL"}
+			s.accounts["agentsmith"] = a
+		}, []string{"account_sudo agentsmith"}},
+		"the agent may give the command arguments": {func(s *site) {
+			s.edit(rulePath, func(f *file) { f.text = strings.Replace(f.text, ` ""`, "", 1) })
+		}, []string{"account_sudo agentsmith"}},
+		"the agent may run any command of that name": {func(s *site) {
+			s.edit(rulePath, func(f *file) { f.text = strings.Replace(f.text, "sha256:"+s.sum(Path)+" ", "", 1) })
+		}, []string{"account_sudo agentsmith"}},
+		"the agent may do nothing yet": {func(s *site) { delete(s.files, rulePath) }, nil},
+		"a group of the agent's that amounts to root": {func(s *site) {
+			a := s.accounts["agentsmith"]
+			a.Groups = append(a.Groups, "docker")
+			s.accounts["agentsmith"] = a
+		}, []string{"account_group agentsmith"}},
 		"no account": {func(s *site) {
 			u := s.units[serviceB]
 			u.User = ""
@@ -516,6 +564,15 @@ func TestAudit(t *testing.T) {
 		"its folder can be replaced": {func(s *site) { s.mode("/var/lib/agentsmith-agent", 0o777) }, []string{"writable /var/lib/agentsmith-agent"}},
 		"it has no service":          {func(s *site) { s.broken["agent"] = errors.New("none") }, []string{"agent_files agentsmith"}},
 
+		// Where install puts something.
+		"the owner's file is somebody else's":       {func(s *site) { s.own(ownerPath, appID) }, []string{"not_roots " + ownerPath}},
+		"the command is somebody else's":            {func(s *site) { s.own(Path, appID) }, []string{"not_roots " + Path}},
+		"the folder of the command is open":         {func(s *site) { s.mode("/usr/local/libexec", 0o775) }, []string{"not_roots /usr/local/libexec"}},
+		"the same before anything is there":         {func(s *site) { s.bare(); s.mode("/usr/local", 0o775) }, []string{"not_roots /usr/local"}},
+		"the rule is somebody else's":               {func(s *site) { s.own(rulePath, appID) }, []string{"not_roots " + rulePath}},
+		"the state folder is the agent's":           {func(s *site) { s.own(stateDir, agentID) }, []string{"not_roots " + stateDir}},
+		"nothing of it is there, and nothing wrong": {(*site).bare, nil},
+
 		// The cloud.
 		"nobody says who closes the endpoint": {func(s *site) { s.file.Reviewed[0].Metadata = false }, []string{"metadata metadata endpoint"}},
 		"the file that does has changed":      {func(s *site) { s.add("/etc/firewall.conf", "x") }, []string{"metadata metadata endpoint"}},
@@ -542,6 +599,14 @@ func TestAudit(t *testing.T) {
 			slices.Sort(got)
 			if !slices.Equal(got, c.want) {
 				t.Errorf("got %q\nwant %q\n%+v", got, c.want, found)
+			}
+
+			// Install goes by the same audit: on any finding it changes nothing.
+			s = newSite(t)
+			c.plant(s)
+			found, err := install(s)
+			if refused := len(found) > 0 && err != nil && len(s.changes()) == 0; refused != (len(c.want) > 0) {
+				t.Errorf("install: %+v, %v, %q", found, err, s.changes())
 			}
 		})
 	}

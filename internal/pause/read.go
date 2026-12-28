@@ -368,13 +368,20 @@ func unitObject(name string) string {
 	return b.String()
 }
 
-// parseSudo reads `sudo -l -U`. Only a clear no counts as one.
-func parseSudo(out string) (bool, error) {
-	switch {
-	case strings.Contains(out, "may run the following"):
-		return true, nil
-	case strings.Contains(out, "not allowed to run sudo"):
-		return false, nil
+// parseSudo reads `sudo -l -U`. Only a clear no counts as one. The rules are
+// what it lists, without the backslashes that older versions put before quotes.
+func parseSudo(out string) (may bool, rules []string, err error) {
+	_, list, may := strings.Cut(out, "may run the following")
+	if !may {
+		if !strings.Contains(out, "not allowed to run sudo") {
+			err = errors.New("sudo -l: not in the known form")
+		}
+		return false, nil, err
 	}
-	return false, errors.New("sudo -l: not in the known form")
+	for _, line := range strings.Split(list, "\n")[1:] {
+		if line = strings.TrimSpace(strings.ReplaceAll(line, `\`, "")); line != "" {
+			rules = append(rules, line)
+		}
+	}
+	return true, rules, nil
 }

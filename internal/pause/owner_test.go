@@ -9,6 +9,7 @@ import (
 
 func TestParseOwner(t *testing.T) {
 	want := newFake(t).file
+	want.Reviewed = []reviewed{{Path: "/etc/cron.daily/logs", SHA256: strings.Repeat("0a", 32)}, {"/etc/firewall.conf", strings.Repeat("1b", 32), true}}
 	good, err := json.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +37,10 @@ func TestParseOwner(t *testing.T) {
 		"no scope":                    func(o *owner) { o.Runners[0].Scope = "" },
 		"a service that is twice":     func(o *owner) { o.Runners[1].Service = o.Runners[0].Service },
 		"a runner's id that is twice": func(o *owner) { o.Runners[1].ID = o.Runners[0].ID },
+		"a review of no path":         func(o *owner) { o.Reviewed[0].Path = "logs" },
+		"one of a path that goes up":  func(o *owner) { o.Reviewed[0].Path = "/etc/cron.daily/../passwd" },
+		"one without a checksum":      func(o *owner) { o.Reviewed[1].SHA256 = "" },
+		"one in capital letters":      func(o *owner) { o.Reviewed[1].SHA256 = strings.Repeat("1B", 32) },
 	} {
 		var o owner
 		if err := json.Unmarshal(good, &o); err != nil {
@@ -56,6 +61,36 @@ func TestParseOwner(t *testing.T) {
 	} {
 		if _, err := parseOwner([]byte(data)); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A pause keeps a copy of the owner's file in its state. A seal compares that
+// with the file, so it must come back as it was, however the file puts it.
+func TestTheCopyOfTheOwnersFileIsEqual(t *testing.T) {
+	data, err := json.Marshal(newFake(t).file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	good := strings.Replace(string(data), `,"reviewed":null`, "", 1)
+	sum := strings.Repeat("0a", 32)
+	for name, list := range map[string]string{
+		"no list":       "",
+		"null":          `,"reviewed":null`,
+		"an empty list": `,"reviewed":[]`,
+		"files":         `,"reviewed":[{"path":"/etc/a","sha256":"` + sum + `"},{"path":"/etc/b","sha256":"` + sum + `","metadata":true}]`,
+	} {
+		o, err := parseOwner([]byte(strings.Replace(good, `"v":1`, `"v":1`+list, 1)))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		data, err := json.Marshal(state{V: 1, Open: &pause{Owner: o}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back state
+		if err := strict(data, &back); err != nil || !reflect.DeepEqual(back.Open.Owner, o) {
+			t.Errorf("%s: %+v, %v; want %+v", name, back.Open, err, o)
 		}
 	}
 }

@@ -14,3 +14,8 @@ func Main(_ []string, _ io.Reader, _, stderr io.Writer) int {
 	fmt.Fprintln(stderr, Name+": error: the local pause works on Linux only")
 	return cliutil.Failure
 }
+
+// Setup says the same.
+func Setup([]string, io.Writer, io.Writer) error {
+	return cliutil.Usagef("the local pause works on Linux only")
+}

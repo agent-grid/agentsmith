@@ -318,3 +318,117 @@ func TestReadOwned(t *testing.T) {
 		}
 	}
 }
+
+func TestPlace(t *testing.T) {
+	s := testStore(t)
+	defer syscall.Umask(syscall.Umask(0o077))
+	file := filepath.Join(s.dir, "rule")
+	is := func(what, text string, mode os.FileMode) {
+		t.Helper()
+		data, err := os.ReadFile(file)
+		info, err2 := os.Lstat(file)
+		if err != nil || err2 != nil || string(data) != text || info.Mode() != mode {
+			t.Fatalf("%s: %q, %v, %v, %v", what, data, info, err, err2)
+		}
+		if _, err := os.Lstat(file + ".new"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: something is left: %v", what, err)
+		}
+	}
+	if err := place(s.trust, file, []byte("a longer text"), 0o755, nil); err != nil {
+		t.Fatal(err)
+	}
+	is("the first", "a longer text", 0o755)
+
+	// Another program looks at it before it takes its place.
+	seen := ""
+	look := func(verdict error) func(string) error {
+		return func(path string) error {
+			data, err := os.ReadFile(path)
+			seen = filepath.Base(path) + ": " + string(data)
+			return errors.Join(verdict, err)
+		}
+	}
+	if err := place(s.trust, file, []byte("bad"), 0o440, look(errors.New("no"))); err == nil || seen != "rule.new: bad" {
+		t.Fatalf("%v, saw %q", err, seen)
+	}
+	is("after a refusal", "a longer text", 0o755)
+	if err := place(s.trust, file, []byte("good"), 0o440, look(nil)); err != nil || seen != "rule.new: good" {
+		t.Fatalf("%v, saw %q", err, seen)
+	}
+	is("a new one", "good", 0o440)
+	if err := place(s.trust, file, []byte("again"), 0o440, nil); err != nil {
+		t.Fatal(err)
+	}
+	is("one more", "again", 0o440)
+
+	other := filepath.Join(s.dir, "other")
+	if err := os.WriteFile(other, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Symlink(t, other, file+".new")
+	if err := place(s.trust, file, []byte("x"), 0o440, nil); err == nil {
+		t.Fatal("written through a link")
+	}
+	if data, _ := os.ReadFile(other); string(data) != "kept" {
+		t.Fatalf("%q", data)
+	}
+}
+
+func TestOnlyInFoldersOfRoots(t *testing.T) {
+	s := testStore(t)
+	open := filepath.Join(s.dir, "open")
+	if err := errors.Join(os.Mkdir(open, 0o755), os.Chmod(open, 0o775)); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{open, filepath.Join(s.dir, "none")} {
+		if err := place(s.trust, filepath.Join(dir, "x"), nil, 0o600, nil); err == nil {
+			t.Errorf("%s: a file was placed", filepath.Base(dir))
+		}
+		if err := makeFolder(s.trust, filepath.Join(dir, "x"), 0o700); err == nil {
+			t.Errorf("%s: a folder was made", filepath.Base(dir))
+		}
+	}
+}
+
+func TestMakeFolderAndRemove(t *testing.T) {
+	s := testStore(t)
+	defer syscall.Umask(syscall.Umask(0o077))
+	dir := filepath.Join(s.dir, "libexec")
+	mode := func(want os.FileMode) {
+		t.Helper()
+		if info, err := os.Lstat(dir); err != nil || info.Mode() != os.ModeDir|want {
+			t.Fatalf("%v, %v", info, err)
+		}
+	}
+	if err := makeFolder(s.trust, dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mode(0o755)
+	// One that is there stays as it is.
+	if err := makeFolder(s.trust, dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mode(0o755)
+
+	file := filepath.Join(dir, "x")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := remove(file); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(file); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if err := remove(filepath.Join(s.dir, "none", "x")); err != nil {
+		t.Errorf("without its folder: %v", err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := remove(dir); err == nil {
+		t.Error("what could not be removed was not noticed")
+	}
+}

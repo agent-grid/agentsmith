@@ -160,7 +160,7 @@ func (linux) Account(name string, gids []int) (account, error) {
 	// Its exit code differs between versions, what it says does not. A program
 	// that could not run has said nothing, which is an error too.
 	out, _ := run(sudo, "-n", "-l", "-U", name)
-	a.Sudo, err = parseSudo(out)
+	a.Sudo, a.Rules, err = parseSudo(out)
 	return a, err
 }
 

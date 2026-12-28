@@ -84,6 +84,7 @@ type auditor struct {
 	accounts map[string]bool // their names and uids, as User= has them
 	named    *regexp.Regexp  // finds the name of one of them in a text
 	granted  *regexp.Regexp  // finds that, or the name of one of their groups
+	me       *account        // the agent's
 
 	places []string // the topmost folders that they can write to
 	texts  []text   // the files in textTrees
@@ -97,9 +98,14 @@ type text struct {
 	node
 }
 
-func audit(g ground, o owner) ([]finding, []serviceInfo) {
-	a := &auditor{ground: g, o: o, uids: map[int]bool{}, gids: map[int]bool{}, accounts: map[string]bool{},
+func newAuditor(g ground, o owner) *auditor {
+	return &auditor{ground: g, o: o, uids: map[int]bool{}, gids: map[int]bool{}, accounts: map[string]bool{},
 		read: map[string]int{}, judged: map[string]bool{}}
+}
+
+// audit judges the machine, without what install puts there.
+func audit(g ground, o owner) ([]finding, []serviceInfo) {
+	a := newAuditor(g, o)
 	if !a.who() {
 		return a.found, nil
 	}
@@ -111,13 +117,16 @@ func audit(g ground, o owner) ([]finding, []serviceInfo) {
 	a.agent()
 	a.metadata()
 	a.program(o.Gate)
+	for _, name := range []string{ownerPath, Path, rulePath, stateDir} {
+		a.roots(name) // before install puts something there, and after
+	}
 	return a.found, services
 }
 
 // add notes a finding. One for each code and thing is enough.
 func (a *auditor) add(code, what string, line int, fix string) {
 	if !slices.ContainsFunc(a.found, func(f finding) bool { return f.Code == code && f.What == what }) {
-		a.found = append(a.found, finding{code, what, line, fix})
+		a.found = append(a.found, finding{code, what, line, strings.Join(strings.Fields(fix), " ")})
 	}
 }
 
@@ -142,7 +151,9 @@ func (a *auditor) who() bool {
 		a.add(codeAccountActive, "processes", 0, "End what runs as a runner's account outside of its service, such as a login or a container daemon.")
 	}
 	agent, err := a.Account(a.o.AgentUser, nil)
-	a.unread(a.o.AgentUser, err)
+	if a.unread(a.o.AgentUser, err); err == nil {
+		a.me = &agent
+	}
 	var names, groups []string
 	for i, r := range a.o.Runners {
 		s := seen.runners[i]
@@ -375,8 +386,8 @@ func (a *auditor) config() {
 		switch {
 		case under(t.name, spools) && t.UID != 0:
 			// It runs as somebody else.
-		case t.name == "/etc/passwd", t.name == "/etc/passwd-", t.name == "/etc/fstab":
-			// They have to name homes, and where disks go.
+		case t.name == "/etc/passwd", t.name == "/etc/passwd-", t.name == "/etc/fstab", t.name == ownerPath:
+			// They have to name homes, where disks go, and the runners' services.
 		case t.Mode.Perm()&0o111 != 0:
 			a.program(t.name)
 		case under(t.name, spools), t.name == "/etc/anacrontab":
@@ -555,8 +566,17 @@ func (a *auditor) sockets() {
 	}
 }
 
-// agent makes sure that these accounts can't replace the agent or read its key.
+// agent makes sure that these accounts can't replace the agent or read its key,
+// and that the agent itself can run one command as root and do nothing else.
 func (a *auditor) agent() {
+	if me := a.me; me != nil {
+		if len(me.Rules) == 1 && ruleRE.MatchString(me.Rules[0]) {
+			me.Sudo = false
+		}
+		for _, code := range me.tooMuch(account{UID: -1}) {
+			a.add(code, a.o.AgentUser, 0, "Take this right away from the agent's account: all that it may do as root is to run "+Path+" without arguments.")
+		}
+	}
 	program, home, err := a.Agent(a.o.AgentUser)
 	if err != nil {
 		a.add(codeAgent, a.o.AgentUser, 0, "Install the agent's service as agent_user: "+err.Error()+".")

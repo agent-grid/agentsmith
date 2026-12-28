@@ -130,6 +130,8 @@ func (r *refusal) Error() string {
 	return r.code
 }
 
+func (r *refusal) Unwrap() error { return r.cause }
+
 func refuse(code string) *refusal { return &refusal{code: code} }
 
 func codeOf(err error) string {

@@ -2,7 +2,9 @@ package pause
 
 import (
 	"io/fs"
+	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -160,6 +162,161 @@ func TestParseCondition(t *testing.T) {
 	}
 }
 
+func TestParseUnitNames(t *testing.T) {
+	const (
+		loaded = `{"type":"a(ssssssouso)","data":[[["cron.service","Jobs","loaded","active","running","","/x",0,"","/"],` +
+			`["boot.mount","/boot","loaded","active","mounted","","/x",0,"","/"]]]}` + "\n"
+		files = `{"type":"a(ss)","data":[[["/usr/lib/systemd/system/cron.service","enabled"],["/usr/lib/systemd/system/a.timer","static"],` +
+			`["/usr/lib/systemd/system/b.service","disabled"],["/etc/systemd/system/c.service","masked"],["/run/systemd/system/d.service","masked-runtime"],` +
+			`["/etc/systemd/system/e.service","bad"],["/usr/lib/systemd/system/f@.service","indirect"],["/run/systemd/system/g.service","enabled-runtime"]]]}` + "\n"
+	)
+	names, err := parseUnitNames([]byte(loaded), []byte(files))
+	want := []string{"a.timer", "boot.mount", "cron.service", "e.service", "f@x.service", "g.service"}
+	if err != nil || !slices.Equal(names, want) {
+		t.Fatalf("got  %q, %v\nwant %q", names, err, want)
+	}
+	for name, args := range map[string][2]string{
+		"no answer":        {"", files},
+		"no second answer": {loaded, ""},
+		"no units":         {`{"type":"a(ssssssouso)","data":[[]]}`, files},
+		"no files":         {loaded, `{"type":"a(ss)","data":[[]]}`},
+		"another form":     {`{"type":"as","data":[["cron.service"]]}`, files},
+	} {
+		if names, err := parseUnitNames([]byte(args[0]), []byte(args[1])); err == nil {
+			t.Errorf("%s: %q", name, names)
+		}
+	}
+}
+
+// properties are what busctl prints for GetAll.
+func properties(p ...string) []byte {
+	return []byte(`{"type":"a{sv}","data":[{` + strings.Join(p, ",") + "}]}\n")
+}
+
+func TestParseSysUnit(t *testing.T) {
+	const (
+		id     = `"Id":{"type":"s","data":"x.service"}`
+		loaded = `"LoadState":{"type":"s","data":"loaded"}`
+		times  = `,0,0,0,0,0,0,0]`
+		start  = `"ExecStart":{"type":"a(sasbttttuii)","data":[["/usr/bin/x",["/usr/bin/x","-a","b c"],false` + times + `]}`
+	)
+	user := func(name string) string { return `"User":{"type":"s","data":"` + name + `"}` }
+	// How systemd gives the same command with its prefixes.
+	prefixed := func(list, flags string) string {
+		return `"` + list + `Ex":{"type":"a(sasasttttuii)","data":[["/usr/bin/x",["x","-a","b c"],[` + flags + `]` + times + `]}`
+	}
+	command := [][]string{{"/usr/bin/x", "-a", "b c"}}
+	for name, c := range map[string]struct {
+		out  []byte
+		want sysUnit
+	}{
+		"all of it": {properties(id, loaded, user(""), start,
+			`"FragmentPath":{"type":"s","data":"/etc/systemd/system/x.service"}`, `"SourcePath":{"type":"s","data":"/etc/init.d/x"}`,
+			`"DropInPaths":{"type":"as","data":["/etc/systemd/system/x.service.d/a.conf"]}`,
+			`"EnvironmentFiles":{"type":"a(sb)","data":[["/etc/default/x",true]]}`,
+			`"Wants":{"type":"as","data":["a.service"]}`, `"Requires":{"type":"as","data":["b.service"]}`, `"BindsTo":{"type":"as","data":["c.service"]}`,
+			`"Upholds":{"type":"as","data":["d.service"]}`, `"OnFailure":{"type":"as","data":["e.service"]}`, `"OnSuccess":{"type":"as","data":["f.service"]}`,
+			`"Triggers":{"type":"as","data":["g.service"]}`, `"After":{"type":"as","data":["h.service"]}`,
+			`"Restart":{"type":"s","data":"on-failure"}`, `"KillMode":{"type":"s","data":"process"}`, `"TimeoutStopUSec":{"type":"t","data":90000000}`,
+			`"WatchdogUSec":{"type":"t","data":0}`, `"RuntimeMaxUSec":{"type":"t","data":18446744073709551615}`),
+			sysUnit{Name: "x.service", Commands: command,
+				Files:   []string{"/etc/systemd/system/x.service.d/a.conf", "/etc/default/x", "/etc/systemd/system/x.service", "/etc/init.d/x"},
+				Starts:  []string{"a.service", "b.service", "c.service", "d.service", "e.service", "f.service", "g.service"},
+				Restart: "on-failure", KillMode: "process", Stop: 90e6, RunLimit: math.MaxUint64}},
+		"a target":                      {properties(id, loaded), sysUnit{Name: "x.service"}},
+		"as root by name":               {properties(id, loaded, user("root"), start), sysUnit{Name: "x.service", User: "root", Commands: command}},
+		"as root by its id":             {properties(id, loaded, user("0"), start), sysUnit{Name: "x.service", User: "0", Commands: command}},
+		"as another account":            {properties(id, loaded, user("app"), start), sysUnit{Name: "x.service", User: "app"}},
+		"as an account made for it":     {properties(id, loaded, start, `"DynamicUser":{"type":"b","data":true}`), sysUnit{Name: "x.service"}},
+		"only its start as an account":  {properties(id, loaded, user("app"), start, `"PermissionsStartOnly":{"type":"b","data":true}`), sysUnit{Name: "x.service", User: "app", Commands: command}},
+		"with +":                        {properties(id, loaded, user("app"), prefixed("ExecStart", `"privileged"`)), sysUnit{Name: "x.service", User: "app", Commands: command}},
+		"with !":                        {properties(id, loaded, user("app"), prefixed("ExecStart", `"no-setuid"`)), sysUnit{Name: "x.service", User: "app", Commands: command}},
+		"with !!":                       {properties(id, loaded, user("app"), prefixed("ExecStart", `"ambient"`)), sysUnit{Name: "x.service", User: "app", Commands: command}},
+		"with -":                        {properties(id, loaded, user("app"), prefixed("ExecStart", `"ignore-failure"`)), sysUnit{Name: "x.service", User: "app"}},
+		"both forms of one command":     {properties(id, loaded, user("app"), start, prefixed("ExecStart", `"privileged"`)), sysUnit{Name: "x.service", User: "app", Commands: command}},
+		"the environment of an account": {properties(id, loaded, user("app"), start, `"EnvironmentFiles":{"type":"a(sb)","data":[["/etc/default/x",true]]}`), sysUnit{Name: "x.service", User: "app"}},
+		"that of a runner": {properties(strings.Replace(id, "x.service", serviceA, 1), loaded, user("runner"), start, `"EnvironmentFiles":{"type":"a(sb)","data":[["/etc/default/x",true]]}`),
+			sysUnit{Name: serviceA, User: "runner", Files: []string{"/etc/default/x"}}},
+		"missing": {properties(id, `"LoadState":{"type":"s","data":"not-found"}`, start), sysUnit{}},
+		"masked":  {properties(id, `"LoadState":{"type":"s","data":"masked"}`), sysUnit{}},
+	} {
+		if got, err := parseSysUnit(c.out); err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %+v, %v\nwant %+v", name, got, err, c.want)
+		}
+	}
+	// Whatever root runs at any time of a unit's life counts.
+	for _, list := range []string{"ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecReload", "ExecStopPre", "ExecStop", "ExecStopPost"} {
+		if got, err := parseSysUnit(properties(id, loaded, prefixed(list, ""))); err != nil || !reflect.DeepEqual(got.Commands, command) {
+			t.Errorf("%s: %+v, %v", list, got, err)
+		}
+	}
+	for name, out := range map[string][]byte{
+		"no answer":              nil,
+		"no name":                properties(loaded),
+		"no word whether loaded": properties(id),
+		"a command in another form": properties(id, loaded,
+			`"ExecStart":{"type":"as","data":["/usr/bin/x"]}`),
+		"a list in another form": properties(id, loaded, `"Wants":{"type":"s","data":"a.service"}`),
+		"a limit below zero":     properties(id, loaded, `"WatchdogUSec":{"type":"x","data":-1}`),
+	} {
+		if got, err := parseSysUnit(out); err == nil {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+func TestParseSockets(t *testing.T) {
+	const (
+		unix = "Num       RefCount Protocol Flags    Type St Inode Path\n" +
+			"0000000000000000: 00000002 00000000 00010000 0001 01 20101 /run/docker.sock\n" +
+			"0000000000000000: 00000003 00000000 00000000 0001 03 20102 /run/docker.sock\n" +
+			"0000000000000000: 00000002 00000000 00010000 0001 01 20103 /srv/a b.sock\n" +
+			"0000000000000000: 00000002 00000000 00010000 0001 01 20104 @abstract\n" +
+			"0000000000000000: 00000003 00000000 00000000 0001 03 20105\n"
+		head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	)
+	line := func(local, state string) string {
+		return "   0: " + local + " 00000000:0000 " + state + " 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0\n"
+	}
+	files := []string{"/run/docker.sock", "/srv/a b.sock"}
+	for name, c := range map[string]struct {
+		tcp  string
+		want []string
+	}{
+		"no port":               {head + line("00000000:0016", "0A"), files},
+		"Docker's":              {head + line("0100007F:0947", "0A"), append([]string{files[0], files[1]}, dockerPort)},
+		"Docker's over IPv6":    {head + line("00000000000000000000000000000000:0947", "0A"), append([]string{files[0], files[1]}, dockerPort)},
+		"a connection from it":  {head + line("0100007F:0947", "01"), files},
+		"a port that ends so":   {head + line("0100007F:10947", "0A"), files},
+		"the machine's address": {head + line("09470947:0016", "0A"), files},
+	} {
+		if got := parseSockets(unix, c.tcp); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+func TestCountsHere(t *testing.T) {
+	caps := func(revision byte, root ...byte) []byte {
+		return append([]byte{1, 0, 0, revision, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, root...)
+	}
+	for name, c := range map[string]struct {
+		caps []byte
+		want bool
+	}{
+		"none":                         {nil, false},
+		"for every root":               {caps(2), true},
+		"for the root of the machine":  {caps(3, 0, 0, 0, 0), true},
+		"for the root of a container":  {caps(3, 0xa0, 0x86, 1, 0), false},
+		"a revision that is not known": {caps(4, 0xa0, 0x86, 1, 0), true},
+		"half of one":                  {caps(3)[:9], true},
+	} {
+		if got := countsHere(c.caps); got != c.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 func TestUnitObject(t *testing.T) {
 	if got, want := unitObject(`actions.runner.a-b.c\x2d1.service`), `/org/freedesktop/systemd1/unit/actions_2erunner_2ea_2db_2ec_5cx2d1_2eservice`; got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
@@ -167,16 +324,26 @@ func TestUnitObject(t *testing.T) {
 }
 
 func TestParseSudo(t *testing.T) {
-	for out, want := range map[string]bool{
-		"User runner is not allowed to run sudo on build-1.\n":                                                   false,
-		"Matching Defaults entries for a on build-1:\nUser a may run the following commands on build-1:\n (ALL)": true,
+	const (
+		defaults = "Matching Defaults entries for a on build-1:\n    env_reset, mail_badpass\n\n"
+		may      = "User a may run the following commands on build-1:\n"
+		ours     = "(root) NOPASSWD: sha256:0a1b /usr/local/libexec/agentsmith-pause "
+	)
+	for out, want := range map[string][]string{
+		defaults + may + "    " + ours + "\"\"\n":                      {ours + `""`},
+		defaults + may + "    " + ours + `\"\"` + "\n":                 {ours + `""`}, // before sudo 1.9.13
+		may + "    (ALL : ALL) ALL\n    (root) NOPASSWD: /bin/x, /y\n": {"(ALL : ALL) ALL", "(root) NOPASSWD: /bin/x, /y"},
+		may: nil,
 	} {
-		if got, err := parseSudo(out); err != nil || got != want {
-			t.Errorf("%q: %v, %v", out, got, err)
+		if may, got, err := parseSudo(out); err != nil || !may || !slices.Equal(got, want) {
+			t.Errorf("%q: %v, %q, %v", out, may, got, err)
 		}
 	}
+	if may, rules, err := parseSudo("User runner is not allowed to run sudo on build-1.\n"); may || rules != nil || err != nil {
+		t.Errorf("a clear no: %v, %q, %v", may, rules, err)
+	}
 	for _, out := range []string{"", "sudo: a password is required\n", "sudo: unknown user"} {
-		if _, err := parseSudo(out); err == nil {
+		if _, _, err := parseSudo(out); err == nil {
 			t.Errorf("%q was taken for an answer", out)
 		}
 	}

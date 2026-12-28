@@ -27,7 +27,10 @@ type store struct {
 	wait  time.Duration // for the lock
 }
 
-const maxState = 1 << 20
+const (
+	stateName = "state.json"
+	maxState  = 1 << 20
+)
 
 // folder opens the state folder, if it is root's alone. Nothing is read from
 // another one or written to it.
@@ -70,7 +73,7 @@ func (s store) Load() ([]byte, error) {
 		return nil, err
 	}
 	defer d.Close()
-	f, err := openOwned(s.trust, filepath.Join(s.dir, "state.json"), maxState)
+	f, err := openOwned(s.trust, filepath.Join(s.dir, stateName), maxState)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +84,7 @@ func (s store) Load() ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-func (s store) Save(data []byte) error { return s.replace("state.json", data) }
+func (s store) Save(data []byte) error { return s.replace(stateName, data) }
 
 func (s store) Hold(id string) error { return s.replace(holdName, []byte(id+"\n")) }
 
@@ -119,26 +122,84 @@ func (s store) Unhold() error {
 	return d.Sync()
 }
 
-// replace writes a file in one step: whenever the machine stops, the old one
-// is there or the new one, and after a return without error the new one.
 func (s store) replace(name string, data []byte) error {
 	d, err := s.folder()
 	if err != nil {
 		return err
 	}
 	defer d.Close()
-	path := filepath.Join(s.dir, name)
+	return write(d, filepath.Join(s.dir, name), data, 0o600, nil)
+}
+
+// write puts a file into the folder d in one step: whenever the machine stops,
+// the old one is there or the new one, and after a return without error the new
+// one. With good, it takes that place only if good has nothing against it.
+func write(d *os.File, path string, data []byte, mode fs.FileMode, good func(path string) error) error {
 	f, err := platform.OpenNoFollow(path+".new", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(data)
-	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+	err = errors.Join(err, f.Chmod(mode), f.Sync(), f.Close())
+	if err == nil && good != nil {
+		if err = good(path + ".new"); err != nil {
+			err = errors.Join(err, os.Remove(path+".new"))
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if err := os.Rename(path+".new", path); err != nil {
 		return err
 	}
+	return d.Sync()
+}
+
+// place is write for a file outside of the state folder. Its folder must be
+// root's alone too, or somebody else could put another file there.
+func place(trust config.Trust, path string, data []byte, mode fs.FileMode, good func(path string) error) error {
+	d, err := owned(trust, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return write(d, path, data, mode, good)
+}
+
+func owned(trust config.Trust, dir string) (*os.File, error) {
+	if err := trust.CheckPath(dir); err != nil {
+		return nil, fmt.Errorf("%s is missing or not root's alone", dir)
+	}
+	return os.Open(dir)
+}
+
+// makeFolder makes a folder of root's, unless there is one.
+func makeFolder(trust config.Trust, dir string, mode fs.FileMode) error {
+	d, err := owned(trust, filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := os.Mkdir(dir, mode); errors.Is(err, fs.ErrExist) {
+		return nil // whether it is as it should be is seen when it is used
+	} else if err != nil {
+		return err
+	}
+	return errors.Join(os.Chmod(dir, mode), d.Sync()) // whatever the umask is
+}
+
+// remove takes a file away for good. If it is gone already, that is fine.
+func remove(path string) error {
+	if err := os.Remove(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
 	return d.Sync()
 }
 

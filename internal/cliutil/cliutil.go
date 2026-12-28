@@ -25,7 +25,7 @@ const (
 	NotConfigured = 3 // no agent.json enrollment or no server.json: run join / server init
 	Unreachable   = 4 // the dashboard server could not be reached
 	AuthRefused   = 5 // the server refused the join token or the agent credential
-	CheckFailed   = 6 // doctor: at least one check failed
+	CheckFailed   = 6 // doctor or pause: at least one check failed
 )
 
 // codeNames are the error codes in the --json error object.

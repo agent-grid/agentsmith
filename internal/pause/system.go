@@ -86,6 +86,7 @@ type account struct {
 	GIDs   []int    // of its groups, with those that were asked for
 	Groups []string // the names of these
 	Sudo   bool     // sudo lets it run something
+	Rules  []string // that is, one line each as sudo lists them
 }
 
 // ground is the machine as the audit reads it, besides system.
