@@ -1484,8 +1484,9 @@ type QueueRead struct {
 	// queue is then Stale however new ReadAt is, and RunsUnread says nothing.
 	NeverSynced bool `json:"never_synced,omitempty"`
 	// Oldest is the oldest read the queue rests on now: of a watched repository's
-	// list, or of an open run's jobs. Only the server's own decisions use it
-	// (store.QueueHoldsStops); nil: not known.
+	// list, or of an open run's jobs. The server's own decisions use it
+	// (store.QueueHoldsStops), and MCP gives it while they allow a stop
+	// (store.QueueCompleteAsOf); nil: not known.
 	Oldest *time.Time `json:"-"`
 }
 
