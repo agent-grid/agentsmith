@@ -81,7 +81,7 @@ function queueTile(j) {
     flag: long ? h('span', { class: 'flag warn', title: `p95 over ${WAIT_WARN_S / 60} min` }, icon('warn'), ' long waits') : null,
     sub: [ladder(l, x => (x.p === 95 && !long ? null : x.shade)),
       line(j.queue_jobs > 0 ? [mono(fmtNum(j.queue_over_5m)), ` ${j.queue_over_5m === 1 ? 'job' : 'jobs'} over 5m`] : 'No jobs started')],
-    info: ['From created to started, on your own runners, with or without an agent.', facts([...lengthRows(l), isNum(j.queue_over_5m_pct) ? row('over-5m', 'Over 5m', [mono(fmtPct(j.queue_over_5m_pct, 1)), ` of ${fmtNum(j.queue_jobs)} jobs`]) : null,
+    info: ['From created, or let go if it was held, to started, on your own runners, with or without an agent.', facts([...lengthRows(l), isNum(j.queue_over_5m_pct) ? row('over-5m', 'Over 5m', [mono(fmtPct(j.queue_over_5m_pct, 1)), ` of ${fmtNum(j.queue_jobs)} jobs`]) : null,
       c && c.count ? row('cancelled-waiting', 'Cancelled while waiting', mono(fmtNum(c.count))) : null,
       c && c.count ? row('superseded', 'of them, for a newer run', mono(fmtNum(c.superseded))) : null]),
       'Cancelled while waiting counts up to the cancel; it may have waited for an approval, not a runner. Jobs still waiting are left out.', PCTL_ABOUT],

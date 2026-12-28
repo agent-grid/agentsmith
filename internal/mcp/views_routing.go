@@ -115,7 +115,7 @@ var RoutingSchema = Obj(map[string]Schema{
 var PlacementSchema = Obj(map[string]Schema{
 	"reason":           Enum("Why it landed there, from recorded facts.", "matched", "waited_busy", "hosted", "observed", "unknown"),
 	"eligible":         Int("Eligible fleet runners for its labels now."),
-	"idle":             Int("Of those, idle at the machine samples nearest its creation."),
+	"idle":             Int("Of those, idle at the machine samples nearest its creation, or nearest when an approval or its concurrency group let it go."),
 	"idle_approximate": Bool("Always true: idle comes from samples, not GitHub."),
 	"runner":           Untrusted("The runner that took it."),
 	"machine":          machineRefSchema,

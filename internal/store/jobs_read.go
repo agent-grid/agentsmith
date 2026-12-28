@@ -49,6 +49,15 @@ type JobQuery struct {
 	// Open, when set, keeps the jobs of one count of OpenJobTotals, by its
 	// rule: api.JobsRunning or api.JobsLikelyDone. Never a re-run copy.
 	Open string
+	// LetGo adds the jobs created before From that were let go in the period
+	// (SPEC.md §3.1 "Released"), for the lists of jobs. The statistics read by
+	// creation; a filter on open jobs always has them.
+	LetGo bool
+}
+
+// openOnly: the filters leave open jobs only.
+func (q JobQuery) openOnly() bool {
+	return q.ActiveOnly || q.Open != "" || JobNotStarted(q.Status) || q.Status == "in_progress"
 }
 
 type JobRecord struct {
@@ -138,12 +147,10 @@ func waitsSince(prefix string) string {
 }
 
 // openSince in SQL: the open job was created at from or later, or let go then
-// (#686). The first condition is a bound for jobs_by_created: from, or the
-// creation of the oldest job that was let go since.
+// (#686). No index has both: read it by jobs_by_status, open jobs are few.
 func openSince(prefix string, from time.Time) string {
 	t := strconv.FormatInt(Unix(from), 10)
-	return "(" + prefix + "created_at>=MIN(" + t + ",COALESCE((SELECT MIN(l.created_at) FROM jobs l INDEXED BY jobs_by_released WHERE l.released_at>=" + t + " AND l.status<>'completed')," + t + "))" +
-		" AND (" + prefix + "created_at>=" + t + " OR " + prefix + "released_at>=" + t + "))"
+	return "(" + prefix + "created_at>=" + t + " OR " + prefix + "released_at>=" + t + ")"
 }
 
 const jobsNotSkipped = "j.conclusion<>'skipped'"
@@ -184,10 +191,34 @@ type jobReader interface {
 }
 
 func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.ProviderRule, fresh freshness, outside bool) ([]JobRecord, error) {
+	out, err := []JobRecord{}, error(nil)
+	// A page that goes on from a job let go has read all the others.
+	if !q.LetGo || q.openOnly() || q.CursorTime.IsZero() || !q.CursorTime.Before(q.From.Truncate(time.Second)) {
+		out, err = queryJobRows(ctx, db, q, rules, fresh, outside, false)
+	}
+	if err != nil || !q.LetGo || q.From.IsZero() || q.openOnly() || q.CompletedNewestFirst || !q.StartedFrom.IsZero() || q.Limit > 0 && len(out) >= q.Limit {
+		return out, err
+	}
+	// Those let go in the period were created before it, so they come after all
+	// the others: a page and its cursor go on into them, each part by its index.
+	if q.Limit > 0 {
+		q.Limit -= len(out)
+	}
+	letGo, err := queryJobRows(ctx, db, q, rules, fresh, outside, true)
+	return append(out, letGo...), err
+}
+
+// queryJobRows is one query of queryJobs: the jobs created in the period, or
+// with letGo those created before it and let go in it.
+func queryJobRows(ctx context.Context, db jobReader, q JobQuery, rules []api.ProviderRule, fresh freshness, outside, letGo bool) ([]JobRecord, error) {
 	query := `SELECT ` + jobCols(fresh) + ` FROM jobs j`
 	if q.Machine != "" && !q.StartedFrom.IsZero() {
 		query += " INDEXED BY jobs_by_machine"
-	} else if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.ActiveOnly || q.CompletedNewestFirst) {
+	} else if letGo {
+		query += " INDEXED BY jobs_by_released"
+	} else if !q.From.IsZero() && q.openOnly() {
+		query += " INDEXED BY jobs_by_status"
+	} else if !q.From.IsZero() && (q.Machine != "" || q.Status != "" || q.CompletedNewestFirst) {
 		query += " INDEXED BY jobs_by_created"
 	}
 	query += " LEFT JOIN machines m ON j.machine_id=m.id WHERE "
@@ -220,8 +251,19 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 			args = append(args, strings.ToLower(r))
 		}
 	}
-	if open := q.ActiveOnly || q.Open != "" || JobNotStarted(q.Status) || q.Status == "in_progress"; open && !q.From.IsZero() {
+	if letGo {
+		query += " AND j.released_at>=? AND j.created_at<?"
+		args = append(args, q.From.Unix(), q.From.Unix())
+		if !q.To.IsZero() {
+			query += " AND j.released_at<=?"
+			args = append(args, q.To.Unix())
+		}
+	} else if q.openOnly() && !q.From.IsZero() {
 		query += " AND " + openSince("j.", q.From)
+		if q.LetGo && !q.To.IsZero() { // in the period, not after it
+			query += " AND (j.created_at>=? OR j.released_at<=?)"
+			args = append(args, q.From.Unix(), q.To.Unix())
+		}
 	} else if !q.From.IsZero() {
 		query += " AND j.created_at>=?"
 		args = append(args, q.From.Unix())
@@ -260,7 +302,7 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 	case api.JobsRunning:
 		query += " AND j.status='in_progress' AND " + notCopied("j.") + " AND " + fresh.known("j") + " AND " + probablyFinishedAt(fresh.now) + " IS NULL"
 	case api.JobsLikelyDone:
-		query += " AND " + notCopied("j.") + " AND " + probablyFinishedAt(fresh.now) + " IS NOT NULL"
+		query += " AND j.status='in_progress' AND " + notCopied("j.") + " AND " + probablyFinishedAt(fresh.now) + " IS NOT NULL"
 	}
 	if q.CompletedNewestFirst {
 		query += " AND j.status='completed' AND j.completed_at IS NOT NULL ORDER BY j.completed_at DESC,j.id DESC"
@@ -329,7 +371,7 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	serving := `EXISTS(SELECT 1 FROM machines m WHERE m.id=j.machine_id AND m.revoked_at IS NULL AND ` + CurrentSQL + ` AND NOT ` + drainHoldsSQL + `
 		AND COALESCE((SELECT MAX(k.listener) FROM runners k WHERE k.machine_id=m.id AND ` + runnerOfJob("k") + `),1)) AS serving,`
 	query := `j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` + waitsSince("j.") + ` AS waits_since,` +
-		fresh.known("j") + ` AS known,` + fresh.earlier("j") + ` AS earlier,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
+		fresh.known("j") + ` AS known,` + fresh.earlier("j") + ` AS earlier,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_status
 		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND " + openSince("j.", from) + " AND j.created_at<=?"
 	args = append(args, to.Unix())
 	if len(repos) > 0 {
@@ -600,21 +642,24 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 		started.Valid = false
 		job.StartedAt = nil
 	}
+	job.ReleasedAt = NullTime(released)
+	since := job.WaitsSince().Unix() // held before, for an approval or its concurrency group
 	if job.NeverStarted() {
 		// No runner took it: GitHub's started_at is no start here either. A
 		// cancelled one waited until the cancel; one cancelled the second it
-		// was created never waited, which is no queue time, not 0. With any
+		// was created or let go never waited, which is no queue time, not 0. With any
 		// other conclusion it may not have asked for a runner at all (a check
 		// made through the Checks API), so it has no queue time either.
 		started.Valid = false
 		job.StartedAt = nil
-		if job.Conclusion == "cancelled" && completed.Valid && completed.Int64 > created {
-			queue := float64(completed.Int64 - created)
+		if job.Conclusion == "cancelled" && completed.Valid && completed.Int64 > since {
+			queue := float64(completed.Int64 - since)
 			job.QueueS = &queue
 		}
 	}
 	if started.Valid && started.Int64 >= created {
-		queue := float64(started.Int64 - created)
+		// released_at is a read's time on our clock: GitHub's start may be before it.
+		queue := float64(max(started.Int64-since, 0))
 		job.QueueS = &queue
 	}
 	if job.Status == "completed" && started.Valid && completed.Valid && completed.Int64 >= started.Int64 {
@@ -634,7 +679,6 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 		job.RanOn, job.MachineName = api.RanOnOwnNoAgent, provider.Name(job.Provider)
 	}
 	if job.Status != "completed" {
-		job.ReleasedAt = NullTime(released)
 		job.ConfirmedAt = NullTime(synced)
 		if job.JobsReadAt = job.ConfirmedAt; jobsRead.Valid && synced.Valid && jobsRead.Int64 < synced.Int64 {
 			job.JobsReadAt = NullTime(jobsRead)

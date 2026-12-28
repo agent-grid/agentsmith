@@ -433,7 +433,7 @@ func (s *Server) placementFor(ctx context.Context, j store.JobRecord) (api.Place
 		return p, err
 	}
 	// Eligible runners for its labels, and how many were idle at the sample
-	// nearest its creation (per machine: at most its eligible runners).
+	// nearest the start of its wait (per machine: at most its eligible runners).
 	idle, sampled := 0, false
 	for _, m := range fleet.machines {
 		line := routeLine(m, j.Labels)
@@ -441,7 +441,7 @@ func (s *Server) placementFor(ctx context.Context, j store.JobRecord) (api.Place
 			continue
 		}
 		p.Eligible += line.EligibleRunners
-		on, busy, err := s.Store.SampleNear(ctx, m.row.ID, j.CreatedAt, placementSampleWithin)
+		on, busy, err := s.Store.SampleNear(ctx, m.row.ID, j.WaitsSince(), placementSampleWithin)
 		if err != nil {
 			return p, err
 		}

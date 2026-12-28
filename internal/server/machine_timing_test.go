@@ -100,13 +100,25 @@ func TestMachineTimingViews(t *testing.T) {
 			t.Errorf("%s: %v, want %v", c.tool, got, want)
 		}
 	}
+	// A trigger that was held waits since it was let go (#781), never below 0.
+	for let, want := range map[int64]int64{-30: 100, 71: 0} {
+		exec("UPDATE jobs SET released_at=? WHERE id=1", sent.Unix()+let)
+		if r := history()[4]; r.WaitS == nil || *r.WaitS != want {
+			t.Errorf("let go %d s after the call: wait %v, want %v", let, r.WaitS, want)
+		}
+	}
+	exec("UPDATE jobs SET released_at=NULL WHERE id=1")
 	// The job's full wait follows the Jobs page, including a cancelled
 	// trigger that never ran. Its end is not a job on this machine.
 	exec("UPDATE jobs SET conclusion='cancelled',runner_name='',completed_at=? WHERE id=1", sent.Unix()+80)
 	if r := history()[4]; !r.CancelledWaiting || r.WaitS == nil || *r.WaitS != 980 {
 		t.Fatalf("cancelled while queued: %+v", r)
 	}
-	exec("UPDATE jobs SET completed_at=created_at WHERE id=1")
+	exec("UPDATE jobs SET released_at=? WHERE id=1", sent.Unix()+50)
+	if r := history()[4]; !r.CancelledWaiting || r.WaitS == nil || *r.WaitS != 30 {
+		t.Fatalf("let go, then cancelled while queued: %+v", r)
+	}
+	exec("UPDATE jobs SET completed_at=created_at,released_at=NULL WHERE id=1")
 	if r := history()[4]; r.WaitS != nil {
 		t.Fatalf("no wait recorded: %+v", r)
 	}
