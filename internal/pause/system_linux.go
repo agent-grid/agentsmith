@@ -30,7 +30,6 @@ const (
 	unitDir     = "/etc/systemd/system"
 	commandTime = 15 * time.Second // for one of these programs
 	gateTime    = 10 * time.Second // for the owner's
-	logTimeout  = 5 * time.Second  // to read a listener's log
 	lockTime    = 30 * time.Second
 	maxGate     = 64 << 20
 )
@@ -152,11 +151,6 @@ func (linux) Account(name string, gids []int) (account, error) {
 	out, _ := run(sudo, "-n", "-l", "-U", name)
 	a.Sudo, err = parseSudo(out)
 	return a, err
-}
-
-// Log has a time limit, as the runner's account chooses where that file is.
-func (linux) Log(listener proc) ([]byte, error) {
-	return within(logTimeout, func() ([]byte, error) { return readLog("/proc", listener) })
 }
 
 func (linux) Freeze(service string) error { return control("freeze", service) }

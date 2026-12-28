@@ -1,7 +1,6 @@
 package pause
 
 import (
-	"errors"
 	"path"
 	"regexp"
 	"slices"
@@ -30,13 +29,9 @@ func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
 	var runners []runnerAnswer
 	for i, r := range p.Runners {
 		does := seen.runners[i].does(r, held)
-		accepted, no := e.accepted(seen.runners[i], r)
-		runners = append(runners, runnerAnswer{r.ID, does, accepted})
+		runners = append(runners, runnerAnswer{r.ID, does, seen.runners[i].accepted})
 		if wrong == nil && does != should {
 			wrong = refuse(codeRunnerChanged).of(r.ID)
-		}
-		if wrong == nil && no != nil {
-			wrong = no.of(r.ID)
 		}
 		if wrong == nil {
 			if err := e.sys.Condition(r.Service); err != nil {
@@ -59,14 +54,15 @@ func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
 
 // sight is what one look at the machine shows of one listed runner.
 type sight struct {
-	unit   unit
-	procs  []proc // in its cgroup and in those below it
-	frozen bool
+	unit     unit
+	procs    []proc // in its cgroup and in those below it
+	frozen   bool
+	accepted string // log.go
 }
 
 type view struct {
 	runners []sight // in the order of the owner's file
-	stray   error   // the first thing that belongs to no listed runner and should not be there
+	stray   error   // the first thing that should not be there, apart from what a listed runner's processes show
 }
 
 // look sees the whole machine once: the listed runners, and whether there is
@@ -118,6 +114,7 @@ func (e *engine) look(o owner) (view, error) {
 			active = active || u.User != "" && accounts[u.User] && !u.ended()
 		}
 	}
+	v.stray = e.logs(o, v.runners)
 	if unknown {
 		v.stray = refuse(codeRunnerUnknown)
 	} else if active {
@@ -200,27 +197,6 @@ func (s sight) does(r record, held bool) string {
 		return runnerRunning
 	}
 	return runnerOther
-}
-
-// accepted looks in the log of the recorded listener for a job that it has
-// taken and not finished: a stopped listener may hold one of which no process
-// is there yet. It says nothing if that listener is gone.
-func (e *engine) accepted(s sight, r record) (string, *refusal) {
-	i := slices.IndexFunc(s.procs, func(q proc) bool { return r.Procs[2] == identity{q.PID, q.Start} })
-	if i < 0 {
-		return "", nil
-	}
-	log, err := e.sys.Log(s.procs[i])
-	if err != nil {
-		return acceptedUnknown, refuse(codeAccepted).because(err)
-	}
-	switch lastEntry(log) {
-	case acceptedNo:
-		return acceptedNo, nil
-	case acceptedYes:
-		return acceptedYes, refuse(codeRunnerBusy).because(errors.New("its log shows a job"))
-	}
-	return acceptedUnknown, refuse(codeAccepted).because(errors.New("its log shows neither a job nor the end of one"))
 }
 
 // Groups whose members can become root without a password.

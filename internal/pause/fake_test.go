@@ -34,7 +34,7 @@ type fake struct {
 	hold   bool
 	audit  []string
 	timers map[string]time.Duration // when each is due
-	logs   map[int]string           // of the listeners, by pid
+	logs   map[int]string           // log_test.go
 	out    strings.Builder          // what the command logs
 
 	still   time.Duration // since when anything is stopped or frozen without a seal
@@ -71,7 +71,7 @@ func newFake(t *testing.T) *fake {
 			"runner":     {UID: runnerID, Groups: []string{"runner", "systemd-journal"}},
 			"agentsmith": {UID: 998, Groups: []string{"agentsmith"}, Sudo: true},
 		},
-		timers: map[string]time.Duration{}, logs: map[int]string{}, closed: map[string]bool{}, gateSum: "sum-1",
+		timers: map[string]time.Duration{}, closed: map[string]bool{}, gateSum: "sum-1",
 		fail: map[string]error{}, id: strings.Repeat("a", 32), pid: 100,
 	}
 	key := func() ed25519.PrivateKey {
@@ -116,7 +116,7 @@ func (f *fake) run(service string) {
 	}
 	launcher := in(1, "/usr/bin/bash")
 	node := in(launcher.PID, root+"/externals.2.330.0/node20/bin/node")
-	f.logs[in(node.PID, root+"/bin.2.330.0/Runner.Listener").PID] = logFree
+	in(node.PID, root+"/bin.2.330.0/Runner.Listener")
 	f.units[service] = unit{Active: "active", Sub: "running", User: "runner", Main: launcher.PID, Cgroup: cgroup}
 }
 
@@ -141,26 +141,8 @@ func (f *fake) listener(service string) proc {
 	return proc{}
 }
 
-const (
-	logAt    = "2026-01-02 03:04:05Z"
-	logFree  = "[" + logAt + " INFO Terminal] WRITE LINE: " + logAt + ": Listening for Jobs\n"
-	logTaken = "[" + logAt + " INFO JobDispatcher] Job request 7 for plan 1-2 job 3-4 received.\n"
-	logOver  = "[" + logAt + " INFO BrokerMessageListener] Received job status event. JobState: Online\n"
-)
-
 // awake tells whether the listener can do anything.
 func (f *fake) awake(l proc) bool { return l.PID != 0 && !l.Stopped && !f.ice[l.Cgroup] }
-
-// accept lets the listener take a job whose worker is not there yet.
-func (f *fake) accept(service string) {
-	if l := f.listener(service); f.awake(l) {
-		f.logs[l.PID] += logTaken
-	}
-}
-
-func (f *fake) took(service string) bool {
-	return strings.HasSuffix(f.logs[f.listener(service).PID], logTaken)
-}
 
 // spawn lets the listener start a child.
 func (f *fake) spawn(service, exe string) {
@@ -444,17 +426,6 @@ func (f *fake) Account(name string, gids []int) (account, error) {
 		a.Groups = append(a.Groups, "docker")
 	}
 	return a, err
-}
-
-func (f *fake) Log(listener proc) ([]byte, error) {
-	if err := f.step("Log"); err != nil {
-		return nil, err
-	}
-	log, ok := f.logs[listener.PID]
-	if !ok {
-		return nil, errors.New("no log")
-	}
-	return []byte(log), nil
 }
 
 func (f *fake) Freeze(service string) error {

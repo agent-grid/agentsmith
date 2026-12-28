@@ -47,15 +47,6 @@ const (
 	runnerOther   = "other"
 )
 
-// Whether the log of a listener shows a job that it has taken and not
-// finished. The runner's account can write to that log, so a yes and an
-// unknown refuse, and a no allows nothing.
-const (
-	acceptedYes     = "yes"
-	acceptedNo      = "no"
-	acceptedUnknown = "unknown"
-)
-
 // answer is what goes out. The exit code is 0 only without a Code.
 type answer struct {
 	V         int            `json:"v"`
@@ -74,7 +65,7 @@ type answer struct {
 type runnerAnswer struct {
 	ID       int64  `json:"id"`
 	State    string `json:"state"`
-	Accepted string `json:"accepted,omitempty"` // empty when the listener from the pause is gone
+	Accepted string `json:"accepted,omitempty"` // log.go; empty when that log was not read
 }
 
 // Codes, by what they are about.
@@ -96,8 +87,7 @@ const (
 	codeUndoing   = "undoing"
 
 	// The machine.
-	codeRunnerBusy     = "runner_busy"      // a job runs, or the log says that one was taken
-	codeAccepted       = "accepted_unknown" // the log does not say
+	codeRunnerBusy     = "runner_busy"
 	codeRunnerInactive = "runner_inactive"
 	codeRunnerUnknown  = "runner_unknown"  // one that is not in the owner's file
 	codeRunnerNotIdle  = "runner_not_idle" // something else is in its service: an update, or what a job left

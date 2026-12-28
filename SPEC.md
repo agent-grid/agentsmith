@@ -2634,7 +2634,7 @@ Before a pause also: the account of a listed runner is not root and not the agen
 - `no`: it has none. This allows nothing: the runner's account can write into that file, and what the listener has not written yet is not there.
 - `unknown`: the log can't be read, ends in the middle of a line, or has no such entry (a new file may have none until the next job). The code is `accepted_unknown`.
 
-The command reads the file `_diag/Runner_*.log` that the listener has open, and opens it through the process. So it follows no name and no link in the runner's folder. It must be a plain file. At most the last 8 MiB are read, within 5 seconds, and nothing of the text goes into an answer or a log. "Listening for Jobs" alone would not do, as a listener writes that only when it starts. The entries are from the source of GitHub's runner, read in six versions from 2.320.0 to 2.339.1.
+The command reads the file `_diag/Runner_*.log` that the listener has open, and opens it through the process. So it follows no name and no link in the runner's folder. It must be a plain file. At most the last 8 MiB are read, within 5 seconds, and nothing of the text goes into an answer or a log. After the first log that is not a `no`, the look reads no other. "Listening for Jobs" alone would not do, as a listener writes that only when it starts. The entries are from the source of GitHub's runner, read in six versions from 2.320.0 to 2.339.1.
 
 **The seal** comes before the power-off is asked for, and makes the pause last until that is settled. The owner's file must be the same as at the pause; if it is not, the seal is refused and the timer goes on. Then the owner's program must confirm that local work is still blocked, the machine must be as it was, and the first listener must have been stopped no more than 3 minutes 30 seconds ago; otherwise the pause is undone. The file `hold` is written first, then the state `sealed`, and then the timer is stopped. A sealed pause has no time limit.
 
@@ -2662,7 +2662,7 @@ First it is written down that the id is over; if that fails, a sealed pause stay
 | `sealed` | only a settled outcome ends it |
 | `undoing` | not everything is undone yet; the timer tries again |
 
-Each of `runners` has an `id` and a `state`: `frozen` (the same processes as at the pause, idle, stopped and frozen), `held` (not running, and systemd will not start it), `running` or `other`. As long as the listener from the pause is there, it also has `accepted`: `yes`, `no` or `unknown` (above).
+Each of `runners` has an `id` and a `state`: `frozen` (the same processes as at the pause, idle, stopped and frozen), `held` (not running, and systemd will not start it), `running` or `other`. If the log of its listener was read, it also has `accepted`: `yes`, `no` or `unknown` (above).
 
 | `code` | Why it is not as asked |
 |---|---|
@@ -2671,7 +2671,8 @@ Each of `runners` has an `id` and a `state`: `frozen` (the same processes as at 
 | `old_request`, `repeated` | a newer one was taken before; or this very one was, and the state is not what it asked for |
 | `pause_open`, `over`, `not_paused` | another pause is open; the one with this id has ended; there is none to seal |
 | `sealed`, `not_off`, `too_late`, `undoing` | an outcome is needed; `off` without a restart; more than 3 minutes 30 seconds since the first listener was stopped; not all is undone yet |
-| `runner_busy`, `accepted_unknown`, `runner_inactive`, `runner_unknown`, `runner_not_idle`, `runner_changed` | a job runs, or the listener's log shows one; that log does not say; a listed runner is off; one is not listed; more than an idle runner is in a service; not what it was at the pause |
+| `runner_busy`, `runner_inactive`, `runner_unknown`, `runner_not_idle`, `runner_changed` | a job runs; a listed runner is off; one is not listed; more than an idle runner is in a service; not what it was at the pause |
+| `accepted_unknown` | the listener's log does not say whether it holds a job. If it shows one, that is `runner_busy` |
 | `account_root`, `account_agent`, `account_sudo`, `account_group`, `account_active` | the account of a listed runner may do too much, or something else runs as it |
 | `start_condition`, `owner_file`, `gate_refused` | the drop-in is not in force; the owner's file is missing, in doubt or changed; the owner's program did not say `clear` |
 | `busy`, `not_root`, `state_failed`, `system_failed`, `timer_failed` | another call is at work; not run as root; the state can't be used; the machine can't be read, or a listener not stopped; no timer |
@@ -2681,7 +2682,7 @@ Each of `runners` has an `id` and a `state`: `frozen` (the same processes as at 
 
 **What remains.**
 
-- The command sees the machine and not GitHub. A job that GitHub gave to a listener just before it was stopped, and of which that listener has written nothing yet, is not seen here. So the server has to ask GitHub after the pause, and thaw it if a runner is busy there.
+- The command sees the machine and not GitHub. A job that GitHub gave to a listener just before it was stopped has no process here yet. So the server has to ask GitHub after the pause, and thaw it if a runner is busy there. The listener's log can't replace that: it doesn't show a job of which the listener has written nothing yet.
 - The command can't judge the server's checks. It relies on the signed word that they were complete, and on its own. If all of them missed a job that a runner holds, the seal keeps it frozen, and the job is lost 10 minutes after it was accepted.
 - The accounts are checked when a pause begins. It is a look at one moment, not a guarantee for later.
 - When the machine restarts during a pause that is not sealed, nothing is frozen any more, but the timer is gone too. Local work may still be blocked, and if it happened in the middle of a seal, the runners held. It says `other_boot` until a thaw.

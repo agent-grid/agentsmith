@@ -320,11 +320,6 @@ func (e *engine) pause(o owner, id string) error {
 	if seen.stray != nil {
 		return seen.stray
 	}
-	for i, r := range p.Runners {
-		if _, err := e.accepted(seen.runners[i], r); err != nil {
-			return err.of(r.ID)
-		}
-	}
 	if p.GateSum, err = e.sys.GateSum(o.Gate); err != nil {
 		return refuse(codeGate).because(err)
 	}
@@ -665,8 +660,6 @@ func (e *engine) await(p pause, frozen bool) error {
 			}
 			if !procs[2].Stopped || seen.runners[i].frozen != frozen {
 				late = r.ID
-			} else if _, err := e.accepted(seen.runners[i], r); err != nil {
-				return err.of(r.ID)
 			}
 		}
 		if late == 0 {

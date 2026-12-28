@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,13 +13,22 @@ import (
 	"time"
 )
 
+// does is what each runner does, in an answer.
+func does(a answer) string {
+	var all []string
+	for _, r := range a.Runners {
+		all = append(all, fmt.Sprint(r.ID, " ", r.State))
+	}
+	return strings.Join(all, ", ")
+}
+
 func TestPauseSealAndSettle(t *testing.T) {
 	f := newFake(t)
 	a := f.ask(doPause)
 	f.want(a, statePaused, "")
 	f.frozen("paused")
 	if a.V != 1 || a.ID != f.id || a.Boot != f.boot || a.PauseBoot != f.boot || a.ThawIn != 240 || a.FrozenFor != 1 || !a.At.Equal(f.now) ||
-		!reflect.DeepEqual(a.Runners, []runnerAnswer{{11, runnerFrozen, acceptedNo}, {12, runnerFrozen, acceptedNo}}) {
+		does(a) != "11 frozen, 12 frozen" {
 		t.Fatalf("answer %+v", a)
 	}
 	if !f.closed[f.id] || len(f.timers) != 1 || f.hold {
@@ -57,7 +65,6 @@ func TestThawOrTimerEndsAPause(t *testing.T) {
 
 // events are what other programs may do to the machine at any moment.
 var events = map[string]func(*fake){
-	"a job is accepted":   func(f *fake) { f.accept(serviceB) },
 	"a job begins":        func(f *fake) { f.spawn(serviceB, "Runner.Worker") },
 	"an update begins":    func(f *fake) { f.spawn(serviceB, "_update.sh") },
 	"the listener ends":   func(f *fake) { delete(f.procs, f.listener(serviceB).PID) },
@@ -94,7 +101,6 @@ var events = map[string]func(*fake){
 	},
 	"the owner's file breaks":  func(f *fake) { f.fileErr = errors.New("broken") },
 	"the start condition goes": func(f *fake) { f.noCond[serviceB] = true },
-	"the log goes":             func(f *fake) { delete(f.logs, f.listener(serviceB).PID) },
 }
 
 // reuse ends the listener of a service and gives its pid to another program.
@@ -293,7 +299,7 @@ func TestRestartAtEveryStep(t *testing.T) {
 		a := f.status()
 		if a.State == stateSealed {
 			f.want(a, stateSealed, "")
-			if !reflect.DeepEqual(a.Runners, []runnerAnswer{{11, runnerHeld, ""}, {12, runnerHeld, ""}}) {
+			if does(a) != "11 held, 12 held" {
 				t.Fatalf("%s: %+v", when, a)
 			}
 		}
@@ -378,6 +384,27 @@ func TestReleaseAfterARestartStartsOnlyWhatWasKept(t *testing.T) {
 	f.runs("tried again")
 }
 
+// refused fails the test unless a pause is refused with the code before
+// anything has an effect.
+func refused(t *testing.T, do func(*fake), code string) {
+	t.Helper()
+	f := newFake(t)
+	do(f)
+	before := fmt.Sprint(f.procs, f.ice)
+	a := f.ask(doPause)
+	if a.Code != code || a.State == statePaused {
+		t.Fatalf("answer %+v, want %s", a, code)
+	}
+	for _, call := range []string{"Stop", "Freeze", "Gate close", "Hold"} {
+		if slices.Contains(f.steps, call) {
+			t.Fatalf("%s before the refusal", call)
+		}
+	}
+	if fmt.Sprint(f.procs, f.ice) != before {
+		t.Fatal("something was changed")
+	}
+}
+
 func TestRefusals(t *testing.T) {
 	listener := func(change func(*proc)) func(*fake) {
 		return func(f *fake) {
@@ -394,9 +421,6 @@ func TestRefusals(t *testing.T) {
 		{"no owner's file", func(f *fake) { f.fileErr = errors.New("missing") }, codeOwner},
 		{"no such agent account", func(f *fake) { delete(f.accounts, "agentsmith") }, codeOwner},
 		{"a job runs", func(f *fake) { f.spawn(serviceB, "Runner.Worker") }, codeRunnerBusy},
-		{"a job was accepted, its worker is not there yet", func(f *fake) { f.accept(serviceB) }, codeRunnerBusy},
-		{"the log can't be read", events["the log goes"], codeAccepted},
-		{"the log does not say", func(f *fake) { f.logs[f.listener(serviceB).PID] = "[" + logAt + " INFO Runner] x\n" }, codeAccepted},
 		{"an update runs", func(f *fake) { f.spawn(serviceB, "_update.sh") }, codeRunnerNotIdle},
 		{"a listed runner is off", func(f *fake) { f.end(serviceB) }, codeRunnerInactive},
 		{"a listed runner is not installed", func(f *fake) { f.end(serviceB); delete(f.units, serviceB) }, codeRunnerInactive},
@@ -448,23 +472,7 @@ func TestRefusals(t *testing.T) {
 		{"no timer", func(f *fake) { f.fail["SetTimer"] = errors.New("x") }, codeTimer},
 		{"another call at work", func(f *fake) { f.locked = true }, codeBusy},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFake(t)
-			tc.do(f)
-			before := fmt.Sprint(f.procs, f.ice)
-			a := f.ask(doPause)
-			if a.Code != tc.code || a.State == statePaused {
-				t.Fatalf("answer %+v, want %s", a, tc.code)
-			}
-			for _, call := range []string{"Stop", "Freeze", "Gate close", "Hold"} {
-				if slices.Contains(f.steps, call) {
-					t.Fatalf("%s before the refusal", call)
-				}
-			}
-			if fmt.Sprint(f.procs, f.ice) != before {
-				t.Fatal("something was changed")
-			}
-		})
+		t.Run(tc.name, func(t *testing.T) { refused(t, tc.do, tc.code) })
 	}
 	// Which runner it is about is said by its id.
 	f := newFake(t)
@@ -489,7 +497,6 @@ func at(call string, event func(*fake)) func(*fake) {
 // What is not in the way of a pause.
 func TestNoRefusal(t *testing.T) {
 	for name, do := range map[string]func(*fake){
-		"a job that is over":                   func(f *fake) { f.logs[f.listener(serviceB).PID] += logTaken + logOver },
 		"a unit of the account that has ended": func(f *fake) { f.units["old.service"] = unit{Active: "failed", User: "runner"} },
 		"a process of it that has ended": func(f *fake) {
 			f.add(proc{Parent: 50, UIDs: []int{runnerID}, Dead: true})
@@ -525,8 +532,6 @@ func TestFailuresOnTheWay(t *testing.T) {
 		}},
 		{"a stop fails", codeSystem, func(f *fake) { f.fail["Stop"] = errors.New("x") }},
 		{"a listener ends before its stop", codeRunnerChanged, at("Stop", func(f *fake) { reuse(f, serviceA) })},
-		{"a listener accepts a job right before its stop", codeRunnerBusy, at("Stop", func(f *fake) { f.accept(serviceA) })},
-		{"a log goes after the stop", codeAccepted, at("Freeze", events["the log goes"])},
 		{"the time can't be read", codeSystem, at("Gate close", func(f *fake) {
 			f.fail["Uptime"] = errors.New("x")
 			f.hook = func(_ int, call string) {
@@ -710,16 +715,10 @@ func TestSealRefusesWhatHasChanged(t *testing.T) {
 		"another runner starts":    codeRunnerUnknown,
 		"the account logs in":      codeAccountActive,
 		"the start condition goes": codeCondition,
-		"the log goes":             codeAccepted,
-		"the log shows a job":      codeRunnerBusy,
 	} {
 		f := newFake(t)
 		f.ask(doPause)
-		if event := events[name]; event != nil {
-			event(f)
-		} else {
-			f.logs[f.listener(serviceB).PID] += logTaken
-		}
+		events[name](f)
 		f.want(f.ask(doSeal), stateIdle, code)
 		if slices.Contains(f.steps, "Hold") {
 			t.Fatalf("%s: a hold was written", name)
@@ -925,6 +924,9 @@ func TestSealedNeedsASettledOutcome(t *testing.T) {
 	f.runs("settled")
 }
 
+// looks are the calls that change nothing.
+var looks = []string{"Lock", "Load", "Held", "Uptime", "Units", "Procs", "Frozen", "Condition"}
+
 func TestStatusChangesNothing(t *testing.T) {
 	f := newFake(t)
 	look := func() {
@@ -935,7 +937,7 @@ func TestStatusChangesNothing(t *testing.T) {
 			t.Fatalf("before %s\nafter %s", before, after)
 		}
 		for _, call := range f.steps[n:] {
-			if !slices.Contains([]string{"Lock", "Load", "Held", "Uptime", "Units", "Procs", "Frozen", "Condition", "Log"}, call) {
+			if !slices.Contains(looks, call) {
 				t.Fatalf("a status calls %s", call)
 			}
 		}
@@ -960,7 +962,6 @@ func TestStatusSeesWhatChanged(t *testing.T) {
 		"the account logs in":          {runnerFrozen, codeAccountActive},
 		"a unit of the account starts": {runnerFrozen, codeAccountActive},
 		"the start condition goes":     {runnerFrozen, codeCondition},
-		"the log goes":                 {runnerFrozen, codeAccepted},
 	} {
 		f := newFake(t)
 		f.ask(doPause)
@@ -982,7 +983,6 @@ func TestStatusSeesWhatChanged(t *testing.T) {
 		change     func(*fake)
 		does, code string
 	}{
-		"its log shows a job":                             {func(f *fake) { f.logs[f.listener(serviceB).PID] += logTaken }, runnerFrozen, codeRunnerBusy},
 		"systemd thaws it, the listener is still stopped": {func(f *fake) { delete(f.ice, "/system.slice/"+serviceB) }, runnerOther, codeRunnerChanged},
 		"another listener with the same pid": {func(f *fake) {
 			l := f.listener(serviceB)
@@ -1007,21 +1007,6 @@ func TestStatusSeesWhatChanged(t *testing.T) {
 	} {
 		if a := sealed(tc.change); a.State != stateSealed || a.Code != tc.code || a.Runners[1].State != tc.does {
 			t.Errorf("%s: %+v", name, a)
-		}
-	}
-	// What the log shows is said of each runner, as long as its listener is there.
-	for want, change := range map[string]func(*fake){
-		acceptedNo:      func(*fake) {},
-		acceptedYes:     func(f *fake) { f.logs[f.listener(serviceB).PID] += logTaken },
-		acceptedUnknown: events["the log goes"],
-		"": func(f *fake) { // another listener has its pid
-			l := f.listener(serviceB)
-			l.Start++
-			f.procs[l.PID] = l
-		},
-	} {
-		if a := sealed(change); a.Runners[0].Accepted != acceptedNo || a.Runners[1].Accepted != want {
-			t.Errorf("want %q: %+v", want, a)
 		}
 	}
 	// After a crash there may be more to undo than the timer has done yet.
