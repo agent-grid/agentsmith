@@ -1,0 +1,97 @@
+package scaler
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+const docs = "acme/web: docs"
+
+// A listener that its agent reports free, but that no current list confirms,
+// holds back a shared start. So it also keeps the last machine on: the restart
+// that the stop counts on would be refused. What a current list does confirm,
+// or a start that is under way, keeps none on.
+func TestSharedRestartUnconfirmed(t *testing.T) {
+	peer := func(f func(*Machine)) Machine {
+		return with(Machine{ID: "p", Power: On, Busy: BusyNotKnown, Slots: []Slot{{Serves: map[string]bool{ci: true}, Free: true}}}, f)
+	}
+	starting := func(req string) []Open {
+		return []Open{{ID: 7, Machine: "p", Requires: req, At: t0.Add(-time.Minute), Takes: []string{"9"}}}
+	}
+	for _, c := range []struct {
+		name string
+		peer Machine
+		open []Open
+		stop string // why the last shared machine stays on
+	}{
+		{name: "no list confirms it, nothing works", peer: peer(func(*Machine) {}), stop: LastOn},
+		{name: "no list confirms it, another listener works", peer: peer(func(m *Machine) {
+			m.Busy = Working
+			m.Slots = append(m.Slots, Slot{Serves: map[string]bool{docs: true}, Online: true, Working: true})
+		}), stop: LastOn},
+		{name: "it came up after a list that has it offline", peer: peer(func(m *Machine) { m.Busy, m.Slots[0].Offline = Working, true })},
+		{name: "starting for the same route", open: starting(ci),
+			peer: with(shared(off("p", 1), true), func(m *Machine) { m.Slots[0].Free = true })},
+		{name: "shared, starting for other work with a listener to spare", open: starting(docs),
+			peer: with(shared(off("p", 1), true), func(m *Machine) { m.Slots = append(m.Slots, Slot{Serves: map[string]bool{docs: true}}) })},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := Input{Now: t0, Settings: rules(), Open: c.open, Machines: []Machine{shared(idle("a", 1, time.Hour), true), c.peer}}
+			in.Settings.Starts, in.Settings.Stops = true, true
+			if got := Recheck(in, "a", true, "").Reason; got != c.stop {
+				t.Errorf("last check of the stop %q, want %q", got, c.stop)
+			}
+			if got := did(Decide(in)); slices.Contains(got, "stop a") != (c.stop == "") {
+				t.Errorf("decided %v, want a refusal %q", got, c.stop)
+			}
+			in.Machines[0] = shared(off("a", 1), true)
+			if got := Recheck(in, "a", false, ci).Reason; got != RouteCovered {
+				t.Errorf("last check of the start %q, want %q", got, RouteCovered)
+			}
+		})
+	}
+}
+
+// An ordinary machine that is starting has to spare what the jobs it was started
+// for leave, by route: where a listener stands in the list says nothing.
+func TestOrdinaryStartSpares(t *testing.T) {
+	slot := func(req string, gone bool) Slot { return Slot{Serves: map[string]bool{req: true}, Gone: gone} }
+	job := func(id, req string) Demand { return Demand{ID: id, Since: t0.Add(-time.Hour), Requires: req} }
+	for _, c := range []struct {
+		name    string
+		slots   []Slot
+		waits   []Demand // beside job 1, for which the machine was started
+		covered bool
+	}{
+		{"the spare one is first", []Slot{slot(docs, false), slot(ci, false)}, []Demand{job("2", docs)}, true},
+		{"the spare one is last", []Slot{slot(ci, false), slot(docs, false)}, []Demand{job("2", docs)}, true},
+		{"none to spare for the same route", []Slot{slot(docs, false), slot(ci, false)}, []Demand{job("2", ci)}, false},
+		{"one to spare, two jobs", []Slot{slot(docs, false), slot(ci, false)}, []Demand{job("2", docs), job("3", docs)}, false},
+		{"the spare one is gone", []Slot{slot(ci, false), slot(docs, true)}, []Demand{job("2", docs)}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := with(off("a", 1), func(m *Machine) { m.Slots = c.slots })
+			b := with(off("b", 1), func(m *Machine) { m.Slots = []Slot{slot(ci, false), slot(docs, false)} })
+			in := Input{Now: t0, Settings: rules(), Machines: []Machine{a, b}, Demand: append([]Demand{job("1", ci)}, c.waits...),
+				Open: []Open{{ID: 7, Machine: "a", Requires: ci, At: t0.Add(-time.Minute), Takes: []string{"1"}}}}
+			in.Settings.Starts = true
+			if got := did(Decide(in)); slices.Contains(got, "start b") == c.covered {
+				t.Errorf("decided %v, covered %v", got, c.covered)
+			}
+		})
+	}
+
+	// Only a shared machine asks about its peers again right before its start.
+	for _, gone := range []bool{false, true} {
+		a := with(off("a", 1), func(m *Machine) { m.Slots = []Slot{slot(ci, false), slot(docs, gone)} })
+		b := with(shared(off("b", 1), true), func(m *Machine) { m.Slots, m.Wake = []Slot{slot(docs, false)}, map[string]bool{docs: true} })
+		in := Input{Now: t0, Settings: rules(), Machines: []Machine{a, b}, Demand: []Demand{job("1", ci), job("2", docs)},
+			Open: []Open{{ID: 7, Machine: "a", Requires: ci, At: t0.Add(-time.Minute), Takes: []string{"1"}}}}
+		in.Settings.Starts = true
+		want := map[bool]string{false: RouteCovered, true: ""}[gone]
+		if got := Recheck(in, "b", false, docs).Reason; got != want || slices.Contains(did(Decide(in)), "start b") != gone {
+			t.Errorf("gone %v: last check %q, want %q; decided %v", gone, got, want, did(Decide(in)))
+		}
+	}
+}
