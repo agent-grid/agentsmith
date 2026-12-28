@@ -35,3 +35,20 @@ func TestStartChargeOpen(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestStartChargeNoForcedStop(t *testing.T) {
+	for _, want := range []string{MaxUSD, SpendUnknown} {
+		in := Input{Now: t0, Settings: rules(), Machines: []Machine{
+			off("a", 1), off("b", 1), idle("c", 1, time.Minute),
+		}, Spend: Spend{StartSeconds: map[string]int64{"a": 2700}, Failed: want == SpendUnknown}}
+		in.Settings.MaxUSDPerDay = 0.50
+		if got := Recheck(in, "b", false, ci); got.Reason != want {
+			t.Fatalf("start: got %+v, want %s", got, want)
+		}
+		// No waiting job or cap exception. The only running machine
+		// has not reached its ordinary idle threshold.
+		if got := Decide(in); got.On != 1 || len(got.Actions) != 0 || Recheck(in, "c", true, "").Reason == "" {
+			t.Fatalf("forced an early stop for %s: %+v", want, got)
+		}
+	}
+}

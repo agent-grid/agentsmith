@@ -12,12 +12,14 @@ import (
 	"github.com/agent-grid/agentsmith/internal/vmcost"
 )
 
-// Start one of two $1/hour machines. Both had a complete off record.
-// Neither guest calls back. Only the provider knows that the first one
-// is still allocated after the failed operation.
-func allocatedStart(t *testing.T, confirmed bool) *liveFixture {
+// Begin the allocation at half past the hour. Both machines had a
+// complete off record, and neither is reporting when we start.
+func chargingMachine(t *testing.T, confirmed bool) *liveFixture {
 	t.Helper()
 	l := waiting(t)
+	// The fixture minute advances the clock by 61 seconds.
+	now := l.e.now()
+	l.e.advance(now.Truncate(time.Hour).Add(30*time.Minute - 61*time.Second).Sub(now))
 	l.inventory()
 	l.prices(1, 1)
 	l.limit(1.50)
@@ -45,6 +47,12 @@ func allocatedStart(t *testing.T, confirmed bool) *liveFixture {
 	if a.EndedAt != nil || (a.ConfirmedAt != nil) != confirmed {
 		t.Fatalf("unexpected start state %+v", a)
 	}
+	return l
+}
+
+func allocatedStart(t *testing.T, confirmed bool) *liveFixture {
+	t.Helper()
+	l := chargingMachine(t, confirmed)
 	l.e.advance(45 * time.Minute)
 	l.sync()
 	return l
@@ -64,10 +72,10 @@ func chargeInput(t *testing.T, l *liveFixture, srv *Server) scaler.Input {
 	return in
 }
 
-func wantChargeLimit(t *testing.T, l *liveFixture, srv *Server) {
+func wantChargeLimit(t *testing.T, l *liveFixture, srv *Server, measured float64) {
 	t.Helper()
 	in := chargeInput(t, l, srv)
-	if in.Spend.USD != 0 || len(in.Spend.NotRecorded) != 0 {
+	if in.Spend.USD != measured || len(in.Spend.NotRecorded) != 0 {
 		t.Fatalf("unexpected measured cost or missing hours: %+v", in.Spend)
 	}
 	d := scaler.Decide(in)
@@ -79,6 +87,9 @@ func wantChargeLimit(t *testing.T, l *liveFixture, srv *Server) {
 		t.Errorf("last check lost the 45-minute charge: %+v", got)
 	}
 	in.Settings.MaxUSDPerDay = 1.75
+	if fit := scaler.Decide(in); len(fit.Actions) != 1 || fit.Actions[0].Stop {
+		t.Errorf("the exact $1.75 must fit at planning: %+v", fit.Refusals)
+	}
 	if got := scaler.Recheck(in, l.id[1], false, req); got.Reason != "" {
 		t.Errorf("the exact $1.75 must fit: %+v", got)
 	}
@@ -89,7 +100,7 @@ func TestStartChargeLimit(t *testing.T) {
 	l := allocatedStart(t, false)
 	l.az.power(0, vmDeallocated)
 	l.look()
-	wantChargeLimit(t, l, l.e.srv)
+	wantChargeLimit(t, l, l.e.srv, 0)
 	if got := l.powers(); len(got) != 0 {
 		t.Fatal("invented a power event", got)
 	}
@@ -108,7 +119,7 @@ func TestStartChargeManual(t *testing.T) {
 	if err := settleStart(t.Context(), l.e.st, l.az, r.Starts[0].RequestID, l.e.now(), true); err != nil {
 		t.Fatal(err)
 	}
-	wantChargeLimit(t, l, l.e.srv)
+	wantChargeLimit(t, l, l.e.srv, 0)
 }
 
 func TestStartChargeSilent(t *testing.T) {
@@ -120,7 +131,7 @@ func TestStartChargeSilent(t *testing.T) {
 	if got := l.powers(); !slices.Equal(got, []string{"on 1", "off 1"}) {
 		t.Fatal(got)
 	}
-	wantChargeLimit(t, l, l.e.srv)
+	wantChargeLimit(t, l, l.e.srv, 0)
 }
 
 func TestStartChargeRecheck(t *testing.T) {
@@ -131,11 +142,11 @@ func TestStartChargeRecheck(t *testing.T) {
 	}
 	l.az.power(0, vmDeallocated)
 	l.look()
-	wantChargeLimit(t, l, l.restart())
+	wantChargeLimit(t, l, l.restart(), 0)
 	// Now outside the failed-start pause and the list of recent failures.
 	l.e.advance(2 * time.Hour)
 	l.sync()
-	wantChargeLimit(t, l, l.e.srv)
+	wantChargeLimit(t, l, l.e.srv, 0)
 	midnight := vmcost.DayStart(l.e.now()).Add(24 * time.Hour)
 	l.e.advance(midnight.Sub(l.e.now()))
 	l.sync()
@@ -145,5 +156,105 @@ func TestStartChargeRecheck(t *testing.T) {
 	}
 	if r := scaler.Recheck(after, l.id[1], false, after.Demand[0].Requires); r.Reason != "" {
 		t.Fatalf("midnight recheck: %+v", r)
+	}
+}
+
+// Close the first request after GitHub has answered for the next start
+// but before that start gets its turn to commit. Use the real send path.
+func TestStartChargeDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		limit    float64
+		midnight bool
+		want     string
+	}{
+		{"below", 1.50, false, scaler.MaxUSD},
+		{"exact", 1.75, false, ""},
+		{"midnight", 1, true, scaler.MaxUSD},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := allocatedStart(t, false)
+			if tc.midnight {
+				next := vmcost.DayStart(l.e.now()).Add(24 * time.Hour)
+				l.e.advance(next.Sub(l.e.now()))
+				l.sync()
+			}
+			l.limit(tc.limit)
+			srv := l.e.srv
+			in := chargeInput(t, l, srv)
+			if !slices.Contains(in.Spend.NotRecorded, l.id[0]) {
+				t.Fatal("first request must still be open")
+			}
+			crossed := false
+			srv.scaler.checking = func(locked bool) {
+				if locked || crossed {
+					return
+				}
+				crossed = true
+				if tc.midnight {
+					// Still within the five-second dispatch window, but
+					// three seconds now count against the new day.
+					l.e.advance(3 * time.Second)
+				}
+				l.az.power(0, vmDeallocated)
+				l.look()
+				if l.auto()[0].EndedAt == nil {
+					t.Fatal("first request never closed")
+				}
+			}
+			jobs := []string{in.Demand[0].ID}
+			row := api.ScalerAction{At: l.e.now(), MachineID: l.id[1], Kind: api.ScalerAuto,
+				Action: "start", Demand: jobs, Takes: jobs, Requires: in.Demand[0].Requires}
+			got := srv.sendAction(t.Context(), &row, row.At)
+			if !crossed || got.Reason != tc.want {
+				t.Fatalf("dispatch after closure: crossed=%t, got %+v, want %q", crossed, got, tc.want)
+			}
+			if tc.want == "" {
+				l.wantSent("start 1", "start 2")
+			} else {
+				l.wantSent("start 1")
+			}
+		})
+	}
+}
+
+// A confirmed start runs from half past the hour to quarter past
+// the next. The cost must not change as the roll catches up.
+func TestStartChargeRolled(t *testing.T) {
+	for _, guest := range []bool{false, true} {
+		t.Run(map[bool]string{false: "silent", true: "guest"}[guest], func(t *testing.T) {
+			l := chargingMachine(t, true)
+			roll := func() {
+				t.Helper()
+				if err := l.e.st.RollMachineHours(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			measured := 0.0
+			if guest {
+				// A sample accounts for the first quarter hour before
+				// the remainder becomes known from the off observation.
+				l.e.advance(15 * time.Minute)
+				now := l.e.now()
+				if _, err := l.e.st.ApplyHeartbeat(t.Context(), l.id[0], now, api.Heartbeat{
+					SentAt: now, Host: testHost(buildN(0)), Samples: []api.Sample{{T: now}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				roll()
+				measured = 0.25
+				l.e.advance(30 * time.Minute)
+			} else {
+				l.e.advance(45 * time.Minute)
+			}
+			l.az.power(0, vmDeallocated)
+			l.look()
+			l.sync()
+			wantChargeLimit(t, l, l.e.srv, measured)
+			roll()
+			l.e.advance(45 * time.Minute)
+			l.sync()
+			wantChargeLimit(t, l, l.restart(), 0.75)
+		})
 	}
 }

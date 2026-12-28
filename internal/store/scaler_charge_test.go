@@ -63,13 +63,36 @@ func TestStartChargeDay(t *testing.T) {
 	e.closedStart("m_build-1", midnight-1800, midnight+900)
 	e.charge(midnight, 0)
 	e.charge(midnight+3600, 900)
+	e.exec("UPDATE scaler_actions SET ended_at=? WHERE off_at>?", midnight-60, midnight)
+	e.charge(midnight+3600, 900)
 	e.charge(midnight+int64((24*time.Hour)/time.Second), 0)
+
+	// Roll across midnight. Only today's 15 minutes belong to the
+	// current day, already charged. Keep the previous day's positions
+	// until the next day's roll replaces them.
+	const id = "m_build-1"
+	e.exec("INSERT INTO machine_tracks VALUES (?,?,?)", id, midnight-2000, vmcost.Off)
+	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, midnight-1800, id, midnight+900)
+	e.roll()
+	e.charge(midnight+3600, 0)
+	later := midnight + 2*86400
+	e.closedStart(id, later, later+900)
+	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, later, id, later+900)
+	e.roll()
+	e.charge(later+3600, 0)
+	var spans []struct{ Start, End int64 }
+	if ok, err := e.GetState(t.Context(), "scaler_start_spans/"+id, &spans); err != nil || !ok || len(spans) != 1 || spans[0].Start != later {
+		t.Fatalf("old proof retained or new proof lost: %v, %v", spans, err)
+	}
 }
 
 func TestStartChargeExcluded(t *testing.T) {
 	e := newHoursEnv(t, "build-1")
 	// Even plausible timestamps cannot turn a decision into a dispatch.
-	for i, change := range []string{"kind='dry_run'", "start_state='never_sent'", "start_request='', refused='held'", "action='stop'", "off_at=0, ended_at=0, ended=''"} {
+	for i, change := range []string{
+		"kind='dry_run'", "start_state='never_sent'", "start_request=''", "refused='held'",
+		"stage=''", "action='stop'", "off_at=0, ended_at=0, ended=''",
+	} {
 		sent := costH0 + int64(i)
 		e.closedStart("m_build-1", sent, costH0+1200)
 		e.exec("UPDATE scaler_actions SET "+change+" WHERE sent_at=?", sent)
@@ -83,4 +106,86 @@ func TestStartChargeReadError(t *testing.T) {
 	if _, err := e.VMComputeToday(t.Context(), Time(costH0), []string{"m_build-1"}); err == nil {
 		t.Fatal("unreadable evidence treated as no exposure")
 	}
+}
+
+func TestStartChargeGaps(t *testing.T) {
+	const id = "m_build-1"
+	t.Run("first sample after deallocation", func(t *testing.T) {
+		e := newHoursEnv(t, "build-1")
+		e.closedStart(id, costH0, costH0+2700)
+		e.exec("UPDATE scaler_actions SET confirmed_at=sent_at+1")
+		e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, costH0, id, costH0+2700)
+		e.roll()
+		e.charge(costH0+3600, 2700)
+		e.beat("build-1", 3700, 0, 3650)
+		e.roll()
+		e.charge(costH0+3900, 2700)
+	})
+	t.Run("confirmation after a sample", func(t *testing.T) {
+		e := newHoursEnv(t, "build-1")
+		e.closedStart(id, costH0, costH0+2700)
+		e.beat("build-1", 900, 0, 850)
+		e.roll()
+		// Only the last 30 minutes are ever measured. The first
+		// sample advanced the track before the start event was known.
+		e.exec("UPDATE scaler_actions SET confirmed_at=sent_at+1200")
+		e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, costH0, id, costH0+2700)
+		e.roll()
+		e.charge(costH0+3600, 900)
+	})
+	t.Run("earlier failure survives", func(t *testing.T) {
+		e := newHoursEnv(t, "build-1")
+		e.closedStart(id, costH0, costH0+1200)
+		e.closedStart(id, costH0+1800, costH0+4500)
+		e.exec("UPDATE scaler_actions SET confirmed_at=sent_at+1 WHERE sent_at>?", costH0)
+		e.exec("INSERT INTO machine_tracks VALUES (?, ?, ?)", id, costH0-60, vmcost.Off)
+		e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, costH0+1800, id, costH0+4500)
+		e.roll()
+		e.charge(costH0+7200, 1200)
+	})
+}
+
+func TestStartChargeAtomic(t *testing.T) {
+	const id = "m_build-1"
+	e := newHoursEnv(t, "build-1")
+	e.closedStart(id, costH0, costH0+2700)
+	e.exec("INSERT INTO machine_tracks VALUES (?,?,?)", id, costH0-10, vmcost.Off)
+	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, costH0, id, costH0+2700)
+	e.exec(`CREATE TRIGGER fail_proof BEFORE INSERT ON state
+		WHEN NEW.key LIKE 'scaler_start_spans/%' BEGIN SELECT RAISE(ABORT, 'no space'); END`)
+	if err := e.RollMachineHours(t.Context()); err == nil {
+		t.Fatal("hour committed without its proof")
+	}
+	if got := e.on(3600)["build-1"].OnS; got != 0 {
+		t.Fatal("partial commit", got)
+	}
+	e.charge(costH0+3600, 2700)
+	e.exec("DROP TRIGGER fail_proof")
+	e.roll()
+	e.roll()
+	if got := e.on(3600)["build-1"].OnS; got != 2700 {
+		t.Fatal("retry", got)
+	}
+	e.charge(costH0+3600, 0)
+	// If the proof cannot be decoded, the ordinary cap still
+	// applies. The next roll must not stall on invalid state.
+	e.exec("UPDATE state SET value_json='invalid' WHERE key LIKE 'scaler_start_spans/%'")
+	e.charge(costH0+3600, 900)
+	e.closedStart(id, costH0+3600, costH0+4200)
+	e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, costH0+3600, id, costH0+4200)
+	e.roll()
+	e.charge(costH0+7200, 900)
+}
+
+func TestStartChargeTwoSpans(t *testing.T) {
+	const id = "m_build-1"
+	e := newHoursEnv(t, "build-1")
+	e.closedStart(id, costH0, costH0+2700)
+	e.exec("INSERT INTO machine_tracks VALUES (?,?,?)", id, costH0-10, vmcost.Off)
+	for _, a := range []int64{costH0, costH0 + 1800} {
+		e.exec("INSERT INTO machine_power VALUES (?, ?, 'on'), (?, ?, 'off')", id, a, id, a+900)
+		e.roll()
+	}
+	// Two 15-minute portions measured with a 15-minute gap.
+	e.charge(costH0+3600, 900)
 }

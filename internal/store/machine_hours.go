@@ -122,6 +122,9 @@ func (s *Store) rollMachine(ctx context.Context, id string) (more bool, err erro
 			return false, err
 		}
 	}
+	if err := saveStartSpans(ctx, tx, id, k.Counted); err != nil {
+		return false, err
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO machine_tracks (machine_id, through, state) VALUES (?, ?, ?)
 		ON CONFLICT (machine_id) DO UPDATE SET through = excluded.through, state = excluded.state`, id, k.Through, int(k.State)); err != nil {
 		return false, err
