@@ -717,6 +717,11 @@ func (b *githubBudget) used(now time.Time) int {
 	return count
 }
 
+// requestsUsed is what b counts of its credential's caps; limit is the hourlyLimit.
+func (b *githubBudget) requestsUsed(now time.Time, cred pollCredential, limit int) *api.GitHubRequests {
+	return &api.GitHubRequests{Sync: b.used(now), SyncCap: limit, Queue: b.fastUsed(now), QueueCap: cred.queueLimit(limit)}
+}
+
 // pause is a pause of the poller: GitHub's (limitPause, at the
 // credential's rateFloor) or that of its own cap, limit requests an hour.
 func (b *githubBudget) pause(now time.Time, limit, floor int) *githubPause {
