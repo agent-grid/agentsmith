@@ -46,7 +46,7 @@ const missingListeners = `WITH missing AS (
 // ScalerWoken returns jobs with a successful start or a spent replacement,
 // and the original machine excluded from each replacement. Look back to
 // job creation even across gaps in queue coverage. A dry run never spends
-// a real wake. Administrative closure ("done") proves no listener returned.
+// a real wake. A closure as "done" proves no listener for every job.
 func (s *Store) ScalerWoken(ctx context.Context, since time.Time, live bool) (map[string]bool, map[string]string, error) {
 	rows, err := s.DB.QueryContext(ctx, missingListeners+`SELECT j.value, a.machine_id, COALESCE(a.id=m.first_id AND a.ended<>'on',0)
 		FROM scaler_actions a, json_each(`+assignedJobs+`) j

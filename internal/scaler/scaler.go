@@ -350,7 +350,7 @@ func (o Open) due() time.Time {
 // How a start or stop ended.
 const (
 	EndOn      = "on"               // the machine came on, and work reaches it
-	EndDone    = "done"             // closed without evidence that a runner returned
+	EndDone    = "done"             // closed without evidence of a runner for every job
 	EndFailed  = "failed"           // the machine did not come on
 	EndMissing = "listener_missing" // stored as failed with this reason
 	EndOff     = "off"              // the machine went off

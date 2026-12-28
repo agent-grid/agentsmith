@@ -127,6 +127,8 @@ func TestBurstGivesNoVMUpOnAnIncompleteRead(t *testing.T) {
 		e.hub.add("acme/web", 100, e.now.Add(time.Second), "queued", selfHosted, "queued") // the list has changed
 		e.hub.edit(func() { e.hub.morePages = true })
 		e.wants(3, 0, "")
+		e.now = e.now.Add(100 * time.Second) // no read since, so that time is still stored
+		e.wants(3, 3, api.BurstReasonStale)
 		for m := 2; m <= 4; m++ { // the clock gets to that time in between
 			e.hub.add("acme/web", int64(100+m), e.now.Add(time.Second), "queued", selfHosted, "queued")
 			e.read(time.Duration(m) * time.Minute)

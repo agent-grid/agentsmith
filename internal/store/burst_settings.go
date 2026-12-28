@@ -18,7 +18,8 @@ import (
 var ErrBurstVMsExist = errors.New("on-demand VMs still exist or are being deleted")
 
 // StateBurstSince is the state key for when burst was last switched on from off
-// (Unix seconds); no row: before this was recorded.
+// (Unix seconds); no row: before this was recorded, or forgotten after
+// the clock was set back (ForgetReadsAhead).
 const StateBurstSince = "burst_since"
 
 // audit_log actions.

@@ -161,7 +161,8 @@ func (s *Server) followActions(ctx context.Context) {
 // made then that would. The rule is the same, on lists of any age from after the
 // start, and nothing is read for it. A late start that it says nothing of ends
 // too. done: a matching runner is back but not one for each job, or an ordinary
-// machine appears on, by its agent or by a list. failed: neither.
+// machine appears on, by its agent or by a list. failed: neither. A start whose
+// VM Azure does not show running (startPowerBlocked) stays open.
 func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over map[int64]bool, err error) {
 	confirmed := slices.DeleteFunc(slices.Clone(open), func(a api.ScalerAction) bool {
 		return a.Kind != api.ScalerAuto || a.Action != "start" || a.EndedAt != nil || a.Stage != store.ScalerConfirmed || startPowerBlocked(a)
