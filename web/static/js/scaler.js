@@ -130,7 +130,7 @@ const REASON = {
   guard_stale: 'its shutdown time in Azure was not renewed in the last 40 minutes',
   github_login: 'GitHub is read with a personal login',
   github_unreadable: 'GitHub can\'t be read',
-  job_gone: 'the job no longer waits',
+  job_gone: 'no job needs this start any more: none still waits, or another start covers it',
   job_not_checked: 'its jobs could not be checked in time; a later decision goes on',
   server_error: 'the server failed; its log says more',
 };
@@ -163,6 +163,8 @@ export function actionResult(a) {
   // Not sent again, and a stop given up because the machine got work: the reason is in error.
   if (a.ended === 'dropped') return a.error ? `Not sent: ${why(a.error)}` : 'Not sent again';
   if (a.ended === 'work') return a.error ? `Not stopped: ${why(a.error)}` : 'Not stopped: it worked again';
+  // The machine left the list or the mode was turned off first: no success.
+  if (a.ended === 'done' && a.kind === 'auto' && a.action === 'start') return 'Closed, not known whether its runner came back';
   if (a.ended) return ENDED[a.ended] || a.ended;
   if (a.kind === 'dry_run') return 'Dry run';
   return STAGE[a.stage] || a.stage || 'Decided';

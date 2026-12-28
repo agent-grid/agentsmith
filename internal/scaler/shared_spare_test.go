@@ -2,6 +2,7 @@ package scaler
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -191,6 +192,10 @@ func TestSharedMissingListener(t *testing.T) {
 		{"routine sync contradicts", func(i *Input) {
 			i.Open[0].Miss.Listeners, i.Open[0].Miss.Deferred = []string{"other"}, true
 		}},
+		{"routine sync from earlier", func(i *Input) {
+			i.Open[0].Miss = one(first.Add(-time.Second))
+			i.Open[0].Miss.Deferred = true
+		}},
 		{"no running confirmation", func(i *Input) { i.Open[0].Confirmed = time.Time{} }},
 		{"incomplete", func(i *Input) { i.Open[0].Miss = ListenerMiss{} }},
 		{"stale queue", func(i *Input) { i.Stale = true }},
@@ -216,7 +221,7 @@ func TestSharedMissingListener(t *testing.T) {
 					t.Fatalf("the first observation was lost: %+v", d)
 				}
 			}
-			if tc.name == "routine sync contradicts" { // the next checked read is a first one
+			if strings.HasPrefix(tc.name, "routine sync") { // the next checked read is a first one
 				v.Now, v.Misses, v.Open[0].Miss = t0.Add(time.Second), got.Misses, one(t0.Add(time.Second))
 				if d := Decide(v); len(d.Ended) != 0 || len(d.Actions) != 0 || len(d.Misses) != 1 {
 					t.Fatalf("carried across a contradiction: %+v", d)

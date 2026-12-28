@@ -123,6 +123,18 @@ func TestScalerRoomHeldEvidence(t *testing.T) {
 	l.e.advance(at)
 	check(-at, false, true)
 	check(-at, true, false)
+	// A newer read of the queue has the job waiting again: the answer is over.
+	s.scaler.said[id] = jobSaid{now, jobHeld}
+	for i := range p.queued {
+		p.queued[i].ReadAt, p.queued[i].EarlierRead = now.Add(time.Second), false
+	}
+	in, err := s.scalerInput(ctx, now, p, settings, last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool { return w.Held }) {
+		t.Errorf("held by an answer from before the queue was read: %+v", in.Demand)
+	}
 }
 
 // The first job is read slowly, so GitHub says that the other one is held
