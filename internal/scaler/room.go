@@ -2,6 +2,7 @@ package scaler
 
 import "slices"
 
+// blockedWake pairs an overdue job with the limit it hit and the first eligible machine's hourly price.
 type blockedWake struct {
 	job   Demand
 	limit string
@@ -24,7 +25,9 @@ func (d *decider) makeRoom() {
 			continue
 		}
 		if slices.ContainsFunc(d.in.Demand, func(w Demand) bool {
-			return w.Unknown || w.StopOnly || w.Held || w.Requires == "" || m.serves(w.Requires)
+			// A confirmed held run cannot trigger a wake, but its route
+			// is known. Still protect every machine that could serve it.
+			return w.Unknown || w.StopOnly && !w.Held || w.Requires == "" || m.serves(w.Requires)
 		}) {
 			continue
 		}

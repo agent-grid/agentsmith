@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/mcp"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -35,15 +36,108 @@ func TestScalerRoomForWait(t *testing.T) {
 	l := roomFixture(t)
 	l.minute()
 	l.wantSent("deallocate 1")
-	if !slices.Contains(l.alerts(), "making_room 1") {
-		t.Fatalf("missing explanation: %+v", l.read().Alerts)
-	}
 	l.minute()
 	l.wantSent("deallocate 1")
 	l.off(0)
 	l.look()
 	l.minute()
 	l.wantSent("deallocate 1", "start 2")
+}
+
+func TestScalerRoomHeldRun(t *testing.T) {
+	// The proposed trigger is read first, then the newest overdue job.
+	// Either one can turn out to be waiting for approval.
+	for _, age := range []time.Duration{30 * time.Minute, 2 * time.Hour} {
+		t.Run(age.String(), func(t *testing.T) {
+			l := roomFixture(t)
+			id := l.job("queued", "", age)
+			l.hub(func() { l.gh.heldJob = id })
+			l.minute()
+			if got := l.e.srv.jobsSaid()[id]; got.state != jobHeld {
+				t.Fatalf("expected a direct held answer for job %d, got %+v", id, got)
+			}
+			l.wantSent("deallocate 1")
+			if rows := l.auto(); len(rows) != 1 || !slices.Equal(rows[0].Demand, []string{"1"}) {
+				t.Fatalf("expected only ready job 1 behind the stop, got %+v", rows)
+			}
+		})
+	}
+}
+
+func TestScalerRoomHeldEvidence(t *testing.T) {
+	l := roomFixture(t)
+	id := l.job("queued", "", 30*time.Minute)
+	l.sync()
+	ctx, now, s := t.Context(), l.e.now(), l.e.srv
+	p, err := s.waitingPicture(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := l.e.st.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last scalerLast
+	if _, err = l.e.st.ScalerState(ctx, &last); err != nil {
+		t.Fatal(err)
+	}
+	check := func(age time.Duration, earlier, want bool) {
+		t.Helper()
+		at := now.Add(-age)
+		s.scaler.said[id] = jobSaid{at, jobHeld}
+		for i := range p.queued {
+			if p.queued[i].ID == id {
+				p.queued[i].ReadAt, p.queued[i].EarlierRead = at, earlier
+			}
+		}
+		in, err := s.scalerInput(ctx, now, p, settings, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool { return w.ID == "2" && w.Held }) {
+			t.Fatal("missing held job")
+		}
+		if got := slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == l.id[0] && !m.RoomUnknown }); got != want {
+			t.Fatalf("age %v, earlier %t: expected conclusive routes %t, got %t", age, earlier, want, got)
+		}
+	}
+	check(0, false, true)
+	check(0, true, false)
+	check(scalerListAge+time.Second, false, false)
+}
+
+func TestScalerRoomStatus(t *testing.T) {
+	l := roomFixture(t)
+	l.minute()
+	l.wantSent("deallocate 1")
+	for _, progress := range []string{"still counts", "confirmed it is off"} {
+		if progress == "confirmed it is off" {
+			l.off(0)
+			l.look()
+		}
+		status := l.read()
+		if !slices.ContainsFunc(status.Alerts, func(a api.ScalerAlert) bool {
+			return a.Code == "making_room" && a.Severity == mcp.SeverityInfo && a.MachineID == l.id[0] &&
+				strings.Contains(a.Text, "Job 1") && strings.Contains(a.Text, "machine limit") && strings.Contains(a.Text, progress)
+		}) {
+			t.Fatalf("missing explanation on settings: %+v", status.Alerts)
+		}
+		att, err := l.e.srv.attention(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range att.Items {
+			if item.Evidence.ScalerCode == "making_room" {
+				t.Error("routine status reached MCP attention")
+			}
+		}
+		ov := decode[api.Overview](t, l.e.mustStatus(200, "GET", "/api/ui/overview", nil))
+		for _, a := range ov.ScalerAlerts {
+			if a.Code == "making_room" {
+				t.Error("routine status reached Overview warnings")
+			}
+		}
+	}
 }
 
 func TestScalerRoomReserve(t *testing.T) {
@@ -63,8 +157,13 @@ func TestScalerRoomReserve(t *testing.T) {
 	status := l.read()
 	if !slices.ContainsFunc(status.Alerts, func(a api.ScalerAlert) bool {
 		return a.Code == "making_room" && strings.Contains(a.Text, "one more hour")
-	}) || slices.Contains(l.alerts(), "limit_reached") {
+	}) || slices.ContainsFunc(status.Alerts, func(a api.ScalerAlert) bool { return a.Code == "limit_reached" }) {
 		t.Fatalf("wrong explanation: %+v", status.Alerts)
+	}
+	l.exec(`UPDATE state SET value_json=json_insert(value_json, '$.refusals[#]',
+		json_object('action','start','reason','max_usd','requires','acme/web: other')) WHERE key='scaler'`)
+	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool { return a.Code == "limit_reached" }) {
+		t.Fatal("room stop hid an unrelated limit warning")
 	}
 }
 

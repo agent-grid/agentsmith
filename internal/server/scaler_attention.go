@@ -46,6 +46,13 @@ var cantRead = map[string]string{
 }
 
 func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerAlert, error) {
+	// Routine progress belongs only on the scaler settings card. Overview
+	// and MCP share the list of things that need a person.
+	messages, err := s.scalerMessages(ctx, now)
+	return slices.DeleteFunc(messages, func(a api.ScalerAlert) bool { return a.Severity == mcp.SeverityInfo }), err
+}
+
+func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.ScalerAlert, error) {
 	set, err := s.Store.ScalerSettings(ctx)
 	if err != nil {
 		return nil, err
@@ -87,7 +94,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		return "a removed machine"
 	}
 	signIn := false
-	roomReserve := false
+	roomReserve := map[string]bool{}
 	newest := map[string]bool{} // machines whose newest real row was seen
 	for _, a := range rows {
 		if a.Kind != api.ScalerAuto || a.Stage == "" {
@@ -105,7 +112,9 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			limit := "the machine limit"
 			if a.Detail == scaler.MaxUSD {
 				limit = "the cost of reserving one more hour"
-				roomReserve = roomReserve || a.EndedAt == nil
+				if a.EndedAt == nil {
+					roomReserve[a.Requires] = true
+				}
 			}
 			progress := "It still counts until Azure confirms it is off."
 			if ended {
@@ -199,7 +208,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			kept = append(kept, r)
 		}
 		signIn = signIn || r.Reason == refusedAzure && r.Detail == azureCredential
-		if r.Reason == scaler.MaxUSD && !money && !roomReserve && set.StartEnabled && limitToday {
+		if r.Reason == scaler.MaxUSD && !money && !roomReserve[r.Requires] && set.StartEnabled && limitToday {
 			money = true
 			add("limit_reached", mcp.SeverityWarning, "", nil, "Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.")
 		}

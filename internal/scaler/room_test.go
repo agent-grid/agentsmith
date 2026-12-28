@@ -54,6 +54,48 @@ func TestRoomForWait(t *testing.T) {
 	}
 }
 
+func TestRoomHeldRun(t *testing.T) {
+	in := roomInput()
+	held := unsure("2")
+	held.Held = true
+	in.Demand = append(in.Demand, held)
+	check := func(want bool) {
+		t.Helper()
+		d := Decide(in)
+		got := len(d.Actions) == 1 && d.Actions[0].Stop && d.Actions[0].Machine == "a" && d.Actions[0].Room == MaxOn &&
+			slices.Equal(d.Actions[0].Demand, []string{"1"})
+		if got != want || !want && len(d.Actions) != 0 {
+			t.Fatalf("expected room stop %t with %+v, got %+v", want, in.Demand, d)
+		}
+		r := RecheckRoom(in, "a", ci, MaxOn, []string{"1"})
+		if (r.Reason == "") != want {
+			t.Fatalf("recheck for %+v: %+v", in.Demand, r)
+		}
+	}
+	check(true)
+	in.Demand[1].Requires = docs
+	check(false)
+	in.Demand[1].Requires = ci
+	in.Demand[1].Unknown = true
+	check(false)
+
+	// Without the ready job, nothing holds the ordinary idle stop on a.
+	// The held job alone must neither make room nor authorize a wake.
+	in.Demand = []Demand{held}
+	d := Decide(in)
+	if len(d.Actions) != 1 || !d.Actions[0].Stop || d.Actions[0].Machine != "a" ||
+		d.Actions[0].Room != "" || len(d.Actions[0].Demand) != 0 {
+		t.Fatalf("expected an ordinary idle stop only, got %+v", d)
+	}
+	if r := RecheckRoom(in, "a", ci, MaxOn, []string{"2"}); r.Reason != WorkWaits {
+		t.Fatalf("held job supplied a trigger: %+v", r)
+	}
+	in.Machines[0].Power = Off
+	if d := Decide(in); len(d.Actions) != 0 {
+		t.Fatalf("held job started a machine: %+v", d)
+	}
+}
+
 func TestRoomGuards(t *testing.T) {
 	for name, change := range map[string]func(*Input){
 		"fits":                             func(in *Input) { in.Machines[0].Slots[0].Serves[ci] = true },

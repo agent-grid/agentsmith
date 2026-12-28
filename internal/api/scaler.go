@@ -101,13 +101,14 @@ type ScalerStatus struct {
 	Actions      []ScalerAction        `json:"actions"`  // newest first, at most 100
 }
 
-// ScalerAlert is something that needs a person. Code is job_lost, no_effect,
+// ScalerAlert describes something that needs a person, or a progress note
+// (making_room, in ScalerStatus only). Alert codes are job_lost, no_effect,
 // vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale or
 // starts_held.
 type ScalerAlert struct {
 	Code       string     `json:"code"`
-	Severity   string     `json:"severity"` // critical or warning
+	Severity   string     `json:"severity"` // critical, warning or info
 	MachineID  string     `json:"machine_id,omitempty"`
 	Machine    string     `json:"machine,omitempty"`
 	Since      *time.Time `json:"since,omitempty"`
