@@ -3,6 +3,7 @@
 package server
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -77,12 +78,18 @@ type goneFixture struct {
 	runner  api.RunnerState
 	listed  bool          // GitHub's list has it, offline
 	listAge time.Duration // of the repository's list
+	unread  bool          // the last try to read it failed
+	works   bool          // another runner of the peer has a job
 }
 
 func (g *goneFixture) beatPeer() {
 	h := testHost(buildN(1))
 	h.OS, h.Arch = "linux", "amd64"
-	if code, out := g.e.heartbeat(g.token[1], api.Heartbeat{SentAt: g.e.now(), Host: h, RunnersOK: true, Runners: []api.RunnerState{g.runner}}); code != 200 {
+	runners := []api.RunnerState{g.runner}
+	if g.works {
+		runners = append(runners, api.RunnerState{RootHash: strings.Repeat("d", 12), Name: "build-2-w", GitHubRunnerID: 203, Scope: "acme/web", Managed: true, Listener: true, Busy: true})
+	}
+	if code, out := g.e.heartbeat(g.token[1], api.Heartbeat{SentAt: g.e.now(), Host: h, RunnersOK: true, Runners: runners}); code != 200 {
 		g.t.Fatalf("heartbeat: %d %s", code, out)
 	}
 }
@@ -111,7 +118,11 @@ func (g *goneFixture) minute() {
 	if err := g.e.st.SaveGitHubRunners(g.t.Context(), "acme/web", list, at); err != nil {
 		g.t.Fatal(err)
 	}
-	if err := g.e.st.PutState(g.t.Context(), runnerPollStatusKey+"acme/web", runnerPollStatus{CheckedAt: at}); err != nil {
+	status := runnerPollStatus{CheckedAt: at}
+	if g.unread {
+		status.Error, status.Status = "GitHub HTTP 403", http.StatusForbidden
+	}
+	if err := g.e.st.PutState(g.t.Context(), runnerPollStatusKey+"acme/web", status); err != nil {
 		g.t.Fatal(err)
 	}
 	g.sync()
@@ -183,6 +194,61 @@ func TestSharedGonePeer(t *testing.T) {
 			g.stopJobs(map[string]any{"id": 1, "status": "completed"})
 			g.quietly(false)
 			for range 3 {
+				g.minute()
+			}
+			g.wantSent("deallocate 1")
+		})
+	}
+}
+
+// The peer's listener is up and free, but its registration is on no list that
+// says anything about it now. A shared start waits for it, so a stop can't count
+// on that start: the stop waits too, until a list settles it. Another listener
+// of the peer works, so that the peer as a whole is not busy_unknown.
+func TestSharedUnconfirmedPeer(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		quiet func(*goneFixture) // before anything may be started or stopped
+		then  func(*goneFixture)
+	}{
+		{"absent from an old list", func(g *goneFixture) { g.runner.Listener, g.listAge = true, 2*time.Minute }, func(*goneFixture) {}},
+		{"list read before it came up", func(*goneFixture) {}, func(g *goneFixture) { g.runner.Listener, g.listAge = true, 50*time.Second }},
+		{"list not read", func(g *goneFixture) { g.runner.Listener, g.unread = true, true }, func(*goneFixture) {}},
+	} {
+		fixture := func(t *testing.T) *goneFixture {
+			return newGoneFixture(t, func(g *goneFixture) { g.current, g.works = true, true; c.quiet(g) })
+		}
+		t.Run(c.name+"/start", func(t *testing.T) {
+			g := fixture(t)
+			g.off(0)
+			for range 3 {
+				g.minute()
+			}
+			c.then(g)
+			g.quietly(false)
+			g.job("queued", "", time.Hour)
+			g.job("queued", "", time.Hour) // the first has the listener that looks free
+			g.minute()
+			g.wantSent()
+			if got := g.refusal(0, "start"); got != "route_covered" {
+				t.Errorf("start refused %q, want route_covered", got)
+			}
+		})
+		t.Run(c.name+"/stop", func(t *testing.T) {
+			g := fixture(t)
+			for range 11 {
+				g.minute()
+			}
+			g.stopJobs(map[string]any{"id": 1, "status": "completed"})
+			c.then(g)
+			g.quietly(false)
+			g.minute()
+			g.wantSent()
+			if got := g.refusal(0, "stop"); got != "last_on" {
+				t.Errorf("stop refused %q, want last_on", got)
+			}
+			g.listAge, g.unread = 0, false
+			for range 2 {
 				g.minute()
 			}
 			g.wantSent("deallocate 1")

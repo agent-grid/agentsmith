@@ -113,7 +113,7 @@ type Slot struct {
 	Free     bool            // as far as known it could take work now
 	Disabled bool            // positively stopped on purpose
 	Offline  bool            // confirmed offline on a current registration list
-	Gone     bool            // no work can reach it: stopped on purpose, or no longer registered. For peerHoldAfter only
+	Gone     bool            // no work can reach it: stopped on purpose, or no longer registered. Only for what a machine counts on from its peers (peerHoldAfter, and pendingSlots, which start() asks about machines being started)
 	Working  bool            // the list at ListAt says so
 	ListAt   time.Time       // when the list that says so was read
 }
@@ -579,25 +579,13 @@ func (d *decider) start() {
 			if o.Late(d.in.Now) {
 				continue
 			}
-			if m.WakeLabels != nil {
-				// A count alone loses which slots are spoken for when they
-				// serve different labels. Replay the assignments still waiting.
-				free = append(free, d.pendingSlots(m, o, covered)...)
-				continue
-			}
-			for _, id := range o.Takes {
-				covered[id] = true
-			}
-			// What it takes that still waits fills it.
-			full := 0
-			for _, w := range d.in.Demand {
-				if slices.Contains(o.Takes, w.ID) {
-					full++
-				}
-			}
-			for i, s := range m.Slots {
-				if i >= full {
-					free = append(free, &spare{Slot: s})
+			// A count alone loses which slots are spoken for when they
+			// serve different labels. Replay the assignments still waiting.
+			free = append(free, d.pendingSlots(m, o, covered)...)
+			if m.WakeLabels == nil {
+				// Until its start is over it covers all that it was started for.
+				for _, id := range o.Takes {
+					covered[id] = true
 				}
 			}
 			continue
@@ -743,12 +731,13 @@ func fill(m Machine, demand []Demand) (takes []string, left []Demand) {
 	return takes, left
 }
 
-// pendingSlots reserves the listeners for still-waiting jobs on a shared
-// start. A listener already doing work is never additional capacity.
+// pendingSlots is what a machine being started has to spare: its listeners
+// without those that its still-waiting jobs need, by the route they serve. One
+// already doing work, or that no work can reach, is never additional capacity.
 func (d *decider) pendingSlots(m Machine, o Open, covered map[string]bool) []*spare {
 	var slots []*spare
 	for _, s := range m.Slots {
-		if !s.Disabled && !s.Working && (!s.Online || s.Free) {
+		if !s.Disabled && !s.Working && !s.Gone && (!s.Online || s.Free) {
 			slots = append(slots, &spare{Slot: s})
 		}
 	}
@@ -783,7 +772,7 @@ func (d *decider) peerHoldAfter(candidate Machine, req, stopping string) string 
 			continue
 		}
 		if o, ok := d.started[m.ID]; ok && !o.Late(d.in.Now) {
-			if stopping == "" && (o.Requires == req || m.WakeLabels != nil && take(d.pendingSlots(m, o, nil), req)) {
+			if stopping == "" && (o.Requires == req || take(d.pendingSlots(m, o, nil), req)) {
 				return RouteCovered
 			}
 			continue
@@ -799,6 +788,11 @@ func (d *decider) peerHoldAfter(candidate Machine, req, stopping string) string 
 			// capacity. A stale or incomplete read cannot establish that.
 			if s.Offline {
 				continue
+			}
+			// It looks free, but no current list confirms it. The check of the
+			// restart would wait for it (above), so the stop can't count on that.
+			if m.Power == On && s.Free && !s.Online {
+				return BusyUnknown
 			}
 			if m.ID != "" && (m.Power == PowerNotKnown || m.Power == On && m.Busy == BusyNotKnown) {
 				return BusyUnknown
