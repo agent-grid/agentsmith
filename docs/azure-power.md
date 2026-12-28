@@ -134,7 +134,7 @@ az role assignment create --assignee <client-id> --role "AgentSmith shutdown tim
 
 To undo it: set `guard_lead_s` to 0 first, or no machine is started any more, then run `az role assignment delete` with the same three arguments.
 
-If the renewals stop while a machine is on, the Overview says so about 45 minutes after the last one (`guard_ends`), with the time at which Azure turns the machine off. So keep the loop's lead well above 45 minutes. Repair the loop, or move the time on in Azure by hand. The dashboard does not do it.
+If the renewals stop while a machine is on, the Overview says so at most about 50 minutes after the last one (`guard_ends`), or when less than half of `guard_lead_s` is left, with the time at which Azure turns the machine off. So keep the loop's lead well above 50 minutes. Repair the loop, or move the time on in Azure by hand. The dashboard does not do it.
 
 **After you first set it, starts are refused for up to about 20 minutes** with "waiting to see its shutdown time in Azure renewed once". That is no fault: one look can't tell a time that is renewed from one that is left over. Turning starts on is refused until then as well. A restart of the dashboard does not begin the wait again.
 

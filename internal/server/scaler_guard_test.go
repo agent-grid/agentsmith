@@ -3,6 +3,7 @@
 package server
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -400,10 +401,114 @@ func TestGuardAlertsOfSeveral(t *testing.T) {
 	l.minute()
 	l.wantAlerts("guard_ends")
 	alerts, err := l.e.srv.scalerMessages(t.Context(), l.e.now())
-	if err != nil || len(alerts) != 1 || !strings.Contains(alerts[0].Text, "2 machines") || !strings.Contains(alerts[0].Text, due+" UTC") {
+	if err != nil || len(alerts) != 1 || !strings.Contains(alerts[0].Text, "2 machines (") || !strings.Contains(alerts[0].Text, due+" UTC") {
 		t.Errorf("want 2 machines and %s: %v %v", due, alerts, err)
 	}
 	look(300, 300)
 	l.minute()
 	l.wantAlerts()
+}
+
+// A loop that renews every 15 minutes is no alert, whichever of our own reads
+// fail, and with one renewal missed. One that stops is one in time.
+func TestGuardAlertsAfterAPause(t *testing.T) {
+	for name, c := range map[string]struct {
+		blind  [2]int // minutes from and to which no read works
+		missed int    // the renewal at this minute does not come
+		last   int    // the last renewal
+		want   bool   // some guard_ends, with 30 minutes to go at least
+	}{
+		"all is well":               {[2]int{}, 0, 240, false},
+		"reads fail for 30 minutes": {[2]int{35, 65}, 0, 240, false},
+		"reads fail for 35 minutes": {[2]int{35, 70}, 0, 240, false},
+		"one renewal missed":        {[2]int{}, 64, 240, false},
+		"the loop stops":            {[2]int{}, 0, 64, true},
+		"it stops while reads fail": {[2]int{60, 90}, 0, 64, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newLiveFixture(t)
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
+			l.off(1)
+			l.hub(func() { l.runner[0].Busy = true })
+			l.renew(100)
+			due, found := 100, -1
+			for minute := range 160 {
+				if minute%15 == 4 && minute != c.missed && minute <= c.last {
+					l.renew(100)
+					due = minute + 100
+				}
+				if minute%5 == 0 {
+					l.az.set(func() {
+						delete(l.az.fail, "schedule")
+						if minute >= c.blind[0] && minute < c.blind[1] {
+							l.az.fail["schedule"] = &azureError{Code: "throttled"}
+						}
+					})
+					l.e.srv.readGuards(t.Context())
+				}
+				l.e.srv.renewAppToken(t.Context())
+				l.minute()
+				if found < 0 && slices.Contains(l.alerts(), "guard_ends 1") {
+					found = minute
+				}
+			}
+			if (found >= 0) != c.want || c.want && due-found < 30 {
+				t.Errorf("guard_ends at minute %d, off at %d", found, due)
+			}
+		})
+	}
+}
+
+// Nobody looked for long, as when the dashboard was off: what was seen before
+// says nothing of now.
+func TestGuardAlertsOldRead(t *testing.T) {
+	t.Parallel()
+	l := newLiveFixture(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
+	l.off(1)
+	l.hub(func() { l.runner[0].Busy = true })
+	l.renew(300)
+	for range 10 {
+		l.e.srv.readGuards(t.Context())
+		l.e.advance(5 * time.Minute)
+	}
+	l.e.srv.renewAppToken(t.Context())
+	l.minute()
+	l.wantAlerts("guard_ends 1")
+	l.e.advance(guardMoved)
+	l.e.srv.renewAppToken(t.Context())
+	l.minute()
+	l.wantAlerts()
+	l.renew(100)
+	l.e.srv.readGuards(t.Context())
+	l.wantAlerts()
+}
+
+// A fault is forgotten while the machine is not listed: when it comes back, one
+// failed read is not one of 10 minutes.
+func TestGuardForgetsFaults(t *testing.T) {
+	t.Parallel()
+	l := guarded(t)
+	l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} })
+	l.e.srv.readGuards(t.Context())
+	faults := func() int {
+		g := &l.e.srv.scaler.guard
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return len(g.faults)
+	}
+	if faults() != 2 {
+		t.Fatalf("%d faults, want 2", faults())
+	}
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600; s.Machines = s.Machines[:1] })
+	l.e.srv.readGuards(t.Context())
+	if faults() != 1 {
+		t.Errorf("%d faults with one machine listed", faults())
+	}
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 0 })
+	l.e.srv.readGuards(t.Context())
+	if faults() != 0 {
+		t.Errorf("%d faults with the guard off", faults())
+	}
 }

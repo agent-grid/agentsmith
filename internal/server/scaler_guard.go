@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +56,8 @@ type guardSeen struct {
 	// Moved is the read before the one that found a later time: the earliest
 	// that the renewal can have been. Zero: none was seen.
 	Moved time.Time `json:"moved"`
+	// Found is the read that found it: the latest that the renewal can have been.
+	Found time.Time `json:"found"`
 }
 
 // next is g after clock was read at now.
@@ -68,17 +71,17 @@ func (g guardSeen) next(clock string, now time.Time) guardSeen {
 	if !due.After(now) {
 		due = due.AddDate(0, 0, 1)
 	}
-	out := guardSeen{Clock: clock, Due: due, Read: now, Since: g.Since, Moved: g.Moved}
+	out := guardSeen{Clock: clock, Due: due, Read: now, Since: g.Since, Moved: g.Moved, Found: g.Found}
 	gap := now.Sub(g.Read)
 	switch {
 	case gap < 0 || gap > guardMoved, // the clock was set back, or nobody looked for too long
 		clock != g.Clock && due.Before(g.Due),          // moved back by somebody
 		clock != g.Clock && due.Sub(g.Due) > guardJump: // the same, to before now: so it is due tomorrow
-		out.Since, out.Moved = now, time.Time{}
+		out.Since, out.Moved, out.Found = now, time.Time{}, time.Time{}
 	case clock != g.Clock:
-		out.Moved = g.Read
+		out.Moved, out.Found = g.Read, now
 	case !due.Equal(g.Due): // the same time a day later: it passed, and nobody renewed it
-		out.Since, out.Moved = time.Time{}, time.Time{} // stale until it moves, not waiting
+		out.Since, out.Moved, out.Found = time.Time{}, time.Time{}, time.Time{} // stale until it moves, not waiting
 	}
 	return out
 }
@@ -221,6 +224,14 @@ func (s *Server) readGuards(ctx context.Context) {
 		}
 		return
 	}
+	g := &s.scaler.guard
+	g.mu.Lock()
+	for key := range g.faults { // one that comes back to the list begins anew
+		if set.Mode == api.ScalerOff || set.GuardLeadS == 0 || !slices.ContainsFunc(set.Machines, func(m api.ScalerMachine) bool { return strings.ToLower(m.AzureID) == key }) {
+			delete(g.faults, key)
+		}
+	}
+	g.mu.Unlock()
 	if set.Mode == api.ScalerOff || set.GuardLeadS == 0 {
 		return
 	}
@@ -243,7 +254,6 @@ func (s *Server) readGuards(ctx context.Context) {
 		})
 	}
 	all.Wait()
-	g := &s.scaler.guard
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// Not at once: one that is about to be listed (scalerGates) is seen here
@@ -296,6 +306,18 @@ func (g *startGuard) expired() bool {
 	return age < 0 || age > guardFresh || g.seen.why(now, g.lead) != ""
 }
 
+// ends is whether Azure is going to turn the machine off, as of the last read:
+// too little time is left, or it was surely not renewed for guardMoved. why
+// dates a renewal as early as it can have been, to refuse a start; here that
+// would be a false alarm whenever a few reads fail.
+func (g guardSeen) ends(lead time.Duration) bool {
+	last := g.Found
+	if last.IsZero() {
+		last = g.Since
+	}
+	return g.Due.Sub(g.Read) < lead || g.Read.Sub(last) > guardMoved
+}
+
 // guardAlerts is what a person has to know of the machines that are on (by id):
 // Azure is about to turn them off with their jobs, because nobody renews their
 // time, or it would never turn them off.
@@ -317,18 +339,13 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, on map
 		key := strings.ToLower(m.AzureID)
 		seen, watched := g.seen[key]
 		f, faulty := g.faults[key]
-		if watched {
-			at := now
-			if faulty && f.why == guardUnreadable {
-				at = seen.Read // it may have been renewed since: nobody could look
+		// Half of what a start needs: a machine that is on may come closer. An
+		// old read says nothing: it may have been renewed since.
+		if age := now.Sub(seen.Read); watched && age >= 0 && age <= guardMoved && seen.ends(time.Duration(set.GuardLeadS)*time.Second/2) {
+			if ends = append(ends, m.MachineID); due.IsZero() || seen.Due.Before(due) {
+				due = seen.Due
 			}
-			// Half of what a start needs: a machine that is on may come closer.
-			if why := seen.why(at, time.Duration(set.GuardLeadS)*time.Second/2); why == guardStale || why == guardShort {
-				if ends = append(ends, m.MachineID); due.IsZero() || seen.Due.Before(due) {
-					due = seen.Due
-				}
-				continue
-			}
+			continue
 		}
 		// One read that fails is none; that there is no schedule is an answer.
 		if faulty && (f.why != guardUnreadable || now.Sub(f.since) >= scalerOdd) {
@@ -346,7 +363,11 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, on map
 		if len(ids) == 1 {
 			return ids[0], name(ids[0]), "is"
 		}
-		return "", machineCount(len(ids)), "are"
+		names := make([]string, len(ids))
+		for i, id := range ids {
+			names[i] = name(id)
+		}
+		return "", machineCount(len(ids)) + " (" + strings.Join(names, ", ") + ")", "are"
 	}
 	if len(ends) > 0 {
 		machine, subject, _ := about(ends)

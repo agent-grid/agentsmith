@@ -259,7 +259,9 @@ function attentionItems(d, machines, details, ls) {
     const m = byId.get(a.machine_id);
     items.push({
       key: `scaler:${a.code}:${a.machine_id || ''}`,
-      sig: a.code === 'last_on_budget' ? JSON.stringify([a.severity, a.day_start, a.requires, a.usd_per_hour]) : undefined,
+      sig: a.code === 'last_on_budget' ? JSON.stringify([a.severity, a.day_start, a.requires, a.usd_per_hour])
+        // Shown again when another machine joins: the text names them.
+        : a.code.startsWith('guard_') ? a.text : undefined,
       kind: a.severity === 'critical' ? 'fail' : 'warn',
       what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : null, a.machine ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],
       meta: a.since ? `${fmtDur(elapsed(a.since))} ago` : null,
