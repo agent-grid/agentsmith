@@ -148,6 +148,13 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM power unknown for %s. Restore read access and check Azure before settling. It still counts toward cost and quota.", took)
 				signIn = signIn || a.Error == azureCredential
 				continue
+			case string(vmStarting), string(vmStopping):
+				// Even with scaling off, closeStarts keeps following these
+				// VMs. A change of direction must not reset the deadline.
+				if startPowerBlocked(a) && now.Sub(*a.ConfirmedAt) >= store.StartWarning {
+					add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM %s for %s after a confirmed start. Check the VM and its activity log in Azure. It still counts toward cost and quota.", a.StartPower, took)
+					continue
+				}
 			}
 		}
 		switch {
@@ -187,7 +194,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "The %s of %s had no effect%s. It is left alone for an hour.", a.Action, name(a.MachineID), why)
 		case ended && a.Ended == scaler.EndGone:
 			add("vm_gone", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure has no VM under the id of %s: the %s was given up, and it counts as off. Take it off the list, or correct its Azure id.", name(a.MachineID), a.Action)
-		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // closeStarts ends it
+		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // other confirmed starts close without a decision
 		case a.EndedAt == nil && slowAction(a, now): // it stays open, and is looked at until Azure says how it ended
 			took, code, why := humanDur(now.Sub(*a.SentAt)), "start_slow", ""
 			if a.Action == "stop" {
