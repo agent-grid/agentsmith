@@ -154,14 +154,17 @@ export function liveState(d) {
   const stale = staleSync(d.github), staleWaits = staleQueue(d.github), at = waitsTo(stale, d.github);
   const oldest = created ? waitedS(d.live, at) : 0;
   // The runners the agents report busy, against the running jobs GitHub showed
-  // on machines with an agent: its other jobs say nothing about these runners.
-  // sure: they can only be on these jobs; maybe: some could be other projects'.
+  // on the same machines, online and not draining (#744): its other jobs say
+  // nothing about these runners. sure: they can only be on these jobs; maybe:
+  // some could be other projects', or idle by now.
   // all: the busy runners are every running job, as GitHub showed none elsewhere
-  // and no runner drains, whose job is in its count and not in theirs.
-  const { busy: sure = 0, busy_maybe: maybe = 0 } = d.live_runners || {};
+  // and no draining runner is busy. A server without those two numbers: every
+  // job on a machine with an agent, and any drain may hide one.
+  const { busy: sure = 0, busy_maybe: maybe = 0, busy_draining: draining = d.machines.draining || d.runners.draining } = d.live_runners || {};
+  const beside = d.live.running_serving ?? onFleet;
   const known = !stale || !!stale.asOf;
-  const apart = running > onFleet || d.machines.draining || d.runners.draining;
-  const behind = !known ? null : sure > onFleet ? (maybe || apart ? 'some' : 'all') : sure + maybe > onFleet ? 'maybe' : null;
+  const apart = running > beside || draining;
+  const behind = !known ? null : sure > beside ? (maybe || apart ? 'some' : 'all') : sure + maybe > beside ? 'maybe' : null;
   return { rows: d.running || [], scoped: !!d.runner_scope?.scoped, sure, maybe, behind, stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 

@@ -294,7 +294,7 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 		return out, err
 	}
 	// A probably finished job is in no other count.
-	args := []any{}
+	args := []any{Unix(fresh.now)}
 	counts := `SELECT COUNT(*),
 		COUNT(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
@@ -302,12 +302,14 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 		MIN(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN created_at END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END),
+		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' AND serving THEN 1 END),
 		COUNT(CASE WHEN finished THEN 1 END),
 		COUNT(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN 1 END),
 		MIN(CASE WHEN earlier AND status NOT IN ('in_progress','pending') THEN synced_at END),
 		COUNT(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN 1 END),
 		MIN(CASE WHEN earlier AND NOT finished AND status='in_progress' THEN synced_at END)`
 	query := ` FROM (SELECT j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` +
+		`EXISTS(SELECT 1 FROM machines m WHERE m.id=j.machine_id AND m.revoked_at IS NULL AND ` + CurrentSQL + ` AND NOT ` + drainHoldsSQL + `) AS serving,` +
 		fresh.known("j") + ` AS known,` + fresh.earlier("j") + ` AS earlier,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
 		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
 	args = append(args, from.Unix(), to.Unix())
@@ -319,7 +321,7 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	}
 	var oldest, waitingRead, runningRead sql.NullInt64
 	var waitingEarlier, runningEarlier int
-	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &out.Pending, &oldest, &out.Running, &out.RunningFleet, &out.ProbablyFinished,
+	if err := s.DB.QueryRowContext(ctx, counts+query+")", args...).Scan(&out.Total, &out.Waiting, &out.Queued, &out.Pending, &oldest, &out.Running, &out.RunningFleet, &out.RunningServing, &out.ProbablyFinished,
 		&waitingEarlier, &waitingRead, &runningEarlier, &runningRead); err != nil {
 		return out, err
 	}

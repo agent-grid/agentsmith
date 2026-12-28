@@ -743,6 +743,9 @@ type OpenTotals struct {
 	LongestWaitS *int64 `json:"longest_wait_s"`
 	Running      int    `json:"running"`
 	RunningFleet int    `json:"running_fleet"` // of Running, on the fleet's runners
+	// RunningServing: of RunningFleet, on machines that are online and not
+	// draining, the machines whose busy runners LiveRunners.Busy counts.
+	RunningServing int `json:"running_serving"`
 	// RunningOwnNoAgent: of Running, on the operator's own runners without
 	// an agent (ProviderOwnNoAgent).
 	RunningOwnNoAgent int `json:"running_own_no_agent"`
@@ -1551,8 +1554,13 @@ type LiveRunners struct {
 	// watched, which Live never counts. A runner filter does not narrow it.
 	Busy int `json:"busy"`
 	// BusyMaybe: busy org runners that might be on a job of the selected
-	// repos, and those whose registration is not known.
+	// repos, those whose registration is not known, and those last seen busy
+	// before their machine's scan of its runners failed.
 	BusyMaybe int `json:"busy_maybe,omitempty"`
+	// BusyDraining: busy runners of draining machines that are on a job of the
+	// selected repos or might be, in neither count above. A runner filter does
+	// not narrow it.
+	BusyDraining int `json:"busy_draining"`
 	// IdleMachines: of Machines.Online, those with a runner online and, over
 	// all their runners, none busy and none of unknown state.
 	IdleMachines int `json:"idle_machines"`
