@@ -169,6 +169,9 @@ func (s *Store) ApplyHeartbeatWith(ctx context.Context, machineID string, now ti
 	if err := storeProvisionAllow(ctx, tx, machineID, now, hb.Provision, hb.Degraded); err != nil {
 		return out, err
 	}
+	if err := storePause(ctx, tx, machineID, now, hc.AgentSentAt, hb.Pause, latest == nil); err != nil {
+		return out, err
+	}
 	// Reported stops first: evidence is stored before any transition, and
 	// whatever the runner snapshot's freshness.
 	if out.StopsRecorded, err = recordReportedStops(ctx, tx, machineID, now, hc, hb.Drain); err != nil {

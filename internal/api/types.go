@@ -295,6 +295,9 @@ type Heartbeat struct {
 	// most MaxJobUsage: each record until the server acknowledged it (SPEC.md
 	// §3.3 "Usage per job"). Only Linux agents send any.
 	JobUsage []JobUsage `json:"job_usage,omitempty"`
+	// Pause is the last look at the local pause (SPEC.md §3.10), sent in every
+	// heartbeat; its absence marks an older agent.
+	Pause *PauseLook `json:"pause,omitempty"`
 }
 
 // MaxJobUsage caps Heartbeat.job_usage.
@@ -1607,6 +1610,8 @@ type Machine struct {
 	// dashboard (SPEC.md §3.5), from its last heartbeat, with the on-machine
 	// command that allows them and the ones that undo it (SPEC.md §7).
 	RunnerOrders *RunnerOrders `json:"runner_orders,omitempty"`
+	// Pause: the machine's local pause (SPEC.md §3.10), as last seen.
+	Pause MachinePause `json:"pause"`
 	// ServesFilter is set only with a project filter (SPEC §7.1): whether
 	// the machine serves one of the selected repos.
 	ServesFilter *bool `json:"serves_filter,omitempty"`

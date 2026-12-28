@@ -2544,7 +2544,7 @@ Anything not known refuses it, with a reason in the refusals: `switched_off`, `n
 
 #### The local pause
 
-Status: the command is built. Installing it and asking for it are not (#711): no install or upgrade puts it on a machine, and neither the agent nor the server knows it yet.
+Status: the command is built, and the agent reports what its status says ("What the agent reports", #857). Installing it and asking for a pause are not built (#711): no install or upgrade puts it on a machine, and neither the agent nor the server ever asks for a pause or a thaw. No alarm is raised yet.
 
 `agentsmith-pause` is a root command on a CI machine with Linux and systemd. While the runners of the machine are idle, it keeps new jobs off them until a power-off of that machine is settled, and then lets them run again. With it a stop can have its hold on runners that AgentSmith did not create. It is the one exception to "Runners that are not ours to stop" (§3.4), and only the owner of the machine can make it, by installing the command and writing its file. No running job is frozen or ended on purpose, and no runner is reconfigured, relabelled or removed.
 
@@ -2704,6 +2704,22 @@ Each of `runners` has an `id` and a `state`: `frozen` (the same processes as at 
 | `kill_failed` | in a seal: a runner has not ended, or its service is not off. In the answer to a seal with the state `idle`, it was undone and the runners run again |
 | `start_failed` | on the way back: `hold` can't be removed, or a runner's service is not active. This one is for an alarm, as runners may stay off |
 
+**What the agent reports.** With every heartbeat the agent looks whether the command is at its path. If it is, the agent asks it: once a minute at most while the last answer was `idle`, and with every heartbeat while a pause is open or the last look was `unknown`. So a pause can be open for about 70 seconds before a report shows it. The agent runs `/usr/bin/sudo -n /usr/local/libexec/agentsmith-pause`, without arguments, and asks for `status` and nothing else. The owner of the machine allows that with one sudo rule, for the agent's account and this command without arguments. The agent needs no key.
+
+- **Beside the heartbeat.** The call runs on its own. A heartbeat takes the last answer and never waits. An answer that takes more than 5 seconds doesn't count, and the look is `unknown`, `timeout`. While a call runs, no second one is started. A call is never killed: it is root's.
+- **`Heartbeat.pause`** (`PauseLook`, sent in every heartbeat) holds `state`, `reason`, `code`, `id`, `frozen_for`, `boot` and `uptime_s` of the look, and `at`, its time. What the command writes to stderr, the runners, and anything that is not a known value never leave the machine. Agent and server check it by the same rule (`PauseLook.Checked`).
+- **Never `idle` in doubt.** `idle` with a `code`, an answer from another boot, or an exit code that doesn't fit the answer is `unknown`, `bad_answer`. A code that is not known becomes `other`, because no code would mean that all is well.
+
+| `state` | When |
+|---|---|
+| `no_command` | nothing is at the command's path |
+| `idle`, `paused`, `sealed`, `undoing` | the command's own word, with its `code` |
+| `unknown` | `reason` says why: `pending` (the agent has no answer yet or no recent one), `timeout`, `failed` (it can't be run or says nothing, as when sudo refuses), `bad_answer` (unreadable or not known), `no_state` (the command itself can't tell; `code` says why) |
+
+**What the server keeps** for each machine (`machine_pause`, migration v47) is the last look and the last look that showed an open pause (`paused`, `sealed` or `undoing`). Only a later look that shows `idle` settles an open pause. No answer, a command that is gone or an agent that reports none settles nothing. Within a boot the looks are ordered by `uptime_s`, not by a clock. One from the boot before the present one is dropped. `at` is moved to the server's clock and is never in the future.
+
+`Machine.pause` (`MachinePause`) shows that: `state`, `reason`, `last`, `last_open` and `last_open_ended_at`. Its `state` is that of `last`, with two exceptions. It is `not_reported` when the last heartbeat had no `pause`, as from an older agent. And it is `unknown` with the reason `old` while the machine is not current (§9.1). It is only shown: nothing acts on it yet.
+
 **On disk.** The state is in `/var/lib/agentsmith-pause`, root's and `0700`: `state.json` and `audit.log`. The installation makes the folder and a first state, `{"v":1}`; the command makes neither. `hold` is in `/run/agentsmith-pause`, which the command makes when it needs it. A file is replaced by a temp file, fsync, a rename and fsync of the folder.
 
 The state is **lost** when it is missing, empty, damaged, of another version, not root's alone or larger than 1 MiB, or when it names no pause although `hold` is there. Nothing is guessed from it and nothing is written over it. `hold` alone decides what happens then:
@@ -2770,7 +2786,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
 - **Local pause (§3.10).** A root command on a CI machine, only where its owner installs it (that part is not built yet). It does nothing but freeze the services of the runners that the owner's file lists while they are idle, end these frozen processes and keep the services from starting once complete checks have shown that they hold no job, and take all of that back.
   - **Who can ask.** Whoever has the scaler's private key: a pause, a seal, and the end of either. Whoever has an operator's: a release. The file on the machine holds only the public keys. A request is good for one machine, one boot, one time and at most 2 minutes. Only a status needs no signature.
   - **A stolen scaler key, or a server that lies,** can keep the listed runners idle, or off. An operator's release ends that, and another key in the file keeps it from happening again. It can't end a job that the machine shows, reach another service or account, choose a program or a path, or change the file. A job that a runner has just accepted and that the machine does not show yet is lost if the pause is sealed all the same. A stolen operator's key can end a pause too early, and a job that begins then is lost in the power-off.
-  - **The agent, or a job that runs as its account,** can hold back a request, pass on one that is validly signed, and read the status. It can't sign one. It never becomes root for this: sudo is to let its account run this one command without arguments.
+  - **The agent, or a job that runs as its account,** can hold back a request, pass on one that is validly signed, and read the status. It can't sign one. It never becomes root for this: sudo is to let its account run this one command without arguments. The agent uses that for `status` only (§3.10 "What the agent reports").
   - **A job on a listed runner** must not be able to undo a pause. So there is none while the runners' account is root, may use sudo or is in a group that amounts to root, or while anything else runs as that account.
   - **What root trusts:** the owner's file, the owner's program, the state and the folder of `hold`, each root's alone with every folder above it, opened once and checked as opened. The program is the owner's code and runs as root.
 - **GitHub App token source (§4.1.1).** Installation tokens live in the server's memory only. The App's private key never reaches the server. The credential for a token URL is in the `secrets` table (`github_token_url_credential`), set from stdin or a private file, and no API returns it. The command or URL is in `server.json` and can only be set on the server's machine, never through the dashboard, the API or MCP: a command runs as the server.
@@ -3519,6 +3535,8 @@ Enroll answers 502 `bad_gateway` with a fixed message when a runner spec is atta
 `Sample.pressure` (§3.3 "Pressure") is optional in the same way (NULL columns, migration v37). The server clamps its shares to 0–100 and drops a level it does not know. `MachineDetail.series[]` has `psi_cpu_pct`, `psi_mem_pct` and `psi_io_pct` (averages of the `some` shares), `swap_in_bps` and `swap_out_bps` (averages), `mem_level` and `thermal` (the highest), each null when no sample in the bucket has the value.
 
 `Sample.load1`, `load5` and `load15` are numbers, or null where the OS has no load average (Windows, §3.3); the server clamps a number to 0–1e6 and keeps null as null. `MachineDetail.series[].load1` is null when no sample in the bucket has a load.
+
+`Heartbeat.pause` (§3.10 "What the agent reports") is optional, with no protocol bump: an older agent sends none, which reads as `not_reported`, and an older server ignores it. A value the server doesn't know makes the look `unknown` and never refuses the heartbeat.
 
 `Heartbeat.runners` is a full snapshot when `runners_ok` is true; the server replaces that machine's runner set. When false (discovery failed or was incomplete) the server keeps what it had. An observed Windows runner can carry `exposed`, its fixed codes in the order `write`, `credentials_read`, `unknown` (§3.6); the server refuses any other value, and codes on a managed runner or from a non-Windows agent. The server keeps them with the runner identified by `root_hash`, raises `observed_runner_exposed` from them, and a later complete snapshot clears them.
 

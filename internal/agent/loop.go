@@ -85,8 +85,10 @@ type agentLoop struct {
 	usage *jobusage.Meter
 	// services reads whether a runner that is down was disabled; nil never asks.
 	services serviceStates
-	revoked  bool
-	cfgFile  os.FileInfo
+	// pause looks at the local pause (SPEC.md §3.10); nil reports nothing.
+	pause   *pauseWatch
+	revoked bool
+	cfgFile os.FileInfo
 
 	// state is what agent.state says; started is this process's start.
 	state   config.ServerState
@@ -114,6 +116,9 @@ const refusedBackoff = 5 * time.Minute
 
 func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 	a.reload()
+	if !a.revoked && (a.refused == nil || !now.Before(a.nextSend)) {
+		a.pause.start() // only for a heartbeat that will be sent
+	}
 
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -182,6 +187,7 @@ func (a *agentLoop) tick(ctx context.Context, now time.Time) {
 		Runners:   make([]api.RunnerState, 0),
 		Drain:     a.drainReport(drained),
 		JobUsage:  a.usage.Pending(),
+		Pause:     a.pause.report(now),
 	}
 	for i := range beat.JobUsage {
 		beat.JobUsage[i].Name = wireString(beat.JobUsage[i].Name)

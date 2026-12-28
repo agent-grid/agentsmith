@@ -434,6 +434,10 @@ func validateHeartbeat(hb *api.Heartbeat) error {
 			}
 		}
 	}
+	if hb.Pause != nil {
+		// A value this server does not know is not known, never a refusal.
+		*hb.Pause = hb.Pause.Checked()
+	}
 	if len(hb.JobUsage) > maxJobUsage {
 		return fmt.Errorf("at most %d job usage records per heartbeat", maxJobUsage)
 	}

@@ -262,6 +262,13 @@ func (s *Server) buildMachine(ctx context.Context, m store.MachineRow, rc store.
 		out.Runners.MachineStopped, out.Runners.Stopped = 0, rc.Stopped
 		out.Runners.Offline = out.Runners.Total - out.Runners.Online - out.Runners.Stopped
 	}
+	if out.Pause, err = s.Store.MachinePause(ctx, m.ID); err != nil {
+		return out, err
+	}
+	if !on && out.Pause.State != api.PauseNotReported {
+		// Nobody knows how things are now, whatever the last look showed.
+		out.Pause.State, out.Pause.Reason = api.PauseUnknown, api.PauseOld
+	}
 	sp := hourlySparks(samples, m.Host.MemTotal)
 	out.SparkT, out.CPUSpark, out.MemSpark, out.DiskSpark = sp.T, sp.CPU, sp.Mem, sp.Disk
 	return out, nil

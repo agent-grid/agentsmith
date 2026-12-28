@@ -113,9 +113,10 @@ func Run(ctx context.Context, ready func()) error {
 	defer lock.Close()
 
 	now := time.Now()
+	boot := runner.BootHash()
 	loop := agentLoop{
 		home: home, cfg: cfg, cfgFile: cfgFile, sample: stats.New(ctx, home).Sample, list: runner.ListProcesses,
-		scan: runner.ScanProcesses, keeper: runner.NewKeeper(), drainer: runner.NewDrainer(), boot: runner.BootHash(),
+		scan: runner.ScanProcesses, keeper: runner.NewKeeper(), drainer: runner.NewDrainer(), boot: boot, pause: newPauseWatch(boot),
 		client: newClient(), started: now, loadAllow: provision.Load, usage: jobusage.New(), services: runner.NewServiceStates(),
 	}
 	if os.Geteuid() != 0 {

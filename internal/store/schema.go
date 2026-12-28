@@ -753,4 +753,18 @@ CREATE TABLE scaler_holds (
 );
 CREATE UNIQUE INDEX scaler_holds_open ON scaler_holds(machine_id) WHERE phase <> 'closed';
 `,
+	// v47: the local pause of a machine as last seen (SPEC.md §3.10 "What the
+	// agent reports"). No row: its agent never reported any.
+	`
+CREATE TABLE machine_pause (
+  machine_id    TEXT PRIMARY KEY REFERENCES machines(id) ON DELETE CASCADE,
+  reported      INTEGER NOT NULL,           -- 0: the last heartbeat had no look
+  boot          TEXT NOT NULL,              -- of the newest look, with uptime_s its order
+  boot_before   TEXT NOT NULL,
+  uptime_s      INTEGER NOT NULL,
+  last_json     TEXT NOT NULL,              -- JSON: api.PauseLook
+  open_json     TEXT,                       -- the last look that showed an open pause
+  open_ended_at INTEGER NOT NULL DEFAULT 0  -- when a later look showed idle
+) WITHOUT ROWID;
+`,
 }
