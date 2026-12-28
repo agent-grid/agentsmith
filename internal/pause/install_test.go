@@ -174,6 +174,7 @@ func TestCheckOfTheParts(t *testing.T) {
 		"no drop-in, but systemd has it": {func(s *site) { delete(s.files, dropInFile(serviceB)) }, true, []string{"not_installed " + dropInFile(serviceB)}},
 		"another drop-in":                {func(s *site) { s.add(dropInFile(serviceB), "ExecCondition=\n"); s.load() }, true, []string{"not_installed " + dropInFile(serviceB)}},
 		"systemd does not go by it":      {func(s *site) { s.later = serviceB; s.load() }, true, []string{"start_condition " + serviceB}},
+		"another unit would stop one":    {func(s *site) { s.tied[serviceB] = true }, true, []string{"other_stop " + serviceB}},
 		"systemd does not answer":        {func(s *site) { s.fail["Units"] = errors.New("no") }, true, []string{"unknown services and processes", "unknown systemd"}},
 
 		"no owner's file":                       {func(s *site) { delete(s.files, ownerPath); s.fileErr = fs.ErrNotExist }, true, []string{"owner_file " + ownerPath}},

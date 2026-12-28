@@ -485,7 +485,9 @@ func (f *fake) Owner() (owner, error) { return f.file, errors.Join(f.step("Owner
 func (f *fake) Version() (int, error) { return f.systemd, f.step("Version") }
 
 func (f *fake) Units(listed ...string) (map[string]unit, error) {
-	err := f.step("Units")
+	if err := f.step("Units"); err != nil {
+		return nil, err
+	}
 	out := map[string]unit{}
 	for name := range f.units {
 		u := f.unit(name)
@@ -496,7 +498,7 @@ func (f *fake) Units(listed ...string) (map[string]unit, error) {
 			out[name] = u
 		}
 	}
-	return out, err
+	return out, nil
 }
 
 func (f *fake) unit(name string) unit {
@@ -506,14 +508,16 @@ func (f *fake) unit(name string) unit {
 }
 
 func (f *fake) Show(names ...string) (map[string]unit, error) {
-	err := f.step("Show")
+	if err := f.step("Show"); err != nil {
+		return nil, err
+	}
 	out := map[string]unit{}
 	for _, name := range names {
 		if _, ok := f.units[name]; ok {
 			out[name] = f.unit(name)
 		}
 	}
-	return out, err
+	return out, nil
 }
 
 func (f *fake) Procs() ([]proc, error) {

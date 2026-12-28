@@ -161,7 +161,7 @@ func parts(g ground, o owner) (installed bool, found []finding) {
 	if e.lost != nil {
 		a.add(codeOf(e.lost), stateDir, 0, "Look at the runners and have an operator release the last pause, as its state is lost.")
 	}
-	bare, err := unguarded(g, o)
+	bare, err := loaded(g, o, func(u unit) bool { return !u.Guarded })
 	a.unread("systemd", err)
 	for _, service := range o.services() {
 		file := dropInFile(service)
@@ -174,14 +174,13 @@ func parts(g ground, o owner) (installed bool, found []finding) {
 	return true, a.found
 }
 
-// unguarded are the listed services that systemd, as it works now, would start
-// although the hold is there, or would stop because of another unit. What its
-// files say is not enough: another file may say otherwise, or it may not have
-// read them.
-func unguarded(g ground, o owner) (services []string, err error) {
+// loaded are the listed services of which bad is true as systemd works now. What
+// its files say is not enough: another file may say otherwise, or it may not
+// have read them.
+func loaded(g ground, o owner, bad func(unit) bool) (services []string, err error) {
 	units, err := g.Units(o.services()...)
 	for _, name := range o.services() {
-		if u := units[name]; err == nil && (!u.Guarded || u.Tied) {
+		if err == nil && bad(units[name]) {
 			services = append(services, name)
 		}
 	}
@@ -242,9 +241,9 @@ func install(c changer) ([]finding, error) {
 	if err := guard(c, o.services()); err != nil {
 		return nil, err
 	}
-	bare, err := unguarded(c, o)
-	if err == nil && len(bare) > 0 {
-		err = errors.New(strings.Join(bare, ", "))
+	bad, err := loaded(c, o, func(u unit) bool { return !u.Guarded || u.Tied })
+	if err == nil && len(bad) > 0 {
+		err = errors.New(strings.Join(bad, ", "))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("the sudo rule was not written, as systemd could start or stop a runner during a pause: %w", err)

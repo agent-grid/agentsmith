@@ -403,7 +403,7 @@ func (a *auditor) units() (services []serviceInfo) {
 
 // service judges what systemd does with a listed service by itself. All about
 // that is here. Restart= is only shown: the start condition holds for every
-// start, and what makes sure of it is unguarded. So are KillMode= and
+// start, and install and parts make sure of that. So are KillMode= and
 // TimeoutStopSec=, as a seal ends the runner in another way.
 func (a *auditor) service(u sysUnit) serviceInfo {
 	if len(u.Blinding) > 0 {
