@@ -11,10 +11,11 @@ import (
 // Spend is the compute of the listed machines since 00:00 UTC, as it was
 // recorded.
 type Spend struct {
-	USD         float64  // the running hour included
-	NoPrice     []string // on today without a price: not in USD
-	NotRecorded []string // hours are missing: USD may be too low
-	Failed      bool     // it could not be read
+	USD          float64          // the running hour included
+	NoPrice      []string         // on today without a price: not in USD
+	NotRecorded  []string         // hours are missing: USD may be too low
+	StartSeconds map[string]int64 // possible allocation beyond USD for closed starts
+	Failed       bool             // it could not be read
 }
 
 // spend is the upper bound of what the day cost so far, dry run included, or why there is none.
@@ -38,8 +39,16 @@ func (d *decider) spend() {
 		}
 	}
 	for _, m := range in.Machines {
-		if m.Listed && m.Power != Off && m.USDPerHour == nil {
+		if !m.Listed {
+			continue
+		}
+		// Missing hours already cover the entire day, including any
+		// earlier closed starts of a machine with a new open request.
+		seconds := in.Spend.StartSeconds[m.ID]
+		if m.USDPerHour == nil && (m.Power != Off || seconds > 0) {
 			unknown = append(unknown, m.ID)
+		} else if seconds > 0 && !slices.Contains(in.Spend.NotRecorded, m.ID) {
+			d.spent += float64(seconds) / 3600 * *m.USDPerHour
 		}
 	}
 	if in.Spend.Failed || len(unknown) > 0 {

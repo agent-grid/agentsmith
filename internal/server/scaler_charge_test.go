@@ -1,0 +1,140 @@
+//go:build !windows
+
+package server
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/vmcost"
+)
+
+// Start one of two $1/hour machines. Both had a complete off record.
+// Neither guest calls back. Only the provider knows that the first one
+// is still allocated after the failed operation.
+func allocatedStart(t *testing.T, confirmed bool) *liveFixture {
+	t.Helper()
+	l := waiting(t)
+	l.inventory()
+	l.prices(1, 1)
+	l.limit(1.50)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = 1 })
+	l.exec("INSERT OR REPLACE INTO machine_tracks (machine_id, through, state) SELECT id, ?, ? FROM machines", l.e.now().Unix(), vmcost.Off)
+	l.az.set(func() {
+		l.az.operation, l.az.state = "private-ref", azureOperationFailed
+		if confirmed {
+			l.az.state = azureOperationSucceeded
+		}
+	})
+	l.scalerFixture.minute()
+	l.e.srv.Wait()
+	l.wantSent("start 1")
+	l.az.power(0, vmStopped)
+	l.look()
+	if confirmed {
+		l.look()
+	}
+	a := l.auto()[0]
+	if a.EndedAt != nil || (a.ConfirmedAt != nil) != confirmed {
+		t.Fatalf("unexpected start state %+v", a)
+	}
+	l.e.advance(45 * time.Minute)
+	l.sync()
+	return l
+}
+
+func chargeInput(t *testing.T, l *liveFixture, srv *Server) scaler.Input {
+	t.Helper()
+	in, _, _, err := srv.inputNow(t.Context(), nil, l.e.now())
+	if err != nil || in.Stale || len(in.Demand) != 1 {
+		t.Fatalf("could not read the waiting job: stale=%t demand=%v err=%v", in.Stale, in.Demand, err)
+	}
+	return in
+}
+
+func wantChargeLimit(t *testing.T, l *liveFixture, srv *Server) {
+	t.Helper()
+	in := chargeInput(t, l, srv)
+	if in.Spend.USD != 0 || len(in.Spend.NotRecorded) != 0 {
+		t.Fatalf("unexpected measured cost or missing hours: %+v", in.Spend)
+	}
+	d := scaler.Decide(in)
+	if d.On != 0 || len(d.Actions) != 0 || !slices.ContainsFunc(d.Refusals, func(r scaler.Refusal) bool { return r.Reason == scaler.MaxUSD }) {
+		t.Errorf("want the free slot but a $1.50 refusal, got on=%d actions=%v refusals=%v", d.On, d.Actions, d.Refusals)
+	}
+	req := in.Demand[0].Requires
+	if got := scaler.Recheck(in, l.id[1], false, req); got.Reason != scaler.MaxUSD {
+		t.Errorf("last check lost the 45-minute charge: %+v", got)
+	}
+	in.Settings.MaxUSDPerDay = 1.75
+	if got := scaler.Recheck(in, l.id[1], false, req); got.Reason != "" {
+		t.Errorf("the exact $1.75 must fit: %+v", got)
+	}
+	l.wantSent("start 1")
+}
+
+func TestStartChargeLimit(t *testing.T) {
+	l := allocatedStart(t, false)
+	l.az.power(0, vmDeallocated)
+	l.look()
+	wantChargeLimit(t, l, l.e.srv)
+	if got := l.powers(); len(got) != 0 {
+		t.Fatal("invented a power event", got)
+	}
+	l.limit(1.75)
+	l.minute()
+	l.wantSent("start 1", "start 2")
+}
+
+func TestStartChargeManual(t *testing.T) {
+	l := allocatedStart(t, false)
+	r, err := l.e.st.ReadHandsOff(t.Context())
+	if err != nil || len(r.Starts) != 1 {
+		t.Fatal(r.Starts, err)
+	}
+	l.az.power(0, vmDeallocated)
+	if err := settleStart(t.Context(), l.e.st, l.az, r.Starts[0].RequestID, l.e.now(), true); err != nil {
+		t.Fatal(err)
+	}
+	wantChargeLimit(t, l, l.e.srv)
+}
+
+func TestStartChargeSilent(t *testing.T) {
+	l := allocatedStart(t, true)
+	l.az.power(0, vmDeallocated)
+	l.look()
+	// Both power events are saved but no guest sample or roll has
+	// accounted for the interval yet.
+	if got := l.powers(); !slices.Equal(got, []string{"on 1", "off 1"}) {
+		t.Fatal(got)
+	}
+	wantChargeLimit(t, l, l.e.srv)
+}
+
+func TestStartChargeRecheck(t *testing.T) {
+	l := allocatedStart(t, false)
+	before := chargeInput(t, l, l.e.srv)
+	if !slices.Contains(before.Spend.NotRecorded, l.id[0]) || scaler.Decide(before).On != 1 {
+		t.Fatal("pending request lost its bound or slot")
+	}
+	l.az.power(0, vmDeallocated)
+	l.look()
+	wantChargeLimit(t, l, l.restart())
+	// Now outside the failed-start pause and the list of recent failures.
+	l.e.advance(2 * time.Hour)
+	l.sync()
+	wantChargeLimit(t, l, l.e.srv)
+	midnight := vmcost.DayStart(l.e.now()).Add(24 * time.Hour)
+	l.e.advance(midnight.Sub(l.e.now()))
+	l.sync()
+	after := chargeInput(t, l, l.e.srv)
+	if d := scaler.Decide(after); len(d.Actions) != 1 || d.Actions[0].Stop {
+		t.Fatalf("first decision of the next day: %+v", d)
+	}
+	if r := scaler.Recheck(after, l.id[1], false, after.Demand[0].Requires); r.Reason != "" {
+		t.Fatalf("midnight recheck: %+v", r)
+	}
+}

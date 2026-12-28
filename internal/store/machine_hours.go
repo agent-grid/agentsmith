@@ -179,6 +179,7 @@ type MachineOn struct {
 	CreatedAt, RevokedAt int64 // Unix; RevokedAt 0 while enrolled
 	OnS, IdleS           int64 // up to now for a machine that is on
 	OnNow                bool
+	tailS                int64 // part of OnS through now, not in machine_hours
 	// Missing: it is on, but its hours are not up to date.
 	Missing bool
 }
@@ -191,6 +192,10 @@ func (s *Store) MachinesOn(ctx context.Context, from, now time.Time) ([]MachineO
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	return machinesOn(ctx, tx, from, now)
+}
+
+func machinesOn(ctx context.Context, tx *sql.Tx, from, now time.Time) ([]MachineOn, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT m.id, m.display_name, m.created_at, COALESCE(m.revoked_at, 0), COALESCE(m.last_seen_at, 0),
 		COALESCE(SUM(h.on_s), 0), COALESCE(SUM(h.idle_s), 0)
 		FROM machines m LEFT JOIN machine_hours h ON h.machine_id = m.id AND h.hour >= ? GROUP BY m.id ORDER BY m.display_name, m.id`, Unix(from))
@@ -229,7 +234,7 @@ func (m *MachineOn) live(k *vmcost.Track, seen, from, now int64) {
 	}
 	add := func(since int64, idle bool) {
 		d := max(now-max(since, from), 0)
-		m.OnNow, m.OnS = true, m.OnS+d
+		m.OnNow, m.OnS, m.tailS = true, m.OnS+d, d
 		if idle {
 			m.IdleS += d
 		}
@@ -366,19 +371,33 @@ func (s *Store) VMLimit(ctx context.Context) (api.VMLimit, error) {
 	return l, err
 }
 
-// VMComputeToday is what the machines in machineIDs cost in compute since
-// 00:00 UTC. The daily limit's warning and any cap on it use this one number.
-func (s *Store) VMComputeToday(ctx context.Context, now time.Time, machineIDs []string) (vmcost.Spend, error) {
-	var out vmcost.Spend
+// DayCompute keeps possible charges out of the measured compute total.
+type DayCompute struct {
+	vmcost.Spend
+	StartSeconds map[string]int64 // additional upper bound per machine
+}
+
+// VMComputeToday reads recorded hours and closed starts in one snapshot.
+// A concurrent roll must not reduce the bound before its hours reach USD.
+func (s *Store) VMComputeToday(ctx context.Context, now time.Time, machineIDs []string) (DayCompute, error) {
+	var out DayCompute
 	prices, err := s.VMPrices(ctx)
 	if err != nil {
 		return out, err
 	}
-	on, err := s.MachinesOn(ctx, vmcost.DayStart(now), now)
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, err
 	}
-	return SpendOf(on, prices, machineIDs), nil
+	defer tx.Rollback()
+	from := vmcost.DayStart(now)
+	on, err := machinesOn(ctx, tx, from, now)
+	if err != nil {
+		return out, err
+	}
+	out.Spend = SpendOf(on, prices, machineIDs)
+	out.StartSeconds, err = closedStartSeconds(ctx, tx, on, machineIDs, Unix(from), Unix(now))
+	return out, err
 }
 
 // SpendOf is the compute cost of the machines in ids.
