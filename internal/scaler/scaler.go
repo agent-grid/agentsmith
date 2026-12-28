@@ -378,6 +378,11 @@ type Input struct {
 	Demand          []Demand
 	// Misses holds the first of consecutive complete observations, by action.
 	Misses map[int64]ListenerMiss
+	// Returned: by action, that a listener for its route was back since it was
+	// sent, by an earlier decision.
+	Returned map[int64]bool
+	// Taken has the jobs that a runner took, by GitHub's own answer about each.
+	Taken []Taken
 	// Routes is kept with the decision for the next one; nothing is decided
 	// from it directly.
 	Routes RouteFacts
@@ -503,6 +508,12 @@ type State struct {
 	USDPerHour *float64
 }
 
+// Taken is a job that was no longer waiting for a runner at At, as it had one.
+type Taken struct {
+	Requires string
+	At       time.Time
+}
+
 // Decision is what to do now.
 type Decision struct {
 	Stale    bool
@@ -513,6 +524,7 @@ type Decision struct {
 	// a listener for others of its Takes.
 	Short    map[int64][]string
 	Misses   map[int64]ListenerMiss
+	Returned map[int64]bool // for the next Input
 	Mismatch []Mismatch
 	States   []State
 	On       int // listed machines on, or not known to be off
@@ -632,6 +644,9 @@ func (d *decider) settle() {
 		m, listed := d.machine(o.Machine)
 		how, late := "", o.Expired(d.in.Now)
 		covered, came, all := d.in.returned(m, o)
+		// The next list tells whether its listeners are still free.
+		taken := d.in.mayBeTaken(m, o)
+		wasBack := d.in.Returned[o.ID] || listed && m.Power == On && m.wasBack(o)
 		// Its only replacement is spent: releasing it would not start another.
 		for _, id := range o.Takes {
 			if from := d.in.Replace[id]; from != "" && (from != o.Machine || d.in.Woken[id]) && !slices.Contains(covered, id) {
@@ -646,6 +661,9 @@ func (d *decider) settle() {
 		// Some of its listeners are back and others are not. Those that are keep
 		// their jobs.
 		endShort := func() string {
+			if !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }) {
+				return EndOn // no job is left that could run short
+			}
 			if d.out.Short == nil {
 				d.out.Short = map[int64][]string{}
 			}
@@ -673,14 +691,16 @@ func (d *decider) settle() {
 			// Only the request follower can settle the cloud operation.
 			case !listed && o.Expired(d.in.Now):
 				how = EndDone
-			case !listed || m.Power != On:
+			case !listed || m.Power != On || taken:
 			case all:
 				how = EndOn
 			case m.WakeLabels != nil && !o.Confirmed.IsZero() && d.missing(o):
 				how, d.failed[o.Machine] = EndMissing, true
 			case late && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
 				switch {
-				case !came:
+				// One whose jobs were released already keeps none open for a
+				// runner that is gone again: each has its one alternative.
+				case !came && (!wasBack || o.Released):
 					how, d.failed[o.Machine] = EndFailed, true
 				case !unsure:
 					how = endShort()
@@ -705,10 +725,11 @@ func (d *decider) settle() {
 				since = m.OnFrom
 			}
 			switch {
+			case taken:
 			case all:
 				how = EndOn
 			case d.in.Now.Sub(since) < StartTimeout:
-			case !came:
+			case !came && !wasBack:
 				how = EndFailed
 			case !unsure:
 				how = endShort()
@@ -733,6 +754,12 @@ func (d *decider) settle() {
 			d.out.Ended = append(d.out.Ended, End{o.ID, how})
 		} else if !o.Stop {
 			d.started[o.Machine] = o
+			if wasBack {
+				if d.out.Returned == nil {
+					d.out.Returned = map[int64]bool{}
+				}
+				d.out.Returned[o.ID] = true
+			}
 		}
 	}
 	for _, m := range d.in.Machines {
@@ -779,23 +806,10 @@ func (d *decider) missing(o Open) bool {
 // more is expected. The route survives job reassignment and restarts.
 func (in Input) returned(m Machine, o Open) (covered []string, came, all bool) {
 	after := cmp.Or(o.Sent, o.At)
-	var free []Slot
 	back := func(req string) bool {
 		return slices.ContainsFunc(m.Slots, func(s Slot) bool { return (req == "" || s.Serves[req]) && m.back(s, after) })
 	}
-	for _, s := range m.Slots {
-		if s.Online && !s.Working && !s.AgentWorking && !s.JobAt.After(after) && m.back(s, after) {
-			free = append(free, s)
-		}
-	}
-	var waiting []Demand
-	for _, w := range in.Demand {
-		if slices.Contains(o.Takes, w.ID) {
-			waiting = append(waiting, w)
-		}
-	}
-	// GitHub hands out the oldest first, more or less.
-	slices.SortStableFunc(waiting, func(a, b Demand) int { return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID)) })
+	free, waiting := in.freeFor(m, o)
 	got := match(free, waiting)
 	for _, id := range o.Takes {
 		if got[id] || !slices.ContainsFunc(waiting, func(w Demand) bool { return w.ID == id }) {
@@ -811,13 +825,48 @@ func (in Input) returned(m Machine, o Open) (covered []string, came, all bool) {
 	return covered, came, all && len(got) == len(waiting)
 }
 
-// Back: the listener that start id was made for is back, whether or not each of
-// its jobs has one.
+// freeFor is the listeners of m that are back since o was sent and free, and the
+// jobs of o that still wait.
+func (in Input) freeFor(m Machine, o Open) (free []Slot, waiting []Demand) {
+	after := cmp.Or(o.Sent, o.At)
+	for _, s := range m.Slots {
+		if s.Online && !s.Working && !s.AgentWorking && !s.JobAt.After(after) && m.back(s, after) {
+			free = append(free, s)
+		}
+	}
+	for _, w := range in.Demand {
+		if slices.Contains(o.Takes, w.ID) {
+			waiting = append(waiting, w)
+		}
+	}
+	// GitHub hands out the oldest first, more or less.
+	slices.SortStableFunc(waiting, func(a, b Demand) int { return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID)) })
+	return free, waiting
+}
+
+// mayBeTaken: a job of o counts on a listener that is free by a list from before
+// GitHub said that a runner took another job, and that may be this one.
+func (in Input) mayBeTaken(m Machine, o Open) bool {
+	free, waiting := in.freeFor(m, o)
+	sure := slices.DeleteFunc(slices.Clone(free), func(s Slot) bool {
+		return slices.ContainsFunc(in.Taken, func(t Taken) bool { return s.Serves[t.Requires] && !s.ListAt.After(t.At) })
+	})
+	return len(sure) < len(free) && len(match(sure, waiting)) < len(match(free, waiting))
+}
+
+// wasBack: a list from after o was sent has a listener for its route.
+func (m Machine) wasBack(o Open) bool {
+	after := cmp.Or(o.Sent, o.At)
+	return slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Serves[o.Requires] && s.ListAt.After(after) && m.back(s, after) })
+}
+
+// Back: the listener that start id was made for is or was back, whether or not
+// each of its jobs has one.
 func (in Input) Back(id int64) bool {
 	return slices.ContainsFunc(in.Open, func(o Open) bool {
 		return o.ID == id && slices.ContainsFunc(in.Machines, func(m Machine) bool {
 			_, came, _ := in.returned(m, o)
-			return m.ID == o.Machine && came
+			return m.ID == o.Machine && (came || in.Returned[id])
 		})
 	})
 }

@@ -134,9 +134,13 @@ func (c *scalerState) renew(now time.Time) {
 		return
 	}
 	fresh, err := c.newPower(c.powerFor)
-	if err != nil {
+	switch {
+	case err != nil:
 		c.renewErr = err
-	} else if fresh.CertExpires().After(ends) && !fresh.CertStarts().After(now) {
+	case !fresh.CertExpires().After(ends): // still the one in use, or an older one
+	case fresh.CertStarts().After(now):
+		c.renewErr = errors.New("the new certificate is not valid before " + fresh.CertStarts().UTC().Format("2006-01-02 15:04") + " UTC")
+	default:
 		c.power = &sharedPower{fresh, c}
 	}
 }

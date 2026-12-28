@@ -212,3 +212,111 @@ func TestReleasedStartsByJob(t *testing.T) {
 		})
 	}
 }
+
+// GitHub said that a runner took a job. By a list from before that, a listener
+// it may have gone to is free for no other job yet.
+func TestStartWaitsForAListFromAfterATakenJob(t *testing.T) {
+	early, late := t0.Add(StartTimeout-time.Second), t0.Add(StartTimeout+time.Minute)
+	free, gone := listener("free", ci), listener("missing", ci)
+	other := listener("free", docs)
+	for _, c := range []struct {
+		name   string
+		now    time.Time
+		slots  []Slot
+		takes  string        // what job 1 required
+		said   time.Duration // after the list
+		req    string        // of job 2, which waits
+		ended  string
+		covers []string
+	}{
+		{"after the list", early, []Slot{free, gone}, ci, time.Second, ci, "", nil},
+		{"at the time of the list", early, []Slot{free, gone}, ci, 0, ci, "", nil},
+		{"before the list", early, []Slot{free, gone}, ci, -time.Second, ci, EndOn, nil},
+		{"after the list, late", late, []Slot{free, gone}, ci, time.Second, ci, "", nil},
+		{"before the list, late", late, []Slot{free, gone}, ci, -time.Second, ci, EndOn, nil},
+		{"two free", early, []Slot{free, free}, ci, time.Second, ci, "", nil},
+		{"the free one can't have taken it", early, []Slot{gone, other}, ci, time.Second, docs, EndOn, nil},
+		{"another free one serves the job that waits", early, []Slot{free, other}, ci, time.Second, docs, EndOn, nil},
+		{"nothing is free, late", late, []Slot{listener("working", ci), gone}, ci, time.Second, ci, EndOn, []string{"1"}},
+	} {
+		for _, kind := range []string{"ordinary", "shared", "dry run"} {
+			if kind == "shared" && c.req != ci {
+				continue
+			}
+			t.Run(kind+"/"+c.name, func(t *testing.T) {
+				in := twoFor(c.now, kind == "shared", kind == "dry run", slices.Clone(c.slots)...)
+				in.Demand = []Demand{{ID: "2", Since: t0.Add(-time.Hour), Requires: c.req}}
+				in.Taken = []Taken{{c.takes, c.now.Add(c.said)}}
+				d := Decide(in)
+				want := []End(nil)
+				if c.ended != "" {
+					want = []End{{7, c.ended}}
+				}
+				if !slices.Equal(d.Ended, want) || !slices.Equal(d.Short[7], c.covers) {
+					t.Errorf("ended %+v, covers %q, want %+v, %q", d.Ended, d.Short[7], want, c.covers)
+				}
+				if slices.ContainsFunc(d.Actions, func(a Action) bool { return !a.Stop }) != (c.covers != nil) {
+					t.Errorf("actions %+v", d.Actions)
+				}
+			})
+		}
+	}
+}
+
+// A listener that was back and is offline at the deadline is no failed start.
+func TestStartRemembersAReturn(t *testing.T) {
+	early, late := t0.Add(time.Minute), t0.Add(StartTimeout)
+	waits := []Demand{{ID: "1", Since: t0.Add(-time.Hour), Requires: ci}, {ID: "2", Since: t0.Add(-time.Hour), Requires: ci}}
+	for _, kind := range []string{"ordinary", "shared", "dry run"} {
+		decide := func(now time.Time, was map[int64]bool, waits []Demand, change func(*Input), slots ...Slot) Decision {
+			in := twoFor(now, kind == "shared", kind == "dry run", slots...)
+			in.Demand, in.Returned = waits, was
+			if change != nil {
+				change(&in)
+			}
+			return Decide(in)
+		}
+		free, gone := listener("free", ci), listener("missing", ci)
+		t.Run(kind, func(t *testing.T) {
+			back := decide(early, nil, waits, nil, free, gone).Returned
+			if !back[7] {
+				t.Fatal("the return is not kept")
+			}
+			if d := decide(early, back, waits, nil, gone, gone); len(d.Ended) != 0 || !d.Returned[7] {
+				t.Errorf("before the deadline: %+v, kept %v", d.Ended, d.Returned)
+			}
+			d := decide(late, back, waits, nil, gone, gone)
+			if !slices.Equal(d.Ended, []End{{7, EndOn}}) || d.Short[7] == nil || len(d.Short[7]) != 0 || d.Returned[7] {
+				t.Errorf("at the deadline: %+v, covers %v, kept %v", d.Ended, d.Short, d.Returned)
+			}
+			// No job lacks a runner any more, so none ran short.
+			if d := decide(late, back, nil, nil, gone, gone); !slices.Equal(d.Ended, []End{{7, EndOn}}) || d.Short != nil {
+				t.Errorf("nothing waits: %+v, covers %v", d.Ended, d.Short)
+			}
+			if kind != "dry run" {
+				d := decide(late, back, waits, func(in *Input) { in.Open[0].Released = true }, gone, gone)
+				if !slices.Equal(d.Ended, []End{{7, EndFailed}}) {
+					t.Errorf("released before: %+v", d.Ended)
+				}
+			}
+			if d := decide(late, nil, waits, nil, gone, gone); !slices.Equal(d.Ended, []End{{7, EndFailed}}) {
+				t.Errorf("never back: %+v", d.Ended)
+			}
+			// While a job was not read again nothing is released, nor forgotten.
+			unread := slices.Clone(waits)
+			unread[1].StopOnly = true
+			if d := decide(late, back, unread, nil, gone, gone); len(d.Ended) != 0 || !d.Returned[7] {
+				t.Errorf("unread: %+v, kept %v", d.Ended, d.Returned)
+			}
+			for name, change := range map[string]func(*Input){
+				"an old list":     func(in *Input) { in.Machines[0].Slots[0].ListAt = t0.Add(-time.Minute) },
+				"another's route": func(in *Input) { in.Machines[0].Slots[0].Serves = map[string]bool{docs: true} },
+				"a machine off":   func(in *Input) { in.Machines[0].Power = Off },
+			} {
+				if d := decide(early, nil, waits, change, free, gone); d.Returned[7] {
+					t.Errorf("%s counts as a return", name)
+				}
+			}
+		})
+	}
+}

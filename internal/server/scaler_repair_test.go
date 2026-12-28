@@ -266,6 +266,9 @@ func TestCertificateIsRenewedEarly(t *testing.T) {
 	if alerts() != 1 || l.e.srv.scaler.power.CertExpires() != old.ends {
 		t.Fatal("a certificate that is not valid yet replaced the one in use")
 	}
+	if !strings.Contains(text, "not valid before "+now.Add(time.Hour).UTC().Format("2006-01-02 15:04")+" UTC") {
+		t.Fatalf("with one that is not valid yet: %q", text)
+	}
 	// Any use takes it up, not only the warning.
 	next = fresh
 	if set, err := l.e.st.ScalerSettings(t.Context()); err != nil {

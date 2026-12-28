@@ -270,3 +270,141 @@ func TestReleasedStartWithOneOfTwoRunners(t *testing.T) {
 		})
 	}
 }
+
+// The runner had the first job, and is offline from before the deadline on. It
+// was back, so the start did not fail, also when the server restarted since.
+func TestStartWhoseRunnerWasBack(t *testing.T) {
+	for _, name := range []string{"decisions", "mode off", "mode off before it was back", "mode off and on again"} {
+		off := strings.HasPrefix(name, "mode off") && name != "mode off and on again"
+		t.Run(name, func(t *testing.T) {
+			shared := func(s *api.ScalerSettings) { s.Machines[0].LinuxWakeLabels = []string{"size-s"} }
+			l, first, second := halfBack(t, shared)
+			mode := func(mode string) {
+				l.set(func(s *api.ScalerSettings) { l.liveSet(s); shared(s); s.Mode = mode })
+			}
+			if name == "mode off before it was back" || name == "mode off and on again" {
+				mode(api.ScalerOff)
+			}
+			l.minute()
+			l.exec(`UPDATE jobs SET status = 'completed', conclusion = 'success', completed_at = ? WHERE id = ?`, l.e.now().Unix(), first)
+			l.hub(func() { l.agent[0], l.runner[0].Busy, l.runner[0].Online = false, false, false })
+			l.minute()
+			if a := l.auto()[0]; a.EndedAt != nil {
+				t.Fatalf("over before the deadline: %+v", a)
+			}
+			l.e.srv = l.restart() // the new server goes on
+			l.e.srv.scaler.holdOf = l.held
+			l.e.srv.renewAppToken(t.Context())
+			if name == "mode off and on again" {
+				mode(api.ScalerDryRun)
+			}
+			want, why := scaler.EndOn, scaler.ErrShort
+			if off {
+				mode(api.ScalerOff)
+				want, why = scaler.EndDone, ""
+			}
+			for range 12 {
+				l.minute()
+			}
+			rows := l.auto()
+			if a := rows[0]; a.Ended != want || a.Error != why || slices.Contains(a.Takes, strconv.FormatInt(second, 10)) != off {
+				t.Errorf("start %+v", a)
+			}
+			if off {
+				l.wantSent("start 1")
+			} else {
+				l.wantSent("start 1", "start 2")
+			}
+		})
+	}
+}
+
+// By an old list the start would be over, but only a recent one ends it. Until
+// then its return is not forgotten.
+func TestReturnIsKeptWithAnOldList(t *testing.T) {
+	l, first, _ := halfBack(t, func(*api.ScalerSettings) {})
+	l.exec(`UPDATE jobs SET status = 'completed', conclusion = 'success', completed_at = ? WHERE id = ?`, l.e.now().Unix(), first)
+	l.hub(func() { l.agent[0], l.runner[0].Busy = false, false })
+	l.quiet(20 * time.Second) // the list is from after the start
+	l.sync()
+	l.quiet(scalerListAge + 20*time.Second)
+	settings, err := l.e.st.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.queue.Stale {
+		t.Fatal("the queue is not old")
+	}
+	id := l.auto()[0].ID
+	for _, was := range []map[int64]bool{nil, {id: true}} {
+		_, d, _, _, err := l.e.srv.decide(t.Context(), l.e.now(), p, settings, scalerLast{Returned: was})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Ended) != 0 || d.Returned[id] != (was != nil) {
+			t.Errorf("kept %v: ended %+v, then kept %v", was, d.Ended, d.Returned)
+		}
+	}
+}
+
+// Only GitHub's answer that a runner has the job reserves a runner, from when
+// the answer was there.
+func TestJobTakenByItsAnswer(t *testing.T) {
+	for state, want := range map[string]bool{"in_progress": true, "queued": false, "queued, with a runner": true, "completed": false} {
+		l := idling(t)
+		id := l.job("queued", "", time.Hour)
+		l.hub(func() {
+			status, given, _ := strings.Cut(state, ", ")
+			l.gh.job[id] = status
+			if given != "" {
+				l.gh.assigned = "build-1-a"
+			}
+		})
+		settings, err := l.e.st.Settings(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := func() scaler.Input {
+			t.Helper()
+			p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			in, err := l.e.srv.scalerInput(t.Context(), l.e.now(), p, settings, scalerLast{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return in
+		}
+		in := input()
+		i := slices.IndexFunc(in.Demand, func(w scaler.Demand) bool { return w.ID == strconv.FormatInt(id, 10) })
+		p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+		if err != nil || i < 0 {
+			t.Fatal(err, in.Demand)
+		}
+		client, _ := l.e.srv.scalerClient(t.Context())
+		// Each look at the clock is a second later: the answer counts from when
+		// it was there, not from when it was asked for.
+		clock, looks := l.e.srv.Now, 0
+		l.e.srv.Now = func() time.Time { looks++; return clock().Add(time.Duration(looks) * time.Second) }
+		_, _, err = l.e.srv.askJob(t.Context(), client, p, in.Demand[i])
+		l.e.srv.Now = clock
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked := l.e.now().Add(time.Second)
+		l.e.advance(time.Minute)
+		got := input().Taken
+		if want != (len(got) == 1) || want && (got[0].Requires != in.Demand[i].Requires || !got[0].At.After(asked)) {
+			t.Errorf("%s: %+v", state, got)
+		}
+		l.e.advance(-time.Hour) // the clock is set back: the answer is from later than now
+		if got := input().Taken; len(got) != 0 {
+			t.Errorf("%s: an answer from the future counts: %+v", state, got)
+		}
+	}
+}

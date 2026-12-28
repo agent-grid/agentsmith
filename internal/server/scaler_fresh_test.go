@@ -699,7 +699,7 @@ func TestScalerHeldRunIsNotJustReady(t *testing.T) {
 	if n := stops(); n != 0 {
 		t.Errorf("%d stops while the job may be handed out", n)
 	}
-	l.e.srv.scaler.said[l.jobs] = jobSaid{l.e.now(), jobHeld}
+	l.e.srv.scaler.said[l.jobs] = jobSaid{at: l.e.now(), state: jobHeld}
 	if n := stops(); n != 1 {
 		t.Errorf("%d stops with the run held back, want 1", n)
 	}

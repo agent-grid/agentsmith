@@ -171,10 +171,10 @@ func New(cfg Config) (*Client, error) {
 	}, nil
 }
 
-// CertExpires is the end of the certificate's validity.
 // CertStarts is from when Azure may accept the certificate.
 func (c *Client) CertStarts() time.Time { return c.cert.notBefore }
 
+// CertExpires is the end of the certificate's validity.
 func (c *Client) CertExpires() time.Time { return c.cert.notAfter }
 
 var vmSize = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)

@@ -122,11 +122,21 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		return
 	}
 	// What is over is said by recent lists only.
-	sure, ended, short, misses := in, d.Ended, d.Short, d.Misses
+	sure, ended, short, misses, returned := in, d.Ended, d.Short, d.Misses, d.Returned
 	if err = again(loose); err != nil {
 		return
 	}
-	d.Ended, d.Short, d.Misses = ended, short, misses
+	// A list from after the start proves a return at any age, but only a start
+	// that stays open needs it.
+	for id := range d.Returned {
+		if !slices.ContainsFunc(ended, func(e scaler.End) bool { return e.ID == id }) {
+			if returned == nil {
+				returned = map[int64]bool{}
+			}
+			returned[id] = true
+		}
+	}
+	d.Ended, d.Short, d.Misses, d.Returned = ended, short, misses, returned
 	if in.Stale { // what it would do, for the record only
 		would := in
 		would.Stale = false
@@ -476,18 +486,21 @@ func (s *Server) triedList(scope string, now time.Time) (paused, successful bool
 type jobState int
 
 const (
-	jobGone  jobState = iota // over, or it has a runner, or asks for something else
+	jobGone  jobState = iota // over, or it asks for something else
 	jobHeld                  // its run waits for a concurrency group or an approval
 	jobReady                 // it can be given to a runner right now
+	jobTaken                 // like jobGone, and a runner has it
 )
 
-// jobSaid is what GitHub said of a job. One that is gone is no demand until it is
+// jobSaid is what GitHub said of a job. One that is gone or taken is no demand until it is
 // on a list that was read later; one that is held only starts nothing until
 // then, and still holds back the one machine it needs. That it is ready serves
 // decisions for scalerAskAge.
 type jobSaid struct {
-	at    time.Time
-	state jobState
+	at       time.Time
+	state    jobState
+	got      time.Time // when the answer was there
+	requires string
 }
 
 // jobSaidReady: GitHub said within scalerAskAge that the job waits.
@@ -590,7 +603,7 @@ func (s *Server) askJob(ctx context.Context, client *github.Client, p waitPictur
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	maps.DeleteFunc(s.scaler.said, func(_ int64, a jobSaid) bool { return at.Sub(a.at) > waitingHorizon })
-	s.scaler.said[id] = jobSaid{at, state}
+	s.scaler.said[id] = jobSaid{at, state, s.Now(), w.Requires}
 	return state, job, nil
 }
 
