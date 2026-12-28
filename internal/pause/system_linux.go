@@ -164,14 +164,15 @@ func control(verb, unit string) error {
 
 func timerUnit(id string) string { return Name + "-" + id }
 
-func (l linux) SetTimer(id string, after time.Duration) error {
+func (l linux) SetTimer(p pause, after time.Duration) error {
 	// The timer runs that file as root, so it must be this program and root's.
 	if exe, err := os.Executable(); err != nil || exe != Path || l.trust.CheckPath(Path) != nil {
 		return errors.New("this program is not at its place, or not root's alone")
 	}
 	seconds := func(d time.Duration) string { return strconv.Itoa(int(d.Seconds())) + "s" }
-	_, err := run(systemdRun, "--quiet", "--collect", "--unit="+timerUnit(id), "--on-active="+seconds(after),
-		"--on-unit-inactive="+seconds(retryEvery), "--timer-property=AccuracySec=1s", Path, "expire", id)
+	_, err := run(systemdRun, "--quiet", "--collect", "--unit="+timerUnit(p.ID), "--description="+Name+" "+expireArg+" "+p.ID,
+		"--on-active="+seconds(after), "--on-unit-inactive="+seconds(retryEvery), "--timer-property=AccuracySec=1s",
+		Path, expireArg, p.forTimer())
 	return err
 }
 

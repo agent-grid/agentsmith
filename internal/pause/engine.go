@@ -2,9 +2,11 @@ package pause
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -19,12 +21,17 @@ const (
 	pauseFor   = 4 * time.Minute                // then the timer ends a pause that is not sealed
 	sealWithin = 3*time.Minute + 30*time.Second // of the first stop
 	retryEvery = 5 * time.Second                // between two tries of the timer
+	graceTime  = 30 * time.Second               // for the timer, before an answer says that it did not come
 	settleTime = 5 * time.Second                // for a stop, a freeze or a thaw to show
 	pollEvery  = 100 * time.Millisecond
 )
 
 // state is what is kept between calls, in one file, so that every step from
-// one state to the next is one rename.
+// one state to the next is one rename. The installation writes the first one: a
+// state that is not there is lost, not new.
+//
+// It does not say whether a pause is sealed. That is what the hold is for: a
+// file of its own, which only a seal writes, after its last check.
 type state struct {
 	V    int    `json:"v"`
 	Mark mark   `json:"mark"`           // the newest request taken from the scaler
@@ -42,7 +49,7 @@ type mark struct {
 type pause struct {
 	ID      string   `json:"id"`
 	Boot    string   `json:"boot"`
-	State   string   `json:"state"`
+	State   string   `json:"state"`    // paused or undoing
 	Owner   owner    `json:"owner"`    // the owner's file as it was when the pause began
 	GateSum string   `json:"gate_sum"` // of the owner's program, SHA-256
 	Runners []record `json:"runners"`
@@ -65,11 +72,50 @@ type identity struct {
 	Start uint64 `json:"start"`
 }
 
+// expireArg is the argument with which the timer runs this command. The other
+// one is forTimer.
+const expireArg = "expire"
+
+// forTimer is the pause as its timer carries it: all that it takes to end it
+// if the state is lost. Everybody can read a unit, so no key is in it.
+func (p pause) forTimer() string {
+	p.Owner = owner{Gate: p.Owner.Gate, Runners: p.Owner.Runners}
+	data, _ := json.Marshal(p) // strings and numbers can always be written
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func fromTimer(arg string) (pause, error) {
+	var p pause
+	data, err := base64.RawURLEncoding.DecodeString(arg)
+	if err == nil {
+		err = json.Unmarshal(data, &p)
+	}
+	if err == nil && !idRE.MatchString(p.ID) {
+		err = errors.New("no pause")
+	}
+	return p, err
+}
+
 type engine struct {
 	sys  system
 	log  *slog.Logger
 	boot string
 	st   state
+	held bool  // the hold is there, so whatever is open is sealed
+	lost error // why the state can't be used
+}
+
+// now is the state for an answer.
+func (e *engine) now() string {
+	switch p := e.st.Open; {
+	case e.held:
+		return stateSealed
+	case p != nil:
+		return p.State
+	case e.lost != nil:
+		return "" // nobody knows
+	}
+	return stateIdle
 }
 
 // serve answers one request.
@@ -79,23 +125,40 @@ func (e *engine) serve(input []byte) answer {
 		return e.finish("", answer{}, refuse(codeRequest))
 	}
 	if env.Do == doStatus {
-		return e.locked(doStatus, func() error { return nil })
+		return e.locked(doStatus, func() error { return e.lost })
 	}
 	return e.locked("request", func() error { return e.act(env) })
 }
 
-// expire is what the timer runs. It ends only the pause it was made for, and
-// never a sealed one, so a timer that is left over is harmless.
-func (e *engine) expire(id string) answer {
-	return e.locked("expire", func() error {
-		if p := e.st.Open; p != nil && p.ID == id && p.State != stateSealed {
+// expire is what the timer runs, with the pause as it was when the timer was
+// set. It ends that pause and no other, and never a sealed one, so a timer that
+// is left over is harmless. If the state is lost, what the timer carries stands
+// in for it.
+func (e *engine) expire(p pause) answer {
+	return e.locked(expireArg, func() error {
+		if e.lost != nil {
+			e.st.Open = &p
+			if e.held {
+				return e.lost
+			}
+			if err := e.end(false); err != nil {
+				return err
+			}
+			e.log.Warn("ended without the state", "id", p.ID)
+			return e.lost
+		}
+		if o := e.st.Open; o != nil && o.ID == p.ID && !e.held {
 			return e.end(false)
 		}
-		if err := e.sys.StopTimer(id); err != nil {
-			e.log.Warn("timer not stopped", "id", id)
-		}
+		e.stopTimer(p.ID)
 		return nil
 	})
+}
+
+func (e *engine) stopTimer(id string) {
+	if err := e.sys.StopTimer(id); err != nil {
+		e.log.Warn("timer not stopped", "id", id)
+	}
 }
 
 // locked runs do under the one lock that every call takes, and describes how
@@ -103,17 +166,25 @@ func (e *engine) expire(id string) answer {
 // machine shows, never what was meant to be.
 func (e *engine) locked(what string, do func() error) answer {
 	unlock, err := e.sys.Lock()
-	if err != nil {
+	switch {
+	case err == nil:
+		defer unlock()
+	case what != expireArg || codeOf(err) == codeBusy:
 		return e.finish(what, answer{}, err)
+	default:
+		// The folder can't be used, so no call gets the lock. The timer goes on
+		// without it, and without the state.
 	}
-	defer unlock()
-	if err := e.load(); err != nil {
-		return e.finish(what, answer{Boot: e.boot}, err)
+	if e.boot = e.sys.Boot(); e.boot == "" {
+		return e.finish(what, answer{}, refuse(codeSystem))
 	}
+	e.load()
 	err = do()
-	a := answer{State: stateIdle, ID: e.st.Last, Boot: e.boot}
-	if p := e.st.Open; p != nil {
-		a.State, a.ID, a.PauseBoot = p.State, p.ID, p.Boot
+	a := answer{Boot: e.boot}
+	if p := e.st.Open; p == nil && e.lost == nil {
+		a.ID = e.st.Last
+	} else if p != nil {
+		a.ID, a.PauseBoot = p.ID, p.Boot
 		runners, wrong := e.inspect(p)
 		if a.Runners = runners; err == nil {
 			err = wrong
@@ -126,11 +197,16 @@ func (e *engine) locked(what string, do func() error) answer {
 			if p.Since != 0 {
 				a.FrozenFor = int64(p.age(up).Seconds()) + 1
 			}
-			if p.State == statePaused {
-				a.ThawIn = max(0, p.Until-int64(up.Seconds()))
+			if e.now() == statePaused {
+				left := time.Duration(p.Until)*time.Second - up
+				a.ThawIn = max(0, int64(left.Seconds()))
+				if left < -graceTime && err == nil {
+					err = refuse(codeThaw).because(errors.New("the timer has not come"))
+				}
 			}
 		}
 	}
+	a.State = e.now()
 	return e.finish(what, a, err)
 }
 
@@ -158,35 +234,43 @@ func (e *engine) finish(what string, a answer, err error) answer {
 	return a
 }
 
-func (e *engine) load() error {
-	if e.boot = e.sys.Boot(); e.boot == "" {
-		return refuse(codeSystem)
-	}
+// load reads the state and looks for the hold. A state that is missing,
+// damaged or not root's alone is lost. Nothing is guessed from it and nothing
+// is written over it: until an operator has looked, all else is refused.
+func (e *engine) load() {
 	data, err := e.sys.Load()
+	if err == nil {
+		err = strict(data, &e.st)
+	}
+	if p := e.st.Open; err == nil && (e.st.V != 1 || p != nil && p.State != statePaused && p.State != stateUndoing) {
+		err = errors.New("the state is not one that this version writes")
+	}
+	held, unseen := e.sys.Held()
+	if e.held = held; !held {
+		err = errors.Join(err, unseen)
+	}
 	if err != nil {
-		return refuse(codeState).because(err)
+		e.st = state{V: 1}
+	} else if held && e.st.Open == nil {
+		err = errors.New("there is a hold and no pause")
 	}
-	e.st = state{V: 1}
-	if data != nil {
-		if err := strict(data, &e.st); err != nil || e.st.V != 1 {
-			return refuse(codeState).because(err)
-		}
+	switch {
+	case err != nil && held:
+		e.lost = refuse(codeThaw).because(fmt.Errorf("sealed, and the state is lost: %w", err))
+	case err != nil:
+		e.lost = refuse(codeState).because(err)
 	}
-	// A hold without a pause means that the state is lost. Nothing here can
-	// know then whether a power-off is pending: that takes a person.
-	if held, err := e.sys.Held(); err != nil || held && e.st.Open == nil {
-		return refuse(codeState).because(err)
-	}
-	return nil
 }
 
 func (e *engine) save(next state) error {
-	data, err := json.Marshal(next)
-	if err == nil {
-		err = e.sys.Save(data)
-	}
-	if err != nil {
-		return refuse(codeState).because(err)
+	if e.lost == nil {
+		data, err := json.Marshal(next)
+		if err == nil {
+			err = e.sys.Save(data)
+		}
+		if err != nil {
+			return refuse(codeState).because(err)
+		}
 	}
 	e.st = next
 	return nil
@@ -230,6 +314,12 @@ func (e *engine) act(env envelope) error {
 	}
 	e.log.Info("request", "do", req.Do, "id", req.ID, "generation", req.Generation, "seq", req.Seq,
 		"outcome", req.Outcome, "azure_request_id", req.AzureID)
+	switch {
+	case e.lost != nil && operator:
+		return e.salvage(o, req)
+	case e.lost != nil:
+		return e.lost
+	}
 	if !operator {
 		m := mark{Key: hash(by.Key), Generation: req.Generation, Seq: req.Seq, Payload: hash(payload)}
 		if m == e.st.Mark {
@@ -268,7 +358,7 @@ func (m mark) after(o mark) bool {
 func (e *engine) again(req request) error {
 	now := stateIdle
 	if p := e.st.Open; p != nil && p.ID == req.ID {
-		now = p.State
+		now = e.now()
 	}
 	switch {
 	case req.Do == doPause && now == statePaused,
@@ -329,10 +419,13 @@ func (e *engine) pause(o owner, id string) error {
 	}
 	p.Until = int64((up + pauseFor).Seconds())
 
-	// First the timer, then the state, then the first effect. After a crash
-	// in between there is always a timer that undoes what the state names; a
-	// timer without a state does nothing.
-	if err := e.sys.SetTimer(id, pauseFor); err != nil {
+	// First the timer, then the state, then the first effect. After a crash in
+	// between there is always a timer that undoes what the state names, and if
+	// the state does not name its pause, nothing was done yet. The first stop is
+	// still to come, so for the timer it counts from now.
+	timed := p
+	timed.Since = int64(up.Seconds())
+	if err := e.sys.SetTimer(timed, pauseFor); err != nil {
 		return refuse(codeTimer).because(err)
 	}
 	if err := e.put(p); err != nil {
@@ -394,7 +487,7 @@ func (e *engine) seal(id string) error {
 		return refuse(codeNotPaused)
 	case p.ID != id:
 		return refuse(codeOpen)
-	case p.State == stateSealed:
+	case e.held:
 		return nil
 	case p.State != statePaused || p.Boot != e.boot:
 		return refuse(codeNotPaused)
@@ -405,12 +498,13 @@ func (e *engine) seal(id string) error {
 	if err := e.confirm(*p); err != nil {
 		return e.undo(err)
 	}
-	if err := e.sys.StopTimer(id); err != nil {
-		e.log.Warn("timer not stopped", "id", id)
-	}
+	e.stopTimer(id)
 	return nil
 }
 
+// confirm makes all checks once more and then writes the hold. That is the one
+// step from paused to sealed, so nothing that stops here leaves it half done:
+// before it the timer ends the pause, after it the timer sees the hold.
 func (e *engine) confirm(p pause) error {
 	if err := e.ask(p, "check"); err != nil {
 		return err
@@ -425,13 +519,11 @@ func (e *engine) confirm(p pause) error {
 	if p.age(up) > sealWithin {
 		return refuse(codeTooLate)
 	}
-	// The hold comes first. If all stops here, no runner starts after a
-	// restart, and the timer or a thaw still ends the pause.
 	if err := e.sys.Hold(p.ID); err != nil {
+		e.held, _ = e.sys.Held() // it may be there all the same, and then it counts
 		return refuse(codeState).because(err)
 	}
-	p.State = stateSealed
-	return e.put(p)
+	return nil
 }
 
 // thaw ends a pause, for the scaler or for an operator.
@@ -445,24 +537,49 @@ func (e *engine) thaw(req request) error {
 		return e.save(next)
 	case p.ID != req.ID:
 		return refuse(codeOpen)
-	case p.State == stateSealed && req.Outcome == "":
+	case e.held && req.Outcome == "":
 		return refuse(codeSealed)
 	case req.Outcome == outcomeOff && p.Boot == e.boot:
 		return refuse(codeNotOff)
 	}
-	if req.Do == doRelease {
-		line, err := json.Marshal(map[string]string{
-			"at": e.sys.Now().UTC().Format(time.RFC3339), "do": req.Do, "id": req.ID, "boot": e.boot,
-			"was": p.State, "operator": req.Operator, "outcome": req.Outcome, "reason": req.Reason,
-		})
-		if err == nil {
-			err = e.sys.Audit(line)
-		}
-		if err != nil {
-			return refuse(codeAudit).because(err)
-		}
+	if req.Do != doRelease {
+		return e.end(false)
 	}
-	return e.end(req.Do == doRelease)
+	if err := e.note(req, e.now()); err != nil {
+		return err
+	}
+	return e.end(true)
+}
+
+// salvage ends whatever a pause has left when the state is lost, and begins a
+// new state. It goes by the machine and the owner's file as they are now. The
+// pause can't be compared with the one in the request, which only a person who
+// has looked can answer for.
+func (e *engine) salvage(o owner, req request) error {
+	p, err := e.found(o, req.ID)
+	if err != nil {
+		return err
+	}
+	if err := e.note(req, "lost"); err != nil {
+		return err
+	}
+	e.st.Open, e.lost = &p, nil
+	return e.end(true)
+}
+
+// note writes down who releases a pause and why, before anything is done.
+func (e *engine) note(req request, was string) error {
+	line, err := json.Marshal(map[string]string{
+		"at": e.sys.Now().UTC().Format(time.RFC3339), "do": req.Do, "id": req.ID, "boot": e.boot,
+		"was": was, "operator": req.Operator, "outcome": req.Outcome, "reason": req.Reason,
+	})
+	if err == nil {
+		err = e.sys.Audit(line)
+	}
+	if err != nil {
+		return refuse(codeAudit).because(err)
+	}
+	return nil
 }
 
 // undo ends a pause that did not come about, and says why it did not, or what
@@ -477,28 +594,35 @@ func (e *engine) undo(cause error) error {
 
 // end takes back all that a pause did: the start condition, the freeze, the
 // stop and the block on local work. Each of these may have been taken back
-// before, or never done. One that fails keeps none of the others from being
-// tried, and only when nothing has failed is the pause over. Until then the
-// timer tries again.
+// before, or never done. A hold that can't be removed ends nothing, as the pause
+// is still sealed. After that, a step that fails keeps none of the others from
+// being tried, and only when nothing has failed is the pause over. Until then
+// the timer tries again.
 //
 // A release by an operator is over even if the gate does not open. That is
 // the way out when the program is gone for good.
 func (e *engine) end(byOperator bool) error {
 	p := *e.st.Open
-	sealed := p.State == stateSealed
-	if sealed || p.Boot != e.boot {
-		// The timer that tries again is gone. As in pause, it comes first: as
-		// long as the state says sealed, it does nothing.
-		if err := e.sys.SetTimer(p.ID, retryEvery); err != nil {
-			e.log.Warn("no timer", "id", p.ID)
+	if e.held || p.Boot != e.boot || byOperator {
+		// The timer that tries again may be gone. As in pause, a new one comes
+		// first: as long as the hold is there, it does nothing.
+		if err := e.sys.SetTimer(p, retryEvery); err != nil {
+			e.log.Warn("timer not set", "id", p.ID)
 		}
 	}
+	// With the hold goes the seal. Whatever happens from there on, the timer can
+	// end the rest.
+	unhold := e.sys.Unhold()
+	if unhold != nil && e.held {
+		return refuse(codeState).because(unhold)
+	}
+	e.held = false
 	next := e.st
-	next.Last = p.ID // before anything moves: from here on the id is worth nothing
+	next.Last = p.ID // from here on the id is worth nothing
 	p.State, p.Code, p.Runner = stateUndoing, "", 0
 	next.Open = &p
-	if err := e.save(next); err != nil && sealed {
-		return err // nobody could tell later that it was settled, so it stays sealed
+	if err := e.save(next); err != nil {
+		e.st = next // a full disk keeps nothing frozen; the timer writes it down later
 	}
 
 	var failed *refusal
@@ -510,8 +634,7 @@ func (e *engine) end(byOperator bool) error {
 			}
 		}
 	}
-	unhold := e.sys.Unhold()
-	if unhold != nil {
+	if unhold != nil { // nobody can tell whether there is a hold
 		try(refuse(codeState).because(unhold))
 	}
 	if p.Boot == e.boot { // the recorded processes are of that boot
@@ -521,9 +644,7 @@ func (e *engine) end(byOperator bool) error {
 			p.Since = 0
 		}
 	}
-	if unhold == nil { // with it, systemd would only keep them back again
-		try(e.startKept(p))
-	}
+	try(e.startKept(p))
 	if _, err := e.sys.Gate(p.Owner.Gate, p.GateSum, "open", p.ID); err != nil {
 		try(refuse(codeGateOpen).because(err))
 	}
@@ -538,9 +659,7 @@ func (e *engine) end(byOperator bool) error {
 	if err := e.save(next); err != nil {
 		return err
 	}
-	if err := e.sys.StopTimer(p.ID); err != nil {
-		e.log.Warn("timer not stopped", "id", p.ID)
-	}
+	e.stopTimer(p.ID)
 	if failed != nil {
 		return failed
 	}

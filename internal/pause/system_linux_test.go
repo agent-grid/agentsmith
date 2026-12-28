@@ -214,14 +214,19 @@ func TestMainNeedsRoot(t *testing.T) {
 	if os.Getenv("AGENTSMITH_PAUSE_MAIN") == "1" {
 		os.Exit(Main(strings.Fields(os.Getenv("AGENTSMITH_PAUSE_ARGS")), os.Stdin, os.Stdout, os.Stderr))
 	}
+	timed := pause{ID: strings.Repeat("a", 32)}
 	for args, want := range map[string]struct {
 		exit int
 		out  string
 	}{
-		"":                                  {1, `"code":"not_root"`},
-		"expire " + strings.Repeat("a", 32): {1, `"code":"not_root"`},
-		"expire x":                          {2, ""},
-		"status":                            {2, ""},
+		"":                            {1, `"code":"not_root"`},
+		"expire " + timed.forTimer():  {1, `"code":"not_root"`},
+		"expire " + timed.ID:          {2, ""},
+		"expire":                      {2, ""},
+		"status " + timed.forTimer():  {2, ""},
+		timed.forTimer():              {2, ""},
+		timed.forTimer() + " expire":  {2, ""},
+		"expire " + timed.ID + " now": {2, ""},
 	} {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestMainNeedsRoot$")
 		cmd.Env = append(os.Environ(), "AGENTSMITH_PAUSE_MAIN=1", "AGENTSMITH_PAUSE_ARGS="+args)

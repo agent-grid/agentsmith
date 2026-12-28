@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"slices"
 	"strings"
@@ -30,12 +31,14 @@ type fake struct {
 	accounts map[string]account
 	noCond   map[string]bool // services without the start condition
 
-	state  []byte
+	state  []byte // nil without one
+	rights error  // others can write to the state file; one that is saved is a new file
+	folder error  // the state folder can't be used
 	hold   bool
 	audit  []string
-	timers map[string]time.Duration // when each is due
-	logs   map[int]string           // log_test.go
-	out    strings.Builder          // what the command logs
+	timers map[string]timer
+	logs   map[int]string  // log_test.go
+	out    strings.Builder // what the command logs
 
 	still   time.Duration // since when anything is stopped or frozen without a seal
 	longest time.Duration // that this has lasted
@@ -50,11 +53,18 @@ type fake struct {
 	locked  bool
 	steps   []string
 	hook    func(step int, call string)
+	sys     system // in place of this machine: one that wraps it
 
 	scaler, operator ed25519.PrivateKey
 	seq              int64
 	id               string
 	pid              int
+}
+
+// timer is one that systemd keeps, with the argument for expire.
+type timer struct {
+	due time.Duration
+	arg string
 }
 
 const (
@@ -71,7 +81,7 @@ func newFake(t *testing.T) *fake {
 			"runner":     {UID: runnerID, Groups: []string{"runner", "systemd-journal"}},
 			"agentsmith": {UID: 998, Groups: []string{"agentsmith"}, Sudo: true},
 		},
-		timers: map[string]time.Duration{}, closed: map[string]bool{}, gateSum: "sum-1",
+		state: []byte(`{"v":1}`), timers: map[string]timer{}, closed: map[string]bool{}, gateSum: "sum-1",
 		fail: map[string]error{}, id: strings.Repeat("a", 32), pid: 100,
 	}
 	key := func() ed25519.PrivateKey {
@@ -159,7 +169,7 @@ func (f *fake) reboot() {
 	f.boot = fmt.Sprintf("b%011d", len(f.steps)+2)
 	f.up, f.locked = time.Minute, false
 	f.now = f.now.Add(10 * time.Minute)
-	f.timers, f.ice = map[string]time.Duration{}, map[string]bool{}
+	f.timers, f.ice = map[string]timer{}, map[string]bool{}
 	for _, s := range []string{serviceA, serviceB} {
 		was, ok := f.units[s]
 		if !ok {
@@ -192,7 +202,11 @@ func (f *fake) crashes(do func()) (crashed bool) {
 }
 
 func (f *fake) engine() *engine {
-	return &engine{sys: f, log: slog.New(slog.NewTextHandler(&f.out, nil))}
+	sys := system(f)
+	if f.sys != nil {
+		sys = f.sys
+	}
+	return &engine{sys: sys, log: slog.New(slog.NewTextHandler(&f.out, nil))}
 }
 
 // pass lets time pass. The timers that are due meanwhile run.
@@ -200,8 +214,8 @@ func (f *fake) pass(d time.Duration) {
 	f.t.Helper()
 	for end := f.up + d; ; {
 		next := ""
-		for id, due := range f.timers {
-			if due <= end && (next == "" || due < f.timers[next]) {
+		for id, t := range f.timers {
+			if t.due <= end && (next == "" || t.due < f.timers[next].due) {
 				next = id
 			}
 		}
@@ -210,14 +224,24 @@ func (f *fake) pass(d time.Duration) {
 			f.now, f.up = f.now.Add(left), f.up+left
 			return
 		}
-		if due := f.timers[next]; due > f.up {
+		if due := f.timers[next].due; due > f.up {
 			f.now, f.up = f.now.Add(due-f.up), due
 		}
-		f.engine().expire(next)
-		if _, ok := f.timers[next]; ok {
-			f.timers[next] = f.up + retryEvery
+		f.expire(next)
+		if t, ok := f.timers[next]; ok {
+			f.timers[next] = timer{f.up + retryEvery, t.arg}
 		}
 	}
+}
+
+// expire runs a timer now.
+func (f *fake) expire(id string) answer {
+	f.t.Helper()
+	p, err := fromTimer(f.timers[id].arg)
+	if err != nil || p.ID != id {
+		f.t.Fatalf("timer %q carries %+v, %v", id, p, err)
+	}
+	return f.engine().expire(p)
 }
 
 // fire lets the time pass until no timer is left.
@@ -343,11 +367,14 @@ func (f *fake) step(call string) error {
 		f.hook(len(f.steps), call)
 		f.note()
 	}
-	if !f.locked && call != "Lock" {
+	if !f.locked && call != "Lock" && f.folder == nil {
 		f.t.Fatalf("%s without the lock", call)
 	}
 	return f.fail[call]
 }
+
+// onDisk is a step that needs the state folder.
+func (f *fake) onDisk(call string) error { return errors.Join(f.step(call), f.folder) }
 
 // note keeps the longest time that anything was still without a seal.
 func (f *fake) note() {
@@ -355,7 +382,7 @@ func (f *fake) note() {
 	for _, p := range f.procs {
 		still = still || p.Stopped
 	}
-	if !still || strings.Contains(string(f.state), `"state":"sealed"`) {
+	if !still || f.hold {
 		f.still = f.up
 	}
 	f.longest = max(f.longest, f.up-f.still)
@@ -370,8 +397,8 @@ func (f *fake) Sleep(d time.Duration) {
 }
 
 func (f *fake) Lock() (func(), error) {
-	if err := f.step("Lock"); err != nil {
-		return nil, err
+	if err := f.onDisk("Lock"); err != nil {
+		return nil, refuse(codeState).because(err)
 	}
 	if f.locked {
 		return nil, refuse(codeBusy)
@@ -472,14 +499,14 @@ func (f *fake) Start(service string) error {
 	return nil
 }
 
-func (f *fake) SetTimer(id string, after time.Duration) error {
+func (f *fake) SetTimer(p pause, after time.Duration) error {
 	if err := f.step("SetTimer"); err != nil {
 		return err
 	}
-	if _, ok := f.timers[id]; ok {
+	if _, ok := f.timers[p.ID]; ok {
 		return errors.New("there is one")
 	}
-	f.timers[id] = f.up + after
+	f.timers[p.ID] = timer{f.up + after, p.forTimer()}
 	return nil
 }
 
@@ -491,7 +518,12 @@ func (f *fake) StopTimer(id string) error {
 	return nil
 }
 
-func (f *fake) GateSum(string) (string, error) { return f.gateSum, f.step("GateSum") }
+func (f *fake) GateSum(string) (string, error) {
+	if err := f.step("GateSum"); err != nil {
+		return "", err
+	}
+	return f.gateSum, nil
+}
 
 func (f *fake) Gate(_, sum, verb, id string) (string, error) {
 	if err := f.step("Gate " + verb); err != nil {
@@ -515,17 +547,25 @@ func (f *fake) Gate(_, sum, verb, id string) (string, error) {
 	return "clear " + id + "\n", nil
 }
 
-func (f *fake) Load() ([]byte, error) { return f.state, f.step("Load") }
+func (f *fake) Load() ([]byte, error) {
+	if err := f.onDisk("Load"); err != nil {
+		return nil, err
+	}
+	if f.state == nil {
+		return nil, fs.ErrNotExist
+	}
+	return f.state, f.rights
+}
 func (f *fake) Save(data []byte) error {
-	if err := f.step("Save"); err != nil {
+	if err := f.onDisk("Save"); err != nil {
 		return err
 	}
-	f.state = data
+	f.state, f.rights = data, nil
 	return nil
 }
 func (f *fake) Held() (bool, error) { return f.hold, f.step("Held") }
 func (f *fake) Hold(string) error {
-	if err := f.step("Hold"); err != nil {
+	if err := f.onDisk("Hold"); err != nil {
 		return err
 	}
 	f.hold = true
@@ -535,11 +575,14 @@ func (f *fake) Unhold() error {
 	if err := f.step("Unhold"); err != nil {
 		return err
 	}
+	if !f.hold {
+		return f.fail["Held"] // there may be one that nobody can see
+	}
 	f.hold = false
 	return nil
 }
 func (f *fake) Audit(line []byte) error {
-	if err := f.step("Audit"); err != nil {
+	if err := f.onDisk("Audit"); err != nil {
 		return err
 	}
 	f.audit = append(f.audit, string(line))
@@ -586,7 +629,7 @@ func (p fakePin) signal(call string, stop bool) error {
 	if !ok || now.Start != p.start {
 		return errGone
 	}
-	if !strings.HasSuffix(now.Exe, "/Runner.Listener") {
+	if !isListener(now.Exe) {
 		p.f.t.Fatalf("another process gets a signal: %+v", now)
 	}
 	now.Stopped = stop

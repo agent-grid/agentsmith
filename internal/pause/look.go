@@ -13,19 +13,20 @@ import (
 // inspect compares the machine with the open pause. It returns what each
 // runner does now and the first thing that is not as it should be.
 func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
+	held, unseen := e.sys.Held()
+	e.held = held
 	seen, err := e.look(p.Owner)
 	if err != nil {
 		return nil, err
-	}
-	held, err := e.sys.Held()
-	if err != nil {
-		return nil, refuse(codeState).because(err)
 	}
 	should := runnerFrozen
 	if p.Boot != e.boot {
 		should = runnerHeld
 	}
 	wrong := seen.stray
+	if unseen != nil {
+		wrong = refuse(codeState).because(unseen)
+	}
 	var runners []runnerAnswer
 	for i, r := range p.Runners {
 		does := seen.runners[i].does(r, held)
@@ -39,17 +40,39 @@ func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
 			}
 		}
 	}
-	switch {
-	case p.State == stateUndoing && p.Code != "":
+	switch now := e.now(); {
+	case now == stateUndoing && p.Code != "":
 		wrong = refuse(p.Code).of(p.Runner)
-	case p.State == stateUndoing:
+	case now == stateUndoing:
 		wrong = refuse(codeUndoing)
-	case p.State == statePaused && p.Boot != e.boot:
+	case now == statePaused && p.Boot != e.boot:
 		wrong = refuse(codeBoot) // nothing is frozen any more; a thaw tidies up
-	case p.State == stateSealed && !held:
-		wrong = refuse(codeState)
 	}
 	return runners, wrong
+}
+
+// found is an open pause made up from what the machine shows now, to end one
+// whose state is lost: the listed services, and the listener in each. Only a
+// listener is ever stopped, so nothing else has to go on.
+func (e *engine) found(o owner, id string) (pause, error) {
+	seen, err := e.look(o)
+	if err != nil {
+		return pause{}, err
+	}
+	p := pause{ID: id, Boot: e.boot, Owner: o}
+	for i, r := range o.Runners {
+		s := seen.runners[i]
+		rec := record{Service: r.Service, ID: r.ID, Cgroup: s.unit.Cgroup}
+		for _, q := range s.procs {
+			if isListener(q.Exe) {
+				rec.Procs[2] = identity{q.PID, q.Start}
+			}
+		}
+		p.Runners = append(p.Runners, rec)
+	}
+	// Without the owner's program the end says so, and goes on.
+	p.GateSum, _ = e.sys.GateSum(o.Gate)
+	return p, nil
 }
 
 // sight is what one look at the machine shows of one listed runner.
@@ -137,8 +160,11 @@ var (
 // isRunner tells a runner's own programs by the file they run from, also when
 // an update has removed that file. A process can choose its name, not this.
 func isRunner(exe string) bool {
-	name := path.Base(strings.TrimSuffix(exe, " (deleted)"))
-	return name == "Runner.Listener" || name == "Runner.Worker"
+	return isListener(exe) || path.Base(strings.TrimSuffix(exe, " (deleted)")) == "Runner.Worker"
+}
+
+func isListener(exe string) bool {
+	return path.Base(strings.TrimSuffix(exe, " (deleted)")) == "Runner.Listener"
 }
 
 // idle returns the three processes of a service whose runner waits for a job:

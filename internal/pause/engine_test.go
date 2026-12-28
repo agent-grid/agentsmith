@@ -283,7 +283,7 @@ func TestCrashAtEveryStep(t *testing.T) {
 		atEveryStep(t, die, func(f *fake, arm func(), when string) {
 			f.ask(doPause)
 			arm()
-			f.crashes(func() { f.engine().expire(f.id) })
+			f.crashes(func() { f.expire(f.id) })
 			settle(f, when)
 		})
 	})
@@ -360,13 +360,14 @@ func TestReleaseAfterARestartStartsOnlyWhatWasKept(t *testing.T) {
 	f.ask(doSeal)
 	f.reboot()
 	f.fail["Unhold"] = errors.New("read-only")
-	f.want(f.ask(doThaw, outcome(outcomeOff)), stateUndoing, codeState)
+	f.want(f.ask(doThaw, outcome(outcomeOff)), stateSealed, codeState)
+	f.fire()
 	if len(f.started) > 0 || !f.hold {
 		t.Fatalf("started %v, hold %v", f.started, f.hold)
 	}
 	delete(f.fail, "Unhold")
-	f.fire()
-	f.runs("tried again")
+	f.want(f.ask(doThaw, outcome(outcomeOff)), stateIdle, "")
+	f.runs("asked again")
 
 	// One that doesn't start is said, and tried again.
 	f = newFake(t)
@@ -452,6 +453,9 @@ func TestRefusals(t *testing.T) {
 		{"a runner that is no service", events["another runner starts"], codeRunnerUnknown},
 		{"one whose file is gone", func(f *fake) {
 			f.add(proc{Parent: 1, UIDs: []int{1500}, Exe: "/srv/r/bin/Runner.Listener (deleted)"})
+		}, codeRunnerUnknown},
+		{"its job, whose file is gone", func(f *fake) {
+			f.add(proc{Parent: 1, UIDs: []int{1500}, Exe: "/srv/r/bin/Runner.Worker (deleted)"})
 		}, codeRunnerUnknown},
 		{"a login of the account", events["the account logs in"], codeAccountActive},
 		{"a unit of the account by uid", events["a unit of the account starts"], codeAccountActive},
@@ -773,8 +777,9 @@ func TestNoSignalAfterARestart(t *testing.T) {
 func TestTimerAgainstSealAndThaw(t *testing.T) {
 	f := newFake(t)
 	f.ask(doPause)
+	left := f.timers[f.id]
 	f.ask(doSeal)
-	f.timers[f.id] = f.up // one that was left over
+	f.timers[f.id] = left // it could not be stopped
 	f.fire()
 	f.want(f.status(), stateSealed, "")
 	f.frozen("sealed")
@@ -782,7 +787,10 @@ func TestTimerAgainstSealAndThaw(t *testing.T) {
 	// It ends only its own pause.
 	f = newFake(t)
 	f.ask(doPause)
-	other := strings.Repeat("d", 32)
+	other, err := fromTimer(left.arg)
+	if other.ID = strings.Repeat("d", 32); err != nil {
+		t.Fatal(err)
+	}
 	f.engine().expire(other)
 	f.want(f.status(), statePaused, "")
 
@@ -882,6 +890,8 @@ func TestTheAgeOfTheFreeze(t *testing.T) {
 	if a := f.status(); a.State != stateSealed || a.FrozenFor != 3601 {
 		t.Fatalf("%+v", a)
 	}
+	f.want(f.ask(doSeal), stateSealed, "") // that is not too late: it is sealed
+	f.frozen("sealed again")
 	f.fail["Uptime"] = errors.New("x")
 	f.want(f.status(), stateSealed, codeSystem)
 }
@@ -912,14 +922,12 @@ func TestSealedNeedsASettledOutcome(t *testing.T) {
 	f.want(f.ask(doThaw, outcome(outcomeOff)), stateSealed, codeNotOff)
 	f.want(f.ask(doRelease, outcome(outcomeOff), func(r *request) { r.AzureID = "" }), stateSealed, codeNotOff)
 	f.frozen("still sealed")
-	// While it can't be written down that it is settled, it is not.
-	f.fail["Save"] = errors.New("disk full")
+	// While the hold can't be removed it stays sealed, for a timer too.
+	f.fail["Unhold"] = errors.New("read-only")
 	f.want(f.ask(doRelease), stateSealed, codeState)
-	f.frozen("not written down")
-	if !f.hold {
-		t.Fatal("the hold is gone")
-	}
-	delete(f.fail, "Save")
+	f.fire()
+	f.frozen("the hold is there")
+	delete(f.fail, "Unhold")
 	f.want(f.ask(doThaw, outcome(outcomeNeverSent)), stateIdle, "")
 	f.runs("settled")
 }
@@ -983,6 +991,7 @@ func TestStatusSeesWhatChanged(t *testing.T) {
 		change     func(*fake)
 		does, code string
 	}{
+		"systemd would not see the hold":                  {func(f *fake) { f.fail["Held"] = errors.New("a link that leads nowhere") }, runnerFrozen, codeState},
 		"systemd thaws it, the listener is still stopped": {func(f *fake) { delete(f.ice, "/system.slice/"+serviceB) }, runnerOther, codeRunnerChanged},
 		"another listener with the same pid": {func(f *fake) {
 			l := f.listener(serviceB)
@@ -999,11 +1008,6 @@ func TestStatusSeesWhatChanged(t *testing.T) {
 			u.Active = "failed"
 			f.units[serviceB] = u
 		}, runnerOther, codeRunnerChanged},
-		"the hold is gone": {func(f *fake) { f.hold = false }, runnerFrozen, codeState},
-		"the hold is gone after a restart": {func(f *fake) {
-			f.reboot()
-			f.hold = false
-		}, runnerOther, codeState},
 	} {
 		if a := sealed(tc.change); a.State != stateSealed || a.Code != tc.code || a.Runners[1].State != tc.does {
 			t.Errorf("%s: %+v", name, a)
@@ -1019,6 +1023,14 @@ func TestStatusSeesWhatChanged(t *testing.T) {
 	f.crashes(func() { f.ask(doPause) })
 	f.hook = nil
 	f.want(f.status(), stateUndoing, codeUndoing)
+
+	// Without a hold, nothing would keep back a runner that is off.
+	f = newFake(t)
+	f.ask(doPause)
+	f.end(serviceB)
+	if a := f.status(); a.State != statePaused || a.Code != codeRunnerChanged || a.Runner != 12 || a.Runners[1].State != runnerOther {
+		t.Fatalf("%+v", a)
+	}
 
 	// After a restart, a runner that was started all the same.
 	f = newFake(t)
@@ -1309,7 +1321,7 @@ func TestRequestsCountOnce(t *testing.T) {
 	f.id = strings.Repeat("b", 32)
 	pause = f.request(doPause)
 	f.want(f.engine().serve(pause), statePaused, "")
-	f.engine().expire(f.id)
+	f.expire(f.id)
 	f.want(f.engine().serve(pause), stateIdle, codeRepeated)
 
 	// A thaw that overtakes its pause makes that worth nothing.
@@ -1346,26 +1358,4 @@ func TestOnePauseAtATime(t *testing.T) {
 		}
 	}
 	f.frozen("the first pause")
-}
-
-func TestLostStateIsNotGuessed(t *testing.T) {
-	for name, lose := range map[string]func(*fake){
-		"no state, but a hold": func(f *fake) { f.state, f.hold = nil, true },
-		"a broken state":       func(f *fake) { f.state = []byte(`{"v":1`) },
-		"another version":      func(f *fake) { f.state = []byte(`{"v":2,"mark":{}}`) },
-		"it can't be read":     func(f *fake) { f.fail["Load"] = errors.New("x") },
-		"no boot id":           func(f *fake) { f.boot = "" },
-	} {
-		f := newFake(t)
-		lose(f)
-		before := fmt.Sprint(f.state, f.hold)
-		for _, a := range []answer{f.status(), f.ask(doPause, func(r *request) { r.Boot = "b00000000001" }), f.ask(doThaw, func(r *request) { r.Boot = "b00000000001" })} {
-			if a.State != "" || a.Code != codeState && a.Code != codeSystem {
-				t.Errorf("%s: %+v", name, a)
-			}
-		}
-		if fmt.Sprint(f.state, f.hold) != before {
-			t.Errorf("%s: something was changed", name)
-		}
-	}
 }

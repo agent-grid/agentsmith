@@ -22,9 +22,10 @@ type system interface {
 	Freeze(service string) error
 	Thaw(service string) error
 	Start(service string) error
-	// SetTimer runs `expire id` after that time, then every retryEvery until
-	// it is stopped. It is an error if there is one already.
-	SetTimer(id string, after time.Duration) error
+	// SetTimer has expire end the pause after that time, then every retryEvery
+	// until it is stopped. The timer carries the pause itself and needs no
+	// file. It is an error if there is one already.
+	SetTimer(p pause, after time.Duration) error
 	StopTimer(id string) error
 
 	// The owner's program for local work. Gate runs it only with the
@@ -33,10 +34,13 @@ type system interface {
 	Gate(program, sum, verb, id string) (string, error)
 
 	Lock() (unlock func(), err error)
-	Load() ([]byte, error) // nil if nothing was ever saved
+	Load() ([]byte, error) // any doubt is an error, also that there is none
 	Save([]byte) error
-	Held() (bool, error) // the hold is the file that the start condition looks for
-	Hold(id string) error
+	// The hold is the file that the start condition looks for, and the one sign
+	// of a seal. Held is true for whatever has its name, with an error if
+	// systemd would not see it.
+	Held() (bool, error)
+	Hold(id string) error // on disk when it returns
 	Unhold() error
 	Audit(line []byte) error
 }

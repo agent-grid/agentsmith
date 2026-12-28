@@ -22,9 +22,17 @@ const (
 )
 
 // Main is the command. Without arguments, which is all that sudo lets the
-// agent do, it answers the request on stdin. `expire ID` is for its timer.
+// agent do, it answers the request on stdin. With two it is run by its timer.
 func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) != 0 && (len(args) != 2 || args[0] != "expire" || !idRE.MatchString(args[1])) {
+	var timed pause
+	var err error
+	switch {
+	case len(args) == 2 && args[0] == expireArg:
+		timed, err = fromTimer(args[1])
+	case len(args) > 0:
+		err = errors.New("unknown arguments")
+	}
+	if err != nil {
 		fmt.Fprintln(stderr, Name+": error: it takes one request on stdin and no arguments (SPEC.md §3.10)")
 		return cliutil.Usage
 	}
@@ -45,7 +53,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		input, _ := within(inputTime, func() ([]byte, error) { return io.ReadAll(io.LimitReader(stdin, maxInput+1)) })
 		a = e.serve(input) // the lock is taken only now
 	default:
-		a = e.expire(args[1])
+		a = e.expire(timed)
 	}
 	if err := json.NewEncoder(stdout).Encode(a); err != nil || a.Code != "" {
 		return cliutil.Failure

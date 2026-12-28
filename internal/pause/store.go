@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -19,44 +20,64 @@ import (
 
 // store is the state folder, which only root can enter: the state, the hold
 // and the audit file. The lock is on the folder itself. The installer makes
-// the folder; without it nothing works.
+// the folder and a first state.
 type store struct {
 	dir   string
 	trust config.Trust
 	wait  time.Duration // for the lock
 }
 
-func (s store) Lock() (func(), error) {
+const maxState = 1 << 20
+
+// folder opens the state folder, if it is root's alone. Nothing is read from
+// another one or written to it.
+func (s store) folder() (*os.File, error) {
 	d, err := platform.OpenDirNoFollow(s.dir)
 	if err != nil {
-		return nil, refuse(codeState).because(err)
+		return nil, err
 	}
 	info, err := d.Stat()
 	if err != nil || info.Mode().Perm()&0o077 != 0 || s.trust.CheckPath(s.dir) != nil {
 		d.Close()
-		return nil, refuse(codeState).because(errors.New("the state folder is not root's alone"))
+		return nil, errors.New("the state folder is not root's alone")
+	}
+	return d, nil
+}
+
+func (s store) Lock() (func(), error) {
+	d, err := s.folder()
+	if err != nil {
+		return nil, refuse(codeState).because(err)
 	}
 	for end := time.Now().Add(s.wait); ; time.Sleep(pollEvery) {
 		err := platform.Lock(d, false, true)
 		if err == nil {
 			return func() { d.Close() }, nil
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(end) {
+		if busy := errors.Is(err, syscall.EWOULDBLOCK); !busy || time.Now().After(end) {
 			d.Close()
-			return nil, refuse(codeBusy).because(err)
+			if busy {
+				return nil, refuse(codeBusy)
+			}
+			return nil, refuse(codeState).because(err)
 		}
 	}
 }
 
 func (s store) Load() ([]byte, error) {
-	f, err := platform.OpenNoFollow(filepath.Join(s.dir, "state.json"), os.O_RDONLY, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+	d, err := s.folder()
+	if err != nil {
+		return nil, err
 	}
+	defer d.Close()
+	f, err := openOwned(s.trust, filepath.Join(s.dir, "state.json"), maxState)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || info.Mode().Perm()&0o077 != 0 {
+		return nil, errors.New("the state is not root's alone")
+	}
 	return io.ReadAll(f)
 }
 
@@ -64,28 +85,48 @@ func (s store) Save(data []byte) error { return s.replace("state.json", data) }
 
 func (s store) Hold(id string) error { return s.replace(holdName, []byte(id+"\n")) }
 
-// Held asks for a plain file: systemd would not see a link that leads nowhere.
+// Held goes by the name alone, as the folder has it. Whatever has become of the
+// file itself, damaged, empty or with other rights, it still says sealed.
 func (s store) Held() (bool, error) {
-	info, err := os.Lstat(filepath.Join(s.dir, holdName))
+	d, err := platform.OpenDirNoFollow(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
-	if err == nil && !info.Mode().IsRegular() {
-		err = errors.New("the hold is not a file")
+	if err != nil {
+		return false, err
 	}
-	return err == nil, err
+	defer d.Close()
+	names, err := d.Readdirnames(-1)
+	if !slices.Contains(names, holdName) {
+		return false, err
+	}
+	_, err = os.Stat(filepath.Join(s.dir, holdName)) // systemd follows a link too
+	return true, err
 }
 
 func (s store) Unhold() error {
-	if err := os.Remove(filepath.Join(s.dir, holdName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if held, err := s.Held(); !held {
 		return err
 	}
-	return s.sync()
+	d, err := s.folder()
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := os.Remove(filepath.Join(s.dir, holdName)); err != nil {
+		return err
+	}
+	return d.Sync()
 }
 
 // replace writes a file in one step: whenever the machine stops, the old one
 // is there or the new one, and after a return without error the new one.
 func (s store) replace(name string, data []byte) error {
+	d, err := s.folder()
+	if err != nil {
+		return err
+	}
+	defer d.Close()
 	path := filepath.Join(s.dir, name)
 	f, err := platform.OpenNoFollow(path+".new", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
@@ -98,36 +139,40 @@ func (s store) replace(name string, data []byte) error {
 	if err := os.Rename(path+".new", path); err != nil {
 		return err
 	}
-	return s.sync()
+	return d.Sync()
 }
 
-func (s store) sync() error {
-	d, err := platform.OpenDirNoFollow(s.dir)
+// Audit adds a line and reads it back. What an earlier try left unfinished, as
+// on a full disk, stays on a line of its own.
+func (s store) Audit(line []byte) error {
+	d, err := s.folder()
 	if err != nil {
 		return err
 	}
-	return errors.Join(d.Sync(), d.Close())
-}
-
-// Audit adds a line and reads it back.
-func (s store) Audit(line []byte) error {
+	defer d.Close()
 	f, err := platform.OpenNoFollow(filepath.Join(s.dir, "audit.log"), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	size := func() int64 {
+		info, err := f.Stat()
+		if err != nil {
+			return 0 // endsWith fails then
+		}
+		return info.Size()
+	}
 	line = append(line, '\n')
+	if n := size(); n > 0 && endsWith(f, n, []byte("\n")) != nil {
+		line = append([]byte("\n"), line...)
+	}
 	if _, err := f.Write(line); err != nil {
 		return err
 	}
-	if err := errors.Join(f.Sync(), s.sync()); err != nil {
+	if err := errors.Join(f.Sync(), d.Sync()); err != nil {
 		return err
 	}
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	return endsWith(f, info.Size(), line)
+	return endsWith(f, size(), line)
 }
 
 func endsWith(f io.ReaderAt, size int64, line []byte) error {

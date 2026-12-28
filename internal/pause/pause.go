@@ -7,7 +7,10 @@
 // system, so that a test can put an event or a crash between any two steps.
 package pause
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 const (
 	// Name is the name under which this binary is the command.
@@ -128,6 +131,14 @@ func (r *refusal) Error() string {
 }
 
 func refuse(code string) *refusal { return &refusal{code: code} }
+
+func codeOf(err error) string {
+	var r *refusal
+	if errors.As(err, &r) {
+		return r.code
+	}
+	return ""
+}
 
 func (r *refusal) of(runner int64) *refusal   { r.runner = runner; return r }
 func (r *refusal) because(err error) *refusal { r.cause = err; return r }

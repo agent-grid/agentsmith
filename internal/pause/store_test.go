@@ -23,14 +23,6 @@ func testStore(t *testing.T) store {
 	return store{dir: dir, trust: config.SystemTrust()}
 }
 
-func codeOf(err error) string {
-	var r *refusal
-	if errors.As(err, &r) {
-		return r.code
-	}
-	return ""
-}
-
 func TestLock(t *testing.T) {
 	s := testStore(t)
 	unlock, err := s.Lock()
@@ -70,9 +62,6 @@ func TestLock(t *testing.T) {
 
 func TestStateFiles(t *testing.T) {
 	s := testStore(t)
-	if data, err := s.Load(); data != nil || err != nil {
-		t.Fatalf("no state: %q, %v", data, err)
-	}
 	for _, want := range []string{"a long first one", "short"} {
 		if err := s.Save([]byte(want)); err != nil {
 			t.Fatal(err)
@@ -102,22 +91,137 @@ func TestStateFiles(t *testing.T) {
 	}
 	held(false)
 
-	// Nothing is written through a link, and a link is no hold.
+	// Nothing is written through a link.
 	other := filepath.Join(s.dir, "other")
 	if err := os.WriteFile(other, []byte("kept"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"state.json.new", holdName, "audit.log"} {
+	for _, name := range []string{"state.json.new", holdName + ".new", "audit.log"} {
 		testutil.Symlink(t, other, filepath.Join(s.dir, name))
 	}
-	if s.Save([]byte("x")) == nil || s.Audit([]byte("x")) == nil {
+	if s.Save([]byte("x")) == nil || s.Hold("x") == nil || s.Audit([]byte("x")) == nil {
 		t.Fatal("written through a link")
 	}
-	if held, err := s.Held(); held || err == nil {
-		t.Fatalf("a link is taken for a hold: %v, %v", held, err)
-	}
+	held(false) // a hold that was not finished is none
 	if data, _ := os.ReadFile(other); string(data) != "kept" {
 		t.Fatalf("%q", data)
+	}
+}
+
+// spoil has what can become of the state file and of its folder. In no such
+// case is a state read.
+var spoil = map[string]func(t *testing.T, dir string) error{
+	"missing":                     func(_ *testing.T, dir string) error { return os.Remove(filepath.Join(dir, "state.json")) },
+	"a file that others can read": func(_ *testing.T, dir string) error { return os.Chmod(filepath.Join(dir, "state.json"), 0o640) },
+	"a file that others can write": func(_ *testing.T, dir string) error {
+		return os.Chmod(filepath.Join(dir, "state.json"), 0o602)
+	},
+	"too long": func(_ *testing.T, dir string) error {
+		return os.Truncate(filepath.Join(dir, "state.json"), maxState+1)
+	},
+	"a link": func(t *testing.T, dir string) error {
+		state, moved := filepath.Join(dir, "state.json"), filepath.Join(dir, "moved")
+		err := os.Rename(state, moved)
+		testutil.Symlink(t, moved, state)
+		return err
+	},
+	"a pipe": func(_ *testing.T, dir string) error {
+		state := filepath.Join(dir, "state.json")
+		return errors.Join(os.Remove(state), syscall.Mkfifo(state, 0o600))
+	},
+	"a folder that others can enter": func(_ *testing.T, dir string) error { return os.Chmod(dir, 0o750) },
+	"no folder": func(t *testing.T, dir string) error {
+		moved := filepath.Join(t.TempDir(), "moved")
+		return os.Rename(dir, moved)
+	},
+	"a folder behind a link": func(t *testing.T, dir string) error {
+		moved := filepath.Join(t.TempDir(), "moved")
+		err := os.Rename(dir, moved)
+		testutil.Symlink(t, moved, dir)
+		return err
+	},
+}
+
+func TestNoStateIsRead(t *testing.T) {
+	for name, do := range spoil {
+		s := testStore(t)
+		if err := errors.Join(s.Save([]byte("text")), do(t, s.dir)); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := s.Load(); err == nil {
+			t.Errorf("%s: %q", name, data)
+		}
+		if strings.Contains(name, "folder") && (s.Save([]byte("x")) == nil || s.Hold("x") == nil || s.Audit([]byte("x")) == nil) {
+			t.Errorf("%s: something was written", name)
+		}
+	}
+	if os.Geteuid() != 0 {
+		s := testStore(t)
+		if err := s.Save([]byte("text")); err != nil {
+			t.Fatal(err)
+		}
+		if s.trust.EUID++; true {
+			if data, err := s.Load(); err == nil {
+				t.Errorf("of another account: %q", data)
+			}
+		}
+	}
+}
+
+// Whatever has the name of the hold says sealed, also in a folder with other
+// rights. Only one that systemd would not see is an error besides.
+func TestAnyHoldCounts(t *testing.T) {
+	for name, tc := range map[string]struct {
+		do     func(t *testing.T, dir, hold string) error
+		unseen bool
+	}{
+		"empty":            {func(_ *testing.T, _, hold string) error { return os.Truncate(hold, 0) }, false},
+		"damaged":          {func(_ *testing.T, _, hold string) error { return os.WriteFile(hold, []byte{0, 1}, 0o600) }, false},
+		"no rights at all": {func(_ *testing.T, _, hold string) error { return os.Chmod(hold, 0) }, false},
+		"everybody's":      {func(_ *testing.T, _, hold string) error { return os.Chmod(hold, 0o666) }, false},
+		"a folder": {func(_ *testing.T, _, hold string) error {
+			return errors.Join(os.Remove(hold), os.Mkdir(hold, 0o700))
+		}, false},
+		"a link that leads nowhere": {func(t *testing.T, dir, hold string) error {
+			err := os.Remove(hold)
+			testutil.Symlink(t, filepath.Join(dir, "none"), hold)
+			return err
+		}, true},
+		"in a folder of everybody": {func(_ *testing.T, dir, _ string) error { return os.Chmod(dir, 0o777) }, false},
+	} {
+		s := testStore(t)
+		if err := errors.Join(s.Hold("id"), tc.do(t, s.dir, filepath.Join(s.dir, holdName))); err != nil {
+			t.Fatal(err)
+		}
+		if held, err := s.Held(); !held || tc.unseen != (err != nil) {
+			t.Errorf("%s: %v, %v", name, held, err)
+		}
+		if strings.Contains(name, "folder of everybody") && s.Unhold() == nil {
+			t.Errorf("%s: removed", name)
+		}
+		if err := os.Chmod(s.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Unhold(); err != nil {
+			t.Errorf("%s: not removed: %v", name, err)
+		}
+		if held, err := s.Held(); held || err != nil {
+			t.Errorf("%s: still there: %v, %v", name, held, err)
+		}
+	}
+
+	// Without a folder there is none, and nothing to remove. A folder that can't
+	// be read says nothing.
+	s := testStore(t)
+	s.dir = filepath.Join(s.dir, "none")
+	if held, err := s.Held(); held || err != nil || s.Unhold() != nil {
+		t.Errorf("without a folder: %v, %v", held, err)
+	}
+	if err := os.WriteFile(s.dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := s.Held(); held || err == nil || s.Unhold() == nil {
+		t.Errorf("a file in place of the folder: %v, %v", held, err)
 	}
 }
 
@@ -149,6 +253,16 @@ func TestAuditOnlyAdds(t *testing.T) {
 	data, err := os.ReadFile(file)
 	if info, _ := os.Stat(file); err != nil || !bytes.Equal(data, []byte("first\nsecond\n")) || info.Mode().Perm() != 0o600 {
 		t.Fatalf("%q, %v", data, err)
+	}
+	// What a full disk left of an earlier line stays on its own.
+	if err := os.WriteFile(file, append(data, "thi"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Audit([]byte("fourth")); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(file); string(data) != "first\nsecond\nthi\nfourth\n" {
+		t.Fatalf("%q", data)
 	}
 	for _, other := range []string{"", "second", "first\nsecond\nthird\n", "first\nsecnod\n"} {
 		if endsWith(strings.NewReader(other), int64(len(other)), []byte("second\n")) == nil {
