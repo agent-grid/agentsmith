@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
-	"regexp"
 	"testing"
 	"time"
 
@@ -15,12 +14,12 @@ import (
 func TestScalerHold(t *testing.T) {
 	s := openTokens(t)
 	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
-	roster := []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a", Labels: []string{"ci"}, Defaults: []string{"Linux"}}}
+	roster := []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a"}}
 	if _, err := s.AskHold(ctx, "m1", nil, now); err == nil {
 		t.Error("a hold without runners was asked for")
 	}
 	h, err := s.AskHold(ctx, "m1", roster, now)
-	if err != nil || !regexp.MustCompile(`^agentsmith-stop-1-[0-9a-f]{8}$`).MatchString(h.Label()) {
+	if err != nil {
 		t.Fatal(h, err)
 	}
 	if _, err := s.AskHold(ctx, "m1", roster, now); !errors.Is(err, ErrHoldOpen) {
@@ -87,8 +86,8 @@ func TestScalerHold(t *testing.T) {
 	if got, err := s.ScalerHolds(ctx); err != nil || len(got) != 0 {
 		t.Fatalf("%+v, %v", got, err)
 	}
-	if next, err := s.AskHold(ctx, "m1", roster, now); err != nil || next.ID <= h.ID || next.Nonce == h.Nonce {
-		t.Fatalf("the label was used again: %+v, %v", next, err)
+	if next, err := s.AskHold(ctx, "m1", roster, now); err != nil || next.ID <= h.ID {
+		t.Fatalf("the number was used again: %+v, %v", next, err)
 	}
 	addStop(t, s, "m2", now)
 	if _, err := s.AskHold(ctx, "m2", roster, now); !errors.Is(err, ErrHoldOpen) {
@@ -96,6 +95,26 @@ func TestScalerHold(t *testing.T) {
 	}
 	if err := s.ReleaseHold(ctx, 99, now, ""); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("an unknown hold: %v", err)
+	}
+}
+
+// A stop that was written down and not sent gives its hold back.
+func TestScalerHoldOfUnsentStop(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
+	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := api.ScalerAction{ID: addStop(t, s, "m1", now), MachineID: "m1", Action: "stop", Tries: 1, TriedAt: &now}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE scaler_holds SET action_id = ? WHERE id = ?`, a.ID, h.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelUnsentStop(ctx, now, a, api.ScalerAction{}, "slow"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ScalerHolds(ctx); err != nil || len(got) != 1 || got[0].ActionID != 0 || got[0].Phase != HoldWanted {
+		t.Fatalf("%+v, %v", got, err)
 	}
 }
 

@@ -2,12 +2,9 @@ package store
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/scaler"
@@ -38,7 +35,6 @@ var ErrHoldSent = errors.New("a stop under this hold is not over")
 
 type ScalerHold struct {
 	ID        int64
-	Nonce     string // a restored database counts its ids again, GitHub keeps old labels
 	MachineID string
 	Phase     string
 	Roster    []scaler.Listener
@@ -48,11 +44,6 @@ type ScalerHold struct {
 	Reason    string
 }
 
-// Label is what the machine's runners carry while they are held.
-func (h ScalerHold) Label() string {
-	return scaler.HoldLabel + strconv.FormatInt(h.ID, 10) + "-" + h.Nonce
-}
-
 // AskHold writes down that the machine's runners are to be held, and which.
 func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Listener, now time.Time) (h ScalerHold, err error) {
 	if len(roster) == 0 {
@@ -60,10 +51,6 @@ func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Lis
 	}
 	raw, err := json.Marshal(roster)
 	if err != nil {
-		return h, err
-	}
-	nonce := make([]byte, 4)
-	if _, err := rand.Read(nonce); err != nil {
 		return h, err
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -79,8 +66,8 @@ func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Lis
 	if open > 0 {
 		return h, ErrHoldOpen
 	}
-	h = ScalerHold{Nonce: hex.EncodeToString(nonce), MachineID: machine, Phase: HoldWanted, Roster: roster, Since: Time(Unix(now))}
-	res, err := tx.ExecContext(ctx, `INSERT INTO scaler_holds (nonce, machine_id, phase, roster, since) VALUES (?, ?, ?, ?, ?)`, h.Nonce, machine, h.Phase, raw, Unix(now))
+	h = ScalerHold{MachineID: machine, Phase: HoldWanted, Roster: roster, Since: Time(Unix(now))}
+	res, err := tx.ExecContext(ctx, `INSERT INTO scaler_holds (machine_id, phase, roster, since) VALUES (?, ?, ?, ?)`, machine, h.Phase, raw, Unix(now))
 	if err != nil {
 		return h, err
 	}
@@ -92,7 +79,7 @@ func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Lis
 
 // ScalerHolds are those not closed, oldest first.
 func (s *Store) ScalerHolds(ctx context.Context) ([]ScalerHold, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, nonce, machine_id, phase, roster, since, action_id, release_at, reason FROM scaler_holds WHERE phase <> 'closed' ORDER BY id`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, machine_id, phase, roster, since, action_id, release_at, reason FROM scaler_holds WHERE phase <> 'closed' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +89,7 @@ func (s *Store) ScalerHolds(ctx context.Context) ([]ScalerHold, error) {
 		var h ScalerHold
 		var roster string
 		var since, release int64
-		if err := rows.Scan(&h.ID, &h.Nonce, &h.MachineID, &h.Phase, &roster, &since, &h.ActionID, &release, &h.Reason); err != nil {
+		if err := rows.Scan(&h.ID, &h.MachineID, &h.Phase, &roster, &since, &h.ActionID, &release, &h.Reason); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(roster), &h.Roster); err != nil {
@@ -138,7 +125,7 @@ func (s *Store) ReleaseHold(ctx context.Context, id int64, now time.Time, reason
 	return nil // released already
 }
 
-// CloseHold: every runner has its own labels back.
+// CloseHold: the runners take jobs again.
 func (s *Store) CloseHold(ctx context.Context, id int64, now time.Time) error {
 	return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_holds SET phase = 'closed', closed_at = ? WHERE id = ? AND phase = 'release'`, Unix(now), id))
 }

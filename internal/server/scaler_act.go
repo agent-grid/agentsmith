@@ -393,7 +393,10 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		if hold, err = s.scaler.holdOf(ctx, row.MachineID); err != nil {
 			return broken(err)
 		} else if hold == 0 {
-			return no(refusedNoHold, "")
+			// An earlier try may still turn the machine off: keep looking.
+			why := no(refusedNoHold, "")
+			why.KeepOpen = row.ID != 0
+			return why
 		}
 	}
 
@@ -467,7 +470,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		}
 		if why.Reason != "" {
 			why.Machine, why.Stop = row.MachineID, stop // a reason about no one machine as well
-			why.KeepOpen = row.ID != 0 && restricted
+			why.KeepOpen = row.ID != 0 && (restricted || why.Reason == refusedNoHold)
 			if !stop {
 				why.Requires = row.Requires
 			}
@@ -696,8 +699,6 @@ type runnerNow struct {
 	name         string
 	online, busy bool
 	labels       []string
-	custom       []string // of labels, those that are not GitHub's own
-	kindsKnown   bool     // GitHub said of every label whether it is its own
 }
 
 // sharedList is one read of GitHub's runners of a scope, for every machine that
@@ -809,16 +810,8 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 			return nil, errors.New("GitHub did not say whether a runner is online or busy")
 		}
 		n := runnerNow{id: r.ID, name: r.Name, online: *r.Status == "online", busy: *r.Busy}
-		n.kindsKnown = true
 		for _, l := range r.Labels {
 			n.labels = append(n.labels, l.Name)
-			switch l.Type {
-			case "custom":
-				n.custom = append(n.custom, l.Name)
-			case "read-only":
-			default:
-				n.kindsKnown = false
-			}
 		}
 		list = append(list, n)
 	}

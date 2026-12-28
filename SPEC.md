@@ -2502,9 +2502,9 @@ What was decided is checked again on what is read right before, and only then se
 6. Azure is asked, once.
 7. Azure is read every 10 seconds until it says `running` or `deallocated`, and after a start until the machine is seen. Only then is it recorded; `starting` is not on. The first time a stop is confirmed marks the machine as stopped on purpose (§3.2, `scaler`), in the same transaction and once: a later look or a restart does not set it again. A start clears the mark when it is sent. A mark that can't be written is logged and holds nothing up.
 
-**The hold before a stop.** GitHub can give a machine a job between the last look at it and the call to Azure, and that job would be lost. So a stop is sent only while new jobs are held back from the machine. AgentSmith changes no runner that it did not create or adopt: whoever owns the runners holds them, and AgentSmith writes down what it asked for (`scaler_holds`). Each hold is for one machine and one stop, and has a label of its own, `agentsmith-stop-<number>-<random>`, that is never used again. A machine has at most one that is not closed, and none is asked for while a start or stop of it is under way.
+**The hold before a stop.** GitHub can give a machine a job between the last look at it and the call to Azure, and that job would be lost. So a stop needs a hold on new jobs of its machine. AgentSmith changes no runner that it did not create or adopt; it writes down which runners are to be held (`scaler_holds`), and how they are held is not part of this yet (#711). Each hold is for one machine and one stop. A machine has at most one that is not closed, and none is asked for while a start or stop of it is under way.
 
-- In the transaction that writes a stop, the hold must be this machine's, still wanted, asked for at most 15 minutes ago (`store.HoldSendFor`), and tied to no other stop. Every further try of the same stop asks this again. Without it there is no stop (`no_hold`); there is no way around it.
+- In the transaction that writes a stop, the hold must be this machine's, still wanted, asked for at most 15 minutes ago (`store.HoldSendFor`), and tied to no other stop. Every further try of the same stop asks this again. Without it there is no stop (`no_hold`); there is no way around it. A further try that is refused for this leaves the stop open: it is followed until Azure says how it ended. A stop that was written down and then not sent gives its hold back.
 - A hold is not released while the stop sent under it is not over.
 - **Nothing asks for a hold yet**, so no machine is stopped for real. A dry run needs none and decides as before.
 
@@ -2539,7 +2539,7 @@ Anything not known refuses it, with a reason in the refusals: `switched_off`, `n
 | `runners_stale` | a start or stop is due, the machine's runner list is older than 90 seconds and could not be read | warning |
 | `starts_held` | for 5 minutes starts for jobs over the wait limit are held back because no request is left to ask for a job (`job_not_checked`); says how many machines. Gone at the first decision that can ask | warning |
 
-**What remains.** The runners are only observed, so they can't be told to take no more jobs. GitHub can give a machine a job in the seconds between step 4 and the stop. That job is lost. It is looked for afterwards, for 6 hours, and named in `lost_job`.
+**What remains.** A job that GitHub gave a machine in the seconds between step 4 and a stop is lost. The hold is there to prevent that; until one can be put on, no stop is sent. After every stop such a job is looked for, for 6 hours, and named in `lost_job`.
 
 ## 4. Security model
 

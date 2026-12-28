@@ -3,16 +3,14 @@
 package server
 
 import (
-	"net/http"
+	"context"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
-	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
-	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // Without a hold on new jobs of that machine Azure is not asked to stop it. A
@@ -74,30 +72,23 @@ func TestScalerStopNeedsHold(t *testing.T) {
 	}
 }
 
-// GitHub's own labels are told from custom ones by what GitHub says, and one it
-// says nothing of makes the runner's labels unknown.
-func TestScalerLabelKinds(t *testing.T) {
-	const own, custom = `{"name":"Linux","type":"read-only"}`, `{"name":"ci","type":"custom"}`
-	for _, tc := range []struct {
-		labels string
-		known  bool
-	}{
-		{own + "," + custom, true},
-		{own + "," + custom + `,{"name":"x"}`, false},
-		{own + "," + custom + `,{"name":"x","type":"new"}`, false},
-	} {
-		ts := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"total_count":1,"runners":[{"id":7,"name":"build","status":"online","busy":false,"labels":[` + tc.labels + `]}]}`))
-		}))
-		client, err := github.New(ts.URL, "TESTTOKEN", "test")
-		if err != nil {
-			t.Fatal(err)
+// A stop that is under way without a hold, as after an update from before there
+// were any, is not sent again. It is followed until Azure says how it ended.
+func TestScalerStopFollowedWithoutHold(t *testing.T) {
+	l := idling(t)
+	l.az.quiet = true
+	l.untilSent("deallocate 1")
+	l.e.srv.scaler.holdOf = func(context.Context, string) (int64, error) { return 0, nil }
+	for range 3 {
+		l.minute()
+		l.wantSent("deallocate 1")
+		if rows := l.auto(); len(rows) != 1 || rows[0].EndedAt != nil {
+			t.Fatalf("no longer followed: %+v", rows)
 		}
-		list, err := listRunners(t.Context(), client, "acme")
-		ts.Close()
-		if err != nil || len(list) != 1 || list[0].kindsKnown != tc.known || !slices.Equal(list[0].custom, []string{"ci"}) {
-			t.Errorf("%s: %+v, %v", tc.labels, list, err)
-		}
+	}
+	l.az.power(0, vmDeallocated)
+	l.minute()
+	if rows := l.auto(); len(rows) != 1 || rows[0].Ended != "off" || l.mark(0) != api.StoppedByScaler {
+		t.Fatalf("the late stop is not recorded: %+v, mark %q", rows, l.mark(0))
 	}
 }

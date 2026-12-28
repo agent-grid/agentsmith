@@ -166,6 +166,9 @@ func (l *liveFixture) held(ctx context.Context, machine string) (int64, error) {
 		if h.MachineID != machine {
 			continue
 		}
+		if h.ActionID == 0 && now.Sub(h.Since) < store.HoldSendFor {
+			return h.ID, nil
+		}
 		err := st.ReleaseHold(ctx, h.ID, now, "test")
 		if errors.Is(err, store.ErrHoldSent) {
 			return h.ID, nil // another try of the same stop

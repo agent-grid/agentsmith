@@ -742,10 +742,9 @@ CREATE INDEX scaler_machine_calls ON scaler_actions(machine_id, id) WHERE kind='
 	`
 CREATE TABLE scaler_holds (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  nonce      TEXT NOT NULL,              -- with the id in the label, which is never used again
   machine_id TEXT NOT NULL,
   phase      TEXT NOT NULL,              -- hold, release or closed
-  roster     TEXT NOT NULL,              -- JSON: the runners and their own labels
+  roster     TEXT NOT NULL,              -- JSON: the runners
   since      INTEGER NOT NULL,
   action_id  INTEGER NOT NULL DEFAULT 0, -- the stop that was sent under it
   release_at INTEGER NOT NULL DEFAULT 0,
