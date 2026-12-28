@@ -725,6 +725,8 @@ func TestFailedReadInAFullSyncHidesNoJob(t *testing.T) {
 }
 
 // On-demand VMs, like the scaler, are wanted only for jobs the last read saw.
+// An idle runner without an agent takes one of those, never the job of an
+// earlier read, which may have started; that one stays in the count (#594).
 func TestBurstWantsOnlyJobsTheReadSaw(t *testing.T) {
 	e := queueTest(t, "acme/web")
 	b := burstDryRun()
@@ -746,10 +748,29 @@ func TestBurstWantsOnlyJobsTheReadSaw(t *testing.T) {
 			t.Fatalf("burst %+v, want %d called for", got, wanted)
 		}
 	}
+	idle := func(on bool) {
+		t.Helper()
+		if err := e.s.Store.PutState(t.Context(), runnerPollStatusKey+"acme/web", runnerPollStatus{CheckedAt: e.now}); err != nil {
+			t.Fatal(err)
+		}
+		query := `DELETE FROM gh_runners WHERE id = 301`
+		if on {
+			query = `INSERT INTO gh_runners (repo, id, name, os, status, busy, labels_json, seen_at)
+				VALUES ('acme/web', 301, 'vm-301', 'Linux', 'online', 0, '["self-hosted","linux","big"]', ` + strconv.FormatInt(e.now.Unix(), 10) + `)`
+		}
+		if _, err := e.s.Store.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
 	want(2, false)
+	idle(true)
+	want(1, false)
+	idle(false)
 	e.hub.edit(func() { e.hub.fail = func(path string) bool { return strings.HasSuffix(path, "/runs/2/jobs") } })
 	e.read(2 * time.Minute)
 	want(1, true)
+	idle(true)
+	want(0, true)
 }
 
 // A sync on request without "full" is the fast read only while the full sync is

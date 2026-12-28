@@ -780,9 +780,8 @@ function panelWith(headKids, right, body, flush = false) {
 // The two job tables answer different questions, so they have different
 // columns: live work (state, wait so far, time running) and finished work
 // (result, queue time, duration, when it finished).
-// A time still counting up: muted "elapsed" styling, no trailing ellipsis.
-function elapsedCell(since, title) {
-  const s = elapsed(since);
+// A time so far, in seconds: muted "elapsed" styling, no trailing ellipsis.
+function elapsedCell(s, title) {
   return isNum(s) ? h('span', { class: 'elapsed', title }, fmtDur(s)) : null;
 }
 
@@ -793,8 +792,8 @@ function liveTable(jobs) {
     { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
     { label: 'Ran on', cell: j => ui.ranOnCell(j) },
-    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : j.unconfirmed ? unconfirmedCell(j) : elapsedCell(j.created_at, 'Waiting so far')) },
-    { label: 'Running for', num: true, cell: j => (j.status !== 'in_progress' ? null : j.unconfirmed || j.probably_finished_at ? unconfirmedCell(j) : elapsedCell(j.started_at, 'Running so far')) },
+    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : j.unconfirmed ? unconfirmedCell(j) : elapsedCell(ui.waitedSoFar(j), 'Waited when GitHub was last read for this job')) },
+    { label: 'Running for', num: true, cell: j => (j.status !== 'in_progress' ? null : j.unconfirmed || j.probably_finished_at ? unconfirmedCell(j) : elapsedCell(elapsed(j.started_at), 'Running so far')) },
   ], jobs, { rowKey: j => `job:${j.id}`, rowHref: ui.jobHref });
 }
 
