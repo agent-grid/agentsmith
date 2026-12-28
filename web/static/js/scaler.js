@@ -94,6 +94,7 @@ const REASON = {
   wake_labels: 'the requested labels cannot start this machine',
   route_covered: 'a matching runner is free or starting',
   held: 'held by a label',
+  hands_off: 'the owner has not authorized this machine',
   reserved: 'kept for one kind of work',
   draining: 'being taken out of service',
   busy_unknown: 'can\'t read whether it is idle',

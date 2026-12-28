@@ -2326,6 +2326,26 @@ The other half of on-demand capacity (#637, related to #504): a fixed list of ma
 | `min_on` | `[]` | at most 50 | `{labels, on}`: so many machines stay on for jobs that ask for these labels. It never starts one |
 | `assumed_start_s` | 0 | 0–3600 | from the start to a runner that is online, until it is measured. 0: not known |
 
+**Owner exclusions and longer waits (#753).** Existing installations keep their current behavior until the owner of the server data directory enrolls the pool. No dashboard, agent or MCP write can edit or disable this record. Run the following locally against the existing database, with `--data-dir DIR` if needed.
+
+| Command after `agentsmith server scaler handsoff` | Effect |
+|---|---|
+| `show` | Read the record and a fresh receipt in one transaction. Version 0 means never enrolled. |
+| `set < inventory.json` | Validate a proposed full replacement and print the differences on stderr. Nothing changes. |
+| `set --apply [--allow-drop] [--wait 2m] < inventory.json` | Print the differences first. Commit only against the submitted version, audit as `scaler_handsoff`, then print the new version and receipt on stdout. |
+
+```json
+{"version":0,"controller":"owner","machines":[{"machine_id":"build-1","azure_id":"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/ci/providers/Microsoft.Compute/virtualMachines/vm-1","hands_off":true,"reason":"maintenance","idle_s":900,"shutdown_protected":true}]}
+```
+
+Every field must appear once. Supply the previous version and exact configured machine and Azure resource ids, at most 200 pairs. Duplicates, unknown fields, nulls and partial entries fail. `reason` is a short public code (lowercase letter followed by up to 47 lowercase letters, digits, underscores or hyphens), required when excluded, otherwise allowed to be empty. Never include credentials. `idle_s` is 0–86400. Always take the longer of this and the pool wait, including work history, cost estimates and the due time. `shutdown_protected` is the owner's statement that independent shutdown protection remains in place, including during maintenance. It cannot satisfy the separate cloud checks. A rule covers only its exact pair. An unlisted or changed pair, a missing rule or absent protection blocks that machine. Removing any pair requires `--allow-drop` and no open work for that pair. No other pair inherits its permission. An unreadable enrolled inventory blocks the pool.
+
+Start with both switches off, no real action, permit or hold open and the complete list under `owner`. Compare the returned inventory with the owner's list. Preview decisions are allowed in this mode, real ones are not. For transfer, first stop the old controller and verify it cannot restart. Publishing `controller: "scaler"` attests to that check. It requires both switches off, no open work, the complete current list and the same restrictions, including independent shutdown protection for every pair. Read back and compare before separately enabling power through the dashboard. For takeback turn both switches off first, settle every action and release every hold, change only the controller to `owner` and verify that receipt before the old controller takes over. Never run both. Do this before downgrading to software that does not check the inventory.
+
+Protection starts at commit. The database stores the version, change time and continuous exclusion times (Unix seconds). Every update increments the version. No refresh or laptop connection is needed, and no exclusion expires. The settings card shows the reason, age and effective idle wait, warns after 24 hours and reports mismatches. An excluded machine still counts against power and cost limits. It cannot cover a spare or a restart. No new hold, permit, start, stop or retry is allowed, including for a manual start. The scaler never adopts runners or changes their labels. Each new effect checks the owner's rules inside its write transaction. A changed version invalidates a final send check before the claim or `possibly_sent` write. Recovery, alarms, release and thaw continue.
+
+The receipt's `status` lists configured pairs, the effective wait in seconds and open states. Only `protected_clear` at the current version for the exact pair says this scaler has no work open and cannot begin any. In owner mode also verify the other controller's exclusion. `protected_pending` means protection is saved but a start, stop, permit, unresolved request (`possibly_sent`) or hold including release is still open. `blocked` and `available` never authorize maintenance. `--wait` prints changed receipts as JSON lines until all requested exclusions are clear, the version changes or the duration runs out. Timeout exits 3 and leaves protection in force. On any error, lost response or change of version, read back before proceeding. Exit 0 alone does not attest to a particular pair.
+
 What a machine costs an hour is `vm_prices`, by its display name, and the limit for a UTC day is `vm_limit` (§3.9). Without a price for a machine it is never started, and without a limit none is.
 
 #### Turning it on and off

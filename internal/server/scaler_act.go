@@ -611,6 +611,10 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		return false, readAt, why, nil
 	}
 	i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID && m.Listed })
+	if in.HandsOffVersion != 0 {
+		check.HandsOffVersion, check.Policy = in.HandsOffVersion, &policy
+		check.IdleFrom = in.Machines[i].IdleFrom
+	}
 	check.WakeLabels = in.Machines[i].WakeLabels
 	if row.Action == "start" && row.ID == 0 {
 		id := strconv.FormatInt(jobID, 10)
@@ -641,6 +645,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	// Recheck found this listed machine. Bind the transaction to the same
 	// policy even if the operator changes it between this read and the write.
 	err = s.Store.SendScalerAction(ctx, now, row, check)
+	if errors.Is(err, store.ErrHandsOff) || errors.Is(err, store.ErrHandsOffRead) {
+		return false, readAt, scaler.Refusal{Reason: scaler.HandsOff}, nil
+	}
 	if errors.Is(err, store.ErrScalerClaimed) {
 		return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
 	}

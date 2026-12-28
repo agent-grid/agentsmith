@@ -34,6 +34,7 @@ const (
 const (
 	Stale          = "jobs_stale"     // the demand was not read recently: nothing is decided
 	Held           = "held"           // someone holds the machine
+	HandsOff       = "hands_off"      // the owner has not delegated this machine
 	Reserved       = "reserved"       // kept for one kind of work
 	WakeLabels     = "wake_labels"    // not a requirement that may start this machine
 	RouteCovered   = "route_covered"  // a matching listener is free or on its way
@@ -125,13 +126,15 @@ type Slot struct {
 // Machine is the capacity of one machine. Machines that are not Listed only
 // count for what they serve.
 type Machine struct {
-	ID       string
-	Listed   bool
-	Power    Power
-	Busy     Busy
-	BusyWhy  string    // for BusyNotKnown
-	IdleFrom time.Time // for Idle
-	OnFrom   time.Time // since when it is seen on
+	ID        string
+	Listed    bool
+	Power     Power
+	Busy      Busy
+	BusyWhy   string        // for BusyNotKnown
+	IdleFrom  time.Time     // for Idle
+	IdleFloor time.Duration // owner minimum, never shortens the pool wait
+	HandsOff  bool          // no new action, including in the dry run
+	OnFrom    time.Time     // since when it is seen on
 	// AgentAt is the last call of its agent, and OnlineAt the newest list that
 	// has a runner of it online: what speaks for it being on (Input.Known).
 	AgentAt, OnlineAt time.Time
@@ -217,7 +220,7 @@ func (m Machine) MayWake(req string) bool {
 
 // serving: work for req would reach it now.
 func (m Machine) serving(req string) bool {
-	return m.Power == On && !m.Draining && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online && s.Serves[req] })
+	return m.Power == On && !m.Draining && !m.HandsOff && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online && s.Serves[req] })
 }
 
 // Open is a start or stop decided earlier that is not over.
@@ -329,10 +332,11 @@ type End struct {
 // Input is what one decision is made from. Demand is confirmed by its source;
 // with Stale it is not recent, and nothing is decided.
 type Input struct {
-	Now      time.Time
-	Stale    bool
-	Settings Settings
-	Demand   []Demand
+	HandsOffVersion int64
+	Now             time.Time
+	Stale           bool
+	Settings        Settings
+	Demand          []Demand
 	// Misses holds the first of consecutive complete observations, by action.
 	Misses map[int64]ListenerMiss
 	// Woken names successful assignments and spent replacements.
@@ -595,7 +599,7 @@ func (d *decider) settle() {
 			} else if d.in.Now.Sub(since) >= StartTimeout {
 				how = EndFailed
 			}
-		case !d.in.Stale && d.in.Now.Sub(o.At) >= d.window()+d.in.Settings.Idle && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }):
+		case !d.in.Stale && d.in.Now.Sub(o.At) >= d.window()+m.IdleWait(d.in.Settings) && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }):
 			how = EndDone
 		}
 		// A late request with an unknown outcome still owns its jobs.
@@ -714,6 +718,9 @@ func (d *decider) start() {
 	covered := d.claims
 	var free []*spare
 	for _, m := range d.in.Machines {
+		if m.HandsOff {
+			continue
+		}
 		if o, ok := d.started[m.ID]; ok && m.Listed {
 			if o.Late(d.in.Now) {
 				continue
@@ -742,7 +749,7 @@ func (d *decider) start() {
 	// directly. Shared routes retain their stricter spare rule.
 	need = slices.DeleteFunc(need, func(w Demand) bool {
 		ordinary := slices.ContainsFunc(d.in.Machines, func(m Machine) bool {
-			return m.Listed && m.ID != d.in.Replace[w.ID] && m.WakeLabels == nil && m.Power != On && d.started[m.ID].Machine == "" && m.serves(w.Requires)
+			return m.Listed && !m.HandsOff && m.ID != d.in.Replace[w.ID] && m.WakeLabels == nil && m.Power != On && d.started[m.ID].Machine == "" && m.serves(w.Requires)
 		})
 		return !ordinary && take(free, w.Requires)
 	})
@@ -763,7 +770,7 @@ func (d *decider) mismatch() map[string]bool {
 	var free []*spare
 	for _, m := range d.in.Machines {
 		for _, s := range m.Slots {
-			if m.Power == On && !m.Draining && s.Free && !d.stopping[m.ID] {
+			if m.Power == On && !m.HandsOff && !m.Draining && s.Free && !d.stopping[m.ID] {
 				free = append(free, &spare{Slot: s})
 			}
 		}
@@ -780,7 +787,7 @@ func (d *decider) mismatch() map[string]bool {
 		}
 		mm := Mismatch{Requires: w.Requires, Demand: []string{w.ID}}
 		for _, m := range d.in.Machines {
-			if m.ID != "" && m.Power == On && !m.Draining && !d.stopping[m.ID] && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Free && s.Near[w.Requires] }) {
+			if m.ID != "" && m.Power == On && !m.HandsOff && !m.Draining && !d.stopping[m.ID] && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Free && s.Near[w.Requires] }) {
 				mm.Machines = append(mm.Machines, m.ID)
 			}
 		}
@@ -946,7 +953,7 @@ func (d *decider) peerHoldAfter(candidate Machine, req, stopping string) string 
 		return ""
 	}
 	for _, m := range d.in.Machines {
-		if m.ID == candidate.ID || m.Draining || d.stopping[m.ID] || !m.serves(req) ||
+		if m.ID == candidate.ID || m.HandsOff || m.Draining || d.stopping[m.ID] || !m.serves(req) ||
 			stopping != "" && (m.ID == stopping || d.stopped[m.ID]) {
 			continue
 		}
@@ -1038,6 +1045,8 @@ func (d *decider) candidates(req, except string) []Machine {
 // aside.
 func (d *decider) cantStart(m Machine, req string) string {
 	switch {
+	case m.HandsOff:
+		return HandsOff
 	case m.Power != Off:
 		return PowerUnknown
 	case m.Draining:
@@ -1056,6 +1065,8 @@ func (d *decider) cantStart(m Machine, req string) string {
 	return ""
 }
 
+func (m Machine) IdleWait(set Settings) time.Duration { return max(m.IdleFloor, set.Idle) }
+
 // CantStop is why a machine may not be stopped, whatever the others do; "" when
 // it may, and also while it is busy or not idle for long enough: due is false
 // then. The same check goes right before a real stop, on a machine read again.
@@ -1063,13 +1074,15 @@ func CantStop(m Machine, set Settings, now time.Time) (due bool, why string) {
 	switch {
 	case m.Power != On:
 		return false, ""
+	case m.HandsOff:
+		return false, HandsOff
 	case m.Draining:
 		return false, Draining
 	case m.Busy == Working:
 		return false, ""
 	case m.Busy != Idle:
 		return false, BusyUnknown
-	case now.Sub(m.IdleFrom) < set.Idle:
+	case now.Sub(m.IdleFrom) < m.IdleWait(set):
 		return false, ""
 	case m.OffersUnknown || m.MissingListener:
 		return false, OffersUnknown
@@ -1143,7 +1156,7 @@ func (d *decider) hold() {
 	slices.Reverse(order)
 	for _, due := range []bool{false, true} {
 		for _, m := range order {
-			if can, _ := CantStop(m, d.in.Settings, d.in.Now); (m.Listed && can) != due || m.Power != On || m.Draining || d.stopping[m.ID] {
+			if can, _ := CantStop(m, d.in.Settings, d.in.Now); (m.Listed && can) != due || m.Power != On || m.HandsOff || m.Draining || d.stopping[m.ID] {
 				continue
 			}
 			for _, s := range m.Slots {

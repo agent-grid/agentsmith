@@ -30,6 +30,9 @@ const stopRecord = 5 * time.Second
 func (s *Server) sendStop(ctx context.Context, power machinePower, row *api.ScalerAction, hold int64, size string,
 	look func() (sent bool, readAt time.Time, why scaler.Refusal, err error)) (why scaler.Refusal, again bool, err error) {
 	request, err := s.Store.PermitStop(ctx, row.MachineID, row.AzureID, hold, s.Now())
+	if errors.Is(err, store.ErrHandsOff) || errors.Is(err, store.ErrHandsOffRead) {
+		return scaler.Refusal{Reason: scaler.HandsOff}, false, nil
+	}
 	if err != nil {
 		return why, false, err
 	}

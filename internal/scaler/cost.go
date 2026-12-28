@@ -51,7 +51,7 @@ func (d *decider) spend() {
 // least is what a start costs at the least: the start and the idle time before
 // the stop.
 func (d *decider) least(m Machine) float64 {
-	return *m.USDPerHour * (d.in.Settings.StartTime + d.in.Settings.Idle).Hours()
+	return *m.USDPerHour * (d.in.Settings.StartTime + m.IdleWait(d.in.Settings)).Hours()
 }
 
 // estimate is what starting step machines at a time would come to for the same

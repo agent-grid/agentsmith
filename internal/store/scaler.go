@@ -50,6 +50,15 @@ func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor st
 	if err != nil || reflect.DeepEqual(cur, next) {
 		return err
 	}
+	if next.StartEnabled && !cur.StartEnabled || next.StopEnabled && !cur.StopEnabled {
+		p, err := handsOff(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if p.Version != 0 && p.Controller != "scaler" {
+			return ErrHandsOff
+		}
+	}
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return err

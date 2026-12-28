@@ -106,8 +106,15 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	}) {
 		return ErrScalerSwitchedOff
 	}
+	idle, err := checkHandsOff(ctx, tx, a.MachineID, &a.AzureID, &check)
+	if err != nil {
+		return err
+	}
 	if a.Action == "stop" {
-		if err := check.beforeStop(ctx, tx, a, now, set.IdleS); err != nil {
+		if idle > 0 && (check.IdleFrom.IsZero() || now.Sub(check.IdleFrom) < time.Duration(idle)*time.Second) {
+			return ErrScalerWork
+		}
+		if err := check.beforeStop(ctx, tx, a, now, max(idle, set.IdleS)); err != nil {
 			return err
 		}
 	}

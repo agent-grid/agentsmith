@@ -123,6 +123,9 @@ func (s *Store) PermitStop(ctx context.Context, machine, azureID string, hold in
 		return r, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := checkHandsOff(ctx, tx, machine, &azureID, nil); err != nil {
+		return r, err
+	}
 	var open int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scaler_stops WHERE state = 'possibly_sent' AND (machine_id = ? OR azure_id <> '' AND azure_id = ? COLLATE NOCASE)`, machine, azureID).Scan(&open); err != nil {
 		return r, err
