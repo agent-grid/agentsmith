@@ -193,6 +193,21 @@ func TestSharedDisabledRegistration(t *testing.T) {
 	if err := check(); !errors.Is(err, ErrScalerWork) {
 		t.Fatal("a waiting job", err)
 	}
+	// One created longer ago than any job runs holds it only when it was let go since (#686).
+	exec("UPDATE jobs SET created_at=-600000")
+	if err := check(); err != nil {
+		t.Fatal("one queued for good", err)
+	}
+	for _, status := range []string{"queued", "in_progress"} {
+		exec("UPDATE jobs SET released_at=900, status='" + status + "'")
+		if err := check(); !errors.Is(err, ErrScalerWork) {
+			t.Fatal("one let go after days", status, err)
+		}
+	}
+	if w, err := s.RunnerWork(t.Context(), time.Unix(1000, 0), time.Unix(0, 0)); err != nil || len(w) != 1 || !w[0].Running {
+		t.Fatalf("work of the job let go: %+v %v", w, err)
+	}
+	exec("UPDATE jobs SET created_at=900, released_at=NULL, status='queued'")
 	exec("UPDATE runs SET status='completed'")
 	if err := check(); err != nil {
 		t.Fatal("a job of a finished run", err)

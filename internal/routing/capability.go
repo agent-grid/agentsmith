@@ -41,7 +41,7 @@ type Capability struct {
 	WaitingUnknown, WaitingUnknownBusy int
 	// IdleCanTake are the idle runners among WaitingRunners.
 	// TakeableSince is when the oldest waiting job such a runner can take
-	// was created, of those the last read saw (Job.Unseen; zero with none).
+	// began to wait, of those the last read saw (Job.Unseen; zero with none).
 	IdleCanTake   int
 	TakeableSince time.Time
 	// Jobs is how many of the window's jobs asked for the set.

@@ -80,7 +80,7 @@ type pollRunExecutor interface {
 }
 
 func (s *Store) UpsertPollRun(ctx context.Context, repo string, run github.Run) error {
-	return upsertPollRun(ctx, s.DB, strings.ToLower(repo), run)
+	return upsertPollRun(ctx, s.DB, strings.ToLower(repo), run, s.now())
 }
 
 func (s *Store) SaveRunPage(ctx context.Context, repo string, runs []github.Run) error {
@@ -91,28 +91,43 @@ func (s *Store) SaveRunPage(ctx context.Context, repo string, runs []github.Run)
 	defer tx.Rollback()
 	repo = strings.ToLower(repo)
 	for _, run := range runs {
-		if err := upsertPollRun(ctx, tx, repo, run); err != nil {
+		if err := upsertPollRun(ctx, tx, repo, run, s.now()); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run github.Run) error {
+// runHeld: the run of prefix waits for an approval or its turn in a concurrency
+// group, or GitHub has not taken it up yet (requested). It lists such a run as
+// neither queued nor in progress.
+func runHeld(prefix string) string {
+	return `(` + prefix + `status IN ('waiting','pending','requested'))`
+}
+
+// upsertPollRun stores a run as GitHub showed it at now. GitHub does not promise
+// that updated_at moves when a run is held or let go, so an open run that went
+// from one to the other is taken at the same updated_at too (#686). No read saw
+// its jobs since, either way: they are read again, not confirmed as they were.
+// While one let go is unread, it holds stops.
+func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run github.Run, now time.Time) error {
 	if run.ID <= 0 || run.Created.IsZero() || run.Updated.IsZero() {
 		return ErrInvalidPollRun
 	}
+	turned := `runs.run_attempt=excluded.run_attempt AND ` + runHeld("runs.") + `<>` + runHeld("excluded.")
 	_, err := db.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_id,workflow_name,event,head_branch,head_sha,status,
 	conclusion,run_attempt,actor,html_url,created_at,run_started_at,updated_at,fork_pr) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,workflow_id=excluded.workflow_id,workflow_name=excluded.workflow_name,
 	event=excluded.event,head_branch=excluded.head_branch,head_sha=excluded.head_sha,status=excluded.status,
 	conclusion=excluded.conclusion,run_attempt=excluded.run_attempt,actor=excluded.actor,html_url=excluded.html_url,
 	created_at=excluded.created_at,run_started_at=excluded.run_started_at,updated_at=excluded.updated_at,fork_pr=excluded.fork_pr,
-	jobs_synced_updated_at=CASE WHEN runs.status<>'completed' AND excluded.status='completed' THEN NULL ELSE runs.jobs_synced_updated_at END
+	jobs_synced_updated_at=CASE WHEN runs.status<>'completed' AND excluded.status='completed' OR `+turned+` THEN NULL ELSE runs.jobs_synced_updated_at END,
+	released_at=CASE WHEN `+turned+` AND excluded.status IN ('queued','in_progress') THEN ? WHEN runs.run_attempt=excluded.run_attempt AND NOT `+runHeld("excluded.")+` THEN runs.released_at END
 	WHERE excluded.run_attempt>runs.run_attempt OR (excluded.run_attempt=runs.run_attempt AND (
-	  excluded.updated_at>runs.updated_at OR (excluded.updated_at=runs.updated_at AND runs.status<>'completed' AND excluded.status='completed')))`,
+	  excluded.updated_at>runs.updated_at OR (excluded.updated_at=runs.updated_at AND runs.status<>'completed'
+	  AND (excluded.status='completed' OR `+runHeld("runs.")+`<>`+runHeld("excluded.")+`))))`,
 		run.ID, repo, run.WorkflowID, run.Name, run.Event, run.Branch, run.SHA, run.Status, run.Conclusion, max(run.Attempt, 1),
-		run.Actor.Login, run.URL, run.Created.Unix(), jobUnix(run.Started), run.Updated.Unix(), boolInt(run.ForkPR(repo)))
+		run.Actor.Login, run.URL, run.Created.Unix(), jobUnix(run.Started), run.Updated.Unix(), boolInt(run.ForkPR(repo)), now.Unix())
 	return err
 }
 
@@ -241,6 +256,10 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 		}
 		return nil
 	}
+	released := now // or before it started, when it did since
+	if job.Started != nil && job.Started.Before(now) {
+		released = *job.Started
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_name,name,head_branch,
 	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url,synced_at,
 	first_waiting_at,first_started_seen_at)
@@ -254,10 +273,12 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 	runner_id=excluded.runner_id,runner_name=excluded.runner_name,runner_group_name=excluded.runner_group_name,
 	labels_json=excluded.labels_json,html_url=excluded.html_url,synced_at=excluded.synced_at,
 	first_waiting_at=COALESCE(jobs.first_waiting_at,excluded.first_waiting_at),
-	first_started_seen_at=COALESCE(jobs.first_started_seen_at,excluded.first_started_seen_at)`,
+	first_started_seen_at=COALESCE(jobs.first_started_seen_at,excluded.first_started_seen_at),
+	released_at=CASE WHEN excluded.status IN ('waiting','pending') THEN NULL
+	  WHEN jobs.status IN ('waiting','pending') AND excluded.status IN ('queued','in_progress') THEN ? ELSE jobs.released_at END`,
 		job.ID, run.ID, job.Attempt, repo, firstText(job.Workflow, run.Name), job.Name, firstText(job.Branch, run.Branch),
 		firstText(job.SHA, run.SHA), firstText(job.Event, run.Event), job.Status, job.Conclusion, job.Created.Unix(),
-		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, now.Unix(), firstSeen(job.Status == "queued"), firstSeen(job.Started != nil), missingAttempt)
+		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, now.Unix(), firstSeen(job.Status == "queued"), firstSeen(job.Started != nil), missingAttempt, released.Unix())
 	return err
 }
 
@@ -644,6 +665,8 @@ const RunLimit = 35 * 24 * time.Hour
 //   - GitHub changed it within QueueHorizon (updated_at). GitHub moves it
 //     when a job of the run starts, and often when one is queued: the job
 //     after a long job then shows as a queued run with a new updated_at.
+//   - A read saw it let go within QueueHorizon (released_at): GitHub may move
+//     nothing when an approval comes after days.
 //   - It is in progress and began within RunLimit: GitHub does not move
 //     updated_at for every job that is queued, and the run may stay in
 //     progress while the next job waits.
@@ -652,8 +675,8 @@ const RunLimit = 35 * 24 * time.Hour
 // QueueHorizon after GitHub touches it, as it does with such runs in bulk.
 func runInQueue(now time.Time) string {
 	from := now.Add(-QueueHorizon).Unix()
-	return fmt.Sprintf(`(%s>=%d OR updated_at>=%d OR (status='in_progress' AND %s>=%d))`,
-		runOpenedAt, from, from, runOpenedAt, now.Add(-RunLimit).Unix())
+	return fmt.Sprintf(`(%s>=%d OR updated_at>=%d OR released_at>=%d OR (status='in_progress' AND %s>=%d))`,
+		runOpenedAt, from, from, from, runOpenedAt, now.Add(-RunLimit).Unix())
 }
 
 // UnreadRun is an open run whose jobs are not known as of the queue read.
@@ -661,7 +684,7 @@ type UnreadRun struct {
 	ID             int64
 	Repo, Workflow string
 	// Since is when its jobs were last read, or when its current attempt
-	// began if that is later or they never were.
+	// began or a read saw it let go if that is later or they never were.
 	Since time.Time
 }
 
@@ -689,7 +712,7 @@ func (s *Store) UnreadRuns(ctx context.Context) ([]UnreadRun, error) {
 	for _, r := range watched {
 		args = append(args, r)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,MAX(COALESCE(jobs_read_at,0),`+runOpenedAt+`) AS since
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,repo,workflow_name,MAX(COALESCE(jobs_read_at,0),COALESCE(released_at,0),`+runOpenedAt+`) AS since
 		FROM runs WHERE status IN ('queued','in_progress') AND conclusion<>'gone' AND `+runInQueue(s.now())+` AND (`+runUnread+` OR COALESCE(jobs_read_at,0)<? OR jobs_read_at>?)
 		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(watched)), ",")+`) ORDER BY since,id`, args...)
 	if err != nil {
@@ -773,13 +796,13 @@ type RepoRun struct {
 }
 
 // LongWaitRuns lists, oldest job first and at most limit, the runs with a
-// queued job created before createdBefore that no read since readSince saw.
+// queued job that waits since before waitsBefore and that no read since readSince saw.
 // Nothing waits in a run that finished since its jobs were read (endedUnread).
-func (s *Store) LongWaitRuns(ctx context.Context, from, createdBefore, readSince time.Time, limit int) ([]RepoRun, error) {
+func (s *Store) LongWaitRuns(ctx context.Context, from, waitsBefore, readSince time.Time, limit int) ([]RepoRun, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.repo,r.id,r.workflow_name,r.event,r.head_branch,r.head_sha,r.status,r.conclusion,r.run_attempt,r.created_at,r.updated_at
-		FROM runs r JOIN (SELECT run_id, MIN(created_at) AS oldest FROM jobs
-			WHERE status='queued' AND created_at>=? AND created_at<? AND COALESCE(synced_at,0)<? GROUP BY run_id) j ON j.run_id=r.id
-		WHERE r.conclusion<>'gone' AND NOT (r.status='completed' AND r.jobs_synced_updated_at IS NULL) ORDER BY j.oldest,r.id LIMIT ?`, from.Unix(), createdBefore.Unix(), readSince.Unix(), limit)
+		FROM runs r JOIN (SELECT run_id, MIN(`+waitsSince("")+`) AS oldest FROM jobs
+			WHERE status='queued' AND `+openSince("", from)+` AND `+waitsSince("")+`<? AND COALESCE(synced_at,0)<? GROUP BY run_id) j ON j.run_id=r.id
+		WHERE r.conclusion<>'gone' AND NOT (r.status='completed' AND r.jobs_synced_updated_at IS NULL) ORDER BY j.oldest,r.id LIMIT ?`, waitsBefore.Unix(), readSince.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}

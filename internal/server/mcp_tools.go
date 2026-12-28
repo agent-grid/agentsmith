@@ -729,8 +729,8 @@ func jobRow(j api.Job) mcp.JobRow {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
 	}
 	if store.JobNotStarted(j.Status) && j.StartedAt == nil && j.ConfirmedAt != nil {
-		// A job created while the read that brought it ran: it had not waited yet.
-		wait := max(j.ConfirmedAt.Sub(j.CreatedAt), 0).Seconds()
+		// A job created or let go while the read that brought it ran: it had not waited yet.
+		wait := max(j.ConfirmedAt.Sub(j.WaitsSince()), 0).Seconds()
 		out.QueueS = mcp.Seconds(&wait)
 	}
 	return out

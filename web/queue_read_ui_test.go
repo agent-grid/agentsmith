@@ -36,6 +36,8 @@ for (const id of [9002, 9003, 9004]) console.log("mixed: " + / at (\d+ \w+, )?\d
 const { queueCell } = await import("./js/ui.js");
 const wait = c => queueCell({ status: "requested", created_at: ago(400), confirmed_at: c });
 console.log("cell: " + wait(ago(100)).textContent + " | " + wait(ago(100)).attrs.title.replace(/\d+/g, "N") + " | " + wait(undefined).attrs.title);
+// A job an approval let go after days waits since then (#686).
+console.log("let go: " + queueCell({ status: "queued", created_at: ago(500000), released_at: ago(400), confirmed_at: ago(100) }).textContent);
 console.log("only: " + scopeText(await overview("queuepending", o => { o.live.waiting = o.live.queued = 0; o.live.oldest_created_at = null; o.waiting.groups = []; }), "pending"));
 // The full sync's own mark comes first; a server without the queue read says nothing of it.
 console.log("sync: " + scopeText(await overview("queuestale", o => { o.github.stale = true; }), "tile:Waiting for a runner").includes("queue read"));
@@ -84,6 +86,7 @@ mixed: false
 mixed: true
 mixed: true
 cell: (?:5m 0\ds|4m 5\ds) \| Waited when GitHub was last read for this job, [^\n|]* \| Waiting so far
+let go: (?:5m 0\ds|4m 5\ds)
 only: 12 waiting their turn
 sync: false
 queue-read: 

@@ -735,7 +735,8 @@ type OpenTotals struct {
 	// Pending: the jobs with status "pending". They wait their turn in a
 	// concurrency group, not for a runner, and are not in Waiting.
 	Pending int `json:"pending"`
-	// OldestCreatedAt is when the oldest waiting job was created, null with none.
+	// OldestCreatedAt is since when the oldest waiting job waits
+	// (Job.WaitsSince), null with none.
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
 	// LongestWaitS is the longest wait the last read of the queue saw, up to
 	// that read. A job it did not see may have started: it is left out here
@@ -786,8 +787,8 @@ type LabelCapability struct {
 	PossibleBusy              int `json:"possible_busy"`
 	PossibleLabelsUnknown     int `json:"possible_labels_unknown,omitempty"`
 	PossibleLabelsUnknownBusy int `json:"possible_labels_unknown_busy,omitempty"`
-	// Waiting jobs ask for the set now; OldestCreatedAt is the oldest's
-	// creation, null with none.
+	// Waiting jobs ask for the set now; OldestCreatedAt is since when
+	// the oldest waits (Job.WaitsSince), null with none.
 	Waiting         int        `json:"waiting"`
 	OldestCreatedAt *time.Time `json:"oldest_created_at"`
 	LongestWaitS    *int64     `json:"longest_wait_s"` // as OpenTotals.LongestWaitS
@@ -804,8 +805,8 @@ type LabelCapability struct {
 	WaitingUnmatched         int `json:"waiting_unmatched"`
 	WaitingLabelsUnknown     int `json:"waiting_labels_unknown,omitempty"`
 	WaitingLabelsUnknownBusy int `json:"waiting_labels_unknown_busy,omitempty"`
-	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is when
-	// the oldest waiting job one of them can take was created, of those the
+	// IdleCanTake: the idle ones of WaitingRunners. TakeableSince is since
+	// when the oldest waiting job one of them can take waits, of those the
 	// last read of the queue saw; null when there is none.
 	IdleCanTake   int        `json:"idle_can_take"`
 	TakeableSince *time.Time `json:"takeable_since"`
@@ -1913,6 +1914,10 @@ type Job struct {
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+	// ReleasedAt, on an open job: when a read saw it let go by an approval or
+	// its concurrency group. Its wait for a runner began then, not at CreatedAt
+	// (SPEC.md §3.1 "Released"). Absent when it was not held, or not seen held.
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
 	// LastKnown marks an unconfirmed job that counted as open at the last
 	// successful sync, while no sync is current (GitHubStatus.stale): it
 	// counts in the outdated numbers, which are said with their time.
@@ -1947,6 +1952,15 @@ type JobUsageStats struct {
 // skipped and not a re-run copy (SPEC.md §6). The store's countedJob is the
 // same rule in SQL.
 func (j Job) Counted() bool { return j.Conclusion != "skipped" && !j.Copied }
+
+// WaitsSince is when the open job began to wait for a runner: when it was let
+// go, or created if it was not held (SPEC.md §3.1 "Released").
+func (j Job) WaitsSince() time.Time {
+	if j.ReleasedAt != nil {
+		return *j.ReleasedAt
+	}
+	return j.CreatedAt
+}
 
 // NeverStarted reports whether a finished job never got a runner: completed,
 // whatever its conclusion, with no runner id and no runner name. It did not
