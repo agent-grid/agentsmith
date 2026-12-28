@@ -46,6 +46,61 @@ func TestScalerSilentStartFallback(t *testing.T) {
 	l.wantSent("start 1", "start 2")
 }
 
+// Removing a machine or switching the mode off can close a confirmed
+// action without proving that a runner came back. Neither is a success.
+func TestScalerDoneReleasesAssignment(t *testing.T) {
+	for _, step := range []string{"removed before deadline", "removed at cap", "mode off"} {
+		t.Run(step, func(t *testing.T) {
+			l := waiting(t)
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = 1 })
+			l.minute()
+			l.wantSent("start 1")
+			first := l.auto()[0]
+			if first.ConfirmedAt == nil || len(first.Takes) != 1 {
+				t.Fatal(first)
+			}
+			switch step {
+			case "mode off":
+				l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"mode":"off"}}`)
+				l.up[0], l.down[0] = true, true
+				l.e.advance(scaler.StartTimeout)
+				l.beat() // agent alone, no list from after the deadline
+				l.look()
+				if got := l.auto()[0].Ended; got != scaler.EndDone {
+					t.Fatalf("off-mode end %q", got)
+				}
+				l.live(true, true)
+			default:
+				if step == "removed at cap" {
+					l.e.advance(scaler.StartTimeout)
+					l.minute()
+					if got := l.read().Refusals; !slices.ContainsFunc(got, func(r api.ScalerRefusal) bool { return r.Reason == scaler.MaxOn }) {
+						t.Fatalf("expected binding machine limit, got %+v", got)
+					}
+				}
+				l.set(func(s *api.ScalerSettings) {
+					l.liveSet(s)
+					s.MaxOn, s.Machines = 1, s.Machines[1:]
+				})
+				if step == "removed before deadline" {
+					l.minute()
+					l.wantSent("start 1")
+					if l.auto()[0].EndedAt != nil {
+						t.Error("early removal lost the pending assignment")
+					}
+					l.e.advance(scaler.StartTimeout)
+				}
+			}
+			l.minute()
+			l.wantSent("start 1", "start 2")
+			got := l.auto()
+			if len(got) != 2 || got[0].Ended != scaler.EndDone || !slices.Equal(got[1].Takes, first.Takes) {
+				t.Fatalf("no healthy alternative after administrative closure: %+v", got)
+			}
+		})
+	}
+}
+
 // The server is down for longer than a start may take, and Azure can't be read
 // when it is back: the row stays open until Azure says what became of it.
 func TestScalerStartAfterADowntime(t *testing.T) {
@@ -560,20 +615,20 @@ func TestScalerSettingsUnderAnAction(t *testing.T) {
 	}
 }
 
+// The fixture clock can jump past the App token's one-hour lifetime.
+// Reproduce the server's renewal, including access to the watched repo.
+func (l *liveFixture) renewTestToken() {
+	l.t.Helper()
+	l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 4200} })
+	l.e.srv.renewAppToken(l.t.Context())
+	if _, ok, err := l.e.srv.scalerCredential(l.t.Context()); !ok || err != nil {
+		l.t.Fatalf("no App token: %v", err)
+	}
+}
+
 // The hour of rest counts from when it failed. A row can be open for hours.
 func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	l := waiting(t)
-	// The App token lasts an hour. The server renews it by itself, a test does
-	// not: GitHub would then be read with the login, for which no list counts.
-	renew := func() {
-		t.Helper()
-		// A new token counts only when it can read the watched repo.
-		l.hub(func() { l.runs = &queueHub{runs: map[string][]*hubRun{}, remaining: 4200} })
-		l.e.srv.renewAppToken(t.Context())
-		if _, ok, err := l.e.srv.scalerCredential(t.Context()); !ok || err != nil {
-			t.Fatalf("no App token: %v", err)
-		}
-	}
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.Machines = s.Machines[:1] })
 	l.minute()
 	l.wantSent("start 1")
@@ -583,7 +638,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	if a := l.auto()[0]; a.Ended != "failed" || a.EndedAt.Sub(a.At) < 2*time.Hour {
 		t.Fatalf("row %+v", a)
 	}
-	renew()
+	l.renewTestToken()
 	for range 2 {
 		l.minute()
 		l.wantSent("start 1")
@@ -591,7 +646,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 			t.Errorf("refusal %q", got)
 		}
 		l.e.advance(55 * time.Minute)
-		renew()
+		l.renewTestToken()
 	}
 	l.minute()
 	l.wantSent("start 1", "start 1")
@@ -607,7 +662,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 	if a := l.auto()[0]; a.Ended != "failed" {
 		t.Fatalf("row %+v", a)
 	}
-	renew()
+	l.renewTestToken()
 	for range 2 {
 		l.minute()
 		l.minute()
@@ -616,7 +671,7 @@ func TestScalerRestsAnHourAfterTheFailure(t *testing.T) {
 			t.Errorf("refusal %q", got)
 		}
 		l.quiet(50 * time.Minute)
-		renew()
+		l.renewTestToken()
 	}
 	for i := 0; i < 3 && len(l.az.calls()) < 2; i++ {
 		l.minute()
@@ -1602,6 +1657,48 @@ func TestSharedListenerReadSpacing(t *testing.T) {
 		t.Fatal("a new sync spent another checked read within the minute")
 	}
 	l.wantSent("start 1")
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil || len(last.Misses) != 1 {
+		t.Errorf("an intervening sync lost the checked observation: %v, %v", last.Misses, err)
+	}
+	l.quiet(40 * time.Second)
+	l.sync()
+	l.decideNow()
+	l.wantSent("start 1", "start 2")
+}
+
+func TestSharedListenerInterveningReturn(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.down[0] = false // listener returned locally, even with GitHub still offline
+	l.quiet(20 * time.Second)
+	l.sync()
+	l.decideNow()
+	l.down[0] = true
+	l.quiet(40 * time.Second)
+	l.sync()
+	l.decideNow()
+	l.wantSent("start 1")
+}
+
+// The heartbeat and checked list can land just after the decision
+// began. Count their actual observation times without moving the decision.
+func TestSharedListenerCrossesSecond(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.quiet(time.Minute)
+	l.sync()
+	s := l.e.srv
+	start := l.e.now().Add(-time.Second)
+	p, err := s.waitingPicture(t.Context(), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := l.e.st.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.scale(t.Context(), start, p, settings)
+	s.Wait()
+	l.wantSent("start 1", "start 2")
 }
 
 // Use three eligible machines so a third wake would be visible.
@@ -1622,6 +1719,28 @@ func TestSharedListenerReplacement(t *testing.T) {
 		l.minute()
 	}
 	l.wantSent("start 1", "start 2")
+}
+
+func TestSharedListenerAlternativeAfterPause(t *testing.T) {
+	l := firstListenerMiss(t)
+	l.set(func(s *api.ScalerSettings) {
+		l.liveSet(s)
+		s.Machines[0].LinuxWakeLabels = []string{"size-s"}
+		s.MaxOn = 1 // hold the replacement until the first machine goes off
+	})
+	l.minute()
+	l.wantSent("start 1")
+	if got := l.auto()[0].Error; got != scaler.EndMissing {
+		t.Fatalf("expected missing listener, got %q", got)
+	}
+	l.off(0)
+	l.e.advance(scaler.FailedHold)
+	l.renewTestToken()
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	if got := l.auto(); len(got) != 2 || !slices.Equal(got[1].Takes, got[0].Takes) {
+		t.Fatalf("replacement after pause: rows %+v, refusals %+v", got, l.read().Refusals)
+	}
 }
 
 func TestSharedListenerEvidence(t *testing.T) {

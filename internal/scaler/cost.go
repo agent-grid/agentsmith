@@ -68,7 +68,7 @@ func (d *decider) estimate(step int, cands []Machine, demand []Demand) api.Scale
 		before := len(left)
 		n := min(step, len(cands))
 		for _, m := range cands[:n] {
-			taken, rest := fill(m, left)
+			taken, rest := d.in.fill(m, left)
 			if len(taken) == 0 {
 				continue
 			}

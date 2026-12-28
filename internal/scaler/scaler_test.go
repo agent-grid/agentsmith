@@ -674,6 +674,86 @@ func TestLongWaitPeer(t *testing.T) {
 	}
 }
 
+func TestLongWaitAssignments(t *testing.T) {
+	a := off("a", 1)
+	a.Slots = append(a.Slots, a.Slots[0])
+	in := Input{Now: t0, Settings: rules(), Machines: []Machine{a},
+		Demand:  []Demand{waits("1", time.Hour), waits("2", time.Hour)},
+		Replace: map[string]string{"1": "a"}}
+	// An excluded original must not block (or take part in) a start
+	// for independent demand that happens to need the same labels.
+	for _, id := range []string{"1", "2"} {
+		in.Replace = map[string]string{id: "a"}
+		got := Decide(in).Actions
+		if len(got) != 1 || len(got[0].Takes) != 1 || got[0].Takes[0] == id {
+			t.Fatalf("excluded for %s: %+v", id, got)
+		}
+	}
+	// A sibling may no longer fit at the last check. Even if the
+	// cheaper job came first in the plan, keep the job actually read.
+	for _, change := range []string{"route", "shared", "held", "replaced", "successful", "slot gone"} {
+		t.Run(change, func(t *testing.T) {
+			input := Input{Now: t0, Settings: rules(), Demand: slices.Clone(in.Demand)}
+			m := a
+			switch change {
+			case "route":
+				input.Demand[0].Requires = "docs"
+			case "shared":
+				m.WakeLabels = []string{"linux"}
+				m.Slots = append(slices.Clone(m.Slots), Slot{Serves: map[string]bool{"docs": true}})
+				input.Demand[0].Requires = "docs"
+			case "held":
+				input.Demand[0].Held = true
+			case "replaced":
+				input.Replace = map[string]string{"1": "a"}
+			case "successful":
+				input.Woken = map[string]bool{"1": true}
+			case "slot gone":
+				m.Slots = m.Slots[:1]
+			}
+			if got := input.Assignments(m, []string{"1", "2"}, "2", ci); !slices.Equal(got, []string{"2"}) {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestLongWaitWrongListener(t *testing.T) {
+	for _, tc := range []string{"online", "working", "dry run", "two routes", "now restricted"} {
+		t.Run(tc, func(t *testing.T) {
+			a := listedAt(booting("a"), t0)
+			a.Slots = append(a.Slots, Slot{Online: true, ListAt: t0, Serves: map[string]bool{"docs": true}})
+			ago := t0.Add(-StartTimeout)
+			a.OnFrom = ago
+			o := Open{ID: 7, At: ago, Confirmed: ago, Machine: "a", Requires: ci, Takes: []string{"1"}}
+			in := Input{Now: t0, Settings: rules(), Demand: []Demand{waits("1", time.Hour)}}
+			in.Settings.Starts = true
+			switch tc {
+			case "working":
+				a.AgentBusy, a.Slots[1].Working = true, true
+			case "dry run":
+				o.DryRun, o.Confirmed, in.Settings.Starts = true, time.Time{}, false
+			case "two routes", "now restricted":
+				w := waits("2", time.Hour)
+				w.Requires = "docs"
+				in.Demand = append(in.Demand, w)
+				o.Takes, o.Requires = []string{"2", "1"}, "docs"
+				if tc == "now restricted" {
+					a.WakeLabels, a.Heartbeat = []string{"docs"}, t0
+				}
+			}
+			in.Machines, in.Open = []Machine{a, off("b", 2)}, []Open{o}
+			d := Decide(in)
+			if len(d.Actions) != 1 || d.Actions[0].Machine != "b" || !slices.Equal(d.Actions[0].Takes, []string{"1"}) {
+				t.Fatalf("unrelated listener covered the waiting job: %+v", d)
+			}
+			if !o.DryRun && !slices.Equal(in.ReleasedStarts(), []int64{7}) {
+				t.Fatal("planner and last check disagree")
+			}
+		})
+	}
+}
+
 func TestLongWaitStepAcrossRoutes(t *testing.T) {
 	in := Input{Now: t0, Settings: rules()}
 	for _, req := range []string{"linux", "docs", "gpu"} {

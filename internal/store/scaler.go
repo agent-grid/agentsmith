@@ -188,13 +188,15 @@ func nullZero(t *time.Time) int64 {
 	return Unix(*t)
 }
 
-const scalerColumns = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id`
+const scalerBeforeTakes = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, `
+const scalerAfterTakes = `, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id`
+const scalerColumns = scalerBeforeTakes + "takes_json" + scalerAfterTakes
 
 // OpenScalerActions are the starts and stops that are not over, and those really
 // sent or failed that ended at since or later, oldest first. When they were
 // decided says nothing: one can stay open for hours.
 func (s *Store) OpenScalerActions(ctx context.Context, since time.Time) ([]api.ScalerAction, error) {
-	return scalerActions(ctx, s.DB, `SELECT `+scalerColumns+` FROM scaler_actions WHERE ended_at = 0
+	return scalerActions(ctx, s.DB, `SELECT `+scalerBeforeTakes+assignedJobs+scalerAfterTakes+` FROM scaler_actions a WHERE ended_at = 0
 		OR (ended_at >= ? AND (ended = 'failed' OR kind = 'auto' AND stage <> '')) ORDER BY id`, Unix(since))
 }
 

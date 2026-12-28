@@ -609,7 +609,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	if row.Action == "start" {
 		check.ReleasedStarts = in.ReleasedStarts()
 		id := strconv.FormatInt(jobID, 10)
-		if in.Woken[id] || !slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool {
+		if in.Woken[id] || in.Replace[id] == row.MachineID || !slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool {
 			return w.ID == id && w.Requires == requires && in.CanStart(w)
 		}) {
 			return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
@@ -620,6 +620,14 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	}
 	i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID && m.Listed })
 	check.WakeLabels = in.Machines[i].WakeLabels
+	if row.Action == "start" && row.ID == 0 {
+		id := strconv.FormatInt(jobID, 10)
+		current := in.Assignments(in.Machines[i], row.Takes, id, requires)
+		if !slices.Contains(current, id) {
+			return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+		}
+		row.Takes = current
+	}
 	if row.Action == "stop" && check.WakeLabels != nil {
 		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
@@ -717,11 +725,12 @@ type runnerNow struct {
 // sharedList is one read of GitHub's runners of a scope, for every machine that
 // has one there.
 type sharedList struct {
-	checked bool      // complete registration fields required by shared machines
-	at      time.Time // when it began
-	done    chan struct{}
-	runners []runnerNow
-	err     error
+	previousChecked *sharedList // last strict read when a routine repo read supersedes it
+	checked         bool        // complete registration fields required by shared machines
+	at              time.Time   // when it began
+	done            chan struct{}
+	runners         []runnerNow
+	err             error
 }
 
 // runnersNow reads the lists, by scope, that the machine's runners are in, and
@@ -774,6 +783,12 @@ func (s *Server) sharedList(client *github.Client, scope string, decided time.Ti
 		}
 	}
 	l := &sharedList{at: now, checked: checked, done: make(chan struct{})}
+	if prev := c.lists[scope]; !checked && prev != nil {
+		l.previousChecked = prev.previousChecked
+		if prev.checked {
+			l.previousChecked = prev
+		}
+	}
 	c.lists[scope] = l
 	c.actMu.Lock()
 	base := c.base // no one machine's: others wait for it too
@@ -847,7 +862,7 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 	}
 	read, failed := 0, false
 	for _, w := range in.Demand {
-		if !in.CanStart(w) || in.Woken[w.ID] || !slices.Contains(row.Takes, w.ID) || read == scalerJobReads {
+		if !in.CanStart(w) || in.Woken[w.ID] || in.Replace[w.ID] == row.MachineID || !slices.Contains(row.Takes, w.ID) || read == scalerJobReads {
 			continue
 		}
 		i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID })

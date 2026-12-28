@@ -109,16 +109,17 @@ type Demand struct {
 
 // Slot does one piece of work at a time.
 type Slot struct {
-	Serves   map[string]bool // the requirements it meets for certain
-	Near     map[string]bool // those it would meet but for its labels
-	Kind     string          // slots of one kind offer the same
-	Online   bool            // work would reach it now
-	Free     bool            // as far as known it could take work now
-	Disabled bool            // positively stopped on purpose
-	Offline  bool            // confirmed offline on a current registration list
-	Gone     bool            // stopped or no longer registered, so never spare capacity
-	Working  bool            // the list at ListAt says so
-	ListAt   time.Time       // when the list that says so was read
+	Serves       map[string]bool // the requirements it meets for certain
+	Near         map[string]bool // those it would meet but for its labels
+	Kind         string          // slots of one kind offer the same
+	Online       bool            // work would reach it now
+	Free         bool            // as far as known it could take work now
+	Disabled     bool            // positively stopped on purpose
+	Offline      bool            // confirmed offline on a current registration list
+	Gone         bool            // stopped or no longer registered, so never spare capacity
+	Working      bool            // the list at ListAt says so
+	AgentWorking bool            // a worker on this listener in the current agent report
+	ListAt       time.Time       // when the list that says so was read
 }
 
 // Machine is the capacity of one machine. Machines that are not Listed only
@@ -242,6 +243,8 @@ type Open struct {
 type ListenerMiss struct {
 	Report, Oldest, Newest time.Time
 	Listeners              []string
+	ObservedAt             time.Time
+	Deferred               bool // a routine sync can preserve a first miss, never prove one
 }
 
 // Expired releases the demand, not the reservation for the machine. Only
@@ -261,7 +264,7 @@ func (in Input) AwaitingListeners() map[string]bool {
 		}
 		for _, m := range in.Machines {
 			if m.ID == o.Machine && m.Listed && m.WakeLabels != nil && m.Power == On &&
-				m.Heartbeat.After(o.Confirmed) && !m.returned(o) {
+				m.Heartbeat.After(o.Confirmed) && !in.returned(m, o) {
 				out[m.ID] = true
 			}
 		}
@@ -280,7 +283,7 @@ func (in Input) ReleasedStarts() []int64 {
 		for _, m := range in.Machines {
 			if m.Listed && m.ID == o.Machine {
 				m, _ = m.After(in.Known[m.ID])
-				if m.Power != On || !m.returned(o) {
+				if m.Power != On || !in.returned(m, o) {
 					ids = append(ids, o.ID)
 				}
 			}
@@ -306,7 +309,7 @@ func (o Open) due() time.Time {
 // How a start or stop ended.
 const (
 	EndOn      = "on"               // the machine came on, and work reaches it
-	EndDone    = "done"             // dry run: what the machine would have taken no longer waits; or it left the list
+	EndDone    = "done"             // closed without evidence that a runner returned
 	EndFailed  = "failed"           // the machine did not come on
 	EndMissing = "listener_missing" // stored as failed with this reason
 	EndOff     = "off"              // the machine went off
@@ -331,6 +334,8 @@ type Input struct {
 	Misses map[int64]ListenerMiss
 	// Woken names successful assignments and spent replacements.
 	Woken map[string]bool
+	// Replace maps a job that lost its listener to the machine it must not wake again.
+	Replace map[string]string
 	// HistoryUnknown: Covers may be short, so no machine is stopped.
 	HistoryUnknown bool
 	// StopsHeld is why no machine is stopped although the queue is current
@@ -554,10 +559,10 @@ func (d *decider) settle() {
 			// Keep following an unconfirmed call or a silent machine.
 			// A confirmed running machine can fail to provide a listener.
 			switch {
-			case !listed && !o.Confirmed.IsZero():
+			case !listed && o.Expired(d.in.Now):
 				how = EndDone
 			case !listed || m.Power != On:
-			case m.returned(o):
+			case d.in.returned(m, o):
 				how = EndOn
 			case m.WakeLabels != nil && !o.Confirmed.IsZero() && d.missing(o):
 				how, d.failed[o.Machine] = EndMissing, true
@@ -580,7 +585,7 @@ func (d *decider) settle() {
 			if m.OnFrom.After(since) {
 				since = m.OnFrom
 			}
-			if m.returned(o) || m.WakeLabels == nil && m.Busy == Working {
+			if d.in.returned(m, o) {
 				how = EndOn
 			} else if d.in.Now.Sub(since) >= StartTimeout {
 				how = EndFailed
@@ -590,7 +595,7 @@ func (d *decider) settle() {
 		}
 		// A late request with an unknown outcome still owns its jobs.
 		// Include successes here until they enter the stored history.
-		if !o.Stop && !(o.DryRun && d.in.Settings.Starts) && (how == EndOn || how == EndDone || how == "" && !o.Expired(d.in.Now)) {
+		if !o.Stop && (how == EndOn || how == "" && !o.Expired(d.in.Now)) {
 			for _, id := range o.Takes {
 				d.claims[id] = true
 			}
@@ -614,16 +619,20 @@ func (d *decider) settle() {
 // Only the final observation of a decision is saved. Recomputing while
 // refreshing the queue cannot turn one observation into two.
 func (d *decider) missing(o Open) bool {
-	now, cur := d.in.Now, o.Miss
+	cur := o.Miss
+	now := cmp.Or(cur.ObservedAt, d.in.Now)
 	if d.in.Stale || !cur.Report.After(o.Confirmed) || !cur.Oldest.After(o.Confirmed) ||
 		cur.Report.After(now) || cur.Newest.After(now) || len(cur.Listeners) == 0 {
 		return false
 	}
 	prev := d.in.Misses[o.ID]
 	if !slices.Equal(cur.Listeners, prev.Listeners) || cur.Report.Before(prev.Report) || cur.Oldest.Before(prev.Oldest) {
+		if cur.Deferred {
+			return false
+		}
 		prev = cur
 	}
-	if cur.Report.Sub(prev.Report) >= time.Minute && cur.Oldest.Sub(prev.Newest) >= time.Minute {
+	if !cur.Deferred && cur.Report.Sub(prev.Report) >= time.Minute && cur.Oldest.Sub(prev.Newest) >= time.Minute {
 		return true
 	}
 	if d.out.Misses == nil {
@@ -635,14 +644,34 @@ func (d *decider) missing(o Open) bool {
 
 // The cloud can be running and a different listener busy before the one
 // wanted has come back. Its route survives job reassignment and restarts.
-func (m Machine) returned(o Open) bool {
-	if m.WakeLabels == nil {
-		return m.AgentBusy || slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online || s.Working })
-	}
+func (in Input) returned(m Machine, o Open) bool {
 	after := cmp.Or(o.Sent, o.At)
-	return m.Heartbeat.After(after) && slices.ContainsFunc(m.Slots, func(s Slot) bool {
-		return s.Online && s.ListAt.After(after) && s.Serves[o.Requires]
-	})
+	ready := func(req string) bool {
+		return slices.ContainsFunc(m.Slots, func(s Slot) bool {
+			if req != "" && !s.Serves[req] {
+				return false
+			}
+			if m.WakeLabels != nil {
+				return m.Heartbeat.After(after) && s.Online && s.ListAt.After(after)
+			}
+			return s.Online || s.Working || s.AgentWorking
+		})
+	}
+	// A successful action covers all its assignments. A different runner,
+	// even a working one, cannot establish that for a waiting route.
+	waiting := false
+	for _, w := range in.Demand {
+		if slices.Contains(o.Takes, w.ID) {
+			waiting = true
+			if !ready(w.Requires) {
+				return false
+			}
+		}
+	}
+	if m.WakeLabels != nil {
+		return ready(o.Requires)
+	}
+	return waiting || m.AgentBusy || ready("") || o.DryRun && m.Busy == Working
 }
 
 // window is how long demand waits for a machine being started.
@@ -708,7 +737,7 @@ func (d *decider) start() {
 	// directly. Shared routes retain their stricter spare rule.
 	need = slices.DeleteFunc(need, func(w Demand) bool {
 		ordinary := slices.ContainsFunc(d.in.Machines, func(m Machine) bool {
-			return m.Listed && m.WakeLabels == nil && m.Power != On && d.started[m.ID].Machine == "" && m.serves(w.Requires)
+			return m.Listed && m.ID != d.in.Replace[w.ID] && m.WakeLabels == nil && m.Power != On && d.started[m.ID].Machine == "" && m.serves(w.Requires)
 		})
 		return !ordinary && take(free, w.Requires)
 	})
@@ -767,8 +796,12 @@ func (d *decider) trigger(need []Demand, remaining int) []Demand {
 		d.refuse(d.noStart)
 		return nil
 	}
-	others := slices.DeleteFunc(slices.Clone(need), func(w Demand) bool { return w.Requires == req })
-	cands := d.candidates(req)
+	// Jobs on the same route can have different replacement choices.
+	except := d.in.Replace[need[0].ID]
+	others := slices.DeleteFunc(slices.Clone(need), func(w Demand) bool {
+		return w.Requires == req && d.in.Replace[w.ID] == except
+	})
+	cands := d.candidates(req, except)
 	if len(cands) == 0 {
 		return others
 	}
@@ -796,7 +829,9 @@ func (d *decider) trigger(need []Demand, remaining int) []Demand {
 	var mine []Demand
 	others = nil
 	for _, w := range need {
-		if (chosen[0].WakeLabels == nil || w.Requires == req) && slices.ContainsFunc(chosen, func(m Machine) bool { return m.serves(w.Requires) }) {
+		if (chosen[0].WakeLabels == nil || w.Requires == req) && slices.ContainsFunc(chosen, func(m Machine) bool {
+			return m.ID != d.in.Replace[w.ID] && m.serves(w.Requires)
+		}) {
 			mine = append(mine, w)
 		} else {
 			others = append(others, w)
@@ -809,7 +844,7 @@ func (d *decider) trigger(need []Demand, remaining int) []Demand {
 	steps := []api.ScalerEstimate{d.estimate(1, cands[:room], mine), d.estimate(2, cands[:room], mine)}
 	left := mine
 	for _, m := range chosen {
-		takes, rest := fill(m, left)
+		takes, rest := d.in.fill(m, left)
 		if len(takes) == 0 {
 			continue
 		}
@@ -831,19 +866,43 @@ func (d *decider) trigger(need []Demand, remaining int) []Demand {
 }
 
 // fill gives each slot of m one piece of the demand, the first first.
-func fill(m Machine, demand []Demand) (takes []string, left []Demand) {
+func (in Input) fill(m Machine, demand []Demand) (takes []string, left []Demand) {
 	var slots []*spare
 	for _, s := range m.Slots {
 		slots = append(slots, &spare{Slot: s})
 	}
 	for _, w := range demand {
-		if take(slots, w.Requires) {
+		if m.ID != in.Replace[w.ID] && take(slots, w.Requires) {
 			takes = append(takes, w.ID)
 		} else {
 			left = append(left, w)
 		}
 	}
 	return takes, left
+}
+
+// Assignments replays a new start against the final inventory and queue.
+// Give the directly checked job a slot first. A stale sibling must not be
+// claimed permanently just because another job justified the start.
+func (in Input) Assignments(m Machine, takes []string, trigger, req string) []string {
+	var waiting []Demand
+	for _, id := range takes {
+		i := slices.IndexFunc(in.Demand, func(w Demand) bool { return w.ID == id })
+		if i < 0 || in.Woken[id] || !in.CanStart(in.Demand[i]) {
+			continue
+		}
+		w := in.Demand[i]
+		if m.WakeLabels != nil && w.Requires != req {
+			continue
+		}
+		if id == trigger {
+			waiting = slices.Insert(waiting, 0, w)
+		} else {
+			waiting = append(waiting, w)
+		}
+	}
+	current, _ := in.fill(m, waiting)
+	return current
 }
 
 // pendingSlots is what a machine being started has to spare: its listeners
@@ -916,11 +975,11 @@ func (d *decider) peerHoldAfter(candidate Machine, req, stopping string) string 
 
 // candidates are the machines to start for req, in order: the cheapest first,
 // and those someone holds after all others.
-func (d *decider) candidates(req string) []Machine {
+func (d *decider) candidates(req, except string) []Machine {
 	var out []Machine
 	refused, starting := false, false
 	for _, m := range d.in.Machines {
-		if !m.Listed || !m.serves(req) && !m.OffersUnknown {
+		if !m.Listed || m.ID == except || !m.serves(req) && !m.OffersUnknown {
 			continue
 		}
 		if o := d.started[m.ID]; o.Machine != "" {

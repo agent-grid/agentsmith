@@ -460,7 +460,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	// Read completions after open actions so a concurrent confirmation
 	// cannot slip between the two reads.
 	if !oldest.IsZero() {
-		if in.Woken, err = s.Store.ScalerWoken(ctx, oldest, in.Settings.Starts); err != nil {
+		if in.Woken, in.Replace, err = s.Store.ScalerWoken(ctx, oldest, in.Settings.Starts); err != nil {
 			return in, err
 		}
 	}
@@ -493,7 +493,11 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			}
 			for i, o := range in.Open {
 				if o.Machine == m.ID && !o.Failed && !o.Stop && !o.Confirmed.IsZero() {
-					in.Open[i].Miss = f.listenerMiss(rm, m, needs[o.Requires])
+					miss := f.listenerMiss(rm, m, needs[o.Requires])
+					// Lists can finish in a later second than the decision.
+					// Check their dates against the clock after reading them.
+					miss.ObservedAt = s.Now()
+					in.Open[i].Miss = miss
 				}
 			}
 			m.MissingListener = m.Wake == nil || len(m.Slots) == 0
@@ -659,10 +663,11 @@ func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need)
 	for i, r := range rm.runners {
 		scope := strings.ToLower(r.scope)
 		list := f.lists[scope]
-		if r.snapshotAt != m.Heartbeat.Unix() || !list.checked || !list.fresh || list.old || list.noAccess ||
+		if r.snapshotAt != m.Heartbeat.Unix() || !list.checked && !list.deferred || !list.fresh || list.old || list.noAccess ||
 			!recent(f.now, list.at) || r.unknown != "" || r.githubID == 0 || (!strings.Contains(scope, "/") && len(r.repos) == 0) {
 			return none
 		}
+		miss.Deferred = miss.Deferred || list.deferred
 		if !route.meets(r.routing(m.ID)) {
 			continue
 		}
@@ -672,7 +677,7 @@ func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need)
 			return none
 		}
 		miss.Listeners = append(miss.Listeners, scope+"#"+strconv.FormatInt(r.githubID, 10)+"/"+r.rootHash)
-		at := list.at.Truncate(time.Second)
+		at := list.at
 		if miss.Oldest.IsZero() || at.Before(miss.Oldest) {
 			miss.Oldest = at
 		}
@@ -727,7 +732,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		idleSince, idle := f.idle[[2]string{rm.row.ID, r.rootHash}]
 		// A list read before the runner was up says nothing about it now.
 		notYet := idle && !list.at.After(idleSince)
-		slot := scaler.Slot{Online: current && r.ghOnline && up, Working: current && r.ghBusy, Offline: current && !r.ghOnline,
+		slot := scaler.Slot{Online: current && r.ghOnline && up, Working: current && r.ghBusy, AgentWorking: rm.current && r.busy, Offline: current && !r.ghOnline,
 			Free: up && !r.busy && !(current && (r.ghBusy || !r.ghOnline && !notYet))}
 		if current {
 			slot.ListAt = list.at.Truncate(time.Second)

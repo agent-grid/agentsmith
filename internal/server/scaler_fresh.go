@@ -412,16 +412,20 @@ func (s *Server) readOldLists(ctx context.Context, client *github.Client, now ti
 		for _, r := range m.runners {
 			scope := strings.ToLower(r.scope)
 			list := p.listing.lists[scope]
-			due := checked[scope] && (!list.checked || now.Sub(list.at) >= time.Minute)
-			if scope != "" && reads[scope] == nil && (due || !recent(now, list.at)) && !s.triedList(scope, now) {
-				// A failed or incomplete refresh breaks the sequence even if
-				// the previous read would still count for ordinary planning.
-				if list.checked {
-					list.checked = false
-					p.listing.lists[scope] = list
-				}
+			at := s.Now()
+			due := checked[scope] && (!list.checked || at.Sub(list.at) >= time.Minute)
+			if scope == "" || reads[scope] != nil || !due && recent(now, list.at) {
+				continue
+			}
+			paused, successful := s.triedList(scope, at)
+			// A sync can contradict the first observation but cannot
+			// replace it. A failed or incomplete checked read resets it.
+			list.deferred = checked[scope] && !list.checked && successful
+			if !paused {
+				list.checked = false
 				reads[scope] = s.sharedList(client, scope, now, checked[scope])
 			}
+			p.listing.lists[scope] = list
 		}
 	}
 	for scope, l := range reads {
@@ -436,24 +440,26 @@ func (s *Server) readOldLists(ctx context.Context, client *github.Client, now ti
 	}
 }
 
-// triedList also guards against rapid decisions after an ordinary sync
-// superseded a checked list. The two readings must be a minute apart.
-func (s *Server) triedList(scope string, now time.Time) bool {
+// triedList distinguishes the minute after a successful check from the
+// longer failure backoff, even after a routine repo read replaced the list.
+func (s *Server) triedList(scope string, now time.Time) (paused, successful bool) {
 	s.scaler.listsMu.Lock()
 	defer s.scaler.listsMu.Unlock()
 	l := s.scaler.lists[scope]
-	if l == nil {
-		return false
-	}
-	select {
-	case <-l.done:
-		if l.err != nil {
-			return recent(now, l.at)
+	for ; l != nil; l = l.previousChecked {
+		select {
+		case <-l.done:
+			if l.err != nil && recent(now, l.at) {
+				return true, false
+			}
+			if l.checked && l.err == nil && !l.at.After(now) && now.Sub(l.at) < time.Minute {
+				return true, true
+			}
+		default:
+			// sharedList can join a matching read in flight.
 		}
-		return l.checked && !store.Ahead(l.at, now) && now.Sub(l.at) < time.Minute
-	default:
-		return false
 	}
+	return false, false
 }
 
 // jobState is what GitHub says of a waiting job when asked for it alone.

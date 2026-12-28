@@ -52,20 +52,53 @@ func TestScalerWakeClaim(t *testing.T) {
 		}
 	}
 	send(&a, nil)
+	// An older start could check another job from the batch. Preserve
+	// that assignment while open and after success, without changing
+	// the list displayed for the original decision.
+	if err := s.ObserveCall(ctx, a.ID, now, "", ScalerTrigger{ID: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := s.OpenScalerActions(ctx, now); err != nil || len(open) != 1 || len(open[0].Takes) != 2 || open[0].Takes[1] != "3" {
+		t.Fatal(open, err)
+	}
+	if rows, err := s.ScalerActions(ctx, 1); err != nil || len(rows) != 1 || len(rows[0].Takes) != 1 {
+		t.Fatal(rows, err)
+	}
+	legacy := api.ScalerAction{At: now, MachineID: "b", Action: "start", Takes: []string{"3"}}
+	send(&legacy, ErrScalerClaimed)
 	send(&a, nil) // same action can retry
 	send(&b, ErrScalerClaimed)
 	if err := s.EndScalerAction(ctx, a.ID, now, "on", "", false); err != nil {
 		t.Fatal(err)
 	}
 	send(&b, ErrScalerClaimed)
+	send(&legacy, ErrScalerClaimed)
 	b.Takes = []string{"2"}
 	send(&b, nil)
 	if err := s.EndScalerAction(ctx, b.ID, now, "failed", "", false); err != nil {
 		t.Fatal(err)
 	}
-	woken, err := s.ScalerWoken(ctx, now, true)
-	if err != nil || !woken["1"] || woken["2"] {
+	woken, _, err := s.ScalerWoken(ctx, now, true)
+	if err != nil || !woken["1"] || !woken["3"] || woken["2"] {
 		t.Fatalf("woken %v, %v", woken, err)
+	}
+}
+
+func TestScalerWakeHistory(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1750000000, 0)
+	rows := []api.ScalerAction{
+		{At: now, Kind: api.ScalerAuto, Action: "start", MachineID: "a", Stage: ScalerConfirmed, Takes: []string{"1"}, Ended: scaler.EndDone, EndedAt: &now},
+		{At: now, Kind: api.ScalerDryRun, Action: "start", MachineID: "b", Refused: scaler.Held, Takes: []string{"2"}, Ended: scaler.EndOn, EndedAt: &now},
+	}
+	if err := s.RecordScaler(ctx, now, "", struct{}{}, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, live := range []bool{false, true} {
+		got, _, err := s.ScalerWoken(ctx, now, live)
+		if err != nil || got["1"] || got["2"] == live {
+			t.Errorf("real starts %v: covered %v, err %v", live, got, err)
+		}
 	}
 }
 
@@ -202,6 +235,9 @@ func TestMissingListenerReplacementAtSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	start("a", "1", ErrScalerClaimed)
+	if woken, replace, err := s.ScalerWoken(ctx, now, true); err != nil || woken["1"] || replace["1"] != "a" {
+		t.Fatal(woken, replace, err)
+	}
 	b := start("b", "1", nil)
 	start("c", "1", ErrScalerClaimed)
 	if err := s.SendScalerAction(ctx, now, &b, ScalerCheck{}); err != nil {
@@ -211,7 +247,7 @@ func TestMissingListenerReplacementAtSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	start("c", "1", ErrScalerClaimed)
-	woken, err := s.ScalerWoken(ctx, now, true)
+	woken, _, err := s.ScalerWoken(ctx, now, true)
 	if err != nil || !woken["1"] || len(woken) != 1 {
 		t.Fatal(woken, err)
 	}

@@ -175,7 +175,7 @@ type ScalerAction struct {
 	TriedAt     *time.Time `json:"tried_at,omitempty"` // the last time
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
 	Tries       int        `json:"tries,omitempty"` // at most 3
-	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, fell_back or turned_off
+	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, fell_back, turned_off or listener_missing
 	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
 	LostJob string `json:"lost_job,omitempty"`
 	AzureID string `json:"-"` // what Azure was asked about

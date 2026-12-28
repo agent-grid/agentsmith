@@ -104,7 +104,7 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		case ended && a.Ended == scaler.EndFailed:
 			why := ""
 			if a.Error == scaler.EndMissing {
-				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but two checks at least a minute apart found no runner for the waiting job. One other machine may start for it.", name(a.MachineID))
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but two checks at least a minute apart found no runner for the waiting job. Each job is limited to one replacement.", name(a.MachineID))
 				continue
 			}
 			if a.Error == refusedFellBack {
