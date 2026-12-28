@@ -436,7 +436,10 @@ func TestGuardGateHandsOff(t *testing.T) {
 	p := l.inventory()
 	aside := func(on bool) {
 		t.Helper()
-		l.set(func(s *api.ScalerSettings) { l.setUp(s); s.StopEnabled, s.StartEnabled, s.GuardLeadS = false, false, 3600 })
+		l.set(func(s *api.ScalerSettings) {
+			l.setUp(s)
+			s.StopEnabled, s.StartEnabled, s.GuardLeadS = false, false, 3600
+		})
 		p.Machines[1].HandsOff, p.Machines[1].Reason = on, "maintenance"
 		l.publish(&p)
 	}
