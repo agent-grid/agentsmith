@@ -427,6 +427,14 @@ func TestAppTokenRefusedForSeveralAtOnce(t *testing.T) {
 	if err := errors.Join(errs...); err != nil || !ok || token != testAppToken(2) || f.made != 2 {
 		t.Fatalf("%v; %d tokens made", err, f.made)
 	}
+	// One that is about to send its next request finds the token refused and not
+	// renewed yet: it waits too.
+	e.advance(2 * time.Minute)
+	_, old, _ = e.srv.tokens.current(e.now())
+	e.srv.tokens.drop(old, e.now())
+	if token, _, err := auth.Token(t.Context()); err != nil || token != testAppToken(3) {
+		t.Fatalf("while it is renewed: %v; %d tokens made", err, f.made)
+	}
 }
 
 func TestTokenURLAnswers(t *testing.T) {

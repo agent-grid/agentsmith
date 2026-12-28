@@ -27,6 +27,9 @@ const queueListPages = 5
 // longWaitReads bounds the extra reads of confirmLongWaits in one pass.
 const longWaitReads = 10
 
+// endedRunReads bounds the finished runs one pass takes from the store.
+const endedRunReads = 50
+
 // One fast read runs for queueReadTimeMin at most, or longer where a short
 // interval leaves room: the read before it must not be stale yet when this
 // one is stored, queueReadMargin before store.QueueStaleAfter. 25 s at 60 s.
@@ -72,6 +75,7 @@ type queueCycle struct {
 	// The repositories whose lists it read in full, and those it read in part.
 	read, cutLists []string
 	finished       []openRun // runs it found to have ended, their jobs not read
+	repos          []string  // the watched ones
 }
 
 // queueParallel is how many runs are read at once. GitHub allows 100 requests
@@ -159,7 +163,7 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 		return delay, err
 	}
 	limit = cred.queueLimit(limit)
-	c := queueCycle{server: s, ctx: ctx, now: now, perRead: queuePerRead(limit-scalerReserve(cred, settings.Scaler, limit), interval), until: now.Add(queueReadTime(delay))}
+	c := queueCycle{server: s, ctx: ctx, repos: repos, now: now, perRead: queuePerRead(limit-scalerReserve(cred, settings.Scaler, limit), interval), until: now.Add(queueReadTime(delay))}
 	if err := s.editGitHubBudget(ctx, key, func(b *githubBudget) error {
 		c.pause = b.fastPause(now, limit, cred.queueFloor())
 		return nil
@@ -397,7 +401,8 @@ func (c *queueCycle) run(repos []string) bool {
 }
 
 // fits is how many of runs, at least one, are read at once: queueParallel, or
-// fewer when they could cost more requests than the read has left.
+// fewer when they could cost more requests than the read has left. It counts one
+// request a job list; one of over 100 jobs has more pages.
 func (c *queueCycle) fits(runs []openRun) (n int) {
 	left := c.perRead - c.sent()
 	for n < min(len(runs), queueParallel) {
@@ -447,12 +452,25 @@ func (c *queueCycle) fetch(runs []openRun) []runAnswer {
 }
 
 // readFinished reads the jobs of the runs that have ended, with the requests
-// and the time that the open runs left over. Nothing waits in them, so what it
-// does not get to is left to the full sync, which reads every finished run
+// and the time that the open runs left over: those this read found, then those
+// that earlier reads left out. Nothing waits in them, so what it does not get to
+// is left to the next read or the full sync, which reads every finished run
 // whose jobs were not read since (store.PendingPollRuns). A failure is no
 // failed read of the queue.
 func (c *queueCycle) readFinished() {
-	for runs := c.finished; len(runs) > 0 && c.more(); {
+	runs := c.finished
+	if c.more() {
+		older, err := c.server.Store.EndedRuns(c.ctx, c.repos, endedRunReads)
+		if err != nil {
+			return
+		}
+		for _, r := range older {
+			if !slices.ContainsFunc(runs, func(o openRun) bool { return o.run.ID == r.Run.ID }) {
+				runs = append(runs, openRun{repo: r.Repo, run: r.Run, listed: true})
+			}
+		}
+	}
+	for len(runs) > 0 && c.more() {
 		group := runs[:c.fits(runs)]
 		runs = runs[len(group):]
 		for i, a := range c.fetch(group) {

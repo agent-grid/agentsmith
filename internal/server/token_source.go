@@ -678,8 +678,14 @@ func (s *Server) tokenLoop(ctx context.Context) {
 // appTokenAuth is the github.Auth for the App token.
 type appTokenAuth struct{ s *Server }
 
-func (a appTokenAuth) Token(context.Context) (string, any, error) {
+func (a appTokenAuth) Token(ctx context.Context) (string, any, error) {
 	token, version, ok := a.s.tokens.current(a.s.Now())
+	if !ok {
+		// A request sent beside this one may have been refused, and be renewing
+		// it: renewAppToken waits for that.
+		a.s.renewAppToken(ctx)
+		token, version, ok = a.s.tokens.current(a.s.Now())
+	}
 	if !ok {
 		return "", nil, errAppTokenDown
 	}

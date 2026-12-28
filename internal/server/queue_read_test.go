@@ -35,7 +35,7 @@ type queueHub struct {
 	remaining int
 	reset     time.Time         // zero: no header
 	tick      func(path string) // on every request, before its answer
-	gate      *hubGate          // requests take time; nil: none
+	gate      func(path string) // on every request, before others are held up
 	morePages bool              // a list by status always has a next page
 	byCreated bool              // a list with created=from..to leaves out the runs outside it, as GitHub does
 }
@@ -89,7 +89,7 @@ func (h *queueHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	gate := h.gate
 	h.mu.Unlock()
 	if gate != nil {
-		gate.wait(r.URL.Path)
+		gate(r.URL.Path)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -233,7 +233,7 @@ func (e *queueEnv) pass(d time.Duration) {
 
 // slow has every request take d, and up to four job lists take it together.
 func (e *queueEnv) slow(d time.Duration) {
-	e.hub.edit(func() { e.hub.gate = &hubGate{wide: queueParallel, pass: func() { e.pass(d) }} })
+	e.hub.edit(func() { e.hub.gate = (&hubGate{wide: queueParallel, pass: func() { e.pass(d) }}).wait })
 }
 
 // queueTest is a server that watches repos on a queueHub, with a personal

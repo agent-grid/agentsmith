@@ -766,9 +766,8 @@ func (s *Store) QueueRuns(ctx context.Context, repo string, now time.Time) ([]Qu
 	return out, rows.Err()
 }
 
-// LongWaitRun is a run with a job that reads as waiting longer than LongWait
-// and that the last queue read did not see.
-type LongWaitRun struct {
+// RepoRun is a stored run and its repository.
+type RepoRun struct {
 	Repo string
 	Run  github.Run
 }
@@ -776,7 +775,7 @@ type LongWaitRun struct {
 // LongWaitRuns lists, oldest job first and at most limit, the runs with a
 // queued job created before createdBefore that no read since readSince saw.
 // Nothing waits in a run that finished since its jobs were read (endedUnread).
-func (s *Store) LongWaitRuns(ctx context.Context, from, createdBefore, readSince time.Time, limit int) ([]LongWaitRun, error) {
+func (s *Store) LongWaitRuns(ctx context.Context, from, createdBefore, readSince time.Time, limit int) ([]RepoRun, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.repo,r.id,r.workflow_name,r.event,r.head_branch,r.head_sha,r.status,r.conclusion,r.run_attempt,r.created_at,r.updated_at
 		FROM runs r JOIN (SELECT run_id, MIN(created_at) AS oldest FROM jobs
 			WHERE status='queued' AND created_at>=? AND created_at<? AND COALESCE(synced_at,0)<? GROUP BY run_id) j ON j.run_id=r.id
@@ -784,10 +783,14 @@ func (s *Store) LongWaitRuns(ctx context.Context, from, createdBefore, readSince
 	if err != nil {
 		return nil, err
 	}
+	return scanRepoRuns(rows)
+}
+
+func scanRepoRuns(rows *sql.Rows) ([]RepoRun, error) {
 	defer rows.Close()
-	var out []LongWaitRun
+	var out []RepoRun
 	for rows.Next() {
-		var l LongWaitRun
+		var l RepoRun
 		var created, updated int64
 		if err := rows.Scan(&l.Repo, &l.Run.ID, &l.Run.Name, &l.Run.Event, &l.Run.Branch, &l.Run.SHA, &l.Run.Status, &l.Run.Conclusion,
 			&l.Run.Attempt, &created, &updated); err != nil {
@@ -797,6 +800,28 @@ func (s *Store) LongWaitRuns(ctx context.Context, from, createdBefore, readSince
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// EndedRuns lists, the one that ended first first and at most limit, the finished
+// runs of repos with an open job left whose jobs were not read since
+// (endedUnread). One whose read failed is left to the full sync, which retries it.
+func (s *Store) EndedRuns(ctx context.Context, repos []string, limit int) ([]RepoRun, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	var args []any
+	for _, r := range repos {
+		args = append(args, strings.ToLower(r))
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT repo,id,workflow_name,event,head_branch,head_sha,status,conclusion,run_attempt,created_at,updated_at
+		FROM runs WHERE id IN (SELECT j.run_id FROM jobs j WHERE `+jobActive+` AND `+endedUnread("j")+`)
+		AND repo IN (`+strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",")+`)
+		AND NOT EXISTS (SELECT 1 FROM state WHERE key='github_run_failures/'||runs.id)
+		ORDER BY updated_at,id LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	return scanRepoRuns(rows)
 }
 
 // JobFirstSeen is when a read first saw job id waiting for a runner and first

@@ -1898,8 +1898,9 @@ type Job struct {
 	HTMLURL     string     `json:"html_url,omitempty"`
 	// Unconfirmed marks an open job (not completed) whose state GitHub has
 	// not confirmed within the last three syncs (store.ConfirmedFrom), or
-	// while GitHub is not syncing: it may have finished (SPEC.md §3.1
-	// "Unconfirmed jobs").
+	// while GitHub is not syncing: it may have finished. Also one whose run has
+	// finished and whose own end is not read yet (SPEC.md §3.1 "Unconfirmed
+	// jobs").
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
