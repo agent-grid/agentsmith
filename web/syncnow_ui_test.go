@@ -13,14 +13,13 @@ import (
 
 // syncNowJS is the Overview's Sync now control against a fake server, with the
 // clock in the test's hands and its waits cut to a few milliseconds.
-const syncNowJS = fakeDOM + `
+const syncNowJS = fakeDOM + waitForJS + `
 store.delete("agentsmith.mock");
 let clock = 1_000_000;
 Date.now = () => clock;
 const realTimeout = setTimeout;
 // Only the control's own waits: a second of countdown, a poll.
 globalThis.setTimeout = (f, ms, ...a) => realTimeout(f, ms === 1000 || ms === 1500 ? 5 : ms, ...a);
-const settled = () => new Promise(r => realTimeout(r, 250));
 const realFetch = fetch;
 globalThis.fetch = (path, init) => realFetch("%s" + path, init);
 const serve = what => realFetch("%s/now/" + what);
@@ -34,6 +33,7 @@ const node = syncNow(ctx, { configured: true });
 eq("one control", syncNow(ctx, { configured: true }), node);
 const [button, said] = node.kids;
 const click = () => { button.listeners.click[0](); };
+const settled = () => waitFor(() => !button.disabled, "Sync now to become available again");
 const shows = () => [button.textContent.trim(), button.disabled ? "off" : "on", said.textContent].join(" | ");
 `
 
@@ -123,10 +123,10 @@ func TestSyncNowCountsDown(t *testing.T) {
 	runSyncNowJS(t, `
 await serve("429:18");
 click();
-await settled();
+await waitFor(() => said.textContent, "the sync countdown");
 eq("refused", shows(), "Sync now | off | Too soon: try again in 18 s");
 clock += 7000;
-await settled();
+await waitFor(() => said.textContent.includes("11 s"), "the updated sync countdown");
 eq("later", shows(), "Sync now | off | Too soon: try again in 11 s");
 clock += 11_000;
 await settled();
@@ -166,11 +166,15 @@ func TestSyncNowMockStates(t *testing.T) {
 		"synclow":     "Sync now | on | The GitHub allowance is low: 1412 requests are left and a sync on request needs 1600. It refills in 23 min; the regular sync goes on.",
 		"1":           "Sync now | on |",
 	} {
-		out := runJS(t, fakeDOM+`
+		out := runJS(t, fakeDOM+waitForJS+`
 store.set("agentsmith.mock", "`+mode+`");
 const { syncNow } = await import("./js/syncnow.js");
 const [button, said] = syncNow({ reload: async () => {} }, { configured: true }).kids;
-await new Promise(r => setTimeout(r, 400));
+if (["syncrefused", "synclow"].includes(store.get("agentsmith.mock"))) {
+  await waitFor(() => said.textContent, "the sync refusal");
+} else {
+  await new Promise(r => setTimeout(r, 400)); // syncing and idle should stay as they are
+}
 console.log([button.textContent.trim(), button.disabled ? "off" : "on", said.textContent].join(" | "));
 process.exit(0);`)
 		if out != want {

@@ -10,7 +10,7 @@ import (
 // sync and runner status lines.
 func TestGitHubCardMenuOnlyWhenDisconnected(t *testing.T) {
 	t.Parallel()
-	probe := `await new Promise(r => setTimeout(r, 600));
+	probe := cardReady + `
 const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
 console.log((find(card, "gh-menu") ? "menu" : "nomenu") + " | " + card.textContent.replace(/\s+/g, " ").trim());`
 	for _, tc := range []struct {
@@ -93,7 +93,7 @@ console.log([typeof pr.openProviderRules, typeof pr.providerRulesSection, src.in
 // prompt tells the user to pick the repository on GitHub's page.
 func TestForgetRememberedToken(t *testing.T) {
 	t.Parallel()
-	probe := `await new Promise(r => setTimeout(r, 600));
+	probe := cardReady + `
 const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
 console.log(find(card, "gh-forget") ? "forget" : "none");`
 	if got := runCardScript(t, "runners", probe); got != "forget" {

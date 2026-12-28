@@ -5,10 +5,20 @@ import (
 	"testing"
 )
 
+const waitForJS = `
+async function waitFor(cond, what) {
+  const deadline = performance.now() + 10000;
+  while (!cond()) {
+    if (performance.now() >= deadline) throw new Error("Timed out waiting for " + what);
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+`
+
 // confirmDOM adds what the shared "Confirm it's you" dialog needs to the fake
 // DOM: showModal and close (which fires the close listeners once), and a
 // lookup by id from document.body.
-const confirmDOM = `
+const confirmDOM = waitForJS + `
 globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
 Node.prototype.showModal = function () { this.open = true; };
 Node.prototype.close = function () { if (!this.open) return; this.open = false; (this.listeners.close || []).forEach(f => f()); };
@@ -17,7 +27,7 @@ globalThis.byId = id => find(document.body, n => n.attrs && n.attrs.id === id);
 globalThis.byTag = (root, tag) => find(root, n => n.tag === tag);
 globalThis.fire = (n, type) => (n.listeners[type] || []).forEach(f => f({ preventDefault() {}, type }));
 globalThis.text = n => n.textContent.replace(/\s+/g, " ").trim();
-globalThis.tick = (ms = 400) => new Promise(r => setTimeout(r, ms));
+globalThis.tick = ms => new Promise(r => setTimeout(r, ms));
 globalThis.pwInput = () => find(byId("confirm-password"), n => n.attrs && n.attrs.type === "password");
 globalThis.button = (root, label) => find(root, n => n.tag === "button" && text(n) === label);
 `
@@ -44,11 +54,11 @@ console.log("CONFIRM_TEXT:" + text(byId("confirm-password")));
 
 pwInput().value = "wrong";
 fire(byTag(byId("confirm-password"), "form"), "submit");
-await tick();
-console.log("AFTER_WRONG_OPEN:" + !!byId("confirm-password") + ":pw=" + JSON.stringify(pwInput().value));
-console.log("AFTER_WRONG_ERR:" + text(find(byId("confirm-password"), n => n.attrs && n.attrs.role === "alert")));
-console.log("KEPT:" + byId("ca-name").value + ":" + byId("ca-expiry").value);
 const errEl = find(byId("confirm-password"), n => n.attrs && n.attrs.role === "alert");
+await waitFor(() => text(errEl).includes("Wrong admin password"), "the wrong-password alert");
+console.log("AFTER_WRONG_OPEN:" + !!byId("confirm-password") + ":pw=" + JSON.stringify(pwInput().value));
+console.log("AFTER_WRONG_ERR:" + text(errEl));
+console.log("KEPT:" + byId("ca-name").value + ":" + byId("ca-expiry").value);
 const bad = find(errEl, n => n.classList.contains("cpw-bad")), hint = find(errEl, n => n.classList.contains("cpw-hint"));
 console.log("STYLE:" + errEl.classList.contains("err") + ":" + text(bad) + ":" + text(hint).startsWith("Forgot it?"));
 
@@ -58,7 +68,7 @@ console.log("AFTER_CANCEL:" + !!byId("confirm-password") + ":" + !!byId("ca-dial
 fire(byTag(d, "form"), "submit");
 pwInput().value = "right";
 fire(byTag(byId("confirm-password"), "form"), "submit");
-await tick();
+await waitFor(() => !byId("confirm-password") && text(d).includes("Shown once"), "the created token");
 console.log("AFTER_RIGHT:" + !!byId("confirm-password") + ":" + text(d).includes("Shown once"));
 console.log("CALLS:" + JSON.stringify(calls));
 console.log("EVENTS:[" + events.join(",") + "]");
@@ -106,7 +116,7 @@ let n = 0;
 p = confirmPassword({ confirmLabel: "Do it", action: async () => { n++; throw new ApiError(409, "conflict", "Too many active tokens; revoke one first."); } });
 pwInput().value = "s3cret";
 fire(byTag(byId("confirm-password"), "form"), "submit");
-await tick(50);
+await waitFor(() => text(byId("confirm-password")).includes("Too many active tokens"), "the token limit error");
 console.log("OTHER:" + !!byId("confirm-password") + ":" + text(byId("confirm-password")).includes("Too many active tokens"));
 fire(button(byId("confirm-password"), "Cancel"), "click");
 console.log("CANCEL:" + JSON.stringify(await p) + ":" + n);
