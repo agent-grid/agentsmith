@@ -229,10 +229,12 @@ function runningTile(ls, known, jobsHref) {
   const agents = ls.behind === 'all', some = ls.behind === 'some';
   const from = ls.scoped ? 'busy runners fleet-wide' : 'busy runners';
   const showed = !agents && !some ? null : line(h('a', { class: 'stat-link', href: running }, 'GitHub showed ', mono(fmtNum(n))), !old && ls.readAt ? [', ', ago(ls.readAt)] : null);
+  // Without it, "6 from busy runners" beside "GitHub showed 6" explains nothing.
+  const held = some && ls.apartOnFleet ? line(ls.apartOnFleet === 1 ? '1 of them on a draining or offline machine' : `${fmtNum(ls.apartOnFleet)} of them on draining or offline machines`) : null;
   return kit.statTile({
     id: 'Running', label: 'Jobs running', value: !known ? null : agents ? ls.sure : some ? h('span', { class: 'stat-words' }, 'More than GitHub showed') : n,
     href: agents ? MACHINES : running, hrefNote: agents ? BY_MACHINE : null, stale: old && !agents ? staleMark(old) : null,
-    sub: !known ? null : [agents ? line(`From ${from}`) : null, some ? line(h('a', { class: 'stat-link', href: MACHINES }, mono(fmtNum(ls.sure)), ` from ${from}`)) : null, some && ls.maybe ? line(mayBe(ls.maybe, true)) : ls.behind === 'maybe' ? line(mayBe(ls.sure + ls.maybe)) : null, showed, agents && old ? line(staleMark(old)) : null,
+    sub: !known ? null : [agents ? line(`From ${from}`) : null, some ? line(h('a', { class: 'stat-link', href: MACHINES }, mono(fmtNum(ls.sure)), ` from ${from}`)) : null, some && ls.maybe ? line(mayBe(ls.maybe, true)) : ls.behind === 'maybe' ? line(mayBe(ls.sure + ls.maybe)) : null, showed, held, agents && old ? line(staleMark(old)) : null,
       all ? line(n === 1 ? ONE[all[0]] : `All ${ONE[all[0]].toLowerCase()}`) : null,
       figures([...(all || !n ? [] : parts.filter(p => p[0] !== 'elsewhere' || p[1] > 0).map(p => fig(p[0], fmtNum(p[1]), p[2], null, p[3]))), done]),
       ...readLine(ls, ls.runningEarlier, !showed)],
