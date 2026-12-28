@@ -71,6 +71,7 @@ func (s *Server) initScaler() {
 // scalerLast is the last decision, as it is stored.
 type scalerLast struct {
 	Misses      map[int64]scaler.ListenerMiss `json:"listener_misses,omitempty"`
+	Routes      scaler.RouteFacts             `json:"listener_routes,omitempty"`
 	At          time.Time                     `json:"at"`
 	Stale       bool                          `json:"stale"`
 	On          int                           `json:"on"`
@@ -172,7 +173,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 
 	next := scalerLast{At: now.UTC(), Stale: d.Stale, On: d.On, USDToday: in.Spend.USD, DryRunUSD: in.DryRunUSD, ClockBackAt: last.ClockBackAt, USDLimit: settings.VMLimit.USDPerDay,
-		Misses: d.Misses, LastOnRules: lastOnRules(settings.Scaler),
+		Misses: d.Misses, Routes: in.Routes, LastOnRules: lastOnRules(settings.Scaler),
 		NoPrice: nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
 		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince,
 		Ready: readySince(last, now, in.Stale, p.queued), WrongPool: []api.ScalerWrongPool{}}
@@ -487,6 +488,9 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		}
 	}
 	runners := map[string][]routing.Runner{} // machine id → runners, as its Slots
+	s.scaler.actMu.Lock()
+	acting := maps.Clone(s.scaler.acting)
+	s.scaler.actMu.Unlock()
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
 		m.WakeLabels = wake[m.ID]
@@ -500,9 +504,15 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			if rm.row.Host.OS == "linux" {
 				m.Wake = map[string]bool{}
 			}
+			if facts := f.routeFacts(rm, m, needs, in.Open, last.Routes[m.ID], acting[m.ID]); len(facts) > 0 {
+				if in.Routes == nil {
+					in.Routes = scaler.RouteFacts{}
+				}
+				in.Routes[m.ID] = facts
+			}
 			for i, o := range in.Open {
 				if o.Machine == m.ID && !o.Failed && !o.Stop && !o.Confirmed.IsZero() {
-					miss := f.listenerMiss(rm, m, needs[o.Requires])
+					miss := f.listenerMiss(rm, m, needs[o.Requires], in.Routes[m.ID][o.Requires])
 					// Lists can finish in a later second than the decision.
 					// Check their dates against the clock after reading them.
 					miss.ObservedAt = s.Now()
@@ -662,8 +672,10 @@ type scalerFacts struct {
 
 // listenerMiss requires the inventory from this very heartbeat, verified
 // access and complete lists. A different busy listener cannot prove that
-// the route came back. A partial read cannot prove that it did not.
-func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need) scaler.ListenerMiss {
+// the route came back. A partial read cannot prove that it did not. served is
+// routeFacts of this route: a full sync that lost a registration also lost its
+// labels and access, and only what it was known to serve says that it matters.
+func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need, served map[string]bool) scaler.ListenerMiss {
 	var none scaler.ListenerMiss
 	if m.Power != scaler.On || m.Heartbeat.IsZero() || route.repo == "" || m.Wake == nil {
 		return none
@@ -673,11 +685,19 @@ func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need)
 		scope := strings.ToLower(r.scope)
 		list := f.lists[scope]
 		if r.snapshotAt != m.Heartbeat.Unix() || !list.checked && !list.deferred || !list.fresh || list.old || list.noAccess ||
-			!recent(f.now, list.at) || r.unknown != "" || r.githubID == 0 || (!strings.Contains(scope, "/") && len(r.repos) == 0) {
+			!recent(f.now, list.at) || r.githubID == 0 || r.renamed {
 			return none
 		}
+		meets := route.meets(r.routing(m.ID))
+		if !r.routeKnown() {
+			was, recorded := served[r.key()]
+			if !recorded || r.listed || !m.Slots[i].Gone {
+				return none
+			}
+			meets = was
+		}
 		miss.Deferred = miss.Deferred || list.deferred
-		if !route.meets(r.routing(m.ID)) {
+		if !meets {
 			continue
 		}
 		// A listed listener still starting, an assignment, or conflicting
@@ -685,7 +705,7 @@ func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need)
 		if r.busy || r.listed && (r.listener || r.ghOnline || r.ghBusy) || !r.listed && !m.Slots[i].Gone {
 			return none
 		}
-		miss.Listeners = append(miss.Listeners, scope+"#"+strconv.FormatInt(r.githubID, 10)+"/"+r.rootHash)
+		miss.Listeners = append(miss.Listeners, r.key())
 		at := list.at
 		if miss.Oldest.IsZero() || at.Before(miss.Oldest) {
 			miss.Oldest = at
@@ -696,6 +716,48 @@ func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need)
 	}
 	slices.Sort(miss.Listeners)
 	return miss
+}
+
+// key is one registration of one runner folder.
+func (r routeRunner) key() string {
+	return strings.ToLower(r.scope) + "#" + strconv.FormatInt(r.githubID, 10) + "/" + r.rootHash
+}
+
+// routeKnown: its labels and, for an org runner, its access are known now.
+func (r routeRunner) routeKnown() bool {
+	return r.unknown == "" && (strings.Contains(r.scope, "/") || len(r.repos) > 0)
+}
+
+// routeFacts is which registrations of a shared machine serve each route that
+// may start it, as GitHub last listed them. What a registration that is no
+// longer listed served is kept only while a start for that route is under way or
+// being sent (acting). It names the listener a start was made for and never
+// makes a machine eligible.
+func (f scalerFacts) routeFacts(rm routeMachine, m scaler.Machine, needs map[string]need, open []scaler.Open, last map[string]map[string]bool, acting bool) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for route, n := range needs {
+		if n.repo == "" || !n.linuxWake(m.WakeLabels) {
+			continue
+		}
+		keep := acting || slices.ContainsFunc(open, func(o scaler.Open) bool {
+			return o.Machine == m.ID && o.Requires == route && !o.Stop && !o.DryRun && !o.Failed
+		})
+		facts := map[string]bool{}
+		for _, r := range rm.runners {
+			if r.githubID == 0 {
+				continue
+			}
+			if r.listed && r.routeKnown() && f.lists[strings.ToLower(r.scope)].fresh {
+				facts[r.key()] = n.meets(r.routing(m.ID))
+			} else if was, ok := last[route][r.key()]; ok && keep {
+				facts[r.key()] = was
+			}
+		}
+		if len(facts) > 0 {
+			out[route] = facts
+		}
+	}
+	return out
 }
 
 // Why it is not known whether a machine works (ScalerRefusal.detail).

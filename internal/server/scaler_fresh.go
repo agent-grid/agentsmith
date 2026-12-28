@@ -369,6 +369,7 @@ func (p *waitPicture) useList(scope string, list []runnerNow, at time.Time) {
 			at := slices.IndexFunc(list, func(n runnerNow) bool {
 				return r.githubID != 0 && n.id == r.githubID || r.githubID == 0 && strings.EqualFold(n.name, r.name)
 			})
+			r.renamed = r.githubID != 0 && slices.ContainsFunc(list, func(n runnerNow) bool { return n.id != r.githubID && strings.EqualFold(n.name, r.name) })
 			if r.listed = at >= 0; r.listed {
 				r.ghOnline, r.ghBusy, r.labels, r.unknown = list[at].online, list[at].busy, list[at].labels, ""
 			}

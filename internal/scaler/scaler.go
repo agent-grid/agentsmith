@@ -250,6 +250,10 @@ type ListenerMiss struct {
 	Deferred               bool // a routine sync can preserve a first miss, never prove one
 }
 
+// RouteFacts is which listeners served a route when GitHub last listed them:
+// machine → route → listener → served.
+type RouteFacts map[string]map[string]map[string]bool
+
 // Expired releases the demand, not the reservation for the machine. Only
 // a confirmed start has a known outcome from which to count the deadline.
 func (o Open) Expired(now time.Time) bool {
@@ -335,6 +339,9 @@ type Input struct {
 	Demand   []Demand
 	// Misses holds the first of consecutive complete observations, by action.
 	Misses map[int64]ListenerMiss
+	// Routes is kept with the decision for the next one; nothing is decided
+	// from it directly.
+	Routes RouteFacts
 	// Woken names successful assignments and spent replacements.
 	Woken map[string]bool
 	// Replace maps a job that lost its listener to the machine it must not wake again.
