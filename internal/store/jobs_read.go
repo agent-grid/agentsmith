@@ -294,7 +294,7 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 		return out, err
 	}
 	// A probably finished job is in no other count.
-	args := []any{Unix(fresh.now)}
+	args := []any{Unix(fresh.now.Add(-OnlineAfter))} // CurrentSQL's cutoff
 	counts := `SELECT COUNT(*),
 		COUNT(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),

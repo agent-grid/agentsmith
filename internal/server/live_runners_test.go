@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/store"
@@ -105,12 +106,25 @@ func TestLiveRunnersAndTheirJobs(t *testing.T) {
 	if err := e.st.PutState(t.Context(), "github_status", status); err != nil {
 		t.Fatal(err)
 	}
-	ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
-	// Serving (1 job) and undrained on the machine itself (3).
-	if l := ov.Live; l.Running != 15 || l.RunningFleet != 15 || l.RunningServing != 4 {
-		t.Errorf("live %+v, want 15 running, 4 of them on serving machines", l)
-	}
-	if want := (api.LiveRunners{Busy: 2, BusyDraining: 1}); ov.LiveRunners == nil || *ov.LiveRunners != want {
-		t.Errorf("live runners %+v, want %+v", ov.LiveRunners, want)
+	// Agents report every 10 s, so a heartbeat is seldom from this second: both
+	// counts take a machine as online for the same 30 s.
+	for _, tc := range []struct {
+		age  time.Duration
+		jobs int // of serving (1 job) and undrained on the machine itself (3)
+		want api.LiveRunners
+	}{
+		{0, 4, api.LiveRunners{Busy: 2, BusyDraining: 1}},
+		{5 * time.Second, 4, api.LiveRunners{Busy: 2, BusyDraining: 1}},
+		{store.OnlineAfter, 4, api.LiveRunners{Busy: 2, BusyDraining: 1}},
+		{store.OnlineAfter + time.Second, 0, api.LiveRunners{}},
+	} {
+		e.advance(now.Add(tc.age).Sub(e.now()))
+		ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+		if l := ov.Live; l.Running != 15 || l.RunningFleet != 15 || l.RunningServing != tc.jobs {
+			t.Errorf("heartbeats %s old: live %+v, want 15 running, %d of them on serving machines", tc.age, l, tc.jobs)
+		}
+		if ov.LiveRunners == nil || *ov.LiveRunners != tc.want {
+			t.Errorf("heartbeats %s old: live runners %+v, want %+v", tc.age, ov.LiveRunners, tc.want)
+		}
 	}
 }

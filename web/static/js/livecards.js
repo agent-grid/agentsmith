@@ -230,7 +230,7 @@ function runningTile(ls, known, jobsHref) {
   const from = ls.scoped ? 'busy runners fleet-wide' : 'busy runners';
   const showed = !agents && !some ? null : line(h('a', { class: 'stat-link', href: running }, 'GitHub showed ', mono(fmtNum(n))), !old && ls.readAt ? [', ', ago(ls.readAt)] : null);
   // Without it, "6 from busy runners" beside "GitHub showed 6" explains nothing.
-  const held = some && ls.apartOnFleet ? line(ls.apartOnFleet === 1 ? '1 on a draining or offline machine' : `${fmtNum(ls.apartOnFleet)} on draining or offline machines`) : null;
+  const held = some && ls.apartOnFleet ? line(ls.apartOnFleet === 1 ? '1 of them on a draining or offline machine' : `${fmtNum(ls.apartOnFleet)} of them on draining or offline machines`) : null;
   return kit.statTile({
     id: 'Running', label: 'Jobs running', value: !known ? null : agents ? ls.sure : some ? h('span', { class: 'stat-words' }, 'More than GitHub showed') : n,
     href: agents ? MACHINES : running, hrefNote: agents ? BY_MACHINE : null, stale: old && !agents ? staleMark(old) : null,
