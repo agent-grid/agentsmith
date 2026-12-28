@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ import (
 const (
 	scalerTick     = 10 * time.Second // how often what is under way is looked at
 	scalerSendAge  = 5 * time.Second  // from the look at GitHub to the call
-	scalerResend   = time.Minute      // no effect for so long: sent again, checked anew
+	scalerResend   = time.Minute      // a start without effect for so long: sent again, checked anew
 	scalerTries    = 3
 	scalerStops    = 20               // stops that are checked and sent at once
 	scalerShare    = 2 * time.Second  // how old a list of GitHub's another machine may still use
@@ -67,6 +68,11 @@ func (s *Server) startScaler(ctx context.Context) {
 	s.scaler.actMu.Unlock()
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return
+	}
+	// Before the first decision: who held them is gone. A stop that may have
+	// been sent stays as it is, and is followed.
+	if err := s.Store.AbortStopPermits(ctx, s.Now()); err != nil {
+		s.Log.Warn("could not take back the permits of unsent stops", "err", err)
 	}
 	s.goBackground(func() { s.decideLoop(ctx) })
 	s.goBackground(func() {
@@ -243,14 +249,17 @@ func slowAction(row api.ScalerAction, now time.Time) bool {
 	return now.Sub(from) >= limit
 }
 
-// followAction asks Azure whether row had its effect. Only what Azure says of
-// the machine ends it, its power or that it is gone, never a failed read or its age: while Azure can't be
+// followAction asks Azure whether a start had its effect (followStop: a stop).
+// Only what Azure says of the machine ends it, its power or that it is gone, never a failed read or its age: while Azure can't be
 // read or says that the machine is on its way, it is asked again. Only when
 // Azure says that nothing happened is it sent again, after every check.
 func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
-	stop := row.Action == "stop"
+	if row.Action == "stop" {
+		s.followStop(ctx, row)
+		return
+	}
 	end := func(how, why string) {
-		if err := s.Store.EndScalerAction(ctx, row.ID, s.Now(), how, why, !stop); err != nil {
+		if err := s.Store.EndScalerAction(ctx, row.ID, s.Now(), how, why, true); err != nil {
 			s.Log.Warn("could not end a start or stop", "row", row.ID, "err", err)
 			return
 		}
@@ -279,10 +288,7 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	now := s.Now()
 	// none: Azure says that the machine is as if it had never been asked. Only
 	// then may end be called.
-	done, none, way, stage := vm.Power == vmRunning, vm.Power == vmDeallocated || vm.Power == vmStopped, vm.Power == vmStarting, store.ScalerStarting
-	if stop {
-		done, none, way, stage = vm.Power == vmDeallocated, vm.Power == vmRunning, vm.Power == vmStopping, store.ScalerStopping
-	}
+	done, none, way := vm.Power == vmRunning, vm.Power == vmDeallocated || vm.Power == vmStopped, vm.Power == vmStarting
 	// Azure can be read, so an old error is over; but while nothing happened, why
 	// the call failed is still the reason.
 	if row.Error != "" && (!none || row.Error == azureCredential) {
@@ -294,48 +300,35 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	waited := row.TriedAt == nil || now.Sub(*row.TriedAt) >= scalerResend
 	switch {
 	case done:
-		first, unmarked, err := s.Store.ConfirmScalerAction(ctx, row, now)
+		first, _, err := s.Store.ConfirmScalerAction(ctx, row, now)
 		s.observeRunning(ctx, row, vm, now)
 		if err != nil {
-			s.Log.Warn("could not record that a machine was started or stopped", "row", row.ID, "err", err)
+			s.Log.Warn("could not record that a machine was started", "row", row.ID, "err", err)
 			return
 		}
-		if !first { // row is from before: it may be on again by now
+		if !first { // row is from before: it may be off again by now
 			return
-		}
-		if unmarked != nil {
-			s.Log.Warn("could not mark a machine as stopped on purpose", "machine_id", row.MachineID, "err", unmarked)
 		}
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", store.ScalerConfirmed,
 			"decided_at", row.At, "sent_at", *row.SentAt, "confirmed_at", now)
 	case way: // however long that takes
-		if row.Stage != stage {
-			if err := s.Store.SetScalerActionStage(ctx, row.ID, stage); err != nil {
+		if row.Stage != store.ScalerStarting {
+			if err := s.Store.SetScalerActionStage(ctx, row.ID, store.ScalerStarting); err != nil {
 				s.Log.Warn("could not store that a machine is on its way", "row", row.ID, "err", err)
 			}
 		}
 	case !none:
-	case !stop && row.Stage == store.ScalerStarting: // it never was on: Azure had no room
+	case row.Stage == store.ScalerStarting: // it never was on: Azure had no room
 		end(scaler.EndFailed, refusedFellBack)
-	case !stop && row.Stage == store.ScalerConfirmed:
+	case row.Stage == store.ScalerConfirmed:
 		end(scaler.EndFailed, refusedTurnedOff)
 	case !waited:
 	case row.Tries >= scalerTries || slowAction(row, now):
 		end(scaler.EndFailed, cmp.Or(row.Error, "no_effect"))
 	default:
 		why := s.sendAction(ctx, &row, now)
-		if why.KeepOpen || stop && why.Reason == "" {
-			s.setRefused(row, why)
-		}
-		if why.KeepOpen {
-			// Work can refuse this retry without disproving the previous
-			// request. Follow the same action until Azure resolves it.
-			return
-		}
 		switch why.Reason {
 		case "", refusedPower, refusedAzure, refusedGitHub, refusedInternal: // sent, or not known: looked at again
-		case scaler.NotIdle:
-			end(scaler.EndWork, why.Reason)
 		default:
 			end("dropped", why.Reason)
 		}
@@ -393,10 +386,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		if hold, err = s.scaler.holdOf(ctx, row.MachineID); err != nil {
 			return broken(err)
 		} else if hold == 0 {
-			// An earlier try may still turn the machine off: keep looking.
-			why := no(refusedNoHold, "")
-			why.KeepOpen = row.ID != 0
-			return why
+			return no(refusedNoHold, "")
 		}
 	}
 
@@ -423,18 +413,14 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	case err != nil:
 		return broken(err)
 	case !ok && cred.Source != api.SourceAppToken:
-		// After a restart the App credential may still be unavailable.
-		// Refuse the retry but keep tracking the original restricted stop.
-		why := no(refusedLogin, "")
-		why.KeepOpen = restricted && row.ID != 0
-		return why
+		return no(refusedLogin, "")
 	case !ok:
 		return no(refusedGitHub, "")
 	}
 	keep := 0
 	if restricted {
 		if !s.beginStopCheck() {
-			return scaler.Refusal{Machine: row.MachineID, Stop: true, Reason: refusedGitHub, Detail: "slow", KeepOpen: row.ID != 0}
+			return scaler.Refusal{Machine: row.MachineID, Stop: true, Reason: refusedGitHub, Detail: "slow"}
 		}
 		defer func() { s.finishStopCheck(result.Reason == refusedGitHub && result.Detail == "slow") }()
 		keep = queueRequestsOwn / 10
@@ -462,59 +448,51 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			}
 		}
 	}()
+	look := func() (bool, time.Time, scaler.Refusal, error) {
+		return s.sendChecked(ctx, client, row, requires, trigger.ID, hold, decided, set, restricted)
+	}
 	for range 3 {
-		before := *row
-		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, hold, decided, set, restricted)
+		if stop {
+			why, again, err := s.sendStop(ctx, power, row, hold, vm.Size, look)
+			switch {
+			case err != nil:
+				return broken(err)
+			case again && restricted:
+				return no(refusedGitHub, "slow")
+			case again:
+				continue
+			case why.Reason != "":
+				why.Machine, why.Stop = row.MachineID, true // a reason about no one machine as well
+			}
+			return why
+		}
+		sent, readAt, why, err := look()
 		if err != nil {
 			return broken(err)
 		}
 		if why.Reason != "" {
-			why.Machine, why.Stop = row.MachineID, stop // a reason about no one machine as well
-			why.KeepOpen = row.ID != 0 && (restricted || why.Reason == refusedNoHold)
-			if !stop {
-				why.Requires = row.Requires
-			}
+			why.Machine, why.Requires = row.MachineID, row.Requires // a reason about no one machine as well
 			return why
 		}
 		if !sent { // GitHub's answer got too old on the way
-			if restricted {
-				why := no(refusedGitHub, "slow")
-				why.KeepOpen = row.ID != 0
-				return why
-			}
 			continue
 		}
 		if s.scaler.written != nil {
 			s.scaler.written()
 		}
 		if age := s.Now().Sub(readAt); age < 0 || age > scalerSendAge { // writing the row took too long
-			if restricted {
-				if err := s.Store.CancelUnsentStop(ctx, s.Now(), *row, before, refusedGitHub); err != nil {
-					return broken(err)
-				}
-				*row = before
-				why := no(refusedGitHub, "slow")
-				why.KeepOpen = before.ID != 0
-				return why
-			}
 			skipped = true
 			row.Tries-- // that was none: Azure was not asked
 			continue
 		}
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", row.Stage, "try", row.Tries,
-			"idle_since", row.IdleSince, "due_at", row.DueAt, "decided_at", row.At, "sent_at", *row.SentAt)
-		call := power.Start
-		if stop {
-			call = power.Deallocate
-		}
-		if !stop {
-			if err := s.Store.ClearMachineStopped(ctx, row.MachineID); err != nil {
-				s.Log.Warn("could not clear that a machine was stopped on purpose", "machine_id", row.MachineID, "err", err)
-			}
+			"decided_at", row.At, "sent_at", *row.SentAt)
+		if err := s.Store.ClearMachineStopped(ctx, row.MachineID); err != nil {
+			s.Log.Warn("could not clear that a machine was stopped on purpose", "machine_id", row.MachineID, "err", err)
 		}
 		callCtx, cancel := context.WithTimeout(ctx, azureCall)
 		var called time.Time
-		err = call(callCtx, vmID, func() { called = s.Now() })
+		err = power.Start(callCtx, vmID, func() { called = s.Now() })
 		cancel()
 		skipped = false
 		if called.IsZero() {
@@ -525,7 +503,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			s.Log.Warn("could not record the first power call", "row", row.ID, "err", e)
 		}
 		if err != nil && ctx.Err() == nil {
-			s.actionFailed(ctx, *row, err)
+			s.startFailed(ctx, *row, err)
 		}
 		return scaler.Refusal{}
 	}
@@ -535,7 +513,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
 	var listAt time.Time
@@ -605,11 +583,28 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 			s.refusedTries(&in, s.Now())
 		}
 	}
+	if row.Action == "start" {
+		check.ReleasedStarts = in.ReleasedStarts()
+		id := strconv.FormatInt(jobID, 10)
+		if in.Woken[id] || in.Replace[id] == row.MachineID || !slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool {
+			return w.ID == id && w.Requires == requires && in.CanStart(w)
+		}) {
+			return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+		}
+	}
 	if why = scaler.Recheck(in, row.MachineID, row.Action == "stop", requires); why.Reason != "" {
 		return false, readAt, why, nil
 	}
 	i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID && m.Listed })
 	check.WakeLabels = in.Machines[i].WakeLabels
+	if row.Action == "start" && row.ID == 0 {
+		id := strconv.FormatInt(jobID, 10)
+		current := in.Assignments(in.Machines[i], row.Takes, id, requires)
+		if !slices.Contains(current, id) {
+			return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+		}
+		row.Takes = current
+	}
 	if row.Action == "stop" && check.WakeLabels != nil {
 		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
@@ -631,6 +626,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	// Recheck found this listed machine. Bind the transaction to the same
 	// policy even if the operator changes it between this read and the write.
 	err = s.Store.SendScalerAction(ctx, now, row, check)
+	if errors.Is(err, store.ErrScalerClaimed) {
+		return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+	}
 	if errors.Is(err, store.ErrScalerWork) {
 		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 	}
@@ -643,29 +641,29 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	return err == nil, readAt, why, err
 }
 
-// actionFailed is about a call that Azure did not accept, or not in time. What
+// startFailed is about a call that Azure did not accept, or not in time. What
 // can't get better by itself ends at once, when Azure also says that nothing
 // happened.
-func (s *Server) actionFailed(ctx context.Context, row api.ScalerAction, err error) {
+func (s *Server) startFailed(ctx context.Context, row api.ScalerAction, err error) {
 	code := powerCode(err)
 	var e *azureError
 	definite := errors.As(err, &e) && e.Definite
 	s.Log.Warn("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "error", code, "definite", definite)
 	over := false
-	if stop := row.Action == "stop"; definite && slices.Contains([]string{azureForbidden, azureNotFound, azureInvalid}, code) {
+	if definite && slices.Contains([]string{azureForbidden, azureNotFound, azureInvalid}, code) {
 		vm, err := s.actionVM(ctx, row)
 		if err == nil {
 			s.observeRunning(ctx, row, vm, s.Now())
 		}
-		over = err == nil && (stop && vm.Power == vmRunning || !stop && (vm.Power == vmDeallocated || vm.Power == vmStopped))
+		over = err == nil && (vm.Power == vmDeallocated || vm.Power == vmStopped)
 	}
 	if over {
-		err = s.Store.EndScalerAction(ctx, row.ID, s.Now(), scaler.EndFailed, code, row.Action == "start")
+		err = s.Store.EndScalerAction(ctx, row.ID, s.Now(), scaler.EndFailed, code, true)
 	} else {
 		err = s.Store.SetScalerActionError(ctx, row.ID, code)
 	}
 	if err != nil {
-		s.Log.Warn("could not store why a start or stop failed", "row", row.ID, "err", err)
+		s.Log.Warn("could not store why a start failed", "row", row.ID, "err", err)
 	}
 }
 
@@ -704,11 +702,12 @@ type runnerNow struct {
 // sharedList is one read of GitHub's runners of a scope, for every machine that
 // has one there.
 type sharedList struct {
-	checked bool      // complete registration fields required by shared machines
-	at      time.Time // when it began
-	done    chan struct{}
-	runners []runnerNow
-	err     error
+	previousChecked *sharedList // last strict read when a routine repo read supersedes it
+	checked         bool        // complete registration fields required by shared machines
+	at              time.Time   // when it began
+	done            chan struct{}
+	runners         []runnerNow
+	err             error
 }
 
 // runnersNow reads the lists, by scope, that the machine's runners are in, and
@@ -761,6 +760,12 @@ func (s *Server) sharedList(client *github.Client, scope string, decided time.Ti
 		}
 	}
 	l := &sharedList{at: now, checked: checked, done: make(chan struct{})}
+	if prev := c.lists[scope]; !checked && prev != nil {
+		l.previousChecked = prev.previousChecked
+		if prev.checked {
+			l.previousChecked = prev
+		}
+	}
 	c.lists[scope] = l
 	c.actMu.Lock()
 	base := c.base // no one machine's: others wait for it too
@@ -806,7 +811,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 	}
 	rs, err := read(ctx, scope)
 	for _, r := range rs {
-		if r.Status == nil || r.Busy == nil || repo && *r.Status != "online" && *r.Status != "offline" {
+		if r.Status == nil || r.Busy == nil || *r.Status != "online" && *r.Status != "offline" {
 			return nil, errors.New("GitHub did not say whether a runner is online or busy")
 		}
 		n := runnerNow{id: r.ID, name: r.Name, online: *r.Status == "online", busy: *r.Busy}
@@ -820,7 +825,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 
 // stillWaits asks GitHub whether one of the jobs behind a start still waits for
 // a runner, long enough and for what the machine offers, and returns what that
-// one requires. One is enough: step says how many machines a job may start.
+// one requires. Only a job assigned to this machine can justify its start.
 func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.ScalerAction, trigger *store.ScalerTrigger) (requires, why string) {
 	in, p, _, err := s.inputNow(ctx, nil, time.Time{})
 	if err != nil {
@@ -834,7 +839,7 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 	}
 	read, failed := 0, false
 	for _, w := range in.Demand {
-		if w.StopOnly || in.Now.Sub(w.Since) <= in.Settings.Wait || !slices.Contains(row.Demand, w.ID) || read == scalerJobReads {
+		if !in.CanStart(w) || in.Woken[w.ID] || in.Replace[w.ID] == row.MachineID || !slices.Contains(row.Takes, w.ID) || read == scalerJobReads {
 			continue
 		}
 		i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID })
@@ -877,12 +882,21 @@ func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo strin
 	if err != nil {
 		return jobGone, err
 	}
-	if job.ID != id || job.Status != "queued" || job.RunnerID != nil && *job.RunnerID != 0 || newNeed(repo, job.Labels).String() != requires {
+	// An incomplete direct read cannot release the hold on ordinary stops.
+	if job.ID != id || job.Status == "" {
+		return jobGone, errors.New("GitHub did not identify the waiting job and its status")
+	}
+	if job.Status != "queued" || job.RunnerID != nil && *job.RunnerID != 0 || job.RunnerName != "" {
 		return jobGone, nil
+	}
+	if job.RunID <= 0 || len(job.Labels) == 0 || newNeed(repo, job.Labels).String() != requires {
+		return jobGone, errors.New("GitHub did not confirm the queued job's run and labels")
 	}
 	switch run, err := client.Run(ctx, repo, job.RunID); {
 	case err != nil:
 		return jobGone, err
+	case run.ID != job.RunID || run.Status == "":
+		return jobGone, errors.New("GitHub did not identify the waiting run and its status")
 	case run.Status == "queued" || run.Status == "in_progress":
 		return jobReady, nil
 	case run.Status == "completed":
@@ -947,19 +961,9 @@ func (s *Server) refusedTries(in *scaler.Input, now time.Time) {
 }
 
 // refusedNow is the refusals that stand while their machine is tried again.
-func (s *Server) refusedNow(tried []scaler.Action, open []scaler.Open) (out []scaler.Refusal) {
+func (s *Server) refusedNow(tried []scaler.Action) (out []scaler.Refusal) {
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
-	// A slow retry still has an earlier request outstanding, so there
-	// is no new action in this decision to carry its warning.
-	for _, o := range open {
-		if o.Stop && !o.Failed && !o.DryRun {
-			r := s.scaler.refused[refusedKey{o.Machine, true}]
-			if r.why.KeepOpen && r.why.Reason == refusedGitHub && r.why.Detail == "slow" {
-				out = append(out, r.why)
-			}
-		}
-	}
 	for _, a := range tried {
 		if r, ok := s.scaler.refused[refusedKey{a.Machine, a.Stop}]; ok {
 			r.why.Requires = a.Requires

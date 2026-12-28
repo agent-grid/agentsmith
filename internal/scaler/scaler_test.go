@@ -185,11 +185,11 @@ func TestDecide(t *testing.T) {
 		{name: "wait at the limit", demand: []Demand{waits("1", 2*time.Minute)}, machines: []Machine{off("b1", 1)}},
 		{name: "wait just over the limit", demand: []Demand{waits("1", 2*time.Minute+time.Second)}, machines: []Machine{off("b1", 1)}, want: []string{"start b1"}},
 		{name: "stale demand", stale: true, demand: []Demand{old}, machines: []Machine{off("b1", 1), idle("b2", 1, long)}},
-		{name: "an idle slot can take it", demand: []Demand{old}, machines: []Machine{off("b1", 1), idle("b2", 1, 0)}},
+		{name: "an idle slot has not taken it", demand: []Demand{old}, machines: []Machine{off("b1", 1), idle("b2", 1, 0)}, want: []string{"start b1"}},
 		{name: "one idle slot, two pieces", demand: []Demand{old, waits("2", 4*time.Minute)}, machines: []Machine{off("b1", 1), idle("b2", 1, 0)}, want: []string{"start b1"}},
-		{name: "an idle slot of a machine not listed", demand: []Demand{old}, machines: []Machine{off("b1", 1), with(idle("x", 1, 0), func(m *Machine) { m.Listed = false })}},
+		{name: "an idle slot of a machine not listed", demand: []Demand{old}, machines: []Machine{off("b1", 1), with(idle("x", 1, 0), func(m *Machine) { m.Listed = false })}, want: []string{"start b1"}},
 		{name: "only busy ones on", demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1)}, want: []string{"start b1"}},
-		{name: "only machines that are off serve it, cheapest first, two at a time", demand: []Demand{old}, machines: []Machine{off("b1", 3), off("b2", 1), off("b3", 2)}, want: []string{"start b2", "start b3"}},
+		{name: "only machines that are off serve it, cheapest first, two at a time", demand: []Demand{old, waits("2", 3*time.Minute)}, machines: []Machine{off("b1", 3), off("b2", 1), off("b3", 2)}, want: []string{"start b2", "start b3"}},
 		{name: "one match with step 2", demand: []Demand{old}, machines: []Machine{off("b1", 1), with(off("b2", 1), func(m *Machine) { m.Slots = nil })}, want: []string{"start b1"}},
 		{name: "step 1", set: func(s *Settings) { s.Step = 1 }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 1)}, want: []string{"start b1"}},
 		{name: "nothing serves it", demand: []Demand{{ID: "1", Since: t0.Add(-time.Hour), Requires: "acme/web: gpu"}}, machines: []Machine{off("b1", 1)}, want: []string{"no start no_machine"}},
@@ -209,13 +209,13 @@ func TestDecide(t *testing.T) {
 		// Limits.
 		{name: "what the dry run would have spent counts", spend: Spend{USD: 50}, dry: 49.5, demand: []Demand{old}, machines: []Machine{off("b1", 1)}, want: []string{"no start max_usd"}},
 		{name: "max on", set: func(s *Settings) { s.MaxOn = 1 }, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1)}, want: []string{"no start max_on"}},
-		{name: "max on leaves room for one", set: func(s *Settings) { s.MaxOn = 2 }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b3", 1), busy("b2", 1)}, want: []string{"start b1", "no start max_on"}},
+		{name: "max on leaves room for one", set: func(s *Settings) { s.MaxOn = 2 }, demand: []Demand{old, waits("2", 3*time.Minute)}, machines: []Machine{off("b1", 1), off("b3", 1), busy("b2", 1)}, want: []string{"start b1", "no start max_on"}},
 		{name: "one not known to be off counts as on", set: func(s *Settings) { s.MaxOn = 1 }, demand: []Demand{old}, machines: []Machine{off("b1", 1), with(off("b2", 1), func(m *Machine) { m.Power, m.Slots = PowerNotKnown, nil })}, want: []string{"no start max_on"}},
 		{name: "no limit set", set: func(s *Settings) { s.MaxUSDPerDay = 0 }, demand: []Demand{old}, machines: []Machine{off("b1", 1)}, want: []string{"no start no_limit_set"}},
 		{name: "an hour of the new one just fits", spend: Spend{USD: 99}, demand: []Demand{old}, machines: []Machine{off("b1", 1)}, want: []string{"start b1"}},
 		{name: "an hour of those on counts", spend: Spend{USD: 99}, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 0.01)}, want: []string{"no start max_usd"}},
-		{name: "room for one of two", spend: Spend{USD: 98.5}, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 1)}, want: []string{"start b1", "no start max_usd"}},
-		{name: "over the limit stops nothing", spend: Spend{USD: 500}, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1), idle("b3", 1, 0)}},
+		{name: "room for one of two", spend: Spend{USD: 98.5}, demand: []Demand{old, waits("2", 3*time.Minute)}, machines: []Machine{off("b1", 1), off("b2", 1)}, want: []string{"start b1", "no start max_usd"}},
+		{name: "over the limit stops nothing", spend: Spend{USD: 500}, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1), idle("b3", 1, long)}, want: []string{"no start max_usd"}},
 		{name: "not recorded, but the bound fits", spend: Spend{USD: 80, NotRecorded: []string{"b2"}}, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1)}, want: []string{"start b1"}},
 		{name: "not recorded counts as on since midnight", spend: Spend{USD: 87, NotRecorded: []string{"b2"}}, demand: []Demand{old}, machines: []Machine{off("b1", 1), busy("b2", 1)}, want: []string{"no start max_usd"}},
 		{name: "the same right after midnight UTC", now: time.Date(2026, 3, 10, 23, 5, 0, 0, time.FixedZone("", -3600)), spend: Spend{USD: 87, NotRecorded: []string{"b2"}},
@@ -254,29 +254,29 @@ func TestDecide(t *testing.T) {
 		{name: "what was asked for is not known", history: true, machines: []Machine{idle("b1", 1, long), idle("b2", 1, 0)}, want: []string{"no stop b1 history_unknown"}},
 		// Real starts, for later: one under way, one that failed.
 		{name: "starting covers the need", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Minute), Demand: []string{"1"}}}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Minute), Demand: []string{"1"}, Takes: []string{"1"}}}},
 		{name: "on, but no work reaches it yet", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{booting("b1"), off("b2", 1), off("b3", 1)},
 			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-5 * time.Minute), Demand: []string{"1"}, Takes: []string{"1"}}}},
 		{name: "the same in a dry run, long after its start", demand: []Demand{old}, machines: []Machine{seen("b1", 9*time.Minute), off("b2", 1), off("b3", 1)},
-			open: []Open{{ID: 1, Machine: "b1", DryRun: true, At: t0.Add(-time.Hour), Demand: []string{"1"}}}},
+			open: []Open{{ID: 1, Machine: "b1", DryRun: true, At: t0.Add(-time.Hour), Demand: []string{"1"}, Takes: []string{"1"}}}},
 		{name: "the same, and it takes too long", demand: []Demand{old}, machines: []Machine{seen("b1", StartTimeout), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", DryRun: true, At: t0.Add(-time.Hour), Demand: []string{"1"}}}, ended: EndOn, want: []string{"start b2", "no stop b1 busy_unknown"}},
+			open: []Open{{ID: 1, Machine: "b1", DryRun: true, At: t0.Add(-time.Hour), Demand: []string{"1"}, Takes: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no stop b1 busy_unknown"}},
 		{name: "a real one that keeps rebooting", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{seen("b1", time.Minute), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Demand: []string{"1"}}}, want: []string{"start b2", "no start b1 start_failed"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Demand: []string{"1"}, Takes: []string{"1"}}}},
 		{name: "the same, and the cloud says that it is on", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{listedAt(seen("b1", time.Minute), t0), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no stop b1 busy_unknown"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}, Takes: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no stop b1 busy_unknown"}},
 		{name: "the same, and GitHub was not read since", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{listedAt(seen("b1", time.Minute), t0.Add(-time.Second)), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}}}, want: []string{"start b2", "no start b1 start_failed"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}, Takes: []string{"1"}}}, want: []string{"start b2", "no start b1 start_failed"}},
 		{name: "on, and nothing ever reached it", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{listedAt(with(booting("b1"), func(m *Machine) { m.IdleFrom = t0.Add(-StartTimeout) }), t0), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout - time.Minute), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}}}, ended: EndFailed, want: []string{"start b2", "no stop b1 last_on"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-StartTimeout - time.Minute), Confirmed: t0.Add(-StartTimeout), Demand: []string{"1"}, Takes: []string{"1"}}}, ended: EndFailed, want: []string{"start b2"}},
 		{name: "on, and work reaches it", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{idle("b1", 1, 0), off("b2", 1)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Minute), Demand: []string{"1"}}}, ended: EndOn},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Minute), Demand: []string{"1"}, Takes: []string{"1"}}}, ended: EndOn},
 		{name: "never came on", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 2)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Demand: []string{"1"}}}, want: []string{"start b2", "no start b1 start_failed"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Demand: []string{"1"}, Takes: []string{"1"}}}},
 		{name: "never came on, and counts as on", set: func(s *Settings) { s.Starts, s.MaxOn = true, 1 }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 2)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Confirmed: t0.Add(-time.Hour), Demand: []string{"1"}}}, want: []string{"no start max_on", "no start b1 start_failed"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Confirmed: t0.Add(-time.Hour), Demand: []string{"1"}, Takes: []string{"1"}}}, want: []string{"no start max_on", "no start b1 start_failed"}},
 		{name: "never came on, and costs money", set: func(s *Settings) { s.Starts, s.MaxUSDPerDay = true, 2.5 }, demand: []Demand{old}, machines: []Machine{off("b1", 1), off("b2", 2)},
-			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Confirmed: t0.Add(-time.Hour), Demand: []string{"1"}}}, want: []string{"no start max_usd", "no start b1 start_failed"}},
+			open: []Open{{ID: 1, Machine: "b1", At: t0.Add(-time.Hour), Confirmed: t0.Add(-time.Hour), Demand: []string{"1"}, Takes: []string{"1"}}}, want: []string{"no start max_usd", "no start b1 start_failed"}},
 		{name: "one that left the list while it is stopped covers nothing", machines: []Machine{idle("b1", 1, long), with(idle("x", 1, 0), func(m *Machine) { m.Listed = false })},
 			open: []Open{{ID: 1, Machine: "x", Stop: true, At: t0.Add(-time.Minute)}}, want: []string{"no stop b1 last_on"}},
 		{name: "chosen again after an hour", set: func(s *Settings) { s.Starts = true }, demand: []Demand{old}, machines: []Machine{off("b1", 1)},
@@ -370,7 +370,7 @@ func TestDryRunNextRound(t *testing.T) {
 	l.step(in)
 	in.Now = t0.Add(2 * time.Minute)
 	l.step(in)
-	if want := []string{"12:00 start b1", "12:00 start b2", "12:01 start b3", "12:01 start b4"}; !slices.Equal(l.log, want) {
+	if want := []string{"12:00 start b1", "12:00 start b2", "12:01 start b3"}; !slices.Equal(l.log, want) {
 		t.Errorf("%q, want %q", l.log, want)
 	}
 }
@@ -458,7 +458,7 @@ func TestEstimate(t *testing.T) {
 		t.Errorf("%v, want %v", got, want)
 	}
 	in.Demand = in.Demand[:1]
-	if got, want := get(), ([2][4]any{{1, 120.0, 1.2, 0}, {2, 120.0, 2.4, 0}}); !near(got, want) {
+	if got, want := get(), ([2][4]any{{1, 120.0, 1.2, 0}, {1, 120.0, 1.2, 0}}); !near(got, want) {
 		t.Errorf("one piece: %v, want %v", got, want)
 	}
 	in.Settings.StartTime = 0
@@ -480,7 +480,7 @@ func near(a, b [2][4]any) bool {
 	return true
 }
 
-// What waits holds back only as many idle machines as it needs.
+// Between the handout grace and the wait limit one slot per job suffices.
 func TestWaitingWorkHoldsBack(t *testing.T) {
 	const long = 30 * time.Minute
 	in := func(demand ...Demand) Input {
@@ -499,15 +499,18 @@ func TestWaitingWorkHoldsBack(t *testing.T) {
 		}
 		return out
 	}
-	one := waits("1", 3*time.Minute)
+	one := waits("1", 2*time.Minute)
 	if got := stops(in(one)); len(got) != 13 || slices.Contains(got, "b00") { // the last to be stopped is kept
 		t.Errorf("one job: %q", got)
 	}
 	ever := waits("1", 100*time.Hour)
-	if got := stops(in(ever)); len(got) != 13 {
+	if got := stops(in(ever)); len(got) != 0 {
 		t.Errorf("one that waits for good: %q", got)
 	}
-	if got := stops(in(one, waits("2", 3*time.Minute), waits("3", 3*time.Minute))); len(got) != 11 {
+	if got := stops(in(unsure("1"))); len(got) != 0 {
+		t.Errorf("incomplete read released a long wait: %q", got)
+	}
+	if got := stops(in(one, waits("2", 2*time.Minute), waits("3", 2*time.Minute))); len(got) != 11 {
 		t.Errorf("three jobs: %q", got)
 	}
 	other := one
@@ -543,7 +546,7 @@ func TestWaitingWorkHoldsBack(t *testing.T) {
 	}
 
 	// The first takes the machine that only the second can use, and moves on.
-	x = in(one, waits("2", 3*time.Minute))
+	x = in(one, waits("2", 2*time.Minute))
 	x.Machines = x.Machines[:3]
 	x.Demand[1].Requires = "gpu"
 	x.Machines[0].Slots[0].Serves = map[string]bool{ci: true, "gpu": true}
@@ -629,5 +632,165 @@ func TestKnownPower(t *testing.T) {
 	in.Machines[0] = listed(true, now, before)
 	if d := Decide(in); len(d.Ended) != 1 || d.Ended[0].How != EndOn {
 		t.Errorf("by a newer list: %+v", d)
+	}
+}
+
+func TestLongWaitPeer(t *testing.T) {
+	for _, state := range []string{"online", "held", "starting", "stopping", "group denied", "stale group", "stale list", "unconfirmed spare", "unregistered spare"} {
+		t.Run(state, func(t *testing.T) {
+			peer := idle("peer", 1, time.Hour)
+			in := Input{Now: t0, Settings: rules(), Demand: []Demand{waits("1", 121*time.Second)}}
+			in.Settings.Starts, in.Settings.Stops = true, true
+			switch state {
+			case "held":
+				peer.Hold = "maintenance"
+			case "starting":
+				peer.Power = Off
+				in.Open = []Open{{ID: 1, Machine: peer.ID, At: t0.Add(-time.Minute), Takes: []string{"other"}}}
+			case "stopping":
+				in.Open = []Open{{ID: 1, Machine: peer.ID, At: t0.Add(-time.Minute), Stop: true}}
+			case "group denied", "stale group":
+				peer.Slots[0].Serves = nil
+			case "stale list":
+				peer.Power, peer.Busy = PowerNotKnown, BusyNotKnown
+				peer.Slots[0].ListAt = t0.Add(-time.Hour)
+			case "unconfirmed spare", "unregistered spare":
+				peer.Busy, peer.Slots[0].Online = Working, false
+				peer.Slots[0].Gone = state == "unregistered spare"
+				peer.Slots = append(peer.Slots, Slot{Working: true, Online: true, Serves: map[string]bool{"other": true}})
+			}
+			in.Machines = []Machine{peer, idle("stay", 1, time.Hour), off("wake", 2), off("extra", 3)}
+			got := Decide(in)
+			if len(got.Actions) != 1 || got.Actions[0].Machine != "wake" || !slices.Equal(got.Actions[0].Takes, []string{"1"}) {
+				t.Fatalf("actions %+v", got.Actions)
+			}
+			if r := Recheck(in, "wake", false, ci); r.Reason != "" {
+				t.Errorf("start refused %+v", r)
+			}
+			if r := Recheck(in, "stay", true, ""); r.Reason != WorkWaits {
+				t.Errorf("stop check %+v", r)
+			}
+		})
+	}
+}
+
+func TestLongWaitAssignments(t *testing.T) {
+	a := off("a", 1)
+	a.Slots = append(a.Slots, a.Slots[0])
+	in := Input{Now: t0, Settings: rules(), Machines: []Machine{a},
+		Demand:  []Demand{waits("1", time.Hour), waits("2", time.Hour)},
+		Replace: map[string]string{"1": "a"}}
+	// An excluded original must not block (or take part in) a start
+	// for independent demand that happens to need the same labels.
+	for _, id := range []string{"1", "2"} {
+		in.Replace = map[string]string{id: "a"}
+		got := Decide(in).Actions
+		if len(got) != 1 || len(got[0].Takes) != 1 || got[0].Takes[0] == id {
+			t.Fatalf("excluded for %s: %+v", id, got)
+		}
+	}
+	// A sibling may no longer fit at the last check. Even if the
+	// cheaper job came first in the plan, keep the job actually read.
+	for _, change := range []string{"route", "shared", "held", "replaced", "successful", "slot gone"} {
+		t.Run(change, func(t *testing.T) {
+			input := Input{Now: t0, Settings: rules(), Demand: slices.Clone(in.Demand)}
+			m := a
+			switch change {
+			case "route":
+				input.Demand[0].Requires = "docs"
+			case "shared":
+				m.WakeLabels = []string{"linux"}
+				m.Slots = append(slices.Clone(m.Slots), Slot{Serves: map[string]bool{"docs": true}})
+				input.Demand[0].Requires = "docs"
+			case "held":
+				input.Demand[0].Held = true
+			case "replaced":
+				input.Replace = map[string]string{"1": "a"}
+			case "successful":
+				input.Woken = map[string]bool{"1": true}
+			case "slot gone":
+				m.Slots = m.Slots[:1]
+			}
+			if got := input.Assignments(m, []string{"1", "2"}, "2", ci); !slices.Equal(got, []string{"2"}) {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestLongWaitWrongListener(t *testing.T) {
+	for _, tc := range []string{"online", "working", "dry run", "two routes", "now restricted"} {
+		t.Run(tc, func(t *testing.T) {
+			a := listedAt(booting("a"), t0)
+			a.Slots = append(a.Slots, Slot{Online: true, ListAt: t0, Serves: map[string]bool{"docs": true}})
+			ago := t0.Add(-StartTimeout)
+			a.OnFrom = ago
+			o := Open{ID: 7, At: ago, Confirmed: ago, Machine: "a", Requires: ci, Takes: []string{"1"}}
+			in := Input{Now: t0, Settings: rules(), Demand: []Demand{waits("1", time.Hour)}}
+			in.Settings.Starts = true
+			switch tc {
+			case "working":
+				a.AgentBusy, a.Slots[1].Working = true, true
+			case "dry run":
+				o.DryRun, o.Confirmed, in.Settings.Starts = true, time.Time{}, false
+			case "two routes", "now restricted":
+				w := waits("2", time.Hour)
+				w.Requires = "docs"
+				in.Demand = append(in.Demand, w)
+				o.Takes, o.Requires = []string{"2", "1"}, "docs"
+				if tc == "now restricted" {
+					a.WakeLabels, a.Heartbeat = []string{"docs"}, t0
+				}
+			}
+			in.Machines, in.Open = []Machine{a, off("b", 2)}, []Open{o}
+			d := Decide(in)
+			if len(d.Actions) != 1 || d.Actions[0].Machine != "b" || !slices.Equal(d.Actions[0].Takes, []string{"1"}) {
+				t.Fatalf("unrelated listener covered the waiting job: %+v", d)
+			}
+			if !o.DryRun && !slices.Equal(in.ReleasedStarts(), []int64{7}) {
+				t.Fatal("planner and last check disagree")
+			}
+		})
+	}
+}
+
+func TestLongWaitStepAcrossRoutes(t *testing.T) {
+	in := Input{Now: t0, Settings: rules()}
+	for _, req := range []string{"linux", "docs", "gpu"} {
+		m, w := off(req, 1), waits(req, time.Hour)
+		m.Slots[0].Serves, w.Requires = map[string]bool{req: true}, req
+		in.Machines = append(in.Machines, m)
+		in.Demand = append(in.Demand, w)
+	}
+	if got := did(Decide(in)); !slices.Equal(got, []string{"start docs", "start gpu"}) {
+		t.Fatalf("step 2 across three routes: %v", got)
+	}
+}
+
+func TestLongWaitAssignment(t *testing.T) {
+	one, two := waits("1", time.Hour), waits("2", 3*time.Minute)
+	two.Requires = "docs"
+	a, b := off("a", 1), off("b", 2)
+	b.Slots[0].Serves[two.Requires] = true
+	in := Input{Now: t0, Settings: rules(), Demand: []Demand{one, one, two}, Machines: []Machine{a, b}}
+	actions := Decide(in).Actions
+	if len(actions) != 2 || !slices.Equal(actions[0].Takes, []string{"1"}) || !slices.Equal(actions[1].Takes, []string{"2"}) ||
+		actions[1].Requires != two.Requires || actions[1].Waited != 3*time.Minute {
+		t.Fatal(actions)
+	}
+	in.Machines[0].Slots = append(in.Machines[0].Slots, b.Slots[0])
+	in.Settings.MaxOn = 1
+	if d := Decide(in); len(d.Actions) != 1 || !slices.Equal(d.Actions[0].Takes, []string{"1", "2"}) || len(d.Refusals) != 0 {
+		t.Fatalf("both jobs fit one machine: %+v", d)
+	}
+	in.Settings.Starts = true
+	in.Open = []Open{{ID: 1, Machine: "a", At: t0.Add(-time.Hour), Takes: []string{"1", "2"}}}
+	in.Settings.MaxOn = 2
+	if d := Decide(in); len(d.Actions) != 0 {
+		t.Fatalf("late start repeated: %+v", d)
+	}
+	in.Open[0].Failed, in.Open[0].Ended = true, t0
+	if d := Decide(in); len(d.Actions) != 1 || d.Actions[0].Machine != "b" {
+		t.Fatalf("no alternative after failure: %+v", d)
 	}
 }

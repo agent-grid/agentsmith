@@ -70,80 +70,37 @@ func TestSharedCapacityRoutes(t *testing.T) {
 }
 
 func TestSharedExpiredSend(t *testing.T) {
-	for _, retry := range []bool{false, true} {
-		name := "first"
-		if retry {
-			name = "retry"
+	l := restrictedStop(t)
+	l.stopJobs(map[string]any{"id": 1, "status": "completed"})
+	hit := false
+	l.e.srv.scaler.written = func() { hit = true; l.e.advance(6 * time.Second) }
+	l.minute()
+	if !hit {
+		t.Fatal("did not reach row")
+	}
+	if r := l.e.srv.scaler.refused[refusedKey{l.id[0], true}].why; r.Detail != "slow" {
+		t.Fatalf("missing slow refusal: %+v", r)
+	}
+	// Nothing was sent: neither a skipped nor an unsent try, and no call in the
+	// timing history, also after a restart. The request says why.
+	for range 2 {
+		l.wantSent()
+		var skipped, unsent int
+		if err := l.e.st.DB.QueryRow(`SELECT COALESCE(SUM(skipped_tries), 0), COALESCE(SUM(unsent_tries), 0) FROM scaler_actions`).Scan(&skipped, &unsent); err != nil {
+			t.Fatal(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			l := restrictedStop(t)
-			l.stopJobs(map[string]any{"id": 1, "status": "completed"})
-			l.az.set(func() { l.az.quiet = true })
-			var want []string
-			var called time.Time
-			if retry {
-				l.minute()
-				called = l.e.now()
-				want = []string{"deallocate 1"}
-				l.wantSent(want...)
-			}
-			// The undone try is neither a skipped nor an unsent one, and the
-			// timing history has the calls that were made and nothing else.
-			wantTimings := func() {
-				t.Helper()
-				var skipped, unsent int
-				if err := l.e.st.DB.QueryRow(`SELECT COALESCE(SUM(skipped_tries), 0), COALESCE(SUM(unsent_tries), 0) FROM scaler_actions`).Scan(&skipped, &unsent); err != nil {
-					t.Fatal(err)
-				}
-				if skipped != 0 || unsent != 0 {
-					t.Errorf("%d skipped and %d unsent tries", skipped, unsent)
-				}
-				h, err := l.e.srv.recentMachineTiming(t.Context(), l.id[0], l.e.now())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(h) != len(want) {
-					t.Fatalf("timing history %+v, want %d calls", h, len(want))
-				}
-				for _, r := range h {
-					if r.Action != "stop" || r.Tries != 1 || r.TriedAt != nil || r.SentAt == nil || !r.SentAt.Equal(called) {
-						t.Errorf("timing %+v, want one call at %s", r, called)
-					}
-				}
-			}
-			hit := false
-			l.e.srv.scaler.written = func() { hit = true; l.e.advance(6 * time.Second) }
-			l.minute()
-			if !hit {
-				t.Fatal("did not reach row")
-			}
-			l.wantSent(want...)
-			if r := l.e.srv.scaler.refused[refusedKey{l.id[0], true}].why; r.Detail != "slow" || r.KeepOpen != retry {
-				t.Fatalf("missing slow refusal: %+v", r)
-			}
-			wantTimings()
-			l.restart()
-			count := 0
-			for _, row := range l.auto() {
-				if row.EndedAt != nil || row.TriedAt == nil || row.SentAt == nil || !row.TriedAt.Equal(*row.SentAt) {
-					t.Fatalf("lost the earlier request: %+v", row)
-				}
-				count += row.Tries
-			}
-			if count != len(want) {
-				t.Fatalf("after restart: %d recorded tries but %d requests", count, len(want))
-			}
-			wantTimings()
-			if retry {
-				l.az.power(0, vmDeallocated)
-				l.restart()
-				if row := l.auto()[0]; row.Ended != "off" || row.Tries != 1 {
-					t.Fatalf("late confirmation lost after restart: %+v", row)
-				}
-			}
-			l.wantSent(want...)
-			wantTimings()
-		})
+		if h, err := l.e.srv.recentMachineTiming(t.Context(), l.id[0], l.e.now()); err != nil || len(h) != 0 || skipped != 0 || unsent != 0 {
+			t.Fatalf("timing history %+v, %v, %d skipped and %d unsent tries", h, err, skipped, unsent)
+		}
+		if rows := l.auto(); len(rows) != 0 {
+			t.Fatalf("a stop is open: %+v", rows)
+		}
+		if state, reason := l.request(); state != store.StopNeverSent || reason != refusedGitHub {
+			t.Fatalf("request %s, %s", state, reason)
+		}
+		l.e.srv.scaler.written = nil
+		l.az.power(0, vmUnknown) // no new stop
+		l.restart()
 	}
 }
 
@@ -162,59 +119,72 @@ func TestSharedRules(t *testing.T) {
 }
 
 func TestSharedPolicyChange(t *testing.T) {
-	for _, retry := range []bool{false, true} {
-		for _, change := range []string{"starts off", "fallback restricted"} {
-			t.Run(change, func(t *testing.T) {
-				l := restrictedStop(t)
-				l.hub(func() { l.labels[1] = []string{"keep-off", "other"} })
-				l.az.set(func() { l.az.quiet = true })
-				l.stopJobs(map[string]any{"id": 1, "status": "completed"})
-				l.job("completed", l.names[0], time.Hour)
-				l.exec("UPDATE jobs SET completed_at=created_at WHERE status='completed'")
-				var want []string
-				if retry {
-					l.minute()
-					want = []string{"deallocate 1"}
-					l.wantSent(want...)
+	for _, change := range []string{"starts off", "fallback restricted"} {
+		t.Run(change, func(t *testing.T) {
+			l := restrictedStop(t)
+			l.hub(func() { l.labels[1] = []string{"keep-off", "other"} })
+			l.stopJobs(map[string]any{"id": 1, "status": "completed"})
+			l.job("completed", l.names[0], time.Hour)
+			l.exec("UPDATE jobs SET completed_at=created_at WHERE status='completed'")
+			hit := false
+			l.e.srv.scaler.checking = func(inside bool) {
+				if inside && !hit {
+					hit = true
+					l.set(func(s *api.ScalerSettings) {
+						l.liveSet(s)
+						s.Machines[0].LinuxWakeLabels = []string{"size-s"}
+						if change == "starts off" {
+							s.StartEnabled = false
+						} else {
+							s.Machines[1].OS = "linux"
+							s.Machines[1].LinuxWakeLabels = []string{"other"}
+						}
+					})
 				}
-				hit := false
-				l.e.srv.scaler.checking = func(inside bool) {
-					if inside && !hit {
-						hit = true
-						l.set(func(s *api.ScalerSettings) {
-							l.liveSet(s)
-							s.Machines[0].LinuxWakeLabels = []string{"size-s"}
-							if change == "starts off" {
-								s.StartEnabled = false
-							} else {
-								s.Machines[1].OS = "linux"
-								s.Machines[1].LinuxWakeLabels = []string{"other"}
-							}
-						})
-					}
-				}
-				l.minute()
-				if !hit {
-					t.Fatal("did not reach switch check")
-				}
-				l.wantSent(want...)
-				if retry {
-					if rows := l.auto(); len(rows) != 1 || rows[0].EndedAt != nil || rows[0].Tries != 1 {
-						t.Fatal(rows)
-					}
-				}
-			})
+			}
+			l.minute()
+			if !hit {
+				t.Fatal("did not reach switch check")
+			}
+			l.wantSent()
+		})
+	}
+}
+
+func TestSharedListenerRepoSpacing(t *testing.T) {
+	fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"total_count":0,"runners":[]}`))
+	}))
+	defer fake.Close()
+	c, err := github.New(fake.URL, "asa_TESTTOKEN", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLiveFixture(t)
+	s := l.e.srv
+	for _, checked := range []bool{true, false} {
+		read := s.sharedList(c, "acme/web", l.e.now(), checked)
+		<-read.done
+		if read.err != nil || read.checked != checked {
+			t.Fatal(read.err, read.checked)
 		}
+		l.e.advance(20 * time.Second)
+	}
+	paused, successful := s.triedList("acme/web", l.e.now())
+	later, _ := s.triedList("acme/web", l.e.now().Add(20*time.Second))
+	if !paused || !successful || later {
+		t.Fatal("an ordinary repo read changed the checked read's one-minute pause")
 	}
 }
 
 func TestSharedIncomplete(t *testing.T) {
 	for _, scope := range []string{"acme/web", "acme"} {
 		for name, payload := range map[string]string{
-			"missing busy":  `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","labels":[{"name":"docs"}]}]}`,
-			"null busy":     `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","busy":null,"labels":[{"name":"docs"}]}]}`,
-			"missing count": `{"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]}]}`,
-			"complete":      `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]}]}`,
+			"missing busy":   `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","labels":[{"name":"docs"}]}]}`,
+			"null busy":      `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","busy":null,"labels":[{"name":"docs"}]}]}`,
+			"missing count":  `{"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]}]}`,
+			"unknown status": `{"total_count":2,"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]},{"id":2,"name":"build-2","status":"unknown","busy":false,"labels":[{"name":"docs"}]}]}`,
+			"complete":       `{"total_count":1,"runners":[{"id":1,"name":"build-1","status":"online","busy":false,"labels":[{"name":"docs"}]}]}`,
 		} {
 			t.Run(scope+"/"+name, func(t *testing.T) {
 				fake := testutil.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(payload)) }))
@@ -230,8 +200,8 @@ func TestSharedIncomplete(t *testing.T) {
 					}
 					return
 				}
-				if err == nil && len(rs) == 1 && rs[0].online && !rs[0].busy {
-					t.Error("incomplete response reported idle")
+				if err == nil || len(rs) != 0 {
+					t.Errorf("incomplete response must reject the entire list, got %v, %v", rs, err)
 				}
 			})
 		}

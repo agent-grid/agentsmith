@@ -70,18 +70,19 @@ func (s *Server) initScaler() {
 
 // scalerLast is the last decision, as it is stored.
 type scalerLast struct {
-	At          time.Time                 `json:"at"`
-	Stale       bool                      `json:"stale"`
-	On          int                       `json:"on"`
-	USDToday    float64                   `json:"usd_today"`
-	DryRunUSD   float64                   `json:"dry_run_usd_today"`
-	USDLimit    float64                   `json:"usd_limit"`
-	ClockBackAt *time.Time                `json:"clock_set_back_at,omitempty"`
-	NoPrice     []string                  `json:"no_price"`
-	NotRecorded []string                  `json:"not_recorded"`
-	Machines    []api.ScalerMachineStatus `json:"machines"`
-	Refusals    []api.ScalerRefusal       `json:"refusals"`
-	LastOnRules string                    `json:"last_on_rules,omitempty"`
+	Misses      map[int64]scaler.ListenerMiss `json:"listener_misses,omitempty"`
+	At          time.Time                     `json:"at"`
+	Stale       bool                          `json:"stale"`
+	On          int                           `json:"on"`
+	USDToday    float64                       `json:"usd_today"`
+	DryRunUSD   float64                       `json:"dry_run_usd_today"`
+	USDLimit    float64                       `json:"usd_limit"`
+	ClockBackAt *time.Time                    `json:"clock_set_back_at,omitempty"`
+	NoPrice     []string                      `json:"no_price"`
+	NotRecorded []string                      `json:"not_recorded"`
+	Machines    []api.ScalerMachineStatus     `json:"machines"`
+	Refusals    []api.ScalerRefusal           `json:"refusals"`
+	LastOnRules string                        `json:"last_on_rules,omitempty"`
 	// OnSince is since when the listed machines that are on are seen on.
 	OnSince map[string]time.Time `json:"on_since"`
 	// Ready is since when each queued job is ready for a runner, by job id.
@@ -171,8 +172,8 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	}
 
 	next := scalerLast{At: now.UTC(), Stale: d.Stale, On: d.On, USDToday: in.Spend.USD, DryRunUSD: in.DryRunUSD, ClockBackAt: last.ClockBackAt, USDLimit: settings.VMLimit.USDPerDay,
-		LastOnRules: lastOnRules(settings.Scaler),
-		NoPrice:     nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
+		Misses: d.Misses, LastOnRules: lastOnRules(settings.Scaler),
+		NoPrice: nonNil(in.Spend.NoPrice), NotRecorded: nonNil(in.Spend.NotRecorded),
 		Machines: []api.ScalerMachineStatus{}, Refusals: []api.ScalerRefusal{}, OnSince: onSince,
 		Ready: readySince(last, now, in.Stale, p.queued), WrongPool: []api.ScalerWrongPool{}}
 	for _, m := range d.Mismatch {
@@ -215,7 +216,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 			rows = append(rows, row)
 		}
 	}
-	for _, r := range append(d.Refusals, s.refusedNow(d.Actions, in.Open)...) {
+	for _, r := range append(d.Refusals, s.refusedNow(d.Actions)...) {
 		// A previous last check can't say what a restart would cost now.
 		if r.Reason != scaler.LastOn {
 			r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))
@@ -385,6 +386,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld(now), Settings: scaler.Settings{
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
+	in.Misses = last.Misses
 	needs := map[string]need{}
 	ambiguous := map[string]bool{}
 	add := func(n need) string {
@@ -399,6 +401,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	}
 	ready := readySince(last, now, in.Stale, p.queued)
 	said := s.jobsSaid()
+	var oldest time.Time
 	for _, j := range p.queued {
 		a, asked := said[j.ID]
 		asked = asked && a.state != jobReady && !j.ReadAt.After(a.at)
@@ -407,11 +410,20 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		}
 		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
 			// Without labels every runner fits, but it may be meant for a group of others.
-			StopOnly: j.EarlierRead || asked || len(j.Labels) == 0, Unknown: len(j.Labels) == 0}
+			StopOnly: j.EarlierRead || asked || len(j.Labels) == 0, Held: asked, Unknown: len(j.Labels) == 0}
 		if just := now.Add(-scaler.JustReady); asked && w.Since.After(just) {
 			w.Since = just // it is handed out to nobody right now
 		}
 		in.Demand = append(in.Demand, w)
+		if in.CanStart(w) {
+			from := j.CreatedAt
+			if from.IsZero() || from.After(w.Since) {
+				from = w.Since
+			}
+			if oldest.IsZero() || from.Before(oldest) {
+				oldest = from
+			}
+		}
 	}
 	for _, m := range set.MinOn {
 		k := add(newNeed("", m.Labels))
@@ -445,6 +457,13 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	if in.Open, in.Known, err = s.scalerOpen(ctx, now); err != nil {
 		return in, err
 	}
+	// Read completions after open actions so a concurrent confirmation
+	// cannot slip between the two reads.
+	if !oldest.IsZero() {
+		if in.Woken, in.Replace, err = s.Store.ScalerWoken(ctx, oldest, in.Settings.Starts); err != nil {
+			return in, err
+		}
+	}
 	var ids, silent []string
 	listed := map[string]bool{}
 	wake := map[string][]string{}
@@ -471,6 +490,15 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			}
 			if rm.row.Host.OS == "linux" {
 				m.Wake = map[string]bool{}
+			}
+			for i, o := range in.Open {
+				if o.Machine == m.ID && !o.Failed && !o.Stop && !o.Confirmed.IsZero() {
+					miss := f.listenerMiss(rm, m, needs[o.Requires])
+					// Lists can finish in a later second than the decision.
+					// Check their dates against the clock after reading them.
+					miss.ObservedAt = s.Now()
+					in.Open[i].Miss = miss
+				}
 			}
 			m.MissingListener = m.Wake == nil || len(m.Slots) == 0
 			for j, r := range rm.runners {
@@ -623,6 +651,44 @@ type scalerFacts struct {
 	work  []store.RunnerWork
 }
 
+// listenerMiss requires the inventory from this very heartbeat, verified
+// access and complete lists. A different busy listener cannot prove that
+// the route came back. A partial read cannot prove that it did not.
+func (f scalerFacts) listenerMiss(rm routeMachine, m scaler.Machine, route need) scaler.ListenerMiss {
+	var none scaler.ListenerMiss
+	if m.Power != scaler.On || m.Heartbeat.IsZero() || route.repo == "" || m.Wake == nil {
+		return none
+	}
+	miss := scaler.ListenerMiss{Report: m.Heartbeat}
+	for i, r := range rm.runners {
+		scope := strings.ToLower(r.scope)
+		list := f.lists[scope]
+		if r.snapshotAt != m.Heartbeat.Unix() || !list.checked && !list.deferred || !list.fresh || list.old || list.noAccess ||
+			!recent(f.now, list.at) || r.unknown != "" || r.githubID == 0 || (!strings.Contains(scope, "/") && len(r.repos) == 0) {
+			return none
+		}
+		miss.Deferred = miss.Deferred || list.deferred
+		if !route.meets(r.routing(m.ID)) {
+			continue
+		}
+		// A listed listener still starting, an assignment, or conflicting
+		// signals do not establish absence. Gone covers a lost registration.
+		if r.busy || r.listed && (r.listener || r.ghOnline || r.ghBusy) || !r.listed && !m.Slots[i].Gone {
+			return none
+		}
+		miss.Listeners = append(miss.Listeners, scope+"#"+strconv.FormatInt(r.githubID, 10)+"/"+r.rootHash)
+		at := list.at
+		if miss.Oldest.IsZero() || at.Before(miss.Oldest) {
+			miss.Oldest = at
+		}
+		if at.After(miss.Newest) {
+			miss.Newest = at
+		}
+	}
+	slices.Sort(miss.Listeners)
+	return miss
+}
+
 // Why it is not known whether a machine works (ScalerRefusal.detail).
 const (
 	scalerSilent      = "agent_silent"
@@ -666,7 +732,7 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		idleSince, idle := f.idle[[2]string{rm.row.ID, r.rootHash}]
 		// A list read before the runner was up says nothing about it now.
 		notYet := idle && !list.at.After(idleSince)
-		slot := scaler.Slot{Online: current && r.ghOnline && up, Working: current && r.ghBusy, Offline: current && !r.ghOnline,
+		slot := scaler.Slot{Online: current && r.ghOnline && up, Working: current && r.ghBusy, AgentWorking: rm.current && r.busy, Offline: current && !r.ghOnline,
 			Free: up && !r.busy && !(current && (r.ghBusy || !r.ghOnline && !notYet))}
 		if current {
 			slot.ListAt = list.at.Truncate(time.Second)

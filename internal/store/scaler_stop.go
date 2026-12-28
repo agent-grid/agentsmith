@@ -14,10 +14,11 @@ import (
 // ScalerCheck is the policy from the last recheck. A restricted stop also
 // names each registration and the repositories checked for new work.
 type ScalerCheck struct {
-	Policy     *api.ScalerSettings // when the decision involved shared routes
-	WakeLabels []string
-	Listeners  []StopListener
-	Hold       int64 // of a stop: the hold it is sent under
+	ReleasedStarts []int64             // confirmed starts past their deadline, still without a runner
+	Policy         *api.ScalerSettings // when the decision involved shared routes
+	WakeLabels     []string
+	Listeners      []StopListener
+	Hold           int64 // of a stop: the hold it is sent under
 }
 
 type StopListener struct {
@@ -77,10 +78,10 @@ func (c ScalerCheck) recheckStop(ctx context.Context, tx queryer, machine string
 		}
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT repo,COALESCE(runner_id,0),runner_name,labels_json,status,COALESCE(machine_id,'')
-		FROM jobs WHERE status IN ('queued','in_progress') AND created_at>=?
+		FROM jobs WHERE status IN ('queued','in_progress') AND (created_at>=?1 OR released_at>=?1)
 		AND NOT (status='queued' AND `+endedUnread("jobs")+`)
 		UNION ALL SELECT repo,COALESCE(runner_id,0),runner_name,labels_json,status,COALESCE(machine_id,'')
-		FROM jobs WHERE +status='completed' AND completed_at>? AND (runner_id IS NOT NULL OR runner_name<>'' OR machine_id=?)`,
+		FROM jobs WHERE +status='completed' AND completed_at>?2 AND (runner_id IS NOT NULL OR runner_name<>'' OR machine_id=?3)`,
 		Unix(now.Add(-runnerWorkMax)), since, machine)
 	if err != nil {
 		return err

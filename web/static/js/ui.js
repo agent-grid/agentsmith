@@ -165,7 +165,7 @@ export function table(cols, rows, { onRow, rowHref, rowClass, rowKey, cls } = {}
   return h('div', { class: 'table-wrap' }, h('table', { class: ['t', cls || null] }, thead, tbody));
 }
 
-export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it. A job cancelled while waiting counts its wait up to the cancel. Any other finished job that never got a runner has no queue time. A job that still waits shows its wait when GitHub was last read for it.';
+export const QUEUE_HELP = 'Queue time: time from GitHub creating the job to a runner starting it. A job cancelled while waiting counts its wait up to the cancel. Any other finished job that never got a runner has no queue time. A job that still waits shows its wait when GitHub was last read for it, without the time it was held for an approval or its concurrency group.';
 
 export function durCell(job) {
   if ((job.unconfirmed || job.probably_finished_at) && job.status !== 'completed') return unconfirmedCell(job);
@@ -177,7 +177,7 @@ export function durCell(job) {
 
 // How long an open job had waited when GitHub was last read for it; to now when
 // the row does not say when that was.
-export const waitedSoFar = job => (job.confirmed_at ? Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.created_at)) / 1000) : elapsed(job.created_at));
+export const waitedSoFar = job => (job.confirmed_at ? Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.released_at || job.created_at)) / 1000) : elapsed(job.released_at || job.created_at));
 
 // The tooltip of that wait.
 export const waitedTitle = job => (job.confirmed_at ? `Waited when GitHub was last read for this job, ${clockOrStamp(job.confirmed_at)}` : 'Waiting so far');

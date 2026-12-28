@@ -577,7 +577,7 @@ func (s *Server) queue(ctx context.Context, now time.Time, gh api.GitHubStatus, 
 			out.Pending++
 			continue
 		}
-		job := routing.Job{ID: j.ID, Repo: j.Repo, Labels: j.Labels, CreatedAt: j.CreatedAt, EarlierRead: j.EarlierRead}
+		job := routing.Job{ID: j.ID, Repo: j.Repo, Labels: j.Labels, CreatedAt: j.WaitsSince(), EarlierRead: j.EarlierRead}
 		if j.ConfirmedAt != nil {
 			job.ReadAt = *j.ConfirmedAt
 		}

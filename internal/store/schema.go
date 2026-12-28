@@ -753,4 +753,32 @@ CREATE TABLE scaler_holds (
 );
 CREATE UNIQUE INDEX scaler_holds_open ON scaler_holds(machine_id) WHERE phase <> 'closed';
 `,
+	// v41: when a read saw an approval or a concurrency group let a run or a
+	// job go (§3.1 "Released"). NULL: never held, held now, or not known.
+	`
+ALTER TABLE runs ADD COLUMN released_at INTEGER;
+ALTER TABLE jobs ADD COLUMN released_at INTEGER;
+CREATE INDEX jobs_by_released ON jobs(released_at) WHERE released_at IS NOT NULL;
+`,
+	// v42: the one request of each stop (§3.10 "One request per stop"),
+	// written before it is sent.
+	`
+CREATE TABLE scaler_stops (
+  id         TEXT PRIMARY KEY,           -- the request id that Azure gets
+  machine_id TEXT NOT NULL,
+  azure_id   TEXT NOT NULL,
+  hold_id    INTEGER NOT NULL,
+  action_id  INTEGER NOT NULL DEFAULT 0, -- its row of scaler_actions, once it may have been sent
+  state      TEXT NOT NULL,              -- permit, possibly_sent, off, refused or never_sent
+  created_at INTEGER NOT NULL,
+  sent_at    INTEGER NOT NULL DEFAULT 0,
+  operation  TEXT NOT NULL DEFAULT '',   -- Azure's reference to it
+  ended_at   INTEGER NOT NULL DEFAULT 0,
+  operation_ended_at INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT NOT NULL DEFAULT '',
+  ended_by   TEXT NOT NULL DEFAULT ''    -- azure, sender or abort
+);
+CREATE UNIQUE INDEX scaler_stops_open ON scaler_stops(machine_id) WHERE state IN ('permit', 'possibly_sent');
+CREATE INDEX scaler_stops_action ON scaler_stops(action_id) WHERE action_id <> 0;
+`,
 }

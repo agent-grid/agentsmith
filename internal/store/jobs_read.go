@@ -132,6 +132,20 @@ func (s *Store) QueryJobs(ctx context.Context, q JobQuery) ([]JobRecord, error) 
 // jobActive: the job has not completed.
 const jobActive = "j.status IN ('in_progress','queued','waiting','pending','requested')"
 
+// waitsSince in SQL is api.Job.WaitsSince.
+func waitsSince(prefix string) string {
+	return "COALESCE(" + prefix + "released_at," + prefix + "created_at)"
+}
+
+// openSince in SQL: the open job was created at from or later, or let go then
+// (#686). The first condition is a bound for jobs_by_created: from, or the
+// creation of the oldest job that was let go since.
+func openSince(prefix string, from time.Time) string {
+	t := strconv.FormatInt(Unix(from), 10)
+	return "(" + prefix + "created_at>=MIN(" + t + ",COALESCE((SELECT MIN(l.created_at) FROM jobs l INDEXED BY jobs_by_released WHERE l.released_at>=" + t + " AND l.status<>'completed')," + t + "))" +
+		" AND (" + prefix + "created_at>=" + t + " OR " + prefix + "released_at>=" + t + "))"
+}
+
 const jobsNotSkipped = "j.conclusion<>'skipped'"
 
 // notCopied is the SQL side of api.Job.Copied, negated: a re-run copy is a
@@ -206,7 +220,9 @@ func queryJobs(ctx context.Context, db jobReader, q JobQuery, rules []api.Provid
 			args = append(args, strings.ToLower(r))
 		}
 	}
-	if !q.From.IsZero() {
+	if open := q.ActiveOnly || q.Open != "" || JobNotStarted(q.Status) || q.Status == "in_progress"; open && !q.From.IsZero() {
+		query += " AND " + openSince("j.", q.From)
+	} else if !q.From.IsZero() {
 		query += " AND j.created_at>=?"
 		args = append(args, q.From.Unix())
 	}
@@ -284,7 +300,7 @@ func (s *Store) RunActor(ctx context.Context, runID int64) (string, error) {
 	return actor, err
 }
 
-// OpenJobTotals counts the open jobs created in [from, to] in the database:
+// OpenJobTotals counts the open jobs created or let go in [from, to] in the database:
 // all that QueryJobs would list with ActiveOnly and no Limit, split by the
 // rule scanJob marks them with (confirmed, or last known while stale).
 func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...string) (api.OpenTotals, error) {
@@ -299,7 +315,7 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 		COUNT(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN 1 END),
 		COUNT(CASE WHEN known AND status='queued' THEN 1 END),
 		COUNT(CASE WHEN known AND status='pending' THEN 1 END),
-		MIN(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN created_at END),
+		MIN(CASE WHEN known AND status NOT IN ('in_progress','pending') THEN waits_since END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' THEN 1 END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' THEN 1 END),
 		COUNT(CASE WHEN known AND NOT finished AND status='in_progress' AND ran_on='` + api.RanOnFleet + `' AND serving THEN 1 END),
@@ -312,10 +328,10 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	// of busy runners has that one. A job no known runner matches stays in.
 	serving := `EXISTS(SELECT 1 FROM machines m WHERE m.id=j.machine_id AND m.revoked_at IS NULL AND ` + CurrentSQL + ` AND NOT ` + drainHoldsSQL + `
 		AND COALESCE((SELECT MAX(k.listener) FROM runners k WHERE k.machine_id=m.id AND ` + runnerOfJob("k") + `),1)) AS serving,`
-	query := `j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` +
+	query := `j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` + waitsSince("j.") + ` AS waits_since,` +
 		fresh.known("j") + ` AS known,` + fresh.earlier("j") + ` AS earlier,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
-		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
-	args = append(args, from.Unix(), to.Unix())
+		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND " + openSince("j.", from) + " AND j.created_at<=?"
+	args = append(args, to.Unix())
 	if len(repos) > 0 {
 		query += " AND j.repo IN (" + strings.TrimSuffix(strings.Repeat("?,", len(repos)), ",") + ")"
 		for _, r := range repos {
@@ -404,7 +420,7 @@ func jobCols(fresh freshness) string {
 		j.conclusion,j.created_at,j.started_at,j.completed_at,j.runner_id,j.runner_name,j.runner_group_name,
 		j.ran_on,COALESCE(j.machine_id,''),COALESCE(m.display_name,''),COALESCE(m.os,''),j.labels_json,j.html_url,
 		COALESCE((SELECT r.fork_pr FROM runs r WHERE r.id=j.run_id),0),j.synced_at,` + supersededJob + `,` + probablyFinishedAt(fresh.now) + `,` + fresh.known("j") + `,` + fresh.earlier("j") + `,
-		(SELECT r.jobs_read_at FROM runs r WHERE r.id=j.run_id)`
+		(SELECT r.jobs_read_at FROM runs r WHERE r.id=j.run_id),j.released_at`
 }
 
 // supersededJob is JobRecord.Superseded in SQL. GitHub's job record does not
@@ -564,12 +580,12 @@ func earlierRead(n int, at sql.NullInt64) *api.EarlierRead {
 func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobRecord, error) {
 	var job JobRecord
 	var created int64
-	var started, completed, id, synced, finished, jobsRead sql.NullInt64
+	var started, completed, id, synced, finished, jobsRead, released sql.NullInt64
 	var labels string
 	var open bool
 	err := rows.Scan(&job.ID, &job.RunID, &job.RunAttempt, &job.Repo, &job.Workflow, &job.Name, &job.Branch,
 		&job.Event, &job.HeadSHA, &job.Status, &job.Conclusion, &created, &started, &completed, &id, &job.RunnerName,
-		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded, &finished, &open, &job.EarlierRead, &jobsRead)
+		&job.RunnerGroup, &job.RanOn, &job.MachineID, &job.MachineName, &job.OS, &labels, &job.HTMLURL, &job.ForkPR, &synced, &job.Superseded, &finished, &open, &job.EarlierRead, &jobsRead, &released)
 	if err != nil {
 		return job, err
 	}
@@ -618,6 +634,7 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 		job.RanOn, job.MachineName = api.RanOnOwnNoAgent, provider.Name(job.Provider)
 	}
 	if job.Status != "completed" {
+		job.ReleasedAt = NullTime(released)
 		job.ConfirmedAt = NullTime(synced)
 		if job.JobsReadAt = job.ConfirmedAt; jobsRead.Valid && synced.Valid && jobsRead.Int64 < synced.Int64 {
 			job.JobsReadAt = NullTime(jobsRead)

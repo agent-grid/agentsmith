@@ -231,12 +231,13 @@ func (c *Client) Run(ctx context.Context, repo string, id int64) (out Run, err e
 
 // WaitingJob is what decides whether a job still waits for a runner.
 type WaitingJob struct {
-	ID       int64     `json:"id"`
-	RunID    int64     `json:"run_id"`
-	Status   string    `json:"status"`
-	RunnerID *int64    `json:"runner_id"`
-	Labels   []string  `json:"labels"`
-	Created  time.Time `json:"created_at"`
+	ID         int64     `json:"id"`
+	RunID      int64     `json:"run_id"`
+	Status     string    `json:"status"`
+	RunnerID   *int64    `json:"runner_id"`
+	RunnerName string    `json:"runner_name"`
+	Labels     []string  `json:"labels"`
+	Created    time.Time `json:"created_at"`
 }
 
 // WaitingJob reads one job now, never from the cache.

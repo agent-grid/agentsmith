@@ -362,16 +362,16 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	}
 	limit := cmp.Or(a.Limit, mcpDefaultLimit)
 	q.Limit = limit + 1
+	status, err := s.Store.JobGitHubStatus(ctx) // before the jobs (mcpOpenJobs)
+	if err != nil {
+		return nil, 0, err
+	}
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now(), q.To)
 	records, err := s.Store.QueryJobs(ctx, q)
 	if err != nil {
 		return nil, 0, err
 	}
 	out.Since, out.Until = mcp.Time(q.From), mcp.Time(q.To)
-	status, err := s.Store.JobGitHubStatus(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now())
 	// Resume[i] continues at Items[i], so a page over 64 KiB can be cut
 	// short with the right next_cursor (JobList.Cut).
 	out.Resume = []string{""}
@@ -383,7 +383,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		if i > 0 {
 			out.Resume = append(out.Resume, jobCursor(records[i-1]))
 		}
-		row := jobRow(r.Job)
+		row := jobRow(r.Job, s.mcpNow())
 		row.ForkPR = r.ForkPR
 		out.Items = append(out.Items, row)
 	}
@@ -405,7 +405,7 @@ func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int,
 		return nil, 0, mcp.Errorf("unknown job %d; call list_jobs", a.JobID)
 	}
 	j := records[0]
-	row := jobRow(j.Job)
+	row := jobRow(j.Job, s.mcpNow())
 	row.ForkPR = j.ForkPR
 	frozen, err := s.jobsFrozenSince(ctx)
 	if err != nil {
@@ -583,7 +583,7 @@ func (s *Server) toolQueueTimes(ctx context.Context, raw json.RawMessage) (any, 
 	if err != nil {
 		return nil, 0, err
 	}
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now())
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now(), s.Now())
 	queued, err := s.Store.QueuedSummary(ctx, openJobsFrom(now, status), a.Repo, a.Workflow, repos...)
 	if err != nil {
 		return nil, 0, err
@@ -832,7 +832,7 @@ func (s *Server) toolRecentFailures(ctx context.Context, raw json.RawMessage) (a
 	if a.Group != nil && !*a.Group {
 		out.Items = []mcp.JobRow{}
 		for _, r := range failed[:min(limit, len(failed))] {
-			row := jobRow(r.Job)
+			row := jobRow(r.Job, s.mcpNow())
 			row.ForkPR = r.ForkPR
 			out.Items = append(out.Items, row)
 		}

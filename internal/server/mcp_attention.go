@@ -219,7 +219,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 		return out, err
 	}
 	burstSaid := false // github_sync_stale says that no on-demand VM starts
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, now)
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, now, now)
 	settings, err := s.Store.Settings(ctx)
 	if err != nil {
 		return out, err
@@ -477,7 +477,7 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 	for _, q := range queued {
 		// A row the last sync did not read may have started long ago: not a
 		// stalled queue.
-		if (q.Unconfirmed && !q.LastKnown) || !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.CreatedAt) <= attnQueueWaitWarn {
+		if (q.Unconfirmed && !q.LastKnown) || !provider.AsksSelfHosted(q.Labels, rules) || at.Sub(q.WaitsSince()) <= attnQueueWaitWarn {
 			continue
 		}
 		// A wait over the limit counts only when the read it is measured to
@@ -490,12 +490,12 @@ func (s *Server) attentionQueue(ctx context.Context, now time.Time, status api.G
 		k := key{strings.ToLower(q.Repo), strings.Join(labels, ",")}
 		w := waits[k]
 		if w == nil {
-			w = &wait{oldest: q.CreatedAt, labels: labels, repo: mcp.Clean(q.Repo), group: routing.GroupKey(q.Repo, q.Labels)}
+			w = &wait{oldest: q.WaitsSince(), labels: labels, repo: mcp.Clean(q.Repo), group: routing.GroupKey(q.Repo, q.Labels)}
 			waits[k] = w
 		}
 		w.n++
-		if q.CreatedAt.Before(w.oldest) {
-			w.oldest = q.CreatedAt
+		if since := q.WaitsSince(); since.Before(w.oldest) {
+			w.oldest = since
 		}
 	}
 	if len(waits) == 0 {

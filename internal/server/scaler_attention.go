@@ -103,6 +103,10 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 		switch {
 		case ended && a.Ended == scaler.EndFailed:
 			why := ""
+			if a.Error == scaler.EndMissing {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but two checks at least a minute apart found no runner for the waiting job. Each job is limited to one replacement.", name(a.MachineID))
+				continue
+			}
 			if a.Error == refusedFellBack {
 				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s was started, and Azure turned it off again. It may have no room for it. It is left alone for an hour.", name(a.MachineID))
 				continue
@@ -113,6 +117,10 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			}
 			if a.Stage == store.ScalerConfirmed { // a start: only that can be confirmed and fail
 				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but the expected runner did not come online. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
+			if a.Error == store.StopOperationFailed {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure accepted the stop of %s and did not finish it. The machine may be partly off: check the VM in Azure. It is left alone for an hour.", name(a.MachineID))
 				continue
 			}
 			if a.Error != "" {
@@ -137,6 +145,8 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been starting for %s%s.", name(a.MachineID), took, why)
 			case a.Stage == store.ScalerStopping:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been stopping for %s. Azure still counts it%s.", name(a.MachineID), took, why)
+			case a.Action == "stop":
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to stop %s %s ago and has not said what became of it%s. It counts as on. A stop is never sent twice: check the VM in Azure and deallocate it there if it still runs. Shutting it down is not enough.", name(a.MachineID), took, why)
 			default:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to %s %s %s ago and has not said what became of it%s. It counts as on.", a.Action, name(a.MachineID), took, why)
 			}

@@ -91,6 +91,7 @@ function timesPanel(j) {
   return ui.panel('Times', [
     facts([
       j.copied ? null : [queued ? 'Queued' : 'Created', time(j.created_at)],
+      j.released_at ? ['Held until', time(j.released_at)] : null, // for an approval or its concurrency group
       isCheck(j) ? null : ['Started', never ? 'Never started' : waits ? (!j.unconfirmed ? 'Not started yet' : j.confirmed_at ? 'Not started when last confirmed' : 'Not known') : time(j.started_at)],
       done ? ['Finished', time(j.completed_at)] : null,
       queued ? ['Queue time', queueTimeCell(j)] : null,

@@ -139,6 +139,15 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 				return err
 			}
 		}
+		// Save the reason with the failed action, atomically with releasing
+		// its demand. The VM is still running and remains billable.
+		if how == "listener_missing" {
+			if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at=?, ended='failed', error=?
+				WHERE id=? AND ended_at=0 AND action='start' AND stage='confirmed'`, Unix(at), how, id); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ? WHERE id = ? AND ended_at = 0`, Unix(at), how, id); err != nil {
 			return err
 		}
@@ -179,13 +188,15 @@ func nullZero(t *time.Time) int64 {
 	return Unix(*t)
 }
 
-const scalerColumns = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, takes_json, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id`
+const scalerBeforeTakes = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, `
+const scalerAfterTakes = `, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id`
+const scalerColumns = scalerBeforeTakes + "takes_json" + scalerAfterTakes
 
 // OpenScalerActions are the starts and stops that are not over, and those really
 // sent or failed that ended at since or later, oldest first. When they were
 // decided says nothing: one can stay open for hours.
 func (s *Store) OpenScalerActions(ctx context.Context, since time.Time) ([]api.ScalerAction, error) {
-	return scalerActions(ctx, s.DB, `SELECT `+scalerColumns+` FROM scaler_actions WHERE ended_at = 0
+	return scalerActions(ctx, s.DB, `SELECT `+scalerBeforeTakes+assignedJobs+scalerAfterTakes+` FROM scaler_actions a WHERE ended_at = 0
 		OR (ended_at >= ? AND (ended = 'failed' OR kind = 'auto' AND stage <> '')) ORDER BY id`, Unix(since))
 }
 
@@ -272,7 +283,7 @@ const runnerWorkMax = 5 * 24 * time.Hour
 // The + keeps SQLite from reading every completed job by its status: the last
 // ones are few by jobs_by_completed.
 const runnerWorkSQL = `SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 1, 0 FROM jobs
-		WHERE status = 'in_progress' AND created_at >= ?1
+		WHERE status = 'in_progress' AND (created_at >= ?1 OR released_at >= ?1)
 		UNION ALL
 		SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 0, MAX(completed_at) FROM jobs
 		WHERE +status = 'completed' AND completed_at >= ?2 AND runner_name <> '' GROUP BY 1, 2, 3`

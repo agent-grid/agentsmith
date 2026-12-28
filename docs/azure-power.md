@@ -8,17 +8,20 @@ Every name and id on this page is a placeholder.
 
 ## What the dashboard asks Azure
 
-Three requests, each for one VM named by its full resource id, and one sign-in:
+These requests, each for one VM named by its full resource id, and one sign-in:
 
 | Request | Why |
 |---|---|
 | `GET` the VM with its instance view | power state, tags and optional VM size for timing history |
 | `POST …/start` | start it |
 | `POST …/deallocate` | stop it and give up its hardware, which ends the compute bill |
+| `GET` the operation that a `deallocate` began | whether Azure still works on it |
 
 It never sends `powerOff`: a VM stopped that way keeps its hardware and keeps costing. Disks and a static public address are billed while a VM is deallocated.
 
-A start or deallocate is sent once. When Azure gives no clear answer, the dashboard reads the VM again instead of sending it a second time.
+When Azure gives no clear answer, the dashboard reads the VM instead of asking again. A start that had no effect after a minute is sent again, at most three times. **A deallocate is sent once and never again:** a second one that comes late could turn off a machine that is on again and works.
+
+So a stop with a lost answer stays open until Azure says that the VM is deallocated. Until then the machine gets no other start or stop, and after 15 minutes an alert says so (`stop_slow`). If the VM still runs, check it in Azure and deallocate it there: that ends the stop.
 
 ## 1. The app registration
 
@@ -91,6 +94,8 @@ Assign it **on each VM the dashboard may stop and start, not on the resource gro
 az role assignment create --assignee <client-id> --role "AgentSmith VM power" \
   --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/build-1
 ```
+
+The dashboard also reads the operation that a deallocate began, at `/subscriptions/<subscription-id>/providers/Microsoft.Compute/locations/<location>/operations/<id>`. Azure may refuse that with this role. Then the VM's power state decides, which is enough (when the read fails for another reason, the stop stays open until it works again); a stop that Azure gave up on just stays open until the VM is off. To allow it, assign a second role with only `Microsoft.Compute/locations/operations/read` on the subscription. This has not been tried against Azure yet.
 
 Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate have not been tried against Azure yet.
 

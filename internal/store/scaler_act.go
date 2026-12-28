@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -25,11 +26,65 @@ const (
 // list or got another azure_id, or another start or stop of it is under way.
 var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 
+// Before starts required distinct assignments, the job actually checked
+// could be outside Takes. Include it for ownership without rewriting history.
+const assignedJobs = `CASE WHEN a.trigger_json IS NOT NULL AND
+	CAST(json_extract(a.trigger_json, '$.id') AS TEXT) NOT IN (SELECT value FROM json_each(a.takes_json))
+	THEN json_insert(a.takes_json, '$[#]', CAST(json_extract(a.trigger_json, '$.id') AS TEXT))
+	ELSE a.takes_json END`
+
+// Spent replacements count even on failure. Compare action IDs, not
+// timestamps: a decision may release and reassign a job in the same second.
+const missingListeners = `WITH missing AS (
+	SELECT j.value AS job, MIN(a.id) AS first_id
+	FROM scaler_actions a, json_each(` + assignedJobs + `) j
+	WHERE a.kind='auto' AND a.action='start' AND a.ended='failed' AND a.error='listener_missing'
+	GROUP BY j.value
+) `
+
+// ScalerWoken returns jobs with a successful start or a spent replacement,
+// and the original machine excluded from each replacement. Look back to
+// job creation even across gaps in queue coverage. A dry run never spends
+// a real wake. Administrative closure ("done") proves no listener returned.
+func (s *Store) ScalerWoken(ctx context.Context, since time.Time, live bool) (map[string]bool, map[string]string, error) {
+	rows, err := s.DB.QueryContext(ctx, missingListeners+`SELECT j.value, a.machine_id, COALESCE(a.id=m.first_id,0)
+		FROM scaler_actions a, json_each(`+assignedJobs+`) j
+		LEFT JOIN missing m ON m.job=j.value
+		WHERE (a.ended_at >= ? OR (a.ended_at=0 AND a.stage='confirmed')) AND a.action='start'
+		AND ((a.kind='auto' AND a.refused='' AND (a.ended='on' OR (a.stage<>'' AND a.id>=m.first_id)))
+			OR (? AND a.kind='dry_run' AND a.ended='on'))`, Unix(since), !live)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	replace := make(map[string]string)
+	for rows.Next() {
+		var id, machine string
+		var first bool
+		if err := rows.Scan(&id, &machine, &first); err != nil {
+			return nil, nil, err
+		}
+		if first {
+			replace[id] = machine
+		} else {
+			out[id] = true
+		}
+	}
+	return out, replace, rows.Err()
+}
+
+// ErrScalerClaimed means another machine has already taken this demand.
+var ErrScalerClaimed = errors.New("another start already covers the job")
+
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
-// its machine at now: a new row, or one more try of its row. The settings must
-// still allow it in the same transaction, and a stop needs its hold there
-// (ErrNoHold).
+// its machine at now: a new row, or one more try of a start. The settings must
+// still allow it in the same transaction. A stop is sent once: there it needs its
+// hold (ErrNoHold) and uses up the permit of a.RequestID (ErrNoPermit).
 func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction, check ScalerCheck) error {
+	if a.Action == "stop" && a.ID != 0 {
+		return ErrNoPermit
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -56,9 +111,41 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 			return err
 		}
 	}
-	// No other one of this machine.
+	// Different machines can reach this transaction with overlapping
+	// decisions. Ignore the same row on retry and the exact confirmed
+	// late rows released by the final check. A success always wins.
+	if a.Action == "start" {
+		if len(a.Takes) == 0 {
+			return ErrScalerClaimed
+		}
+		ids, err := json.Marshal(a.Takes)
+		if err != nil {
+			return err
+		}
+		released, err := json.Marshal(check.ReleasedStarts)
+		if err != nil {
+			return err
+		}
+		var claimed bool
+		if err := tx.QueryRowContext(ctx, missingListeners+`SELECT EXISTS (
+			SELECT 1 FROM scaler_actions a, json_each(`+assignedJobs+`) j
+			LEFT JOIN missing m ON m.job=j.value
+			WHERE a.kind='auto' AND a.stage<>'' AND a.action='start' AND a.id<>?
+			AND j.value IN (SELECT value FROM json_each(?))
+			AND (a.ended='on' OR a.id>m.first_id
+				OR (a.id=m.first_id AND a.machine_id=?)
+				OR (a.ended_at=0 AND (a.stage<>'confirmed' OR NOT EXISTS (
+					SELECT 1 FROM json_each(?) WHERE value=a.id)))))`, a.ID, string(ids), a.MachineID, string(released)).Scan(&claimed); err != nil {
+			return err
+		}
+		if claimed {
+			return ErrScalerClaimed
+		}
+	}
+	// No other one of this machine, nor of its VM under another machine id.
 	var others int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scaler_actions WHERE ended_at = 0 AND kind = ? AND id <> ? AND machine_id = ?`, api.ScalerAuto, a.ID, a.MachineID).Scan(&others); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scaler_actions WHERE ended_at = 0 AND kind = ? AND id <> ?
+		AND (machine_id = ? OR stage <> '' AND azure_id <> '' AND azure_id = ? COLLATE NOCASE)`, api.ScalerAuto, a.ID, a.MachineID, a.AzureID).Scan(&others); err != nil {
 		return err
 	}
 	if others > 0 {
@@ -79,37 +166,15 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 		if err := holdForStop(ctx, tx, check.Hold, a.MachineID, row.ID, now); err != nil {
 			return err
 		}
+		if err := useStopPermit(ctx, tx, a.RequestID, a.MachineID, a.AzureID, check.Hold, row.ID, now); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	*a = row
 	return nil
-}
-
-// CancelUnsentStop runs only when the caller still knows it did not make
-// the call. Never erase a previous attempt or overwrite a later transition.
-// Keep the first row as a refusal so the action history has no gap.
-func (s *Store) CancelUnsentStop(ctx context.Context, now time.Time, sent, before api.ScalerAction, reason string) error {
-	const match = " WHERE id=? AND kind='auto' AND action='stop' AND stage='sent' AND ended_at=0 AND tries=? AND tried_at=?"
-	if before.ID == 0 {
-		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback() }()
-		if err := oneRow(tx.ExecContext(ctx, `UPDATE scaler_actions SET stage='',sent_at=0,tried_at=0,tries=0,
-			ended_at=?,refused=?,detail='slow'`+match, Unix(now), reason, sent.ID, sent.Tries, nullZero(sent.TriedAt))); err != nil {
-			return err
-		}
-		// Nothing was sent under its hold: the next try may use it.
-		if _, err := tx.ExecContext(ctx, `UPDATE scaler_holds SET action_id = 0 WHERE action_id = ?`, sent.ID); err != nil {
-			return err
-		}
-		return tx.Commit()
-	}
-	return oneRow(s.DB.ExecContext(ctx, `UPDATE scaler_actions SET stage=?,tried_at=?,tries=?,error=?`+match,
-		before.Stage, nullZero(before.TriedAt), before.Tries, before.Error, before.ID, sent.Tries, nullZero(sent.TriedAt)))
 }
 
 // ConfirmScalerAction: Azure says that the machine is on, or off since at the
@@ -128,6 +193,9 @@ func (s *Store) ConfirmScalerAction(ctx context.Context, a api.ScalerAction, at 
 	}
 	if a.Action == "stop" {
 		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?1, ended = 'off', off_at = ?1 WHERE id = ?2 AND ended_at = 0`, Unix(at), a.ID); err != nil {
+			return false, nil, err
+		}
+		if err := endStop(ctx, tx, a.ID, StopOff, "", at); err != nil {
 			return false, nil, err
 		}
 		if first {
@@ -162,7 +230,9 @@ func scalerPowerTx(ctx context.Context, tx *sql.Tx, id int64, on bool, at time.T
 	return err == nil, err
 }
 
-// EndScalerAction ends a real start or stop that did not work out. why is a
+// EndScalerAction ends a real start that did not work out, or a start or stop of
+// a machine that Azure has no more ("gone"). A stop ends in no other way here
+// (ErrStopOpen): it may still work. why is a
 // code: of the error, or of the check that refused to send it again.
 // off: Azure says that the machine is off, or has it no more (gone); what a
 // confirmed start costs ends then.
@@ -176,14 +246,22 @@ func (s *Store) EndScalerAction(ctx context.Context, id int64, now time.Time, ho
 	if off {
 		at = Unix(now)
 	}
-	var machine, stage string
-	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ?, error = ?, off_at = ? WHERE id = ? AND ended_at = 0 RETURNING machine_id, stage`,
-		Unix(now), how, why, at, id).Scan(&machine, &stage)
+	var machine, stage, action string
+	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ?, error = ?, off_at = ? WHERE id = ? AND ended_at = 0 RETURNING machine_id, stage, action`,
+		Unix(now), how, why, at, id).Scan(&machine, &stage, &action)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // over already
 	}
 	if err != nil {
 		return err
+	}
+	if action == "stop" {
+		if how != "gone" {
+			return ErrStopOpen
+		}
+		if err := endStop(ctx, tx, id, StopOff, how, now); err != nil {
+			return err
+		}
 	}
 	// Of a machine that is gone nothing costs any more, whatever was asked.
 	if off && (stage == ScalerConfirmed || how == "gone") {

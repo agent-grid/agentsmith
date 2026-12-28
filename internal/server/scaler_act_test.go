@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // minute lets one pass and everything end that it began.
@@ -140,27 +141,34 @@ func (l *liveFixture) untilSent(call string) {
 func TestScalerStartsForReal(t *testing.T) {
 	l := waiting(t)
 	l.minute()
-	l.wantSent("start 1", "start 2") // step 2, one job
-	l.minute()                       // their agents are not up yet
+	l.wantSent("start 1") // step 2, one job
+	l.minute()            // the agent is not up yet
 	rows := l.auto()
-	if len(rows) != 2 || rows[0].Stage != "confirmed" || rows[0].Tries != 1 || rows[0].EndedAt != nil || !slices.Equal(rows[0].Demand, []string{"1"}) {
+	if len(rows) != 1 || rows[0].Stage != "confirmed" || rows[0].Tries != 1 || rows[0].EndedAt != nil || !slices.Equal(rows[0].Demand, []string{"1"}) {
 		t.Fatalf("rows %+v", rows)
 	}
-	if got := l.powers(); !slices.Equal(got, []string{"on 1", "on 2"}) {
+	if got := l.powers(); !slices.Equal(got, []string{"on 1"}) {
 		t.Errorf("power changes %q", got)
 	}
 	if l.state(0) != "starting" {
 		t.Errorf("state %s", l.state(0))
 	}
 	l.on(0)
-	l.on(1)
 	l.minute()
 	l.minute()
-	l.wantSent("start 1", "start 2")
-	if got := l.powers(); !slices.Equal(got, []string{"on 1", "on 2"}) { // once per action
+	l.wantSent("start 1")
+	if got := l.powers(); !slices.Equal(got, []string{"on 1"}) { // once per action
 		t.Errorf("power changes %q", got)
 	}
-	if rows := l.auto(); rows[0].Ended != "on" || rows[1].Ended != "on" {
+	srv := l.restart()
+	l.e.advance(time.Second) // decisions in the same second are skipped
+	srv.decideNow(t.Context())
+	srv.Wait()
+	if st := l.read(); st.AsOf == nil || !st.AsOf.Equal(l.e.now()) {
+		t.Fatal("no new decision after restart")
+	}
+	l.wantSent("start 1")
+	if rows := l.auto(); rows[0].Ended != "on" {
 		t.Errorf("rows %+v", rows)
 	}
 }
@@ -326,6 +334,9 @@ func TestScalerRechecksAStart(t *testing.T) {
 		}, "azure_unreadable credential"},
 		"GitHub down":         {func(l *liveFixture) { l.hub(func() { l.gh.down = true }) }, "github_unreadable"},
 		"job taken":           {func(l *liveFixture) { l.hub(func() { l.gh.job[1] = "in_progress" }) }, "job_gone"},
+		"queued but assigned": {func(l *liveFixture) { l.hub(func() { l.gh.assigned = "build-1-a" }) }, "job_gone"},
+		"incomplete job":      {func(l *liveFixture) { l.hub(func() { l.gh.job[1] = "" }) }, "github_unreadable"},
+		"incomplete run":      {func(l *liveFixture) { l.hub(func() { l.gh.runs = "" }) }, "github_unreadable"},
 		"job pending":         {func(l *liveFixture) { l.hub(func() { l.gh.job[1] = "pending" }) }, "job_gone"},
 		"job waiting":         {func(l *liveFixture) { l.hub(func() { l.gh.job[1] = "waiting" }) }, "job_gone"},
 		"job requested":       {func(l *liveFixture) { l.hub(func() { l.gh.job[1] = "requested" }) }, "job_gone"},
@@ -513,7 +524,7 @@ func TestScalerOffDuringAnAction(t *testing.T) {
 		l.e.advance(2 * time.Minute)
 		l.look()
 		l.wantSent("deallocate 1")
-		if a := l.auto()[0]; a.Ended != "dropped" || a.Error != "switched_off" {
+		if a := l.auto()[0]; a.EndedAt != nil {
 			t.Errorf("%s: row %+v", off, a)
 		}
 
@@ -585,7 +596,7 @@ func TestScalerGitHubHangs(t *testing.T) {
 	l.untilSent("deallocate 1")
 }
 
-func (l *liveFixture) restart() {
+func (l *liveFixture) restart() *Server {
 	l.t.Helper()
 	srv, err := New(l.e.srv.Cfg, l.e.st, l.e.srv.Log)
 	if err != nil {
@@ -594,6 +605,7 @@ func (l *liveFixture) restart() {
 	srv.Now, srv.jobs.githubBase, srv.scaler.newPower = l.e.srv.Now, l.e.srv.jobs.githubBase, l.e.srv.scaler.newPower
 	srv.followActions(l.t.Context())
 	srv.Wait()
+	return srv
 }
 
 func TestScalerRestartInTheMiddle(t *testing.T) {
@@ -611,7 +623,7 @@ func TestScalerRestartInTheMiddle(t *testing.T) {
 	}
 }
 
-// What had no effect is sent at most three times, a minute apart; then it has
+// A start that had no effect is sent at most three times, a minute apart; then it has
 // failed and the machine is left alone for an hour.
 func TestScalerNoEffect(t *testing.T) {
 	for _, c := range []struct {
@@ -640,15 +652,6 @@ func TestScalerNoEffect(t *testing.T) {
 		if got := l.refusal(0, "start"); got != "start_failed" {
 			t.Errorf("refusal %q", got)
 		}
-	}
-	l := idling(t)
-	l.az.set(func() { l.az.quiet = true })
-	for range 20 {
-		l.minute()
-	}
-	l.wantSent("deallocate 1", "deallocate 1", "deallocate 1")
-	if a := l.auto(); len(a) != 1 || a[0].Ended != "failed" || l.refusal(0, "stop") != "stop_failed" {
-		t.Errorf("rows %+v, refusal %q", a, l.refusal(0, "stop"))
 	}
 }
 
@@ -801,7 +804,7 @@ func TestScalerLimitRaised(t *testing.T) {
 	l.wantSent()
 	l.limit(100)
 	l.minute()
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 }
 
 // The wait counts from when the job became ready for a runner, not from its
@@ -820,7 +823,7 @@ func TestScalerWaitCountsFromReady(t *testing.T) {
 	l.wantSent()
 	l.minute()
 	l.minute()
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 
 	// Queued at the first look, and old: how long it was pending is not known.
 	l = waiting(t)
@@ -830,7 +833,7 @@ func TestScalerWaitCountsFromReady(t *testing.T) {
 	l.wantSent()
 	l.minute()
 	l.minute()
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
 }
 
 // Jobs that wait while an idle runner lacks only a label are reported, and may
@@ -859,7 +862,7 @@ func TestScalerDryRunSendsNothing(t *testing.T) {
 		l.minute()
 	}
 	l.wantSent()
-	l.wantRows("start 1", "start 2")
+	l.wantRows("start 1")
 	if got := l.powers(); len(got) != 0 {
 		t.Errorf("power changes %q", got)
 	}
@@ -867,8 +870,8 @@ func TestScalerDryRunSendsNothing(t *testing.T) {
 	l.az.set(func() { l.az.during = nil })
 	l.live(true, true)
 	l.minute()
-	l.wantSent("start 1", "start 2")
-	if n := len(l.auto()); n != 2 {
+	l.wantSent("start 1")
+	if n := len(l.auto()); n != 1 {
 		t.Errorf("%d real rows: %s", n, fmt.Sprint(l.rows()))
 	}
 }
@@ -969,6 +972,7 @@ func TestScalerMarksAStop(t *testing.T) {
 // leaves it.
 func TestScalerStartClearsTheMark(t *testing.T) {
 	l := waiting(t)
+	l.job("queued", "", time.Hour)
 	for i, by := range []string{api.StoppedByScaler, api.StoppedByUser} {
 		if err := l.e.st.SetMachineStopped(t.Context(), l.id[i], by, l.e.now().Unix()); err != nil {
 			t.Fatal(err)
@@ -1001,5 +1005,128 @@ func TestScalerMarkFails(t *testing.T) {
 	l = waiting(t)
 	l.exec(`CREATE TRIGGER no_mark BEFORE UPDATE OF stopped_at ON machines BEGIN SELECT RAISE(ABORT, 'no mark'); END`)
 	l.minute()
-	l.wantSent("start 1", "start 2")
+	l.wantSent("start 1")
+}
+
+func TestScalerLongWait(t *testing.T) {
+	t.Run("free peer belongs to a group without repo access", func(t *testing.T) {
+		l := waiting(t)
+		l.on(1)
+		l.az.power(1, vmRunning)
+		l.e.advance(time.Minute)
+		l.beat()
+		l.sync()
+		snapshot := store.RunnerGroupSnapshot{AttemptAt: l.e.now(), Credential: l.cred, Watched: []string{"acme/web"}, LastOK: true}
+		for i, repo := range []string{"acme/web", "acme/other"} {
+			id := int64(101 + i)
+			snapshot.Groups = append(snapshot.Groups, store.RunnerGroup{
+				ID: int64(i + 1), Name: buildN(i), Repos: []string{repo}, Members: map[int64][]string{id: sizeS},
+				Names: map[int64]string{id: l.names[i]}, States: map[int64]store.RunnerState{id: l.runner[i]},
+			})
+		}
+		if err := l.e.st.SaveRunnerGroups(t.Context(), "acme", snapshot); err != nil {
+			t.Fatal(err)
+		}
+		l.decideNow()
+		l.wantSent("start 1")
+	})
+	t.Run("access expires before the last check", func(t *testing.T) {
+		l := waiting(t)
+		l.az.set(func() {
+			l.az.during = func(string) { l.groups(l.e.now().Add(-24 * time.Hour)) }
+		})
+		l.minute()
+		l.wantSent()
+		if len(l.refusedWhy()) == 0 {
+			t.Fatal("did not reach the last check")
+		}
+	})
+	t.Run("GitHub names an assignee despite queued status", func(t *testing.T) {
+		l := waiting(t)
+		l.hub(func() { l.gh.assigned = "build-1-a" })
+		l.minute()
+		l.wantSent()
+		l.wantRows()
+	})
+	t.Run("one failed job check holds stops without spending the remaining allowance", func(t *testing.T) {
+		l := idling(t)
+		l.hub(func() { l.labels[1], l.gh.noJobs = sizeS, true })
+		for range 5 {
+			l.job("queued", "", time.Hour)
+		}
+		for range 3 {
+			before, lists := l.asked(), l.reads()
+			l.minute()
+			if got := (l.asked() - before) - (l.reads() - lists); got > 1 {
+				t.Fatalf("%d job checks despite the first failure", got)
+			} else if got == 1 {
+				l.wantSent()
+				return
+			}
+		}
+		t.Fatal("no check for an idle stop")
+	})
+	t.Run("incomplete read cannot release stops", func(t *testing.T) {
+		l := idling(t)
+		l.hub(func() { l.labels[1] = sizeS })
+		id := l.job("queued", "", time.Hour)
+		l.hub(func() { l.gh.job[id] = "" })
+		before, lists := l.asked(), l.reads()
+		for range 3 {
+			l.minute()
+		}
+		l.wantSent()
+		if l.asked()-before == l.reads()-lists {
+			t.Fatal("the job was never checked")
+		}
+	})
+	t.Run("overlapping decisions claim the same job", func(t *testing.T) {
+		l := waiting(t)
+		l.minuteOff()
+		l.live(true, true)
+		var rows []api.ScalerAction
+		for _, machine := range l.id {
+			rows = append(rows, api.ScalerAction{At: l.e.now(), MachineID: machine, Action: "start", Kind: api.ScalerAuto, Demand: []string{"1"}, Takes: []string{"1"}, Requires: requiresS})
+		}
+		twoAtOnce(l, rows, refusedJobGone)
+	})
+	t.Run("idle peer never takes the job", func(t *testing.T) {
+		l := waiting(t)
+		l.on(1)
+		l.az.power(1, vmRunning)
+		l.minute()
+		l.wantSent("start 1")
+		l.on(0)
+		for range 13 {
+			l.minute()
+		}
+		l.wantSent("start 1")
+	})
+	t.Run("arrived before stop dispatch", func(t *testing.T) {
+		l, rows := lastTwo(t)
+		l.job("queued", "", time.Hour)
+		l.e.srv.act(rows)
+		l.e.srv.Wait()
+		l.wantSent()
+		for i := range l.id {
+			r := l.e.srv.scaler.refused[refusedKey{l.id[i], true}]
+			if r.why.Reason != "work_waits" {
+				t.Errorf("machine %d: %+v", i, r)
+			}
+		}
+	})
+	t.Run("another machine's job cannot prove this start", func(t *testing.T) {
+		l := waiting(t)
+		l.job("queued", "", time.Hour)
+		l.minuteOff()
+		l.live(true, true)
+		l.hub(func() { l.gh.job[2] = "completed" })
+		row := api.ScalerAction{At: l.e.now(), MachineID: l.id[1], Action: "start", Kind: api.ScalerAuto, Demand: []string{"1", "2"}, Takes: []string{"2"}, Requires: requiresS}
+		l.e.srv.act([]api.ScalerAction{row})
+		l.e.srv.Wait()
+		l.wantSent()
+		if r := l.e.srv.scaler.refused[refusedKey{l.id[1], false}]; r.why.Reason != refusedJobGone {
+			t.Fatalf("refusal %+v", r)
+		}
+	})
 }

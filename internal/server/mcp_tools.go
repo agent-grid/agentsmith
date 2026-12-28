@@ -190,7 +190,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		Agents:        mcp.AgentDrift{Behind: ov.Agents.Behind, Ahead: ov.Agents.Ahead, Rejected: ov.Agents.Rejected},
 		Draining:      []mcp.DrainLine{},
 		GitHub:        mcpSync(ov.GitHub, s.Now()),
-		OpenJobs:      mcpOpenJobs(ov.GitHub, s.Now()),
+		OpenJobs:      mcpOpenJobs(ov.GitHub, s.Now(), at),
 		ServerVersion: api.Version,
 		Repos:         cleanRepos(ov.Repos),
 		FleetWide:     mcpFleetWide(ov.FleetWide),
@@ -339,8 +339,10 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 }
 
 // mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
-// now is the time the read's age is counted to.
-func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
+// now is the time the read's age is counted to. g is read before the jobs of
+// the reply, which has only those created up to until: complete_as_of is never
+// newer than either, also when a read ends while the reply is built.
+func mcpOpenJobs(g api.GitHubStatus, now, until time.Time) mcp.OpenJobs {
 	out := mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g),
 		ReadStale: store.QueueStale(g.Queue, now)}
 	if g.Queue != nil && g.Queue.ReadAt != nil {
@@ -348,6 +350,15 @@ func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
 	}
 	if q := g.Queue; q != nil {
 		out.RunsUnread, out.ListCapped, out.NeverSynced = q.RunsUnread, q.ListCapped, q.NeverSynced
+	}
+	if !g.Stale {
+		if at := store.QueueCompleteAsOf(g.Queue, now); at != nil && at.After(until) {
+			if now.Sub(until) <= store.QueueStaleAfter {
+				out.CompleteAsOf = mcp.TimePtr(&until)
+			}
+		} else {
+			out.CompleteAsOf = mcp.TimePtr(at)
+		}
 	}
 	return out
 }
@@ -675,7 +686,7 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		})
 	}
 	for _, j := range jobs {
-		row := jobRow(j.Job)
+		row := jobRow(j.Job, s.mcpNow())
 		row.ForkPR = j.ForkPR
 		out.RecentJobs = append(out.RecentJobs, row)
 	}
@@ -712,10 +723,11 @@ func jobURL(repo string, runID, jobID int64) string {
 // jobRow is one job for the MCP tools. queue_s is the queue time
 // (started_at − created_at) once a runner started the job, or completed_at −
 // created_at when it was cancelled before one did; while it still
-// waits, the wait up to confirmed_at, when GitHub was last read for it: it may
-// have started since, so it never grows between two reads (SPEC.md §3.1 "Queue
-// read").
-func jobRow(j api.Job) mcp.JobRow {
+// waits, the wait up to now, unlike every wait the dashboard shows: programs
+// outside act on it, and would act late by the age of the read. An unconfirmed
+// job may have started since, so its wait ends at confirmed_at (SPEC.md §3.1
+// "Queue read").
+func jobRow(j api.Job, now time.Time) mcp.JobRow {
 	out := mcp.JobRow{
 		ID: j.ID, Repo: mcp.Clean(j.Repo), Workflow: mcp.Clean(j.Workflow), Name: mcp.Clean(j.Name),
 		Branch: mcp.Clean(j.Branch), Status: mcp.Clean(j.Status), Conclusion: mcp.Clean(j.Conclusion),
@@ -728,10 +740,16 @@ func jobRow(j api.Job) mcp.JobRow {
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
 	}
-	if store.JobNotStarted(j.Status) && j.StartedAt == nil && j.ConfirmedAt != nil {
-		// A job created while the read that brought it ran: it had not waited yet.
-		wait := max(j.ConfirmedAt.Sub(j.CreatedAt), 0).Seconds()
-		out.QueueS = mcp.Seconds(&wait)
+	if store.JobNotStarted(j.Status) && j.StartedAt == nil {
+		until := &now
+		if j.Unconfirmed { // it may have started since
+			until = j.ConfirmedAt
+		}
+		if until != nil {
+			// A job created or let go while the read that brought it ran: it had not waited yet.
+			wait := max(until.Sub(j.WaitsSince()), 0).Seconds()
+			out.QueueS = mcp.Seconds(&wait)
+		}
 	}
 	return out
 }

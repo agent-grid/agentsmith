@@ -174,11 +174,13 @@ type ScalerAction struct {
 	SentAt      *time.Time `json:"sent_at,omitempty"`  // the first time
 	TriedAt     *time.Time `json:"tried_at,omitempty"` // the last time
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
-	Tries       int        `json:"tries,omitempty"` // at most 3
-	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, fell_back or turned_off
+	Tries       int        `json:"tries,omitempty"` // a start: at most 3; a stop is sent once
+	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, operation_failed, fell_back, turned_off or listener_missing
 	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
 	LostJob string `json:"lost_job,omitempty"`
 	AzureID string `json:"-"` // what Azure was asked about
+	// RequestID names the one request of a stop (store.StopRequest) while it is sent.
+	RequestID string `json:"-"`
 }
 
 // ScalerEstimate is what starting so many machines at a time would come to for
