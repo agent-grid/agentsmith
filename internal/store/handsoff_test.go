@@ -432,19 +432,19 @@ func TestHandsoffRetained(t *testing.T) {
 func TestHandsoffReleased(t *testing.T) {
 	s, p, now := controlled(t)
 	ctx := t.Context()
-	send := func(id, vm string, released ...int64) (int64, error) {
+	send := func(id, vm string, released map[int64][]string) (int64, error) {
 		a := api.ScalerAction{Action: "start", MachineID: id, AzureID: vm, At: now, Takes: []string{"1"}}
 		err := s.SendScalerAction(ctx, now, &a, ScalerCheck{HandsOffVersion: p.Version, ReleasedStarts: released})
 		return a.ID, err
 	}
-	id, err := send("m1", "vm-1")
+	id, err := send("m1", "vm-1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.DB.Exec("UPDATE scaler_actions SET start_released=1 WHERE id=?", id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = send("m2", "vm-2"); !errors.Is(err, ErrScalerClaimed) {
+	if _, err = send("m2", "vm-2", nil); !errors.Is(err, ErrScalerClaimed) {
 		t.Errorf("missing last proof: %v", err)
 	}
 	if _, err = s.DB.Exec("UPDATE scaler_actions SET ended_at=?, ended='on' WHERE id=?", Unix(now), id); err != nil {
@@ -454,7 +454,7 @@ func TestHandsoffReleased(t *testing.T) {
 	if err != nil || !got["1"] {
 		t.Error("lost successful return", got, err)
 	}
-	if _, err = send("m2", "vm-2", id); !errors.Is(err, ErrScalerClaimed) {
+	if _, err = send("m2", "vm-2", map[int64][]string{id: {"1"}}); !errors.Is(err, ErrScalerClaimed) {
 		t.Fatalf("duplicate after success: %v", err)
 	}
 }

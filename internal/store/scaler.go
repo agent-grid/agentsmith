@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
 // The scaler's settings, last decision and rows (SPEC.md §3.10).
@@ -108,10 +109,17 @@ func scalerState(ctx context.Context, q queryer) (raw string, err error) {
 	return raw, err
 }
 
+// ScalerEnd is how an open row ended. Covers, unless nil, are the jobs that a
+// start which ended "on" still covers: it has no listener for its others.
+type ScalerEnd struct {
+	How    string
+	Covers []string
+}
+
 // RecordScaler stores a decision made at at: the state in place of prev, the new
 // rows, and how open ones ended. All or nothing; ErrScalerMoved when the state
 // is no longer prev.
-func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, state any, rows []api.ScalerAction, ended map[int64]string) error {
+func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, state any, rows []api.ScalerAction, ended map[int64]ScalerEnd) error {
 	next, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -142,7 +150,8 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 		WHERE (at > ?1 OR confirmed_at > ?1 OR ended_at > ?1) AND (ended_at = 0 OR ended = 'failed')`, Unix(at), Unix(s.now().Add(ClockSlack))); err != nil {
 		return err
 	}
-	for id, how := range ended {
+	for id, end := range ended {
+		how := end.How
 		// A follower can discover a stopped or unreadable VM after the
 		// decision. A stale runner list must not clear that reservation.
 		var blocked bool
@@ -165,6 +174,15 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 				return err
 			}
 			continue
+		}
+		if end.Covers != nil {
+			covers, err := json.Marshal(end.Covers)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET takes_json = ?, error = ? WHERE id = ? AND ended_at = 0`, string(covers), scaler.ErrShort, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ? WHERE id = ? AND ended_at = 0`, Unix(at), how, id); err != nil {
 			return err
@@ -292,6 +310,7 @@ type RunnerWork struct {
 	Repo, Runner string // lower case
 	MachineID    string // "" when no machine is known for it
 	Running      bool
+	StartedAt    time.Time // of one that is running, if GitHub said it
 	EndedAt      time.Time
 }
 
@@ -300,7 +319,7 @@ const runnerWorkMax = 5 * 24 * time.Hour
 
 // The + keeps SQLite from reading every completed job by its status: the last
 // ones are few by jobs_by_completed.
-const runnerWorkSQL = `SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 1, 0 FROM jobs
+const runnerWorkSQL = `SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 1, COALESCE(started_at, 0) FROM jobs
 		WHERE status = 'in_progress' AND (created_at >= ?1 OR released_at >= ?1)
 		UNION ALL
 		SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 0, MAX(completed_at) FROM jobs
@@ -318,12 +337,14 @@ func (s *Store) RunnerWork(ctx context.Context, now, since time.Time) ([]RunnerW
 	var out []RunnerWork
 	for rows.Next() {
 		var w RunnerWork
-		var ended int64
-		if err := rows.Scan(&w.Repo, &w.Runner, &w.MachineID, &w.Running, &ended); err != nil {
+		var at int64
+		if err := rows.Scan(&w.Repo, &w.Runner, &w.MachineID, &w.Running, &at); err != nil {
 			return nil, err
 		}
 		if !w.Running {
-			w.EndedAt = Time(ended)
+			w.EndedAt = Time(at)
+		} else if at > 0 {
+			w.StartedAt = Time(at)
 		}
 		out = append(out, w)
 	}

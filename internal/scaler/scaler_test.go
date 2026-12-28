@@ -747,7 +747,7 @@ func TestLongWaitWrongListener(t *testing.T) {
 			if len(d.Actions) != 1 || d.Actions[0].Machine != "b" || !slices.Equal(d.Actions[0].Takes, []string{"1"}) {
 				t.Fatalf("unrelated listener covered the waiting job: %+v", d)
 			}
-			if !o.DryRun && !slices.Equal(in.ReleasedStarts(), []int64{7}) {
+			if !o.DryRun && len(in.ReleasedStarts()[7]) == 0 {
 				t.Fatal("planner and last check disagree")
 			}
 		})

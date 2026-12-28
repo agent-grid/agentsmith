@@ -27,8 +27,9 @@ const (
 var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 
 // Before starts required distinct assignments, the job actually checked
-// could be outside Takes. Include it for ownership without rewriting history.
-const assignedJobs = `CASE WHEN a.trigger_json IS NOT NULL AND
+// could be outside Takes. Include it for ownership without rewriting history,
+// but not for a start that ended without a listener for each of its jobs.
+const assignedJobs = `CASE WHEN a.trigger_json IS NOT NULL AND a.error<>'listeners_short' AND
 	CAST(json_extract(a.trigger_json, '$.id') AS TEXT) NOT IN (SELECT value FROM json_each(a.takes_json))
 	THEN json_insert(a.takes_json, '$[#]', CAST(json_extract(a.trigger_json, '$.id') AS TEXT))
 	ELSE a.takes_json END`
@@ -123,7 +124,7 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	}
 	// Different machines can reach this transaction with overlapping
 	// decisions. Ignore the same row on retry and the exact confirmed
-	// late rows released by the final check. A success always wins.
+	// late rows and jobs released by the final check. A success always wins.
 	if a.Action == "start" {
 		if check.HandsOffVersion != 0 && a.ID != 0 {
 			return ErrHandsOff
@@ -148,7 +149,7 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 			AND (a.ended='on' OR a.id>m.first_id
 				OR (a.id=m.first_id AND a.machine_id=?)
 				OR (a.ended_at=0 AND ((a.stage<>'confirmed' AND a.start_released=0) OR NOT EXISTS (
-					SELECT 1 FROM json_each(?) WHERE value=a.id)))))`, a.ID, string(ids), a.MachineID, string(released)).Scan(&claimed); err != nil {
+					SELECT 1 FROM json_each(?) r, json_each(r.value) free WHERE r.key=CAST(a.id AS TEXT) AND free.value=j.value)))))`, a.ID, string(ids), a.MachineID, string(released)).Scan(&claimed); err != nil {
 			return err
 		}
 		if claimed {

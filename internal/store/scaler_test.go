@@ -36,7 +36,7 @@ func TestScalerRows(t *testing.T) {
 	if err != nil || state["n"] != 1 {
 		t.Fatalf("%v, %v", state, err)
 	}
-	if err := s.RecordScaler(ctx, now, prev, map[string]int{"n": 2}, nil, map[int64]string{a.ID: "failed"}); err != nil {
+	if err := s.RecordScaler(ctx, now, prev, map[string]int{"n": 2}, nil, map[int64]ScalerEnd{a.ID: {How: "failed"}}); err != nil {
 		t.Fatal(err)
 	}
 	// A failed start is still asked about for a while.

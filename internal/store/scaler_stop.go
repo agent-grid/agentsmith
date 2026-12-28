@@ -16,7 +16,7 @@ import (
 type ScalerCheck struct {
 	HandsOffVersion int64               // snapshot used by the final decision, zero before enrollment
 	IdleFrom        time.Time           // from the same final look
-	ReleasedStarts  []int64             // confirmed starts past their deadline, still without a runner
+	ReleasedStarts  map[int64][]string  // by late open start: its jobs that still have no runner
 	Policy          *api.ScalerSettings // when the decision involved shared routes
 	GuardLeadS      int                 // of a start: the setting that its guard was checked with
 	WakeLabels      []string

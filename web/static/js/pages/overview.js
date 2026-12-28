@@ -171,8 +171,9 @@ export function liveState(d) {
 const SCALER_WORDS = {
   job_lost: 'lost a job at a stop',
   no_effect: 'start or stop had no effect',
+  listeners_short: 'came on without a runner for every job',
   vm_gone: 'has no VM in Azure any more',
-  start_slow: 'was started, no runner online yet',
+  start_slow: 'was started, a runner is still missing',
   start_unresolved: 'start unresolved · check Azure',
   hands_off_wait: 'job waiting · matching machine excluded',
   hands_off: 'check the owner’s machine inventory',
