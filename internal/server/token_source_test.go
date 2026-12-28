@@ -408,6 +408,27 @@ func TestAppTokenRefusedByGitHub(t *testing.T) {
 	}
 }
 
+// Four requests at once whose App token GitHub refuses: it is renewed once, and
+// all four go on with the new one, not with the login.
+func TestAppTokenRefusedForSeveralAtOnce(t *testing.T) {
+	e, f, _ := appEnv(t, true)
+	e.srv.renewAppToken(t.Context())
+	e.advance(2 * time.Minute) // not just fetched
+	f.revoke(testAppToken(1))
+	_, old, _ := e.srv.tokens.current(e.now())
+	auth := appTokenAuth{s: e.srv}
+	errs := make([]error, 4)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { errs[i] = auth.Unauthorized(t.Context(), old) })
+	}
+	wg.Wait()
+	token, _, ok := e.srv.tokens.current(e.now())
+	if err := errors.Join(errs...); err != nil || !ok || token != testAppToken(2) || f.made != 2 {
+		t.Fatalf("%v; %d tokens made", err, f.made)
+	}
+}
+
 func TestTokenURLAnswers(t *testing.T) {
 	now := jobTestNow
 	in := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339) }

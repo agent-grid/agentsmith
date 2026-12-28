@@ -177,12 +177,14 @@ func TestRunReadLongBeforeTheQueueHoldsStops(t *testing.T) {
 		read(t, e)
 	})
 	t.Run("a fast read cut at its deadline", func(t *testing.T) {
-		e, others := start(t, 1)
-		e.hub.start(others[0], 0, e.t0.Add(90*time.Second))
+		e, others := start(t, queueParallel) // read together, before run 1
+		for _, hr := range others {
+			e.hub.start(hr, 0, e.t0.Add(90*time.Second))
+		}
 		e.hub.edit(func() {
 			e.hub.tick = func(path string) {
 				if strings.Contains(path, "/runs/100/jobs") {
-					e.now = e.now.Add(queueReadTime(2 * time.Minute))
+					e.pass(queueReadTime(2 * time.Minute))
 				}
 			}
 		})
@@ -261,7 +263,7 @@ func TestStopsAreHeldOnDataOver90sOldNow(t *testing.T) {
 		e.hub.edit(func() {
 			e.hub.tick = func(path string) {
 				if strings.Contains(path, "status=") {
-					e.now = e.now.Add(7 * time.Second) // one repository's lists take over half the read
+					e.pass(7 * time.Second) // one repository's lists take over half the read
 				}
 			}
 		})
@@ -272,13 +274,18 @@ func TestStopsAreHeldOnDataOver90sOldNow(t *testing.T) {
 		e := queueTest(t, "acme/web")
 		e.appPace()
 		e.hub.add("acme/web", 1, e.t0, "in_progress", selfHosted, "in_progress")
-		changed := e.hub.add("acme/web", 2, e.t0, "in_progress", selfHosted, "queued")
+		var changed []*hubRun // read together, before run 1
+		for i := range queueParallel {
+			changed = append(changed, e.hub.add("acme/web", int64(2+i), e.t0, "in_progress", selfHosted, "queued"))
+		}
 		e.read(time.Minute)
-		e.hub.start(changed, 0, e.t0.Add(90*time.Second))
+		for _, hr := range changed {
+			e.hub.start(hr, 0, e.t0.Add(90*time.Second))
+		}
 		e.hub.edit(func() {
 			e.hub.tick = func(path string) {
 				if strings.Contains(path, "/runs/2/jobs") {
-					e.now = e.now.Add(queueReadTime(time.Minute))
+					e.pass(queueReadTime(time.Minute))
 				}
 			}
 		})
@@ -373,46 +380,44 @@ func TestUnreadRunsFallToZeroAfterABurst(t *testing.T) {
 	}
 }
 
-// Steady traffic at the App token's pace, on two repositories: how often every
-// run is read when a read ends. A run has 5 jobs of 4 minutes that start one
-// after the other, 40 s apart. "changes" moves a run's updated_at when a job
-// starts or ends, "always" at every read as long as it runs.
+// Steady traffic at the App token's pace, on two repositories: every run is read
+// when a read ends. A run has 5 jobs of 4 minutes that start one after the
+// other, 40 s apart, and its updated_at moves at every read as long as it runs,
+// so every run costs a request a minute. It takes 8 minutes until as many runs
+// end as begin; half an hour is judged after 10. AGENTSMITH_MEASURE=1 also
+// measures traffic that is too much, for the figures in SPEC.md §3.1.
 func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
+	const warmUp, judged = 10, 30 // minutes, and reads
 	for _, tc := range []struct {
 		perHour int
-		always  bool
-		atLeast int // reads of 60 that leave none unread
+		limit   int // requests an hour, a sixtieth of it a read
+		checked bool
 	}{
-		{120, false, 60},
-		// Three times the busiest hour measured. Lower than 60: a run read over
-		// 90 s before the queue counts as unread, so one that has finished and
-		// waits for its confirming read, for want of requests, counts too.
-		{300, false, 45}, {300, true, 45},
-		// Measured only, for SPEC.md §3.1's figures.
-		{360, true, 0}, {420, true, 0}, {480, true, 0},
+		{300, 3000, true}, // three times the busiest hour measured
+		{240, 2700, true}, // while the scaler may start machines
+		{300, 2700, false}, {360, 3000, false}, {420, 3000, false}, {480, 3000, false},
 	} {
-		t.Run(fmt.Sprintf("%d runs an hour, always %t", tc.perHour, tc.always), func(t *testing.T) {
-			// The cases that check nothing take most of the time: ordinary CI
-			// leaves them to the daily run (scripts/test-go-race.sh).
-			if tc.atLeast == 0 && os.Getenv("CI") == "true" && os.Getenv("AGENTSMITH_RACE_SQLITE") != "true" {
-				t.Skip("measured only: runs daily")
+		t.Run(fmt.Sprintf("%d runs an hour, %d requests a read", tc.perHour, tc.limit/60), func(t *testing.T) {
+			if !tc.checked && os.Getenv("AGENTSMITH_MEASURE") == "" {
+				t.Skip("measured only: set AGENTSMITH_MEASURE=1")
 			}
 			t.Parallel() // each case has its own server, GitHub and clock
 			e := queueTest(t, "acme/web", "acme/api")
 			e.appPace()
+			e.s.jobs.requestLimit = tc.limit
 			type live struct {
 				hr      *hubRun
 				created time.Duration
 			}
 			rnd := rand.New(rand.NewPCG(1, 2))
 			var starts []time.Duration
-			for range tc.perHour * 80 / 60 {
-				starts = append(starts, time.Duration(rnd.Int64N(int64(80*time.Minute))))
+			for range tc.perHour * (warmUp + judged) / 60 {
+				starts = append(starts, time.Duration(rnd.Int64N(int64((warmUp+judged)*time.Minute))))
 			}
 			slices.Sort(starts)
 			var open []*live
 			zero, most, paused, id, held := 0, 0, 0, int64(0), 0
-			for m := 1; m <= 80; m++ {
+			for m := 1; m <= warmUp+judged; m++ {
 				at := time.Duration(m) * time.Minute
 				for len(starts) > 0 && starts[0] <= at {
 					id++
@@ -438,9 +443,7 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 								done++
 							}
 						}
-						if tc.always {
-							l.hr.run.Updated = e.t0.Add(at)
-						}
+						l.hr.run.Updated = e.t0.Add(at)
 						if done == len(l.hr.jobs) {
 							l.hr.run.Status, l.hr.run.Conclusion = "completed", "success"
 						}
@@ -452,7 +455,7 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 				if q.PauseReason != "" {
 					paused++
 				}
-				if m > 20 { // the traffic has built up
+				if m > warmUp {
 					if most = max(most, q.RunsUnread); q.RunsUnread == 0 && q.PauseReason == "" {
 						zero++
 					}
@@ -461,11 +464,231 @@ func TestUnreadRunsUnderSteadyTraffic(t *testing.T) {
 					}
 				}
 			}
-			t.Logf("%d runs an hour, updated_at moves always: %t: none unread after %d of 60 reads, at most %d unread, stops held after %d, %d of 80 reads paused at the cap", tc.perHour, tc.always, zero, most, held, paused)
-			if zero < tc.atLeast {
-				t.Errorf("none unread after %d of 60 reads, want %d", zero, tc.atLeast)
+			t.Logf("%d runs an hour, %d requests a read: none unread after %d of %d reads, at most %d unread, stops held after %d, %d reads paused at the cap", tc.perHour, tc.limit/60, zero, judged, most, held, paused)
+			if tc.checked && (zero < judged || held > 0) {
+				t.Errorf("runs left unread or stops held")
 			}
 		})
+	}
+}
+
+// 90 open runs at 0.3 s a request (#660): one read reaches them all, so no stop
+// is held at any second between the reads.
+func TestNinetyOpenRunsAreReadInTime(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	e.appPace()
+	const runs = 92 // full groups
+	for i := range runs {
+		e.hub.add("acme/web", int64(i+1), e.t0, "in_progress", selfHosted, "in_progress", "queued")
+	}
+	for i := 1; e.status().Queue.RunsUnread > 0 || i < 3; i++ { // the first reads are cut at their requests
+		e.read(time.Duration(i) * time.Minute)
+	}
+	e.slow(300 * time.Millisecond)
+	for i := 5; i <= 7; i++ {
+		start := time.Duration(i) * time.Minute
+		if i > 5 {
+			for at := e.now; at.Before(e.t0.Add(start)); at = at.Add(time.Second) {
+				if e.now = at; e.holds() != "" {
+					t.Fatalf("%s after the first sync: stops held: %s", at.Sub(e.t0), e.holds())
+				}
+			}
+		}
+		e.hub.edit(func() { e.hub.paths = nil })
+		e.read(start)
+		took := e.now.Sub(e.t0.Add(start))
+		if q := e.status().Queue; e.hub.jobReads() != runs || q.RunsUnread != 0 || took > 10*time.Second {
+			t.Fatalf("%d of %d runs read in %s: %+v", e.hub.jobReads(), runs, took, q)
+		}
+		t.Logf("%d open runs read in %s", runs, took)
+	}
+}
+
+// A run that has finished costs one request while requests are short: it holds
+// no stop any more, its jobs count nowhere, and the full sync reads them. With
+// requests to spare the same read gets them.
+func TestAFinishedRunCostsOneRequest(t *testing.T) {
+	for _, short := range []bool{true, false} {
+		t.Run(fmt.Sprintf("requests short %t", short), func(t *testing.T) {
+			e := queueTest(t, "acme/web")
+			e.s.jobs.requestLimit = 240 // 8 a read
+			var ended []*hubRun
+			for i := range 3 {
+				ended = append(ended, e.hub.add("acme/web", int64(i+1), e.t0, "in_progress", selfHosted, "in_progress", "queued"))
+			}
+			if short { // four more, which change: with one list and three ended runs, 8
+				for i := range 4 {
+					ended = append(ended, e.hub.add("acme/web", int64(10+i), e.t0, "in_progress", selfHosted, "in_progress"))
+				}
+			}
+			for i := 1; i <= 3; i++ {
+				e.read(time.Duration(i) * 2 * time.Minute)
+			}
+			if q := e.status().Queue; q.RunsUnread != 0 || len(e.queue().Ready) != 3 {
+				t.Fatalf("before they end: %+v", q)
+			}
+			at := e.t0.Add(7 * time.Minute)
+			e.hub.edit(func() {
+				for _, hr := range ended[:3] {
+					hr.run.Status, hr.run.Conclusion, hr.run.Updated = "completed", "success", at
+					for i := range hr.jobs {
+						hr.jobs[i].Status, hr.jobs[i].Conclusion, hr.jobs[i].Completed = "completed", "success", &at
+					}
+				}
+				e.hub.paths = nil
+			})
+			e.hub.touch(at, ended[3:]...)
+			e.hub.edit(func() {
+				for _, hr := range ended[3:] {
+					hr.jobs[0].Name = "changed"
+				}
+			})
+			before, _, _ := e.hub.counts()
+			e.read(8 * time.Minute)
+			open := func() (n int) {
+				if err := e.s.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE run_id<10 AND status<>'completed'`).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			sent, _, _ := e.hub.counts() // without the 304s
+			sent -= before
+			left, most := 0, 8
+			if short {
+				left = 6
+			}
+			if q := e.status().Queue; sent > most || q.RunsUnread != 0 || e.holds() != "" || open() != left {
+				t.Fatalf("%d requests %q, %d jobs not read, stops held %q: %+v", sent, e.hub.paths, open(), e.holds(), q)
+			}
+			totals, err := e.s.Store.OpenJobTotals(t.Context(), e.t0.Add(-time.Hour), e.now)
+			if err != nil || totals.Waiting != 0 || totals.Running != len(ended)-3 || len(e.queue().Waiting) != 0 {
+				t.Fatalf("their jobs still count: %+v %v", totals, err)
+			}
+			e.now = e.now.Add(time.Minute)
+			e.full()
+			if open() != 0 {
+				t.Fatalf("the full sync left %d jobs", open())
+			}
+			// Started again, it is an open run like any other.
+			e.hub.edit(func() {
+				hr := ended[0]
+				hr.run.Status, hr.run.Conclusion, hr.run.Attempt, hr.run.Updated = "queued", "", 2, at.Add(3*time.Minute)
+				hr.jobs = append(hr.jobs, github.Job{ID: 99, Attempt: 2, Name: "again", Status: "queued", Created: at.Add(3 * time.Minute), Labels: selfHosted})
+			})
+			e.read(11 * time.Minute)
+			if ready := e.queue().Ready; len(ready) != 1 || ready[0].ID != 99 {
+				t.Fatalf("started again: %+v", ready)
+			}
+		})
+	}
+}
+
+// Four runs are read together. What one of them gets is its own: the others are
+// stored.
+func TestOneOfFourFails(t *testing.T) {
+	const bad = "/repos/acme/web/actions/runs/2/jobs"
+	for name, set := range map[string]func(h *queueHub){
+		"5xx": func(h *queueHub) { h.fail = func(p string) bool { return p == bad } },
+		"404": func(h *queueHub) { h.missing = func(p string) bool { return p == bad } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := queueTest(t, "acme/web")
+			for i := range queueParallel {
+				e.hub.add("acme/web", int64(i+1), e.t0.Add(time.Second), "queued", selfHosted, "queued")
+			}
+			e.hub.edit(func() { set(e.hub) })
+			e.read(time.Minute)
+			if q := e.status().Queue; q.Failed || q.RunsUnread != 1 || e.holds() == "" || len(e.queue().Ready) != queueParallel-1 {
+				t.Fatalf("%+v, %d ready", q, len(e.queue().Ready))
+			}
+		})
+	}
+}
+
+// GitHub refuses the first four job lists: no other request is sent, and the
+// read is paused for a minute, not for four failures in a row.
+func TestAGroupThatIsRefusedPausesTheRead(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	for i := range 3 * queueParallel {
+		e.hub.add("acme/web", int64(i+1), e.t0.Add(time.Second), "queued", selfHosted, "queued")
+	}
+	e.hub.edit(func() { e.hub.refuse = func(p string) bool { return strings.HasSuffix(p, "/jobs") }; e.hub.paths = nil })
+	e.read(time.Minute)
+	if n := e.hub.jobReads(); n < 1 || n > queueParallel {
+		t.Fatalf("%d job lists asked for", n)
+	}
+	e.hub.edit(func() { e.hub.refuse, e.hub.paths = nil, nil })
+	e.read(time.Minute + 30*time.Second)
+	if q := e.status().Queue; q.PauseReason != api.GitHubPauseRetry || !q.PausedUntil.Equal(e.t0.Add(2*time.Minute)) || len(e.hub.paths) != 0 {
+		t.Fatalf("within the minute: %+v, asked %q", q, e.hub.paths)
+	}
+	e.read(3 * time.Minute)
+	if q := e.status().Queue; q.PauseReason != "" || q.Failed || len(e.queue().Ready) == 0 {
+		t.Fatalf("after it: %+v", q)
+	}
+}
+
+// The deadline comes while four runs are read: the read is a success, what
+// arrived is stored, and what did not is unread, holds every stop and comes next.
+func TestTheDeadlineCutsAGroup(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	const runs = 2 * queueParallel
+	for i := range runs {
+		e.hub.add("acme/web", int64(i+1), e.t0.Add(time.Second), "queued", selfHosted, "queued")
+	}
+	e.now = e.t0.Add(time.Minute)
+	cred, err := e.s.pollingCredential(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := queueCycle{server: e.s, ctx: t.Context(), now: e.now, perRead: 50, until: e.now.Add(queueReadTimeMin)}
+	var cancel context.CancelFunc
+	c.req, cancel = context.WithCancel(t.Context())
+	defer cancel()
+	if c.client, err = e.s.newFastClient(cred, func(n int) { c.requests.Add(int64(n)) }); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	e.hub.edit(func() {
+		e.hub.tick = func(p string) {
+			if strings.Contains(p, "/jobs?") {
+				if asked++; asked == queueParallel {
+					cancel()
+					time.Sleep(50 * time.Millisecond) // it is not answered in time
+				}
+			}
+		}
+	})
+	if !c.run([]string{"acme/web"}) || c.err != "" || asked != queueParallel {
+		t.Fatalf("%d job lists asked for, %q", asked, c.err)
+	}
+	unread, err := e.s.Store.UnreadRuns(t.Context())
+	if err != nil || len(unread) < runs-queueParallel+1 {
+		t.Fatalf("%d runs unread: %v", len(unread), err)
+	}
+	e.hub.edit(func() { e.hub.tick = nil })
+	e.read(2 * time.Minute)
+	if q := e.status().Queue; q.RunsUnread != 0 || len(e.queue().Ready) != runs || e.holds() != "" {
+		t.Fatalf("after the next read: %+v", q)
+	}
+}
+
+// Requests that GitHub refuses together are one failure: the wait is a minute,
+// not doubled for each. The next one, after that wait, doubles it.
+func TestRequestsRefusedTogetherAreOneFailure(t *testing.T) {
+	now := jobTestNow
+	var r rateReading
+	refuse := func() { r.observeFailure(now, &github.HTTPError{Status: http.StatusForbidden, RateLimitedBody: true}) }
+	for range queueParallel {
+		refuse()
+	}
+	if r.SecondaryFailures != 1 || !r.RetryAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("refused together: %+v", r)
+	}
+	now = now.Add(time.Minute)
+	refuse()
+	if r.SecondaryFailures != 2 || !r.RetryAt.Equal(now.Add(2*time.Minute)) {
+		t.Fatalf("refused again: %+v", r)
 	}
 }
 
@@ -668,7 +891,8 @@ func TestARunThatCannotBeRead(t *testing.T) {
 		if q := e.status().Queue; q.Failed || q.RunsUnread != 1 || !q.ReadAt.Equal(e.now) || e.holds() == "" {
 			t.Fatalf("read %d: %+v", i, q)
 		}
-		if jobs := e.hub.paths; !strings.HasSuffix(strings.Split(jobs[len(jobs)-1], "?")[0], "/runs/1/jobs") {
+		// Six runs: four together, then the last two.
+		if jobs := e.hub.paths; !slices.ContainsFunc(jobs[len(jobs)-2:], func(p string) bool { return strings.Contains(p, "/runs/1/jobs?") }) {
 			t.Fatalf("the run was not read last: %q", jobs)
 		}
 		if got := named(); (len(got) == 1) != (e.now.Sub(e.t0) >= 15*time.Minute) {

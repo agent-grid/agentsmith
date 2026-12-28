@@ -77,6 +77,7 @@ func (c ScalerCheck) recheckStop(ctx context.Context, tx queryer, machine string
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT repo,COALESCE(runner_id,0),runner_name,labels_json,status,COALESCE(machine_id,'')
 		FROM jobs WHERE status IN ('queued','in_progress') AND created_at>=?
+		AND NOT (status='queued' AND `+endedUnread("jobs")+`)
 		UNION ALL SELECT repo,COALESCE(runner_id,0),runner_name,labels_json,status,COALESCE(machine_id,'')
 		FROM jobs WHERE +status='completed' AND completed_at>? AND (runner_id IS NOT NULL OR runner_name<>'' OR machine_id=?)`,
 		Unix(now.Add(-runnerWorkMax)), since, machine)

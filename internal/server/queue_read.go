@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -62,14 +64,20 @@ type queueCycle struct {
 	req      context.Context // of GitHub requests: ends at the read's deadline
 	client   *github.Client
 	now      time.Time
-	requests int // counted: sent and not answered 304
+	requests atomic.Int64 // counted: sent and not answered 304
 	perRead  int
 	until    time.Time // the read's deadline (queueReadTime)
 	pause    *githubPause
 	err      string
 	// The repositories whose lists it read in full, and those it read in part.
 	read, cutLists []string
+	finished       []openRun // runs it found to have ended, their jobs not read
 }
+
+// queueParallel is how many runs are read at once. GitHub allows 100 requests
+// at once and 900 a minute, but advises against parallel ones: a few are enough
+// to read 90 open runs well within a read's time.
+const queueParallel = 4
 
 // queueJobReads is how many of perRead counted requests the lists leave for
 // the runs' jobs.
@@ -86,8 +94,10 @@ const queueOverdue = 10 * time.Minute
 // more: the read may ask for another job list. What it does not get to keeps
 // its last read and comes first next time.
 func (c *queueCycle) more() bool {
-	return c.requests < c.perRead && c.req.Err() == nil && c.server.Now().Before(c.until)
+	return c.sent() < c.perRead && c.req.Err() == nil && c.server.Now().Before(c.until)
 }
+
+func (c *queueCycle) sent() int { return int(c.requests.Load()) }
 
 // cut: the deadline ended a request, not GitHub and not the server's stop.
 func (c *queueCycle) cut() bool { return c.req.Err() != nil && c.ctx.Err() == nil }
@@ -161,7 +171,7 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 		var cancel context.CancelFunc
 		c.req, cancel = context.WithTimeout(ctx, queueReadTime(delay))
 		defer cancel()
-		if c.client, err = s.newFastClient(cred, func(n int) { c.requests += n }); err != nil {
+		if c.client, err = s.newFastClient(cred, func(n int) { c.requests.Add(int64(n)) }); err != nil {
 			return delay, err
 		}
 		ok = c.run(repos)
@@ -181,6 +191,7 @@ func (s *Server) fastRead(ctx context.Context, now time.Time) (time.Duration, er
 		return delay, s.Store.SaveQueueRead(ctx, q)
 	}
 	c.confirmLongWaits()
+	c.readFinished()
 	if err := s.Store.SaveQueueLists(ctx, now, false, c.read, c.cutLists); err != nil {
 		return delay, err
 	}
@@ -289,7 +300,7 @@ func (o openRun) rank(now time.Time) int {
 }
 
 // run reads the queue: first the lists of the watched repositories, then the
-// jobs of the open runs of all of them in one order. Lists that would leave no
+// jobs of the open runs of all of them in one order, queueParallel at a time. Lists that would leave no
 // requests or time for the jobs wait for the next read, which begins with them.
 // It is a success although runs or lists were left out: QueueRead.RunsUnread
 // and ListCapped say so. false when it failed (c.err or c.pause says why).
@@ -301,7 +312,7 @@ func (c *queueCycle) run(repos []string) bool {
 	left, half, listing := queueJobReads(c.perRead), c.now.Add(c.until.Sub(c.now)/2), true
 	var open []openRun
 	for i, name := range repos {
-		if listing && i > 0 && (c.requests+2 > c.perRead-left || !c.server.Now().Before(half)) {
+		if listing && i > 0 && (c.sent()+2 > c.perRead-left || !c.server.Now().Before(half)) {
 			jobs.queueNext, listing = name, false
 		}
 		var listed map[int64]github.Run
@@ -330,7 +341,7 @@ func (c *queueCycle) run(repos []string) bool {
 		}
 	}
 	// A long list never takes the job reads' share.
-	c.perRead = max(c.perRead, c.requests+left)
+	c.perRead = max(c.perRead, c.sent()+left)
 	// Within a rank the run read longest ago first: one this read does not
 	// get to (c.more) comes before the others next time.
 	slices.SortStableFunc(open, func(a, b openRun) int {
@@ -339,52 +350,124 @@ func (c *queueCycle) run(repos []string) bool {
 	failed := map[int64]bool{}
 	defer func() { jobs.queueFailed = failed }()
 	inRow, read := 0, 0
-	for _, o := range open {
-		if !c.more() {
-			break
-		}
-		run, err := o.run, error(nil)
-		if !o.listed {
-			// In neither list: it finished, or GitHub holds it back.
-			if run, err = c.client.Run(c.req, o.repo, o.stored.Run.ID); err == nil {
-				err = st.UpsertPollRun(c.ctx, o.repo, run)
+	for len(open) > 0 && c.more() {
+		group := open[:c.fits(open)]
+		open = open[len(group):]
+		for i, a := range c.fetch(group) {
+			o, run, err := group[i], a.run, a.err
+			if !o.listed && run.ID != 0 {
+				if saveErr := st.UpsertPollRun(c.ctx, o.repo, run); saveErr != nil {
+					return c.fail(o.repo, "store workflow runs", saveErr)
+				}
 			}
-		}
-		var list []github.Job
-		if err == nil {
-			list, err = c.client.Jobs(c.req, o.repo, run.ID, true)
-		}
-		if err == nil {
-			err = st.SavePollJobs(c.ctx, o.repo, run, list, c.now)
-		}
-		var failure *github.HTTPError
-		if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
-			continue // the full sync decides whether the run is gone
-		}
-		if err != nil && c.cut() {
-			break // first next time
-		}
-		if errors.As(err, &failure) && failure.Status >= 500 {
-			// One run GitHub can't give is no failed read: it counts as unread
-			// and goes last next time.
-			failed[o.stored.Run.ID] = true
-			if !o.failed {
-				inRow++
+			var failure *github.HTTPError
+			if errors.As(err, &failure) && failure.Status == http.StatusNotFound {
+				continue // the full sync decides whether the run is gone
 			}
-			if inRow >= queueFailedRuns || read == 0 && len(failed) >= queueFailedRuns {
+			if err != nil && c.cut() {
+				continue // first next time
+			}
+			if errors.As(err, &failure) && failure.Status >= 500 {
+				// One run GitHub can't give is no failed read: it counts as unread
+				// and goes last next time.
+				failed[o.stored.Run.ID] = true
+				if !o.failed {
+					inRow++
+				}
+				if inRow >= queueFailedRuns || read == 0 && len(failed) >= queueFailedRuns {
+					return c.fail(o.repo, "read workflow jobs", err)
+				}
+				if err := st.MarkRunUnread(c.ctx, o.repo, o.stored.Run.ID); err != nil {
+					return c.fail(o.repo, "store workflow runs", err)
+				}
+				continue
+			}
+			if err == nil && a.ended {
+				c.finished = append(c.finished, openRun{repo: o.repo, run: run, listed: true})
+			} else if err == nil {
+				err = st.SavePollJobs(c.ctx, o.repo, run, a.jobs, c.now)
+			}
+			if err != nil {
 				return c.fail(o.repo, "read workflow jobs", err)
 			}
-			if err := st.MarkRunUnread(c.ctx, o.repo, o.stored.Run.ID); err != nil {
-				return c.fail(o.repo, "store workflow runs", err)
-			}
-			continue
+			inRow, read = 0, read+1
 		}
-		if err != nil {
-			return c.fail(o.repo, "read workflow jobs", err)
-		}
-		inRow, read = 0, read+1
 	}
 	return true
+}
+
+// fits is how many of runs, at least one, are read at once: queueParallel, or
+// fewer when they could cost more requests than the read has left.
+func (c *queueCycle) fits(runs []openRun) (n int) {
+	left := c.perRead - c.sent()
+	for n < min(len(runs), queueParallel) {
+		if left--; !runs[n].listed {
+			left--
+		}
+		if left < 0 && n > 0 {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// runAnswer is what GitHub said of one open run.
+type runAnswer struct {
+	run   github.Run // zero when it was asked for and not given
+	ended bool       // it has finished, and its jobs were not asked for
+	jobs  []github.Job
+	err   error
+}
+
+// fetch asks GitHub for runs, all at once, and stores nothing.
+func (c *queueCycle) fetch(runs []openRun) []runAnswer {
+	out := make([]runAnswer, len(runs))
+	var wg sync.WaitGroup
+	for i, o := range runs {
+		client := *c.client // one makes one request at a time
+		wg.Go(func() {
+			a := &out[i]
+			a.run = o.run
+			if !o.listed {
+				// In neither list: it finished, or GitHub holds it back.
+				if a.run, a.err = client.Run(c.req, o.repo, o.stored.Run.ID); a.err != nil {
+					a.run = github.Run{}
+					return
+				}
+				if a.ended = a.run.Status == "completed"; a.ended {
+					return
+				}
+			}
+			a.jobs, a.err = client.Jobs(c.req, o.repo, a.run.ID, true)
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+// readFinished reads the jobs of the runs that have ended, with the requests
+// and the time that the open runs left over. Nothing waits in them, so what it
+// does not get to is left to the full sync, which reads every finished run
+// whose jobs were not read since (store.PendingPollRuns). A failure is no
+// failed read of the queue.
+func (c *queueCycle) readFinished() {
+	for runs := c.finished; len(runs) > 0 && c.more(); {
+		group := runs[:c.fits(runs)]
+		runs = runs[len(group):]
+		for i, a := range c.fetch(group) {
+			if a.err != nil {
+				var pause *githubPause
+				if errors.As(a.err, &pause) {
+					return
+				}
+				continue
+			}
+			if err := c.server.Store.SavePollJobs(c.ctx, group[i].repo, a.run, a.jobs, c.now); err != nil {
+				return
+			}
+		}
+	}
 }
 
 // list reads name's queued and in-progress runs and stores them. complete:

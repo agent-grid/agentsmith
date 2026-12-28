@@ -775,11 +775,12 @@ type LongWaitRun struct {
 
 // LongWaitRuns lists, oldest job first and at most limit, the runs with a
 // queued job created before createdBefore that no read since readSince saw.
+// Nothing waits in a run that finished since its jobs were read (endedUnread).
 func (s *Store) LongWaitRuns(ctx context.Context, from, createdBefore, readSince time.Time, limit int) ([]LongWaitRun, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT r.repo,r.id,r.workflow_name,r.event,r.head_branch,r.head_sha,r.status,r.conclusion,r.run_attempt,r.created_at,r.updated_at
 		FROM runs r JOIN (SELECT run_id, MIN(created_at) AS oldest FROM jobs
 			WHERE status='queued' AND created_at>=? AND created_at<? AND COALESCE(synced_at,0)<? GROUP BY run_id) j ON j.run_id=r.id
-		WHERE r.conclusion<>'gone' ORDER BY j.oldest,r.id LIMIT ?`, from.Unix(), createdBefore.Unix(), readSince.Unix(), limit)
+		WHERE r.conclusion<>'gone' AND NOT (r.status='completed' AND r.jobs_synced_updated_at IS NULL) ORDER BY j.oldest,r.id LIMIT ?`, from.Unix(), createdBefore.Unix(), readSince.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}

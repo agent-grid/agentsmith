@@ -457,7 +457,11 @@ func (b *rateReading) observeFailure(now time.Time, failure *github.HTTPError) {
 		return
 	}
 	if failure.RetryAfter == "" && (failure.Remaining == nil || *failure.Remaining > 0 || !failure.Reset.After(now)) {
-		b.SecondaryFailures = min(b.SecondaryFailures+1, 5)
+		// Requests refused while one refusal is waited out were sent beside it:
+		// they are the same failure.
+		if b.SecondaryFailures == 0 || !b.RetryAt.After(now) {
+			b.SecondaryFailures = min(b.SecondaryFailures+1, 5)
+		}
 		backoff := min(15*time.Minute, time.Minute<<uint(b.SecondaryFailures-1))
 		retry = maxTime(retry, now.Add(backoff))
 	}
