@@ -120,7 +120,7 @@ func (c *Client) requestToken(ctx context.Context) (string, time.Duration, *Erro
 		return failed(CodeUnavailable)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	status, body, ok := c.roundTrip(req)
+	status, _, body, ok := roundTrip(c.http, req)
 	if !ok {
 		return failed(CodeUnavailable)
 	}

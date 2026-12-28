@@ -69,11 +69,11 @@ const (
 	CodeInvalid = "invalid"
 )
 
-// Error is every failure of Read, Start and Deallocate. It holds a fixed code
+// Error is every failure of Read, Start and Operation. It holds a fixed code
 // and nothing of the request or the answer.
 type Error struct {
 	Code string
-	// Definite is false when a start or deallocate may have happened all the
+	// Definite is false when a start may have happened all the
 	// same: look with Read. A failed Read is always definite.
 	Definite bool
 }
@@ -103,6 +103,8 @@ type Client struct {
 	// closure, of which fmt can print only an address.
 	sign func(digest []byte) ([]byte, error)
 	http *http.Client
+	// stops sends the one request of DeallocateOnce and nothing else.
+	stops *http.Client
 	// Tests in this package change the clock, the pause and the two hosts.
 	now               func() time.Time
 	sleep             func(context.Context, time.Duration) bool
@@ -145,6 +147,7 @@ func New(cfg Config) (*Client, error) {
 	// kept connection turns out closed, and here one call is one request.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
 		tenant: cfg.TenantID, clientID: cfg.ClientID, cert: cert, sign: sign,
 		now: time.Now, sleep: sleep,
@@ -152,8 +155,9 @@ func New(cfg Config) (*Client, error) {
 		http: &http.Client{
 			Transport:     transport,
 			Timeout:       requestTimeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			CheckRedirect: noRedirect,
 		},
+		stops: &http.Client{Transport: onlyOnce(transport.Clone()), Timeout: requestTimeout, CheckRedirect: noRedirect},
 	}, nil
 }
 
@@ -232,12 +236,6 @@ func powerOf(state string) Power {
 // management POST, even if that request fails or gets a 401.
 func (c *Client) Start(ctx context.Context, vmID string, dispatched func()) error {
 	return orNil(c.do(ctx, opStart, vmID, nil, dispatched))
-}
-
-// Deallocate asks Azure to stop the VM and give up its hardware, which ends
-// the compute bill. The result and dispatched have the same meaning as for Start.
-func (c *Client) Deallocate(ctx context.Context, vmID string, dispatched func()) error {
-	return orNil(c.do(ctx, opDeallocate, vmID, nil, dispatched))
 }
 
 // orNil keeps a nil *Error from becoming an error that is not nil.
