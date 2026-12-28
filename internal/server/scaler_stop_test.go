@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -180,17 +181,21 @@ func TestLinuxStopLastReads(t *testing.T) {
 }
 
 func TestLinuxStopEmptyJobs(t *testing.T) {
+	const copied = `{"total_count":1,"jobs":[{"id":5,"run_attempt":2,"status":"completed","created_at":"2026-01-02T10:00:00Z","started_at":"2026-01-02T09:00:05Z"}]}`
 	for _, tc := range []struct {
 		name string
 		age  time.Duration
 		body string
 		want string
+		run  map[string]any // more of the run
 	}{
-		{"complete", 10 * time.Minute, `{"total_count":0,"jobs":[]}`, ""},
-		{"new run", 10*time.Minute - time.Second, `{"total_count":0,"jobs":[]}`, "work_waits"},
-		{"missing", time.Hour, `{"total_count":0}`, "github_unreadable"},
-		{"null", time.Hour, `{"total_count":0,"jobs":null}`, "github_unreadable"},
-		{"no count", time.Hour, `{"jobs":[]}`, "github_unreadable"},
+		{"complete", 10 * time.Minute, `{"total_count":0,"jobs":[]}`, "", nil},
+		{"new run", 10*time.Minute - time.Second, `{"total_count":0,"jobs":[]}`, "work_waits", nil},
+		{"missing", time.Hour, `{"total_count":0}`, "github_unreadable", nil},
+		{"null", time.Hour, `{"total_count":0,"jobs":null}`, "github_unreadable", nil},
+		{"no count", time.Hour, `{"jobs":[]}`, "github_unreadable", nil},
+		{"re-run with a copy only", 10*time.Minute - time.Second, copied, "work_waits", map[string]any{"run_attempt": 2, "created_at": "2026-01-02T09:00:00Z"}},
+		{"re-run with a copy only, for 10 minutes", 10 * time.Minute, copied, "", map[string]any{"run_attempt": 2, "created_at": "2026-01-02T09:00:00Z"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := restrictedStop(t)
@@ -200,9 +205,10 @@ func TestLinuxStopEmptyJobs(t *testing.T) {
 						_, _ = w.Write([]byte(tc.body))
 						return
 					}
-					testJSON(t, w, map[string]any{"total_count": 1, "workflow_runs": []any{map[string]any{
-						"id": 1, "created_at": l.e.now().Add(-tc.age),
-					}}})
+					began := l.e.now().Add(-tc.age)
+					run := map[string]any{"id": 1, "created_at": began, "run_started_at": began}
+					maps.Copy(run, tc.run)
+					testJSON(t, w, map[string]any{"total_count": 1, "workflow_runs": []any{run}})
 				}
 			})
 			l.minute()

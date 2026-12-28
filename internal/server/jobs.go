@@ -27,6 +27,7 @@ type jobsState struct {
 	// last one: they go last. Only pollLoop's goroutine uses them.
 	queueNext    string
 	queueFailed  map[int64]bool
+	queueEarly   map[int64]bool // the runs that the last fast read left without jobs (readEarly; poll loop only)
 	budgetMu     sync.Mutex
 	wait         func(context.Context, time.Duration) // before a queue read asks again for jobs that are still to come
 	groupsTried  map[string]time.Time                 // by owner: a read of its runner groups that brought no answer (poll loop only)

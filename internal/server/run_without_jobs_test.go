@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +29,9 @@ func TestARunListedWithoutJobsIsUnread(t *testing.T) {
 	hr := e.hub.add("acme/web", 7, e.t0.Add(119*time.Second), "queued", selfHosted)
 	e.read(2 * time.Minute)
 	e.unread("without jobs", 1)
+	if open, err := e.s.Store.QueueRuns(t.Context(), "acme/web", e.now); err != nil || len(open) != 1 || !open[0].Unread {
+		t.Errorf("%+v %v, want it first in the next read", open, err)
+	}
 	e.now = e.t0.Add(150 * time.Second)
 	e.full()
 	e.unread("after a full sync", 1)
@@ -66,13 +71,16 @@ func TestARunThatStaysWithoutJobs(t *testing.T) {
 		if m < 10 {
 			want = 1
 		}
-		e.unread(time.Duration(m*int(time.Minute)).String(), want)
+		e.unread(fmt.Sprint("minute ", m), want)
 	}
 	at := e.t0.Add(15 * time.Minute)
 	e.hub.rerun(hr, at)
 	e.hub.edit(func() { hr.jobs = nil })
 	e.read(16 * time.Minute)
 	e.unread("started again", 1)
+	e.now = e.t0.Add(16*time.Minute + 30*time.Second)
+	e.full() // its rows of open runs have no start of the attempt
+	e.unread("started again, a full sync", 1)
 	e.read(25 * time.Minute)
 	e.unread("started again 10 minutes ago", 0)
 
@@ -104,6 +112,9 @@ func TestARerunWithOnlyCopiesIsUnread(t *testing.T) {
 	})
 	e.read(2 * time.Minute)
 	e.unread("copies", 1)
+	e.now = e.t0.Add(150 * time.Second)
+	e.full()
+	e.unread("copies, a full sync", 1)
 	e.hub.edit(func() { hr.jobs = append(slices.Clone(hr.jobs), waits) })
 	e.read(3 * time.Minute)
 	e.unread("the job that runs again", 0)
@@ -135,7 +146,7 @@ func TestTheReadAsksAgainForJobsToCome(t *testing.T) {
 		}
 		for m := 1; m <= 3; m++ {
 			e.read(time.Duration(m) * time.Minute)
-			e.unread(time.Duration(m*int(time.Minute)).String(), want)
+			e.unread(fmt.Sprint("minute ", m), want)
 		}
 		if !slices.Equal(waits, []time.Duration{queueJobsWait}) {
 			t.Errorf("late %v: waited %v, want once", late, waits)
@@ -143,15 +154,70 @@ func TestTheReadAsksAgainForJobsToCome(t *testing.T) {
 	}
 }
 
-// Asking again is no part of the read's success: when GitHub fails it, the run
-// is unread and the read stands.
-func TestAskingAgainMayFail(t *testing.T) {
+// GitHub's clock ahead of the server's: still once.
+func TestAskingAgainWithGitHubsClockAhead(t *testing.T) {
 	e := newQueueEnv(t, "acme/web")
 	e.full()
-	e.hub.add("acme/web", 7, e.t0.Add(59*time.Second), "queued", selfHosted)
-	e.s.jobs.wait = func(context.Context, time.Duration) {
-		e.hub.edit(func() { e.hub.fail = func(string) bool { return true } })
-	}
+	e.hub.add("acme/web", 7, e.t0.Add(62*time.Second), "queued", selfHosted)
+	waits := 0
+	e.s.jobs.wait = func(context.Context, time.Duration) { waits++ }
 	e.read(time.Minute)
-	e.unread("the second request failed", 1)
+	e.read(2 * time.Minute)
+	e.unread("without jobs", 1)
+	if waits != 1 {
+		t.Errorf("waited %d times, want once", waits)
+	}
+}
+
+// Asking again is no part of the read's success: when GitHub fails or refuses
+// it, or no time is left for it, the run is unread and the read stands.
+func TestAskingAgainMayFail(t *testing.T) {
+	for name, tc := range map[string]struct {
+		late bool // the lists take most of the read's time
+		edit func(h *queueHub)
+	}{
+		"fails":   {false, func(h *queueHub) { h.fail = func(string) bool { return true } }},
+		"refused": {false, func(h *queueHub) { h.refuse = func(string) bool { return true } }},
+		"no time": {true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newQueueEnv(t, "acme/web")
+			e.full()
+			e.hub.add("acme/web", 7, e.t0.Add(59*time.Second), "queued", selfHosted)
+			waited := false
+			e.s.jobs.wait = func(context.Context, time.Duration) {
+				waited = true
+				e.hub.edit(func() { tc.edit(e.hub) })
+			}
+			if tc.late {
+				e.hub.edit(func() {
+					e.hub.tick = func(path string) {
+						if strings.Contains(path, "/jobs") {
+							e.pass(23 * time.Second)
+						}
+					}
+				})
+			}
+			e.read(time.Minute)
+			e.unread("the read stands", 1)
+			if q := e.status().Queue; !q.ReadAt.Equal(e.t0.Add(time.Minute)) || waited == tc.late {
+				t.Errorf("read at %v, waited %v", q.ReadAt, waited)
+			}
+		})
+	}
+}
+
+// The server's clock is set back after a read saw the run let go: that time to
+// come does not hold stops until the clock gets there.
+func TestARunLetGoAtATimeToCome(t *testing.T) {
+	e := newQueueEnv(t, "acme/web")
+	hr := e.hub.add("acme/web", 7, e.t0.Add(-5*time.Hour), "pending", selfHosted)
+	e.full()
+	e.hub.edit(func() { hr.run.Status, hr.run.Updated = "queued", e.t0.Add(time.Minute) })
+	e.read(time.Minute)
+	e.unread("let go", 1)
+	e.read(-3 * time.Hour)
+	if q := e.status().Queue; q.RunsUnread != 0 {
+		t.Errorf("%d unread, want none", q.RunsUnread)
+	}
 }

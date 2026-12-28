@@ -470,10 +470,9 @@ func (c *queueCycle) run(repos []string) bool {
 			if err == nil && a.ended {
 				c.finished = append(c.finished, openRun{repo: o.repo, run: run, listed: true})
 			} else if err == nil {
-				err = st.SavePollJobs(c.ctx, o.repo, run, a.jobs, c.now)
-				// Once for each attempt: a run that is stuck costs no wait at every read.
-				if o.stored.JobsReadAt.Before(o.lastRead()) && store.RunWithoutJobs(run, a.jobs, c.now) {
-					early = append(early, openRun{repo: o.repo, stored: o.stored, run: run, listed: true})
+				var toCome bool
+				if toCome, err = st.SaveOpenRunJobs(c.ctx, o.repo, run, a.jobs, c.now); toCome {
+					early = append(early, openRun{repo: o.repo, run: run, listed: true})
 				}
 			}
 			if err != nil {
@@ -485,37 +484,47 @@ func (c *queueCycle) run(repos []string) bool {
 	return c.readEarly(early)
 }
 
-// readEarly asks once more for the jobs of runs that GitHub listed without
-// them. One that still has none is unread, which holds every stop, until a
-// later read. So is one that this read does not get to or that GitHub fails to
-// give now: the read itself has succeeded.
+// readEarly asks once more for the jobs of runs that GitHub listed without them,
+// unless the last read did so already: a run that is stuck costs no wait at every
+// read. One that still has none is unread, which holds every stop, until a later
+// read. The read of the queue stands whatever comes of this: false only when the
+// jobs can't be stored.
 func (c *queueCycle) readEarly(runs []openRun) bool {
-	if len(runs) == 0 {
-		return true
+	jobs, still := c.server.jobs, map[int64]bool{}
+	var left []openRun
+	for _, o := range runs {
+		if still[o.run.ID] = true; !jobs.queueEarly[o.run.ID] {
+			left = append(left, o)
+		}
 	}
-	if c.more() {
-		c.server.jobs.wait(c.req, queueJobsWait)
+	jobs.queueEarly = still
+	if len(left) > 0 && c.more() && c.server.Now().Add(queueJobsWait).Before(c.until) {
+		jobs.wait(c.req, queueJobsWait)
+	} else {
+		left = nil
 	}
-	still := len(runs)
-	for left := runs; len(left) > 0 && c.more(); {
+	for len(left) > 0 && c.more() {
 		group := left[:c.fits(left)]
 		left = left[len(group):]
 		for i, a := range c.fetch(group) {
 			if refusesAll(a.err) {
-				return c.fail(group[i].repo, "read workflow jobs", a.err)
+				left = nil
 			}
 			if a.err != nil {
 				continue
 			}
-			if err := c.server.Store.SavePollJobs(c.ctx, group[i].repo, a.run, a.jobs, c.now); err != nil {
+			toCome, err := c.server.Store.SaveOpenRunJobs(c.ctx, group[i].repo, a.run, a.jobs, c.now)
+			if err != nil {
 				return c.fail(group[i].repo, "store workflow jobs", err)
 			}
-			if !store.RunWithoutJobs(a.run, a.jobs, c.now) {
-				still--
+			if !toCome {
+				delete(still, a.run.ID)
 			}
 		}
 	}
-	c.server.Log.Info("GitHub listed open runs without jobs", "runs", len(runs), "still_without", still)
+	if len(runs) > 0 {
+		c.server.Log.Info("GitHub listed open runs without jobs", "runs", len(runs), "still_without", len(still))
+	}
 	return true
 }
 

@@ -170,52 +170,61 @@ func RunWithoutJobs(run github.Run, jobs []github.Job, now time.Time) bool {
 // SavePollJobs stores the jobs of run that were read at now. A run whose jobs
 // are still to come (RunWithoutJobs), also since it was let go, stays unread.
 func (s *Store) SavePollJobs(ctx context.Context, repo string, run github.Run, jobs []github.Job, now time.Time) error {
+	_, err := s.SaveOpenRunJobs(ctx, repo, run, jobs, now)
+	return err
+}
+
+// SaveOpenRunJobs is SavePollJobs, and reports whether run's jobs are still to come.
+func (s *Store) SaveOpenRunJobs(ctx context.Context, repo string, run github.Run, jobs []github.Job, now time.Time) (toCome bool, err error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	attempt := max(run.Attempt, 1)
 	repo = strings.ToLower(repo)
-	var released int64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(released_at,0) FROM runs WHERE id=? AND repo=? AND updated_at=? AND run_attempt=? AND status=?`,
-		run.ID, repo, run.Updated.Unix(), attempt, run.Status).Scan(&released)
+	// When the attempt began comes from the row: not every caller's run has it.
+	// Let go at a time to come: the clock was set back.
+	var began int64
+	err = tx.QueryRowContext(ctx, `SELECT MAX(COALESCE(run_started_at,0),CASE WHEN released_at<=? THEN released_at ELSE 0 END)
+		FROM runs WHERE id=? AND repo=? AND updated_at=? AND run_attempt=? AND status=?`,
+		s.now().Add(ClockSlack).Unix(), run.ID, repo, run.Updated.Unix(), attempt, run.Status).Scan(&began)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
+	if at := Time(began); began > 0 {
+		run.Started = &at
+	}
+	toCome = RunWithoutJobs(run, jobs, now)
 	for _, job := range jobs {
 		if err := upsertPollJob(ctx, tx, repo, run, job, attempt, now); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if err := attributeJobs(ctx, tx, "run_id=?", run.ID, now); err != nil {
-		return err
+		return false, err
 	}
 	if err := resolveWindowsServiceJobs(ctx, tx, now, windowsRunScope, run.ID); err != nil {
-		return err
+		return false, err
 	}
 	if err := matchJobUsage(ctx, tx, usageOfRun, run.ID); err != nil {
-		return err
+		return false, err
 	}
 	synced := any(run.Updated.Unix())
-	if released > 0 && (run.Started == nil || Time(released).After(*run.Started)) {
-		at := Time(released)
-		run.Started = &at
-	}
-	if RunWithoutJobs(run, jobs, now) {
+	if toCome {
 		synced = nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET jobs_synced_updated_at=?,jobs_synced_attempt=?,jobs_read_at=?
 		WHERE id=? AND updated_at=? AND run_attempt=?`, synced, attempt, now.Unix(), run.ID, run.Updated.Unix(), attempt); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM state WHERE key=?", JobRunFailureKey(run.ID)); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	return toCome, tx.Commit()
 }
 
 // JobNotStarted reports a GitHub job status no runner has started yet.
