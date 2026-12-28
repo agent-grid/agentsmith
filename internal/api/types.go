@@ -1067,7 +1067,7 @@ const (
 // Machine pressure codes (WaitingMachine.pressure, MachineWaiting.pressure).
 const (
 	PressureDisk   = "disk_full"   // disk at or above 90%
-	PressureMemory = "memory_swap" // memory at or above 90% and at least 1 GiB of swap in use
+	PressureMemory = "memory_swap" // short of memory by the evidence of AlertMemoryPressure, now; the name is from before #657
 	PressureLoad   = "load_high"   // 5-minute load above 100% of its cores
 )
 

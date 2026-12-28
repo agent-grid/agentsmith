@@ -194,8 +194,9 @@ function explain(r, g) {
   return { reason: 'other_repo', missing };
 }
 
-// The server's machinePressure: fullest disk ≥ 90%; memory ≥ 90% with ≥ 1 GiB of
-// swap; 5-minute load above 100% of the cores (a null load never is).
+// The server's machinePressure: fullest disk ≥ 90%; short of memory by the stalls
+// (Linux) or the level (macOS), without both memory ≥ 90% with ≥ 1 GiB of swap;
+// 5-minute load above 100% of the cores (a null load never is).
 export function machinePressure(host, l) {
   const out = { pressure: [] };
   if (!l) return out;
@@ -203,8 +204,9 @@ export function machinePressure(host, l) {
   if (disk) { out.disk_pct = disk.pct; if (disk.mount) out.disk_mount = disk.mount; if (out.disk_pct >= 90) out.pressure.push('disk_full'); }
   if (host.mem_total) {
     out.mem_pct = Math.min(100, (l.mem_used / host.mem_total) * 100); out.swap_used = l.swap_used || 0;
-    if (out.mem_pct >= 90 && out.swap_used >= GiB) out.pressure.push('memory_swap');
   }
+  const { mem_some_pct: stall, mem_level: level } = l.pressure || {};
+  if (typeof stall === 'number' ? stall >= 10 : typeof level === 'number' ? level >= 2 : out.mem_pct >= 90 && out.swap_used >= GiB) out.pressure.push('memory_swap');
   // No load average (Windows: null) is never load_high, and has no load_pct.
   if (host.cores && typeof l.load5 === 'number') { out.load_pct = (l.load5 / host.cores) * 100; if (out.load_pct > 100) out.pressure.push('load_high'); }
   return out;

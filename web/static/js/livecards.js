@@ -97,7 +97,7 @@ function kindRows(kinds, { waiting, oldest }) {
 
 const IDLE = [['idle_can_take', 'Idle, fits a waiting job'], ['idle_possible', 'Idle, may fit'], ['idle_cant_take_labels', 'Idle, other labels'],
   ['idle_cant_take_scope', 'Idle, other repo'], ['idle_cant_take_reserved', 'Idle, releases only']];
-const PRESSURE = { disk_full: m => (isNum(m.disk_pct) ? `disk ${Math.round(m.disk_pct)}%` : 'disk full'), memory_swap: () => 'swapping', load_high: () => 'overloaded' };
+const PRESSURE = { disk_full: m => (isNum(m.disk_pct) ? `disk ${Math.round(m.disk_pct)}%` : 'disk full'), memory_swap: () => 'short of memory', load_high: () => 'overloaded' };
 
 // The machines under pressure among those whose runners fit waiting jobs, once
 // each.
