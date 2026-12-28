@@ -42,14 +42,15 @@ func beginStart(ctx context.Context, tx *sql.Tx, row *api.ScalerAction) error {
 // StartRequest is visible only to the local owner. The operation may contain
 // a signature. Never put it in an alert, receipt, error or audit entry.
 type StartRequest struct {
-	RequestID  string `json:"request_id"`
-	MachineID  string `json:"machine_id"`
-	AzureID    string `json:"azure_id"`
-	State      string `json:"state"`
-	SentAt     int64  `json:"sent_at"`
-	Operation  string `json:"-"`
-	Power      string `json:"power,omitempty"` // fresh observation when recording a result
-	PowerSince int64  `json:"power_since,omitempty"`
+	RequestID     string `json:"request_id"`
+	MachineID     string `json:"machine_id"`
+	AzureID       string `json:"azure_id"`
+	State         string `json:"state"`
+	SentAt        int64  `json:"sent_at"`
+	Operation     string `json:"-"`
+	Power         string `json:"power,omitempty"` // fresh observation when recording a result
+	PowerSince    int64  `json:"power_since,omitempty"`
+	previousPower string // compare with the reading before the Azure call, even within one second
 }
 
 func (r StartRequest) Format(f fmt.State, _ rune) {
@@ -64,6 +65,7 @@ const pendingStarts = `SELECT start_request,machine_id,azure_id,start_state,sent
 
 func (s *Store) PendingStart(ctx context.Context, id string) (r StartRequest, err error) {
 	err = s.DB.QueryRowContext(ctx, pendingStarts+" AND start_request=?", id).Scan(&r.RequestID, &r.MachineID, &r.AzureID, &r.State, &r.SentAt, &r.Operation, &r.Power, &r.PowerSince)
+	r.previousPower = r.Power
 	return
 }
 func openStarts(ctx context.Context, tx *sql.Tx) ([]StartRequest, error) {
@@ -106,10 +108,11 @@ func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code str
  stage=CASE WHEN ?='starting' THEN 'starting' ELSE stage END,
  start_released=start_released OR (? AND sent_at<=?)
  WHERE action='start' AND kind='auto' AND start_request<>'' AND start_request=? AND start_state=? AND start_operation=?
+ AND start_power=? AND start_power_since=?
  AND ended_at=0 AND confirmed_at=0 RETURNING id`, state, r.Operation, operationTime(over), code,
 		r.Power, Unix(now), r.Power, r.Power,
 		state == StartUnknown || state == StartRunning || state == StartFailed && r.Power != "deallocated" && r.Power != "running",
-		Unix(now.Add(-scaler.StartTimeout)), r.RequestID, r.State, expected).Scan(&id)
+		Unix(now.Add(-scaler.StartTimeout)), r.RequestID, r.State, expected, r.previousPower, r.PowerSince).Scan(&id)
 	if err != nil {
 		return err
 	}

@@ -16,7 +16,7 @@ import (
 // its guest silent so that a heartbeat cannot disguise an accounting error.
 func TestHandsoffFailedPower(t *testing.T) {
 	for _, source := range []string{"operation", "refusal"} {
-		for _, power := range []azurePowerState{vmRunning, vmDeallocated, vmStarting, vmStopped, vmStopping, vmUnknown} {
+		for _, power := range []azurePowerState{vmRunning, vmDeallocated, vmStarting, vmStopped, vmStopping, vmUnknown, "unreadable"} {
 			t.Run(source+"/"+string(power), func(t *testing.T) {
 				l := waiting(t)
 				p := l.inventory()
@@ -29,7 +29,11 @@ func TestHandsoffFailedPower(t *testing.T) {
 				})
 				l.scalerFixture.minute()
 				l.e.srv.Wait()
-				l.az.power(0, power)
+				if power == "unreadable" {
+					l.az.set(func() { l.az.fail["read"] = &azureError{Code: azureUnavailable} })
+				} else {
+					l.az.power(0, power)
+				}
 				l.look()
 				a := l.auto()[0]
 				p.Machines[0].HandsOff, p.Machines[0].Reason = true, "inspection"
@@ -54,6 +58,7 @@ func TestHandsoffFailedPower(t *testing.T) {
 					if got := l.read(); got.On != 1 || got.USDToday <= 0 && !slices.Contains(got.NotRecorded, l.id[0]) {
 						t.Fatalf("missing charge: on=%d spend=%v missing=%v", got.On, got.USDToday, got.NotRecorded)
 					}
+					l.az.set(func() { delete(l.az.fail, "read") })
 					l.az.power(0, vmDeallocated)
 					l.look()
 					if l.auto()[0].Ended != "failed" {
@@ -73,13 +78,15 @@ func TestHandsoffPowerWarning(t *testing.T) {
 			p := l.inventory()
 			if source == "failed" {
 				l.az.set(func() { l.az.operation = "private-ref"; l.az.state = azureOperationFailed; l.az.over = l.e.now() })
+			} else if source == "lost reply" {
+				l.az.set(func() { l.az.fail["start"] = &azureError{Code: azureUnavailable} })
 			}
 			l.scalerFixture.minute()
 			l.e.srv.Wait()
 			if source == "confirmed" {
 				l.look()
 			}
-			p.Machines[0].HandsOff, p.Machines[0].Reason = true, "private reason"
+			p.Machines[0].HandsOff, p.Machines[0].Reason = true, "private_reason"
 			l.publish(&p)
 			l.live(false, false)
 			check := func(state, action string, since time.Time) {
@@ -89,11 +96,16 @@ func TestHandsoffPowerWarning(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !slices.ContainsFunc(att.Items, func(it mcp.AttentionItem) bool {
-					return it.Evidence.ScalerCode == "start_unresolved" && it.Subject.Machine != nil && it.Subject.Machine.ID == l.id[0] &&
+					return it.Evidence.ScalerCode == "start_unresolved" && it.Subject.Machine != nil && it.Subject.Machine.ID == l.id[0] && it.Subject.Machine.Name == buildN(0) &&
 						it.Since != nil && time.Time(*it.Since).Unix() == since.Unix() && strings.Contains(it.Summary, state) && strings.Contains(it.Summary, action) &&
-						strings.Contains(it.Summary, "cost") && !strings.Contains(it.Summary, "private")
+						strings.Contains(it.Summary, "cost") && !strings.Contains(it.Summary, "private") && !strings.Contains(it.Summary, "…")
 				}) {
-					t.Fatalf("expected %s since %v: %+v", state, since, att.Items)
+					for _, it := range att.Items {
+						if it.Evidence.ScalerCode == "start_unresolved" {
+							t.Log(it.Summary, it.Subject.Machine, it.Since)
+						}
+					}
+					t.Fatalf("expected %s since %v with recovery steps", state, since)
 				}
 				if v, err := l.e.st.ReadHandsOff(t.Context()); err != nil || v.Status[0].State != "protected_pending" {
 					t.Fatal(v, err)
@@ -104,13 +116,13 @@ func TestHandsoffPowerWarning(t *testing.T) {
 			l.look()
 			l.e.advance(16 * time.Minute)
 			l.restart()
-			check("stopped", "deallocate", stopped)
+			check("stopped", "deallocate and settle", stopped)
 			l.az.set(func() { l.az.fail["read"] = &azureError{Code: azureUnavailable} })
 			unknown := l.e.now()
 			l.look()
 			l.e.advance(time.Minute)
 			l.restart()
-			check("unknown", "check", unknown)
+			check("unknown", "check Azure before settling", unknown)
 			l.az.set(func() { delete(l.az.fail, "read") })
 			l.az.power(0, vmDeallocated)
 			l.look()

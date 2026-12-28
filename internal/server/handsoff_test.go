@@ -350,6 +350,22 @@ func TestHandsoffSettle(t *testing.T) {
 		if err := settle(false); err != nil || l.auto()[0].EndedAt != nil {
 			t.Fatal("preview", err)
 		}
+		if ref == "" {
+			// Azure answers the owner's read with "deallocated", but the
+			// follower records "stopped" before that answer can commit.
+			// Both reads are in one second and the request stays unknown.
+			l.az.set(func() {
+				l.az.during = func(string) {
+					l.az.set(func() { l.az.during = nil })
+					l.az.power(0, vmStopped)
+					l.look()
+				}
+			})
+			if settle(true) == nil || l.auto()[0].EndedAt != nil {
+				t.Fatal("stale manual settlement over a newer power reading")
+			}
+			l.az.power(0, vmDeallocated)
+		}
 		if err := settle(true); err != nil || l.auto()[0].Ended != "failed" {
 			t.Fatal("apply", err)
 		}

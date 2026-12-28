@@ -140,10 +140,10 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			took := humanDur(max(0, now.Sub(since)))
 			switch a.StartPower {
 			case string(vmStopped):
-				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "%s has been stopped but allocated for %s. It still counts against the cost and machine limits. Check for work, then deallocate it in Azure and settle the start if still open.", name(a.MachineID), took)
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM stopped but allocated for %s. Check for work, then deallocate and settle any open start. It still costs money.", took)
 				continue
 			case string(vmUnknown):
-				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "Power of %s has been unknown for %s. It still counts against the cost and machine limits. Restore read access and check the VM in Azure before settling the start.", name(a.MachineID), took)
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM power unknown for %s. Restore read access and check Azure before settling. It still counts toward cost and quota.", took)
 				signIn = signIn || a.Error == azureCredential
 				continue
 			}
