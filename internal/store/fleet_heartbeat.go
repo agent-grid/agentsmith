@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -245,7 +246,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 				reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
 				// Registered again in the same directory: what it was is gone.
 				if old.name != r.Name || old.scope != r.Scope || old.gid != r.GitHubRunnerID {
-					goesOn = Unix(now) + 1 // none: its idle time is another's
+					goesOn = math.MaxInt64 // none: its idle time is another's
 					if err := dropRunners(ctx, tx, machineID, r.RootHash, now); err != nil {
 						return false, err
 					}

@@ -20,11 +20,7 @@ var idleOrder = []string{mcp.IdleBusy, mcp.IdleNoReport, mcp.IdleRunnerMissing, 
 // idleTimes is that for each machine of rows by id, and for each runner by
 // machine id and root hash.
 func (s *Server) idleTimes(ctx context.Context, rows []store.MachineRow, now time.Time) (map[string]mcp.Idle, map[[2]string]mcp.Idle, error) {
-	reports, err := s.Store.RunnerReports(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	gone, err := s.Store.GoneRunners(ctx) // after the reports
+	reports, gone, err := s.Store.RunnerReports(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

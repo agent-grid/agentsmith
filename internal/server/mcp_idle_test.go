@@ -23,7 +23,8 @@ type idleFixture struct {
 	goos        string
 	scope       string
 	start, boot time.Time
-	noList      bool // reports are without a list of runners
+	noList      bool          // reports are without a list of runners
+	agent       time.Duration // its clock is ahead by this
 }
 
 func newIdleFixture(t *testing.T) *idleFixture {
@@ -47,7 +48,7 @@ func (f *idleFixture) beat(runners ...string) *idleFixture {
 	f.t.Helper()
 	h := testHost("build-1")
 	h.OS, h.UptimeS = f.goos, uint64(f.e.now().Sub(f.boot)/time.Second)
-	hb := api.Heartbeat{SentAt: f.e.now(), Host: h, RunnersOK: !f.noList}
+	hb := api.Heartbeat{SentAt: f.e.now().Add(f.agent), Host: h, RunnersOK: !f.noList}
 	for _, r := range runners {
 		one := api.RunnerState{RootHash: strings.Repeat("0", 11) + r[:1], Scope: f.scope, Listener: !strings.HasSuffix(r, "-"), Busy: strings.HasSuffix(r, "!")}
 		if strings.HasSuffix(r, "?") {
@@ -217,6 +218,9 @@ func TestIdleSinceOfANewRegistration(t *testing.T) {
 	f.beat("a#1")
 	f.at(10).beat("a=b#2").want("in the same folder", "since 10, reported 10")
 	f.at(20).beat("a=b#2").want("the next report", "since 10, reported 20")
+	f.at(30).beat("a=b#2")
+	f.agent = time.Minute // only the server's clock is set back
+	f.at(15).beat("a=c#3").want("another, and the clock is set back", "since 15, reported 15")
 }
 
 func TestIdleSinceNeedsProof(t *testing.T) {
@@ -360,14 +364,49 @@ func TestIdleSinceWithAnOldReportElsewhere(t *testing.T) {
 	f := newIdleFixture(t)
 	f.beat("b#7")
 	f.m = f.e.mustEnroll()
-	f.at(100).beat("a", "b#7")
-	f.at(110).beat("a")
-	for _, m := range items(structured(t, callTool(t, f.e.srv, "list_machines", nil)), "items") {
-		m := m.(map[string]any)
-		if got := f.say(m["idle"]); m["id"] == f.m.MachineID && got != "runner_missing" {
-			t.Errorf("%q, want runner_missing", got)
+	for _, at := range []int{100, -3600} { // the second after the clock was set back
+		f.at(at).beat("a", "b#7")
+		f.at(at + 10).beat("a")
+		for _, m := range items(structured(t, callTool(t, f.e.srv, "list_machines", nil)), "items") {
+			m := m.(map[string]any)
+			if got := f.say(m["idle"]); m["id"] == f.m.MachineID && got != "runner_missing" {
+				t.Errorf("at %d: %q, want runner_missing", at, got)
+			}
 		}
 	}
+}
+
+// Whoever asks while a runner goes and comes back finds it missing or busy.
+func TestIdleSinceReadsOneMoment(t *testing.T) {
+	f := newIdleFixture(t)
+	f.beat("a", "b!")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			f.beat("a").beat("a", "b!")
+		}
+	}()
+	for asked := 0; ; asked++ {
+		rows, err := f.e.st.ListMachines(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		idle, _, err := f.e.srv.idleTimes(t.Context(), rows, f.e.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := idle[f.m.MachineID]; got.Unknown != "busy" && got.Unknown != "runner_missing" {
+			t.Errorf("after %d answers: %+v", asked, got)
+			break
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
+	<-done
 }
 
 // The poller's own reads: only a list that GitHub gave can end it.

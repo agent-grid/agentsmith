@@ -23,9 +23,25 @@ type RunnerReport struct {
 	SeenAt                           time.Time
 }
 
-// RunnerReports is every runner that an agent reports.
-func (s *Store) RunnerReports(ctx context.Context) ([]RunnerReport, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, root_hash, name, scope, COALESCE(github_runner_id, 0), listener, busy,
+// RunnerReports is every runner that an agent reports, and those that went
+// missing from the machines there are, oldest first, also the settled ones. In
+// one transaction: a runner that goes or comes back meanwhile is in one of them.
+func (s *Store) RunnerReports(ctx context.Context) ([]RunnerReport, []GoneRunner, error) {
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	reports, err := runnerReports(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	gone, err := readGone(ctx, tx)
+	return reports, gone, err
+}
+
+func runnerReports(ctx context.Context, tx *sql.Tx) ([]RunnerReport, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT machine_id, root_hash, name, scope, COALESCE(github_runner_id, 0), listener, busy,
 		COALESCE(idle_at = last_seen_at AND idle_since IS NOT NULL, 0), COALESCE(idle_since, 0), last_seen_at FROM runners`)
 	if err != nil {
 		return nil, err
@@ -106,24 +122,24 @@ const goneRunnersMax = 100
 
 const stateGoneRunners = "gone_runners"
 
-// GoneRunners is the runners that went missing from the machines there are,
-// oldest first, also the settled ones. Read it after RunnerReports: one that
-// goes between the two is then in both, never in neither.
-func (s *Store) GoneRunners(ctx context.Context) ([]GoneRunner, error) {
+func readGone(ctx context.Context, tx *sql.Tx) ([]GoneRunner, error) {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT value_json FROM state WHERE key = ?`, stateGoneRunners).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	var out []GoneRunner
-	_, err := s.GetState(ctx, stateGoneRunners, &out)
+	err = json.Unmarshal([]byte(raw), &out)
 	return out, err
 }
 
 // editGone changes that list; edit reports whether it did.
 func editGone(ctx context.Context, tx *sql.Tx, now time.Time, edit func([]GoneRunner) ([]GoneRunner, bool)) error {
-	var raw string
-	var all []GoneRunner
-	err := tx.QueryRowContext(ctx, `SELECT value_json FROM state WHERE key = ?`, stateGoneRunners).Scan(&raw)
-	if err == nil {
-		err = json.Unmarshal([]byte(raw), &all)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	all, err := readGone(ctx, tx)
+	if err != nil {
 		return err
 	}
 	all, changed := edit(all)
@@ -176,7 +192,8 @@ func noteGone(ctx context.Context, tx *sql.Tx, now time.Time, machineID string, 
 // reportedNow reports whether a machine whose reports are current has g.
 func reportedNow(ctx context.Context, tx *sql.Tx, now time.Time, g GoneRunner) (bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT r.machine_id, r.scope, COALESCE(r.github_runner_id, 0), r.name FROM runners r
-		JOIN machines m ON m.id = r.machine_id AND m.revoked_at IS NULL WHERE r.scope = ? COLLATE NOCASE AND r.last_seen_at >= ?`, g.Scope, Unix(now.Add(-OnlineAfter)))
+		JOIN machines m ON m.id = r.machine_id AND m.revoked_at IS NULL WHERE r.scope = ? COLLATE NOCASE AND r.last_seen_at BETWEEN ? AND ?`,
+		g.Scope, Unix(now.Add(-OnlineAfter)), Unix(now.Add(ClockSlack)))
 	if err != nil {
 		return false, err
 	}

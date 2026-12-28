@@ -30,7 +30,7 @@ func TestGoneRunnersAreBounded(t *testing.T) {
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		all, err := s.GoneRunners(ctx)
+		_, all, err := s.RunnerReports(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
