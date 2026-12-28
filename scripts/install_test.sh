@@ -262,16 +262,20 @@ if [ "${1:-}" = -v ]; then
 	echo "sudo: a password is required" >&2
 	exit 1
 fi
-# `sudo -l -U NAME` (root asking about NAME): FAKE_SUDO_USER may use sudo;
-# FAKE_SUDO_LIST=error makes the lookup itself fail.
+# `sudo -l -U NAME` (root asking about NAME): FAKE_SUDO_USER may use sudo, for
+# all commands or what FAKE_SUDO_RULES lists; FAKE_SUDO_LIST=error makes the
+# lookup itself fail.
 if [ "${1:-}" = -l ] && [ "${2:-}" = -U ] && [ "${FAKE_SUDO_LIST:-}" = error ]; then
 	echo "sudo: unable to read the sudoers file" >&2
 	exit 1
 fi
 if [ "${1:-}" = -l ] && [ "${2:-}" = -U ]; then
 	if [ "${FAKE_SUDO_USER:-}" = "$3" ]; then
+		echo "Matching Defaults entries for $3 on test:"
+		echo "    env_reset, mail_badpass"
+		echo
 		echo "User $3 may run the following commands on test:"
-		echo "    (ALL) ALL"
+		printf '%s\n' "${FAKE_SUDO_RULES:-    (ALL) ALL}"
 	else
 		echo "User $3 is not allowed to run sudo on test."
 	fi
@@ -1353,6 +1357,28 @@ for sh in $shells; do
 			AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url"
 		check "root join: an existing 'agentsmith' with sudo rights is refused in one line; nothing installed or enrolled" eval '[ "$rc" != 0 ] &&
 			has "$out" "the account '"'"'agentsmith'"'"' can run commands with sudo" && nothing_installed "$dir" && [ ! -s "$log" ] && no_token_in_output'
+
+		# The one rule of the local pause (SPEC.md §3.10) is no reason to refuse;
+		# anything besides it, or a wider form of it, is.
+		pause_rule="    (root) NOPASSWD: sha256:0a1b2c3d4e5f /usr/local/libexec/agentsmith-pause"
+		for rules in "$pause_rule \"\"" "$pause_rule \\\"\\\""; do
+			dir=$(fresh_dir)
+			inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" FAKE_SUDO_USER=agentsmith FAKE_SUDO_RULES="$rules" \
+				AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" FAKE_EXPECT_HOME="$svc/.agentsmith" \
+				AGENTSMITH_JOIN_TOKEN="$token" FAKE_TOKEN_SUM="$token_sum" FAKE_SUDO=deny -- --join "$url"
+			check "root join: an 'agentsmith' that may only run the local pause's command is used again: ${rules##* }" eval '[ "$rc" = 0 ] &&
+				log_is "join token-ok home-ok $url -" "service install agent --user agentsmith home-ok no-token"'
+		done
+		for rules in "$pause_rule" "$pause_rule -x" "$pause_rule \"\", /bin/sh" "    (root) NOPASSWD: /usr/local/libexec/agentsmith-pause \"\"" \
+			"    (ALL) NOPASSWD: sha256:0a1b /usr/local/libexec/agentsmith-pause \"\"" "$pause_rule \"\"
+    (ALL) ALL" "    (ALL) ALL
+$pause_rule \"\""; do
+			dir=$(fresh_dir)
+			inst PATH="$work/fakeroot:$work/rootls:$fakebin:$PATH" HOME="$(fresh_dir)" FAKE_ACCT_DB="$db" FAKE_SUDO_USER=agentsmith FAKE_SUDO_RULES="$rules" \
+				AGENTSMITH_BASE_URL="$base/fake" AGENTSMITH_INSTALL_DIR="$dir" AGENTSMITH_JOIN_TOKEN="$token" FAKE_SUDO=deny -- --join "$url"
+			check "root join: an 'agentsmith' that may do more than that is refused: $(printf '%s' "$rules" | tr '\n' ';')" eval '[ "$rc" != 0 ] &&
+				has "$out" "the account '"'"'agentsmith'"'"' can run commands with sudo" && nothing_installed "$dir" && [ ! -s "$log" ]'
+		done
 
 		dir=$(fresh_dir)
 		svc=$(fresh_dir)

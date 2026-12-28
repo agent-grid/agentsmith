@@ -955,6 +955,20 @@ runs_dashboard() {
 	return 1
 }
 
+# only_pause SUDO_LIST: all that it allows is the one command of the local
+# pause, by its checksum and without arguments, as `agentsmith pause install`
+# writes it (SPEC.md §3.10). Older versions of sudo print the quotes as \".
+only_pause() {
+	printf '%s\n' "$1" | awk '
+		/may run the following/ { list = 1; next }
+		list && NF {
+			rules++
+			gsub(/\\/, "")
+			if ($0 ~ /^ *\(root\) NOPASSWD: sha256:[0-9a-f]+ \/usr\/local\/libexec\/agentsmith-pause ""$/) ours++
+		}
+		END { exit !(rules == 1 && ours == 1) }'
+}
+
 # check_account NAME: stops with one line when the agent must not run as it.
 check_account() {
 	# Every lookup fails closed: an answer we cannot read refuses the account.
@@ -971,7 +985,8 @@ check_account() {
 		sudo_out=$(LC_ALL=C sudo -n -l -U "$1" 2>&1 </dev/null) || true
 		case "$sudo_out" in
 		*"may run the following"*)
-			die "the account '$1' can run commands with sudo; use an account without sudo rights, or leave out --user to use 'agentsmith'"
+			only_pause "$sudo_out" ||
+				die "the account '$1' can run commands with sudo; use an account without sudo rights, or leave out --user to use 'agentsmith'"
 			;;
 		*"not allowed to run sudo"*) ;;
 		*) die "could not check the sudo rights of '$1'; nothing was installed" ;;
