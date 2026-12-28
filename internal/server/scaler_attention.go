@@ -49,7 +49,19 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	// Routine progress belongs only on the scaler settings card. Overview
 	// and MCP share the list of things that need a person.
 	messages, err := s.scalerMessages(ctx, now)
-	return slices.DeleteFunc(messages, func(a api.ScalerAlert) bool { return a.Severity == mcp.SeverityInfo }), err
+	if err != nil {
+		return nil, err
+	}
+	messages = slices.DeleteFunc(messages, func(a api.ScalerAlert) bool { return a.Severity == mcp.SeverityInfo })
+	owner, readErr := s.Store.HandsOff(ctx)
+	if readErr == nil && owner.Version == 0 {
+		return messages, nil
+	}
+	set, err := s.Store.ScalerSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return append(messages, s.handsOffAlerts(ctx, set, owner, readErr, false)...), nil
 }
 
 func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.ScalerAlert, error) {
@@ -123,6 +135,19 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			add("making_room", mcp.SeverityInfo, a.MachineID, a.SentAt,
 				"Job %s could not start because of %s. A stop was requested for %s because it could run none of the waiting jobs. %s", a.Demand[0], limit, name(a.MachineID), progress)
 		}
+		if a.Action == "start" && a.EndedAt == nil && a.StartPowerSince > 0 {
+			since := store.Time(a.StartPowerSince)
+			took := humanDur(max(0, now.Sub(since)))
+			switch a.StartPower {
+			case string(vmStopped):
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM stopped but allocated for %s. Check for work, then deallocate and settle any open start. It still costs money.", took)
+				continue
+			case string(vmUnknown):
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM power unknown for %s. Restore read access and check Azure before settling. It still counts toward cost and quota.", took)
+				signIn = signIn || a.Error == azureCredential
+				continue
+			}
+		}
 		switch {
 		case ended && a.Ended == scaler.EndFailed:
 			why := ""
@@ -170,6 +195,8 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 				why = " (" + a.Error + ")"
 			}
 			switch {
+			case a.RequestID != "" && a.Action == "start" && a.Stage != store.ScalerConfirmed && now.Sub(*a.SentAt) >= store.StartWarning:
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, a.SentAt, "Start of %s unresolved for %s (%s). Check the request in Azure with the id from handsoff show. The machine still counts as on.", name(a.MachineID), took, a.StartState)
 			case a.Stage == store.ScalerConfirmed:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s started %s ago. The expected runner has yet to come online. Azure has it on, and it costs money.", name(a.MachineID), took)
 			case a.Stage == store.ScalerStarting:
@@ -349,7 +376,8 @@ func lastOnRules(s api.ScalerSettings) string {
 // lastOnAlerts uses the decision's reason. If the rules, list or prices changed,
 // leave it to the next decision to say whether a restart fits.
 func (s *Server) lastOnAlerts(ctx context.Context, set api.ScalerSettings, last scalerLast, names map[string]string, kept []api.ScalerRefusal) ([]api.ScalerAlert, error) {
-	if last.LastOnRules != lastOnRules(set) {
+	owner, readErr := s.Store.HandsOff(ctx)
+	if readErr != nil || owner.Version != last.HandsOffVersion || last.LastOnRules != lastOnRules(set) {
 		return nil, nil
 	}
 	limit, err := s.Store.VMLimit(ctx)
@@ -436,6 +464,12 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 			Summary: mcp.Clean(a.Text), Evidence: mcp.Evidence{ScalerCode: a.Code}, Next: mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
 		if a.MachineID != "" {
 			it.Subject.Machine = &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}
+		}
+		if a.Code == "hands_off_wait" {
+			repo, labels, _ := strings.Cut(a.Requires, ": ")
+			it.Subject.Repo, it.Subject.Labels = mcp.Clean(repo), cleanLabels(strings.Split(labels, ", "))
+			it.ID += ":" + fmt.Sprintf("%x", sha256.Sum256([]byte(a.Requires)))
+			it.Summary = "A job is waiting. Check the matching machine's exclusion in scaler settings."
 		}
 		if a.Code == lastOnBudget {
 			// Names from GitHub belong in the subject, never the summary (§5.5).

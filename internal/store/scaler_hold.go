@@ -58,6 +58,9 @@ func (s *Store) AskHold(ctx context.Context, machine string, roster []scaler.Lis
 		return h, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := checkHandsOff(ctx, tx, machine, nil, nil); err != nil {
+		return h, err
+	}
 	var open int
 	if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM scaler_holds WHERE machine_id = ?1 AND phase <> 'closed') +
 		(SELECT COUNT(*) FROM scaler_actions WHERE machine_id = ?1 AND kind = 'auto' AND ended_at = 0)`, machine).Scan(&open); err != nil {

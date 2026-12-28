@@ -290,7 +290,7 @@ func couldBeDue(in scaler.Input) (stops map[string]bool, any bool) {
 		any = any || !o.Stop && !o.DryRun && slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.Listed && m.ID == o.Machine && m.Power == scaler.On })
 	}
 	for _, m := range in.Machines {
-		if m.Listed && !open[m.ID] && !m.Draining && m.Hold == "" && !m.Reserved && !m.AgentIdle.IsZero() && in.Now.Sub(m.AgentIdle) >= in.Settings.Idle {
+		if m.Listed && !open[m.ID] && !m.Draining && !m.HandsOff && m.Hold == "" && !m.Reserved && !m.AgentIdle.IsZero() && in.Now.Sub(m.AgentIdle) >= m.IdleWait(in.Settings) {
 			stops[m.ID], any = true, true
 		}
 	}
