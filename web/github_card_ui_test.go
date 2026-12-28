@@ -53,6 +53,17 @@ globalThis.requestAnimationFrame = f => setTimeout(f, 0);
 globalThis.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
 `
 
+// waitForJS polls a condition for up to 10 seconds, then names it on timeout.
+const waitForJS = `
+async function waitFor(cond, what) {
+  const deadline = performance.now() + 10000;
+  while (!cond()) {
+    if (performance.now() >= deadline) throw new Error("Timed out waiting for " + what);
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+`
+
 // A resumed flow replaces the initial card, even when already connected.
 const cardReady = waitForJS + `
 if (GH_STATE === "connected_pending") {

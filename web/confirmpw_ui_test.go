@@ -5,16 +5,6 @@ import (
 	"testing"
 )
 
-const waitForJS = `
-async function waitFor(cond, what) {
-  const deadline = performance.now() + 10000;
-  while (!cond()) {
-    if (performance.now() >= deadline) throw new Error("Timed out waiting for " + what);
-    await new Promise(r => setTimeout(r, 10));
-  }
-}
-`
-
 // confirmDOM adds what the shared "Confirm it's you" dialog needs to the fake
 // DOM: showModal and close (which fires the close listeners once), and a
 // lookup by id from document.body.
