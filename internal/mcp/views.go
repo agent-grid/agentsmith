@@ -130,7 +130,7 @@ var openJobsSchema = Obj(map[string]Schema{
 	"age_s":         Int("How long ago read_at was, in seconds."),
 	"read_stale": Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs (start, stop or drain anything) until a newer read. " +
 		"stale can be false meanwhile: it only says that the next sync is not overdue."),
-	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state: jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
+	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state, or that GitHub has not created jobs for yet (for up to 10 minutes): jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
 	"list_capped":  Bool("The list of open runs of a watched repository is not known in full: as runs_unread, but how many is not known. Absent when false."),
 	"never_synced": Bool("No full GitHub sync has succeeded yet with this credential: the waiting jobs are not known. Absent when false."),
 	"queue_pause_reason": Enum("Present only while the fast read between syncs is paused: why. github_reserve: GitHub's remaining count is low; budget: its own hourly cap; github_retry: GitHub asked to wait. Syncs go on and move read_at, but only the fast read gets the lists of open runs in full, so list_capped is then often true.",

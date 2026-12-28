@@ -165,7 +165,7 @@ func (s *Server) readStopJobs(ctx context.Context, client *github.Client, repos 
 	err = s.stopBatch(ctx, client, len(work), func(ctx context.Context, c *github.Client, i int) error {
 		w := &work[i]
 		jobs, err := c.JobsBeforeStop(ctx, w.repo, w.run.ID)
-		if err == nil && len(jobs) == 0 && (w.run.Created.IsZero() || at.Sub(w.run.Created) < 2*time.Minute) {
+		if err == nil && store.RunWithoutJobs(w.run, jobs, at) {
 			return errNewRun
 		}
 		w.jobs = jobs

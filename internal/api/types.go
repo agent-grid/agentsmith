@@ -1499,8 +1499,8 @@ type QueueRead struct {
 	// this one. Computed on every read.
 	DisplayStale bool `json:"display_stale,omitempty"`
 	// RunsUnread: open runs whose jobs were not read at the run's current
-	// state, or over 90 seconds before ReadAt, so jobs may wait that nobody
-	// knows of. As of now, not of ReadAt:
+	// state, or over 90 seconds before ReadAt, or not created by GitHub yet
+	// (store.RunWithoutJobs), so jobs may wait that nobody knows of. As of now, not of ReadAt:
 	// any read of those runs, fast or full, lowers it.
 	RunsUnread int `json:"runs_unread,omitempty"`
 	// ListCapped: a watched repository's list of open runs is not known in
