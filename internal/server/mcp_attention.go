@@ -802,7 +802,7 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 	}
 	stale := store.QueueStale(q, now)
 	// A pause holds every stop at once (waitPicture.stopsHeld).
-	paused := q.PauseReason != "" && !q.NeverSynced
+	paused := q.PauseReason != ""
 	until := ""
 	if q.PausedUntil != nil {
 		until = " until " + q.PausedUntil.UTC().Format("15:04") + " UTC"
@@ -821,11 +821,11 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 		it.Summary = "No full GitHub sync has succeeded yet with this credential, so the waiting jobs are not known: no machine is started or stopped until one does."
 	}
 	switch {
-	case q.NeverSynced:
 	case q.PauseReason != "" && !stale:
 		it.Summary = "The fast read of the waiting and running jobs is paused" + until + " (" + q.PauseReason + "): no machine is stopped until it runs again. Full syncs do not read all that it does."
 	case q.PauseReason != "":
 		it.Summary += " The fast read between syncs is paused" + until + " (" + q.PauseReason + ")."
+	case q.NeverSynced:
 	case q.Failed:
 		since := cmp.Or(q.FailedSince, q.ReadAt)
 		it.Since = mcp.TimePtr(since)

@@ -557,13 +557,15 @@ func (s *Store) QueueNewCredential(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if q.IncompleteSince != nil || q.PauseReason != "" {
-		q.IncompleteSince, q.PauseReason, q.PausedUntil, q.PausedSince = nil, "", nil, nil
-		if err := s.SaveQueueRead(ctx, q); err != nil {
-			return err
-		}
+	if err := s.PutState(ctx, stateQueueLists, queueLists{NeverSynced: true, ReadAt: map[string]int64{}}); err != nil {
+		return err
 	}
-	return s.PutState(ctx, stateQueueLists, queueLists{NeverSynced: true, ReadAt: map[string]int64{}})
+	// The pause goes last: its end is logged only when nothing failed.
+	if q.IncompleteSince == nil && q.PauseReason == "" {
+		return nil
+	}
+	q.IncompleteSince, q.PauseReason, q.PausedUntil, q.PausedSince = nil, "", nil, nil
+	return s.SaveQueueRead(ctx, q)
 }
 
 // SaveQueueLists notes which lists of open runs a read that began at readAt
