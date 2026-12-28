@@ -69,7 +69,7 @@ func (l *liveFixture) startAlerts(power azurePowerState, since time.Time, wantSi
 					next = "Check it in Azure"
 				}
 			}
-			if power != "" && a.Text != startPowerText(string(power), humanDur(l.e.now().Sub(since)), polled, failed) {
+			if (power == vmStopped || power == vmUnknown) && a.Text != startPowerText(string(power), humanDur(l.e.now().Sub(since)), polled, failed) {
 				l.t.Errorf("%s: polled %v, failed %v, got %q", where, polled, failed, a.Text)
 			}
 			if power == "" || a.Machine != buildN(0) || a.Severity != mcp.SeverityWarning || a.Since == nil ||
@@ -285,8 +285,23 @@ func TestStartPowerTextFits(t *testing.T) {
 			if seen[text] = true; len(text) > mcp.MaxText {
 				t.Errorf("%d bytes: %q", len(text), text)
 			}
-			if c.failed && !strings.Contains(text, "Restore read access") {
-				t.Errorf("no word of the access: %q", text)
+			want := []string{}
+			if c.failed {
+				want = append(want, "Restore read access")
+			}
+			if c.polled && power == vmStopped { // it may be running by now
+				want = append(want, "last read", "If still so, deallocate")
+			}
+			if c.polled && !c.failed {
+				want = append(want, map[azurePowerState]string{vmStopped: "Not read since", vmUnknown: "not read again since"}[power])
+			}
+			if !c.polled && power == vmStopped {
+				want = append(want, "Check for work, then deallocate")
+			}
+			for _, w := range want {
+				if !strings.Contains(text, w) {
+					t.Errorf("no %q in %q", w, text)
+				}
 			}
 		}
 	}

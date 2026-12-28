@@ -73,7 +73,7 @@ func startPowerText(power, took string, polled, failed bool) string {
 	text := "VM power unknown for %s. Restore read access and check Azure before settling. It still counts toward cost and quota."
 	switch stopped := power == string(vmStopped); {
 	case stopped && polled && failed:
-		text = "VM stopped at its last read, first seen so %s ago. Restore read access, then deallocate and settle to stop costs."
+		text = "VM stopped at last read, first seen so %s ago. Restore read access. If still so, deallocate and settle to stop costs."
 	case stopped && polled:
 		text = "VM stopped at its last read, first seen so %s ago. Not read since. If still so, deallocate and settle to stop costs."
 	case stopped:
@@ -169,7 +169,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			case string(vmStopped), string(vmUnknown):
 				// A check of the Azure operation alone says nothing of the VM: the
 				// reading is then older than the last check.
-				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "%s", startPowerText(a.StartPower, took, a.StartReadError == nil, a.Error != ""))
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "%s", startPowerText(a.StartPower, took, a.StartReadError == nil, a.Error != "" && a.StartState != store.StartFailed))
 				continue
 			case string(vmStarting), string(vmStopping):
 				// Even with scaling off, closeStarts keeps following these
