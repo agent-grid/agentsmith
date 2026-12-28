@@ -362,16 +362,16 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	}
 	limit := cmp.Or(a.Limit, mcpDefaultLimit)
 	q.Limit = limit + 1
+	status, err := s.Store.JobGitHubStatus(ctx) // before the jobs (mcpOpenJobs)
+	if err != nil {
+		return nil, 0, err
+	}
+	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now())
 	records, err := s.Store.QueryJobs(ctx, q)
 	if err != nil {
 		return nil, 0, err
 	}
 	out.Since, out.Until = mcp.Time(q.From), mcp.Time(q.To)
-	status, err := s.Store.JobGitHubStatus(ctx)
-	if err != nil {
-		return nil, 0, err
-	}
-	out.JobsFrozenSince, out.OpenJobs = status.JobsFrozenSince(), mcpOpenJobs(status, s.Now())
 	// Resume[i] continues at Items[i], so a page over 64 KiB can be cut
 	// short with the right next_cursor (JobList.Cut).
 	out.Resume = []string{""}

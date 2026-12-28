@@ -339,7 +339,8 @@ func mcpGroupLabels(set []string) (labels []string, more int) {
 }
 
 // mcpOpenJobs says whether the reply's open jobs are current (SPEC.md §3.1).
-// now is the time the read's age is counted to.
+// now is the time the read's age is counted to. g is read before the jobs of
+// the reply: a read that ends in between would make complete_as_of newer than they are.
 func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
 	out := mcp.OpenJobs{Stale: g.Stale, AsOf: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt), PauseReason: g.PauseReason, Note: slowedNote(g),
 		ReadStale: store.QueueStale(g.Queue, now)}
@@ -348,6 +349,9 @@ func mcpOpenJobs(g api.GitHubStatus, now time.Time) mcp.OpenJobs {
 	}
 	if q := g.Queue; q != nil {
 		out.RunsUnread, out.ListCapped, out.NeverSynced = q.RunsUnread, q.ListCapped, q.NeverSynced
+	}
+	if !g.Stale {
+		out.CompleteAsOf = mcp.TimePtr(store.QueueCompleteAsOf(g.Queue, now))
 	}
 	return out
 }

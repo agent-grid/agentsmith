@@ -110,6 +110,9 @@ type OpenJobs struct {
 	RunsUnread  int  `json:"runs_unread,omitempty"`
 	ListCapped  bool `json:"list_capped,omitempty"`
 	NeverSynced bool `json:"never_synced,omitempty"`
+	// CompleteAsOf (store.QueueCompleteAsOf) is there only while all of the
+	// above allow to act: nothing left out, nothing too old, not Stale.
+	CompleteAsOf *Time `json:"complete_as_of,omitempty"`
 }
 
 var openJobsSchema = Obj(map[string]Schema{
@@ -126,6 +129,8 @@ var openJobsSchema = Obj(map[string]Schema{
 	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state: jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
 	"list_capped":  Bool("The list of open runs of a watched repository is not known in full: as runs_unread, but how many is not known. Absent when false."),
 	"never_synced": Bool("No full GitHub sync has succeeded yet with this credential: the waiting jobs are not known. Absent when false."),
+	"complete_as_of": timeS("Every open run of the watched repositories, with all its jobs, was read from GitHub at this time or later. The one time to go by before you stop or drain a machine because nothing waits: check its age again right before. " +
+		"Absent while anything is missing or over 90 seconds old, or sync is stale or paused: the queue is then not known in full, not empty."),
 }, "stale", "read_stale")
 
 // JobsFrozenField is the first field of every result built from job data
