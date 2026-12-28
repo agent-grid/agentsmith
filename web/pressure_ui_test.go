@@ -70,7 +70,7 @@ console.log([
 		"swap 1.5 / 4.0 GiB", "swap 0 B / 4.0 GiB", "no swap", "swap 2.0 GiB", "null",
 		"none", "|40|true", "/mnt/data|94|false", "|97|true",
 		"disk /mnt/data 94% full",
-		"94% disk-full on /mnt/data and swapping",
+		"94% disk-full on /mnt/data and short of memory",
 	}, "\n")
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)

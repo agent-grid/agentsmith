@@ -784,7 +784,7 @@ var AttentionSchema = Obj(map[string]Schema{
 			"matching": Arr(Obj(map[string]Schema{
 				"no_agent":   Bool("Not a machine: the online runners GitHub lists that no agent reports, as one entry. Nothing is known of their load."),
 				"machine_id": Str("Machine id (m_…); empty with no_agent."), "runners": Int("Online runners there that can take the jobs."), "busy": Int(""),
-				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; memory at or above 90% with 1 GiB of swap in use; 5-minute load above 100% of cores."),
+				"pressure": Arr(Enum("", WaitPressures...), "Agent-reported: the fullest disk at or above 90%; short of memory now, whatever swap is in use (memory_swap: judged like memory_pressure, but not for how long); 5-minute load above 100% of cores."),
 				"disk_pct": Num("The fullest disk, agent-reported."), "disk_mount": Untrusted("Its mount."), "mem_pct": Num("Agent-reported."),
 				"reserved":        Int("Of runners, those with a reserved (release-only) label: these jobs can run on them."),
 				"reserved_labels": Arr(Untrusted(""), "The reserved labels."),
