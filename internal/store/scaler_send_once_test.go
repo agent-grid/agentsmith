@@ -235,3 +235,27 @@ func TestStopPermitAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStopRequestsKept(t *testing.T) {
+	ctx := t.Context()
+	s, hold, now := stopFixture(t)
+	r := permit(t, s, hold, now)
+	if _, err := s.AbortStop(ctx, r.ID, now, StopByAbort, "job"); err != nil {
+		t.Fatal(err)
+	}
+	kept := func(at time.Time, want bool) {
+		t.Helper()
+		if _, err := s.Janitor(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.StopRequest(ctx, r.ID); (err == nil) != want {
+			t.Fatalf("after %s: %v, want kept %v", at.Sub(now), err, want)
+		}
+	}
+	kept(now.Add(ScalerRetention+time.Hour), true) // its hold is open
+	if err := errors.Join(s.ReleaseHold(ctx, hold, now, "job"), s.CloseHold(ctx, hold, now)); err != nil {
+		t.Fatal(err)
+	}
+	kept(now.Add(NeverSentRetention), true)
+	kept(now.Add(NeverSentRetention+time.Second), false)
+}

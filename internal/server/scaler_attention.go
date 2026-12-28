@@ -141,6 +141,8 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been starting for %s%s.", name(a.MachineID), took, why)
 			case a.Stage == store.ScalerStopping:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been stopping for %s. Azure still counts it%s.", name(a.MachineID), took, why)
+			case a.Action == "stop":
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to stop %s %s ago and has not said what became of it%s. It counts as on. A stop is never sent twice: check the machine in Azure and turn it off there if it still runs.", name(a.MachineID), took, why)
 			default:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to %s %s %s ago and has not said what became of it%s. It counts as on.", a.Action, name(a.MachineID), took, why)
 			}

@@ -130,6 +130,13 @@ func (s *Store) PermitStop(ctx context.Context, machine, azureID string, hold in
 	return r, tx.Commit()
 }
 
+// NeverSentRetention is how long a request is kept that was never sent, and
+// neverSentSooner by how many seconds that is less than ScalerRetention.
+const (
+	NeverSentRetention = 7 * 24 * time.Hour
+	neverSentSooner    = "7171200" // 83 days
+)
+
 const neverSentSQL = `UPDATE scaler_stops SET state = 'never_sent', ended_at = ?1, reason = ?2, ended_by = ?3 WHERE `
 
 // AbortStop takes the permit, so that the request is never sent. won is false
