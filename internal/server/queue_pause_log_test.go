@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -9,14 +10,15 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // pauseLines is the log's lines on the fast read's pause, without their times.
 func pauseLines(t *testing.T, logs *syncBuffer) (out []string) {
 	t.Helper()
 	for line := range strings.Lines(logs.String()) {
-		if strings.Contains(line, "asa_") || strings.Contains(line, "http://") {
-			t.Errorf("a token or a URL in the log: %s", line)
+		if strings.Contains(line, "asa_") || strings.Contains(line, "http://") || strings.Contains(line, "the fast queue read is ") && strings.Contains(line, "acme") {
+			t.Errorf("a token, a URL or a repository in the log: %s", line)
 		}
 		if _, text, ok := strings.Cut(line, "the fast queue read is "); ok {
 			out = append(out, strings.TrimSpace(text))
@@ -83,13 +85,7 @@ func TestQueuePauseIsSaid(t *testing.T) {
 			said("before", false)
 
 			e.hub.add("acme/web", 1, e.t0.Add(61*time.Second), "queued", selfHosted, "queued")
-			var key string
-			if _, err := e.s.Store.GetState(t.Context(), "github_poll_budget_key", &key); err != nil {
-				t.Fatal(err)
-			}
-			if err := e.s.editGitHubBudget(t.Context(), key, func(b *githubBudget) error { tc.begin(e, b); return nil }); err != nil {
-				t.Fatal(err)
-			}
+			e.budget(func(b *githubBudget) { tc.begin(e, b) })
 			e.read(2 * time.Minute)
 			said("at the start", true)
 			until := *e.status().Queue.PausedUntil
@@ -122,5 +118,126 @@ func TestQueuePauseIsSaid(t *testing.T) {
 				t.Errorf("last line %q, want %q", lines[1], want)
 			}
 		})
+	}
+}
+
+// pausedEnv is a queueEnv whose fast read is paused since t0+2m, until t0+9m,
+// with the line of the beginning in logs.
+func pausedEnv(t *testing.T) (*queueEnv, *syncBuffer) {
+	t.Helper()
+	e := queueTest(t, "acme/web")
+	logs := &syncBuffer{}
+	e.s.Log = newLogger(logs, true)
+	e.budget(func(b *githubBudget) { b.RetryAt = e.t0.Add(9 * time.Minute) })
+	e.read(2 * time.Minute)
+	if q := e.status().Queue; q.PauseReason != api.GitHubPauseRetry || len(pauseLines(t, logs)) != 1 {
+		t.Fatalf("%+v, %q", q, pauseLines(t, logs))
+	}
+	return e, logs
+}
+
+func (e *queueEnv) budget(edit func(b *githubBudget)) {
+	e.Helper()
+	var key string
+	if _, err := e.s.Store.GetState(e.Context(), "github_poll_budget_key", &key); err != nil {
+		e.Fatal(err)
+	}
+	if err := e.s.editGitHubBudget(e.Context(), key, func(b *githubBudget) error { edit(b); return nil }); err != nil {
+		e.Fatal(err)
+	}
+}
+
+// The end of a pause is said once it is stored: a read that the server's stop or
+// a failed write ends before that says nothing, and the next one says it once.
+func TestQueuePauseEndIsSaidOnce(t *testing.T) {
+	end := `no longer paused" reason=github_retry paused_s=`
+	t.Run("server stops", func(t *testing.T) {
+		e, logs := pausedEnv(t)
+		for i := range 3 {
+			ctx, cancel := context.WithCancel(t.Context())
+			e.hub.edit(func() { e.hub.tick = func(string) { cancel() } })
+			e.now = e.t0.Add(time.Duration(10+i) * time.Minute)
+			_, _ = e.s.queueCycle(ctx)
+			if ctx.Err() == nil {
+				t.Fatal("no request was sent")
+			}
+			cancel()
+		}
+		if lines := pauseLines(t, logs); len(lines) != 1 {
+			t.Fatalf("before it is stored: %q", lines)
+		}
+		e.hub.edit(func() { e.hub.tick = nil })
+		e.read(13 * time.Minute)
+		e.read(14 * time.Minute)
+		if lines := pauseLines(t, logs); len(lines) != 2 || lines[1] != end+"660" {
+			t.Errorf("%q", lines)
+		}
+	})
+	t.Run("write fails", func(t *testing.T) {
+		e, logs := pausedEnv(t)
+		exec := func(q string) {
+			t.Helper()
+			if _, err := e.s.Store.DB.ExecContext(t.Context(), q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`CREATE TRIGGER no_lists BEFORE UPDATE ON state WHEN NEW.key = 'github_queue_lists' BEGIN SELECT RAISE(ABORT, 'full'); END`)
+		for i := range 3 {
+			e.now = e.t0.Add(time.Duration(10+i) * time.Minute)
+			if _, err := e.s.queueCycle(t.Context()); err == nil {
+				t.Fatal("the write did not fail")
+			}
+		}
+		if lines := pauseLines(t, logs); len(lines) != 1 {
+			t.Fatalf("before it is stored: %q", lines)
+		}
+		exec(`DROP TRIGGER no_lists`)
+		e.read(13 * time.Minute)
+		if lines := pauseLines(t, logs); len(lines) != 2 || lines[1] != end+"660" {
+			t.Errorf("%q", lines)
+		}
+	})
+	t.Run("clock set back a little", func(t *testing.T) {
+		e, logs := pausedEnv(t)
+		e.budget(func(b *githubBudget) { b.RetryAt = time.Time{} })
+		e.read(2*time.Minute - 3*time.Second)
+		if lines := pauseLines(t, logs); len(lines) != 2 || lines[1] != end+"0" {
+			t.Errorf("%q", lines)
+		}
+	})
+}
+
+// A pause ends with its credential. When the next one is paused too, for the
+// same reason, that is a new pause.
+func TestQueuePauseEndsWithItsCredential(t *testing.T) {
+	e, logs := pausedEnv(t)
+	if err := e.s.Store.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTOTHER"); err != nil {
+		t.Fatal(err)
+	}
+	e.now = e.t0.Add(3 * time.Minute)
+	e.full() // takes it up
+	if q := e.status().Queue; q.PauseReason != "" || q.PausedUntil != nil || q.PausedSince != nil {
+		t.Fatalf("with another credential: %+v", q)
+	}
+	e.budget(func(b *githubBudget) { b.RetryAt = e.t0.Add(9 * time.Minute) })
+	e.read(4 * time.Minute)
+	if q := e.status().Queue; q.PausedSince == nil || !q.PausedSince.Equal(e.now) {
+		t.Fatalf("its own pause: %+v", q)
+	}
+	lines := pauseLines(t, logs)
+	if len(lines) != 3 || lines[1] != `no longer paused" reason=github_retry paused_s=60` || !strings.HasPrefix(lines[2], `paused" reason=github_retry`) {
+		t.Errorf("%q", lines)
+	}
+}
+
+// The remaining count is left out once GitHub has reset it.
+func TestQueuePauseOldCount(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	logs := &syncBuffer{}
+	e.s.Log = newLogger(logs, true)
+	e.budget(func(b *githubBudget) { b.Reset, b.RetryAt = e.t0.Add(time.Minute), e.t0.Add(9*time.Minute) })
+	e.read(2 * time.Minute)
+	if lines := pauseLines(t, logs); len(lines) != 1 || strings.Contains(lines[0], "remaining") {
+		t.Errorf("%q", lines)
 	}
 }

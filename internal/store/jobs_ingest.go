@@ -551,14 +551,14 @@ type queueLists struct {
 
 // QueueNewCredential notes that polling goes on with another credential:
 // nothing acts on the queue until a full sync has succeeded with it. What the
-// other one's reads left out says nothing of this one's.
+// other one's reads left out says nothing of this one's, nor does its pause.
 func (s *Store) QueueNewCredential(ctx context.Context) error {
 	q, err := s.QueueRead(ctx)
 	if err != nil {
 		return err
 	}
-	if q.IncompleteSince != nil {
-		q.IncompleteSince = nil
+	if q.IncompleteSince != nil || q.PauseReason != "" {
+		q.IncompleteSince, q.PauseReason, q.PausedUntil, q.PausedSince = nil, "", nil, nil
 		if err := s.SaveQueueRead(ctx, q); err != nil {
 			return err
 		}
