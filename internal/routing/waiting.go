@@ -38,7 +38,7 @@ type Job struct {
 	ID        int64 // GitHub's; matching does not use it
 	Repo      string
 	Labels    []string
-	CreatedAt time.Time
+	CreatedAt time.Time // since when it waits for a runner (api.Job.WaitsSince)
 	// ReadAt is when a sync last read it from GitHub, zero when not known.
 	// EarlierRead: that was a sync before the last one, which is only said while
 	// syncing is current. Unseen: the last read of the queue did not see it

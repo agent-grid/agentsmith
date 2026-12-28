@@ -18,7 +18,7 @@ func TestLinuxWakePermissionAtSend(t *testing.T) {
 	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
-	a := api.ScalerAction{MachineID: "m1", Action: "start"}
+	a := api.ScalerAction{MachineID: "m1", Action: "start", Takes: []string{"1"}}
 	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) || a.ID != 0 {
 		t.Fatal(err, a)
 	}
@@ -31,6 +31,74 @@ func TestLinuxWakePermissionAtSend(t *testing.T) {
 	}
 	if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{WakeLabels: []string{"docs"}}); !errors.Is(err, ErrScalerSwitchedOff) || a.Tries != 1 {
 		t.Fatal(err, a)
+	}
+}
+
+func TestScalerWakeClaim(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
+	set := api.DefaultScalerSettings()
+	set.Mode, set.StartEnabled = api.ScalerDryRun, true
+	set.Machines = []api.ScalerMachine{{MachineID: "a"}, {MachineID: "b"}}
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	a := api.ScalerAction{At: now, MachineID: "a", Action: "start", Takes: []string{"1"}}
+	b := api.ScalerAction{At: now, MachineID: "b", Action: "start", Takes: []string{"1", "2"}}
+	send := func(row *api.ScalerAction, want error) {
+		t.Helper()
+		if err := s.SendScalerAction(ctx, now, row, ScalerCheck{}); !errors.Is(err, want) {
+			t.Fatalf("%s: got %v, want %v", row.MachineID, err, want)
+		}
+	}
+	send(&a, nil)
+	// An older start could check another job from the batch. Preserve
+	// that assignment while open and after success, without changing
+	// the list displayed for the original decision.
+	if err := s.ObserveCall(ctx, a.ID, now, "", ScalerTrigger{ID: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if open, err := s.OpenScalerActions(ctx, now); err != nil || len(open) != 1 || len(open[0].Takes) != 2 || open[0].Takes[1] != "3" {
+		t.Fatal(open, err)
+	}
+	if rows, err := s.ScalerActions(ctx, 1); err != nil || len(rows) != 1 || len(rows[0].Takes) != 1 {
+		t.Fatal(rows, err)
+	}
+	legacy := api.ScalerAction{At: now, MachineID: "b", Action: "start", Takes: []string{"3"}}
+	send(&legacy, ErrScalerClaimed)
+	send(&a, nil) // same action can retry
+	send(&b, ErrScalerClaimed)
+	if err := s.EndScalerAction(ctx, a.ID, now, "on", "", false); err != nil {
+		t.Fatal(err)
+	}
+	send(&b, ErrScalerClaimed)
+	send(&legacy, ErrScalerClaimed)
+	b.Takes = []string{"2"}
+	send(&b, nil)
+	if err := s.EndScalerAction(ctx, b.ID, now, "failed", "", false); err != nil {
+		t.Fatal(err)
+	}
+	woken, _, err := s.ScalerWoken(ctx, now, true)
+	if err != nil || !woken["1"] || !woken["3"] || woken["2"] {
+		t.Fatalf("woken %v, %v", woken, err)
+	}
+}
+
+func TestScalerWakeHistory(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1750000000, 0)
+	rows := []api.ScalerAction{
+		{At: now, Kind: api.ScalerAuto, Action: "start", MachineID: "a", Stage: ScalerConfirmed, Takes: []string{"1"}, Ended: scaler.EndDone, EndedAt: &now},
+		{At: now, Kind: api.ScalerDryRun, Action: "start", MachineID: "b", Refused: scaler.Held, Takes: []string{"2"}, Ended: scaler.EndOn, EndedAt: &now},
+	}
+	if err := s.RecordScaler(ctx, now, "", struct{}{}, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, live := range []bool{false, true} {
+		got, _, err := s.ScalerWoken(ctx, now, live)
+		if err != nil || got["1"] || got["2"] == live {
+			t.Errorf("real starts %v: covered %v, err %v", live, got, err)
+		}
 	}
 }
 
@@ -125,6 +193,21 @@ func TestSharedDisabledRegistration(t *testing.T) {
 	if err := check(); !errors.Is(err, ErrScalerWork) {
 		t.Fatal("a waiting job", err)
 	}
+	// One created longer ago than any job runs holds it only when it was let go since (#686).
+	exec("UPDATE jobs SET created_at=-600000")
+	if err := check(); err != nil {
+		t.Fatal("one queued for good", err)
+	}
+	for _, status := range []string{"queued", "in_progress"} {
+		exec("UPDATE jobs SET released_at=900, status='" + status + "'")
+		if err := check(); !errors.Is(err, ErrScalerWork) {
+			t.Fatal("one let go after days", status, err)
+		}
+	}
+	if w, err := s.RunnerWork(t.Context(), time.Unix(1000, 0), time.Unix(0, 0)); err != nil || len(w) != 1 || !w[0].Running {
+		t.Fatalf("work of the job let go: %+v %v", w, err)
+	}
+	exec("UPDATE jobs SET created_at=900, released_at=NULL, status='queued'")
 	exec("UPDATE runs SET status='completed'")
 	if err := check(); err != nil {
 		t.Fatal("a job of a finished run", err)
@@ -138,4 +221,50 @@ func TestSharedDisabledRegistration(t *testing.T) {
 	if err := check(); !errors.Is(err, ErrScalerWork) {
 		t.Fatal("missing registration", err)
 	}
+}
+
+// A competing send and a later failed replacement both spend the one
+// alternative. A different job remains independent, including after restart.
+func TestMissingListenerReplacementAtSend(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1750000000, 0)
+	set := api.DefaultScalerSettings()
+	set.Mode, set.StartEnabled = api.ScalerDryRun, true
+	set.Machines = []api.ScalerMachine{{MachineID: "a"}, {MachineID: "b"}, {MachineID: "c"}}
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	start := func(machine, job string, want error) api.ScalerAction {
+		t.Helper()
+		a := api.ScalerAction{At: now, MachineID: machine, Action: "start", Takes: []string{job}}
+		if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, want) {
+			t.Fatalf("start %s: %v, want %v", machine, err, want)
+		}
+		return a
+	}
+	a := start("a", "1", nil)
+	if _, _, err := s.ConfirmScalerAction(ctx, a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordScaler(ctx, now, "", struct{}{}, nil, map[int64]string{a.ID: scaler.EndMissing}); err != nil {
+		t.Fatal(err)
+	}
+	start("a", "1", ErrScalerClaimed)
+	if woken, replace, err := s.ScalerWoken(ctx, now, true); err != nil || woken["1"] || replace["1"] != "a" {
+		t.Fatal(woken, replace, err)
+	}
+	b := start("b", "1", nil)
+	start("c", "1", ErrScalerClaimed)
+	if err := s.SendScalerAction(ctx, now, &b, ScalerCheck{}); err != nil {
+		t.Fatal("retry of the same row", err)
+	}
+	if err := s.EndScalerAction(ctx, b.ID, now, "failed", "no_effect", false); err != nil {
+		t.Fatal(err)
+	}
+	start("c", "1", ErrScalerClaimed)
+	woken, _, err := s.ScalerWoken(ctx, now, true)
+	if err != nil || !woken["1"] || len(woken) != 1 {
+		t.Fatal(woken, err)
+	}
+	start("c", "2", nil)
 }

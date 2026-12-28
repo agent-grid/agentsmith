@@ -229,13 +229,16 @@ gone() {
 }
 mkdir pids
 note='os.WriteFile("'$tmp'/pids/" + t.Name(), []byte(fmt.Sprint(os.Getpid())), 0o600)'
-plant TestFailureSecond "$note; syscall.Kill(os.Getppid(), syscall.SIGKILL); time.Sleep(time.Minute)"
-if timed first killed; then
-	fail "a killed go test was concealed"
-fi
-grep -q 'could not generate server race timing report' killed-log
-[ -s pids/TestFailureSecond ]
-gone
+# Go itself exits with 2 on SIGABRT.
+for signal in SIGKILL SIGABRT; do
+	plant TestFailureSecond "$note; syscall.Kill(os.Getppid(), syscall.$signal); time.Sleep(time.Minute)"
+	if timed first killed; then
+		fail "a go test ended by $signal was concealed"
+	fi
+	grep -q 'could not generate server race timing report' killed-log
+	[ -s pids/TestFailureSecond ]
+	gone
+done
 plant TestFailureOutput "$note; time.Sleep(time.Minute)"
 plant TestFailureSecond "$note; time.Sleep(time.Minute)"
 GOFLAGS=-count=1 sh scripts/test-go-race.sh first >stopped-log 2>&1 &
@@ -338,6 +341,18 @@ if GOFLAGS='-gcflags=./internal/server=-race=false' sh scripts/test-go-race.sh f
 	echo "the race lanes accepted gcflags from GOFLAGS" >&2
 	exit 1
 fi
+# A planner for another number of processes than the script starts fails the
+# lane before any test runs.
+for processes in 1 3; do
+	sed -i.bak "s/^const laneProcesses = .*/const laneProcesses = $processes/" scripts/server-race-shards.go
+	if sh scripts/test-go-race.sh first >filters-log 2>&1; then
+		fail "a lane ran with test filters for $processes processes"
+	fi
+	grep -q "the planner gave $processes test filters for the 2 processes of lane first" filters-log
+	if grep -q '^Server race tests' filters-log; then
+		fail "a lane with the wrong number of test filters ran tests"
+	fi
+done
 
 # Abrupt failures may print diagnostics without a terminal test event.
 cat > abrupt-events.json <<'EOF'

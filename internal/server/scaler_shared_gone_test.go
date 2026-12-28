@@ -180,7 +180,6 @@ func TestSharedGonePeer(t *testing.T) {
 			}
 			g.quietly(false)
 			g.job("queued", "", time.Hour)
-			g.job("queued", "", time.Hour) // the first may wait for a listener that looks free, as for any machine
 			for range 3 {
 				g.minute()
 			}

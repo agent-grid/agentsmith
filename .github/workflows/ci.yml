@@ -412,7 +412,7 @@ jobs:
           # A missing base commit (or no base at all) runs the snapshot.
           if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_SHA" ] \
             && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
-            changed=$(git -c core.quotePath=false diff --name-only "$BASE_SHA" HEAD)
+            changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
             run=false
             while IFS= read -r path; do
               case "$path" in

@@ -76,7 +76,7 @@ export function unconfirmedCell(job) {
     return h('span', { class: 'muted probably-finished', title: 'The agent reported this job\'s runner idle after the job started, so it has probably finished. GitHub still shows it in progress; the next sync brings the result.' },
       `Runner went idle ${clockOrStamp(job.probably_finished_at)}, waiting for GitHub to confirm`);
   }
-  const running = job.status === 'in_progress', since = running ? job.started_at : job.created_at;
+  const running = job.status === 'in_progress', since = running ? job.started_at : job.released_at || job.created_at;
   if (job.last_known && job.confirmed_at && since) {
     const s = Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(since)) / 1000), when = `as of ${confirmedWhen(job)}`;
     return h('span', { class: 'muted nowrap', title: `${running ? 'Running' : 'Waiting'} ${when}. GitHub sync is not current, so it may have ${running ? 'finished' : 'started'} since.` },

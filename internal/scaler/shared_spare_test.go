@@ -78,8 +78,18 @@ func TestOrdinaryStartSpares(t *testing.T) {
 			in := Input{Now: t0, Settings: rules(), Machines: []Machine{a, b}, Demand: append([]Demand{job("1", ci)}, c.waits...),
 				Open: []Open{{ID: 7, Machine: "a", Requires: ci, At: t0.Add(-time.Minute), Takes: []string{"1"}}}}
 			in.Settings.Starts = true
-			if got := did(Decide(in)); slices.Contains(got, "start b") == c.covered {
-				t.Errorf("decided %v, covered %v", got, c.covered)
+			spares := newDecider(in).pendingSlots(a, in.Open[0])
+			covered := true
+			for _, w := range c.waits {
+				covered = take(spares, w.Requires) && covered
+			}
+			if covered != c.covered {
+				t.Errorf("spares cover all other jobs: got %v, want %v", covered, c.covered)
+			}
+			// Even a matching spare has not picked up the other overdue
+			// work. An ordinary machine may wake for that work alone.
+			if got := Decide(in).Actions; len(got) != 1 || got[0].Machine != "b" || !slices.Equal(got[0].Takes, []string{"2"}) {
+				t.Errorf("ordinary wake for job 2: %+v", got)
 			}
 		})
 	}
@@ -121,9 +131,8 @@ func TestSharedWaitsForSpareUntilLate(t *testing.T) {
 	}
 }
 
-// The listener for the job that a machine was started for is gone. An ordinary
-// machine still covers the job until its start is over or late. A shared one does
-// not: an ordinary machine is started for it, another shared one waits.
+// One missing look is insufficient to release a job on either kind of
+// machine. The registration counts as no spare for other work.
 func TestStartedJobListenerGone(t *testing.T) {
 	for _, c := range []struct {
 		name          string
@@ -132,8 +141,8 @@ func TestStartedJobListenerGone(t *testing.T) {
 	}{
 		{"ordinary, beside an ordinary one", false, false, []string{}},
 		{"ordinary, beside a shared one", false, true, []string{}},
-		{"shared, beside an ordinary one", true, false, []string{"start b"}},
-		{"shared, beside a shared one", true, true, []string{"no start b route_covered"}},
+		{"shared, beside an ordinary one", true, false, []string{}},
+		{"shared, beside a shared one", true, true, []string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a, b := off("a", 1), off("b", 1)
@@ -151,5 +160,58 @@ func TestStartedJobListenerGone(t *testing.T) {
 				t.Errorf("decided %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+// Only independent complete evidence can release a job before the deadline.
+func TestSharedMissingListener(t *testing.T) {
+	one := func(at time.Time) ListenerMiss {
+		return ListenerMiss{Report: at, Oldest: at, Newest: at, Listeners: []string{"one"}}
+	}
+	first := t0.Add(-time.Minute)
+	o := Open{ID: 7, Machine: "a", Requires: ci, At: t0.Add(-3 * time.Minute), Confirmed: t0.Add(-2 * time.Minute), Takes: []string{"1"}, Miss: one(first)}
+	a := shared(listedAt(booting("a"), first), true)
+	a.Heartbeat = first
+	in := Input{Settings: rules(), Now: first, Machines: []Machine{a, off("b", 1), off("c", 1)}, Demand: []Demand{waits("1", time.Hour)}, Open: []Open{o}}
+	in.Settings.Starts = true
+	d := Decide(in)
+	if len(d.Actions) != 0 || len(d.Ended) != 0 || len(d.Misses) != 1 {
+		t.Fatalf("first observation %+v", d)
+	}
+	in.Misses, in.Now = d.Misses, t0
+	for _, tc := range []struct {
+		name   string
+		change func(*Input)
+	}{
+		{"reused list", func(i *Input) { i.Open[0].Miss.Oldest = first }},
+		{"same report", func(i *Input) { i.Open[0].Miss.Report = first }},
+		{"59 seconds", func(i *Input) { i.Open[0].Miss = one(t0.Add(-time.Second)) }},
+		{"changed identity", func(i *Input) { i.Open[0].Miss.Listeners = []string{"other"} }},
+		{"no running confirmation", func(i *Input) { i.Open[0].Confirmed = time.Time{} }},
+		{"incomplete", func(i *Input) { i.Open[0].Miss = ListenerMiss{} }},
+		{"stale queue", func(i *Input) { i.Stale = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := in
+			v.Open = []Open{o}
+			v.Open[0].Miss = one(t0)
+			tc.change(&v)
+			got := Decide(v)
+			if len(got.Actions) != 0 || len(got.Ended) != 0 {
+				t.Fatalf("released prematurely %+v", got)
+			}
+			if tc.name == "incomplete" || tc.name == "stale queue" {
+				v.Stale, v.Misses, v.Open[0].Miss = false, got.Misses, one(t0)
+				if d := Decide(v); len(d.Ended) != 0 || len(d.Actions) != 0 {
+					t.Fatalf("carried across a gap %+v", d)
+				}
+			}
+		})
+	}
+	in.Open[0].Miss = one(t0)
+	in.Machines[0].Heartbeat = t0
+	got := Decide(in)
+	if !slices.Equal(got.Ended, []End{{7, EndMissing}}) || len(got.Actions) != 1 || got.Actions[0].Machine != "b" || !slices.Equal(got.Actions[0].Takes, []string{"1"}) {
+		t.Fatalf("two observations exactly a minute apart %+v", got)
 	}
 }

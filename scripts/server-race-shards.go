@@ -24,13 +24,13 @@ var laneNames = []string{"first", "rest", "third", "fourth"}
 // Each lane runs its server tests in this many processes side by side.
 const laneProcesses = 2
 
-// What each lane's job does besides its server tests, in milliseconds, from the
-// first CI run with two processes. The first also has the Go checks. The second
+// What each lane's job does besides its server tests, in milliseconds, checked
+// against five CI runs with two processes. The first also has the Go checks. The second
 // has the release snapshot and the third the lane script's own tests, which most
 // pull requests skip: both values lie between the times with and without them.
-// The fourth has the other packages' race tests. Its value is an estimate for
-// when the slow ones run, since Go took all but one from its cache.
-var allowancesMS = []int{95_000, 60_000, 60_000, 180_000}
+// The fourth has the other packages' race tests. Its time varies with how many
+// of them Go takes from its cache: 139 to 218 s in those runs, median 197 s.
+var allowancesMS = []int{95_000, 60_000, 60_000, 195_000}
 
 // sharedPerfServer builds its database once per test process. Keep its users
 // together and budget one cold initialization, rather than splitting that cost

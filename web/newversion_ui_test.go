@@ -12,7 +12,8 @@ import (
 // newVersionJS is a tab that build-1 served, with its clock, its storage and
 // the server it asks in the test's hands. at() moves the clock and runs what
 // the page does every 90 seconds.
-const newVersionJS = fakeDOM + `
+const newVersionJS = `import assert from "node:assert/strict";
+` + fakeDOM + `
 store.delete("agentsmith.mock");
 const metas = { 'meta[name="agentsmith-build"]': Object.assign(new Node("meta"), { attrs: { content: "build-1" } }) };
 const on = {};
@@ -40,8 +41,7 @@ const fireVisibilityChange = () => {
   const build = api.build;
   let request;
   api.build = () => { request = build(); return request; };
-  fire("visibilitychange");
-  api.build = build;
+  try { fire("visibilitychange"); } finally { api.build = build; }
   return request;
 };
 let check;
@@ -127,7 +127,6 @@ eq("still pointer: reloads", reloads, 3);`)
 func TestNewVersionReloadsOnLeavingTab(t *testing.T) {
 	t.Parallel()
 	runNewVersionJS(t, waitForJS+`
-import assert from "node:assert/strict";
 await serve("build-2");
 fire("keydown");
 await at(0);
@@ -269,7 +268,9 @@ const second = check();
 fire("visibilitychange");
 await Promise.all([second, check()]);
 eq("asked", asked, 2);
-await Promise.all([fireVisibilityChange(), check()]);
+const request = fireVisibilityChange();
+eq("the event asked", !!request, !hidden);
+await Promise.all([request, check()]);
 await new Promise(r => setTimeout(r, 300));
 eq("reloads", reloads, hidden ? 1 : 0);
 eq("bar", says(), hidden ? "" : BAR);

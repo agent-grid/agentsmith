@@ -14,7 +14,7 @@ import (
 // complete is open_jobs.complete_as_of now, after t0; -1 when absent.
 func (e *queueEnv) complete() time.Duration {
 	e.Helper()
-	o := mcpOpenJobs(e.status(), e.now)
+	o := mcpOpenJobs(e.status(), e.now, e.now)
 	if o.CompleteAsOf == nil {
 		return -1
 	}
@@ -59,6 +59,43 @@ func TestQueueCompleteAsOf(t *testing.T) {
 		at(e, 150*time.Second, time.Minute, "that run is 90 s old")
 		at(e, 151*time.Second, absent, "that run is over 90 s old, read_at is not")
 	})
+	t.Run("a list read by the read before", func(t *testing.T) {
+		e := newQueueEnv(t, "acme/web", "acme/zoo")
+		e.appPace()
+		e.full()
+		e.read(time.Minute)
+		at(e, time.Minute, time.Minute, "after a read")
+		// The lists of the first repository take over half of the read's time.
+		e.hub.edit(func() {
+			e.hub.gate = func(p string) {
+				if p == "/repos/acme/web/actions/runs" {
+					e.pass(7 * time.Second)
+				}
+			}
+		})
+		e.read(2 * time.Minute)
+		if q := e.status().Queue; !q.ReadAt.Equal(e.t0.Add(2 * time.Minute)) {
+			t.Fatalf("no second read: %+v", q)
+		}
+		at(e, 150*time.Second, time.Minute, "one list is older than read_at")
+		at(e, 151*time.Second, absent, "that list is over 90 s old, read_at is not")
+	})
+	t.Run("a reply with jobs up to a time", func(t *testing.T) {
+		e := start(t)
+		e.full()
+		e.read(time.Minute)
+		e.read(2 * time.Minute)
+		e.now = e.t0.Add(130 * time.Second)
+		for until, want := range map[time.Duration]time.Duration{130 * time.Second: 2 * time.Minute, 100 * time.Second: 100 * time.Second, 40 * time.Second: 40 * time.Second, 39 * time.Second: absent} {
+			got := absent
+			if o := mcpOpenJobs(e.status(), e.now, e.t0.Add(until)); o.CompleteAsOf != nil {
+				got = time.Time(*o.CompleteAsOf).Sub(e.t0)
+			}
+			if got != want {
+				t.Errorf("jobs up to %s: %s, want %s", until, got, want)
+			}
+		}
+	})
 	t.Run("runs left out", func(t *testing.T) {
 		e := start(t)
 		e.full()
@@ -96,7 +133,7 @@ func TestQueueCompleteAsOf(t *testing.T) {
 			t.Fatalf("no full sync with this credential: %s", at)
 		}
 		gh.Stale = true // paused, disconnected or overdue, with a queue read that is new
-		if o := mcpOpenJobs(gh, e.now); o.CompleteAsOf != nil || o.ReadStale {
+		if o := mcpOpenJobs(gh, e.now, e.now); o.CompleteAsOf != nil || o.ReadStale {
 			t.Fatalf("a stale sync: %+v", o)
 		}
 	})
@@ -155,37 +192,69 @@ func TestQueueCompleteInReplies(t *testing.T) {
 	}
 }
 
-// A read that ends while list_jobs answers: complete_as_of may not be newer than
-// the rows, so the sync's state is read before the jobs. The read is put at each
-// point where the reply asks for the time.
-func TestListJobsIsNotOlderThanItsCompleteAsOf(t *testing.T) {
-	withField := 0
-	for point := 1; ; point++ {
-		e := queueTest(t, "acme/web")
-		e.read(time.Minute)
-		e.hub.add("acme/web", 1, e.t0.Add(time.Minute), "queued", selfHosted, "queued")
-		asked := 0
-		e.s.Now = func() time.Time {
-			if asked++; asked == point {
-				e.read(2 * time.Minute) // asks too: asked is past point by then
+// A read that begins and ends while a reply is built: complete_as_of may not be
+// newer than the jobs of the reply. The read is put at each point where the
+// reply asks for the time, and sees a job created since the reply began.
+func TestRepliesAreNotOlderThanTheirCompleteAsOf(t *testing.T) {
+	for name, call := range map[string]func(*queueEnv) (mcp.OpenJobs, int, error){
+		"list_jobs": func(e *queueEnv) (mcp.OpenJobs, int, error) {
+			out, _, err := e.s.toolListJobs(e.Context(), json.RawMessage(`{"status":"queued"}`))
+			if err != nil {
+				return mcp.OpenJobs{}, 0, err
 			}
-			return e.now
-		}
-		out, _, err := e.s.toolListJobs(t.Context(), json.RawMessage(`{"status":"queued"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if asked < point { // the reply was done before
-			break
-		}
-		list := out.(*mcp.JobList)
-		if at := list.OpenJobs.CompleteAsOf; at != nil && time.Time(*at).Equal(e.t0.Add(2*time.Minute)) {
-			if withField++; len(list.Items) != 1 {
-				t.Errorf("read at point %d: complete as of the read that saw the job, and %d jobs listed", point, len(list.Items))
+			return out.(*mcp.JobList).OpenJobs, len(out.(*mcp.JobList).Items), nil
+		},
+		"queue_times": func(e *queueEnv) (mcp.OpenJobs, int, error) {
+			out, _, err := e.s.toolQueueTimes(e.Context(), json.RawMessage(`{}`))
+			if err != nil {
+				return mcp.OpenJobs{}, 0, err
 			}
-		}
-	}
-	if withField == 0 {
-		t.Fatal("no reply had the time of the read in between")
+			return out.(*mcp.QueueTimes).OpenJobs, out.(*mcp.QueueTimes).QueuedNow, nil
+		},
+		"fleet_summary": func(e *queueEnv) (mcp.OpenJobs, int, error) {
+			out, _, err := e.s.toolFleetSummary(e.Context(), json.RawMessage(`{}`))
+			if err != nil {
+				return mcp.OpenJobs{}, 0, err
+			}
+			return out.(*mcp.FleetSummary).OpenJobs, out.(*mcp.FleetSummary).Live.Waiting, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			created, seen, missed := 90*time.Second, 0, 0
+			for point := 1; ; point++ {
+				e := queueTest(t, "acme/web")
+				e.read(time.Minute)
+				e.hub.add("acme/web", 1, e.t0.Add(created), "queued", selfHosted, "queued")
+				asked := 0
+				e.s.Now = func() time.Time {
+					if asked++; asked == point {
+						e.read(2 * time.Minute) // asks too: asked is past point by then
+					}
+					return e.now
+				}
+				open, jobs, err := call(e)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if asked < point { // the reply was done before
+					break
+				}
+				if open.CompleteAsOf == nil {
+					continue // a read while the state itself is read: not known
+				}
+				switch at := time.Time(*open.CompleteAsOf).Sub(e.t0); {
+				case jobs == 1:
+					seen++
+				case at >= created:
+					t.Errorf("read at point %d: complete as of %s without the job created at %s", point, at, created)
+				default:
+					missed++
+				}
+			}
+			// queue_times counts what waits up to the end of the reply.
+			if seen == 0 || (missed == 0) != (name == "queue_times") {
+				t.Fatalf("the job was in %d replies and too new for %d: one case is not tested", seen, missed)
+			}
+		})
 	}
 }

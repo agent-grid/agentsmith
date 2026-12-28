@@ -129,7 +129,8 @@ var openJobsSchema = Obj(map[string]Schema{
 	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state: jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
 	"list_capped":  Bool("The list of open runs of a watched repository is not known in full: as runs_unread, but how many is not known. Absent when false."),
 	"never_synced": Bool("No full GitHub sync has succeeded yet with this credential: the waiting jobs are not known. Absent when false."),
-	"complete_as_of": timeS("Every open run of the watched repositories, with all its jobs, was read from GitHub at this time or later. The one time to go by before you stop or drain a machine because nothing waits: check its age again right before. " +
+	"complete_as_of": timeS("Every run that GitHub lists as queued or in progress in the watched repositories, with all its jobs, was read from GitHub at this time or later; a run held for an approval is not among them. " +
+		"The one time to go by before you stop or drain a machine because nothing waits: check its age again right before. With list_jobs also ask for window 7d, since it leaves out older jobs, and read every page; queue_times.queued_now counts them all. " +
 		"Absent while anything is missing or over 90 seconds old, or sync is stale or paused: the queue is then not known in full, not empty."),
 }, "stale", "read_stale")
 
@@ -895,7 +896,7 @@ var JobRowSchema = Obj(map[string]Schema{
 	"id": Int("GitHub job id."), "repo": Untrusted("owner/repo."), "workflow": Untrusted(""),
 	"name": Untrusted("Job name."), "branch": Untrusted(""), "status": Str(""), "conclusion": Str(""),
 	"created_at": timeS(""), "started_at": timeS("Absent when no runner has started the job, also on a finished job that never got one."), "completed_at": timeS(""),
-	"queue_s":    Int("Wait for a runner: until it started. On a job still waiting: until confirmed_at, when GitHub was last read for it, not now; it may have started since. A job cancelled while it waited: until the cancel. Absent on any other finished job that never got a runner."),
+	"queue_s":    Int("Wait for a runner: until it started. On a job still waiting: from its creation, or from when an approval or its concurrency group let it go, until confirmed_at, when GitHub was last read for it, not now; it may have started since. A job cancelled while it waited: until the cancel. Absent on any other finished job that never got a runner."),
 	"duration_s": Int("Absent on a job that never started."), "ran_on": Enum(RanOnText, RanOnValues...),
 	"provider": Untrusted("Who supplied the runner: fleet, own-no-agent, github, github-larger, blacksmith, depot, namespace, warpbuild, buildjet, ubicloud, custom:<name> (a rule in Settings) or other (can't be identified)."),
 	"machine":  machineRefSchema, "runner_name": Untrusted(""),
