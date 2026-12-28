@@ -144,7 +144,7 @@ func TestStartReadPoll(t *testing.T) {
 				}
 				l.restart()
 			}
-			l.wantStartPolled(tc.power, since)
+			l.wantStartPolled(tc.power, since, 0, tc.state == store.StartUnknown)
 			a := l.auto()[0]
 			rows, err := l.e.st.OpenScalerActions(t.Context(), l.e.now())
 			if err != nil || len(rows) != 1 || rows[0].StartState != tc.state || rows[0].StartReadError != nil ||
