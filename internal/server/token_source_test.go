@@ -547,6 +547,22 @@ func TestTokenSourceConfigValidate(t *testing.T) {
 	}
 }
 
+// A token that GitHub refuses within a minute of its renewal is not renewed at
+// once: the refusal is known with the drop, so a request beside it can't renew
+// it in between. An older one is due at once.
+func TestARefusedTokenIsDroppedWithItsReason(t *testing.T) {
+	for age, wait := range map[time.Duration]time.Duration{30 * time.Second: time.Minute, 2 * time.Minute: 0} {
+		ts := &tokenSource{}
+		ts.succeeded(jobTestNow, installationToken{token: "ghs_TESTTOKEN", expiresAt: jobTestNow.Add(time.Hour)})
+		_, version, _ := ts.current(jobTestNow)
+		now := jobTestNow.Add(age)
+		dropped, fresh := ts.drop(version, now)
+		if in := ts.next().Sub(now); !dropped || fresh != (wait > 0) || in != wait || ts.due(now, "") != (wait == 0) {
+			t.Errorf("%s old: dropped %v, fresh %v, next attempt in %s, want %s", age, dropped, fresh, in, wait)
+		}
+	}
+}
+
 // Attempts while renewing fails: 1, 2, 4, 8, then every 15 minutes; a token
 // that comes with little life left is renewed halfway, not in a loop.
 func TestTokenRenewalTimes(t *testing.T) {

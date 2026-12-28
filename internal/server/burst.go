@@ -184,7 +184,15 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	// A job of a run that only the last read skipped holds no stop by that rule,
 	// but it is not seen, so it counts for no VM here.
 	in.Incomplete = in.Stale || store.QueueHoldsStops(gh.Queue, now) != "" || len(unseen) > 0
-	in.Last = lastBurstWanted(samples)
+	var since int64
+	if _, err := s.Store.GetState(ctx, store.StateBurstSince, &since); err != nil {
+		return nil, err
+	}
+	on := time.Unix(since, 0)
+	if store.Ahead(on, now) { // the clock was set back since: when is not known
+		on = time.Time{}
+	}
+	in.Last = lastBurstWanted(samples, on)
 	public := s.publicRepos(ctx, now)
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
@@ -209,11 +217,15 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	return out, nil
 }
 
-// lastBurstWanted is the last recorded decision in samples (oldest first), 0
-// for none. Its age does not matter: a stale decision is not recorded, and the
+// lastBurstWanted is the last decision in samples (oldest first) recorded since
+// burst was last switched on, 0 for none: while it was off nothing was kept.
+// Its age does not matter otherwise: a stale decision is not recorded, and the
 // first read after a pause is one that may miss jobs.
-func lastBurstWanted(samples []store.QueueSample) int {
+func lastBurstWanted(samples []store.QueueSample, since time.Time) int {
 	for _, q := range slices.Backward(samples) {
+		if q.T.Before(since) {
+			break
+		}
 		if q.BurstWanted != nil {
 			return *q.BurstWanted
 		}

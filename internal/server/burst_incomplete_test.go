@@ -83,6 +83,52 @@ func TestBurstGivesNoVMUpOnAnIncompleteRead(t *testing.T) {
 		}
 		e.wants(1, 0, "")
 	})
+	t.Run("switched off and on again", func(t *testing.T) {
+		e := start(t)
+		mode := func(m string) {
+			if err := e.s.Store.UpdateBurstSettings(t.Context(), "", store.ActorDashboard, e.now,
+				func(cur api.BurstSettings, _ func() (bool, error)) (api.BurstSettings, error) {
+					cur.Mode = m
+					return cur, nil
+				}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.hub.add("acme/web", 100, e.now.Add(time.Second), "queued", selfHosted, "queued") // the list has changed
+		e.hub.edit(func() { e.hub.morePages = true })
+		e.now = e.now.Add(10 * time.Second)
+		mode(api.BurstOn) // not from off: the count stays
+		e.read(2 * time.Minute)
+		e.wants(3, 2, "")
+		e.now = e.now.Add(10 * time.Second)
+		mode(api.BurstOff)
+		mode(api.BurstDryRun)
+		e.wants(1, 0, "") // none of before
+		e.hub.add("acme/web", 101, e.now.Add(time.Second), "queued", selfHosted, "queued")
+		e.read(3 * time.Minute)
+		if e.holds() == "" {
+			t.Fatalf("the read is complete: %+v", e.status().Queue)
+		}
+		e.wants(1, 0, "")
+	})
+	t.Run("the clock is set back after switching on", func(t *testing.T) {
+		e := start(t)
+		on := func(m string) func(api.BurstSettings, func() (bool, error)) (api.BurstSettings, error) {
+			return func(cur api.BurstSettings, _ func() (bool, error)) (api.BurstSettings, error) {
+				cur.Mode = m
+				return cur, nil
+			}
+		}
+		for _, m := range []string{api.BurstOff, api.BurstDryRun} { // by a clock an hour ahead
+			if err := e.s.Store.UpdateBurstSettings(t.Context(), "", store.ActorDashboard, e.now.Add(time.Hour), on(m)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e.hub.add("acme/web", 100, e.now.Add(time.Second), "queued", selfHosted, "queued") // the list has changed
+		e.hub.edit(func() { e.hub.morePages = true })
+		e.read(2 * time.Minute)
+		e.wants(3, 2, "")
+	})
 	t.Run("runs that only the last read skipped", func(t *testing.T) {
 		const n = 40
 		e := newQueueEnv(t, "acme/web")
@@ -101,7 +147,7 @@ func TestBurstGivesNoVMUpOnAnIncompleteRead(t *testing.T) {
 		e.wants(n, 0, "")
 		// GitHub is slow, so the read ends at its time limit. What it skipped
 		// is 60 s old, which holds no stop.
-		e.hub.edit(func() { e.hub.gate = func(string) { e.pass(3 * time.Second) } })
+		e.hub.edit(func() { e.hub.gate = func(string) { e.pass(2500 * time.Millisecond) } })
 		e.read(2 * time.Minute)
 		if b := e.burst(); e.holds() != "" || b.EarlierRead == nil || b.Wanted != n || b.Kept != b.EarlierRead.Jobs {
 			t.Fatalf("stops held: %q, %+v, earlier read %+v", e.holds(), b, b.EarlierRead)

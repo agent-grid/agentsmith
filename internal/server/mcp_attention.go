@@ -302,7 +302,7 @@ func (s *Server) attention(ctx context.Context) (mcp.Attention, error) {
 				}
 			}
 		}
-		if !syncSaid && !overdue && !said && !s.Cfg.Demo {
+		if !syncSaid && !overdue && !said && !s.Cfg.Demo && len(settings.WatchedRepos) > 0 {
 			if it := queueIncomplete(status.Queue, settings.Burst, now); it != nil {
 				add(*it)
 			}

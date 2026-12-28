@@ -174,12 +174,12 @@ type EarlierRead struct {
 }
 
 // earlierReadSchema describes an EarlierRead of the count named of.
-func earlierReadSchema(of string) Schema {
+func earlierReadSchema(of string, more ...string) Schema {
 	s := Obj(map[string]Schema{
 		"jobs":    Int("How many."),
 		"read_at": timeS("The oldest of those reads."),
 	}, "jobs", "read_at")
-	s["description"] = "Of " + of + ", jobs last read from GitHub before the last sync, because many open runs are re-read in turns. They are counted; some may have finished since read_at. Absent when none."
+	s["description"] = "Of " + of + ", jobs last read from GitHub before the last sync, because many open runs are re-read in turns. They are counted; some may have finished since read_at. " + strings.Join(append(more, "Absent when none."), " ")
 	return s
 }
 
@@ -807,7 +807,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 	"burst": Obj(burstNoAgentSchema(map[string]Schema{
 		"mode":     Enum("dry_run: it only shows what it would start; no VM is created.", api.BurstDryRun),
 		"wanted":   Int("Cloud VMs the waiting jobs call for now, and kept, within the limits."),
-		"kept":     Int("Of wanted, VMs in no group: the last read of the queue may have missed waiting jobs, so wanted does not fall below the last recorded count, within the limits and while under half of each daily limit is used. Absent when 0."),
+		"kept":     Int("Of wanted, VMs in no group: the last read of the queue may have missed waiting jobs, so wanted does not fall below the last count recorded since on-demand VMs were last switched on, within the limits and while under half of each daily limit is used. Absent when 0."),
 		"unserved": Int("Overdue jobs a VM could take that a limit (reason) leaves waiting."),
 		"reason":   Enum("What holds wanted down for the whole fleet; absent when nothing does.", api.BurstReasonStale, api.BurstReasonHoursCap, api.BurstReasonSpendCap, api.BurstReasonMaxVMs),
 		"groups": Arr(Obj(map[string]Schema{
@@ -827,7 +827,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"hours_covered_24h": Num("Hours of the last 24 with a recorded decision; the rest is unknown, not zero."),
 		"usd_24h":           Num("What vm_hours_24h costs in US dollars at the hourly price set in Settings: an estimate, not a bill."),
 		"max_usd_per_day":   Num("The daily spend cap set in Settings."),
-		"earlier_read":      earlierReadSchema("the jobs in groups; wanted leaves these out"),
+		"earlier_read":      earlierReadSchema("the jobs in groups", "They call for no VM, but kept VMs in wanted may be there for them, so don't add them to wanted."),
 		"existing_no_agent": Int("Online runners without an agent that carry a burst pool's labels and serve one of its repos: counted as VMs that exist, so wanted is at most the VM limit less these. Absent when 0."),
 	}), "mode", "wanted", "unserved", "groups", "peak_vms_24h", "peak_unserved_24h", "vm_hours_24h", "hours_covered_24h", "usd_24h", "max_usd_per_day"),
 }, "as_of", "window", "machines", "runners", "jobs", "coverage_pct", "hosted_minutes", "other_minutes", "runner_minutes", "agents", "draining", "github", "server_version", "live", "waiting", "open_jobs", "sample_window", "capability")

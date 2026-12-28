@@ -255,6 +255,28 @@ func TestIncompleteReadsAreSaid(t *testing.T) {
 			t.Errorf("held %q, queue %+v", e.holds(), q)
 		}
 	})
+	// The full sync fails, so there is none with this credential yet:
+	// queue_read_stale says that.
+	t.Run("before the first full sync", func(t *testing.T) {
+		e := newQueueEnv(t, "acme/web")
+		e.hub.edit(func() { e.hub.fail = func(p string) bool { return p == "/repos/acme/web" } })
+		_, _ = e.s.pollCycle(t.Context())
+		e.appPace()
+		e.read(time.Minute)
+		if q := e.status().Queue; !q.NeverSynced || q.ReadAt == nil || e.holds() == "" || q.IncompleteSince != nil {
+			t.Fatalf("held %q, queue %+v", e.holds(), q)
+		}
+	})
+	t.Run("no repository is watched any more", func(t *testing.T) {
+		e := open(t)
+		if err := e.s.Store.PutSetting(t.Context(), store.SettingWatchedRepos, []string{}); err != nil {
+			t.Fatal(err)
+		}
+		if e.status().Queue.IncompleteSince == nil {
+			t.Fatal("no row")
+		}
+		said(e, false, "nothing is read")
+	})
 	t.Run("another credential", func(t *testing.T) {
 		e := open(t)
 		if err := e.s.Store.PutSecret(t.Context(), store.SecretGitHubToken, "asa_TESTTOKEN2"); err != nil {

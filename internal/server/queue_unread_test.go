@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -593,6 +594,122 @@ func TestAFinishedRunCostsOneRequest(t *testing.T) {
 	}
 }
 
+// Finished runs that earlier reads left out are read outside a full sync, and
+// only while less than half of the fast read's hour is used. Those that the
+// read itself finds to have ended are read in any case.
+func TestLeftoverFinishedRunsLeaveHalfOfTheHour(t *testing.T) {
+	for name, tc := range map[string]struct {
+		used   func(limit int) int
+		inSync bool
+		left   int // of 3 runs
+	}{
+		"room":               {func(int) int { return 0 }, false, 0},
+		"room for one":       {func(limit int) int { return limit/2 - 1 }, false, 2},
+		"half is used":       {func(limit int) int { return limit / 2 }, false, 3},
+		"during a full sync": {func(int) int { return 0 }, true, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := queueTest(t, "acme/web")
+			e.appPace()
+			var ended []*hubRun
+			for i := range 4 {
+				ended = append(ended, e.hub.add("acme/web", int64(i+1), e.t0, "in_progress", selfHosted, "in_progress"))
+			}
+			e.read(time.Minute)
+			end := func(at time.Time, runs ...*hubRun) {
+				e.hub.edit(func() {
+					for _, hr := range runs {
+						hr.run.Status, hr.run.Conclusion, hr.run.Updated = "completed", "success", at
+						hr.jobs[0].Status, hr.jobs[0].Conclusion, hr.jobs[0].Completed = "completed", "success", &at
+					}
+				})
+			}
+			open := func() (n int) {
+				if err := e.s.Store.DB.QueryRow(`SELECT COUNT(*) FROM jobs WHERE status<>'completed'`).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			// The job lists of three can't be read: they are left out.
+			end(e.now.Add(time.Second), ended[:3]...)
+			e.hub.edit(func() {
+				e.hub.fail = func(p string) bool { return strings.HasSuffix(p, "/jobs") && !strings.HasSuffix(p, "/runs/4/jobs") }
+			})
+			e.read(2 * time.Minute)
+			if q := e.status().Queue; open() != 4 || q.Failed || q.RunsUnread != 0 {
+				t.Fatalf("%d open jobs, %+v", open(), q)
+			}
+			end(e.now.Add(time.Second), ended[3])
+			e.hub.edit(func() { e.hub.fail = nil })
+			e.now = e.t0.Add(3 * time.Minute)
+			cred, err := e.s.pollingCredential(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			hour, err := e.s.hourlyLimit(t.Context(), cred)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// What this read itself needs: the changed list, the run that left
+			// it and its jobs.
+			const own = 3
+			if err := e.s.editGitHubBudget(t.Context(), cred.BudgetKey, func(b *githubBudget) error {
+				b.FastMinutes = map[int64]int{e.now.Add(-30 * time.Minute).Unix(): max(tc.used(cred.queueLimit(hour))-own, 0)}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.s.fastRead(t.Context(), e.now, tc.inSync); err != nil {
+				t.Fatal(err)
+			}
+			if q := e.status().Queue; open() != tc.left || q.Failed || q.PauseReason != "" || e.holds() != "" {
+				t.Fatalf("%d runs left, want %d: %+v", open(), tc.left, q)
+			}
+		})
+	}
+}
+
+// noToken is an App token that can't be used.
+type noToken struct{ asked atomic.Int64 }
+
+func (a *noToken) Token(context.Context) (string, any, error) {
+	a.asked.Add(1)
+	return "", nil, errAppTokenDown
+}
+func (a *noToken) Unauthorized(context.Context, any) error { return errAppTokenDown }
+
+// Without an App token no finished run and no long wait can be read: the first
+// four, or the first, say so, and the rest are not tried.
+func TestFinishedRunsStopWithoutAToken(t *testing.T) {
+	e := queueTest(t, "acme/web")
+	for i := range 3 {
+		e.hub.add("acme/web", int64(100+i), e.t0.Add(-12*time.Minute), "waiting", selfHosted, "queued")
+	}
+	e.full()
+	e.now = e.t0.Add(2 * time.Minute)
+	cred, err := e.s.pollingCredential(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := queueCycle{server: e.s, ctx: t.Context(), req: t.Context(), now: e.now, perRead: 50, until: e.now.Add(time.Minute)}
+	if c.client, err = e.s.newFastClient(cred, func(int) {}); err != nil {
+		t.Fatal(err)
+	}
+	auth := &noToken{}
+	c.client.Auth = auth
+	var runs []openRun
+	for i := range 3 * queueParallel {
+		runs = append(runs, openRun{repo: "acme/web", run: github.Run{ID: int64(i + 1)}, listed: true})
+	}
+	if c.readEnded(runs) || auth.asked.Load() != queueParallel {
+		t.Fatalf("%d requests tried", auth.asked.Load())
+	}
+	auth.asked.Store(0)
+	if c.confirmLongWaits(); auth.asked.Load() != 1 {
+		t.Fatalf("%d long waits tried", auth.asked.Load())
+	}
+}
+
 // A run that left both lists has not always finished: GitHub holds it back, here
 // for an approval, while another of its jobs waits for a runner. That job is
 // read at once, also with no request to spare.
@@ -691,33 +808,35 @@ func TestTheDeadlineCutsAGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The newest run comes first in the group, and is still open at the deadline,
-	// after the other three were answered.
-	var others sync.WaitGroup
-	others.Add(queueParallel - 1)
+	// after the client has stored the answers for the other three.
+	var first sync.Once
+	stored, over := 0, make(chan struct{})
 	e.hub.edit(func() {
 		e.hub.paths = nil
 		e.hub.gate = func(p string) {
-			if strings.HasSuffix(p, fmt.Sprintf("/runs/%d/jobs", runs)) {
-				others.Wait()
-				time.Sleep(200 * time.Millisecond) // the client has the answers
-				cancel()
-				time.Sleep(50 * time.Millisecond)
+			if !strings.HasSuffix(p, "/jobs") {
+				return
 			}
-		}
-		e.hub.tick = func(p string) {
-			if strings.Contains(p, "/jobs?") && !strings.Contains(p, fmt.Sprintf("/runs/%d/", runs)) {
-				others.Done()
+			first.Do(func() { stored = e.s.jobs.etags.Len() }) // the lists
+			if strings.HasSuffix(p, fmt.Sprintf("/runs/%d/jobs", runs)) {
+				for end := time.Now().Add(10 * time.Second); e.s.jobs.etags.Len() < stored+queueParallel-1 && time.Now().Before(end); {
+					time.Sleep(time.Millisecond)
+				}
+				cancel()
+				<-over // no answer before the read has ended
 			}
 		}
 	})
-	if !c.run([]string{"acme/web"}) || c.err != "" {
+	ok := c.run([]string{"acme/web"})
+	close(over)
+	if !ok || c.err != "" {
 		t.Fatalf("the read failed: %q", c.err)
 	}
 	unread, err := e.s.Store.UnreadRuns(t.Context())
 	if err != nil || len(unread) != runs-queueParallel+1 {
 		t.Fatalf("%d runs unread, want %d: %v", len(unread), runs-queueParallel+1, err)
 	}
-	e.hub.edit(func() { e.hub.gate, e.hub.tick = nil, nil })
+	e.hub.edit(func() { e.hub.gate = nil })
 	e.read(2 * time.Minute)
 	if q := e.status().Queue; q.RunsUnread != 0 || len(e.queue().Ready) != runs || e.holds() != "" {
 		t.Fatalf("after the next read: %+v", q)
