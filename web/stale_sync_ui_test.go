@@ -125,6 +125,7 @@ const page = async (q, tweak = () => {}) => {
 };
 console.log("jobs: " + scopeText(await page("status=queued&limit=200"), "jobs-stale"));
 console.log("empty: " + squash(await page("status=queued&branch=none")));
+for (const n of [1, 2]) console.log("not confirmed: " + scopeText(await page("status=queued&limit=200", d => { d.stale = null; d.items = d.items.slice(0, n).map(j => ({ ...j, unconfirmed: true, last_known: false })); }), "jobs-unconfirmed"));
 const o = await handle("GET", "/api/ui/overview?window=1h", null, "paused");
 const inv = await handle("GET", "/api/ui/runner-labels?runner_groups=acme:41&runner_labels=size-s", null, "paused");
 const sel = { selected: ["size-s"], groups: ["acme:41"], groupsStatus: inv.groups_status, matching: inv.matching, loaded: true, unreported: [], groupOptions: new Map() };
@@ -145,6 +146,8 @@ process.exit(0);`)
 	for _, want := range []string{
 		"jobs: 133 open jobs below last known As of ", "They may have started or finished since.",
 		"No matching jobs. Open jobs are last known, as of ",
+		"it may have finished. Either its run is over and was not read again yet, or the last syncs did not see the job.\n",
+		"they may have finished. Either their run is over and was not read again yet, or the last syncs did not see the jobs.\n",
 		"12 runners in this group with this label · 12 online · 12 busy Runner states are live, from the agents. Runner group membership is as GitHub last verified it.",
 		"106 jobs waiting as of ", "GitHub sync is not current.",
 		"scoped: true Runners with this label now ",

@@ -17,6 +17,10 @@ import (
 // ErrBurstVMsExist refuses what would leave a VM that can't be reached.
 var ErrBurstVMsExist = errors.New("on-demand VMs still exist or are being deleted")
 
+// StateBurstSince is the state key for when burst was last switched on from off
+// (Unix seconds); no row: before this was recorded.
+const StateBurstSince = "burst_since"
+
 // audit_log actions.
 const (
 	AuditBurstSettings        = "burst_settings"
@@ -54,6 +58,12 @@ func (s *Store) UpdateBurstSettings(ctx context.Context, passwordHash, actor str
 	}
 	if err := putSettingTx(ctx, tx, SettingBurst, raw); err != nil {
 		return err
+	}
+	if cur.Mode == api.BurstOff && next.Mode != api.BurstOff {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO state (key, value_json, updated_at) VALUES (?1, ?2, ?2)
+			ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, StateBurstSince, Unix(now)); err != nil {
+			return err
+		}
 	}
 	// The settings hold no credential.
 	if err := auditMCPAccess(ctx, tx, now, actor, AuditBurstSettings, map[string]api.BurstSettings{"old": cur, "new": next}); err != nil {

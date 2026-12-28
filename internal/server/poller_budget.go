@@ -600,6 +600,16 @@ func (b githubBudget) fastPace(now time.Time) float64 {
 	return float64(count) / min(window, now.Sub(first)+time.Minute).Hours()
 }
 
+// fastUsed is how many requests the fast read made in the last hour.
+func (b githubBudget) fastUsed(now time.Time) (used int) {
+	for minute, n := range b.FastMinutes {
+		if time.Unix(minute, 0).Add(budgetWindow).After(now) {
+			used += n
+		}
+	}
+	return used
+}
+
 // queuePerRead is how many counted requests one fast read may make, so that
 // reads at intervalS stay within limit an hour. Runs with waiting jobs are
 // read first (queueCycle.run).

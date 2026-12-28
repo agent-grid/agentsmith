@@ -428,6 +428,11 @@ func (t *tokenSource) succeeded(now time.Time, tok installationToken) {
 func (t *tokenSource) failed(now time.Time, code string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.failLocked(now, code)
+}
+
+// failLocked is failed for a caller that holds mu.
+func (t *tokenSource) failLocked(now time.Time, code string) {
 	if t.failure == "" {
 		t.since = now
 	}
@@ -474,9 +479,9 @@ func (t *tokenSource) checked(repos string) {
 // repositories, and the login may.
 func (t *tokenSource) notInstalled(now time.Time) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.cur, t.failures = installationToken{}, 0
-	t.mu.Unlock()
-	t.failed(now, api.TokenErrNotInstalled)
+	t.failLocked(now, api.TokenErrNotInstalled)
 }
 
 // drop forgets the token of version, which GitHub refused, and makes a new one
@@ -489,7 +494,10 @@ func (t *tokenSource) drop(version int64, now time.Time) (dropped, fresh bool) {
 		return false, false
 	}
 	t.cur, t.renewAt = installationToken{}, now
-	return true, now.Sub(t.obtained) < time.Minute
+	if fresh = now.Sub(t.obtained) < time.Minute; fresh {
+		t.failLocked(now, api.TokenErrRefused)
+	}
+	return true, fresh
 }
 
 // retryNow lets the next cycle try again at once (a manual retry).
@@ -703,7 +711,6 @@ func (a appTokenAuth) Unauthorized(ctx context.Context, v any) error {
 	now := a.s.Now().UTC()
 	switch dropped, fresh := t.drop(used, now); {
 	case dropped && fresh:
-		t.failed(now, api.TokenErrRefused)
 		a.s.Log.Warn("GitHub App token could not be renewed", "reason", api.TokenErrRefused)
 	case dropped, !t.usableNow(now):
 		// Not dropped here: a request sent beside this one was refused first and
