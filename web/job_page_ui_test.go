@@ -34,15 +34,15 @@ const words = main => {
 const page = async id => show(await handle("GET", "/api/ui/jobs/" + id, null, "1"));
 `
 
-// Every state of the page, by the mock's jobs 1 to 17: what it must say, and
+// Every state of the page, by the mock's jobs 1 to 18: what it must say, and
 // what it must not. A missing time is never 0, and no job without a runner has one.
 func TestJobPageStates(t *testing.T) {
 	t.Parallel()
 	got := runJS(t, jobPage+`
-for (let id = 1; id <= 17; id++) console.log("== " + id + "\n" + words(await page(id)));
+for (let id = 1; id <= 18; id++) console.log("== " + id + "\n" + words(await page(id)));
 process.exit(0);`)
 	states := strings.Split(got, "== ")
-	if len(states) != 18 {
+	if len(states) != 19 {
 		t.Fatalf("%d states:\n%s", len(states)-1, got)
 	}
 	wait := []string{"Started: Not started yet", "No runner yet"}
@@ -66,6 +66,8 @@ process.exit(0);`)
 		15: {[]string{"No runner yet. The job names no labels, so what it asks for is not known: maybe a runner group.", "Labels asked for: – not available", "Queue time: Waiting 6m 00s"}, []string{"with its labels", "See where"}},
 		16: {[]string{"| Skipped |", "Where: No runner: the job was skipped.", "Created: 14:36 PT", "Started: Never started"}, []string{"Queue", "Duration", "Name:", "Why here"}},
 		17: {[]string{"| Passed |", "Where: No runner: GitHub lists a check made by an app here.", "Created: 14:36 PT", "Finished: 14:37 PT"}, []string{"Started:", "Never", "Queue", "Duration", "took"}},
+		// Let go by an approval after five days: it waits for a runner since then (#686).
+		18: {append(wait, "| Queued |", "Held until: 14:36 PT, 6m ago", "Queue time: Waiting 5m 00s"), []string{"Finished", "Duration", "Waiting 5d"}},
 	} {
 		s := states[id]
 		for _, w := range c.want {
@@ -184,20 +186,4 @@ assert.equal(data(), undefined);
 hold = null;
 await pageCtx.reload({ quiet: true });
 assert.equal(data(), "all all all");`)
-}
-
-// A job that an approval let go days after it was created says until when it
-// was held, and waits from then (#686).
-func TestJobPageHeldUntil(t *testing.T) {
-	t.Parallel()
-	got := runJS(t, jobPage+`
-const j = await handle("GET", "/api/ui/jobs/3", null, "1");
-console.log("before: " + words(show(j)).includes("Held until"));
-console.log(words(show({ ...j, created_at: "2026-12-17T22:42:00Z", released_at: "2026-12-22T22:36:00Z", confirmed_at: "2026-12-22T22:41:00Z" })));
-process.exit(0);`)
-	for _, want := range []string{"before: false", "Held until: 14:36 PT, 6m ago", "Queue time: Waiting 5m 00s"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("no %q in\n%s", want, got)
-		}
-	}
 }
