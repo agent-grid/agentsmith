@@ -220,7 +220,11 @@ func (m Machine) MayWake(req string) bool {
 
 // serving: work for req would reach it now.
 func (m Machine) serving(req string) bool {
-	return m.Power == On && !m.Draining && !m.HandsOff && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online && s.Serves[req] })
+	return !m.HandsOff && m.listening(req)
+}
+
+func (m Machine) listening(req string) bool {
+	return m.Power == On && !m.Draining && slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.Online && s.Serves[req] })
 }
 
 // Open is a start or stop decided earlier that is not over.
@@ -258,7 +262,8 @@ type ListenerMiss struct {
 // Expired releases the demand, not the reservation for the machine. Only
 // a confirmed start has a known outcome from which to count the deadline.
 func (o Open) Expired(now time.Time) bool {
-	return !o.Failed && !o.Confirmed.IsZero() && o.Late(now)
+	// A released claim does not shorten a late confirmation's own clock.
+	return !o.Stop && !o.DryRun && !o.Failed && !o.Confirmed.IsZero() && !now.Before(o.due())
 }
 
 // AwaitingListeners names shared starts that can still benefit from an
@@ -285,16 +290,19 @@ func (in Input) AwaitingListeners() map[string]bool {
 func (in Input) ReleasedStarts() []int64 {
 	var ids []int64
 	for _, o := range in.Open {
-		if !o.Expired(in.Now) {
+		if !o.Expired(in.Now) && !o.Released {
 			continue
 		}
-		for _, m := range in.Machines {
-			if m.Listed && m.ID == o.Machine {
-				m, _ = m.After(in.Known[m.ID])
-				if m.Power != On || !in.returned(m, o) {
-					ids = append(ids, o.ID)
-				}
+		// An assigned listener can return even after the job was released.
+		// The transaction may pass over only the rows checked here.
+		if !slices.ContainsFunc(in.Machines, func(m Machine) bool {
+			if !m.Listed || m.ID != o.Machine {
+				return false
 			}
+			m, _ = m.After(in.Known[m.ID])
+			return m.Power == On && in.returned(m, o)
+		}) {
+			ids = append(ids, o.ID)
 		}
 	}
 	return ids
@@ -382,7 +390,7 @@ func (in Input) ExcludedRoutes() map[string][]string {
 	out := map[string][]string{}
 	seen := map[string]bool{}
 	for _, w := range in.Demand {
-		if w.Unknown || w.Held || seen[w.Requires] {
+		if !in.CanStart(w) || seen[w.Requires] {
 			continue
 		}
 		seen[w.Requires] = true
@@ -391,7 +399,9 @@ func (in Input) ExcludedRoutes() map[string][]string {
 			if !m.serves(w.Requires) {
 				continue
 			}
-			if !m.HandsOff && (m.serving(w.Requires) || m.Listed && m.MayWake(w.Requires)) {
+			// The owner can exclude power changes while a listener
+			// still serves jobs. That exclusion is not why the job waits.
+			if m.listening(w.Requires) || !m.HandsOff && m.Listed && m.MayWake(w.Requires) {
 				excluded = nil
 				break
 			}

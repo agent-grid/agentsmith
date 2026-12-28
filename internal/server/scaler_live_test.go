@@ -81,10 +81,18 @@ func (p *fakePower) Start(_ context.Context, id string, dispatched func()) error
 }
 
 func (p *fakePower) StartOnce(ctx context.Context, id, request string, look func() bool) azureStop {
+	p.mu.Lock()
+	signIn := p.beforePost
+	p.mu.Unlock()
+	if signIn != nil {
+		if err := signIn(); err != nil {
+			return azureStop{Code: powerCode(err)}
+		}
+	}
 	if request == "" || !look() {
 		return azureStop{}
 	}
-	err := p.Start(ctx, id, nil)
+	err := p.act("start", id, vmRunning, nil)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err == nil {

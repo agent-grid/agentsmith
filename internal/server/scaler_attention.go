@@ -135,6 +135,19 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			add("making_room", mcp.SeverityInfo, a.MachineID, a.SentAt,
 				"Job %s could not start because of %s. A stop was requested for %s because it could run none of the waiting jobs. %s", a.Demand[0], limit, name(a.MachineID), progress)
 		}
+		if a.Action == "start" && a.EndedAt == nil && a.StartPowerSince > 0 {
+			since := store.Time(a.StartPowerSince)
+			took := humanDur(max(0, now.Sub(since)))
+			switch a.StartPower {
+			case string(vmStopped):
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "%s has been stopped but allocated for %s. It still counts against the cost and machine limits. Check for work, then deallocate it in Azure and settle the start if still open.", name(a.MachineID), took)
+				continue
+			case string(vmUnknown):
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "Power of %s has been unknown for %s. It still counts against the cost and machine limits. Restore read access and check the VM in Azure before settling the start.", name(a.MachineID), took)
+				signIn = signIn || a.Error == azureCredential
+				continue
+			}
+		}
 		switch {
 		case ended && a.Ended == scaler.EndFailed:
 			why := ""

@@ -1,6 +1,7 @@
 package scaler
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -127,5 +128,36 @@ func TestHandsoffRoute(t *testing.T) {
 	}
 	if r := Recheck(in, m.ID, true, ""); r.Reason != WorkWaits {
 		t.Fatalf("ordinary route should hold stops again: %+v", r)
+	}
+}
+
+func TestHandsoffReleased(t *testing.T) {
+	o := Open{ID: 5, Machine: "first", At: t0.Add(-20 * time.Minute), Sent: t0.Add(-20 * time.Minute), Confirmed: t0, Released: true, Takes: []string{"1"}}
+	in := Input{Now: t0, Settings: rules(), Open: []Open{o}, Machines: []Machine{off("first", 1)}, Demand: []Demand{waits("1", time.Hour)}}
+	if o.Expired(t0) || !o.Expired(t0.Add(StartTimeout)) {
+		t.Error("releasing work shortened the listener deadline")
+	}
+	if !slices.Contains(in.ReleasedStarts(), o.ID) {
+		t.Error("missing runner blocks replacement")
+	}
+	in.Machines[0] = idle("first", 1, time.Minute)
+	if len(in.ReleasedStarts()) != 0 {
+		t.Error("returned runner permits replacement")
+	}
+	in.Open[0].Confirmed = time.Time{}
+	in.Open[0].PendingRequest = true
+	if len(in.ReleasedStarts()) != 0 {
+		t.Error("pending runner permits replacement")
+	}
+	in.Machines[0].HandsOff = true
+	in.HandsOffVersion = 1
+	if len(in.ExcludedRoutes()) != 0 {
+		t.Error("online runner should not blame the exclusion")
+	}
+	in.Machines[0] = off("first", 1)
+	in.Machines[0].HandsOff = true
+	in.Demand[0].Since = t0
+	if len(in.ExcludedRoutes()) != 0 {
+		t.Error("job has not waited long enough")
 	}
 }

@@ -93,6 +93,7 @@ func (s *Server) handsOffAlerts(ctx context.Context, set api.ScalerSettings, p s
 			a.Text += "Idle wait is " + wait + "."
 		}
 		if private || a.Severity == "warning" {
+			a.Text = strings.TrimSpace(a.Text)
 			out = append(out, a)
 		}
 	}

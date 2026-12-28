@@ -788,6 +788,8 @@ ALTER TABLE scaler_actions ADD COLUMN start_state TEXT NOT NULL DEFAULT '';
 ALTER TABLE scaler_actions ADD COLUMN start_operation TEXT NOT NULL DEFAULT '';
 ALTER TABLE scaler_actions ADD COLUMN start_op_end INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE scaler_actions ADD COLUMN start_released INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scaler_actions ADD COLUMN start_power TEXT NOT NULL DEFAULT '';
+ALTER TABLE scaler_actions ADD COLUMN start_power_since INTEGER NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX scaler_start_request ON scaler_actions(start_request) WHERE start_request<>'';
 CREATE INDEX scaler_handsoff_audit ON audit_log(id) WHERE action='scaler_handsoff';
 `,

@@ -325,6 +325,7 @@ func TestHandsoffOpen(t *testing.T) {
 	if err != nil || r.State != StartSending || r.SentAt != now.Unix() {
 		t.Fatal(r, err)
 	}
+	r.Power = "deallocated"
 	if err := s.RecordStart(ctx, r, StartFailed, "operation_failed", now, now, false); err != nil {
 		t.Fatal(err)
 	}
@@ -425,5 +426,35 @@ func TestHandsoffRetained(t *testing.T) {
 	}
 	if _, err := s.RepairHandsOff(ctx, p.Version, true, now); err == nil {
 		t.Fatal("repaired over an open hold")
+	}
+}
+
+func TestHandsoffReleased(t *testing.T) {
+	s, p, now := controlled(t)
+	ctx := t.Context()
+	send := func(id, vm string, released ...int64) (int64, error) {
+		a := api.ScalerAction{Action: "start", MachineID: id, AzureID: vm, At: now, Takes: []string{"1"}}
+		err := s.SendScalerAction(ctx, now, &a, ScalerCheck{HandsOffVersion: p.Version, ReleasedStarts: released})
+		return a.ID, err
+	}
+	id, err := send("m1", "vm-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DB.Exec("UPDATE scaler_actions SET start_released=1 WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = send("m2", "vm-2"); !errors.Is(err, ErrScalerClaimed) {
+		t.Errorf("missing last proof: %v", err)
+	}
+	if _, err = s.DB.Exec("UPDATE scaler_actions SET ended_at=?, ended='on' WHERE id=?", Unix(now), id); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := s.ScalerWoken(ctx, now, true)
+	if err != nil || !got["1"] {
+		t.Error("lost successful return", got, err)
+	}
+	if _, err = send("m2", "vm-2", id); !errors.Is(err, ErrScalerClaimed) {
+		t.Fatalf("duplicate after success: %v", err)
 	}
 }

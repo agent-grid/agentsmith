@@ -160,7 +160,7 @@ func (s *Server) followActions(ctx context.Context) {
 // ends it too: its machine's agent calls (done), or it does not (failed).
 func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over map[int64]bool, err error) {
 	confirmed := slices.DeleteFunc(slices.Clone(open), func(a api.ScalerAction) bool {
-		return a.Kind != api.ScalerAuto || a.Action != "start" || a.EndedAt != nil || a.Stage != store.ScalerConfirmed
+		return a.Kind != api.ScalerAuto || a.Action != "start" || a.EndedAt != nil || a.Stage != store.ScalerConfirmed || startPowerBlocked(a)
 	})
 	if len(confirmed) == 0 {
 		return nil, nil
@@ -272,6 +272,23 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 	vm, err := s.actionVM(ctx, row)
 	if ctx.Err() != nil {
 		return
+	}
+	// A confirmed enrolled start still costs money while allocated.
+	// Keep following a stopped or unreadable VM even with the mode off.
+	if row.RequestID != "" && (err != nil || vm.Power != vmDeallocated) {
+		observed := vm.Power
+		if err != nil || observed == "" {
+			observed = vmUnknown
+		}
+		if string(observed) != row.StartPower {
+			if e := s.Store.ObserveStartPower(ctx, row.ID, string(observed), s.Now()); e != nil {
+				s.Log.Warn("could not store confirmed start power", "row", row.ID, "err", e)
+				return
+			}
+		}
+		if observed != vmRunning {
+			return
+		}
 	}
 	missing := err != nil && powerCode(err) == azureNotFound
 	if s.vmGone(row.ID, missing) {
@@ -495,8 +512,13 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		}
 		s.Log.Info("scaler", "row", row.ID, "action", row.Action, "machine_id", row.MachineID, "stage", row.Stage, "try", row.Tries,
 			"decided_at", row.At, "sent_at", *row.SentAt)
-		if err := s.Store.ClearMachineStopped(ctx, row.MachineID); err != nil {
-			s.Log.Warn("could not clear that a machine was stopped on purpose", "machine_id", row.MachineID, "err", err)
+		clearMark := func() {
+			if err := s.Store.ClearMachineStopped(ctx, row.MachineID); err != nil {
+				s.Log.Warn("could not clear that a machine was stopped on purpose", "machine_id", row.MachineID, "err", err)
+			}
+		}
+		if row.RequestID == "" {
+			clearMark()
 		}
 		callCtx, cancel := context.WithTimeout(ctx, azureCall)
 		var called time.Time
@@ -507,8 +529,13 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			})
 			s.startAnswer(ctx, *row, answer)
 			if !answer.Sent {
-				called = time.Time{}
+				cancel()
+				if answer.Code == "" {
+					return no(refusedGitHub, "slow")
+				}
+				return no(refusedAzure, answer.Code)
 			}
+			clearMark()
 		} else {
 			err = power.Start(callCtx, vmID, func() { called = s.Now() })
 		}

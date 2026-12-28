@@ -623,6 +623,13 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		}
 		s.Log.Warn("could not read what the machines cost today: none is started", "err", err)
 	}
+	// Never invent an on event from a failed request. While its power is
+	// uncertain use the existing full-day bound for missing charge data.
+	for _, o := range in.Open {
+		if o.PendingRequest && !o.Failed && !o.Stop && listed[o.Machine] {
+			silent = append(silent, o.Machine)
+		}
+	}
 	for _, id := range silent {
 		if !slices.Contains(spend.NotRecorded, id) {
 			spend.NotRecorded = append(spend.NotRecorded, id)
@@ -653,7 +660,7 @@ func (s *Server) scalerOpen(ctx context.Context, now time.Time) (out []scaler.Op
 		}
 		o := scaler.Open{ID: a.ID, Machine: a.MachineID, Stop: a.Action == "stop", DryRun: a.Kind == api.ScalerDryRun,
 			At: a.At, Requires: a.Requires, Demand: a.Demand, Takes: a.Takes, Failed: a.EndedAt != nil,
-			PendingRequest: a.RequestID != "" && a.ConfirmedAt == nil, Released: a.StartReleased}
+			PendingRequest: a.RequestID != "" && (a.ConfirmedAt == nil || startPowerBlocked(a)), Released: a.StartReleased}
 		if a.SentAt != nil {
 			o.Sent = *a.SentAt
 		}

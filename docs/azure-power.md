@@ -15,7 +15,7 @@ These requests, each for one VM named by its full resource id, and one sign-in:
 | `GET` the VM with its instance view | power state, tags and optional VM size for timing history |
 | `POST …/start` | start it |
 | `POST …/deallocate` | stop it and give up its hardware, which ends the compute bill |
-| `GET` the operation that a `deallocate` began | whether Azure still works on it |
+| `GET` the operation that a `deallocate` or an enrolled `start` began | whether Azure still works on it |
 
 It never sends `powerOff`: a VM stopped that way keeps its hardware and keeps costing. Disks and a static public address are billed while a VM is deallocated.
 

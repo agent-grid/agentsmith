@@ -269,7 +269,8 @@ func TestHandsoffOperation(t *testing.T) {
 			l.az.set(func() { l.az.state = state; l.az.over = now })
 			l.look()
 			a = l.auto()[0]
-			if state == azureOperationSucceeded && a.Stage != store.ScalerConfirmed || state == azureOperationFailed && a.Ended != "failed" {
+			// Both operations left a running VM. Failure is not a power reading.
+			if a.Stage != store.ScalerConfirmed || a.EndedAt != nil || !slices.Equal(l.powers(), []string{"on 1"}) {
 				t.Fatal(a)
 			}
 			var end int64
@@ -339,7 +340,7 @@ func TestHandsoffSettle(t *testing.T) {
 			}
 			l.az.set(func() { l.az.state = azureOperationFailed })
 		}
-		for _, power := range []azurePowerState{vmRunning, vmStarting, vmUnknown} {
+		for _, power := range []azurePowerState{vmRunning, vmStarting, vmUnknown, vmStopped} {
 			l.az.power(0, power)
 			if settle(true) == nil {
 				t.Fatal(power)

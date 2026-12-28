@@ -175,7 +175,7 @@ const SCALER_WORDS = {
   start_slow: 'was started, no runner online yet',
   start_unresolved: 'start unresolved · check Azure',
   hands_off_wait: 'job waiting · matching machine excluded',
-  hands_off: 'Check the owner’s machine inventory',
+  hands_off: 'check the owner’s machine inventory',
   stop_slow: 'is stopping for long',
   stop_late: 'is not stopped, though due',
   stop_check_slow: 'stays on · job check too slow',

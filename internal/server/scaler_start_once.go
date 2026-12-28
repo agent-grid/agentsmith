@@ -9,6 +9,12 @@ import (
 	"github.com/agent-grid/agentsmith/internal/store"
 )
 
+// Keep a confirmed start under observation if the VM stopped without
+// deallocation, or its last power read was inconclusive.
+func startPowerBlocked(a api.ScalerAction) bool {
+	return a.Action == "start" && a.RequestID != "" && a.StartPower != "" && a.StartPower != string(vmRunning) && a.ConfirmedAt != nil
+}
+
 // The transaction preceding the POST is sufficient to survive a lost reply.
 // On restart followStart only reads. It never re-enters the send path.
 func (s *Server) startAnswer(ctx context.Context, a api.ScalerAction, reply azureStop) {
@@ -35,34 +41,63 @@ func (s *Server) followStart(ctx context.Context, a api.ScalerAction) {
 	if err != nil {
 		return
 	}
-	state, code := store.StartUnknown, a.Error
+	// Never forget a refusal or a terminal failure while waiting for
+	// a separate VM reading, even if the operation later disappears.
+	state, code := store.StartUnknown, ""
+	r.Power = ""
 	var ended time.Time
-	if r.Operation != "" {
+	switch {
+	case r.State == store.StartFailed:
+		state, code = store.StartFailed, a.Error
+	case r.Operation != "":
 		op, over, e := s.stopOperation(ctx, store.StopRequest{AzureID: r.AzureID, Operation: r.Operation})
 		switch {
 		case e != nil:
 			code = powerCode(e)
+			// As for a stop, a permanently inaccessible operation may
+			// use positive evidence of the requested effect. An off
+			// reading cannot disprove a delayed start.
+			if code != azureForbidden && code != azureNotFound && code != azureInvalid {
+				s.recordStartLook(ctx, r, state, code, ended)
+				return
+			}
 		case op == azureOperationSucceeded:
-			state, code, ended = store.StartSucceeded, "", over
+			s.recordStartLook(ctx, r, store.StartSucceeded, "", over)
+			return
 		case op == azureOperationFailed:
 			state, code, ended = store.StartFailed, "operation_failed", over
-		case op == azureOperationOpen:
-			state, code = store.StartRunning, ""
-		}
-	} else {
-		// A power transition may prove the requested effect. A negative
-		// observation alone cannot disprove a delayed POST.
-		vm, e := s.actionVM(ctx, a)
-		switch {
-		case e != nil:
-			code = powerCode(e)
-		case vm.Power == vmRunning:
-			state, code = store.StartSucceeded, ""
-			s.observeRunning(ctx, a, vm, s.Now())
-		case vm.Power == vmStarting:
-			state, code = store.StartRunning, ""
+		default:
+			s.recordStartLook(ctx, r, store.StartRunning, "", ended)
+			return
 		}
 	}
+	vm, e := s.actionVM(ctx, a)
+	switch {
+	case e != nil:
+		r.Power = string(vmUnknown)
+		if state != store.StartFailed {
+			code = powerCode(e)
+		}
+	case vm.Power == vmRunning:
+		r.Power = string(vmRunning)
+		if state != store.StartFailed {
+			state, code = store.StartSucceeded, ""
+		}
+		s.observeRunning(ctx, a, vm, s.Now())
+	case vm.Power == vmStarting:
+		r.Power = string(vmStarting)
+		if state != store.StartFailed {
+			state = store.StartRunning
+		}
+	case vm.Power == vmDeallocated || vm.Power == vmStopped || vm.Power == vmStopping:
+		r.Power = string(vm.Power)
+	default:
+		r.Power = string(vmUnknown)
+	}
+	s.recordStartLook(ctx, r, state, code, ended)
+}
+
+func (s *Server) recordStartLook(ctx context.Context, r store.StartRequest, state, code string, ended time.Time) {
 	if err := s.Store.RecordStart(ctx, r, state, code, s.Now(), ended, false); err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not record start outcome", "row", a.ID, "err", err)
 	}
@@ -89,11 +124,12 @@ func settleStart(ctx context.Context, st *store.Store, power machinePower, id st
 		ended = at
 	}
 	vm, err := power.Read(ctx, r.AzureID)
-	if err != nil || vm.Power != vmDeallocated && vm.Power != vmStopped {
-		return errors.New("Azure must confirm that this VM is off")
+	if err != nil || vm.Power != vmDeallocated {
+		return errors.New("Azure must confirm that this VM is deallocated")
 	}
 	if !apply {
 		return nil
 	}
+	r.Power = string(vm.Power)
 	return st.RecordStart(ctx, r, store.StartFailed, "owner_confirmed_failed", now, ended, true)
 }

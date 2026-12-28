@@ -47,11 +47,11 @@ const missingListeners = `WITH missing AS (
 // job creation even across gaps in queue coverage. A dry run never spends
 // a real wake. Administrative closure ("done") proves no listener returned.
 func (s *Store) ScalerWoken(ctx context.Context, since time.Time, live bool) (map[string]bool, map[string]string, error) {
-	rows, err := s.DB.QueryContext(ctx, missingListeners+`SELECT j.value, a.machine_id, COALESCE(a.id=m.first_id,0)
+	rows, err := s.DB.QueryContext(ctx, missingListeners+`SELECT j.value, a.machine_id, COALESCE(a.id=m.first_id AND a.ended<>'on',0)
 		FROM scaler_actions a, json_each(`+assignedJobs+`) j
 		LEFT JOIN missing m ON m.job=j.value
 		WHERE (a.ended_at >= ? OR (a.ended_at=0 AND (a.stage='confirmed' OR a.start_released=1))) AND a.action='start'
-		AND ((a.kind='auto' AND a.refused='' AND (a.ended='on' OR (a.stage<>'' AND a.id>=m.first_id)))
+		AND ((a.kind='auto' AND a.refused='' AND a.start_state<>'never_sent' AND (a.ended='on' OR (a.stage<>'' AND a.id>=m.first_id)))
 			OR (? AND a.kind='dry_run' AND a.ended='on'))`, Unix(since), !live)
 	if err != nil {
 		return nil, nil, err
@@ -140,11 +140,11 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 		if err := tx.QueryRowContext(ctx, missingListeners+`SELECT EXISTS (
 			SELECT 1 FROM scaler_actions a, json_each(`+assignedJobs+`) j
 			LEFT JOIN missing m ON m.job=j.value
-			WHERE a.kind='auto' AND a.stage<>'' AND a.action='start' AND a.id<>?
+			WHERE a.kind='auto' AND a.stage<>'' AND a.action='start' AND a.start_state<>'never_sent' AND a.id<>?
 			AND j.value IN (SELECT value FROM json_each(?))
 			AND (a.ended='on' OR a.id>m.first_id
 				OR (a.id=m.first_id AND a.machine_id=?)
-				OR (a.ended_at=0 AND a.start_released=0 AND (a.stage<>'confirmed' OR NOT EXISTS (
+				OR (a.ended_at=0 AND ((a.stage<>'confirmed' AND a.start_released=0) OR NOT EXISTS (
 					SELECT 1 FROM json_each(?) WHERE value=a.id)))))`, a.ID, string(ids), a.MachineID, string(released)).Scan(&claimed); err != nil {
 			return err
 		}
@@ -262,8 +262,8 @@ func (s *Store) EndScalerAction(ctx context.Context, id int64, now time.Time, ho
 		at = Unix(now)
 	}
 	var machine, stage, action string
-	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ?, error = ?, off_at = ? WHERE id = ? AND ended_at = 0 RETURNING machine_id, stage, action`,
-		Unix(now), how, why, at, id).Scan(&machine, &stage, &action)
+	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ?, error = ?, off_at = ? WHERE id = ? AND ended_at = 0 AND (? OR NOT (`+pendingStartPower+`)) RETURNING machine_id, stage, action`,
+		Unix(now), how, why, at, id, off).Scan(&machine, &stage, &action)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil // over already
 	}
@@ -296,7 +296,7 @@ type ScalerPower struct{ OffAt, StartedAt time.Time }
 func (s *Store) ScalerPowers(ctx context.Context, now time.Time) (map[string]ScalerPower, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT machine_id, MAX(CASE WHEN off_at <= ?1 THEN off_at ELSE 0 END),
 		MAX(CASE WHEN action = 'start' AND tried_at <= ?1 THEN tried_at ELSE 0 END)
-		FROM scaler_actions WHERE kind = 'auto' AND stage <> '' GROUP BY machine_id`, Unix(now))
+		FROM scaler_actions WHERE kind = 'auto' AND stage <> '' AND start_state <> 'never_sent' GROUP BY machine_id`, Unix(now))
 	if err != nil {
 		return nil, err
 	}

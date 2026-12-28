@@ -317,6 +317,10 @@ func (s *Store) ReadHandsOff(ctx context.Context) (HandsOffStatus, error) {
 	}
 	if readErr != nil {
 		out.Unreadable = true
+		for i := range out.Status {
+			out.Status[i].State = "blocked"
+			out.Status[i].BlockedBy = "owner inventory is unreadable"
+		}
 		out.Note = "Switch both actions off, settle all work and preview handsoff repair before applying."
 	}
 	return out, readErr
