@@ -122,11 +122,11 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		return
 	}
 	// What is over is said by recent lists only.
-	sure, ended, misses := in, d.Ended, d.Misses
+	sure, ended, short, misses := in, d.Ended, d.Short, d.Misses
 	if err = again(loose); err != nil {
 		return
 	}
-	d.Ended, d.Misses = ended, misses
+	d.Ended, d.Short, d.Misses = ended, short, misses
 	if in.Stale { // what it would do, for the record only
 		would := in
 		would.Stale = false

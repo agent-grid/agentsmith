@@ -193,6 +193,8 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 				why = " (" + a.Error + ")"
 			}
 			add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "The %s of %s had no effect%s. It is left alone for an hour.", a.Action, name(a.MachineID), why)
+		case ended && a.Ended == scaler.EndOn && a.Error == scaler.ErrShort:
+			add(scaler.ErrShort, mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but ten minutes later it had no free runner for every job it was started for. Another machine may start for the rest.", name(a.MachineID))
 		case ended && a.Ended == scaler.EndGone:
 			add("vm_gone", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure has no VM under the id of %s: the %s was given up, and it counts as off. Take it off the list, or correct its Azure id.", name(a.MachineID), a.Action)
 		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // other confirmed starts close without a decision
@@ -208,7 +210,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			case a.RequestID != "" && a.Action == "start" && a.Stage != store.ScalerConfirmed && now.Sub(*a.SentAt) >= store.StartWarning:
 				add("start_unresolved", mcp.SeverityWarning, a.MachineID, a.SentAt, "Start of %s unresolved for %s (%s). Check the request in Azure with the id from handsoff show. The machine still counts as on.", name(a.MachineID), took, a.StartState)
 			case a.Stage == store.ScalerConfirmed:
-				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s started %s ago. The expected runner has yet to come online. Azure has it on, and it costs money.", name(a.MachineID), took)
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s started %s ago, and not every runner it was started for is known to be back. Azure has it on, and it costs money.", name(a.MachineID), took)
 			case a.Stage == store.ScalerStarting:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been starting for %s%s.", name(a.MachineID), took, why)
 			case a.Stage == store.ScalerStopping:

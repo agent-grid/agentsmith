@@ -104,7 +104,7 @@ type ScalerStatus struct {
 
 // ScalerAlert describes something that needs a person, or a progress note
 // (making_room, in ScalerStatus only). Alert codes are job_lost, no_effect,
-// vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
+// listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale,
 // starts_held, hands_off, hands_off_wait, start_unresolved, guard_ends or
 // guard_missing.
@@ -178,7 +178,7 @@ type ScalerAction struct {
 	TriedAt     *time.Time `json:"tried_at,omitempty"` // the last time
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
 	Tries       int        `json:"tries,omitempty"` // a start: at most 3; a stop is sent once
-	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, operation_failed, fell_back, turned_off or listener_missing
+	Error       string     `json:"error,omitempty"` // the last one: Azure's code, no_effect, operation_failed, fell_back, turned_off, listener_missing or listeners_short (on, and takes has only the jobs it covers)
 	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
 	LostJob string `json:"lost_job,omitempty"`
 	AzureID string `json:"-"` // what Azure was asked about

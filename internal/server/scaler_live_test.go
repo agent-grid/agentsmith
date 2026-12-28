@@ -281,7 +281,7 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p := r.URL.Path; {
-	case l.gh.stopRead != nil && (p == "/repos/acme/web/actions/runs" || p == "/repos/acme/web/actions/runs/1/jobs"):
+	case l.gh.stopRead != nil && (strings.HasSuffix(p, "/actions/runs") || strings.Contains(p, "/actions/runs/") && strings.HasSuffix(p, "/jobs")):
 		l.gh.stopRead(w, r)
 	case p == "/orgs/acme/actions/runners" || p == "/repos/acme/web/actions/runners" && l.repoRunners:
 		l.gh.reads++
@@ -315,6 +315,13 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 				labels = append(labels, map[string]string{"name": x})
 			}
 			list = append(list, map[string]any{"id": id, "name": n, "status": status, "busy": l.runner[i].Busy || l.gh.busy[id], "labels": labels})
+		}
+		if l.second != nil {
+			labels := []map[string]string{}
+			for _, x := range l.labels[0] {
+				labels = append(labels, map[string]string{"name": x})
+			}
+			list = append(list, map[string]any{"id": secondID, "name": "build-1-b", "status": map[bool]string{false: "offline", true: "online"}[l.second.Online], "busy": l.second.Busy, "labels": labels})
 		}
 		testJSON(l.t, w, map[string]any{"total_count": len(list), "runners": list})
 	case strings.HasPrefix(p, "/repos/acme/web/actions/jobs/"):

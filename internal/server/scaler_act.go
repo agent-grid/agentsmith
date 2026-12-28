@@ -48,7 +48,9 @@ const (
 	refusedGitHub   = "github_unreadable"
 	refusedJobGone  = "job_gone" // none of the jobs behind a start still waits for a runner
 	refusedInternal = "server_error"
-	refusedNoHold   = "no_hold" // nobody holds new jobs back from the machine
+	// The jobs that only their labels rule out are too many for one stop.
+	refusedTooMuch = "too_much_to_read"
+	refusedNoHold  = "no_hold" // nobody holds new jobs back from the machine
 )
 
 // refusedFellBack is the error of a start after which Azure turned the machine
@@ -188,7 +190,7 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 	}
 	in.Stale = true // only what is over is asked
 	ended := map[int64]string{}
-	for _, e := range scaler.Decide(in).Ended {
+	for _, e := range scaler.Decide(in).Ended { // in is stale, so none ends short
 		ended[e.ID] = e.How
 	}
 	over = map[int64]bool{}
@@ -196,7 +198,9 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 		how := ended[a.ID]
 		if how == "" && slowAction(a, now) {
 			how = scaler.EndFailed
-			if slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == a.MachineID && m.Power == scaler.On && m.WakeLabels == nil }) {
+			if slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool {
+				return m.ID == a.MachineID && m.Power == scaler.On && (m.WakeLabels == nil || in.Back(a.ID))
+			}) {
 				how = scaler.EndDone
 			}
 		}
@@ -589,6 +593,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		jobCtx, done := context.WithTimeout(bounded, scalerSendAge-1500*time.Millisecond)
 		jobs, err = s.jobsBeforeStop(jobCtx, client, row.MachineID)
 		if err == nil && room {
+			err = s.readRuledOut(jobCtx, client, row.MachineID, jobs)
+		}
+		if err == nil && room {
 			err = s.roomJob(jobCtx, client, row, jobs)
 		}
 		timedOut := jobCtx.Err() != nil
@@ -596,6 +603,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		switch {
 		case ctx.Err() != nil:
 			return false, readAt, why, ctx.Err()
+		case errors.Is(err, errRuledOutReads):
+			// Not work_waits, which is tried again at once: the reads cost.
+			return false, readAt, scaler.Refusal{Reason: refusedTooMuch}, nil
 		case errors.Is(err, errNewRun):
 			return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 		case timedOut || s.Now().Sub(readAt) > scalerSendAge-1500*time.Millisecond:
@@ -697,7 +707,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		row.Takes = current
 	}
 	if row.Action == "stop" && (check.WakeLabels != nil || room) {
-		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
+		if reason := jobs.check(row.MachineID, p, fresh, &check, room); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
 		}
 	}

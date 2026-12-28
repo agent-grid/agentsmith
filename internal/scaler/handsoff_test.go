@@ -1,7 +1,6 @@
 package scaler
 
 import (
-	"slices"
 	"testing"
 	"time"
 )
@@ -137,7 +136,7 @@ func TestHandsoffReleased(t *testing.T) {
 	if o.Expired(t0) || !o.Expired(t0.Add(StartTimeout)) {
 		t.Error("releasing work shortened the listener deadline")
 	}
-	if !slices.Contains(in.ReleasedStarts(), o.ID) {
+	if len(in.ReleasedStarts()[o.ID]) != 1 {
 		t.Error("missing runner blocks replacement")
 	}
 	in.Machines[0] = idle("first", 1, time.Minute)

@@ -263,9 +263,9 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	if in.Settings.Stops {
 		next.SlowStops = slowStopTimes(last, next, settings.Scaler)
 	}
-	ended := map[int64]string{}
+	ended := map[int64]store.ScalerEnd{}
 	for _, e := range d.Ended {
-		ended[e.ID] = e.How
+		ended[e.ID] = store.ScalerEnd{How: e.How, Covers: d.Short[e.ID]}
 	}
 	if err := s.Store.RecordScaler(ctx, now, prev, next, rows, ended); err != nil {
 		if errors.Is(err, store.ErrScalerMoved) {
@@ -414,6 +414,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	said := s.jobsSaid()
 	roomUncertain := p.read == nil || p.readDown()
 	var oldest time.Time
+	since := map[string]time.Time{}
 	for _, j := range p.queued {
 		a, asked := said[j.ID]
 		asked = asked && a.state != jobReady && !j.ReadAt.After(a.at)
@@ -433,14 +434,13 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 			w.Since = just // it is handed out to nobody right now
 		}
 		in.Demand = append(in.Demand, w)
-		if in.CanStart(w) {
-			from := j.CreatedAt
-			if from.IsZero() || from.After(w.Since) {
-				from = w.Since
-			}
-			if oldest.IsZero() || from.Before(oldest) {
-				oldest = from
-			}
+		from := j.CreatedAt
+		if from.IsZero() || from.After(w.Since) {
+			from = w.Since
+		}
+		since[w.ID] = from
+		if in.CanStart(w) && (oldest.IsZero() || from.Before(oldest)) {
+			oldest = from
 		}
 	}
 	for _, m := range set.MinOn {
@@ -491,6 +491,15 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	if in.Open, in.Known, err = s.scalerOpen(ctx, now); err != nil {
 		return in, err
 	}
+	// A start that ends can release a job that nothing may start for now. Its
+	// spent replacement still counts.
+	for _, o := range in.Open {
+		for _, id := range o.Takes {
+			if from, ok := since[id]; ok && (oldest.IsZero() || from.Before(oldest)) {
+				oldest = from
+			}
+		}
+	}
 	// Read completions after open actions so a concurrent confirmation
 	// cannot slip between the two reads.
 	if !oldest.IsZero() {
@@ -522,6 +531,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		m.WakeLabels = wake[m.ID]
 		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
 			m.RoomUnknown = roomUncertain || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
+			m.RoomServes = roomServes(now, rm, in.Demand, needs, ambiguous)
 		}
 		if m.WakeLabels != nil {
 			if rm.current && rm.row.LastSeenAt != nil {
@@ -898,11 +908,15 @@ func (f scalerFacts) machine(rm routeMachine, listed bool) scaler.Machine {
 		}
 	}
 	for _, w := range f.work {
-		if w.MachineID != rm.row.ID && !slices.ContainsFunc(rm.runners, func(r routeRunner) bool {
+		has := slices.IndexFunc(rm.runners, func(r routeRunner) bool {
 			repo, org := routing.Scope(r.scope, w.Repo)
 			return (repo || org) && strings.EqualFold(r.name, w.Runner)
-		}) {
+		})
+		if w.MachineID != rm.row.ID && has < 0 {
 			continue
+		}
+		if has >= 0 && w.StartedAt.After(m.Slots[has].JobAt) {
+			m.Slots[has].JobAt = w.StartedAt
 		}
 		if atWork = atWork || w.Running; w.EndedAt.After(m.IdleFrom) {
 			m.IdleFrom = w.EndedAt

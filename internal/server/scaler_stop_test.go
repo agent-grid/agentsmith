@@ -256,7 +256,7 @@ func TestLinuxStopRequestLimits(t *testing.T) {
 	}
 	s := &Server{Now: time.Now}
 	s.scaler.jobReads = make(chan struct{}, 4)
-	if _, err := s.readStopJobs(t.Context(), client, []string{"acme/web"}); !errors.Is(err, floor) {
+	if _, err := s.readStopJobs(t.Context(), client, []string{"acme/web"}, 0); !errors.Is(err, floor) {
 		t.Fatalf("stop allowed with no budget: %v", err)
 	}
 }

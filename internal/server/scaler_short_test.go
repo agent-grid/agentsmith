@@ -1,0 +1,272 @@
+//go:build !windows
+
+package server
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/store"
+)
+
+// halfBack is build-1 with two runners, started for two jobs. One runner is
+// back and has the first job.
+func halfBack(t *testing.T, change func(*api.ScalerSettings)) (l *liveFixture, first, second int64) {
+	t.Helper()
+	l = newLiveFixtureN(t, 5)
+	l.prices(.01, .02, .03, .04, .05)
+	l.live(false, false)
+	l.hub(func() { l.second = &store.RunnerState{OS: "Linux"} })
+	l.beat()
+	for i := range 5 {
+		l.off(i)
+	}
+	l.minute()
+	l.minute()
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); change(s) })
+	first, second = l.job("queued", "", time.Hour), l.job("queued", "", time.Hour)
+	l.minute()
+	l.wantSent("start 1")
+	l.on(0)
+	l.hub(func() { l.agent[0], l.runner[0].Busy = true, true })
+	l.exec(`UPDATE jobs SET status = 'in_progress', runner_name = ?, machine_id = ?, started_at = ? WHERE id = ?`, l.names[0], l.id[0], l.e.now().Add(30*time.Second).Unix(), first)
+	return l, first, second
+}
+
+// The second job gets another machine at the deadline, and only that one, also
+// after a restart.
+func TestStartWithOneOfTwoRunners(t *testing.T) {
+	l, first, second := halfBack(t, func(*api.ScalerSettings) {})
+	id := func(n int64) string { return strconv.FormatInt(n, 10) }
+	if got := slices.Sorted(slices.Values(l.auto()[0].Takes)); !slices.Equal(got, []string{id(first), id(second)}) {
+		t.Fatalf("takes %q", got)
+	}
+	for range 8 {
+		l.minute()
+	}
+	l.wantSent("start 1")
+	for range 4 {
+		l.minute()
+	}
+	l.wantSent("start 1", "start 2")
+	rows := l.auto()
+	if a := rows[0]; a.Ended != scaler.EndOn || a.Error != scaler.ErrShort || !slices.Equal(a.Takes, []string{id(first)}) || len(a.Demand) != 2 {
+		t.Errorf("first start %+v", a)
+	}
+	if b := rows[1]; !slices.Equal(b.Takes, []string{id(second)}) {
+		t.Errorf("second start %+v", b)
+	}
+	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool { return strings.Contains(a.Text, "no free runner for every job") }) {
+		t.Errorf("alerts %+v", l.read().Alerts)
+	}
+	l.on(1)
+	l.restart()
+	for range 3 {
+		l.minute()
+	}
+	l.wantSent("start 1", "start 2")
+}
+
+// With the mode off nothing decides which job is covered: the start is closed as
+// done, not as failed, and its jobs are released.
+func TestStartWithOneOfTwoRunnersModeOff(t *testing.T) {
+	for name, labels := range map[string][]string{"ordinary": nil, "shared": {"size-s"}} {
+		t.Run(name, func(t *testing.T) {
+			shared := func(s *api.ScalerSettings) { s.Machines[0].LinuxWakeLabels = labels }
+			l, _, _ := halfBack(t, shared)
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); shared(s); s.Mode = api.ScalerOff })
+			for range 12 {
+				l.minute()
+			}
+			l.wantSent("start 1")
+			if a := l.auto()[0]; a.Ended != scaler.EndDone || a.Error != "" {
+				t.Errorf("start %+v", a)
+			}
+		})
+	}
+}
+
+// step is one minute, with a change right before the decision.
+func (l *liveFixture) step(change func()) {
+	l.t.Helper()
+	for range 3 {
+		l.e.advance(20 * time.Second)
+		l.beat()
+	}
+	l.e.advance(time.Second)
+	l.sync()
+	change()
+	l.sample()
+	l.e.srv.Wait()
+	l.look()
+}
+
+func (l *liveFixture) running(id int64, runner string) {
+	l.t.Helper()
+	l.exec(`UPDATE jobs SET status = 'in_progress', runner_name = ?, machine_id = ?, started_at = ? WHERE id = ?`, runner, l.id[0], l.e.now().Unix(), id)
+}
+
+// A shared start whose runner is at work holds back no other job of its route.
+func TestStartWithOneOfTwoRunnersFreesItsRoute(t *testing.T) {
+	l, _, _ := halfBack(t, func(s *api.ScalerSettings) {
+		s.Machines[0].LinuxWakeLabels, s.Machines[1].LinuxWakeLabels = []string{"size-s"}, []string{"size-s"}
+	})
+	third := l.job("queued", "", time.Hour)
+	l.minute()
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	rows := l.auto()
+	if rows[0].EndedAt != nil || len(rows) != 2 || !slices.Equal(rows[1].Takes, []string{strconv.FormatInt(third, 10)}) {
+		t.Errorf("rows %+v", rows)
+	}
+}
+
+// Both runners have a job. That the second job does is not read before the
+// deadline: the start waits for that, and nothing went wrong.
+func TestStartWithBothRunnersAndAnOldRead(t *testing.T) {
+	l, _, second := halfBack(t, func(*api.ScalerSettings) {})
+	for range 7 {
+		l.minute()
+	}
+	l.hub(func() { *l.second = store.RunnerState{OS: "Linux", Online: true, Busy: true} })
+	for range 3 {
+		l.step(func() {
+			l.exec(`UPDATE jobs SET synced_at = ? WHERE id = ?`, l.e.now().Add(-2*time.Minute).Unix(), second)
+		})
+	}
+	if a := l.auto()[0]; a.EndedAt != nil || l.e.now().Sub(*a.ConfirmedAt) < scaler.StartTimeout {
+		t.Errorf("start %+v at %s", a, l.e.now())
+	}
+	l.running(second, "build-1-b")
+	l.minute()
+	if a := l.auto()[0]; a.Ended != scaler.EndOn || a.Error != "" || len(a.Takes) != 2 {
+		t.Errorf("start %+v", a)
+	}
+	l.wantSent("start 1")
+	l.wantAlerts()
+}
+
+// The read of the queue has the first job on the runner, and neither the runner
+// list nor the heartbeat does yet: the runner stands for that job alone.
+func TestStartWithOneOfTwoRunnersFreeOnTheList(t *testing.T) {
+	l, first, second := halfBack(t, func(*api.ScalerSettings) {})
+	l.hub(func() { l.agent[0], l.runner[0].Busy = false, false })
+	for range 12 {
+		l.minute()
+	}
+	l.wantSent("start 1", "start 2")
+	id := func(n int64) string { return strconv.FormatInt(n, 10) }
+	if rows := l.auto(); !slices.Equal(rows[0].Takes, []string{id(first)}) || !slices.Equal(rows[1].Takes, []string{id(second)}) {
+		t.Errorf("rows %+v", rows)
+	}
+}
+
+// The start is late and still open when the runner list read right before the
+// next sends shows one runner back: one job is covered, the other is not.
+func TestStartWithOneOfTwoRunnersBackAtTheSend(t *testing.T) {
+	l := newLiveFixtureN(t, 3)
+	l.prices(.01, .02, .03)
+	l.live(false, false)
+	l.hub(func() { l.second = &store.RunnerState{OS: "Linux"} })
+	l.beat()
+	for i := range 3 {
+		l.off(i)
+	}
+	l.minute()
+	l.minute()
+	l.set(l.liveSet)
+	l.job("queued", "", time.Hour)
+	l.job("queued", "", time.Hour)
+	l.minute()
+	l.wantSent("start 1")
+	l.up[0], l.down[0] = true, true
+	for l.e.now().Sub(*l.auto()[0].ConfirmedAt) < scaler.StartTimeout-61*time.Second {
+		l.minute()
+	}
+	l.wantSent("start 1")
+	l.down[0] = false
+	l.hub(func() { l.gh.during = func() { l.runner[0].Online = true } })
+	l.step(func() { l.groups(l.e.now().Add(-time.Minute)) })
+	got := l.az.calls()
+	if len(got) != 2 {
+		t.Errorf("sent %q, want one more start", got)
+	}
+	if a := l.auto()[0]; a.EndedAt != nil {
+		t.Errorf("the first start is over: %+v", a)
+	}
+}
+
+// A job of an open start keeps its spent replacement in the picture, also while
+// nothing may be started for it: that start can still release it.
+func TestReplacementOfAJobThatCannotStartNow(t *testing.T) {
+	l := waiting(t)
+	l.set(l.liveSet)
+	l.minute()
+	l.wantSent("start 1")
+	l.exec(`UPDATE scaler_actions SET ended_at = ?, ended = 'failed', error = 'listener_missing'`, l.e.now().Unix())
+	l.minute()
+	l.wantSent("start 1", "start 2")
+	job := l.auto()[1].Takes[0]
+	n, err := strconv.ParseInt(job, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.ready(n, l.e.now())
+	var last scalerLast
+	if _, err := l.e.st.ScalerState(t.Context(), &last); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := l.e.st.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := l.e.srv.scalerInput(t.Context(), l.e.now(), p, settings, last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Demand) != 1 || in.CanStart(in.Demand[0]) || in.Replace[job] != l.id[0] || !in.Woken[job] {
+		t.Errorf("demand %+v, replaces %v, woken %v", in.Demand, in.Replace, in.Woken)
+	}
+}
+
+// Azure left the start unresolved, so its jobs were released with one
+// alternative each. Then it comes back by half, and no other machine gets a
+// runner: the second job still wakes only one, whenever that one can start.
+func TestReleasedStartWithOneOfTwoRunners(t *testing.T) {
+	for name, wait := range map[string]int{"at once": 0, "after the deadline": 14} {
+		t.Run(name, func(t *testing.T) {
+			l, _, _ := halfBack(t, func(s *api.ScalerSettings) { s.MaxOn = 5 })
+			l.exec(`UPDATE scaler_actions SET start_released = 1 WHERE kind = 'auto'`)
+			max := func(n int) {
+				l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = n })
+			}
+			if wait > 0 {
+				max(1)
+			}
+			for range wait {
+				l.minute()
+			}
+			if a := l.auto()[0]; a.EndedAt != nil {
+				t.Errorf("over before the job had its alternative: %+v", a)
+			}
+			l.wantSent("start 1")
+			max(5)
+			for range 40 {
+				l.minute()
+			}
+			l.wantSent("start 1", "start 2")
+			if a := l.auto()[0]; a.Ended != scaler.EndOn || len(a.Takes) != 2 {
+				t.Errorf("first start %+v", a)
+			}
+		})
+	}
+}
