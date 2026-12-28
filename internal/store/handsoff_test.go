@@ -28,7 +28,19 @@ func handsoffFixture(t *testing.T) (*Store, HandsOff, api.ScalerSettings, time.T
 
 func publishRules(t *testing.T, s *Store, p *HandsOff, now time.Time) HandsOffStatus {
 	t.Helper()
-	out, err := s.SetHandsOff(t.Context(), *p, false, now)
+	old, err := s.HandsOff(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proofs []Acquisition
+	for i, m := range p.Machines {
+		prev, _ := old.pair(m.MachineID, m.AzureID)
+		if m.HandsOff && !prev.HandsOff {
+			a, _ := exampleProof(m, byte(i))
+			proofs = append(proofs, a)
+		}
+	}
+	out, err := s.SetHandsOff(t.Context(), *p, false, now, proofs...)
 	if err != nil || out.Version != p.Version+1 {
 		t.Fatalf("receipt %+v, %v", out, err)
 	}
@@ -119,6 +131,15 @@ func TestHandsoffVersion(t *testing.T) {
 	if _, err := s.SetHandsOff(ctx, p, false, now); err == nil {
 		t.Fatal("silent drop")
 	}
+	if _, err := s.SetHandsOff(ctx, p, true, now); !errors.Is(err, ErrProof) {
+		t.Fatal("dropped protected pair", err)
+	}
+	_, token := exampleProof(r.Machines[0], 0)
+	released, err := s.ReleaseExclusion(ctx, Release{Version: p.Version, MachineID: "m1", AzureID: "vm-1", ExclusionID: r.Status[0].ExclusionID, Token: token}, true, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Version = released.Version
 	if got, err := s.SetHandsOff(ctx, p, true, now); err != nil || got.Status[0].State != "blocked" || got.Status[1].State != "available" {
 		t.Fatal(got, err)
 	}
@@ -483,5 +504,29 @@ func TestHandsoffReleased(t *testing.T) {
 	}
 	if _, err = send("m2", "vm-2", map[int64][]string{id: {"1"}}); !errors.Is(err, ErrScalerClaimed) {
 		t.Fatalf("duplicate after success: %v", err)
+	}
+}
+
+// A current version proves that B saw A's exclusion. It is not permission
+// to end it. This uses the same owner flow on each side of the migration.
+func TestHandsoffFreshWriter(t *testing.T) {
+	s, p, _, now := handsoffFixture(t)
+	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
+	if got := publishRules(t, s, &p, now); got.Status[0].State != "protected_clear" {
+		t.Fatal("first writer never got clearance")
+	}
+	second, err := s.ReadHandsOff(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.Machines[0].HandsOff = false
+	second.Machines[0].Reason = ""
+	second.Machines[1].IdleS = 3600
+	if _, err = s.SetHandsOff(t.Context(), second.HandsOff, false, now); err == nil {
+		t.Fatal("fresh writer cleared an exclusion without release")
+	}
+	current, err := s.ReadHandsOff(t.Context())
+	if err != nil || current.Version != p.Version || !current.Machines[0].HandsOff || current.Machines[1].IdleS == 3600 {
+		t.Fatal("mixed write changed inventory", err)
 	}
 }

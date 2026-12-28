@@ -797,4 +797,18 @@ CREATE INDEX scaler_handsoff_audit ON audit_log(id) WHERE action='scaler_handsof
 	`
 ALTER TABLE scaler_actions ADD COLUMN start_read_error TEXT;
 `,
+	// v45: private, permanent proof bindings. Neither an audit purge nor
+	// releasing an exclusion allows the same credential to be used again.
+	`
+CREATE TABLE scaler_exclusions (
+ id TEXT PRIMARY KEY, machine_id TEXT NOT NULL, azure_id TEXT NOT NULL,
+ since INTEGER NOT NULL, acquired INTEGER NOT NULL, digest BLOB UNIQUE, request BLOB,
+ ended INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NOT NULL DEFAULT 0,
+ ending TEXT NOT NULL DEFAULT '', end_request BLOB
+);
+CREATE UNIQUE INDEX scaler_exclusions_active ON scaler_exclusions(machine_id) WHERE ended=0;
+CREATE INDEX scaler_exclusions_alert ON scaler_exclusions(ended_at) WHERE ending='emergency';
+CREATE TABLE scaler_checkpoint (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ version INTEGER NOT NULL, generation TEXT NOT NULL);
+`,
 }

@@ -161,6 +161,9 @@ func (c *cli) initServer(o initOptions) (Config, string, error) {
 	// would replay it into a new database. Leave it for the admin.
 	db := filepath.Join(dir, dbFileName)
 	dbExisted := pathExists(db)
+	if !dbExisted && pathExists(db+".handsoff") {
+		return cfg, "", errors.New("inventory checkpoint without its database, verify the restore before initializing")
+	}
 	if !dbExisted && (pathExists(db+"-wal") || pathExists(db+"-shm")) {
 		return cfg, "", fmt.Errorf("%s-wal or -shm exists without %s and may hold data; move them out of %s, then run init again", dbFileName, dbFileName, dir)
 	}

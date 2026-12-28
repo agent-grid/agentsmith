@@ -27,7 +27,9 @@ const serverUsage = `Usage:
   agentsmith server burst set-credential|clear-credential azure|github [--data-dir DIR]   # set: the credential on stdin
   agentsmith server scaler set [--data-dir DIR] < settings.json   # start and stop of existing machines: changes the fields sent
   agentsmith server scaler handsoff show [--data-dir DIR]
-  agentsmith server scaler handsoff repair --version N [--apply] [--data-dir DIR]
+  agentsmith server scaler handsoff release [--apply] [--data-dir DIR] < release.json
+  agentsmith server scaler handsoff break-glass [--apply] [--data-dir DIR] < emergency.json
+  agentsmith server scaler handsoff repair --version N [--acknowledge-rollback] [--apply] [--data-dir DIR]
   agentsmith server scaler handsoff settle-start --request-id ID --confirm-failed [--apply] [--data-dir DIR]
   agentsmith server scaler handsoff set [--data-dir DIR] [--apply] [--allow-drop] [--wait DURATION] < inventory.json
   agentsmith server github token-source set (--url URL [--credential-file FILE] | -- PROGRAM [ARG...]) [--no-check] | check | clear

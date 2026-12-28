@@ -3,6 +3,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -49,21 +51,35 @@ func TestHandsoffCLI(t *testing.T) {
 		strings.Replace(raw, `"version":0`, `"version":0,"Version":0`, 1),
 		raw + "{}",
 	} {
-		if _, err := inventory(bad); err == nil {
+		if _, _, err := inventory(bad); err == nil {
 			t.Fatal("accepted malformed inventory")
 		}
 	}
-	if out, diff, err := run(raw, "set"); err != nil || out != "" || !strings.Contains(diff, "build-1") {
+	if _, _, err := run(raw, "set", "--apply"); cliutil.Code(err) != 5 {
+		t.Fatal("missing proof", err)
+	}
+	original := raw
+	_, digest := ownerExample(0)
+	raw = strings.TrimSuffix(raw, "}") + `,"acquire":[{"machine_id":"build-1","azure_id":"` + testVM(0) + `","token_sha256":"` + digest + `"}]}`
+	if out, diff, err := run(raw, "set"); err != nil || !strings.Contains(out, `"outcome":"preview"`) || strings.Contains(out, "protected_clear") || strings.Contains(out+diff, digest) || !strings.Contains(diff, "build-1") {
 		t.Fatal(out, diff, err)
 	}
 	out, _, err := run(raw, "set", "--apply", "--wait", "1s")
 	if err != nil || !strings.Contains(out, "protected_clear") {
 		t.Fatal(out, err)
 	}
-	if read, _, err := run("", "show"); err != nil || read != out {
-		t.Fatal("read after reopen", read, err)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var receipt, readBack inventoryLine
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[1]), &receipt) != nil || receipt.Phase != "final" || receipt.Outcome != "cleared" || len(receipt.Affected) != 1 || strings.Contains(out, digest) {
+		t.Fatal("expected final receipt")
 	}
-	if _, _, err := run(raw, "set", "--apply"); !errors.Is(err, store.ErrHandsOffVersion) {
+	if read, _, err := run("", "show"); err != nil || json.Unmarshal([]byte(read), &readBack) != nil || readBack.Status[0].ExclusionID != receipt.Affected[0].ExclusionID || readBack.Status[0].State != "protected_clear" {
+		t.Fatal("read after reopen", err)
+	}
+	if again, diff, err := run(raw, "set", "--apply"); err != nil || diff != "" || !strings.Contains(again, `"outcome":"replayed"`) {
+		t.Fatal("replay", err)
+	}
+	if _, _, err := run(original, "set", "--apply"); !errors.Is(err, store.ErrHandsOffVersion) {
 		t.Fatal("old writer", err)
 	}
 	st, err = openStore(dir)
@@ -98,9 +114,44 @@ func (l *liveFixture) inventory() store.HandsOff {
 	l.live(true, true)
 	return p
 }
+func ownerExample(seed int) (string, string) {
+	var b [32]byte
+	for i := range b {
+		b[i] = byte(i + seed)
+	}
+	h := sha256.Sum256(b[:])
+	return hex.EncodeToString(b[:]), hex.EncodeToString(h[:])
+}
+
+func (l *liveFixture) releaseExample(p *store.HandsOff, i int) {
+	l.t.Helper()
+	r, err := l.e.st.ReadHandsOff(l.t.Context())
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	token, _ := ownerExample(i)
+	m := p.Machines[i]
+	released, err := l.e.st.ReleaseExclusion(l.t.Context(), store.Release{MachineID: m.MachineID, AzureID: m.AzureID, Version: p.Version, ExclusionID: r.Status[i].ExclusionID, Token: token}, true, l.e.now())
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	*p = released.HandsOff
+}
+
 func (l *liveFixture) publish(p *store.HandsOff) store.HandsOffStatus {
 	l.t.Helper()
-	r, err := l.e.st.SetHandsOff(l.t.Context(), *p, false, l.e.now())
+	old, err := l.e.st.HandsOff(l.t.Context())
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	var proofs []store.Acquisition
+	for i, m := range p.Machines {
+		if m.HandsOff && !slices.ContainsFunc(old.Machines, func(o store.Restriction) bool { return m.MachineID == o.MachineID && o.HandsOff }) {
+			_, digest := ownerExample(i)
+			proofs = append(proofs, store.Acquisition{MachineID: m.MachineID, AzureID: m.AzureID, TokenSHA256: digest})
+		}
+	}
+	r, err := l.e.st.SetHandsOff(l.t.Context(), *p, false, l.e.now(), proofs...)
 	if err != nil {
 		l.t.Error(err)
 	}
@@ -212,8 +263,7 @@ func TestHandsoffIdleHistory(t *testing.T) {
 	// outside the seven-minute pool window, inside its own fifteen.
 	id := l.job("completed", buildN(0)+"-a", time.Hour)
 	l.exec("UPDATE jobs SET machine_id=?,completed_at=? WHERE id=?", l.id[0], l.e.now().Add(-8*time.Minute).Unix(), id)
-	p.Machines[0].HandsOff = false
-	l.publish(&p)
+	l.releaseExample(&p, 0)
 	for range 6 {
 		l.minute()
 	}
@@ -472,8 +522,7 @@ func TestHandsoffWaiting(t *testing.T) {
 		}
 	}
 	check(true)
-	p.Machines[1].HandsOff = false
-	l.publish(&p)
+	l.releaseExample(&p, 1)
 	check(false)
 	l.minute()
 	check(false)

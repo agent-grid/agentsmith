@@ -146,6 +146,12 @@ func (s *Store) migrate(ctx context.Context) error {
 			_ = tx.Rollback()
 			return fmt.Errorf("migration v%d: %w", v, err)
 		}
+		if v == 45 {
+			if err := migrateExclusions(ctx, tx); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("migration v%d: %w", v, err)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, v, time.Now().Unix()); err != nil {
 			_ = tx.Rollback()
 			return err
@@ -200,6 +206,9 @@ func OpenSnapshot(path string) (st *Store, closeFn func(), err error) {
 		return nil, nil, err
 	}
 	if err := copyPrivate(path+"-wal", copyPath+"-wal", false); err != nil {
+		return nil, nil, err
+	}
+	if err := copyPrivate(path+".handsoff", copyPath+".handsoff", false); err != nil {
 		return nil, nil, err
 	}
 	q := url.Values{}

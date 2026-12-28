@@ -71,6 +71,9 @@ func (s *Server) startScaler(ctx context.Context) {
 	if s.Cfg.Demo || s.Cfg.Dev {
 		return
 	}
+	if _, err := s.Store.HandsOff(ctx); errors.Is(err, store.ErrRollback) {
+		s.Log.Warn("owner inventory checkpoint mismatch, no new power requests allowed, verify the restore with handsoff show")
+	}
 	// Before the first decision: who held them is gone. A stop that may have
 	// been sent stays as it is, and is followed.
 	if err := s.Store.AbortStopPermits(ctx, s.Now()); err != nil {
