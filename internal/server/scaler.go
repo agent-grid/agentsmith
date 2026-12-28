@@ -70,6 +70,10 @@ func (s *Server) initScaler() {
 	s.mux.HandleFunc("GET /api/ui/scaler", s.requireSession(s.handleScaler))
 }
 
+// stateReturned has the starts whose runner was seen back while the mode was
+// off: no decision is stored then that would keep it (scalerLast.Returned).
+const stateReturned = "scaler_returned"
+
 // scalerLast is the last decision, as it is stored.
 type scalerLast struct {
 	Excluded        map[string][]string           `json:"excluded_routes,omitempty"`
@@ -399,7 +403,14 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	in = scaler.Input{Now: now, Stale: p.queue.Stale, StopsHeld: p.stopsHeld(now), Settings: scaler.Settings{
 		Starts: set.StartEnabled, Stops: set.StopEnabled, Wait: second(set.WaitS), Idle: second(set.IdleS), StartTime: second(set.AssumedStart),
 		MaxOn: set.MaxOn, Step: set.Step, MaxUSDPerDay: settings.VMLimit.USDPerDay, MinOn: map[string]int{}}}
-	in.Misses, in.Returned = last.Misses, last.Returned
+	in.Misses, in.Returned = last.Misses, map[int64]bool{}
+	if _, err := s.Store.GetState(ctx, stateReturned, &in.Returned); err != nil {
+		return in, err
+	}
+	if in.Returned == nil {
+		in.Returned = map[int64]bool{}
+	}
+	maps.Copy(in.Returned, last.Returned)
 	needs := map[string]need{}
 	ambiguous := map[string]bool{}
 	add := func(n need) string {

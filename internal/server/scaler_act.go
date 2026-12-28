@@ -160,7 +160,7 @@ func (s *Server) followActions(ctx context.Context) {
 // closeStarts ends the confirmed starts while the mode is off: no decision is
 // made then that would. The rule is the same, on lists of any age from after the
 // start, and nothing is read for it. A late start that it says nothing of ends
-// too. done: a matching runner is back but not one for each job, or an ordinary
+// too. done: a matching runner is or was back but not one for each job, or an ordinary
 // machine appears on, by its agent or by a list. failed: neither. A start whose
 // VM Azure does not show running (startPowerBlocked) stays open.
 func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over map[int64]bool, err error) {
@@ -191,7 +191,16 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 	}
 	in.Stale = true // only what is over is asked
 	ended := map[int64]string{}
-	for _, e := range scaler.Decide(in).Ended { // in is stale, so none ends short
+	d := scaler.Decide(in) // in is stale, so none ends short
+	for id := range d.Returned {
+		if !in.Returned[id] { // for the next look, and for the first decision when the mode is on again
+			if err := s.Store.PutState(ctx, stateReturned, d.Returned); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	for _, e := range d.Ended {
 		ended[e.ID] = e.How
 	}
 	over = map[int64]bool{}

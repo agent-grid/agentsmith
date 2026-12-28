@@ -274,10 +274,17 @@ func TestReleasedStartWithOneOfTwoRunners(t *testing.T) {
 // The runner had the first job, and is offline from before the deadline on. It
 // was back, so the start did not fail, also when the server restarted since.
 func TestStartWhoseRunnerWasBack(t *testing.T) {
-	for name, off := range map[string]bool{"decisions": false, "mode off": true} {
+	for _, name := range []string{"decisions", "mode off", "mode off before it was back", "mode off and on again"} {
+		off := strings.HasPrefix(name, "mode off") && name != "mode off and on again"
 		t.Run(name, func(t *testing.T) {
 			shared := func(s *api.ScalerSettings) { s.Machines[0].LinuxWakeLabels = []string{"size-s"} }
 			l, first, second := halfBack(t, shared)
+			mode := func(mode string) {
+				l.set(func(s *api.ScalerSettings) { l.liveSet(s); shared(s); s.Mode = mode })
+			}
+			if name == "mode off before it was back" || name == "mode off and on again" {
+				mode(api.ScalerOff)
+			}
 			l.minute()
 			l.exec(`UPDATE jobs SET status = 'completed', conclusion = 'success', completed_at = ? WHERE id = ?`, l.e.now().Unix(), first)
 			l.hub(func() { l.agent[0], l.runner[0].Busy, l.runner[0].Online = false, false, false })
@@ -285,10 +292,15 @@ func TestStartWhoseRunnerWasBack(t *testing.T) {
 			if a := l.auto()[0]; a.EndedAt != nil {
 				t.Fatalf("over before the deadline: %+v", a)
 			}
-			l.restart()
+			l.e.srv = l.restart() // the new server goes on
+			l.e.srv.scaler.holdOf = l.held
+			l.e.srv.renewAppToken(t.Context())
+			if name == "mode off and on again" {
+				mode(api.ScalerDryRun)
+			}
 			want, why := scaler.EndOn, scaler.ErrShort
 			if off {
-				l.set(func(s *api.ScalerSettings) { l.liveSet(s); shared(s); s.Mode = api.ScalerOff })
+				mode(api.ScalerOff)
 				want, why = scaler.EndDone, ""
 			}
 			for range 12 {
@@ -310,10 +322,16 @@ func TestStartWhoseRunnerWasBack(t *testing.T) {
 // Only GitHub's answer that a runner has the job reserves a runner, from when
 // the answer was there.
 func TestJobTakenByItsAnswer(t *testing.T) {
-	for state, want := range map[string]bool{"in_progress": true, "queued": false, "completed": false} {
+	for state, want := range map[string]bool{"in_progress": true, "queued": false, "queued, with a runner": true, "completed": false} {
 		l := idling(t)
 		id := l.job("queued", "", time.Hour)
-		l.hub(func() { l.gh.job[id] = state })
+		l.hub(func() {
+			status, given, _ := strings.Cut(state, ", ")
+			l.gh.job[id] = status
+			if given != "" {
+				l.gh.assigned = "build-1-a"
+			}
+		})
 		settings, err := l.e.st.Settings(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -337,11 +355,19 @@ func TestJobTakenByItsAnswer(t *testing.T) {
 			t.Fatal(err, in.Demand)
 		}
 		client, _ := l.e.srv.scalerClient(t.Context())
-		if _, _, err := l.e.srv.askJob(t.Context(), client, p, in.Demand[i]); err != nil {
+		// Each look at the clock is a second later: the answer counts from when
+		// it was there, not from when it was asked for.
+		clock, looks := l.e.srv.Now, 0
+		l.e.srv.Now = func() time.Time { looks++; return clock().Add(time.Duration(looks) * time.Second) }
+		_, _, err = l.e.srv.askJob(t.Context(), client, p, in.Demand[i])
+		l.e.srv.Now = clock
+		if err != nil {
 			t.Fatal(err)
 		}
+		asked := l.e.now().Add(time.Second)
+		l.e.advance(time.Minute)
 		got := input().Taken
-		if want != (len(got) == 1) || want && (got[0].Requires != in.Demand[i].Requires || !got[0].At.Equal(l.e.now())) {
+		if want != (len(got) == 1) || want && (got[0].Requires != in.Demand[i].Requires || !got[0].At.After(asked)) {
 			t.Errorf("%s: %+v", state, got)
 		}
 		l.e.advance(-time.Hour) // the clock is set back: the answer is from later than now

@@ -508,13 +508,13 @@ type State struct {
 	USDPerHour *float64
 }
 
-// Decision is what to do now.
 // Taken is a job that was no longer waiting for a runner at At, as it had one.
 type Taken struct {
 	Requires string
 	At       time.Time
 }
 
+// Decision is what to do now.
 type Decision struct {
 	Stale    bool
 	Actions  []Action
@@ -647,12 +647,6 @@ func (d *decider) settle() {
 		// The next list tells whether its listeners are still free.
 		taken := d.in.mayBeTaken(m, o)
 		wasBack := d.in.Returned[o.ID] || listed && m.Power == On && m.wasBack(o)
-		if wasBack && !o.Stop && !o.Failed {
-			if d.out.Returned == nil {
-				d.out.Returned = map[int64]bool{}
-			}
-			d.out.Returned[o.ID] = true
-		}
 		// Its only replacement is spent: releasing it would not start another.
 		for _, id := range o.Takes {
 			if from := d.in.Replace[id]; from != "" && (from != o.Machine || d.in.Woken[id]) && !slices.Contains(covered, id) {
@@ -667,6 +661,9 @@ func (d *decider) settle() {
 		// Some of its listeners are back and others are not. Those that are keep
 		// their jobs.
 		endShort := func() string {
+			if !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }) {
+				return EndOn // no job is left that could run short
+			}
 			if d.out.Short == nil {
 				d.out.Short = map[int64][]string{}
 			}
@@ -701,7 +698,9 @@ func (d *decider) settle() {
 				how, d.failed[o.Machine] = EndMissing, true
 			case late && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
 				switch {
-				case !came && !wasBack:
+				// One whose jobs were released already keeps none open for a
+				// runner that is gone again: each has its one alternative.
+				case !came && (!wasBack || o.Released):
 					how, d.failed[o.Machine] = EndFailed, true
 				case !unsure:
 					how = endShort()
@@ -755,6 +754,12 @@ func (d *decider) settle() {
 			d.out.Ended = append(d.out.Ended, End{o.ID, how})
 		} else if !o.Stop {
 			d.started[o.Machine] = o
+			if wasBack {
+				if d.out.Returned == nil {
+					d.out.Returned = map[int64]bool{}
+				}
+				d.out.Returned[o.ID] = true
+			}
 		}
 	}
 	for _, m := range d.in.Machines {

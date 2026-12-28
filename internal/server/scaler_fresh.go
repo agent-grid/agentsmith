@@ -126,6 +126,7 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 	if err = again(loose); err != nil {
 		return
 	}
+	// Not Returned: a list from after the start proves a return at any age.
 	d.Ended, d.Short, d.Misses = ended, short, misses
 	if in.Stale { // what it would do, for the record only
 		would := in
@@ -476,7 +477,7 @@ func (s *Server) triedList(scope string, now time.Time) (paused, successful bool
 type jobState int
 
 const (
-	jobGone  jobState = iota // over, or it has a runner, or asks for something else
+	jobGone  jobState = iota // over, or it asks for something else
 	jobHeld                  // its run waits for a concurrency group or an approval
 	jobReady                 // it can be given to a runner right now
 	jobTaken                 // like jobGone, and a runner has it

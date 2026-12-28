@@ -236,6 +236,7 @@ func TestStartWaitsForAListFromAfterATakenJob(t *testing.T) {
 		{"before the list, late", late, []Slot{free, gone}, ci, -time.Second, ci, EndOn, nil},
 		{"two free", early, []Slot{free, free}, ci, time.Second, ci, "", nil},
 		{"the free one can't have taken it", early, []Slot{gone, other}, ci, time.Second, docs, EndOn, nil},
+		{"another free one serves the job that waits", early, []Slot{free, other}, ci, time.Second, docs, EndOn, nil},
 		{"nothing is free, late", late, []Slot{listener("working", ci), gone}, ci, time.Second, ci, EndOn, []string{"1"}},
 	} {
 		for _, kind := range []string{"ordinary", "shared", "dry run"} {
@@ -285,8 +286,18 @@ func TestStartRemembersAReturn(t *testing.T) {
 				t.Errorf("before the deadline: %+v, kept %v", d.Ended, d.Returned)
 			}
 			d := decide(late, back, waits, nil, gone, gone)
-			if !slices.Equal(d.Ended, []End{{7, EndOn}}) || d.Short[7] == nil || len(d.Short[7]) != 0 {
-				t.Errorf("at the deadline: %+v, covers %v", d.Ended, d.Short)
+			if !slices.Equal(d.Ended, []End{{7, EndOn}}) || d.Short[7] == nil || len(d.Short[7]) != 0 || d.Returned[7] {
+				t.Errorf("at the deadline: %+v, covers %v, kept %v", d.Ended, d.Short, d.Returned)
+			}
+			// No job lacks a runner any more, so none ran short.
+			if d := decide(late, back, nil, nil, gone, gone); !slices.Equal(d.Ended, []End{{7, EndOn}}) || d.Short != nil {
+				t.Errorf("nothing waits: %+v, covers %v", d.Ended, d.Short)
+			}
+			if kind != "dry run" {
+				d := decide(late, back, waits, func(in *Input) { in.Open[0].Released = true }, gone, gone)
+				if !slices.Equal(d.Ended, []End{{7, EndFailed}}) {
+					t.Errorf("released before: %+v", d.Ended)
+				}
 			}
 			if d := decide(late, nil, waits, nil, gone, gone); !slices.Equal(d.Ended, []End{{7, EndFailed}}) {
 				t.Errorf("never back: %+v", d.Ended)
