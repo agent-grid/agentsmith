@@ -475,7 +475,7 @@ fire(button(el, "Switch off"), "click");
 fire(button(el, "Switch off"), "click"); // a second click on its heels
 await tick(10);
 console.log("two clicks: " + sent.splice(0).length + " sent | " + said(el) + " | " + buttons(el));
-await tick(60);
+await waitFor(() => said(el).startsWith("No answer after"), "the switch-off timeout");
 console.log(said(el));
 console.log(T(scope(el, "scaler-state")) + " | " + buttons(el) + " | focus on the button: " + (document.activeElement === button(el, "Switch off")));
 // The server is back: the same button works.
@@ -486,11 +486,13 @@ console.log(said(el) + " | " + scope(el, "scaler-state"));
 
 // The answer comes after the limit: it is taken, and the state is read.
 ({ el, store, server } = await mount("scalerboth", { offLimitMs: 30 }));
-server.patch = async p => { await tick(70); return server.save(p); };
+let reply;
+server.patch = p => new Promise(r => { reply = () => r(server.save(p)); });
 fire(button(el, "Switch off"), "click");
-await tick(45);
+await waitFor(() => said(el).startsWith("No answer after"), "the timeout before the late reply");
 console.log("late: " + said(el).slice(0, 26) + " | " + T(scope(el, "scaler-state")));
-await tick(60);
+reply();
+await waitFor(() => said(el).startsWith("Switched off:"), "the state read after the late reply");
 console.log("then: " + T(said(el)) + " | " + scope(el, "scaler-state") + " | " + buttons(el));
 
 // A read was on its way when the button was pressed: its answer is dropped.
@@ -662,7 +664,7 @@ const main = document.createElement("main");
 let arrive;
 api.settings = () => new Promise(r => { arrive = r; });
 const loading = load({ main }, 20);
-await tick(40);
+await waitFor(() => button(main, "Switch off"), "the switch while settings load");
 console.log("slow: " + text(main).slice(0, 78));
 arrive({ ok: true });
 console.log("arrived: " + JSON.stringify(await loading) + " [" + text(main) + "]");
@@ -678,7 +680,7 @@ await press(el, "Switch off");
 console.log("sent " + sent.splice(0).join(" ") + " | " + said(el));
 api.patchSettings = never;
 fire(button(el, "Switch off"), "click");
-await tick(60);
+await waitFor(() => said(el).startsWith("No answer after"), "the fallback switch-off timeout");
 console.log(said(el).slice(0, 29) + " | " + buttons(el));
 
 // The settings arrive while the stand-in panel's "Switch off" is out: the panel stays until that
@@ -688,7 +690,7 @@ api.settings = () => new Promise(r => { settled = r; });
 api.patchSettings = p => { sent.push(JSON.stringify(p)); return new Promise((_, no) => { refuse503 = () => no(new ApiError(503, "http_503", "Request failed (503).")); }); };
 let back = false;
 const slow = load({ main }, 20).then(() => { back = true; });
-await tick(40);
+await waitFor(() => button(main, "Switch off"), "the switch while settings load");
 await press(main, "Switch off");
 settled({ ok: true });
 await tick(20);

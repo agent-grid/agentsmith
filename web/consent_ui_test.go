@@ -206,11 +206,11 @@ process.exit(0);`)
 	if got != "0|sudo agentsmith agent provision allow acme/web --labels <size>||3" {
 		t.Fatalf("got %q", got)
 	}
-	got = runFleetDialog(t, "fleet", `await sleep(200);
+	got = runFleetDialog(t, "fleet", `
 const d2 = f.openRunOnFleet(ctx, "acme/web", { role: "size-m" });
-await sleep(900);
+await waitFor(() => find(d2, "fleet-extra-label"), "the prefilled role");
 const d3 = f.openRunOnFleet(ctx, "acme/web", { role: "x; id" });
-await sleep(900);
+await waitFor(() => find(d3, "fleet-extra-label"), "the role field for an invalid preset");
 console.log([find(d2, "fleet-extra-label") && find(d2, "fleet-extra-label").value, find(d3, "fleet-extra-label") && find(d3, "fleet-extra-label").value].join("|"));
 d2.close(); d3.close();`)
 	if !strings.HasSuffix(got, "size-m|") {

@@ -38,11 +38,12 @@ type scalerState struct {
 	base      context.Context // of the server's life, for actions
 	acting    map[string]bool // machines that a goroutine works on
 	refused   map[refusedKey]refusedTry
-	missing   map[int64]missingVM // by row: Azure says that it has no such VM
-	checking  func(locked bool)   // for tests: before sendMu is taken, and right before the row is written
-	written   func()              // for tests: the row is written, and Azure is asked next
-	confirmed func()              // for tests: the password for a change of the costs was right
-	sendMu    sync.Mutex          // from the last check to the row, one at a time
+	missing   map[int64]missingVM                          // by row: Azure says that it has no such VM
+	checking  func(locked bool)                            // for tests: before sendMu is taken, and right before the row is written
+	written   func()                                       // for tests: the row is written, and Azure is asked next
+	confirmed func()                                       // for tests: the password for a change of the costs was right
+	holdOf    func(context.Context, string) (int64, error) // openHold, but for tests
+	sendMu    sync.Mutex                                   // from the last check to the row, one at a time
 	listsMu   sync.Mutex
 	lists     map[string]*sharedList // the last fresh read, by scope
 	listMax   time.Duration          // scalerSendAge, but for tests
@@ -59,7 +60,7 @@ type scalerState struct {
 func (s *Server) initScaler() {
 	s.scaler.newPower, s.scaler.base = newMachinePower, context.Background()
 	s.scaler.acting, s.scaler.refused = map[string]bool{}, map[refusedKey]refusedTry{}
-	s.scaler.missing = map[int64]missingVM{}
+	s.scaler.missing, s.scaler.holdOf = map[int64]missingVM{}, s.openHold
 	s.scaler.lists, s.scaler.stops = map[string]*sharedList{}, make(chan struct{}, scalerStops)
 	s.scaler.jobReads = make(chan struct{}, 4)
 	s.scaler.listMax, s.scaler.every, s.scaler.readTime = scalerSendAge, scalerEvery, scalerReadTime

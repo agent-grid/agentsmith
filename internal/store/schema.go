@@ -737,4 +737,20 @@ CREATE INDEX scaler_calls ON scaler_actions(COALESCE(CASE WHEN timing_reset=0 TH
 CREATE INDEX scaler_waiting ON scaler_actions(matching_at) WHERE trigger_json IS NOT NULL;
 CREATE INDEX scaler_machine_calls ON scaler_actions(machine_id, id) WHERE kind='auto' AND stage<>'';
 `,
+	// v40: the holds asked for before a stop (§3.10). A row is written before
+	// anyone may change a runner, and is all that a restart goes by.
+	`
+CREATE TABLE scaler_holds (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  machine_id TEXT NOT NULL,
+  phase      TEXT NOT NULL,              -- hold, release or closed
+  roster     TEXT NOT NULL,              -- JSON: the runners
+  since      INTEGER NOT NULL,
+  action_id  INTEGER NOT NULL DEFAULT 0, -- the stop that was sent under it
+  release_at INTEGER NOT NULL DEFAULT 0,
+  reason     TEXT NOT NULL DEFAULT '',   -- why it was released
+  closed_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX scaler_holds_open ON scaler_holds(machine_id) WHERE phase <> 'closed';
+`,
 }
