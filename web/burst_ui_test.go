@@ -28,11 +28,13 @@ say({ wanted: 0, unserved: 3, reason: "hours_cap", existing_no_agent: 2, day: da
 say({ wanted: 0, unserved: 3, reason: "hours_cap", day: day(2, 48, 24) });
 say({ wanted: 0, unserved: 3, reason: "spend_cap", day: day(2, 30, 24) });
 say({ wanted: 0, reason: "stale", as_of: new Date().toISOString(), day: day(0, 0, 24) });
+say({ wanted: 3, kept: 2, day: day(3, 1, 24) });
+say({ wanted: 1, kept: 1, day: day(0, 0, 0) });
 const read_at = new Date().toISOString(), hm = new Date(read_at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 const at = (x, st) => console.log(b.burstWords({ wanted: 5, as_of: read_at, day: day(0, 0, 0), ...x }, set, st).join(" / ").replaceAll(hm, "HH:MM").replace(/(HH:MM) [^ .,]+/g, "$1 ZONE"));
 for (const jobs of [1, 92]) at({ earlier_read: { jobs, read_at } });
 at({}, { asOf: "", why: "" });`)
-	const cost = "It counts only the time jobs waited too long, not how long they then run, so the real cost can be very different."
+	const cost = "It counts the time jobs waited too long and the VMs kept after a read that was not complete, not how long the jobs then run, so the real cost can be very different."
 	const none = "If cloud VMs were turned on, none would start now. DRY. / "
 	const five = "If cloud VMs were turned on, 5 would start now for jobs that have waited over 10 min. This is a dry run: nothing is started and nothing is spent. Read at HH:MM ZONE. / Too little of the last 24 hours is recorded to show a cost. / "
 	want := strings.Join([]string{
@@ -45,6 +47,8 @@ at({}, { asOf: "", why: "" });`)
 		none + "3 jobs would keep waiting, because the last 24 hours would already have used up your limits of 48 VM-hours a day and $10.00 a day. To change them, see “VM-hours a day, at most” (under “More limits”) and “Spend a day, at most, US$” above. / Rough cost for the last 24 hours: $24.00 (your limit is $10.00 a day), for 48.0 VM-hours (the hours of all VMs added up). " + cost + " At most 2 VMs at once.",
 		none + "3 jobs would keep waiting, because the last 24 hours would already have used up your limit of $10.00 a day. To change it, see “Spend a day, at most, US$” above. / Rough cost for the last 24 hours: $15.00 (your limit is $10.00 a day). " + cost + " At most 2 VMs at once.",
 		"How many cloud VMs would start now is not known: the list of waiting jobs is not up to date. DRY. / In the last 24 hours, no cloud VM would have started.",
+		"If cloud VMs were turned on, 1 would start now for a job that has waited over 10 min. DRY. / The last read of the waiting jobs was not complete, so 2 VMs from the count before it would be kept until a complete read. / Rough cost for the last 24 hours: $0.50 (your limit is $10.00 a day). " + cost + " At most 3 VMs at once.",
+		none + "The last read of the waiting jobs was not complete, so 1 VM from the count before it would be kept until a complete read. / Too little of the last 24 hours is recorded to show a cost.",
 		five + "1 of the waiting jobs was last seen on GitHub at HH:MM ZONE and may have started since.",
 		five + "92 of the waiting jobs were last seen on GitHub some time ago, the first of them at HH:MM ZONE, and may have started since.",
 		"How many cloud VMs would start now is not known: the list of waiting jobs is not up to date. This is a dry run: nothing is started and nothing is spent. / Too little of the last 24 hours is recorded to show a cost.",

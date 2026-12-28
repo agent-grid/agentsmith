@@ -181,6 +181,10 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	// While open jobs are only last known, waits are as they were at the last
 	// sync, as on the whole page.
 	in := burst.Input{Now: openJobsAt(now, gh), Settings: st.Burst, Stale: gh.Stale || burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours, USD: out.Day.USD}
+	// A job of a run that only the last read skipped holds no stop by that rule,
+	// but it is not seen, so it counts for no VM here.
+	in.Incomplete = in.Stale || store.QueueHoldsStops(gh.Queue, now) != "" || len(unseen) > 0
+	in.Last = lastBurstWanted(samples)
 	public := s.publicRepos(ctx, now)
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first
 		in.Groups = append(in.Groups, burst.Group{Repo: g.Repo, Labels: g.Labels,
@@ -188,7 +192,7 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	}
 	d := burst.Decide(in)
 	waits := longestWaits(jobs, in.Now, jobGroup)
-	out.Wanted, out.Unserved, out.Reason = d.Wanted, d.Unserved, d.Reason
+	out.Wanted, out.Kept, out.Unserved, out.Reason = d.Wanted, d.Kept, d.Unserved, d.Reason
 	for _, g := range d.Groups {
 		out.Groups = append(out.Groups, api.BurstGroup{Repo: g.Repo, Labels: nonNil(g.Labels), Waiting: g.Waiting, Overdue: g.Overdue,
 			OldestCreatedAt: g.Oldest, LongestWaitS: waits[routing.GroupKey(g.Repo, g.Labels)], Wanted: g.Wanted, Reason: g.Reason})
@@ -203,6 +207,18 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 		}
 	}
 	return out, nil
+}
+
+// lastBurstWanted is the last recorded decision in samples (oldest first), 0
+// for none. Its age does not matter: a stale decision is not recorded, and the
+// first read after a pause is one that may miss jobs.
+func lastBurstWanted(samples []store.QueueSample) int {
+	for _, q := range slices.Backward(samples) {
+		if q.BurstWanted != nil {
+			return *q.BurstWanted
+		}
+	}
+	return 0
 }
 
 // burstStale: syncing is paused, or GitHub was not read recently enough to

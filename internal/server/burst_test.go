@@ -165,7 +165,7 @@ func TestBurstDryRun(t *testing.T) {
 	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
 	// A project filter narrows the page, never the decision.
 	ov := overview("&repos=acme/api")
-	if ov.Waiting.Jobs != 0 || ov.Burst == nil || ov.Burst.Wanted != 1 || ov.FleetWide[len(ov.FleetWide)-1] != "burst" {
+	if ov.Waiting.Jobs != 0 || ov.Burst == nil || ov.Burst.Wanted-ov.Burst.Kept != 1 || ov.FleetWide[len(ov.FleetWide)-1] != "burst" {
 		t.Fatalf("filtered: waiting %d, burst %+v, fleet_wide %v", ov.Waiting.Jobs, ov.Burst, ov.FleetWide)
 	}
 	// So does a runner filter, here for runners the fleet does not have.
@@ -187,7 +187,7 @@ func TestBurstDryRun(t *testing.T) {
 	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET status = 'waiting' WHERE status = 'queued'`); err != nil {
 		t.Fatal(err)
 	}
-	if ov := overview(""); ov.Waiting.Jobs != 3 || ov.Burst.Wanted != 0 || len(ov.Burst.Groups) != 0 {
+	if ov := overview(""); ov.Waiting.Jobs != 3 || ov.Burst.Wanted != ov.Burst.Kept || len(ov.Burst.Groups) != 0 {
 		t.Fatalf("held jobs: waiting %d, burst %+v", ov.Waiting.Jobs, ov.Burst)
 	}
 	if _, err := f.e.st.DB.Exec(`UPDATE jobs SET status = 'queued' WHERE status = 'waiting'`); err != nil {
@@ -204,7 +204,7 @@ func TestBurstDryRun(t *testing.T) {
 	if err := f.e.st.PutState(t.Context(), "github_status", paused); err != nil {
 		t.Fatal(err)
 	}
-	if b := overview("").Burst; b.Wanted != 0 || b.Reason != api.BurstReasonStale {
+	if b := overview("").Burst; b.Wanted != b.Kept || b.Reason != api.BurstReasonStale {
 		t.Fatalf("paused: %+v", b)
 	}
 	if err := f.e.srv.recordQueueSample(t.Context(), now.Add(time.Second)); err != nil {
@@ -220,7 +220,7 @@ func TestBurstDryRun(t *testing.T) {
 	if err := f.e.st.PutState(t.Context(), "github_status", status); err != nil {
 		t.Fatal(err)
 	}
-	if b := overview("").Burst; b.Wanted != 0 || b.Reason != api.BurstReasonStale {
+	if b := overview("").Burst; b.Wanted != b.Kept || b.Reason != api.BurstReasonStale {
 		t.Fatalf("stale: %+v", b)
 	}
 }
