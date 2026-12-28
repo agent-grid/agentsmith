@@ -87,11 +87,12 @@ func (e memEvidence) underPressure(memTotal, memUsed, swap uint64) bool {
 }
 
 // memShort says whether the last sample that can be judged is short of memory:
-// the alert's evidence, but now, not for how long (SPEC.md §7 "Waiting jobs").
-func memShort(memTotal uint64, samples []store.UtilSample) bool {
+// the alert's evidence and its age limit, but not for how long (SPEC.md §7
+// "Waiting jobs"). samples go back memUnknownWindow from the last one.
+func memShort(memTotal uint64, samples []store.UtilSample, now time.Time) bool {
 	for i := len(samples) - 1; i >= 0; i-- {
 		if e, known := memEvidenceAt(samples, i); known {
-			return e.underPressure(memTotal, samples[i].MemUsed, samples[i].SwapUsed)
+			return now.Sub(store.Time(samples[i].T)) < attnOfflineAfter && e.underPressure(memTotal, samples[i].MemUsed, samples[i].SwapUsed)
 		}
 	}
 	return false

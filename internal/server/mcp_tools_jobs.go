@@ -324,7 +324,8 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	now := s.Now().UTC()
 	q := store.JobQuery{Repo: a.Repo, Repos: repos, Workflow: a.Workflow, Name: a.Name, Branch: a.Branch, Status: a.Status,
 		Conclusion: a.Conclusion, RanOn: a.RanOn, To: now, LetGo: true}
-	out := mcp.JobList{AsOf: mcp.Time(s.mcpNow()), Items: []mcp.JobRow{}}
+	at := s.mcpNow()
+	out := mcp.JobList{AsOf: mcp.Time(at), Items: []mcp.JobRow{}}
 	if a.Since != "" {
 		since, err := parseISO("since", a.Since)
 		if err != nil {
@@ -383,7 +384,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		if i > 0 {
 			out.Resume = append(out.Resume, jobCursor(records[i-1]))
 		}
-		row := jobRow(r.Job, s.mcpNow())
+		row := jobRow(r.Job, at)
 		row.ForkPR = r.ForkPR
 		out.Items = append(out.Items, row)
 	}
@@ -405,7 +406,8 @@ func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int,
 		return nil, 0, mcp.Errorf("unknown job %d; call list_jobs", a.JobID)
 	}
 	j := records[0]
-	row := jobRow(j.Job, s.mcpNow())
+	at := s.mcpNow()
+	row := jobRow(j.Job, at)
 	row.ForkPR = j.ForkPR
 	frozen, err := s.jobsFrozenSince(ctx)
 	if err != nil {
@@ -413,7 +415,7 @@ func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int,
 	}
 	out := mcp.JobDetail{
 		JobsFrozenSince: frozen,
-		AsOf:            mcp.Time(s.mcpNow()), Job: row, RunID: j.RunID, RunAttempt: j.RunAttempt,
+		AsOf:            mcp.Time(at), Job: row, RunID: j.RunID, RunAttempt: j.RunAttempt,
 		Event: mcp.Clean(j.Event), HeadSHA: cleanSHA(j.HeadSHA), Labels: cleanLabels(j.Labels), RunnerGroup: mcp.Clean(j.RunnerGroup),
 	}
 	usage, err := s.Store.JobUsage(ctx, []int64{j.ID})
@@ -828,11 +830,12 @@ func (s *Server) toolRecentFailures(ctx context.Context, raw json.RawMessage) (a
 	if err != nil {
 		return nil, 0, err
 	}
-	out := mcp.RecentFailures{JobsFrozenSince: frozen, AsOf: mcp.Time(s.mcpNow()), Window: window}
+	at := s.mcpNow()
+	out := mcp.RecentFailures{JobsFrozenSince: frozen, AsOf: mcp.Time(at), Window: window}
 	if a.Group != nil && !*a.Group {
 		out.Items = []mcp.JobRow{}
 		for _, r := range failed[:min(limit, len(failed))] {
-			row := jobRow(r.Job, s.mcpNow())
+			row := jobRow(r.Job, at)
 			row.ForkPR = r.ForkPR
 			out.Items = append(out.Items, row)
 		}

@@ -195,7 +195,7 @@ function explain(r, g) {
 }
 
 // The server's machinePressure: fullest disk ≥ 90%; short of memory by the stalls
-// (Linux) or the level (macOS), without both memory ≥ 90% with ≥ 1 GiB of swap;
+// (Linux) or the level (macOS), without either memory ≥ 90% with ≥ 1 GiB of swap;
 // 5-minute load above 100% of the cores (a null load never is).
 export function machinePressure(host, l) {
   const out = { pressure: [] };

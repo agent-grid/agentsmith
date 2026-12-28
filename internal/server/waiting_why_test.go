@@ -87,6 +87,34 @@ func TestWaitingWhyOldSwapIsNoShortage(t *testing.T) {
 	}
 }
 
+// The machine's memory is judged by the last sample that says something, if it is
+// under 2 minutes old, like the alert's; one without evidence says nothing for 10
+// minutes after one that had it (#769). The fixture's own sample, 5 s old, is
+// memory full with swap in use.
+func TestWaitingMemoryGoesByRecentSamples(t *testing.T) {
+	for name, c := range map[string]struct {
+		level int           // of an earlier sample
+		ago   time.Duration // before the fixture's
+		want  bool
+	}{
+		"short a minute ago":        {api.MemLevelWarn, time.Minute, true},
+		"short just in time":        {api.MemLevelWarn, 114 * time.Second, true},
+		"short 2 minutes ago":       {api.MemLevelWarn, 115 * time.Second, false},
+		"calm 10 minutes before it": {1, 10 * time.Minute, false},
+		"calm longer ago":           {1, 10*time.Minute + time.Second, true},
+	} {
+		f := newSaturatedFixture(t)
+		if _, err := f.e.st.DB.Exec(`INSERT INTO samples(machine_id,t,cpu_pct,mem_used,swap_used,disk_total,disk_used,mem_level) VALUES (?,?,1,1,0,0,0,?)`,
+			f.mac.MachineID, f.e.now().Add(-5*time.Second-c.ago).Unix(), c.level); err != nil {
+			t.Fatal(err)
+		}
+		ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
+		if m := ov.Waiting.Groups[0].Matching[0]; slices.Contains(m.Pressure, api.PressureMemory) != c.want {
+			t.Errorf("%s: pressure %v, want memory %v", name, m.Pressure, c.want)
+		}
+	}
+}
+
 func TestWaitingWhySaturated(t *testing.T) {
 	f := newSaturatedFixture(t)
 	ov := decode[api.Overview](t, f.e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
@@ -196,7 +224,10 @@ func join(l []string) string {
 	return out
 }
 
-// utilOf is samples as store.UtilSamples reads them, 10 s apart.
+// utilOf is samples as store.UtilSamples reads them, 10 s apart from a minute
+// before utilNow.
+var utilNow = store.Time(1_800_000_060)
+
 func utilOf(samples ...api.Sample) (out []store.UtilSample) {
 	for i, s := range samples {
 		u := store.UtilSample{T: int64(1_800_000_000 + i*10), MemUsed: s.MemUsed, SwapUsed: s.SwapUsed}
@@ -220,11 +251,11 @@ func TestWaitingMemoryUsesTheAlertsEvidence(t *testing.T) {
 		"one quiet sample in a bad minute": {[]api.Sample{stall(40), stall(40), stall(0)}, true},
 		"one spike in a calm minute":       {[]api.Sample{stall(0), stall(0), stall(0), stall(0), stall(20)}, false},
 		"blank after calm":                 {[]api.Sample{stall(0), blank}, false},
-		"blank after stalls":               {[]api.Sample{stall(40), blank}, true},
+		"blank after stalls":               {[]api.Sample{stall(40), {}}, true},
 		"never any evidence":               {[]api.Sample{blank, blank}, true},
 		"no samples":                       {nil, false},
 	} {
-		if got := memShort(100<<30, utilOf(c.samples...)); got != c.want {
+		if got := memShort(100<<30, utilOf(c.samples...), utilNow); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
 	}
@@ -258,15 +289,15 @@ func TestMachinePressureBoundaries(t *testing.T) {
 		{"no 5-minute load", api.Sample{Load1: new(float64(99))}, []string{}},
 	}
 	for _, c := range cases {
-		if got := machinePressure(h, &c.s, utilOf(c.s)).codes; !slices.Equal(got, c.want) {
+		if got := machinePressure(h, &c.s, utilOf(c.s), utilNow).codes; !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
-	if got := machinePressure(h, nil, nil).codes; len(got) != 0 {
+	if got := machinePressure(h, nil, nil, utilNow).codes; len(got) != 0 {
 		t.Errorf("no sample: %v", got)
 	}
 	// Its load_pct stays null, never 0.
-	if p := machinePressure(h, &api.Sample{MemUsed: 1 << 30, DiskTotal: 100, DiskUsed: 1}, nil); p.load != nil || p.mem == nil || p.disk == nil {
+	if p := machinePressure(h, &api.Sample{MemUsed: 1 << 30, DiskTotal: 100, DiskUsed: 1}, nil, utilNow); p.load != nil || p.mem == nil || p.disk == nil {
 		t.Errorf("no load average: load %v, mem %v, disk %v", p.load, p.mem, p.disk)
 	}
 }

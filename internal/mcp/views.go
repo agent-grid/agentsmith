@@ -898,7 +898,7 @@ var JobRowSchema = Obj(map[string]Schema{
 	"id": Int("GitHub job id."), "repo": Untrusted("owner/repo."), "workflow": Untrusted(""),
 	"name": Untrusted("Job name."), "branch": Untrusted(""), "status": Str(""), "conclusion": Str(""),
 	"created_at": timeS(""), "started_at": timeS("Absent when no runner has started the job, also on a finished job that never got one."), "completed_at": timeS(""),
-	"queue_s":    Int("Wait for a runner: from its creation, or from when an approval or its concurrency group let it go, until it started. On a job still waiting: until now, so it grows between two reads of GitHub; confirmed_at says when GitHub was last read for it, and it may have started since. With unconfirmed: until confirmed_at. A job cancelled while it waited: until the cancel. Absent on any other finished job that never got a runner."),
+	"queue_s":    Int("Wait for a runner: from its creation, or from when an approval or its concurrency group let it go, until it started. On a job still waiting: until now, so it grows between two reads of GitHub; confirmed_at says when GitHub was last read for it, and it may have started since. With unconfirmed: until confirmed_at, and absent without confirmed_at. A job cancelled while it waited: until the cancel. Absent on any other finished job that never got a runner."),
 	"duration_s": Int("Absent on a job that never started."), "ran_on": Enum(RanOnText, RanOnValues...),
 	"provider": Untrusted("Who supplied the runner: fleet, own-no-agent, github, github-larger, blacksmith, depot, namespace, warpbuild, buildjet, ubicloud, custom:<name> (a rule in Settings) or other (can't be identified)."),
 	"machine":  machineRefSchema, "runner_name": Untrusted(""),

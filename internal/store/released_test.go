@@ -362,4 +362,7 @@ func TestARunFinishedInANewAttemptIsReadAgain(t *testing.T) {
 	if n := waiting(); n != 0 {
 		t.Errorf("finished in attempt 2, its jobs not read: %d waiting, want 0", n)
 	}
+	if ended, err := st.EndedRuns(ctx, []string{"acme/web"}, 10); err != nil || len(ended) != 1 || ended[0].Run.ID != 1 {
+		t.Errorf("runs to read again: %+v, %v; want run 1", ended, err)
+	}
 }
