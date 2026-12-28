@@ -142,6 +142,10 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but the expected runner did not come online. It is left alone for an hour.", name(a.MachineID))
 				continue
 			}
+			if a.Error == store.StopOperationFailed {
+				add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure accepted the stop of %s and did not finish it. The machine may be partly off: check the VM in Azure. It is left alone for an hour.", name(a.MachineID))
+				continue
+			}
 			if a.Error != "" {
 				why = " (" + a.Error + ")"
 			}
@@ -164,6 +168,8 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been starting for %s%s.", name(a.MachineID), took, why)
 			case a.Stage == store.ScalerStopping:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "%s has been stopping for %s. Azure still counts it%s.", name(a.MachineID), took, why)
+			case a.Action == "stop":
+				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to stop %s %s ago and has not said what became of it%s. It counts as on. A stop is never sent twice: check the VM in Azure and deallocate it there if it still runs. Shutting it down is not enough.", name(a.MachineID), took, why)
 			default:
 				add(code, mcp.SeverityWarning, a.MachineID, a.SentAt, "Azure was asked to %s %s %s ago and has not said what became of it%s. It counts as on.", a.Action, name(a.MachineID), took, why)
 			}

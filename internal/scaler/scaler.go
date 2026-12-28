@@ -385,7 +385,6 @@ type Action struct {
 
 // Refusal is what was not done and why. Machine is "" where it is about none.
 type Refusal struct {
-	KeepOpen bool   `json:"-"` // a refused retry still has an earlier request to reconcile
 	Machine  string `json:"machine_id,omitempty"`
 	Stop     bool   `json:"stop,omitempty"`
 	Reason   string `json:"reason"`

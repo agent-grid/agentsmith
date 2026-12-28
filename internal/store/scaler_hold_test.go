@@ -55,10 +55,11 @@ func TestScalerHold(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for range 2 { // the first try and another one
-		if err := bind(h.ID, "m1", id, now); err != nil {
-			t.Fatal(err)
-		}
+	if err := bind(h.ID, "m1", id, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := bind(h.ID, "m1", id, now); !errors.Is(err, ErrNoHold) {
+		t.Errorf("the same stop sent again under its hold: %v", err)
 	}
 	if err := bind(h.ID, "m1", id+1, now); !errors.Is(err, ErrNoHold) {
 		t.Errorf("a second stop under the same hold: %v", err)
@@ -66,7 +67,10 @@ func TestScalerHold(t *testing.T) {
 	if err := s.ReleaseHold(ctx, h.ID, now, "work"); !errors.Is(err, ErrHoldSent) {
 		t.Errorf("released while the stop is under way: %v", err)
 	}
-	if err := s.EndScalerAction(ctx, id, now, scaler.EndFailed, "no_effect", false); err != nil {
+	if err := s.EndScalerAction(ctx, id, now, scaler.EndFailed, "no_effect", false); !errors.Is(err, ErrStopOpen) {
+		t.Errorf("a stop ended without a word of Azure's: %v", err)
+	}
+	if err := s.EndScalerAction(ctx, id, now, scaler.EndGone, "not_found", true); err != nil {
 		t.Fatal(err)
 	}
 	for _, why := range []string{"failed", "work"} {
@@ -95,26 +99,6 @@ func TestScalerHold(t *testing.T) {
 	}
 	if err := s.ReleaseHold(ctx, 99, now, ""); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("an unknown hold: %v", err)
-	}
-}
-
-// A stop that was written down and not sent gives its hold back.
-func TestScalerHoldOfUnsentStop(t *testing.T) {
-	s := openTokens(t)
-	ctx, now := t.Context(), time.Unix(1_750_000_000, 0)
-	h, err := s.AskHold(ctx, "m1", []scaler.Listener{{Scope: "acme", ID: 1, Name: "build-1-a"}}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := api.ScalerAction{ID: addStop(t, s, "m1", now), MachineID: "m1", Action: "stop", Tries: 1, TriedAt: &now}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE scaler_holds SET action_id = ? WHERE id = ?`, a.ID, h.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.CancelUnsentStop(ctx, now, a, api.ScalerAction{}, "slow"); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.ScalerHolds(ctx); err != nil || len(got) != 1 || got[0].ActionID != 0 || got[0].Phase != HoldWanted {
-		t.Fatalf("%+v, %v", got, err)
 	}
 }
 
