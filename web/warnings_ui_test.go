@@ -33,6 +33,34 @@ process.exit(0);`)
 	}
 }
 
+// A dismissed alert about several machines shows again when another joins.
+func TestGuardAlertDismissal(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = { code: "guard_ends", severity: "critical", text: "Azure turns off 2 machines (build-1, build-2), from 13:00 UTC on" };
+let text;
+function show(alert) {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = [alert];
+  ov.view(ctx, d);
+  text = ctx.main.textContent.replace(/\s+/g, " ");
+  let button;
+  walk(ctx.main, n => { if (n.attrs?.["data-key"] === "warnings:dismiss:scaler:guard_ends:") button = n; });
+  return button;
+}
+show(a).listeners.click[0]();
+console.log(show(a) ? "visible" : "dismissed");
+console.log(show({ ...a, text: "Azure turns off 3 machines (build-1, build-2, build-3), from 13:00 UTC on" }) ? "visible" : "dismissed");
+console.log(text.includes("Several machines to be turned off by Azure soon"));
+process.exit(0);`)
+	if got != "dismissed\nvisible\ntrue" {
+		t.Errorf("same, another machine, words: %q", got)
+	}
+}
+
 // The Overview Warnings section (SPEC.md §7): a count and severity summary,
 // per-row dismissal kept in localStorage by key and signature across
 // refreshes, a changed row (worse severity) shows again, a row gone for two

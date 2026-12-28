@@ -260,6 +260,10 @@ type ListenerMiss struct {
 	Deferred               bool // a routine sync can preserve a first miss, never prove one
 }
 
+// RouteFacts is which listeners served a route when GitHub last listed them:
+// machine → route → listener → served.
+type RouteFacts map[string]map[string]map[string]bool
+
 // Expired releases the demand, not the reservation for the machine. Only
 // a confirmed start has a known outcome from which to count the deadline.
 func (o Open) Expired(now time.Time) bool {
@@ -371,6 +375,9 @@ type Input struct {
 	Demand          []Demand
 	// Misses holds the first of consecutive complete observations, by action.
 	Misses map[int64]ListenerMiss
+	// Routes is kept with the decision for the next one; nothing is decided
+	// from it directly.
+	Routes RouteFacts
 	// Woken names successful assignments and spent replacements.
 	Woken map[string]bool
 	// Replace maps a job that lost its listener to the machine it must not wake again.
@@ -628,9 +635,10 @@ func (d *decider) settle() {
 				covered = append(covered, id)
 			}
 		}
-		// An old read can still list a job that a listener has by now.
+		// An old read can still list a job that a listener has by now. And only
+		// the assignments of a released start limit each job to one alternative.
 		unsure := d.in.Stale || slices.ContainsFunc(d.in.Demand, func(w Demand) bool {
-			return w.StopOnly && !w.Held && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID)
+			return (w.StopOnly && !w.Held || o.Released && !d.in.Woken[w.ID]) && slices.Contains(o.Takes, w.ID) && !slices.Contains(covered, w.ID)
 		})
 		// Some of its listeners are back and others are not. Those that are keep
 		// their jobs.

@@ -1751,7 +1751,8 @@ func TestSharedListenerAlternativeAfterPause(t *testing.T) {
 func TestSharedListenerEvidence(t *testing.T) {
 	route := newNeed("acme/web", sizeS)
 	now := time.Unix(1750000000, 0)
-	for _, change := range []string{"complete", "stale list", "partial list", "stale access", "incomplete inventory", "no heartbeat", "busy", "still listening", "offline registration gone"} {
+	for _, change := range []string{"complete", "stale list", "partial list", "stale access", "incomplete inventory", "no heartbeat", "busy", "still listening", "offline registration gone",
+		"lost, served", "lost, access lost too", "lost, never recorded", "lost, served another route", "lost, not gone", "lost, not gone, served another route", "lost, new id", "listed again, access unknown", "another one lost"} {
 		t.Run(change, func(t *testing.T) {
 			r := routeRunner{scope: "acme", rootHash: "one", githubID: 7, repos: []string{"acme/web"}, labels: sizeS, listed: true, snapshotAt: now.Unix()}
 			read := listRead{at: now, checked: true, fresh: true}
@@ -1775,9 +1776,39 @@ func TestSharedListenerEvidence(t *testing.T) {
 				r.listed = false
 				m.Slots[0].Gone = true
 			}
+			// A full sync also lost what GitHub said of it.
+			served := map[string]bool{"acme#7/one": true}
+			if strings.HasPrefix(change, "lost") {
+				r.listed, r.labels, r.repos, r.unknown = false, nil, nil, api.LabelsNotInGroups
+				m.Slots[0].Gone = true
+			}
+			runners := []routeRunner{r}
+			second := r // one that is proven missing
+			second.rootHash, second.githubID, second.listed, second.labels, second.repos, second.unknown = "two", 9, true, sizeS, []string{"acme/web"}, ""
+			switch change {
+			case "lost, access lost too":
+				runners[0].labels, runners[0].unknown = sizeS, "" // one AgentSmith registered
+			case "lost, never recorded":
+				served = nil
+			case "lost, served another route":
+				served["acme#7/one"] = false
+			case "lost, not gone":
+				m.Slots[0].Gone = false
+			case "lost, not gone, served another route":
+				served["acme#7/one"], m.Slots[0].Gone = false, false
+				runners = append(runners, second)
+				m.Slots = append(m.Slots, scaler.Slot{Offline: true})
+			case "lost, new id":
+				runners[0].githubID = 8
+			case "listed again, access unknown":
+				runners[0].repos, m.Slots[0].Gone = nil, true
+			case "another one lost":
+				runners = append(runners, routeRunner{scope: "acme", rootHash: "two", githubID: 9, unknown: api.LabelsNotInGroups, snapshotAt: now.Unix()})
+				m.Slots = append(m.Slots, scaler.Slot{Gone: true})
+			}
 			f := scalerFacts{now: now, lists: map[string]listRead{"acme": read}}
-			got := f.listenerMiss(routeMachine{runners: []routeRunner{r}}, m, route)
-			if (len(got.Listeners) > 0) != (change == "complete" || change == "offline registration gone") {
+			got := f.listenerMiss(routeMachine{runners: runners}, m, route, served)
+			if (len(got.Listeners) > 0) != slices.Contains([]string{"complete", "offline registration gone", "lost, served", "lost, access lost too"}, change) {
 				t.Errorf("got %+v", got)
 			}
 		})

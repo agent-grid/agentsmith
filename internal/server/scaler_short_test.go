@@ -18,12 +18,14 @@ import (
 // back and has the first job.
 func halfBack(t *testing.T, change func(*api.ScalerSettings)) (l *liveFixture, first, second int64) {
 	t.Helper()
-	l = newLiveFixture(t)
+	l = newLiveFixtureN(t, 5)
+	l.prices(.01, .02, .03, .04, .05)
 	l.live(false, false)
 	l.hub(func() { l.second = &store.RunnerState{OS: "Linux"} })
 	l.beat()
-	l.off(0)
-	l.off(1)
+	for i := range 5 {
+		l.off(i)
+	}
 	l.minute()
 	l.minute()
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); change(s) })
@@ -233,5 +235,38 @@ func TestReplacementOfAJobThatCannotStartNow(t *testing.T) {
 	}
 	if len(in.Demand) != 1 || in.CanStart(in.Demand[0]) || in.Replace[job] != l.id[0] || !in.Woken[job] {
 		t.Errorf("demand %+v, replaces %v, woken %v", in.Demand, in.Replace, in.Woken)
+	}
+}
+
+// Azure left the start unresolved, so its jobs were released with one
+// alternative each. Then it comes back by half, and no other machine gets a
+// runner: the second job still wakes only one, whenever that one can start.
+func TestReleasedStartWithOneOfTwoRunners(t *testing.T) {
+	for name, wait := range map[string]int{"at once": 0, "after the deadline": 14} {
+		t.Run(name, func(t *testing.T) {
+			l, _, _ := halfBack(t, func(s *api.ScalerSettings) { s.MaxOn = 5 })
+			l.exec(`UPDATE scaler_actions SET start_released = 1 WHERE kind = 'auto'`)
+			max := func(n int) {
+				l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = n })
+			}
+			if wait > 0 {
+				max(1)
+			}
+			for range wait {
+				l.minute()
+			}
+			if a := l.auto()[0]; a.EndedAt != nil {
+				t.Errorf("over before the job had its alternative: %+v", a)
+			}
+			l.wantSent("start 1")
+			max(5)
+			for range 40 {
+				l.minute()
+			}
+			l.wantSent("start 1", "start 2")
+			if a := l.auto()[0]; a.Ended != scaler.EndOn || len(a.Takes) != 2 {
+				t.Errorf("first start %+v", a)
+			}
+		})
 	}
 }

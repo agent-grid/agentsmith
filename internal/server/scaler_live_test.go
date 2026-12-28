@@ -26,10 +26,11 @@ type fakePower struct {
 	ends   time.Time // of the certificate
 	mu     sync.Mutex
 	vm     map[string]azureVM
-	fail   map[string]error  // by call, "read", "start" or "deallocate"
-	sent   []string          // "start 1", "deallocate 2"
-	quiet  bool              // a start or stop is accepted and does nothing
-	during func(call string) // while a call runs
+	clock  map[string]azureSchedule // the shutdown time
+	fail   map[string]error         // by call, "read", "schedule", "start" or "deallocate"
+	sent   []string                 // "start 1", "deallocate 2"
+	quiet  bool                     // a start or stop is accepted and does nothing
+	during func(call string)        // while a call runs
 
 	beforePost func() error // sign-in after a successful power read
 
@@ -49,6 +50,12 @@ func (p *fakePower) Read(ctx context.Context, id string) (azureVM, error) {
 		during("read " + p.name(id))
 	}
 	return vm, err
+}
+
+func (p *fakePower) Schedule(_ context.Context, id string) (azureSchedule, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clock[id], p.fail["schedule"]
 }
 
 func (p *fakePower) act(call, id string, power azurePowerState, dispatched func()) error {
@@ -275,7 +282,7 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 	switch p := r.URL.Path; {
 	case l.gh.stopRead != nil && (p == "/repos/acme/web/actions/runs" || p == "/repos/acme/web/actions/runs/1/jobs"):
 		l.gh.stopRead(w, r)
-	case p == "/orgs/acme/actions/runners":
+	case p == "/orgs/acme/actions/runners" || p == "/repos/acme/web/actions/runners" && l.repoRunners:
 		l.gh.reads++
 		if hang := l.gh.hang[l.gh.reads]; hang != nil {
 			l.mu.Unlock()

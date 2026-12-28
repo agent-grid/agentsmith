@@ -86,9 +86,12 @@ func TestStartCoversEachJobOnce(t *testing.T) {
 		{name: "job 2 had its one replacement, late", now: late, slots: []Slot{listener("working", ci), listener("missing", ci)}, waits: []Demand{two},
 			change: func(in *Input) { in.Replace = map[string]string{"2": "c"} }, ended: EndOn, covers: []string{"1", "2"}},
 		{name: "job 2 was released from here and has its replacement, late", now: late, slots: []Slot{listener("working", ci), listener("missing", ci)}, waits: []Demand{two},
-			change: func(in *Input) { in.Replace, in.Woken = map[string]string{"2": "a"}, map[string]bool{"2": true} }, ended: EndOn, covers: []string{"1", "2"}},
-		{name: "job 2 was released from here, late", now: late, slots: []Slot{listener("working", ci), listener("missing", ci)}, waits: []Demand{two},
-			change: func(in *Input) { in.Replace = map[string]string{"2": "a"} }, ended: EndOn, covers: []string{"1"}, starts: []string{"2"}},
+			change: func(in *Input) {
+				in.Open[0].Released, in.Replace, in.Woken = true, map[string]string{"2": "a"}, map[string]bool{"2": true}
+			}, ended: EndOn, covers: []string{"1", "2"}},
+		{name: "job 2 was released from here and has no alternative yet, late", now: late, slots: []Slot{listener("working", ci), listener("missing", ci)}, waits: []Demand{two},
+			change: func(in *Input) { in.Open[0].Released, in.Replace = true, map[string]string{"2": "a"} }, starts: []string{"2"}},
+		{name: "a job of another start was not read again, late", now: late, slots: []Slot{listener("working", ci), listener("missing", ci)}, waits: []Demand{two, {ID: "3", Since: two.Since, Requires: ci, StopOnly: true}}, ended: EndOn, covers: []string{"1"}, starts: []string{"2"}},
 		{name: "job 2 is older, late", now: late, slots: []Slot{listener("free", ci), listener("missing", ci)}, waits: []Demand{one, {ID: "2", Since: t0.Add(-2 * time.Hour), Requires: ci}}, ended: EndOn, covers: []string{"2"}, starts: []string{"1"}},
 		{name: "one back, busy on the list only", now: early, slots: []Slot{listener("busy on the list", ci), listener("missing", ci)}, waits: []Demand{two}},
 		{name: "one back, busy by its agent only", now: early, slots: []Slot{listener("busy by its agent", ci), listener("missing", ci)}, waits: []Demand{two}},
@@ -144,6 +147,8 @@ func TestSharedStartHoldsItsRoute(t *testing.T) {
 		{"none back", []Slot{listener("missing", ci), listener("missing", ci)}, []string{"1", "2", "3"}, RouteCovered},
 		{"one back at work, job 2 waits for the other", []Slot{listener("working", ci), listener("missing", ci)}, []string{"2", "3"}, ""},
 		{"one back at work, nobody waits for the other", []Slot{listener("working", ci), listener("missing", ci)}, []string{"3"}, ""},
+		{"one back and free, jobs 1 and 2 take both", []Slot{listener("free", ci), listener("missing", ci)}, []string{"1", "2", "3"}, ""},
+		{"one back and free, two to come for jobs 2 and 3", []Slot{listener("free", ci), listener("missing", ci), listener("missing", ci)}, []string{"1", "2", "3"}, RouteCovered},
 		{"the only one back at work on job 3, job 1 waits", []Slot{listener("working", ci)}, []string{"1", "4"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -156,6 +161,17 @@ func TestSharedStartHoldsItsRoute(t *testing.T) {
 				t.Errorf("start of b: %+v, want %q", r, c.hold)
 			}
 		})
+	}
+}
+
+// A listener that is back ends the early check, also when another is missing.
+func TestAwaitingListenersWithOneBack(t *testing.T) {
+	for state, want := range map[string]bool{"missing": true, "working": false} {
+		in := twoFor(t0.Add(time.Minute), true, false, listener(state, ci), listener("missing", ci))
+		in.Demand = []Demand{waits("2", time.Hour)}
+		if got := in.AwaitingListeners()["a"]; got != want {
+			t.Errorf("one %s: awaits %v", state, got)
+		}
 	}
 }
 
@@ -179,6 +195,11 @@ func TestReleasedStartsByJob(t *testing.T) {
 			if got := in.ReleasedStarts()[7]; !slices.Equal(got, c.want) {
 				t.Errorf("released %q, want %q", got, c.want)
 			}
+			in.Machines[0].Power = Off
+			if got := in.ReleasedStarts()[7]; len(got) != 2 {
+				t.Errorf("a machine that is off keeps jobs: released %q", got)
+			}
+			in.Machines[0].Power = On
 			// The decision agrees while a list from before the deadline keeps it open.
 			in.Machines[0].Slots[0].ListAt = late.Add(-time.Second)
 			var starts []string

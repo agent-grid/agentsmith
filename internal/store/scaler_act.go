@@ -95,6 +95,9 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	if err != nil {
 		return err
 	}
+	if a.Action == "start" && set.GuardLeadS != check.GuardLeadS {
+		return ErrScalerSwitchedOff
+	}
 	if check.Policy != nil && !reflect.DeepEqual(*check.Policy, set) {
 		return ErrScalerSwitchedOff
 	}
