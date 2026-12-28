@@ -375,7 +375,21 @@ func (s *Store) SaveGitHubRunners(ctx context.Context, repo string, runners []gi
 			return err
 		}
 	}
+	listed := make([]GitHubRunnerRow, len(runners))
+	for i, r := range runners {
+		listed[i] = GitHubRunnerRow{ID: r.ID, Name: r.Name}
+	}
+	if err := listRead(ctx, tx, repo, now, listed); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// ClearGitHubRunners forgets a repository's list that GitHub refuses. That
+// says nothing about the runners on it.
+func (s *Store) ClearGitHubRunners(ctx context.Context, repo string) error {
+	_, err := s.DB.ExecContext(ctx, "DELETE FROM gh_runners WHERE repo=?", strings.ToLower(repo))
+	return err
 }
 
 func jobUnix(t *time.Time) any {
