@@ -3,14 +3,17 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/scaler"
+	"github.com/agent-grid/agentsmith/internal/testutil"
 )
 
 // otherRepo is what GitHub says of acme/api, which the runner group does not
@@ -18,7 +21,9 @@ import (
 type otherRepo struct {
 	labels []string // of its one queued job
 	runs   int      // active runs
+	pages  bool     // one run per page
 	down   bool
+	slow   time.Duration
 	asked  int
 }
 
@@ -36,6 +41,7 @@ func (l *liveFixture) otherJob(labels string) *otherRepo {
 				return
 			}
 			o.asked++
+			l.e.advance(o.slow)
 			runs := []any{}
 			switch {
 			case o.down:
@@ -49,7 +55,15 @@ func (l *liveFixture) otherJob(labels string) *otherRepo {
 					runs = append(runs, map[string]any{"id": 10 + i})
 				}
 			}
-			testJSON(l.t, w, map[string]any{"total_count": len(runs), "workflow_runs": runs})
+			total := len(runs)
+			if o.pages && total > 0 {
+				page := max(1, atoi(r.URL.Query().Get("page")))
+				if page < total {
+					w.Header().Set("Link", fmt.Sprintf(`<%s%s?per_page=100&status=queued&page=%d>; rel="next"`, testutil.FakeURL(r), r.URL.Path, page+1))
+				}
+				runs = runs[page-1 : page]
+			}
+			testJSON(l.t, w, map[string]any{"total_count": total, "workflow_runs": runs})
 		}
 	})
 	return o
@@ -127,8 +141,31 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 				l.gh.during = func() { l.exec(`UPDATE jobs SET repo='acme/docs' WHERE repo='acme/api'`) }
 			})
 		}, scaler.WorkWaits},
-		"not readable": {func(l *liveFixture, o *otherRepo) { o.down = true }, refusedGitHub},
-		"too much":     {func(l *liveFixture, o *otherRepo) { o.runs = ruledOutReads - 1 }, scaler.WorkWaits},
+		// The job that led to the repository is gone by the final decision. The
+		// one that GitHub returned from there still counts.
+		"matching job, and the first one is picked up": {func(l *liveFixture, o *otherRepo) {
+			o.labels = []string{"docs"}
+			l.hub(func() {
+				l.gh.during = func() {
+					l.exec(`UPDATE jobs SET status='in_progress', runner_id=999, runner_name='other' WHERE repo='acme/api'`)
+				}
+			})
+		}, scaler.WorkWaits},
+		"slow": {func(l *liveFixture, o *otherRepo) { o.slow = 2 * time.Second }, refusedGitHub},
+		"no budget left": {func(l *liveFixture, _ *otherRepo) {
+			l.hub(func() {
+				web := l.gh.stopRead
+				l.gh.stopRead = func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("X-RateLimit-Limit", "5000")
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(l.e.now().Add(time.Hour).Unix(), 10))
+					web(w, r)
+				}
+			})
+		}, refusedGitHub},
+		"too many pages": {func(l *liveFixture, o *otherRepo) { o.runs, o.pages = ruledOutReads, true }, scaler.OffersUnknown},
+		"not readable":   {func(l *liveFixture, o *otherRepo) { o.down = true }, refusedGitHub},
+		"too much":       {func(l *liveFixture, o *otherRepo) { o.runs = ruledOutReads - 1 }, scaler.OffersUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := roomFixture(t)
@@ -141,6 +178,11 @@ func TestScalerRoomLabelsRecheck(t *testing.T) {
 			}
 			if o.asked > ruledOutReads {
 				t.Errorf("%d requests, at most %d are allowed", o.asked, ruledOutReads)
+			}
+			if name == "too much" { // the runs alone say so, and the next minute doesn't ask again
+				if l.minute(); o.asked != 2 {
+					t.Errorf("%d requests, want the two listings only", o.asked)
+				}
 			}
 		})
 	}
@@ -193,4 +235,9 @@ func TestRoomEvidence(t *testing.T) {
 	if got := possibleRepos(good, queued); !slices.Equal(got, []string{"acme/api"}) {
 		t.Errorf("possible repos %v, want only acme/api", got)
 	}
+}
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }

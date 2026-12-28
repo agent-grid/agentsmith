@@ -123,7 +123,7 @@ func (s *Server) readRuledOut(ctx context.Context, client *github.Client, id str
 		}
 		return before(ctx, path)
 	}
-	more, err := s.readStopJobs(ctx, &limited, repos)
+	more, err := s.readStopJobs(ctx, &limited, repos, ruledOutReads)
 	maps.Copy(jobs, more)
 	return err
 }

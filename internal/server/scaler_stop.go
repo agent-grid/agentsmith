@@ -10,6 +10,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/github"
+	"github.com/agent-grid/agentsmith/internal/routing"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 )
@@ -128,10 +129,13 @@ func (s *Server) jobsBeforeStop(ctx context.Context, client *github.Client, id s
 			}
 		}
 	}
-	return s.readStopJobs(ctx, client, repos)
+	return s.readStopJobs(ctx, client, repos, 0)
 }
 
-func (s *Server) readStopJobs(ctx context.Context, client *github.Client, repos []string) (stopJobs, error) {
+// readStopJobs reads the active jobs of repos. With most set, it gives up
+// before the first job when the runs alone show that this many requests are
+// not enough.
+func (s *Server) readStopJobs(ctx context.Context, client *github.Client, repos []string, most int) (stopJobs, error) {
 	listed := make([][]github.Run, len(repos))
 	err := s.stopBatch(ctx, client, len(repos), func(ctx context.Context, c *github.Client, i int) error {
 		runs, err := c.RunsBeforeStop(ctx, repos[i])
@@ -153,6 +157,9 @@ func (s *Server) readStopJobs(ctx context.Context, client *github.Client, repos 
 		for _, r := range runs {
 			work = append(work, runJobs{repo: repos[i], run: r})
 		}
+	}
+	if most > 0 && 2*len(repos)+len(work) > most {
+		return nil, errRuledOutReads
 	}
 	at := s.Now()
 	err = s.stopBatch(ctx, client, len(work), func(ctx context.Context, c *github.Client, i int) error {
@@ -191,7 +198,14 @@ func (jobs stopJobs) check(id string, p waitPicture, fresh map[string][]runnerNo
 					if _, read := jobs[repo]; !read {
 						return scaler.WorkWaits // its job came after the reads
 					}
-					repos = append(slices.Clip(repos), repo)
+				}
+				// Every repo that was read counts, also when the job that led
+				// there has left the queue since: another one may fit.
+				repos = slices.Clone(repos)
+				for repo := range jobs {
+					if _, possible := routing.Access(r.scope, r.repos, repo); possible {
+						repos = append(repos, repo)
+					}
 				}
 			}
 			var matched int64

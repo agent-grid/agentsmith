@@ -599,7 +599,10 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		switch {
 		case ctx.Err() != nil:
 			return false, readAt, why, ctx.Err()
-		case errors.Is(err, errNewRun), errors.Is(err, errRuledOutReads):
+		case errors.Is(err, errRuledOutReads):
+			// Not work_waits, which is tried again at once: the reads cost.
+			return false, readAt, scaler.Refusal{Reason: scaler.OffersUnknown}, nil
+		case errors.Is(err, errNewRun):
 			return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 		case timedOut || s.Now().Sub(readAt) > scalerSendAge-1500*time.Millisecond:
 			return false, readAt, scaler.Refusal{Reason: refusedGitHub, Detail: "slow"}, nil
