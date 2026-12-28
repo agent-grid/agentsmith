@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// The list of missing runners stays short: the last ones of each machine, and
-// none of a machine that is gone.
+// The list of missing runners stays short: the last ones of each machine, those
+// still missing before the settled ones, and none of a machine that is gone.
 func TestGoneRunnersAreBounded(t *testing.T) {
 	s := openTokens(t)
 	ctx, now := context.Background(), time.Unix(1_800_000_000, 0).UTC()
@@ -24,7 +24,7 @@ func TestGoneRunnersAreBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback() }()
-		if err := noteGone(ctx, tx, gone); err != nil {
+		if err := noteGone(ctx, tx, now, "m_1", gone, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -37,11 +37,12 @@ func TestGoneRunnersAreBounded(t *testing.T) {
 		return all
 	}
 	note(GoneRunner{MachineID: "m_2", RootHash: "b", At: now})
-	for i := range goneRunnersMax + 5 {
-		note(GoneRunner{MachineID: "m_1", RootHash: fmt.Sprint(i), At: now})
+	note(GoneRunner{MachineID: "m_1", RootHash: "missing", Scope: "acme", At: now})
+	for i := range goneRunnersMax {
+		note(GoneRunner{MachineID: "m_1", RootHash: fmt.Sprint(i), Scope: "acme", At: now, NoOwner: true})
 	}
-	all := note(GoneRunner{MachineID: "m_1", RootHash: "104", At: now.Add(time.Minute)}) // again
-	if len(all) != goneRunnersMax+1 || all[0].MachineID != "m_2" || all[1].RootHash != "5" || !all[len(all)-1].At.Equal(now.Add(time.Minute)) {
+	all := note(GoneRunner{MachineID: "m_1", RootHash: "last", Scope: "acme", At: now})
+	if len(all) != goneRunnersMax+1 || all[0].MachineID != "m_2" || all[1].RootHash != "missing" || all[2].RootHash != "2" || all[len(all)-1].RootHash != "last" {
 		t.Fatalf("%d kept, first %+v, last %+v", len(all), all[:2], all[len(all)-1])
 	}
 	if _, err := s.DB.Exec(`UPDATE machines SET revoked_at = 1 WHERE id = 'm_1'`); err != nil {

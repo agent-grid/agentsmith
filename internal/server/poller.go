@@ -849,7 +849,7 @@ func (p *pollCycle) refreshRunners(repo string) bool {
 			checked.Error, checked.Status = failure.Error(), failure.Status
 			// Drop stale metadata on a definitive permission or missing-repo
 			// response so readers do not display it as fresh.
-			if err := st.SaveGitHubRunners(p.ctx, repo, nil, p.now); err != nil {
+			if err := st.ClearGitHubRunners(p.ctx, repo); err != nil {
 				return p.record(repo, "clear inaccessible runners", err)
 			}
 			return p.record(repo, "save runner capability", st.PutState(p.ctx, runnerPollStatusKey+repo, checked))

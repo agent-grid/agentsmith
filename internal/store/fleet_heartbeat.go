@@ -229,19 +229,23 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 		return false, err
 	}
 
+	var came []api.RunnerState
 	seen := map[string]bool{}
 	unplaced := slices.ContainsFunc(runners, func(r api.RunnerState) bool { return r.Busy && r.Name == "" && r.GitHubRunnerID == 0 })
 	for _, r := range runners {
 		seen[r.RootHash] = true
+		goesOn := Unix(now.Add(-OnlineAfter)) // the oldest last report that this one goes on from
 		if evidence := windowsServiceEvidence(r, windows); evidence.Hint != "" {
 			reports[evidence] = struct{}{}
 		}
 		if old, ok := existing[r.RootHash]; !ok || old != (runnerKey{r.Name, r.Scope, r.IdentitySource, r.ServiceScopeHint, r.GitHubRunnerID, r.Managed}) {
 			changed = true
+			came = append(came, r)
 			if ok {
 				reports[previousRunnerEvidence(old.runnerState(), windows)] = struct{}{}
 				// Registered again in the same directory: what it was is gone.
 				if old.name != r.Name || old.scope != r.Scope || old.gid != r.GitHubRunnerID {
+					goesOn = Unix(now) + 1 // none: its idle time is another's
 					if err := dropRunners(ctx, tx, machineID, r.RootHash, now); err != nil {
 						return false, err
 					}
@@ -274,7 +278,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   identity_source = excluded.identity_source, service_scope_hint = excluded.service_scope_hint,
 			   exposed = excluded.exposed, service_state = excluded.service_state,
 			   idle_since = CASE WHEN excluded.idle_at IS NULL THEN runners.idle_since
-			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.idle_since <= ? THEN runners.idle_since
+			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.idle_since BETWEEN ? AND ? THEN runners.idle_since
 			     ELSE excluded.idle_since END,
 			   quiet_since = CASE WHEN excluded.idle_at IS NULL THEN runners.quiet_since
 			     WHEN runners.busy = 0 AND runners.idle_at = runners.last_seen_at AND runners.last_seen_at >= ? AND runners.quiet_since BETWEEN ? AND ? THEN runners.quiet_since
@@ -282,7 +286,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			   idle_at = COALESCE(excluded.idle_at, runners.idle_at)`,
 			machineID, r.RootHash, r.Name, r.Scope, gid, r.Listener, r.Busy, r.Managed, r.Failing,
 			r.Version, string(lj), Unix(now), Unix(now), r.Drain, nullTimePtr(r.SignalledAt), r.Interrupted, r.IdentitySource, r.ServiceScopeHint,
-			exposedColumn(r), r.ServiceState, idle, idle, idle, Unix(now.Add(-OnlineAfter)), Unix(now), // idle since a time to come: the clock was set back
+			exposedColumn(r), r.ServiceState, idle, idle, idle, goesOn, booted, Unix(now), // idle since a time to come: the clock was set back
 			reported, booted, Unix(now)) // a gap between reports ends no quiet time, a boot does
 		if err != nil {
 			return false, err
@@ -301,7 +305,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			}
 		}
 	}
-	if err := noteGone(ctx, tx, gone); err != nil {
+	if err := noteGone(ctx, tx, now, machineID, gone, came); err != nil {
 		return false, err
 	}
 	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)

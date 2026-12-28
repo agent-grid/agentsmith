@@ -3827,7 +3827,7 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 
 | `unknown` | Means |
 |---|---|
-| `no_report` of the machine | its last report is over 30 s old, or it never sent one |
+| `no_report` of the machine | its last report is over 30 s old, it never sent one, or the server has refused its reports since (§9.1) |
 | `busy` | a runner has a job |
 | `no_report` of a runner | the machine's last reports did not renew a runner for over 30 s |
 | `runner_missing` | (machine only) a runner that is expected is not reported, below |
@@ -3835,8 +3835,13 @@ The tools call the same store queries and analytics as the UI API (§5.2, §6), 
 | `not_proven` | the agent can't see for sure that a runner has no job (§3.6 `unknown`, or a busy runner that it can't name) |
 | `no_runners` | (machine only) the agent reports no runner; that is never "idle" |
 
-- **`since`** of a runner is its first idle report in a row. A gap of over 30 s between two reports starts it again, whatever the cause: a restart of the agent or the server, or a network fault. So does a boot: `since` is never before it (the last report less `uptime_s`). A machine's `since` is the latest of its runners', so one that joins starts it again, and it is not before a runner went missing.
-- **Expected** is a runner that this machine's agent reported before. When a report leaves it out, the machine is `runner_missing` until the agent reports it again, or it counts as removed: GitHub's list of runners that was read after it went missing no longer has it (for an organization's runner the owner's list; for a repository's the repository's, and the owner's too when that is known), or 24 hours have passed in which no list could be read that can say. While GitHub still lists it, it may only be down, so it stays missing however long that is. The server keeps the last 100 for each machine. A runner that no agent reported can't be tied to a machine, so it is not expected on any. **Once, at the update:** a runner that went missing before the server had this version is not known, so its machine is not `runner_missing`.
+- **`since`** of a runner is its first idle report in a row. A gap of over 30 s between two reports starts it again, whatever the cause: a restart of the agent or the server, or a network fault. So does a boot, and a new registration in the same folder. A report from before the boot (the machine's last report less `uptime_s`) counts as none. A machine's `since` is the latest of its runners', so one that joins starts it again, and it is not before a runner went missing.
+- **Expected** is a runner that this machine's agent reported before. When a report leaves it out, the machine is `runner_missing` until one of these:
+  - An agent reports it again (on another machine only by the same GitHub runner id), or reports another runner in its folder.
+  - It counts as removed. The server notes it when it stores a list that GitHub gave and that was read after the runner went missing. An organization's runner is removed when its owner's list no longer has it. One that is reported under a repository is removed when the repository's list no longer has it and either had it before, or the owner's list does not have it either: an agent can report an organization's runner under a repository (§3.5), and that repository's list never has it. With an id on both sides the id decides, and the names must agree (§3.5).
+  - 24 hours have passed since it was last reported or on a list, and no list could say more: the reads fail or are refused, or the repository is no longer watched.
+
+  While GitHub still lists it, it may only be down, so it stays missing however long that is. The server keeps 100 for each machine and forgets those that are back or removed first. A runner that no agent reported can't be tied to a machine, so it is not expected on any. **Once, at the update:** a runner that went missing before the server had this version is not known, so its machine is not `runner_missing`.
 - **`reported_at`** is the oldest last report among the runners. Both times are by the server's clock: measure their age against `as_of` of the same reply, never against the reader's own clock.
 - **Limit.** Agents report about every 10 s, up to 30 s apart when reports are late. A job that starts and ends between two reports is not seen, and a job may be on its way to the machine. So a reader checks for work again right before it stops the machine.
 
