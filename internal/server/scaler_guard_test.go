@@ -313,3 +313,62 @@ func TestGuardGate(t *testing.T) {
 	patch(401, `{"guard_lead_s":0}`, "")
 	patch(200, `{"guard_lead_s":0}`, testPassword)
 }
+
+// What is said of a machine that is on: 1 is busy, 2 is off.
+func TestGuardAlerts(t *testing.T) {
+	for name, c := range map[string]struct {
+		minutes int // since the last renewal, read every 5
+		change  func(*liveFixture)
+		want    []string
+	}{
+		"renewed":                     {0, nil, nil},
+		"one renewal missed":          {30, nil, nil},
+		"loop is dead":                {45, nil, []string{"guard_ends 1"}},
+		"no schedule":                 {0, func(l *liveFixture) { l.schedule(0, func(s *azureSchedule) { s.Enabled = false }) }, []string{"guard_missing 1"}},
+		"of another VM":               {0, func(l *liveFixture) { l.schedule(0, func(s *azureSchedule) { s.Clock = "" }) }, []string{"guard_missing 1"}},
+		"that of the one that is off": {0, func(l *liveFixture) { l.schedule(1, func(s *azureSchedule) { s.Enabled = false }) }, nil},
+		"unreadable once":             {0, func(l *liveFixture) { l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} }) }, nil},
+		"unreadable for 10 minutes": {0, func(l *liveFixture) {
+			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} })
+			l.e.srv.readGuards(l.t.Context())
+			l.e.advance(10 * time.Minute)
+		}, []string{"guard_missing 1"}},
+		"unreadable for longer than a renewal may take": {0, func(l *liveFixture) {
+			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} })
+			for range 7 {
+				l.e.srv.readGuards(l.t.Context())
+				l.e.advance(5 * time.Minute)
+			}
+		}, []string{"guard_missing 1"}},
+		"dead, then unreadable": {45, func(l *liveFixture) {
+			l.az.set(func() { l.az.fail["schedule"] = &azureError{Code: "forbidden"} })
+		}, []string{"guard_ends 1"}},
+		"moved back, more than half left": {0, func(l *liveFixture) { l.renew(40) }, nil},
+		"setting is 0":                    {45, func(l *liveFixture) { l.set(l.liveSet) }, nil},
+		"moved back, little left":         {0, func(l *liveFixture) { l.renew(29) }, []string{"guard_ends 1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := newLiveFixture(t)
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
+			l.off(1)
+			l.hub(func() { l.runner[0].Busy = true })
+			l.renew(300)
+			l.e.srv.readGuards(t.Context())
+			l.e.advance(5 * time.Minute)
+			l.renew(300)
+			l.e.srv.readGuards(t.Context())
+			for range c.minutes / 5 {
+				l.e.advance(5 * time.Minute)
+				l.e.srv.readGuards(t.Context())
+			}
+			if c.change != nil {
+				c.change(l)
+			}
+			l.e.srv.readGuards(t.Context())
+			l.e.srv.renewAppToken(t.Context())
+			l.minute()
+			l.wantAlerts(c.want...)
+		})
+	}
+}

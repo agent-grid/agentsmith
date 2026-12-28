@@ -297,6 +297,10 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		}
 	}
 
+	if live {
+		s.guardAlerts(ctx, set, last.OnSince, now, name, add)
+	}
+
 	odd := map[string]bool{}
 	for _, r := range last.Refusals {
 		if since, slow := last.SlowStops[r.MachineID]; slow && set.StopEnabled && r.Action == "stop" && r.Detail == "slow" {

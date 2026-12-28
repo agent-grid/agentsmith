@@ -185,6 +185,8 @@ const SCALER_WORDS = {
   queue_not_read: 'Not every waiting job is known: no machine stops',
   runners_stale: "GitHub's runner list is too old: no start, no stop",
   starts_held: 'No GitHub request left for a start: jobs wait',
+  guard_ends: 'Azure turns it off soon, with its jobs: shutdown time not renewed',
+  guard_missing: 'Azure would not turn it off by itself',
 };
 
 // Offline and a fault, so with an offline row of its own.
