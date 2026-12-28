@@ -36,6 +36,18 @@ func TestScalerRoomForWait(t *testing.T) {
 	l := roomFixture(t)
 	l.minute()
 	l.wantSent("deallocate 1")
+	rows := l.auto()
+	if len(rows) != 1 {
+		t.Fatalf("want one stop, got %+v", rows)
+	}
+	request, err := l.e.st.StopOfAction(t.Context(), rows[0].ID)
+	if err != nil || request.State != store.StopPossiblySent || request.SentAt.IsZero() {
+		t.Fatalf("missing open stop request: %+v, %v", request, err)
+	}
+	holds, err := l.e.st.ScalerHolds(t.Context())
+	if err != nil || len(holds) != 1 || holds[0].ID != request.HoldID || holds[0].ActionID != rows[0].ID {
+		t.Fatalf("stop and permit must share a hold: %+v, %v", holds, err)
+	}
 	l.minute()
 	l.wantSent("deallocate 1")
 	l.off(0)
@@ -205,14 +217,6 @@ func TestScalerRoomRecheck(t *testing.T) {
 				}
 			}
 		},
-		"compatible job just before write": func(l *liveFixture) {
-			l.e.srv.scaler.checking = func(inside bool) {
-				if inside {
-					id := l.job("queued", "", time.Second)
-					l.exec(`UPDATE jobs SET labels_json='["docs"]' WHERE id=?`, id)
-				}
-			}
-		},
 		"assignment just before write": func(l *liveFixture) {
 			// No change to the queued jobs. Only recheckStop sees this.
 			l.e.srv.scaler.checking = func(inside bool) {
@@ -236,6 +240,30 @@ func TestScalerRoomRecheck(t *testing.T) {
 			}
 		})
 	}
+	t.Run("compatible job just before write", func(t *testing.T) {
+		l := roomFixture(t)
+		l.e.srv.scaler.checking = func(inside bool) {
+			if inside {
+				id := l.job("queued", "", time.Second)
+				l.exec(`UPDATE jobs SET labels_json='["docs"]' WHERE id=?`, id)
+			}
+		}
+		l.minute()
+		l.wantSent()
+		if rows := l.auto(); len(rows) != 0 {
+			t.Fatal(rows)
+		}
+		if got := l.e.srv.scaler.refused[refusedKey{l.id[0], true}].why.Reason; got != scaler.WorkWaits {
+			t.Fatalf("want late work refusal, got %q", got)
+		}
+		var n int
+		err := l.e.st.DB.QueryRow(`SELECT COUNT(*) FROM scaler_stops WHERE machine_id=? AND state=?
+			AND reason=? AND ended_by=? AND action_id=0 AND sent_at=0`,
+			l.id[0], store.StopNeverSent, scaler.WorkWaits, store.StopBySender).Scan(&n)
+		if err != nil || n != 1 {
+			t.Fatalf("want one unused permit retired by sender, got %d, %v", n, err)
+		}
+	})
 }
 
 // Exercise the write boundary independently of the planner. The machine
@@ -250,6 +278,11 @@ func TestScalerRoomTransaction(t *testing.T) {
 	now := l.e.now()
 	a := api.ScalerAction{MachineID: l.id[0], AzureID: testVM(0), At: now, Action: "stop", Detail: scaler.MaxOn,
 		Requires: newNeed("acme/web", []string{"self-hosted", "linux", "size-s"}).String(), Demand: []string{"1"}}
+	permit, err := l.e.st.PermitStop(ctx, a.MachineID, a.AzureID, hold, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.RequestID = permit.ID
 	policy, err := l.e.st.ScalerSettings(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -257,7 +290,20 @@ func TestScalerRoomTransaction(t *testing.T) {
 	check := store.ScalerCheck{Hold: hold, Policy: &policy, Listeners: []store.StopListener{{ID: 101, Name: l.names[0], Root: strings.Repeat("a", 12), Repos: []string{"acme/web"}, Labels: l.labels[0]}}}
 	id := l.job("queued", "", time.Second)
 	l.exec(`UPDATE jobs SET labels_json='["docs"]' WHERE id=?`, id)
+	// Even with matching versions, the in-transaction fit check must veto.
+	check.Room, err = l.e.st.RoomVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := l.e.st.SendScalerAction(ctx, now, &a, check); !errors.Is(err, store.ErrScalerWork) || a.ID != 0 {
 		t.Fatalf("late compatible work must veto the stop, got row %d, error %v", a.ID, err)
+	}
+	r, err := l.e.st.StopRequest(ctx, permit.ID)
+	if err != nil || r.State != store.StopPermit || r.ActionID != 0 || !r.SentAt.IsZero() {
+		t.Fatalf("veto consumed the permit: %+v, %v", r, err)
+	}
+	holds, err := l.e.st.ScalerHolds(ctx)
+	if err != nil || len(holds) != 1 || holds[0].ID != hold || holds[0].ActionID != 0 || len(l.auto()) != 0 {
+		t.Fatalf("veto linked the hold or saved a stop: %+v, %v", holds, err)
 	}
 }
