@@ -360,3 +360,140 @@ func TestScalerStartAfterMidnight(t *testing.T) {
 		})
 	}
 }
+
+// beforeMidnight is a fixture whose clock is d before 00:00 UTC. The jump is
+// over a day, as in TestScalerLastOnBudget.
+func beforeMidnight(t *testing.T, d time.Duration) (l *liveFixture, midnight time.Time) {
+	l = newLiveFixture(t)
+	now := l.e.now().UTC()
+	midnight = now.Add(d).Truncate(24 * time.Hour).Add(48 * time.Hour)
+	l.e.advance(midnight.Sub(now) - d)
+	l.e.srv.renewAppToken(t.Context())
+	return l, midnight
+}
+
+// The last check refuses a start or stop for the daily limit. That holds the
+// machine for two minutes, but not into the next day.
+func TestScalerLimitRefusalAfterMidnight(t *testing.T) {
+	const pass = 61 * time.Second
+	for name, c := range map[string]struct {
+		stop   bool
+		passes int // before the one whose last check refuses
+		why    string
+		alert  string
+		sent   string
+	}{
+		"start": {false, 1, "max_usd", "limit_reached", "start 1"},
+		"stop":  {true, 10, "last_on max_usd", "", "deallocate 1"},
+	} {
+		for _, nextDay := range []bool{true, false} {
+			day := "same day"
+			after := 10 * time.Minute // from the refusal to midnight
+			if nextDay {
+				day, after = "next day", 30*time.Second
+			}
+			t.Run(name+"/"+day, func(t *testing.T) {
+				t.Parallel()
+				l, midnight := beforeMidnight(t, time.Duration(c.passes+1)*pass+after)
+				// 2 is never started or stopped, and does not serve the job.
+				l.hub(func() { l.labels[1] = []string{"self-hosted", "linux", "size-m", "keep-off"} })
+				l.live(false, false)
+				if !c.stop {
+					l.off(0)
+					l.off(1)
+				}
+				for range c.passes {
+					l.minute()
+				}
+				l.live(true, true)
+				if c.stop {
+					l.job("completed", "", time.Hour)
+				} else {
+					l.job("queued", "", time.Hour)
+				}
+				// The limit is too low only while this one is checked.
+				tried := false
+				l.az.set(func() {
+					l.az.during = func(string) {
+						if !tried {
+							tried = true
+							l.limit(0.001)
+						}
+					}
+				})
+				l.minute()
+				l.wantSent()
+				r := l.e.srv.scaler.refused[refusedKey{l.id[0], c.stop}]
+				if got := strings.TrimSpace(r.why.Reason + " " + r.why.Detail); got != c.why || !r.at.Before(midnight) {
+					t.Fatalf("refused %q at %s, want %q", got, r.at, c.why)
+				}
+				l.limit(100)
+				l.minute()
+				if got := l.e.now().Before(midnight); got == nextDay {
+					t.Fatalf("at %s, midnight is %s", l.e.now(), midnight)
+				}
+				if nextDay {
+					l.wantSent(c.sent)
+					l.wantAlerts()
+					return
+				}
+				l.wantSent()
+				if c.alert != "" {
+					l.wantAlerts(c.alert)
+				}
+				l.minute()
+				l.wantSent(c.sent)
+			})
+		}
+	}
+}
+
+// limit_reached is about the day of the decision that said so. A stale one
+// repeats what was in force, also after midnight.
+func TestScalerLimitAlertAfterMidnight(t *testing.T) {
+	for name, stale := range map[string]string{"no decision since": "", "stale before midnight": "before", "stale after midnight": "after"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			until := 30 * time.Second
+			if stale == "before" {
+				until = 150 * time.Second
+			}
+			l, midnight := beforeMidnight(t, 2*61*time.Second+until)
+			l.live(false, false)
+			l.off(0)
+			l.off(1)
+			l.minute()
+			l.live(true, true)
+			l.limit(0.001)
+			l.job("queued", "", time.Hour)
+			l.minute()
+			l.wantAlerts("limit_reached")
+			// has: the stale read has an alert of its own.
+			has := func(want bool) {
+				t.Helper()
+				if got := l.alerts(); slices.Contains(got, "limit_reached") != want {
+					t.Errorf("alerts %q at %s, midnight is %s", got, l.e.now(), midnight)
+				}
+			}
+			if stale == "before" {
+				l.pass(false)
+				l.pass(false)
+				if !l.read().Stale {
+					t.Fatal("not stale")
+				}
+				has(true) // the same day
+			}
+			l.quiet(midnight.Sub(l.e.now()))
+			has(false)
+			if stale == "" {
+				return
+			}
+			l.quiet(65 * time.Second)
+			l.decideNow()
+			if !l.read().Stale || !slices.ContainsFunc(l.read().Refusals, func(r api.ScalerRefusal) bool { return r.Reason == "max_usd" }) {
+				t.Fatalf("stale %t, refusals %+v", l.read().Stale, l.read().Refusals)
+			}
+			has(false)
+		})
+	}
+}
