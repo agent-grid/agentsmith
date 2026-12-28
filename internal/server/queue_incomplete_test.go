@@ -300,4 +300,24 @@ func TestIncompleteReadsAreSaid(t *testing.T) {
 		}
 		said(e, false, "github_sync_stale says it")
 	})
+	t.Run("an interval over 15 minutes", func(t *testing.T) {
+		e := queueTest(t, "acme/web")
+		e.appPace()
+		if err := e.s.Store.PutSetting(t.Context(), store.SettingQueueIntervalS, 1800); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 4 {
+			e.cutLists(int64(i + 1))
+			e.read(time.Duration(i+1) * 30 * time.Minute)
+		}
+		if q := e.status().Queue; q.IntervalS != 1800 || q.IncompleteSince == nil || !q.IncompleteSince.Equal(e.t0.Add(30*time.Minute)) {
+			t.Errorf("queue %+v", q)
+		}
+	})
+	t.Run("a row and no read", func(t *testing.T) {
+		since := jobTestNow.Add(-time.Hour)
+		if it := queueIncomplete(&api.QueueRead{IncompleteSince: &since}, burstDryRun(), jobTestNow); it != nil {
+			t.Errorf("said %+v", it)
+		}
+	})
 }

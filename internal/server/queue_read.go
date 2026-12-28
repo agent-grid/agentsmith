@@ -226,9 +226,9 @@ func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.Queu
 	} else {
 		q.Failed, q.LastError, q.FailedSince = false, "", nil
 	}
-	// Nothing was read for so long, as with the server off: no row goes on over
-	// that.
-	if q.ReadAt != nil && readAt.Sub(*q.ReadAt) >= attnQueueIncompleteAfter {
+	// Nothing was read for so long beyond the interval, as with the server off:
+	// no row goes on over that.
+	if q.ReadAt != nil && readAt.Sub(*q.ReadAt) >= attnQueueIncompleteAfter+time.Duration(q.IntervalS)*time.Second {
 		q.IncompleteSince = nil
 	}
 	q.ReadAt = &readAt

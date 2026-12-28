@@ -1458,7 +1458,7 @@ type QueueRead struct {
 	// IncompleteSince is when the first of the fast reads in a row began after
 	// which jobs may have waited that nobody knew of (store.QueueHoldsStops). A
 	// failed read or a pause does not end the row. A complete read, fast or full,
-	// does, and so do 15 minutes without any read.
+	// does, and so do 15 minutes beyond the interval without any read.
 	IncompleteSince *time.Time `json:"incomplete_since,omitempty"`
 	// PauseReason says why the fast read is not running, until PausedUntil:
 	// GitHubPauseReserve (GitHub's remaining count is under the floor of a

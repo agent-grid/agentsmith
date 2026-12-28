@@ -768,7 +768,7 @@ func runUnread(r store.UnreadRun, now time.Time) mcp.AttentionItem {
 // queueIncomplete is the item for reads that succeed and leave something out
 // each time. nil while queue_read_stale warns, which says more.
 func queueIncomplete(q *api.QueueRead, b api.BurstSettings, now time.Time) *mcp.AttentionItem {
-	if q.IncompleteSince == nil || now.Sub(*q.IncompleteSince) < attnQueueIncompleteAfter {
+	if q.ReadAt == nil || q.IncompleteSince == nil || now.Sub(*q.IncompleteSince) < attnQueueIncompleteAfter {
 		return nil
 	}
 	// What the read left out, not how old it is by now: with a login's 120 s
