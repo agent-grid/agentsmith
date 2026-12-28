@@ -217,10 +217,18 @@ func TestIdleSinceOfAMissingRunner(t *testing.T) {
 		const day = 24 * 60 * 60
 		f := newIdleFixture(t)
 		f.beat("a", "b")
+		f.at(5).listed("build-1-a", "build-1-b")
 		f.at(10).beat("a")
 		f.at(day).beat("a")
-		f.at(day+10).beat("a").want("a day", "runner_missing")
-		f.at(day+11).beat("a").want("over a day", fmt.Sprintf("since %d, reported %d", day, day+11))
+		f.at(day+10).beat("a").want("a day, and no list since", "runner_missing")
+		f.at(day+11).beat("a").want("over a day, and no list since", fmt.Sprintf("since %d, reported %d", day, day+11))
+		f.at(day+20).beat("a").listed("build-1-a", "build-1-b").want("GitHub still has it: it is only down", "runner_missing")
+		f.at(9*day).beat("a").want("days later", "runner_missing")
+		if err := f.e.st.PutState(t.Context(), runnerPollStatusKey+"acme/web", runnerPollStatus{CheckedAt: f.e.now(), Error: "unreachable"}); err != nil {
+			t.Fatal(err)
+		}
+		f.want("a failed read ends nothing", "runner_missing")
+		f.at(9*day+10).beat("a").listed("build-1-a").want("GitHub no longer has it", fmt.Sprintf("since %d, reported %d", 9*day, 9*day+10))
 	})
 	t.Run("another machine's", func(t *testing.T) {
 		f := newIdleFixture(t)

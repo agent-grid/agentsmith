@@ -42,7 +42,7 @@ func idleObj(desc string, unknown Schema) Schema {
 }
 
 var machineIdleSchema = idleObj("Since when all runners of the machine are idle, by its agent's reports, not GitHub's: either since and reported_at, or unknown.",
-	Enum(idleWhy+" runner_missing: a runner that the agent reported before is gone from its reports, and GitHub's list does not yet say that it was removed (24 h at most). no_runners: the agent reports none.",
+	Enum(idleWhy+" runner_missing: a runner that the agent reported before is gone from its reports, and nothing says that it was removed: GitHub still lists it, or no list can say (24 h at most). no_runners: the agent reports none.",
 		IdleBusy, IdleNoReport, IdleRunnerMissing, IdleNoListener, IdleNotProven, IdleNoRunners))
 
 var runnerIdleSchema = idleObj("The same for this runner alone. To stop the machine use machine.idle.",

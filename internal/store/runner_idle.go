@@ -51,26 +51,23 @@ type GoneRunner struct {
 	At        time.Time `json:"at"`
 }
 
-// GoneRunnerFor is how long one is kept.
-const GoneRunnerFor = 24 * time.Hour
+// goneRunnersMax is how many are kept for each machine, the last ones.
+const goneRunnersMax = 100
 
 const stateGoneRunners = "gone_runners"
 
-// GoneRunners is every runner that went missing in the last GoneRunnerFor.
-// Read it after RunnerReports: one that goes between the two is then in both,
-// never in neither.
-func (s *Store) GoneRunners(ctx context.Context, now time.Time) ([]GoneRunner, error) {
+// GoneRunners is the runners that went missing from the machines there are,
+// oldest first. One that is reported again stays on it. Read it after
+// RunnerReports: one that goes between the two is then in both, never in
+// neither.
+func (s *Store) GoneRunners(ctx context.Context) ([]GoneRunner, error) {
 	var out []GoneRunner
 	_, err := s.GetState(ctx, stateGoneRunners, &out)
-	return recentlyGone(out, now), err
-}
-
-func recentlyGone(all []GoneRunner, now time.Time) []GoneRunner {
-	return slices.DeleteFunc(all, func(g GoneRunner) bool { return ReadTooOld(g.At, now, GoneRunnerFor) })
+	return out, err
 }
 
 // noteGone adds runners that a report no longer has.
-func noteGone(ctx context.Context, tx *sql.Tx, now time.Time, gone []GoneRunner) error {
+func noteGone(ctx context.Context, tx *sql.Tx, gone []GoneRunner) error {
 	if len(gone) == 0 {
 		return nil
 	}
@@ -89,11 +86,43 @@ func noteGone(ctx context.Context, tx *sql.Tx, now time.Time, gone []GoneRunner)
 		})
 		all = append(all, g)
 	}
-	b, err := json.Marshal(recentlyGone(all, now))
+	if all, err = keptGone(ctx, tx, all); err != nil {
+		return err
+	}
+	b, err := json.Marshal(all)
 	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO state (key, value_json, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, stateGoneRunners, string(b), Unix(now))
+		ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, stateGoneRunners, string(b), Unix(gone[0].At))
 	return err
+}
+
+// keptGone is all without those of machines that are gone too, and without a
+// machine's oldest over goneRunnersMax.
+func keptGone(ctx context.Context, tx *sql.Tx, all []GoneRunner) ([]GoneRunner, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM machines WHERE revoked_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	room := map[string]int{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		room[id] = goneRunnersMax
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var out []GoneRunner
+	for _, g := range slices.Backward(all) {
+		if room[g.MachineID]--; room[g.MachineID] >= 0 {
+			out = append(out, g)
+		}
+	}
+	slices.Reverse(out)
+	return out, nil
 }

@@ -301,7 +301,7 @@ func replaceRunners(ctx context.Context, tx *sql.Tx, machineID string, now time.
 			}
 		}
 	}
-	if err := noteGone(ctx, tx, now, gone); err != nil {
+	if err := noteGone(ctx, tx, gone); err != nil {
 		return false, err
 	}
 	return changed, retrySnapshotServiceJobs(ctx, tx, now, reports)

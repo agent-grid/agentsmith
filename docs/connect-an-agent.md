@@ -30,6 +30,8 @@ flowchart LR
 | `burst_status` | On-demand cloud VMs: which exist, whether new ones are paused, why none can start, and what the last 24 hours cost by estimate |
 | `version_drift` | Which agents are behind the dashboard |
 
+**To stop idle machines,** use `idle` of `list_machines`: `since` and `reported_at`, or `unknown` with a reason. Never stop a machine whose `idle` is missing or unknown, also for a reason you don't know, or whose `reported_at` is over 30 seconds before `as_of`. Check for work again right before you stop it: a job that takes only a few seconds can go unseen. After you update the dashboard to the first version with `idle`, check once that every machine has all its runners: one that went missing before that is not known to it.
+
 While GitHub sync is paused, late or disconnected, every answer built from job data starts with `jobs_frozen_since`: its jobs are as they were then. `as_of` is only when the answer was built.
 
 These read tools never return a token, a password, an IP address, a file path or your GitHub identity.

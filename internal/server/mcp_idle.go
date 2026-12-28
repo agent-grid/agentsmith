@@ -25,7 +25,7 @@ func (s *Server) idleTimes(ctx context.Context, rows []store.MachineRow, now tim
 	if err != nil {
 		return nil, nil, err
 	}
-	gone, err := s.Store.GoneRunners(ctx, now) // after the reports
+	gone, err := s.Store.GoneRunners(ctx) // after the reports
 	if err != nil {
 		return nil, nil, err
 	}
@@ -99,69 +99,103 @@ func runnerNotIdle(r store.RunnerReport, now time.Time) string {
 	return ""
 }
 
+// goneRunnerFor is how long a runner that went missing counts as missing when
+// no list of GitHub's that was read since can say whether it still exists.
+const goneRunnerFor = 24 * time.Hour
+
 // missingRunners is the machines that a runner went missing from: their agent
 // reported it before, does not now, and nothing says that it was removed. It
 // was when an agent reports it again, when GitHub's list of runners, read
-// since, no longer has it, or after store.GoneRunnerFor, when no list can say.
+// since, no longer has it, or after goneRunnerFor when no list can say. While
+// GitHub lists it, it may only be down, however long.
 func (s *Server) missingRunners(ctx context.Context, gone []store.GoneRunner, reports []store.RunnerReport, now time.Time) (map[string]bool, error) {
 	out := map[string]bool{}
-	var groups *runnerGroupsInventory
+	var lists *goneLists
 	for _, g := range gone {
 		if out[g.MachineID] || slices.ContainsFunc(reports, func(r store.RunnerReport) bool {
 			return r.MachineID == g.MachineID && r.RootHash == g.RootHash || g.ID != 0 && r.ID == g.ID && strings.EqualFold(r.Scope, g.Scope)
 		}) {
 			continue
 		}
-		if groups == nil {
-			inventory, err := s.runnerGroupInventory(ctx, now)
-			if err != nil { // then only the 24 hours end it
-				s.Log.Warn("runner group inventory unavailable; a missing runner stays missing", "err", err)
-				inventory = runnerGroupsInventory{}
+		if lists == nil {
+			groups, err := s.runnerGroupInventory(ctx, now)
+			if err != nil {
+				return nil, err
 			}
-			groups = &inventory
+			lists = &goneLists{s: s, groups: groups, repos: map[string]repoRunners{}}
 		}
-		removed, err := s.removedAtGitHub(ctx, g, *groups)
+		listed, removed, err := lists.has(ctx, g)
 		if err != nil {
 			return nil, err
 		}
-		out[g.MachineID] = !removed
+		out[g.MachineID] = listed || !removed && !store.ReadTooOld(g.At, now, goneRunnerFor)
 	}
 	return out, nil
 }
 
-// removedAtGitHub reports whether every list that could have g was read after it
-// went missing and does not have it. An agent can report an organization's
-// runner under a repository, so the owner's list counts too when it is known.
-func (s *Server) removedAtGitHub(ctx context.Context, g store.GoneRunner, groups runnerGroupsInventory) (bool, error) {
+// goneLists is GitHub's lists of runners as last read.
+type goneLists struct {
+	s      *Server
+	groups runnerGroupsInventory
+	repos  map[string]repoRunners // by lower-case name, filled as asked for
+}
+
+type repoRunners struct {
+	at   time.Time // of the last read, zero when it failed
+	rows []store.GitHubRunnerRow
+}
+
+func (l *goneLists) repo(ctx context.Context, scope string) (repoRunners, error) {
+	if r, ok := l.repos[scope]; ok {
+		return r, nil
+	}
+	var r repoRunners
+	var last runnerPollStatus
+	if _, err := l.s.Store.GetState(ctx, runnerPollStatusKey+scope, &last); err != nil {
+		return r, err
+	}
+	if last.Error == "" {
+		r.at = last.CheckedAt
+	}
+	var err error
+	r.rows, err = l.s.Store.GitHubRunners(ctx, scope)
+	l.repos[scope] = r
+	return r, err
+}
+
+// has reports whether a list that was read after g went missing has it, or
+// every list that could have it was read since and does not. Neither: no list
+// can say. An agent can report an organization's runner under a repository, so
+// the owner's list counts too when it is known.
+func (l *goneLists) has(ctx context.Context, g store.GoneRunner) (listed, removed bool, err error) {
 	scope := strings.ToLower(g.Scope)
 	if scope == "" || g.Name == "" && g.ID == 0 {
-		return false, nil
+		return false, false, nil
 	}
 	same := func(id int64, name string) bool {
 		return g.ID != 0 && id == g.ID || g.Name != "" && strings.EqualFold(name, g.Name)
 	}
 	owner, _, repo := strings.Cut(scope, "/")
-	members, known := groups.members[owner]
-	if known || !repo {
-		if list := groups.read[owner]; !known || !list.at.After(g.At) {
-			return false, nil
-		}
+	members, known := l.groups.members[owner]
+	read := known && l.groups.read[owner].at.After(g.At)
+	if read {
 		for id, m := range members {
 			if m.name == "" && g.ID == 0 || same(id, m.name) {
-				return false, nil
+				return true, false, nil
 			}
 		}
 	}
 	if !repo {
-		return true, nil
+		return false, read, nil
 	}
-	var last runnerPollStatus
-	if found, err := s.Store.GetState(ctx, runnerPollStatusKey+scope, &last); err != nil || !found || last.Error != "" || !last.CheckedAt.After(g.At) {
-		return false, err
-	}
-	listed, err := s.Store.GitHubRunners(ctx, scope)
+	list, err := l.repo(ctx, scope)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return !slices.ContainsFunc(listed, func(r store.GitHubRunnerRow) bool { return same(r.ID, r.Name) }), nil
+	// The rows are the last good read's: a read that failed since ends nothing.
+	if slices.ContainsFunc(list.rows, func(r store.GitHubRunnerRow) bool { return r.SeenAt.After(g.At) && same(r.ID, r.Name) }) {
+		return true, false, nil
+	}
+	return false, list.at.After(g.At) && (read || !known) &&
+		!slices.ContainsFunc(list.rows, func(r store.GitHubRunnerRow) bool { return same(r.ID, r.Name) }), nil
 }
