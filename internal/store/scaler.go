@@ -51,6 +51,15 @@ func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor st
 	if err != nil || reflect.DeepEqual(cur, next) {
 		return err
 	}
+	if next.StartEnabled && !cur.StartEnabled || next.StopEnabled && !cur.StopEnabled {
+		p, err := handsOff(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if p.Version != 0 && p.Controller != "scaler" {
+			return ErrHandsOff
+		}
+	}
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -143,6 +152,15 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 	}
 	for id, end := range ended {
 		how := end.How
+		// A follower can discover a stopped or unreadable VM after the
+		// decision. A stale runner list must not clear that reservation.
+		var blocked bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM scaler_actions WHERE id=? AND "+pendingStartPower+")", id).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked {
+			continue
+		}
 		if how == "on" { // a runner is online: the machine is on, whatever Azure answered
 			if _, err := scalerPowerTx(ctx, tx, id, true, at); err != nil {
 				return err
@@ -207,7 +225,7 @@ func nullZero(t *time.Time) int64 {
 }
 
 const scalerBeforeTakes = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, `
-const scalerAfterTakes = `, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id`
+const scalerAfterTakes = `, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id, start_request, start_state, start_released, start_power, start_power_since`
 const scalerColumns = scalerBeforeTakes + "takes_json" + scalerAfterTakes
 
 // OpenScalerActions are the starts and stops that are not over, and those really
@@ -237,7 +255,7 @@ func scalerActions(ctx context.Context, db queryer, q string, args ...any) ([]ap
 		var demand, takes, steps string
 		if err := rows.Scan(&a.ID, &at, &a.MachineID, &a.Action, &a.Kind, &a.Refused, &a.Detail, &a.Requires, &demand, &takes,
 			&a.WaitedS, &a.IdleS, &a.USDPerHour, &steps, &ended, &a.Ended,
-			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob, &a.AzureID); err != nil {
+			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob, &a.AzureID, &a.RequestID, &a.StartState, &a.StartReleased, &a.StartPower, &a.StartPowerSince); err != nil {
 			return nil, err
 		}
 		a.At = Time(at)
@@ -292,6 +310,7 @@ type RunnerWork struct {
 	Repo, Runner string // lower case
 	MachineID    string // "" when no machine is known for it
 	Running      bool
+	StartedAt    time.Time // of one that is running, if GitHub said it
 	EndedAt      time.Time
 }
 
@@ -300,7 +319,7 @@ const runnerWorkMax = 5 * 24 * time.Hour
 
 // The + keeps SQLite from reading every completed job by its status: the last
 // ones are few by jobs_by_completed.
-const runnerWorkSQL = `SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 1, 0 FROM jobs
+const runnerWorkSQL = `SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 1, COALESCE(started_at, 0) FROM jobs
 		WHERE status = 'in_progress' AND (created_at >= ?1 OR released_at >= ?1)
 		UNION ALL
 		SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 0, MAX(completed_at) FROM jobs
@@ -318,12 +337,14 @@ func (s *Store) RunnerWork(ctx context.Context, now, since time.Time) ([]RunnerW
 	var out []RunnerWork
 	for rows.Next() {
 		var w RunnerWork
-		var ended int64
-		if err := rows.Scan(&w.Repo, &w.Runner, &w.MachineID, &w.Running, &ended); err != nil {
+		var at int64
+		if err := rows.Scan(&w.Repo, &w.Runner, &w.MachineID, &w.Running, &at); err != nil {
 			return nil, err
 		}
 		if !w.Running {
-			w.EndedAt = Time(ended)
+			w.EndedAt = Time(at)
+		} else if at > 0 {
+			w.StartedAt = Time(at)
 		}
 		out = append(out, w)
 	}

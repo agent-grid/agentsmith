@@ -15,11 +15,11 @@ These requests, each for one VM named by its full resource id, and one sign-in:
 | `GET` the VM with its instance view | power state, tags and optional VM size for timing history |
 | `POST …/start` | start it |
 | `POST …/deallocate` | stop it and give up its hardware, which ends the compute bill |
-| `GET` the operation that a `deallocate` began | whether Azure still works on it |
+| `GET` the operation that a `deallocate` or an enrolled `start` began | whether Azure still works on it |
 
 It never sends `powerOff`: a VM stopped that way keeps its hardware and keeps costing. Disks and a static public address are billed while a VM is deallocated.
 
-When Azure gives no clear answer, the dashboard reads the VM instead of asking again. A start that had no effect after a minute is sent again, at most three times. **A deallocate is sent once and never again:** a second one that comes late could turn off a machine that is on again and works.
+When Azure gives no clear answer, the dashboard reads the VM instead of asking again. Before enrollment in the owner inventory, a start that had no effect after a minute is sent again, at most three times. After enrollment a start is sent only once. Check the operation in Azure using the request id in `agentsmith server scaler handsoff show`. An unresolved start raises an alert after 15 minutes. Verify that the request failed before using `handsoff settle-start` as described in SPEC §3.10. A saved operation must be readable and failed, and Azure must show the VM off. **A deallocate is sent once and never again:** a second one that comes late could turn off a machine that is on again and works.
 
 So a stop with a lost answer stays open until Azure says that the VM is deallocated. Until then the machine gets no other start or stop, and after 15 minutes an alert says so (`stop_slow`). If the VM still runs, check it in Azure and deallocate it there: that ends the stop.
 

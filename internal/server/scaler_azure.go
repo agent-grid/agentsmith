@@ -51,6 +51,7 @@ const (
 type machinePower interface {
 	Read(ctx context.Context, vmID string) (azureVM, error)
 	Start(ctx context.Context, vmID string, dispatched func()) error
+	StartOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error)
 	CertExpires() time.Time

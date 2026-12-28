@@ -171,8 +171,12 @@ export function liveState(d) {
 const SCALER_WORDS = {
   job_lost: 'lost a job at a stop',
   no_effect: 'start or stop had no effect',
+  listeners_short: 'came on without a runner for every job',
   vm_gone: 'has no VM in Azure any more',
   start_slow: 'was started, no runner online yet',
+  start_unresolved: 'start unresolved · check Azure',
+  hands_off_wait: 'job waiting · matching machine excluded',
+  hands_off: 'check the owner’s machine inventory',
   stop_slow: 'is stopping for long',
   stop_late: 'is not stopped, though due',
   stop_check_slow: 'stays on · job check too slow',
@@ -256,7 +260,7 @@ function attentionItems(d, machines, details, ls) {
   for (const a of d.scaler_alerts || []) {
     const m = byId.get(a.machine_id);
     items.push({
-      key: `scaler:${a.code}:${a.machine_id || ''}`,
+      key: `scaler:${a.code}:${a.machine_id || ''}${a.code === 'hands_off_wait' ? ':' + a.requires : ''}`,
       sig: a.code === 'last_on_budget' ? JSON.stringify([a.severity, a.day_start, a.requires, a.usd_per_hour]) : undefined,
       kind: a.severity === 'critical' ? 'fail' : 'warn',
       what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : null, a.machine ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],

@@ -103,9 +103,9 @@ type ScalerStatus struct {
 
 // ScalerAlert describes something that needs a person, or a progress note
 // (making_room, in ScalerStatus only). Alert codes are job_lost, no_effect,
-// vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
+// listeners_short, vm_gone, start_slow, stop_slow, stop_late, stop_check_slow, limit_reached, last_on_budget, azure_sign_in,
 // certificate, cant_read, jobs_stale, queue_not_read, runners_stale or
-// starts_held.
+// starts_held, hands_off, hands_off_wait or start_unresolved.
 type ScalerAlert struct {
 	Code       string     `json:"code"`
 	Severity   string     `json:"severity"` // critical, warning or info
@@ -113,7 +113,7 @@ type ScalerAlert struct {
 	Machine    string     `json:"machine,omitempty"`
 	Since      *time.Time `json:"since,omitempty"`
 	Text       string     `json:"text"`
-	Requires   string     `json:"requires,omitempty"`     // last_on_budget: repo and labels
+	Requires   string     `json:"requires,omitempty"`     // last_on_budget or hands_off_wait: repo and labels
 	USDPerHour *float64   `json:"usd_per_hour,omitempty"` // last_on_budget: the machine kept on
 	DayStart   *time.Time `json:"day_start,omitempty"`    // last_on_budget: start of the UTC budget day
 }
@@ -180,8 +180,12 @@ type ScalerAction struct {
 	// LostJob: "owner/repo#job id" that GitHub gave the machine as it stopped.
 	LostJob string `json:"lost_job,omitempty"`
 	AzureID string `json:"-"` // what Azure was asked about
-	// RequestID names the one request of a stop (store.StopRequest) while it is sent.
-	RequestID string `json:"-"`
+	// A single request, internal only. Never expose private operation references.
+	StartState      string `json:"-"`
+	StartReleased   bool   `json:"-"`
+	StartPower      string `json:"-"` // latest VM observation, distinct from the operation result
+	StartPowerSince int64  `json:"-"`
+	RequestID       string `json:"-"`
 }
 
 // ScalerEstimate is what starting so many machines at a time would come to for
@@ -192,7 +196,8 @@ type ScalerEstimate struct {
 	Machines      int       `json:"machines"`
 	Unserved      int       `json:"unserved"`
 	AssumedStartS float64   `json:"assumed_start_s,omitempty"` // absent: not known
-	IdleS         float64   `json:"idle_s"`
+	IdleS         float64   `json:"idle_s"`                    // pool default
+	MachineIdleS  []float64 `json:"machine_idle_s,omitempty"`  // effective waits in price order if an override applies
 	USDPerHour    []float64 `json:"usd_per_hour"`
 	WaitS         *float64  `json:"wait_s,omitempty"` // absent: not known
 	USD           *float64  `json:"usd,omitempty"`    // absent: not known

@@ -288,15 +288,18 @@ func TestShortStartReleasesTheRestAtSend(t *testing.T) {
 	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
+	var released map[int64][]string
 	start := func(machine string, want error, jobs ...string) api.ScalerAction {
 		t.Helper()
 		a := api.ScalerAction{At: now, MachineID: machine, Action: "start", Takes: jobs}
-		if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, want) {
+		if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{ReleasedStarts: released}); !errors.Is(err, want) {
 			t.Fatalf("start %s for %q: %v, want %v", machine, jobs, err, want)
 		}
 		return a
 	}
 	a := start("a", nil, "1", "2")
+	released = map[int64][]string{a.ID: {"2"}}
+	start("b", ErrScalerClaimed, "2") // not confirmed: nothing is released
 	// Job 2 was the one checked right before the send.
 	if _, err := s.DB.Exec(`UPDATE scaler_actions SET trigger_json='{"id":2}' WHERE id=?`, a.ID); err != nil {
 		t.Fatal(err)
@@ -304,6 +307,12 @@ func TestShortStartReleasesTheRestAtSend(t *testing.T) {
 	if _, _, err := s.ConfirmScalerAction(ctx, a, now); err != nil {
 		t.Fatal(err)
 	}
+	// Late, still open, and only job 2 has no runner.
+	start("b", ErrScalerClaimed, "1")
+	start("b", ErrScalerClaimed, "1", "2")
+	released = map[int64][]string{a.ID + 1: {"2"}, a.ID: {"1"}}
+	start("b", ErrScalerClaimed, "2")
+	released = nil
 	start("b", ErrScalerClaimed, "2")
 	if err := s.RecordScaler(ctx, now, "", struct{}{}, nil, map[int64]ScalerEnd{a.ID: {How: scaler.EndOn, Covers: []string{"1"}}}); err != nil {
 		t.Fatal(err)

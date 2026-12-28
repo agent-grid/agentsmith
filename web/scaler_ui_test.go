@@ -136,6 +136,22 @@ console.log("during another save: " + store.st.scaler.mode + " " + store.st.scal
 	}
 }
 
+func TestHandsoffWords(t *testing.T) {
+	got := runConnectJS(t, scalerHarness+`
+const { el } = await mount("scalerboth", { status: {
+  alerts: [{ machine: "build-1", code: "hands_off", text: "Set aside 25 hours ago (maintenance). Idle wait is 15 min." },
+  { machine: "build-1", code: "hands_off_wait", text: "Job waiting for acme/web: linux. The owner set this machine aside for maintenance." }],
+  refusals: [{ action: "stop", reason: "hands_off" }],
+} });
+console.log(scope(el, "scaler-alerts") + " " + scope(el, "scaler-refusals"));
+`)
+	for _, want := range []string{"build-1", "25 hours ago", "15 min", "acme/web: linux", "maintenance", "the owner has not authorized this machine"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+}
+
 // Turning one on asks for the password. A gate that fails is listed with the
 // server's reason and nothing is turned on; with the gates held it is on.
 func TestScalerTurnOn(t *testing.T) {

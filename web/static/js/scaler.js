@@ -94,6 +94,7 @@ const REASON = {
   wake_labels: 'the requested labels cannot start this machine',
   route_covered: 'a matching runner is free or starting',
   held: 'held by a label',
+  hands_off: 'the owner has not authorized this machine',
   reserved: 'kept for one kind of work',
   draining: 'being taken out of service',
   busy_unknown: 'can\'t read whether it is idle',
@@ -135,6 +136,7 @@ const STAGE = { sent: 'Sent', starting: 'Starting', stopping: 'Stopping', confir
 // ERROR is the last error of a row in words: the server's own two, and
 // Azure's as internal/azurepower names them. Another is shown as it is.
 const ERROR = {
+  owner_confirmed_failed: 'the owner confirmed failure', check_expired: 'the last check expired',
   no_effect: 'it had no effect', operation_failed: 'Azure accepted it and then did not finish it', fell_back: 'Azure turned it off again', turned_off: 'it was on and then turned off, perhaps by a person',
   credential: 'Azure refuses the sign-in', forbidden: 'Azure does not allow it', not_found: 'Azure does not know the VM',
   rate_limited: 'Azure asks to wait', conflict: 'Azure is doing something else with the VM', locked: 'a read-only lock in Azure is on the VM', unavailable: 'Azure gave no clear answer', invalid: 'Azure refuses the request',

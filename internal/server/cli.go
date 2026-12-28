@@ -26,6 +26,10 @@ const serverUsage = `Usage:
   agentsmith server github set-token [--provision] [--token-file FILE]   # else the token on stdin
   agentsmith server burst set-credential|clear-credential azure|github [--data-dir DIR]   # set: the credential on stdin
   agentsmith server scaler set [--data-dir DIR] < settings.json   # start and stop of existing machines: changes the fields sent
+  agentsmith server scaler handsoff show [--data-dir DIR]
+  agentsmith server scaler handsoff repair --version N [--apply] [--data-dir DIR]
+  agentsmith server scaler handsoff settle-start --request-id ID --confirm-failed [--apply] [--data-dir DIR]
+  agentsmith server scaler handsoff set [--data-dir DIR] [--apply] [--allow-drop] [--wait DURATION] < inventory.json
   agentsmith server github token-source set (--url URL [--credential-file FILE] | -- PROGRAM [ARG...]) [--no-check] | check | clear
   agentsmith server github app-token --app-id ID --installation-id ID --key-file FILE   # prints a GitHub App's installation token
   agentsmith server watch add|remove|list [owner/repo]
