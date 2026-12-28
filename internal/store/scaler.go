@@ -225,7 +225,7 @@ func nullZero(t *time.Time) int64 {
 }
 
 const scalerBeforeTakes = `id, at, machine_id, action, kind, refused, detail, requires, demand_json, `
-const scalerAfterTakes = `, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id, start_request, start_state, start_released, start_power, start_power_since`
+const scalerAfterTakes = `, waited_s, idle_s, usd_per_hour, steps_json, ended_at, ended, stage, sent_at, tried_at, confirmed_at, idle_since, due_at, tries, error, lost_job, azure_id, start_request, start_state, start_released, start_power, start_power_since, start_read_error`
 const scalerColumns = scalerBeforeTakes + "takes_json" + scalerAfterTakes
 
 // OpenScalerActions are the starts and stops that are not over, and those really
@@ -255,7 +255,8 @@ func scalerActions(ctx context.Context, db queryer, q string, args ...any) ([]ap
 		var demand, takes, steps string
 		if err := rows.Scan(&a.ID, &at, &a.MachineID, &a.Action, &a.Kind, &a.Refused, &a.Detail, &a.Requires, &demand, &takes,
 			&a.WaitedS, &a.IdleS, &a.USDPerHour, &steps, &ended, &a.Ended,
-			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob, &a.AzureID, &a.RequestID, &a.StartState, &a.StartReleased, &a.StartPower, &a.StartPowerSince); err != nil {
+			&a.Stage, &times[0], &times[1], &times[2], &times[3], &times[4], &a.Tries, &a.Error, &a.LostJob, &a.AzureID,
+			&a.RequestID, &a.StartState, &a.StartReleased, &a.StartPower, &a.StartPowerSince, &a.StartReadError); err != nil {
 			return nil, err
 		}
 		a.At = Time(at)

@@ -183,11 +183,12 @@ type ScalerAction struct {
 	LostJob string `json:"lost_job,omitempty"`
 	AzureID string `json:"-"` // what Azure was asked about
 	// A single request, internal only. Never expose private operation references.
-	StartState      string `json:"-"`
-	StartReleased   bool   `json:"-"`
-	StartPower      string `json:"-"` // latest VM observation, distinct from the operation result
-	StartPowerSince int64  `json:"-"`
-	RequestID       string `json:"-"`
+	StartState      string  `json:"-"`
+	StartReleased   bool    `json:"-"`
+	StartPower      string  `json:"-"` // latest VM observation, distinct from the operation result
+	StartPowerSince int64   `json:"-"`
+	StartReadError  *string `json:"-"` // nil if the latest check had no VM read, empty on success
+	RequestID       string  `json:"-"`
 }
 
 // ScalerEstimate is what starting so many machines at a time would come to for

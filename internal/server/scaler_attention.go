@@ -122,8 +122,13 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			continue
 		}
 		newest[a.MachineID] = true
-		// A failed poll and a retained VM warning can both need attention.
-		signIn = signIn || a.EndedAt == nil && a.Error == azureCredential
+		// A VM read can fail or recover while a start refusal stays on record.
+		// For an operation-only poll or an older row, use the action's code.
+		code := a.Error
+		if a.StartReadError != nil {
+			code = *a.StartReadError
+		}
+		signIn = signIn || a.EndedAt == nil && code == azureCredential
 		if roomStop(&a) && (a.EndedAt == nil || ended && a.Ended == scaler.EndOff && recent(now, *a.EndedAt)) {
 			limit := "the machine limit"
 			if a.Detail == scaler.MaxUSD {
