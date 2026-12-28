@@ -22,9 +22,7 @@ func runJS(t *testing.T, src string) string {
 	t.Helper()
 	node := testutil.NodePath(t)
 	dir := t.TempDir()
-	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
-		t.Fatal(err)
-	}
+	copyTestJS(t, dir)
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type": "module"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +35,29 @@ func runJS(t *testing.T, src string) string {
 		t.Fatalf("node: %v\n%s", err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// copyTestJS keeps the mock's timer turn while dropping its simulated network
+// latency. Only the Node test's copy is changed.
+func copyTestJS(t *testing.T, dir string) {
+	t.Helper()
+	js := filepath.Join(dir, "js")
+	if err := os.CopyFS(js, os.DirFS("static/js")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(js, "mock.js")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const delay = "await sleep(90 + Math.random() * 140);"
+	if strings.Count(string(src), delay) != 1 {
+		t.Fatal("mock.js: expected exactly one simulated request delay")
+	}
+	fast := strings.Replace(string(src), delay, "await sleep(0);", 1)
+	if err := os.WriteFile(path, []byte(fast), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // nodeCommand runs script in one fixed time zone, so clock times read the

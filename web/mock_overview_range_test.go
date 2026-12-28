@@ -14,7 +14,6 @@ const end = Date.parse("2026-11-24T17:43:19Z"), day = 86400e3, hour = 3600e3, mi
 let clock = end + 999;
 Date.now = () => clock;
 const { handle } = await import("./js/mock.js");
-globalThis.setTimeout = f => queueMicrotask(f); // skip simulated network latency
 const iso = t => new Date(t).toISOString().replace(".000Z", "Z");
 const get = (mode, q) => handle("GET", "/api/ui/overview?" + q, undefined, mode);
 const bounds = (a, b) => "from=" + iso(a) + "&to=" + iso(b);

@@ -108,9 +108,7 @@ func runCardWithAPI(t *testing.T, ghState, setup, tail string) string {
 	t.Helper()
 	node := testutil.NodePath(t)
 	dir := t.TempDir()
-	if err := os.CopyFS(filepath.Join(dir, "js"), os.DirFS("static/js")); err != nil {
-		t.Fatal(err)
-	}
+	copyTestJS(t, dir)
 	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"type": "module"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
