@@ -26,6 +26,7 @@ type site struct {
 	home     string // its folder
 	self     string // the program that install copies
 	deaf     bool   // sudo does not read the folder with the rule
+	later    string // a service with a drop-in that takes the start condition back
 	mine     bool   // install or uninstall holds the lock
 }
 
@@ -63,9 +64,10 @@ func newSite(t *testing.T) *site {
 	s.put("/dev/null", 0o666|fs.ModeDevice|fs.ModeCharDevice, 0, "")
 	s.put("/dev/sda", 0o660|fs.ModeDevice, 0, "")
 
-	for _, name := range []string{"/usr/bin/tool", "/usr/bin/python3", "/usr/sbin/cron", "/usr/lib/systemd/systemd-x", s.program} {
+	for _, name := range []string{"/usr/bin/tool", "/usr/bin/test", "/usr/bin/python3", "/usr/sbin/cron", "/usr/lib/systemd/systemd-x", s.program} {
 		s.put(name, 0o755, 0, compiled)
 	}
+	s.put("/sys/fs/cgroup/system.slice/cgroup.kill", 0o200, 0, "")
 	s.put("/usr/bin/su", 0o755|fs.ModeSetuid, 0, compiled)
 	s.dir("/var/lib/agentsmith-agent", 0o755, agentID)
 	s.dir(s.home, 0o700, agentID)
@@ -109,12 +111,15 @@ func newSite(t *testing.T) *site {
 		{Name: "cron.service", Files: []string{"/usr/lib/systemd/system/cron.service", "/etc/default/cron"}, Commands: [][]string{{"/usr/sbin/cron", "-f"}}},
 		{Name: "app.service", User: "app", Files: []string{"/etc/systemd/system/app.service"}},
 		{Name: "home.mount", Files: []string{"/run/systemd/generator/home.mount"}, Commands: [][]string{{"/usr/bin/tool", "/home/runner"}}},
+		{Name: "rescue.service", Files: []string{"/opt/app/rescue.service"}, Commands: [][]string{{"/opt/app/run.sh"}}, User: "runner",
+			Starts: []string{serviceA}, Stops: []string{"shutdown.target", "cron.service"}, Unused: true},
 	}
 	for _, service := range []string{serviceA, serviceB} {
 		name := "/etc/systemd/system/" + service
-		s.put(name, 0o644, 0, "[Service]\nUser=runner\nExecStart=/home/runner/runsvc.sh\n")
-		s.sysUnits = append(s.sysUnits, sysUnit{Name: service, User: "runner", Files: []string{name}, Restart: "no",
-			KillMode: "process", Stop: 300e6, Watchdog: 0, RunLimit: math.MaxUint64})
+		s.put(name, 0o644, 0, "[Service]\nUser=runner\nEnvironment=OLD_X=1\n# Environment=LD_PRELOAD=x\nExecStart=/home/runner/runsvc.sh\n")
+		s.put(dropInFile(service), 0o644, 0, dropIn)
+		s.sysUnits = append(s.sysUnits, sysUnit{Name: service, User: "runner", Files: []string{dropInFile(service), name}, Restart: "always",
+			KillMode: "process", Stop: 300e6, Watchdog: 0, RunLimit: math.MaxUint64, Stops: []string{"shutdown.target"}})
 	}
 
 	s.put("/run/docker.sock", 0o660|fs.ModeSocket, 0, "")
@@ -262,6 +267,13 @@ func TestAudit(t *testing.T) {
 		want  []string // code and thing, in the order of the alphabet
 	}{
 		"nothing": {func(*site) {}, nil},
+
+		// systemd and the kernel.
+		"a systemd that shows too little":    {func(s *site) { s.systemd = 248 }, []string{"systemd_version systemd"}},
+		"a systemd that starts them no more": {func(s *site) { s.systemd = 256 }, []string{"systemd_version systemd"}},
+		"nobody knows which systemd":         {func(s *site) { s.fail["Version"] = errors.New("no") }, []string{"systemd_version systemd"}},
+		"a kernel that can't end them":       {func(s *site) { delete(s.files, "/sys/fs/cgroup/system.slice/cgroup.kill") }, []string{"kernel cgroup.kill"}},
+		"no program for the start condition": {func(s *site) { delete(s.files, "/usr/bin/test") }, []string{"start_condition /usr/bin/test"}},
 
 		// The accounts.
 		"a sudo rule that is left": {func(s *site) {
@@ -433,6 +445,9 @@ func TestAudit(t *testing.T) {
 			s.put("/home/runner/env", 0o644, runnerID, "")
 			s.unit(serviceA, func(u *sysUnit) { u.Files = append(u.Files, "/home/runner/env") })
 		}, []string{"not_roots /home/runner"}},
+		"an environment from whatever is there": {func(s *site) {
+			s.unit(serviceA, func(u *sysUnit) { u.Files = append(u.Files, "/srv/env/*.conf") })
+		}, []string{"unknown /srv/env/*.conf"}},
 		"a unit that names their folder": {func(s *site) {
 			s.add("/usr/lib/systemd/system/cron.service", "WorkingDirectory=/home/runner/work\n")
 		}, []string{"needs_review /usr/lib/systemd/system/cron.service"}},
@@ -458,12 +473,57 @@ func TestAudit(t *testing.T) {
 		"one runner that starts another": {func(s *site) {
 			s.unit(serviceA, func(u *sysUnit) { u.Starts = []string{"app.service", serviceB} })
 		}, []string{"other_start " + serviceA}},
-		"systemd starts it again":          {func(s *site) { s.unit(serviceB, func(u *sysUnit) { u.Restart = "on-failure" }) }, []string{"restart " + serviceB}},
+		"a template that can start one": {func(s *site) {
+			s.sysUnits = append(s.sysUnits, sysUnit{Name: "x@actions.runner.x.service", Starts: []string{"actions.runner.x.service"}})
+		}, []string{"other_start x@actions.runner.x.service"}},
+		"a template that can't": {func(s *site) {
+			s.sysUnits = append(s.sysUnits, sysUnit{Name: "x@actions.runner.x.service", Starts: []string{"actions.runner.x.mount"}})
+		}, nil},
+		"systemd starts it again after a failure": {func(s *site) { s.unit(serviceB, func(u *sysUnit) { u.Restart = "on-failure" }) }, nil},
 		"a watchdog":                       {func(s *site) { s.unit(serviceB, func(u *sysUnit) { u.Watchdog = 1 }) }, []string{"time_limit " + serviceB}},
 		"a watchdog that never comes":      {func(s *site) { s.unit(serviceB, func(u *sysUnit) { u.Watchdog = math.MaxUint64 }) }, nil},
 		"a limit to how long it runs":      {func(s *site) { s.unit(serviceB, func(u *sysUnit) { u.RunLimit = 3600e6 }) }, []string{"time_limit " + serviceB}},
 		"another way to end it":            {func(s *site) { s.unit(serviceB, func(u *sysUnit) { u.KillMode, u.Stop = "control-group", 1 }) }, nil},
 		"another service that does all so": {func(s *site) { s.unit("app.service", func(u *sysUnit) { u.Restart, u.Watchdog = "always", 1 }) }, nil},
+
+		// What stops a runner, and so wakes it.
+		"a link of a runner's to another unit": {func(s *site) { s.tied[serviceB] = true }, []string{"other_stop " + serviceB}},
+		"another unit that stops a runner": {func(s *site) {
+			s.unit("cron.service", func(u *sysUnit) { u.Stops = []string{"shutdown.target", serviceB} })
+		}, []string{"other_stop cron.service"}},
+		"one that systemd has not loaded": {func(s *site) {
+			s.unit("rescue.service", func(u *sysUnit) { u.Stops = append(u.Stops, serviceA) })
+		}, []string{"other_stop rescue.service"}},
+		"a template that can stop one": {func(s *site) {
+			s.unit("rescue.service", func(u *sysUnit) { u.Stops = append(u.Stops, "actions.runner.x.service") })
+		}, []string{"other_stop rescue.service"}},
+		"a file that systemd has not read again": {func(s *site) {
+			s.unit("rescue.service", func(u *sysUnit) { u.Stale = true })
+		}, []string{"unknown unit files"}},
+
+		// What could keep the start condition from seeing the hold.
+		"another view of the files": {func(s *site) {
+			s.unit(serviceA, func(u *sysUnit) { u.Blinding = []string{"RootDirectory=", "BindPaths="} })
+		}, []string{"start_condition " + serviceA}},
+		"another view of another service": {func(s *site) {
+			s.unit("cron.service", func(u *sysUnit) { u.Blinding = []string{"PAMName="} })
+		}, nil},
+		"a variable for the loader": {func(s *site) {
+			s.add("/etc/systemd/system/"+serviceA, "Environment=\"A=1;2\" LD_LIBRARY_PATH=/srv/lib\n")
+		}, []string{"start_condition /etc/systemd/system/" + serviceA}},
+		"one in an environment of root's": {func(s *site) {
+			s.put("/etc/default/runner", 0o644, 0, "A=1\n  LD_PRELOAD=/srv/x.so\n")
+			s.unit(serviceA, func(u *sysUnit) { u.Files = append(u.Files, "/etc/default/runner") })
+		}, []string{"start_condition /etc/default/runner"}},
+		"one that is commented out": {func(s *site) {
+			s.add("/etc/systemd/system/"+serviceA, "  ; Environment=LD_PRELOAD=x\n")
+		}, nil},
+		"one of another service": {func(s *site) { s.add("/etc/default/cron", "LD_PRELOAD=/usr/lib/x.so\n") }, nil},
+		"an environment that can't be read": {func(s *site) {
+			s.broken["text /etc/systemd/system/"+serviceA] = errors.New("no")
+		}, []string{"unknown /etc/systemd/system/" + serviceA}},
+		"the folder of the hold is theirs":     {func(s *site) { s.dir(holdDir, 0o755, runnerID) }, []string{"not_roots " + holdDir}},
+		"everybody can write to the one above": {func(s *site) { s.mode("/run", 0o777) }, []string{"not_roots /run"}},
 
 		// Cron and at.
 		"a crontab of theirs": {func(s *site) {

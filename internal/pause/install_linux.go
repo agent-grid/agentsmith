@@ -65,4 +65,18 @@ func (l linux) Allow(rule string) error {
 	})
 }
 
+// Guard writes files that everybody can read, as those of systemd are.
+func (l linux) Guard(service string) error {
+	file := dropInFile(service)
+	if err := makeFolder(l.trust, filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return place(l.trust, file, []byte(dropIn), 0o644, nil)
+}
+
+func (linux) Reload() error {
+	_, err := run(systemctl, "daemon-reload")
+	return err
+}
+
 func (linux) Remove(name string) error { return remove(name) }

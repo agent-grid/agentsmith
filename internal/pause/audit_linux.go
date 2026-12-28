@@ -107,7 +107,7 @@ func (linux) Systemd() ([]sysUnit, error) {
 	if err := errors.Join(err1, err2); err != nil {
 		return nil, err
 	}
-	names, err := parseUnitNames(loaded, files)
+	names, unused, err := parseUnitNames(loaded, files)
 	if err != nil {
 		return nil, err
 	}
@@ -119,6 +119,7 @@ func (linux) Systemd() ([]sysUnit, error) {
 		if err == nil {
 			var u sysUnit
 			if u, err = parseSysUnit(out); u.Name != "" {
+				u.Unused = unused[name]
 				units = append(units, u)
 			}
 		}

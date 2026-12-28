@@ -40,8 +40,8 @@ const (
 	codeSocket     = "root_socket"   // as good as root, and open to a runner's account
 	codeReview     = "needs_review"  // only a person can tell whether it is harmless
 	codeOtherStart = "other_start"   // something else starts a listed service, or runs as its account
-	codeRestart    = "restart"       // systemd starts a listed service again by itself
 	codeTimeLimit  = "time_limit"    // systemd ends a listed service by itself
+	codeKernel     = "kernel"        // it can't end what is frozen
 	codeAgent      = "agent_files"   // a runner's account can read or change what the agent needs
 	codeInstall    = "not_installed" // a part of the pause is missing or not as installed
 	codeUnknown    = "unknown"       // it can't be read, or not seen from here
@@ -107,6 +107,7 @@ func audit(g ground, o owner) ([]finding, []serviceInfo) {
 	if !a.who() {
 		return a.found, nil
 	}
+	a.versions()
 	a.search("/", false)
 	services := a.units()
 	a.config()
@@ -115,8 +116,8 @@ func audit(g ground, o owner) ([]finding, []serviceInfo) {
 	a.agent()
 	a.metadata()
 	a.program(o.Gate)
-	for _, name := range []string{ownerPath, Path, rulePath, stateDir} {
-		a.roots(name) // before install puts something there, and after
+	for _, name := range []string{ownerPath, Path, rulePath, stateDir, holdDir} {
+		a.roots(name) // before install or a seal puts something there, and after
 	}
 	return a.found, services
 }
@@ -155,6 +156,10 @@ func (a *auditor) who() bool {
 	var names, groups []string
 	for i, r := range a.o.Runners {
 		s := seen.runners[i]
+		if s.unit.Tied {
+			a.add(codeOtherStop, r.Service, 0, `Take every Conflicts=, PartOf=, BindsTo=, Requires=, Requisite= and PropagatesStopTo=
+				between this service and another unit out, as it would stop the runner and so wake it during a pause.`)
+		}
 		if s.unit.User == "" {
 			a.add(codeAccountRoot, r.Service, 0, "Install this service, or have it run as an account of its own: it is missing or runs as root.")
 			continue
@@ -317,7 +322,26 @@ func (a *auditor) gains(n node) bool {
 	return n.Caps || n.Mode&fs.ModeSetuid != 0 && more(n.UID, a.uids) || n.Mode&fs.ModeSetgid != 0 && more(n.GID, a.gids)
 }
 
-// units judges what systemd starts.
+// versions makes sure that systemd and the kernel can do what a pause needs.
+func (a *auditor) versions() {
+	if v, err := a.Version(); err != nil || v < minSystemd || v > maxSystemd {
+		a.add(codeSystemd, "systemd", 0, `Use systemd 249 to 255, as an older one does not show every unit that would stop a runner, and
+			a later one does not start a runner again that was ended while it was frozen.`)
+	}
+	// Every cgroup has this file, except the first one.
+	if _, err := a.Lstat("/sys/fs/cgroup/system.slice/cgroup.kill"); err != nil {
+		a.add(codeKernel, "cgroup.kill", 0, "Use Linux 5.14 or later with cgroup v2 alone, as nothing else ends a frozen runner without waking it.")
+	}
+	if _, err := a.Lstat(testProgram); err != nil {
+		a.add(codeCondition, testProgram, 0, "Install this program (coreutils), as systemd would start no runner without it once the pause is installed.")
+	}
+}
+
+// Variables for the loader decide which code runs in a program. In a unit file
+// they are part of an Environment= line.
+var loaderRE = regexp.MustCompile(`(?m)^[ \t]*([^#;\s].*)?\bLD_[A-Z_]+=`)
+
+// units judges what systemd starts, and what would stop a listed service.
 func (a *auditor) units() (services []serviceInfo) {
 	units, err := a.Systemd()
 	a.unread("systemd", err)
@@ -326,7 +350,21 @@ func (a *auditor) units() (services []serviceInfo) {
 		listed[r.Service] = true
 	}
 	for _, u := range units {
+		if u.Stale {
+			a.add(codeUnknown, "unit files", 0, "Run systemctl daemon-reload, as some have changed since systemd read them.")
+		}
+		for _, s := range u.Stops {
+			if serviceRE.MatchString(s) {
+				a.add(codeOtherStop, u.Name, 0, "Take "+s+" out of this unit, as it would stop that runner and so wake it during a pause.")
+			}
+		}
+		if u.Unused {
+			continue
+		}
 		for _, f := range u.Files {
+			if strings.ContainsAny(f, "*?[") {
+				a.add(codeUnknown, f, 0, "Name each of these files by itself in "+u.Name+", as nobody knows which ones will be there.")
+			}
 			a.roots(f)
 			if len(u.Commands) == 0 {
 				a.read[f] = asProgram // it makes root run nothing
@@ -343,7 +381,7 @@ func (a *auditor) units() (services []serviceInfo) {
 		}
 		for _, s := range u.Starts {
 			// The one normal start is that at boot.
-			if listed[s] && u.Name != "multi-user.target" {
+			if serviceRE.MatchString(s) && u.Name != "multi-user.target" {
 				a.add(codeOtherStart, u.Name, 0, "Take "+s+" out of this unit, as only the start of the machine may start a runner's service.")
 			}
 		}
@@ -355,10 +393,18 @@ func (a *auditor) units() (services []serviceInfo) {
 }
 
 // service judges what systemd does with a listed service by itself. All about
-// that is here. KillMode and TimeoutStopSec are only shown.
+// that is here. Restart= is only shown: the start condition holds for every
+// start, and what makes sure of it is unguarded. So are KillMode= and
+// TimeoutStopSec=, as a seal ends the runner in another way.
 func (a *auditor) service(u sysUnit) serviceInfo {
-	if !u.staysDown() {
-		a.add(codeRestart, u.Name, 0, "Set Restart=no for this service, as systemd would start it again by itself.")
+	if len(u.Blinding) > 0 {
+		a.add(codeCondition, u.Name, 0, "Take "+strings.Join(u.Blinding, ", ")+" out of this service, as the start condition may not see a seal with it.")
+	}
+	for _, f := range u.Files {
+		data, err := a.Text(f)
+		if a.unread(f, err); loaderRE.Match(data) {
+			a.add(codeCondition, f, 0, "Take the variables that begin with LD_ out of this file, as they can change what the start condition answers.")
+		}
 	}
 	for name, limit := range map[string]uint64{"WatchdogSec": u.Watchdog, "RuntimeMaxSec": u.RunLimit} {
 		if limit != 0 && limit != math.MaxUint64 {
@@ -367,10 +413,6 @@ func (a *auditor) service(u sysUnit) serviceInfo {
 	}
 	return serviceInfo{u.Name, u.Restart, u.KillMode, u.Stop / 1e6}
 }
-
-// staysDown tells whether a listed service that has ended stays down while the
-// hold is there. Only what is known to see to that counts.
-func (u sysUnit) staysDown() bool { return u.Restart == "no" }
 
 // How a file is read.
 const (

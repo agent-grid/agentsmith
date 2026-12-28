@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -182,13 +183,13 @@ func parseVersion(out string) (int, error) {
 	return v, err
 }
 
-const unitProperties = "Id,LoadState,ActiveState,SubState,User,MainPID,ControlGroup,Job," +
-	"NeedDaemonReload,ExecConditionEx,Conflicts,ConflictedBy,StopPropagatedFrom,PartOf,BindsTo"
+const unitProperties = "Id,LoadState,ActiveState,SubState,User,MainPID,ControlGroup,Job,NeedDaemonReload," +
+	"ExecConditionEx,Conflicts,ConflictedBy,StopPropagatedFrom,PartOf,BindsTo,Requires,Requisite"
 
 // loadedCondition begins what systemctl show says of the start condition in
 // ExecConditionEx: the program, its arguments and no flags. One of those lets
 // the service start whatever the program says, another runs it as root.
-const loadedCondition = "{ path=/usr/bin/test ; argv[]=" + startCondition + " ; flags= ; "
+const loadedCondition = "{ path=" + testProgram + " ; argv[]=" + startCondition + " ; flags= ; "
 
 // parseUnits reads the output of systemctl show for unitProperties: lines of
 // name=value, and an empty one between two units. A service with several
@@ -216,15 +217,21 @@ func parseUnits(out []byte) (map[string]unit, error) {
 }
 
 // tied tells whether systemd would stop a service because another unit stops,
-// or because one starts. That it has to end with the machine is normal. What
-// systemctl show does not know is not taken for "none".
+// or because one starts. That it has to end with the machine is normal, and so
+// is what systemd adds to every service by itself: that it needs the start of
+// the machine, its slice and the mounts under its folder. What systemctl show
+// does not know is not taken for "none".
 func tied(v map[string]string) bool {
-	for _, link := range []string{"ConflictedBy", "StopPropagatedFrom", "PartOf", "BindsTo"} {
+	for _, link := range []string{"ConflictedBy", "StopPropagatedFrom", "PartOf", "BindsTo", "Requisite"} {
 		if names, known := v[link]; !known || names != "" {
 			return true
 		}
 	}
-	return v["Conflicts"] != "" && v["Conflicts"] != "shutdown.target"
+	needs, known := v["Requires"]
+	return !known || v["Conflicts"] != "" && v["Conflicts"] != "shutdown.target" ||
+		slices.ContainsFunc(strings.Fields(needs), func(name string) bool {
+			return name != "sysinit.target" && !strings.HasSuffix(name, ".slice") && !strings.HasSuffix(name, ".mount")
+		})
 }
 
 // addInstalled adds the runner services that systemd has a unit file for but
@@ -239,27 +246,40 @@ func addInstalled(units map[string]unit, out string) {
 }
 
 // parseUnitNames reads what systemd answers to ListUnits and ListUnitFiles, as
-// busctl prints it: all units but those that nothing can start.
-func parseUnitNames(loaded, files []byte) ([]string, error) {
+// busctl prints it: all units but those that nobody can start. Of these, unused
+// has the ones that are neither loaded nor started by anything but a person.
+func parseUnitNames(loaded, files []byte) (names []string, unused map[string]bool, err error) {
 	var units struct{ Data [1][][1]string }     // the name, and more
 	var installed struct{ Data [1][][2]string } // the file and its state
 	if err := errors.Join(json.Unmarshal(loaded, &units), json.Unmarshal(files, &installed)); err != nil ||
 		len(units.Data[0]) == 0 || len(installed.Data[0]) == 0 {
-		return nil, errors.New("busctl: not in the known form")
+		return nil, nil, errors.New("busctl: not in the known form")
 	}
-	var names []string
+	has := map[string]bool{}
 	for _, u := range units.Data[0] {
-		names = append(names, u[0])
+		has[u[0]] = true
 	}
+	unused = map[string]bool{}
 	for _, f := range installed.Data[0] {
-		if f[1] != "disabled" && f[1] != "masked" && f[1] != "masked-runtime" {
-			// Of a template, any instance shows what it runs.
-			names = append(names, strings.Replace(path.Base(f[0]), "@.", "@x.", 1))
+		if f[1] == "masked" || f[1] == "masked-runtime" {
+			continue
 		}
+		// Any instance of a template shows what it runs. This one shows also
+		// whether the template can be about a runner.
+		name := strings.Replace(path.Base(f[0]), "@.", "@"+runnerService+"x.", 1)
+		if !has[name] && f[1] == "disabled" {
+			unused[name] = true
+		}
+		has[name] = true
 	}
-	slices.Sort(names)
-	return slices.Compact(names), nil
+	return slices.Sorted(maps.Keys(has)), unused, nil
 }
+
+// These settings of a service can keep its start condition from seeing the
+// hold: they change which files are there for it, or which environment its
+// program gets.
+var blinding = []string{"PassEnvironment", "PAMName", "RootDirectory", "RootImage", "MountImages", "ExtensionImages", "ExtensionDirectories",
+	"BindPaths", "BindReadOnlyPaths", "TemporaryFileSystem", "InaccessiblePaths"}
 
 // parseSysUnit reads all properties of a unit, as busctl prints them. It is
 // empty for one that is missing or masked.
@@ -288,6 +308,17 @@ func parseSysUnit(out []byte) (sysUnit, error) {
 		var to []string
 		get(name, &to)
 		u.Starts = append(u.Starts, to...)
+	}
+	for _, name := range []string{"Conflicts", "PropagatesStopTo"} {
+		var to []string
+		get(name, &to)
+		u.Stops = append(u.Stops, to...)
+	}
+	get("NeedDaemonReload", &u.Stale)
+	for _, name := range blinding {
+		if set := string(has[name].Data); set != "" && set != `""` && set != "[]" {
+			u.Blinding = append(u.Blinding, name+"=")
+		}
 	}
 
 	var dynamic, onlyStart bool

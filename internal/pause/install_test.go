@@ -20,7 +20,18 @@ func (s *site) bare() {
 	for _, name := range []string{Path, "/usr/local/libexec", rulePath, stateDir} {
 		delete(s.files, name)
 	}
+	for _, service := range s.file.services() {
+		delete(s.files, dropInFile(service))
+	}
+	s.load()
 	s.state = nil
+}
+
+// load has systemd read its unit files.
+func (s *site) load() {
+	for service := range s.units {
+		s.noCond[service] = s.files[dropInFile(service)].text != dropIn || s.later == service
+	}
 }
 
 // The machine as install and uninstall change it.
@@ -77,6 +88,22 @@ func (s *site) Allow(rule string) error {
 	return nil
 }
 
+func (s *site) Guard(service string) error {
+	if err := s.change("Guard"); err != nil {
+		return err
+	}
+	s.put(dropInFile(service), 0o644, 0, dropIn)
+	return nil
+}
+
+func (s *site) Reload() error {
+	if err := s.change("Reload"); err != nil {
+		return err
+	}
+	s.load()
+	return nil
+}
+
 func (s *site) Remove(name string) error {
 	if err := s.change("Remove"); err != nil {
 		return err
@@ -128,8 +155,15 @@ func TestCheckOfTheParts(t *testing.T) {
 		"no state":               {func(s *site) { s.state = nil }, true, []string{"state_failed " + stateDir}},
 		"a damaged state":        {func(s *site) { s.state = []byte(`{"v":`) }, true, []string{"state_failed " + stateDir}},
 		"sealed without a state": {func(s *site) { s.state, s.hold = nil, true }, true, []string{"thaw_failed " + stateDir}},
-		"only a hold is left":    {func(s *site) { s.bare(); s.hold = true }, true, []string{"not_installed " + rulePath, "not_installed " + Path, "thaw_failed " + stateDir}},
-		"no start condition":     {func(s *site) { s.noCond[serviceB] = true }, true, []string{"start_condition " + serviceB}},
+		"only a hold is left": {func(s *site) { s.bare(); s.hold = true }, true, []string{"not_installed " + dropInFile(serviceA),
+			"not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "not_installed " + Path, "thaw_failed " + stateDir}},
+		"only a drop-in is left": {func(s *site) { s.bare(); s.put(dropInFile(serviceA), 0o644, 0, dropIn); s.load() }, true,
+			[]string{"not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "not_installed " + Path, "state_failed " + stateDir}},
+		"no drop-in":                     {func(s *site) { delete(s.files, dropInFile(serviceB)); s.load() }, true, []string{"not_installed " + dropInFile(serviceB)}},
+		"no drop-in, but systemd has it": {func(s *site) { delete(s.files, dropInFile(serviceB)) }, true, []string{"not_installed " + dropInFile(serviceB)}},
+		"another drop-in":                {func(s *site) { s.add(dropInFile(serviceB), "ExecCondition=\n"); s.load() }, true, []string{"not_installed " + dropInFile(serviceB)}},
+		"systemd does not go by it":      {func(s *site) { s.later = serviceB; s.load() }, true, []string{"start_condition " + serviceB}},
+		"systemd does not answer":        {func(s *site) { s.fail["Units"] = errors.New("no") }, true, []string{"unknown services and processes", "unknown systemd"}},
 
 		"no owner's file":                       {func(s *site) { delete(s.files, ownerPath); s.fileErr = fs.ErrNotExist }, true, []string{"owner_file " + ownerPath}},
 		"one that is wrong":                     {func(s *site) { s.fileErr = errors.New("no") }, true, []string{"owner_file " + ownerPath}},
@@ -172,7 +206,7 @@ func (s *site) on(state string) {
 // changes are the steps of a run that change something.
 func (s *site) changes() (steps []string) {
 	for _, call := range s.steps {
-		if slices.Contains([]string{"MakeFolder", "Save", "Copy", "Allow", "Remove"}, call) {
+		if slices.Contains([]string{"MakeFolder", "Save", "Copy", "Guard", "Reload", "Allow", "Remove"}, call) {
 			steps = append(steps, call)
 		}
 	}
@@ -186,7 +220,7 @@ func TestInstall(t *testing.T) {
 		t.Fatalf("%+v, %v", found, err)
 	}
 	s.ready("installed")
-	if got, want := s.changes(), []string{"MakeFolder", "Save", "Copy", "Allow"}; !slices.Equal(got, want) {
+	if got, want := s.changes(), []string{"MakeFolder", "Save", "Copy", "Guard", "Guard", "Reload", "Allow"}; !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
 
@@ -211,7 +245,7 @@ func TestInstall(t *testing.T) {
 	if s.files[Path].text != s.self || string(s.state) != before {
 		t.Errorf("command %q, state %s", s.files[Path].text, s.state)
 	}
-	if got, want := s.changes(), []string{"MakeFolder", "Copy", "Allow"}; !slices.Equal(got, want) {
+	if got, want := s.changes(), []string{"MakeFolder", "Copy", "Guard", "Guard", "Reload", "Allow"}; !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
 }
@@ -245,16 +279,57 @@ func TestInstallAndUninstallWait(t *testing.T) {
 	}
 }
 
-// Without the start condition the agent gets no right to ask for a pause.
-func TestInstallNeedsTheStartCondition(t *testing.T) {
+// The agent gets no right to ask for a pause before systemd, after it has read
+// its files again, goes by the start condition and by no link that would stop a
+// runner.
+func TestInstallAsksSystemd(t *testing.T) {
+	for name, plant := range map[string]func(*site){
+		"a later drop-in takes the condition back": func(s *site) { s.later = serviceB },
+		"a link that it had not read yet":          func(s *site) { s.tied[serviceB] = true },
+		"no answer":                                func(s *site) { s.fail["Units"] = errors.New(serviceB) },
+	} {
+		s := newSite(t)
+		s.bare()
+		s.hook = func(_ int, call string) {
+			if call == "Reload" {
+				plant(s)
+			}
+		}
+		if found, err := install(s); err == nil || !strings.Contains(err.Error(), serviceB) || len(found) > 0 {
+			t.Errorf("%s: %+v, %v", name, found, err)
+		}
+		if _, ok := s.files[rulePath]; ok || s.steps[len(s.steps)-1] != "Units" {
+			t.Errorf("%s: the rule is there %v, last step %s", name, ok, s.steps[len(s.steps)-1])
+		}
+	}
+}
+
+// Only listed runners have the start condition. What else the owner has there
+// stays.
+func TestOnlyListedRunnersAreGuarded(t *testing.T) {
+	own := "/etc/systemd/system/" + serviceB + ".d/own.conf"
 	s := newSite(t)
-	s.bare()
-	s.noCond[serviceB] = true
-	if found, err := install(s); err == nil || !strings.Contains(err.Error(), serviceB) || len(found) > 0 {
+	s.put(own, 0o644, 0, "[Service]\nNice=5\n")
+	s.end(serviceB) // this runner was removed, but not its drop-ins
+	delete(s.units, serviceB)
+	delete(s.files, "/etc/systemd/system/"+serviceB)
+	s.sysUnits = slices.DeleteFunc(s.sysUnits, func(u sysUnit) bool { return u.Name == serviceB })
+	s.file.Runners = s.file.Runners[:1]
+	if found, err := install(s); len(found) > 0 || err != nil {
 		t.Fatalf("%+v, %v", found, err)
 	}
-	if _, ok := s.files[rulePath]; ok {
-		t.Fatal("the rule is there")
+	s.ready("with one runner less")
+	if services, err := guarded(s); err != nil || !slices.Equal(services, []string{serviceA}) {
+		t.Errorf("%q, %v", services, err)
+	}
+	if err := uninstall(s); err != nil {
+		t.Fatal(err)
+	}
+	if services, err := guarded(s); err != nil || len(services) > 0 {
+		t.Errorf("uninstalled: %q, %v", services, err)
+	}
+	if _, ok := s.files[own]; !ok {
+		t.Error("a drop-in of the owner's is gone")
 	}
 }
 
@@ -322,8 +397,9 @@ func TestInstallCanBeInterrupted(t *testing.T) {
 // gone fails the test unless nothing is left that could begin a pause.
 func (s *site) gone(when string) {
 	s.t.Helper()
-	if r := check(s); r.Installed || len(r.Findings) > 0 || s.allowed() || s.state != nil {
-		s.t.Fatalf("%s: %+v, state %q", when, r, s.state)
+	services, _ := guarded(s)
+	if r := check(s); r.Installed || len(r.Findings) > 0 || s.allowed() || s.state != nil || len(services) > 0 || !s.noCond[serviceA] {
+		s.t.Fatalf("%s: %+v, state %q, drop-ins %q", when, r, s.state, services)
 	}
 }
 
@@ -352,8 +428,8 @@ func TestUninstall(t *testing.T) {
 	}
 
 	interrupted(t, func() *site { return newSite(t) }, func(s *site) { _ = uninstall(s) }, func(s *site, when string) {
-		if _, ok := s.files[Path]; !ok && s.files[rulePath].text != "" {
-			t.Fatalf("%s: the rule is there without the command", when)
+		if s.files[rulePath].text != "" { // then all the rest must be there
+			s.ready(when)
 		}
 		if err := uninstall(s); err != nil {
 			t.Fatalf("%s: %v", when, err)
@@ -371,7 +447,7 @@ func TestSetup(t *testing.T) {
 	fault := func(s *site) *site { s.put("/etc/x\x1b[2J", 0o666, 0, ""); return s }
 
 	out, code, _ := run(newSite(t), "check", false)
-	if code != cliutil.OK || !strings.Contains(out, serviceA+": Restart=no KillMode=process TimeoutStopSec=300\n") || !strings.Contains(out, "one moment") {
+	if code != cliutil.OK || !strings.Contains(out, serviceA+": Restart=always KillMode=process TimeoutStopSec=300\n") || !strings.Contains(out, "one moment") {
 		t.Errorf("in order: %d\n%s", code, out)
 	}
 	out, code, err := run(fault(newSite(t)), "check", false)
@@ -385,7 +461,7 @@ func TestSetup(t *testing.T) {
   "services": [
     {
       "service": "` + serviceA + `",
-      "restart": "no",
+      "restart": "always",
       "kill_mode": "process",
       "timeout_stop_seconds": 300
     },`; code != cliutil.OK || !strings.Contains(out, want) {

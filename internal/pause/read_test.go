@@ -2,6 +2,7 @@ package pause
 
 import (
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"reflect"
@@ -144,7 +145,8 @@ func TestParseUnits(t *testing.T) {
 		"start_time=[Fri 2026-01-02 03:04:05 UTC] ; stop_time=[n/a] ; pid=40 ; code=exited ; status=0 }"
 	normal := []string{"MainPID=4242", "ExecConditionEx={ path=/usr/bin/true ; argv[]=/usr/bin/true ; flags= ; start_time=[n/a] ; status=0/0 }", condition,
 		"ControlGroup=/system.slice/a.service", "User=runner", "Id=a.service", "PartOf=", "BindsTo=", "Conflicts=shutdown.target", "ConflictedBy=",
-		"StopPropagatedFrom=", "LoadState=loaded", "ActiveState=active", "SubState=running", "NeedDaemonReload=no", "Job="}
+		"StopPropagatedFrom=", "Requires=system.slice sysinit.target srv-data.mount -.mount", "Requisite=", "LoadState=loaded", "ActiveState=active",
+		"SubState=running", "NeedDaemonReload=no", "Job="}
 	parse := func(lines []string) unit {
 		t.Helper()
 		units, err := parseUnits([]byte(strings.Join(lines, "\n") + "\n"))
@@ -201,7 +203,11 @@ func TestParseUnits(t *testing.T) {
 		"another one passes its stop on":      with("StopPropagatedFrom=", "StopPropagatedFrom=other.service"),
 		"it can't run beside another":         with("Conflicts=", "Conflicts=shutdown.target other.service"),
 		"nor beside this one alone":           with("Conflicts=", "Conflicts=other.service"),
+		"it needs another one":                with("Requires=", "Requires=sysinit.target other.service system.slice"),
+		"it needs a target of somebody's":     with("Requires=", "Requires=ci.target"),
+		"it only starts beside another":       with("Requisite=", "Requisite=other.service"),
 		"systemd does not show one of them":   with("StopPropagatedFrom=", ""),
+		"nor what it needs":                   with("Requires=", ""),
 	} {
 		if !parse(lines).Tied {
 			t.Errorf("%s: not seen", name)
@@ -242,12 +248,16 @@ func TestParseUnitNames(t *testing.T) {
 			`["boot.mount","/boot","loaded","active","mounted","","/x",0,"","/"]]]}` + "\n"
 		files = `{"type":"a(ss)","data":[[["/usr/lib/systemd/system/cron.service","enabled"],["/usr/lib/systemd/system/a.timer","static"],` +
 			`["/usr/lib/systemd/system/b.service","disabled"],["/etc/systemd/system/c.service","masked"],["/run/systemd/system/d.service","masked-runtime"],` +
-			`["/etc/systemd/system/e.service","bad"],["/usr/lib/systemd/system/f@.service","indirect"],["/run/systemd/system/g.service","enabled-runtime"]]]}` + "\n"
+			`["/etc/systemd/system/e.service","bad"],["/usr/lib/systemd/system/f@.service","indirect"],["/run/systemd/system/g.service","enabled-runtime"],` +
+			`["/usr/lib/systemd/system/h@.service","disabled"],["/usr/lib/systemd/system/boot.mount","disabled"]]]}` + "\n"
 	)
-	names, err := parseUnitNames([]byte(loaded), []byte(files))
-	want := []string{"a.timer", "boot.mount", "cron.service", "e.service", "f@x.service", "g.service"}
+	names, unused, err := parseUnitNames([]byte(loaded), []byte(files))
+	want := []string{"a.timer", "b.service", "boot.mount", "cron.service", "e.service", "f@actions.runner.x.service", "g.service", "h@actions.runner.x.service"}
 	if err != nil || !slices.Equal(names, want) {
 		t.Fatalf("got  %q, %v\nwant %q", names, err, want)
+	}
+	if want := map[string]bool{"b.service": true, "h@actions.runner.x.service": true}; !maps.Equal(unused, want) {
+		t.Fatalf("unused: %v, want %v", unused, want)
 	}
 	for name, args := range map[string][2]string{
 		"no answer":        {"", files},
@@ -256,7 +266,7 @@ func TestParseUnitNames(t *testing.T) {
 		"no files":         {loaded, `{"type":"a(ss)","data":[[]]}`},
 		"another form":     {`{"type":"as","data":[["cron.service"]]}`, files},
 	} {
-		if names, err := parseUnitNames([]byte(args[0]), []byte(args[1])); err == nil {
+		if names, _, err := parseUnitNames([]byte(args[0]), []byte(args[1])); err == nil {
 			t.Errorf("%s: %q", name, names)
 		}
 	}
@@ -291,11 +301,14 @@ func TestParseSysUnit(t *testing.T) {
 			`"Wants":{"type":"as","data":["a.service"]}`, `"Requires":{"type":"as","data":["b.service"]}`, `"BindsTo":{"type":"as","data":["c.service"]}`,
 			`"Upholds":{"type":"as","data":["d.service"]}`, `"OnFailure":{"type":"as","data":["e.service"]}`, `"OnSuccess":{"type":"as","data":["f.service"]}`,
 			`"Triggers":{"type":"as","data":["g.service"]}`, `"After":{"type":"as","data":["h.service"]}`,
+			`"Conflicts":{"type":"as","data":["i.service"]}`, `"PropagatesStopTo":{"type":"as","data":["j.service"]}`, `"ConflictedBy":{"type":"as","data":["k.service"]}`,
+			`"NeedDaemonReload":{"type":"b","data":true}`,
 			`"Restart":{"type":"s","data":"on-failure"}`, `"KillMode":{"type":"s","data":"process"}`, `"TimeoutStopUSec":{"type":"t","data":90000000}`,
 			`"WatchdogUSec":{"type":"t","data":0}`, `"RuntimeMaxUSec":{"type":"t","data":18446744073709551615}`),
 			sysUnit{Name: "x.service", Commands: command,
-				Files:   []string{"/etc/systemd/system/x.service.d/a.conf", "/etc/default/x", "/etc/systemd/system/x.service", "/etc/init.d/x"},
-				Starts:  []string{"a.service", "b.service", "c.service", "d.service", "e.service", "f.service", "g.service"},
+				Files:  []string{"/etc/systemd/system/x.service.d/a.conf", "/etc/default/x", "/etc/systemd/system/x.service", "/etc/init.d/x"},
+				Starts: []string{"a.service", "b.service", "c.service", "d.service", "e.service", "f.service", "g.service"},
+				Stops:  []string{"i.service", "j.service"}, Stale: true,
 				Restart: "on-failure", KillMode: "process", Stop: 90e6, RunLimit: math.MaxUint64}},
 		"a target":                      {properties(id, loaded), sysUnit{Name: "x.service"}},
 		"as root by name":               {properties(id, loaded, user("root"), start), sysUnit{Name: "x.service", User: "root", Commands: command}},
@@ -316,6 +329,20 @@ func TestParseSysUnit(t *testing.T) {
 	} {
 		if got, err := parseSysUnit(c.out); err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %+v, %v\nwant %+v", name, got, err, c.want)
+		}
+	}
+	// A setting counts as soon as it says something.
+	for name, data := range map[string][2]string{
+		"PassEnvironment": {`[]`, `["LD_PRELOAD"]`}, "PAMName": {`""`, `"login"`}, "RootDirectory": {`""`, `"/srv/root"`}, "RootImage": {`""`, `"/srv/root.raw"`},
+		"MountImages": {`[]`, `[["/a","/b",false,[]]]`}, "ExtensionImages": {`[]`, `[["/a",false,[]]]`}, "ExtensionDirectories": {`[]`, `["/a"]`},
+		"BindPaths": {`[]`, `[["/a","/run",false,0]]`}, "BindReadOnlyPaths": {`[]`, `[["/a","/run",false,0]]`},
+		"TemporaryFileSystem": {`[]`, `[["/run",""]]`}, "InaccessiblePaths": {`[]`, `["/run"]`},
+	} {
+		for i, want := range [][]string{nil, {name + "="}} {
+			got, err := parseSysUnit(properties(id, loaded, `"`+name+`":{"type":"x","data":`+data[i]+`}`))
+			if err != nil || !slices.Equal(got.Blinding, want) {
+				t.Errorf("%s=%s: %q, %v", name, data[i], got.Blinding, err)
+			}
 		}
 	}
 	// Whatever root runs at any time of a unit's life counts.

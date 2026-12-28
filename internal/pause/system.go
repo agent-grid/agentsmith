@@ -104,7 +104,7 @@ type ground interface {
 	Readlink(name string) (string, error)
 	List(dir string) ([]string, error)
 	Text(name string) ([]byte, error)                       // of a plain file; nil for a compiled program
-	Systemd() ([]sysUnit, error)                            // units of every type that are loaded or that something can start
+	Systemd() ([]sysUnit, error)                            // units of every type that are loaded or could be
 	Sockets() ([]string, error)                             // the files of unix sockets, and dockerPort
 	Agent(account string) (program, home string, err error) // as its service has them
 }
@@ -124,6 +124,10 @@ type sysUnit struct {
 	Files    []string   // the unit's own; if root runs it, or a runner, also those with its environment
 	Commands [][]string // what root runs for it: program and arguments
 	Starts   []string   // units that it can start
+	Stops    []string   // units that stop when it starts, or when it stops
+	Unused   bool       // it is not loaded, and only a person would start it
+	Stale    bool       // its files have changed since systemd read them
+	Blinding []string   // settings that can keep the start condition from seeing the hold
 
 	Restart, KillMode        string
 	Stop, Watchdog, RunLimit uint64 // microseconds

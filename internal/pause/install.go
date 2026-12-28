@@ -27,6 +27,8 @@ type changer interface {
 	ground
 	MakeFolder() error             // the state folder, if there is none
 	Copy() (sum string, err error) // this very program to Path
+	Guard(service string) error    // the start condition, as a drop-in of that service
+	Reload() error                 // systemd reads its unit files again
 	Allow(rule string) error       // the sudo rule, if sudo understands it
 	Remove(name string) error      // for good when it returns; no error if it is gone already
 }
@@ -41,6 +43,50 @@ var ruleRE = regexp.MustCompile(`^\(root\) NOPASSWD: sha256:[0-9a-f]{64} ` + reg
 
 // ruleFile is the file with that rule.
 func ruleFile(account, sum string) string { return account + " ALL=" + rule(sum) + "\n" }
+
+const (
+	unitDir    = "/etc/systemd/system"
+	dropInName = "zz-" + Name + ".conf" // the last of a service's drop-ins, as a later one could take it back
+
+	dropIn = "# From agentsmith pause install: this runner does not start while a pause is sealed.\n" +
+		"[Service]\nExecCondition=" + startCondition + "\n"
+)
+
+func dropInFile(service string) string { return unitDir + "/" + service + ".d/" + dropInName }
+
+// guarded are the services that have our drop-in, listed or not.
+func guarded(g ground) (services []string, err error) {
+	names, err := g.List(unitDir)
+	for _, name := range names {
+		if service, ok := strings.CutSuffix(name, ".d"); ok && there(g, dropInFile(service)) {
+			services = append(services, service)
+		}
+	}
+	return services, err
+}
+
+// guard has systemd keep these services from starting while there is a hold,
+// and no other.
+func guard(c changer, services []string) error {
+	for _, service := range services {
+		if err := c.Guard(service); err != nil {
+			return fmt.Errorf("%s: %w", dropInFile(service), err)
+		}
+	}
+	old, err := guarded(c)
+	for _, service := range old {
+		if err == nil && !slices.Contains(services, service) {
+			err = c.Remove(dropInFile(service))
+		}
+	}
+	if err == nil {
+		err = c.Reload()
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", unitDir, err)
+	}
+	return nil
+}
 
 // report is the answer of check.
 type report struct {
@@ -94,8 +140,10 @@ func lastState(g ground) *engine {
 func parts(g ground, o owner) (installed bool, found []finding) {
 	a := newAuditor(g, o)
 	e := lastState(g)
-	if !there(g, Path) && !there(g, rulePath) && errors.Is(e.lost, fs.ErrNotExist) && !e.held {
-		return false, nil
+	old, err := guarded(g)
+	a.unread(unitDir, err)
+	if !there(g, Path) && !there(g, rulePath) && errors.Is(e.lost, fs.ErrNotExist) && !e.held && len(old) == 0 {
+		return false, a.found
 	}
 	again := func(what, why string) {
 		a.add(codeInstall, what, 0, "Run agentsmith pause install again, as "+why+".")
@@ -115,18 +163,25 @@ func parts(g ground, o owner) (installed bool, found []finding) {
 	}
 	bare, err := unguarded(g, o)
 	a.unread("systemd", err)
-	for _, service := range bare {
-		a.add(codeCondition, service, 0, "Run agentsmith pause install again, as systemd could start this runner during a pause.")
+	for _, service := range o.services() {
+		file := dropInFile(service)
+		if text, err := g.Text(file); err != nil || string(text) != dropIn {
+			again(file, "this has to keep the runner from starting while a pause is sealed")
+		} else if slices.Contains(bare, service) {
+			a.add(codeCondition, service, 0, "Run agentsmith pause install again and look for a drop-in that takes back "+file+", as systemd does not go by it.")
+		}
 	}
 	return true, a.found
 }
 
 // unguarded are the listed services that systemd, as it works now, would start
-// although the hold is there.
+// although the hold is there, or would stop because of another unit. What its
+// files say is not enough: another file may say otherwise, or it may not have
+// read them.
 func unguarded(g ground, o owner) (services []string, err error) {
 	units, err := g.Units(o.services()...)
 	for _, name := range o.services() {
-		if err == nil && !units[name].Guarded {
+		if u := units[name]; err == nil && (!u.Guarded || u.Tied) {
 			services = append(services, name)
 		}
 	}
@@ -184,12 +239,15 @@ func install(c changer) ([]finding, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", Path, err)
 	}
+	if err := guard(c, o.services()); err != nil {
+		return nil, err
+	}
 	bare, err := unguarded(c, o)
 	if err == nil && len(bare) > 0 {
 		err = errors.New(strings.Join(bare, ", "))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("the sudo rule was not written, as systemd could start a runner during a pause: %w", err)
+		return nil, fmt.Errorf("the sudo rule was not written, as systemd could start or stop a runner during a pause: %w", err)
 	}
 	if err := c.Allow(ruleFile(o.AgentUser, sum)); err != nil {
 		return nil, fmt.Errorf("%s: %w", rulePath, err)
@@ -203,7 +261,8 @@ func install(c changer) ([]finding, error) {
 // uninstall takes everything back but the audit file. The way in goes first
 // and the state last, so it can be run again wherever it ends early.
 func uninstall(c changer) error {
-	if !there(c, stateDir) && !there(c, Path) && !there(c, rulePath) {
+	old, err := guarded(c)
+	if err == nil && len(old) == 0 && !there(c, stateDir) && !there(c, Path) && !there(c, rulePath) {
 		return nil
 	}
 	unlock, err := c.Lock()
@@ -214,12 +273,23 @@ func uninstall(c changer) error {
 	if _, err := idle(c); err != nil {
 		return err
 	}
-	for _, name := range []string{rulePath, Path, stateDir + "/" + stateName} {
+	remove := func(name string) error {
 		if err := c.Remove(name); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
+		return nil
 	}
-	return nil
+	if err := remove(rulePath); err != nil {
+		return err
+	}
+	// No pause can begin any more.
+	if err := guard(c, nil); err != nil {
+		return err
+	}
+	if err := remove(Path); err != nil {
+		return err
+	}
+	return remove(stateDir + "/" + stateName)
 }
 
 // setup does what the owner asks for.

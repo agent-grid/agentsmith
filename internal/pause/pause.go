@@ -29,7 +29,8 @@ const (
 	// the hold is there, systemd starts none of them, whatever becomes of this
 	// command. A Condition...= would not do: systemd skips those when it starts a
 	// service again by itself.
-	startCondition = "/usr/bin/test ! -e " + holdDir + "/" + holdName
+	startCondition = testProgram + " ! -e " + holdDir + "/" + holdName
+	testProgram    = "/usr/bin/test"
 
 	// The versions of systemd that the pause can work with. An older one does not
 	// show every link by which another unit stops a runner. A later one starts no
