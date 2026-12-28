@@ -1487,6 +1487,9 @@ type QueueRead struct {
 	// its own pause (GitHubStatus.PauseReason) and still refreshes ReadAt.
 	PauseReason string     `json:"pause_reason,omitempty"`
 	PausedUntil *time.Time `json:"paused_until,omitempty"`
+	// PausedSince is when the first of the fast reads in a row began that did
+	// not run, or not to its end, because of a pause.
+	PausedSince *time.Time `json:"paused_since,omitempty"`
 	// Stale: there is no read, or ReadAt is older than 90 seconds
 	// (store.QueueStaleAfter). Nothing acts on the waiting and running jobs
 	// then: no machine is started or stopped. Computed on every read.

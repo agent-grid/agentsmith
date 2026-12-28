@@ -142,7 +142,8 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 	if err != nil {
 		return delay, err
 	}
-	q.IntervalS, q.PauseReason, q.PausedUntil = interval, "", nil
+	last := q
+	q.IntervalS, q.PauseReason, q.PausedUntil, q.PausedSince = interval, "", nil, nil
 	// The clock was set back: unless this read succeeds, there is none.
 	if q.ReadAt != nil && store.Ahead(*q.ReadAt, now) {
 		q.ReadAt = nil
@@ -155,12 +156,19 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 	if _, err := s.Store.GetState(ctx, "github_poll_budget_key", &key); err != nil {
 		return delay, err
 	}
+	save := func() error {
+		err := s.Store.SaveQueueRead(ctx, q)
+		if err == nil {
+			s.logPause(ctx, last, q, now, key)
+		}
+		return err
+	}
 	if cred.Source == api.SourceNone || cred.Problem != nil || len(repos) == 0 || key != cred.BudgetKey {
 		// Nothing to read, or a credential the full sync has not taken up yet.
 		// The failure of the last read is not this credential's: said on, it
 		// would name the wrong cause (#673). Stops stay held by the read's age.
 		q.Failed, q.LastError, q.FailedSince, q.IncompleteSince = false, "", nil, nil
-		return delay, s.Store.SaveQueueRead(ctx, q)
+		return delay, save()
 	}
 	limit, err := s.hourlyLimit(ctx, cred)
 	if err != nil {
@@ -188,7 +196,10 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 	case c.pause != nil:
 		// Not a failure: the figures stay those of the read before, and the
 		// full sync goes on reading the queue at its own pace.
-		q.PauseReason, q.PausedUntil = c.pause.kind, &c.pause.at
+		q.PauseReason, q.PausedUntil, q.PausedSince = c.pause.kind, &c.pause.at, last.PausedSince
+		if last.PauseReason == "" || q.PausedSince == nil || store.Ahead(*q.PausedSince, now) { // or the clock was set back
+			q.PausedSince = &now
+		}
 	case !ok:
 		if !q.Failed || q.FailedSince == nil {
 			q.FailedSince = &now
@@ -196,14 +207,16 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 		q.Failed, q.LastError = true, c.err
 	}
 	if !ok || ctx.Err() != nil {
-		return delay, s.Store.SaveQueueRead(ctx, q)
+		return delay, save()
 	}
 	c.confirmLongWaits()
 	c.readFinished()
 	if err := s.Store.SaveQueueLists(ctx, now, false, c.read, c.cutLists); err != nil {
 		return delay, err
 	}
-	s.queueWasRead(ctx, now, &q)
+	if s.queueWasRead(ctx, now, &q) {
+		s.logPause(ctx, last, q, now, key)
+	}
 	s.noteIncomplete(ctx, now, true)
 	at := s.Now().UTC().Truncate(time.Second)
 	if err := s.recordQueueSample(ctx, at); err != nil && ctx.Err() == nil {
@@ -212,22 +225,47 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 	return delay, nil
 }
 
+// logPause says what changed of the fast read's pause between two stored
+// states: one line when a pause begins or its reason changes, and one when it is
+// over, never one for each read that it skips. Call it once q is stored, so that
+// no line comes again, also after a restart. key is that of the budget, for
+// GitHub's remaining count.
+func (s *Server) logPause(ctx context.Context, last, q api.QueueRead, now time.Time, key string) {
+	switch {
+	case q.PauseReason == last.PauseReason:
+	case q.PauseReason != "":
+		args := []any{"reason", q.PauseReason, "until", *q.PausedUntil}
+		// A count from before GitHub's last reset says nothing.
+		if b, err := s.readGitHubBudget(ctx, key); err == nil && b.Remaining != nil && b.Reset.After(now) {
+			args = append(args, "remaining", *b.Remaining)
+		}
+		s.Log.Info("the fast queue read is paused", args...)
+	default:
+		args := []any{"reason", last.PauseReason}
+		if last.PausedSince != nil {
+			// The clock may have been set back.
+			args = append(args, "paused_s", max(0, int(now.Sub(*last.PausedSince).Seconds())))
+		}
+		s.Log.Info("the fast queue read is no longer paused", args...)
+	}
+}
+
 // queueWasRead stores the time of a read of the queue that began at readAt,
 // a fast one or a full sync's. q is the fast read's state so far; nil keeps
 // what is stored, also that the last fast read failed: a full sync does not
 // make up for it (SaveQueueLists). A full sync reads no job twice for it: a job
 // it did not read is an earlier read (queueNow), until the next fast read
 // confirms it.
-func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.QueueRead) {
+func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.QueueRead) (stored bool) {
 	if q == nil {
-		stored, err := s.Store.QueueRead(ctx)
+		now, err := s.Store.QueueRead(ctx)
 		if err != nil {
-			return
+			return false
 		}
-		if stored.ReadAt != nil && stored.ReadAt.After(readAt) && !store.Ahead(*stored.ReadAt, s.Now()) {
-			return
+		if now.ReadAt != nil && now.ReadAt.After(readAt) && !store.Ahead(*now.ReadAt, s.Now()) {
+			return false
 		}
-		q = &stored
+		q = &now
 	} else {
 		q.Failed, q.LastError, q.FailedSince = false, "", nil
 	}
@@ -237,9 +275,11 @@ func (s *Server) queueWasRead(ctx context.Context, readAt time.Time, q *api.Queu
 		q.IncompleteSince = nil
 	}
 	q.ReadAt = &readAt
-	if err := s.Store.SaveQueueRead(ctx, *q); err != nil && ctx.Err() == nil {
+	err := s.Store.SaveQueueRead(ctx, *q)
+	if err != nil && ctx.Err() == nil {
 		s.Log.Warn("could not store the queue read")
 	}
+	return err == nil
 }
 
 // noteIncomplete stores since when no read was complete. The read that began at

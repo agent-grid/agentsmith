@@ -247,9 +247,14 @@ func (s *Server) pollCycle(ctx context.Context) (time.Duration, error) {
 		status.NextRetryAt, status.RateRemaining, status.LastError = nil, nil, ""
 		// What the queue is known from was another credential's (SPEC.md §3.1
 		// "Queue read").
+		last, err := s.Store.QueueRead(ctx)
+		if err != nil {
+			return delay, err
+		}
 		if err := s.Store.QueueNewCredential(ctx); err != nil {
 			return delay, err
 		}
+		s.logPause(ctx, last, api.QueueRead{}, now, key)
 		// The replaced credential's budget row goes with the key change (#44),
 		// unless a stored token still uses it (retiredBudgetKey).
 		retired, err := s.retiredBudgetKey(ctx, previous)

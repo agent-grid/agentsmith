@@ -802,14 +802,18 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 	}
 	stale := store.QueueStale(q, now)
 	// A pause holds every stop at once (waitPicture.stopsHeld).
-	paused := q.PauseReason != "" && !q.NeverSynced
+	paused := q.PauseReason != ""
+	until := ""
+	if q.PausedUntil != nil {
+		until = " until " + q.PausedUntil.UTC().Format("15:04") + " UTC"
+	}
 	if !stale && !paused && !(q.Failed && store.QueueHoldsStops(q, now) != "") {
 		return nil
 	}
 	age := now.Sub(*q.ReadAt)
 	interval := time.Duration(q.IntervalS) * time.Second
 	it := mcp.AttentionItem{ID: mcp.KindQueueReadStale, Kind: mcp.KindQueueReadStale, Severity: mcp.SeverityWarning, Since: mcp.TimePtr(q.ReadAt),
-		Evidence: mcp.Evidence{QueueAgeS: secondsSince(now, *q.ReadAt), PauseReason: q.PauseReason},
+		Evidence: mcp.Evidence{QueueAgeS: secondsSince(now, *q.ReadAt), PauseReason: q.PauseReason, PausedUntil: mcp.TimePtr(q.PausedUntil)},
 		Next:     mcp.Next{Tool: "fleet_summary", Args: map[string]string{}}}
 	it.Summary = fmt.Sprintf("The waiting and running jobs were last read from GitHub %s ago, more than the %s anything may act on: no machine is started or stopped until the next read.",
 		humanDur(age), humanDur(store.QueueStaleAfter))
@@ -817,11 +821,11 @@ func queueReadStale(status api.GitHubStatus, now time.Time) *mcp.AttentionItem {
 		it.Summary = "No full GitHub sync has succeeded yet with this credential, so the waiting jobs are not known: no machine is started or stopped until one does."
 	}
 	switch {
-	case q.NeverSynced:
 	case q.PauseReason != "" && !stale:
-		it.Summary = "The fast read of the waiting and running jobs is paused (" + q.PauseReason + "): no machine is stopped until it runs again. Full syncs do not read all that it does."
+		it.Summary = "The fast read of the waiting and running jobs is paused" + until + " (" + q.PauseReason + "): no machine is stopped until it runs again. Full syncs do not read all that it does."
 	case q.PauseReason != "":
-		it.Summary += " The fast read between syncs is paused (" + q.PauseReason + ")."
+		it.Summary += " The fast read between syncs is paused" + until + " (" + q.PauseReason + ")."
+	case q.NeverSynced:
 	case q.Failed:
 		since := cmp.Or(q.FailedSince, q.ReadAt)
 		it.Since = mcp.TimePtr(since)

@@ -551,19 +551,21 @@ type queueLists struct {
 
 // QueueNewCredential notes that polling goes on with another credential:
 // nothing acts on the queue until a full sync has succeeded with it. What the
-// other one's reads left out says nothing of this one's.
+// other one's reads left out says nothing of this one's, nor does its pause.
 func (s *Store) QueueNewCredential(ctx context.Context) error {
 	q, err := s.QueueRead(ctx)
 	if err != nil {
 		return err
 	}
-	if q.IncompleteSince != nil {
-		q.IncompleteSince = nil
-		if err := s.SaveQueueRead(ctx, q); err != nil {
-			return err
-		}
+	if err := s.PutState(ctx, stateQueueLists, queueLists{NeverSynced: true, ReadAt: map[string]int64{}}); err != nil {
+		return err
 	}
-	return s.PutState(ctx, stateQueueLists, queueLists{NeverSynced: true, ReadAt: map[string]int64{}})
+	// The pause goes last: its end is logged only when nothing failed.
+	if q.IncompleteSince == nil && q.PauseReason == "" {
+		return nil
+	}
+	q.IncompleteSince, q.PauseReason, q.PausedUntil, q.PausedSince = nil, "", nil, nil
+	return s.SaveQueueRead(ctx, q)
 }
 
 // SaveQueueLists notes which lists of open runs a read that began at readAt

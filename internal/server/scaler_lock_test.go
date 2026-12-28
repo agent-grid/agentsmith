@@ -81,15 +81,15 @@ func waitingInput(t *testing.T, l *liveFixture) scaler.Input {
 // timedPower sees each start and stop right before it is sent.
 type timedPower struct {
 	*fakePower
-	sending func(look func() bool) bool
+	sending func(stop bool, look func() bool) bool
 }
 
 func (p timedPower) StartOnce(ctx context.Context, id, request string, look func() bool) azureStop {
-	return p.fakePower.StartOnce(ctx, id, request, func() bool { return p.sending(look) })
+	return p.fakePower.StartOnce(ctx, id, request, func() bool { return p.sending(false, look) })
 }
 
 func (p timedPower) DeallocateOnce(ctx context.Context, id, request string, look func() bool) azureStop {
-	return p.fakePower.DeallocateOnce(ctx, id, request, func() bool { return p.sending(look) })
+	return p.fakePower.DeallocateOnce(ctx, id, request, func() bool { return p.sending(true, look) })
 }
 
 // A start holds sendMu from its last read of the costs to its row, a stop from
@@ -140,11 +140,16 @@ func TestSendLockContention(t *testing.T) {
 					wait(all)
 				}
 			}
-			power := timedPower{l.az, func(look func() bool) bool {
+			power := timedPower{l.az, func(stop bool, look func() bool) bool {
+				// Not the clock after look: another one may have moved it since.
+				checked := l.e.now()
 				ok := look()
+				if ok && stop { // it waited for the lock in there, and then wrote its row
+					checked = rows[tc.starts].SentAt.Add(tc.held)
+				}
 				mu.Lock()
 				defer mu.Unlock()
-				if ok && l.e.now().Sub(released) > scalerSendAge {
+				if ok && checked.Sub(released) > scalerSendAge {
 					late++ // only with a second answer, so after a second check
 					if late > checks-len(rows) {
 						t.Error("one is sent on an answer that is too old")
@@ -190,7 +195,7 @@ func TestSendLockContention(t *testing.T) {
 			for i := range at[1:] {
 				longest = max(longest, at[i+1].Sub(at[i]))
 			}
-			t.Logf("%d of %d sent, %d checks; the longest time inside the lock %v, all of them %v",
+			t.Logf("%d of %d sent, %d checks; the longest time from one row to the next %v (with handing over the lock), all of them %v",
 				len(sent), len(rows), checks, longest.Round(100*time.Microsecond), at[len(at)-1].Sub(at[0]).Round(100*time.Microsecond))
 		})
 	}

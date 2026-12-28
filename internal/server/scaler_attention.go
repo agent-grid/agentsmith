@@ -66,6 +66,24 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	return append(messages, s.handsOffAlerts(ctx, set, owner, readErr, false)...), nil
 }
 
+// startPowerText warns of a start whose VM is stopped or unknown since took.
+// polled: only the start was checked since that reading; failed: and Azure did
+// not answer that.
+func startPowerText(power, took string, polled, failed bool) string {
+	text := "VM power unknown for %s. Restore read access and check Azure before settling. It still counts toward cost and quota."
+	switch stopped := power == string(vmStopped); {
+	case stopped && polled && failed:
+		text = "VM stopped at last read, first seen so %s ago. Restore read access. If still so, deallocate and settle to stop costs."
+	case stopped && polled:
+		text = "VM stopped at its last read, first seen so %s ago. Not read since. If still so, deallocate and settle to stop costs."
+	case stopped:
+		text = "VM stopped but allocated at last check. First seen %s ago. Check for work, then deallocate and settle to stop costs."
+	case polled && !failed:
+		text = "VM power unknown for %s, and not read again since. Check it in Azure before settling. It may still cost."
+	}
+	return fmt.Sprintf(text, took)
+}
+
 func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.ScalerAlert, error) {
 	set, err := s.Store.ScalerSettings(ctx)
 	if err != nil {
@@ -148,11 +166,10 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			since := store.Time(a.StartPowerSince)
 			took := humanDur(max(0, now.Sub(since)))
 			switch a.StartPower {
-			case string(vmStopped):
-				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM stopped but allocated at last check. First seen %s ago. Check for work, then deallocate and settle to stop costs.", took)
-				continue
-			case string(vmUnknown):
-				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "VM power unknown for %s. Restore read access and check Azure before settling. It still counts toward cost and quota.", took)
+			case string(vmStopped), string(vmUnknown):
+				// A check of the Azure operation alone says nothing of the VM: the
+				// reading is then older than the last check.
+				add("start_unresolved", mcp.SeverityWarning, a.MachineID, &since, "%s", startPowerText(a.StartPower, took, a.StartReadError == nil, a.Error != "" && a.StartState != store.StartFailed))
 				continue
 			case string(vmStarting), string(vmStopping):
 				// Even with scaling off, closeStarts keeps following these
@@ -323,7 +340,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	} else if len(ids) > 1 {
 		add(refusedLists, mcp.SeverityWarning, "", nil, "GitHub's runner lists for %d machines are too old and could not be read again, so they are left as they are.", len(ids))
 	}
-	power, err := s.scaler.azurePower(set.Azure)
+	power, err := s.scaler.azurePower(set.Azure, s.Now())
 	switch {
 	case err != nil:
 		add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: %s. No machine is started or stopped.", strings.TrimPrefix(err.Error(), "azurepower: "))
@@ -336,7 +353,11 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			if !ends.After(now) {
 				sev, when = mcp.SeverityCritical, "has ended"
 			}
-			add("certificate", sev, "", nil, "The certificate for Azure %s. Without a new one no machine is started or stopped.", when)
+			if err := s.scaler.renewFault(); err != nil {
+				add("certificate", sev, "", nil, "The certificate for Azure %s. The files there now can't be used: %s.", when, strings.TrimPrefix(err.Error(), "azurepower: "))
+			} else {
+				add("certificate", sev, "", nil, "The certificate for Azure %s. Without a new one no machine is started or stopped.", when)
+			}
 		}
 	}
 

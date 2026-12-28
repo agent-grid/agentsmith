@@ -958,7 +958,7 @@ function loginStatus(now) {
     return {
       configured: true, stale: true, watched_repos: state.cur.watched_repos.length,
       last_success_at: iso(now - 40 * MIN), next_retry_at: iso(gh.pauseUntil),
-      pause_reason: 'github_reserve', rate_remaining: 70, requests_used: requestsUsed(), retry_pending: !!gh.retrying,
+      pause_reason: 'github_reserve', rate_remaining: 70, poll_interval_s: syncLimits().poll_interval_s, requests_per_hour: syncLimits().requests_per_hour, requests_used: requestsUsed(), retry_pending: !!gh.retrying,
     };
   }
   return {

@@ -33,6 +33,7 @@ type scalerState struct {
 	powerMu  sync.Mutex
 	power    machinePower // for powerFor; nil before the first use
 	powerFor api.ScalerAzure
+	renewErr error // of renew
 
 	actMu     sync.Mutex
 	base      context.Context // of the server's life, for actions

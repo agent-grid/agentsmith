@@ -18,6 +18,18 @@ import (
 // when the reading recovers. Other alerts can coexist with this one.
 func (l *liveFixture) wantStartAlerts(power azurePowerState, since time.Time, wantSignIn int) {
 	l.t.Helper()
+	l.startAlerts(power, since, wantSignIn, false, false)
+}
+
+// wantStartPolled: only the operation was asked for since power was read;
+// failed: and Azure did not answer.
+func (l *liveFixture) wantStartPolled(power azurePowerState, since time.Time, wantSignIn int, failed bool) {
+	l.t.Helper()
+	l.startAlerts(power, since, wantSignIn, true, failed)
+}
+
+func (l *liveFixture) startAlerts(power azurePowerState, since time.Time, wantSignIn int, polled, failed bool) {
+	l.t.Helper()
 	overview := decode[api.Overview](l.t, l.e.mustStatus(200, "GET", "/api/ui/overview", nil))
 	att, err := l.e.srv.attention(l.t.Context())
 	if err != nil {
@@ -53,6 +65,12 @@ func (l *liveFixture) wantStartAlerts(power azurePowerState, since time.Time, wa
 				next = "deallocate and settle"
 			case vmUnknown:
 				next = "Restore read access"
+				if polled && !failed {
+					next = "Check it in Azure"
+				}
+			}
+			if (power == vmStopped || power == vmUnknown) && a.Text != startPowerText(string(power), humanDur(l.e.now().Sub(since)), polled, failed) {
+				l.t.Errorf("%s: polled %v, failed %v, got %q", where, polled, failed, a.Text)
 			}
 			if power == "" || a.Machine != buildN(0) || a.Severity != mcp.SeverityWarning || a.Since == nil ||
 				a.Since.Unix() != since.Unix() || !strings.Contains(a.Text, string(power)) ||
@@ -130,7 +148,11 @@ func TestHandsoffPollWarning(t *testing.T) {
 					}
 				})
 				srv := l.restart()
-				l.wantStartAlerts(power, since, poll.signIn)
+				if poll.code == azureForbidden { // then the VM is read
+					l.wantStartAlerts(power, since, poll.signIn)
+				} else {
+					l.wantStartPolled(power, since, poll.signIn, poll.code != "")
+				}
 				l.wantStartReserved(srv)
 				status, err := l.e.st.ReadHandsOff(t.Context())
 				if err != nil || len(status.Starts) != 1 || status.Starts[0].State != poll.state ||
@@ -148,7 +170,7 @@ func TestHandsoffPollWarning(t *testing.T) {
 			if l.auto()[0].ConfirmedAt == nil {
 				t.Fatal("operation success did not confirm the start")
 			}
-			l.wantStartAlerts(power, since, 0)
+			l.wantStartPolled(power, since, 0, false)
 			l.wantStartReserved(l.e.srv)
 			l.az.power(0, vmRunning)
 			l.look()
@@ -252,5 +274,38 @@ func TestHandsoffTransitionWarning(t *testing.T) {
 			l.wantStartAlerts("", time.Time{}, 0)
 			l.wantSent("start 1")
 		})
+	}
+}
+
+func TestStartPowerTextFits(t *testing.T) {
+	seen := map[string]bool{}
+	for _, power := range []azurePowerState{vmStopped, vmUnknown} {
+		for _, c := range []struct{ polled, failed bool }{{}, {true, false}, {true, true}} {
+			text := startPowerText(string(power), humanDur(119*time.Minute), c.polled, c.failed)
+			if seen[text] = true; len(text) > mcp.MaxText {
+				t.Errorf("%d bytes: %q", len(text), text)
+			}
+			want := []string{}
+			if c.failed {
+				want = append(want, "Restore read access")
+			}
+			if c.polled && power == vmStopped { // it may be running by now
+				want = append(want, "last read", "If still so, deallocate")
+			}
+			if c.polled && !c.failed {
+				want = append(want, map[azurePowerState]string{vmStopped: "Not read since", vmUnknown: "not read again since"}[power])
+			}
+			if !c.polled && power == vmStopped {
+				want = append(want, "Check for work, then deallocate")
+			}
+			for _, w := range want {
+				if !strings.Contains(text, w) {
+					t.Errorf("no %q in %q", w, text)
+				}
+			}
+		}
+	}
+	if len(seen) != 5 { // unknown and unreadable reads the same either way
+		t.Errorf("%d texts", len(seen))
 	}
 }

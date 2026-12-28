@@ -57,6 +57,7 @@ type machinePower interface {
 	StartOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error)
+	CertStarts() time.Time
 	CertExpires() time.Time
 }
 
@@ -77,11 +78,83 @@ func newMachinePower(cfg api.ScalerAzure) (machinePower, error) {
 	return c, nil
 }
 
-// azurePower is the client for cfg, kept while cfg stays the same.
-func (c *scalerState) azurePower(cfg api.ScalerAzure) (machinePower, error) {
+// sharedPower is the client that every caller shares. Once Azure refuses its
+// sign-in to any call it is let go, so the next caller reads the files again:
+// the certificate may have been replaced at the same paths. The one who was
+// refused does not try again by itself. A start is only called behind the guard,
+// in sendAction, which reports its answer to signIn itself.
+type sharedPower struct {
+	machinePower
+	state *scalerState
+}
+
+// signIn takes the error of a call that p made.
+func (c *scalerState) signIn(p machinePower, err error) {
+	if err == nil || powerCode(err) != azureCredential {
+		return
+	}
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	if c.power == p { // else a newer one is there already
+		c.power = nil
+	}
+}
+
+func (p *sharedPower) Read(ctx context.Context, vmID string) (azureVM, error) {
+	vm, err := p.machinePower.Read(ctx, vmID)
+	p.state.signIn(p, err)
+	return vm, err
+}
+
+func (p *sharedPower) Schedule(ctx context.Context, vmID string) (azureSchedule, error) {
+	schedule, err := p.machinePower.Schedule(ctx, vmID)
+	p.state.signIn(p, err)
+	return schedule, err
+}
+
+func (p *sharedPower) Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error) {
+	state, ended, err := p.machinePower.Operation(ctx, vmID, ref)
+	p.state.signIn(p, err)
+	return state, ended, err
+}
+
+func (p *sharedPower) DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop {
+	answer := p.machinePower.DeallocateOnce(ctx, vmID, requestID, look)
+	p.state.signIn(p, &azureError{Code: answer.Code})
+	return answer
+}
+
+// renew reads the files again when the certificate in use ends soon: a new one
+// counts from when it lies there, not from when the old one is refused. Files
+// that can't be used now change nothing. Under powerMu.
+func (c *scalerState) renew(now time.Time) {
+	c.renewErr = nil
+	ends := c.power.CertExpires()
+	if ends.Sub(now) >= scalerCertEnds {
+		return
+	}
+	fresh, err := c.newPower(c.powerFor)
+	if err != nil {
+		c.renewErr = err
+	} else if fresh.CertExpires().After(ends) && !fresh.CertStarts().After(now) {
+		c.power = &sharedPower{fresh, c}
+	}
+}
+
+// renewFault is why the files can't replace a certificate that ends soon.
+func (c *scalerState) renewFault() error {
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	return c.renewErr
+}
+
+// azurePower is the client for cfg, kept while cfg stays the same and Azure
+// accepts it (sharedPower), until a new certificate replaces one that ends soon.
+func (c *scalerState) azurePower(cfg api.ScalerAzure, now time.Time) (machinePower, error) {
 	c.powerMu.Lock()
 	defer c.powerMu.Unlock()
 	if c.power != nil && c.powerFor == cfg {
+		c.renew(now)
 		return c.power, nil
 	}
 	if cfg.TenantID == "" || cfg.ClientID == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
@@ -91,8 +164,8 @@ func (c *scalerState) azurePower(cfg api.ScalerAzure) (machinePower, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.power, c.powerFor = p, cfg
-	return p, nil
+	c.power, c.powerFor, c.renewErr = &sharedPower{p, c}, cfg, nil
+	return c.power, nil
 }
 
 // azureCall bounds one call: a slow Azure ends no more than that.
@@ -101,13 +174,7 @@ const azureCall = 20 * time.Second
 func (c *scalerState) readVM(ctx context.Context, p machinePower, id string) (azureVM, error) {
 	ctx, cancel := context.WithTimeout(ctx, azureCall)
 	defer cancel()
-	vm, err := p.Read(ctx, id)
-	if err != nil && powerCode(err) == azureCredential {
-		c.powerMu.Lock()
-		c.power = nil // the files are read again: the certificate may be replaced
-		c.powerMu.Unlock()
-	}
-	return vm, err
+	return p.Read(ctx, id)
 }
 
 // tagged: vm carries tag, "name" or "name=value". Azure's tag names have no case.
@@ -160,7 +227,7 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 		s.Log.Warn("scaler gate: the job history can't be read", "err", err)
 		return no("history", "The job history can't be read.")
 	}
-	power, err := s.scaler.azurePower(next.Azure)
+	power, err := s.scaler.azurePower(next.Azure, s.Now())
 	if err != nil {
 		return no("azure", "Azure is not set up: %s.", strings.TrimPrefix(err.Error(), "azurepower: ")) // names the field, never its contents
 	}

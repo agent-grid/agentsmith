@@ -70,7 +70,8 @@ func TestStartReadUpgrade(t *testing.T) {
 	}
 	rows, err = s.ScalerActions(ctx, 1)
 	if err != nil || len(rows) != 1 || rows[0].Ended != "failed" || rows[0].Error != "turned_off" ||
-		rows[0].StartPower != "unknown" || rows[0].StartPowerSince != 13 {
+		rows[0].StartPower != "unknown" || rows[0].StartPowerSince != 13 ||
+		rows[0].StartReadError == nil || *rows[0].StartReadError != "credential" {
 		t.Fatal("late read changed a closed start", rows, err)
 	}
 }
