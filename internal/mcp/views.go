@@ -129,7 +129,7 @@ var openJobsSchema = Obj(map[string]Schema{
 	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state: jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
 	"list_capped":  Bool("The list of open runs of a watched repository is not known in full: as runs_unread, but how many is not known. Absent when false."),
 	"never_synced": Bool("No full GitHub sync has succeeded yet with this credential: the waiting jobs are not known. Absent when false."),
-	"complete_as_of": timeS("Every run that GitHub lists as queued or in progress in the watched repositories, with all its jobs, was read from GitHub at this time or later. Not covered: runs held for an approval, and runs or jobs queued for over 72 hours, unless GitHub changed the run since or this server saw them held and let go. " +
+	"complete_as_of": timeS("Every run that GitHub lists as queued or in progress in the watched repositories, with all its jobs, was read from GitHub at this time or later. Not covered: runs held for an approval; jobs queued for over 72 hours, unless this server saw them held and let go; and runs queued for over 72 hours, unless that or GitHub changed them since. " +
 		"The one time to go by before you stop or drain a machine because nothing waits: check its age again right before. queue_times.queued_now counts the queued jobs; list_jobs has them all only with status queued and window 7d, over all pages. " +
 		"Absent while anything is missing or over 90 seconds old, or sync is stale or paused: the queue is then not known in full, not empty."),
 }, "stale", "read_stale")
