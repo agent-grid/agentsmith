@@ -280,3 +280,28 @@ func TestOperation(t *testing.T) {
 	_, _, err := c.Operation(ctx, testVM, testVM)
 	wantError(t, err, CodeInvalid, true)
 }
+
+func TestHandsoffStartOnce(t *testing.T) {
+	for _, status := range []int{202, 401, 403, 307, 429, 503} {
+		f, c := newFake(t)
+		var calls atomic.Int32
+		f.on("POST", testVM+"/start", func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			if r.Header.Get("x-ms-client-request-id") != testRequest {
+				t.Error("wrong request id")
+			}
+			w.Header().Set("Location", c.management+testVM+"/start")
+			w.Header().Set("Azure-AsyncOperation", c.management+operationRef)
+			reply(status, azureError("AuthorizationFailed"))(w, r)
+		})
+		a := c.StartOnce(t.Context(), testVM, testRequest, yes)
+		if !a.Sent || a.Refused || calls.Load() != 1 || (a.Operation == operationRef) != (status == 202) {
+			t.Fatalf("%d: %v after %d calls", status, a, calls.Load())
+		}
+	}
+	f, c := newFake(t)
+	f.on("POST", testVM+"/start", echo(403, azureError("AuthorizationFailed")))
+	if a := c.StartOnce(t.Context(), testVM, testRequest, yes); !a.Refused {
+		t.Fatal(a)
+	}
+}

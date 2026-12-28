@@ -3,6 +3,12 @@
 package server
 
 import (
+	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -147,28 +153,136 @@ func TestGuardRefusesAStart(t *testing.T) {
 	l.wantSent("start 2")
 }
 
-// The time can run out, or Azure change, while the other checks run.
+// lateSignIn is Azure whose sign-in takes a while, before the one request goes out.
+type lateSignIn struct {
+	*fakePower
+	pass func()
+}
+
+func (p lateSignIn) StartOnce(ctx context.Context, id, request string, look func() bool) azureStop {
+	p.pass()
+	return p.fakePower.StartOnce(ctx, id, request, look)
+}
+
+// The time can run out while the row is written, and with the one request of an
+// enrolled machine also while the sign-in is renewed.
 func TestGuardDuringTheChecks(t *testing.T) {
-	l := guarded(t)
-	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
-	written := 0
-	// An hour and 2 seconds are left at the last look; writing the row takes 3.
-	// The next minute() passes first.
-	l.renew(80)
-	l.e.srv.readGuards(t.Context())
-	l.e.advance(5 * time.Minute)
-	l.renew(80)
-	l.e.srv.readGuards(t.Context())
-	due := l.e.now().UTC().Add(80 * time.Minute).Truncate(time.Minute)
-	l.e.advance(due.Sub(l.e.now()) - time.Hour - 61*time.Second - 2*time.Second)
-	l.e.srv.renewAppToken(t.Context())
-	l.e.srv.scaler.written = func() { written++; l.e.advance(3 * time.Second) }
-	l.minute()
-	if written != 1 {
-		t.Fatalf("the row was written %d times", written)
+	for _, c := range []struct {
+		name             string
+		enrolled, signIn bool
+	}{{"row", false, false}, {"row of an enrolled machine", true, false}, {"sign-in", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			l := guarded(t)
+			if c.enrolled {
+				l.inventory()
+			}
+			l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+			// An hour and 2 seconds are left at the last look; then 3 pass. The next
+			// minute() passes first.
+			l.renew(80)
+			l.e.srv.readGuards(t.Context())
+			l.e.advance(5 * time.Minute)
+			l.renew(80)
+			l.e.srv.readGuards(t.Context())
+			due := l.e.now().UTC().Add(80 * time.Minute).Truncate(time.Minute)
+			l.e.advance(due.Sub(l.e.now()) - time.Hour - 61*time.Second - 2*time.Second)
+			l.e.srv.renewAppToken(t.Context())
+			passed := 0
+			pass := func() { passed++; l.e.advance(3 * time.Second) }
+			if c.signIn {
+				l.e.srv.scaler.power = nil
+				l.e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) { return lateSignIn{l.az, pass}, nil }
+			} else {
+				l.e.srv.scaler.written = pass
+			}
+			l.minute()
+			if passed != 1 {
+				t.Fatalf("got there %d times", passed)
+			}
+			l.wantSent()
+			if c.enrolled { // the request is over, so the machine is free, and the next decision names the guard
+				if a := l.auto(); len(a) != 1 || a[0].EndedAt == nil {
+					t.Errorf("rows %+v", a)
+				}
+				l.minute()
+				l.wantSent()
+			}
+			if got := l.e.srv.scaler.refused[refusedKey{l.id[0], false}].why.Reason; got != guardShort {
+				t.Errorf("refused %q", got)
+			}
+		})
 	}
+}
+
+// Every way to start a machine is behind the guard. Only scaler_azure.go may
+// use azurepower (TestBurstOneWayOut), so what starts one is a method of
+// machinePower. This fails when there is a new method, a call anywhere else, or
+// a call without the last look before it.
+func TestGuardOnEveryStart(t *testing.T) {
+	var methods []string
+	for m := range reflect.TypeFor[machinePower]().Methods() {
+		methods = append(methods, m.Name)
+	}
+	if want := []string{"CertExpires", "DeallocateOnce", "Operation", "Read", "Schedule", "Start", "StartOnce"}; !slices.Equal(methods, want) {
+		t.Errorf("machinePower has %q, want %q: one that starts a machine belongs behind startGuard and into starts below", methods, want)
+	}
+	starts := map[string]int{"Start": 3, "StartOnce": 4} // their number of arguments
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]int{}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		set := token.NewFileSet()
+		f, err := parser.ParseFile(set, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			read, looked := false, false // by guard, so far in this function
+			ast.Inspect(fn, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				if on, ok := sel.X.(*ast.Ident); ok && on.Name == "guard" {
+					read, looked = read || sel.Sel.Name == "check", looked || sel.Sel.Name == "expired"
+				}
+				if args, ok := starts[sel.Sel.Name]; ok && len(call.Args) == args {
+					found[sel.Sel.Name]++
+					if fn.Name.Name != "sendAction" || !read || !looked {
+						t.Errorf("%s: %s starts a machine without the guard", set.Position(call.Pos()), fn.Name.Name)
+					}
+				}
+				return true
+			})
+		}
+	}
+	if len(found) != len(starts) {
+		t.Errorf("found %v: the test no longer sees the calls", found)
+	}
+}
+
+// Both ways refuse on the first look too.
+func TestGuardOnAnEnrolledMachine(t *testing.T) {
+	l := guarded(t)
+	l.inventory()
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS, s.Machines = 3600, s.Machines[:1] })
+	l.schedule(0, func(s *azureSchedule) { s.Enabled = false })
+	l.minute()
 	l.wantSent()
-	if got := l.e.srv.scaler.refused[refusedKey{l.id[0], false}].why.Reason; got != guardShort {
+	if got := l.e.srv.scaler.refused[refusedKey{l.id[0], false}].why.Reason; got != guardOff {
 		t.Errorf("refused %q", got)
 	}
 }
@@ -510,5 +624,74 @@ func TestGuardForgetsFaults(t *testing.T) {
 	l.e.srv.readGuards(t.Context())
 	if faults() != 0 {
 		t.Errorf("%d faults with the guard off", faults())
+	}
+}
+
+// One that the owner set aside is not renewed, and does not keep starts off for
+// the others. Given back, it needs its guard again.
+func TestGuardGateHandsOff(t *testing.T) {
+	l := guarded(t)
+	p := l.inventory()
+	aside := func(on bool) {
+		t.Helper()
+		l.set(func(s *api.ScalerSettings) {
+			l.setUp(s)
+			s.StopEnabled, s.StartEnabled, s.GuardLeadS = false, false, 3600
+		})
+		p.Machines[1].HandsOff, p.Machines[1].Reason = on, "maintenance"
+		l.publish(&p)
+	}
+	turnOn := func(want int) {
+		t.Helper()
+		l.e.mustStatus(want, "PATCH", "/api/ui/settings", `{"scaler":{"start_enabled":true},"password":"`+testPassword+`"}`)
+	}
+	l.schedule(1, func(s *azureSchedule) { s.Enabled = false })
+	aside(false)
+	turnOn(409)
+	aside(true)
+	turnOn(200)
+	aside(false)
+	turnOn(409)
+	aside(true)
+	l.schedule(0, func(s *azureSchedule) { s.Enabled = false })
+	turnOn(409) // the others still need theirs
+}
+
+// The owner's loop leaves out one that is set aside, so nothing is said of it.
+func TestGuardAlertsHandsOff(t *testing.T) {
+	l := newLiveFixture(t)
+	p := l.inventory()
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
+	l.hub(func() { l.runner[0].Busy, l.runner[1].Busy = true, true })
+	l.renew(300)
+	l.schedule(0, func(s *azureSchedule) { s.Enabled = false })
+	l.schedule(1, func(s *azureSchedule) { s.Enabled = false })
+	guards := func() (out []string) {
+		l.e.srv.readGuards(t.Context())
+		l.e.srv.renewAppToken(t.Context())
+		l.minute()
+		for _, a := range l.read().Alerts { // among notes about the inventory
+			if strings.HasPrefix(a.Code, "guard_") {
+				out = append(out, strings.TrimSpace(a.Code+" "+map[string]string{l.id[0]: "1", l.id[1]: "2"}[a.MachineID]))
+			}
+		}
+		return out
+	}
+	if got := guards(); !slices.Equal(got, []string{"guard_missing"}) {
+		t.Errorf("both: %q", got)
+	}
+	p.Machines[1].HandsOff, p.Machines[1].Reason = true, "maintenance"
+	l.publish(&p)
+	if got := guards(); !slices.Equal(got, []string{"guard_missing 1"}) {
+		t.Errorf("one set aside: %q", got)
+	}
+}
+
+// What was stored before there was Found is no false alarm.
+func TestGuardEndsWithoutFound(t *testing.T) {
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	g := guardSeen{Since: at, Moved: at.Add(50 * time.Minute), Read: at.Add(55 * time.Minute), Due: at.Add(150 * time.Minute)}
+	if g.ends(time.Hour) {
+		t.Error("renewed 5 minutes before the read")
 	}
 }

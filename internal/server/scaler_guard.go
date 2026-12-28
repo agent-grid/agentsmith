@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/mcp"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // The guard of a start (SPEC.md §3.10): the machine's own shutdown time in
@@ -311,19 +313,38 @@ func (g *startGuard) expired() bool {
 // dates a renewal as early as it can have been, to refuse a start; here that
 // would be a false alarm whenever a few reads fail.
 func (g guardSeen) ends(lead time.Duration) bool {
-	last := g.Found
-	if last.IsZero() {
-		last = g.Since
-	}
+	last := cmp.Or(g.Found, g.Moved, g.Since) // no Found: stored by a server before it had that
 	return g.Due.Sub(g.Read) < lead || g.Read.Sub(last) > guardMoved
+}
+
+// setAside is which machines the owner set aside, by id: they are never started,
+// and nobody has to renew their shutdown time meanwhile. None when the owner's
+// rules can't be read.
+func (s *Server) setAside(ctx context.Context, machines []api.ScalerMachine) (map[string]bool, error) {
+	aside := map[string]bool{}
+	owner, err := s.Store.HandsOff(ctx)
+	if errors.Is(err, store.ErrHandsOffRead) {
+		return aside, nil
+	} else if err != nil {
+		return nil, err
+	}
+	for _, m := range machines {
+		rule, _ := owner.Rule(m.MachineID, m.AzureID, true)
+		aside[m.MachineID] = rule.HandsOff
+	}
+	return aside, nil
 }
 
 // guardAlerts is what a person has to know of the machines that are on (by id):
 // Azure is about to turn them off with their jobs, because nobody renews their
 // time, or it would never turn them off.
-func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, on map[string]time.Time, now time.Time, name func(string) string, add func(code, severity, machine string, since *time.Time, format string, args ...any)) {
+func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, on map[string]time.Time, now time.Time, name func(string) string, add func(code, severity, machine string, since *time.Time, format string, args ...any)) error {
 	if set.GuardLeadS == 0 {
-		return
+		return nil
+	}
+	aside, err := s.setAside(ctx, set.Machines)
+	if err != nil {
+		return err
 	}
 	g := &s.scaler.guard
 	g.mu.Lock()
@@ -333,7 +354,7 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, on map
 	var due, since time.Time   // the earliest of each
 	var words string           // of the first one missing
 	for _, m := range set.Machines {
-		if _, ok := on[m.MachineID]; !ok {
+		if _, ok := on[m.MachineID]; !ok || aside[m.MachineID] {
 			continue
 		}
 		key := strings.ToLower(m.AzureID)
@@ -377,4 +398,5 @@ func (s *Server) guardAlerts(ctx context.Context, set api.ScalerSettings, on map
 		machine, subject, verb := about(missing)
 		add("guard_missing", mcp.SeverityWarning, machine, &since, "%s %s on, and nothing is known to turn that off should AgentSmith stop: %s.", subject, verb, words)
 	}
+	return nil
 }

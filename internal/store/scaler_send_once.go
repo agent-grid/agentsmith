@@ -107,22 +107,33 @@ func (s *Store) StopOfAction(ctx context.Context, action int64) (StopRequest, er
 	return s.stopRequest(ctx, `action_id = ?`, action)
 }
 
+func powerRequestID() (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	raw[6], raw[8] = raw[6]&0x0f|0x40, raw[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", raw[:4], raw[4:6], raw[6:8], raw[8:10], raw[10:]), nil
+}
+
 // PermitStop writes down a request that may be sent once, under this hold. A
 // permit of the same machine that was not used is taken back. An open stop of the
 // same VM counts under whatever machine id it was sent.
 func (s *Store) PermitStop(ctx context.Context, machine, azureID string, hold int64, now time.Time) (r StopRequest, err error) {
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
+	id, err := powerRequestID()
+	if err != nil {
 		return r, err
 	}
-	raw[6], raw[8] = raw[6]&0x0f|0x40, raw[8]&0x3f|0x80
-	r = StopRequest{ID: fmt.Sprintf("%x-%x-%x-%x-%x", raw[:4], raw[4:6], raw[6:8], raw[8:10], raw[10:]),
+	r = StopRequest{ID: id,
 		MachineID: machine, AzureID: azureID, HoldID: hold, State: StopPermit, CreatedAt: Time(Unix(now))}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return r, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := checkHandsOff(ctx, tx, machine, &azureID, nil); err != nil {
+		return r, err
+	}
 	var open int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scaler_stops WHERE state = 'possibly_sent' AND (machine_id = ? OR azure_id <> '' AND azure_id = ? COLLATE NOCASE)`, machine, azureID).Scan(&open); err != nil {
 		return r, err

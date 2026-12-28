@@ -43,7 +43,17 @@ func (a StopAnswer) Format(f fmt.State, _ rune) {
 //
 // look has to record that the request may have been sent before it says true.
 func (c *Client) DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) StopAnswer {
-	k := calls[opDeallocate]
+	return c.powerOnce(ctx, opDeallocate, vmID, requestID, look)
+}
+
+// StartOnce uses the same single POST transport as a stop. Only a refusal
+// tied to this request is conclusive for a start.
+func (c *Client) StartOnce(ctx context.Context, vmID, requestID string, look func() bool) StopAnswer {
+	return c.powerOnce(ctx, opStart, vmID, requestID, look)
+}
+
+func (c *Client) powerOnce(ctx context.Context, action op, vmID, requestID string, look func() bool) StopAnswer {
+	k := calls[action]
 	if !validVMID(vmID) || !uuidRE.MatchString(requestID) {
 		return StopAnswer{Code: CodeInvalid}
 	}
@@ -72,6 +82,9 @@ func (c *Client) DeallocateOnce(ctx context.Context, vmID, requestID string, loo
 	}
 	answer := StopAnswer{Sent: true}
 	if accepted(status) {
+		if ids := header.Values("x-ms-client-request-id"); action == opStart && (len(ids) > 1 || len(ids) == 1 && !strings.EqualFold(ids[0], requestID)) {
+			return StopAnswer{Sent: true, Code: CodeUnavailable}
+		}
 		if ref, found := strings.CutPrefix(header.Get("Azure-AsyncOperation"), c.management); found && validOperation(vmID, ref) {
 			answer.Operation = ref
 		}
@@ -88,7 +101,7 @@ func (c *Client) DeallocateOnce(ctx context.Context, vmID, requestID string, loo
 	if code == "ScopeLocked" && status == http.StatusConflict {
 		answer.Code = CodeLocked
 	}
-	answer.Refused = ok && status != http.StatusTooManyRequests && refused.Definite && code != "" && (ours || len(ids) == 0 && turnedAway[code] == status)
+	answer.Refused = ok && status != http.StatusTooManyRequests && refused.Definite && code != "" && (ours || action == opDeallocate && len(ids) == 0 && turnedAway[code] == status)
 	return answer
 }
 

@@ -54,6 +54,7 @@ type machinePower interface {
 	Read(ctx context.Context, vmID string) (azureVM, error)
 	Schedule(ctx context.Context, vmID string) (azureSchedule, error)
 	Start(ctx context.Context, vmID string, dispatched func()) error
+	StartOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error)
 	CertExpires() time.Time
@@ -171,6 +172,10 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 	for _, r := range rows {
 		names[r.ID] = r.DisplayName
 	}
+	aside, err := s.setAside(ctx, next.Machines) // once given back, its start checks it
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	type answer struct {
@@ -193,7 +198,7 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 				answers <- answer{i, no("azure_read", "Azure can't read %s: %s.", names[m.MachineID], powerCode(err))}
 			case vm.Power == vmUnknown:
 				answers <- answer{i, no("azure_read", "Azure does not say whether %s is on.", names[m.MachineID])}
-			case next.StartEnabled && next.GuardLeadS > 0:
+			case next.StartEnabled && next.GuardLeadS > 0 && !aside[m.MachineID]:
 				if why, detail := s.newStartGuard(power, m.AzureID, next).check(ctx); why != "" {
 					words := guardWords[why]
 					if detail != "" {

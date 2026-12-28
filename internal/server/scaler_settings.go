@@ -311,6 +311,9 @@ func (s *Server) patchScaler(w http.ResponseWriter, r *http.Request, raw []byte,
 	}
 	var conflict *conflictError
 	switch {
+	case errors.Is(err, store.ErrHandsOff), errors.Is(err, store.ErrHandsOffRead):
+		writeError(w, http.StatusConflict, "scaler_changed", "Check the owner's inventory and power handover on the server before turning this on.")
+		return
 	case errors.As(err, &conflict):
 		writeError(w, http.StatusConflict, conflict.code, conflict.msg)
 		return
@@ -334,6 +337,9 @@ const scalerUsage = "usage: agentsmith server scaler set [--data-dir DIR] < sett
 // scaler: `server scaler set`, which changes the fields of the JSON object on
 // stdin. A running server takes them up at its next sync.
 func (c *cli) scaler(args []string) error {
+	if len(args) > 0 && args[0] == "handsoff" {
+		return c.handsOff(args[1:])
+	}
 	if len(args) == 0 || args[0] != "set" {
 		return cliutil.Usagef(scalerUsage)
 	}
