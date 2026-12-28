@@ -189,6 +189,14 @@ func TestPlacement(t *testing.T) {
 	if p := get(204); p.Reason != api.PlacementWaitedBusy || p.Idle == nil || *p.Idle != 0 {
 		t.Fatalf("waited: %+v", p)
 	}
+	// Held for 5 days and let go 6 minutes before it started (#781): what was idle
+	// then counts, not when it was created.
+	if _, err := e.st.DB.Exec(`UPDATE jobs SET released_at = created_at, created_at = created_at - 432000 WHERE id = 204`); err != nil {
+		t.Fatal(err)
+	}
+	if p := get(204); p.Reason != api.PlacementWaitedBusy || p.Idle == nil || *p.Idle != 0 || p.QueueS == nil || *p.QueueS != 360 {
+		t.Fatalf("let go: %+v", p)
+	}
 	e.mustStatus(http.StatusNotFound, "GET", "/api/ui/jobs/999/placement", nil)
 }
 

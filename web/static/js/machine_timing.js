@@ -71,7 +71,7 @@ export function recentTiming(m) {
     flush: true, right: [h('span', { class: 'small muted' }, 'Polls can lag by minutes'), infoTip([
       'Times are relative to the first send. Polling can add several minutes. A dash means unknown.',
       'Start ends at the first runner seen online. Stop ends at deallocation.',
-      'Job wait runs from GitHub creating the triggering job to pickup anywhere or cancellation while waiting.',
+      'Job wait runs from GitHub creating the triggering job, or letting it go if it was held, to pickup anywhere or cancellation while waiting.',
     ], { key: 'timing-steps', label: 'About starts and stops' })],
   });
 }

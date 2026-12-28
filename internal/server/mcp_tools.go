@@ -301,7 +301,7 @@ func mcpBurst(b *api.BurstState) *mcp.Burst {
 	if b == nil {
 		return nil
 	}
-	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
+	out := &mcp.Burst{Mode: b.Mode, Wanted: b.Wanted, Kept: b.Kept, Unserved: b.Unserved, Reason: b.Reason, Groups: []mcp.BurstGroup{},
 		PeakVMs24h: b.Day.PeakVMs, PeakUnserved24h: b.Day.PeakUnserved, VMHours24h: b.Day.VMHours, HoursCovered24h: b.Day.HoursCovered,
 		USD24h: b.Day.USD, MaxUSDPerDay: b.MaxUSDPerDay, EarlierRead: mcpEarlierRead(b.EarlierRead),
 		ExistingNoAgent: b.ExistingNoAgent, NoAgentRead: mcpNoAgent(b.NoAgentRead)}
@@ -721,8 +721,8 @@ func jobURL(repo string, runID, jobID int64) string {
 }
 
 // jobRow is one job for the MCP tools. queue_s is the queue time
-// (started_at − created_at) once a runner started the job, or completed_at −
-// created_at when it was cancelled before one did; while it still
+// (started_at − WaitsSince) once a runner started the job, or completed_at −
+// WaitsSince when it was cancelled before one did; while it still
 // waits, the wait up to now, unlike every wait the dashboard shows: programs
 // outside act on it, and would act late by the age of the read. An unconfirmed
 // job may have started since, so its wait ends at confirmed_at (SPEC.md §3.1

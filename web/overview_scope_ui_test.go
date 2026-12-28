@@ -5,6 +5,33 @@ import (
 	"testing"
 )
 
+// The cost read can answer while the earlier Overview read is still pending.
+func TestOverviewLoadsWithCostsAnsweringFirst(t *testing.T) {
+	t.Parallel()
+	runJS(t, cardHarness+`
+const { default: assert } = await import("node:assert/strict");
+const { api } = await import("./js/api.js");
+const summary = {}, costs = {}, machines = [];
+let replyOverview, costsRequested;
+const costsAnswered = new Promise(resolve => { costsRequested = resolve; });
+api.settings = async () => ({ watched_repos: [] });
+api.overview = () => new Promise(resolve => { replyOverview = resolve; });
+api.machines = async () => ({ items: machines });
+api.costs = () => {
+  assert.equal(typeof replyOverview, "function");
+  costsRequested();
+  return Promise.resolve(costs);
+};
+const load = ov.load({ query: new URLSearchParams("window=24h") });
+await costsAnswered;
+replyOverview(summary);
+const data = await load;
+assert.equal(data.ov, summary);
+assert.equal(data.machines, machines);
+assert.equal(data.costs, costs);
+`)
+}
+
 // #261: under a runner filter the Overview's Live now row (once, in its
 // heading, for its machine and runner cards), utilization and the runners
 // chart name the scope instead of "fleet-wide", and say so when the group

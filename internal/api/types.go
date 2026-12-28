@@ -1896,7 +1896,7 @@ type Job struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	StartedAt   *time.Time `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at"`
-	QueueS      *float64   `json:"queue_s"`    // started_at − created_at; cancelled and NeverStarted: completed_at − created_at; null on any other NeverStarted
+	QueueS      *float64   `json:"queue_s"`    // started_at − WaitsSince; cancelled and NeverStarted: completed_at − WaitsSince; null on any other NeverStarted
 	DurationS   *float64   `json:"duration_s"` // completed_at − started_at; null when NeverStarted
 	RunnerID    *int64     `json:"runner_id"`
 	RunnerName  string     `json:"runner_name,omitempty"`
@@ -1915,7 +1915,7 @@ type Job struct {
 	// ConfirmedAt is when the poller last read it, absent if never.
 	Unconfirmed bool       `json:"unconfirmed,omitempty"`
 	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
-	// ReleasedAt, on an open job: when a read saw it let go by an approval or
+	// ReleasedAt is when a read saw it let go by an approval or
 	// its concurrency group. Its wait for a runner began then, not at CreatedAt
 	// (SPEC.md §3.1 "Released"). Absent when it was not held, or not seen held.
 	ReleasedAt *time.Time `json:"released_at,omitempty"`
@@ -1954,7 +1954,7 @@ type JobUsageStats struct {
 // same rule in SQL.
 func (j Job) Counted() bool { return j.Conclusion != "skipped" && !j.Copied }
 
-// WaitsSince is when the open job began to wait for a runner: when it was let
+// WaitsSince is when the job began to wait for a runner: when it was let
 // go, or created if it was not held (SPEC.md §3.1 "Released").
 func (j Job) WaitsSince() time.Time {
 	if j.ReleasedAt != nil {

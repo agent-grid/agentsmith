@@ -36,6 +36,7 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		// The list shows re-run copies, marked copied; no statistic counts
 		// them (SPEC.md §6 "Re-run copies").
 		IncludeCopies: true,
+		LetGo:         true,
 	}
 	// The Overview's Running and likely done: its counts' own rules.
 	if q.Status == api.JobsRunning || q.Status == api.JobsLikelyDone {

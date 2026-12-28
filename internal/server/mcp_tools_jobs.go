@@ -43,7 +43,7 @@ func (s *Server) mcpJobTools() []mcp.Tool {
 		{
 			Access: mcp.ReadTool,
 			Name:   "list_jobs", Title: "List jobs",
-			Description: "Jobs newest first by creation, filtered. Use window, or since and until (ISO 8601, within the last 30 days).",
+			Description: "Jobs created in the window, or let go in it by an approval or their concurrency group; newest first by creation, filtered. Use window, or since and until (ISO 8601, within the last 30 days).",
 			InputSchema: mcp.Obj(map[string]mcp.Schema{
 				"window": mcp.WindowArg("24h", allWindows...),
 				"since":  mcp.Str("ISO 8601 start; replaces window.").With("maxLength", 40),
@@ -323,7 +323,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 	}
 	now := s.Now().UTC()
 	q := store.JobQuery{Repo: a.Repo, Repos: repos, Workflow: a.Workflow, Name: a.Name, Branch: a.Branch, Status: a.Status,
-		Conclusion: a.Conclusion, RanOn: a.RanOn, To: now}
+		Conclusion: a.Conclusion, RanOn: a.RanOn, To: now, LetGo: true}
 	at := s.mcpNow()
 	out := mcp.JobList{AsOf: mcp.Time(at), Items: []mcp.JobRow{}}
 	if a.Since != "" {

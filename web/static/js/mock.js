@@ -1808,7 +1808,7 @@ function jobsList(q, mode) {
     ran_on: f('ran_on'), provider: f('provider'), status: f('status'), conclusion: f('conclusion'), branch: f('branch'),
   };
   const rows = [];
-  const views = fixture ? fixture.jobs.filter(j => Date.parse(j.created_at) >= from) : jobsInWindow(scenarioData(mode), from, now);
+  const views = fixture ? fixture.jobs.filter(j => Date.parse(j.released_at || j.created_at) >= from) : jobsInWindow(scenarioData(mode), from, now);
   for (const v of views) {
     if (v.conclusion === 'skipped' || !inFilter(want.repos, v.repo)) continue;
     if (want.workflow && v.workflow !== want.workflow) continue;

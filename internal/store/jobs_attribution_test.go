@@ -96,6 +96,23 @@ func TestJobAttribution(t *testing.T) {
 		t.Fatal(err)
 	}
 	verify(len(cases)-1, "build-2", "fleet")
+	// A runner reported late also gets a job that was created long ago and let go
+	// in the last 72 h (#781), and no other old one.
+	if _, err := st.DB.ExecContext(ctx, `UPDATE jobs SET machine_id=NULL,ran_on='other',created_at=created_at-10*86400 WHERE id=?`, len(cases)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		released       any
+		machine, ranOn string
+	}{{nil, "", "other"}, {now.Add(-73 * time.Hour).Unix(), "", "other"}, {now.Add(-71 * time.Hour).Unix(), "build-2", "fleet"}} {
+		if _, err := st.DB.ExecContext(ctx, `UPDATE jobs SET released_at=? WHERE id=?`, want.released, len(cases)); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RetryAttribution(ctx, "build-2", now); err != nil {
+			t.Fatal(err)
+		}
+		verify(len(cases)-1, want.machine, want.ranOn)
+	}
 }
 
 func TestHeartbeatAttributionLeavesUnchangedHostedJobsAlone(t *testing.T) {

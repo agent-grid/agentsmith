@@ -106,26 +106,27 @@ func runHeld(prefix string) string {
 }
 
 // upsertPollRun stores a run as GitHub showed it at now. GitHub does not promise
-// that updated_at moves when a run is held or let go, so an open run that went
-// from one to the other is taken at the same updated_at too (#686). No read saw
-// its jobs since, either way: they are read again, not confirmed as they were.
+// that updated_at moves when a run is held, let go or started, so an open run
+// whose status changed is taken at the same updated_at too (#686, #781). No read
+// saw its jobs since: they are read again, not confirmed as they were.
 // While one let go is unread, it holds stops.
 func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run github.Run, now time.Time) error {
 	if run.ID <= 0 || run.Created.IsZero() || run.Updated.IsZero() {
 		return ErrInvalidPollRun
 	}
 	turned := `runs.run_attempt=excluded.run_attempt AND ` + runHeld("runs.") + `<>` + runHeld("excluded.")
+	const changed = `runs.status<>'completed' AND excluded.status='completed' OR runs.run_attempt=excluded.run_attempt AND runs.status<>excluded.status`
 	_, err := db.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_id,workflow_name,event,head_branch,head_sha,status,
 	conclusion,run_attempt,actor,html_url,created_at,run_started_at,updated_at,fork_pr) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,workflow_id=excluded.workflow_id,workflow_name=excluded.workflow_name,
 	event=excluded.event,head_branch=excluded.head_branch,head_sha=excluded.head_sha,status=excluded.status,
 	conclusion=excluded.conclusion,run_attempt=excluded.run_attempt,actor=excluded.actor,html_url=excluded.html_url,
 	created_at=excluded.created_at,run_started_at=excluded.run_started_at,updated_at=excluded.updated_at,fork_pr=excluded.fork_pr,
-	jobs_synced_updated_at=CASE WHEN runs.status<>'completed' AND excluded.status='completed' OR `+turned+` THEN NULL ELSE runs.jobs_synced_updated_at END,
+	jobs_synced_updated_at=CASE WHEN `+changed+` THEN NULL ELSE runs.jobs_synced_updated_at END,
 	released_at=CASE WHEN `+turned+` AND excluded.status IN ('queued','in_progress') THEN ? WHEN runs.run_attempt=excluded.run_attempt AND NOT `+runHeld("excluded.")+` THEN runs.released_at END
 	WHERE excluded.run_attempt>runs.run_attempt OR (excluded.run_attempt=runs.run_attempt AND (
 	  excluded.updated_at>runs.updated_at OR (excluded.updated_at=runs.updated_at AND runs.status<>'completed'
-	  AND (excluded.status='completed' OR `+runHeld("runs.")+`<>`+runHeld("excluded.")+`))))`,
+	  AND excluded.status<>runs.status)))`,
 		run.ID, repo, run.WorkflowID, run.Name, run.Event, run.Branch, run.SHA, run.Status, run.Conclusion, max(run.Attempt, 1),
 		run.Actor.Login, run.URL, run.Created.Unix(), jobUnix(run.Started), run.Updated.Unix(), boolInt(run.ForkPR(repo)), now.Unix())
 	return err
@@ -256,9 +257,12 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 		}
 		return nil
 	}
-	released := now // or before it started, when it did since
+	released := any(now.Unix()) // or before it started, when it did since
 	if job.Started != nil && job.Started.Before(now) {
-		released = *job.Started
+		released = job.Started.Unix()
+	}
+	if job.Status == "completed" && job.RunnerID == nil && job.RunnerName == "" {
+		released = nil // it ended while it was held: its start is none (NeverStarted)
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO jobs(id,run_id,run_attempt,repo,workflow_name,name,head_branch,
 	head_sha,event,status,conclusion,created_at,started_at,completed_at,runner_id,runner_name,runner_group_name,labels_json,html_url,synced_at,
@@ -275,10 +279,10 @@ func upsertPollJob(ctx context.Context, tx *sql.Tx, repo string, run github.Run,
 	first_waiting_at=COALESCE(jobs.first_waiting_at,excluded.first_waiting_at),
 	first_started_seen_at=COALESCE(jobs.first_started_seen_at,excluded.first_started_seen_at),
 	released_at=CASE WHEN excluded.status IN ('waiting','pending') THEN NULL
-	  WHEN jobs.status IN ('waiting','pending') AND excluded.status IN ('queued','in_progress') THEN ? ELSE jobs.released_at END`,
+	  WHEN jobs.status IN ('waiting','pending') AND excluded.status IN ('queued','in_progress','completed') THEN ? ELSE jobs.released_at END`,
 		job.ID, run.ID, job.Attempt, repo, firstText(job.Workflow, run.Name), job.Name, firstText(job.Branch, run.Branch),
 		firstText(job.SHA, run.SHA), firstText(job.Event, run.Event), job.Status, job.Conclusion, job.Created.Unix(),
-		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, now.Unix(), firstSeen(job.Status == "queued"), firstSeen(job.Started != nil), missingAttempt, released.Unix())
+		jobUnix(job.Started), jobUnix(job.Completed), job.RunnerID, job.RunnerName, job.RunnerGroup, jobLabels(job.Labels), job.URL, now.Unix(), firstSeen(job.Status == "queued"), firstSeen(job.Started != nil), missingAttempt, released)
 	return err
 }
 
@@ -286,11 +290,14 @@ func (s *Store) RetryAttribution(ctx context.Context, machineID string, now time
 	if machineID == "" {
 		return nil
 	}
-	if err := resolveJobs(ctx, s.DB, " INDEXED BY jobs_by_created", `j.created_at>=? AND (
-		j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id=? AND github_runner_id IS NOT NULL)
-		OR j.runner_name IN (SELECT name FROM runners WHERE machine_id=? AND name<>''))`,
-		now, now.Add(-72*time.Hour).Unix(), machineID, machineID); err != nil {
-		return err
+	// The jobs of the last 72 h: created then, or let go then (#686).
+	for _, col := range []string{"created", "released"} {
+		if err := resolveJobs(ctx, s.DB, " INDEXED BY jobs_by_"+col, `j.`+col+`_at>=? AND (
+			j.runner_id IN (SELECT github_runner_id FROM runners WHERE machine_id=? AND github_runner_id IS NOT NULL)
+			OR j.runner_name IN (SELECT name FROM runners WHERE machine_id=? AND name<>''))`,
+			now, now.Add(-72*time.Hour).Unix(), machineID, machineID); err != nil {
+			return err
+		}
 	}
 	if err := resolveWindowsServiceJobs(ctx, s.DB, now, windowsMachineScope, machineID); err != nil {
 		return err
