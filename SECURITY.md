@@ -22,7 +22,8 @@ Problems in this repository's code and release artifacts, for example:
 - Reading or changing data a given credential should not reach: a join token, an agent credential (`asa_…`) or the dashboard session.
 - Leaking a GitHub token, join token, agent credential or admin password through the API, UI, logs or files.
 - Cross-site scripting or injection through attacker-influenced strings such as runner, branch, workflow or job names.
-- The agent changing, stopping or removing a runner it did not create (it is meant to be observe-only for those).
+- The agent changing, stopping or removing a runner it did not create (it is meant to be observe-only for those; the only exception is the pause that a machine's owner can install, [SPEC.md §3.10](SPEC.md)).
+- Making the root command `agentsmith-pause` do anything without a key from its owner's file, or anything beyond the pause of the runners listed there.
 - Unsafe file permissions on files that hold credentials, or an installer or release artifact that skips its checksum check.
 
 ## What is out of scope

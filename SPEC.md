@@ -456,7 +456,7 @@ On `serve` the keeper runs as before. Its start history is kept through a drain,
 - **Known limit, a runner that never rests:** when the queue never empties, a persistent listener goes from one job to the next and is never idle. The drain stays `draining` and shows how many jobs started since the request. The operator waits for a lull or pauses the workflows.
 - **No forced drain.** Nothing here kills a job on purpose, and there is no deadline that does. `runner remove --force`, on the machine, stays the only way.
 
-**Runners that are not ours to stop.** Observed runners, and unverified listeners in a managed root. Never signalled, never started, nothing run in their directories. **Observed runners never hold a drain back** (#122): the agent only watches them, so whatever they do (listen, run a job, sit in an update gap, run a service host) the machine can still reach `drained`, and the UI says, in one line, "Runners this agent only watches keep running." This is what lets a root, observe-only agent drain while other people's runners keep listening. Unverified listeners in a managed root, `removing` runners and a root agent's managed runners still hold it back. The agent reports each as:
+**Runners that are not ours to stop.** Observed runners, and unverified listeners in a managed root. Never signalled, never started, nothing run in their directories. The one exception is the local pause (§3.10), which only the owner of a machine can install: a root command of its own, not the agent, that keeps idle runners frozen for a time. **Observed runners never hold a drain back** (#122): the agent only watches them, so whatever they do (listen, run a job, sit in an update gap, run a service host) the machine can still reach `drained`, and the UI says, in one line, "Runners this agent only watches keep running." This is what lets a root, observe-only agent drain while other people's runners keep listening. Unverified listeners in a managed root, `removing` runners and a root agent's managed runners still hold it back. The agent reports each as:
 
 - `job`: it shows a job;
 - `listening`: idle, and can still take a job;
@@ -758,7 +758,7 @@ serving ──drain──▶ pending ──agent reports this rev──▶ drain
 - **Adopting a local undrain as the server's intent.** A forged heartbeat could then end any drain.
 - **Delete the runner's registration on GitHub when idle.** It would move the busy check to GitHub's side (whether GitHub refuses to delete a busy runner was not checked). Undrain would need a new registration token for an enrolled machine, which widens what the server hands to agents (§4, §12).
 - **Remove the runner's labels through the API.** It needs an administration token and a GitHub call on the drain path, and does nothing for jobs that ask only for the default labels (whether those can be removed was not checked).
-- **Freeze the listener (SIGSTOP), then decide.** It barely narrows the window and can leave a frozen runner behind.
+- **Freeze the listener (SIGSTOP), then decide.** It barely narrows the window and can leave a frozen runner behind. (The local pause, §3.10, does freeze. It runs as root, looks again after the stop, and has a timer and a start condition for what may be left behind. A drain has none of that.)
 
 **Decided by default (revisitable before release).** The owner's coordinator took each recommended default. Each entry says what changes if the owner overrides it.
 
@@ -2503,7 +2503,7 @@ What was decided is checked again on what is read right before, and only then se
 6. Azure is asked, once.
 7. Azure is read every 10 seconds until it says `running` or `deallocated`, and after a start until the machine is seen. Only then is it recorded; `starting` is not on. The first time a stop is confirmed marks the machine as stopped on purpose (§3.2, `scaler`), in the same transaction and once: a later look or a restart does not set it again. A start clears the mark when it is sent. A mark that can't be written is logged and holds nothing up.
 
-**The hold before a stop.** GitHub can give a machine a job between the last look at it and the call to Azure, and that job would be lost. So a stop needs a hold on new jobs of its machine. AgentSmith changes no runner that it did not create or adopt; it writes down which runners are to be held (`scaler_holds`), and how they are held is not part of this yet (#711). Each hold is for one machine and one stop. A machine has at most one that is not closed, and none is asked for while a start or stop of it is under way.
+**The hold before a stop.** GitHub can give a machine a job between the last look at it and the call to Azure, and that job would be lost. So a stop needs a hold on new jobs of its machine. AgentSmith changes no runner that it did not create or adopt; it writes down which runners are to be held (`scaler_holds`). How they can be held is "The local pause" below, which nothing asks for yet (#711). Each hold is for one machine and one stop. A machine has at most one that is not closed, and none is asked for while a start or stop of it is under way.
 
 - In the transaction that writes a stop, the hold must be this machine's, still wanted, asked for at most 15 minutes ago (`store.HoldSendFor`), and tied to no other stop. Every further try of the same stop asks this again. Without it there is no stop (`no_hold`); there is no way around it. A further try that is refused for this leaves the stop open: it is followed until Azure says how it ended. A stop that was written down and then not sent gives its hold back.
 - A hold is not released while the stop sent under it is not over.
@@ -2542,6 +2542,132 @@ Anything not known refuses it, with a reason in the refusals: `switched_off`, `n
 
 **What remains.** A job that GitHub gave a machine in the seconds between step 4 and a stop is lost. The hold is there to prevent that; until one can be put on, no stop is sent. After every stop such a job is looked for, for 6 hours, and named in `lost_job`.
 
+#### The local pause
+
+Status: the command is built. Installing it and asking for it are not (#711): no install or upgrade puts it on a machine, and neither the agent nor the server knows it yet.
+
+`agentsmith-pause` is a root command on a CI machine with Linux and systemd. While the runners of the machine are idle, it keeps new jobs off them until a power-off of that machine is settled, and then lets them run again. With it a stop can have its hold on runners that AgentSmith did not create. It is the one exception to "Runners that are not ours to stop" (§3.4), and only the owner of the machine can make it, by installing the command and writing its file. No job is ended for it and none is left frozen. No runner is ended, restarted, reconfigured, relabelled or removed.
+
+- The owner's file names the runners, the one scaler that may ask, and the operators who may release a pause by hand.
+- The scaler signs each request. The agent only passes it on. It has no key, never runs as root for this, and can change neither the command nor the file.
+- The command decides by what it sees on the machine. In any doubt it refuses, and it undoes what it has begun.
+
+**The command** is this binary under another name: a copy of its own at `/usr/local/libexec/agentsmith-pause`, which `agentsmith upgrade` leaves alone. It takes no arguments. One request of at most 4 KiB comes in on stdin, within 10 seconds, and one JSON object goes out on stdout. It exits 0 only if the answer has no `code`, 1 if it has one, and 2 for wrong arguments. One call works at a time; the next waits up to 30 seconds and then says `busy`. It uses nothing of the caller's environment, starts system programs by their full path without a shell, and logs only ids and codes, to stderr. `agentsmith-pause expire ID` is for its own timer.
+
+**The owner's file** is `/etc/agentsmith/allow-pause.json`:
+
+```json
+{
+  "v": 1,
+  "host": "machine-1",
+  "agent_user": "agentsmith",
+  "scaler": {"name": "fleet", "key": "BASE64"},
+  "operators": [{"name": "alice", "key": "BASE64"}],
+  "gate": "/usr/local/sbin/local-work",
+  "runners": [{"service": "actions.runner.acme-web.build-1.service", "id": 11, "scope": "acme/web"}]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `host` | the machine's id, which every request must name |
+| `agent_user` | the account the agent runs as; no listed runner may run as it |
+| `scaler` | name and Ed25519 public key of the one scaler that may ask |
+| `operators` | at least one, each with a name and a key of its own; they may release a pause and nothing else |
+| `gate` | the owner's program for local work (below) |
+| `runners` | every runner on the machine, 1 to 64: its service, its id at GitHub and its scope |
+
+The file and every folder above it must be root's and writable by nobody else, and the file no link. A field that is unknown, repeated or in capitals makes it invalid. Nothing of AgentSmith writes it.
+
+A pause keeps a copy of the file and the checksum of the owner's program from when it began, and is checked and ended with these. A file that is changed, broken or removed meanwhile rules out the seal, and without a valid one no other pause begins. It never ends a pause, and never holds up its end.
+
+**Requests.** `{"v":1,"do":"status"}` needs no signature and changes nothing. Every other request is `{"v":1,"key":NAME,"payload":BASE64,"sig":BASE64}`. The signature is Ed25519 over the text `agentsmith-pause/v1`, a line feed and the exact bytes of the payload, and is checked before the payload is read. The payload is JSON, read as strictly as the file:
+
+| Field | Meaning |
+|---|---|
+| `do` | `pause`, `seal` or `thaw` from the scaler; `release` from an operator |
+| `host`, `boot` | this machine, and this boot as the agent reports it (§3.4, "Boot id") |
+| `id` | of the pause: 32 hex digits, new for each one |
+| `expires` | Unix time in seconds, at most 2 minutes ahead |
+| `generation`, `seq` | the scaler's own count; the higher pair is the newer request |
+| `outcome` | how the power-off ended: `failed`, `off` or `never_sent`. Needed for a release and to thaw a sealed pause |
+| `azure_request_id` | in a thaw, the power-off request that ended so; not with `never_sent` |
+| `operator`, `reason` | in a release: the name of the key, and up to 200 bytes of text |
+
+Each request of the scaler counts once. Once it is known to be signed, for this machine and boot, and in time, its number is stored before anything else is done, even if it is refused after that. An equal or lower number is `old_request`. Only the very same payload is answered again, because the first answer may have been lost: it does nothing and shows how things are now. The count belongs to the scaler's key, so a new key starts a new one.
+
+**A pause** goes in this order:
+
+1. Look at the machine (below), and refuse if anything is not as it must be.
+2. Set a systemd timer that undoes the pause after 4 minutes and tries again every 15 seconds until that has worked.
+3. Write the state, with the copy of the file and, for each runner, the pids and start times of its three processes.
+4. Have the owner's program block new local work.
+5. Stop every listener with SIGSTOP, through a pidfd and only if it is still the process from step 3. A stopped listener starts no job. Look again: a job that began before the stop is seen now, and its listener goes on before anything is frozen.
+6. Have systemd freeze every service, and the kernel confirm it for the service's cgroup and all below it. Look again.
+7. Only then the state is `paused`.
+
+If anything fails on the way, everything is undone and the answer says why. After a crash at any point the timer does it.
+
+**What must be so** at each of these looks, at a seal and in a status:
+
+- Each listed service runs and holds three processes and no more: the launcher that systemd started, its node and the listener, each the child of the one before, told by the files they run from. A worker means a job (`runner_busy`). Anything else, such as an update or what a job left behind, is `runner_not_idle`.
+- The machine has no other runner: no other `actions.runner.*` service, even one that is only installed, and no listener or worker outside the listed services (`runner_unknown`).
+- Nothing else runs as the account of a listed runner, neither a process nor a unit. It could let a listener go on (`account_active`).
+
+Before a pause also: the account of a listed runner is not root and not the agent's, sudo lets it run nothing, and it is in no group that amounts to root, such as `docker`, `lxd` or `disk`. The groups are those that the account has now and those that its processes have. No setting passes over this.
+
+**The seal** comes before the power-off is asked for, and makes the pause last until that is settled. The owner's file must be the same as at the pause; if it is not, the seal is refused and the timer goes on. Then the owner's program must confirm that local work is still blocked, the machine must be as it was, and the timer must have a minute left; otherwise the pause is undone. The file `hold` is written first, then the state `sealed`, and then the timer is stopped. A sealed pause has no time limit.
+
+**No start before that.** Each listed service has a drop-in, root's alone, with `ConditionPathExists=!/var/lib/agentsmith-pause/hold`. While `hold` is there, systemd starts none of them, also after a restart and without any process of ours. Without the drop-in, or while systemd has not read it, there is no pause (`start_condition`).
+
+**The end.** A `thaw` or the timer ends a pause that is not sealed. A sealed one needs a `thaw` with an outcome, or a `release`. `off` is refused while the machine has not restarted since the pause began (`not_off`). An outcome is also taken for a pause that is not sealed: the server may not know whether its seal arrived.
+
+First it is written down that the id is over; if that fails, a sealed pause stays sealed. Then `hold` is removed, the services are thawed and the recorded listeners go on, which the kernel must confirm. The listed services that the start condition kept from starting are started, and no others: one that is off for another reason stays off. Last, the owner's program allows local work again. A step that fails keeps none of the others from being tried, but nothing is started while `hold` can't be removed. The state is then `undoing`, with the reason, and the timer tries again.
+
+**By hand.** A `release` ends a pause when the server can't. The operator's name, the outcome and the reason are first added to `audit.log` and read back; if that fails, nothing is released. It is also the way out when the owner's program is gone for good: the pause is then over, and the answer says `gate_open_failed`.
+
+**The owner's program** speaks for everything else that runs on the machine and that a power-off would cut off. It is called as `PROGRAM close ID`, `PROGRAM check ID` and `PROGRAM open ID`:
+
+- `close` blocks new local work. `check` asks at the seal whether that still holds. Both must answer `clear ID`, with exit 0, and only while no local work runs and none can begin. A line feed may follow and nothing else. Any other answer is a refusal (`gate_refused`).
+- `open` allows local work again. Only its exit code counts. It may come more than once, and for an ID that was never closed.
+- It must be root's in the same way as the file, at most 64 MiB, and the very same file (SHA-256) until the pause has ended. If it was changed or removed, the runners are thawed all the same, and `open` is tried again until the old file is back or an operator releases the pause.
+- What was checked is what runs: it is started from the opened file, so it can't rely on its own path. It gets no shell, no input and nothing of the caller's environment, and starts in `/`. After 10 seconds its whole process group is killed.
+
+**The answer** has `v`, `at` (when it was given) and, as far as known, `state`, `code`, `runner` (GitHub's id of the runner that `code` is about), `id`, `boot`, `pause_boot` (the boot in which the pause began), `thaw_in` (seconds until the timer) and `runners`. While a pause is open, it is what a new look at the machine shows, after whatever the request did. So a status right before a power-off tells whether every service is still frozen with the same processes.
+
+| `state` | Meaning |
+|---|---|
+| `idle` | no pause is open; `id` is the last one that ended |
+| `paused` | the runners are frozen, and the timer ends it |
+| `sealed` | only a settled outcome ends it |
+| `undoing` | not everything is undone yet; the timer tries again |
+
+Each of `runners` has an `id` and a `state`: `frozen` (the same processes as at the pause, idle, stopped and frozen), `held` (not running, and systemd will not start it), `running` or `other`.
+
+| `code` | Why it is not as asked |
+|---|---|
+| `bad_request`, `bad_signature` | not in the form or not for this key to ask; an unknown key or a wrong signature |
+| `other_host`, `other_boot`, `expired` | for another machine or boot, or not valid now or for more than 2 minutes. A status says `other_boot` for a pause that was not sealed when the machine restarted |
+| `old_request`, `repeated` | a newer one was taken before; or this very one was, and the state is not what it asked for |
+| `pause_open`, `over`, `not_paused` | another pause is open; the one with this id has ended; there is none to seal |
+| `sealed`, `not_off`, `too_late`, `undoing` | an outcome is needed; `off` without a restart; less than a minute left; not all is undone yet |
+| `runner_busy`, `runner_inactive`, `runner_unknown`, `runner_not_idle`, `runner_changed` | a job runs; a listed runner is off; one is not listed; more than an idle runner is in a service; not what it was at the pause |
+| `account_root`, `account_agent`, `account_sudo`, `account_group`, `account_active` | the account of a listed runner may do too much, or something else runs as it |
+| `start_condition`, `owner_file`, `gate_refused` | the drop-in is not in force; the owner's file is missing, in doubt or changed; the owner's program did not say `clear` |
+| `busy`, `not_root`, `state_failed`, `system_failed`, `timer_failed` | another call is at work; not run as root; the state can't be used; the machine can't be read, or a listener not stopped; no timer |
+| `freeze_failed`, `thaw_failed`, `start_failed`, `gate_open_failed`, `audit_failed` | that step did not work or was not confirmed |
+
+**On disk.** The state is in `/var/lib/agentsmith-pause`, root's and `0700`: `state.json`, `hold` and `audit.log`. The installation makes the folder; the command does not. A file is replaced by a temp file, fsync, a rename and fsync of the folder. If the state can't be read, or `hold` is there without a pause, every request is refused until a person has looked, because nothing here can tell whether a power-off is pending.
+
+**What remains.**
+
+- The command sees the machine and not GitHub. A job that GitHub gave to a listener just before it was stopped is not seen here, and a listener that still reports the end of a job looks idle. So the server has to ask GitHub after the pause, and thaw it if a runner is busy there.
+- The accounts are checked when a pause begins. It is a look at one moment, not a guarantee for later.
+- When the machine restarts during a pause that is not sealed, nothing is frozen any more, but the timer is gone too. Local work may still be blocked, and if it happened in the middle of a seal, the runners held. It says `other_boot` until a thaw.
+- Whoever has the scaler's key can keep the listed runners idle, after a seal without a limit. They can end no job, touch no other service and run nothing. An operator can release them (§4).
+- It needs systemd 246 or later, cgroup v2, sudo and a kernel with pidfds. Without one of them no pause comes about.
+- How long an orderly shutdown takes while the services are frozen depends on the version of systemd. That is not measured yet.
+
 ## 4. Security model
 
 The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). We defend against: other hosts on the network, a leaked join token or agent credential, a CI job on a runner trying to reach AgentSmith's secrets, and secrets leaking through UI, logs or API.
@@ -2573,7 +2699,7 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
   - **Logs.** Any `/join` path is logged as `/join/[redacted]`; handler errors are fixed strings; the redactor masks `asc_[a-z2-7]{16}` and `/join/<code>` as a backstop. The dashboard shows each code's state: unused, expired, revoked, or used by which machine from which IP (`GET /api/ui/join-tokens/{id}`); an unused code can be revoked (`DELETE`).
   - **Transport.** The plain-HTTP command always turns proxies off (`-x ''`); every pasted command carries `--connect-timeout 10`; no command carries `-L`. Without plain-HTTP approval (§4) no short code is created (400). Known limit: a reverse proxy, CDN or `tailscale serve` in front of the dashboard may log full URLs, and the short link carries its code in the URL. For that case use the full command, which keeps the token out of the URL: `agentsmith server token create --short` prints it on line 3 (for Windows, `--json` returns it as `powershell_command`). The Add machine dialog shows only the short link for a short invitation.
 - **Agent credential = heartbeat only.** It authenticates heartbeats for its own machine (the machine id comes from the credential, never from the body). It cannot read dashboard data and cannot mint GitHub tokens. Revoking a machine in the UI deletes the credential; the agent then gets 401 and stops sending.
-- **Instructions to an agent.** A heartbeat reply holds the time, `server` (information, never an instruction; #77, §9.1) and `drain` (an instruction: `serve` or `drain`, §3.4). Both are optional on the wire: a server that predates either leaves it out. Apart from provision orders (§3.5), nothing in any reply makes an agent download, replace or run anything. A provision order is the second instruction. It is `add` (the agent downloads the GitHub runner and registers it to a repo) or `remove` (the agent unregisters and deletes one runner it created by an order, only when idle, never forced), and it is accepted only when a root-owned allowlist on the machine (on Windows, writable only by Administrators and SYSTEM, §3.6; not yet built: #227, PR 9), which only a person at the machine can set, names the repo or its owner. The agent builds the URL, names and directories itself and takes only fixed labels, so a dashboard cannot use it to register a runner for a repo the machine's operator did not allow (§3.5 Trust). `drain` names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect.
+- **Instructions to an agent.** A heartbeat reply holds the time, `server` (information, never an instruction; #77, §9.1) and `drain` (an instruction: `serve` or `drain`, §3.4). Both are optional on the wire: a server that predates either leaves it out. Apart from provision orders (§3.5), nothing in any reply makes an agent download, replace or run anything. A provision order is the second instruction. It is `add` (the agent downloads the GitHub runner and registers it to a repo) or `remove` (the agent unregisters and deletes one runner it created by an order, only when idle, never forced), and it is accepted only when a root-owned allowlist on the machine (on Windows, writable only by Administrators and SYSTEM, §3.6; not yet built: #227, PR 9), which only a person at the machine can set, names the repo or its owner. The agent builds the URL, names and directories itself and takes only fixed labels, so a dashboard cannot use it to register a runner for a repo the machine's operator did not allow (§3.5 Trust). `drain` names no runner, path or command. The agent can act on it only by not starting its managed runners and by sending one SIGINT to one that is idle, never SIGKILL. That stop is best effort (§3.4). The credential gains no new call, and §3.4 lists what its heartbeats can now affect. The signed requests of the local pause (§3.10) are to be the third instruction; no server sends one yet.
 - **Runner provisioning.** A registration token is minted only (a) at enroll time, when the admin created the join token with a runner spec, for exactly that repo, and (b) by the operator on their own (`--token -`). Design (§4.2): (c) at `agentsmith up` delivery, when the admin approved the request with a runner spec and the typed code, for exactly that repo. (d) when the admin runs a repo on the fleet (§3.5; applying a routing rule from the dashboard, and MCP `operate`, are designed, not built), one per chosen machine, with a token pasted for that request (or the explicitly remembered provision token, never the poll token), delivered only in that machine's heartbeat response, and only to a machine whose root-owned allowlist names the repo or its owner. The same credential, in the same cases, also mints *removal* tokens for `remove` orders and writes runner labels through GitHub's labels API, only on runners this server's orders created. The repo must be on the watch list. The token is handed to `config.sh` through the environment and is never logged, stored or shown.
 - **What a heartbeat response may carry (§9.1).** The informational `server` object (the server's version and protocol window), the drain instruction (§3.4) and provision orders (§3.5), which only a machine that opted in with a root-owned allowlist accepts. `server` is never an instruction. Apart from provision orders, nothing in any reply makes an agent download, replace or run anything. The agent credential also has one read-only call, `GET /api/agent/v1/credential`, which checks only itself, returns its own machine id and the public `ServerInfo`, and writes nothing.
 - **GitHub token.** Lives only in the server's SQLite `secrets` table (`0600` file in a `0700` dir). No API returns it; Settings shows only "configured". A fine-grained PAT has one repository selection and one permission set, so least privilege needs two tokens (a third once §3.8 is built): the poll token (`Actions: read` on the watched repos, plus `Administration: read` if you want runner labels) and an optional provision token (`Administration: write` on only the repos where the server may register runners). Registration tokens are minted with the provision token, falling back to the poll token for enroll and `up` only; the fleet flow and routing rules (§3.5) never use the poll token.
@@ -2582,6 +2708,12 @@ The dashboard is for a private network (Tailscale, WireGuard or a trusted LAN). 
   - **What an agent token can influence.** It acts for its own machine only. A job that has it can make its machine look busy, silent or draining: that machine is then not stopped. It can say "idle": that alone stops nothing, because GitHub's list and jobs in progress must agree. It can report a free runner that is not there, until a list GitHub gives later has that runner offline or busy: that can delay a start by a few syncs. It can leave a runner out of its report: the check of "every runner on the machine" then does not know of it, and only a job in progress that was already tied to the machine still counts. The drain before a real stop is asked of the same agent. So a stop can hit a job of a runner that the machine's own agent hides.
   - **What it can't.** Start a machine: demand comes only from GitHub's job list. Change the machine list, limits, prices, hold labels or tag. It can't end a start's cover early either: that takes a runner online on GitHub, a job, or time.
   - **Every write route** is registered through `routeMux`, which records it. A test calls each without credentials, with an agent token and with an API token, and expects 401. The exceptions are named in the test with what they ask for instead: login, enroll, heartbeat and `/mcp`.
+- **Local pause (§3.10).** A root command on a CI machine, only where its owner installs it (that part is not built yet). It does nothing but freeze the services of the runners that the owner's file lists while they are idle, keep them from starting, and take both back.
+  - **Who can ask.** Whoever has the scaler's private key: a pause, a seal, and the end of either. Whoever has an operator's: a release. The file on the machine holds only the public keys. A request is good for one machine, one boot, one time and at most 2 minutes. Only a status needs no signature.
+  - **A stolen scaler key, or a server that lies,** can keep the listed runners idle. An operator's release ends that, and another key in the file keeps it from happening again. It can't end a job, reach another service or account, choose a program or a path, or change the file. A stolen operator's key can end a pause too early, and a job that begins then is lost in the power-off.
+  - **The agent, or a job that runs as its account,** can hold back a request, pass on one that is validly signed, and read the status. It can't sign one. It never becomes root for this: sudo is to let its account run this one command without arguments.
+  - **A job on a listed runner** must not be able to undo a pause. So there is none while the runners' account is root, may use sudo or is in a group that amounts to root, or while anything else runs as that account.
+  - **What root trusts:** the owner's file, the owner's program and the state, each root's alone with every folder above it, opened once and checked as opened. The program is the owner's code and runs as root.
 - **GitHub App token source (§4.1.1).** Installation tokens live in the server's memory only. The App's private key never reaches the server. The credential for a token URL is in the `secrets` table (`github_token_url_credential`), set from stdin or a private file, and no API returns it. The command or URL is in `server.json` and can only be set on the server's machine, never through the dashboard, the API or MCP: a command runs as the server.
 - **Connect GitHub (device flow).** See §4.1. The app connection is read-only; the provision PAT stays the only way to register runners, and the pasted poll PAT stays as a fallback.
 - **Process isolation.** Run the server under an OS account that no CI job runs as; otherwise a job can read the database. The agent and its managed runners share an account, so treat them as one trust domain: a job there can read and rewrite `agent.json`, replace runner files and interfere with sibling runners on that account. What it gains from AgentSmith is bounded to forged heartbeats for that one machine. Keep that account without sudo, and keep the server's credentials, binary and service files unwritable by any account that runs jobs. On Windows they are not one domain: jobs run as a separate runner account under a restricted, Medium-integrity token, and cannot reach the agent's credential, process or token (§3.6; not yet built: #227, PRs 7 and 13. Today no managed job runs on a Windows machine).
@@ -4345,6 +4477,7 @@ agentsmith doctor [--json]
 agentsmith upgrade [--server URL [--allow-http]] [--check] [--allow-downgrade] [--sha256 HEX] [--force] [--binary PATH] [--user USER]
 agentsmith upgrade --rollback [--force] [--binary PATH] [--user USER]
 agentsmith version [--features]
+agentsmith-pause < request.json   # §3.10, the local pause: a root command of its own, on a CI machine
 ```
 
 **On Windows, until managed runners exist there (§3.6, #227).** `agentsmith agent provision allow|deny …`, `agentsmith runner add …` and `agentsmith runner remove …` change nothing, print one line and exit 2: `agentsmith: error: managed runners are not available on Windows yet: this machine is watch-only (see https://github.com/agent-grid/agentsmith/issues/227)`. `agentsmith agent provision list` still works and prints an empty policy. `agentsmith agent -h` leaves out the `sudo agentsmith agent provision …` line.
@@ -4375,6 +4508,8 @@ agentsmith version [--features]
 | 8 | `service uninstall agent` on Windows (§3.6, File protections): the agent is uninstalled, with one leftover, the removed account's profile, which Windows holds until a restart. Restart, then run it once more |
 
 `agentsmith upgrade` has its own exit codes (§9.1): 0, 1 and 2 as above, but 3 means the new binary did not start and the previous one is restored and confirmed, and 4 means not confirmed and not restored (or the restore could not be confirmed). They do not mean "not configured" and "server unreachable" there.
+
+`agentsmith-pause` exits 0, 1 or 2. 1 says that something is not as asked, which can also be a pause that is only partly undone; the `code` in its answer says what (§3.10).
 
 `install.sh` exits 0, 1 or 2. When `agentsmith join` fails with 2–5, it passes that code through.
 
@@ -4490,7 +4625,7 @@ Kept apart from the drain fields of #78: the two sets share no key and neither r
 
 - **Request:** `Heartbeat` and `EnrollRequest` gain a top-level integer `protocol_version`.
 - **Response:** `HeartbeatResponse` and `EnrollResponse` gain `server`, a `ServerInfo`: `version` (the server's build version), `protocol_version` (S) and `protocol_min` (S − 1).
-- **`server` is information, never an instruction.** The agent logs it and shows it in `agentsmith status`. Nothing in any server reply makes an agent download, replace or run anything, except a provision order (§3.5): `add` runs the GitHub runner's own `config.sh` to register a runner, and `remove` unregisters one runner the agent created by an order, only when idle. Both apply only to a repo that a root-owned allowlist on the machine names, or whose owner it names. It never upgrades or replaces the agent. A heartbeat response may carry the drain instruction (#78, §3.4 of that design) plus the informational `server` object, besides the time; both are optional:
+- **`server` is information, never an instruction.** The agent logs it and shows it in `agentsmith status`. Nothing in any server reply makes an agent download, replace or run anything, except a provision order (§3.5): `add` runs the GitHub runner's own `config.sh` to register a runner, and `remove` unregisters one runner the agent created by an order, only when idle. Both apply only to a repo that a root-owned allowlist on the machine names, or whose owner it names. The local pause (§3.10) is to be the second exception (no reply carries it yet): the agent passes a signed request to the one command that the machine's owner installed, and that decides. Nothing in a reply ever upgrades or replaces the agent. A heartbeat response may carry the drain instruction (#78, §3.4 of that design) plus the informational `server` object, besides the time; both are optional:
   ```json
   { "server_time": "2026-11-21T12:00:00Z",
     "server": { "version": "v0.4.0", "protocol_version": 2, "protocol_min": 1 },
@@ -5021,6 +5156,7 @@ internal/runner/           discovery, add/remove/observe, keeper
 internal/stats/            sampler
 internal/jobusage/         what each job uses, from its runner's cgroup (Linux, §3.3)
 internal/service/          launchd and systemd install; the Windows service (§3.6)
+internal/pause/            the root command agentsmith-pause: the local pause of idle runners (Linux, §3.10)
 internal/provider/         runner provider classification (§3.1.1)
 internal/redact/           log redaction
 internal/mcp/              MCP server: JSON-RPC subset, scoped tools, view types and schemas (§5.5)
@@ -5085,6 +5221,7 @@ Tables: `machines`, `runners` (unique on machine + root_hash), `samples` (PK mac
   - **What remains.** Someone with push access, or a malicious dependency in an unmerged pull request, that has taken over both machines could still get matching bad builds through. A branch's workflow can target every runner, so this is harder, not impossible. It is accepted for the dashboard because the alternative is no better: one build on a developer's machine that also runs unreviewed branch code under the same account. It is not accepted for public releases, which stay with `release.yml`. When a fresh release VM per job exists, the deploy build moves there too.
 - **Runner access.** The `agentsmith-ci` group is scoped to AgentSmith and holds only Linux registrations. Its heavy registrations and its light registrations use separate OS accounts with private homes, rootless Docker and no sudo or Docker group access. The guard is defence in depth: a fork's pull request runs the workflow files from its own branch, so it can drop the guard and pick any runner group or label the repository can reach. The boundary is GitHub's settings. While the repository is private, keep fork pull request workflows off and forking off. A public repository can set neither: every fork pull request queues its workflows, and only the approval policy holds them. So set these before the repository turns public. (1) Require approval for workflow runs from all external contributors, on the organization and on this repository. (2) Allow public repositories on the dedicated `agentsmith-ci` group. Keep its repository access scoped to AgentSmith. Against a fork, the approval requirement is the only enforced barrier: the job guard is defence in depth, because a fork's pull request can delete it from its own copy of the workflow files. One mistaken approval puts fork code on the dedicated AgentSmith pool. (3) Register no repository-level runners to this repository. (4) No workflow uses a GitHub-hosted runner. `release.yml` runs only on the `agentsmith-release` label and no other workflow may use that label (`scripts/check-workflows-selfhosted.sh`). No runner has it yet, so a release stays queued and publishes nothing; GitHub fails a job that has been queued for 24 hours. The release runner must be ephemeral, a new Linux VM per job that serves nothing else, because the publishing job must not see what a PR job or the release's own test job left behind. The label is a convention that the policy check keeps, not a boundary: someone with write access can name it in a branch's workflow. `pages.yml` runs from `main` on the persistent `agentsmith-light` runner. Its build empties the workspace, uses a per-run home, npm cache and npm config and a checksum-pinned Node, starts its tools with a cleared environment, and removes all of it afterwards. It still relies on the runner's OS account, base system tools and system libraries, and on the Chromium that Puppeteer downloads, which we pin no checksum for. Its deploy job checks out nothing and alone can write to Pages. A job that ran earlier as the same OS account could still tamper with it, which is accepted for a docs site that can be redeployed from `main`, and not for releases. The Linux fleet benchmark is manual-only and selects the same heavy runners. The macOS workflow is retired pending dedicated hardware. Published external-provider benchmark measurements are historical. (5) Make every other runner group this repository can reach (Default included, and any group with a test VM) refuse public repositories. (6) Make the workflow token read-only by default. An approved fork run would execute the fork's own workflow files and code on the dedicated, persistent CI runners, so maintainers never approve a fork's workflow run. A run approved by mistake is cancelled at once, and any runner that took one of its jobs is treated as compromised (CONTRIBUTING.md). An outside contribution gets CI only after a maintainer has read it and pushed it again as a branch of this repository (CONTRIBUTING.md). The logs of a public repository are public, and GitHub's runner prints the runner name and the machine name in every job's "Set up job" step, so a self-hosted runner that serves a public repository has a neutral runner name, machine name and service account. This repository is the deliberate exception to the private-repositories-only advice in §4 and docs/setup.md, and only while the settings above hold.
 - Drain: the list in §3.4, including the stop race, a death on each side of the stop signal, and an agent upgrade in the middle of a job. The one "safe to reboot" rule is tested through all four consumers: the machine page, Overview, `server drain --wait` and revoke, each reading the same ready streak. The migration test covers the WAL-safe backup and a restore with the old server and CLI.
+- Local pause (§3.10): its logic runs against a machine in memory. Another program's doing, a crash or a restart comes before every single step of a pause, a seal and a thaw, and no job may stay frozen or be cut off. The code that reads Linux and systemd is tested with made-up files and output, and the parts that need no root on the CI machines. A run with a real systemd is done by hand, on a machine made for that.
 - Live: acceptance list in §1. The VM test uses a private test repo, a runner registered with `--no-default-labels` and one unique label, and a `workflow_dispatch` workflow that targets only that label, so no production job can land on it.
 
 ## 12. Deferred
