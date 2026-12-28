@@ -13,6 +13,7 @@ import (
 	"github.com/agent-grid/agentsmith/internal/github"
 	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
+	"github.com/agent-grid/agentsmith/internal/vmcost"
 )
 
 // Starting and stopping for real (SPEC.md §3.10): every check once more on what
@@ -898,13 +899,19 @@ func (s *Server) setRefused(row api.ScalerAction, why scaler.Refusal) {
 }
 
 // refusedTries keeps the machines whose last try was refused out of in for a
-// while, so that others get their turn.
+// while, so that others get their turn. The daily limit counts from 00:00 UTC:
+// what it refused the day before is forgotten.
 func (s *Server) refusedTries(in *scaler.Input, now time.Time) {
 	s.scaler.actMu.Lock()
 	defer s.scaler.actMu.Unlock()
 	for key, r := range s.scaler.refused {
 		age := now.Sub(r.at)
 		if age < 0 || age >= refusedKept || key.stop && !in.Settings.Stops || !key.stop && !in.Settings.Starts {
+			delete(s.scaler.refused, key)
+			continue
+		}
+		// As the detail it is why the last machine on can't be stopped.
+		if (r.why.Reason == scaler.MaxUSD || r.why.Detail == scaler.MaxUSD) && vmcost.DayStart(r.at) != vmcost.DayStart(now) {
 			delete(s.scaler.refused, key)
 			continue
 		}

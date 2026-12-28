@@ -151,6 +151,22 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 	if _, err := s.Store.ScalerState(ctx, &last); err != nil {
 		return nil, err
 	}
+	gh, err := s.Store.JobGitHubStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := cmp.Or(gh.Queue, &api.QueueRead{Stale: true}) // nil: GitHub is not connected
+	// A stale decision repeats the refusals of the last one that was not. That
+	// one is not stored: the last read of the queue, which it was made on, says
+	// its day.
+	limitAt := last.At
+	if last.StaleSince != nil {
+		limitAt = *last.StaleSince
+		if q.ReadAt != nil && q.ReadAt.Before(limitAt) {
+			limitAt = *q.ReadAt
+		}
+	}
+	limitToday := vmcost.DayStart(limitAt) == vmcost.DayStart(now)
 	money, waits, unread, unasked := false, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var kept []api.ScalerRefusal
 	for _, r := range last.Refusals {
@@ -165,16 +181,11 @@ func (s *Server) scalerAlerts(ctx context.Context, now time.Time) ([]api.ScalerA
 			kept = append(kept, r)
 		}
 		signIn = signIn || r.Reason == refusedAzure && r.Detail == azureCredential
-		if r.Reason == scaler.MaxUSD && !money && set.StartEnabled {
+		if r.Reason == scaler.MaxUSD && !money && set.StartEnabled && limitToday {
 			money = true
 			add("limit_reached", mcp.SeverityWarning, "", nil, "Jobs wait and no machine is started: the daily limit is reached. Raise it, or wait for 00:00 UTC.")
 		}
 	}
-	gh, err := s.Store.JobGitHubStatus(ctx)
-	if err != nil {
-		return nil, err
-	}
-	q := cmp.Or(gh.Queue, &api.QueueRead{Stale: true}) // nil: GitHub is not connected
 	// A stale decision carries old refusals forward. Neither those nor
 	// yesterday's limit say what keeps an idle machine on now.
 	if len(kept) > 0 && set.StopEnabled && set.StartEnabled && !last.Stale && recent(now, last.At) &&
