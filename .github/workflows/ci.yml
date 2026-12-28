@@ -10,7 +10,7 @@ name: CI
 #   server race lane.
 # - race-server-rest: the release snapshot when applicable and another
 #   duration-weighted server race lane.
-# - race-server-third: the lane script's own tests and another
+# - race-server-third: the lane script's own tests when applicable and another
 #   duration-weighted server race lane.
 # - race-server-fourth: the race tests of every other package and the remaining
 #   duration-weighted server race lane.
@@ -376,7 +376,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-race-first-timings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}.json
+          path: ${{ runner.temp }}/server-race-first-${{ github.run_id }}-${{ github.run_attempt }}-*.json
           if-no-files-found: ignore
       - *resource_end
 
@@ -450,7 +450,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-race-rest-timings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}.json
+          path: ${{ runner.temp }}/server-race-rest-${{ github.run_id }}-${{ github.run_attempt }}-*.json
           if-no-files-found: ignore
       - *resource_end
 
@@ -465,11 +465,50 @@ jobs:
     timeout-minutes: 30
     steps:
       - *resource_start
-      - *checkout
+      - id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The merge commit and its parents, one of which is the pull request's base.
+          fetch-depth: 2
+          persist-credentials: false
+          clean: true
       - *setup-go
       - *fetch_node
+      # On a pull request, run only when a file changed that they test.
+      - name: race lane files changed
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          run=true
+          # A missing base commit (or no base at all) runs the tests.
+          if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_SHA" ] \
+            && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            changed=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA" HEAD)
+            run=false
+            while IFS= read -r path; do
+              case "$path" in
+              scripts/test-go-race* | scripts/server-race-shards* | scripts/race-test-timings* | \
+                scripts/regenerate-server-race-weights.py | go.mod | .github/workflows/ci.yml)
+                run=true
+                ;;
+              esac
+            done <<EOF
+          $changed
+          EOF
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "race lane routing tests: run=$run"
       - name: race lane routing tests
+        if: steps.changes.outputs.run == 'true'
         run: sh scripts/test-go-race_test.sh
+      # A new server test can need the shared database fixture: always check that
+      # the planner knows its users.
+      - name: race lane planner tests
+        if: steps.changes.outputs.run == 'false'
+        run: go test -race scripts/server-race-shards.go scripts/server-race-shards_test.go
       - run: sh scripts/test-go-race.sh third
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.setup_go.outcome == 'success' }}
         env:
@@ -481,7 +520,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-race-third-timings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}.json
+          path: ${{ runner.temp }}/server-race-third-${{ github.run_id }}-${{ github.run_attempt }}-*.json
           if-no-files-found: ignore
       - *resource_end
 
@@ -517,7 +556,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server-race-fourth-timings-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-race-fourth-${{ github.run_id }}-${{ github.run_attempt }}.json
+          path: ${{ runner.temp }}/server-race-fourth-${{ github.run_id }}-${{ github.run_attempt }}-*.json
           if-no-files-found: ignore
       - *resource_end
 
