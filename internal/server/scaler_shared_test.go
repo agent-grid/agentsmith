@@ -294,7 +294,7 @@ func TestSharedDisabledProof(t *testing.T) {
 				jobs["acme/web"] = []github.Job{{Status: "in_progress", RunnerID: &id}}
 			}
 			var check store.ScalerCheck
-			why := jobs.check("m", waitPicture{machines: []routeMachine{m}}, fresh, &check)
+			why := jobs.check("m", waitPicture{machines: []routeMachine{m}}, fresh, &check, false)
 			if (why == "") != tc.allowed || tc.allowed && (len(check.Listeners) != 2 || !check.Listeners[1].Disabled) {
 				t.Fatalf("reason %q, roster %+v", why, check.Listeners)
 			}

@@ -280,7 +280,7 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch p := r.URL.Path; {
-	case l.gh.stopRead != nil && (p == "/repos/acme/web/actions/runs" || p == "/repos/acme/web/actions/runs/1/jobs"):
+	case l.gh.stopRead != nil && (strings.HasSuffix(p, "/actions/runs") || strings.Contains(p, "/actions/runs/") && strings.HasSuffix(p, "/jobs")):
 		l.gh.stopRead(w, r)
 	case p == "/orgs/acme/actions/runners" || p == "/repos/acme/web/actions/runners" && l.repoRunners:
 		l.gh.reads++

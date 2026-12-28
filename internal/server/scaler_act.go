@@ -588,6 +588,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		jobCtx, done := context.WithTimeout(bounded, scalerSendAge-1500*time.Millisecond)
 		jobs, err = s.jobsBeforeStop(jobCtx, client, row.MachineID)
 		if err == nil && room {
+			err = s.readRuledOut(jobCtx, client, row.MachineID, jobs)
+		}
+		if err == nil && room {
 			err = s.roomJob(jobCtx, client, row, jobs)
 		}
 		timedOut := jobCtx.Err() != nil
@@ -595,7 +598,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		switch {
 		case ctx.Err() != nil:
 			return false, readAt, why, ctx.Err()
-		case errors.Is(err, errNewRun):
+		case errors.Is(err, errNewRun), errors.Is(err, errRuledOutReads):
 			return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 		case timedOut || s.Now().Sub(readAt) > scalerSendAge-1500*time.Millisecond:
 			return false, readAt, scaler.Refusal{Reason: refusedGitHub, Detail: "slow"}, nil
@@ -683,7 +686,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		row.Takes = current
 	}
 	if row.Action == "stop" && (check.WakeLabels != nil || room) {
-		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
+		if reason := jobs.check(row.MachineID, p, fresh, &check, room); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
 		}
 	}

@@ -175,7 +175,8 @@ func (s *Server) readStopJobs(ctx context.Context, client *github.Client, repos 
 
 // Match assignments against the final runner list, including IDs known
 // only by name to the agent. No request is made while the send lock is held.
-func (jobs stopJobs) check(id string, p waitPicture, fresh map[string][]runnerNow, check *store.ScalerCheck) string {
+// A stop that makes room holds the repos of possibleRepos to the same rules.
+func (jobs stopJobs) check(id string, p waitPicture, fresh map[string][]runnerNow, check *store.ScalerCheck, room bool) string {
 	for _, m := range p.machines {
 		if m.row.ID != id {
 			continue
@@ -184,6 +185,14 @@ func (jobs stopJobs) check(id string, p waitPicture, fresh map[string][]runnerNo
 			repos := listenerRepos(r)
 			if len(repos) == 0 || slices.ContainsFunc(repos, func(repo string) bool { _, ok := jobs[repo]; return !ok }) {
 				return scaler.OffersUnknown
+			}
+			if room {
+				for _, repo := range possibleRepos(r, p.queued) {
+					if _, read := jobs[repo]; !read {
+						return scaler.WorkWaits // its job came after the reads
+					}
+					repos = append(slices.Clip(repos), repo)
+				}
 			}
 			var matched int64
 			for _, n := range fresh[strings.ToLower(r.scope)] {

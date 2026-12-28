@@ -521,6 +521,7 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		m.WakeLabels = wake[m.ID]
 		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
 			m.RoomUnknown = roomUncertain || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
+			m.RoomServes = roomServes(now, rm, in.Demand, needs, ambiguous)
 		}
 		if m.WakeLabels != nil {
 			if rm.current && rm.row.LastSeenAt != nil {
