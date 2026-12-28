@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -152,7 +153,16 @@ func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code str
 		return err
 	}
 	if manual {
-		if err := auditMCPAccess(ctx, tx, now, ActorCLI, "scaler_start_failed", map[string]any{"request_id": r.RequestID, "action_id": id}); err != nil {
+		var machine, vm string
+		if err := tx.QueryRowContext(ctx, "SELECT machine_id,azure_id FROM scaler_actions WHERE id=?", id).Scan(&machine, &vm); err != nil {
+			return err
+		}
+		if r.Operation == "" {
+			if err := voidHistory(ctx, tx, machine, vm, now); err != nil {
+				return err
+			}
+		}
+		if err := auditMCPAccess(ctx, tx, now, ActorCLI, "scaler_start_failed", map[string]any{"request_id": r.RequestID, "action_id": id, "machine_id": machine, "owner_uid": os.Geteuid(), "reason": "owner_confirmed_failed", "operation_recorded": r.Operation != ""}); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {

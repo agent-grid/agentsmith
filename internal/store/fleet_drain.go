@@ -887,6 +887,9 @@ func (s *Store) Revoke(ctx context.Context, id string, now time.Time, opts Revok
 	if err := audit(ctx, tx, now, actor, ActionRevoke, id, auditDetail{Forced: opts.Force, State: state, Rev: d.Rev, Name: d.Name, IP: opts.IP}); err != nil {
 		return err
 	}
+	if err := voidHistory(ctx, tx, id, "", now); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

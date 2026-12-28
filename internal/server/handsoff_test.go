@@ -34,7 +34,7 @@ func TestHandsoffCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(raw, which string, args ...string) (string, string, error) {
-		c := newTestCLI(raw)
+		c := historyCLI(raw, nil)
 		err := c.main(append([]string{"scaler", "handsoff", which, "--data-dir", dir}, args...))
 		return c.out.String(), c.errOut.String(), err
 	}
@@ -63,6 +63,17 @@ func TestHandsoffCLI(t *testing.T) {
 	raw = strings.TrimSuffix(raw, "}") + `,"acquire":[{"machine_id":"build-1","azure_id":"` + testVM(0) + `","token_sha256":"` + digest + `"}]}`
 	if out, diff, err := run(raw, "set"); err != nil || !strings.Contains(out, `"outcome":"preview"`) || strings.Contains(out, "protected_clear") || strings.Contains(out+diff, digest) || !strings.Contains(diff, "build-1") {
 		t.Fatal(out, diff, err)
+	}
+	if out, _, err := run(raw, "set", "--apply", "--wait", "1s"); cliutil.Code(err) != 8 || !strings.Contains(out, "history_unverified") {
+		t.Fatal("empty history", err)
+	}
+	st, err = openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previouslyVerified(t, st, "build-1", testVM(0))
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
 	}
 	out, _, err := run(raw, "set", "--apply", "--wait", "1s")
 	if err != nil || !strings.Contains(out, "protected_clear") {
@@ -96,7 +107,7 @@ func TestHandsoffCLI(t *testing.T) {
 	if out, _, err := run("", "repair", "--version", "1"); err != nil || strings.Contains(out, "protected_clear") {
 		t.Fatal(out, err)
 	}
-	if out, _, err := run("", "repair", "--version", "1", "--apply"); err != nil || !strings.Contains(out, "protected_clear") {
+	if out, _, err := run("", "repair", "--version", "1", "--apply"); err != nil || strings.Contains(out, "protected_clear") || !strings.Contains(out, "history_unverified") {
 		t.Fatal(out, err)
 	}
 }
@@ -106,6 +117,7 @@ func (l *liveFixture) inventory() store.HandsOff {
 	l.live(false, false)
 	p := store.HandsOff{Controller: "owner"}
 	for i, id := range l.id {
+		previouslyVerified(l.t, l.e.st, id, testVM(i))
 		p.Machines = append(p.Machines, store.Restriction{MachineID: id, AzureID: testVM(i), ShutdownProtected: true})
 	}
 	l.publish(&p)
@@ -230,7 +242,7 @@ func TestHandsoffWait(t *testing.T) {
 	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
 	r := l.publish(&p)
 	sink := json.NewEncoder(io.Discard)
-	if err := waitHandsOff(st, r, time.Millisecond, sink); err == nil || cliutil.Code(err) != 3 {
+	if err := historyCLI("", nil).waitHandsOff(st, r, time.Millisecond, sink); err == nil || cliutil.Code(err) != 3 {
 		t.Fatalf("timeout %v", err)
 	}
 	if err := st.ReleaseHold(ctx, h.ID, l.e.now(), "test"); err != nil {
@@ -239,11 +251,11 @@ func TestHandsoffWait(t *testing.T) {
 	if err := st.CloseHold(ctx, h.ID, l.e.now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitHandsOff(st, r, time.Second, sink); err != nil {
+	if err := historyCLI("", nil).waitHandsOff(st, r, time.Second, sink); err != nil {
 		t.Fatal(err)
 	}
 	l.publish(&p)
-	if err := waitHandsOff(st, r, time.Second, sink); !errors.Is(err, store.ErrHandsOffVersion) {
+	if err := historyCLI("", nil).waitHandsOff(st, r, time.Second, sink); !errors.Is(err, store.ErrHandsOffVersion) {
 		t.Fatal("superseded", err)
 	}
 }
@@ -287,11 +299,15 @@ func TestHandsoffUnclear(t *testing.T) {
 	}
 	l.e.advance(time.Minute)
 	l.look()
-	l.restart()
+	before, err := l.e.st.ReadHandsOff(t.Context())
+	if err != nil || len(before.Starts) != 1 {
+		t.Fatal("no pending request", err)
+	}
+	l.e.srv = l.restart()
 	l.e.advance(16 * time.Minute)
 	l.look()
 	l.wantSent("start 1")
-	if got, err := l.e.st.ReadHandsOff(t.Context()); err != nil || got.Status[0].State != "protected_pending" || len(got.Starts) != 1 || got.Starts[0].RequestID == "" {
+	if got, err := l.e.st.ReadHandsOff(t.Context()); err != nil || got.Status[0].State != "protected_pending" || len(got.Starts) != 1 || got.Starts[0].RequestID == "" || got.Starts[0].RequestID != before.Starts[0].RequestID || got.Starts[0].State != store.StartUnknown {
 		t.Fatal(got, err)
 	}
 	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool {
@@ -423,7 +439,10 @@ func TestHandsoffSettle(t *testing.T) {
 			t.Fatal("repeated settlement")
 		}
 		var n int
-		if err := l.e.st.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='scaler_start_failed' AND json_extract(detail_json,'$.request_id')=?", row.RequestID).Scan(&n); err != nil || n != 1 {
+		if err := l.e.st.DB.QueryRow("SELECT COUNT(*) FROM scaler_history WHERE machine_id=?", row.MachineID).Scan(&n); err != nil || (n == 1) != (ref != "") {
+			t.Fatal("wrong verification after manual settlement", n, err)
+		}
+		if err := l.e.st.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='scaler_start_failed' AND json_extract(detail_json,'$.owner_uid') IS NOT NULL AND json_extract(detail_json,'$.reason')='owner_confirmed_failed' AND json_extract(detail_json,'$.request_id')=?", row.RequestID).Scan(&n); err != nil || n != 1 {
 			t.Fatal(n, err)
 		}
 		l.wantSent("start 1")
@@ -471,11 +490,19 @@ func TestHandsoffMissingProtection(t *testing.T) {
 	l := waiting(t)
 	p := l.inventory()
 	p.Machines[0].HandsOff, p.Machines[0].Reason, p.Machines[0].ShutdownProtected = true, "repair", false
-	got := l.publish(&p)
+	_, digest := ownerExample(0)
+	a := store.Acquisition{MachineID: l.id[0], AzureID: testVM(0), TokenSHA256: digest}
+	if _, err := l.e.st.SetHandsOff(t.Context(), p, false, l.e.now(), a); err == nil {
+		t.Fatal("acquisition withdrew shutdown protection")
+	}
+	got, err := l.e.st.ChangeHandsOff(t.Context(), p, store.HandsOffOptions{Apply: true, WithdrawShutdown: true}, l.e.now(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Status[0].State != "blocked" || !strings.Contains(got.Status[0].BlockedBy, "independent") {
 		t.Fatal(got)
 	}
-	if err := waitHandsOff(l.e.st, got, time.Second, json.NewEncoder(io.Discard)); err == nil || cliutil.Code(err) == 3 {
+	if err := historyCLI("", nil).waitHandsOff(l.e.st, got, time.Second, json.NewEncoder(io.Discard)); err == nil || cliutil.Code(err) == 3 {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool {

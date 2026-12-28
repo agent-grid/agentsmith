@@ -110,7 +110,8 @@ type ScalerStatus struct {
 // guard_missing.
 type ScalerAlert struct {
 	Code       string     `json:"code"`
-	Severity   string     `json:"severity"` // critical, warning or info
+	EventID    string     `json:"event_id,omitempty"` // emergency release: public id of the ended exclusion
+	Severity   string     `json:"severity"`           // critical, warning or info
 	MachineID  string     `json:"machine_id,omitempty"`
 	Machine    string     `json:"machine,omitempty"`
 	Since      *time.Time `json:"since,omitempty"`

@@ -261,8 +261,10 @@ function attentionItems(d, machines, details, ls) {
   // Start and stop of machines (SPEC.md §3.10): the server's list, as in MCP.
   for (const a of d.scaler_alerts || []) {
     const m = byId.get(a.machine_id);
+    // A dismissed inventory warning must never cover another release.
+    const detail = a.code === 'hands_off_wait' ? a.requires : a.event_id;
     items.push({
-      key: `scaler:${a.code}:${a.machine_id || ''}${a.code === 'hands_off_wait' ? ':' + a.requires : ''}`,
+      key: `scaler:${a.code}:${a.machine_id || ''}${detail ? ':' + detail : ''}`,
       sig: a.code === 'last_on_budget' ? JSON.stringify([a.severity, a.day_start, a.requires, a.usd_per_hour])
         // Shown again when another machine joins: the text names them.
         : a.code.startsWith('guard_') ? a.text : undefined,

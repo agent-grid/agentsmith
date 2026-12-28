@@ -183,6 +183,7 @@ func checkHandsOff(ctx context.Context, tx *sql.Tx, id string, vm *string, send 
 // HandsOffStatus is a receipt from the same transaction as its version.
 // Nothing in this response authorizes action by another controller.
 type HandsOffStatus struct {
+	HistoryConfig api.ScalerAzure `json:"-"`
 	HandsOffRecord
 	Outcome          string            `json:"outcome,omitempty"`
 	Affected         []ExclusionResult `json:"affected,omitempty"`
@@ -195,18 +196,26 @@ type HandsOffStatus struct {
 }
 
 type Protection struct {
-	HandsOff       bool     `json:"hands_off"`
-	Reason         string   `json:"reason,omitempty"`
-	Since          int64    `json:"since,omitempty"`
-	ExclusionID    string   `json:"exclusion_id,omitempty"`
-	TokenRequired  bool     `json:"token_required"`
-	Proof          string   `json:"proof,omitempty"`
-	MachineID      string   `json:"machine_id"`
-	AzureID        string   `json:"azure_id"`
-	State          string   `json:"state"`
-	Open           []string `json:"open,omitempty"`
-	EffectiveIdleS int      `json:"effective_idle_s"`
-	BlockedBy      string   `json:"blocked_by,omitempty"`
+	ExpectedPower    string   `json:"expected_power,omitempty"`
+	ObservedPower    string   `json:"observed_power,omitempty"`
+	HistoryMissing   string   `json:"history_missing,omitempty"`
+	HistoryNotBefore int64    `json:"history_not_before,omitempty"`
+	OtherWriters     string   `json:"other_writers_attested,omitempty"`
+	VerifiedAt       int64    `json:"verified_at,omitempty"`
+	VerifiedVM       string   `json:"-"`
+	RegisteredAt     int64    `json:"-"`
+	HandsOff         bool     `json:"hands_off"`
+	Reason           string   `json:"reason,omitempty"`
+	Since            int64    `json:"since,omitempty"`
+	ExclusionID      string   `json:"exclusion_id,omitempty"`
+	TokenRequired    bool     `json:"token_required"`
+	Proof            string   `json:"proof,omitempty"`
+	MachineID        string   `json:"machine_id"`
+	AzureID          string   `json:"azure_id"`
+	State            string   `json:"state"`
+	Open             []string `json:"open,omitempty"`
+	EffectiveIdleS   int      `json:"effective_idle_s"`
+	BlockedBy        string   `json:"blocked_by,omitempty"`
 }
 
 type pendingEffect struct{ id, vm, state string }
@@ -236,9 +245,12 @@ func (r HandsOffRecord) receipt(ctx context.Context, tx *sql.Tx, set api.ScalerS
 	if err != nil {
 		return out, err
 	}
-	if r.Controller == "owner" {
-		out.Note = "This receipt covers only this scaler. Verify the owner's own exclusion too."
+	verified, err := verifiedHistory(ctx, tx)
+	if err != nil {
+		return out, err
 	}
+	out.HistoryConfig = set.Azure
+	out.Note = "Only this scaler's power actions are covered. No protection from agent commands, restarts, direct Azure actions or separate controllers. Verify other writers separately. Other writers' status is a person's statement, not checked by this command."
 	// Include retained pairs even after a settings edit. Never lose sight
 	// of a held runner, an old VM name or a request awaiting reconciliation.
 	pairs := slices.Clone(set.Machines)
@@ -265,6 +277,7 @@ func (r HandsOffRecord) receipt(ctx context.Context, tx *sql.Tx, set api.ScalerS
 			line.Proof = "missing_recovery_required"
 			if b, ok := bindings[m.MachineID]; ok && b.AzureID == m.AzureID && b.since == line.Since {
 				line.ExclusionID = b.ExclusionID
+				line.ExpectedPower = b.expectedPower
 				if len(b.digest) == 32 {
 					line.Proof = "present"
 					line.TokenRequired = true
@@ -290,8 +303,20 @@ func (r HandsOffRecord) receipt(ctx context.Context, tx *sql.Tx, set api.ScalerS
 			line.State = "protected_pending"
 		case i >= len(set.Machines):
 			line.BlockedBy = "pair is no longer configured"
+		case rule.HandsOff && verified[m.MachineID].vm != m.AzureID:
+			line.BlockedBy = "history_unverified"
+			line.HistoryMissing = "Verify current registration, independent activity including outstanding requests, and deallocated VM identity with verify-history. No automatic clearance."
+			last, err := lastDispatch(ctx, tx, m.MachineID, m.AzureID)
+			if err != nil {
+				return out, err
+			}
+			if last > 0 {
+				line.HistoryNotBefore = last + quietSeconds + activityMargin
+			}
 		case rule.HandsOff:
-			line.State = "protected_clear"
+			h := verified[m.MachineID]
+			line.VerifiedAt, line.OtherWriters, line.VerifiedVM, line.RegisteredAt = h.verified, h.writers, h.unique, h.registered
+			line.State = "protected_clear" // Provisional until the CLI checks identity and power.
 		case why == "" && r.Version != 0:
 			line.State = "available"
 		default:
@@ -364,7 +389,7 @@ func (s *Store) ReadHandsOff(ctx context.Context) (HandsOffStatus, error) {
 // SetHandsOff atomically orders a change against hold requests, permits,
 // new actions and retries. An open action delays clearance, never protection.
 func (s *Store) SetHandsOff(ctx context.Context, p HandsOff, drop bool, now time.Time, proofs ...Acquisition) (HandsOffStatus, error) {
-	return s.changeHandsOff(ctx, p, drop, now, true, proofs)
+	return s.ChangeHandsOff(ctx, p, HandsOffOptions{AllowDrop: drop, Apply: true}, now, proofs...)
 }
 
 // PreviewHandsOff validates exactly the change that SetHandsOff will make,
@@ -375,10 +400,13 @@ func (s *Store) PreviewHandsOff(ctx context.Context, p HandsOff, drop bool, now 
 }
 
 func (s *Store) PlanHandsOff(ctx context.Context, p HandsOff, drop bool, now time.Time, proofs ...Acquisition) (HandsOffStatus, error) {
-	return s.changeHandsOff(ctx, p, drop, now, false, proofs)
+	return s.ChangeHandsOff(ctx, p, HandsOffOptions{AllowDrop: drop}, now, proofs...)
 }
 
-func (s *Store) changeHandsOff(ctx context.Context, p HandsOff, drop bool, now time.Time, apply bool, proofs []Acquisition) (HandsOffStatus, error) {
+// HandsOffOptions are explicit owner switches, never fields in the untrusted inventory.
+type HandsOffOptions struct{ Apply, AllowDrop, WithdrawShutdown bool }
+
+func (s *Store) ChangeHandsOff(ctx context.Context, p HandsOff, opts HandsOffOptions, now time.Time, proofs ...Acquisition) (HandsOffStatus, error) {
 	var none HandsOffStatus
 	if !p.valid() {
 		return none, errors.New("invalid controller or machine rules")
@@ -392,10 +420,10 @@ func (s *Store) changeHandsOff(ctx context.Context, p HandsOff, drop bool, now t
 	if err != nil {
 		return none, err
 	}
-	key := acquisitionKey(p, drop, proofs)
+	key := acquisitionKey(p, opts.AllowDrop, opts.WithdrawShutdown, proofs)
 	hits, err := replayAcquisition(ctx, tx, p, proofs, key)
 	if err != nil {
-		return none, err
+		return HandsOffStatus{Affected: hits}, err
 	}
 	if len(hits) == 0 && old.Version != p.Version {
 		return none, ErrHandsOffVersion
@@ -434,8 +462,11 @@ func (s *Store) changeHandsOff(ctx context.Context, p HandsOff, drop bool, now t
 				return none, proofError(ErrProof, was.MachineID)
 			}
 		}
+		if was.ShutdownProtected && (!ok || !next.ShutdownProtected) && !opts.WithdrawShutdown {
+			return none, errors.New("removing a shutdown attestation requires --withdraw-shutdown")
+		}
 		if !ok {
-			if !drop || transfer {
+			if !opts.AllowDrop || transfer {
 				return none, errors.New("removing a pair requires --allow-drop and no controller change")
 			}
 			if slices.ContainsFunc(open, func(e pendingEffect) bool { return old.matches(e, was.MachineID, was.AzureID) }) {
@@ -461,8 +492,8 @@ func (s *Store) changeHandsOff(ctx context.Context, p HandsOff, drop bool, now t
 			}
 		}
 	}
-	added, err := bindNew(ctx, tx, old, r, proofs, key, apply)
-	if err != nil || !apply {
+	added, err := bindNew(ctx, tx, old, r, proofs, key, opts.Apply)
+	if err != nil || !opts.Apply {
 		return none, err
 	}
 	out, err := saveRules(ctx, tx, r, set, open, now)
@@ -470,22 +501,29 @@ func (s *Store) changeHandsOff(ctx context.Context, p HandsOff, drop bool, now t
 	return out, err
 }
 
-func saveRules(ctx context.Context, tx *sql.Tx, r HandsOffRecord, set api.ScalerSettings, open []pendingEffect, now time.Time) (HandsOffStatus, error) {
-	var none HandsOffStatus
+func persistRules(ctx context.Context, tx *sql.Tx, r HandsOffRecord, now time.Time) error {
 	raw, err := json.Marshal(r)
 	if err != nil {
-		return none, err
+		return err
 	}
 	if _, err = decodeRules(string(raw), strconv.FormatInt(r.Version, 10)); err != nil {
-		return none, err
+		return err
 	}
 	if err := putSettingTx(ctx, tx, handsOffKey, raw); err != nil {
-		return none, err
+		return err
 	}
 	if err := putSettingTx(ctx, tx, handsOffVersion, []byte(strconv.FormatInt(r.Version, 10))); err != nil {
+		return err
+	}
+	return auditMCPAccess(ctx, tx, now, ActorCLI, handsOffKey, r)
+}
+
+func saveRules(ctx context.Context, tx *sql.Tx, r HandsOffRecord, set api.ScalerSettings, open []pendingEffect, now time.Time) (HandsOffStatus, error) {
+	var none HandsOffStatus
+	if err := persistRules(ctx, tx, r, now); err != nil {
 		return none, err
 	}
-	if err := auditMCPAccess(ctx, tx, now, ActorCLI, handsOffKey, r); err != nil {
+	if _, err := forgetUnlisted(ctx, tx, handsOffKey); err != nil {
 		return none, err
 	}
 	out, err := r.receipt(ctx, tx, set, open)
@@ -633,6 +671,10 @@ func (s *Store) repairInventory(ctx context.Context, version int64, apply, rollb
 		return HandsOffStatus{HandsOffRecord: r, Note: "Preview only. No protection receipt."}, nil
 	}
 	action := "scaler_handsoff_repair"
+	// A damaged inventory cannot prove uninterrupted membership.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM scaler_history"); err != nil {
+		return none, err
+	}
 	if rollback {
 		action = "scaler_handsoff_rollback"
 		if _, err := tx.ExecContext(ctx, "UPDATE scaler_exclusions SET ended=?,ended_at=?,ending='recovery' WHERE ended=0", r.Version, r.Changed); err != nil {

@@ -70,6 +70,9 @@ func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor st
 	if err := auditMCPAccess(ctx, tx, now, actor, AuditScalerSettings, map[string]api.ScalerSettings{"old": cur, "new": next}); err != nil {
 		return err
 	}
+	if err := invalidateRoster(ctx, tx, now); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

@@ -189,6 +189,11 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 			return err
 		}
 	}
+	if check.HandsOffVersion == 0 {
+		if err := voidHistory(ctx, tx, a.MachineID, a.AzureID, now); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

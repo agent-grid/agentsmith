@@ -28,7 +28,7 @@ const (
 	inventoryChanged     = 9
 )
 
-const handsOffUsage = "usage: agentsmith server scaler handsoff show | set | release | break-glass | repair | settle-start [--data-dir DIR]"
+const handsOffUsage = "usage: agentsmith server scaler handsoff show | set | release | break-glass | repair | verify-history | settle-start [--data-dir DIR]"
 
 type inventoryLine struct {
 	FormatVersion int    `json:"format_version"`
@@ -64,7 +64,8 @@ func inventoryObject(raw string, fields map[string]any) error {
 			return badInventory
 		}
 	}
-	delete(fields, "acquire") // optional on set, absent from every other map
+	delete(fields, "acquire")        // optional on set, absent from every other map
+	delete(fields, "expected_power") // optional only on an acquisition
 	if t, _ := d.Token(); t != json.Delim('}') {
 		return badInventory
 	}
@@ -99,8 +100,15 @@ func inventory(raw string) (store.HandsOff, []store.Acquisition, error) {
 	}
 	for _, v := range acquire {
 		var a store.Acquisition
-		if err := inventoryObject(string(v), map[string]any{"machine_id": &a.MachineID, "azure_id": &a.AzureID, "token_sha256": &a.TokenSHA256}); err != nil {
+		var expected *string
+		if err := inventoryObject(string(v), map[string]any{"machine_id": &a.MachineID, "azure_id": &a.AzureID, "token_sha256": &a.TokenSHA256, "expected_power": &expected}); err != nil {
 			return p, nil, err
+		}
+		if expected != nil {
+			if *expected == "" {
+				return p, nil, badInventory
+			}
+			a.ExpectedPower = *expected
 		}
 		claims = append(claims, a)
 	}
@@ -120,6 +128,13 @@ func releaseInput(raw string, emergency bool) (store.Release, error) {
 }
 
 func printInventory(out *json.Encoder, phase, outcome string, r store.HandsOffStatus, code int, cause error) error {
+	// Suppress provisional states in previews, committed changes and wait progress.
+	r.Status = slices.Clone(r.Status)
+	for i := range r.Status {
+		if r.Status[i].State == "protected_clear" && r.Status[i].ObservedPower == "" {
+			blockHistory(&r.Status[i], "This receipt has no fresh VM reading. Check show before maintenance.")
+		}
+	}
 	r.Outcome = outcome
 	if err := out.Encode(inventoryLine{1, phase, r}); err != nil {
 		return cliutil.Errorf(inventoryUnknown, "%w", store.ErrUncertain)
@@ -148,7 +163,9 @@ func inventoryFailure(out *json.Encoder, phase string, r store.HandsOffStatus, e
 	case errors.Is(err, badInventory):
 		code = inventoryUsage
 	}
-	if !r.Unreadable && !errors.Is(err, store.ErrEmergency) {
+	if errors.Is(err, store.ErrSpent) {
+		r = store.HandsOffStatus{Affected: r.Affected}
+	} else if !r.Unreadable && !errors.Is(err, store.ErrEmergency) {
 		r = store.HandsOffStatus{}
 	}
 	return printInventory(out, phase, outcome, r, code, err)
@@ -166,7 +183,7 @@ func (c *cli) handsOff(args []string) error {
 	command := args[0]
 	fs := c.flagSet("scaler handsoff " + command)
 	dir := fs.String("data-dir", "", "data directory")
-	var apply, drop, attested, rollback bool
+	var apply, drop, withdraw, attested, rollback bool
 	var version int64
 	var request string
 	var wait time.Duration
@@ -175,6 +192,7 @@ func (c *cli) handsOff(args []string) error {
 	}
 	switch command {
 	case "set":
+		fs.BoolVar(&withdraw, "withdraw-shutdown", false, "allow removing an independent shutdown attestation")
 		fs.BoolVar(&drop, "allow-drop", false, "allow removal of unprotected pairs")
 		fs.DurationVar(&wait, "wait", 0, "wait for the requested exclusions after applying")
 	case "repair":
@@ -183,7 +201,7 @@ func (c *cli) handsOff(args []string) error {
 	case "settle-start":
 		fs.StringVar(&request, "request-id", "", "request from handsoff show")
 		fs.BoolVar(&attested, "confirm-failed", false, "I verified in Azure that this request failed")
-	case "show", "release", "break-glass":
+	case "show", "release", "break-glass", "verify-history":
 	default:
 		return usage()
 	}
@@ -199,7 +217,7 @@ func (c *cli) handsOff(args []string) error {
 			supplied = true
 		}
 	})
-	stdin := command == "set" || command == "release" || command == "break-glass"
+	stdin := command == "verify-history" || command == "set" || command == "release" || command == "break-glass"
 	if fs.NArg() != 0 || supplied && (wait <= 0 || !apply) || stdin && c.stdinTTY() || command == "repair" && version <= 0 || command == "settle-start" && (!attested || request == "") {
 		return usage()
 	}
@@ -210,8 +228,13 @@ func (c *cli) handsOff(args []string) error {
 	}
 	defer st.Close()
 	switch command {
+	case "verify-history":
+		return c.verifyHistory(ctx, st, output, apply)
 	case "show":
 		r, err := st.ReadHandsOff(ctx)
+		if err == nil {
+			r, err = c.liveReceipt(ctx, st, r, nil)
+		}
 		if err != nil {
 			return inventoryFailure(output, "show", r, err)
 		}
@@ -264,11 +287,7 @@ func (c *cli) handsOff(args []string) error {
 				return inventoryFailure(output, "final", empty, badInventory)
 			}
 			change = func(commit bool) (store.HandsOffStatus, error) {
-				update := st.PlanHandsOff
-				if commit {
-					update = st.SetHandsOff
-				}
-				return update(ctx, next, drop, c.clockNow(), proofs...)
+				return st.ChangeHandsOff(ctx, next, store.HandsOffOptions{Apply: commit, AllowDrop: drop, WithdrawShutdown: withdraw}, c.clockNow(), proofs...)
 			}
 		} else {
 			req, err := releaseInput(raw, command == "break-glass")
@@ -316,13 +335,20 @@ func (c *cli) handsOff(args []string) error {
 	if err != nil {
 		return inventoryFailure(output, "final", after, err)
 	}
+	if wait == 0 && command == "set" && len(after.Affected) > 0 {
+		checked, err := c.liveReceipt(ctx, st, after, after.Affected)
+		if err != nil {
+			return printInventory(output, "commit", after.Outcome, after, inventoryBlocked, errors.New("committed, check handsoff show again"))
+		}
+		after = checked
+	}
 	if err := printInventory(output, "commit", after.Outcome, after, 0, nil); err != nil {
 		return err
 	}
 	if wait == 0 {
 		return nil
 	}
-	return waitHandsOff(st, after, wait, output)
+	return c.waitHandsOff(st, after, wait, output)
 }
 
 func inventoryDiff(w io.Writer, before, next store.HandsOff) error {
@@ -367,7 +393,7 @@ func waitState(initial, current store.HandsOffStatus) (int, string, error) {
 	return 0, "cleared", nil
 }
 
-func waitHandsOff(st *store.Store, initial store.HandsOffStatus, limit time.Duration, out *json.Encoder) error {
+func (c *cli) waitHandsOff(st *store.Store, initial store.HandsOffStatus, limit time.Duration, out *json.Encoder) error {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	tick := time.NewTicker(250 * time.Millisecond)
@@ -407,6 +433,14 @@ func waitHandsOff(st *store.Store, initial store.HandsOffStatus, limit time.Dura
 	final, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
 	r, err := st.ReadHandsOff(final)
+	if err == nil {
+		if _, state, _ := waitState(initial, r); state == "cleared" {
+			r, err = c.liveReceipt(final, st, r, initial.Affected)
+		}
+	}
+	if errors.Is(err, store.ErrHandsOffVersion) {
+		return printInventory(out, "final", "version_changed", store.HandsOffStatus{}, inventoryChanged, err)
+	}
 	if err != nil {
 		return printInventory(out, "final", "read_failed", store.HandsOffStatus{}, inventoryBlocked, errors.New("final read failed, check handsoff show"))
 	}

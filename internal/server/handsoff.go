@@ -42,7 +42,7 @@ func (s *Server) handsOffAlerts(ctx context.Context, set api.ScalerSettings, p s
 		if name == "" {
 			name = "Removed machine"
 		}
-		out = append(out, api.ScalerAlert{Code: "hands_off", Severity: "warning", MachineID: r.MachineID, Machine: name, Since: &since, Text: "Emergency release ended an exclusion. Check the owner's audit before maintenance."})
+		out = append(out, api.ScalerAlert{Code: "hands_off", EventID: r.ExclusionID, Severity: "warning", MachineID: r.MachineID, Machine: name, Since: &since, Text: "Emergency release ended an exclusion. Check the owner's audit before maintenance."})
 	}
 	if private && p.Controller == "owner" {
 		out = append(out, api.ScalerAlert{Code: "hands_off", Severity: "info", Text: "The owner still controls power. Only dry runs are available."})

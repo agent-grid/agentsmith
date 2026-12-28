@@ -51,6 +51,7 @@ func publishRules(t *testing.T, s *Store, p *HandsOff, now time.Time) HandsOffSt
 func controlled(t *testing.T) (*Store, HandsOff, time.Time) {
 	t.Helper()
 	s, p, set, now := handsoffFixture(t)
+	seedVerification(t, s, p)
 	publishRules(t, s, &p, now)
 	p.Controller = "scaler"
 	publishRules(t, s, &p, now)
@@ -140,7 +141,7 @@ func TestHandsoffVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Version = released.Version
-	if got, err := s.SetHandsOff(ctx, p, true, now); err != nil || got.Status[0].State != "blocked" || got.Status[1].State != "available" {
+	if got, err := s.ChangeHandsOff(ctx, p, HandsOffOptions{Apply: true, AllowDrop: true, WithdrawShutdown: true}, now); err != nil || got.Status[0].State != "blocked" || got.Status[1].State != "available" {
 		t.Fatal(got, err)
 	}
 }
@@ -162,6 +163,7 @@ func TestHandsoffRoster(t *testing.T) {
 	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
+	p = afterRosterChange(t, s, p)
 	for _, m := range set.Machines {
 		_, err := s.AskHold(ctx, m.MachineID, []scaler.Listener{{ID: 2}}, now)
 		if m.MachineID == "m2" && err != nil || m.MachineID != "m2" && !errors.Is(err, ErrHandsOff) {
@@ -169,10 +171,26 @@ func TestHandsoffRoster(t *testing.T) {
 		}
 	}
 	p.Machines[1].ShutdownProtected = false
-	publishRules(t, s, &p, now)
+	if _, err := s.ChangeHandsOff(ctx, p, HandsOffOptions{Apply: true, WithdrawShutdown: true}, now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.PermitStop(ctx, "m2", "vm-2", 1, now); !errors.Is(err, ErrHandsOff) {
 		t.Fatal(err)
 	}
+}
+
+// Removing a verified pair voids its history and advances the inventory
+// version. An owner needs a new read even to edit an unrelated pair.
+func afterRosterChange(t *testing.T, s *Store, old HandsOff) HandsOff {
+	t.Helper()
+	if _, err := s.PlanHandsOff(t.Context(), old, false, time.Now()); !errors.Is(err, ErrHandsOffVersion) {
+		t.Fatal("stale inventory survived roster change", err)
+	}
+	current, err := s.ReadHandsOff(t.Context())
+	if err != nil || current.Version != old.Version+1 || !slices.Equal(current.Machines, old.Machines) {
+		t.Fatal("expected only the inventory version to advance", current.Version, err)
+	}
+	return current.HandsOff
 }
 
 func TestHandsoffUnreadable(t *testing.T) {
@@ -454,6 +472,7 @@ func TestHandsoffRetained(t *testing.T) {
 	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
 		t.Fatal(err)
 	}
+	p = afterRosterChange(t, s, p)
 	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "repair"
 	out := publishRules(t, s, &p, now)
 	if len(out.Status) != 3 || len(out.Status[0].Open) != 1 || out.Status[2].MachineID != "m1" || len(out.Status[2].Open) != 1 || out.Status[2].State != "protected_pending" {
@@ -511,6 +530,7 @@ func TestHandsoffReleased(t *testing.T) {
 // to end it. This uses the same owner flow on each side of the migration.
 func TestHandsoffFreshWriter(t *testing.T) {
 	s, p, _, now := handsoffFixture(t)
+	seedVerification(t, s, p)
 	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
 	if got := publishRules(t, s, &p, now); got.Status[0].State != "protected_clear" {
 		t.Fatal("first writer never got clearance")

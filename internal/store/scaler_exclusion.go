@@ -25,6 +25,7 @@ var (
 type Acquisition struct {
 	MachineID, AzureID string
 	TokenSHA256        string `json:"-"`
+	ExpectedPower      string
 }
 
 type Release struct {
@@ -87,17 +88,17 @@ func fingerprint(v any) []byte {
 
 // This private table never goes into the audit log. The request fingerprint
 // binds the full decoded inventory (including base version) and all claims.
-func acquisitionKey(p HandsOff, drop bool, proofs []Acquisition) []byte {
-	type claim struct{ Machine, VM, Digest string }
+func acquisitionKey(p HandsOff, drop, withdraw bool, proofs []Acquisition) []byte {
+	type claim struct{ Machine, VM, Digest, ExpectedPower string }
 	var claims []claim
 	for _, a := range proofs {
-		claims = append(claims, claim{a.MachineID, a.AzureID, a.TokenSHA256})
+		claims = append(claims, claim{a.MachineID, a.AzureID, a.TokenSHA256, a.ExpectedPower})
 	}
 	return fingerprint(struct {
-		Inventory HandsOff
-		Drop      bool
-		Claims    []claim
-	}{p, drop, claims})
+		Inventory      HandsOff
+		Drop, Withdraw bool
+		Claims         []claim
+	}{p, drop, withdraw, claims})
 }
 
 type binding struct {
@@ -105,14 +106,18 @@ type binding struct {
 	since, acquired             int64
 	digest, request, endRequest []byte
 	ending                      string
+	expectedPower               string
 }
 
 func (binding) Format(f fmt.State, _ rune) { fmt.Fprint(f, "exclusion [redacted]") }
 
-const bindingColumns = "id,machine_id,azure_id,since,acquired,digest,request,ended,ended_at,ending,end_request"
+const bindingColumns = "id,machine_id,azure_id,since,acquired,digest,request,ended,ended_at,ending,end_request,expected_power"
 
 func readBinding(row interface{ Scan(...any) error }) (b binding, err error) {
-	err = row.Scan(&b.ExclusionID, &b.MachineID, &b.AzureID, &b.since, &b.acquired, &b.digest, &b.request, &b.EndedVersion, &b.EndedAt, &b.ending, &b.endRequest)
+	err = row.Scan(&b.ExclusionID, &b.MachineID, &b.AzureID, &b.since, &b.acquired, &b.digest, &b.request, &b.EndedVersion, &b.EndedAt, &b.ending, &b.endRequest, &b.expectedPower)
+	if err == nil && !validExpectation(b.expectedPower) {
+		err = ErrHandsOffRead
+	}
 	b.Emergency = b.ending == "emergency"
 	return b, err
 }
@@ -163,14 +168,19 @@ func migrateExclusions(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+func validExpectation(v string) bool {
+	return v == "" || v == "running" || v == "stopped" || v == "deallocated"
+}
+
 // Find a retry before looking at the inventory version. A match is strictly
 // read-only, even if the original request also edited a different row.
 func replayAcquisition(ctx context.Context, tx *sql.Tx, p HandsOff, proofs []Acquisition, key []byte) ([]ExclusionResult, error) {
 	machines, digests := map[string]bool{}, map[string]bool{}
 	var hits []ExclusionResult
+	var ended []string
 	for _, a := range proofs {
 		digest, err := decodeProof(a.TokenSHA256)
-		if err != nil || placeholders[[32]byte(digest)] || machines[a.MachineID] || digests[a.TokenSHA256] {
+		if err != nil || !validExpectation(a.ExpectedPower) || placeholders[[32]byte(digest)] || machines[a.MachineID] || digests[a.TokenSHA256] {
 			return nil, ErrProof
 		}
 		machines[a.MachineID], digests[a.TokenSHA256] = true, true
@@ -181,16 +191,24 @@ func replayAcquisition(ctx context.Context, tx *sql.Tx, p HandsOff, proofs []Acq
 		if err != nil {
 			return nil, err
 		}
-		if b.EndedVersion != 0 {
-			return nil, proofError(ErrSpent, b.MachineID)
-		}
 		if b.MachineID != a.MachineID || b.AzureID != a.AzureID || b.acquired != p.Version+1 || !slices.Equal(b.request, key) {
+			if b.EndedVersion != 0 {
+				return nil, proofError(ErrSpent, b.MachineID)
+			}
 			return nil, proofError(ErrProof, b.MachineID)
+		}
+		if b.EndedVersion != 0 {
+			ended = append(ended, b.MachineID)
 		}
 		hits = append(hits, b.ExclusionResult)
 	}
 	if len(hits) > 0 && len(hits) != len(proofs) {
 		return nil, ErrProof
+	}
+	if len(ended) != 0 {
+		// An exact batch retry tells the owner which original ids ended.
+		// This is history only. No partial replay or clearance receipt.
+		return hits, fmt.Errorf("%w for machines %q", ErrSpent, ended)
 	}
 	return hits, nil
 }
@@ -217,6 +235,11 @@ func bindNew(ctx context.Context, tx *sql.Tx, old, r HandsOffRecord, proofs []Ac
 			result, err = addBinding(ctx, tx, m, r.Since[m.MachineID], r.Version, digest, key)
 			if err != nil {
 				return nil, err
+			}
+			if expected := proofs[i].ExpectedPower; expected != "" {
+				if err := oneRow(tx.ExecContext(ctx, "UPDATE scaler_exclusions SET expected_power=? WHERE id=?", expected, result.ExclusionID)); err != nil {
+					return nil, err
+				}
 			}
 		}
 		out = append(out, result)
@@ -332,7 +355,7 @@ func (s *Store) releaseExclusion(ctx context.Context, req Release, emergency, ap
 }
 
 func (s *Store) EmergencyReleases(ctx context.Context, since time.Time) ([]ExclusionResult, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT id,machine_id,azure_id,ended_at FROM scaler_exclusions WHERE ending='emergency' AND ended_at>? ORDER BY ended_at DESC", Unix(since))
+	rows, err := s.DB.QueryContext(ctx, "SELECT id,machine_id,azure_id,ended_at FROM scaler_exclusions WHERE ending='emergency' AND ended_at>? ORDER BY ended_at DESC,ended DESC", Unix(since))
 	if err != nil {
 		return nil, err
 	}
