@@ -331,7 +331,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 		add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: it refuses the certificate. No machine is started or stopped.")
 	}
 	if err == nil {
-		if ends := power.CertExpires(); ends.Sub(now) < scalerCertEnds {
+		if ends := s.scaler.certEnds(power, set.Azure, now); ends.Sub(now) < scalerCertEnds {
 			sev, when := mcp.SeverityWarning, "ends in "+humanDur(ends.Sub(now))
 			if !ends.After(now) {
 				sev, when = mcp.SeverityCritical, "has ended"
