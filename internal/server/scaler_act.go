@@ -374,7 +374,7 @@ func (s *Server) actionVM(ctx context.Context, row api.ScalerAction) (vm azureVM
 	if err != nil {
 		return vm, err
 	}
-	power, err := s.scaler.azurePower(set.Azure)
+	power, err := s.scaler.azurePower(set.Azure, s.Now())
 	if err != nil {
 		return vm, err
 	}
@@ -422,7 +422,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		}
 	}
 
-	power, err := s.scaler.azurePower(set.Azure)
+	power, err := s.scaler.azurePower(set.Azure, s.Now())
 	if err != nil {
 		return no(refusedAzure, "")
 	}
@@ -549,6 +549,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 				called = s.Now()
 				return called.Sub(readAt) >= 0 && called.Sub(readAt) <= scalerSendAge && !guard.expired()
 			})
+			s.scaler.signIn(power, &azureError{Code: answer.Code})
 			s.startAnswer(ctx, *row, answer)
 			if !answer.Sent {
 				cancel()
@@ -560,6 +561,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 			clearMark()
 		} else {
 			err = power.Start(callCtx, vmID, func() { called = s.Now() })
+			s.scaler.signIn(power, err)
 		}
 		cancel()
 		skipped = false

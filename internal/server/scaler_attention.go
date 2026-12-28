@@ -323,7 +323,7 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 	} else if len(ids) > 1 {
 		add(refusedLists, mcp.SeverityWarning, "", nil, "GitHub's runner lists for %d machines are too old and could not be read again, so they are left as they are.", len(ids))
 	}
-	power, err := s.scaler.azurePower(set.Azure)
+	power, err := s.scaler.azurePower(set.Azure, s.Now())
 	switch {
 	case err != nil:
 		add("azure_sign_in", mcp.SeverityCritical, "", nil, "Can't sign in to Azure: %s. No machine is started or stopped.", strings.TrimPrefix(err.Error(), "azurepower: "))
@@ -336,7 +336,11 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 			if !ends.After(now) {
 				sev, when = mcp.SeverityCritical, "has ended"
 			}
-			add("certificate", sev, "", nil, "The certificate for Azure %s. Without a new one no machine is started or stopped.", when)
+			if err := s.scaler.renewFault(); err != nil {
+				add("certificate", sev, "", nil, "The certificate for Azure %s. The files there now can't be used: %s.", when, strings.TrimPrefix(err.Error(), "azurepower: "))
+			} else {
+				add("certificate", sev, "", nil, "The certificate for Azure %s. Without a new one no machine is started or stopped.", when)
+			}
 		}
 	}
 

@@ -184,7 +184,7 @@ func (s *Server) stopOperation(ctx context.Context, r store.StopRequest) (state 
 	if err != nil {
 		return "", ended, err
 	}
-	power, err := s.scaler.azurePower(set.Azure)
+	power, err := s.scaler.azurePower(set.Azure, s.Now())
 	if err != nil {
 		return "", ended, err
 	}

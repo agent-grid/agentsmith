@@ -237,7 +237,7 @@ func (s *Server) readGuards(ctx context.Context) {
 	if set.Mode == api.ScalerOff || set.GuardLeadS == 0 {
 		return
 	}
-	power, err := s.scaler.azurePower(set.Azure)
+	power, err := s.scaler.azurePower(set.Azure, s.Now())
 	if err != nil {
 		return // the alert azure_sign_in says so
 	}
