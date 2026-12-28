@@ -411,11 +411,12 @@ func (s *Store) ChangeHandsOff(ctx context.Context, p HandsOff, opts HandsOffOpt
 	if !p.valid() {
 		return none, errors.New("invalid controller or machine rules")
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return none, err
 	}
-	defer tx.Rollback()
+	defer write.close()
+	tx := write.tx
 	old, err := handsOff(ctx, tx)
 	if err != nil {
 		return none, err
@@ -496,12 +497,13 @@ func (s *Store) ChangeHandsOff(ctx context.Context, p HandsOff, opts HandsOffOpt
 	if err != nil || !opts.Apply {
 		return none, err
 	}
-	out, err := saveRules(ctx, tx, r, set, open, now)
+	out, err := write.saveRules(ctx, r, set, open, now)
 	out.Affected = added
 	return out, err
 }
 
-func persistRules(ctx context.Context, tx *sql.Tx, r HandsOffRecord, now time.Time) error {
+func (w *checkpointWrite) persistRules(ctx context.Context, actor string, r HandsOffRecord, now time.Time) error {
+	tx := w.tx
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -515,12 +517,14 @@ func persistRules(ctx context.Context, tx *sql.Tx, r HandsOffRecord, now time.Ti
 	if err := putSettingTx(ctx, tx, handsOffVersion, []byte(strconv.FormatInt(r.Version, 10))); err != nil {
 		return err
 	}
-	return auditMCPAccess(ctx, tx, now, ActorCLI, handsOffKey, r)
+	w.version = r.Version
+	return auditMCPAccess(ctx, tx, now, actor, handsOffKey, r)
 }
 
-func saveRules(ctx context.Context, tx *sql.Tx, r HandsOffRecord, set api.ScalerSettings, open []pendingEffect, now time.Time) (HandsOffStatus, error) {
+func (w *checkpointWrite) saveRules(ctx context.Context, r HandsOffRecord, set api.ScalerSettings, open []pendingEffect, now time.Time) (HandsOffStatus, error) {
 	var none HandsOffStatus
-	if err := persistRules(ctx, tx, r, now); err != nil {
+	tx := w.tx
+	if err := w.persistRules(ctx, ActorCLI, r, now); err != nil {
 		return none, err
 	}
 	if _, err := forgetUnlisted(ctx, tx, handsOffKey); err != nil {
@@ -530,11 +534,8 @@ func saveRules(ctx context.Context, tx *sql.Tx, r HandsOffRecord, set api.Scaler
 	if err != nil {
 		return none, err
 	}
-	if err := writeCheckpoint(ctx, tx, r.Version); err != nil {
+	if err := w.commit(ctx); err != nil {
 		return none, err
-	}
-	if err := tx.Commit(); err != nil {
-		return none, ErrUncertain
 	}
 	out.Outcome, out.CommittedVersion = "committed", r.Version
 	return out, nil
@@ -573,11 +574,12 @@ func (s *Store) ReconcileHandsOff(ctx context.Context, version int64, apply bool
 
 func (s *Store) repairInventory(ctx context.Context, version int64, apply, rollback bool, now time.Time) (HandsOffStatus, error) {
 	var none HandsOffStatus
-	tx, err := s.DB.BeginTx(ctx, nil)
+	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return none, err
 	}
-	defer tx.Rollback()
+	defer write.close()
+	tx := write.tx
 	if _, err = handsOff(ctx, tx); !errors.Is(err, ErrHandsOffRead) {
 		return none, errors.New("repair requires an unreadable enrolled inventory")
 	}
@@ -691,5 +693,5 @@ func (s *Store) repairInventory(ctx context.Context, version int64, apply, rollb
 	if err := auditMCPAccess(ctx, tx, now, ActorCLI, action, map[string]int64{"version": r.Version}); err != nil {
 		return none, err
 	}
-	return saveRules(ctx, tx, r, set, open, now)
+	return write.saveRules(ctx, r, set, open, now)
 }

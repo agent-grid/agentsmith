@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -163,7 +164,7 @@ func TestExclusionHistoryInvalidation(t *testing.T) {
 			}
 			switch how {
 			case "roster":
-				if err := s.UpdateScalerSettings(ctx, "", ActorCLI, now, func(cur api.ScalerSettings, _ []api.ScalerAction) (api.ScalerSettings, error) {
+				if err := s.UpdateScalerSettings(ctx, "", ActorDashboard, now, func(cur api.ScalerSettings, _ []api.ScalerAction) (api.ScalerSettings, error) {
 					cur.Machines = append([]api.ScalerMachine(nil), cur.Machines...)
 					cur.Machines[0].AzureID = "vm-new"
 					return cur, nil
@@ -190,6 +191,12 @@ func TestExclusionHistoryInvalidation(t *testing.T) {
 				p.Machines = p.Machines[1:]
 				if _, err := s.ChangeHandsOff(ctx, p, HandsOffOptions{Apply: true, AllowDrop: true, WithdrawShutdown: true}, now); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if how == "revoke" || how == "roster" {
+				var actor string
+				if err := s.DB.QueryRow("SELECT actor FROM audit_log WHERE action=? ORDER BY id DESC LIMIT 1", handsOffKey).Scan(&actor); err != nil || actor != ActorDashboard {
+					t.Fatal("wrong inventory actor", actor, err)
 				}
 			}
 			var ids string
@@ -270,5 +277,114 @@ func TestExclusionHistoryRetention(t *testing.T) {
 	}
 	if got, err := s.ReadHandsOff(ctx); err != nil || got.Status[0].State != "protected_clear" || got.Status[0].VerifiedVM != exampleInstance {
 		t.Fatal("lost proof after settlement", err)
+	}
+}
+
+// Exercise the two sides of the rename without a timing race. Split the
+// same publish and Commit used by checkpointWrite.commit at that boundary.
+func TestExclusionCancellation(t *testing.T) {
+	for _, at := range []string{"before begin", "before publish", "after publish"} {
+		t.Run(at, func(t *testing.T) {
+			_, p, set, now := handsoffFixture(t)
+			path := filepath.Join(t.TempDir(), "store.db")
+			s := fileInventory(t, path)
+			if err := s.PutSetting(t.Context(), SettingScaler, set); err != nil {
+				t.Fatal(err)
+			}
+			seedVerification(t, s, p)
+			p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
+			first := publishRules(t, s, &p, now)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if at == "before begin" {
+				cancel()
+				if _, err := s.SetHandsOff(ctx, p, false, now); !errors.Is(err, context.Canceled) {
+					t.Fatal("accepted cancelled request", err)
+				}
+			} else {
+				func() {
+					w, err := s.beginCheckpoint(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer w.close()
+					if err := w.voidHistory(ctx, ActorDashboard, "m1", "", now); err != nil {
+						t.Fatal(err)
+					}
+					if at == "before publish" {
+						cancel()
+						if err := w.commit(ctx); !errors.Is(err, context.Canceled) {
+							t.Fatal("committed after cancellation", err)
+						}
+					} else {
+						if err := w.publish(ctx); err != nil {
+							t.Fatal(err)
+						}
+						if cp, err := readCheckpoint(path + ".handsoff"); err != nil || cp.version != first.Version+1 {
+							t.Fatal("checkpoint not published", err)
+						}
+						cancel()
+						if err := w.tx.Commit(); err != nil {
+							t.Fatal("cancelled after rename", err)
+						}
+					}
+				}()
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			restored, err := fileInventory(t, path).ReadHandsOff(t.Context())
+			if err != nil || restored.Status[0].ExclusionID != first.Status[0].ExclusionID {
+				t.Fatal("lost exclusion across cancellation", err)
+			}
+			if at == "after publish" {
+				if restored.Version != first.Version+1 || restored.Status[0].BlockedBy != "history_unverified" {
+					t.Fatal("invalidation not committed")
+				}
+			} else if restored.Version != first.Version || restored.Status[0].VerifiedAt == 0 {
+				t.Fatal("cancelled edit changed history")
+			}
+		})
+	}
+}
+
+func TestExclusionSettlementAudit(t *testing.T) {
+	ctx := t.Context()
+	_, p, set, now := handsoffFixture(t)
+	s := fileInventory(t, filepath.Join(t.TempDir(), "store.db"))
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	seedVerification(t, s, p)
+	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
+	first := publishRules(t, s, &p, now)
+	if _, err := s.DB.Exec("INSERT INTO scaler_actions(at,machine_id,azure_id,action,kind,stage,sent_at,start_request,start_state) VALUES(1,'m1','vm-1','start','auto','sent',1,'example','unknown')"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.PendingStart(ctx, "example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Power = "deallocated"
+	settle := func() error {
+		return s.RecordStart(ctx, r, StartFailed, "owner_confirmed_failed", now, time.Time{}, true)
+	}
+	if _, err = s.DB.Exec("CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_log WHEN NEW.action='scaler_start_failed' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	if err := settle(); err == nil || !strings.Contains(err.Error(), "audit unavailable") {
+		t.Fatal("expected audit failure", err)
+	}
+	if got, err := s.ReadHandsOff(ctx); err != nil || got.Version != first.Version || len(got.Starts) != 1 || got.Status[0].State != "protected_pending" {
+		t.Fatal("audit failure changed the checkpoint or lost the pending start", err)
+	}
+	if _, err = s.DB.Exec("DROP TRIGGER refuse_audit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := settle(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ReadHandsOff(ctx); err != nil || got.Version != first.Version+1 || len(got.Starts) != 0 || got.Status[0].BlockedBy != "history_unverified" {
+		t.Fatal("settlement did not invalidate prior verification", err)
 	}
 }

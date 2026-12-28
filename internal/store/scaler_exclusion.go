@@ -262,11 +262,12 @@ func (s *Store) BreakGlass(ctx context.Context, req Release, apply bool, now tim
 // to this exact exclusion. It is unrelated to the lifecycle of power work.
 func (s *Store) releaseExclusion(ctx context.Context, req Release, emergency, apply bool, now time.Time) (HandsOffStatus, error) {
 	var none HandsOffStatus
-	tx, err := s.DB.BeginTx(ctx, nil)
+	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return none, err
 	}
-	defer tx.Rollback()
+	defer write.close()
+	tx := write.tx
 	r, err := handsOff(ctx, tx)
 	if err != nil {
 		return none, err
@@ -349,7 +350,7 @@ func (s *Store) releaseExclusion(ctx context.Context, req Release, emergency, ap
 	}{b.ExclusionResult, req.Reason}); err != nil {
 		return none, err
 	}
-	out, err := saveRules(ctx, tx, r, set, open, now)
+	out, err := write.saveRules(ctx, r, set, open, now)
 	out.Affected = []ExclusionResult{b.ExclusionResult}
 	return out, err
 }

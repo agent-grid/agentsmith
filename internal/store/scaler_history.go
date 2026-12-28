@@ -128,11 +128,12 @@ func (s *Store) VerifyHistory(ctx context.Context, v HistoryVerification, apply 
 	var before historyCheck
 	var started time.Time
 	pass := func(commit bool) (HandsOffStatus, error) {
-		tx, err := s.DB.BeginTx(ctx, nil)
+		write, err := s.beginCheckpoint(ctx)
 		if err != nil {
 			return none, err
 		}
-		defer tx.Rollback()
+		defer write.close()
+		tx := write.tx
 		r, err := handsOff(ctx, tx)
 		if err != nil {
 			return none, err
@@ -172,7 +173,7 @@ other_writers=excluded.other_writers,quiet_until=excluded.quiet_until,activity_r
 		}
 		r.Version++
 		r.Changed = Unix(at)
-		return saveRules(ctx, tx, r, set, open, at)
+		return write.saveRules(ctx, r, set, open, at)
 	}
 	if _, err := pass(false); err != nil {
 		return none, err
@@ -199,8 +200,8 @@ json_extract(m.value,'$.azure_id')=scaler_history.azure_id)`, key)
 	return result.RowsAffected()
 }
 
-func voidHistory(ctx context.Context, tx *sql.Tx, id, vm string, now time.Time) error {
-	result, err := tx.ExecContext(ctx, `DELETE FROM scaler_history WHERE machine_id=? OR azure_id=? COLLATE NOCASE`, id, vm)
+func (w *checkpointWrite) voidHistory(ctx context.Context, actor string, id, vm string, now time.Time) error {
+	result, err := w.tx.ExecContext(ctx, `DELETE FROM scaler_history WHERE machine_id=? OR azure_id=? COLLATE NOCASE`, id, vm)
 	if err != nil {
 		return err
 	}
@@ -208,14 +209,14 @@ func voidHistory(ctx context.Context, tx *sql.Tx, id, vm string, now time.Time) 
 	if err != nil {
 		return err
 	}
-	return historyChanged(ctx, tx, n, now)
+	return w.historyChanged(ctx, actor, n, now)
 }
 
-func historyChanged(ctx context.Context, tx *sql.Tx, n int64, now time.Time) error {
+func (w *checkpointWrite) historyChanged(ctx context.Context, actor string, n int64, now time.Time) error {
 	if n == 0 {
 		return nil
 	}
-	r, err := handsOff(ctx, tx)
+	r, err := handsOff(ctx, w.tx)
 	// Never legitimize a checkpoint mismatch or block disabling the switches.
 	if errors.Is(err, ErrHandsOffRead) || errors.Is(err, ErrRollback) {
 		return nil
@@ -225,28 +226,26 @@ func historyChanged(ctx context.Context, tx *sql.Tx, n int64, now time.Time) err
 	}
 	r.Version++
 	r.Changed = Unix(now)
-	if err := persistRules(ctx, tx, r, now); err != nil {
-		return err
-	}
-	return writeCheckpoint(ctx, tx, r.Version)
+	return w.persistRules(ctx, actor, r, now)
 }
 
-func invalidateRoster(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	n, err := forgetUnlisted(ctx, tx, SettingScaler)
+func (w *checkpointWrite) invalidateRoster(ctx context.Context, actor string, now time.Time) error {
+	n, err := forgetUnlisted(ctx, w.tx, SettingScaler)
 	if err != nil {
 		return err
 	}
-	return historyChanged(ctx, tx, n, now)
+	return w.historyChanged(ctx, actor, n, now)
 }
 
 // Lower-level settings helpers must not let a removed pair inherit a
 // verification by reappearing before the next show.
 func (s *Store) replaceRoster(ctx context.Context, raw []byte) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer write.close()
+	tx := write.tx
 	if raw == nil {
 		_, err = tx.ExecContext(ctx, "DELETE FROM settings WHERE key=?", SettingScaler)
 	} else {
@@ -255,8 +254,8 @@ func (s *Store) replaceRoster(ctx context.Context, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := invalidateRoster(ctx, tx, time.Now()); err != nil {
+	if err := write.invalidateRoster(ctx, ActorServer, time.Now()); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return write.commit(ctx)
 }

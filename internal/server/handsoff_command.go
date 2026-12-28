@@ -105,7 +105,7 @@ func inventory(raw string) (store.HandsOff, []store.Acquisition, error) {
 			return p, nil, err
 		}
 		if expected != nil {
-			if *expected == "" {
+			if *expected != string(vmRunning) && *expected != string(vmStopped) && *expected != string(vmDeallocated) {
 				return p, nil, badInventory
 			}
 			a.ExpectedPower = *expected

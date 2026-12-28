@@ -167,6 +167,14 @@ func TestExclusionHistoryBatch(t *testing.T) {
 }
 
 func TestExclusionHistoryPower(t *testing.T) {
+	dir, raw := historyPair(t)
+	bad := strings.Replace(raw, `"running"`, `"on"`, 1)
+	historyRun(t, dir, nil, 2, bad, "set")
+	historyRun(t, dir, nil, 2, bad, "set", "--apply")
+	if got := historyRun(t, dir, nil, 0, "", "show"); got.Version != 0 {
+		t.Fatal("accepted malformed expected power")
+	}
+
 	l := waiting(t)
 	p := l.inventory()
 	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"

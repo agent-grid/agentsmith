@@ -131,9 +131,56 @@ func handsOff(ctx context.Context, q queryer) (HandsOffRecord, error) {
 	return r, nil
 }
 
-// Publish before commit. If the process dies in the gap, the file is
-// ahead and all new work is blocked pending explicit reconciliation.
-func writeCheckpoint(ctx context.Context, tx *sql.Tx, v int64) error {
+// database/sql rolls a transaction back when the context passed to
+// BeginTx is cancelled. Follow the caller until the final rename, then
+// finish the matching commit even if the request goes away during sync.
+// Queries and lock acquisition remain subject to the original deadline.
+type checkpointWrite struct {
+	tx      *sql.Tx
+	stop    func() bool
+	cancel  context.CancelFunc
+	version int64 // zero unless the inventory changed
+}
+
+func (s *Store) beginCheckpoint(ctx context.Context) (*checkpointWrite, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	lifetime, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, cancel)
+	tx, err := s.DB.BeginTx(lifetime, nil)
+	if err != nil {
+		stop()
+		cancel()
+		return nil, err
+	}
+	return &checkpointWrite{tx: tx, stop: stop, cancel: cancel}, nil
+}
+
+func (w *checkpointWrite) close() {
+	w.stop()
+	_ = w.tx.Rollback()
+	w.cancel()
+}
+
+// Finish every SQL change, including the audit, before publishing. Only
+// a failed sync, a failed commit or a crash can now leave the file ahead.
+func (w *checkpointWrite) commit(ctx context.Context) error {
+	if err := w.publish(ctx); err != nil {
+		return err
+	}
+	err := w.tx.Commit()
+	if err != nil && w.version != 0 {
+		return ErrUncertain
+	}
+	return err
+}
+
+func (w *checkpointWrite) publish(ctx context.Context) error {
+	if err := ctx.Err(); err != nil || w.version == 0 {
+		return err
+	}
+	tx, v := w.tx, w.version
 	path, err := checkpointPath(ctx, tx)
 	if err != nil || path == "" {
 		return err
@@ -155,7 +202,18 @@ func writeCheckpoint(ctx context.Context, tx *sql.Tx, v int64) error {
 	if err == nil {
 		err = f.Sync()
 	}
-	if errors.Join(err, f.Close()) != nil || os.Rename(f.Name(), path) != nil {
+	if errors.Join(err, f.Close()) != nil {
+		return errors.New("cannot write inventory checkpoint")
+	}
+	// Disarm automatic rollback before the last cancellation check. If
+	// the callback already started we must not publish under any condition.
+	if !w.stop() {
+		return context.Canceled
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if os.Rename(f.Name(), path) != nil {
 		return errors.New("cannot write inventory checkpoint")
 	}
 	if runtime.GOOS != "windows" {
