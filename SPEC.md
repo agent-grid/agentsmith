@@ -2590,7 +2590,7 @@ What was decided is checked again on what is read right before, and only then se
 - The loop has to renew machines that are off too, about every 15 minutes: one renewal may fail, not two.
 - The times of all listed machines are read every 5 minutes, also in a dry run, and right before a start (at most a minute old at the last look, after which the call to Azure may take 20 seconds). A move counts from the read before it. What was seen is kept in the server's state, so a restart does not begin anew. A machine that is added while starts are on is looked at when that is refused, and again when it is tried again within 40 minutes.
 - A change of `guard_lead_s` between the check and the row refuses the start (`switched_off`).
-- It is about the start only. When the renewals stop while a machine is on, Azure turns it off at the last time set, with the job it has; nothing here says so before.
+- It is about the start only. When the renewals stop while a machine is on, Azure turns it off at the last time set, with the job it has. The alerts `guard_ends` and `guard_missing` say so before; nothing here renews the time or stops the machine for it.
 
 Anything not known refuses it, with a reason in the refusals: `switched_off`, `no_hold`, `azure_unreadable`, `tag_missing`, `power_changed`, `guard_*`, `github_login`, `github_unreadable`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job or idle time, the next decision tries again.
 
@@ -2626,6 +2626,8 @@ Anything not known refuses it, with a reason in the refusals: `switched_off`, `n
 | `queue_not_read` | for 10 minutes without a break a due stop is held back because not every run in the queue was read; says why, how many machines and the repo that can't be read, if known. While the fast read fails it stays through full syncs, and also while the last read is too old, when it adds that none is started either | warning |
 | `runners_stale` | a start or stop is due, the machine's runner list is older than 90 seconds and could not be read | warning |
 | `starts_held` | for 5 minutes starts for jobs over the wait limit are held back because no request is left to ask for a job (`job_not_checked`); says how many machines. Gone at the first decision that can ask | warning |
+| `guard_ends` | with starts or stops on and `guard_lead_s` set: a listed machine that the owner did not set aside is on, and no read of its shutdown time in Azure found a renewal for over 40 minutes, or less than half of `guard_lead_s` is left. Judged as of the last read, and not at all when that is over 40 minutes old: it may have been renewed since. Azure turns the machine off then, with any job on it. One alert, naming all such machines and the earliest time | critical |
+| `guard_missing` | the same setting: a listed machine that the owner did not set aside is on, and its shutdown time in Azure is absent, turned off or not one of its own, or can't be read for 10 minutes | warning |
 
 **What remains.** A job that GitHub gave a machine in the seconds between step 4 and a stop is lost. The hold is there to prevent that; until one can be put on, no stop is sent. After every stop such a job is looked for, for 6 hours, and named in `lost_job`.
 
