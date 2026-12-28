@@ -119,15 +119,19 @@ func TestBurstGivesNoVMUpOnAnIncompleteRead(t *testing.T) {
 				return cur, nil
 			}
 		}
-		for _, m := range []string{api.BurstOff, api.BurstDryRun} { // by a clock an hour ahead
-			if err := e.s.Store.UpdateBurstSettings(t.Context(), "", store.ActorDashboard, e.now.Add(time.Hour), on(m)); err != nil {
+		for _, m := range []string{api.BurstOff, api.BurstDryRun} { // by a clock two minutes ahead
+			if err := e.s.Store.UpdateBurstSettings(t.Context(), "", store.ActorDashboard, e.now.Add(2*time.Minute), on(m)); err != nil {
 				t.Fatal(err)
 			}
 		}
 		e.hub.add("acme/web", 100, e.now.Add(time.Second), "queued", selfHosted, "queued") // the list has changed
 		e.hub.edit(func() { e.hub.morePages = true })
-		e.read(2 * time.Minute)
-		e.wants(3, 2, "")
+		e.wants(3, 0, "")
+		for m := 2; m <= 4; m++ { // the clock gets to that time in between
+			e.hub.add("acme/web", int64(100+m), e.now.Add(time.Second), "queued", selfHosted, "queued")
+			e.read(time.Duration(m) * time.Minute)
+			e.wants(3, 2, "")
+		}
 	})
 	t.Run("runs that only the last read skipped", func(t *testing.T) {
 		const n = 40

@@ -30,7 +30,9 @@ var currentSpanS = strconv.Itoa(int((OnlineAfter + ClockSlack) / time.Second))
 // the future becomes one that is just no longer current, for the same reason: a
 // machine that is off is then known to be off, and one that reports is current
 // at its next heartbeat. Its heartbeat_received_ns is then NULL: nobody saw the
-// machine silent for that long (ApplyHeartbeatWith).
+// machine silent for that long (ApplyHeartbeatWith). When on-demand VMs were
+// switched on is forgotten too, or the count they keep would be lost once the
+// clock gets there (StateBurstSince).
 func (s *Store) ForgetReadsAhead(ctx context.Context) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -47,6 +49,9 @@ func (s *Store) ForgetReadsAhead(ctx context.Context) error {
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE machines SET last_seen_at=?,heartbeat_received_ns=NULL WHERE last_seen_at>?`,
 		Unix(now.Add(-OnlineAfter-time.Second)), limit); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM state WHERE key=? AND CAST(value_json AS INTEGER)>?`, StateBurstSince, limit); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
