@@ -110,6 +110,10 @@ type OpenJobs struct {
 	RunsUnread  int  `json:"runs_unread,omitempty"`
 	ListCapped  bool `json:"list_capped,omitempty"`
 	NeverSynced bool `json:"never_synced,omitempty"`
+	// Why and until when the fast read is paused (api.QueueRead). It alone reads
+	// the lists of open runs in full.
+	QueuePauseReason string `json:"queue_pause_reason,omitempty"`
+	QueuePausedUntil *Time  `json:"queue_paused_until,omitempty"`
 	// CompleteAsOf (store.QueueCompleteAsOf) is there only while all of the
 	// above allow to act: nothing left out, nothing too old, not Stale.
 	CompleteAsOf *Time `json:"complete_as_of,omitempty"`
@@ -129,6 +133,9 @@ var openJobsSchema = Obj(map[string]Schema{
 	"runs_unread":  Int("Open runs whose jobs are not read at the run's current state: jobs may wait that are not listed here. Do not stop or drain a machine because nothing waits for it. Absent at 0."),
 	"list_capped":  Bool("The list of open runs of a watched repository is not known in full: as runs_unread, but how many is not known. Absent when false."),
 	"never_synced": Bool("No full GitHub sync has succeeded yet with this credential: the waiting jobs are not known. Absent when false."),
+	"queue_pause_reason": Enum("Present only while the fast read between syncs is paused: why. github_reserve: GitHub's remaining count is low; budget: its own hourly cap; github_retry: GitHub asked to wait. Syncs go on and move read_at, but only the fast read gets the lists of open runs in full, so list_capped is then often true.",
+		"github_reserve", "budget", "github_retry"),
+	"queue_paused_until": timeS("When that pause ends at the earliest."),
 	"complete_as_of": timeS("Every run that GitHub lists as queued or in progress in the watched repositories, with all its jobs, was read from GitHub at this time or later. Not covered: runs held for an approval; jobs queued for over 72 hours, unless this server saw them held and let go; and runs queued for over 72 hours, unless that or GitHub changed them since. " +
 		"The one time to go by before you stop or drain a machine because nothing waits: check its age again right before. queue_times.queued_now counts the queued jobs; list_jobs has them all only with status queued and window 7d, over all pages. " +
 		"Absent while anything is missing or over 90 seconds old, or sync is stale or paused: the queue is then not known in full, not empty."),
@@ -231,6 +238,7 @@ type SyncState struct {
 	QueueAgeS        *int64 `json:"queue_age_s,omitempty"`
 	QueueStale       bool   `json:"queue_stale,omitempty"`
 	QueuePauseReason string `json:"queue_pause_reason,omitempty"`
+	QueuePausedUntil *Time  `json:"queue_paused_until,omitempty"`
 }
 
 // Sync error codes (SyncState.Error).
@@ -750,6 +758,7 @@ var FleetSummarySchema = Obj(map[string]Schema{
 		"queue_stale":   Bool("That read is more than 90 seconds old, or there is none: do not act on the waiting or running jobs. Absent otherwise."),
 		"queue_pause_reason": Enum("Why the fast read between syncs is not running: github_reserve (GitHub's remaining count is low), budget (its own hourly cap), github_retry (GitHub asked to wait). Syncs go on.",
 			"github_reserve", "budget", "github_retry"),
+		"queue_paused_until": timeS("When that pause ends at the earliest."),
 	}, "configured", "ok"),
 	"server_version":  Str(""),
 	"attention_count": Int("Items what_needs_attention would list."),
