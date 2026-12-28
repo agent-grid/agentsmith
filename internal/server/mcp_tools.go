@@ -728,8 +728,8 @@ func jobRow(j api.Job) mcp.JobRow {
 	if j.MachineID != "" {
 		out.Machine = &mcp.MachineRef{ID: j.MachineID, Name: mcp.Clean(j.MachineName)}
 	}
-	if store.JobNotStarted(j.Status) && j.StartedAt == nil && j.ConfirmedAt != nil && !j.ConfirmedAt.Before(j.CreatedAt) {
-		wait := j.ConfirmedAt.Sub(j.CreatedAt).Seconds()
+	if store.JobNotStarted(j.Status) && j.StartedAt == nil && j.ConfirmedAt != nil && !j.ConfirmedAt.Before(j.WaitsSince()) {
+		wait := j.ConfirmedAt.Sub(j.WaitsSince()).Seconds()
 		out.QueueS = mcp.Seconds(&wait)
 	}
 	return out

@@ -176,7 +176,7 @@ export function durCell(job) {
 
 // How long an open job had waited when GitHub was last read for it; to now when
 // the row does not say when that was.
-export const waitedSoFar = job => (job.confirmed_at ? Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.created_at)) / 1000) : elapsed(job.created_at));
+export const waitedSoFar = job => (job.confirmed_at ? Math.max(0, (Date.parse(job.confirmed_at) - Date.parse(job.released_at || job.created_at)) / 1000) : elapsed(job.released_at || job.created_at));
 
 export function queueCell(job) {
   if (job.unconfirmed && job.status !== 'completed' && job.status !== 'in_progress') return unconfirmedCell(job);

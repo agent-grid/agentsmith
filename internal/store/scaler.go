@@ -272,7 +272,7 @@ const runnerWorkMax = 5 * 24 * time.Hour
 // The + keeps SQLite from reading every completed job by its status: the last
 // ones are few by jobs_by_completed.
 const runnerWorkSQL = `SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 1, 0 FROM jobs
-		WHERE status = 'in_progress' AND created_at >= ?1
+		WHERE status = 'in_progress' AND (created_at >= ?1 OR released_at >= ?1)
 		UNION ALL
 		SELECT lower(repo), lower(runner_name), COALESCE(machine_id, ''), 0, MAX(completed_at) FROM jobs
 		WHERE +status = 'completed' AND completed_at >= ?2 AND runner_name <> '' GROUP BY 1, 2, 3`

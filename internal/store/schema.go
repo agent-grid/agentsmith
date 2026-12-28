@@ -753,4 +753,11 @@ CREATE TABLE scaler_holds (
 );
 CREATE UNIQUE INDEX scaler_holds_open ON scaler_holds(machine_id) WHERE phase <> 'closed';
 `,
+	// v41: when a read saw an approval or a concurrency group let a run or a
+	// job go (§3.1 "Released"). NULL: never held, held now, or not known.
+	`
+ALTER TABLE runs ADD COLUMN released_at INTEGER;
+ALTER TABLE jobs ADD COLUMN released_at INTEGER;
+CREATE INDEX jobs_by_released ON jobs(released_at) WHERE released_at IS NOT NULL;
+`,
 }

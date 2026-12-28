@@ -95,3 +95,77 @@ func TestAJobQueuedInAnOldRunThatGitHubMovedCounts(t *testing.T) {
 		}
 	}
 }
+
+// heldRun puts a run on GitHub whose one job was held age ago, for an approval
+// or by its concurrency group, has a sync of then read it, and makes a full sync.
+func heldRun(t *testing.T, age time.Duration, held string) (*queueEnv, *hubRun) {
+	t.Helper()
+	e := newQueueEnv(t, "acme/web")
+	e.hub.byCreated = true
+	hr := e.hub.add("acme/web", 7, e.t0.Add(-age), held, selfHosted, held)
+	began := e.t0.Add(-age)
+	if err := e.s.Store.UpsertPollRun(t.Context(), "acme/web", hr.run); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.Store.SavePollJobs(t.Context(), "acme/web", hr.run, hr.jobs, began); err != nil {
+		t.Fatal(err)
+	}
+	e.full()
+	e.read(2 * time.Minute)
+	return e, hr
+}
+
+// A job that an approval lets go after days counts as waiting from then (#686).
+// GitHub keeps its created_at, and here it does not move the run's updated_at.
+func TestAJobLetGoAfterDaysCounts(t *testing.T) {
+	for _, age := range []time.Duration{time.Hour, 5 * 24 * time.Hour} {
+		for _, held := range []string{"waiting", "pending"} {
+			for _, status := range []string{"queued", "in_progress"} {
+				e, hr := heldRun(t, age, held)
+				e.hub.edit(func() { hr.run.Status, hr.jobs[0].Status = status, "queued" })
+				e.read(4 * time.Minute)
+				let := e.t0.Add(4 * time.Minute)
+				q := e.queue()
+				if len(q.Ready) != 1 || q.Ready[0].ID != 70 || q.Ready[0].EarlierRead || !q.Ready[0].CreatedAt.Equal(let) || e.holds() != "" {
+					t.Errorf("%s for %s, then %s: ready %+v, stops held: %q; want its job, waiting since %s", held, age, status, q.Ready, e.holds(), let)
+				}
+				now := e.s.Now()
+				live, err := e.s.Store.OpenJobTotals(t.Context(), now.Add(-waitingHorizon), now)
+				if err != nil || live.Waiting != 1 || live.OldestCreatedAt == nil || !live.OldestCreatedAt.Equal(let) {
+					t.Errorf("%s for %s, then %s: totals %+v, %v; want one waiting since %s", held, age, status, live, err, let)
+				}
+				if sum, err := e.s.Store.QueuedSummary(t.Context(), now.Add(-waitingHorizon), "", ""); err != nil || sum.Jobs != 1 {
+					t.Errorf("%s for %s, then %s: queued %+v, %v; want 1", held, age, status, sum, err)
+				}
+				// It still waits at the next read, and once it runs it counts as running.
+				e.read(6 * time.Minute)
+				if q := e.queue(); len(q.Ready) != 1 || !q.Ready[0].CreatedAt.Equal(let) {
+					t.Errorf("%s for %s, then %s: ready %+v at the next read, want it since %s", held, age, status, q.Ready, let)
+				}
+				e.hub.start(hr, 0, e.t0.Add(7*time.Minute))
+				e.read(8 * time.Minute)
+				now = e.s.Now()
+				if live, err := e.s.Store.OpenJobTotals(t.Context(), now.Add(-waitingHorizon), now); err != nil || live.Running != 1 || live.Waiting != 0 {
+					t.Errorf("%s for %s, then %s, started: totals %+v, %v; want it running", held, age, status, live, err)
+				}
+			}
+		}
+	}
+}
+
+// A job held for days is not counted before it is let go, and while the jobs of
+// a run that was let go can't be read, every stop is held (#686).
+func TestARunLetGoHoldsStopsUntilRead(t *testing.T) {
+	e, hr := heldRun(t, 5*24*time.Hour, "waiting")
+	if q := e.queue(); len(q.Waiting) != 0 || e.holds() != "" {
+		t.Fatalf("held: waiting %+v, stops held: %q; want none", q.Waiting, e.holds())
+	}
+	e.hub.edit(func() {
+		hr.run.Status, hr.jobs[0].Status = "queued", "queued"
+		e.hub.fail = func(path string) bool { return strings.HasSuffix(path, "/jobs") }
+	})
+	e.read(4 * time.Minute)
+	if q := e.status().Queue; q.RunsUnread != 1 || e.holds() == "" {
+		t.Fatalf("its jobs could not be read: %+v, stops held: %q; want one unread run and a hold", q, e.holds())
+	}
+}
