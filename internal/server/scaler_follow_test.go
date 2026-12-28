@@ -1496,9 +1496,7 @@ func TestScalerLowerPriceNeedsThePassword(t *testing.T) {
 
 	l = idling(t)
 	// 1 was on today: these agents send no samples, so its hours are written here.
-	for _, hour := range []time.Time{l.e.now(), l.e.now().Add(time.Hour)} { // it may be about to change
-		l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 600, 600)`, l.id[0], hour.Truncate(time.Hour).Unix())
-	}
+	l.exec(`INSERT INTO machine_hours (machine_id, hour, on_s, idle_s) VALUES (?, ?, 600, 600)`, l.id[0], l.e.now().Truncate(time.Hour).Unix())
 	l.off(0)
 	l.live(false, false)
 	l.minute()

@@ -75,7 +75,7 @@ func newScalerFixtureOn(t *testing.T, e *testEnv, n int) *scalerFixture {
 }
 
 // prices are per hour; below 0 none is known. They are small: hours that are not
-// recorded count from midnight, whenever the test runs.
+// recorded count from midnight, and the fixtures start at noon.
 func (f *scalerFixture) prices(usd ...float64) {
 	f.t.Helper()
 	rows := []api.VMPrice{}
