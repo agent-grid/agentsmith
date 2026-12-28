@@ -39,13 +39,12 @@ const (
 	codeSetuid     = "setuid"        // it gives more rights, and lies where a runner's account can write
 	codeSocket     = "root_socket"   // as good as root, and open to a runner's account
 	codeReview     = "needs_review"  // only a person can tell whether it is harmless
-	codeMetadata   = "metadata"      // the cloud may give credentials to a runner's account
 	codeOtherStart = "other_start"   // something else starts a listed service, or runs as its account
 	codeRestart    = "restart"       // systemd starts a listed service again by itself
 	codeTimeLimit  = "time_limit"    // systemd ends a listed service by itself
 	codeAgent      = "agent_files"   // a runner's account can read or change what the agent needs
 	codeInstall    = "not_installed" // a part of the pause is missing or not as installed
-	codeUnknown    = "unknown"       // it could not be read
+	codeUnknown    = "unknown"       // it can't be read, or not seen from here
 )
 
 // serviceInfo is how systemd treats a listed service, for the owner to see.
@@ -89,7 +88,6 @@ type auditor struct {
 	places []string // the topmost folders that they can write to
 	texts  []text   // the files in textTrees
 	read   map[string]int
-	judged map[string]bool
 	found  []finding
 }
 
@@ -100,7 +98,7 @@ type text struct {
 
 func newAuditor(g ground, o owner) *auditor {
 	return &auditor{ground: g, o: o, uids: map[int]bool{}, gids: map[int]bool{}, accounts: map[string]bool{},
-		read: map[string]int{}, judged: map[string]bool{}}
+		read: map[string]int{}}
 }
 
 // audit judges the machine, without what install puts there.
@@ -345,7 +343,7 @@ func (a *auditor) units() (services []serviceInfo) {
 		}
 		for _, s := range u.Starts {
 			// The one normal start is that at boot.
-			if listed[s] && s != u.Name && u.Name != "multi-user.target" {
+			if listed[s] && u.Name != "multi-user.target" {
 				a.add(codeOtherStart, u.Name, 0, "Take "+s+" out of this unit, as only the start of the machine may start a runner's service.")
 			}
 		}
@@ -400,10 +398,9 @@ func (a *auditor) config() {
 
 // program judges a file that root runs.
 func (a *auditor) program(name string) {
-	if a.judged[name] || !path.IsAbs(name) { // systemd looks for a bare name in root's folders only
+	if !path.IsAbs(name) { // systemd looks for a bare name in root's folders only
 		return
 	}
-	a.judged[name] = true
 	if end, ok := a.roots(name); ok && end.Mode.IsRegular() {
 		a.text(end.name, asProgram)
 	}
@@ -424,11 +421,11 @@ func (a *auditor) programs(line string) {
 	for _, m := range pathRE.FindAllStringSubmatch(line, -1) {
 		end, _, err := a.follow(m[1], func(node) bool { return false })
 		if err == nil && end.Mode.IsRegular() && end.Mode.Perm()&0o111 != 0 {
-			a.program(path.Clean(m[1]))
+			a.program(m[1])
 		}
 	}
 	for _, m := range scriptRE.FindAllStringSubmatch(line, -1) {
-		a.program(path.Clean(m[1]))
+		a.program(m[1])
 	}
 }
 
@@ -456,8 +453,8 @@ func (a *auditor) text(name string, how int) {
 	table := name == "/etc/crontab" || strings.HasPrefix(name, "/etc/cron.d/")
 	sets := setsRE.MatchString(all)
 	for i, line := range strings.Split(all, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
+		if strings.HasPrefix(strings.TrimSpace(line), "#") && !(i == 0 && strings.HasPrefix(line, "#!")) {
+			continue // a comment, not the program that runs a script
 		}
 		runs := how == asProgram
 		if table {
@@ -480,20 +477,25 @@ func (a *auditor) text(name string, how int) {
 // it is from a program that sets owners or modes.
 func (a *auditor) touches(line string, sets bool) string {
 	for _, m := range pathRE.FindAllStringSubmatch(line, -1) {
-		p := path.Clean(m[1])
-		if at := a.theirs(p); at != "" {
-			return "it names " + p + " and a runner's account can change " + at
+		if at := a.theirs(m[1]); at != "" {
+			return "it names " + m[1] + " and a runner's account can change " + at
 		}
-		above := slices.ContainsFunc(a.places, func(place string) bool { return p != "/" && strings.HasPrefix(place, p+"/") })
+		p := path.Clean(m[1])
+		above := slices.ContainsFunc(a.places, func(place string) bool { return strings.HasPrefix(place, p+"/") })
 		if sets && above && setsRE.MatchString(line) {
 			return "it sets rights in " + p + ", where a runner's account has a folder"
 		}
 	}
-	switch {
-	case strings.Contains(line, runnerService):
+	if strings.Contains(line, runnerService) {
 		return "it names a runner's service"
-	case sets && a.named.MatchString(line):
-		return "it sets rights and names a runner's account"
+	}
+	for _, m := range a.named.FindAllStringSubmatch(line, -1) {
+		switch {
+		case m[1] == "~":
+			return "it names the home of a runner's account"
+		case sets:
+			return "it sets rights and names a runner's account"
+		}
 	}
 	return ""
 }
@@ -544,7 +546,7 @@ func (a *auditor) links() {
 	}
 }
 
-var rootSocketRE = regexp.MustCompile(`docker|containerd|podman|crio|buildkit|lxd|incus|libvirt|^/run/systemd/private$`)
+var rootSocketRE = regexp.MustCompile(`docker|containerd|podman|crio|buildkit|lxd|incus|^/run/systemd/private$`)
 
 // sockets judges those behind which something works as root for whoever may
 // open them. A container daemon of the account's own is none of these.
@@ -593,9 +595,9 @@ func (a *auditor) agent() {
 	}
 }
 
-// metadata asks for proof that these accounts can't get credentials from the
-// cloud. Whether they can is not to be seen without asking the endpoint, so
-// the owner has to name the file that keeps them from it.
+// metadata is about the credentials that a cloud gives to whoever asks its
+// endpoint from the machine. Whether these accounts can ask is not to be seen
+// without doing it, so the owner has to name the file that keeps them from it.
 func (a *auditor) metadata() {
 	if _, err := a.Lstat("/var/lib/waagent"); errors.Is(err, fs.ErrNotExist) {
 		return
@@ -609,5 +611,5 @@ func (a *auditor) metadata() {
 			return
 		}
 	}
-	a.add(codeMetadata, "metadata endpoint", 0, "Keep the runners' accounts from the cloud's metadata endpoint, and name the file that does it in reviewed, with metadata set to true.")
+	a.add(codeUnknown, "metadata endpoint", 0, "Keep the runners' accounts from the cloud's metadata endpoint, and name the file that does it in reviewed, with metadata set to true.")
 }

@@ -57,6 +57,7 @@ func newSite(t *testing.T) *site {
 	s.dir("/root", 0o700, 0)
 	s.put("/root/keep", 0o666, runnerID, "they can't get there")
 	s.dir("/proc/1", 0o555, runnerID)
+	s.put("/proc/1/exe", 0o755|fs.ModeSetuid, 0, compiled)
 	s.put("/proc/sys/fs/protected_symlinks", 0o644, 0, "1\n")
 	s.put("/proc/sys/fs/protected_hardlinks", 0o644, 0, "1\n")
 	s.put("/dev/null", 0o666|fs.ModeDevice|fs.ModeCharDevice, 0, "")
@@ -83,10 +84,11 @@ func newSite(t *testing.T) *site {
 	s.put("/etc/passwd", 0o644, 0, "root:x:0:0::/root:/bin/sh\nrunner:x:1001:1001::/home/runner:/bin/sh\n")
 	s.put("/etc/fstab", 0o644, 0, "/dev/sda1 /home/runner ext4 defaults 0 2\n")
 	s.put("/etc/x.conf", 0o644, 0, "")
+	s.put("/etc/a.sh", 0o644, 0, "install -o runner x /home/runner-old\n") // nobody runs it
 	s.put("/etc/app.conf", 0o644, 0, "# see /home/runner\nlog = /tmp/app\nurl = https://example.com/home/runner\nnull = /dev/null\n")
 	s.put("/etc/crontab", 0o644, 0, "PATH=/usr/sbin:/usr/bin\n17 * * * * root cd / && run-parts /etc/cron.hourly\n")
 	s.put("/etc/cron.d/app", 0o644, 0, "@daily app /opt/app/run.sh\n*/5 * * * * root /usr/local/sbin/backup --quick\n")
-	s.put("/etc/cron.daily/logs", 0o755, 0, "#!/bin/sh\n# not for runner\nchown app /var/log/app\nchmod 1777 /tmp/x\n/usr/bin/tool /tmp/x\n")
+	s.put("/etc/cron.daily/logs", 0o755, 0, "#!/bin/sh\n# not for runner\n#!/home/runner/sh\nchown app /var/log/app\nchmod 1777 /tmp/x\n/usr/bin/tool /tmp/x\n")
 	s.put("/usr/local/sbin/backup", 0o755, 0, "#!/bin/sh\n. /etc/app.conf\nls /home/runner-old /home\n")
 	s.put("/usr/local/sbin/local-work", 0o755, 0, "#!/bin/sh\necho clear $2\n")
 	s.put("/var/spool/cron/crontabs/root", 0o600, 0, "0 4 * * * /usr/bin/python3 -u /usr/local/sbin/backup\n")
@@ -404,7 +406,13 @@ func TestAudit(t *testing.T) {
 		}, []string{"not_roots /home/runner"}},
 		"a program that is missing in root's folder": {root("/usr/bin/new"), nil},
 		"a program without a path":                   {root("tool", "x"), nil},
-		"a script as an argument":                    {root("/usr/bin/python3", "-u", "/opt/app/run.sh"), []string{"not_roots /opt/app"}},
+		"a program that can't be judged where they can't go": {func(s *site) {
+			s.dir("/srv/closed", 0o700, 0)
+			s.put("/srv/closed/x", 0o755, 0, compiled)
+			s.broken["lstat /srv/closed/x"] = errors.New("no")
+			root("/srv/closed/x")(s)
+		}, []string{"unknown /srv/closed/x"}},
+		"a script as an argument": {root("/usr/bin/python3", "-u", "/opt/app/run.sh"), []string{"not_roots /opt/app"}},
 		"a script that can't be run by itself": {func(s *site) {
 			s.put("/opt/x.py", 0o644, runnerID, "")
 			root("/usr/bin/python3", "/opt/x.py")(s)
@@ -431,6 +439,10 @@ func TestAudit(t *testing.T) {
 		"an environment that names their folder": {func(s *site) {
 			s.add("/etc/default/cron", "PYTHONPATH=/usr/lib:/home/runner/lib\n")
 		}, []string{"needs_review /etc/default/cron"}},
+		"an environment elsewhere that does": {func(s *site) {
+			s.put("/srv/env", 0o644, 0, "PATH=/home/runner/bin:/usr/bin\n")
+			s.unit("cron.service", func(u *sysUnit) { u.Files = append(u.Files, "/srv/env") })
+		}, []string{"needs_review /srv/env"}},
 		"systemd can't be read": {func(s *site) { s.broken["systemd"] = errors.New("no") }, []string{"unknown systemd"}},
 
 		// What starts a runner, or runs as its account.
@@ -444,7 +456,7 @@ func TestAudit(t *testing.T) {
 			s.systemd = append(s.systemd, sysUnit{Name: "x.timer", Starts: []string{serviceB}})
 		}, []string{"other_start x.timer"}},
 		"one runner that starts another": {func(s *site) {
-			s.unit(serviceA, func(u *sysUnit) { u.Starts = []string{serviceA, serviceB} })
+			s.unit(serviceA, func(u *sysUnit) { u.Starts = []string{"app.service", serviceB} })
 		}, []string{"other_start " + serviceA}},
 		"systemd starts it again":          {func(s *site) { s.unit(serviceB, func(u *sysUnit) { u.Restart = "on-failure" }) }, []string{"restart " + serviceB}},
 		"a watchdog":                       {func(s *site) { s.unit(serviceB, func(u *sysUnit) { u.Watchdog = 1 }) }, []string{"time_limit " + serviceB}},
@@ -479,6 +491,16 @@ func TestAudit(t *testing.T) {
 		"it gives something to them": {func(s *site) {
 			s.add("/etc/cron.daily/logs", "who=runner\nchown $who $DIR\n")
 		}, []string{"needs_review /etc/cron.daily/logs"}},
+		"it goes to their home by its short name": {func(s *site) {
+			s.add("/usr/local/sbin/backup", "cp -a /etc/motd ~runner/\n")
+		}, []string{"needs_review /usr/local/sbin/backup"}},
+		"a program of theirs runs it": {func(s *site) {
+			s.put("/home/runner/sh", 0o755, runnerID, compiled)
+			s.put("/etc/cron.daily/x", 0o755, 0, "#!/home/runner/sh -e\nid\n")
+		}, []string{"needs_review /etc/cron.daily/x", "not_roots /home/runner"}},
+		"it goes up from their folder": {func(s *site) {
+			s.add("/usr/local/sbin/backup", "ls /home/runner/../../etc\n")
+		}, []string{"needs_review /usr/local/sbin/backup"}},
 		"it names them and changes nothing": {func(s *site) { s.add("/usr/local/sbin/backup", "id runner\n") }, nil},
 		"it has to do with a runner's service": {func(s *site) {
 			s.add("/usr/local/sbin/backup", "systemctl restart 'actions.runner.*'\n")
@@ -488,6 +510,9 @@ func TestAudit(t *testing.T) {
 			s.put("/opt/tools/b", 0o755, 0, "#!/bin/sh\n/opt/app/run.sh\n/opt/tools/a\n")
 			s.add("/etc/cron.daily/logs", "/opt/tools/a\n")
 		}, []string{"not_roots /opt/app"}},
+		"it runs a file that looks like configuration": {func(s *site) {
+			s.add("/etc/cron.daily/logs", "sh /etc/a.sh\n")
+		}, []string{"needs_review /etc/a.sh"}},
 		"the owner's program": {func(s *site) {
 			s.add("/usr/local/sbin/local-work", "install -o runner x /var/cache/y\n")
 		}, []string{"needs_review /usr/local/sbin/local-work"}},
@@ -559,8 +584,11 @@ func TestAudit(t *testing.T) {
 			s.put("/home/runner/agentsmith", 0o755, 0, compiled)
 			s.program = "/home/runner/agentsmith"
 		}, []string{"writable /home/runner"}},
-		"its folder is open":         {func(s *site) { s.mode(s.home, 0o750) }, []string{"agent_files " + "/var/lib/agentsmith-agent/.agentsmith"}},
-		"its folder is missing":      {func(s *site) { delete(s.files, s.home) }, []string{"agent_files " + "/var/lib/agentsmith-agent/.agentsmith"}},
+		"its folder is open": {func(s *site) { s.mode(s.home, 0o750) }, []string{"agent_files " + "/var/lib/agentsmith-agent/.agentsmith"}},
+		"its folder is missing": {func(s *site) {
+			delete(s.files, s.home)
+			s.mode("/var/lib/agentsmith-agent", 0o700)
+		}, []string{"agent_files " + "/var/lib/agentsmith-agent/.agentsmith"}},
 		"its folder can be replaced": {func(s *site) { s.mode("/var/lib/agentsmith-agent", 0o777) }, []string{"writable /var/lib/agentsmith-agent"}},
 		"it has no service":          {func(s *site) { s.broken["agent"] = errors.New("none") }, []string{"agent_files agentsmith"}},
 
@@ -574,8 +602,8 @@ func TestAudit(t *testing.T) {
 		"nothing of it is there, and nothing wrong": {(*site).bare, nil},
 
 		// The cloud.
-		"nobody says who closes the endpoint": {func(s *site) { s.file.Reviewed[0].Metadata = false }, []string{"metadata metadata endpoint"}},
-		"the file that does has changed":      {func(s *site) { s.add("/etc/firewall.conf", "x") }, []string{"metadata metadata endpoint"}},
+		"nobody says who closes the endpoint": {func(s *site) { s.file.Reviewed[0].Metadata = false }, []string{"unknown metadata endpoint"}},
+		"the file that does has changed":      {func(s *site) { s.add("/etc/firewall.conf", "x") }, []string{"unknown metadata endpoint"}},
 		"it is somebody else's":               {func(s *site) { s.own("/etc/firewall.conf", appID) }, []string{"not_roots /etc/firewall.conf"}},
 		"no guest agent": {func(s *site) {
 			delete(s.files, "/var/lib/waagent")
@@ -583,7 +611,7 @@ func TestAudit(t *testing.T) {
 		}, nil},
 
 		"a folder that can't be read": {func(s *site) { s.broken["list /etc/cron.d"] = errors.New("no") }, []string{"unknown /etc/cron.d"}},
-		"a file that can't be judged": {func(s *site) { s.broken["lstat /etc/app.conf"] = errors.New("no") }, []string{"unknown /etc/app.conf"}},
+		"a file that can't be judged": {func(s *site) { s.broken["lstat /etc/x.conf"] = errors.New("no") }, []string{"unknown /etc/x.conf"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSite(t)
