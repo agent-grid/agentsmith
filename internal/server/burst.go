@@ -181,7 +181,9 @@ func (s *Server) burstNow(ctx context.Context, runners []routing.Runner, listed 
 	// While open jobs are only last known, waits are as they were at the last
 	// sync, as on the whole page.
 	in := burst.Input{Now: openJobsAt(now, gh), Settings: st.Burst, Stale: gh.Stale || burstStale(gh, st.PollIntervalS, now), VMHours: out.Day.VMHours, USD: out.Day.USD}
-	in.Incomplete = in.Stale || store.QueueHoldsStops(gh.Queue, now) != ""
+	// A job of a run that only the last read skipped holds no stop by that rule,
+	// but it is not seen, so it counts for no VM here.
+	in.Incomplete = in.Stale || store.QueueHoldsStops(gh.Queue, now) != "" || len(unseen) > 0
 	in.Last = lastBurstWanted(samples)
 	public := s.publicRepos(ctx, now)
 	for _, g := range routing.Classify(runners, jobs).Groups { // oldest first

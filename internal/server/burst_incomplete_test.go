@@ -71,6 +71,42 @@ func TestBurstGivesNoVMUpOnAnIncompleteRead(t *testing.T) {
 		}
 		e.wants(3, 2, "")
 	})
+	t.Run("the last count, not the highest", func(t *testing.T) {
+		e := start(t)
+		e.read(2 * time.Minute)
+		e.wants(1, 0, "")
+		e.hub.add("acme/web", 100, e.now.Add(time.Second), "queued", selfHosted, "queued") // the list has changed
+		e.hub.edit(func() { e.hub.morePages = true })
+		e.read(3 * time.Minute)
+		if e.holds() == "" {
+			t.Fatalf("the read is complete: %+v", e.status().Queue)
+		}
+		e.wants(1, 0, "")
+	})
+	t.Run("runs that only the last read skipped", func(t *testing.T) {
+		const n = 40
+		e := newQueueEnv(t, "acme/web")
+		e.appPace()
+		b := burstDryRun()
+		b.MaxVMs, b.MaxVMHoursPerDay, b.MaxUSDPerDay = n, 1000, 1000
+		b.Pools = []api.BurstPool{{Repos: []string{"acme/web"}, Group: "ci", Labels: []string{"self-hosted", "linux", "big"}}}
+		if err := e.s.Store.PutSetting(t.Context(), store.SettingBurst, b); err != nil {
+			t.Fatal(err)
+		}
+		for i := range n {
+			e.hub.add("acme/web", int64(i+1), e.t0.Add(-20*time.Minute), "queued", b.Pools[0].Labels, "queued")
+		}
+		e.full()
+		e.read(time.Minute)
+		e.wants(n, 0, "")
+		// GitHub is slow, so the read ends at its time limit. What it skipped
+		// is 60 s old, which holds no stop.
+		e.hub.edit(func() { e.hub.gate = func(string) { e.pass(3 * time.Second) } })
+		e.read(2 * time.Minute)
+		if b := e.burst(); e.holds() != "" || b.EarlierRead == nil || b.Wanted != n || b.Kept != b.EarlierRead.Jobs {
+			t.Fatalf("stops held: %q, %+v, earlier read %+v", e.holds(), b, b.EarlierRead)
+		}
+	})
 	t.Run("a list that was skipped", func(t *testing.T) {
 		e := start(t)
 		// A second repository is watched, and the lists of the first take over

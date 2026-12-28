@@ -165,7 +165,7 @@ func TestBurstDryRun(t *testing.T) {
 	f.e.mustStatus(http.StatusOK, "PATCH", "/api/ui/settings", api.SettingsPatch{Burst: &set})
 	// A project filter narrows the page, never the decision.
 	ov := overview("&repos=acme/api")
-	if ov.Waiting.Jobs != 0 || ov.Burst == nil || ov.Burst.Wanted != 1 || ov.FleetWide[len(ov.FleetWide)-1] != "burst" {
+	if ov.Waiting.Jobs != 0 || ov.Burst == nil || ov.Burst.Wanted-ov.Burst.Kept != 1 || ov.FleetWide[len(ov.FleetWide)-1] != "burst" {
 		t.Fatalf("filtered: waiting %d, burst %+v, fleet_wide %v", ov.Waiting.Jobs, ov.Burst, ov.FleetWide)
 	}
 	// So does a runner filter, here for runners the fleet does not have.

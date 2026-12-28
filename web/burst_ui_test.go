@@ -34,7 +34,7 @@ const read_at = new Date().toISOString(), hm = new Date(read_at).toLocaleTimeStr
 const at = (x, st) => console.log(b.burstWords({ wanted: 5, as_of: read_at, day: day(0, 0, 0), ...x }, set, st).join(" / ").replaceAll(hm, "HH:MM").replace(/(HH:MM) [^ .,]+/g, "$1 ZONE"));
 for (const jobs of [1, 92]) at({ earlier_read: { jobs, read_at } });
 at({}, { asOf: "", why: "" });`)
-	const cost = "It counts only the time jobs waited too long, not how long they then run, so the real cost can be very different."
+	const cost = "It counts the time jobs waited too long and the VMs kept after a read that was not complete, not how long the jobs then run, so the real cost can be very different."
 	const none = "If cloud VMs were turned on, none would start now. DRY. / "
 	const five = "If cloud VMs were turned on, 5 would start now for jobs that have waited over 10 min. This is a dry run: nothing is started and nothing is spent. Read at HH:MM ZONE. / Too little of the last 24 hours is recorded to show a cost. / "
 	want := strings.Join([]string{

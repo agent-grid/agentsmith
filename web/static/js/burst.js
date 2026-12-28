@@ -75,7 +75,7 @@ export function burstWords(b, set, st = null) {
   // A time without a record is unknown, so it is never told as part of the day.
   const d = b.day, period = d && (d.hours_covered < 23.5 ? `the ${fmtNum(d.hours_covered, 1)} hours recorded of the last 24` : 'the last 24 hours');
   if (!d || !d.hours_covered) out.push('Too little of the last 24 hours is recorded to show a cost.');
-  else out.push(`${d.peak_vms ? `Rough cost for ${period}: ${usd(d.usd)} (your limit is ${usd(set.max_usd_per_day)} a day)${b.reason === 'hours_cap' ? `, for ${fmtNum(d.vm_hours, 1)} VM-hours (the hours of all VMs added up)` : ''}. It counts only the time jobs waited too long, not how long they then run, so the real cost can be very different. At most ${plural(d.peak_vms, 'VM', 'VMs')} at once.` : `In ${period}, no cloud VM would have started.`}${
+  else out.push(`${d.peak_vms ? `Rough cost for ${period}: ${usd(d.usd)} (your limit is ${usd(set.max_usd_per_day)} a day)${b.reason === 'hours_cap' ? `, for ${fmtNum(d.vm_hours, 1)} VM-hours (the hours of all VMs added up)` : ''}. It counts the time jobs waited too long and the VMs kept after a read that was not complete, not how long the jobs then run, so the real cost can be very different. At most ${plural(d.peak_vms, 'VM', 'VMs')} at once.` : `In ${period}, no cloud VM would have started.`}${
     d.peak_unserved ? ` Your limits would have kept up to ${plural(d.peak_unserved, 'job', 'jobs')} waiting at a time.` : ''}`);
   // read_at is the oldest of their reads.
   const e = b.earlier_read, at = e && clockOrStamp(e.read_at);
@@ -133,7 +133,7 @@ export function dryRunPanel(store, leave = () => {}) {
       kit.infoTip([
         'One cloud VM for each job that has waited too long, oldest first, up to your limits. A free runner of yours that can take one of these jobs saves a VM.',
         'Online runners that GitHub lists and no AgentSmith agent reports count too: a free one takes a job, and one with the labels under “Jobs that may use them” counts as a cloud VM.',
-        'The cost is a rough figure, not a bill or a forecast: only the time jobs waited too long, not how long they then run, at “Price of a VM an hour” under “More limits”.',
+        'The cost is a rough figure, not a bill or a forecast: the time jobs waited too long and the VMs kept after a read that was not complete, not how long the jobs then run, at “Price of a VM an hour” under “More limits”.',
         'Jobs on GitHub-hosted labels and jobs that name no label are left out.',
       ], { label: 'About on-demand runners', key: 'burst' })),
     body);
