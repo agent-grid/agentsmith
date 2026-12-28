@@ -130,6 +130,7 @@ const REASON = {
   guard_stale: 'its shutdown time in Azure was not renewed in the last 40 minutes',
   github_login: 'GitHub is read with a personal login',
   github_unreadable: 'GitHub can\'t be read',
+  too_much_to_read: 'making room would need too many reads at GitHub first',
   job_gone: 'no job needs this start any more: none still waits, or another start covers it',
   job_not_checked: 'its jobs could not be checked in time; a later decision goes on',
   server_error: 'the server failed; its log says more',
