@@ -199,7 +199,7 @@ func runFleetDialog(t *testing.T, scenario, check string) string {
 	if err := os.WriteFile(dom, []byte(`globalThis.GH_STATE = "connected";`+"\n"+fakeDOM), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return runJS(t, `await import("`+filepath.ToSlash(dom)+`");
+	return runJS(t, waitForJS+`await import("`+filepath.ToSlash(dom)+`");
 sessionStorage.setItem("agentsmith.mock", "`+scenario+`");
 sessionStorage.setItem("agentsmith.mock.authed", "1");
 globalThis.addEventListener = () => {}; globalThis.removeEventListener = () => {};
@@ -214,8 +214,6 @@ const d = f.openRunOnFleet(ctx, "acme/web");
 const find = (n, id) => n.attrs && n.attrs.id === id ? n : (n.kids || []).map(k => find(k, id)).find(Boolean);
 const text = n => n.textContent.replace(/\s+/g, " ");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-// A busy machine can be slower than any fixed wait: also wait for the result.
-const until = async ok => { for (let i = 0; i < 400 && !ok(); i++) await sleep(25); };
 `+check+`
 d.close();
 process.exit(0);`)
@@ -226,7 +224,7 @@ process.exit(0);`)
 // password field: Remember asks for it in "Confirm it's you".
 func TestFleetDialogRefreshKeepsInput(t *testing.T) {
 	t.Parallel()
-	got := runFleetDialog(t, "fleet", `await sleep(800); await until(() => find(d, "fleet-token"));
+	got := runFleetDialog(t, "fleet", `await waitFor(() => find(d, "fleet-token"), "the fleet token form");
 const token = find(d, "fleet-token"), remember = find(d, "fleet-remember");
 token.value = "asa_TESTTOKEN"; remember.checked = true; for (const l of remember.listeners.change || []) l();
 await sleep(1500); // several refreshes at 120 ms
@@ -243,7 +241,7 @@ console.log([t2 === token, t2.value, r2 === remember, r2.checked, text(d).includ
 // is no dialog and no password.
 func TestFleetRememberConfirmsPassword(t *testing.T) {
 	t.Parallel()
-	got := runFleetDialog(t, "fleet", `await sleep(800); await until(() => find(d, "fleet-token"));
+	got := runFleetDialog(t, "fleet", `await waitFor(() => find(d, "fleet-token"), "the fleet token form");
 const calls = [];
 const real = api.provision;
 api.provision = (repo, req) => { calls.push({ remember: !!req.remember, password: req.password ?? null }); return real(repo, req); };
@@ -256,21 +254,21 @@ token.value = "ghp_TESTTOKEN"; remember.checked = true; for (const l of remember
 const submitForm = () => { let f = token; while (f && f.tag !== "form") f = f.parent; for (const l of f.listeners.submit || []) l({ preventDefault() {} }); };
 // The mock repo's Release / notarize job matches these runners: tick the
 // release-lane acknowledgement first (TestFleetReleaseJobsNeedAck covers it).
-await sleep(500); await until(() => find(d, "fleet-ack-release"));
-const ackR = find(d, "fleet-ack-release");
-if (ackR) ackR.checked = true;
+await waitFor(() => find(d, "fleet-ack-release"), "the release acknowledgement");
+find(d, "fleet-ack-release").checked = true;
 const pwBox = () => { const c = inBody("confirm-password"); return c && (function p(n) { return n.tag === "input" && n.attrs.type === "password" ? n : (n.kids || []).map(p).find(Boolean); })(c); };
 const confirmSubmit = () => { const c = inBody("confirm-password"); const f = (function p(n) { return n.tag === "form" ? n : (n.kids || []).map(p).find(Boolean); })(c); for (const l of f.listeners.submit || []) l({ preventDefault() {} }); };
 submitForm();
 const out = ["OPEN:" + !!inBody("confirm-password")];
-pwBox().value = "wrong"; confirmSubmit(); await sleep(400); await until(() => { const c = inBody("confirm-password"); return c && text(c).includes("Wrong admin password"); });
+pwBox().value = "wrong"; confirmSubmit();
+await waitFor(() => inBody("confirm-password")?.textContent.includes("Wrong admin password"), "the wrong-password alert");
 out.push("WRONG:" + !!inBody("confirm-password") + ":" + JSON.stringify(pwBox().value) + ":" + token.value);
 const c = inBody("confirm-password");
 const cancel = (function p(n) { return n.tag === "button" && text(n).trim() === "Cancel" ? n : (n.kids || []).map(p).find(Boolean); })(c);
 for (const l of cancel.listeners.click || []) l();
 out.push("CANCEL:" + !!inBody("confirm-password") + ":" + token.value + ":" + remember.checked);
-submitForm(); pwBox().value = "right"; confirmSubmit(); await sleep(400);
-await until(() => !inBody("confirm-password") && text(d).includes("Adding runners"));
+submitForm(); pwBox().value = "right"; confirmSubmit();
+await waitFor(() => !inBody("confirm-password") && text(d).includes("Adding runners"), "runner provisioning after confirmation");
 out.push("RIGHT:" + !!inBody("confirm-password") + ":" + text(d).includes("Adding runners"));
 out.push("CALLS:" + JSON.stringify(calls));
 console.log(out.join(" "));`)
@@ -288,7 +286,7 @@ console.log(out.join(" "));`)
 // not the form (slot 2 on #160).
 func TestFleetDialogReopensOnResult(t *testing.T) {
 	t.Parallel()
-	got := runFleetDialog(t, "fleetdone", `await sleep(1200);
+	got := runFleetDialog(t, "fleetdone", `await waitFor(() => text(d).includes("Make it run"), "the fleet result");
 const s = text(d);
 console.log([s.includes("Make it run"), s.includes("Add runners on more machines"), s.includes("Choose machines"), s.includes("First job ran on mini-1")].join(" "));`)
 	if got != "true true false true" {
@@ -352,11 +350,11 @@ process.exit(0);`)
 // a release-lane job among them refuses to submit until it is acknowledged.
 func TestFleetReleaseJobsNeedAck(t *testing.T) {
 	t.Parallel()
-	got := runFleetDialog(t, "fleet", `await sleep(800); await until(() => find(d, "fleet-token"));
+	got := runFleetDialog(t, "fleet", `await waitFor(() => find(d, "fleet-token"), "the fleet token form");
 const calls = [];
 const real = api.provision;
 api.provision = (repo, req) => { calls.push(!!req.ack_release_jobs); return real(repo, req); };
-await sleep(600); await until(() => find(d, "fleet-ack-release"));
+await waitFor(() => find(d, "fleet-ack-release"), "the release acknowledgement");
 const s = text(d);
 const token = find(d, "fleet-token");
 token.value = "ghp_TESTTOKEN";
@@ -364,7 +362,7 @@ const submitForm = () => { let f = token; while (f && f.tag !== "form") f = f.pa
 submitForm(); await sleep(300);
 const blocked = text(d).includes("tick the acknowledgement") && calls.length === 0;
 find(d, "fleet-ack-release").checked = true;
-submitForm(); await sleep(600); await until(() => calls.length);
+submitForm(); await waitFor(() => text(d).includes("Adding runners"), "runner provisioning after acknowledgement");
 console.log([s.includes("These jobs could run on the new runners"), s.includes("Release / notarize"), s.includes("CI / test"), s.includes("CI / ui"),
   s.includes("Nightly / gpu"), s.includes("CI / lint"), s.includes("release lane"), s.includes("doesn't keep a job that asks for less"),
   s.includes("Workflows that haven't run"), blocked, JSON.stringify(calls)].join(" "));`)
@@ -407,11 +405,11 @@ process.exit(0);`)
 // (the mock's are Macs), and an invalid role says why the job list is gone.
 func TestFleetMatchesExampleAndInvalidRole(t *testing.T) {
 	t.Parallel()
-	got := runFleetDialog(t, "fleet", `await sleep(1400);
+	got := runFleetDialog(t, "fleet", `await waitFor(() => find(d, "fleet-ack-release"), "matching release jobs");
 const before = text(d);
 const role = find(d, "fleet-extra-label");
 role.value = "release-x"; for (const l of role.listeners.input || []) l();
-await sleep(600);
+await waitFor(() => text(d).includes("Can't list them until the role label is valid"), "the invalid role message");
 const after = text(d);
 console.log([before.includes("such as [self-hosted, macOS], away"), before.includes("[self-hosted, Linux], away"),
   after.includes("Can't list them until the role label is valid"), after.includes("These jobs could run on the new runners")].join(" "));`)

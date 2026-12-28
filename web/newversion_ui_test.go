@@ -115,8 +115,7 @@ eq("still pointer: reloads", reloads, 3);`)
 // answered again.
 func TestNewVersionReloadsOnLeavingTab(t *testing.T) {
 	t.Parallel()
-	runNewVersionJS(t, `
-const settled = () => new Promise(r => setTimeout(r, 300));
+	runNewVersionJS(t, waitForJS+`
 await serve("build-2");
 fire("keydown");
 await at(0);
@@ -124,11 +123,11 @@ eq("bar", says(), BAR);
 await serve("500");
 document.hidden = true;
 fire("visibilitychange");
-await settled();
+await new Promise(r => setTimeout(r, 300));
 eq("server down: reloads", reloads, 0);
 await serve("build-2");
 fire("visibilitychange");
-await settled();
+await waitFor(() => reloads, "the hidden tab to reload");
 eq("reloads", reloads, 1);`)
 }
 

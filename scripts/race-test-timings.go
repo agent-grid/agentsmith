@@ -53,6 +53,7 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 	decoder := json.NewDecoder(input)
 	result := report{Tests: []timing{}}
 	failedTests := make(map[string]bool)
+	running := make(map[string]bool)
 	started, paused := make(map[string]time.Time), make(map[string]bool)
 	last := make(map[string]string) // each test's latest log line
 	var skipped []string
@@ -81,6 +82,12 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 				}
 			}
 			continue
+		}
+		switch e.Action {
+		case "run":
+			running[e.Test] = true
+		case "pass", "fail", "skip":
+			delete(running, e.Test)
 		}
 		switch e.Action {
 		case "output":
@@ -114,6 +121,10 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 		}
 	}
 	if failed {
+		// A killed test binary ends none of the tests it was running.
+		for test := range running {
+			failedTests[test] = true
+		}
 		if err := printFailureLogs(input, failedTests); err != nil {
 			return err
 		}
@@ -151,7 +162,7 @@ func summarize(input io.ReadSeeker, path string, failed bool) error {
 }
 
 // Go's JSON mode records verbose output even from passing tests. On failure,
-// replay only package diagnostics and output associated with failed tests.
+// replay only package diagnostics and the output of failed and unfinished tests.
 func printFailureLogs(input io.ReadSeeker, failedTests map[string]bool) error {
 	if _, err := input.Seek(0, io.SeekStart); err != nil {
 		return err
