@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 	"github.com/agent-grid/agentsmith/internal/store"
 	"github.com/agent-grid/agentsmith/internal/testutil"
 )
@@ -149,8 +150,32 @@ func newLiveFixtureN(t *testing.T, n int) *liveFixture {
 	e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) { return l.az, nil }
 	l.scalerFixture = newScalerFixtureOn(t, e, n)
 	t.Cleanup(e.srv.Wait)
+	e.srv.scaler.holdOf = l.held
 	l.live(true, true)
 	return l
+}
+
+// held is a hold for every machine at once, for the tests of all other rules.
+func (l *liveFixture) held(ctx context.Context, machine string) (int64, error) {
+	st, now := l.e.st, l.e.srv.Now()
+	holds, err := st.ScalerHolds(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, h := range holds {
+		if h.MachineID != machine {
+			continue
+		}
+		err := st.ReleaseHold(ctx, h.ID, now, "test")
+		if errors.Is(err, store.ErrHoldSent) {
+			return h.ID, nil // another try of the same stop
+		}
+		if err := errors.Join(err, st.CloseHold(ctx, h.ID, now)); err != nil {
+			return 0, err
+		}
+	}
+	h, err := st.AskHold(ctx, machine, []scaler.Listener{{Scope: "acme", ID: 1, Name: "build"}}, now)
+	return h.ID, err
 }
 
 // live turns stops and starts on or off, past the gates.

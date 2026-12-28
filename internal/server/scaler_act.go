@@ -47,6 +47,7 @@ const (
 	refusedGitHub   = "github_unreadable"
 	refusedJobGone  = "job_gone" // none of the jobs behind a start still waits for a runner
 	refusedInternal = "server_error"
+	refusedNoHold   = "no_hold" // nobody holds new jobs back from the machine
 )
 
 // refusedFellBack is the error of a start after which Azure turned the machine
@@ -387,6 +388,15 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}
 	row.AzureID = vmID
 
+	hold := int64(0)
+	if stop {
+		if hold, err = s.scaler.holdOf(ctx, row.MachineID); err != nil {
+			return broken(err)
+		} else if hold == 0 {
+			return no(refusedNoHold, "")
+		}
+	}
+
 	power, err := s.scaler.azurePower(set.Azure)
 	if err != nil {
 		return no(refusedAzure, "")
@@ -451,7 +461,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}()
 	for range 3 {
 		before := *row
-		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, decided, set, restricted)
+		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, hold, decided, set, restricted)
 		if err != nil {
 			return broken(err)
 		}
@@ -522,7 +532,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
 	var listAt time.Time
@@ -582,7 +592,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	// The decision and its transaction must use the same policy, including
 	// other machines that are the only fallback for a route.
 	shared := func(m api.ScalerMachine) bool { return m.LinuxWakeLabels != nil }
-	check := store.ScalerCheck{}
+	check := store.ScalerCheck{Hold: hold}
 	if slices.ContainsFunc(original.Machines, shared) || slices.ContainsFunc(policy.Machines, shared) {
 		if !reflect.DeepEqual(original, policy) {
 			return false, readAt, scaler.Refusal{Reason: refusedOff}, nil
@@ -620,6 +630,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	err = s.Store.SendScalerAction(ctx, now, row, check)
 	if errors.Is(err, store.ErrScalerWork) {
 		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
+	}
+	if errors.Is(err, store.ErrNoHold) {
+		return false, readAt, scaler.Refusal{Reason: refusedNoHold}, nil
 	}
 	if errors.Is(err, store.ErrScalerSwitchedOff) {
 		return false, readAt, scaler.Refusal{Reason: refusedOff}, nil
@@ -683,6 +696,8 @@ type runnerNow struct {
 	name         string
 	online, busy bool
 	labels       []string
+	custom       []string // of labels, those that are not GitHub's own
+	kindsKnown   bool     // GitHub said of every label whether it is its own
 }
 
 // sharedList is one read of GitHub's runners of a scope, for every machine that
@@ -794,8 +809,16 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 			return nil, errors.New("GitHub did not say whether a runner is online or busy")
 		}
 		n := runnerNow{id: r.ID, name: r.Name, online: *r.Status == "online", busy: *r.Busy}
+		n.kindsKnown = true
 		for _, l := range r.Labels {
 			n.labels = append(n.labels, l.Name)
+			switch l.Type {
+			case "custom":
+				n.custom = append(n.custom, l.Name)
+			case "read-only":
+			default:
+				n.kindsKnown = false
+			}
 		}
 		list = append(list, n)
 	}

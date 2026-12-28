@@ -2494,15 +2494,21 @@ It never shows `azure` (tenant, client, file paths) or an `azure_id`. It has no 
 
 What was decided is checked again on what is read right before, and only then sent (`internal/server/scaler_act.go`). Starts and stops of one pass go in parallel, at most 20 stops at once. Every machine has its own goroutine, checks, timeouts and tries, so a slow or failed one holds up neither the others nor the next decision. A stop that is refused or fails leaves more on than planned, never less.
 
-1. The switch is on and the machine is on the list.
+1. The switch is on and the machine is on the list. A stop: the machine has a hold ("The hold before a stop").
 2. Azure: the machine has the tag and is `running` for a stop, off for a start.
 3. A start: GitHub is asked for the waiting job itself. It must be `queued` without a runner, and its run `queued` or `in_progress`. One job of the decision is enough; at most 5 are asked for.
 4. GitHub's runner lists are read now, for every runner of the machine. With them the rules above are applied once more: hold labels, reserved, draining, busy, idle time, waiting jobs, what must stay on, the limit and the most machines.
-5. The row is written, in one transaction with a last look at the switch. If the lists are more than 5 seconds old by then, or once the row is written, they are read again. Machines share a read only when it began after both were decided, at most 2 seconds ago.
+5. The row is written, in one transaction with a last look at the switch and, for a stop, at its hold. If the lists are more than 5 seconds old by then, or once the row is written, they are read again. Machines share a read only when it began after both were decided, at most 2 seconds ago.
 6. Azure is asked, once.
 7. Azure is read every 10 seconds until it says `running` or `deallocated`, and after a start until the machine is seen. Only then is it recorded; `starting` is not on. The first time a stop is confirmed marks the machine as stopped on purpose (§3.2, `scaler`), in the same transaction and once: a later look or a restart does not set it again. A start clears the mark when it is sent. A mark that can't be written is logged and holds nothing up.
 
-Anything not known refuses it, with a reason in the refusals: `switched_off`, `azure_unreadable`, `tag_missing`, `power_changed`, `github_login`, `github_unreadable`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job or idle time, the next decision tries again.
+**The hold before a stop.** GitHub can give a machine a job between the last look at it and the call to Azure, and that job would be lost. So a stop is sent only while new jobs are held back from the machine. AgentSmith changes no runner that it did not create or adopt: whoever owns the runners holds them, and AgentSmith writes down what it asked for (`scaler_holds`). Each hold is for one machine and one stop, and has a label of its own, `agentsmith-stop-<number>-<random>`, that is never used again. A machine has at most one that is not closed, and none is asked for while a start or stop of it is under way.
+
+- In the transaction that writes a stop, the hold must be this machine's, still wanted, asked for at most 15 minutes ago (`store.HoldSendFor`), and tied to no other stop. Every further try of the same stop asks this again. Without it there is no stop (`no_hold`); there is no way around it.
+- A hold is not released while the stop sent under it is not over.
+- **Nothing asks for a hold yet**, so no machine is stopped for real. A dry run needs none and decides as before.
+
+Anything not known refuses it, with a reason in the refusals: `switched_off`, `no_hold`, `azure_unreadable`, `tag_missing`, `power_changed`, `github_login`, `github_unreadable`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job or idle time, the next decision tries again.
 
 - While Azure says `stopping`, nothing is sent again, however long it takes. The machine counts as on and its compute is counted until Azure says `deallocated`.
 - An unclear answer may have worked, so the machine is read, not asked again. If Azure says after a minute that nothing happened, it is sent again, after every check. When Azure still says so after three tries, or 10 minutes after a start or 15 after a stop, it has `failed`, and the machine is not chosen again for an hour after that, however long ago it was decided (`start_failed`, `stop_failed`).

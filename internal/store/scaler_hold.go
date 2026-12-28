@@ -26,6 +26,13 @@ const (
 // ErrHoldOpen: the machine has a hold already, or a start or stop is under way.
 var ErrHoldOpen = errors.New("the machine is held or being started or stopped")
 
+// ErrNoHold: a stop without a hold of its machine that is wanted and recent.
+var ErrNoHold = errors.New("the machine is not held for this stop")
+
+// HoldSendFor is how long after it was asked for a hold a stop may be sent
+// under it. The runners' owner lets them go by themselves later than that.
+const HoldSendFor = 15 * time.Minute
+
 // ErrHoldSent: a stop was sent under the hold and is not over.
 var ErrHoldSent = errors.New("a stop under this hold is not over")
 
@@ -138,15 +145,16 @@ func (s *Store) CloseHold(ctx context.Context, id int64, now time.Time) error {
 
 // holdForStop ties the stop to the hold it is sent under, in the transaction
 // that writes the stop. Without a hold of this machine that is still wanted and
-// was asked for after oldest, there is no stop.
-func holdForStop(ctx context.Context, tx *sql.Tx, hold int64, machine string, action int64, oldest time.Time) error {
-	res, err := tx.ExecContext(ctx, `UPDATE scaler_holds SET action_id = ?1 WHERE id = ?2 AND machine_id = ?3 AND phase = 'hold' AND since >= ?4 AND action_id IN (0, ?1)`,
-		action, hold, machine, Unix(oldest))
+// was asked for in the last HoldSendFor, there is no stop.
+func holdForStop(ctx context.Context, tx *sql.Tx, hold int64, machine string, action int64, now time.Time) error {
+	res, err := tx.ExecContext(ctx, `UPDATE scaler_holds SET action_id = ?1 WHERE id = ?2 AND machine_id = ?3 AND phase = 'hold' AND since BETWEEN ?4 AND ?5 AND action_id IN (0, ?1)`,
+		action, hold, machine, Unix(now.Add(-HoldSendFor)), Unix(now))
 	if err != nil {
 		return err
 	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return errors.Join(err, ErrScalerSwitchedOff)
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		err = ErrNoHold
 	}
-	return nil
+	return err
 }

@@ -21,6 +21,7 @@ type OrgRunner struct {
 	Busy   *bool   `json:"busy"`
 	Labels []struct {
 		Name string `json:"name"`
+		Type string `json:"type"` // read-only (GitHub's own) or custom
 	} `json:"labels"`
 }
 

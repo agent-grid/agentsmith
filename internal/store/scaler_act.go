@@ -27,7 +27,8 @@ var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
 // its machine at now: a new row, or one more try of its row. The settings must
-// still allow it in the same transaction.
+// still allow it in the same transaction, and a stop needs its hold there
+// (ErrNoHold).
 func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.ScalerAction, check ScalerCheck) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -73,6 +74,11 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	} else if err := oneRow(tx.ExecContext(ctx, `UPDATE scaler_actions SET stage = 'sent', tried_at = ?, tries = ?, error = '' WHERE id = ? AND ended_at = 0 AND stage <> 'confirmed'`,
 		Unix(now), row.Tries, row.ID)); err != nil {
 		return err
+	}
+	if a.Action == "stop" {
+		if err := holdForStop(ctx, tx, check.Hold, a.MachineID, row.ID, now); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
