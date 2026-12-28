@@ -30,7 +30,7 @@ func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
 	var runners []runnerAnswer
 	for i, r := range p.Runners {
 		does := seen.runners[i].does(r, held)
-		runners = append(runners, runnerAnswer{r.ID, does, seen.runners[i].accepted})
+		runners = append(runners, runnerAnswer{r.ID, does})
 		if wrong == nil && does != should {
 			wrong = refuse(codeRunnerChanged).of(r.ID)
 		}
@@ -77,10 +77,9 @@ func (e *engine) found(o owner, id string) (pause, error) {
 
 // sight is what one look at the machine shows of one listed runner.
 type sight struct {
-	unit     unit
-	procs    []proc // in its cgroup and in those below it
-	frozen   bool
-	accepted string // log.go
+	unit   unit
+	procs  []proc // in its cgroup and in those below it
+	frozen bool
 }
 
 type view struct {
@@ -137,7 +136,6 @@ func (e *engine) look(o owner) (view, error) {
 			active = active || u.User != "" && accounts[u.User] && !u.ended()
 		}
 	}
-	v.stray = e.logs(o, v.runners)
 	if unknown {
 		v.stray = refuse(codeRunnerUnknown)
 	} else if active {

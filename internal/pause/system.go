@@ -16,7 +16,6 @@ type system interface {
 	Frozen(cgroup string) (bool, error)
 	Condition(service string) error // nil if systemd starts the service only without the hold
 	Account(name string, gids []int) (account, error)
-	Log(listener proc) ([]byte, error) // the end of the log that it writes, in whole lines (log.go)
 
 	Pin(pid int) (pinned, error)
 	Freeze(service string) error

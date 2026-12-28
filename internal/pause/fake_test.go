@@ -37,7 +37,6 @@ type fake struct {
 	hold   bool
 	audit  []string
 	timers map[string]timer
-	logs   map[int]string  // log_test.go
 	out    strings.Builder // what the command logs
 
 	still   time.Duration // since when anything is stopped or frozen without a seal
@@ -347,9 +346,6 @@ func (f *fake) frozen(when string) {
 		if !l.Stopped || !f.ice[l.Cgroup] {
 			f.t.Fatalf("%s: %s is not frozen", when, s)
 		}
-		if f.took(s) {
-			f.t.Fatalf("%s: %s is frozen with a job that it took", when, s)
-		}
 	}
 	for _, p := range f.procs {
 		if strings.HasSuffix(p.Exe, "/Runner.Worker") {
@@ -458,9 +454,6 @@ func (f *fake) Account(name string, gids []int) (account, error) {
 func (f *fake) Freeze(service string) error {
 	if err := f.step("Freeze"); err != nil {
 		return err
-	}
-	if f.took(service) {
-		f.t.Fatal("a listener is frozen that has just taken a job")
 	}
 	u := f.units[service]
 	if u.Active != "active" {
