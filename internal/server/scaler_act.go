@@ -418,7 +418,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		return no(refusedPower, string(vm.Power))
 	}
 
-	restricted := stop && set.Machines[i].LinuxWakeLabels != nil
+	restricted := stop && (set.Machines[i].LinuxWakeLabels != nil || roomStop(row))
 	cred, ok, err := s.scalerCredential(ctx)
 	switch {
 	case err != nil:
@@ -537,10 +537,12 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
 func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+	room := roomStop(row)
+	check := store.ScalerCheck{Hold: hold}
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
 	var listAt time.Time
-	if restrictedStop {
+	if restrictedStop || room {
 		// Start the clock before the first job read. Even a shared runner
 		// listing must be newer than the last jobs response.
 		readAt = s.Now()
@@ -550,6 +552,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		// three full batches on a saturated queue only delays other reads.
 		jobCtx, done := context.WithTimeout(bounded, scalerSendAge-1500*time.Millisecond)
 		jobs, err = s.jobsBeforeStop(jobCtx, client, row.MachineID)
+		if err == nil && room {
+			err = s.roomJob(jobCtx, client, row, jobs)
+		}
 		timedOut := jobCtx.Err() != nil
 		done()
 		switch {
@@ -579,6 +584,11 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		s.Log.Warn("GitHub could not be read right before a start or stop", "machine_id", row.MachineID, "err", err)
 		return false, readAt, scaler.Refusal{Reason: refusedGitHub}, nil
 	}
+	if room {
+		if check.Room, err = s.Store.RoomVersion(ctx); err != nil {
+			return false, readAt, why, err
+		}
+	}
 	in, p, policy, err := s.inputNow(ctx, fresh, listAt)
 	if err != nil {
 		return false, readAt, why, err
@@ -596,8 +606,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	// The decision and its transaction must use the same policy, including
 	// other machines that are the only fallback for a route.
 	shared := func(m api.ScalerMachine) bool { return m.LinuxWakeLabels != nil }
-	check := store.ScalerCheck{Hold: hold}
-	if slices.ContainsFunc(original.Machines, shared) || slices.ContainsFunc(policy.Machines, shared) {
+	if room || slices.ContainsFunc(original.Machines, shared) || slices.ContainsFunc(policy.Machines, shared) {
 		if !reflect.DeepEqual(original, policy) {
 			return false, readAt, scaler.Refusal{Reason: refusedOff}, nil
 		}
@@ -615,7 +624,13 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 			return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
 		}
 	}
-	if why = scaler.Recheck(in, row.MachineID, row.Action == "stop", requires); why.Reason != "" {
+	if room {
+		in.Now = s.Now()
+		why = scaler.RecheckRoom(in, row.MachineID, row.Requires, row.Detail, row.Demand)
+	} else {
+		why = scaler.Recheck(in, row.MachineID, row.Action == "stop", requires)
+	}
+	if why.Reason != "" {
 		return false, readAt, why, nil
 	}
 	i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID && m.Listed })
@@ -628,7 +643,7 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 		}
 		row.Takes = current
 	}
-	if row.Action == "stop" && check.WakeLabels != nil {
+	if row.Action == "stop" && (check.WakeLabels != nil || room) {
 		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
 		}

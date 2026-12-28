@@ -190,7 +190,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	secs := func(d time.Duration) *int64 { v := int64(d / time.Second); return &v }
 	newRow := func(a scaler.Action) api.ScalerAction {
 		row := api.ScalerAction{At: now, MachineID: a.Machine, Action: action[a.Stop], Kind: kind(a.Stop), Refused: a.Refused,
-			Requires: a.Requires, Demand: a.Demand, Takes: a.Takes, USDPerHour: a.USDPerHour, Steps: a.Steps}
+			Requires: a.Requires, Demand: a.Demand, Takes: a.Takes, USDPerHour: a.USDPerHour, Steps: a.Steps, Detail: a.Room}
 		if a.Stop {
 			since := now.Add(-a.Idled)
 			due := since.Add(in.Settings.Idle)
@@ -205,7 +205,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 		if live(a.Stop) {
 			act = append(act, row) // written when it is sent
 		} else {
-			row.Detail = detail
+			row.Detail = cmp.Or(row.Detail, detail)
 			rows = append(rows, row)
 		}
 	}
@@ -484,6 +484,9 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 	for _, rm := range p.machines {
 		m, pending := f.machine(rm, listed[rm.row.ID]).After(in.Known[rm.row.ID])
 		m.WakeLabels = wake[m.ID]
+		if m.Listed && in.Settings.Starts && len(in.Demand) > 0 {
+			m.RoomUnknown = p.read == nil || p.readDown() || !roomRoutes(now, rm, in.Demand, needs, ambiguous)
+		}
 		if m.WakeLabels != nil {
 			if rm.current && rm.row.LastSeenAt != nil {
 				m.Heartbeat = rm.row.LastSeenAt.Truncate(time.Second)

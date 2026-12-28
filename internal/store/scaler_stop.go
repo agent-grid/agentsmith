@@ -18,7 +18,8 @@ type ScalerCheck struct {
 	Policy         *api.ScalerSettings // when the decision involved shared routes
 	WakeLabels     []string
 	Listeners      []StopListener
-	Hold           int64 // of a stop: the hold it is sent under
+	Hold           int64       // of a stop: the hold it is sent under
+	Room           RoomVersion // only for an ordinary stop making room
 }
 
 type StopListener struct {
