@@ -383,7 +383,7 @@ func (s *Server) toolListJobs(ctx context.Context, raw json.RawMessage) (any, in
 		if i > 0 {
 			out.Resume = append(out.Resume, jobCursor(records[i-1]))
 		}
-		row := jobRow(r.Job)
+		row := jobRow(r.Job, s.mcpNow())
 		row.ForkPR = r.ForkPR
 		out.Items = append(out.Items, row)
 	}
@@ -405,7 +405,7 @@ func (s *Server) toolGetJob(ctx context.Context, raw json.RawMessage) (any, int,
 		return nil, 0, mcp.Errorf("unknown job %d; call list_jobs", a.JobID)
 	}
 	j := records[0]
-	row := jobRow(j.Job)
+	row := jobRow(j.Job, s.mcpNow())
 	row.ForkPR = j.ForkPR
 	frozen, err := s.jobsFrozenSince(ctx)
 	if err != nil {
@@ -832,7 +832,7 @@ func (s *Server) toolRecentFailures(ctx context.Context, raw json.RawMessage) (a
 	if a.Group != nil && !*a.Group {
 		out.Items = []mcp.JobRow{}
 		for _, r := range failed[:min(limit, len(failed))] {
-			row := jobRow(r.Job)
+			row := jobRow(r.Job, s.mcpNow())
 			row.ForkPR = r.ForkPR
 			out.Items = append(out.Items, row)
 		}
