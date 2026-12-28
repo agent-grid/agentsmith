@@ -372,3 +372,38 @@ func TestGuardAlerts(t *testing.T) {
 		})
 	}
 }
+
+// Several machines are one alert, with the earliest time, and it goes away
+// when they are renewed again.
+func TestGuardAlertsOfSeveral(t *testing.T) {
+	t.Parallel()
+	l := newLiveFixture(t)
+	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.GuardLeadS = 3600 })
+	l.hub(func() { l.runner[0].Busy, l.runner[1].Busy = true, true })
+	look := func(minutes ...int) {
+		t.Helper()
+		for i, m := range minutes {
+			at := l.e.now().Add(time.Duration(m) * time.Minute).UTC().Format("1504")
+			l.schedule(i, func(s *azureSchedule) { s.Clock = at })
+		}
+		l.e.srv.readGuards(t.Context())
+		l.e.advance(5 * time.Minute)
+	}
+	l.renew(300)
+	look(300, 200)
+	look(300, 200)
+	due := l.e.now().Add(195 * time.Minute).UTC().Format("15:04")
+	for range 9 {
+		look()
+	}
+	l.e.srv.renewAppToken(t.Context())
+	l.minute()
+	l.wantAlerts("guard_ends")
+	alerts, err := l.e.srv.scalerMessages(t.Context(), l.e.now())
+	if err != nil || len(alerts) != 1 || !strings.Contains(alerts[0].Text, "2 machines") || !strings.Contains(alerts[0].Text, due+" UTC") {
+		t.Errorf("want 2 machines and %s: %v %v", due, alerts, err)
+	}
+	look(300, 300)
+	l.minute()
+	l.wantAlerts()
+}
