@@ -56,6 +56,8 @@ await page("a runner drains", o => { o.runners.draining = 1; o.live_runners.busy
 await page("an idle runner drains", o => { o.runners.draining = 1; });
 await page("drains outside the filter", o => { github(6, 6)(o); o.live.running_serving = 4; o.live_runners.busy_draining = 2; o.runner_scope = { scoped: true, groups: ["linux-build"], groups_status: "ok" }; });
 await page("a job on an offline machine", o => { github(6, 6)(o); o.live.running_serving = 5; });
+await page("one job, on another runner", o => { github(1, 1)(o); o.live.running_serving = 0; });
+await page("only a draining runner", o => { o.machines.busy = 1; o.runners.busy = 1; o.runners.draining = 1; o.live_runners = { busy: 0, busy_draining: 1, idle_machines: 7 }; });
 await page("draining runners, agree", o => { github(8, 8)(o); o.live.running_serving = 6; o.live_runners.busy_draining = 2; o.runners.draining = 2; });
 await page("older server, drains", o => { o.old = true; github(5, 5)(o); o.runners.draining = 1; });
 await page("project, queue late", (o, d) => { d.sel.repos = o.repos = ["acme/web"]; o.live_runners = { busy: 0, busy_maybe: 3, idle_machines: 4 }; Object.assign(o.github.queue, { read_at: ago(250), failed: true, display_stale: true }); });
@@ -95,8 +97,10 @@ process.exit(0);`)
 		"agree, more elsewhere":       {"Jobs running 8 6 with agent 0 without 2 elsewhere GitHub read 45s ago"},
 		"a runner drains":             {"Jobs running More than GitHub showed 6 from busy runners GitHub showed 0 , 45s ago"},
 		"an idle runner drains":       {six},
-		"drains outside the filter":   {"Jobs running More than GitHub showed 6 from busy runners fleet-wide GitHub showed 6 , 45s ago 2 of them on draining or offline machines All with agent"},
-		"a job on an offline machine": {"Jobs running More than GitHub showed 6 from busy runners GitHub showed 6 , 45s ago 1 of them on a draining or offline machine All with agent"},
+		"drains outside the filter":   {"Jobs running More than GitHub showed 6 from busy runners fleet-wide GitHub showed 6 , 45s ago 2 of them on other runners All with agent"},
+		"a job on an offline machine": {"Jobs running More than GitHub showed 6 from busy runners GitHub showed 6 , 45s ago 1 of them on another runner All with agent"},
+		"one job, on another runner":  {"6 from busy runners GitHub showed 1 , 45s ago On another runner With agent"},
+		"only a draining runner":      {"last GitHub read, 45s ago · 1 busy runner reported by agents"},
 		"draining runners, agree":     {"Jobs running 8 All with agent GitHub read 45s ago"},
 		"older server, drains":        {"Jobs running More than GitHub showed 6 from busy runners GitHub showed 5 , 45s ago"},
 		"project, queue late":         {"Jobs running 0 As of", "3 busy runners may be on these"},

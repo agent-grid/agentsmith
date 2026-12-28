@@ -31,7 +31,7 @@ import { liveTiles, mayBe } from '../livecards.js';
 import { timingPanel } from '../machine_timing.js';
 import { costTile, costWarning } from '../costs.js';
 import { windowTiles, minutesSplit, outsideProviders, minText, shareText } from '../windowcards.js';
-import { clock, lastRead, stamp, timeSlot, zoneCaption } from '../clock.js';
+import { clock, clockOrStamp, lastRead, stamp, timeSlot, zoneCaption } from '../clock.js';
 
 // The Overview's windows; the server says which it offers now (90d once job
 // history reaches back 60 days, Overview.windows).
@@ -154,9 +154,9 @@ export function liveState(d) {
   const stale = staleSync(d.github), staleWaits = staleQueue(d.github), at = waitsTo(stale, d.github);
   const oldest = created ? waitedS(d.live, at) : 0;
   // The runners the agents report busy, against the running jobs GitHub showed
-  // on the same machines, online and not draining (#744): its other jobs say
-  // nothing about these runners. sure: they can only be on these jobs; maybe:
-  // some could be other projects', or idle by now.
+  // on the same runners: up, on a machine that is online and not draining
+  // (#744). Its other jobs say nothing about these runners. sure: they can only
+  // be on these jobs; maybe: some could be other projects', or idle by now.
   // all: the busy runners are every running job, as GitHub showed none elsewhere
   // and no draining runner is busy. A server without those two numbers: every
   // job on a machine with an agent, and any drain may hide one.
@@ -165,7 +165,7 @@ export function liveState(d) {
   const known = !stale || !!stale.asOf;
   const apart = running > beside || draining;
   const behind = !known ? null : sure > beside ? (maybe || apart ? 'some' : 'all') : sure + maybe > beside ? 'maybe' : null;
-  return { rows: d.running || [], scoped: !!d.runner_scope?.scoped, sure, maybe, behind, stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, apartOnFleet: onFleet - beside, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
+  return { rows: d.running || [], scoped: !!d.runner_scope?.scoped, sure, maybe, draining: d.live_runners?.busy_draining || 0, behind, stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, apartOnFleet: onFleet - beside, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
 const SCALER_WORDS = {
@@ -446,7 +446,7 @@ function liveRow(d, ls, fw, opts) {
 // The Live jobs table without a row. It says that nothing runs or waits only
 // when the read is current and complete and no runner is busy either.
 function noLiveJobs(d, ls) {
-  const old = ls.stale || ls.staleWaits, sure = d.live_runners ? ls.sure : d.runners.busy || 0;
+  const old = ls.stale || ls.staleWaits, sure = d.live_runners ? ls.sure + ls.draining : d.runners.busy || 0;
   const busy = [sure ? `${fmtNum(sure)} busy ${sure === 1 ? 'runner' : 'runners'} reported by agents` : null, ls.maybe ? mayBe(ls.maybe, sure > 0) : null].filter(Boolean).join(' · ');
   if (old) return `${old.asOf ? `Nothing was running or waiting ${asOf(old.asOf)}` : 'Running and waiting jobs are not known: GitHub has not synced yet'}${busy ? ` · ${busy}` : '.'}`;
   if (!busy && !ls.unread) return 'Nothing running or waiting.';
@@ -784,18 +784,26 @@ function panelWith(headKids, right, body, flush = false) {
 // columns: live work (state, wait so far, time running) and finished work
 // (result, queue time, duration, when it finished).
 // A time so far, in seconds: muted "elapsed" styling, no trailing ellipsis.
-function elapsedCell(s, title) {
-  return isNum(s) ? h('span', { class: 'elapsed', title }, fmtDur(s)) : null;
+function elapsedCell(s, title, at) {
+  return isNum(s) ? h('span', { class: 'elapsed', title }, fmtDur(s), at ? h('span', { class: 'small' }, ` at ${at}`) : null) : null;
 }
 
-function liveTable(jobs) {
+// A row the last read did not bring says in the cell when it was read: a touch
+// screen shows no tooltip. Outdated as a whole (ls.stale), the panel says it.
+function waitedCell(j, ls) {
+  const sec = t => Math.floor(Date.parse(t) / 1000); // reads are stored in seconds
+  const earlier = !ls.stale && j.confirmed_at && ls.readAt && sec(j.confirmed_at) < sec(ls.readAt);
+  return elapsedCell(ui.waitedSoFar(j), ui.waitedTitle(j), earlier ? clockOrStamp(j.confirmed_at) : null);
+}
+
+function liveTable(jobs, ls) {
   return ui.table([
     { label: 'State', cell: j => jobPill(j) },
     { label: 'Job', cell: j => ui.jobNameCell(j) },
     { label: 'Repo', cell: j => h('span', { class: 'mono' }, j.repo), cls: 'trunc' },
     { label: 'Workflow', cell: j => j.workflow, cls: 'trunc' },
     { label: 'Ran on', cell: j => ui.ranOnCell(j) },
-    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : j.unconfirmed ? unconfirmedCell(j) : elapsedCell(ui.waitedSoFar(j), 'Waited when GitHub was last read for this job')) },
+    { label: 'Waited', num: true, title: ui.QUEUE_HELP, cell: j => (j.status === 'in_progress' ? ui.queueCell(j) : j.unconfirmed ? unconfirmedCell(j) : waitedCell(j, ls)) },
     { label: 'Running for', num: true, cell: j => (j.status !== 'in_progress' ? null : j.unconfirmed || j.probably_finished_at ? unconfirmedCell(j) : elapsedCell(elapsed(j.started_at), 'Running so far')) },
   ], jobs, { rowKey: j => `job:${j.id}`, rowHref: ui.jobHref });
 }
@@ -917,7 +925,7 @@ export function view(ctx, data) {
     ls.total && (!ls.stale || ls.stale.asOf) ? h('span', { class: 'muted small' }, `${ls.behind && ls.behind !== 'maybe' ? 'GitHub showed ' : ''}${fmtNum(ls.running)} running${note(ls.runningEarlier)} · ${fmtNum(ls.waiting)} waiting${note(ls.waitingEarlier)}${ls.finished ? ` · ${fmtNum(ls.finished)} probably finished` : ''}${ls.unconfirmed ? ` · ${fmtNum(ls.unconfirmed)} not confirmed${pauseWhy(d.github) ? ' (GitHub sync paused)' : ''}` : ''}`) : null,
     cut ? h('span', { class: 'muted small', 'data-scope': 'live-cut' }, `Showing the first ${ls.rows.length} of ${ls.total}`) : null];
   main.appendChild(panelWith(liveHead, cut ? kit.action({ label: 'View in Jobs', href: OPEN_JOBS_HREF, icon: 'arrow-right', small: true }) : null,
-    ls.rows.length ? liveTable(ls.rows) : kit.emptyState({ text: noLiveJobs(d, ls), action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
+    ls.rows.length ? liveTable(ls.rows, ls) : kit.emptyState({ text: noLiveJobs(d, ls), action: { label: 'View jobs', href: '#/jobs', small: true }, inline: true }),
     true));
 
   // The Jobs page goes back 30 days.
