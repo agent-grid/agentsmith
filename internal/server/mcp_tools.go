@@ -343,6 +343,7 @@ func mcpOpenJobs(g api.GitHubStatus, now, until time.Time) mcp.OpenJobs {
 	}
 	if q := g.Queue; q != nil {
 		out.RunsUnread, out.ListCapped, out.NeverSynced = q.RunsUnread, q.ListCapped, q.NeverSynced
+		out.QueuePauseReason, out.QueuePausedUntil = q.PauseReason, mcp.TimePtr(q.PausedUntil)
 	}
 	if !g.Stale {
 		if at := store.QueueCompleteAsOf(g.Queue, now); at != nil && at.After(until) {
@@ -394,6 +395,7 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && !g.Stale
 	if q := g.Queue; q != nil {
 		out.QueueReadAt, out.QueueStale, out.QueuePauseReason = mcp.TimePtr(q.ReadAt), store.QueueStale(q, now), q.PauseReason
+		out.QueuePausedUntil = mcp.TimePtr(q.PausedUntil)
 		if q.ReadAt != nil {
 			out.QueueAgeS = secondsSince(now, *q.ReadAt)
 		}

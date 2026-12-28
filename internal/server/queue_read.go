@@ -142,7 +142,8 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 	if err != nil {
 		return delay, err
 	}
-	q.IntervalS, q.PauseReason, q.PausedUntil = interval, "", nil
+	last := q
+	q.IntervalS, q.PauseReason, q.PausedUntil, q.PausedSince = interval, "", nil, nil
 	// The clock was set back: unless this read succeeds, there is none.
 	if q.ReadAt != nil && store.Ahead(*q.ReadAt, now) {
 		q.ReadAt = nil
@@ -160,6 +161,7 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 		// The failure of the last read is not this credential's: said on, it
 		// would name the wrong cause (#673). Stops stay held by the read's age.
 		q.Failed, q.LastError, q.FailedSince, q.IncompleteSince = false, "", nil, nil
+		s.notePause(ctx, last, &q, now, key)
 		return delay, s.Store.SaveQueueRead(ctx, q)
 	}
 	limit, err := s.hourlyLimit(ctx, cred)
@@ -195,6 +197,7 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 		}
 		q.Failed, q.LastError = true, c.err
 	}
+	s.notePause(ctx, last, &q, now, key)
 	if !ok || ctx.Err() != nil {
 		return delay, s.Store.SaveQueueRead(ctx, q)
 	}
@@ -210,6 +213,31 @@ func (s *Server) fastRead(ctx context.Context, now time.Time, inSync bool) (time
 		s.Log.Warn("could not record queue sample")
 	}
 	return delay, nil
+}
+
+// notePause fills in since when q, the state after a fast read begun at now, is
+// paused; last is the state before it. The log gets one line when a pause begins
+// or its reason changes, and one when it is over, never one for each read that a
+// pause skips. last is stored, so a restart in between makes no difference.
+// key is that of the budget, for GitHub's remaining count.
+func (s *Server) notePause(ctx context.Context, last api.QueueRead, q *api.QueueRead, now time.Time, key string) {
+	since := last.PausedSince
+	if last.PauseReason == "" || since == nil || store.Ahead(*since, now) { // or the clock was set back
+		since = &now
+	}
+	switch {
+	case q.PauseReason != "":
+		q.PausedSince = since
+		if q.PauseReason != last.PauseReason {
+			args := []any{"reason", q.PauseReason, "until", *q.PausedUntil}
+			if b, err := s.readGitHubBudget(ctx, key); err == nil && b.Remaining != nil {
+				args = append(args, "remaining", *b.Remaining)
+			}
+			s.Log.Info("the fast queue read is paused", args...)
+		}
+	case last.PauseReason != "":
+		s.Log.Info("the fast queue read is no longer paused", "reason", last.PauseReason, "paused_s", int(now.Sub(*since).Seconds()))
+	}
 }
 
 // queueWasRead stores the time of a read of the queue that began at readAt,
