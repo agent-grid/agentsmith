@@ -64,7 +64,14 @@ The dashboard runs on macOS and Linux; on Windows every key file is refused.
 
 No CI runner may run as that account, and no runner account may be able to read that directory or become that account.
 
-**Renewal.** The certificate above ends after 90 days. Once it has ended the dashboard no longer signs in and neither starts nor stops anything. To renew, make a new key and certificate the same way in a new directory, upload the new certificate with `--append`, point the settings at the new files, check that the dashboard can read the machines, then remove the old certificate from the app registration and delete the old files.
+**Renewal.** The certificate above ends after 90 days. Once it has ended the dashboard no longer signs in and neither starts nor stops anything. To renew:
+
+1. Make a new key and certificate the same way in a new directory, and upload the new certificate with `--append`.
+2. Move both new files over the old ones, at the paths in the settings. The dashboard needs no restart and no change of its settings: it reads the files again from 14 days before the end, and whenever Azure refuses the sign-in. Until both are replaced and fit together it keeps the certificate it has, and the warning says what is wrong with the files.
+3. If you renew earlier than that, before the warning shows, restart the dashboard. Until then it uses the old certificate, and the next step would check the wrong one.
+4. Check that the warning about the certificate is gone and the dashboard can read the machines. Then remove the old certificate from the app registration.
+
+You can also point the settings at the new files instead. While a machine is being started or stopped that is refused, unless Azure can't be read.
 
 ## 3. The rights, per machine
 

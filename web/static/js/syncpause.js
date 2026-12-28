@@ -6,6 +6,17 @@ import * as kit from './kit/index.js';
 import { CONNECT_HREF } from './ghstate.js';
 import { clock } from './clock.js';
 
+// What AgentSmith itself used of its two hourly caps, as facts of the sync
+// details; none when not known.
+export function requestsUsed(g) {
+  const u = g.requests_used;
+  if (!u) return [];
+  return [
+    ['Sync requests, 1 h', `${fmtNum(u.sync)} of ${fmtNum(u.sync_cap)}`],
+    ['Queue read requests, 1 h', `${fmtNum(u.queue)} of ${fmtNum(u.queue_cap)}`],
+  ];
+}
+
 const left = g => (isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : 'few');
 
 // The reason, in one sentence; null when GitHub sync is not paused.

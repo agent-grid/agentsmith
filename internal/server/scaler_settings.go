@@ -272,10 +272,14 @@ func changeScaler(ctx context.Context, st *store.Store, passwordHash, actor stri
 			if a.Kind != api.ScalerAuto || a.Error != "" || slowAction(a, now) {
 				continue
 			}
-			if next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
+			// The last look could not read the VM. That says nothing of the
+			// action, so it opens only what can repair the read: the sign-in and
+			// the VM's id.
+			unread := a.StartReadError != nil && *a.StartReadError != ""
+			if !unread && next.Azure != cur.Azure || slices.ContainsFunc(next.Machines, func(m api.ScalerMachine) bool {
 				// Once removed, there is no earlier label list to prove
 				// that re-entry is at least as restrictive.
-				return m.MachineID == a.MachineID && (m.AzureID != a.AzureID && otherVM(cur, m) || moreWakeLabels(cur, m) ||
+				return m.MachineID == a.MachineID && (!unread && m.AzureID != a.AzureID && otherVM(cur, m) || moreWakeLabels(cur, m) ||
 					!slices.ContainsFunc(cur.Machines, func(old api.ScalerMachine) bool { return old.MachineID == m.MachineID }))
 			}) {
 				return cur, &conflictError{"scaler_action_open", "A machine is being started or stopped. Turn starts and stops off, and change this when it is over."}

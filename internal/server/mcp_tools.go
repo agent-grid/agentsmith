@@ -204,14 +204,7 @@ func (s *Server) toolFleetSummary(ctx context.Context, raw json.RawMessage) (any
 		out.QueueTrend = append(out.QueueTrend, mcp.QueueDay{Day: q.Day, JobsStarted: q.JobsStarted, N: q.N,
 			P50S: mcp.Seconds(q.P50S), P95S: mcp.Seconds(q.P95S), P99S: mcp.Seconds(q.P99S), Over5m: q.Over5m, Over5mPct: mcp.PctPtr(q.Over5mPct), Partial: q.Partial})
 	}
-	// Configured: there is a credential that can poll now (SPEC.md §4.1.1).
-	if cred, err := s.pollingCredential(ctx); err == nil {
-		ov.GitHub.Configured = cred.usable()
-		out.GitHub = mcpSync(ov.GitHub, s.Now())
-		if cred.usable() {
-			out.GitHub.Credential = cred.Source
-		}
-	}
+	out.GitHub.Credential = ov.GitHub.Source // that can poll now, as Configured (SPEC.md §4.1.1)
 	if att, err := s.attention(ctx); err == nil {
 		out.AttentionCount = ptr(len(att.Items))
 	} else if ctx.Err() != nil {
@@ -350,6 +343,7 @@ func mcpOpenJobs(g api.GitHubStatus, now, until time.Time) mcp.OpenJobs {
 	}
 	if q := g.Queue; q != nil {
 		out.RunsUnread, out.ListCapped, out.NeverSynced = q.RunsUnread, q.ListCapped, q.NeverSynced
+		out.QueuePauseReason, out.QueuePausedUntil = q.PauseReason, mcp.TimePtr(q.PausedUntil)
 	}
 	if !g.Stale {
 		if at := store.QueueCompleteAsOf(g.Queue, now); at != nil && at.After(until) {
@@ -388,6 +382,9 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out := mcp.SyncState{Configured: g.Configured, LastSuccessAt: mcp.TimePtr(g.LastSuccessAt), NextRetryAt: mcp.TimePtr(g.NextRetryAt),
 		PollIntervalS: g.PollIntervalS, RequestsPerHour: g.RequestsPerHour,
 		SlowedBy: g.SlowedBy, NextSyncAt: mcp.TimePtr(g.NextSyncAt), Note: slowedNote(g)}
+	if u := g.RequestsUsed; u != nil {
+		out.RequestsUsed = &mcp.RequestsUsed{Sync: u.Sync, SyncCap: u.SyncCap, Queue: u.Queue, QueueCap: u.QueueCap}
+	}
 	if g.LastError != "" {
 		out.Error = syncErrorCode(g.LastError)
 	}
@@ -398,6 +395,7 @@ func mcpSync(g api.GitHubStatus, now time.Time) mcp.SyncState {
 	out.OK = g.Configured && out.Error == "" && g.LastSuccessAt != nil && !g.Stale
 	if q := g.Queue; q != nil {
 		out.QueueReadAt, out.QueueStale, out.QueuePauseReason = mcp.TimePtr(q.ReadAt), store.QueueStale(q, now), q.PauseReason
+		out.QueuePausedUntil = mcp.TimePtr(q.PausedUntil)
 		if q.ReadAt != nil {
 			out.QueueAgeS = secondsSince(now, *q.ReadAt)
 		}

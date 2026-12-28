@@ -25,7 +25,7 @@ import { lucide } from '../icons/lucide.js';
 import * as warnings from '../warnings.js';
 import { CREDENTIAL_WORD, tokenBanner, tokenWarning } from '../tokensource.js';
 import { syncNow } from '../syncnow.js';
-import { pauseBanner, pausedUntil, pauseWhy, slowedWords, slowedWhy } from '../syncpause.js';
+import { pauseBanner, pausedUntil, pauseWhy, requestsUsed, slowedWords, slowedWhy } from '../syncpause.js';
 import { staleSync, staleQueue, unreadRuns, asOf, asOfClock, waitsTo, staleLine, staleMark, sinceThen, staleCapability, LIVE_NOTE } from '../stale.js';
 import { liveTiles, mayBe } from '../livecards.js';
 import { timingPanel } from '../machine_timing.js';
@@ -378,6 +378,7 @@ function syncStatus(ctx, g) {
     CREDENTIAL_WORD[g.source] ? ['Signs in with', CREDENTIAL_WORD[g.source]] : null,
     ['Watched repos', String(g.watched_repos)],
     ['API requests left', isNum(g.rate_remaining) ? fmtNum(g.rate_remaining) : kit.dash()],
+    ...requestsUsed(g),
     g.next_retry_at ? ['Next retry', clock(g.next_retry_at)] : null,
     slowed ? ['Slowed', slowedWhy(g)] : null,
   ]);

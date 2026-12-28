@@ -224,7 +224,7 @@ func TestGuardOnEveryStart(t *testing.T) {
 	for m := range reflect.TypeFor[machinePower]().Methods() {
 		methods = append(methods, m.Name)
 	}
-	if want := []string{"CertExpires", "DeallocateOnce", "Operation", "Read", "Schedule", "Start", "StartOnce"}; !slices.Equal(methods, want) {
+	if want := []string{"CertExpires", "CertStarts", "DeallocateOnce", "Operation", "Read", "Schedule", "Start", "StartOnce"}; !slices.Equal(methods, want) {
 		t.Errorf("machinePower has %q, want %q: one that starts a machine belongs behind startGuard and into starts below", methods, want)
 	}
 	starts := map[string]int{"Start": 3, "StartOnce": 4} // their number of arguments

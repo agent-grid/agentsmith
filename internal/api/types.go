@@ -1422,6 +1422,10 @@ type GitHubStatus struct {
 	// request cap in effect (Settings.GitHubSync says how they come about).
 	PollIntervalS   int `json:"poll_interval_s,omitempty"`
 	RequestsPerHour int `json:"requests_per_hour,omitempty"`
+	// RequestsUsed is how much of its caps this server has used with Source.
+	// Computed on every read, while RateRemaining and RequestsPerHour can be the
+	// last sync's, so its caps are in it. Absent without a usable credential.
+	RequestsUsed *GitHubRequests `json:"requests_used,omitempty"`
 	// SlowedBy says why the next sync comes later than PollIntervalS, at
 	// NextSyncAt: GitHubPauseReserve (GitHub's remaining count is falling) or
 	// GitHubPauseBudget (the hourly cap). Not a pause: polling goes on.
@@ -1438,6 +1442,21 @@ type GitHubStatus struct {
 	// Queue is the state of the queue read (SPEC.md §3.1 "Queue read").
 	// Computed on every read; absent until GitHub is configured.
 	Queue *QueueRead `json:"queue,omitempty"`
+}
+
+// GitHubRequests counts the server's own GitHub requests of the last 61 minutes
+// (SPEC.md §3.1 "Own request budget"), sent with the credential that it syncs
+// with. One that GitHub answered 304 is free and not in it. Nor is anything sent
+// with another token, by this server or by other tools, even of the same login.
+type GitHubRequests struct {
+	// Sync is the full sync's, with discovery and all else that is not in Queue.
+	// Discovery doesn't stop at SyncCap, so Sync can be above it.
+	Sync    int `json:"sync"`
+	SyncCap int `json:"sync_cap"`
+	// Queue is the fast queue read's, with the scaler's checks. QueueCap is its
+	// own cap, on top of the other.
+	Queue    int `json:"queue"`
+	QueueCap int `json:"queue_cap"`
 }
 
 // QueueRead says how old the waiting and running jobs are. They are read by
@@ -1468,6 +1487,9 @@ type QueueRead struct {
 	// its own pause (GitHubStatus.PauseReason) and still refreshes ReadAt.
 	PauseReason string     `json:"pause_reason,omitempty"`
 	PausedUntil *time.Time `json:"paused_until,omitempty"`
+	// PausedSince is when the first of the fast reads in a row began that did
+	// not run, or not to its end, because of a pause.
+	PausedSince *time.Time `json:"paused_since,omitempty"`
 	// Stale: there is no read, or ReadAt is older than 90 seconds
 	// (store.QueueStaleAfter). Nothing acts on the waiting and running jobs
 	// then: no machine is started or stopped. Computed on every read.
