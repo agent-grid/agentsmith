@@ -165,7 +165,7 @@ export function liveState(d) {
   const known = !stale || !!stale.asOf;
   const apart = running > beside || draining;
   const behind = !known ? null : sure > beside ? (maybe || apart ? 'some' : 'all') : sure + maybe > beside ? 'maybe' : null;
-  return { rows: d.running || [], scoped: !!d.runner_scope?.scoped, sure, maybe, behind, stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
+  return { rows: d.running || [], scoped: !!d.runner_scope?.scoped, sure, maybe, behind, stale, staleWaits, unread: unreadRuns(d.github), readAt: d.github.queue?.read_at || d.github.last_success_at || '', at, total, waiting, pending, running, onFleet, apartOnFleet: onFleet - beside, onOwn, oldest, allQueued, unconfirmed, finished, waitingEarlier, runningEarlier };
 }
 
 const SCALER_WORDS = {
