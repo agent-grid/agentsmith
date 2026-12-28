@@ -158,6 +158,8 @@ func (s *Server) scalerMessages(ctx context.Context, now time.Time) ([]api.Scale
 				why = " (" + a.Error + ")"
 			}
 			add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "The %s of %s had no effect%s. It is left alone for an hour.", a.Action, name(a.MachineID), why)
+		case ended && a.Ended == scaler.EndOn && a.Error == scaler.ErrShort:
+			add("no_effect", mcp.SeverityWarning, a.MachineID, a.EndedAt, "%s started, but ten minutes later it had no free runner for every job it was started for. Another machine may start for the rest.", name(a.MachineID))
 		case ended && a.Ended == scaler.EndGone:
 			add("vm_gone", mcp.SeverityWarning, a.MachineID, a.EndedAt, "Azure has no VM under the id of %s: the %s was given up, and it counts as off. Take it off the list, or correct its Azure id.", name(a.MachineID), a.Action)
 		case a.Stage == store.ScalerConfirmed && set.Mode == api.ScalerOff: // closeStarts ends it

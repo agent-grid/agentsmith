@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/scaler"
 )
 
 // The scaler's settings, last decision and rows (SPEC.md §3.10).
@@ -99,10 +100,17 @@ func scalerState(ctx context.Context, q queryer) (raw string, err error) {
 	return raw, err
 }
 
+// ScalerEnd is how an open row ended. Covers, unless nil, are the jobs that a
+// start which ended "on" still covers: it has no listener for its others.
+type ScalerEnd struct {
+	How    string
+	Covers []string
+}
+
 // RecordScaler stores a decision made at at: the state in place of prev, the new
 // rows, and how open ones ended. All or nothing; ErrScalerMoved when the state
 // is no longer prev.
-func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, state any, rows []api.ScalerAction, ended map[int64]string) error {
+func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, state any, rows []api.ScalerAction, ended map[int64]ScalerEnd) error {
 	next, err := json.Marshal(state)
 	if err != nil {
 		return err
@@ -133,7 +141,8 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 		WHERE (at > ?1 OR confirmed_at > ?1 OR ended_at > ?1) AND (ended_at = 0 OR ended = 'failed')`, Unix(at), Unix(s.now().Add(ClockSlack))); err != nil {
 		return err
 	}
-	for id, how := range ended {
+	for id, end := range ended {
+		how := end.How
 		if how == "on" { // a runner is online: the machine is on, whatever Azure answered
 			if _, err := scalerPowerTx(ctx, tx, id, true, at); err != nil {
 				return err
@@ -147,6 +156,15 @@ func (s *Store) RecordScaler(ctx context.Context, at time.Time, prev string, sta
 				return err
 			}
 			continue
+		}
+		if end.Covers != nil {
+			covers, err := json.Marshal(end.Covers)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET takes_json = ?, error = ? WHERE id = ? AND ended_at = 0`, string(covers), scaler.ErrShort, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE scaler_actions SET ended_at = ?, ended = ? WHERE id = ? AND ended_at = 0`, Unix(at), how, id); err != nil {
 			return err

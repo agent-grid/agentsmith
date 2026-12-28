@@ -32,7 +32,12 @@ type scalerFixture struct {
 	uptime time.Duration // as the agents say; 0: they do not
 	cred   string        // what the runner lists were read with
 	drain  map[int]*api.DrainReport
+	// second is another runner of build-1, "build-1-b", as GitHub and its agent
+	// have it; nil: there is none.
+	second *store.RunnerState
 }
+
+const secondID = 201
 
 func newScalerFixture(t *testing.T) *scalerFixture {
 	t.Helper()
@@ -141,7 +146,11 @@ func (f *scalerFixture) beat() {
 		h.OS, h.Arch = "linux", "amd64"
 		h.UptimeS = uint64(f.uptime / time.Second)
 		r := api.RunnerState{RootHash: strings.Repeat("abcdef0123456789"[i:i+1], 12), Name: buildN(i) + "-a", GitHubRunnerID: int64(101 + i), Scope: "acme", Listener: !f.down[i], Busy: f.agent[i]}
-		if code, out := f.e.heartbeat(f.token[i], api.Heartbeat{SentAt: f.e.now().Add(-f.ahead), Host: h, RunnersOK: true, Runners: []api.RunnerState{r}, Drain: f.drain[i]}); code != http.StatusOK {
+		runners := []api.RunnerState{r}
+		if f.second != nil && i == 0 {
+			runners = append(runners, api.RunnerState{RootHash: "fedcba987654", Name: "build-1-b", GitHubRunnerID: secondID, Scope: "acme", Listener: f.second.Online, Busy: f.second.Busy})
+		}
+		if code, out := f.e.heartbeat(f.token[i], api.Heartbeat{SentAt: f.e.now().Add(-f.ahead), Host: h, RunnersOK: true, Runners: runners, Drain: f.drain[i]}); code != http.StatusOK {
 			f.t.Fatalf("heartbeat: %d %s", code, out)
 		}
 	}
@@ -196,6 +205,9 @@ func (f *scalerFixture) groups(at time.Time) {
 		if id := int64(101 + i); n != "" {
 			g.Members[id], g.Names[id], g.States[id] = f.labels[i], n, f.runner[i]
 		}
+	}
+	if f.second != nil {
+		g.Members[secondID], g.Names[secondID], g.States[secondID] = f.labels[0], "build-1-b", *f.second
 	}
 	if _, err := f.e.st.DB.Exec(`DELETE FROM github_runner_groups`); err != nil {
 		f.t.Fatal(err)

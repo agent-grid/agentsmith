@@ -151,6 +151,7 @@ export function actionResult(a) {
   // Not sent again, and a stop given up because the machine got work: the reason is in error.
   if (a.ended === 'dropped') return a.error ? `Not sent: ${why(a.error)}` : 'Not sent again';
   if (a.ended === 'work') return a.error ? `Not stopped: ${why(a.error)}` : 'Not stopped: it worked again';
+  if (a.ended === 'on' && a.error === 'listeners_short') return 'Came on without a runner for every job';
   if (a.ended) return ENDED[a.ended] || a.ended;
   if (a.kind === 'dry_run') return 'Dry run';
   return STAGE[a.stage] || a.stage || 'Decided';

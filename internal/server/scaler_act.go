@@ -186,7 +186,7 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 	}
 	in.Stale = true // only what is over is asked
 	ended := map[int64]string{}
-	for _, e := range scaler.Decide(in).Ended {
+	for _, e := range scaler.Decide(in).Ended { // in is stale, so none ends short
 		ended[e.ID] = e.How
 	}
 	over = map[int64]bool{}
@@ -194,7 +194,9 @@ func (s *Server) closeStarts(ctx context.Context, open []api.ScalerAction) (over
 		how := ended[a.ID]
 		if how == "" && slowAction(a, now) {
 			how = scaler.EndFailed
-			if slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == a.MachineID && m.Power == scaler.On && m.WakeLabels == nil }) {
+			if slices.ContainsFunc(in.Machines, func(m scaler.Machine) bool {
+				return m.ID == a.MachineID && m.Power == scaler.On && (m.WakeLabels == nil || in.Back(a.ID))
+			}) {
 				how = scaler.EndDone
 			}
 		}

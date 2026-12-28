@@ -254,7 +254,7 @@ func TestMissingListenerReplacementAtSend(t *testing.T) {
 	if _, _, err := s.ConfirmScalerAction(ctx, a, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordScaler(ctx, now, "", struct{}{}, nil, map[int64]string{a.ID: scaler.EndMissing}); err != nil {
+	if err := s.RecordScaler(ctx, now, "", struct{}{}, nil, map[int64]ScalerEnd{a.ID: {How: scaler.EndMissing}}); err != nil {
 		t.Fatal(err)
 	}
 	start("a", "1", ErrScalerClaimed)
@@ -275,4 +275,43 @@ func TestMissingListenerReplacementAtSend(t *testing.T) {
 		t.Fatal(woken, err)
 	}
 	start("c", "2", nil)
+}
+
+// A start that ended without a listener for each of its jobs keeps those it
+// covers, and no others, up to the transaction before the next send.
+func TestShortStartReleasesTheRestAtSend(t *testing.T) {
+	s := openTokens(t)
+	ctx, now := t.Context(), time.Unix(1750000000, 0)
+	set := api.DefaultScalerSettings()
+	set.Mode, set.StartEnabled = api.ScalerDryRun, true
+	set.Machines = []api.ScalerMachine{{MachineID: "a"}, {MachineID: "b"}}
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	start := func(machine string, want error, jobs ...string) api.ScalerAction {
+		t.Helper()
+		a := api.ScalerAction{At: now, MachineID: machine, Action: "start", Takes: jobs}
+		if err := s.SendScalerAction(ctx, now, &a, ScalerCheck{}); !errors.Is(err, want) {
+			t.Fatalf("start %s for %q: %v, want %v", machine, jobs, err, want)
+		}
+		return a
+	}
+	a := start("a", nil, "1", "2")
+	// Job 2 was the one checked right before the send.
+	if _, err := s.DB.Exec(`UPDATE scaler_actions SET trigger_json='{"id":2}' WHERE id=?`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ConfirmScalerAction(ctx, a, now); err != nil {
+		t.Fatal(err)
+	}
+	start("b", ErrScalerClaimed, "2")
+	if err := s.RecordScaler(ctx, now, "", struct{}{}, nil, map[int64]ScalerEnd{a.ID: {How: scaler.EndOn, Covers: []string{"1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if woken, _, err := s.ScalerWoken(ctx, now, true); err != nil || !woken["1"] || woken["2"] {
+		t.Fatal(woken, err)
+	}
+	start("b", ErrScalerClaimed, "1")
+	start("b", ErrScalerClaimed, "1", "2")
+	start("b", nil, "2")
 }

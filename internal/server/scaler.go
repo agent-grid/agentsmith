@@ -252,9 +252,9 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 	if in.Settings.Stops {
 		next.SlowStops = slowStopTimes(last, next, settings.Scaler)
 	}
-	ended := map[int64]string{}
+	ended := map[int64]store.ScalerEnd{}
 	for _, e := range d.Ended {
-		ended[e.ID] = e.How
+		ended[e.ID] = store.ScalerEnd{How: e.How, Covers: d.Short[e.ID]}
 	}
 	if err := s.Store.RecordScaler(ctx, now, prev, next, rows, ended); err != nil {
 		if errors.Is(err, store.ErrScalerMoved) {

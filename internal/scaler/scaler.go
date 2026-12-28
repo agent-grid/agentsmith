@@ -267,8 +267,10 @@ func (in Input) AwaitingListeners() map[string]bool {
 		}
 		for _, m := range in.Machines {
 			if m.ID == o.Machine && m.Listed && m.WakeLabels != nil && m.Power == On &&
-				m.Heartbeat.After(o.Confirmed) && !in.returned(m, o) {
-				out[m.ID] = true
+				m.Heartbeat.After(o.Confirmed) {
+				if _, came, _ := in.returned(m, o); !came {
+					out[m.ID] = true
+				}
 			}
 		}
 	}
@@ -286,7 +288,7 @@ func (in Input) ReleasedStarts() []int64 {
 		for _, m := range in.Machines {
 			if m.Listed && m.ID == o.Machine {
 				m, _ = m.After(in.Known[m.ID])
-				if m.Power != On || !in.returned(m, o) {
+				if _, _, all := in.returned(m, o); m.Power != On || !all {
 					ids = append(ids, o.ID)
 				}
 			}
@@ -319,6 +321,10 @@ const (
 	EndWork    = "work"             // the machine worked again
 	EndGone    = "gone"             // the cloud has no such machine any more
 )
+
+// ErrShort is the error of a start that ended on without a listener for each of
+// its jobs: it covers only those it keeps.
+const ErrShort = "listeners_short"
 
 // End closes an Open.
 type End struct {
@@ -428,6 +434,9 @@ type Decision struct {
 	Actions  []Action
 	Refusals []Refusal
 	Ended    []End
+	// Short has the jobs that a start which ended on still covers, when it lacks
+	// a listener for others of its Takes.
+	Short    map[int64][]string
 	Misses   map[int64]ListenerMiss
 	Mismatch []Mismatch
 	States   []State
@@ -546,7 +555,23 @@ func (d *decider) settle() {
 	}
 	for _, o := range d.in.Open {
 		m, listed := d.machine(o.Machine)
-		how := ""
+		how, late := "", o.Expired(d.in.Now)
+		covered, came, all := d.in.returned(m, o)
+		// Its only replacement is spent: releasing it would not start another.
+		for _, id := range o.Takes {
+			if d.in.Replace[id] != "" && !slices.Contains(covered, id) {
+				covered = append(covered, id)
+			}
+		}
+		// Some of its listeners are back and others are not. Those that are keep
+		// their jobs.
+		short := func() string {
+			if d.out.Short == nil {
+				d.out.Short = map[int64][]string{}
+			}
+			d.out.Short[o.ID] = append([]string{}, covered...)
+			return EndOn
+		}
 		switch {
 		case o.Failed:
 			failed := d.failed
@@ -567,12 +592,17 @@ func (d *decider) settle() {
 			case !listed && o.Expired(d.in.Now):
 				how = EndDone
 			case !listed || m.Power != On:
-			case d.in.returned(m, o):
+			case all:
 				how = EndOn
 			case m.WakeLabels != nil && !o.Confirmed.IsZero() && d.missing(o):
 				how, d.failed[o.Machine] = EndMissing, true
-			case o.Expired(d.in.Now) && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
-				how, d.failed[o.Machine] = EndFailed, true
+			case late && !slices.ContainsFunc(m.Slots, func(s Slot) bool { return s.ListAt.Before(o.due()) }):
+				switch {
+				case !came:
+					how, d.failed[o.Machine] = EndFailed, true
+				case !d.in.Stale: // an old queue can still list a job that a listener has
+					how = short()
+				}
 			}
 		case o.Stop && listed && m.Power == Off:
 			how = EndOff
@@ -590,18 +620,28 @@ func (d *decider) settle() {
 			if m.OnFrom.After(since) {
 				since = m.OnFrom
 			}
-			if d.in.returned(m, o) {
+			switch {
+			case all:
 				how = EndOn
-			} else if d.in.Now.Sub(since) >= StartTimeout {
+			case d.in.Now.Sub(since) < StartTimeout:
+			case !came:
 				how = EndFailed
+			case !d.in.Stale:
+				how = short()
 			}
 		case !d.in.Stale && d.in.Now.Sub(o.At) >= d.window()+d.in.Settings.Idle && !slices.ContainsFunc(o.Takes, func(id string) bool { return waits[id] }):
 			how = EndDone
 		}
 		// A late request with an unknown outcome still owns its jobs.
 		// Include successes here until they enter the stored history.
-		if !o.Stop && (how == EndOn || how == "" && !o.Expired(d.in.Now)) {
-			for _, id := range o.Takes {
+		if !o.Stop && (how == EndOn || how == "") {
+			claimed := o.Takes
+			if _, short := d.out.Short[o.ID]; short || late && came {
+				claimed = covered
+			} else if late {
+				claimed = nil
+			}
+			for _, id := range claimed {
 				d.claims[id] = true
 			}
 		}
@@ -647,36 +687,91 @@ func (d *decider) missing(o Open) bool {
 	return false
 }
 
-// The cloud can be running and a different listener busy before the one
-// wanted has come back. Its route survives job reassignment and restarts.
-func (in Input) returned(m Machine, o Open) bool {
+// returned is what became of the jobs that o was sent for, on its machine m.
+// Each one that still waits needs a listener of its own that is back and could
+// take it now: one at work, even on another of these jobs, says nothing of the
+// next. covered has those, and the jobs that left the queue. came: a listener
+// for the start's own route is back, or one for a job that waits. all: nothing
+// more is expected. The route survives job reassignment and restarts.
+func (in Input) returned(m Machine, o Open) (covered []string, came, all bool) {
 	after := cmp.Or(o.Sent, o.At)
-	ready := func(req string) bool {
-		return slices.ContainsFunc(m.Slots, func(s Slot) bool {
-			if req != "" && !s.Serves[req] {
-				return false
-			}
-			if m.WakeLabels != nil {
-				return m.Heartbeat.After(after) && s.Online && s.ListAt.After(after)
-			}
-			return s.Online || s.Working || s.AgentWorking
-		})
+	var free []Slot
+	back := func(req string) (yes bool) {
+		return slices.ContainsFunc(m.Slots, func(s Slot) bool { return (req == "" || s.Serves[req]) && m.back(s, after) })
 	}
-	// A successful action covers all its assignments. A different runner,
-	// even a working one, cannot establish that for a waiting route.
-	waiting := false
-	for _, w := range in.Demand {
-		if slices.Contains(o.Takes, w.ID) {
-			waiting = true
-			if !ready(w.Requires) {
-				return false
-			}
+	for _, s := range m.Slots {
+		if s.Online && !s.Working && !s.AgentWorking && m.back(s, after) {
+			free = append(free, s)
 		}
 	}
-	if m.WakeLabels != nil {
-		return ready(o.Requires)
+	var waiting []Demand
+	for _, w := range in.Demand {
+		if slices.Contains(o.Takes, w.ID) {
+			waiting = append(waiting, w)
+		}
 	}
-	return waiting || m.AgentBusy || ready("") || o.DryRun && m.Busy == Working
+	got := match(free, waiting)
+	for _, id := range o.Takes {
+		if got[id] || !slices.ContainsFunc(waiting, func(w Demand) bool { return w.ID == id }) {
+			covered = append(covered, id)
+		}
+	}
+	came = back(o.Requires)
+	all = came
+	if m.WakeLabels == nil {
+		came = came || len(got) > 0
+		all = len(waiting) > 0 || m.AgentBusy || back("") || o.DryRun && m.Busy == Working
+	}
+	return covered, came, all && len(got) == len(waiting)
+}
+
+// Back: the listener that start id was made for is back, whether or not each of
+// its jobs has one.
+func (in Input) Back(id int64) bool {
+	return slices.ContainsFunc(in.Open, func(o Open) bool {
+		return o.ID == id && slices.ContainsFunc(in.Machines, func(m Machine) bool {
+			_, came, _ := in.returned(m, o)
+			return m.ID == o.Machine && came
+		})
+	})
+}
+
+// back: s is a listener that was seen after the start at after.
+func (m Machine) back(s Slot, after time.Time) bool {
+	if m.WakeLabels != nil {
+		return m.Heartbeat.After(after) && s.Online && s.ListAt.After(after)
+	}
+	return s.Online || s.Working || s.AgentWorking
+}
+
+// match gives as many jobs as possible a slot of their own, the first first:
+// a job that has one can move to another slot, but never loses it to a later one.
+func match(slots []Slot, jobs []Demand) map[string]bool {
+	holder := make([]int, len(slots))
+	for i := range holder {
+		holder[i] = -1
+	}
+	var place func(j int, tried []bool) bool
+	place = func(j int, tried []bool) bool {
+		for i, s := range slots {
+			if tried[i] || !s.Serves[jobs[j].Requires] {
+				continue
+			}
+			tried[i] = true
+			if holder[i] < 0 || place(holder[i], tried) {
+				holder[i] = j
+				return true
+			}
+		}
+		return false
+	}
+	got := map[string]bool{}
+	for j, w := range jobs {
+		if place(j, make([]bool, len(slots))) {
+			got[w.ID] = true
+		}
+	}
+	return got
 }
 
 // window is how long demand waits for a machine being started.

@@ -27,8 +27,9 @@ const (
 var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
 
 // Before starts required distinct assignments, the job actually checked
-// could be outside Takes. Include it for ownership without rewriting history.
-const assignedJobs = `CASE WHEN a.trigger_json IS NOT NULL AND
+// could be outside Takes. Include it for ownership without rewriting history,
+// but not for a start that ended without a listener for each of its jobs.
+const assignedJobs = `CASE WHEN a.trigger_json IS NOT NULL AND a.error<>'listeners_short' AND
 	CAST(json_extract(a.trigger_json, '$.id') AS TEXT) NOT IN (SELECT value FROM json_each(a.takes_json))
 	THEN json_insert(a.takes_json, '$[#]', CAST(json_extract(a.trigger_json, '$.id') AS TEXT))
 	ELSE a.takes_json END`
