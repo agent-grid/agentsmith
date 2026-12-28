@@ -14,10 +14,11 @@ import (
 // ScalerCheck is the policy from the last recheck. A restricted stop also
 // names each registration and the repositories checked for new work.
 type ScalerCheck struct {
-	Policy     *api.ScalerSettings // when the decision involved shared routes
-	WakeLabels []string
-	Listeners  []StopListener
-	Hold       int64 // of a stop: the hold it is sent under
+	ReleasedStarts []int64             // confirmed starts past their deadline, still without a runner
+	Policy         *api.ScalerSettings // when the decision involved shared routes
+	WakeLabels     []string
+	Listeners      []StopListener
+	Hold           int64 // of a stop: the hold it is sent under
 }
 
 type StopListener struct {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -24,6 +25,57 @@ const (
 // ErrScalerSwitchedOff: starts or stops were turned off, the machine left the
 // list or got another azure_id, or another start or stop of it is under way.
 var ErrScalerSwitchedOff = errors.New("the scaler may not do this now")
+
+// Before starts required distinct assignments, the job actually checked
+// could be outside Takes. Include it for ownership without rewriting history.
+const assignedJobs = `CASE WHEN a.trigger_json IS NOT NULL AND
+	CAST(json_extract(a.trigger_json, '$.id') AS TEXT) NOT IN (SELECT value FROM json_each(a.takes_json))
+	THEN json_insert(a.takes_json, '$[#]', CAST(json_extract(a.trigger_json, '$.id') AS TEXT))
+	ELSE a.takes_json END`
+
+// Spent replacements count even on failure. Compare action IDs, not
+// timestamps: a decision may release and reassign a job in the same second.
+const missingListeners = `WITH missing AS (
+	SELECT j.value AS job, MIN(a.id) AS first_id
+	FROM scaler_actions a, json_each(` + assignedJobs + `) j
+	WHERE a.kind='auto' AND a.action='start' AND a.ended='failed' AND a.error='listener_missing'
+	GROUP BY j.value
+) `
+
+// ScalerWoken returns jobs with a successful start or a spent replacement,
+// and the original machine excluded from each replacement. Look back to
+// job creation even across gaps in queue coverage. A dry run never spends
+// a real wake. Administrative closure ("done") proves no listener returned.
+func (s *Store) ScalerWoken(ctx context.Context, since time.Time, live bool) (map[string]bool, map[string]string, error) {
+	rows, err := s.DB.QueryContext(ctx, missingListeners+`SELECT j.value, a.machine_id, COALESCE(a.id=m.first_id,0)
+		FROM scaler_actions a, json_each(`+assignedJobs+`) j
+		LEFT JOIN missing m ON m.job=j.value
+		WHERE (a.ended_at >= ? OR (a.ended_at=0 AND a.stage='confirmed')) AND a.action='start'
+		AND ((a.kind='auto' AND a.refused='' AND (a.ended='on' OR (a.stage<>'' AND a.id>=m.first_id)))
+			OR (? AND a.kind='dry_run' AND a.ended='on'))`, Unix(since), !live)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	replace := make(map[string]string)
+	for rows.Next() {
+		var id, machine string
+		var first bool
+		if err := rows.Scan(&id, &machine, &first); err != nil {
+			return nil, nil, err
+		}
+		if first {
+			replace[id] = machine
+		} else {
+			out[id] = true
+		}
+	}
+	return out, replace, rows.Err()
+}
+
+// ErrScalerClaimed means another machine has already taken this demand.
+var ErrScalerClaimed = errors.New("another start already covers the job")
 
 // SendScalerAction writes, right before Azure is asked, that a starts or stops
 // its machine at now: a new row, or one more try of its row. The settings must
@@ -54,6 +106,37 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	if a.Action == "stop" && check.WakeLabels != nil {
 		if err := check.recheckStop(ctx, tx, a.MachineID, now, set.IdleS); err != nil {
 			return err
+		}
+	}
+	// Different machines can reach this transaction with overlapping
+	// decisions. Ignore the same row on retry and the exact confirmed
+	// late rows released by the final check. A success always wins.
+	if a.Action == "start" {
+		if len(a.Takes) == 0 {
+			return ErrScalerClaimed
+		}
+		ids, err := json.Marshal(a.Takes)
+		if err != nil {
+			return err
+		}
+		released, err := json.Marshal(check.ReleasedStarts)
+		if err != nil {
+			return err
+		}
+		var claimed bool
+		if err := tx.QueryRowContext(ctx, missingListeners+`SELECT EXISTS (
+			SELECT 1 FROM scaler_actions a, json_each(`+assignedJobs+`) j
+			LEFT JOIN missing m ON m.job=j.value
+			WHERE a.kind='auto' AND a.stage<>'' AND a.action='start' AND a.id<>?
+			AND j.value IN (SELECT value FROM json_each(?))
+			AND (a.ended='on' OR a.id>m.first_id
+				OR (a.id=m.first_id AND a.machine_id=?)
+				OR (a.ended_at=0 AND (a.stage<>'confirmed' OR NOT EXISTS (
+					SELECT 1 FROM json_each(?) WHERE value=a.id)))))`, a.ID, string(ids), a.MachineID, string(released)).Scan(&claimed); err != nil {
+			return err
+		}
+		if claimed {
+			return ErrScalerClaimed
 		}
 	}
 	// No other one of this machine.

@@ -303,17 +303,17 @@ func TestScalerStartsOnceForAWaitingJob(t *testing.T) {
 	for range 5 {
 		f.minute()
 	}
-	f.wantRows("start 1", "start 2")
-	if n := strings.Count(logs.String(), "msg=scaler"); n != 2 {
+	f.wantRows("start 1")
+	if n := strings.Count(logs.String(), "msg=scaler"); n != 1 {
 		t.Errorf("%d log lines, want one per decision:\n%s", n, logs)
 	}
 	st := f.read()
-	a := st.Actions[1]
+	a := st.Actions[0]
 	if a.Kind != "dry_run" || *a.WaitedS < 121 || !slices.Equal(a.Demand, []string{"1"}) || !slices.Equal(a.Takes, []string{"1"}) || id != 1 ||
-		a.Requires != "acme/web: linux, self-hosted, size-s" || *a.USDPerHour != 0.01 || len(a.Steps) != 2 || a.Steps[1].Machines != 2 || *a.Steps[0].WaitS != 40 {
+		a.Requires != "acme/web: linux, self-hosted, size-s" || *a.USDPerHour != 0.01 || len(a.Steps) != 2 || a.Steps[1].Machines != 1 || *a.Steps[0].WaitS != 40 {
 		t.Errorf("row %+v", a)
 	}
-	if st.On != 2 || st.Machines[0].State != "would_start" || st.Machines[0].Region != "north" || st.Machines[0].Name == "" || st.TagChecked || st.USDLimit != 100 {
+	if st.On != 1 || st.Machines[0].State != "would_start" || st.Machines[0].Region != "north" || st.Machines[0].Name == "" || st.TagChecked || st.USDLimit != 100 {
 		t.Errorf("status %+v", st)
 	}
 	// A dry run never says that a machine was turned on.
@@ -363,7 +363,7 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 		} else if st.QueueReadAt == nil || st.QueueAgeS == nil {
 			t.Errorf("%s: read at %v, age %v", name, st.QueueReadAt, st.QueueAgeS)
 		}
-		f.wantRows("start 1 jobs_stale", "start 2 jobs_stale") // once
+		f.wantRows("start 1 jobs_stale") // once
 	}
 	// The last sync did not read this job, only one before: no demand.
 	f.e.advance(time.Minute)
@@ -372,9 +372,9 @@ func TestScalerNeedsAFreshRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sample()
-	f.wantRows("start 1 jobs_stale", "start 2 jobs_stale")
+	f.wantRows("start 1 jobs_stale")
 	f.minute()
-	f.wantRows("start 1 jobs_stale", "start 2 jobs_stale", "start 1", "start 2")
+	f.wantRows("start 1 jobs_stale", "start 1")
 }
 
 func TestScalerStops(t *testing.T) {
@@ -532,7 +532,7 @@ func TestScalerOffNeedsAListAfterTheLastHeartbeat(t *testing.T) {
 	f.sample()
 	f.wantRows("start 1 power_unknown", "start 2 power_unknown")
 	f.minute()
-	if got := f.rows(); !slices.Equal(got[2:], []string{"start 1", "start 2"}) {
+	if got := f.rows(); !slices.Equal(got[2:], []string{"start 1"}) {
 		t.Errorf("%q", got)
 	}
 }
@@ -607,6 +607,10 @@ func TestScalerRestart(t *testing.T) {
 	f.minute()
 	f.job("queued", "", time.Hour)
 	f.minute()
+	before, err := f.e.st.ScalerActions(t.Context(), 10)
+	if err != nil || len(before) != 1 || !slices.Equal(before[0].Takes, []string{"1"}) {
+		t.Fatalf("expected one assigned start before restart, got %+v, %v", before, err)
+	}
 	now := f.e.srv.Now
 	srv, err := New(f.e.srv.Cfg, f.e.st, f.e.srv.Log)
 	if err != nil {
@@ -618,8 +622,8 @@ func TestScalerRestart(t *testing.T) {
 	f.sync()
 	f.sample()
 	rows, err := f.e.st.ScalerActions(t.Context(), 10)
-	if err != nil || len(rows) != 2 {
-		t.Errorf("%d rows after a restart, want 2: %v", len(rows), err)
+	if err != nil || len(rows) != 1 || rows[0].ID != before[0].ID || !slices.Equal(rows[0].Takes, before[0].Takes) || rows[0].EndedAt != nil {
+		t.Errorf("expected the original start to stay open after restart, got %+v, %v", rows, err)
 	}
 }
 
@@ -633,7 +637,7 @@ func TestScalerClockSetBack(t *testing.T) {
 	f.e.advance(48 * time.Hour)
 	id := f.job("queued", "", time.Hour)
 	f.minute()
-	f.wantRows("start 1", "start 2")
+	f.wantRows("start 1")
 	f.e.advance(-48 * time.Hour)
 	logs := f.e.captureLogs()
 	f.minute()
@@ -648,7 +652,7 @@ func TestScalerClockSetBack(t *testing.T) {
 	for range 12 {
 		f.minute()
 	}
-	f.wantRows("start 1 done", "start 2 done")
+	f.wantRows("start 1 done")
 
 	f = newScalerFixture(t)
 	f.agent[1], f.runner[1].Busy = true, true
@@ -686,7 +690,7 @@ func TestScalerTwoAtOnce(t *testing.T) {
 		wg.Go(func() { f.e.srv.scale(t.Context(), f.e.now(), p, set) })
 	}
 	wg.Wait()
-	f.wantRows("start 1", "start 2")
+	f.wantRows("start 1")
 
 	var last scalerLast
 	prev, err := f.e.st.ScalerState(t.Context(), &last)
@@ -701,8 +705,8 @@ func TestScalerTwoAtOnce(t *testing.T) {
 		t.Errorf("the second one: %v", err)
 	}
 	rows, _ := f.e.st.ScalerActions(t.Context(), 10)
-	if len(rows) != 3 {
-		t.Errorf("%d rows, want 3", len(rows))
+	if len(rows) != 2 {
+		t.Errorf("%d rows, want 2", len(rows))
 	}
 }
 
@@ -721,7 +725,7 @@ func TestScalerOffDecidesNothing(t *testing.T) {
 }
 
 // The agent is back a few polls before GitHub's list says so. The start still
-// covers its job; so does a machine that someone else turned on.
+// covers its job. A machine turned on without an assignment does not.
 func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	f := newScalerFixture(t)
 	f.set(func(s *api.ScalerSettings) { s.Step = 1 })
@@ -742,7 +746,7 @@ func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	for range 3 { // too late
 		f.minute()
 	}
-	f.wantRows("start 1 on", "start 2", "stop 1") // idle for long, and no work reaches it
+	f.wantRows("start 1 failed", "start 2") // no runner came back before the deadline
 
 	// Turned on by hand long after its row, and its runner does not come up.
 	f = newScalerFixture(t)
@@ -762,7 +766,7 @@ func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	for range 2 {
 		f.minute()
 	}
-	f.wantRows("start 1 on", "start 2", "stop 1 busy_unknown no_listener")
+	f.wantRows("start 1 failed", "start 2", "stop 1 busy_unknown no_listener")
 
 	f = newScalerFixture(t)
 	f.off(0)
@@ -778,7 +782,7 @@ func TestScalerListLagsBehindTheAgent(t *testing.T) {
 	f.sync()
 	f.groups(read)
 	f.sample()
-	f.wantRows()
+	f.wantRows("start 2")
 }
 
 // A job this sync did not read again causes no start, keeps the start it caused
@@ -801,7 +805,7 @@ func TestScalerJobNotReadAgain(t *testing.T) {
 		notRead()
 	}
 	f.minute()
-	f.wantRows("start 1", "start 2 done") // the second would have had nothing to do
+	f.wantRows("start 1") // one job, one machine
 
 	f = newScalerFixture(t)
 	f.job("queued", "", 0)

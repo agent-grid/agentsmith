@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -464,7 +465,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 	}()
 	for range 3 {
 		before := *row
-		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, hold, decided, set, restricted)
+		sent, readAt, why, err := s.sendChecked(ctx, client, row, requires, trigger.ID, hold, decided, set, restricted)
 		if err != nil {
 			return broken(err)
 		}
@@ -535,7 +536,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 // sendChecked reads GitHub's runners now, checks with them, and writes the row.
 // The row is the promise that Azure is asked next, so that after a restart it
 // is looked up and never sent blindly.
-func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
+func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *api.ScalerAction, requires string, jobID, hold int64, decided time.Time, original api.ScalerSettings, restrictedStop bool) (sent bool, readAt time.Time, why scaler.Refusal, err error) {
 	var jobs stopJobs
 	var fresh map[string][]runnerNow
 	var listAt time.Time
@@ -605,11 +606,28 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 			s.refusedTries(&in, s.Now())
 		}
 	}
+	if row.Action == "start" {
+		check.ReleasedStarts = in.ReleasedStarts()
+		id := strconv.FormatInt(jobID, 10)
+		if in.Woken[id] || in.Replace[id] == row.MachineID || !slices.ContainsFunc(in.Demand, func(w scaler.Demand) bool {
+			return w.ID == id && w.Requires == requires && in.CanStart(w)
+		}) {
+			return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+		}
+	}
 	if why = scaler.Recheck(in, row.MachineID, row.Action == "stop", requires); why.Reason != "" {
 		return false, readAt, why, nil
 	}
 	i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID && m.Listed })
 	check.WakeLabels = in.Machines[i].WakeLabels
+	if row.Action == "start" && row.ID == 0 {
+		id := strconv.FormatInt(jobID, 10)
+		current := in.Assignments(in.Machines[i], row.Takes, id, requires)
+		if !slices.Contains(current, id) {
+			return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+		}
+		row.Takes = current
+	}
 	if row.Action == "stop" && check.WakeLabels != nil {
 		if reason := jobs.check(row.MachineID, p, fresh, &check); reason != "" {
 			return false, readAt, scaler.Refusal{Reason: reason}, nil
@@ -631,6 +649,9 @@ func (s *Server) sendChecked(ctx context.Context, client *github.Client, row *ap
 	// Recheck found this listed machine. Bind the transaction to the same
 	// policy even if the operator changes it between this read and the write.
 	err = s.Store.SendScalerAction(ctx, now, row, check)
+	if errors.Is(err, store.ErrScalerClaimed) {
+		return false, readAt, scaler.Refusal{Reason: refusedJobGone}, nil
+	}
 	if errors.Is(err, store.ErrScalerWork) {
 		return false, readAt, scaler.Refusal{Reason: scaler.WorkWaits}, nil
 	}
@@ -704,11 +725,12 @@ type runnerNow struct {
 // sharedList is one read of GitHub's runners of a scope, for every machine that
 // has one there.
 type sharedList struct {
-	checked bool      // complete registration fields required by shared machines
-	at      time.Time // when it began
-	done    chan struct{}
-	runners []runnerNow
-	err     error
+	previousChecked *sharedList // last strict read when a routine repo read supersedes it
+	checked         bool        // complete registration fields required by shared machines
+	at              time.Time   // when it began
+	done            chan struct{}
+	runners         []runnerNow
+	err             error
 }
 
 // runnersNow reads the lists, by scope, that the machine's runners are in, and
@@ -761,6 +783,12 @@ func (s *Server) sharedList(client *github.Client, scope string, decided time.Ti
 		}
 	}
 	l := &sharedList{at: now, checked: checked, done: make(chan struct{})}
+	if prev := c.lists[scope]; !checked && prev != nil {
+		l.previousChecked = prev.previousChecked
+		if prev.checked {
+			l.previousChecked = prev
+		}
+	}
 	c.lists[scope] = l
 	c.actMu.Lock()
 	base := c.base // no one machine's: others wait for it too
@@ -806,7 +834,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 	}
 	rs, err := read(ctx, scope)
 	for _, r := range rs {
-		if r.Status == nil || r.Busy == nil || repo && *r.Status != "online" && *r.Status != "offline" {
+		if r.Status == nil || r.Busy == nil || *r.Status != "online" && *r.Status != "offline" {
 			return nil, errors.New("GitHub did not say whether a runner is online or busy")
 		}
 		n := runnerNow{id: r.ID, name: r.Name, online: *r.Status == "online", busy: *r.Busy}
@@ -820,7 +848,7 @@ func listRunners(ctx context.Context, client *github.Client, scope string) ([]ru
 
 // stillWaits asks GitHub whether one of the jobs behind a start still waits for
 // a runner, long enough and for what the machine offers, and returns what that
-// one requires. One is enough: step says how many machines a job may start.
+// one requires. Only a job assigned to this machine can justify its start.
 func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.ScalerAction, trigger *store.ScalerTrigger) (requires, why string) {
 	in, p, _, err := s.inputNow(ctx, nil, time.Time{})
 	if err != nil {
@@ -834,7 +862,7 @@ func (s *Server) stillWaits(ctx context.Context, client *github.Client, row api.
 	}
 	read, failed := 0, false
 	for _, w := range in.Demand {
-		if w.StopOnly || in.Now.Sub(w.Since) <= in.Settings.Wait || !slices.Contains(row.Demand, w.ID) || read == scalerJobReads {
+		if !in.CanStart(w) || in.Woken[w.ID] || in.Replace[w.ID] == row.MachineID || !slices.Contains(row.Takes, w.ID) || read == scalerJobReads {
 			continue
 		}
 		i := slices.IndexFunc(in.Machines, func(m scaler.Machine) bool { return m.ID == row.MachineID })
@@ -877,12 +905,21 @@ func (s *Server) jobWaits(ctx context.Context, client *github.Client, repo strin
 	if err != nil {
 		return jobGone, err
 	}
-	if job.ID != id || job.Status != "queued" || job.RunnerID != nil && *job.RunnerID != 0 || newNeed(repo, job.Labels).String() != requires {
+	// An incomplete direct read cannot release the hold on ordinary stops.
+	if job.ID != id || job.Status == "" {
+		return jobGone, errors.New("GitHub did not identify the waiting job and its status")
+	}
+	if job.Status != "queued" || job.RunnerID != nil && *job.RunnerID != 0 || job.RunnerName != "" {
 		return jobGone, nil
+	}
+	if job.RunID <= 0 || len(job.Labels) == 0 || newNeed(repo, job.Labels).String() != requires {
+		return jobGone, errors.New("GitHub did not confirm the queued job's run and labels")
 	}
 	switch run, err := client.Run(ctx, repo, job.RunID); {
 	case err != nil:
 		return jobGone, err
+	case run.ID != job.RunID || run.Status == "":
+		return jobGone, errors.New("GitHub did not identify the waiting run and its status")
 	case run.Status == "queued" || run.Status == "in_progress":
 		return jobReady, nil
 	case run.Status == "completed":

@@ -100,8 +100,13 @@ func TestAHeldStartIsSaidAtOnceWhileReadsFail(t *testing.T) {
 		t.Fatalf("the queue is not stale: %+v", st)
 	}
 	l.wantAlerts("jobs_stale")
+	// Both machines could start, but the one waiting job can justify
+	// only one wake. The alert counts that assignment, not the step limit.
+	if a, n := l.refusedRow("jobs_stale"); n != 1 || a.Action != "start" || len(a.Takes) != 1 || len(a.Demand) != 1 || a.Takes[0] != a.Demand[0] {
+		t.Errorf("want a single held start for the waiting job, got %d, %+v", n, a)
+	}
 	if len(st.Alerts) == 1 {
-		if a := st.Alerts[0]; !strings.Contains(a.Text, "It holds back 2 machines.") || !strings.Contains(a.Text, "GitHub could not be read for acme/web.") {
+		if a := st.Alerts[0]; !strings.Contains(a.Text, "It holds back 1 machine.") || !strings.Contains(a.Text, "GitHub could not be read for acme/web.") {
 			t.Errorf("alert %+v; want the held machines and the repository", a)
 		}
 	}
