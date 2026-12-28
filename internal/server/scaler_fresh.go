@@ -122,12 +122,21 @@ func (s *Server) decide(ctx context.Context, now time.Time, p waitPicture, setti
 		return
 	}
 	// What is over is said by recent lists only.
-	sure, ended, short, misses := in, d.Ended, d.Short, d.Misses
+	sure, ended, short, misses, returned := in, d.Ended, d.Short, d.Misses, d.Returned
 	if err = again(loose); err != nil {
 		return
 	}
-	// Not Returned: a list from after the start proves a return at any age.
-	d.Ended, d.Short, d.Misses = ended, short, misses
+	// A list from after the start proves a return at any age, but only a start
+	// that stays open needs it.
+	for id := range d.Returned {
+		if !slices.ContainsFunc(ended, func(e scaler.End) bool { return e.ID == id }) {
+			if returned == nil {
+				returned = map[int64]bool{}
+			}
+			returned[id] = true
+		}
+	}
+	d.Ended, d.Short, d.Misses, d.Returned = ended, short, misses, returned
 	if in.Stale { // what it would do, for the record only
 		would := in
 		would.Stale = false

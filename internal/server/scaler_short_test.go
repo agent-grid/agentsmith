@@ -319,6 +319,37 @@ func TestStartWhoseRunnerWasBack(t *testing.T) {
 	}
 }
 
+// By an old list the start would be over, but only a recent one ends it. Until
+// then its return is not forgotten.
+func TestReturnIsKeptWithAnOldList(t *testing.T) {
+	l, first, _ := halfBack(t, func(*api.ScalerSettings) {})
+	l.exec(`UPDATE jobs SET status = 'completed', conclusion = 'success', completed_at = ? WHERE id = ?`, l.e.now().Unix(), first)
+	l.hub(func() { l.agent[0], l.runner[0].Busy = false, false })
+	l.sync()
+	l.quiet(scalerListAge + 20*time.Second)
+	settings, err := l.e.st.Settings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := l.e.srv.waitingPicture(t.Context(), l.e.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.queue.Stale {
+		t.Fatal("the queue is not old")
+	}
+	id := l.auto()[0].ID
+	for _, was := range []map[int64]bool{nil, {id: true}} {
+		_, d, _, _, err := l.e.srv.decide(t.Context(), l.e.now(), p, settings, scalerLast{Returned: was})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Ended) != 0 || d.Returned[id] != (was != nil) {
+			t.Errorf("kept %v: ended %+v, then kept %v", was, d.Ended, d.Returned)
+		}
+	}
+}
+
 // Only GitHub's answer that a runner has the job reserves a runner, from when
 // the answer was there.
 func TestJobTakenByItsAnswer(t *testing.T) {
