@@ -241,19 +241,31 @@ func (e *engine) harmless(name string, agent account, procs [3]proc) *refusal {
 		return refuse(codeAccountRoot)
 	}
 	a, err := e.sys.Account(name, gids)
-	switch {
-	case err != nil:
+	if err != nil {
 		return refuse(codeSystem).because(err)
-	case a.UID == 0:
-		return refuse(codeAccountRoot)
-	case a.UID == agent.UID:
-		return refuse(codeAccountAgent)
-	case slices.ContainsFunc(uids, func(uid int) bool { return uid != a.UID }):
+	}
+	if too := a.tooMuch(agent); len(too) > 0 {
+		return refuse(too[0])
+	}
+	if slices.ContainsFunc(uids, func(uid int) bool { return uid != a.UID }) {
 		return refuse(codeRunnerChanged)
-	case a.Sudo:
-		return refuse(codeAccountSudo)
-	case slices.ContainsFunc(a.Groups, func(g string) bool { return slices.Contains(rootGroups, g) }):
-		return refuse(codeAccountGroup)
 	}
 	return nil
+}
+
+// tooMuch says what the account of a runner is or may do, and must not.
+func (a account) tooMuch(agent account) (codes []string) {
+	if a.UID == 0 {
+		codes = append(codes, codeAccountRoot)
+	}
+	if a.UID == agent.UID {
+		codes = append(codes, codeAccountAgent)
+	}
+	if a.Sudo {
+		codes = append(codes, codeAccountSudo)
+	}
+	if slices.ContainsFunc(a.Groups, func(g string) bool { return slices.Contains(rootGroups, g) }) {
+		codes = append(codes, codeAccountGroup)
+	}
+	return codes
 }

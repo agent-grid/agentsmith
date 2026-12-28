@@ -1,6 +1,9 @@
 package pause
 
-import "time"
+import (
+	"io/fs"
+	"time"
+)
 
 // system is the machine as the logic sees it. Nothing behind it decides
 // anything: it reads, it does one thing, or it says that it could not.
@@ -80,6 +83,42 @@ type pinned interface {
 
 type account struct {
 	UID    int
-	Groups []string // names, also of the gids that were asked for
+	GIDs   []int    // of its groups, with those that were asked for
+	Groups []string // the names of these
 	Sudo   bool     // sudo lets it run something
 }
+
+// ground is the machine as the audit reads it, besides system.
+type ground interface {
+	system
+	Lstat(name string) (node, error)
+	Readlink(name string) (string, error)
+	List(dir string) ([]string, error)
+	Text(name string) ([]byte, error)                       // of a plain file; nil for a compiled program
+	Systemd() ([]sysUnit, error)                            // units of every type that are loaded or that something can start
+	Sockets() ([]string, error)                             // the files of unix sockets, and dockerPort
+	Agent(account string) (program, home string, err error) // as its service has them
+}
+
+// node is a file, folder or link, as far as it decides who may do what with it.
+type node struct {
+	Mode     fs.FileMode
+	UID, GID int
+	ACL      bool // further accounts may do what the group may: an ACL shows its limit there
+	Caps     bool // it gives capabilities to whoever runs it
+}
+
+// sysUnit is a unit of systemd.
+type sysUnit struct {
+	Name     string
+	User     string
+	Files    []string   // the unit's own; if root runs it, or a runner, also those with its environment
+	Commands [][]string // what root runs for it: program and arguments
+	Starts   []string   // units that it can start
+
+	Restart, KillMode        string
+	Stop, Watchdog, RunLimit uint64 // microseconds
+}
+
+// dockerPort stands for Docker's port without TLS among the sockets.
+const dockerPort = "TCP port 2375"

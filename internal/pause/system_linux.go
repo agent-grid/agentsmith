@@ -133,13 +133,24 @@ func (linux) Account(name string, gids []int) (account, error) {
 	if err != nil {
 		return account{}, err
 	}
+	groups, err := run(idProgram, "-G", name)
+	if err != nil {
+		return account{}, err
+	}
 	names, err := run(idProgram, "-Gn", name)
 	if err != nil {
 		return account{}, err
 	}
-	a := account{Groups: strings.Fields(names)}
+	a := account{GIDs: gids, Groups: strings.Fields(names)}
 	if a.UID, err = strconv.Atoi(strings.TrimSpace(uid)); err != nil {
 		return account{}, errors.New("id: not in the known form")
+	}
+	for _, field := range strings.Fields(groups) {
+		gid, err := strconv.Atoi(field)
+		if err != nil {
+			return account{}, errors.New("id: not in the known form")
+		}
+		a.GIDs = append(a.GIDs, gid)
 	}
 	for _, gid := range gids {
 		if g, err := user.LookupGroupId(strconv.Itoa(gid)); err == nil {

@@ -2,10 +2,13 @@ package pause
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -223,6 +226,132 @@ func parseCondition(out []byte) error {
 		}
 	}
 	return errors.New("the unit does not have the start condition")
+}
+
+// parseUnitNames reads what systemd answers to ListUnits and ListUnitFiles, as
+// busctl prints it: all units but those that nothing can start.
+func parseUnitNames(loaded, files []byte) ([]string, error) {
+	var units struct{ Data [1][][1]string }     // the name, and more
+	var installed struct{ Data [1][][2]string } // the file and its state
+	if err := errors.Join(json.Unmarshal(loaded, &units), json.Unmarshal(files, &installed)); err != nil ||
+		len(units.Data[0]) == 0 || len(installed.Data[0]) == 0 {
+		return nil, errors.New("busctl: not in the known form")
+	}
+	var names []string
+	for _, u := range units.Data[0] {
+		names = append(names, u[0])
+	}
+	for _, f := range installed.Data[0] {
+		if f[1] != "disabled" && f[1] != "masked" && f[1] != "masked-runtime" {
+			// Of a template, any instance shows what it runs.
+			names = append(names, strings.Replace(path.Base(f[0]), "@.", "@x.", 1))
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
+// parseSysUnit reads all properties of a unit, as busctl prints them. It is
+// empty for one that is missing or masked.
+func parseSysUnit(out []byte) (sysUnit, error) {
+	var reply struct {
+		Data [1]map[string]struct{ Data json.RawMessage }
+	}
+	err := json.Unmarshal(out, &reply)
+	has := reply.Data[0]
+	get := func(name string, to any) { // a unit of another type may not have it
+		if p, ok := has[name]; ok {
+			err = errors.Join(err, json.Unmarshal(p.Data, to))
+		}
+	}
+	var u sysUnit
+	var state, fragment, source string
+	get("Id", &u.Name)
+	get("LoadState", &state)
+	get("User", &u.User)
+	get("Restart", &u.Restart)
+	get("KillMode", &u.KillMode)
+	get("TimeoutStopUSec", &u.Stop)
+	get("WatchdogUSec", &u.Watchdog)
+	get("RuntimeMaxUSec", &u.RunLimit)
+	for _, name := range []string{"Wants", "Requires", "BindsTo", "Upholds", "OnFailure", "OnSuccess", "Triggers"} {
+		var to []string
+		get(name, &to)
+		u.Starts = append(u.Starts, to...)
+	}
+
+	var dynamic, onlyStart bool
+	get("DynamicUser", &dynamic)
+	get("PermissionsStartOnly", &onlyStart)
+	root := !dynamic && (u.User == "" || u.User == "root" || u.User == "0") || onlyStart
+	for _, name := range []string{"ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecReload",
+		"ExecStopPre", "ExecStop", "ExecStopPost"} {
+		if _, ok := has[name+"Ex"]; ok { // the same with its prefixes, such as "+"
+			name += "Ex"
+		}
+		var commands [][3]json.RawMessage
+		get(name, &commands)
+		for _, c := range commands {
+			var program string
+			var args, prefixes []string
+			err = errors.Join(err, json.Unmarshal(c[0], &program), json.Unmarshal(c[1], &args))
+			if strings.HasSuffix(name, "Ex") {
+				err = errors.Join(err, json.Unmarshal(c[2], &prefixes))
+			}
+			if root || slices.ContainsFunc(prefixes, func(p string) bool { return p == "privileged" || p == "no-setuid" || p == "ambient" }) {
+				// The first argument is only what the program calls itself.
+				u.Commands = append(u.Commands, append([]string{program}, args[min(1, len(args)):]...))
+			}
+		}
+	}
+
+	var env [][1]string
+	get("DropInPaths", &u.Files)
+	get("FragmentPath", &fragment)
+	get("SourcePath", &source)
+	get("EnvironmentFiles", &env)
+	if len(u.Commands) > 0 || strings.HasPrefix(u.Name, runnerService) {
+		for _, e := range env {
+			u.Files = append(u.Files, e[0])
+		}
+	}
+	for _, f := range []string{fragment, source} {
+		if f != "" {
+			u.Files = append(u.Files, f)
+		}
+	}
+	switch {
+	case err != nil || u.Name == "" || state == "":
+		return sysUnit{}, errors.New("busctl: not in the known form")
+	case state != "loaded":
+		return sysUnit{}, nil
+	}
+	return u, nil
+}
+
+// parseSockets reads /proc/net/unix, tcp and tcp6: the files of the unix
+// sockets, and dockerPort if something listens there.
+func parseSockets(unix, tcp string) []string {
+	var names []string
+	for _, line := range strings.Split(unix, "\n") {
+		if fields := strings.Fields(line); len(fields) > 7 && strings.HasPrefix(fields[7], "/") {
+			names = append(names, strings.Join(fields[7:], " "))
+		}
+	}
+	for _, line := range strings.Split(tcp, "\n") {
+		if fields := strings.Fields(line); len(fields) > 3 && fields[3] == "0A" && strings.HasSuffix(fields[1], ":0947") {
+			names = append(names, dockerPort)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// countsHere tells whether file capabilities, read from security.capability,
+// count outside of a container: in revision 3 they can belong to the user
+// namespace whose root has the uid at the end (linux/capability.h).
+func countsHere(caps []byte) bool {
+	return len(caps) > 0 && !(len(caps) == 24 && caps[3] == 3 && binary.LittleEndian.Uint32(caps[20:]) != 0)
 }
 
 // unitObject is the D-Bus path under which systemd has a unit.

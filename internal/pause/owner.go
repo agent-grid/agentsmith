@@ -21,6 +21,10 @@ type owner struct {
 	Operators []signer `json:"operators"`  // may release a pause by hand, nothing else
 	Gate      string   `json:"gate"`       // the owner's program that blocks and allows local work
 	Runners   []listed `json:"runners"`
+
+	// What the owner has read and found harmless, for the audit. Not omitempty:
+	// an empty list must come back from the state as it is in the file.
+	Reviewed []reviewed `json:"reviewed"`
 }
 
 type signer struct {
@@ -34,6 +38,15 @@ type listed struct {
 	Scope   string `json:"scope"` // owner or owner/repo
 }
 
+// reviewed is a file of root's that the owner answers for, as it was then.
+type reviewed struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	// Metadata says that it keeps the runners' accounts from the cloud's
+	// metadata endpoint, such as the rules of a firewall.
+	Metadata bool `json:"metadata"`
+}
+
 const (
 	maxOwnerFile = 64 << 10
 	maxRunners   = 64
@@ -43,6 +56,7 @@ var (
 	nameRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	accountRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 	serviceRE = regexp.MustCompile(`^actions\.runner\.[A-Za-z0-9_.@:\\-]{1,220}\.service$`)
+	sumRE     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 func parseOwner(data []byte) (owner, error) {
@@ -90,6 +104,11 @@ func (o owner) valid() error {
 			return errors.New("a runner is named twice")
 		}
 		services[r.Service], ids[r.ID] = true, true
+	}
+	for _, r := range o.Reviewed {
+		if !path.IsAbs(r.Path) || path.Clean(r.Path) != r.Path || !sumRE.MatchString(r.SHA256) {
+			return errors.New("reviewed must give the full path of each file and its SHA-256 in small hex digits")
+		}
 	}
 	return nil
 }
