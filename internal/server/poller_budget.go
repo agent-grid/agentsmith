@@ -705,14 +705,11 @@ func (b *rateReading) limitPause(now time.Time, floor int) *githubPause {
 }
 
 // used is the number of requests counted in the rolling window.
-func (b *githubBudget) used(now time.Time) int { return usedOf(b.Minutes, now) }
-
-// usedOf counts minutes in the rolling window and drops those before it.
-func usedOf(minutes map[int64]int, now time.Time) int {
+func (b *githubBudget) used(now time.Time) int {
 	count := 0
-	for minute, n := range minutes {
+	for minute, n := range b.Minutes {
 		if !time.Unix(minute, 0).Add(budgetWindow).After(now) {
-			delete(minutes, minute)
+			delete(b.Minutes, minute)
 			continue
 		}
 		count += n
@@ -734,7 +731,7 @@ func (s *Server) requestsUsed(ctx context.Context, cred pollCredential) (*api.Gi
 		return nil, err
 	}
 	now := s.Now().UTC()
-	return &api.GitHubRequests{Sync: b.used(now), SyncCap: limit, Queue: usedOf(b.FastMinutes, now), QueueCap: cred.queueLimit(limit)}, nil
+	return &api.GitHubRequests{Sync: b.used(now), SyncCap: limit, Queue: b.fastUsed(now), QueueCap: cred.queueLimit(limit)}, nil
 }
 
 // pause is a pause of the poller: GitHub's (limitPause, at the
