@@ -23,6 +23,9 @@ for (const edit of [
 say(await overview("queuepending"));
 // A wait is measured to the read, and pending jobs show beside no waiting ones.
 console.log("read: " + scopeText(await overview("queuepending", o => { o.live.oldest_created_at = ago(340); o.github.queue.read_at = ago(40); }), "tile:Waiting for a runner").match(/Oldest \S+ \S+/)[0]);
+// So is each row's in Live jobs (#594); from a server that does not say when it read the job, to now.
+for (const read of [{ confirmed_at: ago(40) }, {}])
+  console.log("row: " + scopeText(await overview("queuepending", o => { o.running = [{ ...o.running[0], id: 9001, status: "queued", unconfirmed: false, last_known: false, started_at: null, created_at: ago(341), confirmed_at: undefined, ...read }]; }), "job:9001").match(/\d+m \d\ds/)[0]);
 console.log("only: " + scopeText(await overview("queuepending", o => { o.live.waiting = o.live.queued = 0; o.live.oldest_created_at = null; o.waiting.groups = []; }), "pending"));
 // The full sync's own mark comes first; a server without the queue read says nothing of it.
 console.log("sync: " + scopeText(await overview("queuestale", o => { o.github.stale = true; }), "tile:Waiting for a runner").includes("queue read"));
@@ -65,6 +68,8 @@ stale:
 pending: 12 waiting their turn
 tile:Waiting for a runner: .*206 Oldest [^\n]* 12 waiting their turn GitHub read \d\ds ago
 read: Oldest 5m 0\ds
+row: 5m 0\ds
+row: 5m 4\ds
 only: 12 waiting their turn
 sync: false
 queue-read: 
