@@ -2,6 +2,7 @@ package scaler
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -186,7 +187,15 @@ func TestSharedMissingListener(t *testing.T) {
 		{"reused list", func(i *Input) { i.Open[0].Miss.Oldest = first }},
 		{"same report", func(i *Input) { i.Open[0].Miss.Report = first }},
 		{"59 seconds", func(i *Input) { i.Open[0].Miss = one(t0.Add(-time.Second)) }},
+		{"59.9 seconds", func(i *Input) { i.Open[0].Miss = one(t0.Add(-100 * time.Millisecond)) }},
 		{"changed identity", func(i *Input) { i.Open[0].Miss.Listeners = []string{"other"} }},
+		{"routine sync contradicts", func(i *Input) {
+			i.Open[0].Miss.Listeners, i.Open[0].Miss.Deferred = []string{"other"}, true
+		}},
+		{"routine sync from earlier", func(i *Input) {
+			i.Open[0].Miss = one(first.Add(-time.Second))
+			i.Open[0].Miss.Deferred = true
+		}},
 		{"no running confirmation", func(i *Input) { i.Open[0].Confirmed = time.Time{} }},
 		{"incomplete", func(i *Input) { i.Open[0].Miss = ListenerMiss{} }},
 		{"stale queue", func(i *Input) { i.Stale = true }},
@@ -204,6 +213,18 @@ func TestSharedMissingListener(t *testing.T) {
 				v.Stale, v.Misses, v.Open[0].Miss = false, got.Misses, one(t0)
 				if d := Decide(v); len(d.Ended) != 0 || len(d.Actions) != 0 {
 					t.Fatalf("carried across a gap %+v", d)
+				}
+			}
+			if tc.name == "59.9 seconds" { // the first look stays, so the next decision is enough
+				v.Now, v.Misses, v.Open[0].Miss = t0.Add(time.Second), got.Misses, one(t0)
+				if d := Decide(v); !slices.Equal(d.Ended, []End{{7, EndMissing}}) {
+					t.Fatalf("the first observation was lost: %+v", d)
+				}
+			}
+			if strings.HasPrefix(tc.name, "routine sync") { // the next checked read is a first one
+				v.Now, v.Misses, v.Open[0].Miss = t0.Add(time.Second), got.Misses, one(t0.Add(time.Second))
+				if d := Decide(v); len(d.Ended) != 0 || len(d.Actions) != 0 || len(d.Misses) != 1 {
+					t.Fatalf("carried across a contradiction: %+v", d)
 				}
 			}
 		})

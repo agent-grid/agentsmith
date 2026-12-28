@@ -181,6 +181,7 @@ type liveFixture struct {
 		reads    int // of the runner list
 		asked    int // all requests
 		during   func()
+		jobRead  func(id int64) // while a job is read directly
 		stopRead func(http.ResponseWriter, *http.Request)
 		noJobs   bool                                     // a job can't be read
 		noRuns   bool                                     // a run can't be read
@@ -328,6 +329,9 @@ func (l *liveFixture) github(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, _ := strconv.ParseInt(filepath.Base(p), 10, 64)
+		if l.gh.jobRead != nil {
+			l.gh.jobRead(id)
+		}
 		var status, labels string
 		var created int64
 		if err := l.e.st.DB.QueryRow(`SELECT status, labels_json, created_at FROM jobs WHERE id = ?`, id).Scan(&status, &labels, &created); err != nil {

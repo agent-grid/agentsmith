@@ -422,7 +422,8 @@ func (s *Server) scalerInput(ctx context.Context, now time.Time, p waitPicture, 
 		}
 		// A remembered approval wait cannot stand in for a current queue
 		// read or supply evidence for a cap stop after it goes stale.
-		if j.EarlierRead || asked && !recent(now, a.at) {
+		// Its age is as of now: the reads of this decision may have taken long.
+		if j.EarlierRead || asked && !recent(s.Now(), a.at) {
 			roomUncertain = true
 		}
 		w := scaler.Demand{ID: strconv.FormatInt(j.ID, 10), Since: ready[strconv.FormatInt(j.ID, 10)], Requires: add(newNeed(j.Repo, j.Labels)),
