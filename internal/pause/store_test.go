@@ -131,14 +131,11 @@ var spoil = map[string]func(t *testing.T, dir string) error{
 		return errors.Join(os.Remove(state), syscall.Mkfifo(state, 0o600))
 	},
 	"a folder that others can enter": func(_ *testing.T, dir string) error { return os.Chmod(dir, 0o750) },
-	"no folder": func(t *testing.T, dir string) error {
-		moved := filepath.Join(t.TempDir(), "moved")
-		return os.Rename(dir, moved)
-	},
+	// Moved to beside it: a temp folder may be on another disk.
+	"no folder": func(_ *testing.T, dir string) error { return os.Rename(dir, dir+"-moved") },
 	"a folder behind a link": func(t *testing.T, dir string) error {
-		moved := filepath.Join(t.TempDir(), "moved")
-		err := os.Rename(dir, moved)
-		testutil.Symlink(t, moved, dir)
+		err := os.Rename(dir, dir+"-moved")
+		testutil.Symlink(t, dir+"-moved", dir)
 		return err
 	},
 }
