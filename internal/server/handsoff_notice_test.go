@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"strings"
@@ -30,20 +32,52 @@ func TestExclusionNoticeAccount(t *testing.T) {
 	}
 }
 
-func TestExclusionNoticeViews(t *testing.T) {
-	l := waiting(t)
-	ctx := t.Context()
-	p := l.inventory()
-	l.live(false, false)
-	at := l.e.now()
+func ownerExample(seed int) (string, string) {
+	var b [32]byte
+	for i := range b {
+		b[i] = byte(i + seed)
+	}
+	h := sha256.Sum256(b[:])
+	return hex.EncodeToString(b[:]), hex.EncodeToString(h[:])
+}
+
+// Notices do not require live power support. Use the portable fixture so
+// these cases also run on systems without the Unix credential checks.
+func noticeFixture(t *testing.T) (*scalerFixture, string) {
+	t.Helper()
+	l := newScalerFixture(t)
+	l.set(func(s *api.ScalerSettings) {
+		s.Mode = api.ScalerOff
+		for i := range s.Machines {
+			s.Machines[i].AzureID = testVM(i)
+		}
+	})
+	p := store.HandsOff{Controller: "owner"}
+	for i, id := range l.id {
+		p.Machines = append(p.Machines, store.Restriction{MachineID: id, AzureID: testVM(i), ShutdownProtected: true})
+	}
 	m := &p.Machines[0]
 	m.HandsOff, m.Reason = true, "private_reason"
-	got := l.publish(&p)
-	id := got.Affected[0].ExclusionID
+	_, digest := ownerExample(0)
+	got, err := l.e.st.SetHandsOff(t.Context(), p, false, l.e.now(), store.Acquisition{MachineID: m.MachineID, AzureID: m.AzureID, TokenSHA256: digest})
+	if err != nil || len(got.Affected) != 1 {
+		t.Fatal("acquiring exclusion", err)
+	}
+	return l, got.Affected[0].ExclusionID
+}
+
+func TestExclusionNoticeViews(t *testing.T) {
+	l, id := noticeFixture(t)
+	ctx := t.Context()
+	at := l.e.now()
 	l.exec("UPDATE scaler_exclusions SET by_uid=9001, by_name='account-a' WHERE id=?", id)
 	token, digest := ownerExample(0)
-	machine, vm := m.MachineID, m.AzureID
-	l.set(func(s *api.ScalerSettings) { l.setUp(s); s.Mode = api.ScalerOff; s.Machines = s.Machines[1:] })
+	machine, vm := l.id[0], testVM(0)
+	l.set(func(s *api.ScalerSettings) {
+		s.Mode = api.ScalerOff
+		s.Machines = s.Machines[1:]
+		s.Machines[0].AzureID = testVM(1)
+	})
 	noLeak := func(v any) {
 		t.Helper()
 		b, err := json.Marshal(v)
@@ -129,14 +163,11 @@ func TestExclusionNoticeViews(t *testing.T) {
 }
 
 func TestExclusionNoticeUnavailable(t *testing.T) {
-	l := waiting(t)
-	p := l.inventory()
-	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "private_reason"
-	l.publish(&p)
+	l, _ := noticeFixture(t)
 	ctx := t.Context()
 	l.exec("ALTER TABLE machines RENAME TO unavailable_machines")
 	got := l.e.srv.exclusionAlerts(ctx, l.e.now(), false)
-	if len(got) != 1 || got[0].Machine != p.Machines[0].MachineID {
+	if len(got) != 1 || got[0].Machine != l.id[0] {
 		t.Fatal("lost notice without names")
 	}
 	l.exec("ALTER TABLE unavailable_machines RENAME TO machines")
