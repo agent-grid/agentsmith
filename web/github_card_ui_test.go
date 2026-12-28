@@ -148,6 +148,48 @@ func TestConnectShowsOpenLinkAfterClick(t *testing.T) {
 	}
 }
 
+// Connected, with a flow this session started for a saved own app still
+// pending: a reload brings the code screen back instead of the connected
+// view, and the old connection stays active until the confirm.
+func TestConnectedResumesPendingCandidateFlow(t *testing.T) {
+	t.Parallel()
+	out := runCardJS(t, "connected_pending")
+	if !strings.Contains(out, "WDJB-MJHT") || !strings.Contains(out, "Copy code and open GitHub") ||
+		!strings.Contains(out, "Only use a code you started here") || strings.Contains(out, "@octo-admin") ||
+		strings.Contains(out, "Disconnect") {
+		t.Fatalf("card: %q", out)
+	}
+}
+
+// Connected, own app approved on GitHub and waiting for the confirm: the
+// card asks to confirm the account, keeps the old app until then, and the
+// confirm makes the saved app the active connection.
+func TestConnectedOwnConfirmKeepsOldThenActivatesNewApp(t *testing.T) {
+	t.Parallel()
+	out := runCardScript(t, "connected_ownconfirm", `const find = (n, id) => n.attrs && n.attrs.id === id ? n : n.kids.map(k => find(k, id)).find(Boolean);
+const visible = n => n.classList && n.classList.contains("hidden") ? "" : n.tag === "#text" ? n.s : n.kids.map(visible).join(" ");
+const flat = n => visible(n).replace(/\s+/g, " ").trim();
+const findByText = (n, tag, text) => n.tag === tag && n.textContent.includes(text) ? n : n.kids.map(k => findByText(k, tag, text)).find(Boolean);
+await new Promise(r => setTimeout(r, 600));
+console.log(flat(card));
+console.log((await api.settings()).github_app.client_id);
+findByText(card, "button", "Yes, connect as @octo-admin").listeners.click[0]();
+await new Promise(r => setTimeout(r, 600));
+const app = (await api.settings()).github_app;
+console.log(app.state + "," + app.client_id + "," + (app.candidate ? "candidate" : "none"));`)
+	parts := strings.Split(out, "\n")
+	if len(parts) != 3 || !strings.Contains(parts[0], "One more step: confirm it's you") ||
+		!strings.Contains(parts[0], "Yes, connect as @octo-admin") || !strings.Contains(parts[0], "Not connected until you confirm.") {
+		t.Fatalf("confirm card: %q", out)
+	}
+	if parts[1] != "Iv23liSxKSwA1fXRMZZ9" {
+		t.Fatalf("old app changed before confirm: %q", parts[1])
+	}
+	if parts[2] != "connected,Iv23liMOCKAPP001,none" {
+		t.Fatalf("after confirm: %q", parts[2])
+	}
+}
+
 // Your own app approved on GitHub, waiting for the confirm: the card says
 // plainly that one more step is needed, and never that it is connected.
 func TestPendingConfirmCardSaysOneMoreStep(t *testing.T) {
