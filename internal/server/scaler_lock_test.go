@@ -78,20 +78,25 @@ func waitingInput(t *testing.T, l *liveFixture) scaler.Input {
 	return in
 }
 
-// timedPower notes when each start is about to be sent.
+// timedPower sees each start and stop right before it is sent.
 type timedPower struct {
 	*fakePower
-	sending func(send func() bool) bool
+	sending func(look func() bool) bool
 }
 
 func (p timedPower) StartOnce(ctx context.Context, id, request string, look func() bool) azureStop {
 	return p.fakePower.StartOnce(ctx, id, request, func() bool { return p.sending(look) })
 }
 
-// A start holds sendMu from its last read of the costs to its row. What waits
-// behind it is only delayed: if GitHub's answer gets too old meanwhile, it is
-// read again and the old one starts nothing. With -v it says how long the waits
-// really are; the clock of the fixture makes them long.
+func (p timedPower) DeallocateOnce(ctx context.Context, id, request string, look func() bool) azureStop {
+	return p.fakePower.DeallocateOnce(ctx, id, request, func() bool { return p.sending(look) })
+}
+
+// A start holds sendMu from its last read of the costs to its row, a stop from
+// its last read of the open rows. What waits behind them is only delayed: if
+// GitHub's answer gets too old meanwhile, it is read again and the old one sends
+// nothing. All have read GitHub before the first one gets the lock. With -v it
+// says how long the waits really are; the clock of the fixture makes them long.
 func TestSendLockContention(t *testing.T) {
 	for _, tc := range []struct {
 		starts int
@@ -101,35 +106,49 @@ func TestSendLockContention(t *testing.T) {
 		t.Run(strconv.Itoa(tc.starts)+" starts, held "+tc.held.String(), func(t *testing.T) {
 			l, rows := contended(t, tc.starts)
 			var mu sync.Mutex
-			var asked, written []time.Time // really
-			var read time.Time             // by the fixture's clock
-			reads := 0
-			l.hub(func() {
-				l.gh.during = func() {
-					mu.Lock()
-					defer mu.Unlock()
-					reads, read = reads+1, l.e.now()
+			checks, late := 0, 0
+			var at []time.Time     // really: when all had read GitHub, then each row
+			var released time.Time // the first of these by the fixture's clock
+			first, all := make(chan struct{}), make(chan struct{})
+			wait := func(c chan struct{}) {
+				select {
+				case <-c:
+				case <-time.After(20 * time.Second):
+					t.Error("not all of them came to the lock")
 				}
-			})
+			}
 			l.e.srv.scaler.checking = func(inside bool) {
 				if inside {
 					l.e.advance(tc.held)
+					mu.Lock()
+					defer mu.Unlock()
+					at = append(at, time.Now())
+					return
 				}
 				mu.Lock()
-				defer mu.Unlock()
-				if inside {
-					written = append(written, time.Now())
-				} else {
-					asked = append(asked, time.Now())
+				checks++
+				n := checks
+				switch n {
+				case 1:
+					close(first)
+				case len(rows):
+					at, released = append(at, time.Now()), l.e.now()
+					close(all)
+				}
+				mu.Unlock()
+				if n <= len(rows) {
+					wait(all)
 				}
 			}
 			power := timedPower{l.az, func(look func() bool) bool {
-				mu.Lock()
-				age := l.e.now().Sub(read) // at least: its own answer is no newer
-				mu.Unlock()
 				ok := look()
-				if ok && age > scalerSendAge {
-					t.Errorf("a start is sent on an answer that is %v old", age)
+				mu.Lock()
+				defer mu.Unlock()
+				if ok && l.e.now().Sub(released) > scalerSendAge {
+					late++ // only with a second answer, so after a second check
+					if late > checks-len(rows) {
+						t.Error("one is sent on an answer that is too old")
+					}
 				}
 				return ok
 			}}
@@ -138,8 +157,11 @@ func TestSendLockContention(t *testing.T) {
 
 			why := make([]scaler.Refusal, len(rows))
 			var wg sync.WaitGroup
-			for i := range rows {
-				wg.Go(func() { why[i] = l.e.srv.sendAction(t.Context(), &rows[i], rows[i].At) })
+			send := func(i int) { wg.Go(func() { why[i] = l.e.srv.sendAction(t.Context(), &rows[i], rows[i].At) }) }
+			send(tc.starts) // the stop: its reads have a real time limit, so they get no company
+			wait(first)
+			for i := range tc.starts {
+				send(i)
 			}
 			wg.Wait()
 
@@ -158,11 +180,18 @@ func TestSendLockContention(t *testing.T) {
 			}
 			slices.Sort(sent)
 			l.wantSent(sent...)
-			if again := len(asked) > len(rows); again != tc.again || !again && len(written) != len(rows) {
-				t.Errorf("%d checks and %d rows for %d", len(asked), len(written), len(rows))
+			if again := checks > len(rows); again != tc.again || !again && len(at) != len(rows)+1 {
+				t.Errorf("%d checks and %d rows for %d", checks, len(at)-1, len(rows))
 			}
-			t.Logf("%d of %d sent, %d checks, %d reads of the runners; from the first check to the last row %v",
-				len(sent), len(rows), len(asked), reads, written[len(written)-1].Sub(asked[0]).Round(100*time.Microsecond))
+			if t.Failed() {
+				return
+			}
+			longest := time.Duration(0)
+			for i := range at[1:] {
+				longest = max(longest, at[i+1].Sub(at[i]))
+			}
+			t.Logf("%d of %d sent, %d checks; the longest time inside the lock %v, all of them %v",
+				len(sent), len(rows), checks, longest.Round(100*time.Microsecond), at[len(at)-1].Sub(at[0]).Round(100*time.Microsecond))
 		})
 	}
 }

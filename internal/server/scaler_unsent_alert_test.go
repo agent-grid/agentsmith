@@ -100,5 +100,15 @@ func TestUnresolvedStartText(t *testing.T) {
 				}
 			}
 		}
+		// Azure had it on, and now says that it is on the way up or down.
+		for _, power := range []azurePowerState{vmStarting, vmStopping} {
+			l.exec(`UPDATE scaler_actions SET stage = ?, confirmed_at = ?, start_state = ?, start_power = ?, start_power_since = ? WHERE kind = ?`,
+				store.ScalerConfirmed, sent.Unix(), store.StartRunning, power, sent.Unix(), api.ScalerAuto)
+			card, att := l.alertsOf("start_unresolved")
+			if len(card) != 1 || !slices.Equal(card, att) || strings.Contains(card[0], "…") || !strings.Contains(card[0], "VM "+string(power)+" for "+humanDur(waited)) {
+				t.Errorf("confirmed, power %q, after %v:\n%q\n%q", power, waited, card, att)
+			}
+		}
+		l.exec(`UPDATE scaler_actions SET stage = ?, confirmed_at = 0 WHERE kind = ?`, store.ScalerSent, api.ScalerAuto)
 	}
 }
