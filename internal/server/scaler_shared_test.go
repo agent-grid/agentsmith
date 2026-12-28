@@ -80,10 +80,36 @@ func TestSharedExpiredSend(t *testing.T) {
 			l.stopJobs(map[string]any{"id": 1, "status": "completed"})
 			l.az.set(func() { l.az.quiet = true })
 			var want []string
+			var called time.Time
 			if retry {
 				l.minute()
+				called = l.e.now()
 				want = []string{"deallocate 1"}
 				l.wantSent(want...)
+			}
+			// The undone try is neither a skipped nor an unsent one, and the
+			// timing history has the calls that were made and nothing else.
+			wantTimings := func() {
+				t.Helper()
+				var skipped, unsent int
+				if err := l.e.st.DB.QueryRow(`SELECT COALESCE(SUM(skipped_tries), 0), COALESCE(SUM(unsent_tries), 0) FROM scaler_actions`).Scan(&skipped, &unsent); err != nil {
+					t.Fatal(err)
+				}
+				if skipped != 0 || unsent != 0 {
+					t.Errorf("%d skipped and %d unsent tries", skipped, unsent)
+				}
+				h, err := l.e.srv.recentMachineTiming(t.Context(), l.id[0], l.e.now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(h) != len(want) {
+					t.Fatalf("timing history %+v, want %d calls", h, len(want))
+				}
+				for _, r := range h {
+					if r.Action != "stop" || r.Tries != 1 || r.TriedAt != nil || r.SentAt == nil || !r.SentAt.Equal(called) {
+						t.Errorf("timing %+v, want one call at %s", r, called)
+					}
+				}
 			}
 			hit := false
 			l.e.srv.scaler.written = func() { hit = true; l.e.advance(6 * time.Second) }
@@ -95,6 +121,7 @@ func TestSharedExpiredSend(t *testing.T) {
 			if r := l.e.srv.scaler.refused[refusedKey{l.id[0], true}].why; r.Detail != "slow" || r.KeepOpen != retry {
 				t.Fatalf("missing slow refusal: %+v", r)
 			}
+			wantTimings()
 			l.restart()
 			count := 0
 			for _, row := range l.auto() {
@@ -106,6 +133,7 @@ func TestSharedExpiredSend(t *testing.T) {
 			if count != len(want) {
 				t.Fatalf("after restart: %d recorded tries but %d requests", count, len(want))
 			}
+			wantTimings()
 			if retry {
 				l.az.power(0, vmDeallocated)
 				l.restart()
@@ -114,6 +142,7 @@ func TestSharedExpiredSend(t *testing.T) {
 				}
 			}
 			l.wantSent(want...)
+			wantTimings()
 		})
 	}
 }

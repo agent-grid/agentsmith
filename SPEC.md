@@ -2502,7 +2502,7 @@ What was decided is checked again on what is read right before, and only then se
 6. Azure is asked, once.
 7. Azure is read every 10 seconds until it says `running` or `deallocated`, and after a start until the machine is seen. Only then is it recorded; `starting` is not on. The first time a stop is confirmed marks the machine as stopped on purpose (§3.2, `scaler`), in the same transaction and once: a later look or a restart does not set it again. A start clears the mark when it is sent. A mark that can't be written is logged and holds nothing up.
 
-Anything not known refuses it, with a reason in the refusals: `switched_off`, `azure_unreadable`, `tag_missing`, `power_changed`, `github_login`, `github_unreadable`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn; when it is about GitHub, the job or idle time, the next decision tries again.
+Anything not known refuses it, with a reason in the refusals: `switched_off`, `azure_unreadable`, `tag_missing`, `power_changed`, `github_login`, `github_unreadable`, `job_gone`, or one of the rules. Only that machine's action is dropped. When the reason is about the machine, it is left alone for 2 minutes and others get their turn, but a refusal for the daily limit (`max_usd`, also as the detail of `last_on`) holds it no longer than 00:00 UTC; when it is about GitHub, the job or idle time, the next decision tries again.
 
 - While Azure says `stopping`, nothing is sent again, however long it takes. The machine counts as on and its compute is counted until Azure says `deallocated`.
 - An unclear answer may have worked, so the machine is read, not asked again. If Azure says after a minute that nothing happened, it is sent again, after every check. When Azure still says so after three tries, or 10 minutes after a start or 15 after a stop, it has `failed`, and the machine is not chosen again for an hour after that, however long ago it was decided (`start_failed`, `stop_failed`).
@@ -2523,7 +2523,7 @@ Anything not known refuses it, with a reason in the refusals: `switched_off`, `a
 | `stop_slow` | the same for a stop after 15 minutes | warning |
 | `stop_late` | a stop is decided, no check refuses it, and it was not sent for 3 minutes | warning |
 | `stop_check_slow` | a shared machine stays on because the final check took too long, with the duration of the hold | warning |
-| `limit_reached` | jobs wait and the limit lets no machine start | warning |
+| `limit_reached` | jobs wait and the limit lets no machine start. It clears at 00:00 UTC, also when no decision was made since or the queue is stale | warning |
 | `last_on_budget` | with starts and stops on, the daily limit keeps the last machine on for a requirement. One warning per machine, with `requires` (repo and labels), `usd_per_hour` (its compute price) and `day_start` (00:00 UTC). A change to any of the three shows a dismissed warning again. The text says when labels are unknown. No waiting job is needed. It clears at the reset, when the decision or queue is stale, or when the refusal no longer applies. Changes to the rules, connected list, limit or prices require a fresh decision. MCP puts the repo and labels in the subject | warning |
 | `azure_sign_in` | Azure refuses the certificate, or its files can't be used | critical |
 | `certificate` | it ends within 14 days; critical once it has ended | warning |
