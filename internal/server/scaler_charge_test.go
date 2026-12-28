@@ -22,6 +22,9 @@ func allocatedStart(t *testing.T, confirmed bool) *liveFixture {
 	l.prices(1, 1)
 	l.limit(1.50)
 	l.set(func(s *api.ScalerSettings) { l.liveSet(s); s.MaxOn = 1 })
+	// Equal prices tie on random machine ids. Keep the alternative
+	// out of the first decision only, without changing either price.
+	l.hub(func() { l.labels[1] = append(slices.Clone(sizeS), "keep-off") })
 	l.exec("INSERT OR REPLACE INTO machine_tracks (machine_id, through, state) SELECT id, ?, ? FROM machines", l.e.now().Unix(), vmcost.Off)
 	l.az.set(func() {
 		l.az.operation, l.az.state = "private-ref", azureOperationFailed
@@ -32,6 +35,7 @@ func allocatedStart(t *testing.T, confirmed bool) *liveFixture {
 	l.scalerFixture.minute()
 	l.e.srv.Wait()
 	l.wantSent("start 1")
+	l.hub(func() { l.labels[1] = sizeS })
 	l.az.power(0, vmStopped)
 	l.look()
 	if confirmed {
@@ -48,6 +52,11 @@ func allocatedStart(t *testing.T, confirmed bool) *liveFixture {
 
 func chargeInput(t *testing.T, l *liveFixture, srv *Server) scaler.Input {
 	t.Helper()
+	// The token loop is absent on restart and across fixture clock jumps.
+	srv.renewAppToken(t.Context())
+	if _, ok, err := srv.scalerCredential(t.Context()); !ok || err != nil {
+		t.Fatalf("missing test App token: %v", err)
+	}
 	in, _, _, err := srv.inputNow(t.Context(), nil, l.e.now())
 	if err != nil || in.Stale || len(in.Demand) != 1 {
 		t.Fatalf("could not read the waiting job: stale=%t demand=%v err=%v", in.Stale, in.Demand, err)
