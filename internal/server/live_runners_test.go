@@ -91,7 +91,7 @@ func TestLiveRunnersAndTheirJobs(t *testing.T) {
 		}
 		for j := range 1 << i { // so that every sum tells whose jobs are in it
 			if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, started_at, runner_id, runner_name, ran_on, machine_id, synced_at)
-				VALUES (?, 1, 'acme/web', 'CI', 'test', 'in_progress', ?, ?, ?, ?, ?, ?, ?)`, 100*(i+1)+j, now.Unix(), now.Unix(), runnerID, name, api.RanOnFleet, m.MachineID, now.Unix()); err != nil {
+				VALUES (?, 1, 'acme/web', 'CI', 'test', 'in_progress', ?, ?, ?, ?, ?, ?, ?)`, 1000*(i+1)+j, now.Unix(), now.Unix(), runnerID, name, api.RanOnFleet, m.MachineID, now.Unix()); err != nil {
 				t.Fatal(err)
 			}
 		}

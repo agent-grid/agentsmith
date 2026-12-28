@@ -686,7 +686,7 @@ func (s *Server) toolGetMachine(ctx context.Context, raw json.RawMessage) (any, 
 		})
 	}
 	for _, j := range jobs {
-		row := jobRow(j.Job, s.mcpNow())
+		row := jobRow(j.Job, now)
 		row.ForkPR = j.ForkPR
 		out.RecentJobs = append(out.RecentJobs, row)
 	}
@@ -743,7 +743,9 @@ func jobRow(j api.Job, now time.Time) mcp.JobRow {
 	if store.JobNotStarted(j.Status) && j.StartedAt == nil {
 		until := &now
 		if j.Unconfirmed { // it may have started since
-			until = j.ConfirmedAt
+			if until = j.ConfirmedAt; until != nil && until.IsZero() {
+				until = nil // never read
+			}
 		}
 		if until != nil {
 			// A job created or let go while the read that brought it ran: it had not waited yet.

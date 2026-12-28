@@ -28,11 +28,15 @@ for (const read of [{ confirmed_at: ago(40) }, {}])
   console.log("row: " + scopeText(await overview("queuepending", o => { o.running = [{ ...o.running[0], id: 9001, status: "queued", unconfirmed: false, last_known: false, started_at: null, created_at: ago(345), confirmed_at: undefined, ...read }]; }), "job:9001").match(/\d+m \d\ds/)[0]);
 // A row an earlier read brought says when that was, and only such a row (#765), also one
 // the server counts nowhere as read earlier: a pending one.
-const mixed = await overview("queuepending", o => {
+const reads = o => {
   const job = (id, read, status = "requested") => ({ ...o.running[0], id, status, unconfirmed: false, last_known: false, started_at: null, created_at: ago(400), confirmed_at: read });
   o.github.queue.read_at = ago(40); o.running = [job(9002, o.github.queue.read_at), job(9003, ago(100)), job(9004, ago(100), "pending")];
-});
+};
+const mixed = await overview("queuepending", reads);
 for (const id of [9002, 9003, 9004]) console.log("mixed: " + / at (\d+ \w+, )?\d\d:\d\d/.test(scopeText(mixed, "job:" + id)));
+// While the whole sync is outdated the panel says so, and no row does (#773).
+const outdated = await overview("queuepending", o => { reads(o); o.github.stale = true; });
+console.log("outdated: " + / at (\d+ \w+, )?\d\d:\d\d/.test(scopeText(outdated, "job:9003")) + " " + /\d+m \d\ds/.test(scopeText(outdated, "job:9003")));
 const { queueCell } = await import("./js/ui.js");
 const wait = c => queueCell({ status: "requested", created_at: ago(400), confirmed_at: c });
 console.log("cell: " + wait(ago(100)).textContent + " | " + wait(ago(100)).attrs.title.replace(/\d+/g, "N") + " | " + wait(undefined).attrs.title);
@@ -85,6 +89,7 @@ row: 5m 4\ds
 mixed: false
 mixed: true
 mixed: true
+outdated: false true
 cell: (?:5m 0\ds|4m 5\ds) \| Waited when GitHub was last read for this job, [^\n|]* \| Waiting so far
 let go: (?:5m 0\ds|4m 5\ds)
 only: 12 waiting their turn

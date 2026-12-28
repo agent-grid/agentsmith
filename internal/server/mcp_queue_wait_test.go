@@ -89,6 +89,7 @@ func TestMCPJobRowWait(t *testing.T) {
 		"confirmed":                  {api.Job{CreatedAt: *ago(5 * time.Minute), ConfirmedAt: ago(time.Minute)}, secs(300)},
 		"unconfirmed":                {api.Job{CreatedAt: *ago(5 * time.Minute), ConfirmedAt: ago(time.Minute), Unconfirmed: true}, secs(240)},
 		"unconfirmed, never read":    {api.Job{CreatedAt: *ago(5 * time.Minute), Unconfirmed: true}, nil},
+		"unconfirmed, read at zero":  {api.Job{CreatedAt: *ago(5 * time.Minute), ConfirmedAt: &time.Time{}, Unconfirmed: true}, nil},
 		"let go":                     {api.Job{CreatedAt: *ago(120 * time.Hour), ReleasedAt: ago(3 * time.Minute), ConfirmedAt: ago(time.Minute)}, secs(180)},
 		"let go, unconfirmed":        {api.Job{CreatedAt: *ago(120 * time.Hour), ReleasedAt: ago(3 * time.Minute), ConfirmedAt: ago(time.Minute), Unconfirmed: true}, secs(120)},
 		"created after now":          {api.Job{CreatedAt: *ago(-time.Second), ConfirmedAt: ago(0)}, secs(0)},

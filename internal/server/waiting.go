@@ -166,11 +166,11 @@ func (s *Server) waitingPicture(ctx context.Context, now time.Time, repos ...str
 		}
 		var samples []store.UtilSample
 		if latest != nil {
-			if samples, err = s.utilSamples(ctx, m.row.ID, latest.T.Add(-memUnknownWindow-memStallWindow), latest.T); err != nil {
+			if samples, err = s.utilSamples(ctx, m.row.ID, latest.T.Add(-memUnknownWindow), latest.T); err != nil {
 				return pressureFacts{}, err
 			}
 		}
-		p := machinePressure(m.row.Host, latest, samples)
+		p := machinePressure(m.row.Host, latest, samples, now)
 		press[m.row.ID] = p
 		return p, nil
 	}
@@ -507,10 +507,10 @@ func fullestDisk(l *api.Sample) (out fullDisk, ok bool) {
 
 // machinePressure reads a machine's latest sample: its fullest disk at or above
 // attnDiskWarn, or the 5-minute load above pressureLoadPct % of its cores; and
-// from samples, those up to it, whether it is short of memory (memShort).
+// from samples, those up to it, whether it is short of memory at now (memShort).
 // A machine without a load average (Windows: null) is never load_high, and
 // its load_pct stays null.
-func machinePressure(h api.Host, l *api.Sample, samples []store.UtilSample) pressureFacts {
+func machinePressure(h api.Host, l *api.Sample, samples []store.UtilSample, now time.Time) pressureFacts {
 	p := pressureFacts{codes: []string{}}
 	if l == nil {
 		return p
@@ -526,7 +526,7 @@ func machinePressure(h api.Host, l *api.Sample, samples []store.UtilSample) pres
 		swap := l.SwapUsed
 		p.mem, p.swap = &v, &swap
 	}
-	if memShort(h.MemTotal, samples) {
+	if memShort(h.MemTotal, samples, now) {
 		p.codes = append(p.codes, api.PressureMemory)
 	}
 	if h.Cores > 0 && l.Load5 != nil {

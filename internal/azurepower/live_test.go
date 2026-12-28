@@ -3,6 +3,7 @@ package azurepower
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,10 +43,11 @@ func TestLive(t *testing.T) {
 	c.http.Transport, c.stops.Transport = liveLog{t, c.http.Transport}, liveLog{t, c.stops.Transport}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	sent := 0
 	stop := func(vm string) StopAnswer {
-		sent++
-		a := c.DeallocateOnce(ctx, vm, fmt.Sprintf("00000000-0000-4000-8000-%012d", sent), func() bool { return true })
+		id := make([]byte, 16) // a new one each time, as the scaler does
+		rand.Read(id)
+		id[6], id[8] = id[6]&0x0f|0x40, id[8]&0x3f|0x80
+		a := c.DeallocateOnce(ctx, vm, fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]), func() bool { return true })
 		t.Logf("stop: %v, reference usable: %t", a, a.Operation != "")
 		return a
 	}
@@ -95,7 +97,7 @@ func (l liveLog) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err != nil || r.URL.Host != strings.TrimPrefix(managementURL, "https://") {
 		return resp, err
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1)) // so one that is too long stays too long
 	resp.Body.Close()
 	resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), failing{err})) // a cut-off answer stays one
 	id := r.Header.Get("x-ms-client-request-id")
