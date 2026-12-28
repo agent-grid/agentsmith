@@ -50,6 +50,9 @@ export function pill(kind, word, title) {
   return h('span', { class: ['pill', kind], title: title || word }, icon(kind), h('span', { class: 'word' }, word));
 }
 
+// The statuses of a job no runner has started.
+export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+
 // Job status → [kind, word]. Status and conclusion are GitHub's values.
 // Unconfirmed jobs (SPEC.md §3.1): open locally, but GitHub has not
 // confirmed them in its last three syncs, or GitHub is not syncing.
@@ -57,9 +60,6 @@ export function pill(kind, word, title) {
 const confirmedWhen = job => clockOrStamp(job.confirmed_at);
 
 // The full sentence, for the tooltip.
-// The statuses of a job no runner has started.
-export const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
-
 export function unconfirmedSince(job) {
   return job.confirmed_at ? `not confirmed since ${confirmedWhen(job)}` : 'never confirmed by GitHub';
 }

@@ -154,9 +154,9 @@ export function liveState(d) {
   const stale = staleSync(d.github), staleWaits = staleQueue(d.github), at = waitsTo(stale, d.github);
   const oldest = created ? waitedS(d.live, at) : 0;
   // The runners the agents report busy, against the running jobs GitHub showed
-  // on the same runners, up and on a machine that is online and not draining (#744): its other jobs say
-  // nothing about these runners. sure: they can only be on these jobs; maybe:
-  // some could be other projects', or idle by now.
+  // on the same runners: up, on a machine that is online and not draining
+  // (#744). Its other jobs say nothing about these runners. sure: they can only
+  // be on these jobs; maybe: some could be other projects', or idle by now.
   // all: the busy runners are every running job, as GitHub showed none elsewhere
   // and no draining runner is busy. A server without those two numbers: every
   // job on a machine with an agent, and any drain may hide one.
@@ -788,11 +788,11 @@ function elapsedCell(s, title, at) {
   return isNum(s) ? h('span', { class: 'elapsed', title }, fmtDur(s), at ? h('span', { class: 'small' }, ` at ${at}`) : null) : null;
 }
 
-// The rows an earlier read brought ("92 last read 14:42 PT" in the header) say
-// in the cell when that was: a touch screen shows no tooltip.
+// A row the last read did not bring says in the cell when it was read: a touch
+// screen shows no tooltip. Outdated as a whole (ls.stale), the panel says it.
 function waitedCell(j, ls) {
   const sec = t => Math.floor(Date.parse(t) / 1000); // reads are stored in seconds
-  const earlier = ls.waitingEarlier && j.confirmed_at && sec(j.confirmed_at) < sec(ls.readAt);
+  const earlier = !ls.stale && j.confirmed_at && ls.readAt && sec(j.confirmed_at) < sec(ls.readAt);
   return elapsedCell(ui.waitedSoFar(j), ui.waitedTitle(j), earlier ? clockOrStamp(j.confirmed_at) : null);
 }
 

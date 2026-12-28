@@ -311,7 +311,7 @@ func (s *Store) OpenJobTotals(ctx context.Context, from, to time.Time, repos ...
 	// On a serving machine, and not on a runner whose listener is down: no count
 	// of busy runners has that one. A job no known runner matches stays in.
 	serving := `EXISTS(SELECT 1 FROM machines m WHERE m.id=j.machine_id AND m.revoked_at IS NULL AND ` + CurrentSQL + ` AND NOT ` + drainHoldsSQL + `
-		AND COALESCE((SELECT MAX(k.listener) FROM runners k WHERE k.machine_id=m.id AND ` + runnerMatchesJob("k") + `),1)) AS serving,`
+		AND COALESCE((SELECT MAX(k.listener) FROM runners k WHERE k.machine_id=m.id AND ` + runnerOfJob("k") + `),1)) AS serving,`
 	query := `j.status,j.created_at,j.ran_on,j.runner_name,j.runner_group_name,j.labels_json,j.synced_at,` +
 		fresh.known("j") + ` AS known,` + fresh.earlier("j") + ` AS earlier,` + probablyFinishedAt(fresh.now) + ` IS NOT NULL AS finished FROM jobs j INDEXED BY jobs_by_created
 		WHERE ` + jobsNotSkipped + " AND " + notCopied("j.") + " AND " + jobActive + " AND j.created_at>=? AND j.created_at<=?"
@@ -388,9 +388,14 @@ func probablyFinishedAt(now time.Time) string {
 		SELECT CASE WHEN MIN(COALESCE(k.idle_at,0))>MAX(` + after + `,COALESCE((SELECT r.jobs_read_at FROM runs r WHERE r.id=j.run_id),j.synced_at,0))
 			AND MIN(k.last_seen_at)>=` + strconv.FormatInt(Unix(now.Add(-OnlineAfter)), 10) + `
 			THEN CASE WHEN MAX(k.idle_since)>j.started_at THEN MAX(k.idle_since) ELSE ` + after + ` END END
-		FROM runners k WHERE k.machine_id=j.machine_id AND ` + runnerScopeFits("k") + `
-			AND (k.github_runner_id=j.runner_id OR ((k.github_runner_id IS NULL OR j.runner_id IS NULL) AND k.name<>'' AND k.name=j.runner_name))
+		FROM runners k WHERE k.machine_id=j.machine_id AND ` + runnerOfJob("k") + `
 	) END)`
+}
+
+// runnerOfJob: runner alias a is the one job j is on, by id; by name only where
+// one of the two has no id, as a new runner can take an old one's name.
+func runnerOfJob(a string) string {
+	return `(` + a + `.github_runner_id=j.runner_id OR ((` + a + `.github_runner_id IS NULL OR j.runner_id IS NULL) AND ` + a + `.name<>'' AND ` + a + `.name=j.runner_name)) AND ` + runnerScopeFits(a)
 }
 
 // jobCols is what scanJob reads, over jobs j LEFT JOIN machines m.

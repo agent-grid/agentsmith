@@ -20,7 +20,7 @@ import { pill } from '../status.js';
 import * as ui from '../ui.js';
 import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
-import { cardState, appConfigured, shouldResume, tokenAction, CLIENT_ID_RE } from '../ghstate.js';
+import { cardState, appConfigured, githubReady, shouldResume, tokenAction, CLIENT_ID_RE } from '../ghstate.js';
 import { setupStep } from './github-setup.js';
 import { pauseWhy, pausedUntil, slowedWords } from '../syncpause.js';
 import { copyNow } from '../opengh.js';
@@ -382,7 +382,7 @@ export function githubCard(ctx, store, adv) {
   }
 
   // Something syncs already: an app connection or a token.
-  const hasConnection = () => ['connected', 'token', 'apptoken'].includes(cardState(st));
+  const hasConnection = () => githubReady(st);
 
   // One more step (your own app, rule B2): GitHub approved, and nothing is
   // connected until you confirm it's you. Said plainly, so it never reads

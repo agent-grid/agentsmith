@@ -73,17 +73,25 @@ func TestLiveRunnersAndTheirJobs(t *testing.T) {
 	e.watch("acme/web")
 	e.login()
 	now := e.now()
-	for i, name := range []string{"serving", "draining", "undrained", "offline", "removed", "service down"} {
+	for i, name := range []string{"serving", "draining", "undrained", "offline", "removed", "service down", "down by name", "name taken"} {
+		up := i < 5
+		var runnerID any = 100 + i // the job's
+		switch name {
+		case "down by name":
+			runnerID = nil
+		case "name taken": // by another runner, which is down: it is not this job's
+			runnerID = 900
+		}
 		m := e.mustEnroll()
 		h := testHost(name)
 		h.OS, h.Arch = "linux", "amd64"
 		if code, out := e.heartbeat(m.AgentToken, api.Heartbeat{SentAt: now, Host: h, RunnersOK: true, Runners: []api.RunnerState{
-			{RootHash: fmt.Sprintf("a0000000000%d", i), Name: name, GitHubRunnerID: int64(100 + i), Scope: "acme/web", Listener: name != "service down", Busy: name != "service down"}}}); code != http.StatusOK {
+			{RootHash: fmt.Sprintf("a0000000000%d", i), Name: name, GitHubRunnerID: int64(100 + i), Scope: "acme/web", Listener: up, Busy: up}}}); code != http.StatusOK {
 			t.Fatalf("heartbeat: %d %s", code, out)
 		}
 		for j := range 1 << i { // so that every sum tells whose jobs are in it
 			if _, err := e.st.DB.Exec(`INSERT INTO jobs (id, run_id, repo, workflow_name, name, status, created_at, started_at, runner_id, runner_name, ran_on, machine_id, synced_at)
-				VALUES (?, 1, 'acme/web', 'CI', 'test', 'in_progress', ?, ?, ?, ?, ?, ?, ?)`, 100*(i+1)+j, now.Unix(), now.Unix(), 100+i, name, api.RanOnFleet, m.MachineID, now.Unix()); err != nil {
+				VALUES (?, 1, 'acme/web', 'CI', 'test', 'in_progress', ?, ?, ?, ?, ?, ?, ?)`, 100*(i+1)+j, now.Unix(), now.Unix(), runnerID, name, api.RanOnFleet, m.MachineID, now.Unix()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -111,18 +119,18 @@ func TestLiveRunnersAndTheirJobs(t *testing.T) {
 	// counts take a machine as online for the same 30 s.
 	for _, tc := range []struct {
 		age  time.Duration
-		jobs int // of serving (1 job) and undrained on the machine itself (4)
+		jobs int // of serving (1 job), undrained on the machine itself (4) and name taken (128)
 		want api.LiveRunners
 	}{
-		{0, 5, api.LiveRunners{Busy: 2, BusyDraining: 1}},
-		{5 * time.Second, 5, api.LiveRunners{Busy: 2, BusyDraining: 1}},
-		{store.OnlineAfter, 5, api.LiveRunners{Busy: 2, BusyDraining: 1}},
+		{0, 133, api.LiveRunners{Busy: 2, BusyDraining: 1}},
+		{5 * time.Second, 133, api.LiveRunners{Busy: 2, BusyDraining: 1}},
+		{store.OnlineAfter, 133, api.LiveRunners{Busy: 2, BusyDraining: 1}},
 		{store.OnlineAfter + time.Second, 0, api.LiveRunners{}},
 	} {
 		e.advance(now.Add(tc.age).Sub(e.now()))
 		ov := decode[api.Overview](t, e.mustStatus(http.StatusOK, "GET", "/api/ui/overview?window=1h", nil))
-		if l := ov.Live; l.Running != 63 || l.RunningFleet != 63 || l.RunningServing != tc.jobs {
-			t.Errorf("heartbeats %s old: live %+v, want 63 running, %d of them on the runners counted", tc.age, l, tc.jobs)
+		if l := ov.Live; l.Running != 255 || l.RunningFleet != 255 || l.RunningServing != tc.jobs {
+			t.Errorf("heartbeats %s old: live %+v, want 255 running, %d of them on the runners counted", tc.age, l, tc.jobs)
 		}
 		if ov.LiveRunners == nil || *ov.LiveRunners != tc.want {
 			t.Errorf("heartbeats %s old: live runners %+v, want %+v", tc.age, ov.LiveRunners, tc.want)
