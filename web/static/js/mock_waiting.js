@@ -489,13 +489,13 @@ const earlierRead = (name, jobs) => {
   const at = jobs.map(j => j.confirmed_at).filter(Boolean).sort();
   return at.length ? { [name]: { jobs: at.length, read_at: at[0] } } : {};
 };
-// serving: whether a machine is online and not draining.
+// serving: whether a job's runner is up, on a machine online and not draining.
 export function openTotals(jobs, serving = () => true) {
   const finished = jobs.filter(j => j.probably_finished_at).length;
   const running = jobs.filter(j => j.status === 'in_progress' && !j.probably_finished_at), waiting = jobs.filter(j => j.status !== 'in_progress' && j.status !== 'pending');
   return { total: jobs.length, waiting: waiting.length, queued: waiting.filter(j => j.status === 'queued').length, pending: jobs.filter(j => j.status === 'pending').length,
     oldest_created_at: waiting.length ? waiting.map(j => j.created_at).sort()[0] : null,
-    running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length, running_serving: running.filter(j => j.ran_on === 'fleet' && serving(j.machine_id)).length,
+    running: running.length, running_fleet: running.filter(j => j.ran_on === 'fleet').length, running_serving: running.filter(j => j.ran_on === 'fleet' && serving(j)).length,
     running_own_no_agent: running.filter(j => j.provider === 'own-no-agent').length, unconfirmed: 0, probably_finished: finished,
     ...earlierRead('waiting_earlier_read', waiting), ...earlierRead('running_earlier_read', running) };
 }

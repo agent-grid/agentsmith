@@ -1134,7 +1134,8 @@ function overview(q, mode, now, period) {
   const live = data.jobs.map(j => (j.created <= now && j.created >= now - 3 * DAY ? jobAt(j, now) : null)).filter(j => j && j.status !== 'completed' && inFilter(only, j.repo));
   live.sort((a, b) => (a.status === b.status ? b.created_at.localeCompare(a.created_at) : a.status === 'in_progress' ? -1 : 1));
   const serving = new Set(machinesList(new URLSearchParams(), mode).items.filter(isServing).map(m => m.id));
-  const totals = openTotals(live, id => serving.has(id));
+  const down = r => r.stoppedAt && now >= r.stoppedAt;
+  const totals = openTotals(live, j => serving.has(j.machine_id) && !RUNNERS.some(r => r.github_runner_id === j.runner_id && down(r)));
   live.splice(LIVE_CAP);
   const allOldest = data.jobs.length ? Math.min(...data.jobs.map(j => j.created)) : null;
   const out = {

@@ -20,7 +20,7 @@ import { pill } from '../status.js';
 import * as ui from '../ui.js';
 import { withIcon, setLabel, lucide } from '../icons/lucide.js';
 import * as kit from '../kit/index.js';
-import { cardState, appConfigured, shouldResume, tokenAction, CLIENT_ID_RE } from '../ghstate.js';
+import { cardState, appConfigured, githubReady, shouldResume, tokenAction, CLIENT_ID_RE } from '../ghstate.js';
 import { setupStep } from './github-setup.js';
 import { pauseWhy, pausedUntil, slowedWords } from '../syncpause.js';
 import { copyNow } from '../opengh.js';
@@ -377,9 +377,12 @@ export function githubCard(ctx, store, adv) {
       await api.githubDeviceConfirm(s.flow_id);
       reload();
     } catch (err) {
-      paintIdle(err.message);
+      paintBack(err.message);
     }
   }
+
+  // Something syncs already: an app connection or a token.
+  const hasConnection = () => githubReady(st);
 
   // One more step (your own app, rule B2): GitHub approved, and nothing is
   // connected until you confirm it's you. Said plainly, so it never reads
@@ -410,9 +413,17 @@ export function githubCard(ctx, store, adv) {
     body.append(h('div', { class: 'gh-confirm', 'data-scope': 'gh-confirm' },
       pill('warn', 'One more step: confirm it\'s you'),
       h('div', { class: 'row gh-confirm-who' }, avatar, h('strong', { class: 'mono' }, `@${s.login}`)),
-      h('p', { class: 'small muted' }, 'Not connected until you confirm.'),
+      h('p', { class: 'small muted' }, hasConnection() ? 'Your current connection stays until you confirm.' : 'Not connected until you confirm.'),
       line(ok, no), msg));
     focusIfIdle(ok);
+  }
+
+  // A flow ended without a new connection: back to the card as it was. A
+  // connection that still works keeps its card, never "Reconnect needed".
+  function paintBack(text) {
+    if (cardState(st) !== 'connected') { paintIdle(text); return; }
+    paintConnected();
+    if (text) body.insertBefore(h('div', { class: 'msg err', role: 'status' }, text), body.firstChild.nextSibling);
   }
 
   function paintEnded(s) {
@@ -426,14 +437,7 @@ export function githubCard(ctx, store, adv) {
       error: DEVICE_ERRORS[s.error] || `Failed (${s.error || 'error'}).`,
     }[s.state];
     if (s.state === 'connected') { reload(); return; }
-    // A flow with your own app ended while the old connection still works:
-    // back to the connected card, not "Reconnect needed".
-    if (cardState(st) === 'connected') {
-      paintConnected();
-      if (text) body.insertBefore(h('div', { class: 'msg err', role: 'status' }, text), body.firstChild.nextSibling);
-      return;
-    }
-    paintIdle(text || '');
+    paintBack(text || '');
   }
 
   function disconnectButton() {
@@ -837,7 +841,7 @@ export function githubCard(ctx, store, adv) {
   // the connected card) shows instead of a dead waiting state.
   const resume = async () => {
     let s;
-    try { s = await api.githubDeviceStatus(); } catch { return; /* keep the idle view */ }
+    try { s = await api.githubDeviceStatus(); } catch { return; /* keep the view as it is */ }
     if (!alive()) return;
     if (s.state === 'awaiting_confirmation') { approved(s); return; }
     if (s.state !== 'pending') return;
@@ -851,8 +855,7 @@ export function githubCard(ctx, store, adv) {
     }
     if (s.user_code) { paintCode(s); return; }
     try { await api.githubDeviceCancel(); } catch { /* idempotent */ }
-    // A connected card keeps its connection; only the idle view changes.
-    if (cardState(st) === 'connected') paintConnected(); else paintIdle('');
+    paintBack('');
   };
 
   const view = cardState(st);
