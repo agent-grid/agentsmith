@@ -234,7 +234,7 @@ func TestKill(t *testing.T) {
 }
 
 // If this machine runs systemd: it knows every property that is asked for, under
-// that name, and a service that isn't there is no error.
+// that name, and a unit that isn't there is no error.
 func TestTheSystemdOfThisMachine(t *testing.T) {
 	v, err := linux{}.Version()
 	if err != nil {
@@ -257,6 +257,56 @@ func TestTheSystemdOfThisMachine(t *testing.T) {
 		if v >= minSystemd && name != "ExecConditionEx" && !strings.Contains("\n"+out, "\n"+name+"=") {
 			t.Errorf("systemd %d does not know %s", v, name)
 		}
+	}
+
+	// Units of other types, one with a name like an option's.
+	shown, err := linux{}.Show("-.mount", none, "sysinit.target", "system.slice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"-.mount", "sysinit.target", "system.slice"} {
+		if shown[name].Active != "active" || shown[name].Job {
+			t.Errorf("%s: %+v", name, shown[name])
+		}
+	}
+	if len(shown) != 3 {
+		t.Errorf("%+v", shown)
+	}
+
+	// A list has the names as they are, also those with a backslash, as most disks
+	// have, and such a unit is found by its name. The log of a failure has no name
+	// of this machine.
+	for _, u := range units {
+		for _, name := range u.Needs {
+			if strings.ContainsAny(name, `"'`) || strings.Contains(name, `\\`) {
+				t.Fatal("a name in quotes was not read")
+			}
+		}
+	}
+	out, err = run(systemctl, "list-units", "--type=device", "--full", "--plain", "--no-legend", "--no-pager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if name, _, _ := strings.Cut(line, " "); strings.Contains(name, `\`) {
+			if shown, err := (linux{}).Show(name); err != nil || shown[name].Active != "active" {
+				t.Errorf("a device that is there is not found by its name: %d units, %v", len(shown), err)
+			}
+			break
+		}
+	}
+
+	// The audit can read every unit.
+	all, err := linux{}.Systemd()
+	if err != nil {
+		t.Errorf("one of %d units can't be read", len(all))
+	}
+	starts, stops, runs := 0, 0, 0
+	for _, u := range all {
+		starts, stops, runs = starts+len(u.Starts), stops+len(u.Stops), runs+len(u.Commands)
+	}
+	if len(all) < len(units) || starts == 0 || stops == 0 || runs == 0 {
+		t.Errorf("%d units, which start %d, stop %d and run %d", len(all), starts, stops, runs)
 	}
 }
 

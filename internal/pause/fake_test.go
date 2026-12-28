@@ -33,7 +33,8 @@ type fake struct {
 	accounts map[string]account
 	noCond   map[string]bool // services without the start condition
 	tied     map[string]bool // services that another unit would stop
-	systemd  int             // its version
+	needs    map[string][]string
+	systemd  int // its version
 
 	restart map[string]time.Duration // how long after its end systemd starts a service again; one without does not
 	again   map[string]time.Duration // when it will
@@ -80,13 +81,16 @@ const (
 	serviceA = "actions.runner.acme-web.build-1.service"
 	serviceB = "actions.runner.acme-web.build-2.service"
 	runnerID = 1001 // the uid of the runners' account
+
+	storage = "storage.service"
+	disk    = "dev-data.device"
 )
 
 func newFake(t *testing.T) *fake {
 	f := &fake{
 		t: t, boot: "b00000000001", now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), up: time.Hour,
 		units: map[string]unit{}, procs: map[int]proc{}, ice: map[string]bool{}, noCond: map[string]bool{}, tied: map[string]bool{},
-		systemd: 255, restart: map[string]time.Duration{serviceB: 15 * time.Second}, again: map[string]time.Duration{},
+		needs: map[string][]string{}, systemd: 255, restart: map[string]time.Duration{serviceB: 15 * time.Second}, again: map[string]time.Duration{},
 		accounts: map[string]account{
 			"runner":     {UID: runnerID, Groups: []string{"runner", "systemd-journal"}},
 			"agentsmith": {UID: 998, Groups: []string{"agentsmith"}, Sudo: true},
@@ -108,6 +112,14 @@ func newFake(t *testing.T) *fake {
 		Operators: []signer{{"alice", f.operator.Public().(ed25519.PublicKey)}},
 		Runners:   []listed{{serviceA, 11, "acme/web"}, {serviceB, 12, "acme/web"}},
 	}
+	// Both runners need what systemd has every service need, and the second also
+	// a storage service, which needs a mount, which is bound to a disk.
+	for name, needs := range map[string][]string{"sysinit.target": nil, "system.slice": {"-.slice"}, "-.slice": nil, "-.mount": {"system.slice"},
+		storage: {"sysinit.target", "system.slice", "srv-data.mount"}, "srv-data.mount": {disk, "-.mount"}, disk: nil} {
+		f.units[name], f.needs[name] = unit{Active: "active"}, needs
+	}
+	f.needs[serviceA] = []string{"system.slice", "sysinit.target", "-.mount"}
+	f.needs[serviceB] = append([]string{storage}, f.needs[serviceA]...)
 	f.units["cron.service"] = unit{Active: "active", Sub: "running", Main: 50, Cgroup: "/system.slice/cron.service"}
 	f.add(proc{PID: 50, Parent: 1, UIDs: []int{0, 0, 0, 0}, Exe: "/usr/sbin/cron", Cgroup: "/system.slice/cron.service"})
 	f.run(serviceA)
@@ -134,7 +146,21 @@ func (f *fake) begin(service string) {
 		f.units[service] = unit{Active: "inactive", Sub: "dead", User: "runner"}
 		return
 	}
+	f.supply(service)
 	f.run(service)
+}
+
+// supply starts what a unit needs, and what that needs, if it is off.
+func (f *fake) supply(name string) {
+	seen := map[string]bool{name: true}
+	for next := []string{name}; len(next) > 0; next = next[1:] {
+		for _, n := range f.needs[next[0]] {
+			if !seen[n] {
+				seen[n], f.units[n] = true, unit{Active: "active"}
+				next = append(next, n)
+			}
+		}
+	}
 }
 
 // tick lets d pass. What systemd starts again by itself meanwhile, it starts.
@@ -461,12 +487,31 @@ func (f *fake) Version() (int, error) { return f.systemd, f.step("Version") }
 func (f *fake) Units(listed ...string) (map[string]unit, error) {
 	err := f.step("Units")
 	out := map[string]unit{}
-	for name, u := range f.units {
-		u.Guarded, u.Tied = !f.noCond[name], f.tied[name]
+	for name := range f.units {
+		u := f.unit(name)
 		if f.forgets && u.Active == "inactive" && !slices.Contains(listed, name) {
 			u = unit{Active: "inactive"} // all that is known of it is that it is installed
 		}
-		out[name] = u
+		if strings.HasSuffix(name, ".service") {
+			out[name] = u
+		}
+	}
+	return out, err
+}
+
+func (f *fake) unit(name string) unit {
+	u := f.units[name]
+	u.Guarded, u.Tied, u.Needs = !f.noCond[name], f.tied[name], f.needs[name]
+	return u
+}
+
+func (f *fake) Show(names ...string) (map[string]unit, error) {
+	err := f.step("Show")
+	out := map[string]unit{}
+	for _, name := range names {
+		if _, ok := f.units[name]; ok {
+			out[name] = f.unit(name)
+		}
 	}
 	return out, err
 }

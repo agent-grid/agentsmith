@@ -19,6 +19,7 @@ type system interface {
 	// Units has every service unit that systemd has loaded, the listed ones in
 	// any case, and the runner services that are only installed.
 	Units(listed ...string) (map[string]unit, error)
+	Show(names ...string) (map[string]unit, error) // these units, of any type; one that is missing is left out
 	Frozen(cgroup string) (bool, error)
 	Alive(cgroup string) (bool, error) // whether any process is in it or below it
 	Account(name string, gids []int) (account, error)
@@ -54,7 +55,8 @@ type system interface {
 	Audit(line []byte) error
 }
 
-// unit is a service unit as systemd has it loaded, whatever its files say.
+// unit is a unit as systemd has it loaded, whatever its files say. Only a
+// service has all of it.
 type unit struct {
 	Active  string // ActiveState
 	Sub     string // SubState
@@ -64,6 +66,9 @@ type unit struct {
 	Job     bool   // a start or stop of it is queued
 	Guarded bool   // it has the start condition, also after a reload
 	Tied    bool   // systemd would stop it because of another unit
+	// Needs are the units that it can't do without: what it requires or is bound
+	// to. When one of them stops, systemd stops it too.
+	Needs []string
 }
 
 // proc is one process. The start time, in clock ticks since boot, tells it

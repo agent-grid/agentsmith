@@ -339,7 +339,8 @@ func (r report) print(out io.Writer) {
 		fmt.Fprintf(out, "%s: %s\n    %s\n", f.Code, plain(at), plain(f.Fix))
 	}
 	for _, s := range r.Services {
-		fmt.Fprintf(out, "%s: Restart=%s KillMode=%s TimeoutStopSec=%d\n", plain(s.Service), plain(s.Restart), plain(s.KillMode), s.Stop)
+		fmt.Fprintf(out, "%s: Restart=%s KillMode=%s TimeoutStopSec=%d\n    needs %s\n", plain(s.Service), plain(s.Restart), plain(s.KillMode), s.Stop,
+			plain(strings.Join(s.Needs, ", ")))
 	}
 }
 

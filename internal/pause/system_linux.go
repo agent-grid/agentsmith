@@ -112,6 +112,15 @@ func (linux) Units(listed ...string) (map[string]unit, error) {
 	return units, nil
 }
 
+func (linux) Show(names ...string) (map[string]unit, error) {
+	// After the two dashes a name such as -.mount is no option.
+	out, err := run(systemctl, append([]string{"show", "--all", "--no-pager", "--property=" + unitProperties, "--"}, names...)...)
+	if err != nil {
+		return nil, err
+	}
+	return parseUnits([]byte(out))
+}
+
 func (linux) Procs() ([]proc, error) { return readProcs(procfs) }
 
 func (linux) Frozen(cgroup string) (bool, error) {

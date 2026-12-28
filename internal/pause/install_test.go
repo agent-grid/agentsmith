@@ -150,15 +150,26 @@ func TestCheckOfTheParts(t *testing.T) {
 		"a program with setuid":  {func(s *site) { s.mode(Path, 0o755|fs.ModeSetuid) }, true, []string{"not_installed " + Path}},
 		"no rule":                {func(s *site) { delete(s.files, rulePath) }, true, []string{"not_installed " + rulePath}},
 		"a rule for another one": {func(s *site) { s.file.AgentUser = "app"; s.accounts["app"] = account{UID: appID} }, true, []string{"not_installed " + rulePath}},
-		"more than the rule":     {func(s *site) { s.add(rulePath, "app ALL=(ALL) ALL\n") }, true, []string{"account_sudo agentsmith", "not_installed " + rulePath}},
+		"more than the rule":     {func(s *site) { s.add(rulePath, "app ALL=(ALL) ALL\n") }, true, []string{"not_installed " + rulePath}},
 		"sudo does not read it":  {func(s *site) { s.deaf = true }, true, []string{"not_installed " + rulePath}},
 		"no state":               {func(s *site) { s.state = nil }, true, []string{"state_failed " + stateDir}},
 		"a damaged state":        {func(s *site) { s.state = []byte(`{"v":`) }, true, []string{"state_failed " + stateDir}},
 		"sealed without a state": {func(s *site) { s.state, s.hold = nil, true }, true, []string{"thaw_failed " + stateDir}},
 		"only a hold is left": {func(s *site) { s.bare(); s.hold = true }, true, []string{"not_installed " + dropInFile(serviceA),
 			"not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "not_installed " + Path, "thaw_failed " + stateDir}},
+		"nobody can tell whether there is a hold": {func(s *site) { s.bare(); s.fail["Held"] = errors.New("no") }, true, []string{"not_installed " + dropInFile(serviceA),
+			"not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "not_installed " + Path, "state_failed " + stateDir}},
 		"only a drop-in is left": {func(s *site) { s.bare(); s.put(dropInFile(serviceA), 0o644, 0, dropIn); s.load() }, true,
 			[]string{"not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "not_installed " + Path, "state_failed " + stateDir}},
+		"only the command is left": {func(s *site) { s.bare(); s.put(Path, 0o755, 0, s.self) }, true, []string{"not_installed " + dropInFile(serviceA),
+			"not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "state_failed " + stateDir}},
+		"only a command is left that can't be looked at": {func(s *site) { s.bare(); s.put(Path, 0o755, 0, s.self); s.broken["lstat "+Path] = errors.New("no") }, true,
+			[]string{"not_installed " + dropInFile(serviceA), "not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "not_installed " + Path,
+				"state_failed " + stateDir, "unknown " + Path}},
+		"only the rule is left": {func(s *site) { rule := s.files[rulePath]; s.bare(); s.files[rulePath] = rule }, true, []string{"not_installed " + dropInFile(serviceA),
+			"not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "not_installed " + Path, "state_failed " + stateDir}},
+		"only the state is left": {func(s *site) { state := s.state; s.bare(); s.state = state }, true, []string{"not_installed " + dropInFile(serviceA),
+			"not_installed " + dropInFile(serviceB), "not_installed " + rulePath, "not_installed " + Path}},
 		"no drop-in":                     {func(s *site) { delete(s.files, dropInFile(serviceB)); s.load() }, true, []string{"not_installed " + dropInFile(serviceB)}},
 		"no drop-in, but systemd has it": {func(s *site) { delete(s.files, dropInFile(serviceB)) }, true, []string{"not_installed " + dropInFile(serviceB)}},
 		"another drop-in":                {func(s *site) { s.add(dropInFile(serviceB), "ExecCondition=\n"); s.load() }, true, []string{"not_installed " + dropInFile(serviceB)}},
@@ -222,6 +233,9 @@ func TestInstall(t *testing.T) {
 	s.ready("installed")
 	if got, want := s.changes(), []string{"MakeFolder", "Save", "Copy", "Guard", "Guard", "Reload", "Allow"}; !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
+	}
+	if _, ok := s.files["/etc/systemd/system/"+serviceA+".d/zz-agentsmith-pause.conf"]; !ok {
+		t.Error("the drop-in has another name, so one of the owner's could come after it")
 	}
 
 	// Nobody knows what an earlier installation has taken, so the first requests
@@ -333,6 +347,32 @@ func TestOnlyListedRunnersAreGuarded(t *testing.T) {
 	}
 }
 
+// Without a good owner's file nothing is installed, and install says what is
+// wrong with it.
+func TestInstallNeedsTheOwnersFile(t *testing.T) {
+	s := newSite(t)
+	s.bare()
+	s.fileErr = errors.New("no")
+	found, err := install(s)
+	if err == nil || len(found) != 1 || found[0].Code != codeOwner || found[0].What != ownerPath || len(s.changes()) > 0 {
+		t.Fatalf("%+v, %v, %q", found, err, s.changes())
+	}
+}
+
+// Whatever fails, install names it. To the owner that says more than what is
+// missing after it.
+func TestInstallSaysWhatFailed(t *testing.T) {
+	for call, what := range map[string]string{"MakeFolder": stateDir, "Lock": stateDir, "Save": stateDir, "Copy": Path,
+		"Guard": dropInFile(serviceA), "Reload": unitDir, "Allow": rulePath} {
+		s := newSite(t)
+		s.bare()
+		s.fail[call] = errors.New("no")
+		if found, err := install(s); err == nil || err.Error() != what+": no" && !strings.HasSuffix(err.Error(), ": "+what+": no") || len(found) > 0 {
+			t.Errorf("%s: %+v, %v", call, found, err)
+		}
+	}
+}
+
 // If sudo does not go by the rule, install says so.
 func TestInstallLooksAtTheResult(t *testing.T) {
 	s := newSite(t)
@@ -345,14 +385,18 @@ func TestInstallLooksAtTheResult(t *testing.T) {
 }
 
 // interrupted runs do once for each of its steps, and has it crash there, or
-// fail. Each time then says what must hold.
-func interrupted(t *testing.T, start func() *site, do func(*site), then func(s *site, when string)) {
+// fail. After a failure it must say so and change nothing more. Each time then
+// says what else must hold.
+func interrupted(t *testing.T, start func() *site, do func(*site) error, then func(s *site, when string)) {
 	t.Helper()
 	whole := start()
-	do(whole)
+	if err := do(whole); err != nil {
+		t.Fatal(err)
+	}
 	for n := 1; n <= len(whole.steps); n++ {
 		for _, how := range []string{"a crash", "a failure"} {
 			s, call := start(), whole.steps[n-1]
+			before := 0
 			s.hook = func(step int, now string) {
 				if step != n {
 					return
@@ -360,9 +404,13 @@ func interrupted(t *testing.T, start func() *site, do func(*site), then func(s *
 				if how == "a crash" {
 					panic(crash{})
 				}
-				s.fail[now] = errors.New("no")
+				s.fail[now], before = errors.New("no"), len(s.changes())
 			}
-			s.crashes(func() { do(s) })
+			var err error
+			s.crashes(func() { err = do(s) })
+			if after := s.changes(); how == "a failure" && (err == nil || len(after) > before) {
+				t.Errorf("%s at %s, step %d: %v, and then %q", how, call, n, err, after[before:])
+			}
 			s.hook, s.mine, s.locked = nil, false, true
 			clear(s.fail)
 			then(s, how+" at "+call)
@@ -374,7 +422,7 @@ func TestInstallCanBeInterrupted(t *testing.T) {
 	bare := func() *site { s := newSite(t); s.bare(); return s }
 	older := func() *site { s := newSite(t); s.self += ", newer"; return s }
 	for name, start := range map[string]func() *site{"the first": bare, "a later one": older} {
-		do := func(s *site) { _, _ = install(s) }
+		do := func(s *site) error { _, err := install(s); return err }
 		interrupted(t, start, do, func(s *site, when string) {
 			when = name + ", " + when
 			if s.allowed() { // then all the rest must be there
@@ -427,7 +475,7 @@ func TestUninstall(t *testing.T) {
 		t.Error(err)
 	}
 
-	interrupted(t, func() *site { return newSite(t) }, func(s *site) { _ = uninstall(s) }, func(s *site, when string) {
+	interrupted(t, func() *site { return newSite(t) }, func(s *site) error { return uninstall(s) }, func(s *site, when string) {
 		if s.files[rulePath].text != "" { // then all the rest must be there
 			s.ready(when)
 		}
@@ -447,12 +495,19 @@ func TestSetup(t *testing.T) {
 	fault := func(s *site) *site { s.put("/etc/x\x1b[2J", 0o666, 0, ""); return s }
 
 	out, code, _ := run(newSite(t), "check", false)
-	if code != cliutil.OK || !strings.Contains(out, serviceA+": Restart=always KillMode=process TimeoutStopSec=300\n") || !strings.Contains(out, "one moment") {
+	if code != cliutil.OK || !strings.Contains(out, serviceA+": Restart=always KillMode=process TimeoutStopSec=300\n"+
+		"    needs -.mount, -.slice, sysinit.target, system.slice\n") || !strings.Contains(out, "one moment") {
 		t.Errorf("in order: %d\n%s", code, out)
 	}
 	out, code, err := run(fault(newSite(t)), "check", false)
 	if code != cliutil.CheckFailed || !strings.Contains(out, "writable: /etc/x?[2J\n") || strings.Contains(out, "one moment") || cliutil.Reported(err) {
 		t.Errorf("with a finding: %d, %v\n%q", code, err, out)
+	}
+
+	s := newSite(t)
+	s.add("/etc/crontab", "0 1 * * * root /home/runner/x\n")
+	if out, _, _ := run(s, "check", false); !strings.Contains(out, "needs_review: /etc/crontab, line 3\n") {
+		t.Errorf("without the line that it is about:\n%s", out)
 	}
 
 	out, code, _ = run(newSite(t), "check", true)
@@ -463,7 +518,13 @@ func TestSetup(t *testing.T) {
       "service": "` + serviceA + `",
       "restart": "always",
       "kill_mode": "process",
-      "timeout_stop_seconds": 300
+      "timeout_stop_seconds": 300,
+      "needs": [
+        "-.mount",
+        "-.slice",
+        "sysinit.target",
+        "system.slice"
+      ]
     },`; code != cliutil.OK || !strings.Contains(out, want) {
 		t.Errorf("in order, as JSON: %d\n%s", code, out)
 	}
@@ -474,7 +535,7 @@ func TestSetup(t *testing.T) {
 		t.Errorf("with a finding, as JSON: %d, %v\n%s", code, err, out)
 	}
 
-	s := fault(newSite(t))
+	s = fault(newSite(t))
 	s.bare()
 	if out, code, err := run(s, "install", false); code != cliutil.CheckFailed || !strings.Contains(out, "writable: ") ||
 		!strings.Contains(err.Error(), "nothing was changed") || strings.Contains(out, "Installed") {

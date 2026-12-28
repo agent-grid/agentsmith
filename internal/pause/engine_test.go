@@ -137,12 +137,16 @@ var events = map[string]func(*fake){
 	"the owner's file breaks":      func(f *fake) { f.fileErr = errors.New("broken") },
 	"the start condition goes":     func(f *fake) { f.noCond[serviceB] = true },
 	"another unit would stop it":   func(f *fake) { f.tied[serviceB] = true },
+	"a unit that it needs stops":   func(f *fake) { f.units[storage] = unit{Active: "inactive"}; f.end(serviceB) },
+	"a unit that it needs fails":   func(f *fake) { f.units[storage] = unit{Active: "failed"} },
+	"one deeper is about to stop":  func(f *fake) { f.units[disk] = unit{Active: "active", Job: true} },
 	"its processes can't be ended": func(f *fake) { f.tough = serviceB },
 }
 
 // mend is what a person puts in order again after such an event.
 func (f *fake) mend() {
 	f.fileErr = nil
+	f.supply(serviceB)
 	if f.tough != "" {
 		if f.units[f.tough].Active == "deactivating" {
 			f.end(f.tough)
@@ -156,7 +160,7 @@ func (f *fake) mend() {
 
 // maybeOff has the events after which a listed runner may be off for good: that
 // is not the work of this command.
-var maybeOff = []string{"the listener ends", "its pid is reused", "the service stops", "the service is gone"}
+var maybeOff = []string{"the listener ends", "its pid is reused", "the service stops", "the service is gone", "a unit that it needs stops"}
 
 // reuse ends the listener of a service and gives its pid to another program.
 func reuse(f *fake, service string) {
@@ -680,6 +684,152 @@ func TestRefusals(t *testing.T) {
 	f.spawn(serviceB, "Runner.Worker")
 	if a := f.ask(doPause); a.Runner != 12 {
 		t.Fatalf("answer %+v", a)
+	}
+}
+
+// Every unit that a listed service needs has to be active, with nothing about to
+// change, however deep in the chain it is: systemd passes its stop on, which
+// would wake the runner. A refusal names the unit.
+func TestNeededUnits(t *testing.T) {
+	for depth, name := range []string{storage, "srv-data.mount", disk} {
+		for what, do := range map[string]func(*fake){
+			"is off":             func(f *fake) { f.units[name] = unit{Active: "inactive"} },
+			"has failed":         func(f *fake) { f.units[name] = unit{Active: "failed"} },
+			"is being stopped":   func(f *fake) { f.units[name] = unit{Active: "deactivating"} },
+			"is being started":   func(f *fake) { f.units[name] = unit{Active: "activating"} },
+			"is about to change": func(f *fake) { f.units[name] = unit{Active: "active", Job: true} },
+			"is missing":         func(f *fake) { delete(f.units, name) },
+		} {
+			t.Run(fmt.Sprintf("one %d deep %s", depth+1, what), func(t *testing.T) {
+				refused(t, do, codeNeeded)
+				about := func(a answer) {
+					t.Helper()
+					if a.Runner != 12 || a.Unit != name {
+						t.Errorf("it is about %s: %+v", name, a)
+					}
+				}
+				f := newFake(t)
+				do(f)
+				about(f.ask(doPause))
+
+				// The same once the runners are frozen.
+				f = newFake(t)
+				f.ask(doPause)
+				do(f)
+				a := f.status()
+				f.want(a, statePaused, codeNeeded)
+				about(a)
+				a = f.ask(doSeal)
+				f.want(a, stateIdle, codeNeeded)
+				about(a)
+				if slices.Contains(f.steps, "Kill") {
+					t.Error("the runners were ended")
+				}
+				f.runs("refused")
+			})
+		}
+	}
+	// A stop or a restart of the runner's own service may be about to come too.
+	own := func(f *fake) { u := f.units[serviceB]; u.Job = true; f.units[serviceB] = u }
+	refused(t, own, codeNeeded)
+	f := newFake(t)
+	own(f)
+	if a := f.ask(doPause); a.Runner != 12 || a.Unit != serviceB {
+		t.Errorf("%+v", a)
+	}
+	refused(t, func(f *fake) { f.fail["Show"] = errors.New("x") }, codeSystem)
+}
+
+// The owner can see what the runners need, and that differs between machines.
+// While no pause is on, nothing in that list is refused.
+func TestAStatusShowsWhatTheRunnersNeed(t *testing.T) {
+	all := func(change ...need) []need {
+		list := []need{{"-.mount", "active", false}, {"-.slice", "active", false}, {disk, "active", false}, {"srv-data.mount", "active", false},
+			{storage, "active", false}, {"sysinit.target", "active", false}, {"system.slice", "active", false}}
+		for _, c := range change {
+			list[slices.IndexFunc(list, func(n need) bool { return n.Unit == c.Unit })] = c
+		}
+		return list
+	}
+	f := newFake(t)
+	shows := func(state, code string, want []need) {
+		t.Helper()
+		a := f.status()
+		if f.want(a, state, code); !slices.Equal(a.Needs, want) {
+			t.Errorf("%s: needs %v, want %v", state, a.Needs, want)
+		}
+	}
+	shows(stateIdle, "", all())
+	f.units[storage], f.units[disk] = unit{Active: "failed"}, unit{Active: "active", Job: true}
+	shows(stateIdle, "", all(need{storage, "failed", false}, need{disk, "active", true}))
+	f.needs[disk] = []string{storage, serviceB} // a circle, which systemd allows here
+	shows(stateIdle, "", all(need{storage, "failed", false}, need{disk, "active", true}))
+	f.mend()
+	f.ask(doPause)
+	shows(statePaused, "", all())
+	f.ask(doSeal)
+	shows(stateSealed, "", nil)
+	f.ask(doThaw, outcome(outcomeFailed))
+
+	// It is no reason to refuse a status that this can't be read.
+	f.fail["Show"] = errors.New("x")
+	shows(stateIdle, "", nil)
+	delete(f.fail, "Show")
+	f.fileErr = errors.New("missing")
+	shows(stateIdle, "", nil)
+}
+
+// What the runners need may end with them, once they are sealed.
+func TestWhatEndsWithTheRunners(t *testing.T) {
+	f := newFake(t)
+	f.ask(doPause)
+	at("Off", func(f *fake) { f.units[storage] = unit{Active: "inactive"} })(f)
+	f.want(f.ask(doSeal), stateSealed, "")
+	f.want(f.status(), stateSealed, "")
+	f.want(f.ask(doThaw, outcome(outcomeFailed)), stateIdle, "")
+	f.runs("on the way back")
+	if f.units[storage].Active != "active" {
+		t.Fatal("systemd has not started it with the runner")
+	}
+}
+
+// A unit that a frozen runner needs was stopped after the freeze, and is back
+// before anybody looked. With it systemd has stopped the runner, or begun to,
+// and has so thawed it. The seal has to see that by the runner alone, up to its
+// last step before it ends anything.
+func TestASealSeesThatANeededUnitWasStopped(t *testing.T) {
+	for name, do := range map[string]func(*fake){
+		"the runner is off":      func(f *fake) { f.end(serviceB) },
+		"the runner is back too": events["the service restarts"],
+		"the runner is being stopped": func(f *fake) {
+			u := f.units[serviceB]
+			delete(f.ice, u.Cgroup)
+			u.Active, u.Sub = "deactivating", "stop-sigterm"
+			f.units[serviceB] = u
+		},
+		"the runner was only thawed": func(f *fake) { delete(f.ice, "/system.slice/"+serviceB) },
+	} {
+		for _, call := range []string{"Gate check", "Hold"} {
+			f := newFake(t)
+			f.want(f.ask(doPause), statePaused, "")
+			at(call, do)(f)
+			a := f.ask(doSeal)
+			f.hook = nil
+			// Right before the hold it is written down that the runners may have
+			// ended. So from there on they are started, which has to wait for the stop.
+			waits := call == "Hold" && f.units[serviceB].Active == "deactivating"
+			if waits && (a.State != stateUndoing || a.Code != codeStart) || !waits && (a.State != stateIdle || a.Code != codeRunnerChanged) {
+				t.Errorf("%s, before %s: %+v", name, call, a)
+			}
+			if slices.Contains(f.steps, "Kill") {
+				t.Errorf("%s, before %s: a runner was ended", name, call)
+			}
+			if waits {
+				f.end(serviceB)
+				f.fire()
+				f.runs(name)
+			}
+		}
 	}
 }
 
@@ -1422,7 +1572,7 @@ func TestSealedNeedsASettledOutcome(t *testing.T) {
 }
 
 // looks are the calls that change nothing.
-var looks = []string{"Lock", "Load", "Held", "Uptime", "Units", "Procs", "Frozen"}
+var looks = []string{"Lock", "Load", "Held", "Uptime", "Owner", "Units", "Show", "Procs", "Frozen"}
 
 func TestStatusChangesNothing(t *testing.T) {
 	f := newFake(t)

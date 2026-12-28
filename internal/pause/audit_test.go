@@ -234,8 +234,10 @@ func (s *site) Text(name string) ([]byte, error) {
 // Account goes by the rule that install writes, as sudo does.
 func (s *site) Account(name string, gids []int) (account, error) {
 	a, err := s.fake.Account(name, gids)
-	if rule, ok := strings.CutPrefix(s.files[rulePath].text, name+" ALL="); ok && !s.deaf {
-		a.Sudo, a.Rules = true, append(slices.Clone(a.Rules), strings.TrimSpace(rule))
+	for _, line := range strings.Split(s.files[rulePath].text, "\n") {
+		if rule, ok := strings.CutPrefix(line, name+" ALL="); ok && !s.deaf {
+			a.Sudo, a.Rules = true, append(slices.Clone(a.Rules), rule)
+		}
 	}
 	return a, err
 }
@@ -308,6 +310,12 @@ func TestAudit(t *testing.T) {
 		}, []string{"account_sudo agentsmith"}},
 		"the agent may run any command of that name": {func(s *site) {
 			s.edit(rulePath, func(f *file) { f.text = strings.Replace(f.text, "sha256:"+s.sum(Path)+" ", "", 1) })
+		}, []string{"account_sudo agentsmith"}},
+		"the agent may run it as somebody else": {func(s *site) {
+			s.edit(rulePath, func(f *file) { f.text = strings.Replace(f.text, "(root)", "(app)", 1) })
+		}, []string{"account_sudo agentsmith"}},
+		"the agent may run something before it": {func(s *site) {
+			s.edit(rulePath, func(f *file) { f.text = strings.Replace(f.text, "(root)", "(app) /usr/bin/tool, (root)", 1) })
 		}, []string{"account_sudo agentsmith"}},
 		"the agent may do nothing yet": {func(s *site) { delete(s.files, rulePath) }, nil},
 		"a group of the agent's that amounts to root": {func(s *site) {
@@ -673,29 +681,75 @@ func TestAudit(t *testing.T) {
 		"a folder that can't be read": {func(s *site) { s.broken["list /etc/cron.d"] = errors.New("no") }, []string{"unknown /etc/cron.d"}},
 		"a file that can't be judged": {func(s *site) { s.broken["lstat /etc/x.conf"] = errors.New("no") }, []string{"unknown /etc/x.conf"}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			s := newSite(t)
-			c.plant(s)
-			found, _ := audit(s, s.file)
-			var got []string
-			for _, f := range found {
-				got = append(got, f.Code+" "+f.What)
-				if !strings.HasSuffix(f.Fix, ".") || strings.Contains(f.Fix, "\n") {
-					t.Errorf("not one sentence: %q", f.Fix)
-				}
-			}
-			slices.Sort(got)
-			if !slices.Equal(got, c.want) {
-				t.Errorf("got %q\nwant %q\n%+v", got, c.want, found)
-			}
+		t.Run(name, func(t *testing.T) { finds(t, c.plant, c.want) })
+	}
+}
 
-			// Install goes by the same audit: on any finding it changes nothing.
-			s = newSite(t)
-			c.plant(s)
-			found, err := install(s)
-			if refused := len(found) > 0 && err != nil && len(s.changes()) == 0; refused != (len(c.want) > 0) {
-				t.Errorf("install: %+v, %v, %q", found, err, s.changes())
-			}
-		})
+// finds fails the test unless the audit of a machine with that fault finds just
+// this, and install then changes nothing.
+func finds(t *testing.T, plant func(*site), want []string) {
+	t.Helper()
+	s := newSite(t)
+	plant(s)
+	found, _ := audit(s, s.file)
+	var got []string
+	for _, f := range found {
+		got = append(got, f.Code+" "+f.What)
+		if !strings.HasSuffix(f.Fix, ".") || strings.Contains(f.Fix, "\n") {
+			t.Errorf("not one sentence: %q", f.Fix)
+		}
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q\nwant %q\n%+v", got, want, found)
+	}
+
+	s = newSite(t)
+	plant(s)
+	found, err := install(s)
+	if refused := len(found) > 0 && err != nil && len(s.changes()) == 0; refused != (len(want) > 0) {
+		t.Errorf("install: %+v, %v, %q", found, err, s.changes())
+	}
+}
+
+// Every unit that a listed service needs has to be active, with nothing about to
+// change, however deep in the chain it is. Which units these are may differ.
+func TestAuditOfNeededUnits(t *testing.T) {
+	for what, u := range map[string]unit{
+		"is off":             {Active: "inactive"},
+		"has failed":         {Active: "failed"},
+		"is being stopped":   {Active: "deactivating"},
+		"is being started":   {Active: "activating"},
+		"is about to change": {Active: "active", Job: true},
+	} {
+		for _, name := range []string{storage, "srv-data.mount", disk} {
+			t.Run(name+" "+what, func(t *testing.T) {
+				finds(t, func(s *site) { s.units[name] = u }, []string{"needed_unit " + name})
+			})
+		}
+	}
+	for name, c := range map[string]struct {
+		plant func(*site)
+		want  []string
+	}{
+		"one is missing": {func(s *site) { delete(s.units, disk) }, []string{"needed_unit " + disk}},
+		"two are off": {func(s *site) { s.units[storage], s.units["-.slice"] = unit{Active: "failed"}, unit{Active: "failed"} },
+			[]string{"needed_unit -.slice", "needed_unit " + storage}},
+		"one is off, and a runner is not listed": {func(s *site) {
+			s.units[storage], s.units["actions.runner.acme-web.build-3.service"] = unit{Active: "failed"}, unit{Active: "inactive"}
+		}, []string{"needed_unit " + storage, "runner_unknown runners"}},
+		"nobody can tell": {func(s *site) { s.fail["Show"] = errors.New("no") }, []string{"unknown " + serviceA, "unknown " + serviceB}},
+		"one unit more": {func(s *site) {
+			s.units["guard.service"], s.needs[serviceA] = unit{Active: "active"}, append(s.needs[serviceA], "guard.service")
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) { finds(t, c.plant, c.want) })
+	}
+
+	_, services := audit(newSite(t), newSite(t).file)
+	want := []string{"-.mount", "-.slice", "sysinit.target", "system.slice"}
+	if len(services) != 2 || !slices.Equal(services[0].Needs, want) ||
+		!slices.Equal(services[1].Needs, []string{"-.mount", "-.slice", disk, "srv-data.mount", storage, "sysinit.target", "system.slice"}) {
+		t.Errorf("%+v", services)
 	}
 }

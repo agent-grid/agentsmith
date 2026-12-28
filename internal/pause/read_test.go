@@ -144,8 +144,8 @@ func TestParseUnits(t *testing.T) {
 	const condition = "ExecConditionEx={ path=/usr/bin/test ; argv[]=/usr/bin/test ! -e /run/agentsmith-pause/hold ; flags= ; " +
 		"start_time=[Fri 2026-01-02 03:04:05 UTC] ; stop_time=[n/a] ; pid=40 ; code=exited ; status=0 }"
 	normal := []string{"MainPID=4242", "ExecConditionEx={ path=/usr/bin/true ; argv[]=/usr/bin/true ; flags= ; start_time=[n/a] ; status=0/0 }", condition,
-		"ControlGroup=/system.slice/a.service", "User=runner", "Id=a.service", "PartOf=", "BindsTo=", "Conflicts=shutdown.target", "ConflictedBy=",
-		"StopPropagatedFrom=", "Requires=system.slice sysinit.target srv-data.mount -.mount", "Requisite=", "LoadState=loaded", "ActiveState=active",
+		"ControlGroup=/system.slice/a.service", "User=runner", "Id=a.service", "PartOf=", `BindsTo="dev-by\\x2did-c.device" d.service`, "Conflicts=shutdown.target", "ConflictedBy=",
+		"StopPropagatedFrom=", `Requires=system.slice -.mount "srv-a\\x2db\\x2dc.mount"`, "Requisite=b.target", "LoadState=loaded", "ActiveState=active",
 		"SubState=running", "NeedDaemonReload=no", "Job="}
 	parse := func(lines []string) unit {
 		t.Helper()
@@ -166,8 +166,9 @@ func TestParseUnits(t *testing.T) {
 	if !slices.Equal(slices.Compact(shown), asked) {
 		t.Fatalf("asked for %v, the lines have %v", asked, shown)
 	}
-	want := unit{Active: "active", Sub: "running", User: "runner", Main: 4242, Cgroup: "/system.slice/a.service", Guarded: true}
-	if got := parse(normal); got != want {
+	want := unit{Active: "active", Sub: "running", User: "runner", Main: 4242, Cgroup: "/system.slice/a.service", Guarded: true,
+		Needs: []string{"system.slice", "-.mount", `srv-a\x2db\x2dc.mount`, "b.target", `dev-by\x2did-c.device`, "d.service"}}
+	if got := parse(normal); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %+v\nwant %+v", got, want)
 	}
 	// with has the lines with one of them changed, or without it.
@@ -199,15 +200,11 @@ func TestParseUnits(t *testing.T) {
 	for name, lines := range map[string][]string{
 		"another one stops it when it starts": with("ConflictedBy=", "ConflictedBy=other.service"),
 		"it stops with another":               with("PartOf=", "PartOf=other.service"),
-		"it is bound to another":              with("BindsTo=", "BindsTo=dev-x.device"),
 		"another one passes its stop on":      with("StopPropagatedFrom=", "StopPropagatedFrom=other.service"),
 		"it can't run beside another":         with("Conflicts=", "Conflicts=shutdown.target other.service"),
 		"nor beside this one alone":           with("Conflicts=", "Conflicts=other.service"),
-		"it needs another one":                with("Requires=", "Requires=sysinit.target other.service system.slice"),
-		"it needs a target of somebody's":     with("Requires=", "Requires=ci.target"),
-		"it only starts beside another":       with("Requisite=", "Requisite=other.service"),
 		"systemd does not show one of them":   with("StopPropagatedFrom=", ""),
-		"nor what it needs":                   with("Requires=", ""),
+		"nor what it can't run beside":        with("Conflicts=", ""),
 	} {
 		if !parse(lines).Tied {
 			t.Errorf("%s: not seen", name)
@@ -220,13 +217,19 @@ func TestParseUnits(t *testing.T) {
 		t.Error("a queued start is not seen")
 	}
 
-	units, err := parseUnits([]byte("Id=a.service\nMainPID=0\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n\n" +
-		"Id=named.service\nMainPID=0\nLoadState=not-found\nActiveState=inactive\n\n" +
-		"Id=gone.service\nMainPID=7\nLoadState=not-found\nActiveState=active\n"))
-	if err != nil || len(units) != 2 || units["a.service"].Active != "inactive" || units["gone.service"].Main != 7 {
+	const links = "Requires=\nRequisite=\nBindsTo=\nJob=\n"
+	units, err := parseUnits([]byte(links + "Id=a.service\nMainPID=0\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n\n" +
+		links + "Id=named.service\nMainPID=0\nLoadState=not-found\nActiveState=inactive\n\n" +
+		links + "Id=gone.service\nMainPID=7\nLoadState=not-found\nActiveState=active\n\n" +
+		links + "Id=-.mount\nLoadState=loaded\nActiveState=active\n")) // only a service has a main process
+	if err != nil || len(units) != 3 || units["a.service"].Active != "inactive" || units["gone.service"].Main != 7 || units["-.mount"].Active != "active" {
 		t.Fatalf("%+v, %v", units, err)
 	}
-	for _, bad := range []string{"", "Id=a.service\nMainPID=x\nActiveState=active", "MainPID=1\nActiveState=active", "Id=a.service\nMainPID=1"} {
+	for _, bad := range []string{"", links + "Id=a.service\nMainPID=x\nActiveState=active", links + "Id=a.service\nActiveState=active",
+		links + "MainPID=1\nActiveState=active", links + "Id=a.service\nMainPID=1",
+		// What it needs, and whether it is to change, has to be said.
+		strings.Join(with("Requires=", ""), "\n"), strings.Join(with("Requisite=", ""), "\n"), strings.Join(with("BindsTo=", ""), "\n"),
+		strings.Join(with("Job=", ""), "\n")} {
 		if units, err := parseUnits([]byte(bad)); err == nil {
 			t.Errorf("%q: %+v", bad, units)
 		}

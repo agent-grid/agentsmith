@@ -206,32 +206,46 @@ func parseUnits(out []byte) (map[string]unit, error) {
 		if v["LoadState"] == "not-found" && v["ActiveState"] == "inactive" {
 			continue // only named by another unit
 		}
-		main, err := strconv.Atoi(v["MainPID"])
-		if err != nil || v["Id"] == "" || v["ActiveState"] == "" {
+		var main int
+		var err error
+		if strings.HasSuffix(v["Id"], ".service") { // no other type has one
+			main, err = strconv.Atoi(v["MainPID"])
+		}
+		// What systemctl show does not say is not taken for "none".
+		var needs []string
+		known := true
+		for _, link := range []string{"Requires", "Requisite", "BindsTo", "Job"} {
+			names, ok := v[link]
+			if known = known && ok; link != "Job" {
+				needs = append(needs, unitNames(names)...)
+			}
+		}
+		if err != nil || v["Id"] == "" || v["ActiveState"] == "" || !known {
 			return nil, errors.New("systemctl show: not in the known form")
 		}
 		units[v["Id"]] = unit{Active: v["ActiveState"], Sub: v["SubState"], User: v["User"], Main: main, Cgroup: v["ControlGroup"],
-			Job: v["Job"] != "", Guarded: guarded && v["NeedDaemonReload"] == "no", Tied: tied(v)}
+			Job: v["Job"] != "", Guarded: guarded && v["NeedDaemonReload"] == "no", Tied: tied(v), Needs: needs}
 	}
 	return units, nil
 }
 
-// tied tells whether systemd would stop a service because another unit stops,
-// or because one starts. That it has to end with the machine is normal, and so
-// is what systemd adds to every service by itself: that it needs the start of
-// the machine, its slice and the mounts under its folder. What systemctl show
-// does not know is not taken for "none".
+// unitNames reads the names in a list that systemctl show prints. One with a
+// backslash, as most disks have, stands in quotes and has it twice.
+func unitNames(list string) []string {
+	return strings.Fields(strings.NewReplacer(`"`, "", `\\`, `\`).Replace(list))
+}
+
+// tied tells whether systemd would stop a service because another unit starts,
+// or because one stops that the service does not need. What it needs is looked
+// at by itself. That it has to end with the machine is normal.
 func tied(v map[string]string) bool {
-	for _, link := range []string{"ConflictedBy", "StopPropagatedFrom", "PartOf", "BindsTo", "Requisite"} {
+	for _, link := range []string{"ConflictedBy", "StopPropagatedFrom", "PartOf"} {
 		if names, known := v[link]; !known || names != "" {
 			return true
 		}
 	}
-	needs, known := v["Requires"]
-	return !known || v["Conflicts"] != "" && v["Conflicts"] != "shutdown.target" ||
-		slices.ContainsFunc(strings.Fields(needs), func(name string) bool {
-			return name != "sysinit.target" && !strings.HasSuffix(name, ".slice") && !strings.HasSuffix(name, ".mount")
-		})
+	own, known := v["Conflicts"]
+	return !known || own != "" && own != "shutdown.target"
 }
 
 // addInstalled adds the runner services that systemd has a unit file for but

@@ -63,12 +63,14 @@ type answer struct {
 	State     string         `json:"state,omitempty"`      // empty when it can't be read
 	Code      string         `json:"code,omitempty"`       // why it is not as asked
 	Runner    int64          `json:"runner,omitempty"`     // GitHub's id of the runner Code is about
+	Unit      string         `json:"unit,omitempty"`       // the unit that needed_unit is about
 	ID        string         `json:"id,omitempty"`         // the pause State is about; with idle the last one
 	Boot      string         `json:"boot,omitempty"`       // this boot
 	PauseBoot string         `json:"pause_boot,omitempty"` // the boot in which the pause began
 	FrozenFor int64          `json:"frozen_for,omitempty"` // seconds since the first listener was stopped, rounded up, unless all have ended
 	ThawIn    int64          `json:"thaw_in,omitempty"`    // seconds until the timer ends the pause
 	Runners   []runnerAnswer `json:"runners,omitempty"`
+	Needs     []need         `json:"needs,omitempty"` // what the listed services need, for the owner to see
 	At        time.Time      `json:"at"`
 }
 
@@ -107,7 +109,8 @@ const (
 	codeAccountGroup   = "account_group"
 	codeAccountActive  = "account_active" // something else runs as a runner's account
 	codeCondition      = "start_condition"
-	codeOtherStop      = "other_stop" // another unit would stop a listed service, and so wake it
+	codeOtherStop      = "other_stop"  // another unit would stop a listed service, and so wake it
+	codeNeeded         = "needed_unit" // one that a listed service needs is not active, or about to change
 	codeSystemd        = "systemd_version"
 	codeOwner          = "owner_file"
 	codeGate           = "gate_refused"
@@ -129,6 +132,7 @@ const (
 type refusal struct {
 	code   string
 	runner int64
+	unit   string
 	cause  error // for the log: our own words and exit codes, no output of a program
 }
 
@@ -152,4 +156,5 @@ func codeOf(err error) string {
 }
 
 func (r *refusal) of(runner int64) *refusal   { r.runner = runner; return r }
+func (r *refusal) about(unit string) *refusal { r.unit = unit; return r }
 func (r *refusal) because(err error) *refusal { r.cause = err; return r }

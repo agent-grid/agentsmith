@@ -1,6 +1,9 @@
 package pause
 
 import (
+	"cmp"
+	"errors"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -11,13 +14,14 @@ import (
 // What is in this file only looks at the machine.
 
 // inspect compares the machine with the open pause. It returns what each
-// runner does now and the first thing that is not as it should be.
-func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
+// runner does now, what the runners need, and the first thing that is not as it
+// should be.
+func (e *engine) inspect(p *pause) ([]runnerAnswer, []need, error) {
 	held, unseen := e.sys.Held()
 	e.held = held
 	seen, err := e.look(p.Owner, p.Runners)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	should, code := runnerFrozen, codeRunnerChanged
 	if held {
@@ -43,7 +47,11 @@ func (e *engine) inspect(p *pause) ([]runnerAnswer, error) {
 	case now == statePaused && p.Boot != e.boot:
 		wrong = refuse(codeBoot) // nothing is frozen any more; a thaw tidies up
 	}
-	return runners, wrong
+	var needs []need
+	for _, s := range seen.runners {
+		needs = append(needs, s.needs...)
+	}
+	return runners, once(needs), wrong
 }
 
 // found is an open pause made up from what the machine shows now, to end one
@@ -76,7 +84,19 @@ type sight struct {
 	unit   unit
 	procs  []proc // in its cgroup and in those below it
 	frozen bool
+	needs  []need
+	unread error // why it is not known what it needs
 }
+
+// need is a unit that a listed service can't do without, or that one of these
+// can't in turn, and what it does now.
+type need struct {
+	Unit  string `json:"unit"`
+	State string `json:"state"`         // systemd's word, or missing
+	Job   bool   `json:"job,omitempty"` // systemd means to start or stop it
+}
+
+func (n need) ready() bool { return n.State == "active" && !n.Job }
 
 type view struct {
 	runners []sight // in the order of the owner's file
@@ -151,7 +171,89 @@ func (e *engine) look(o owner, was []record) (view, error) {
 	} else if active {
 		v.wrong = refuse(codeAccountActive)
 	}
+	if e.held {
+		return v, nil // the runners have ended, and what they needed may be off with them
+	}
+	for i, r := range o.Runners {
+		s := &v.runners[i]
+		var wrong *refusal
+		if s.needs, s.unread = e.needs(units, r.Service); s.unread != nil {
+			wrong = refuse(codeSystem).because(s.unread)
+		}
+		for _, n := range append([]need{{r.Service, "active", s.unit.Job}}, s.needs...) {
+			if wrong == nil && !n.ready() {
+				wrong = refuse(codeNeeded).about(n.Unit).because(errors.New("it is " + n.State + ", or about to change"))
+			}
+		}
+		if v.wrong == nil && wrong != nil {
+			v.wrong = wrong.of(r.ID)
+		}
+	}
 	return v, nil
+}
+
+// needs follows what a service needs, and what that needs in turn: a stop of
+// one of these, also the one that a restart begins with, goes through the whole
+// chain. units has what is known already, and gets what had to be asked for.
+func (e *engine) needs(units map[string]unit, service string) ([]need, error) {
+	var all []need
+	seen := map[string]bool{service: true}
+	for next := units[service].Needs; len(next) > 0; {
+		var level, ask []string
+		for _, name := range next {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			level = append(level, name)
+			if _, known := units[name]; !known {
+				ask = append(ask, name)
+			}
+		}
+		if len(ask) > 0 {
+			shown, err := e.sys.Show(ask...)
+			if err != nil {
+				return nil, err
+			}
+			maps.Copy(units, shown)
+		}
+		next = nil
+		for _, name := range level {
+			u := units[name]
+			all = append(all, need{name, cmp.Or(u.Active, "missing"), u.Job})
+			next = append(next, u.Needs...)
+		}
+	}
+	return all, nil
+}
+
+// needed is what the listed services need while no pause is on. That is only for
+// the owner to see, so an error is no reason to refuse a status.
+func (e *engine) needed() []need {
+	o, err := e.sys.Owner()
+	if err != nil {
+		return nil // a pause says so
+	}
+	units, err := e.sys.Show(o.services()...)
+	var all []need
+	for _, service := range o.services() {
+		if err == nil {
+			var needs []need
+			needs, err = e.needs(units, service)
+			all = append(all, needs...)
+		}
+	}
+	if err != nil {
+		e.log.Warn("needs not read", "cause", err.Error())
+		return nil
+	}
+	return once(all)
+}
+
+// once has every unit once, in the order of the names: systemd changes its own.
+func once(all []need) []need {
+	slices.SortFunc(all, func(a, b need) int { return strings.Compare(a.Unit, b.Unit) })
+	return slices.CompactFunc(all, func(a, b need) bool { return a.Unit == b.Unit })
 }
 
 // runnerService begins the name of every service that the runner's own svc.sh

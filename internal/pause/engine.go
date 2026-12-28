@@ -191,10 +191,13 @@ func (e *engine) locked(what string, do func() error) answer {
 	a := answer{Boot: e.boot}
 	if p := e.st.Open; p == nil && e.lost == nil {
 		a.ID = e.st.Last
+		if what == doStatus {
+			a.Needs = e.needed()
+		}
 	} else if p != nil {
 		a.ID, a.PauseBoot = p.ID, p.Boot
-		runners, wrong := e.inspect(p)
-		if a.Runners = runners; err == nil {
+		runners, needs, wrong := e.inspect(p)
+		if a.Runners, a.Needs = runners, needs; err == nil {
 			err = wrong
 		}
 		up, noTime := e.sys.Uptime()
@@ -233,8 +236,11 @@ func (e *engine) finish(what string, a answer, err error) answer {
 		line = append(line, "frozen_for", a.FrozenFor)
 	}
 	if r != nil {
-		a.Code, a.Runner = r.code, r.runner
+		a.Code, a.Runner, a.Unit = r.code, r.runner, r.unit
 		line = append(line, "code", r.code, "runner", r.runner)
+		if r.unit != "" {
+			line = append(line, "unit", r.unit)
+		}
 		if r.cause != nil {
 			line = append(line, "cause", r.cause.Error())
 		}
@@ -255,8 +261,8 @@ func (e *engine) load() {
 		err = errors.New("the state is not one that this version writes")
 	}
 	held, unseen := e.sys.Held()
-	if e.held = held; !held {
-		err = errors.Join(err, unseen)
+	if e.held = held; !held && unseen != nil {
+		err = unseen // also if there is no state: this must not pass for a machine without a pause
 	}
 	if err != nil {
 		e.st = state{V: 1}
@@ -527,7 +533,7 @@ func (e *engine) confirm(p pause, expires time.Time) error {
 	if err := e.ask(p, "check"); err != nil {
 		return err
 	}
-	if _, err := e.inspect(&p); err != nil {
+	if _, _, err := e.inspect(&p); err != nil {
 		return err
 	}
 	if err := e.late(p, expires); err != nil {
@@ -596,7 +602,7 @@ func (e *engine) kill(p pause) error {
 	for _, r := range p.Runners {
 		e.off(r)
 	}
-	_, err := e.inspect(&p)
+	_, _, err := e.inspect(&p)
 	return err
 }
 

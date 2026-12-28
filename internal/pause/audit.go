@@ -49,10 +49,11 @@ const (
 
 // serviceInfo is how systemd treats a listed service, for the owner to see.
 type serviceInfo struct {
-	Service  string `json:"service"`
-	Restart  string `json:"restart"`
-	KillMode string `json:"kill_mode"`
-	Stop     uint64 `json:"timeout_stop_seconds"`
+	Service  string   `json:"service"`
+	Restart  string   `json:"restart"`
+	KillMode string   `json:"kill_mode"`
+	Stop     uint64   `json:"timeout_stop_seconds"`
+	Needs    []string `json:"needs"` // systemd stops it when one of these units stops
 }
 
 // Root runs what is in these folders, or goes by it.
@@ -84,6 +85,7 @@ type auditor struct {
 	named    *regexp.Regexp  // finds the name of one of them in a text
 	granted  *regexp.Regexp  // finds that, or the name of one of their groups
 	me       *account        // the agent's
+	needs    map[string][]string
 
 	places []string // the topmost folders that they can write to
 	texts  []text   // the files in textTrees
@@ -98,7 +100,7 @@ type text struct {
 
 func newAuditor(g ground, o owner) *auditor {
 	return &auditor{ground: g, o: o, uids: map[int]bool{}, gids: map[int]bool{}, accounts: map[string]bool{},
-		read: map[string]int{}}
+		needs: map[string][]string{}, read: map[string]int{}}
 }
 
 // audit judges the machine, without what install puts there.
@@ -157,8 +159,15 @@ func (a *auditor) who() bool {
 	for i, r := range a.o.Runners {
 		s := seen.runners[i]
 		if s.unit.Tied {
-			a.add(codeOtherStop, r.Service, 0, `Take every Conflicts=, PartOf=, BindsTo=, Requires=, Requisite= and PropagatesStopTo=
-				between this service and another unit out, as it would stop the runner and so wake it during a pause.`)
+			a.add(codeOtherStop, r.Service, 0, `Take every Conflicts=, PartOf= and PropagatesStopTo= between this service and another unit out,
+				as it would stop the runner and so wake it during a pause.`)
+		}
+		a.unread(r.Service, s.unread)
+		for _, n := range once(s.needs) {
+			if a.needs[r.Service] = append(a.needs[r.Service], n.Unit); !n.ready() {
+				a.add(codeNeeded, n.Unit, 0, `Have this unit active and let systemd finish with it, as a listed service needs it: when it stops or
+					restarts, systemd stops the runner too, which would wake it during a pause.`)
+			}
 		}
 		if s.unit.User == "" {
 			a.add(codeAccountRoot, r.Service, 0, "Install this service, or have it run as an account of its own: it is missing or runs as root.")
@@ -411,7 +420,7 @@ func (a *auditor) service(u sysUnit) serviceInfo {
 			a.add(codeTimeLimit, u.Name, 0, "Take "+name+" out of this service, as systemd would end it while it is frozen.")
 		}
 	}
-	return serviceInfo{u.Name, u.Restart, u.KillMode, u.Stop / 1e6}
+	return serviceInfo{u.Name, u.Restart, u.KillMode, u.Stop / 1e6, append([]string{}, a.needs[u.Name]...)}
 }
 
 // How a file is read.

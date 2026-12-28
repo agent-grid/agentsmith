@@ -266,20 +266,42 @@ func TestTheFolderOfTheHold(t *testing.T) {
 	}
 }
 
-// A state that can't be written completely is not put in place of the old one.
+// A state that can't be written completely is not put in place of the old one,
+// and a line that can't is not taken for written.
 func TestSaveKeepsTheOldStateOnAFailure(t *testing.T) {
-	s := testStore(t)
-	if err := s.Save([]byte("old")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(s.dir, "state.json.new"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Save([]byte("new")); err == nil {
-		t.Fatal("no error")
-	}
-	if data, err := s.Load(); string(data) != "old" || err != nil {
-		t.Fatalf("%q, %v", data, err)
+	const most = 1 << 20 // bytes in a file, once the disk is full; go test's own files have fewer
+	for name, fault := range map[string]func(s store){
+		"it can't begin": func(s store) {
+			for _, file := range []string{"state.json.new", "audit.log"} {
+				if err := os.Mkdir(filepath.Join(s.dir, file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+		"the disk is full halfway": func(store) {
+			var was syscall.Rlimit
+			if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &was); err != nil {
+				t.Fatal(err)
+			}
+			now := was
+			now.Cur = most
+			if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &now); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = syscall.Setrlimit(syscall.RLIMIT_FSIZE, &was) })
+		},
+	} {
+		s := testStore(t)
+		if err := s.Save([]byte("old")); err != nil {
+			t.Fatal(err)
+		}
+		fault(s)
+		if long := make([]byte, most+1); s.Save(long) == nil || s.Audit(long) == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if data, err := s.Load(); string(data) != "old" || err != nil {
+			t.Errorf("%s: %q, %v", name, data, err)
+		}
 	}
 }
 
