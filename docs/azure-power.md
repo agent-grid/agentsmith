@@ -95,7 +95,7 @@ az role assignment create --assignee <client-id> --role "AgentSmith VM power" \
   --scope /subscriptions/<subscription-id>/resourceGroups/<group>/providers/Microsoft.Compute/virtualMachines/build-1
 ```
 
-The dashboard also reads the operation that a deallocate began, at `/subscriptions/<subscription-id>/providers/Microsoft.Compute/locations/<location>/operations/<id>`. Azure may refuse that with this role. Then the VM's power state decides, which is enough; a stop that Azure gave up on just stays open until the VM is off. To allow it, assign a second role with only `Microsoft.Compute/locations/operations/read` on the subscription. This has not been tried against Azure yet.
+The dashboard also reads the operation that a deallocate began, at `/subscriptions/<subscription-id>/providers/Microsoft.Compute/locations/<location>/operations/<id>`. Azure may refuse that with this role. Then the VM's power state decides, which is enough (when the read fails for another reason, the stop stays open until it works again); a stop that Azure gave up on just stays open until the VM is off. To allow it, assign a second role with only `Microsoft.Compute/locations/operations/read` on the subscription. This has not been tried against Azure yet.
 
 Checked against Azure with a read-only run: the certificate sign-in is accepted, the read with instance view (`GET` on the VM with `$expand=instanceView`) works with this role, and a VM or resource group without the assignment is refused with `403 AuthorizationFailed`. Whether the read also works without the `instanceView/read` right has not been tried, and Microsoft's pages don't say; it is a read-only right, so it stays in the role. Start and deallocate have not been tried against Azure yet.
 

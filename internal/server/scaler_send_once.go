@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -114,8 +115,12 @@ func (s *Server) followStop(ctx context.Context, row api.ScalerAction) {
 	var operation azureOperation
 	var over time.Time
 	if request.Operation != "" {
-		// Unreadable, as without the right to read it: the machine's power says enough.
-		operation, over, _ = s.stopOperation(ctx, request)
+		operation, over, err = s.stopOperation(ctx, request)
+		if err != nil && !slices.Contains([]string{azureForbidden, azureNotFound, azureInvalid}, powerCode(err)) {
+			operation = azureOperationOpen // not readable just now: it may still run
+		}
+		// Without the right to read it, or with its record gone, the machine's
+		// power says enough.
 	}
 	vm, err := s.actionVM(ctx, row)
 	if ctx.Err() != nil {

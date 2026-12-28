@@ -142,9 +142,10 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 			return ErrScalerClaimed
 		}
 	}
-	// No other one of this machine.
+	// No other one of this machine, nor of its VM under another machine id.
 	var others int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scaler_actions WHERE ended_at = 0 AND kind = ? AND id <> ? AND machine_id = ?`, api.ScalerAuto, a.ID, a.MachineID).Scan(&others); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM scaler_actions WHERE ended_at = 0 AND kind = ? AND id <> ?
+		AND (machine_id = ? OR stage <> '' AND azure_id <> '' AND azure_id = ? COLLATE NOCASE)`, api.ScalerAuto, a.ID, a.MachineID, a.AzureID).Scan(&others); err != nil {
 		return err
 	}
 	if others > 0 {

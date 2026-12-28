@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -36,6 +37,8 @@ type wire struct {
 	stops     []string // the request id of each POST that came in
 	power     string
 	operation string // the state of the accepted one
+	noAnswer  int    // the status instead of that state
+	cut       bool   // no new connection is made
 	answer    http.HandlerFunc
 	tokens    int
 }
@@ -44,7 +47,7 @@ func (w *wire) set(f func()) { w.mu.Lock(); defer w.mu.Unlock(); f() }
 
 func (w *wire) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
-	answer, power, operation := w.answer, w.power, w.operation
+	answer, power, operation, noAnswer := w.answer, w.power, w.operation, w.noAnswer
 	stop := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/deallocate")
 	if stop {
 		w.stops = append(w.stops, r.Header.Get("x-ms-client-request-id"))
@@ -58,6 +61,9 @@ func (w *wire) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(rw, `{"access_token":"FAKE-TOKEN","expires_in":3600}`)
 	case stop:
 		answer(rw, r)
+	case strings.Contains(r.URL.Path, "/operations/") && noAnswer != 0:
+		rw.WriteHeader(noAnswer)
+		fmt.Fprint(rw, `{"error":{"code":"Example"}}`)
 	case strings.Contains(r.URL.Path, "/operations/"):
 		fmt.Fprintf(rw, `{"status":%q}`, operation)
 	default:
@@ -91,6 +97,12 @@ func onWire(t *testing.T, answer http.HandlerFunc) (*liveFixture, *wire) {
 		Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // both of Azure's names are this server
 			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				w.mu.Lock()
+				cut := w.cut
+				w.mu.Unlock()
+				if cut {
+					return nil, errors.New("no connection")
+				}
 				return new(net.Dialer).DialContext(ctx, network, srv.Listener.Addr().String())
 			},
 		}}
@@ -214,18 +226,27 @@ func TestStopRefusedByAzure(t *testing.T) {
 // What Azure says of the accepted operation counts for more than the power.
 func TestStopFollowsTheOperation(t *testing.T) {
 	for _, c := range []struct {
-		power, operation, state, reason string
+		power, operation string
+		noAnswer         int
+		state, reason    string
 	}{
-		{"deallocated", "InProgress", store.StopPossiblySent, ""}, // someone else's stop: ours may still come
-		{"running", "InProgress", store.StopPossiblySent, ""},
-		{"running", "Failed", store.StopRefused, store.StopOperationFailed},
-		{"running", "Canceled", store.StopRefused, store.StopOperationFailed},
-		{"running", "Succeeded", store.StopOff, ""}, // and started again since
-		{"deallocated", "", store.StopOff, ""},      // the operation can't be read
+		{"deallocated", "InProgress", 0, store.StopPossiblySent, ""}, // someone else's stop: ours may still come
+		{"running", "InProgress", 0, store.StopPossiblySent, ""},
+		{"running", "Failed", 0, store.StopRefused, store.StopOperationFailed},
+		{"running", "Canceled", 0, store.StopRefused, store.StopOperationFailed},
+		{"running", "Succeeded", 0, store.StopOff, ""}, // and started again since
+		// The operation can't be read just now, so ours may still come.
+		{"deallocated", "", 0, store.StopPossiblySent, ""},
+		{"deallocated", "", 429, store.StopPossiblySent, ""},
+		{"deallocated", "", 503, store.StopPossiblySent, ""},
+		// It never can: no right to, or no such record any more.
+		{"deallocated", "", 403, store.StopOff, ""},
+		{"deallocated", "", 404, store.StopOff, ""},
+		{"running", "", 403, store.StopPossiblySent, ""},
 	} {
 		l, w := onWire(t, azureSays(202, "", true))
 		l.minute()
-		w.set(func() { w.power, w.operation = c.power, c.operation })
+		w.set(func() { w.power, w.operation, w.noAnswer = c.power, c.operation, c.noAnswer })
 		l.look()
 		if state, reason := l.request(); state != c.state || reason != c.reason || len(w.stops) != 1 {
 			t.Errorf("%+v: request %s, %s, POSTs %q", c, state, reason, w.stops)
@@ -250,10 +271,12 @@ func TestStopCrash(t *testing.T) {
 		if state, _ := l.request(); state != store.StopPermit || len(w.stops) != 0 {
 			t.Fatalf("request %s, POSTs %q", state, w.stops)
 		}
-		if err := l.e.st.AbortStopPermits(t.Context(), l.e.now()); err != nil { // as startScaler does
-			t.Fatal(err)
-		}
-		l.restart()
+		l.e.mustStatus(200, "PATCH", "/api/ui/settings", `{"scaler":{"mode":"off"}}`) // no new stop meanwhile
+		ctx, stop := context.WithCancel(t.Context())
+		srv := l.restart()
+		srv.startScaler(ctx)
+		stop()
+		srv.Wait()
 		if state, reason := l.request(); state != store.StopNeverSent || reason != "restart" || len(w.stops) != 0 {
 			t.Fatalf("request %s, %s, POSTs %q", state, reason, w.stops)
 		}
@@ -291,7 +314,44 @@ func TestStopCrash(t *testing.T) {
 	})
 }
 
-// No connection, no sign-in: nothing went out, and that is certain.
+// The stop is saved as sent, and then no connection is made: only this call
+// knows that nothing went out, and the hold can be used again.
+func TestStopWithoutConnection(t *testing.T) {
+	l, w := onWire(t, azureSays(202, "", true))
+	l.e.srv.scaler.written = func() { w.set(func() { w.cut = true }) }
+	l.scalerFixture.minute()
+	l.e.srv.Wait()
+	if state, reason := l.request(); state != store.StopNeverSent || reason != refusedAzure || len(w.stops) != 0 {
+		t.Fatalf("request %s, %s, POSTs %q", state, reason, w.stops)
+	}
+	holds, err := l.e.st.ScalerHolds(t.Context())
+	if err != nil || len(holds) != 1 || holds[0].Phase != store.HoldWanted || holds[0].ActionID != 0 {
+		t.Errorf("holds %+v, %v", holds, err)
+	}
+}
+
+// A stop from before schema v42 has no request: the machine's power alone says
+// how it ended, and it is not sent again either.
+func TestStopWithoutRequest(t *testing.T) {
+	l, w := onWire(t, azureSays(503, `{"error":{"code":"Example"}}`, true))
+	l.minute()
+	if _, err := l.e.st.DB.Exec(`DELETE FROM scaler_stops`); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		l.minute()
+	}
+	if rows := l.auto(); len(rows) != 1 || rows[0].EndedAt != nil || len(w.stops) != 1 {
+		t.Fatalf("rows %+v, POSTs %q", rows, w.stops)
+	}
+	w.set(func() { w.power = "deallocated" })
+	l.look()
+	if rows := l.auto(); len(rows) != 1 || rows[0].Ended != "off" || len(w.stops) != 1 {
+		t.Errorf("rows %+v, POSTs %q", rows, w.stops)
+	}
+}
+
+// No sign-in: nothing went out, and that is certain.
 func TestStopNeverSent(t *testing.T) {
 	l := idling(t)
 	l.az.set(func() { l.az.beforePost = func() error { return &azureError{Code: azureCredential, Definite: true} } })

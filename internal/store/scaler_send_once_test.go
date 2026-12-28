@@ -154,6 +154,20 @@ func TestStopStaysOpen(t *testing.T) {
 	if err := s.SendScalerAction(ctx, later, &start, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) {
 		t.Errorf("started: %v", err)
 	}
+	// The same VM, listed under another machine id since.
+	set := api.DefaultScalerSettings()
+	set.Mode, set.StopEnabled, set.StartEnabled = api.ScalerDryRun, true, true
+	set.Machines = []api.ScalerMachine{{MachineID: "m2", AzureID: "VM-1"}}
+	if err := s.PutSetting(ctx, SettingScaler, set); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PermitStop(ctx, "m2", "VM-1", hold, later); !errors.Is(err, ErrStopOpen) {
+		t.Errorf("a second stop under another machine id: %v", err)
+	}
+	start = api.ScalerAction{At: later, MachineID: "m2", AzureID: "VM-1", Action: "start", Takes: []string{"1"}}
+	if err := s.SendScalerAction(ctx, later, &start, ScalerCheck{}); !errors.Is(err, ErrScalerSwitchedOff) {
+		t.Errorf("started under another machine id: %v", err)
+	}
 	got := wantState(t, s, r.ID, StopPossiblySent, "", "")
 	if by, err := s.StopOfAction(ctx, a.ID); err != nil || by != got || got.Operation != "/op?1" {
 		t.Fatalf("%+v, %v, want %+v", by, err, got)
