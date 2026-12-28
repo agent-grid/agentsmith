@@ -65,7 +65,7 @@ var machineTimingSchema = Obj(map[string]Schema{
 	"sent_at":    timeS("First send."), "tried_at": timeS("Last saved retry check."),
 	"tries": Int("Attempts."), "azure_at": timeS("Running or deallocated as seen in Azure."),
 	"ready_at": timeS("First runner seen online."), "matching_at": timeS("First matching runner seen online."),
-	"first_job_at": timeS("First job on this machine."), "wait_s": secs("Trigger job from creation to pickup anywhere or cancellation while waiting."),
+	"first_job_at": timeS("First job on this machine."), "wait_s": secs("Trigger job from creation, or from when an approval or its concurrency group let it go, to pickup anywhere or cancellation while waiting."),
 	"cancelled_waiting": Bool("Trigger job cancelled before any runner took it."),
 	"duration_s":        secs("First send to first runner seen online or to deallocation."),
 	"outcome":           Enum("", "measured", "pending", "failed", "unknown"), "slow": Bool("Start of at least 120 seconds or stop of at least 60 seconds."),

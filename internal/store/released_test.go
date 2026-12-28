@@ -253,6 +253,7 @@ func TestQueueTimeLeavesOutTheHold(t *testing.T) {
 		{"running", []github.Job{{Status: "waiting"}, {Status: "queued"}, {Status: "in_progress", Started: at(100 * time.Second), RunnerID: &runner}}, 40},
 		{"finished", []github.Job{{Status: "pending"}, {Status: "queued"}, {Status: "completed", Conclusion: "success", Started: at(100 * time.Second), Completed: at(110 * time.Second), RunnerID: &runner}}, 40},
 		{"let go, started and finished between two reads", []github.Job{{Status: "waiting"}, {Status: "completed", Conclusion: "success", Started: at(20 * time.Second), Completed: at(40 * time.Second), RunnerID: &runner}}, 0},
+		{"started before the read that saw it let go", []github.Job{{Status: "waiting"}, {Status: "queued"}, {Status: "in_progress", Started: at(58 * time.Second), RunnerID: &runner}}, 0},
 		{"cancelled in the queue", []github.Job{{Status: "waiting"}, {Status: "queued"}, {Status: "completed", Conclusion: "cancelled", Started: &created, Completed: at(90 * time.Second)}}, 30},
 		{"cancelled while held", []github.Job{{Status: "waiting"}, {Status: "completed", Conclusion: "cancelled", Started: &created, Completed: at(40 * time.Second)}}, 5*86400 + 40},
 	} {
@@ -320,5 +321,45 @@ func TestARunThatStartsAtTheSameTimeIsStored(t *testing.T) {
 	}
 	if err := st.DB.QueryRow(`SELECT r.status||' '||j.status FROM runs r JOIN jobs j ON j.run_id=r.id`).Scan(&got); err != nil || got != "in_progress in_progress" {
 		t.Errorf("run and job %q, %v; want both in progress", got, err)
+	}
+}
+
+// A run that was started again and finished between two reads has jobs that no
+// read saw since: none counts as waiting, and the run is read again (#781).
+func TestARunFinishedInANewAttemptIsReadAgain(t *testing.T) {
+	st := openTokens(t)
+	ctx := t.Context()
+	now := time.Date(2026, 1, 2, 16, 0, 0, 0, time.UTC)
+	st.Clock = func() time.Time { return now }
+	if err := st.PutSetting(ctx, SettingWatchedRepos, []string{"acme/web"}); err != nil {
+		t.Fatal(err)
+	}
+	run := github.Run{ID: 1, Name: "CI", Event: "push", Created: now, Updated: now, Attempt: 1, Status: "in_progress"}
+	if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SavePollJobs(ctx, "acme/web", run, []github.Job{{ID: 11, Name: "test", Created: now, Status: "queued"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutState(ctx, "github_status", api.GitHubStatus{Configured: true, LastSuccessAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	waiting := func() int {
+		t.Helper()
+		totals, err := st.OpenJobTotals(ctx, now.Add(-QueueHorizon), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return totals.Waiting
+	}
+	if n := waiting(); n != 1 {
+		t.Fatalf("before: %d waiting, want 1", n)
+	}
+	run.Attempt, run.Status, run.Conclusion, run.Updated = 2, "completed", "success", now.Add(time.Minute)
+	if err := st.UpsertPollRun(ctx, "acme/web", run); err != nil {
+		t.Fatal(err)
+	}
+	if n := waiting(); n != 0 {
+		t.Errorf("finished in attempt 2, its jobs not read: %d waiting, want 0", n)
 	}
 }

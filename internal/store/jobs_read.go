@@ -653,8 +653,9 @@ func scanJob(rows *sql.Rows, rules []api.ProviderRule, fresh freshness) (JobReco
 			job.QueueS = &queue
 		}
 	}
-	if started.Valid && started.Int64 >= since {
-		queue := float64(started.Int64 - since)
+	if started.Valid && started.Int64 >= created {
+		// released_at is a read's time on our clock: GitHub's start may be before it.
+		queue := float64(max(started.Int64-since, 0))
 		job.QueueS = &queue
 	}
 	if job.Status == "completed" && started.Valid && completed.Valid && completed.Int64 >= started.Int64 {

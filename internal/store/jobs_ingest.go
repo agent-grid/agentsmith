@@ -106,16 +106,16 @@ func runHeld(prefix string) string {
 }
 
 // upsertPollRun stores a run as GitHub showed it at now. GitHub does not promise
-// that updated_at moves when a run is held or let go, so an open run that went
-// from one to the other is taken at the same updated_at too (#686). No read saw
-// its jobs since, either way: they are read again, not confirmed as they were.
+// that updated_at moves when a run is held, let go or started, so an open run
+// whose status changed is taken at the same updated_at too (#686, #781). No read
+// saw its jobs since: they are read again, not confirmed as they were.
 // While one let go is unread, it holds stops.
 func upsertPollRun(ctx context.Context, db pollRunExecutor, repo string, run github.Run, now time.Time) error {
 	if run.ID <= 0 || run.Created.IsZero() || run.Updated.IsZero() {
 		return ErrInvalidPollRun
 	}
 	turned := `runs.run_attempt=excluded.run_attempt AND ` + runHeld("runs.") + `<>` + runHeld("excluded.")
-	const changed = `runs.run_attempt=excluded.run_attempt AND runs.status<>excluded.status`
+	const changed = `runs.status<>'completed' AND excluded.status='completed' OR runs.run_attempt=excluded.run_attempt AND runs.status<>excluded.status`
 	_, err := db.ExecContext(ctx, `INSERT INTO runs(id,repo,workflow_id,workflow_name,event,head_branch,head_sha,status,
 	conclusion,run_attempt,actor,html_url,created_at,run_started_at,updated_at,fork_pr) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,workflow_id=excluded.workflow_id,workflow_name=excluded.workflow_name,
