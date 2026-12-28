@@ -75,8 +75,9 @@ func (s *Server) followStart(ctx context.Context, a api.ScalerAction) {
 	switch {
 	case e != nil:
 		r.Power = string(vmUnknown)
+		r.ReadError = powerCode(e)
 		if state != store.StartFailed {
-			code = powerCode(e)
+			code = r.ReadError
 		}
 	case vm.Power == vmRunning:
 		r.Power = string(vmRunning)

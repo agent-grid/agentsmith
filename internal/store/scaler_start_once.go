@@ -50,6 +50,7 @@ type StartRequest struct {
 	Operation     string `json:"-"`
 	Power         string `json:"power,omitempty"` // fresh observation when recording a result
 	PowerSince    int64  `json:"power_since,omitempty"`
+	ReadError     string `json:"-"` // fixed code from the fresh VM read only
 	previousPower string // compare with the reading before the Azure call, even within one second
 }
 
@@ -107,17 +108,20 @@ func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code str
 	// the last observation for display and accounting, but only r.Power
 	// can supply fresh VM evidence for the decisions below.
 	lastPower := r.Power
+	var readError *string
 	if lastPower == "" {
 		lastPower = r.previousPower
+	} else {
+		readError = &r.ReadError
 	}
 	err = tx.QueryRowContext(ctx, `UPDATE scaler_actions SET start_state=?,start_operation=?,start_op_end=COALESCE(NULLIF(?,0),start_op_end),error=?,
- start_power_since=CASE WHEN start_power=? THEN start_power_since ELSE ? END, start_power=?,
+ start_power_since=CASE WHEN start_power=? THEN start_power_since ELSE ? END, start_power=?, start_read_error=?,
  stage=CASE WHEN ?='starting' THEN 'starting' ELSE stage END,
  start_released=start_released OR (? AND sent_at<=?)
  WHERE action='start' AND kind='auto' AND start_request<>'' AND start_request=? AND start_state=? AND start_operation=?
  AND start_power=? AND start_power_since=?
  AND ended_at=0 AND confirmed_at=0 RETURNING id`, state, r.Operation, operationTime(over), code,
-		lastPower, Unix(now), lastPower, r.Power,
+		lastPower, Unix(now), lastPower, readError, r.Power,
 		state == StartUnknown || state == StartRunning || state == StartFailed && r.Power != "deallocated" && r.Power != "running",
 		Unix(now.Add(-scaler.StartTimeout)), r.RequestID, r.State, expected, r.previousPower, r.PowerSince).Scan(&id)
 	if err != nil {
@@ -156,10 +160,11 @@ func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code str
 }
 
 // ObserveStartPower follows a confirmed start while waiting for a listener.
-// A repeated observation preserves the beginning of the warning.
-func (s *Store) ObserveStartPower(ctx context.Context, id int64, power string, now time.Time) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET start_power=?,start_power_since=?
- WHERE id=? AND action='start' AND start_request<>'' AND confirmed_at<>0 AND ended_at=0 AND start_power<>?`, power, Unix(now), id, power)
+// A different reason for unknown power does not restart the warning.
+func (s *Store) ObserveStartPower(ctx context.Context, id int64, power, code string, now time.Time) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE scaler_actions SET start_power=?1, start_read_error=?2,
+ start_power_since=CASE WHEN start_power=?1 THEN start_power_since ELSE ?3 END
+ WHERE id=?4 AND action='start' AND start_request<>'' AND confirmed_at<>0 AND ended_at=0`, power, code, Unix(now), id)
 	return err
 }
 

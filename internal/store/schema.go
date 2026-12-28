@@ -793,4 +793,8 @@ ALTER TABLE scaler_actions ADD COLUMN start_power_since INTEGER NOT NULL DEFAULT
 CREATE UNIQUE INDEX scaler_start_request ON scaler_actions(start_request) WHERE start_request<>'';
 CREATE INDEX scaler_handsoff_audit ON audit_log(id) WHERE action='scaler_handsoff';
 `,
+	// v44: the VM read can fail independently of the start request.
+	`
+ALTER TABLE scaler_actions ADD COLUMN start_read_error TEXT;
+`,
 }

@@ -286,8 +286,12 @@ func (s *Server) followAction(ctx context.Context, row api.ScalerAction) {
 		if err != nil || observed == "" {
 			observed = vmUnknown
 		}
-		if string(observed) != row.StartPower {
-			if e := s.Store.ObserveStartPower(ctx, row.ID, string(observed), s.Now()); e != nil {
+		var code string
+		if err != nil {
+			code = powerCode(err)
+		}
+		if string(observed) != row.StartPower || row.StartReadError == nil || *row.StartReadError != code {
+			if e := s.Store.ObserveStartPower(ctx, row.ID, string(observed), code, s.Now()); e != nil {
 				s.Log.Warn("could not store confirmed start power", "row", row.ID, "err", e)
 				return
 			}
