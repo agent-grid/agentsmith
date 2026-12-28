@@ -69,7 +69,7 @@ export function burstWords(b, set, st = null) {
   const held = heldBy(b.reason, b, set);
   if (b.unserved && held.length) out.push(`${unsure(b) ? 'About ' : ''}${plural(b.unserved, b.wanted ? 'more job' : 'job', b.wanted ? 'more jobs' : 'jobs')} would keep waiting, because ${
     b.reason === 'max_vms' ? 'of' : 'the last 24 hours would already have used up'} ${limitsOf(held)}. To change ${held.length > 1 ? 'them' : 'it'}, see ${held.map(x => x[1]).join(' and ')} above.`);
-  if (b.kept && b.reason !== 'stale' && !st) out.push(`The last read of the waiting jobs was not complete, so ${plural(b.kept, 'VM', 'VMs')} from the count before it would be kept until a complete read.`);
+  if (b.kept && b.reason !== 'stale' && !st) out.push(`The last read of the waiting jobs was not complete, so ${plural(b.kept, 'VM', 'VMs')} from the count before it would be kept until a complete read, or until half of a daily limit is used.`);
   const n = b.existing_no_agent || 0;
   if (n) out.push(`${plural(n, 'online runner', 'online runners')} without an AgentSmith agent ${n === 1 ? 'has' : 'have'} the labels listed under “Jobs that may use them”, so ${n === 1 ? 'it counts' : 'they count'} toward your limit of ${LIMIT.max_vms(set)[0]}.`);
   // A time without a record is unknown, so it is never told as part of the day.
