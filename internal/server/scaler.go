@@ -216,7 +216,7 @@ func (s *Server) scaleOnce(ctx context.Context, now time.Time, p waitPicture, se
 			rows = append(rows, row)
 		}
 	}
-	for _, r := range append(d.Refusals, s.refusedNow(d.Actions, in.Open)...) {
+	for _, r := range append(d.Refusals, s.refusedNow(d.Actions)...) {
 		// A previous last check can't say what a restart would cost now.
 		if r.Reason != scaler.LastOn {
 			r.Detail = cmp.Or(r.Detail, s.refusedDetail(r))

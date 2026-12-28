@@ -32,6 +32,10 @@ type fakePower struct {
 	during func(call string) // while a call runs
 
 	beforePost func() error // sign-in after a successful power read
+
+	operation string // the reference that an accepted stop gets
+	state     azureOperation
+	over      time.Time
 }
 
 func (p *fakePower) name(id string) string { return id[strings.LastIndex(id, "vm-")+3:] }
@@ -50,11 +54,6 @@ func (p *fakePower) Read(ctx context.Context, id string) (azureVM, error) {
 func (p *fakePower) act(call, id string, power azurePowerState, dispatched func()) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.beforePost != nil {
-		if err := p.beforePost(); err != nil {
-			return err
-		}
-	}
 	if dispatched != nil {
 		dispatched()
 	}
@@ -70,11 +69,48 @@ func (p *fakePower) act(call, id string, power azurePowerState, dispatched func(
 }
 
 func (p *fakePower) Start(_ context.Context, id string, dispatched func()) error {
+	p.mu.Lock()
+	signIn := p.beforePost
+	p.mu.Unlock()
+	if signIn != nil {
+		if err := signIn(); err != nil {
+			return err
+		}
+	}
 	return p.act("start", id, vmRunning, dispatched)
 }
-func (p *fakePower) Deallocate(_ context.Context, id string, dispatched func()) error {
-	return p.act("deallocate", id, vmDeallocated, dispatched)
+
+// DeallocateOnce: a definite failure is a refusal of this request, any other a
+// lost answer.
+func (p *fakePower) DeallocateOnce(_ context.Context, id, _ string, look func() bool) azureStop {
+	var e *azureError
+	p.mu.Lock()
+	signIn, operation := p.beforePost, p.operation
+	p.mu.Unlock()
+	if signIn != nil {
+		if err := signIn(); err != nil {
+			return azureStop{Code: powerCode(err)}
+		}
+	}
+	if !look() {
+		return azureStop{}
+	}
+	switch err := p.act("deallocate", id, vmDeallocated, nil); {
+	case err == nil:
+		return azureStop{Sent: true, Operation: operation}
+	case errors.As(err, &e):
+		return azureStop{Sent: true, Refused: e.Definite, Code: e.Code}
+	default:
+		return azureStop{Sent: true, Code: azureUnavailable}
+	}
 }
+
+func (p *fakePower) Operation(context.Context, string, string) (azureOperation, time.Time, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state, p.over, p.fail["operation"]
+}
+
 func (p *fakePower) CertExpires() (ends time.Time) {
 	p.set(func() { ends = p.ends })
 	return ends
@@ -180,6 +216,15 @@ func (l *liveFixture) held(ctx context.Context, machine string) (int64, error) {
 	}
 	h, err := st.AskHold(ctx, machine, []scaler.Listener{{Scope: "acme", ID: 1, Name: "build"}}, now)
 	return h.ID, err
+}
+
+// request is the state of the newest request to stop a machine, and its reason.
+func (l *liveFixture) request() (state, reason string) {
+	l.t.Helper()
+	if err := l.e.st.DB.QueryRow(`SELECT state, reason FROM scaler_stops ORDER BY rowid DESC LIMIT 1`).Scan(&state, &reason); err != nil {
+		l.t.Fatal(err)
+	}
+	return state, reason
 }
 
 // live turns stops and starts on or off, past the gates.

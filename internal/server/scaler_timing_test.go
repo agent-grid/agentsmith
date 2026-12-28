@@ -321,7 +321,7 @@ func TestScalerTimingAzureReads(t *testing.T) {
 			case "retry":
 				s.sendAction(t.Context(), &row, l.e.now())
 			case "post-error":
-				s.actionFailed(t.Context(), row, &azureError{Code: azureForbidden, Definite: true})
+				s.startFailed(t.Context(), row, &azureError{Code: azureForbidden, Definite: true})
 			case "lost-confirmation":
 				l.exec(`UPDATE scaler_actions SET stage='confirmed',confirmed_at=?,ended='on',ended_at=? WHERE id=?`, l.e.now().Unix()-1, l.e.now().Unix()-1, row.ID)
 				s.followAction(t.Context(), row)
