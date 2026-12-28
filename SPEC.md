@@ -2627,7 +2627,7 @@ Anything not known refuses it, with a reason in the refusals: `switched_off`, `n
 | `runners_stale` | a start or stop is due, the machine's runner list is older than 90 seconds and could not be read | warning |
 | `starts_held` | for 5 minutes starts for jobs over the wait limit are held back because no request is left to ask for a job (`job_not_checked`); says how many machines. Gone at the first decision that can ask | warning |
 | `guard_ends` | with starts or stops on and `guard_lead_s` set: a listed machine that the owner did not set aside is on, and no read of its shutdown time in Azure found a renewal for over 40 minutes, or less than half of `guard_lead_s` is left. Judged as of the last read, and not at all when that is over 40 minutes old: it may have been renewed since. Azure turns the machine off then, with any job on it. One alert, naming all such machines and the earliest time | critical |
-| `guard_missing` | the same setting: a listed machine is on, and its shutdown time in Azure is absent, turned off or not one of its own, or can't be read for 10 minutes | warning |
+| `guard_missing` | the same setting: a listed machine that the owner did not set aside is on, and its shutdown time in Azure is absent, turned off or not one of its own, or can't be read for 10 minutes | warning |
 
 **What remains.** A job that GitHub gave a machine in the seconds between step 4 and a stop is lost. The hold is there to prevent that; until one can be put on, no stop is sent. After every stop such a job is looked for, for 6 hours, and named in `lost_job`.
 

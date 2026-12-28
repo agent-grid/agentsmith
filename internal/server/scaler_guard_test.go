@@ -685,6 +685,14 @@ func TestGuardAlertsHandsOff(t *testing.T) {
 	if got := guards(); !slices.Equal(got, []string{"guard_missing 1"}) {
 		t.Errorf("one set aside: %q", got)
 	}
+	l.renew(20)
+	if got := guards(); !slices.Equal(got, []string{"guard_ends 1"}) {
+		t.Errorf("little time left, one set aside: %q", got)
+	}
+	l.exec(`UPDATE settings SET value_json = '{}' WHERE key = 'scaler_handsoff'`)
+	if got := guards(); !slices.Equal(got, []string{"guard_ends"}) {
+		t.Errorf("the owner's rules can't be read, so none is left out: %q", got)
+	}
 }
 
 // What was stored before there was Found is no false alarm.

@@ -188,8 +188,8 @@ const SCALER_WORDS = {
   queue_not_read: 'Not every waiting job is known: no machine stops',
   runners_stale: "GitHub's runner list is too old: no start, no stop",
   starts_held: 'No GitHub request left for a start: jobs wait',
-  guard_ends: 'Azure turns it off soon, with its jobs: shutdown time not renewed',
-  guard_missing: 'Azure would not turn it off by itself',
+  guard_ends: 'to be turned off by Azure soon, with its jobs: shutdown time not renewed',
+  guard_missing: 'would not be turned off by Azure if AgentSmith stopped',
 };
 
 // Offline and a fault, so with an offline row of its own.
@@ -266,7 +266,7 @@ function attentionItems(d, machines, details, ls) {
         // Shown again when another machine joins: the text names them.
         : a.code.startsWith('guard_') ? a.text : undefined,
       kind: a.severity === 'critical' ? 'fail' : 'warn',
-      what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : null, a.machine ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],
+      what: [m ? osIcon(m.host && m.host.os) : null, a.machine ? h('strong', null, a.machine) : a.code.startsWith('guard_') ? 'Several machines' : null, a.machine || a.code.startsWith('guard_') ? ' ' : null, SCALER_WORDS[a.code] || 'Start and stop needs a look'],
       meta: a.since ? `${fmtDur(elapsed(a.since))} ago` : null,
       info: a.text,
       action: a.machine_id ? viewMachine(a.machine_id) : null,
