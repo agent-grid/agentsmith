@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
@@ -91,11 +92,12 @@ func openStarts(ctx context.Context, tx *sql.Tx) ([]StartRequest, error) {
 // verified resolution. Compare the evidence again under the write lock.
 // Terminal results and the action they settle cannot be committed apart.
 func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code string, now, over time.Time, manual bool) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer write.close()
+	tx := write.tx
 	if manual && (state != StartFailed || r.Power != "deallocated" || r.State == StartSending || now.Sub(Time(r.SentAt)) < StartWarning) {
 		return errors.New("start is not eligible for manual resolution")
 	}
@@ -153,11 +155,24 @@ func (s *Store) RecordStart(ctx context.Context, r StartRequest, state, code str
 		return err
 	}
 	if manual {
-		if err := auditMCPAccess(ctx, tx, now, ActorCLI, "scaler_start_failed", map[string]any{"request_id": r.RequestID, "action_id": id}); err != nil {
+		var machine, vm string
+		if err := tx.QueryRowContext(ctx, "SELECT machine_id,azure_id FROM scaler_actions WHERE id=?", id).Scan(&machine, &vm); err != nil {
 			return err
 		}
+		if r.Operation == "" {
+			if err := write.voidHistory(ctx, ActorCLI, machine, vm, now); err != nil {
+				return err
+			}
+		}
+		if err := auditMCPAccess(ctx, tx, now, ActorCLI, "scaler_start_failed", map[string]any{"request_id": r.RequestID, "action_id": id, "machine_id": machine, "owner_uid": os.Geteuid(), "reason": "owner_confirmed_failed", "operation_recorded": r.Operation != ""}); err != nil {
+			return err
+		}
+		if err := write.commit(ctx); err != nil {
+			return ErrUncertain
+		}
+		return nil
 	}
-	return tx.Commit()
+	return write.commit(ctx)
 }
 
 // ObserveStartPower follows a confirmed start while waiting for a listener.

@@ -29,11 +29,12 @@ var ErrScalerMoved = errors.New("another scaler decision was recorded meanwhile"
 // row. fn also gets the starts and stops under way then; an error from it writes
 // nothing. With a passwordHash that must still be the admin password's.
 func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor string, now time.Time, fn func(cur api.ScalerSettings, open []api.ScalerAction) (api.ScalerSettings, error)) error {
-	tx, err := s.DB.BeginTx(ctx, nil) // immediate: no other writer until it ends
+	write, err := s.beginCheckpoint(ctx) // immediate: no other writer until it ends
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer write.close()
+	tx := write.tx
 	if passwordHash != "" {
 		if err := checkPasswordHashTx(ctx, tx, passwordHash); err != nil {
 			return err
@@ -70,7 +71,10 @@ func (s *Store) UpdateScalerSettings(ctx context.Context, passwordHash, actor st
 	if err := auditMCPAccess(ctx, tx, now, actor, AuditScalerSettings, map[string]api.ScalerSettings{"old": cur, "new": next}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := write.invalidateRoster(ctx, actor, now); err != nil {
+		return err
+	}
+	return write.commit(ctx)
 }
 
 // ScalerSettings returns the settings, the defaults when unset.

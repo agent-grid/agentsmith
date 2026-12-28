@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/agent-grid/agentsmith/internal/api"
+	"github.com/agent-grid/agentsmith/internal/store"
 )
 
 // What a row of reads says about the loop that should renew the time.
@@ -632,27 +633,33 @@ func TestGuardForgetsFaults(t *testing.T) {
 func TestGuardGateHandsOff(t *testing.T) {
 	l := guarded(t)
 	p := l.inventory()
-	aside := func(on bool) {
+	switchOff := func() {
 		t.Helper()
 		l.set(func(s *api.ScalerSettings) {
 			l.setUp(s)
 			s.StopEnabled, s.StartEnabled, s.GuardLeadS = false, false, 3600
 		})
-		p.Machines[1].HandsOff, p.Machines[1].Reason = on, "maintenance"
-		l.publish(&p)
 	}
 	turnOn := func(want int) {
 		t.Helper()
 		l.e.mustStatus(want, "PATCH", "/api/ui/settings", `{"scaler":{"start_enabled":true},"password":"`+testPassword+`"}`)
 	}
 	l.schedule(1, func(s *azureSchedule) { s.Enabled = false })
-	aside(false)
+	switchOff()
 	turnOn(409)
-	aside(true)
+	p.Machines[1].HandsOff, p.Machines[1].Reason = true, "maintenance"
+	l.publish(&p)
 	turnOn(200)
-	aside(false)
+	switchOff()
+	l.releaseExample(&p, 1)
 	turnOn(409)
-	aside(true)
+	// The first exclusion has ended. A new one needs a fresh proof.
+	m := &p.Machines[1]
+	m.HandsOff, m.Reason = true, "maintenance"
+	_, digest := ownerExample(9)
+	if _, err := l.e.st.SetHandsOff(t.Context(), p, false, l.e.now(), store.Acquisition{MachineID: m.MachineID, AzureID: m.AzureID, TokenSHA256: digest}); err != nil {
+		t.Fatal(err)
+	}
 	l.schedule(0, func(s *azureSchedule) { s.Enabled = false })
 	turnOn(409) // the others still need theirs
 }

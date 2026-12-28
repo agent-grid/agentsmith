@@ -840,11 +840,12 @@ type RevokeOptions struct {
 // interval ends and one audit row is written. Samples stay until the janitor
 // ages them out. Revoke never stops a runner and is never limited.
 func (s *Store) Revoke(ctx context.Context, id string, now time.Time, opts RevokeOptions) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer write.close()
+	tx := write.tx
 	d, err := liveDrainTx(ctx, tx, id)
 	if err != nil {
 		return err
@@ -887,7 +888,10 @@ func (s *Store) Revoke(ctx context.Context, id string, now time.Time, opts Revok
 	if err := audit(ctx, tx, now, actor, ActionRevoke, id, auditDetail{Forced: opts.Force, State: state, Rev: d.Rev, Name: d.Name, IP: opts.IP}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := write.voidHistory(ctx, actor, id, "", now); err != nil {
+		return err
+	}
+	return write.commit(ctx)
 }
 
 // ---------------------------------------------------------------------------

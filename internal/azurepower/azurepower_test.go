@@ -697,3 +697,14 @@ func TestErrorText(t *testing.T) {
 		t.Fatal("no failure must be a nil error")
 	}
 }
+
+func TestReadUniqueID(t *testing.T) {
+	for input, want := range map[string]string{`"00000000-0000-4000-8000-00000000000a"`: "00000000-0000-4000-8000-00000000000a", "null": "", "7": "", "{}": ""} {
+		f, c := newFake(t)
+		body := strings.Replace(vmBody(testVM, `{}`, "PowerState/running"), `"vmId":"FAKE"`, `"vmId":`+input, 1)
+		f.on("GET", testVM, reply(200, body))
+		if vm, err := c.Read(ctx, testVM); err != nil || vm.UniqueID != want || vm.Power != Running {
+			t.Fatal("VM identity", err)
+		}
+	}
+}

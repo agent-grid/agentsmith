@@ -86,11 +86,12 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 	if a.Action == "stop" && a.ID != 0 {
 		return ErrNoPermit
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	write, err := s.beginCheckpoint(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer write.close()
+	tx := write.tx
 	set, err := scalerSettings(ctx, tx)
 	if err != nil {
 		return err
@@ -189,7 +190,12 @@ func (s *Store) SendScalerAction(ctx context.Context, now time.Time, a *api.Scal
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if check.HandsOffVersion == 0 {
+		if err := write.voidHistory(ctx, ActorServer, a.MachineID, a.AzureID, now); err != nil {
+			return err
+		}
+	}
+	if err := write.commit(ctx); err != nil {
 		return err
 	}
 	*a = row

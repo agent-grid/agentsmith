@@ -3,6 +3,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -32,7 +34,7 @@ func TestHandsoffCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(raw, which string, args ...string) (string, string, error) {
-		c := newTestCLI(raw)
+		c := historyCLI(raw, nil)
 		err := c.main(append([]string{"scaler", "handsoff", which, "--data-dir", dir}, args...))
 		return c.out.String(), c.errOut.String(), err
 	}
@@ -49,21 +51,46 @@ func TestHandsoffCLI(t *testing.T) {
 		strings.Replace(raw, `"version":0`, `"version":0,"Version":0`, 1),
 		raw + "{}",
 	} {
-		if _, err := inventory(bad); err == nil {
+		if _, _, err := inventory(bad); err == nil {
 			t.Fatal("accepted malformed inventory")
 		}
 	}
-	if out, diff, err := run(raw, "set"); err != nil || out != "" || !strings.Contains(diff, "build-1") {
+	if _, _, err := run(raw, "set", "--apply"); cliutil.Code(err) != 5 {
+		t.Fatal("missing proof", err)
+	}
+	original := raw
+	_, digest := ownerExample(0)
+	raw = strings.TrimSuffix(raw, "}") + `,"acquire":[{"machine_id":"build-1","azure_id":"` + testVM(0) + `","token_sha256":"` + digest + `"}]}`
+	if out, diff, err := run(raw, "set"); err != nil || !strings.Contains(out, `"outcome":"preview"`) || strings.Contains(out, "protected_clear") || strings.Contains(out+diff, digest) || !strings.Contains(diff, "build-1") {
 		t.Fatal(out, diff, err)
+	}
+	if out, _, err := run(raw, "set", "--apply", "--wait", "1s"); cliutil.Code(err) != 8 || !strings.Contains(out, "history_unverified") {
+		t.Fatal("empty history", err)
+	}
+	st, err = openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previouslyVerified(t, st, "build-1", testVM(0))
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
 	}
 	out, _, err := run(raw, "set", "--apply", "--wait", "1s")
 	if err != nil || !strings.Contains(out, "protected_clear") {
 		t.Fatal(out, err)
 	}
-	if read, _, err := run("", "show"); err != nil || read != out {
-		t.Fatal("read after reopen", read, err)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	var receipt, readBack inventoryLine
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[1]), &receipt) != nil || receipt.Phase != "final" || receipt.Outcome != "cleared" || len(receipt.Affected) != 1 || strings.Contains(out, digest) {
+		t.Fatal("expected final receipt")
 	}
-	if _, _, err := run(raw, "set", "--apply"); !errors.Is(err, store.ErrHandsOffVersion) {
+	if read, _, err := run("", "show"); err != nil || json.Unmarshal([]byte(read), &readBack) != nil || readBack.Status[0].ExclusionID != receipt.Affected[0].ExclusionID || readBack.Status[0].State != "protected_clear" {
+		t.Fatal("read after reopen", err)
+	}
+	if again, diff, err := run(raw, "set", "--apply"); err != nil || diff != "" || !strings.Contains(again, `"outcome":"replayed"`) {
+		t.Fatal("replay", err)
+	}
+	if _, _, err := run(original, "set", "--apply"); !errors.Is(err, store.ErrHandsOffVersion) {
 		t.Fatal("old writer", err)
 	}
 	st, err = openStore(dir)
@@ -80,7 +107,7 @@ func TestHandsoffCLI(t *testing.T) {
 	if out, _, err := run("", "repair", "--version", "1"); err != nil || strings.Contains(out, "protected_clear") {
 		t.Fatal(out, err)
 	}
-	if out, _, err := run("", "repair", "--version", "1", "--apply"); err != nil || !strings.Contains(out, "protected_clear") {
+	if out, _, err := run("", "repair", "--version", "1", "--apply"); err != nil || strings.Contains(out, "protected_clear") || !strings.Contains(out, "history_unverified") {
 		t.Fatal(out, err)
 	}
 }
@@ -90,6 +117,7 @@ func (l *liveFixture) inventory() store.HandsOff {
 	l.live(false, false)
 	p := store.HandsOff{Controller: "owner"}
 	for i, id := range l.id {
+		previouslyVerified(l.t, l.e.st, id, testVM(i))
 		p.Machines = append(p.Machines, store.Restriction{MachineID: id, AzureID: testVM(i), ShutdownProtected: true})
 	}
 	l.publish(&p)
@@ -98,9 +126,44 @@ func (l *liveFixture) inventory() store.HandsOff {
 	l.live(true, true)
 	return p
 }
+func ownerExample(seed int) (string, string) {
+	var b [32]byte
+	for i := range b {
+		b[i] = byte(i + seed)
+	}
+	h := sha256.Sum256(b[:])
+	return hex.EncodeToString(b[:]), hex.EncodeToString(h[:])
+}
+
+func (l *liveFixture) releaseExample(p *store.HandsOff, i int) {
+	l.t.Helper()
+	r, err := l.e.st.ReadHandsOff(l.t.Context())
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	token, _ := ownerExample(i)
+	m := p.Machines[i]
+	released, err := l.e.st.ReleaseExclusion(l.t.Context(), store.Release{MachineID: m.MachineID, AzureID: m.AzureID, Version: p.Version, ExclusionID: r.Status[i].ExclusionID, Token: token}, true, l.e.now())
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	*p = released.HandsOff
+}
+
 func (l *liveFixture) publish(p *store.HandsOff) store.HandsOffStatus {
 	l.t.Helper()
-	r, err := l.e.st.SetHandsOff(l.t.Context(), *p, false, l.e.now())
+	old, err := l.e.st.HandsOff(l.t.Context())
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	var proofs []store.Acquisition
+	for i, m := range p.Machines {
+		if m.HandsOff && !slices.ContainsFunc(old.Machines, func(o store.Restriction) bool { return m.MachineID == o.MachineID && o.HandsOff }) {
+			_, digest := ownerExample(i)
+			proofs = append(proofs, store.Acquisition{MachineID: m.MachineID, AzureID: m.AzureID, TokenSHA256: digest})
+		}
+	}
+	r, err := l.e.st.SetHandsOff(l.t.Context(), *p, false, l.e.now(), proofs...)
 	if err != nil {
 		l.t.Error(err)
 	}
@@ -179,7 +242,7 @@ func TestHandsoffWait(t *testing.T) {
 	p.Machines[0].HandsOff, p.Machines[0].Reason = true, "maintenance"
 	r := l.publish(&p)
 	sink := json.NewEncoder(io.Discard)
-	if err := waitHandsOff(st, r, time.Millisecond, sink); err == nil || cliutil.Code(err) != 3 {
+	if err := historyCLI("", nil).waitHandsOff(st, r, time.Millisecond, sink); err == nil || cliutil.Code(err) != 3 {
 		t.Fatalf("timeout %v", err)
 	}
 	if err := st.ReleaseHold(ctx, h.ID, l.e.now(), "test"); err != nil {
@@ -188,11 +251,11 @@ func TestHandsoffWait(t *testing.T) {
 	if err := st.CloseHold(ctx, h.ID, l.e.now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitHandsOff(st, r, time.Second, sink); err != nil {
+	if err := historyCLI("", nil).waitHandsOff(st, r, time.Second, sink); err != nil {
 		t.Fatal(err)
 	}
 	l.publish(&p)
-	if err := waitHandsOff(st, r, time.Second, sink); !errors.Is(err, store.ErrHandsOffVersion) {
+	if err := historyCLI("", nil).waitHandsOff(st, r, time.Second, sink); !errors.Is(err, store.ErrHandsOffVersion) {
 		t.Fatal("superseded", err)
 	}
 }
@@ -212,8 +275,7 @@ func TestHandsoffIdleHistory(t *testing.T) {
 	// outside the seven-minute pool window, inside its own fifteen.
 	id := l.job("completed", buildN(0)+"-a", time.Hour)
 	l.exec("UPDATE jobs SET machine_id=?,completed_at=? WHERE id=?", l.id[0], l.e.now().Add(-8*time.Minute).Unix(), id)
-	p.Machines[0].HandsOff = false
-	l.publish(&p)
+	l.releaseExample(&p, 0)
 	for range 6 {
 		l.minute()
 	}
@@ -237,11 +299,15 @@ func TestHandsoffUnclear(t *testing.T) {
 	}
 	l.e.advance(time.Minute)
 	l.look()
-	l.restart()
+	before, err := l.e.st.ReadHandsOff(t.Context())
+	if err != nil || len(before.Starts) != 1 {
+		t.Fatal("no pending request", err)
+	}
+	l.e.srv = l.restart()
 	l.e.advance(16 * time.Minute)
 	l.look()
 	l.wantSent("start 1")
-	if got, err := l.e.st.ReadHandsOff(t.Context()); err != nil || got.Status[0].State != "protected_pending" || len(got.Starts) != 1 || got.Starts[0].RequestID == "" {
+	if got, err := l.e.st.ReadHandsOff(t.Context()); err != nil || got.Status[0].State != "protected_pending" || len(got.Starts) != 1 || got.Starts[0].RequestID == "" || got.Starts[0].RequestID != before.Starts[0].RequestID || got.Starts[0].State != store.StartUnknown {
 		t.Fatal(got, err)
 	}
 	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool {
@@ -373,7 +439,10 @@ func TestHandsoffSettle(t *testing.T) {
 			t.Fatal("repeated settlement")
 		}
 		var n int
-		if err := l.e.st.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='scaler_start_failed' AND json_extract(detail_json,'$.request_id')=?", row.RequestID).Scan(&n); err != nil || n != 1 {
+		if err := l.e.st.DB.QueryRow("SELECT COUNT(*) FROM scaler_history WHERE machine_id=?", row.MachineID).Scan(&n); err != nil || (n == 1) != (ref != "") {
+			t.Fatal("wrong verification after manual settlement", n, err)
+		}
+		if err := l.e.st.DB.QueryRow("SELECT COUNT(*) FROM audit_log WHERE action='scaler_start_failed' AND json_extract(detail_json,'$.owner_uid') IS NOT NULL AND json_extract(detail_json,'$.reason')='owner_confirmed_failed' AND json_extract(detail_json,'$.request_id')=?", row.RequestID).Scan(&n); err != nil || n != 1 {
 			t.Fatal(n, err)
 		}
 		l.wantSent("start 1")
@@ -421,11 +490,19 @@ func TestHandsoffMissingProtection(t *testing.T) {
 	l := waiting(t)
 	p := l.inventory()
 	p.Machines[0].HandsOff, p.Machines[0].Reason, p.Machines[0].ShutdownProtected = true, "repair", false
-	got := l.publish(&p)
+	_, digest := ownerExample(0)
+	a := store.Acquisition{MachineID: l.id[0], AzureID: testVM(0), TokenSHA256: digest}
+	if _, err := l.e.st.SetHandsOff(t.Context(), p, false, l.e.now(), a); err == nil {
+		t.Fatal("acquisition withdrew shutdown protection")
+	}
+	got, err := l.e.st.ChangeHandsOff(t.Context(), p, store.HandsOffOptions{Apply: true, WithdrawShutdown: true}, l.e.now(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Status[0].State != "blocked" || !strings.Contains(got.Status[0].BlockedBy, "independent") {
 		t.Fatal(got)
 	}
-	if err := waitHandsOff(l.e.st, got, time.Second, json.NewEncoder(io.Discard)); err == nil || cliutil.Code(err) == 3 {
+	if err := historyCLI("", nil).waitHandsOff(l.e.st, got, time.Second, json.NewEncoder(io.Discard)); err == nil || cliutil.Code(err) == 3 {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(l.read().Alerts, func(a api.ScalerAlert) bool {
@@ -472,8 +549,7 @@ func TestHandsoffWaiting(t *testing.T) {
 		}
 	}
 	check(true)
-	p.Machines[1].HandsOff = false
-	l.publish(&p)
+	l.releaseExample(&p, 1)
 	check(false)
 	l.minute()
 	check(false)

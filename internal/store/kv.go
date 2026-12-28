@@ -82,11 +82,21 @@ func (s *Store) GetSetting(ctx context.Context, key string, dst any) (found bool
 
 // PutSetting writes a setting.
 func (s *Store) PutSetting(ctx context.Context, key string, v any) error {
+	if key == SettingScaler {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		return s.replaceRoster(ctx, raw)
+	}
 	return s.putJSON(ctx, "settings", key, v)
 }
 
 // DeleteSetting removes a setting; a missing one is not an error.
 func (s *Store) DeleteSetting(ctx context.Context, key string) error {
+	if key == SettingScaler {
+		return s.replaceRoster(ctx, nil)
+	}
 	_, err := s.DB.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, key)
 	return err
 }

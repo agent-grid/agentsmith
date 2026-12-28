@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/agent-grid/agentsmith/internal/api"
 	"github.com/agent-grid/agentsmith/internal/cliutil"
 	"github.com/agent-grid/agentsmith/internal/platform"
 )
@@ -27,9 +28,12 @@ const serverUsage = `Usage:
   agentsmith server burst set-credential|clear-credential azure|github [--data-dir DIR]   # set: the credential on stdin
   agentsmith server scaler set [--data-dir DIR] < settings.json   # start and stop of existing machines: changes the fields sent
   agentsmith server scaler handsoff show [--data-dir DIR]
-  agentsmith server scaler handsoff repair --version N [--apply] [--data-dir DIR]
+  agentsmith server scaler handsoff release [--apply] [--data-dir DIR] < release.json
+  agentsmith server scaler handsoff break-glass [--apply] [--data-dir DIR] < emergency.json
+  agentsmith server scaler handsoff repair --version N [--acknowledge-rollback] [--apply] [--data-dir DIR]
   agentsmith server scaler handsoff settle-start --request-id ID --confirm-failed [--apply] [--data-dir DIR]
-  agentsmith server scaler handsoff set [--data-dir DIR] [--apply] [--allow-drop] [--wait DURATION] < inventory.json
+  agentsmith server scaler handsoff set [--data-dir DIR] [--apply] [--allow-drop] [--withdraw-shutdown] [--wait DURATION] < inventory.json
+  agentsmith server scaler handsoff verify-history [--data-dir DIR] [--apply] < history.json
   agentsmith server github token-source set (--url URL [--credential-file FILE] | -- PROGRAM [ARG...]) [--no-check] | check | clear
   agentsmith server github app-token --app-id ID --installation-id ID --key-file FILE   # prints a GitHub App's installation token
   agentsmith server watch add|remove|list [owner/repo]
@@ -40,9 +44,10 @@ const serverUsage = `Usage:
 
 // cli carries the process streams so commands can be tested.
 type cli struct {
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
+	historyPower func(api.ScalerAzure) (machinePower, error) // nil uses the configured Azure client
+	stdin        io.Reader
+	stdout       io.Writer
+	stderr       io.Writer
 	// stdinTTY reports whether stdin is an interactive terminal.
 	stdinTTY func() bool
 	// tailscaleIP returns this machine's Tailscale IPv4 address.

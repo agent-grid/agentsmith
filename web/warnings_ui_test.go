@@ -5,6 +5,38 @@ import (
 	"testing"
 )
 
+// A maintenance warning and every emergency release need independent dismissals,
+// even when both releases have the same timestamp and refer to the same machine.
+func TestExclusionDismissal(t *testing.T) {
+	got := runJS(t, cardHarness+`
+const local = new Map();
+globalThis.localStorage = { getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k) };
+const ctx = { query: new URLSearchParams("window=24h"), params: {}, reload() {}, repaint() {}, setQuery() {} };
+const d = await ov.load(ctx);
+const a = { code: "hands_off", severity: "warning", machine_id: "m1", machine: "build-1", text: "Set aside" };
+const first = { ...a, event_id: "first", since: "2026-01-02T00:00:00Z", text: "Emergency release" };
+const second = { ...first, event_id: "second" };
+const key = "warnings:dismiss:scaler:hands_off:m1";
+function visible(alerts) {
+  ctx.main = new Node("main");
+  d.ov.scaler_alerts = alerts;
+  ov.view(ctx, d);
+  const buttons = [];
+  walk(ctx.main, n => { if (n.attrs?.["data-key"]?.startsWith(key)) buttons.push(n); });
+  console.log(buttons.map(b => b.attrs["data-key"].slice(key.length) || "ordinary").join(",") || "none");
+  return buttons[0];
+}
+visible([a]).listeners.click[0]();
+visible([a, first])?.listeners.click[0]();
+visible([first, a]);
+visible([second, first, a]);
+visible([a, second, first]);
+process.exit(0);`)
+	if got != "ordinary\n:first\nnone\n:second\n:second" {
+		t.Errorf("dismissals crossed between exclusions: %q", got)
+	}
+}
+
 func TestLastOnBudgetDismissal(t *testing.T) {
 	got := runJS(t, cardHarness+`
 const local = new Map();

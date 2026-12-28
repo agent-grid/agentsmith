@@ -46,9 +46,10 @@ const (
 
 // VM is one answer of Read.
 type VM struct {
-	Power Power
-	Size  string            // optional VM size
-	Tags  map[string]string // never nil
+	Power    Power
+	UniqueID string            // properties.vmId, independent of the reusable resource path
+	Size     string            // optional VM size
+	Tags     map[string]string // never nil
 }
 
 // Codes of an Error.
@@ -184,6 +185,7 @@ func (c *Client) Read(ctx context.Context, vmID string) (VM, error) {
 		ID         string            `json:"id"`
 		Tags       map[string]string `json:"tags"`
 		Properties struct {
+			VMID            json.RawMessage `json:"vmId"`
 			HardwareProfile json.RawMessage `json:"hardwareProfile"`
 			InstanceView    struct {
 				Statuses []struct {
@@ -200,6 +202,8 @@ func (c *Client) Read(ctx context.Context, vmID string) (VM, error) {
 		return VM{}, &Error{Code: CodeUnavailable, Definite: true}
 	}
 	vm := VM{Power: Unknown, Tags: answer.Tags}
+	// Only the history check requires a unique instance id.
+	_ = json.Unmarshal(answer.Properties.VMID, &vm.UniqueID)
 	// An absent or malformed size must never invalidate the power read.
 	var profile struct {
 		Size string `json:"vmSize"`

@@ -196,15 +196,21 @@ func checkDataDir(out *serverChecks, dir, initFix string) bool {
 	if fi.Mode().Perm() != 0o700 {
 		bad = append(bad, fmt.Sprintf("%s is %04o (want 0700)", dir, fi.Mode().Perm()))
 	}
-	for _, name := range []string{configFileName, dbFileName, dbFileName + "-wal", dbFileName + "-shm"} {
+	for _, name := range serverDataFiles {
 		p := filepath.Join(dir, name)
 		fi, err := os.Lstat(p)
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			out.add("server.data_dir", api.CheckFail, "cannot inspect "+p, "check the file as the server's service user")
+			return false
+		}
 		if !fi.Mode().IsRegular() {
-			bad = append(bad, p+" is not a regular file")
-		} else if fi.Mode().Perm() != 0o600 {
+			out.add("server.data_dir", api.CheckFail, p+" is not a regular file", "verify the path and restore a regular file from a trusted copy")
+			return false
+		}
+		if fi.Mode().Perm() != 0o600 {
 			bad = append(bad, fmt.Sprintf("%s is %04o (want 0600)", name, fi.Mode().Perm()))
 		}
 	}

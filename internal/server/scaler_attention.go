@@ -516,6 +516,9 @@ func (s *Server) attentionScaler(ctx context.Context, now time.Time, fresh func(
 		if a.MachineID != "" {
 			it.Subject.Machine = &mcp.MachineRef{ID: a.MachineID, Name: mcp.Clean(a.Machine)}
 		}
+		if a.EventID != "" {
+			it.ID += ":" + a.EventID
+		}
 		if a.Code == "hands_off_wait" {
 			repo, labels, _ := strings.Cut(a.Requires, ": ")
 			it.Subject.Repo, it.Subject.Labels = mcp.Clean(repo), cleanLabels(strings.Split(labels, ", "))
