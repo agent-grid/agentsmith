@@ -23,6 +23,7 @@ import (
 
 // fakePower is Azure with the two machines of a scalerFixture.
 type fakePower struct {
+	starts time.Time // of the certificate
 	ends   time.Time // of the certificate
 	mu     sync.Mutex
 	vm     map[string]azureVM
@@ -139,6 +140,8 @@ func (p *fakePower) Operation(context.Context, string, string) (azureOperation, 
 	defer p.mu.Unlock()
 	return p.state, p.over, p.fail["operation"]
 }
+
+func (p *fakePower) CertStarts() time.Time { return p.starts }
 
 func (p *fakePower) CertExpires() (ends time.Time) {
 	p.set(func() { ends = p.ends })

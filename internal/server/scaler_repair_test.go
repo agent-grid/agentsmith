@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -197,7 +198,7 @@ func TestOldRefusalKeepsTheNewClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	get := func() machinePower {
-		p, err := l.e.srv.scaler.azurePower(set.Azure)
+		p, err := l.e.srv.scaler.azurePower(set.Azure, l.e.now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -236,26 +237,42 @@ func TestCertificateIsRenewedEarly(t *testing.T) {
 		return next, nil
 	}
 	next = old
+	text := ""
 	alerts := func() (n int) {
 		for _, a := range l.read().Alerts {
 			if a.Code == "certificate" {
 				n++
+				text = a.Text
 			}
 		}
 		return n
 	}
-	if alerts() != 1 {
+	if alerts() != 1 || strings.Contains(text, "can't be used") {
 		t.Fatal("no warning")
 	}
 	next = nil // one file is replaced, the other is not yet
-	if alerts() != 1 {
-		t.Fatal("no warning while the files don't fit")
+	if alerts() != 1 || !strings.Contains(text, "key_file does not belong") {
+		t.Fatalf("while the files don't fit: %q", text)
+	}
+	next = old // put back
+	if alerts() != 1 || strings.Contains(text, "can't be used") {
+		t.Fatalf("with the old files back: %q", text)
 	}
 	next = &fakePower{ends: now.Add(time.Hour)} // one that ends sooner is no renewal
 	if alerts() != 1 || l.e.srv.scaler.power.CertExpires() != old.ends {
 		t.Fatal("an older certificate replaced the one in use")
 	}
+	next = &fakePower{starts: now.Add(time.Hour), ends: fresh.ends} // not valid yet
+	if alerts() != 1 || l.e.srv.scaler.power.CertExpires() != old.ends {
+		t.Fatal("a certificate that is not valid yet replaced the one in use")
+	}
+	// Any use takes it up, not only the warning.
 	next = fresh
+	if set, err := l.e.st.ScalerSettings(t.Context()); err != nil {
+		t.Fatal(err)
+	} else if p, err := l.e.srv.scaler.azurePower(set.Azure, l.e.now()); err != nil || p.CertExpires() != fresh.ends {
+		t.Fatalf("not taken up: %v", err)
+	}
 	if alerts() != 0 {
 		t.Fatal("still a warning")
 	}
@@ -298,7 +315,7 @@ func TestStartReadRepair(t *testing.T) {
 		}, 409},
 		{"switched on, without the password", []string{azureCredential}, func(l *liveFixture) string { return azure }, nil, 401},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		start := func(t *testing.T) *liveFixture {
 			l := waiting(t)
 			l.inventory()
 			switches := func(start, stop bool) {
@@ -327,19 +344,10 @@ func TestStartReadRepair(t *testing.T) {
 			if tc.setUp != nil {
 				tc.setUp(l)
 			}
-			body := `{"scaler":{` + tc.body(l) + `}}`
-			got := string(l.e.mustStatus(tc.want, "PATCH", "/api/ui/settings", body))
-			if tc.want == 409 && !strings.Contains(got, "scaler_action_open") {
-				t.Error(got)
-			}
-			if tc.want == 401 {
-				return
-			}
-			// The command on the server has the same rule.
-			_, err := changeScaler(t.Context(), l.e.st, "", store.ActorCLI, l.e.now(), []byte(`{`+tc.body(l)+`}`), nil)
-			if (err == nil) != (tc.want == 200) {
-				t.Errorf("on the command line: %v", err)
-			}
+			return l
+		}
+		after := func(t *testing.T, l *liveFixture) {
+			t.Helper()
 			if tc.want == 200 { // the start is still looked up by the id it was sent with
 				l.az.set(func() { clear(l.az.fail) })
 				l.az.power(0, vmDeallocated)
@@ -349,6 +357,42 @@ func TestStartReadRepair(t *testing.T) {
 				}
 			}
 			l.wantSent("start 1")
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			l := start(t)
+			body := `{"scaler":{` + tc.body(l) + `}`
+			got := string(l.e.mustStatus(tc.want, "PATCH", "/api/ui/settings", body+"}"))
+			if tc.want == 409 && !strings.Contains(got, "scaler_action_open") {
+				t.Error(got)
+			}
+			if tc.want == 401 { // the password alone is not enough either: the new settings must work
+				body += `,"password":"` + testPassword + `"}`
+				if got := string(l.e.mustStatus(409, "PATCH", "/api/ui/settings", body)); !strings.Contains(got, "scaler_azure_read") {
+					t.Error(got)
+				}
+				l.az.set(func() { clear(l.az.fail) })
+				l.e.mustStatus(200, "PATCH", "/api/ui/settings", body)
+			}
+			after(t, l)
+		})
+		t.Run(tc.name+", on the command line", func(t *testing.T) {
+			l := start(t)
+			before, err := l.e.st.ScalerSettings(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = changeScaler(t.Context(), l.e.st, "", store.ActorCLI, l.e.now(), []byte(`{`+tc.body(l)+`}`), nil)
+			var conflict *conflictError
+			switch {
+			case tc.want == 200 && err != nil, tc.want == 401 && !errors.Is(err, errScalerConfirm),
+				tc.want == 409 && !(errors.As(err, &conflict) && conflict.code == "scaler_action_open"):
+				t.Errorf("want %d, got %v", tc.want, err)
+			}
+			now, err := l.e.st.ScalerSettings(t.Context())
+			if err != nil || reflect.DeepEqual(before, now) != (tc.want != 200) {
+				t.Errorf("want %d, changed %v, %v", tc.want, !reflect.DeepEqual(before, now), err)
+			}
+			after(t, l)
 		})
 	}
 }
@@ -376,14 +420,14 @@ func TestEveryCallLetsARefusedClientGo(t *testing.T) {
 		az := &fakePower{vm: map[string]azureVM{}, beforePost: func() error { return refused },
 			fail: map[string]error{"read": refused, "schedule": refused, "deallocate": refused}}
 		c := &scalerState{newPower: func(api.ScalerAzure) (machinePower, error) { made++; return az, nil }}
-		p, err := c.azurePower(cfg)
+		p, err := c.azurePower(cfg, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
 		if code := call(p); code != azureCredential || made != 1 || len(az.calls()) > 1 {
 			t.Errorf("%s: %q, %d clients, calls %q", name, code, made, az.calls())
 		}
-		if next, err := c.azurePower(cfg); err != nil || next == p || made != 2 {
+		if next, err := c.azurePower(cfg, time.Now()); err != nil || next == p || made != 2 {
 			t.Errorf("%s: %v, %d clients", name, err, made)
 		}
 	}

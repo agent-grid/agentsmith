@@ -57,6 +57,7 @@ type machinePower interface {
 	StartOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	DeallocateOnce(ctx context.Context, vmID, requestID string, look func() bool) azureStop
 	Operation(ctx context.Context, vmID, ref string) (azureOperation, time.Time, error)
+	CertStarts() time.Time
 	CertExpires() time.Time
 }
 
@@ -123,32 +124,37 @@ func (p *sharedPower) DeallocateOnce(ctx context.Context, vmID, requestID string
 	return answer
 }
 
-// certEnds is when the certificate of p ends. When that is soon, the files are
-// read again first: a new certificate counts from when it lies there, not from
-// when the old one is refused. Files that can't be used now change nothing.
-func (c *scalerState) certEnds(p machinePower, cfg api.ScalerAzure, now time.Time) time.Time {
-	ends := p.CertExpires()
+// renew reads the files again when the certificate in use ends soon: a new one
+// counts from when it lies there, not from when the old one is refused. Files
+// that can't be used now change nothing. Under powerMu.
+func (c *scalerState) renew(now time.Time) {
+	c.renewErr = nil
+	ends := c.power.CertExpires()
 	if ends.Sub(now) >= scalerCertEnds {
-		return ends
+		return
 	}
-	fresh, err := c.newPower(cfg)
-	if err != nil || !fresh.CertExpires().After(ends) {
-		return ends
-	}
-	c.powerMu.Lock()
-	defer c.powerMu.Unlock()
-	if c.power == p {
+	fresh, err := c.newPower(c.powerFor)
+	if err != nil {
+		c.renewErr = err
+	} else if fresh.CertExpires().After(ends) && !fresh.CertStarts().After(now) {
 		c.power = &sharedPower{fresh, c}
 	}
-	return fresh.CertExpires()
+}
+
+// renewFault is why the files can't replace a certificate that ends soon.
+func (c *scalerState) renewFault() error {
+	c.powerMu.Lock()
+	defer c.powerMu.Unlock()
+	return c.renewErr
 }
 
 // azurePower is the client for cfg, kept while cfg stays the same and Azure
-// accepts it (sharedPower).
-func (c *scalerState) azurePower(cfg api.ScalerAzure) (machinePower, error) {
+// accepts it (sharedPower), until a new certificate replaces one that ends soon.
+func (c *scalerState) azurePower(cfg api.ScalerAzure, now time.Time) (machinePower, error) {
 	c.powerMu.Lock()
 	defer c.powerMu.Unlock()
 	if c.power != nil && c.powerFor == cfg {
+		c.renew(now)
 		return c.power, nil
 	}
 	if cfg.TenantID == "" || cfg.ClientID == "" || cfg.CertFile == "" || cfg.KeyFile == "" {
@@ -158,7 +164,7 @@ func (c *scalerState) azurePower(cfg api.ScalerAzure) (machinePower, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.power, c.powerFor = &sharedPower{p, c}, cfg
+	c.power, c.powerFor, c.renewErr = &sharedPower{p, c}, cfg, nil
 	return c.power, nil
 }
 
@@ -221,7 +227,7 @@ func (s *Server) scalerGates(ctx context.Context, next api.ScalerSettings) error
 		s.Log.Warn("scaler gate: the job history can't be read", "err", err)
 		return no("history", "The job history can't be read.")
 	}
-	power, err := s.scaler.azurePower(next.Azure)
+	power, err := s.scaler.azurePower(next.Azure, s.Now())
 	if err != nil {
 		return no("azure", "Azure is not set up: %s.", strings.TrimPrefix(err.Error(), "azurepower: ")) // names the field, never its contents
 	}

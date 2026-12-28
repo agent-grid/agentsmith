@@ -374,7 +374,7 @@ func (s *Server) actionVM(ctx context.Context, row api.ScalerAction) (vm azureVM
 	if err != nil {
 		return vm, err
 	}
-	power, err := s.scaler.azurePower(set.Azure)
+	power, err := s.scaler.azurePower(set.Azure, s.Now())
 	if err != nil {
 		return vm, err
 	}
@@ -422,7 +422,7 @@ func (s *Server) sendAction(ctx context.Context, row *api.ScalerAction, decided 
 		}
 	}
 
-	power, err := s.scaler.azurePower(set.Azure)
+	power, err := s.scaler.azurePower(set.Azure, s.Now())
 	if err != nil {
 		return no(refusedAzure, "")
 	}
