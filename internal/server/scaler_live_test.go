@@ -144,7 +144,7 @@ func newLiveFixtureN(t *testing.T, n int) *liveFixture {
 	if err := e.st.PutSecret(t.Context(), store.SecretGitHubTokenURL, string(record)); err != nil {
 		t.Fatal(err)
 	}
-	e.freeze()
+	e.freezeAtNoon()
 	e.srv.renewAppToken(t.Context())
 	e.srv.scaler.newPower = func(api.ScalerAzure) (machinePower, error) { return l.az, nil }
 	l.scalerFixture = newScalerFixtureOn(t, e, n)

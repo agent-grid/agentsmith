@@ -93,6 +93,15 @@ func (e *testEnv) freeze() {
 	e.frozen = time.Now().Truncate(time.Second)
 }
 
+// freezeAtNoon stops the clock at the next 12:00 UTC, so that a test that runs
+// on for minutes, or counts what today cost, never crosses midnight or the hour
+// just because of when it was started (#742).
+func (e *testEnv) freezeAtNoon() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.frozen = time.Now().UTC().Add(12 * time.Hour).Truncate(24 * time.Hour).Add(12 * time.Hour)
+}
+
 func (e *testEnv) advance(d time.Duration) {
 	e.mu.Lock()
 	e.offset += d
